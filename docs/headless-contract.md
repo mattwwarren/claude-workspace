@@ -1567,11 +1567,70 @@ invokes in `guarded_paths`. cw does not discover them.
 **Completion checker trust boundary (#3885).** A declared `completion_check`
 runs from git bytes of the default branch, never the worktree or the
 materialized copy. Its imports and data files must live under the skill
-directory or `guarded_paths`. There is no OS sandbox: read-only is enforced the
-way the engine already enforces it, by `engine_precheck`, run once before the
-checker and once after it. Residual risk: file-borne credentials and network
-access are reachable by the checker, and a transitive import outside the skill
-directory and `guarded_paths` is not covered by the engine-change guard.
+directory or `guarded_paths`; cw does not check this. There is no OS sandbox.
+Nothing prevents a write. `engine_precheck` runs before the checker and again
+after a checker that exits 0 within its timeout (any other exit already fails
+the round); the second run sees only a moved `HEAD` or a dirty tracked or
+non-ignored path in the worktree.
+
+**Accepted residual risk (#3888).** Operator decision, 2026-11-29: accept the
+residual risk and build no hardening (no per-client allowlist, no OS sandbox,
+no check of `.cw/` after the run). The three named exposures are:
+
+- file-borne credentials and network access are reachable by the checker
+  process;
+- a transitive import outside the skill directory and `guarded_paths` is not
+  covered by the engine-change guard;
+- the checker can mutate git-excluded `.cw/` state, which `engine_precheck`
+  does not see. cw reads some of that state later, such as the convergence
+  ledger and the round summaries that review sign-off scans.
+
+**Reach.** Those three do not bound the process. It is a plain subprocess run
+as the cw user with no sandbox, so it can write anything that user can write:
+git refs and hooks (which every worktree shares), cw state and `clients.yaml`.
+Its scrubbed environment limits environment variables only, not what it can
+read, so file-borne credentials and the network stay reachable. The scrub is
+also no barrier to secrets held by other processes of the same user. A
+descendant that calls `setsid` survives the process-group kill.
+
+**Exploit angles weighed.** (i) Prompt injection into an agent-authored change
+that edits the checker, its imports or its `completion_check` path (this
+repository is public and workers read ticket and comment text). (ii) A change
+to a transitive import outside the skill directory and `guarded_paths`, which
+the engine-change guard does not see. (iii) Accident, such as a faulty checker
+writing outside the checkout. (iv) File-borne credentials and network access.
+Every angle needs code merged to the default branch first, which has already
+passed CI and review. That is how this deployment's repositories merge; cw
+does not verify it. One limit: cw extracts only the skill directory and passes
+the worktree as `--worktree`, so a merged checker that loads code from there
+runs the ticket branch's copy, which need not be merged. The engine-change
+guard parks such a change only when it is in the skill directory or
+`guarded_paths` and in the ticket's diff against its base branch
+(`cw review engine allow` releases the park); nothing parks one outside both.
+A worker's quality gates already run repository code, the ticket branch's
+included, as the same user with no sandbox.
+
+The reasons:
+
+- The checker and the rest of its skill directory come from one commit of the
+  default branch, the trust root (ADR-0024), not from the ticket branch. cw
+  resolves `origin/<default_branch>`, else the local branch, and never fetches.
+  Both are local refs, writable by anything that can write the git directory.
+- cw has a single operator (a fact about this deployment that cw does not
+  enforce), so no second operator's repository can enable the check.
+- The engine opt-in, `review.engine` in `clients.yaml` (default null), is the
+  only operator step; it is not specific to the checker. The checker runs only
+  on a codex review lane of such a client. Anyone who can land on that
+  repository's default branch can then add or change it.
+- A default-off allowlist would turn off a check the operator wants on until it
+  was listed, and would add a `clients.yaml` field and a `cw doctor` check to
+  maintain.
+
+The decision is reversible. Reopen #3888 or file a successor if any of these
+becomes true: the engine's trust root changes (the checker stops running from
+default-branch git bytes), cw gains a second operator, a `completion_check`
+runs against a repository whose merges are not gated by CI and review, or an
+incident shows a checker writing outside its checkout.
 
 ### 12.14 Codex Engine Manifest `cw-engine.json` (#3216)
 
