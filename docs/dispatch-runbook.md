@@ -5012,8 +5012,10 @@ cw does every mechanical or ordering-critical step in Python:
   `gh pr view --json body,headRefOid`, the UI-evidence judgement, one
   `gh pr edit` that writes the adjudication, the operator override and the
   `cw review signoff render` result, then `cw review debt link-pr`. A
-  re-run over a body that already carries the sections makes no edit
-  (`signoff render` exits 3).
+  re-run over a body that already carries the sections and the review-monitor
+  exclude marker (#3940, see "review-monitor and non-Claude lanes" below)
+  makes no edit (`signoff render` exits 3). A reuse run on a body that lacks
+  the marker makes one edit that adds it.
   - *Debt re-file.* Any non-zero exit blocks `review_debt_unfiled`
     (`blocker.stage: "stage4_review_debt"`, retry-eligible) before the arm. The
     result's `pr_info` carries the PR and its armed state as read back; cw never
@@ -5034,7 +5036,10 @@ cw does every mechanical or ordering-critical step in Python:
     under cw's last `## ` section (above any sign-off block) with no heading of
     its own is not only ignored by the media check but also overwritten by the
     next adjudication write (by the next override write when that last section
-    is the override).
+    is the override). A PR shipped through the interactive "Ship anyway"
+    override (`auto-dev-finalize.md`) and later ejected from auto-merge by a bot
+    is not re-armed by review-monitor's auto-fix until evidence is attached to
+    its description: the re-arm carries `--require-ui-evidence` (#3940).
   - *Hold on an armed PR.* A hold skips the seam check and the arm and reads the
     PR's armed state instead. When the PR is already armed (a reuse run) cw does
     not disarm: the result keeps `pr.auto_merge: true`, adds friction
@@ -5080,12 +5085,12 @@ cw does every mechanical or ordering-critical step in Python:
     `orchestrator.yaml`. That switch is global, not per lane.
   - cw does not register codex FINALIZE PRs with review-monitor, and the codex
     turn is told not to. That automation can invoke another model provider,
-    push to the PR branch and arm auto-merge, and parity with claude-native is
-    not an opt-in. A per-client or per-lane opt-in is a separate operator
-    decision.
+    push to the PR branch and arm auto-merge.
   - review-monitor's own discovery (`review_monitor_lib/discovery.py::cmd_discover`
-    and `review-monitor.md` Step 0.6) can still enrol these PRs, and its auto-fix
-    can then act on them. This exposure is tracked in #3940.
+    and `review-monitor.md` Step 0.6) does not enrol these PRs either: cw leads
+    the PR body with the marker `<!-- cw-review-monitor: exclude -->` unless the
+    lane opts in with `review_monitor_opt_in`. See "review-monitor and
+    non-Claude lanes (#3940)" below.
   - cw adds `Closes #<n>` at PR creation for a numeric ticket id only. GitHub
     links and closes the issue only for a PR into the default branch, so a
     non-default-base row gets the line but no closure, and
@@ -5094,6 +5099,29 @@ cw does every mechanical or ordering-critical step in Python:
   - Two known differences, no code change: `s4_pr_created` is emitted at flow
     start, before a PR exists, and there is no explicit "store pipeline state"
     step (the sentinel's `pr` and the merge gate's live PR query stand in for it).
+
+**review-monitor and non-Claude lanes (#3940).**
+
+- *What is excluded.* A PR that a cw FINALIZE stage ran on a non-`claude-native` backend created or reused. Today only codex declares FINALIZE besides claude-native (opencode and local park `stage_unsupported`), so codex FINALIZE is the only writer; a drift test fails when a new FINALIZE backend appears. A lane that runs only IMPL or REVIEW on codex is not affected: claude-native ships, arms and registers those PRs, so they stay eligible. The signal is the backend, never the model string, and it is recorded on the PR when cw ships it, so a later config change does not rewrite it.
+- *The marker.* cw leads the PR body with the whole line `<!-- cw-review-monitor: exclude -->` (right after `Closes #<n>` when there is one). review-monitor's two automatic paths skip such a PR: `discover` (it lists the PR under `excluded`; a missing or non-string body goes under `unreadable` and is retried) and the Step 0.6 fast-path (its own `gh pr list --jq` filter). Plain `register` does not read the marker: an explicit `register` of a marked, undropped PR registers it, which is the per-PR opt-in.
+- *Reuse-run limit.* A reuse run adds the marker at its Step 4d PR-body write, so a reuse run that stops earlier leaves the PR unmarked: the approval fence, quality gates, default-branch probe or conflict, override turn, CI-hold release, mergeability check or debt re-file. Discovery and Step 0.6 can then enrol it, and a conflicting PR is exactly what Step 0.6 picks up. A reuse run whose body read fails also leaves it unmarked (friction `review_monitor_exclusion_unverified` when nothing else forces the write). The remedy is `drop`. Creation-path PRs are not affected: the marker is in the body `gh pr create` receives.
+- *Opting a lane in.* Set `review_monitor_opt_in: true` on the finalize executor. `backend` defaults to `claude-native`, which rejects the key, so set it explicitly:
+
+  ```yaml
+  clients:
+    my-client:
+      pipeline:
+        executors:
+          finalize:
+            backend: codex
+            review_monitor_opt_in: true
+  ```
+
+  The same block works under a lane's `pipeline.executors.finalize`. Resolution is lane stage config, then client stage config, then default, and a lane `finalize` block replaces the client's wholesale, opt-in included: repeat `review_monitor_opt_in: true` in the lane block, or the lane is excluded again. The key is valid only on FINALIZE, and only with a non-claude-native backend. An opted-in run never removes a marker already on a PR. A cw that predates the key rejects the config on load, so upgrade cw before setting it.
+- *Keeping a PR out, bringing one in.* To keep an existing PR out (a pre-upgrade PR, one already enrolled, or a reuse-run gap above), run `~/.claude/scripts/review_monitor.py drop <N> --repo <owner/repo>`. Hand-deleting the marker line is not a lasting control: the next codex FINALIZE reuse run stamps it again. To bring one PR in, run `register <N> ...` (add `--undrop` when it was dropped); a monitored PR is not re-judged by the marker. To bring a whole lane in, use the config opt-in. cw never evicts a monitored PR and never backfills markers. Drops made before this change are not remembered.
+- *A drop sticks.* `drop` records `reason: "dropped"` in the state file's `completed` map, for a never-monitored PR too (it prints `{"dropped": false, ...}`). Plain `register`, `discover`, `recover-reviews` and `consume-pending` then leave the PR alone: `register` prints `{"registered": false, "dropped": true, ...}`, exits 0 and writes nothing, and the pending file of a dropped PR is deleted. Only `register ... --undrop` clears it. `prep_pr_finalize.py verify` reports a dropped PR as a passing, non-required `monitor_dropped` check in place of `monitor-registered`, so `/prep-pr` Step 9 and finalize see no gap. State reads that feed a drop decision are strict: an unreadable state file exits 1 with `Error:` and nothing is enrolled or erased.
+- *Auto-fix and UI evidence.* review-monitor's auto-fix re-arm of an ejected PR now passes `--require-ui-evidence` to `prep_pr_finalize.py arm-automerge`. A PR that changes UI files (per `ui_paths_regex` in the PR worktree's `.claude/project-config.yaml`) with no screenshot or video in its description is refused before any `gh pr merge` call: exit 1, `ui_evidence_missing:`, or `ui_evidence_unreadable:` when the config, file list or description cannot be read. It is a hold: an agent never runs `gh pr merge` itself or edits the description to satisfy it. A human attaches evidence, then arms the PR.
+- *After upgrading cw.* Run `scripts/install-skills.sh` again. The new `.claude/scripts/utils/ui_evidence.py` is a new file beside the per-file script links, and an older installed `prep_pr_finalize.py` exits 2 on the new flag, so until then auto-fix re-arms nothing, bot-ejected PRs included.
 
 **Arm-refusal repairs (#3939).** Codex FINALIZE runs the two arm-time repairs that claude-native Step 4d runs, each at most once per run, through `_arm_repairing` in `src/cw/codex_finalize/_run.py`. A release-cut merge freeze (`changelog_merge_freeze:`) gets one `cw worktree changelog-sync --base <row base>`, on any base. A `pr_conflicting:` refusal on a non-default base gets `git fetch origin <base>`, then `cw worktree changelog-sync --base <base> --union-conflict`. A moved sync is pushed plainly, the approval fence re-runs at the new head, and the arm re-runs; friction `changelog_synced_after_release_cut` or `changelog_union_merged_after_sibling` is recorded. A clean freeze sync re-arms with no push and no token; a clean union sync keeps the block. A refused, conflicting or unavailable sync, a failed fetch, a failed push, or a second refusal of the same kind keeps the `automerge_not_armed` block and its hint; a failed push is local-only (`retry_eligible: false`). A pre-arm conflict merge spends the union repair for the run. A default-base `pr_conflicting:` is not repaired.
 
