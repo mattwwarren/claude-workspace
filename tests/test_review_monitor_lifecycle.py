@@ -121,6 +121,182 @@ def test_register_update_keeps_slack_fields_when_omitted(
     assert (pr.slack_channel, pr.slack_ts) == ("C1", "1.0")
 
 
+_REFUSAL = {
+    "registered": False,
+    "dropped": True,
+    "key": helpers.KEY,
+    "sha": "sha9",
+    "updated": False,
+}
+
+
+def _state_file() -> Path:
+    path: Path = helpers.get("state_path_for_repo")(helpers.REPO)
+    return path
+
+
+def _register(**kwargs: Any) -> Any:
+    return helpers.get("cmd_register")(
+        42, "author", helpers.REPO, "/canon/widgets", "sha9", **kwargs
+    )
+
+
+def test_drop_of_a_monitored_pr_records_reason_and_keeps_earlier_fields(
+    review_monitor_state_dir: Path,
+) -> None:
+    helpers.seed_prs(helpers.make_pr(nudge_count=2))
+
+    with freeze_time("2026-10-05T16:00:00+00:00"):
+        result = helpers.get("cmd_drop")(42, helpers.REPO)
+
+    assert result == {"dropped": True, "key": helpers.KEY}
+    state = helpers.get("load_state")(helpers.REPO)
+    assert state.monitored == {}
+    entry = state.completed[helpers.KEY]
+    assert entry["reason"] == helpers.get("DROPPED_REASON") == "dropped"
+    assert entry["completed_at"] == "2026-10-05T16:00:00+00:00"
+    assert (entry["role"], entry["nudge_count"]) == ("author", 2)
+    assert state.is_dropped(helpers.KEY)
+
+
+def test_drop_of_an_unmonitored_pr_still_sticks_and_merges_earlier_fields(
+    review_monitor_state_dir: Path,
+) -> None:
+    helpers.seed_prs(
+        helpers.make_pr(pr_number=1),
+        completed={helpers.KEY: {"reason": "merged", "note": "kept"}},
+    )
+
+    with freeze_time("2026-10-05T16:00:00+00:00"):
+        result = helpers.get("cmd_drop")(42, helpers.REPO)
+
+    assert result == {"dropped": False, "key": helpers.KEY}
+    entry = helpers.get("load_state")(helpers.REPO).completed[helpers.KEY]
+    assert entry == {
+        "reason": "dropped",
+        "note": "kept",
+        "repo": helpers.REPO,
+        "pr_number": 42,
+        "completed_at": "2026-10-05T16:00:00+00:00",
+    }
+    assert "acme/widgets#1" in helpers.get("load_state")(helpers.REPO).monitored
+
+
+def test_drop_with_no_state_file_creates_the_record(
+    review_monitor_state_dir: Path,
+) -> None:
+    helpers.get("cmd_drop")(42, helpers.REPO)
+
+    assert helpers.get("load_state")(helpers.REPO).is_dropped(helpers.KEY)
+
+
+def test_register_on_a_dropped_pr_refuses_and_leaves_state_bytes_unchanged(
+    review_monitor_state_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    helpers.seed_prs(helpers.make_pr())
+    helpers.get("cmd_drop")(42, helpers.REPO)
+    before = _state_file().read_bytes()
+
+    with caplog.at_level("WARNING"):
+        result = _register()
+
+    assert result == _REFUSAL
+    assert _state_file().read_bytes() == before
+    assert (
+        f"register: {helpers.KEY} was dropped; not registering it. This is not an "
+        "error: leave it dropped (only the operator undoes a drop, with --undrop)."
+    ) in caplog.text
+
+
+def test_register_undrop_clears_the_record_then_registers(
+    review_monitor_state_dir: Path,
+) -> None:
+    helpers.seed_prs(helpers.make_pr())
+    helpers.get("cmd_drop")(42, helpers.REPO)
+
+    result = _register(undrop=True)
+
+    assert result == {
+        "registered": True,
+        "key": helpers.KEY,
+        "sha": "sha9",
+        "updated": False,
+    }
+    state = helpers.get("load_state")(helpers.REPO)
+    assert helpers.KEY in state.monitored
+    assert helpers.KEY not in state.completed
+    assert not state.is_dropped(helpers.KEY)
+
+
+def test_register_undrop_on_a_non_dropped_pr_leaves_a_merged_record_alone(
+    review_monitor_state_dir: Path,
+) -> None:
+    helpers.seed_prs(
+        helpers.make_pr(pr_number=1), completed={helpers.KEY: {"reason": "merged"}}
+    )
+
+    result = _register(undrop=True)
+
+    assert result["registered"] is True
+    state = helpers.get("load_state")(helpers.REPO)
+    assert state.completed[helpers.KEY] == {"reason": "merged"}
+    assert helpers.KEY in state.monitored
+
+
+def test_register_success_result_has_no_dropped_key(
+    review_monitor_state_dir: Path,
+) -> None:
+    assert set(_register()) == {"registered", "key", "sha", "updated"}
+
+
+def test_register_makes_no_gh_call_so_a_marked_pr_registers(
+    review_monitor_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = helpers.FakeCommands().install(monkeypatch)
+
+    assert _register()["registered"] is True
+    assert fake.calls == []
+
+
+def test_a_monitored_entry_wins_over_a_stale_dropped_record(
+    review_monitor_state_dir: Path,
+) -> None:
+    helpers.seed_prs(helpers.make_pr(), completed={helpers.KEY: {"reason": "dropped"}})
+
+    state = helpers.get("load_state")(helpers.REPO)
+    result = _register()
+
+    assert not state.is_dropped(helpers.KEY)
+    assert result["registered"] is True
+    assert result["updated"] is True
+
+
+def test_forget_drop_ignores_a_non_dropped_entry(
+    review_monitor_state_dir: Path,
+) -> None:
+    state = helpers.get("MonitorState")(
+        monitored={}, completed={helpers.KEY: {"reason": "merged"}}
+    )
+
+    state.forget_drop(helpers.KEY)
+
+    assert state.completed == {helpers.KEY: {"reason": "merged"}}
+
+
+def test_older_state_file_without_a_reason_loads_unchanged(
+    review_monitor_state_dir: Path,
+) -> None:
+    _state_file().parent.mkdir(parents=True)
+    legacy = {"monitored": {}, "completed": {helpers.KEY: {"completed_at": "x"}}}
+    _state_file().write_text(json.dumps(legacy))
+
+    state = helpers.get("load_state")(helpers.REPO)
+
+    assert state.completed == legacy["completed"]
+    assert not state.is_dropped(helpers.KEY)
+    assert _register()["registered"] is True
+
+
 def test_ack_delta_unknown_pr_reports_error(review_monitor_state_dir: Path) -> None:
     assert helpers.get("cmd_ack_delta")(42, helpers.REPO, "sha9") == {
         "error": f"PR {helpers.KEY} not found in monitored"

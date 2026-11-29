@@ -164,7 +164,13 @@ _DISPATCH: list[tuple[list[str], object]] = [
     (["pending-channel-bumps"], []),
     (
         ["discover", "--repo", helpers.REPO, "--repo-path", "/r"],
-        {"registered": [], "skipped": []},
+        {
+            "registered": [],
+            "skipped": [],
+            "dropped": [],
+            "excluded": [],
+            "unreadable": [],
+        },
     ),
     (
         ["recover-reviews", "--repo", helpers.REPO, "--repo-path", "/r", "--days", "2"],
@@ -306,6 +312,83 @@ def test_status_all_with_nothing_monitored(
         "0 completed PR(s) in history.\n",
         "",
     )
+
+
+_REFUSAL_LINE = {
+    "registered": False,
+    "dropped": True,
+    "key": helpers.KEY,
+    "sha": "abc123",
+    "updated": False,
+}
+
+
+def test_register_on_a_dropped_pr_prints_the_refusal_and_exits_0(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    helpers.seed_prs(helpers.make_pr())
+    helpers.run_cli(monkeypatch, capsys, "drop", "42", "--repo", helpers.REPO)
+
+    code, out, err = helpers.run_cli(monkeypatch, capsys, *helpers.register_argv())
+
+    assert code == 0
+    assert out == json.dumps(_REFUSAL_LINE) + "\n"
+    assert "Error:" not in err
+    assert helpers.get("load_state")(helpers.REPO).monitored == {}
+
+
+def test_register_undrop_registers_a_dropped_pr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    helpers.run_cli(monkeypatch, capsys, "drop", "42", "--repo", helpers.REPO)
+
+    code, out, _err = helpers.run_cli(
+        monkeypatch, capsys, *helpers.register_argv(), "--undrop"
+    )
+
+    assert code == 0
+    assert json.loads(out) == {
+        "registered": True,
+        "key": helpers.KEY,
+        "sha": "abc123",
+        "updated": False,
+    }
+    assert helpers.stored_pr().last_seen_sha == "abc123"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["discover", "--repo", helpers.REPO, "--repo-path", "/r"],
+        ["recover-reviews", "--repo", helpers.REPO, "--repo-path", "/r"],
+        ["status", "--repo", helpers.REPO, "--json"],
+    ],
+    ids=["discover", "recover-reviews", "status-json"],
+)
+def test_unreadable_state_exits_1_with_an_error_line(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+) -> None:
+    helpers.get("state_path_for_repo")(helpers.REPO).mkdir(parents=True)
+
+    code, out, err = helpers.run_cli(monkeypatch, capsys, *argv)
+
+    assert (code, out) == (1, "")
+    assert err.startswith(f"Error: {argv[0]} {helpers.REPO} failed:")
+
+
+def test_status_table_still_degrades_on_unreadable_state(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    helpers.get("state_path_for_repo")(helpers.REPO).mkdir(parents=True)
+
+    code, out, _err = helpers.run_cli(
+        monkeypatch, capsys, "status", "--repo", helpers.REPO
+    )
+
+    assert code == 0
+    assert out.startswith("No PRs currently monitored.")
 
 
 def test_enqueue_action_malformed_payload_propagates_decode_error(

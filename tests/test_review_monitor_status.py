@@ -11,12 +11,12 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from tests import _review_monitor_helpers as helpers
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 
 def _status(**fields: Any) -> Any:
@@ -68,6 +68,39 @@ def test_status_json_is_the_full_state(
     out = capsys.readouterr().out
     assert json.loads(out) == helpers.get("load_state")(helpers.REPO).to_dict()
     assert out.startswith('{\n  "monitored"')
+
+
+def test_status_json_raises_on_unreadable_state(
+    review_monitor_state_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    helpers.get("state_path_for_repo")(helpers.REPO).mkdir(parents=True)
+
+    with pytest.raises(IsADirectoryError):
+        helpers.get("cmd_status")(helpers.REPO, as_json=True)
+
+    assert capsys.readouterr().out == ""
+
+
+def test_status_table_degrades_on_unreadable_state(
+    review_monitor_state_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    helpers.get("state_path_for_repo")(helpers.REPO).mkdir(parents=True)
+
+    helpers.get("cmd_status")(helpers.REPO)
+
+    assert capsys.readouterr().out.startswith("No PRs currently monitored.")
+
+
+def test_status_json_lists_a_dropped_pr_under_completed(
+    review_monitor_state_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    helpers.get("cmd_drop")(42, helpers.REPO)
+
+    helpers.get("cmd_status")(helpers.REPO, as_json=True)
+
+    state = json.loads(capsys.readouterr().out)
+    assert state["monitored"] == {}
+    assert state["completed"][helpers.KEY]["reason"] == "dropped"
 
 
 def test_status_all_merges_every_repo(review_monitor_state_dir: Path) -> None:

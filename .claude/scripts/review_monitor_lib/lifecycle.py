@@ -129,6 +129,7 @@ def cmd_register(
     thread_details: list[dict[str, Any]] | None = None,
     slack_channel: str | None = None,
     slack_ts: str | None = None,
+    undrop: bool = False,
 ) -> dict[str, Any]:
     """Register or update a PR for monitoring.
 
@@ -139,6 +140,12 @@ def cmd_register(
     *repo_path* is normalized to the canonical clone — a PR registered against
     an ephemeral agent worktree would break once that worktree is cleaned up.
 
+    A PR the operator dropped stays dropped: unless *undrop* is True, nothing
+    is written and the result is ``{"registered": False, "dropped": True,
+    "key": ..., "sha": ..., "updated": False}`` (not an error). *undrop*
+    clears the drop record, then registers as normal. This is the one seam
+    every registration passes through, so no caller can erase a drop.
+
     Returns ``{"registered": True, "key": ..., "sha": ..., "updated": bool}``
     once the state is saved; ``updated`` is True when the PR was already
     monitored (a re-anchor). A state read or write failure raises ``OSError``.
@@ -147,6 +154,22 @@ def cmd_register(
     repo_path = _canonical_repo_path(repo, repo_path)
     state = load_state(repo, strict=True)
     key = f"{repo}#{pr_number}"
+    if state.is_dropped(key):
+        if not undrop:
+            logger.warning(
+                "register: %s was dropped; not registering it. This is not an "
+                "error: leave it dropped (only the operator undoes a drop, "
+                "with --undrop).",
+                key,
+            )
+            return {
+                "registered": False,
+                "dropped": True,
+                "key": key,
+                "sha": sha,
+                "updated": False,
+            }
+        state.forget_drop(key)
     updated = key in state.monitored
 
     if updated:
@@ -225,17 +248,19 @@ def cmd_ack_delta(pr_number: int, repo: str, sha: str) -> dict[str, Any]:
 
 
 def cmd_drop(pr_number: int, repo: str) -> dict[str, Any]:
-    """Remove a PR from monitoring. No-op if not found.
+    """Stop monitoring a PR and keep it dropped.
+
+    Every drop sticks, including a drop of a PR that was never monitored: the
+    PR is recorded in ``completed`` with reason ``"dropped"`` and a plain
+    ``register`` will refuse it until ``register --undrop``.
 
     Returns ``{"dropped": bool, "key": ...}``; ``dropped`` is False (not an
-    error) when the PR was not monitored.
+    error) when the PR was not monitored, though the drop is still recorded.
     """
     state = load_state(repo, strict=True)
     key = f"{repo}#{pr_number}"
-    dropped = key in state.monitored
-    if dropped:
-        del state.monitored[key]
-        save_state(state, repo)
+    dropped = state.drop_pr(key, repo, pr_number)
+    save_state(state, repo)
     return {"dropped": dropped, "key": key}
 
 

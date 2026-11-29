@@ -9,6 +9,10 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# ``completed[key]["reason"]`` for a PR the operator dropped on purpose. A drop
+# is sticky: ``cmd_register`` refuses a dropped PR until ``--undrop`` clears it.
+DROPPED_REASON = "dropped"
+
 
 @dataclass
 class ThreadStatus:
@@ -357,6 +361,45 @@ class MonitorState:
         pr_dict["completed_at"] = datetime.now(UTC).isoformat()
         pr_dict["reason"] = reason
         self.completed[key] = pr_dict
+
+    def is_dropped(self, key: str) -> bool:
+        """Return True when *key* is not monitored and was deliberately dropped.
+
+        A monitored entry wins over a stale dropped record, and a completed
+        entry with any other reason (``merged``, ``approved``) is not a drop.
+        """
+        if key in self.monitored:
+            return False
+        entry = self.completed.get(key)
+        return isinstance(entry, dict) and entry.get("reason") == DROPPED_REASON
+
+    def drop_pr(self, key: str, repo: str, pr_number: int) -> bool:
+        """Record a sticky drop for *key*; return True when it was monitored.
+
+        A monitored PR moves to ``completed`` with ``reason == "dropped"``. A
+        PR that was never monitored gets its own entry (merged into any earlier
+        completed fields) so the drop still holds against re-enrolment.
+        """
+        was_monitored = key in self.monitored
+        if was_monitored:
+            self.complete_pr(key, DROPPED_REASON)
+            return True
+        entry = dict(self.completed.get(key) or {})
+        entry.update(
+            {
+                "repo": repo,
+                "pr_number": pr_number,
+                "completed_at": datetime.now(UTC).isoformat(),
+                "reason": DROPPED_REASON,
+            }
+        )
+        self.completed[key] = entry
+        return False
+
+    def forget_drop(self, key: str) -> None:
+        """Delete *key*'s completed entry, only when it is a dropped one."""
+        if self.is_dropped(key):
+            del self.completed[key]
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible dictionary."""
