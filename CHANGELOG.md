@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.115.0] - 2026-11-29
+
 ### Added
 
 - **review-monitor no longer enrols PRs a non-Claude FINALIZE lane ships, unless the lane opts in (#3940).** cw leads the PR body of a codex FINALIZE PR with the line `<!-- cw-review-monitor: exclude -->`, and `review_monitor.py discover` (new `excluded` and `unreadable` result keys) and the Step 0.6 fast-path skip a PR that carries it. Set `pipeline.executors.finalize.review_monitor_opt_in: true` (finalize executor, non-claude-native backend only, default `false`) on a client or lane to omit the marker. A codex FINALIZE reuse run stamps the marker on a PR that lacks it; plain `register` still registers a marked PR. `register --undrop` clears a drop record and registers the PR.
