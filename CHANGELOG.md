@@ -6,14 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.114.0] - 2026-11-27
+
 ### Added
 
+- **Opt-in preconditions for adopted scope-drift grants (#3917).** Pass `--expected-head` and `--expected-park` together to `cw dev-queue approve --scope-drift`. The guarded operation checks the live PR head, parked scope request, and committed blocking confirmation evidence before granting and requeueing. Read `scope_decision.park_token` from `cw dev-queue show --json`; it is absent if the park is not eligible. Existing unguarded operator grants and review approval gates are unchanged.
 - **Codex FINALIZE repairs two arm refusals itself (#3939).** Codex FINALIZE now runs the two arm-time repairs claude-native Step 4d already runs, once per run each: a release-cut merge freeze (`changelog_merge_freeze:`) gets one `cw worktree changelog-sync` on any base, and a `pr_conflicting:` refusal on a non-default base gets the CHANGELOG-union sync. A moved sync is pushed plainly, the fence re-runs and the arm re-runs, with friction `changelog_synced_after_release_cut` or `changelog_union_merged_after_sibling`. A clean freeze sync re-arms with no push; a clean union sync keeps the block. Any other outcome, a failed push or a second refusal of the same kind keeps the `automerge_not_armed` block and its hint; a failed push is local-only and not retry-eligible.
 - **Opt-in preconditions for adopted scope-drift grants (#3917).** Pass `--expected-head` and `--expected-park` together to `cw dev-queue approve --scope-drift`. The guarded operation checks the live PR head, parked scope request, and committed blocking confirmation evidence before granting and requeueing. Read `scope_decision.park_token` from `cw dev-queue show --json`; it is absent if the park is not eligible. Existing unguarded operator grants and review approval gates are unchanged.
 
 ### Changed
 
 - **`cw.models.enums` and `cw.dev_queue.requeue` are packages (#3739).** The two modules over the ~1000-line ceiling are split by concern into submodules, moved verbatim. The `__init__` modules re-export the public surface, so import paths such as `cw.models.enums.<name>` and `cw.dev_queue.requeue.<name>` are unchanged. No behavior change.
+
+### Fixed
+
+- **The CHANGELOG freeze check accepts a repair that restores a released section to its tagged text (#3540).** Rule 4 (`check_changelog_frozen.py --merge-into`, the CI step "Re-check CHANGELOG freeze against latest base", and the `changelog_merge_freeze` check in `arm-automerge`) flagged every merge that changed a released section of main, so a PR repairing a section that already differed from its release tag could neither pass the required check nor arm; the only exit was an admin merge that bypasses the check. A `changed` section is now accepted when the merged section text equals what the release's tag captured. A change away from the tag, a partial restoration, a removed or duplicated section and a section whose tag cannot be read still fail. `cw.changelog_rebuild.released_sections_changed` stays strict, because the repair recipes use it to prove they never touch a released section. This entry's own PR also restores `[1.113.0]`, where the #3917 entry had landed after the v1.113.0 tag.
 
 ## [1.113.0] - 2026-11-26
 
