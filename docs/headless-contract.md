@@ -1618,10 +1618,16 @@ The reasons:
   Both are local refs, writable by anything that can write the git directory.
 - cw has a single operator (a fact about this deployment that cw does not
   enforce), so no second operator's repository can enable the check.
-- The engine opt-in, `review.engine` in `clients.yaml` (default null), is the
-  only operator step; it is not specific to the checker. The checker runs only
-  on a codex review lane of such a client. Anyone who can land on that
-  repository's default branch can then add or change it.
+- The operator opts in to the engine, not to the checker. `review.engine` in
+  `clients.yaml` (default null) requires `review.convergence: clean` (default
+  `blocking`), and the checker runs only when that client's REVIEW stage is
+  also routed to the codex backend by `pipeline.executors.review.backend`, on
+  the lane or the client (default `claude-native`). If
+  `review.engine.requires_runtime_capabilities` lists any (default none), that
+  REVIEW executor must declare them too. None of these settings names the
+  checker. The opt-in covers the whole engine; it is not specific to the
+  checker. Anyone who can land on that repository's default branch can then add
+  or change the checker.
 - A default-off allowlist would turn off a check the operator wants on until it
   was listed, and would add a `clients.yaml` field and a `cw doctor` check to
   maintain.
