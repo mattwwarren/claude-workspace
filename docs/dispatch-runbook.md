@@ -5095,7 +5095,9 @@ cw does every mechanical or ordering-critical step in Python:
     links and closes the issue only for a PR into the default branch, so a
     non-default-base row gets the line but no closure, and
     `pr_is_merged_for_ticket` can still answer "not merged" for it.
-  - cw does not perform a Linear state transition today (#3938).
+  - cw does not move the state of the ticket it ships, on Linear or any other
+    tracker, by operator ruling (#3938). cw posts the PR link; moving the ticket
+    is left to the executing agent or the tracker's own integration.
   - Two known differences, no code change: `s4_pr_created` is emitted at flow
     start, before a PR exists, and there is no explicit "store pipeline state"
     step (the sentinel's `pr` and the merge gate's live PR query stand in for it).
