@@ -156,7 +156,8 @@ def _ui_regex(config_path: Path, yaml_module: ModuleType | None) -> re.Pattern[s
     return re.compile(DEFAULT_UI_PATHS)
 
 
-def _first_line(text: str, fallback: str) -> str:
+def first_line(text: str, fallback: str) -> str:
+    """The first line of *text* once stripped, or *fallback* when it is blank."""
     lines = text.strip().splitlines()
     return lines[0] if lines else fallback
 
@@ -173,7 +174,7 @@ def _gh_output(gh: Gh, argv: list[str], label: str) -> str:
         message = f"gh could not run: {err}"
         raise _UnreadableError(message) from err
     if done.returncode != 0:
-        first = _first_line(done.stderr, f"exit {done.returncode}")
+        first = first_line(done.stderr, f"exit {done.returncode}")
         message = f"{label} failed: {first}"
         raise _UnreadableError(message)
     return done.stdout

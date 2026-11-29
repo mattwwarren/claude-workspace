@@ -107,6 +107,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from utils import ui_evidence
 from utils.runtime_paths import review_monitor_script_path
+from utils.ui_evidence import first_line
 
 try:
     yaml: ModuleType | None = import_module("yaml")
@@ -1355,11 +1356,6 @@ def _bounded(cmd: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _first_line(text: str, fallback: str) -> str:
-    lines = text.strip().splitlines()
-    return lines[0] if lines else fallback
-
-
 def _read_base_ref(pr_number: int, repo_path: Path) -> tuple[str, str]:
     """``(baseRefName, "")`` or ``("", reason)`` from ``gh pr view``."""
     view = _bounded(
@@ -1367,7 +1363,7 @@ def _read_base_ref(pr_number: int, repo_path: Path) -> tuple[str, str]:
         cwd=repo_path,
     )
     if view.returncode != 0:
-        reason = _first_line(view.stderr, f"exited {view.returncode}")
+        reason = first_line(view.stderr, f"exited {view.returncode}")
         return "", f"gh pr view --json baseRefName failed: {reason}"
     try:
         data = json.loads(view.stdout)
@@ -1516,7 +1512,7 @@ def _fetch_and_run_freeze_script(
     try:
         fetch = _bounded(fetch_cmd, cwd=repo_path)
         if fetch.returncode != 0:
-            reason = _first_line(fetch.stderr, "no output")
+            reason = first_line(fetch.stderr, "no output")
             return MergeFreezeCheck(
                 "skipped",
                 f"git fetch origin {base} exited {fetch.returncode}: {reason}",
@@ -1543,12 +1539,12 @@ def _classify_freeze_result(
             "skipped", "freeze script exited 1 with unparseable output", base
         )
     if checked.returncode != 0:
-        reason = _first_line(checked.stderr, "no output")
+        reason = first_line(checked.stderr, "no output")
         return MergeFreezeCheck(
             "skipped", f"freeze script exited {checked.returncode}: {reason}", base
         )
     if checked.stderr.strip():
-        return MergeFreezeCheck("skipped", _first_line(checked.stderr, ""), base)
+        return MergeFreezeCheck("skipped", first_line(checked.stderr, ""), base)
     return MergeFreezeCheck("ok", "", base)
 
 
