@@ -557,6 +557,37 @@ def test_trust_boundary_paragraph_states_no_sandbox_and_the_residual_risk() -> N
     ) in section
 
 
+def test_trust_boundary_records_the_accepted_residual_risk() -> None:
+    section = _flat(_contract_section("### 12.13 Known Limitation", "### 12.14"))
+    for needle in (
+        "**Accepted residual risk (#3888).**",
+        "Operator decision, 2026-11-29",
+        "build no hardening (no per-client allowlist, no OS sandbox, no check of "
+        "`.cw/` after the run)",
+        "again after a checker that exits 0 within its timeout",
+        "the checker can mutate git-excluded `.cw/` state, which `engine_precheck` "
+        "does not see",
+        "it can write anything that user can write",
+        "limits environment variables only, not what it can read",
+        "A descendant that calls `setsid` survives the process-group kill",
+        "Every angle needs code merged to the default branch first, which has "
+        "already passed CI and review",
+        "cw does not verify it",
+        "runs the ticket branch's copy, which need not be merged",
+        "nothing parks one outside both",
+        "never fetches",
+        "cw has a single operator",
+        "it is not specific to the checker",
+        "Reopen #3888 or file a successor if any of these becomes true: the "
+        "engine's trust root changes (the checker stops running from "
+        "default-branch git bytes), cw gains a second operator, a "
+        "`completion_check` runs against a repository whose merges are not gated "
+        "by CI and review, or an incident shows a checker writing outside its "
+        "checkout.",
+    ):
+        assert needle in section, needle
+
+
 def test_manifest_section_documents_the_completion_check_key() -> None:
     section = _flat(_contract_section("### 12.14 Codex Engine Manifest", "\n## 13."))
     assert "**`completion_check` (#3885).**" in section
