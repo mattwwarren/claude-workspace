@@ -43,6 +43,10 @@ from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.stage_verification.finalize_changelog_repair import MergeabilityOutcome
 from cw.stage_verification.finalize_ci_evidence import CiContext
+from cw.stage_verification.finalize_result import (
+    REVIEW_MONITOR_EXCLUDE_MARKER,
+    with_review_monitor_exclusion,
+)
 from cw.ticket_snapshot import normalize_ticket_id, write_snapshot
 from cw.tracker import TRACKER_LINEAR
 from cw.tracker_io._prompt import REFRESH_TURN_MARKER
@@ -277,7 +281,9 @@ def _script_default_gh(gh: FakeGhCli, head: str) -> None:
         PR_URL,
         "--json",
         "body,headRefOid",
-        stdout=json.dumps({"body": BODY, "headRefOid": head}),
+        stdout=json.dumps(
+            {"body": with_review_monitor_exclusion(BODY), "headRefOid": head}
+        ),
     )
 
 
@@ -431,7 +437,9 @@ def test_create_path_creates_arms_through_the_script_and_ships(
         call.argv[-1],
     ]
     assert "--draft" not in call.argv
-    assert call.body_file == f"Closes #{TICKET}\n\n{BODY}"
+    assert call.body_file == (
+        f"Closes #{TICKET}\n\n{REVIEW_MONITOR_EXCLUDE_MARKER}\n\n{BODY}"
+    )
     assert [c[0] for c in h.arm.calls()] == ["check-automerge-allowed", "arm-automerge"]
     assert h.arm.calls()[1][1:] == [
         str(PR_NUMBER),

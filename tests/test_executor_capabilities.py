@@ -152,6 +152,26 @@ def test_opencode_does_not_declare_finalize() -> None:
     assert Stage.FINALIZE not in OPENCODE_CAPABILITIES.stages
 
 
+def test_only_claude_native_and_codex_declare_finalize() -> None:
+    """The review-monitor exclude marker has exactly one writer (#3940).
+
+    Only codex FINALIZE is a non-claude-native PR creator, so it alone writes
+    ``REVIEW_MONITOR_EXCLUDE_MARKER`` (``with_review_monitor_exclusion``). A new
+    backend that declares FINALIZE must decide whether its PRs carry the marker
+    (and update ``review_monitor_opt_in`` handling) before this set changes.
+    """
+    declaring = set()
+    for backend in _BACKENDS:
+        caps = declared_capabilities(backend)
+        assert caps is not None
+        if Stage.FINALIZE in caps.stages:
+            declaring.add(backend)
+    assert declaring == {CLAUDE_NATIVE_BACKEND, CODEX_BACKEND}, (
+        "a new FINALIZE backend must revisit the review-monitor exclude marker "
+        "(with_review_monitor_exclusion, #3940)"
+    )
+
+
 def test_local_declares_impl_only() -> None:
     assert LOCAL_CAPABILITIES.stages == frozenset({Stage.IMPL})
 

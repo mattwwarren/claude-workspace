@@ -10,6 +10,8 @@ Detector Guard, Step 4.0/4.0b (re-run immediately before the arm), the Step
 mergeability check, Step 4d (the review-debt re-file, the adjudication, override
 and sign-off sections of the PR body, the debt-ticket link and the UI-evidence
 gate), the arm via ``prep_pr_finalize.py`` and its verification,
+the review-monitor exclude marker in the PR body (``with_review_monitor_exclusion``,
+unless ``pipeline.executors.finalize.review_monitor_opt_in`` is true, #3940),
 the PR-link comment, the cw-stamped sentinel and the stage events.
 
 Submodules:

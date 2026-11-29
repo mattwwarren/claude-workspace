@@ -506,6 +506,44 @@ class TestBlockerReasonSweep:
             assert not (_block_reasons(module) & _UNREGISTERED_BY_DESIGN)
 
 
+class TestWithReviewMonitorExclusion:
+    """``with_review_monitor_exclusion`` leads a body with the marker (#3940)."""
+
+    marker = "<!-- cw-review-monitor: exclude -->"
+
+    def test_the_marker_literal_is_the_documented_line(self) -> None:
+        assert self.marker == result_module.REVIEW_MONITOR_EXCLUDE_MARKER
+
+    def test_it_prepends_the_marker_and_a_blank_line(self) -> None:
+        body = result_module.with_review_monitor_exclusion("## Summary\n\nDone.")
+        assert body == f"{self.marker}\n\n## Summary\n\nDone."
+
+    def test_it_is_idempotent(self) -> None:
+        once = result_module.with_review_monitor_exclusion("## Summary")
+        assert result_module.with_review_monitor_exclusion(once) == once
+
+    def test_a_whole_line_marker_anywhere_is_not_duplicated(self) -> None:
+        for variant in (self.marker, f"{self.marker}  ", f"{self.marker}\r"):
+            body = f"## Summary\n\n{variant}\n\nmore"
+            assert result_module.with_review_monitor_exclusion(body) == body
+
+    def test_a_marker_inside_a_line_does_not_count(self) -> None:
+        for body in (
+            f"quoted: {self.marker}",
+            f"> {self.marker}",
+            f"  {self.marker}",
+            f"{self.marker} trailing",
+        ):
+            out = result_module.with_review_monitor_exclusion(body)
+            assert out == f"{self.marker}\n\n{body}"
+
+    def test_closes_stays_first_when_both_are_applied(self) -> None:
+        body = result_module.with_closes_trailer(
+            result_module.with_review_monitor_exclusion("## Summary"), "42"
+        )
+        assert body == f"Closes #42\n\n{self.marker}\n\n## Summary"
+
+
 class TestWithClosesTrailer:
     """``with_closes_trailer`` leads a created PR body with ``Closes #<n>`` (#3544)."""
 

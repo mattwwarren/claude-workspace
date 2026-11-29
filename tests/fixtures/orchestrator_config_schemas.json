@@ -470,6 +470,11 @@
      },
      "title": "Runtime Capabilities",
      "type": "array"
+    },
+    "review_monitor_opt_in": {
+     "default": false,
+     "title": "Review Monitor Opt In",
+     "type": "boolean"
     }
    },
    "title": "StageExecutorConfig",
@@ -606,6 +611,11 @@
        },
        "title": "Runtime Capabilities",
        "type": "array"
+      },
+      "review_monitor_opt_in": {
+       "default": false,
+       "title": "Review Monitor Opt In",
+       "type": "boolean"
       }
      },
      "title": "StageExecutorConfig",
@@ -776,6 +786,11 @@
        },
        "title": "Runtime Capabilities",
        "type": "array"
+      },
+      "review_monitor_opt_in": {
+       "default": false,
+       "title": "Review Monitor Opt In",
+       "type": "boolean"
       }
      },
      "title": "StageExecutorConfig",
@@ -2831,6 +2846,11 @@
        },
        "title": "Runtime Capabilities",
        "type": "array"
+      },
+      "review_monitor_opt_in": {
+       "default": false,
+       "title": "Review Monitor Opt In",
+       "type": "boolean"
       }
      },
      "title": "StageExecutorConfig",
@@ -3955,6 +3975,11 @@
        },
        "title": "Runtime Capabilities",
        "type": "array"
+      },
+      "review_monitor_opt_in": {
+       "default": false,
+       "title": "Review Monitor Opt In",
+       "type": "boolean"
       }
      },
      "title": "StageExecutorConfig",

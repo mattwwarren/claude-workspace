@@ -2548,13 +2548,15 @@ def test_the_pr_monitor_cell_says_cw_does_not_register_codex_prs() -> None:
         "not an opt-in",
         "discovery.py::cmd_discover",
         "Step 0.6",
-        "can still enrol",
-        "#3940",
+        "review_monitor_opt_in",
+        "with_review_monitor_exclusion",
+        "do not enrol",
         "shipped_pr_signal.py::scan_shipped_red_prs",
         "recover-red-pr",
-        "separate operator decision",
     ):
         assert needle in cell.reason, needle
+    for stale in ("can still enrol", "#3940", "separate operator decision"):
+        assert stale not in cell.reason, stale
     assert "cw does this in Python" not in cell.reason
     assert "3544" not in cell.reason
 
