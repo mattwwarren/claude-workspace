@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **`cw.models.enums` and `cw.dev_queue.requeue` are packages (#3739).** The two modules over the ~1000-line ceiling are split by concern into submodules, moved verbatim. The `__init__` modules re-export the public surface, so import paths such as `cw.models.enums.<name>` and `cw.dev_queue.requeue.<name>` are unchanged. No behavior change.
+
 ## [1.114.0] - 2026-11-27
 
 ### Added
