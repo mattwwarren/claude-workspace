@@ -91,8 +91,17 @@ UI_EVIDENCE_ON_ARMED_PR: Final = "ui_evidence_missing_on_armed_pr"
 #: The PR title's maximum length (``/prep-pr``'s title rule).
 PR_TITLE_MAX_CHARS: Final = 72
 
+#: The whole-line PR-body marker that keeps review-monitor's automatic
+#: discovery off a non-Claude-lane PR (#3940). ``review_monitor_lib.discovery``
+#: and ``.claude/commands/review-monitor.md`` hold literal copies (the scripts
+#: must not import ``cw``); tests pin the three together.
+REVIEW_MONITOR_EXCLUDE_MARKER: Final = "<!-- cw-review-monitor: exclude -->"
+
 _SCHEMA_VERSION: Final = 4
 _NUMERIC_TICKET: Final = re.compile(r"[0-9]+")
+_MONITOR_EXCLUDE_LINE: Final = re.compile(
+    rf"^{re.escape(REVIEW_MONITOR_EXCLUDE_MARKER)}[ \t\r]*$", re.MULTILINE
+)
 _ZERO_REVIEW: Final[dict[str, int]] = {
     "must_fix_initial": 0,
     "should_fix": 0,
@@ -207,6 +216,20 @@ def with_closes_trailer(body: str, ticket_id: str) -> str:
     if existing.search(body):
         return body
     return f"Closes #{ticket_id}\n\n{body}"
+
+
+def with_review_monitor_exclusion(body: str) -> str:
+    """Lead the PR body with the review-monitor exclude marker (#3940).
+
+    The marker is a whole line (trailing blanks and CR allowed) that
+    ``review_monitor_lib.discovery`` and review-monitor Step 0.6 read to keep an
+    automatic enrolment off the PR. A body that already carries the whole line
+    is returned unchanged; otherwise the line is prepended with a blank line,
+    for the same reason :func:`with_closes_trailer` prepends.
+    """
+    if _MONITOR_EXCLUDE_LINE.search(body):
+        return body
+    return f"{REVIEW_MONITOR_EXCLUDE_MARKER}\n\n{body}"
 
 
 def _scope(facts: FinalizeFacts, tier: ScopeTier | None = None) -> dict[str, Any]:

@@ -52,7 +52,7 @@
     {"action": "_StoreAction", "choices": null, "default": null, "dest": "pr_number", "help": null, "nargs": null, "option_strings": [], "required": true, "type": "int"},
     {"action": "_StoreAction", "choices": null, "default": null, "dest": "repo", "help": null, "nargs": null, "option_strings": ["--repo"], "required": true, "type": null}
    ],
-   "help": "Stop monitoring a PR"
+   "help": "Stop monitoring a PR and keep it dropped (undo: register --undrop)"
   },
   "enqueue-action": {
    "arguments": [
@@ -144,7 +144,8 @@
     {"action": "_StoreAction", "choices": null, "default": null, "dest": "slack_channel", "help": "Slack channel ID for PR announcement thread", "nargs": null, "option_strings": ["--slack-channel"], "required": false, "type": null},
     {"action": "_StoreAction", "choices": null, "default": null, "dest": "slack_ts", "help": "Parent ts for PR announcement thread", "nargs": null, "option_strings": ["--slack-ts"], "required": false, "type": null},
     {"action": "_StoreAction", "choices": null, "default": null, "dest": "thread_details", "help": "JSON list of {id,file,line} objects", "nargs": null, "option_strings": ["--thread-details"], "required": false, "type": null},
-    {"action": "_StoreAction", "choices": null, "default": [], "dest": "threads", "help": null, "nargs": "*", "option_strings": ["--threads"], "required": false, "type": null}
+    {"action": "_StoreAction", "choices": null, "default": [], "dest": "threads", "help": null, "nargs": "*", "option_strings": ["--threads"], "required": false, "type": null},
+    {"action": "_StoreTrueAction", "choices": null, "default": false, "dest": "undrop", "help": "Clear this PR's drop record and register it; without it a dropped PR stays dropped and nothing is registered", "nargs": 0, "option_strings": ["--undrop"], "required": false, "type": null}
    ],
    "help": "Start monitoring a PR"
   },

@@ -16,6 +16,7 @@ import pytest
 
 from cw.review_adjudication import REVIEW_ADJUDICATION_HEADING, Adjudication
 from cw.stage_verification.finalize_pr import apply_body_section
+from cw.stage_verification.finalize_result import with_review_monitor_exclusion
 from cw.stage_verification.finalize_review_artifacts import adjudication_section
 from tests._review_debt_helpers import write_deferred_findings
 from tests._shared.outbox_builders import entries_for
@@ -227,7 +228,7 @@ def test_a_rerun_over_a_complete_body_makes_no_edit(
 ) -> None:
     h = harness()
     _reuse(h)
-    _view_body(h, _artifact_view(h))
+    _view_body(h, with_review_monitor_exclusion(_artifact_view(h)))
     result = h.run()
     assert result.status == "shipped"
     assert _edits(h) == []

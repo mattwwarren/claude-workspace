@@ -60,8 +60,19 @@ def _add_lifecycle_subparsers(
         "--slack-channel", help="Slack channel ID for PR announcement thread"
     )
     p_reg.add_argument("--slack-ts", help="Parent ts for PR announcement thread")
+    p_reg.add_argument(
+        "--undrop",
+        action="store_true",
+        help=(
+            "Clear this PR's drop record and register it; without it a dropped"
+            " PR stays dropped and nothing is registered"
+        ),
+    )
 
-    p_drop = subparsers.add_parser("drop", help="Stop monitoring a PR")
+    p_drop = subparsers.add_parser(
+        "drop",
+        help="Stop monitoring a PR and keep it dropped (undo: register --undrop)",
+    )
     p_drop.add_argument("pr_number", type=int)
     p_drop.add_argument("--repo", required=True)
 
@@ -290,13 +301,24 @@ def _dispatch_pr_state_mutation(args: argparse.Namespace) -> None:
 
 
 def _dispatch_discovery(args: argparse.Namespace) -> None:
-    """Dispatch the repo-wide PR discovery commands (discover / recover-reviews)."""
-    if args.command == "discover":
-        result = cmd_discover(repo=args.repo, days=args.days, repo_path=args.repo_path)
-    else:
-        result = cmd_recover_reviews(
-            repo=args.repo, days=args.days, repo_path=args.repo_path
-        )
+    """Dispatch the repo-wide PR discovery commands (discover / recover-reviews).
+
+    Both read state strictly, so an unreadable state file (``OSError``) becomes
+    an ``Error:`` line on stderr and exit 1 rather than a traceback or a
+    discovery that enrols a dropped PR.
+    """
+    try:
+        if args.command == "discover":
+            result = cmd_discover(
+                repo=args.repo, days=args.days, repo_path=args.repo_path
+            )
+        else:
+            result = cmd_recover_reviews(
+                repo=args.repo, days=args.days, repo_path=args.repo_path
+            )
+    except OSError as exc:
+        print(f"Error: {args.command} {args.repo} failed: {exc}", file=sys.stderr)
+        sys.exit(1)
     print(json.dumps(result, indent=2))
 
 
@@ -336,6 +358,7 @@ def _dispatch_mutation(args: argparse.Namespace) -> None:
                 ),
                 slack_channel=args.slack_channel,
                 slack_ts=args.slack_ts,
+                undrop=args.undrop,
             ),
         )
     elif args.command == "drop":
@@ -441,7 +464,11 @@ def _dispatch_status_command(args: argparse.Namespace) -> None:
             file=sys.stderr,
         )
         sys.exit(1)
-    cmd_status(repo=repo, as_json=args.as_json)
+    try:
+        cmd_status(repo=repo, as_json=args.as_json)
+    except OSError as exc:
+        print(f"Error: status {repo} failed: {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
 def main() -> None:

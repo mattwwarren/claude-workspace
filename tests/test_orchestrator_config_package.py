@@ -21,6 +21,8 @@ this file pins the things that suite cannot see:
    ``LaneConfig`` validation and serialization schemas (its ``pipeline``), and
    the ``ClientConfig`` validation entry (which embeds both, and the
    ``ReviewEngineConfig`` docstring with ``requires_runtime_capabilities``).
+   #3940 re-captured the same five entries for the ``review_monitor_opt_in``
+   field on ``StageExecutorConfig``.
 2. The import surface is frozen. ``EXPECTED_EXPORTS`` is hard-coded, not
    re-derived from the package, so a dropped re-export fails loudly, and every
    ``cw.models`` re-export is the same object as the package's.

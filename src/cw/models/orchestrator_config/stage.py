@@ -7,7 +7,14 @@ name) and ``cw.models.enums``.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
 from cw.models.enums import (
     DEFAULT_FIX_SANDBOX_MODE,
@@ -76,6 +83,12 @@ class StageExecutorConfig(BaseModel):
     # before claim. Resolved like `model`: a lane's stage config replaces the
     # client's wholesale, so a lane without this key declares none.
     runtime_capabilities: list[str] = Field(default_factory=list)
+    # FINALIZE-only (#3940): opt a lane's PRs in to review-monitor. By default
+    # cw leads a non-claude-native FINALIZE PR body with the review-monitor
+    # exclude marker, so discovery and the Step 0.6 listing skip it; true
+    # leaves the marker off. Resolved like `model`: a lane's finalize block
+    # replaces the client's wholesale, opt-in included.
+    review_monitor_opt_in: StrictBool = False
 
     @field_validator("runtime_capabilities")
     @classmethod
@@ -108,6 +121,19 @@ class StageExecutorConfig(BaseModel):
             msg = (
                 "reasoning_effort is only honored by the codex backend "
                 f"(got backend={self.backend!r})"
+            )
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _review_monitor_opt_in_not_claude_native(self) -> StageExecutorConfig:
+        # A claude-native FINALIZE PR is never excluded, so there is nothing
+        # to opt in to; loud rather than silently ignored.
+        if self.review_monitor_opt_in and self.backend == CLAUDE_NATIVE_BACKEND:
+            msg = (
+                "review_monitor_opt_in only applies to a non-claude-native "
+                f"finalize executor (got backend={self.backend!r}): "
+                "claude-native PRs are always eligible for review-monitor"
             )
             raise ValueError(msg)
         return self
@@ -178,6 +204,19 @@ class StagePipelineConfig(BaseModel):
             if stage is not Stage.REVIEW and executor.runtime_capabilities:
                 msg = (
                     "runtime_capabilities is only honored on the review stage "
+                    f"(got stage={stage.value!r})"
+                )
+                raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _review_monitor_opt_in_finalize_only(self) -> StagePipelineConfig:
+        # Only the FINALIZE PR-body writer reads review_monitor_opt_in, so a
+        # True on any other stage would look set while changing nothing.
+        for stage, executor in self.executors.items():
+            if stage is not Stage.FINALIZE and executor.review_monitor_opt_in:
+                msg = (
+                    "review_monitor_opt_in is only honored on the finalize stage "
                     f"(got stage={stage.value!r})"
                 )
                 raise ValueError(msg)

@@ -6,9 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **review-monitor no longer enrols PRs a non-Claude FINALIZE lane ships, unless the lane opts in (#3940).** cw leads the PR body of a codex FINALIZE PR with the line `<!-- cw-review-monitor: exclude -->`, and `review_monitor.py discover` (new `excluded` and `unreadable` result keys) and the Step 0.6 fast-path skip a PR that carries it. Set `pipeline.executors.finalize.review_monitor_opt_in: true` (finalize executor, non-claude-native backend only, default `false`) on a client or lane to omit the marker. A codex FINALIZE reuse run stamps the marker on a PR that lacks it; plain `register` still registers a marked PR. `register --undrop` clears a drop record and registers the PR.
+
 ### Changed
 
 - **`cw.models.enums` and `cw.dev_queue.requeue` are packages (#3739).** The two modules over the ~1000-line ceiling are split by concern into submodules, moved verbatim. The `__init__` modules re-export the public surface, so import paths such as `cw.models.enums.<name>` and `cw.dev_queue.requeue.<name>` are unchanged. No behavior change.
+
+### Fixed
+
+- **A review-monitor `drop` now sticks (#3940).** `drop` records `reason: "dropped"` in the state file's `completed` map, for a never-monitored PR too, and plain `register`, `discover`, `recover-reviews` and `consume-pending` leave a dropped PR alone. A plain `register` of a dropped PR prints `{"registered": false, "dropped": true, ...}` and exits 0; only `register --undrop` brings it back. `prep_pr_finalize.py verify` reports a dropped PR as a passing, non-required `monitor_dropped` check rather than a missing registration. State reads that feed a drop decision are strict, so an unreadable state file exits 1 instead of enrolling or erasing a PR.
+- **review-monitor auto-fix never arms a PR whose UI changes lack evidence (#3940).** The re-arm in review-monitor Step 4b now passes `--require-ui-evidence` to `prep_pr_finalize.py arm-automerge`, which refuses (exit 1, `ui_evidence_missing:` or `ui_evidence_unreadable:`, no `gh pr merge` call) a PR that changes UI files and has no screenshot or video in its description. Changed files are listed with the pull-request files API, so non-ASCII names match and PRs past 300 files are readable; a list that reaches the API's 3000-file cap is refused. Run `scripts/install-skills.sh` after upgrading: an older installed script rejects the flag and the re-arm does nothing.
+- **The `review-monitor drop` argument-routing row names the required `--repo` (#3940).** It documented `drop <N>` alone, which the script rejects.
 
 ## [1.114.0] - 2026-11-27
 

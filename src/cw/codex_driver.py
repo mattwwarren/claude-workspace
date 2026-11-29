@@ -236,4 +236,5 @@ def run_codex_finalize_stage(
         model=executor_config.model,
         reasoning_effort=executor_config.reasoning_effort,
         usage=usage,
+        review_monitor_opt_in=executor_config.review_monitor_opt_in,
     )

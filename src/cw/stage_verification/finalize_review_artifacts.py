@@ -54,6 +54,7 @@ from cw.stage_verification.finalize_result import (
     REVIEW_DEBT_UNFILED,
     STAGE4_REVIEW_DEBT,
     FinalizeBlock,
+    with_review_monitor_exclusion,
 )
 from cw.stage_verification.finalize_ui_evidence import (
     check_ui_evidence,
@@ -92,6 +93,7 @@ _BODY_COMPOSED: Final = "pr-body.composed.md"
 _BODY_FINAL: Final = "pr-body.final.md"
 _SIGNOFF_WRITE_FAILED: Final = "review_signoff_write_failed"
 _LINK_FAILED: Final = "review_debt_link: cli_failed"
+_MONITOR_EXCLUSION_UNVERIFIED: Final = "review_monitor_exclusion_unverified"
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,9 @@ class PrTarget:
     fork_point: str
     head_sha: str
     override_section: str | None
+    # A reuse run of a lane that did not opt in to review-monitor adds the
+    # exclude marker to a body that lacks it (#3940).
+    stamp_monitor_exclusion: bool = False
 
 
 @dataclass(frozen=True)
@@ -367,7 +372,11 @@ def write_pr_body(
     """One PR-body write: adjudication, override, then the sign-off.
 
     *current* is the body as read (``None`` for a failed read) and *section*
-    the adjudication text to write (``""`` keeps whatever the body has). A
+    the adjudication text to write (``""`` keeps whatever the body has). When
+    the target asks for it, the review-monitor exclude marker is stamped onto
+    the body first, so it counts as a section change: a failed write blocks
+    (an unread body adds the ``review_monitor_exclusion_unverified`` friction
+    instead). A
     failed write blocks when an adjudication or override section was meant to
     land; one that carried only the sign-off is friction.
     """
@@ -380,8 +389,20 @@ def write_pr_body(
         block = _unread_block(target, section)
         if block is not None:
             return ArtifactsOutcome(block=block)
-        return ArtifactsOutcome(friction=(friction_line("skipped_pr_head_unreadable"),))
+        unread = [friction_line("skipped_pr_head_unreadable")]
+        if target.stamp_monitor_exclusion:
+            unread.append(_MONITOR_EXCLUSION_UNVERIFIED)
+        return ArtifactsOutcome(friction=tuple(unread))
     composed = current
+    if target.stamp_monitor_exclusion:
+        composed = with_review_monitor_exclusion(composed)
+        if composed != current:
+            _log.info(
+                "finalize artifacts: adding the review-monitor exclude marker "
+                "ticket=%s pr=%s",
+                target.ticket_id,
+                target.pr_number,
+            )
     if section:
         composed = apply_body_section(
             composed, section, heading=REVIEW_ADJUDICATION_HEADING

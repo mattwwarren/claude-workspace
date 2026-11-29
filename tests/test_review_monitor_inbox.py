@@ -93,6 +93,33 @@ def test_consume_pending_registers_and_removes_valid_drops(
     assert (pr.slack_channel, pr.slack_ts) == ("C0123", "1700000000.1")
 
 
+def test_consume_pending_purges_a_dropped_prs_file_without_registering(
+    review_monitor_state_dir: Path,
+) -> None:
+    helpers.get("cmd_drop")(42, helpers.REPO)
+    drop = _drop("a.json", _payload())
+
+    summary = helpers.get("cmd_consume_pending")()
+
+    assert summary == {"consumed": [], "skipped": [], "purged": ["a.json"]}
+    assert not drop.exists()
+    state = helpers.get("load_state")(helpers.REPO)
+    assert state.monitored == {}
+    assert state.is_dropped(helpers.KEY)
+
+
+def test_consume_pending_keeps_the_file_when_state_is_unreadable(
+    review_monitor_state_dir: Path,
+) -> None:
+    helpers.get("state_path_for_repo")(helpers.REPO).mkdir(parents=True)
+    drop = _drop("a.json", _payload())
+
+    with pytest.raises(IsADirectoryError):
+        helpers.get("cmd_consume_pending")()
+
+    assert drop.exists()
+
+
 @pytest.mark.parametrize(
     ("content", "stale", "bucket"),
     [

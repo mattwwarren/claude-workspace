@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+_ARTIFACTS_LOGGER = "cw.stage_verification.finalize_review_artifacts"
 _PR = 7
 _URL = f"https://github.com/o/r/pull/{_PR}"
 _TICKET = "42"
@@ -595,6 +596,94 @@ class TestWritePrBody:
         assert out.block is None
         assert out.friction == ("friction: review_signoff: skipped_cli_failed",)
         assert rig.edits() == []
+
+
+_MARKER = "<!-- cw-review-monitor: exclude -->"
+
+
+class TestMonitorExclusionStamp:
+    """A reuse run stamps the review-monitor exclude marker (#3940)."""
+
+    def test_the_flag_stamps_the_marker_in_one_edit(self, rig: Rig) -> None:
+        rig.with_target(stamp_monitor_exclusion=True)
+        out = write_pr_body(rig.target, current=_BODY, pr_head=_HEAD, section="")
+        assert out.block is None
+        (edit,) = rig.edits()
+        assert edit == f"{_MARKER}\n\n{_BODY}"
+
+    def test_the_marker_lands_with_the_sections_in_one_edit(self, rig: Rig) -> None:
+        rig.with_target(stamp_monitor_exclusion=True)
+        section = _render_adjudication(_defer())
+        write_pr_body(rig.target, current=_BODY, pr_head=_HEAD, section=section)
+        (edit,) = rig.edits()
+        assert edit.startswith(_MARKER)
+        assert REVIEW_ADJUDICATION_HEADING in edit
+
+    def test_an_already_marked_body_makes_no_edit(self, rig: Rig) -> None:
+        rig.with_target(stamp_monitor_exclusion=True)
+        out = write_pr_body(
+            rig.target, current=f"{_MARKER}\n\n{_BODY}", pr_head=_HEAD, section=""
+        )
+        assert out.block is None
+        assert rig.edits() == []
+
+    def test_the_stamp_logs_at_info(
+        self, rig: Rig, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        rig.with_target(stamp_monitor_exclusion=True)
+        with caplog.at_level("INFO", logger=_ARTIFACTS_LOGGER):
+            write_pr_body(rig.target, current=_BODY, pr_head=_HEAD, section="")
+        stamped = [r for r in caplog.records if "exclude marker" in r.getMessage()]
+        assert [r.levelname for r in stamped] == ["INFO"]
+        assert f"ticket={_TICKET}" in stamped[0].getMessage()
+        assert f"pr={_PR}" in stamped[0].getMessage()
+
+    def test_a_failed_stamp_edit_blocks(self, rig: Rig) -> None:
+        rig.with_target(stamp_monitor_exclusion=True)
+        rig.gh.reply("pr", "edit", returncode=1, stderr="boom")
+        out = write_pr_body(rig.target, current=_BODY, pr_head=_HEAD, section="")
+        assert out.block is not None
+        assert out.block.reason == "operator_unavailable"
+        assert out.block.retry_eligible is True
+
+    def test_an_unread_body_ships_with_the_unverified_friction(self, rig: Rig) -> None:
+        rig.with_target(stamp_monitor_exclusion=True)
+        out = write_pr_body(rig.target, current=None, pr_head="", section="")
+        assert out.block is None
+        assert out.friction == (
+            "friction: review_signoff: skipped_pr_head_unreadable",
+            "review_monitor_exclusion_unverified",
+        )
+        assert rig.edits() == []
+
+    def test_an_unread_body_with_a_section_still_blocks(self, rig: Rig) -> None:
+        rig.with_target(stamp_monitor_exclusion=True)
+        out = write_pr_body(
+            rig.target,
+            current=None,
+            pr_head="",
+            section=_render_adjudication(_defer()),
+        )
+        assert out.block is not None
+
+    def test_the_flag_off_changes_nothing(self, rig: Rig) -> None:
+        out = write_pr_body(rig.target, current=_BODY, pr_head=_HEAD, section="")
+        assert out.block is None
+        assert rig.edits() == []
+        unread = write_pr_body(rig.target, current=None, pr_head="", section="")
+        assert unread.friction == (
+            "friction: review_signoff: skipped_pr_head_unreadable",
+        )
+
+    def test_the_default_target_does_not_stamp(self, rig: Rig) -> None:
+        assert rig.target.stamp_monitor_exclusion is False
+
+    def test_the_run_stamps_through_run_review_artifacts(self, rig: Rig) -> None:
+        rig.with_target(stamp_monitor_exclusion=True)
+        out = rig.run()
+        assert out.block is None
+        (edit,) = rig.edits()
+        assert edit.startswith(_MARKER)
 
 
 class TestRenderSignoff:

@@ -23,6 +23,7 @@ import pytest
 
 from cw.merge_probe import PROBE_TIMEOUT_SECONDS
 from cw.review_convergence._merge_tolerance import TIP_CHECK_BUDGET_SECONDS
+from tests import _review_monitor_helpers as rm_helpers
 from tests._shared.git_repos import _clean_git_env
 from tests._shared.guard_fences import substitute_fence_placeholders
 from tests._shared.workflow_text import _appendix, _cmd
@@ -77,6 +78,43 @@ def _merge_tree_spawner_files() -> set[str]:
 
 def _read(relpath: str) -> str:
     return (_ROOT / relpath).read_text(encoding="utf-8")
+
+
+#: The exclude marker line, as ``review-monitor.md`` Step 0.6 spells it.
+_MARKER = "<!-- cw-review-monitor: exclude -->"
+_MISSING = object()
+
+#: (label, PR body, ``discovery._body_bucket`` verdict). ``None`` means eligible,
+#: so the Step 0.6 jq keeps the PR; ``excluded`` and ``unreadable`` drop it.
+#: ``_MISSING`` is a PR object with no ``body`` key at all (jq reads null).
+_BODY_CASES: list[tuple[str, object, str | None]] = [
+    ("marked", f"intro\n{_MARKER}\nrest", "excluded"),
+    ("marked-only", _MARKER, "excluded"),
+    ("crlf-marked", f"intro\r\n{_MARKER}\r\nrest", "excluded"),
+    ("trailing-blanks", f"intro\n{_MARKER} \t \nrest", "excluded"),
+    ("mid-line", f"see {_MARKER} for details", None),
+    ("leading-blanks", f"intro\n  {_MARKER}\nrest", None),
+    ("empty", "", None),
+    ("plain", "just a body\n\nwith lines", None),
+    ("null", None, "unreadable"),
+    ("missing", _MISSING, "unreadable"),
+]
+
+
+def _jq_selected(prs: list[dict[str, object]]) -> list[int]:
+    """Run the Step 0.6 ``--jq`` program over *prs*; return the selected numbers."""
+    step = _between(_cmd("review-monitor.md"), "### Step 0.6", "### Step 1")
+    fence = _between(step, "gh pr list --repo <entry.repo> --author @me", "```")
+    program = fence.split("--jq '", 1)[1].rsplit("'", 1)[0]
+    out = subprocess.run(
+        ["jq", "-c", program],
+        input=json.dumps(prs),
+        capture_output=True,
+        text=True,
+        check=True,
+        env=_clean_git_env(),
+    )
+    return [json.loads(line)["number"] for line in out.stdout.splitlines()]
 
 
 def _between(content: str, start: str, end: str) -> str:
@@ -785,6 +823,7 @@ class TestReviewMonitor:
                 "mergeStateStatus": "DIRTY",
                 "updatedAt": "2026-11-23T10:00:00Z",
                 "baseRefName": "epic/3778",
+                "body": "",
             },
             {
                 "number": 2,
@@ -793,6 +832,7 @@ class TestReviewMonitor:
                 "mergeStateStatus": "DIRTY",
                 "updatedAt": "2026-11-23T10:00:00Z",
                 "baseRefName": "main",
+                "body": "",
             },
         ]
         out = subprocess.run(
@@ -805,6 +845,37 @@ class TestReviewMonitor:
         )
         selected = [json.loads(line)["number"] for line in out.stdout.splitlines()]
         assert selected == [1]
+
+    @requires_jq
+    @pytest.mark.parametrize(("label", "body", "bucket"), _BODY_CASES)
+    def test_orphan_fast_path_jq_applies_the_exclude_marker(
+        self, label: str, body: object, bucket: str | None
+    ) -> None:
+        """The two ``body`` selects keep exactly the PRs ``_body_bucket`` calls None."""
+        pr: dict[str, object] = {
+            "number": 7,
+            "headRefName": "auto-dev/x",
+            "mergeable": "CONFLICTING",
+            "mergeStateStatus": "DIRTY",
+            "updatedAt": "2026-11-29T10:00:00Z",
+            "baseRefName": "main",
+        }
+        if body is not _MISSING:
+            pr["body"] = body
+        assert _jq_selected([pr]) == ([7] if bucket is None else []), label
+
+    @pytest.mark.parametrize(("label", "body", "bucket"), _BODY_CASES)
+    def test_body_cases_match_the_python_body_bucket(
+        self, label: str, body: object, bucket: str | None
+    ) -> None:
+        """Parity: the jq cases above are the Python discovery filter's own verdicts.
+
+        Loads ``discovery._body_bucket`` through the review-monitor helpers, so
+        it fails until the discovery change lands.
+        """
+        body_bucket = rm_helpers.get("_body_bucket")
+        actual = None if body is _MISSING else body
+        assert body_bucket(actual) == bucket, label
 
 
 class TestAdr:

@@ -14,12 +14,14 @@ returns the claimed row to PENDING. The ordered flow:
 4. Create path: the merge gate, the quality gates, the default-branch probe,
    the ahead-push, the one read-only turn, ``gh pr create`` (its body already
    carries the adjudication copied from the deferred-findings artifact and the
-   override, and leads with ``Closes #<n>`` for a GitHub-numeric ticket id) and
+   override, leads with ``Closes #<n>`` for a GitHub-numeric ticket id and, unless
+   the lane opted in, carries the review-monitor exclude marker, #3940) and
    the bind. Reuse path: the quality gates and, only when
    overridden, the turn that writes the override section.
 5. Mergeability, then Step 4d (``run_review_artifacts``: the review-debt
    re-file, the UI-evidence gate and the one PR-body write of adjudication,
-   override and sign-off, then the debt-ticket link), the fence again
+   override and sign-off, then the debt-ticket link; a reuse run also stamps
+   the review-monitor exclude marker unless the lane opted in, #3940), the fence again
    (immediately before the arm), the seam check, the arm and the verification.
    A recognised arm refusal is repaired at most once per kind; a pushed repair
    is re-fenced before the re-arm (#3939).
@@ -154,6 +156,7 @@ from cw.stage_verification.finalize_result import (
     finalize_shipped,
     parse_finalize_turn,
     with_closes_trailer,
+    with_review_monitor_exclusion,
 )
 from cw.stage_verification.finalize_review_artifacts import (
     PrTarget,
@@ -226,6 +229,9 @@ class _Run:
     model: str | None
     reasoning_effort: str | None
     usage: UsageAccumulator = NO_USAGE
+    # The resolved FINALIZE opt-in (#3940): true keeps the review-monitor
+    # exclude marker off the PR body.
+    review_monitor_opt_in: bool = False
 
     # Both codex executors carry this; their _Run classes differ only in harness.
     @property
@@ -374,12 +380,16 @@ def _document(
     return parse_finalize_turn(turn.output_file_content)
 
 
-def _pr_body(doc: FinalizeTurnDocument, state: _State, worktree: Path) -> str:
+def _pr_body(
+    doc: FinalizeTurnDocument, state: _State, worktree: Path, *, monitor_opt_in: bool
+) -> str:
     """The create-time body: the description, the copied adjudication, the override.
 
     cw copies the adjudication from the artifact (the model does not write it),
     so every exit after the create, a CI-deferred park included, keeps it.
-    Step 4d replaces both sections in place on the PR.
+    Step 4d replaces both sections in place on the PR. Unless the lane opted
+    in, the review-monitor exclude marker leads the body (after ``Closes``), so
+    it is atomic with ``gh pr create`` (#3940).
     """
     body = doc.pr_body.rstrip()
     section = adjudication_section(worktree / DEFERRED_FINDINGS_RELATIVE_PATH)
@@ -387,6 +397,8 @@ def _pr_body(doc: FinalizeTurnDocument, state: _State, worktree: Path) -> str:
         body = apply_body_section(body, section, heading=REVIEW_ADJUDICATION_HEADING)
     if state.override_section is not None:
         body = apply_override_section(body, state.override_section)
+    if not monitor_opt_in:
+        body = with_review_monitor_exclusion(body)
     body = with_closes_trailer(body, state.facts.ticket_id)
     return body.rstrip() + "\n"
 
@@ -574,7 +586,7 @@ def _held_arm_state(run: _Run, state: _State, bound: BoundPr) -> bool | Finalize
 
 
 def _review_artifacts(
-    run: _Run, state: _State, bound: BoundPr, scratch: Path
+    run: _Run, state: _State, bound: BoundPr, scratch: Path, *, created: bool
 ) -> tuple[FinalizeBlock | None, bool]:
     """Step 4d: ``(block, hold the arm)``; its friction is recorded."""
     published = run_review_artifacts(
@@ -592,6 +604,9 @@ def _review_artifacts(
             # Read after _mergeable, which may have moved the head.
             head_sha=state.head,
             override_section=state.override_section,
+            # A create run's body already carries the marker; a reuse run adds
+            # it unless the lane opted in (#3940).
+            stamp_monitor_exclusion=not created and not run.review_monitor_opt_in,
         )
     )
     state.friction.extend(published.friction)
@@ -605,7 +620,7 @@ def _arm_and_ship(
     block = _mergeable(run, state, bound, created=created)
     if block is not None:
         return run.blocked(block, state, STAGE5_POST_CREATE)
-    block, hold = _review_artifacts(run, state, bound, scratch)
+    block, hold = _review_artifacts(run, state, bound, scratch, created=created)
     if block is not None:
         return run.blocked(block, state, STAGE5_POST_CREATE)
     park = _fence(run, state)
@@ -765,7 +780,10 @@ def _create(run: _Run, state: _State, scratch: Path) -> Payload:
     if state.override_json is not None:
         state.override_section = doc.override_section or state.override_json
     body_file = scratch / _BODY_NAME
-    body_file.write_text(_pr_body(doc, state, run.worktree), encoding="utf-8")
+    body_file.write_text(
+        _pr_body(doc, state, run.worktree, monitor_opt_in=run.review_monitor_opt_in),
+        encoding="utf-8",
+    )
     created = create_pr_for(
         run.worktree,
         base=run.base_branch,
@@ -935,12 +953,14 @@ def run_finalize_stage_and_complete(
     model: str | None,
     reasoning_effort: str | None,
     usage: UsageAccumulator = NO_USAGE,
+    review_monitor_opt_in: bool = False,
 ) -> None:
     """Run the codex FINALIZE stage for *task* and complete session *sid*.
 
     *model* and *reasoning_effort* are the FINALIZE stage's resolved
     ``StageExecutorConfig`` values. The turn is read-only, so no sandbox knob
-    is read, and no timeout is read (ADR-0014).
+    is read, and no timeout is read (ADR-0014). *review_monitor_opt_in* is the
+    stage's ``pipeline.executors.finalize.review_monitor_opt_in`` (#3940).
     """
     run = _Run(
         runner=runner,
@@ -952,6 +972,7 @@ def run_finalize_stage_and_complete(
         model=model,
         reasoning_effort=reasoning_effort,
         usage=usage,
+        review_monitor_opt_in=review_monitor_opt_in,
     )
     run_guarded_stage(
         client_name=client.name,

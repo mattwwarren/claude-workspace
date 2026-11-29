@@ -692,6 +692,48 @@ clients:
   declares its own REVIEW executor must list every capability itself. Operator-only:
   read from `clients.yaml`, never from the PR branch or `cw-engine.json`.
 
+### review-monitor Opt-In (#3940)
+
+`review_monitor_opt_in` decides whether review-monitor may enrol the PRs a
+non-Claude FINALIZE stage ships. By default it may not: cw leads the PR body of a
+codex FINALIZE PR with the whole line `<!-- cw-review-monitor: exclude -->`, and
+review-monitor's automatic discovery (`discover` and the Step 0.6 fast-path)
+skips a PR that carries it. review-monitor can invoke another model provider,
+push to the PR branch and arm auto-merge, so parity with claude-native is an
+explicit choice, not a default.
+
+- **Field:** `pipeline.executors.finalize.review_monitor_opt_in: bool`, default
+  `false`. With `true`, cw omits the marker for that stage's PRs.
+- **Validation:** a strict boolean (`"yes"` or `1` fails config load). It is
+  valid only on the `finalize` executor, and only with a non-`claude-native`
+  backend: claude-native PRs are always eligible, so `true` there is a config
+  error, as is `true` on any other stage. `backend` defaults to `claude-native`,
+  so set it explicitly.
+- **Resolution:** lane stage config, then client stage config, then the default.
+  A lane's `finalize` block replaces the client's wholesale, so repeat
+  `review_monitor_opt_in: true` on the lane.
+- **Older cw:** a cw that predates the key rejects a config that sets it, so
+  upgrade cw before setting it.
+- **Not retroactive:** the marker is written when cw ships the PR, so an opt-in
+  does not unmark PRs already shipped. An opted-in run never removes a marker.
+  To keep one PR out, use `review_monitor.py drop <N> --repo <owner/repo>`
+  (hand-deleting the marker is not lasting); to bring a dropped one back, use
+  `register <N> ... --undrop`. See "review-monitor and non-Claude lanes (#3940)"
+  in `docs/dispatch-runbook.md`.
+
+```yaml
+clients:
+  my-project:
+    workspace_path: /path/to/repo
+    lanes:
+      - name: all-codex
+        pipeline:
+          executors:
+            finalize:
+              backend: codex
+              review_monitor_opt_in: true
+```
+
 ### Codex Reasoning Effort
 
 `reasoning_effort` pins codex's `model_reasoning_effort` on a `backend: codex`

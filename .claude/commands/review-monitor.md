@@ -22,7 +22,7 @@ Parse `$ARGUMENTS` before doing anything else:
 |-------|--------|
 | Empty | Run the full poll cycle (Steps 1–5 below) |
 | `status` | Run `scripts/review_monitor.py status` (or the installed `~/.claude/...` path) and display output, then stop |
-| `drop <N>` | Run `scripts/review_monitor.py drop <N>` (or the installed `~/.claude/...` path) and confirm removal (it prints `{"dropped": true, ...}`), then stop |
+| `drop <N>` | Run `scripts/review_monitor.py drop <N> --repo <owner/repo>` (or the installed `~/.claude/...` path) and confirm removal (it prints `{"dropped": true, ...}`; `false` means the PR was not monitored, but the drop is still recorded), then stop. A drop sticks: nothing re-enrols the PR until `register <N> ... --undrop` |
 | Anything else | Load state via `scripts/review_monitor.py status --json` (or the installed `~/.claude/...` path), then answer the query conversationally using that data |
 
 **Natural language query examples:**
@@ -89,6 +89,20 @@ Use a small `python3 -c` one-liner with `yaml.safe_load` (or `tomllib` if you pr
 
 ---
 
+## Which PRs are enrolled automatically
+
+Automatic enrolment (Step 0.5 `discover` and the Step 0.6 fast-path) is a default, not a right. Three things decide it:
+
+- **The exclude marker.** A PR whose body carries the whole line `<!-- cw-review-monitor: exclude -->` is not enrolled. cw writes that line when a non-Claude FINALIZE lane (codex) ships the PR, because this monitor can invoke another model provider, push to the PR branch and arm auto-merge. A quoted mid-line copy of the marker does not count. `discover` lists these PRs under `excluded`, and a body it cannot read under `unreadable` (retried next cycle).
+- **The opt-in.** `pipeline.executors.finalize.review_monitor_opt_in: true` in the client or lane config makes cw omit the marker for that lane's PRs.
+- **A drop.** `drop` keeps a PR out for good: `discover`, `recover-reviews`, `consume-pending` and plain `register` all leave a dropped PR alone. Only `register ... --undrop` (the operator's call) brings it back.
+
+The marker filters automatic discovery only. An explicit plain `register` of a marked PR that was not dropped still registers it.
+
+A `register` that prints `"registered": false, "dropped": true` is not a failure. Report it, do not retry, and never add `--undrop` unasked.
+
+---
+
 ## Poll Cycle
 
 ### Step 0: Consume Pending Registrations
@@ -99,7 +113,7 @@ Projects' `ship-it.md` can drop PR announcement metadata into `/tmp/review-monit
 ~/.claude/scripts/review_monitor.py consume-pending
 ```
 
-Returns `{"consumed": [...], "skipped": [...], "purged": [...]}`. Consumed keys are now registered as author-role monitored PRs with `slack_channel` + `slack_ts` populated. Safe to run always — no-op when the inbox is empty.
+Returns `{"consumed": [...], "skipped": [...], "purged": [...]}`. Consumed keys are now registered as author-role monitored PRs with `slack_channel` + `slack_ts` populated. A pending file for a dropped PR is deleted and listed in `purged`, not registered. Safe to run always — no-op when the inbox is empty.
 
 ### Step 0.5: Auto-Discover and Recover (config-driven)
 
@@ -117,7 +131,7 @@ Read `~/.claude/review-monitor/config.yaml`. If the file is missing or its `disc
   --days <entry.days>
 ```
 
-Both are idempotent. `discover` returns `{"registered": [...], "skipped": [...], "repo": "..."}`; `recover-reviews` returns `{"recovered": [...], "skipped_monitored": [...], "skipped_completed": [...], "skipped_already_approved": [...], "skipped_no_open_threads": [...], "repo": "..."}`. All worktrees of a repo roll up to its single canonical entry; the dispatched auto-fix agent in Step 4 resolves the right worktree from `<entry.path>`. Each recovered PR is registered as reviewer-role at the SHA of your most recent review, so the author's later commits surface as a delta in Step 3. If `recovered` is non-empty for any entry, mention it in the Step 5 summary.
+Both are idempotent. `discover` returns `{"registered": [...], "skipped": [...], "dropped": [...], "excluded": [...], "unreadable": [...], "repo": "..."}` (`dropped` are PRs the operator dropped, `excluded` carry the exclude marker, `unreadable` had no readable body and are retried next cycle); `recover-reviews` returns `{"recovered": [...], "skipped_monitored": [...], "skipped_completed": [...], "skipped_already_approved": [...], "skipped_no_open_threads": [...], "repo": "..."}`. All worktrees of a repo roll up to its single canonical entry; the dispatched auto-fix agent in Step 4 resolves the right worktree from `<entry.path>`. Each recovered PR is registered as reviewer-role at the SHA of your most recent review, so the author's later commits surface as a delta in Step 3. If `recovered` is non-empty for any entry, mention it in the Step 5 summary. Mention a non-empty `excluded` or `unreadable` from `discover` there too.
 
 ### Step 0.6: Orphaned-Auto-Dev PR Fast-Path
 
@@ -133,16 +147,18 @@ For each entry `{repo, path}` from the `discover` config above (or all configure
 # Identify candidate orphan PRs: authored by @me, open, conflicting (never merely BEHIND),
 # with no commits in the last N minutes (default: 5min — adjust per cron cadence).
 gh pr list --repo <entry.repo> --author @me --state open \
-  --json number,headRefName,mergeable,mergeStateStatus,updatedAt,baseRefName \
+  --json number,headRefName,mergeable,mergeStateStatus,updatedAt,baseRefName,body \
   --jq '
     .[] |
     select(.mergeable == "CONFLICTING" or .mergeStateStatus == "DIRTY") |
     select(.headRefName | test("^(auto-dev|dev)/")) |
+    select(.body | type == "string") |
+    select(.body | split("\n") | any(sub("[ \t\r]+$"; "") == "<!-- cw-review-monitor: exclude -->") | not) |
     {number, headRefName, mergeable, mergeStateStatus, updatedAt}
   '
 ```
 
-The branch-prefix filter (`auto-dev/*` or `dev/*`) targets pipeline-authored PRs specifically — manual feature-branch PRs are excluded so this fast-path doesn't trample on human-driven work. The filter is on head prefix regardless of base: `epic/*` landing PRs are not in this fast path, because they are human-approved adopted PRs (RFC 0020 D-4, D-12), their conflicts route to impl through adoption (D-8), and a push to the epic branch parks the adopted row (B2). That is not a guarantee: `discover` registers every open `@me` PR, so Step 4b can still act on a registered, non-draft, DIRTY `epic/*` landing PR; that pre-existing gap is out of scope for this step and is follow-up debt.
+The branch-prefix filter (`auto-dev/*` or `dev/*`) targets pipeline-authored PRs specifically — manual feature-branch PRs are excluded so this fast-path doesn't trample on human-driven work. The filter is on head prefix regardless of base: `epic/*` landing PRs are not in this fast path, because they are human-approved adopted PRs (RFC 0020 D-4, D-12), their conflicts route to impl through adoption (D-8), and a push to the epic branch parks the adopted row (B2). The two `body` selects drop a PR whose body carries the exclude marker line (see "Which PRs are enrolled automatically") and a PR whose body is not a string, so an unreadable body is never enrolled. That is not a guarantee: `discover` registers every eligible open `@me` PR (no marker, not dropped), so Step 4b can still act on a registered, non-draft, DIRTY `epic/*` landing PR; that pre-existing gap is out of scope for this step and is follow-up debt.
 
 For each match, register it (idempotent) so the rest of the cycle treats it as a monitored PR:
 
@@ -647,13 +663,13 @@ WORK:
     case "$DIS_ACTOR" in
       ""|*"[bot]"|github-actions|*-bot)
         HEAD_SHA=$(git rev-parse HEAD)
-        ARM_JSON=$(~/.claude/scripts/prep_pr_finalize.py arm-automerge <N> --repo-path "<repo_path>" --head-sha "$HEAD_SHA")
+        ARM_JSON=$(~/.claude/scripts/prep_pr_finalize.py arm-automerge <N> --repo-path "<repo_path>" --head-sha "$HEAD_SHA" --require-ui-evidence "$(git rev-parse --show-toplevel)")
         arm_status=$?
         echo "$ARM_JSON"
         case "$arm_status" in
           0) ;;
           3) echo "auto-merge disabled via .claude/project-config.yaml (pr.auto_merge: false) — leaving PR open for manual merge" ;;
-          1) echo "auto-merge arm failed after bounded retries (see gh_stderr in the JSON above) — PR left unarmed; report in Step 5" ;;
+          1) echo "auto-merge arm failed or was refused (see gh_stderr in the JSON above) — PR left unarmed; report in Step 5" ;;
           *) echo "arm-automerge refused (exit $arm_status): the reason is on stderr above; NOT arming auto-merge (this is not a pr.auto_merge: false opt-out)" ;;
         esac
         ;;
@@ -662,6 +678,8 @@ WORK:
   fi
   ```
   `gh pr merge --auto` is only a no-op in the narrow case of a PR already queued for auto-merge — there it reports "already queued to merge" and exits non-zero, harmless. On a repo with no required checks to gate a pending merge on, this same command merges immediately (exit 0, no error) instead of arming one — the reason this block now arms through `arm-automerge` (#2046), which re-checks the `pr.auto_merge` seam itself before any gh call, so an opted-out repo never reaches `gh pr merge --auto`; it also retries a bounded number of times, reads the result back, and pins the head with `--match-head-commit` so a push that raced the fix is not merged blind. An `arm-automerge` exit 2 does not mean the repo opted out: it means a bad invocation, or that `pr.auto_merge` is undeterminable (the config exists but cannot be read or parsed; the gate fails closed, #2581), and the stderr line names the reason while the PR is left unarmed. Only exit 3 means `pr.auto_merge: false`. When the disable was a deliberate human hold, do NOT re-arm — report it in the Step 5 summary so the user knows their fix landed but the PR is intentionally held. Also do NOT re-arm a PR that genuinely needs the user (unresolved human threads, a real CHANGES_REQUESTED you could not address) — for those, report instead.
+
+  Every re-arm passes `--require-ui-evidence` (#3940), whether the disabling actor is empty or a bot. `arm-automerge` then refuses, before any `gh pr merge` call, a PR that changes UI files and has no screenshot or video in its description, with exit 1 and a `ui_evidence_missing:` or `ui_evidence_unreadable:` line in `gh_stderr`. A `ui_evidence_*` refusal is a hold, not a failure to retry: never run `gh pr merge` yourself and never edit the PR description to satisfy the check. Report the hold in Step 5; a human attaches the evidence and arms the PR. An older installed `prep_pr_finalize.py` without the flag exits 2 and re-arms nothing until `scripts/install-skills.sh` is re-run.
 
 CONSTRAINTS:
 - Do NOT amend commits, do NOT --no-verify, do NOT modify CI configs or coverage thresholds
@@ -954,5 +972,5 @@ Logs land in the path set by `LOG` in the cron script. The schedule itself has n
 - `register` (called with `--threads` and `--thread-details` after delta review) merges newly posted comments into the tracked state so nudge and approval logic works correctly. It is idempotent: calling it again with overlapping thread IDs is safe. Passing `--sha` also re-anchors `delta_base_sha` (the delta-review baseline).
 - `ack-delta <N> --repo <repo> --sha <new_sha>` closes a Step 3 delta review — it advances `delta_base_sha` to confirm the delta was processed. `check` never advances that baseline itself (an unconsumed reviewer delta would be lost), so Step 3 MUST end with `ack-delta`. Idempotent.
 - `complete --reason approved` removes the PR from monitoring. If merged without approval (e.g., author self-merged), the script will detect the closed state on the next `check` call and remove it automatically.
-- `drop <N>` removes a PR from monitoring without taking any GitHub action — useful when you've handed off a review or no longer want to track a PR.
+- `drop <N> --repo <owner/repo>` removes a PR from monitoring without taking any GitHub action — useful when you've handed off a review or no longer want to track a PR. A drop sticks: it is recorded even for a PR that was not monitored (`{"dropped": false, ...}`), and a dropped PR is not enrolled again by `discover`, `recover-reviews`, `consume-pending` or plain `register`. Undo it with `register <N> ... --undrop`.
 - The `gh review` CLI extension is required. Verify it's installed with `gh extension list | grep review`.

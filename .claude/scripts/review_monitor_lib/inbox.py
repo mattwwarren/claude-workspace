@@ -43,8 +43,11 @@ def cmd_consume_pending() -> dict[str, Any]:
       {"consumed": [...keys...], "skipped": [...filenames...],
       "purged": [...filenames...]}
 
-    Successfully-registered files are deleted. Files that fail validation are
-    kept until PENDING_STALE_AFTER and then purged without registering.
+    Successfully-registered files are deleted. A file for a PR that was dropped
+    is deleted too and listed in ``purged`` (``cmd_register`` refuses it, so it
+    is not ``consumed``). Files that fail validation are kept until
+    PENDING_STALE_AFTER and then purged without registering. An unreadable
+    state file raises ``OSError`` and keeps the pending file.
     """
     summary: dict[str, list[str]] = {"consumed": [], "skipped": [], "purged": []}
     if not PENDING_INBOX_DIR.exists():
@@ -79,7 +82,7 @@ def cmd_consume_pending() -> dict[str, Any]:
                 summary["skipped"].append(path.name)
             continue
 
-        cmd_register(
+        result = cmd_register(
             pr_number=pr_number,
             role="author",
             repo=repo,
@@ -88,8 +91,14 @@ def cmd_consume_pending() -> dict[str, Any]:
             slack_channel=slack_channel,
             slack_ts=slack_ts,
         )
+        # An ``OSError`` from the strict state read propagates before this
+        # unlink, so the pending file survives an unreadable state file.
         path.unlink(missing_ok=True)
-        summary["consumed"].append(f"{repo}#{pr_number}")
+        if result["registered"]:
+            summary["consumed"].append(f"{repo}#{pr_number}")
+        else:
+            # The PR was dropped: delete the file, but it is not a registration.
+            summary["purged"].append(path.name)
     return summary
 
 

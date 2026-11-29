@@ -40,6 +40,7 @@ GROUPS: list[tuple[str, list[str]]] = [
             "review_monitor_lib.state",
             "review_monitor_lib.status",
             "review_monitor_lib.threads",
+            "utils.ui_evidence",
         ],
     ),
     (".claude/skills/cw-fanout/scripts", ["wave_status"]),

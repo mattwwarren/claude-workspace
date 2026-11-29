@@ -13,8 +13,12 @@ def cmd_status(repo: str, as_json: bool = False) -> None:
 
     If *as_json* is True, print the full state as JSON.
     Otherwise print a human-readable table.
+
+    The JSON form is what ``verify`` and scripts decide on, so its state read is
+    strict: an unreadable state file raises ``OSError`` instead of reading as
+    "nothing monitored, nothing dropped". The table stays non-strict.
     """
-    state = load_state(repo)
+    state = load_state(repo, strict=as_json)
     if as_json:
         print(json.dumps(state.to_dict(), indent=2))
         return

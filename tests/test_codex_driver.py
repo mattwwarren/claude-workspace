@@ -680,6 +680,7 @@ def test_run_codex_finalize_stage_loads_finalize_row_no_sandbox_no_budget(
         "model",
         "reasoning_effort",
         "usage",
+        "review_monitor_opt_in",
     }
 
 

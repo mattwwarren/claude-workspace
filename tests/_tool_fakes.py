@@ -1821,6 +1821,10 @@ def stub_prep_pr_finalize(
 ) -> ScriptStub:
     """A fake ``prep_pr_finalize.py`` at ``<root>/.claude/scripts/``.
 
+    The file starts with ``#!<sys.executable>`` and is mode 0o755, so it runs
+    by path (a markdown snippet's ``~/.claude/scripts/prep_pr_finalize.py``)
+    as well as through ``[sys.executable, script]``.
+
     *root* is the worktree (repo-local copy) or ``Path.home()`` (the per-test
     HOME), the two places the arm resolves the script. ``check-automerge-allowed``
     exits *check_exit*; ``arm-automerge`` exits *arm_exit* and prints
@@ -1842,7 +1846,8 @@ def stub_prep_pr_finalize(
     if not arm_stdout and arm_gh_stderr:
         arm_stdout = json.dumps({"status": "failed", "gh_stderr": arm_gh_stderr})
     script.write_text(
-        _PREP_PR_FINALIZE_STUB.format(
+        f"#!{sys.executable}\n"
+        + _PREP_PR_FINALIZE_STUB.format(
             calls=str(calls),
             check_stderr=check_stderr,
             check_exit=check_exit,
@@ -1860,6 +1865,7 @@ def stub_prep_pr_finalize(
         ),
         encoding="utf-8",
     )
+    script.chmod(0o755)
     return ScriptStub(script, calls)
 
 

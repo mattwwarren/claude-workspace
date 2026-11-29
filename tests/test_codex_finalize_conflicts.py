@@ -32,6 +32,7 @@ from cw.stage_verification.finalize_result import (
     AUTOMERGE_NOT_ARMED,
     MERGE_CONFLICT_POST_PUSH,
     FinalizeBlock,
+    with_review_monitor_exclusion,
 )
 from tests._codex_review_helpers import install_home_prep_pr_state, merge_view
 from tests._git_sandbox import run as git_run
@@ -91,7 +92,9 @@ def _script_head(h: Harness, head: str) -> None:
         PR_URL,
         "--json",
         "body,headRefOid",
-        stdout=json.dumps({"body": BODY, "headRefOid": head}),
+        stdout=json.dumps(
+            {"body": with_review_monitor_exclusion(BODY), "headRefOid": head}
+        ),
     )
     h.gh.reply(
         "pr",
