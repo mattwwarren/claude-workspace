@@ -72,6 +72,10 @@ def test_landing_citations_in_groups() -> None:
     assert "landing_citations" in _scripts_group()
 
 
+def test_utils_ui_evidence_in_groups() -> None:
+    assert "utils.ui_evidence" in _scripts_group()
+
+
 def test_every_review_monitor_lib_module_is_smoke_imported() -> None:
     """Each ``review_monitor_lib`` submodule is its own dotted GROUPS entry (#2499).
 

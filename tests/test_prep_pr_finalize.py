@@ -14,10 +14,12 @@ import sys
 import types
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from cw.changelog_sync import sync_changelog
+from tests import _review_monitor_helpers as rm_helpers
 from tests._changelog_cut_helpers import (
     CL_MAIN,
     ReleaseMovedRepo,
@@ -293,11 +295,14 @@ def _run_verify_with_pr(
     config_yaml: str | None = None,
     extra_args: tuple[str, ...] = (),
     pr_view_fails: bool = False,
+    monitor_state: dict[str, object] | None = None,
 ) -> tuple[int, dict[str, object]]:
     """Run `verify --require-automerge --json` against a faked `gh pr view`.
 
     ``extra_args`` are appended to the verify command line; ``pr_view_fails``
-    makes `gh pr view` exit non-zero (no PR for the branch).
+    makes `gh pr view` exit non-zero (no PR for the branch); ``monitor_state``
+    answers `gh repo view` (``owner/repo``) and review_monitor's ``status
+    --json`` with that state.
 
     Returns (exit_code, parsed JSON payload).
     """
@@ -318,6 +323,14 @@ def _run_verify_with_pr(
     def _fake_run(
         cmd: list[str], check: bool = False, capture: bool = True
     ) -> subprocess.CompletedProcess[str]:
+        if monitor_state is not None and cmd[:3] == ["gh", "repo", "view"]:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout="owner/repo\n", stderr=""
+            )
+        if monitor_state is not None and str(_mod.MONITOR_SCRIPT) in cmd:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout=json.dumps(monitor_state), stderr=""
+            )
         if cmd[:3] == ["gh", "pr", "view"]:
             if pr_view_fails:
                 return subprocess.CompletedProcess(
@@ -4079,3 +4092,178 @@ class TestConflictDiagnosisRewrite:
         freeze = f"{_mod.MERGE_FREEZE_PREFIX}: frozen"
         result = _mod._conflict_diagnosis(self._failed(freeze), 7, tmp_path)
         assert result.gh_stderr == freeze
+
+
+# --- monitor_dropped: a deliberate review-monitor drop is not a gap (#3940) ---
+
+_DROPPED_KEY = "owner/repo#7"
+_DROPPED_DETAIL = (
+    f"PR {_DROPPED_KEY} was dropped from review-monitor on purpose; "
+    "not a registration gap, do not re-register it"
+)
+
+
+def _monitor_status_run(
+    monkeypatch: pytest.MonkeyPatch, state_stdout: str, *, status_rc: int = 0
+) -> None:
+    """Fake `gh repo view` and review_monitor's `status --json` for one check."""
+
+    def _fake_run(
+        cmd: list[str], check: bool = False, capture: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[:1] == ["gh"]:
+            return subprocess.CompletedProcess(cmd, 0, "owner/repo\n", "")
+        return subprocess.CompletedProcess(cmd, status_rc, state_stdout, "boom")
+
+    monkeypatch.setattr(_mod, "run", _fake_run)
+
+
+def _check_monitor(required: bool) -> tuple[Any, Any]:
+    summary = _mod.ShipSummary()
+    summary.pr_number = 7
+    return _mod.check_monitor_registered(summary, required=required), summary
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_dropped_pr_yields_a_passing_informational_monitor_dropped_check(
+    monkeypatch: pytest.MonkeyPatch, required: bool
+) -> None:
+    state = {"monitored": {}, "completed": {_DROPPED_KEY: {"reason": "dropped"}}}
+    _monitor_status_run(monkeypatch, json.dumps(state))
+
+    check, summary = _check_monitor(required)
+
+    assert (check.name, check.passed, check.required) == (
+        "monitor_dropped",
+        True,
+        False,
+    )
+    assert check.detail == _DROPPED_DETAIL
+    assert summary.monitor_registered is False
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"monitored": {}, "completed": {_DROPPED_KEY: {"reason": "merged"}}},
+        {"monitored": {}, "completed": {_DROPPED_KEY: "dropped"}},
+        {"monitored": {}, "completed": ["dropped"]},
+        {"monitored": {}, "completed": {"owner/repo#8": {"reason": "dropped"}}},
+        {"monitored": {}},
+    ],
+)
+def test_a_merged_or_malformed_completed_entry_still_fails_monitor_registered(
+    monkeypatch: pytest.MonkeyPatch, state: dict[str, object]
+) -> None:
+    _monitor_status_run(monkeypatch, json.dumps(state))
+
+    check, _summary = _check_monitor(required=True)
+
+    assert (check.name, check.passed, check.required) == (
+        "monitor-registered",
+        False,
+        True,
+    )
+    assert check.detail == f"PR {_DROPPED_KEY} not found in monitored state"
+
+
+def test_a_failing_status_still_fails_monitor_registered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _monitor_status_run(monkeypatch, "", status_rc=1)
+
+    check, _summary = _check_monitor(required=True)
+
+    assert (check.name, check.passed) == ("monitor-registered", False)
+    assert "status returned 1" in check.detail
+
+
+@pytest.mark.parametrize("require_monitor", [True, False])
+def test_cmd_verify_treats_a_dropped_pr_as_ok(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    require_monitor: bool,
+) -> None:
+    exit_code, payload = _run_verify_with_pr(
+        monkeypatch,
+        tmp_path,
+        capsys,
+        state="OPEN",
+        auto_merge_request={"mergeMethod": "SQUASH"},
+        extra_args=("--require-monitor",) if require_monitor else (),
+        monitor_state={
+            "monitored": {},
+            "completed": {"owner/repo#42": {"reason": "dropped"}},
+        },
+    )
+
+    assert exit_code == 0
+    assert payload["status"] == "ok"
+    assert payload["monitor_registered"] is False
+    checks = payload["checks"]
+    assert isinstance(checks, list)
+    assert "monitor-registered" not in [c["name"] for c in checks]
+    dropped = _find_check(payload, "monitor_dropped")
+    assert (dropped["passed"], dropped["required"]) == (True, False)
+
+
+def test_markdown_monitor_line_reads_dropped_when_the_check_is_present() -> None:
+    summary = _mod.ShipSummary(pr_number=7)
+    summary.checks.append(
+        _mod.CheckResult("monitor_dropped", True, _DROPPED_DETAIL, required=False)
+    )
+
+    markdown = _mod.render_markdown(summary)
+
+    assert "- **Monitor:** dropped (deliberately excluded)\n" in markdown
+    assert "not registered" not in markdown
+
+
+def test_markdown_monitor_line_is_unchanged_without_the_dropped_check() -> None:
+    plain = _mod.render_markdown(_mod.ShipSummary(pr_number=7))
+    registered = _mod.render_markdown(
+        _mod.ShipSummary(pr_number=7, monitor_registered=True)
+    )
+
+    assert "- **Monitor:** not registered\n" in plain
+    assert "- **Monitor:** registered\n" in registered
+
+
+def test_monitor_dropped_reason_matches_review_monitor_constant() -> None:
+    """The script keeps its own literal; pin it to review_monitor's source."""
+    assert rm_helpers.get("DROPPED_REASON") == _mod.MONITOR_DROPPED_REASON
+
+
+def test_verify_reads_a_drop_through_the_real_review_monitor_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """End to end over the real `review_monitor.py status --repo X --json`."""
+    state_dir = tmp_path / "monitor-state"
+    state_dir.mkdir()
+    (state_dir / "owner--repo.json").write_text(
+        json.dumps(
+            {
+                "monitored": {},
+                "completed": {
+                    _DROPPED_KEY: {"reason": "dropped", "repo": "owner/repo"}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GLOBAL_CLAUDE_REVIEW_MONITOR_DIR", str(state_dir))
+    real_run = _mod.run
+
+    def _run(
+        cmd: list[str], check: bool = False, capture: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        if cmd[:1] == ["gh"]:
+            return subprocess.CompletedProcess(cmd, 0, "owner/repo\n", "")
+        return real_run(cmd, check, capture)
+
+    monkeypatch.setattr(_mod, "run", _run)
+
+    check, _summary = _check_monitor(required=True)
+
+    assert (check.name, check.passed) == ("monitor_dropped", True)

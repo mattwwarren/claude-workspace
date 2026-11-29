@@ -1076,6 +1076,21 @@ class TestFinalizeFakes:
             ["ci-hold", "set", "--base", "main"],
         ]
 
+    def test_stub_prep_pr_finalize_runs_by_path_and_logs_its_argv(
+        self, tmp_path: Path
+    ) -> None:
+        stub = stub_prep_pr_finalize(tmp_path, arm_stdout='{"status": "armed"}')
+
+        assert stub.script.read_text(encoding="utf-8").startswith(
+            f"#!{sys.executable}\n"
+        )
+        assert os.access(stub.script, os.X_OK)
+
+        done = _run([str(stub.script), "arm-automerge", "7", "--flag", "a b"], {})
+
+        assert (done.returncode, done.stdout) == (0, '{"status": "armed"}')
+        assert stub.calls() == [["arm-automerge", "7", "--flag", "a b"]]
+
     def test_stub_prep_pr_finalize_honours_hold_exit_and_stderr(
         self, tmp_path: Path
     ) -> None:

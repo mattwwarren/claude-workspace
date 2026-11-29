@@ -25,6 +25,8 @@ Checks (all required unless flagged optional):
     pr.auto_merge: false, since such a repo never registers a monitor, #3548;
     both also downgraded, with a distinct warning, while a CI-evidence hold
     is enforced for the cwd's HEAD, #3618)
+  - monitor_dropped (informational, replaces monitor-registered): the PR was
+    deliberately dropped from review-monitor, so not a registration gap (#3940)
 
 Subcommands:
   verify                   Run all checks above, exit non-zero if any
@@ -36,6 +38,9 @@ Subcommands:
                             #2581). Prints one JSON result object; consults
                             the pr.auto_merge seam itself and makes no gh
                             call when it is false or undeterminable.
+                            With --require-ui-evidence it also refuses a PR
+                            that changes UI files and has no screenshot or
+                            video in its description (#3940).
   check-automerge-allowed  Print "true"/"false" for whether
                             .claude/project-config.yaml's pr.auto_merge
                             permits `gh pr merge --auto`: exit 0 allowed, 1
@@ -61,7 +66,8 @@ Subcommands:
 Exit codes:
   0  all checks passed (arm-automerge: armed, or the PR is already MERGED)
   1  a required check failed (arm-automerge: arming failed after all retries, or
-     refused with `changelog_merge_freeze` before any gh pr merge call);
+     refused with `changelog_merge_freeze`, `ui_evidence_missing` or
+     `ui_evidence_unreadable` before any gh pr merge call);
      check-automerge-allowed: also a CI-evidence hold is enforced (prints
      "false", stderr names the hold; no new exit code); ci-hold release: the
      marker exists but cannot be removed
@@ -96,8 +102,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from types import ModuleType
 
-sys.path.insert(0, str(Path(__file__).parent))
+# resolve(): an installed per-file symlink must still find the real utils/ dir.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from utils import ui_evidence
 from utils.runtime_paths import review_monitor_script_path
 
 try:
@@ -148,6 +156,9 @@ AUTOMERGE_KEY = "auto_merge"
 # script runs under the shebang interpreter, where `cw` is not importable; a
 # test pins it to cw.gh._GH_PR_STATE_MERGED so the two cannot drift.
 PR_STATE_MERGED = "MERGED"
+# `completed[key].reason` review-monitor writes on `drop` (#3940). Local copy
+# for the same reason as PR_STATE_MERGED; a test pins it to DROPPED_REASON.
+MONITOR_DROPPED_REASON = "dropped"
 # arm-automerge (#2576): 4 attempts with linear 3s/6s/9s backoff (18s worst case).
 ARM_MAX_ATTEMPTS = 4
 ARM_BACKOFF_SECONDS = 3.0
@@ -616,6 +627,13 @@ def check_automerge(summary: ShipSummary, required: bool) -> CheckResult:
     )
 
 
+def _was_dropped(state: object, key: str) -> bool:
+    """True when review-monitor's completed map records ``key`` as dropped (#3940)."""
+    completed = state.get("completed") if isinstance(state, dict) else None
+    entry = completed.get(key) if isinstance(completed, dict) else None
+    return isinstance(entry, dict) and entry.get("reason") == MONITOR_DROPPED_REASON
+
+
 def check_monitor_registered(summary: ShipSummary, required: bool) -> CheckResult:
     if not MONITOR_SCRIPT.exists():
         return CheckResult(
@@ -675,6 +693,16 @@ def check_monitor_registered(summary: ShipSummary, required: bool) -> CheckResul
     monitored = state.get("monitored", {}) if isinstance(state, dict) else {}
     key = f"{repo}#{summary.pr_number}"
     if key not in monitored:
+        if _was_dropped(state, key):
+            return CheckResult(
+                name="monitor_dropped",
+                passed=True,
+                detail=(
+                    f"PR {key} was dropped from review-monitor on purpose; "
+                    "not a registration gap, do not re-register it"
+                ),
+                required=False,
+            )
         return CheckResult(
             name="monitor-registered",
             passed=False,
@@ -885,10 +913,11 @@ def render_markdown(summary: ShipSummary) -> str:
     else:
         auto_merge_text = "disabled"
     lines.append("- **Auto-merge:** " + auto_merge_text)
-    lines.append(
-        "- **Monitor:** "
-        + ("registered" if summary.monitor_registered else "not registered")
-    )
+    if any(c.name == "monitor_dropped" for c in summary.checks):
+        monitor_text = "dropped (deliberately excluded)"
+    else:
+        monitor_text = "registered" if summary.monitor_registered else "not registered"
+    lines.append("- **Monitor:** " + monitor_text)
     if summary.files_changed:
         lines.append(
             f"- **Diff:** {summary.files_changed} files,"
@@ -1585,6 +1614,48 @@ def _merge_freeze_refusal(
     )
 
 
+def _ui_evidence_refusal(args: argparse.Namespace, repo_path: Path) -> ArmResult | None:
+    """A refusal ArmResult when the UI-evidence gate holds the arm (#3940).
+
+    ``ui_paths_regex`` comes from ``--require-ui-evidence``'s worktree (cw's own
+    config copy), not ``--repo-path``; gh runs in ``repo_path`` as for the arm.
+    Anything the gate cannot read refuses.
+    """
+    worktree: Path = args.require_ui_evidence
+    root = _git_toplevel(worktree)
+    if root is None:
+        reason: str | None = ui_evidence.unreadable_reason(
+            args.pr_number, f"{worktree} is not inside a git work tree"
+        )
+    else:
+        reason = ui_evidence.hold_reason(
+            args.pr_number,
+            config_path=root / PROJECT_CONFIG_PATH,
+            yaml_module=yaml,
+            gh=lambda cmd: _bounded(cmd, cwd=repo_path),
+        )
+    if reason is None:
+        return None
+    prefix = reason.split(":", 1)[0]
+    return ArmResult(
+        pr_number=args.pr_number,
+        max_attempts=args.attempts,
+        status=ARM_STATUS_FAILED,
+        attempts=0,
+        gh_stderr=reason[:GH_STDERR_LIMIT],
+        detail=f"{prefix}: arm refused before any gh pr merge call",
+    )
+
+
+def _pre_arm_refusal(args: argparse.Namespace, repo_path: Path) -> ArmResult | None:
+    """The guard `arm_automerge` runs once: the UI gate if asked, then the freeze."""
+    if args.require_ui_evidence is not None:
+        refusal = _ui_evidence_refusal(args, repo_path)
+        if refusal is not None:
+            return refusal
+    return _merge_freeze_refusal(args, repo_path)
+
+
 def _hold_repo(args: argparse.Namespace) -> tuple[Path | None, int]:
     """The repo a ``ci-hold`` command acts on, or ``(None, exit_code)`` on error."""
     repo, error = _resolve_arm_repo_path(args.repo_path)
@@ -1729,7 +1800,12 @@ def cmd_ci_hold_release(args: argparse.Namespace) -> int:
 def _report_arm_failure(result: ArmResult) -> None:
     """Write the stderr line for a failed arm: a freeze refusal or gh's failure."""
     if result.gh_stderr.startswith(
-        (f"{MERGE_FREEZE_PREFIX}:", f"{PR_CONFLICTING_PREFIX}:")
+        (
+            f"{MERGE_FREEZE_PREFIX}:",
+            f"{PR_CONFLICTING_PREFIX}:",
+            f"{ui_evidence.MISSING}:",
+            f"{ui_evidence.UNREADABLE}:",
+        )
     ):
         sys.stderr.write(f"ERROR: {result.gh_stderr}\n")
         return
@@ -1765,9 +1841,14 @@ def cmd_arm_automerge(args: argparse.Namespace) -> int:
     neither armed nor MERGED (#3329): a definite violation also exits 1, with
     `status: failed`, `attempts: 0` and a `gh_stderr` beginning
     `changelog_merge_freeze:`; a guard that cannot evaluate warns on stderr
-    and arms. After a persistent gh refusal, a PR whose read-back shows
-    CONFLICTING or DIRTY gets a hedged `pr_conflicting:` gh_stderr (#3861);
-    status, exit code and attempts are unchanged, and no pre-arm refusal is made.
+    and arms. With ``--require-ui-evidence`` the same guard first runs the
+    UI-evidence gate (#3940): a PR that changes UI files with no screenshot or
+    video in its description, or any input the gate cannot read, also exits 1
+    with ``attempts: 0`` and a ``gh_stderr`` beginning ``ui_evidence_missing:``
+    or ``ui_evidence_unreadable:``. After a persistent gh refusal, a PR whose
+    read-back shows CONFLICTING or DIRTY gets a hedged `pr_conflicting:`
+    gh_stderr (#3861); status, exit code and attempts are unchanged, and no
+    pre-arm refusal is made.
     An existing config whose pr.auto_merge cannot be determined also makes
     zero gh calls and exits 2 with no JSON (fail closed, #2581). A CI-evidence
     hold enforced for --head-sha (#3618) likewise makes zero gh calls and
@@ -1811,7 +1892,7 @@ def cmd_arm_automerge(args: argparse.Namespace) -> int:
         attempts=args.attempts,
         backoff_seconds=args.backoff_seconds,
         cwd=repo_path,
-        before_arm=lambda: _merge_freeze_refusal(args, repo_path),
+        before_arm=lambda: _pre_arm_refusal(args, repo_path),
     )
     result = _conflict_diagnosis(result, args.pr_number, repo_path)
     print(json.dumps(result.to_dict(), indent=2))
@@ -2012,6 +2093,18 @@ def build_parser() -> argparse.ArgumentParser:
             "only if the PR head still matches at arm time (closes the "
             "verify-to-arm window); a mismatch fails the arm and gh's stderr "
             "is reported."
+        ),
+    )
+    arm.add_argument(
+        "--require-ui-evidence",
+        type=Path,
+        metavar="PR_WORKTREE",
+        help=(
+            "Refuse to arm a PR that changes UI files and has no screenshot or "
+            "video in its description. PR_WORKTREE is a path inside the PR "
+            "branch's worktree: ui_paths_regex is read from that worktree's "
+            ".claude/project-config.yaml, whatever --repo-path says. Refuses "
+            "when the config, file list or description cannot be read."
         ),
     )
     arm.set_defaults(func=cmd_arm_automerge)

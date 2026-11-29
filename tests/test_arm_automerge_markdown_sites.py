@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from tests._shared.workflow_text import _bash_fences, _cmd
+from tests._tool_fakes import stub_prep_pr_finalize
 
 _SKILL_PATH = (
     Path(__file__).parent.parent
@@ -241,6 +242,95 @@ def test_review_monitor_hold_rules_unchanged() -> None:
     assert "deliberate hold, NOT re-arming" in doc
     assert "unresolved human threads" in doc
     assert 'case "$DIS_ACTOR" in' in doc
+
+
+_UI_FLAG = "--require-ui-evidence"
+_PR_WORKTREE = "/pr/worktree"
+_REPO_PATH = "/monitored/repo-root"
+_PINNED_HEAD = "b" * 40
+_EXIT_1_ECHO = (
+    "auto-merge arm failed or was refused (see gh_stderr in the JSON above)"
+    " — PR left unarmed; report in Step 5"
+)
+
+
+def _rearm_fence() -> str:
+    """The Re-arm auto-merge bash fence: the one that reads ``DIS_ACTOR``."""
+    fences = [f for f in _bash_fences(_doc(_REVIEW_MONITOR)) if "DIS_ACTOR" in f]
+    assert len(fences) == 1
+    return fences[0]
+
+
+def _run_rearm(actor: str) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+    """Run the re-arm fence with a fake ``gh``/``git`` and the shared arm stub.
+
+    ``gh`` answers "auto-merge is OFF" and the timeline's last disabling actor;
+    ``git`` answers HEAD and the PR worktree's toplevel. The installed script
+    path (``~/.claude/scripts/...``) is the shared ``stub_prep_pr_finalize``
+    under the per-test HOME.
+    """
+    stub = stub_prep_pr_finalize(Path.home())
+    fence = (
+        _rearm_fence()
+        .replace("<N>", "7")
+        .replace("<repo>", "acme/widgets")
+        .replace("<repo_path>", _REPO_PATH)
+    )
+    script = (
+        'gh() { case "$*" in\n'
+        "  *autoMergeRequest*) echo OFF;;\n"
+        '  *timeline*) printf "%s" "$FIXTURE_ACTOR";;\n'
+        "esac; }\n"
+        'git() { case "$*" in\n'
+        '  "rev-parse HEAD") echo "$FIXTURE_HEAD";;\n'
+        f'  "rev-parse --show-toplevel") echo "{_PR_WORKTREE}";;\n'
+        "esac; }\n"
+        f"{fence}\n"
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=_BASH_TIMEOUT_SECONDS,
+        check=False,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(Path.home()),
+            "FIXTURE_ACTOR": actor,
+            "FIXTURE_HEAD": _PINNED_HEAD,
+        },
+    )
+    return result, stub.calls()
+
+
+@pytest.mark.parametrize(
+    "actor", ["", "merge-queue[bot]", "github-actions", "release-bot"]
+)
+def test_every_bot_or_empty_actor_rearm_carries_the_ui_gate(actor: str) -> None:
+    result, calls = _run_rearm(actor)
+
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 1
+    argv = calls[0]
+    assert argv[:2] == ["arm-automerge", "7"]
+    assert argv[argv.index("--repo-path") + 1] == _REPO_PATH
+    assert argv[argv.index("--head-sha") + 1] == _PINNED_HEAD
+    assert argv[argv.index(_UI_FLAG) + 1] == _PR_WORKTREE
+
+
+def test_a_human_actor_makes_no_arm_call() -> None:
+    result, calls = _run_rearm("alice")
+
+    assert result.returncode == 0, result.stderr
+    assert calls == []
+    assert "deliberate hold, NOT re-arming" in result.stdout
+
+
+def test_the_rearm_exit_1_echo_is_the_pinned_text() -> None:
+    arm = _arms(_arm_case(_fences(_REVIEW_MONITOR)))["1"]
+
+    assert _EXIT_1_ECHO in arm
+    assert not _lower_contains_disable(arm)
 
 
 def test_exit_2_wording_pinned_in_review_monitor_prose() -> None:
