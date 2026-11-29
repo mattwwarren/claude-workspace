@@ -47,6 +47,22 @@ _MISSING_EXACT = (
 )
 _UNREADABLE_DETAIL = "ui_evidence_unreadable: arm refused before any gh pr merge call"
 _MISSING_DETAIL = "ui_evidence_missing: arm refused before any gh pr merge call"
+_FILES_ARGV = [
+    "gh",
+    "api",
+    "--paginate",
+    f"repos/{{owner}}/{{repo}}/pulls/{_PR}/files?per_page=100",
+    "--jq",
+    ".[].filename",
+]
+# Captured from gh 2.103.3 asking for the files of a pull request that does not
+# exist: exit 1, the API's JSON error on stdout, this line on stderr.
+_API_404_OUT = (
+    '{"message":"Not Found","documentation_url":'
+    '"https://docs.github.com/rest/pulls/pulls#list-pull-requests-files",'
+    '"status":"404"}'
+)
+_API_404_ERR = "gh: Not Found (HTTP 404)\n"
 
 Answer = subprocess.CompletedProcess[str] | BaseException
 
@@ -57,19 +73,26 @@ def _done(rc: int, out: str = "", err: str = "") -> subprocess.CompletedProcess[
 
 @dataclass
 class ScriptedGh:
-    """A scripted ``gh``: the arm's read-back, the diff, the body and the merge."""
+    """A scripted ``gh``: the arm's read-back, the files, the body and the merge.
+
+    The files answer is what ``--jq '.[].filename'`` prints: one raw UTF-8 name
+    per line, unquoted, all pages concatenated.
+    """
 
     files: list[str] = field(default_factory=list)
     body: object = _NO_MEDIA
-    diff_answer: Answer | None = None
+    files_answer: Answer | None = None
     body_answer: Answer | None = None
     calls: list[list[str]] = field(default_factory=list)
+    bounded: list[tuple[list[str], Path]] = field(default_factory=list)
     armed: bool = False
 
     def __call__(self, cmd: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(cmd)
-        if cmd[:3] == ["gh", "pr", "diff"]:
-            return self._reply(self.diff_answer, "".join(f"{f}\n" for f in self.files))
+        if cmd[:2] == ["gh", "api"]:
+            assert cmd == _FILES_ARGV
+            listing = "".join(f"{f}\n" for f in self.files)
+            return self._reply(self.files_answer, listing)
         if cmd[:3] == ["gh", "pr", "view"] and "body" in cmd:
             return self._reply(self.body_answer, json.dumps({"body": self.body}))
         if cmd[:3] == ["gh", "pr", "view"]:
@@ -85,10 +108,10 @@ class ScriptedGh:
         return answer if answer is not None else _done(0, default)
 
     def verbs(self) -> list[str]:
-        """``pr diff`` / ``pr merge`` / ``pr view-body`` / ``pr view`` per call."""
+        """``files`` / ``merge`` / ``view-body`` / ``view`` per call."""
         out = []
         for cmd in self.calls:
-            verb = cmd[2]
+            verb = "files" if cmd[1] == "api" else cmd[2]
             out.append("view-body" if verb == "view" and "body" in cmd else verb)
         return out
 
@@ -125,6 +148,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, fake: ScriptedGh) -> None:
 
     def _bounded(cmd: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
         if cmd[:1] == ["gh"]:
+            fake.bounded.append((cmd, cwd))
             return fake(cmd)
         return real_bounded(cmd, cwd=cwd)
 
@@ -306,6 +330,86 @@ def test_the_refusal_lists_at_most_five_files(
     assert "f5.ts" not in gh_stderr
 
 
+# --- the file list ---
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["frontends/Java \u57fa\u7840.tsx", 'frontends/say "hi".tsx'],
+    ids=["non-ascii", "quote"],
+)
+def test_a_ui_file_git_would_quote_is_never_armed(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    repo: Path,
+    worktree: Path,
+    path: str,
+) -> None:
+    fake = ScriptedGh(files=[path], body=_NO_MEDIA)
+    _install(monkeypatch, fake)
+
+    code, result, _err = _arm(capsys, repo, worktree)
+
+    gh_stderr = _assert_refused(code, result, fake, detail=_MISSING_DETAIL)
+    assert path in gh_stderr
+
+
+@pytest.mark.parametrize("count", [964, 2999], ids=["past-diff-limit", "under-cap"])
+def test_a_large_file_list_without_ui_files_still_arms(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    repo: Path,
+    worktree: Path,
+    count: int,
+) -> None:
+    fake = ScriptedGh(files=[f"src/f{n}.py" for n in range(count)])
+    _install(monkeypatch, fake)
+
+    code, result, _err = _arm(capsys, repo, worktree)
+
+    assert (code, result["status"]) == (0, "armed")
+    assert fake.verbs().count("merge") == 1
+
+
+@pytest.mark.parametrize("count", [3000, 3001])
+def test_a_file_list_at_the_api_cap_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    repo: Path,
+    worktree: Path,
+    count: int,
+) -> None:
+    fake = ScriptedGh(files=[f"src/f{n}.py" for n in range(count)])
+    _install(monkeypatch, fake)
+
+    code, result, _err = _arm(capsys, repo, worktree)
+
+    gh_stderr = _assert_refused(code, result, fake, detail=_UNREADABLE_DETAIL)
+    assert gh_stderr == (
+        f"ui_evidence_unreadable: PR #{_PR}: gh api pulls/files returned {count}"
+        " files and the API stops at 3000, so the list may be truncated;"
+        " not arming auto-merge."
+    )
+    assert "view-body" not in fake.verbs()
+
+
+def test_the_file_list_and_body_are_read_where_the_arm_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    repo: Path,
+    worktree: Path,
+) -> None:
+    """gh fills ``{owner}/{repo}`` from its cwd, so it must be the arm's repo."""
+    fake = ScriptedGh(files=[_UI_FILE], body=_MEDIA)
+    _install(monkeypatch, fake)
+
+    _arm(capsys, repo, worktree)
+
+    cwds = {tuple(cmd): cwd for cmd, cwd in fake.bounded}
+    body_argv = ("gh", "pr", "view", str(_PR), "--json", "body")
+    assert cwds[tuple(_FILES_ARGV)] == cwds[body_argv] == repo.resolve()
+
+
 # --- the config comes from the PR worktree, as cw reads it ---
 
 
@@ -392,12 +496,12 @@ def test_ui_paths_regex_behaves_as_in_cw(
     ("fake", "cause"),
     [
         (
-            ScriptedGh(files=[_UI_FILE], diff_answer=_done(1, "", "boom\nsecond")),
-            "gh pr diff --name-only failed: boom",
+            ScriptedGh(files_answer=_done(1, _API_404_OUT, _API_404_ERR)),
+            "gh api pulls/files failed: gh: Not Found (HTTP 404)",
         ),
         (
-            ScriptedGh(files=[_UI_FILE], diff_answer=_done(1)),
-            "gh pr diff --name-only failed: exit 1",
+            ScriptedGh(files_answer=_done(1, f"{_UI_FILE}\n")),
+            "gh api pulls/files failed: exit 1",
         ),
         (
             ScriptedGh(files=[_UI_FILE], body_answer=_done(1, "", "nope")),
@@ -416,14 +520,14 @@ def test_ui_paths_regex_behaves_as_in_cw(
             "gh pr view --json body returned no body string",
         ),
         (
-            ScriptedGh(diff_answer=subprocess.TimeoutExpired("gh", 30.0)),
+            ScriptedGh(files_answer=subprocess.TimeoutExpired("gh", 30.0)),
             "gh timed out after 30s",
         ),
-        (ScriptedGh(diff_answer=OSError("no gh")), "gh could not run: no gh"),
+        (ScriptedGh(files_answer=OSError("no gh")), "gh could not run: no gh"),
     ],
     ids=[
-        "diff-fails",
-        "diff-fails-silently",
+        "files-fails",
+        "files-fails-midway",
         "body-fails",
         "body-null",
         "body-not-a-string",
@@ -468,10 +572,10 @@ def test_a_worktree_outside_any_git_tree_refuses(
         f"ui_evidence_unreadable: PR #{_PR}: {plain} is not inside a git work tree;"
         " not arming auto-merge."
     )
-    assert "diff" not in fake.verbs()
+    assert "files" not in fake.verbs()
 
 
-def test_an_unreadable_config_refuses_before_any_diff(
+def test_an_unreadable_config_refuses_before_any_file_list(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     repo: Path,
@@ -489,7 +593,7 @@ def test_an_unreadable_config_refuses_before_any_diff(
         f"ui_evidence_unreadable: PR #{_PR}: cannot read {config.resolve()};"
         " not arming auto-merge."
     )
-    assert "diff" not in fake.verbs()
+    assert "files" not in fake.verbs()
 
 
 def test_an_unparseable_config_refuses(
@@ -560,7 +664,7 @@ def test_without_the_flag_the_gate_makes_no_gh_call(
     code, result, _err = _arm(capsys, repo, None)
 
     assert (code, result["status"]) == (0, "armed")
-    assert "diff" not in fake.verbs()
+    assert "files" not in fake.verbs()
     assert "view-body" not in fake.verbs()
 
 

@@ -42,6 +42,10 @@ END_MARKER: Final = "<!-- cw-review-signoff:end -->"
 _NEXT_REGION: Final = re.compile(rf"\n(?:## |[ \t]*{re.escape(SIGNOFF_PREFIX)})")
 
 _MAX_LISTED_FILES: Final = 5
+# The pull-request files API returns at most this many, so a list this long may
+# be missing files.
+_API_FILE_CAP: Final = 3000
+_FILES_LABEL: Final = "gh api pulls/files"
 
 
 class _UnreadableError(Exception):
@@ -180,14 +184,33 @@ def _gh_output(gh: Gh, argv: list[str], label: str) -> str:
     return done.stdout
 
 
-def _ui_files(pr_number: int, pattern: re.Pattern[str], gh: Gh) -> list[str]:
+def _changed_files(pr_number: int, gh: Gh) -> list[str]:
+    """Every changed file name of the PR, raw; raises when the list may be short.
+
+    Not ``gh pr diff --name-only``: that keeps git's C-quoting on non-ASCII
+    names, which then match no path regex, and GitHub refuses it past 300 files.
+    gh fills ``{owner}/{repo}`` from the repository of its cwd (or ``GH_REPO``),
+    the same one ``gh pr view`` reads.
+    """
+    endpoint = f"repos/{{owner}}/{{repo}}/pulls/{pr_number}/files?per_page=100"
     out = _gh_output(
-        gh, ["pr", "diff", str(pr_number), "--name-only"], "gh pr diff --name-only"
+        gh, ["api", "--paginate", endpoint, "--jq", ".[].filename"], _FILES_LABEL
     )
+    names = [line for line in out.splitlines() if line]
+    if len(names) >= _API_FILE_CAP:
+        message = (
+            f"{_FILES_LABEL} returned {len(names)} files and the API stops at"
+            f" {_API_FILE_CAP}, so the list may be truncated"
+        )
+        raise _UnreadableError(message)
+    return names
+
+
+def _ui_files(pr_number: int, pattern: re.Pattern[str], gh: Gh) -> list[str]:
     return [
         path
-        for path in out.splitlines()
-        if path and pattern.search(path) and not TEST_PATHS.search(path)
+        for path in _changed_files(pr_number, gh)
+        if pattern.search(path) and not TEST_PATHS.search(path)
     ]
 
 
@@ -215,7 +238,7 @@ def hold_reason(
 ) -> str | None:
     """The refusal line when the PR must not be armed, else ``None``.
 
-    UI files are the diff's paths matching ``ui_paths_regex`` (read from
+    UI files are the PR's changed paths matching ``ui_paths_regex`` (read from
     *config_path*; absent file means the default) minus test paths. With none,
     the arm is clear and no body is read. Otherwise the PR description, with
     cw's own regions removed, must contain a screenshot or video.
