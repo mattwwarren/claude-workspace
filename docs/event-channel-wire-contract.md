@@ -70,6 +70,29 @@ own log and its own offset space: `cw-pr-events`, `cw-queue-events` and
 - Live delivery to each subscriber is in offset order. Fan-out happens inside
   the same critical section that assigns the offset.
 
+## Proxy reconnect
+
+The stdio proxy in front of an SSE channel server (#3975) keeps one upstream
+connection and retries it when the link fails. Its behaviour:
+
+- Backoff: 1 s, doubling to 30 s, no jitter, unlimited retries. A connection
+  that stayed up at least 60 s resets the count. Each attempt has a 10 s connect
+  deadline, cleared once connected.
+- Notices: one loss notice when the link goes down, and one recovery notice on
+  the next successful connect. Each is sent as an error-level log push and then a
+  channel push, with `event` `upstream_disconnected` or `upstream_reconnected`. The
+  notices wait for the client's `initialized`.
+- Replay: the server still replays its whole log on connect, because no cursor
+  advances (cursors move only on ack; see "Delivery guarantees"). Within one proxy
+  process, an item with the same `(offset, message)` as one already handled is
+  dropped, so a reconnect does not repeat it. The set lives in memory and is
+  lost on restart.
+- A failing item (one the proxy cannot extract, filter or build) is logged with
+  its traceback and skipped. It is not a link failure and does not reconnect.
+- Stdin: the proxy exits when the client closes stdin, even while upstream is up.
+- Acks: the proxy never POSTs an ack. Sending a notification is not evidence
+  that the consumer completed anything.
+
 ## Limits
 
 - Deleting a channel's log restarts its offsets at `0`. Identity is only

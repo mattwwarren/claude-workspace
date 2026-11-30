@@ -349,8 +349,10 @@ running and the `cw-operator` MCP server loaded into the session (see the
 `session.needs_attention` pushes arrive on `<channel source="cw-operator">` —
 drive the wave-watch loop off those pushes and the primary path needs zero
 poll turns. Pushes are live only (#3972): read `cw dev-queue tasks -c <C>`
-once after connecting. A proxy does not reconnect: after a disconnect, restart
-the session (or arm the watch Monitor), then read state again. A `cancelled` transition also forwards through the channel but
+once after connecting. A proxy reconnects with backoff and pushes
+`upstream_disconnected` / `upstream_reconnected`; events from the gap are not
+replayed, so read state again after `upstream_reconnected`. Sessions started
+before the upgrade need one restart (#3975). A `cancelled` transition also forwards through the channel but
 always carries `disposition: null`; handle it as its own case ("cancelled, no
 disposition to report"), not an error.
 
