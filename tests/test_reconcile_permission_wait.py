@@ -30,7 +30,6 @@ from cw.models import (
 )
 from cw.reconcile import _deps
 from cw.reconcile import permission_wait as pw
-from cw.reconcile._shared import _redact_and_truncate
 from tests._shared.claude_home_files import write_job_state
 from tests._shared.session_seeding import (
     _make_daemon_session,
@@ -359,16 +358,34 @@ class TestPermissionWaitFailureAndRedaction:
         _sweep(_fix_session())
         _push_mock().assert_called_once_with("client-a/fix-T-1", "client-a")
 
-    def test_long_request_is_redacted_and_cut_at_the_snippet_limit(
+    def test_secret_in_the_request_is_redacted_from_page_and_latch(
         self, jobs: Path
     ) -> None:
+        # Short enough that truncation alone would keep the whole token.
+        token = "ghp_" + "a" * 36
+        write_job_state(jobs, _SHORT, {"needs": f"approve {token}"})
+        session = _fix_session()
+
+        _sweep(session)
+
+        latch = session.permission_wait_paged_needs
+        assert latch is not None
+        assert latch.startswith("approve ")
+        assert token not in latch
+        assert token not in str(_pages()[0].payload["breadcrumbs"])
+
+    def test_long_request_is_cut_at_the_snippet_limit(self, jobs: Path) -> None:
         long_request = "approve Bash(" + "x" * 200 + ")"
         write_job_state(jobs, _SHORT, {"needs": long_request})
         session = _fix_session()
+
         _sweep(session)
-        expected = _redact_and_truncate(long_request)
-        assert session.permission_wait_paged_needs == expected
-        assert expected.endswith("…")
+
+        latch = session.permission_wait_paged_needs
+        assert latch is not None
+        # 80 characters of the request plus the ellipsis.
+        assert len(latch) == 81
+        assert latch == long_request[:80] + "…"
         assert long_request not in str(_pages()[0].payload["breadcrumbs"])
 
     def test_session_status_and_rows_are_unchanged(self, jobs: Path) -> None:
