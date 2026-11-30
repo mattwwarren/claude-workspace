@@ -36,6 +36,9 @@ if TYPE_CHECKING:
 
     from cw._events_channel_base import ChannelProxyConfig
 
+# Frames Claude Code 2.1.332 wrote to a proxy's stdin, captured verbatim: the
+# server/discover probe, then the initialize fallback it sends once the probe
+# is refused.
 _CLIENT_FRAMES = (
     Path(__file__).resolve().parent.parent
     / "fixtures"

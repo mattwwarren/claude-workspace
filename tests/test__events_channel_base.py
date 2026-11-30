@@ -37,6 +37,7 @@ from cw._events_channel_base import (
     run_proxy,
 )
 from tests._shared.channel_proxy import (
+    _client_frame,
     _make_channel_session_message,
     _make_test_config,
     capture_sse_url,
@@ -869,13 +870,6 @@ class TestDurableOffsetOnTheWire:
 # TestHandshakeEra
 # ---------------------------------------------------------------------------
 
-# Frames Claude Code 2.1.332 wrote to a proxy's stdin, captured verbatim: the
-# server/discover probe, then the initialize fallback it sends once the probe
-# is refused.
-_CLIENT_FRAMES = (
-    Path(__file__).parent / "fixtures" / "claude_code_2.1.332_mcp_handshake.jsonl"
-)
-
 
 class TestHandshakeEra:
     def test_probe_refused_then_channel_declared_and_pushed(
@@ -894,10 +888,9 @@ class TestHandshakeEra:
         import mcp.server.stdio as stdio_mod
         from mcp import types
 
-        discover, initialize, initialized = (
-            SessionMessage(message=types.jsonrpc_message_adapter.validate_json(line))
-            for line in _CLIENT_FRAMES.read_text(encoding="utf-8").splitlines()
-        )
+        discover = _client_frame(0)
+        initialize = _client_frame(1)
+        initialized = _client_frame(2)
         config = _make_test_config()
         event = {"event": "probe.event", "client": "acme"}
         replies: list[Any] = []
