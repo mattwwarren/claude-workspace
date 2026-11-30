@@ -29,7 +29,7 @@ Scope-drift findings ("field X was dropped without a migration") must be grounde
 
 **Concrete failure mode this prevents:** a review flagged a `create_intake_task` field removal as silent drop + scope issue. The author correctly pointed out that Pydantic silently ignores unknown keys, so the persisted-JSONB angle was academic. The actual bug was in a separate consumer file still reading the removed attribute. Flagging the removal-site rather than the reader-site sent the author chasing the wrong thread.
 
-Rule of thumb: if your finding's "why it matters" paragraph says "could break" or "may be a regression," you haven't finished the investigation. Name the concrete break or drop the finding to SHOULD_FIX-cleanup.
+Rule of thumb: if your finding's "why it matters" paragraph says "could break" or "may be a regression," you haven't finished the investigation. Name the concrete break or drop the finding to a NIT cleanup note.
 
 ## Focus Areas
 
@@ -364,7 +364,7 @@ Format exactly:
 Verdict guide:
 - **Focused**: every changed file directly serves the intended scope.
 - **Minor drift**: 1–2 incidental changes (small refactor, test cleanup) accompany the main change. Note them but do not block.
-- **Kitchen-sink**: 3+ unrelated changes, mixed feature+refactor+bugfix, or files modified that the ticket never mentions. This is a SHOULD_FIX or MUST_FIX on its own — flag explicitly.
+- **Kitchen-sink**: 3+ unrelated changes, mixed feature+refactor+bugfix, or files modified that the ticket never mentions. Flag it explicitly. This is a MUST_FIX on its own where it warrants one, and otherwise a NIT, unless it causes a concrete wrong behavior or breaks an explicit requirement or prohibition.
 
 ## Integration Points
 

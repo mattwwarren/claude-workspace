@@ -364,6 +364,8 @@ Use the standard review format from `output-formats.md`. Organize findings by:
 3. **Quality Issues**: Poor structure, mocking problems, independence violations
 4. **Minor Improvements**: Naming, structure, assertion specificity
 
+A test the ticket or plan requires keeps its severity; a test nobody requested, and naming or structure notes, are NIT.
+
 ## Integration Points
 
 - Coordinate with **Code Reviewer** for testability issues

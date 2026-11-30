@@ -52,10 +52,8 @@
 
 ### Major (⚠️):
 
-- "Should fix"
-- "Affects maintainability"
-- "Performance concern"
-- "Technical debt"
+- "Wrong result when <trigger>"
+- "Requirement not met"
 
 ### Low (ℹ️):
 

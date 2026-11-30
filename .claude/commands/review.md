@@ -236,7 +236,9 @@ OUTPUT RULES — follow these exactly:
 2. If you find ZERO actionable issues, respond with exactly: NO_ISSUES
 3. Tag every finding with a severity:
    - MUST_FIX: Correctness bugs, security issues, breaking changes, architectural violations
-   - SHOULD_FIX: Pattern deviations, maintainability concerns, missing tests for risky code
+   - SHOULD_FIX: a concrete wrong behavior with its trigger, or an unmet explicit requirement
+   - NIT: anything below that. Do not report it.
+   Severity bar (#3996): `SHOULD_FIX` requires a concrete wrong behavior together with its trigger, or an unmet explicit requirement (ticket, plan, operator or specification). A finding with neither is `NIT`, and a `NIT` is never deferred or filed. Naming, DRY, complexity, docstrings, scope creep, optional tests and unmeasured performance are `NIT` on their own. A failing configured gate (coverage, lint, type check) is an unmet explicit requirement; it and a test the ticket or plan requires keep their severity, and a test nobody requested is `NIT`. `MUST_FIX`, and required coverage and acceptance findings, are unchanged. This bar overrides any other `SHOULD_FIX` grading in a reviewer specification. It does not apply to engine findings from a repo's own review skill, whose severity that repo defines.
 4. EVIDENCE DISCIPLINE (non-negotiable):
    - Findings MUST be grounded in the diff provided. Do not flag code that is unchanged in this diff, even if you think it's wrong elsewhere.
    - Each finding MUST include a verbatim quote from the diff (the exact added/changed lines, no paraphrasing) under an `evidence:` field.

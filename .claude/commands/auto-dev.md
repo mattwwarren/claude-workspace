@@ -904,7 +904,9 @@ The pipeline records deferred review findings in the PR body (Stage 4 Step 4d) b
 3. **Resolve the tracker** for the merged PR's repo (per **Tracker Resolution**: the `Bindings` block when present, else that repo's `.claude/project-config.yaml`). Deferred tickets land in the **code's own repo** — `linear` or `github-issues` as that repo configures, not a central backlog.
 
 <!-- el: orch.for-each-finding-dedup-then -->
-4. **For each finding — dedup, then file:** skip any entry that carries a `ticket:` line; `cw review adjudicate` already filed (or recorded) its debt ticket at deferral time (#3041, RFC 0017 (pending merge)). Several entries can name the same `ticket:` (cw lists a queue ticket's findings in one `review-debt` roll-up issue); that is one filed issue, not a duplicate.
+4. **For each finding — apply the bar, dedup, then file:** skip any entry that carries a `ticket:` line; `cw review adjudicate` already filed (or recorded) its debt ticket at deferral time (#3041, RFC 0017 (pending merge)). Several entries can name the same `ticket:` (cw lists a queue ticket's findings in one `review-debt` roll-up issue); that is one filed issue, not a duplicate.
+   - **Bar (#3996):** apply this test to `severity: SHOULD_FIX` entries only; a `MUST_FIX` entry is filed as before. File a `SHOULD_FIX` entry only if its trigger and wrong behavior, or the unmet explicit requirement, can be stated from its `summary`, `file` and `rationale`. A failing configured gate is an unmet requirement, so the baselined type-error record (`pre-existing baselined mypy errors in <file>`) is filed. Otherwise do not file it: log `deferred finding below the severity bar, not filed: <summary>`. A boilerplate rationale alone is not a reason to skip.
+   - **Outside the test (file as before):** an entry carrying a `rule_id:` line (a repo review engine finding); every entry of a PR whose cw client sets `review.engine` in `clients.yaml`, because round recording writes an engine finding with no `rule_id:` line; an entry whose `rationale` names the operator comment that dictated the `defer`; and an entry whose `rationale` names a check the reviewer could not run (the evidence-gap exception).
    - **Dedup:** search the tracker's open issues for the same summary/file before filing (prior-art culture — do not create duplicates) with the tracker's own search (a search is not a `tickets` role operation). A plausible match → skip filing, log `deferred finding already tracked: <summary>`.
    - **File** the ticket against that repo with a `review-debt` label: title = the finding summary, body = file + rationale + a backlink to the source PR.
 
@@ -912,9 +914,9 @@ The pipeline records deferred review findings in the PR body (Stage 4 Step 4d) b
    ```bash
    gh pr edit <number> --add-label review-debt-harvested
    ```
-   This is the idempotency gate — filing and labeling both happen, but a re-run that finds the label already present is a no-op.
+   This is the idempotency gate — filing and labeling both happen, but a re-run that finds the label already present is a no-op. A skipped entry still counts as harvested: label the PR.
 
-**Headless:** Step H3 is interactive-only (stays in the PR Hygiene Sweep, which runs in interactive mode only per the Headless Mode out-of-scope notes). cw files review-debt tickets at deferral time (`cw review adjudicate`, re-filed once by `cw review debt file` in finalize Step 4d), so a headless run's `DEFERRED-REVIEW-FINDINGS` entries normally already carry a `ticket:` line. The orchestrator (or the next interactive sweep) files only entries still lacking a `ticket:` line, including the ones cw emitted under `tracking.primary.auto_create_issues: false` (dedup + `review-debt` label as above, then `review-debt-harvested`).
+**Headless:** Step H3 is interactive-only (stays in the PR Hygiene Sweep, which runs in interactive mode only per the Headless Mode out-of-scope notes). cw files review-debt tickets at deferral time (`cw review adjudicate`, re-filed once by `cw review debt file` in finalize Step 4d), so a headless run's `DEFERRED-REVIEW-FINDINGS` entries normally already carry a `ticket:` line. The orchestrator (or the next interactive sweep) files only entries still lacking a `ticket:` line and meeting the step 4 bar, including the ones cw emitted under `tracking.primary.auto_create_issues: false` (dedup + `review-debt` label as above, then `review-debt-harvested`).
 
 ### Quick Feedback Checks (stage boundaries)
 

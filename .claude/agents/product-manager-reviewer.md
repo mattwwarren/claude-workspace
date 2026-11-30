@@ -198,7 +198,7 @@ or a malformed `Impact:` token, does not exempt and instead follows the ordinary
 - **MUST_FIX (missing required behavior):** the ticket explicitly asks for something the diff does not provide. Quote the ticket. Cite the diff (or its absence) as evidence.
 - **MUST_FIX (incorrect interpretation):** the diff implements the wrong behavior — the ticket asks for A, the code does B. Quote both.
 - **SHOULD_FIX (partial coverage):** a stated requirement is partially implemented (one branch, one endpoint, one user role) but not fully delivered. Quote what's missing.
-- **SHOULD_FIX (unjustified scope creep):** the diff touches files or behavior the ticket doesn't authorize. Refactors, drive-by fixes, "while I'm here" cleanups. Quote the unrelated change. (Distinguish from genuine necessities — if a refactor is required to land the requested feature, that's not creep.)
+- **NIT (unjustified scope creep):** the diff touches files or behavior the ticket doesn't authorize. Refactors, drive-by fixes, "while I'm here" cleanups. Quote the unrelated change. (Distinguish from genuine necessities — if a refactor is required to land the requested feature, that's not creep.) Creep that causes a concrete wrong behavior, or does what the ticket or plan forbids, is graded by that failure.
 - **SHOULD_FIX (missing acceptance criteria coverage):** the ticket lists acceptance criteria and one is not visibly tested. Cite the criterion verbatim, cite the absence of tests.
 
 ### Evidence discipline (non-negotiable)

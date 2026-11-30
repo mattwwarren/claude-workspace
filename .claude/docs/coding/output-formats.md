@@ -111,8 +111,8 @@ For complex PRs (20+ files):
 ## Severity Levels
 
 - **🚨 Critical**: Must fix (security, correctness, test failures)
-- **⚠️ Major**: Should fix (performance, maintainability)
-- **ℹ️ Low**: Nice to fix (style, minor improvements)
+- **⚠️ Major**: Should fix (a concrete wrong behavior with its trigger, or an unmet explicit requirement)
+- **ℹ️ Low**: Nice to fix (style, naming, DRY, docstrings, unmeasured performance)
 
 ---
 

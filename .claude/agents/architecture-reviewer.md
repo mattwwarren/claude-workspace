@@ -254,7 +254,7 @@ class Order:
 Use the standard review format from `output-formats.md`. Organize findings by:
 
 1. **Architecture Violations** (Critical): Breaks layer boundaries, wrong dependencies
-2. **Design Issues** (Major): Missing abstractions, tight coupling, low cohesion
+2. **Design Issues** (Major): Missing abstractions, tight coupling, low cohesion (SHOULD_FIX only with a concrete wrong behavior and its trigger, else NIT)
 3. **Pattern Misuse** (Low): Inappropriate patterns, over-engineering
 
 ## Integration Points
