@@ -174,15 +174,25 @@ class TestPermissionWaitPage:
         assert "cw spawn close fix-sess" in str(event.payload["breadcrumbs"])
 
     def test_stage_worker_joined_by_session_id_pages(self, jobs: Path) -> None:
+        # Ticket and lane differ from what the session alone would give, so the
+        # payload proves the row was joined.
         row = _make_ticket_task(
-            ticket_id="T-2", client="client-a", session_id="stage-sess"
+            ticket_id="T-7",
+            client="client-a",
+            session_id="stage-sess",
+            lane="row-lane",
         )
         session = _make_daemon_session(
             id="stage-sess",
             name="client-a/auto-dev/T-2",
             surface_ref=_SHORT,
+            lane="session-lane",
         )
         assert _sweep(session, tasks=[row]) == ["stage-sess"]
+        payload = _pages()[0].payload
+        assert payload["ticket_id"] == "T-7"
+        assert payload["stage"] == row.stage.value
+        assert payload["lane"] == "row-lane"
 
     def test_no_row_falls_back_to_ticket_from_session_name(self, jobs: Path) -> None:
         _sweep(
