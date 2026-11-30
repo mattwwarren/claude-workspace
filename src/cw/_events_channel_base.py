@@ -234,45 +234,28 @@ def _resolve_effective_repo(
     return resolved, False
 
 
-async def refuse_discover_probe(
-    stdio_read: Any, forward_send: Any, stdio_write: Any
-) -> None:
-    """Forward client messages, answering ``server/discover`` as unknown (#3968).
-
-    Why: ``mcp`` locks a stdio connection to the protocol era of its first
-    request. Claude Code opens with ``server/discover``, which selects the
-    modern era, and Claude Code delivers no channel notifications on a modern
-    connection. Refusing the probe here, before ``mcp`` sees it, makes the
-    client fall back to ``initialize``, where ``claude/channel`` is declared.
-    """
-    from mcp.shared.message import SessionMessage
-    from mcp.types import METHOD_NOT_FOUND, ErrorData, JSONRPCError, JSONRPCRequest
-
-    async with forward_send:
-        async for item in stdio_read:
-            message = item.message if isinstance(item, SessionMessage) else None
-            if (
-                isinstance(message, JSONRPCRequest)
-                and message.method == "server/discover"
-            ):
-                error = ErrorData(code=METHOD_NOT_FOUND, message="Method not found")
-                reply = JSONRPCError(jsonrpc="2.0", id=message.id, error=error)
-                await stdio_write.send(SessionMessage(message=reply))
-                continue
-            await forward_send.send(item)
-
-
 async def serve_handshake_only(
     mcp_server: Any, stdio_read: Any, stdio_write: Any, init_options: Any
 ) -> None:
-    """Run *mcp_server* so that only the ``initialize`` handshake can open it."""
-    import anyio
+    """Serve *mcp_server* in the ``initialize`` handshake era only (#3968).
 
-    forward_send, forward_read = anyio.create_memory_object_stream[Any]()
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(refuse_discover_probe, stdio_read, forward_send, stdio_write)
-        await mcp_server.run(forward_read, stdio_write, init_options)
-        tg.cancel_scope.cancel()
+    Why not ``mcp_server.run``: it also serves the modern era, picked from the
+    client's first request. Claude Code opens with ``server/discover``, and it
+    delivers no channel notifications on a modern connection. ``serve_loop``
+    refuses that probe, so the client falls back to ``initialize``, where
+    ``claude/channel`` is declared. It does not enter the server lifespan, so
+    this does.
+    """
+    from mcp.server.runner import serve_loop
+
+    async with mcp_server.lifespan(mcp_server) as lifespan_state:
+        await serve_loop(
+            mcp_server,
+            stdio_read,
+            stdio_write,
+            lifespan_state=lifespan_state,
+            init_options=init_options,
+        )
 
 
 def run_proxy(
