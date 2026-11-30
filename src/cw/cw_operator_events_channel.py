@@ -71,8 +71,8 @@ _CHANNEL_INSTRUCTIONS = (
     "does not receive that digest, or any event with no client (pr.registered "
     "is the exception).\n"
     "Live only: run `cw dev-queue tasks{client_flag}` at start, again after "
-    "upstream_reconnected, and whenever you need to know which tickets are "
-    "held.\n"
+    f"{_events_channel_base.UPSTREAM_RECONNECTED}, and whenever you need to know "
+    "which tickets are held.\n"
 )
 
 _CONFIG = _events_channel_base.ChannelProxyConfig(

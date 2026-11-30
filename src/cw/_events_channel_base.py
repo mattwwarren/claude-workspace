@@ -48,10 +48,14 @@ _RECONNECT_HEALTHY_SECONDS = 60.0
 # connected, so a healthy quiet stream is never cut by it.
 _CONNECT_TIMEOUT_SECONDS = 10.0
 
+# Link notice event names, as a consumer sees them (#3975).
+UPSTREAM_DISCONNECTED = "upstream_disconnected"
+UPSTREAM_RECONNECTED = "upstream_reconnected"
+
 _CLIENT_FLAG_PLACEHOLDER = "{client_flag}"
 _LINK_SENTENCE = (
-    "The proxy also pushes upstream_disconnected when it cannot reach the "
-    "channel server and upstream_reconnected when it is back."
+    f"The proxy also pushes {UPSTREAM_DISCONNECTED} when it cannot reach the "
+    f"channel server and {UPSTREAM_RECONNECTED} when it is back."
 )
 
 
@@ -456,7 +460,7 @@ async def _relay_one_connection(
                     stdio_write,
                     config,
                     client_id,
-                    event="upstream_reconnected",
+                    event=UPSTREAM_RECONNECTED,
                     message=_reconnected_message(config),
                 ):
                     return False
@@ -559,7 +563,7 @@ async def _supervise_upstream(
                 stdio_write,
                 config,
                 client_id,
-                event="upstream_disconnected",
+                event=UPSTREAM_DISCONNECTED,
                 message=_disconnected_message(config, base_url),
             ):
                 logger.debug(
