@@ -704,7 +704,8 @@ def test_recovery_message_says_gap_events_were_not_sent(
         recover_log, _ = await _read_link_pair(client)
         assert recover_log.params["data"]["message"] == (
             f"{config.server_name}: connected to the channel server. Events from "
-            "the gap were not sent; read current state at its source."
+            "the gap are not replayed and may not have been sent; read current state "
+            "at its source."
         )
         await client.close_stdin()
 

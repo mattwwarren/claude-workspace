@@ -373,7 +373,8 @@ def _disconnected_message(config: ChannelProxyConfig, base_url: str) -> str:
 def _reconnected_message(config: ChannelProxyConfig) -> str:
     return (
         f"{config.server_name}: connected to the channel server. Events from the "
-        "gap were not sent; read current state at its source."
+        "gap are not replayed and may not have been sent; read current state at its "
+        "source."
     )
 
 

@@ -88,8 +88,8 @@ connection and retries it when the link fails. Its behaviour:
   `client_id`, so the `cw-pr-events` and `cw-queue-events` servers still replay
   their log then (#3972 removes that). Every later attempt omits it, so the
   connection is live only, including when the first attempt failed. There is no
-  cursor resume: events from the gap are not sent, and the recovery notice says
-  so. This holds for all three channels.
+  cursor resume: events from the gap are not replayed and may not have been
+  sent, and the recovery notice says so. This holds for all three channels.
 - A failing item (one the proxy cannot extract, filter or build) is logged with
   its traceback and skipped. It is not a link failure and does not reconnect.
 - Stdin: the proxy exits when the client closes stdin, even while upstream is up.

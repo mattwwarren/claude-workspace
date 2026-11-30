@@ -553,7 +553,7 @@ class TestPrChannelInstructions:
         text = _CONFIG.instructions
         for event_type in PREventType:
             assert event_type.value in text
-        assert "Live only: events from a gap are not sent." in text
+        assert "Live only: events from a gap may not have been sent." in text
         assert "again after upstream_reconnected" in text
         assert "check received_at in the event body" in text
         assert "replay" not in text
