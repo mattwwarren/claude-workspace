@@ -79,9 +79,10 @@ _CHANNEL_INSTRUCTIONS = (
     "Not pushed: new commits, PR open or reopen, close without merge, comments, "
     "labels, CI success or recovery, and anything posted while the server or the "
     "relay to it was down.\n"
-    "Not live only: on connect the server replays its log from your cursor, "
-    "which can include old events (check received_at in the event body). Read "
-    "current state with `gh pr view` at start and before acting.\n"
+    "Live only: events from a gap are not sent. Read current state with "
+    f"`gh pr view` at start, again after {_events_channel_base.UPSTREAM_RECONNECTED}, "
+    "and before acting. An event may be old: check received_at in the event "
+    "body.\n"
 )
 
 _CONFIG = _events_channel_base.ChannelProxyConfig(

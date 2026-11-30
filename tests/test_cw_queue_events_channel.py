@@ -297,15 +297,6 @@ class TestRelayUpstream:
 # ---------------------------------------------------------------------------
 
 
-class TestQueueChannelLiveOnly:
-    """The queue channel replays on connect, so it is not live only (#3977)."""
-
-    def test_queue_channel_is_not_live_only(self) -> None:
-        from cw.cw_queue_events_channel import _CONFIG
-
-        assert _CONFIG.live_only is False
-
-
 class TestRunProxyEnvVars:
     def _invoke_proxy_capture_url(
         self,

@@ -85,8 +85,6 @@ _CONFIG = _events_channel_base.ChannelProxyConfig(
     build_meta=_build_meta,
     always_relay=_always_relay,
     instructions=_CHANNEL_INSTRUCTIONS,
-    # The operator server never replays on connect (no replay on this channel).
-    live_only=True,
 )
 
 _extract_payload = functools.partial(

@@ -405,7 +405,6 @@ class TestOperatorChannelInstructions:
         assert "does not receive that digest" in text
         for event_type in OperatorChannelForward().event_types:
             assert event_type.value in text
-        assert _CONFIG.live_only is True
 
 
 class TestRunProxyEnvVars:

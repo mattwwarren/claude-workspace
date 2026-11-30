@@ -16,7 +16,8 @@ Constraints preserved here:
    needed (operator's OrchestratorEventType), its own domain imports.
 
 The proxy supervises one upstream SSE connection: it reconnects with backoff
-(#3975) and exits when the stdio client closes stdin (#3970).
+(#3975) and exits when the stdio client closes stdin (#3970). Only the first
+connect sends ``client_id``; every later one is live only, with no cursor resume.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from cw._sse_util import _send_or_close
 from cw._util import exponential_backoff_seconds
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -102,9 +103,6 @@ class ChannelProxyConfig:
     filter_by_client: bool = True
     always_relay: Callable[[dict[str, Any]], bool] | None = None
     instructions: str = ""
-    # live_only: the server does not replay on connect (the operator channel).
-    # It changes only the recovery notice's wording, never what is forwarded.
-    live_only: bool = False
     # filter_by_repo/resolve_repo are the repo axis, independent of
     # filter_by_client's ``client`` payload axis. Unlike either per-event
     # filter, a configured resolve_repo that FAILS for a given client is a
@@ -322,52 +320,6 @@ async def serve_handshake_only(
         )
 
 
-def _item_identity(item: Any) -> tuple[int, int] | None:
-    """``(offset, hash(message))`` of one upstream item, or None.
-
-    None for anything without an int offset and a str message. Never raises:
-    it runs before the relay's per-item guard.
-    """
-    from mcp.types import JSONRPCNotification
-
-    message = getattr(item, "message", None)
-    if not isinstance(message, JSONRPCNotification):
-        return None
-    params = message.params
-    if not isinstance(params, dict):
-        return None
-    data = params.get("data")
-    if not isinstance(data, dict):
-        return None
-    offset = data.get("offset")
-    raw = data.get("message")
-    if isinstance(offset, bool) or not isinstance(offset, int):
-        return None
-    if not isinstance(raw, str):
-        return None
-    return (offset, hash(raw))
-
-
-async def _drop_redelivered(
-    sse_read: Any, seen: set[tuple[int, int]]
-) -> AsyncIterator[Any]:
-    """Pass items through, skipping any identity this process already handled.
-
-    The server never advances a cursor (#3993), so every reconnect replays the
-    whole log. The identity is recorded only when the consumer asks for the
-    next item, i.e. after it forwarded, filtered or skipped-and-logged this
-    one. Nothing is recorded if the send found the client gone or the task was
-    cancelled mid-item, so such an item is relayed again if replayed.
-    """
-    async for item in sse_read:
-        identity = _item_identity(item)
-        if identity is not None and identity in seen:
-            continue
-        yield item
-        if identity is not None:
-            seen.add(identity)
-
-
 def _describe_error(exc: BaseException) -> str:
     """``Type: message`` of the first leaf of a possibly nested exception group."""
     leaf: BaseException = exc
@@ -419,16 +371,9 @@ def _disconnected_message(config: ChannelProxyConfig, base_url: str) -> str:
 
 
 def _reconnected_message(config: ChannelProxyConfig) -> str:
-    if config.live_only:
-        return (
-            f"{config.server_name}: connected to the channel server. Events from "
-            "the gap are not replayed and may be missing; read current state at "
-            "its source."
-        )
     return (
-        f"{config.server_name}: connected to the channel server. It replays this "
-        "log from your cursor; events already delivered in this session are not "
-        "repeated. Events the server never received while down are not included."
+        f"{config.server_name}: connected to the channel server. Events from the "
+        "gap were not sent; read current state at its source."
     )
 
 
@@ -438,7 +383,6 @@ async def _relay_one_connection(
     config: ChannelProxyConfig,
     client_id: str | None,
     repo: str | None,
-    seen: set[tuple[int, int]],
     link: _LinkState,
     stdio_write: Any,
 ) -> bool:
@@ -465,7 +409,7 @@ async def _relay_one_connection(
                 ):
                     return False
             return await relay_upstream(
-                _drop_redelivered(sse_read, seen),
+                sse_read,
                 stdio_write,
                 client_id,
                 config=config,
@@ -515,16 +459,18 @@ async def _supervise_upstream(
         return
 
     link = _LinkState()
-    seen: set[tuple[int, int]] = set()
     failures = 0
     while True:
+        # link.down is True on every attempt after the first. Those omit
+        # client_id, so the server subscribes them live only (no replay). Read
+        # it here: a successful connect clears it.
+        attempt_url = f"{base_url}{config.sse_path}" if link.down else sse_url
         try:
             if not await _relay_one_connection(
-                sse_url=sse_url,
+                sse_url=attempt_url,
                 config=config,
                 client_id=client_id,
                 repo=repo,
-                seen=seen,
                 link=link,
                 stdio_write=stdio_write,
             ):
@@ -592,7 +538,7 @@ def _scope_sentence(
         return (
             f"Scope: repo resolution failed for client {client_id!r}, so this "
             "proxy does not connect to the channel server and nothing described "
-            "above is pushed or replayed."
+            "above is pushed."
         )
     if config.filter_by_repo and repo:
         return (
@@ -648,7 +594,7 @@ def run_proxy(
     base_url = os.environ.get(config.base_url_env, config.default_base_url)
     # filter_client: the cw client name to filter events by (None = relay all)
     filter_client = client_id or os.environ.get(config.client_id_env)
-    # cursor_id: the SSE subscription identity for replay cursor tracking
+    # cursor_id: the SSE subscription identity, sent on the first connect only
     cursor_id = filter_client or socket.gethostname()
     sse_url = f"{base_url}{config.sse_path}?client_id={urllib.parse.quote(cursor_id)}"
     repo, block_all = _resolve_effective_repo(

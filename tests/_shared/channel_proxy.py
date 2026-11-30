@@ -15,13 +15,15 @@ so the module imports without the ``[mcp]`` extra.
 - ``capture_sse_url``: records the URL the proxy connects to.
 - ``record_sleeps``: records ``anyio.sleep`` delays without real waiting.
 - ``LocalSseServer``: a real HTTP/SSE server on 127.0.0.1 that can be stopped
-  and restarted on the same port, framed the way mcp's server frames events.
+  and restarted on the same port, framed the way mcp's server frames events, and
+  replaying its log only to a request that sends ``client_id``.
 """
 
 from __future__ import annotations
 
 import json
 import threading
+import urllib.parse
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -70,13 +72,8 @@ def _make_channel_session_message(
     *,
     logger: str = "cw-events-channel-base",
     title: str = "test-notification",
-    offset: int | None = None,
 ) -> Any:
-    """Build a server-shaped SessionMessage for the generic base functions.
-
-    When *offset* is given it is written into the envelope, as the real event
-    bus does; otherwise the envelope is unchanged.
-    """
+    """Build a server-shaped SessionMessage for the generic base functions."""
     from mcp.shared.message import SessionMessage
     from mcp.types import JSONRPCNotification
 
@@ -85,8 +82,6 @@ def _make_channel_session_message(
         "message": json.dumps(message_dict),
         "title": title,
     }
-    if offset is not None:
-        data["offset"] = offset
     return SessionMessage(
         message=JSONRPCNotification(
             jsonrpc="2.0",
@@ -319,12 +314,13 @@ class _Handler(BaseHTTPRequestHandler):
     @override
     def do_GET(self) -> None:
         owner = cast("_Server", self.server).owner
-        owner.note_connection()
+        # Fixed before the endpoint frame, so a connected client's start point
+        # is settled and a later publish is always live for it.
+        index = owner.note_connection(self.path)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
-        index = 0
         try:
             self.wfile.write(owner.endpoint_frame())
             self.wfile.flush()
@@ -347,8 +343,9 @@ class _Handler(BaseHTTPRequestHandler):
 class LocalSseServer:
     """A stoppable SSE server whose log survives restarts, like the event bus.
 
-    Each new connection is sent the whole log (the server never advances a
-    cursor, #3993), then any event published while it stays open.
+    As the real servers do: a connection that sends ``client_id`` is sent the
+    whole log (the server never advances a cursor, #3993) and one without it is
+    sent no backlog; both then get what is published while they stay open.
     """
 
     def __init__(self) -> None:
@@ -364,10 +361,13 @@ class LocalSseServer:
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
 
-    def note_connection(self) -> None:
+    def note_connection(self, path: str) -> int:
+        """Count one connection; return the log index it is sent from."""
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
         with self._cond:
             self.connections += 1
             self._cond.notify_all()
+            return 0 if "client_id" in query else len(self._log)
 
     def start(self) -> None:
         server = _Server(("127.0.0.1", self.port), self)

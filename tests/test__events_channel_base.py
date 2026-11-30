@@ -53,7 +53,6 @@ class TestChannelProxyConfig:
         assert config.filter_by_client is True
         assert config.always_relay is None
         assert config.instructions == ""
-        assert config.live_only is False
         assert config.filter_by_repo is False
         assert config.resolve_repo is None
 
@@ -668,7 +667,7 @@ class TestRunProxyInstructions:
                 False,
                 f"Scope: repo resolution failed for client {SCOPE_CLIENT!r}, so "
                 "this proxy does not connect to the channel server and nothing "
-                "described above is pushed or replayed.",
+                "described above is pushed.",
                 id="block-all",
             ),
         ],

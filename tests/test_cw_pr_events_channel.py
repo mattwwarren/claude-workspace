@@ -544,18 +544,19 @@ class TestFailClosedWiring:
 
 
 class TestPrChannelInstructions:
-    """PR instructions list every PR event type and say the channel replays (#3977)."""
+    """PR instructions list every PR event type and say it is live only (#3977)."""
 
-    def test_instructions_list_every_pr_event_type_and_replay(self) -> None:
+    def test_instructions_list_every_pr_event_type_and_live_only(self) -> None:
         from cw.cw_pr_events_channel import _CONFIG
         from cw.models.pr_channel_event import PREventType
 
         text = _CONFIG.instructions
         for event_type in PREventType:
             assert event_type.value in text
-        assert "Not live only:" in text
-        assert "replays" in text
-        assert _CONFIG.live_only is False
+        assert "Live only: events from a gap are not sent." in text
+        assert "again after upstream_reconnected" in text
+        assert "check received_at in the event body" in text
+        assert "replay" not in text
 
 
 class TestRunProxyEnvVars:
