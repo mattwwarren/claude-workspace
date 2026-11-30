@@ -841,6 +841,8 @@ class TestResumeSession:
         client: ClientConfig,
         monkeypatch: pytest.MonkeyPatch,
         origin: SessionOrigin = SessionOrigin.DAEMON,
+        *,
+        is_orchestrator: bool = False,
     ) -> None:
         """Seed one dead-surface session with a claude transcript, origin as given."""
         write_clients_yaml(client)
@@ -859,10 +861,27 @@ class TestResumeSession:
                         worktree_path=client.workspace_path.parent / "wt-resume-ef",
                         surface_ref="deadbeef",
                         claude_session_id="550e8400-e29b-41d4-a716-446655440000",
+                        is_orchestrator=is_orchestrator,
                     )
                 ]
             )
         )
+
+    def test_resume_daemon_orchestrator_gets_no_enter_worktree_deny(
+        self,
+        tmp_config_dir: Path,
+        sample_client: ClientConfig,
+        mock_native_daemon: FakeNativeDaemonClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """#3957: resume passes the persisted orchestrator flag to the deny."""
+        self._seed_resume(sample_client, monkeypatch, is_orchestrator=True)
+
+        resume_session("test-client/impl", native_daemon=mock_native_daemon)
+
+        extra = mock_native_daemon.spawn_extra_args[0] or []
+        assert "--resume" in extra
+        assert not any("EnterWorktree" in arg for arg in extra)
 
     def test_resume_daemon_opus_55_pin_defaults_effort_to_medium(
         self,

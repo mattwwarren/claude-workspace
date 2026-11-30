@@ -7404,6 +7404,51 @@ def test_spawn_create_impl_orchestrator_flag_stamps_is_orchestrator(
     assert sess.purpose is SessionPurpose.IMPL
 
 
+def test_spawn_create_impl_orchestrator_gets_no_enter_worktree_deny(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    make_git_repo: Callable[[str], Path],
+) -> None:
+    """#3957: the call site passes the orchestrator flag to the deny helper."""
+    from cw.spawn import spawn_create_impl
+
+    daemon = FakeNativeDaemonClient()
+
+    spawn_create_impl(
+        client=_make_client(tmp_path),
+        worktree=make_git_repo("worktree-orchestrator-deny"),
+        prompt="You are the orchestrator session.",
+        label="orchestrator",
+        native_daemon=daemon,
+        orchestrator=True,
+    )
+
+    extra = daemon.spawn_extra_args[0] or []
+    assert not any("EnterWorktree" in arg for arg in extra)
+
+
+def test_spawn_create_impl_fix_purpose_carries_enter_worktree_deny(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    make_git_repo: Callable[[str], Path],
+) -> None:
+    """#3957: the fix session that hit the prompt gets the deny."""
+    from cw.spawn import spawn_create_impl
+
+    daemon = FakeNativeDaemonClient()
+
+    spawn_create_impl(
+        client=_make_client(tmp_path),
+        worktree=make_git_repo("worktree-fix-deny"),
+        prompt="fix the MUST_FIX items",
+        label="fix-GEN-1",
+        native_daemon=daemon,
+        purpose=SessionPurpose.FIX,
+    )
+
+    assert daemon.spawn_extra_args[0] == ["--disallowed-tools=EnterWorktree"]
+
+
 def test_spawn_create_impl_default_leaves_is_orchestrator_false(
     tmp_config_dir: Path,
     tmp_path: Path,
