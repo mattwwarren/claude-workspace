@@ -371,4 +371,10 @@ See References and "What the spike showed". The spike's server and launch script
 
 ## Issues
 
-Issues: _(filled by `/sprint-buildout`)_
+Issues: Epic I #4005 · Epic II #4006 · Epic III #4007 · Epic IV #4008 · S1 #4009 · T1 #4010 · A1 #4011 · H1 #4012 · T2 #4013 · A2 #4014 · A3 #4015 · P1 #4016 · W3 #4017 · W1 #4018 · W2 #4019 · C1 #4020
+
+Milestone: https://github.com/mattwwarren/claude-workspace/milestone/27
+
+Pulled in: #3081 (peek and liveness for a worker with an unanswered tool call; land before or with A2), #3967 (section 2 only: the unconditional `settings.local.json` write and the files left behind on close; settle before W1).
+
+Sequence with: #3027 (also bumps the dev-queue schema version; order it against S1), #3994 (false premise parks would become false asks; fix before W2's dogfood). Blocked on: #3979 (P1, W1, W2 and C1).
