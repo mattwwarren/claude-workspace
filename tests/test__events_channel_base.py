@@ -910,7 +910,11 @@ class TestHandshakeEra:
         assert json.loads(pushed.params["content"]) == event
 
     def test_stdin_eof_ends_the_server_and_closes_the_write_stream(self) -> None:
-        """A proxy whose client has gone must not linger (#3968)."""
+        """serve_handshake_only returns and closes the write stream on EOF (#3968).
+
+        This covers the server task only. The proxy as a whole does not exit on
+        stdin EOF, because relay_upstream keeps running: see #3970.
+        """
         import anyio
         from mcp.server import Server
 
