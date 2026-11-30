@@ -61,6 +61,8 @@
 - "Minor improvement"
 - "Style inconsistency"
 - "Future consideration"
+- "Affects maintainability"
+- "Technical debt"
 
 ## Example Findings
 

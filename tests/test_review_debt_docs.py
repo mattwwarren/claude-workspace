@@ -324,6 +324,7 @@ def test_h3_outside_the_bar_keeps_engine_and_operator_defers() -> None:
     assert "an entry carrying a `rule_id:` line" in h3
     assert "every entry of a PR whose cw client sets `review.engine`" in h3
     assert "the operator comment that dictated the `defer`" in h3
+    assert "an entry whose `rationale` quotes a contested decided constraint (4e)" in h3
     assert "the evidence-gap exception" in h3
 
 

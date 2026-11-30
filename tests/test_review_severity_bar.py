@@ -180,6 +180,7 @@ def test_bucket_three_keeps_engine_and_operator_routing() -> None:
     section = _passage("3. **DEFER.**", "4. **OPERATOR ACTIONABLE")
     assert "Repo review engine findings route as they do today" in section
     assert "an operator-dictated `defer` stands" in section
+    assert "MUST_FIX deferral rules are unchanged." in section
 
 
 def test_action_list_keeps_engine_and_operator_routing() -> None:
