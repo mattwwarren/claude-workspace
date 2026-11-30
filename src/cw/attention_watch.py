@@ -353,8 +353,9 @@ class Latch:
         return True
 
     def clear(self, event: OrchestratorEvent) -> bool:
-        """Apply *event* as a resolving event; True when it is one (never render).
+        """Apply *event*; True when it is a clear event (never render).
 
+        A park-entry transition is one, but drops nothing.
         A non-surfaced liveness bucket counts too: it clears that ticket's
         liveness pages, so a genuine re-stall into the same bucket pages again.
         """
