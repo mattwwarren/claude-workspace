@@ -885,6 +885,7 @@ class TestResumeSession:
             "claude-opus-5-5",
             WORKER_EFFORT_FLAG,
             "medium",
+            "--disallowed-tools=EnterWorktree",
         ]
 
     def test_resume_daemon_explicit_effort_forwarded(
@@ -909,7 +910,11 @@ class TestResumeSession:
         resume_session("test-client/impl", native_daemon=mock_native_daemon)
         extra = mock_native_daemon.spawn_extra_args[0]
         assert extra is not None
-        assert extra[-2:] == [WORKER_EFFORT_FLAG, "xhigh"]
+        assert extra[-3:] == [
+            WORKER_EFFORT_FLAG,
+            "xhigh",
+            "--disallowed-tools=EnterWorktree",
+        ]
 
     def test_resume_daemon_inherit_on_opus_pin_emits_no_effort(
         self,
@@ -1000,6 +1005,7 @@ class TestResumeSession:
             "550e8400-e29b-41d4-a716-446655440000",
             "--model",
             "claude-sonnet-4-6-20251015",
+            "--disallowed-tools=EnterWorktree",
         ]
 
     def test_resume_daemon_session_no_worker_model_omits_model_flag(
@@ -1036,6 +1042,7 @@ class TestResumeSession:
         assert mock_native_daemon.spawn_extra_args[0] == [
             "--resume",
             "550e8400-e29b-41d4-a716-446655440000",
+            "--disallowed-tools=EnterWorktree",
         ]
 
     def test_resume_user_session_never_pins_model(
@@ -1326,7 +1333,7 @@ class TestResumeSession:
         extra = mock_native_daemon.spawn_extra_args[0] or []
         # Single `=`-joined token; the bare two-token form would let the variadic
         # flag swallow the resume's positional prompt (#733).
-        assert "--disallowed-tools=mcp__plugin_linear_linear__*" in extra
+        assert "--disallowed-tools=EnterWorktree,mcp__plugin_linear_linear__*" in extra
         assert "--disallowed-tools" not in extra
 
     def test_resume_daemon_multiple_patterns_comma_joined(
@@ -1363,7 +1370,10 @@ class TestResumeSession:
         resume_session("test-client/impl", native_daemon=mock_native_daemon)
 
         extra = mock_native_daemon.spawn_extra_args[0] or []
-        assert "--disallowed-tools=mcp__plugin_linear_linear__*,mcp__foo__*" in extra
+        assert (
+            "--disallowed-tools=EnterWorktree,mcp__plugin_linear_linear__*,mcp__foo__*"
+            in extra
+        )
         # Both patterns ride ONE token (#733); no bare two-token form.
         assert "--disallowed-tools" not in extra
 
@@ -1374,7 +1384,7 @@ class TestResumeSession:
         mock_native_daemon: FakeNativeDaemonClient,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """DAEMON resume with no orchestrator config → no --disallowed-tools."""
+        """DAEMON resume, no operator patterns → only cw's deny (#3957)."""
         write_clients_yaml(sample_client)
         monkeypatch.setattr("cw.session._attach_session", _noop)
 
@@ -1400,7 +1410,9 @@ class TestResumeSession:
 
         extra = mock_native_daemon.spawn_extra_args[0] or []
         assert "--disallowed-tools" not in extra
-        assert not any(tok.startswith("--disallowed-tools=") for tok in extra)
+        assert [tok for tok in extra if tok.startswith("--disallowed-tools=")] == [
+            "--disallowed-tools=EnterWorktree"
+        ]
 
     def test_resume_user_session_never_injects_disallow(
         self,
@@ -1498,7 +1510,9 @@ class TestResumeSession:
         # Sanity: all three flag types are present, exercising the full #733 shape.
         assert "--resume" in (extra_args or [])
         assert "--model" in (extra_args or [])
-        assert "--disallowed-tools=mcp__plugin_linear_linear__*" in (extra_args or [])
+        assert "--disallowed-tools=EnterWorktree,mcp__plugin_linear_linear__*" in (
+            extra_args or []
+        )
 
     def test_dead_surface_unregistered_raises_spawn_unregistered_error(
         self,

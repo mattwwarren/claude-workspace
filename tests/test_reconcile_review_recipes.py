@@ -4935,6 +4935,25 @@ def _advance_origin_main(client: ClientConfig, relpath: str, content: str) -> No
 _FIX_PROMPT_TEXT = "fix the MUST_FIX items\n"
 
 
+def _expected_fix_prompt(
+    client: ClientConfig, branch: str, rest: str = _FIX_PROMPT_TEXT
+) -> str:
+    """Expected fix prompt: the worktree preamble wording, then ``rest`` (#3957).
+
+    The preamble is spelled out literally here so the test pins its wording.
+    """
+    wt = worktree_path_for(client, branch)
+    preamble = (
+        "You are already isolated: cw started this session inside its own git "
+        f"worktree, `{wt}`. The background-session instruction to call "
+        "`EnterWorktree` before editing does not apply here, even though this path "
+        "is not under `.claude/worktrees/`. Edit, commit and push in this directory. "
+        "`EnterWorktree` is denied for cw workers; do not call it or create another "
+        "worktree."
+    )
+    return f"{preamble}\n\n{rest}"
+
+
 def _seed_fix_parent_session(client: ClientConfig, session_id: str) -> None:
     """Seed a real Session so dispatch_fix_agent's find_session_by_id(parent)
     resolution (#2149) resolves *session_id* instead of silently falling back
@@ -4991,7 +5010,7 @@ def test_dispatch_fix_agent_provisions_worktree_and_spawns(
     assert call["lane"] == "default"
     assert call["parent"] == "parent-session"
     assert call["label"] == "fix-2017"
-    assert call["prompt"] == "fix the MUST_FIX items\n"
+    assert call["prompt"] == _expected_fix_prompt(client, branch)
     assert call["worktree"] == worktree_path_for(client, branch)
     assert call["worktree"].exists()
 
@@ -5468,7 +5487,7 @@ def test_dispatch_fix_agent_does_not_merge_a_clean_main(
     )
 
     assert len(stub_spawn.calls) == 1
-    assert stub_spawn.calls[0]["prompt"] == _FIX_PROMPT_TEXT
+    assert stub_spawn.calls[0]["prompt"] == _expected_fix_prompt(client, branch)
     assert not (wt / "sibling.txt").exists()
     assert (wt / "shared.txt").read_text(encoding="utf-8") == "branch side\n"
     assert git_in(wt, "rev-parse", "HEAD") == git_in(wt, "rev-parse", "origin/dev/2017")
@@ -5499,7 +5518,7 @@ def test_dispatch_fix_agent_spawns_an_already_merged_branch_without_a_merge(
         parent="parent-session",
     )
 
-    assert stub_spawn.calls[0]["prompt"] == _FIX_PROMPT_TEXT
+    assert stub_spawn.calls[0]["prompt"] == _expected_fix_prompt(client, branch)
     assert _no_merge_issued(calls)
 
 
@@ -5537,10 +5556,14 @@ def test_dispatch_fix_agent_spawns_with_a_note_when_the_probe_is_unavailable(
         parent="parent-session",
     )
 
-    assert stub_spawn.calls[0]["prompt"] == (
-        "_Friction note: could not check whether origin/main conflicts with "
-        f"{branch} (git merge-tree exited 129); no merge was attempted and the "
-        f"branch was left as is_\n\n{_FIX_PROMPT_TEXT}"
+    assert stub_spawn.calls[0]["prompt"] == _expected_fix_prompt(
+        client,
+        branch,
+        rest=(
+            "_Friction note: could not check whether origin/main conflicts with "
+            f"{branch} (git merge-tree exited 129); no merge was attempted and the "
+            f"branch was left as is_\n\n{_FIX_PROMPT_TEXT}"
+        ),
     )
     assert _no_merge_issued(calls)
 
@@ -5888,10 +5911,15 @@ def test_dispatch_fix_agent_degrades_when_the_gated_fetch_times_out(
     assert len(stub_spawn.calls) == dispatches
     prompt = stub_spawn.calls[0]["prompt"]
     assert isinstance(prompt, str)
-    assert prompt == (
-        f"_Friction note: fetch of origin did not complete ({_FIX_FETCH_TIMED_OUT}); "
-        "the conflict check against origin/main used the possibly stale local "
-        f"tracking ref_\n\n{_FIX_PROMPT_TEXT}"
+    assert prompt == _expected_fix_prompt(
+        client,
+        branch,
+        rest=(
+            "_Friction note: fetch of origin did not complete "
+            f"({_FIX_FETCH_TIMED_OUT}); "
+            "the conflict check against origin/main used the possibly stale local "
+            f"tracking ref_\n\n{_FIX_PROMPT_TEXT}"
+        ),
     )
     assert "merged against" not in prompt
     # Same-reason dedup only: advancing by ``backoff_s`` makes dispatch 2 a second
@@ -5955,12 +5983,17 @@ def test_dispatch_fix_agent_carries_both_notes_in_one_slot(
         _dispatch_fix(client, branch)
 
     prompt = stub_spawn.calls[0]["prompt"]
-    assert prompt == (
-        f"_Friction note: fetch of origin did not complete ({_FIX_FETCH_TIMED_OUT}); "
-        "the conflict check against origin/main used the possibly stale local "
-        "tracking ref could not check whether origin/main conflicts with "
-        f"{branch} (x); no merge was attempted and the branch was left as is_"
-        f"\n\n{_FIX_PROMPT_TEXT}"
+    assert prompt == _expected_fix_prompt(
+        client,
+        branch,
+        rest=(
+            "_Friction note: fetch of origin did not complete "
+            f"({_FIX_FETCH_TIMED_OUT}); "
+            "the conflict check against origin/main used the possibly stale local "
+            "tracking ref could not check whether origin/main conflicts with "
+            f"{branch} (x); no merge was attempted and the branch was left as is_"
+            f"\n\n{_FIX_PROMPT_TEXT}"
+        ),
     )
 
 
@@ -6096,7 +6129,7 @@ def test_dispatch_fix_agent_fetch_is_unbounded_outside_a_tick(
 
     assert timeouts == [None]
     prompt = stub_spawn.calls[0]["prompt"]
-    assert prompt == _FIX_PROMPT_TEXT
+    assert prompt == _expected_fix_prompt(client, branch)
 
 
 def _seed_origin_renamed_upstream(
