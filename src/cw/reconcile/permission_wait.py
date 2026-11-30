@@ -24,7 +24,6 @@ from cw.models import (
     SessionOrigin,
     SessionPurpose,
 )
-from cw.native_daemon import read_supervisor_needs
 from cw.reconcile import _deps
 from cw.reconcile._shared import _redact_and_truncate, ticket_id_for_session
 
@@ -84,7 +83,7 @@ def _row_for(session: Session, tasks: list[TicketTask]) -> TicketTask | None:
 
 def _request_name(surface_ref: str) -> tuple[str, bool]:
     """Return ``(redacted request, readable)`` for a waiting session."""
-    needs = read_supervisor_needs(surface_ref)
+    needs = _deps.read_supervisor_needs(surface_ref)
     if needs is None:
         return _UNREPORTED_REQUEST, False
     return _redact_and_truncate(needs), True
