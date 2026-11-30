@@ -842,19 +842,20 @@ event-bus cursor store (`events_dir()/cursors/attention-<client>-<hash>.json`)
 after each printed line, so a restart or re-arm resumes exactly where it
 stopped. The dedupe memory is kept only while that saved position is still in
 the inbox; when it is pruned or the start is overridden with `--since`, the
-memory is dropped and some pages may repeat. The transition that parks a
-ticket is not a resolving event. For a human-kept gate the `| next:` field instead reads `HUMAN GATE:
-cw dev-queue show <T> -c <C>`: an operator-only stop sign to notify the human,
-not a command to run (#2760). Its **first stdout line is the resolved scope** (`WATCH | scope |
-client=… | lanes=… | tickets=… | source=… | start=… | cursor=…`): the default
-is the caller's focus-pointer lane, else the whole client, and `--all-lanes`
-/ `--ticket` widen it. Lane-less events (liveness, phantom revert) are scoped
+memory is dropped and some pages may repeat. For a human-kept gate the
+`| next:` field instead reads `HUMAN GATE: cw dev-queue show <T> -c <C>`: an
+operator-only stop sign to notify the human, not a command to run (#2760). Its
+**first stdout line is the resolved scope** (`WATCH | scope | client=… |
+lanes=… | tickets=… | source=… | start=… | cursor=…`): the default is the
+caller's focus-pointer lane, else the whole client, and `--all-lanes` /
+`--ticket` widen it. Lane-less events (liveness, phantom revert) are scoped
 through the ticket's row lane, and a repeated page is suppressed until a
-resolving event (transition, requeue, lane resume, dispatch tick) clears it.
-A PENDING row whose blocker will not clear on its own (a tripped breaker with
-no auto-resume, a paused lane, the ssh-key or disk-pressure gate) is reported
-once as a `STUCK | …` line after `--stuck-after-minutes` (default 15); that
-age is counted from the watcher's first sighting and resets at a re-arm, so a
+resolving event (a transition other than the one that parks the row, requeue,
+row removal, lane resume, dispatch tick) clears it. A PENDING row whose
+blocker will not clear on its own (a tripped breaker with no auto-resume, a
+paused lane, the ssh-key or disk-pressure gate) is reported once as a
+`STUCK | …` line after `--stuck-after-minutes` (default 15); that age is
+counted from the watcher's first sighting and resets at a re-arm, so a
 still-stuck row re-pages about once per re-arm. One watcher per scope: a
 second start is refused while the recorded owner pid is alive. A recycled pid
 cannot be detected, so a stale record after a restart needs `--force`.
