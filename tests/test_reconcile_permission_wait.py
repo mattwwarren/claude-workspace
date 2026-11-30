@@ -149,8 +149,10 @@ class TestPermissionWaitPage:
             client="client-a",
             session_id="review-sess",
             fix_dispatch_session_id="fix-sess",
+            lane="row-lane",
         )
-        _sweep(_fix_session(), tasks=[row])
+        session = _fix_session(lane="session-lane", claude_session_id="claude-uuid")
+        _sweep(session, tasks=[row])
         event = _pages()[0]
         assert set(event.payload) == {
             "session_id",
@@ -166,6 +168,11 @@ class TestPermissionWaitPage:
             "stage",
         }
         assert event.payload["ticket_id"] == "T-1"
+        assert event.payload["lane"] == "row-lane"
+        assert event.payload["session_id"] == "fix-sess"
+        assert event.payload["session_name"] == "client-a/fix-T-1"
+        assert event.payload["client"] == "client-a"
+        assert event.payload["claude_session_id"] == "claude-uuid"
         assert event.payload["crashed"] is False
         assert event.payload["renotify_marker"] == f"{_NOW.isoformat()}|fix-sess"
         assert event.payload["stage"] == row.stage.value
@@ -197,11 +204,15 @@ class TestPermissionWaitPage:
     def test_no_row_falls_back_to_ticket_from_session_name(self, jobs: Path) -> None:
         _sweep(
             _make_daemon_session(
-                id="auto-sess", name="client-a/auto-dev/T-1", surface_ref=_SHORT
+                id="auto-sess",
+                name="client-a/auto-dev/T-1",
+                surface_ref=_SHORT,
+                lane="session-lane",
             )
         )
         event = _pages()[0]
         assert event.payload["ticket_id"] == "T-1"
+        assert event.payload["lane"] == "session-lane"
         assert "stage" not in event.payload
         assert event.correlation_id == "T-1"
 
