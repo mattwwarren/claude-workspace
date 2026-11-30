@@ -7213,7 +7213,9 @@ cannot prove downstream processing and does not enforce per-subscription
 delivery. It only keeps the cursor between its current value and the
 next-offset frontier (the offset the next appended event will get). The same
 semantics apply to the queue channel's `/ack` and the operator channel's
-`/operator/ack`, which share the same bus.
+`/operator/ack`, which share the same bus. The operator channel is the
+exception on replay: it is live only (#3972), so its cursor does not affect
+what a subscriber receives.
 
 - **Request:** `{"client_id": <non-blank string>, "offset": <non-negative
   integer>}`. Types are strict: a bool, string or float offset is rejected, as
