@@ -25,6 +25,7 @@ from cw.native_daemon import (
     wait_for_roster_presence,
 )
 from cw.worktree import resolve_worker_tmpdir
+from tests._shared.claude_home_files import write_job_state
 from tests._tool_fakes import path_with_stub
 
 if TYPE_CHECKING:
@@ -1845,7 +1846,9 @@ class TestReadSupervisorNeeds:
         fixture = (
             Path(__file__).parent / "fixtures" / "claude_job_state_blocked_needs.json"
         )
-        self._write(tmp_path, "abcdef12", fixture.read_bytes())
+        write_job_state(
+            tmp_path, "abcdef12", json.loads(fixture.read_text(encoding="utf-8"))
+        )
         assert (
             read_supervisor_needs("abcdef12", jobs_path=tmp_path)
             == "approve Entering worktree"
@@ -1855,12 +1858,12 @@ class TestReadSupervisorNeeds:
         assert read_supervisor_needs("nope0000", jobs_path=tmp_path) is None
 
     def test_missing_key_is_none(self, tmp_path: Path) -> None:
-        self._write(tmp_path, "abcdef12", b'{"state": "blocked"}')
+        write_job_state(tmp_path, "abcdef12", {"state": "blocked"})
         assert read_supervisor_needs("abcdef12", jobs_path=tmp_path) is None
 
-    @pytest.mark.parametrize("value", ["null", "7", '["approve"]'])
-    def test_non_string_needs_is_none(self, tmp_path: Path, value: str) -> None:
-        self._write(tmp_path, "abcdef12", f'{{"needs": {value}}}'.encode())
+    @pytest.mark.parametrize("value", [None, 7, ["approve"]])
+    def test_non_string_needs_is_none(self, tmp_path: Path, value: object) -> None:
+        write_job_state(tmp_path, "abcdef12", {"needs": value})
         assert read_supervisor_needs("abcdef12", jobs_path=tmp_path) is None
 
     def test_malformed_json_is_none(self, tmp_path: Path) -> None:

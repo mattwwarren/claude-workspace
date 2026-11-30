@@ -6,7 +6,6 @@ sweep is patched on ``cw.reconcile.locked_sweeps``, the module that calls it.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -54,6 +53,7 @@ from tests._reconcile_helpers import (
     _auto_config,
     _mk_session,
 )
+from tests._shared.claude_home_files import write_job_state
 from tests._shared.daemon_fakes import CapturedEvent
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 
@@ -78,16 +78,6 @@ class TestVerifySupervisorSessionId:
             started_at=datetime(2026, 4, 19, tzinfo=UTC),
         )
 
-    def _write_supervisor_state(
-        self, jobs_path: Path, short_id: str, resume_id: str
-    ) -> None:
-        job_dir = jobs_path / short_id
-        job_dir.mkdir(parents=True)
-        (job_dir / "state.json").write_text(
-            json.dumps({"resumeSessionId": resume_id}),
-            encoding="utf-8",
-        )
-
     def test_matching_id_is_noop(
         self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -95,7 +85,7 @@ class TestVerifySupervisorSessionId:
         short_id = "a1b2c3d4"
         full_uuid = "a1b2c3d4-0000-0000-0000-000000000001"
         jobs_path = tmp_config_dir / "jobs"
-        self._write_supervisor_state(jobs_path, short_id, full_uuid)
+        write_job_state(jobs_path, short_id, {"resumeSessionId": full_uuid})
 
         session = self._mk_daemon_session("s1", short_id, full_uuid)
         state = CwState(sessions=[session])

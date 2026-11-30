@@ -30,6 +30,7 @@ from cw.models import (
 from cw.reconcile import _deps
 from cw.reconcile import permission_wait as pw
 from cw.reconcile._shared import _redact_and_truncate
+from tests._shared.claude_home_files import write_job_state
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -46,19 +47,15 @@ def _waiting_agent(**overrides: object) -> dict[str, object]:
     return entry
 
 
-def _write_job_state(jobs: Path, payload: dict[str, object]) -> None:
-    path = jobs / _SHORT / "state.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload), encoding="utf-8")
-
-
 @pytest.fixture
 def jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point the supervisor job-state reader at a temporary jobs directory."""
     base = tmp_path / "jobs"
     base.mkdir()
     monkeypatch.setattr(native_daemon, "_JOBS_PATH", base)
-    _write_job_state(base, json.loads(_NEEDS_FIXTURE.read_text(encoding="utf-8")))
+    write_job_state(
+        base, _SHORT, json.loads(_NEEDS_FIXTURE.read_text(encoding="utf-8"))
+    )
     return base
 
 
@@ -200,7 +197,7 @@ class TestPermissionWaitPage:
         assert "stage" not in event.payload
 
     def test_any_tool_request_pages(self, jobs: Path) -> None:
-        _write_job_state(jobs, {"needs": "approve Bash(rm -rf build)"})
+        write_job_state(jobs, _SHORT, {"needs": "approve Bash(rm -rf build)"})
         assert _sweep(_fix_session()) == ["fix-sess"]
         assert "approve Bash" in str(_pages()[0].payload["breadcrumbs"])
 
@@ -246,7 +243,7 @@ class TestPermissionWaitDedupe:
         session = _fix_session()
         _sweep(session)
         assert _sweep(session) == []
-        _write_job_state(jobs, {"needs": "approve Bash(make test)"})
+        write_job_state(jobs, _SHORT, {"needs": "approve Bash(make test)"})
         assert _sweep(session) == ["fix-sess"]
         assert len(_pages()) == 2
 
@@ -265,7 +262,7 @@ class TestPermissionWaitDedupe:
         (jobs / _SHORT / "state.json").unlink()
         session = _fix_session()
         _sweep(session)
-        _write_job_state(jobs, {"needs": "approve Bash(ls)"})
+        write_job_state(jobs, _SHORT, {"needs": "approve Bash(ls)"})
         assert _sweep(session) == ["fix-sess"]
         assert session.permission_wait_paged_needs == "approve Bash(ls)"
 
@@ -321,7 +318,7 @@ class TestPermissionWaitFailureAndRedaction:
         self, jobs: Path
     ) -> None:
         long_request = "approve Bash(" + "x" * 200 + ")"
-        _write_job_state(jobs, {"needs": long_request})
+        write_job_state(jobs, _SHORT, {"needs": long_request})
         session = _fix_session()
         _sweep(session)
         expected = _redact_and_truncate(long_request)
