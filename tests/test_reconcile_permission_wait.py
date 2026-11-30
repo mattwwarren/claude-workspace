@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from cw import native_daemon
+from cw.config import load_state
 from cw.events import read_events
 from cw.models import (
     CwState,
@@ -31,7 +32,11 @@ from cw.reconcile import _deps
 from cw.reconcile import permission_wait as pw
 from cw.reconcile._shared import _redact_and_truncate
 from tests._shared.claude_home_files import write_job_state
-from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
+from tests._shared.session_seeding import (
+    _make_daemon_session,
+    _make_ticket_task,
+    _seed_sessions,
+)
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 _SHORT = "abcdef12"
@@ -79,7 +84,21 @@ def _sweep(
     native_live: set[str] | None = None,
     tasks: list[Any] | None = None,
 ) -> list[str]:
-    state = CwState(sessions=[session])
+    return _sweep_state(
+        CwState(sessions=[session]),
+        agents=agents,
+        native_live=native_live,
+        tasks=tasks,
+    )
+
+
+def _sweep_state(
+    state: CwState,
+    *,
+    agents: list[dict[str, object]] | None = None,
+    native_live: set[str] | None = None,
+    tasks: list[Any] | None = None,
+) -> list[str]:
     return pw.sweep_permission_waiting_sessions(
         state,
         agents=[_waiting_agent()] if agents is None else agents,
@@ -293,6 +312,32 @@ class TestPermissionWaitDedupe:
         _sweep(session)
         _sweep(session, agents=[])
         assert session.permission_wait_paged_needs == "approve Entering worktree"
+
+
+class TestPermissionWaitLatchPersistence:
+    """The latch must survive a reload, or every tick pages again."""
+
+    def test_page_latch_is_saved_and_silences_the_next_tick(self, jobs: Path) -> None:
+        _seed_sessions(_fix_session())
+
+        assert _sweep_state(load_state()) == ["fix-sess"]
+
+        reloaded = load_state()
+        latch = reloaded.sessions[0].permission_wait_paged_needs
+        assert latch == "approve Entering worktree"
+        assert _sweep_state(reloaded) == []
+        assert len(_pages()) == 1
+
+    def test_unblock_clears_the_saved_latch(self, jobs: Path) -> None:
+        _seed_sessions(
+            _fix_session(permission_wait_paged_needs="approve Entering worktree")
+        )
+
+        _sweep_state(
+            load_state(), agents=[_waiting_agent(status="busy", waitingFor=None)]
+        )
+
+        assert load_state().sessions[0].permission_wait_paged_needs is None
 
 
 class TestPermissionWaitFailureAndRedaction:
