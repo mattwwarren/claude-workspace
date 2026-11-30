@@ -47,7 +47,9 @@ ENGINE_ROLE_PREAMBLE: Final = (
     "commit, push or post anything, and do not write any file. Do not ask "
     "questions. Emit only this role's findings JSON document, following the "
     "output schema in this prompt. Report anything you could not verify as "
-    "status degraded, with the reason in detail."
+    "status degraded, with the reason in detail. Grade severity by the "
+    "specification that follows; the severity bar and the trigger rule in the "
+    "output section do not apply to this role."
 )
 
 #: Read-only preamble the codex aggregation turn receives first on stdin. cw

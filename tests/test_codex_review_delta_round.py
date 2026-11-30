@@ -287,14 +287,17 @@ def _prompt(
 #: rendered by the code BEFORE #2980 (captured from e7ff0bd8 with
 #: ``PYTHONPATH`` at that tree's ``src``), per backend. Re-capture only on an
 #: intended prompt change.
+# Re-captured ON PURPOSE by #3996: the shared output-schema rules now carry the
+# severity bar and the trigger rule, so these values are no longer the
+# pre-#2980 capture above.
 _GOLDEN = {
     "codex": (
-        3395,
-        "92f82ddfbd76f407280dd2592ce3c3af84589229709db554c8085668df9907b6",
+        4343,
+        "7b1017b8fe7d24c24350138131fa8b2578252a3c9f7973064ac16d8ceaae3cc3",
     ),
     "claude": (
-        3918,
-        "dd90035311b0b296ecb49a04c355da1ecfbecc1c80f3141dade966037b2c17c1",
+        4866,
+        "740922cef0fc75ce9d2c70dc3d7743b81960f9a3bcee13578b488c9a218fe308",
     ),
 }
 

@@ -28,6 +28,7 @@ from cw.contract_manifest._render import CLAUDE_ONLY_DENYLIST
 from cw.executor_diagnostics import diagnostics_bundle_dir, render_bundle_path
 from cw.models import Stage
 from cw.models.bindings import Bindings, Harness
+from cw.models.review_severity_bar import REVIEW_SEVERITY_BAR
 from cw.opencode_clean_review import REVIEW_CONFIG_INSTRUCTION
 from cw.opencode_runner import (
     GIT_STASH_RULE,
@@ -1368,9 +1369,12 @@ def test_build_stage_prompt_unsupported_stage_raises(tmp_path: Path) -> None:
 #: ``GIT_STASH_RULE`` after its "never run git mutations against any other
 #: checkout." sentence; removing that one sentence (and the tracker line)
 #: restores the pre-#3055 digests below.
+#: Re-pinned ON PURPOSE by #3996: the blocking prompt gains ``REVIEW_SEVERITY_BAR``
+#: after the "Classify each finding" step. Removing that one line (and the
+#: tracker and stash lines) restores the pre-#3055 digests below.
 _BLOCKING_REVIEW_PROMPT_SHA256 = {
-    None: "3f37bb07753a205ee7aed05692c883775d9d8541173ad6610f5d72db917dfd2f",
-    "abc123": "cf4dc8399c456a86089994835d63a6765adeb6e8108f09260ad2065f049e5a4e",
+    None: "815a939825abe7c0944c4f3f9a1c98d64895531102c1ac76ccf02c22eca20526",
+    "abc123": "b673853e9ec57c8b3a713427cea97345769430ef99e0d396b7d4aa762731d0ee",
 }
 _PRE_3055_REVIEW_PROMPT_SHA256 = {
     None: "d6f3195f494af63e2dac66d20acbdf6a9da9bfbbff401153a577a3f2aea56f7a",
@@ -1391,8 +1395,10 @@ def test_review_prompt_differs_from_3038_by_the_tracker_and_stash_lines_only(
     session_id: str | None,
 ) -> None:
     prompt = build_stage_prompt("review", "T-1", Path("/wt"), session_id=session_id)
-    without = prompt.replace(f"{REVIEW_NO_TRACKER_LINE}\n", "", 1).replace(
-        f"{GIT_STASH_RULE} ", "", 1
+    without = (
+        prompt.replace(f"{REVIEW_NO_TRACKER_LINE}\n", "", 1)
+        .replace(f"{GIT_STASH_RULE} ", "", 1)
+        .replace(f"{REVIEW_SEVERITY_BAR}\n", "", 1)
     )
     digest = hashlib.sha256(without.encode()).hexdigest()
     assert digest == _PRE_3055_REVIEW_PROMPT_SHA256[session_id]

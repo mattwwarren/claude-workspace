@@ -1163,7 +1163,7 @@ class TestCodeReviewerAgentSpecFunctionLengthGate:
     def test_nesting_depth_row_is_non_blocking(self) -> None:
         text = self._spec_text()
         assert "Nesting depth (if/for/with) | 4 levels" in text
-        assert "SHOULD_FIX only, as a readability suggestion" in text
+        assert "NIT only, as a readability suggestion" in text
 
     def test_positional_args_row_no_longer_bare_must_fix(self) -> None:
         text = self._spec_text()
@@ -1172,7 +1172,7 @@ class TestCodeReviewerAgentSpecFunctionLengthGate:
     def test_positional_args_row_is_non_blocking(self) -> None:
         text = self._spec_text()
         assert "Function calls with 2+ positional args | any" in text
-        assert "SHOULD_FIX missing-named-args" in text
+        assert "NIT missing-named-args" in text
 
     def test_table_carries_1774_regression_note(self) -> None:
         text = self._spec_text()
@@ -1349,7 +1349,7 @@ class TestBuildReviewerPrompt:
             sensitive_hits=[],
         )
         assert "No Praise" in prompt or "no praise" in prompt.lower()
-        assert "SHOULD_FIX" not in prompt
+        assert "Severity Taxonomy" not in prompt
 
     def test_test_reviewer_prompt_inlines_testing_checklist(self) -> None:
         prompt = _build_reviewer_prompt(
@@ -1627,19 +1627,22 @@ class TestCodexPromptBytesPinned:
     def test_schema_rules_bytes_are_pinned(self) -> None:
         from cw.codex_review._context._prompt_text import _OUTPUT_SCHEMA_RULES
 
-        assert len(_OUTPUT_SCHEMA_RULES) == 1658
+        # re-pinned on purpose by #3996 (severity bar in the shared schema rules)
+        assert len(_OUTPUT_SCHEMA_RULES) == 2606
         assert _sha256(_OUTPUT_SCHEMA_RULES) == (
-            "5498565d696ad785e5836efa194c217603337f8fc3885ad544738ab871c6b3a6"
+            "c28efcc8822f61a3fd9c0a70084375d737f842917e220ee54a73018ccc039811"
         )
 
     def test_capable_variant_bytes_are_pinned(self) -> None:
+        # re-pinned on purpose by #3996 (severity bar in the shared schema rules)
         assert _sha256(_OUTPUT_INSTRUCTIONS_CAPABLE) == (
-            "a78b357cbeb4c0444406e1458ee3867704ae2de8d4809502a3fbfd6437b248cb"
+            "f8d52f448921da6a39ee54e53ca39f844afefd4ae4073cef23d6a020d2f84148"
         )
 
     def test_inlined_only_variant_bytes_are_pinned(self) -> None:
+        # re-pinned on purpose by #3996 (severity bar in the shared schema rules)
         assert _sha256(_OUTPUT_INSTRUCTIONS_INLINED_ONLY) == (
-            "4b778f90ed17e089a987e45193b297a073f6d2a91e093c8fd046a44b714e190e"
+            "714fda86bc393770ddfd3e0f32511cd2b9994966f179f39f956439bafd0b24b1"
         )
 
     @pytest.mark.parametrize(
