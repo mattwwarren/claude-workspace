@@ -6,6 +6,7 @@ sweep is patched on ``cw.reconcile.locked_sweeps``, the module that calls it.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -21,6 +22,7 @@ from cw.config import (
     sessions_lock,
 )
 from cw.dev_queue import load_dev_queue, save_dev_queue
+from cw.events import read_events
 from cw.models import (
     ClientConfig,
     CwState,
@@ -47,6 +49,7 @@ from cw.reconcile.codex_boot import CleanProbes
 from cw.reconcile.deferred import DeferredReconcileJobs
 from cw.reconcile.dirty_checks import DirtyChecks
 from cw.reconcile.harvest_synthesis import HarvestFacts
+from cw.reconcile.roster_snapshot import RosterSnapshot
 from tests._clients_yaml import write_clients_yaml
 from tests._dirty_check_helpers import fresh_roster_snapshot
 from tests._reconcile_helpers import (
@@ -558,6 +561,89 @@ class TestSlotReleaseSweepWiring:
         assert seen == [None]
 
 
+class TestReconcileLockedPermissionWait:
+    """#3957: the tick's raw roster reaches the permission-wait page."""
+
+    _SHORT = "abcdef12"
+    _FIXTURES = Path(__file__).parent / "fixtures"
+
+    def _seed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        jobs_path = tmp_path / "jobs"
+        needs = self._FIXTURES / "claude_job_state_blocked_needs.json"
+        write_job_state(
+            jobs_path, self._SHORT, json.loads(needs.read_text(encoding="utf-8"))
+        )
+        monkeypatch.setattr("cw.native_daemon._JOBS_PATH", jobs_path)
+        session = _make_daemon_session(
+            id="fix-sess",
+            name="client-a/fix-T-1",
+            purpose=SessionPurpose.FIX,
+            surface_ref=self._SHORT,
+            worktree_path=None,
+        )
+        save_state(CwState(sessions=[session]))
+        row = _make_ticket_task(
+            ticket_id="T-1",
+            client="client-a",
+            status=QueueItemStatus.RUNNING,
+            stage="review",
+            session_id="review-sess",
+            fix_dispatch_session_id="fix-sess",
+        )
+        save_dev_queue(DevQueueStore(tasks=[row]))
+
+    def _tick(self, snapshot: RosterSnapshot) -> list[dict[str, Any]]:
+        """Run one locked tick and return the permission-wait page payloads."""
+        with sessions_lock():
+            reconcile_core._reconcile_locked(
+                deferred=DeferredReconcileJobs(), roster_snapshot=snapshot
+            )
+        return [
+            event.payload
+            for event in read_events()
+            if event.type == OrchestratorEventType.SESSION_NEEDS_ATTENTION
+            and event.payload.get("paused_status") == "permission_prompt_blocked"
+        ]
+
+    def test_waiting_roster_entry_pages_the_bound_row_once(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        self._seed(tmp_path, monkeypatch)
+        fixture = self._FIXTURES / "claude_agents_waiting_permission.json"
+        agents = json.loads(fixture.read_text(encoding="utf-8"))
+
+        [page] = self._tick(fresh_roster_snapshot(agents))
+
+        assert page["session_id"] == "fix-sess"
+        assert page["ticket_id"] == "T-1"
+        assert page["stage"] == "review"
+
+    def test_failed_roster_read_pages_nothing_and_keeps_the_latch(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        self._seed(tmp_path, monkeypatch)
+        state = load_state()
+        state.sessions[0].permission_wait_paged_needs = "approve Entering worktree"
+        save_state(state)
+
+        def _unreadable() -> list[dict[str, object]]:
+            msg = "claude"
+            raise FileNotFoundError(msg)
+
+        snapshot = RosterSnapshot()
+        snapshot.capture(_unreadable)
+
+        assert self._tick(snapshot) == []
+        latch = load_state().sessions[0].permission_wait_paged_needs
+        assert latch == "approve Entering worktree"
+
+
 # ---------------------------------------------------------------------------
 # The straight-line sweep groups, called directly (#2896)
 # ---------------------------------------------------------------------------
@@ -676,12 +762,13 @@ class TestRunPostGuardSweeps:
         scope_probes = new_scope_probes()
         captured_at = datetime(2026, 1, 1, 0, 0, 3, tzinfo=UTC)
         warned: set[str] = set()
+        agents: list[dict[str, object]] = [{"sessionId": "sentinel-agent"}]
 
         deferred = DeferredReconcileJobs()
         reverted = locked_sweeps._run_post_guard_sweeps(
             CwState(sessions=[]),
             now=datetime(2026, 1, 1, tzinfo=UTC),
-            agents=[],
+            agents=agents,
             native_live={"live-ref"},
             surface_to_full={"live-ref": "live-ref-full"},
             config=OrchestratorConfig(),
@@ -709,6 +796,7 @@ class TestRunPostGuardSweeps:
             "detect_and_park_mid_turn_usage_limits",
         ]
         kwargs = dict(calls)
+        assert kwargs["sweep_permission_waiting_sessions"]["agents"] is agents
         assert kwargs["_detect_idle_candidates"]["scope_probes"] is scope_probes
         assert kwargs["_detect_idle_candidates"]["warned_blocks"] is warned
         assert kwargs["run_shipped_release"]["probes"] is shipped_probes
