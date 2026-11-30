@@ -40,18 +40,6 @@ _PERMISSION_PROMPT_WAIT = "permission prompt"
 _UNREPORTED_REQUEST = "unreported request"
 
 
-def _roster_by_short_id(
-    agents: list[dict[str, object]],
-) -> dict[str, dict[str, object]]:
-    """Index roster entries by the 8-char short id cw stores as ``surface_ref``."""
-    indexed: dict[str, dict[str, object]] = {}
-    for agent in agents:
-        sid = agent.get("sessionId")
-        if isinstance(sid, str):
-            indexed[sid[:8]] = agent
-    return indexed
-
-
 def _is_permission_wait(entry: dict[str, object]) -> bool:
     """Tool-agnostic predicate: waiting on a permission prompt, nothing else."""
     return (
@@ -162,20 +150,16 @@ def _emit_page(
 def _sweep_one(
     session: Session,
     *,
-    roster: dict[str, dict[str, object]],
+    entry: dict[str, object],
     tasks: list[TicketTask],
     now: datetime,
 ) -> tuple[bool, bool]:
-    """Handle one candidate. Returns ``(paged, latch_changed)``."""
-    surface_ref = session.surface_ref or ""
-    entry = roster.get(surface_ref)
-    if entry is None:
-        return False, False
+    """Handle one rostered candidate. Returns ``(paged, latch_changed)``."""
     if not _is_permission_wait(entry):
         changed = session.permission_wait_paged_needs is not None
         session.permission_wait_paged_needs = None
         return False, changed
-    name, readable = _request_name(surface_ref)
+    name, readable = _request_name(session.surface_ref or "")
     latch = _next_latch(session.permission_wait_paged_needs, name, readable)
     if latch is None:
         return False, False
@@ -190,26 +174,32 @@ def sweep_permission_waiting_sessions(
     state: CwState,
     *,
     agents: list[dict[str, object]],
-    native_live: set[str],
+    surface_to_full: dict[str, str],
     tasks: list[TicketTask],
     now: datetime,
 ) -> list[str]:
     """Page each newly blocked permission wait once; return the session ids paged.
 
     *agents* is the tick's unfiltered roster snapshot, so ``status`` and
-    ``waitingFor`` are present. A session absent from the roster keeps its
-    latch; one present but not in a permission wait clears it, so a later
-    block pages again. Saves state only when a latch changed.
+    ``waitingFor`` are present; *surface_to_full* is ``normalize_roster``'s map
+    from ``surface_ref`` to the full session id of that snapshot. A session
+    absent from the roster keeps its latch; one present but not in a permission
+    wait clears it, so a later block pages again. Saves state only when a latch
+    changed.
     """
-    roster = _roster_by_short_id(agents)
+    by_session_id = {
+        sid: a for a in agents if isinstance(sid := a.get("sessionId"), str)
+    }
     paged: list[str] = []
     changed = False
     for session in state.sessions:
         if not _is_candidate(session):
             continue
-        if session.surface_ref not in native_live:
+        full_id = surface_to_full.get(session.surface_ref or "", "")
+        entry = by_session_id.get(full_id)
+        if entry is None:
             continue
-        did_page, did_change = _sweep_one(session, roster=roster, tasks=tasks, now=now)
+        did_page, did_change = _sweep_one(session, entry=entry, tasks=tasks, now=now)
         changed = changed or did_change
         if did_page:
             paged.append(session.id)

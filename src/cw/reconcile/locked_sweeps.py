@@ -233,7 +233,7 @@ def _run_post_guard_sweeps(
     sweep_permission_waiting_sessions(
         state,
         agents=agents,
-        native_live=native_live,
+        surface_to_full=surface_to_full,
         tasks=tasks,
         now=now,
     )

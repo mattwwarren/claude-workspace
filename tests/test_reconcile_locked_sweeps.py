@@ -797,6 +797,9 @@ class TestRunPostGuardSweeps:
         ]
         kwargs = dict(calls)
         assert kwargs["sweep_permission_waiting_sessions"]["agents"] is agents
+        assert kwargs["sweep_permission_waiting_sessions"]["surface_to_full"] == {
+            "live-ref": "live-ref-full"
+        }
         assert kwargs["_detect_idle_candidates"]["scope_probes"] is scope_probes
         assert kwargs["_detect_idle_candidates"]["warned_blocks"] is warned
         assert kwargs["run_shipped_release"]["probes"] is shipped_probes

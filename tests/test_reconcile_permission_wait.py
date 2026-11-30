@@ -32,6 +32,7 @@ from cw.models import (
 )
 from cw.reconcile import _deps
 from cw.reconcile import permission_wait as pw
+from cw.reconcile.dirty_checks import normalize_roster
 from tests._shared.claude_home_files import write_job_state
 from tests._shared.session_seeding import (
     _make_daemon_session,
@@ -82,14 +83,12 @@ def _sweep(
     session: Session,
     *,
     agents: list[dict[str, object]] | None = None,
-    native_live: set[str] | None = None,
     tasks: list[Any] | None = None,
     now: datetime = _NOW,
 ) -> list[str]:
     return _sweep_state(
         CwState(sessions=[session]),
         agents=agents,
-        native_live=native_live,
         tasks=tasks,
         now=now,
     )
@@ -99,14 +98,15 @@ def _sweep_state(
     state: CwState,
     *,
     agents: list[dict[str, object]] | None = None,
-    native_live: set[str] | None = None,
     tasks: list[Any] | None = None,
     now: datetime = _NOW,
 ) -> list[str]:
+    roster = [_waiting_agent()] if agents is None else agents
+    _live, surface_to_full = normalize_roster(roster)
     return pw.sweep_permission_waiting_sessions(
         state,
-        agents=[_waiting_agent()] if agents is None else agents,
-        native_live={_SHORT} if native_live is None else native_live,
+        agents=roster,
+        surface_to_full=surface_to_full,
         tasks=[] if tasks is None else tasks,
         now=now,
     )
@@ -261,7 +261,7 @@ class TestPermissionWaitPage:
         assert _admits(_pages()[0], OperatorChannelForward())
 
     def test_session_absent_from_roster_pages_nothing(self, jobs: Path) -> None:
-        assert _sweep(_fix_session(), native_live=set()) == []
+        assert _sweep(_fix_session(), agents=[]) == []
         assert _pages() == []
 
 
