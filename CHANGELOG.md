@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Review findings are deferred or filed only above a raised severity bar (#3996).** A `SHOULD_FIX` needs a concrete wrong behavior with its trigger, or an unmet explicit requirement; a below-bar finding is rejected (Claude-native lane) or graded `NIT` and files nothing. This relaxes RFC 0017 D-7, which required every deferral to be ticketed. It applies to every client.
+
 ### Fixed
 
 - **A backticked `Tool-call` line no longer unbinds a self-verified premise (#3994).** `check_premise_evidence.py` ignores one pair of backticks around the whole value, in both `scan-block` and `draft`; a value that is not `<ToolName>: <input>` is still rejected. The script is now `cw-script-version` 2, so an older copy is skipped as stale.

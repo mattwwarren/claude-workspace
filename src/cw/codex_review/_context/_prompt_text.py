@@ -9,8 +9,10 @@ instruction, and the inlined replacements for the agent specs' dangling
 
 Dependency-free by construction — nothing here reads a file or imports another
 ``_context`` submodule, so the prompt text and its regression locks cannot pick
-up a dependency on how any input happens to be loaded. The one runtime import
-is the disposition marker's sentinel constant: a string the ledger's parser
+up a dependency on how any input happens to be loaded. The runtime imports are
+the severity-bar constants (#3996, from :mod:`cw.models.review_severity_bar`, a
+leaf module with no imports) and the disposition marker's sentinel constant: a
+string the ledger's parser
 keys on, so the prompt names it through the constant its owner exports rather
 than spelling it a second time (``ExecutorName`` is imported only under
 ``TYPE_CHECKING``). It comes from :mod:`cw.review_markers`, the leaf
@@ -27,6 +29,10 @@ from typing import TYPE_CHECKING
 from cw.models.operator_constraint import (
     DECIDED_SCOPE_INSTRUCTIONS,
     OPERATOR_CONSTRAIN_COMMAND,
+)
+from cw.models.review_severity_bar import (
+    REVIEW_SEVERITY_BAR,
+    REVIEW_TRIGGER_IN_CONSEQUENCE,
 )
 from cw.review_markers import DISPOSITION_SENTINEL
 
@@ -119,8 +125,9 @@ def _build_output_schema_rules(
         'REQUIRED and MUST be non-empty whenever `status` is "degraded" or '
         '"failed" — a degraded or failed reviewer with a blank `detail` is '
         "rejected as a schema violation, exactly like a blank `detail` on the "
-        'empty-findings `status="ok"` case above. Every '
-        "finding's `evidence` MUST be a verbatim substring of the claimed file's "
+        'empty-findings `status="ok"` case above. '
+        f"{REVIEW_SEVERITY_BAR} {REVIEW_TRIGGER_IN_CONSEQUENCE} "
+        "Every finding's `evidence` MUST be a verbatim substring of the claimed file's "
         "changed lines. Report no prose outside the JSON object."
     )
 
@@ -340,9 +347,10 @@ _CODEX_SEVERITY_TAXONOMY = (
     "`output-formats.md`, which is unreachable in this environment)\n"
     "The categorization above maps onto the JSON `severity` field as follows: "
     '"(Critical)" -> `MUST_FIX` (must fix before merge: security, correctness, '
-    'test failures); "(Major)" -> `SHOULD_FIX` (should fix: performance, '
-    'maintainability, technical debt); "(Low)" -> `NIT` (nice to fix: style, '
-    "minor improvements). Only report actionable problems — no praise, "
+    'test failures); "(Major)" -> `SHOULD_FIX` (only when it meets the severity '
+    'bar in the Output section below, else `NIT`); "(Low)" -> `NIT` (nice to '
+    "fix: style, naming, DRY, docstrings, unmeasured performance, minor "
+    "improvements). Only report actionable problems — no praise, "
     "summaries, or fluff."
 )
 

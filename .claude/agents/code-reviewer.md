@@ -57,8 +57,7 @@ apply uniformly.
 A row in this table may assert **MUST_FIX** only if it cites a gate this
 repo actually configures, naming the specific config key (e.g. a ruff rule
 ID plus the `pyproject.toml` setting, or a CLAUDE.md Quality Gates entry).
-Every other row is expressible only at non-blocking severity (SHOULD_FIX or
-below) — downgrade the severity, never the concern: long functions, deep
+Every other row is expressible only at non-blocking severity (NIT, unless a configured gate fails; #3996) — downgrade the severity, never the concern: long functions, deep
 nesting, high complexity, and long argument lists are all still worth a
 reviewer raising. **#1774: an earlier version of this table asserted
 several rows as MUST_FIX with no backing configured gate (Nesting depth,
@@ -72,16 +71,16 @@ If you cannot, the row belongs at SHOULD_FIX or lower.**
 | Metric | Threshold | Severity if exceeded |
 |---|---|---|
 | Function length | Cite the project's actual configured gate (e.g. ruff `PLR0915` max-statements, from CLAUDE.md's Quality Gates or `pyproject.toml`) — never a bare line count | MUST_FIX only with a cited gate + rule + measured value exceeding it; otherwise NIT or PRINCIPLE (readability concern, not a fabricated numeric gate) |
-| Nesting depth (if/for/with) | 4 levels — advisory heuristic; no ruff rule backs this in this repo's config (no `C901`/mccabe selected) | SHOULD_FIX only, as a readability suggestion (extract helpers or use early returns); MUST_FIX only if the project selects and cites a specific mccabe/complexity rule |
-| Cyclomatic complexity | 10 | SHOULD_FIX |
+| Nesting depth (if/for/with) | 4 levels — advisory heuristic; no ruff rule backs this in this repo's config (no `C901`/mccabe selected) | NIT only, as a readability suggestion (extract helpers or use early returns); MUST_FIX only if the project selects and cites a specific mccabe/complexity rule |
+| Cyclomatic complexity | 10 | NIT |
 | Parameter count | Cite the project's actual configured gate (e.g. ruff `PLR0913` max-args, if enabled) — never a bare arg count | SHOULD_FIX only, with a cited gate + rule + measured value exceeding it (e.g. suggest a dataclass/Pydantic model); if the rule is disabled or absent, not a finding at all — never MUST_FIX |
-| Function calls with 2+ positional args | any — advisory heuristic; no ruff rule backs this in this repo's config (a style convention, not an enforced gate) | SHOULD_FIX missing-named-args (Python) only; MUST_FIX only if the project configures and cites a specific lint rule for this |
+| Function calls with 2+ positional args | any — advisory heuristic; no ruff rule backs this in this repo's config (a style convention, not an enforced gate) | NIT missing-named-args (Python) only; MUST_FIX only if the project configures and cites a specific lint rule for this |
 
 These are floors, not ceilings on judgment. A long function or deeply
 nested block that's obviously cohesive is not the same as one with several
 unrelated responsibilities — but for the gate-shaped rows above, the floor
 itself must be the project's real configured number, not a guess; and for
-the heuristic-only rows, the severity ceiling is SHOULD_FIX unless a real
+the heuristic-only rows, the severity ceiling is NIT unless a real
 configured gate says otherwise.
 
 ## Focus Areas
@@ -160,8 +159,8 @@ prefer a structured type (NamedTuple, dataclass) over string concatenation.
 
 Apply the **Concrete Numeric Thresholds** table above. Beyond those:
 
-- Complex boolean expressions that need simplification (3+ AND/OR clauses or mixed precedence) — SHOULD_FIX
-- God objects with 10+ methods serving unrelated concerns — SHOULD_FIX
+- Complex boolean expressions that need simplification (3+ AND/OR clauses or mixed precedence) — NIT
+- God objects with 10+ methods serving unrelated concerns — NIT
 - Multiple exit points from a function with non-trivial logic between them — flag only if it actually complicates flow; bare early returns are fine
 
 ### 5. Code Smells
@@ -202,12 +201,12 @@ Report findings organized by severity:
 - Complexity that prevents testing or understanding
 
 ### Major Concerns (Should Fix)
-- SOLID violations that could cause issues
-- DRY violations affecting maintainability
-- Inconsistent naming patterns
-- Moderate complexity issues
+A SHOULD_FIX here needs a concrete wrong behavior with its trigger, or an unmet explicit requirement (#3996); otherwise the item is NIT.
+- A SOLID violation that causes a concrete wrong behavior
+- A wrong result under a concrete trigger from a naming or complexity problem
 
-### Low Priority (Nice to Fix)
+### Low Priority (Nice to Fix, NIT)
+- SOLID, DRY, naming and complexity notes without a concrete wrong behavior
 - Minor naming inconsistencies
 - Code smells that don't impact functionality
 - Mild complexity that could be improved
