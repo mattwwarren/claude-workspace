@@ -325,8 +325,10 @@ idempotent for this consumer. That covers the step from the inbox to the
 channel log only. A proxy reconnects with backoff (1 s, doubling to 30 s) when
 the server is down or restarts, and it pushes `upstream_disconnected` and
 `upstream_reconnected` so the session can tell. Events from the gap are not
-sent: after `upstream_reconnected`, read `cw dev-queue tasks`. The proxy exits when the client closes its stdin. Sessions
-started before this change need one restart to get the reconnecting proxy (#3975).
+replayed and may not have been sent: after `upstream_reconnected`, read
+`cw dev-queue tasks`. The proxy exits when the client closes its stdin.
+Sessions started before this change need one restart to get the reconnecting
+proxy (#3975).
 
 ## Protocol era (#3968)
 

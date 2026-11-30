@@ -351,8 +351,9 @@ drive the wave-watch loop off those pushes and the primary path needs zero
 poll turns. Pushes are live only (#3972): read `cw dev-queue tasks -c <C>`
 once after connecting. A proxy reconnects with backoff and pushes
 `upstream_disconnected` / `upstream_reconnected`; events from the gap are not
-sent, so read state again after `upstream_reconnected`. Sessions started
-before the upgrade need one restart (#3975). A `cancelled` transition also forwards through the channel but
+replayed and may not have been sent, so read state again after
+`upstream_reconnected`. Sessions started before the upgrade need one restart
+(#3975). A `cancelled` transition also forwards through the channel but
 always carries `disposition: null`; handle it as its own case ("cancelled, no
 disposition to report"), not an error.
 
