@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cw-script-version: 1
+# cw-script-version: 2
 """Gate script: validate premise-evidence stamps and dispatch freshness (#2343).
 
 Usage (from ``/auto-dev-plan``, Step 1c item 1 and Step 4a):
@@ -15,7 +15,8 @@ re-stamped "verified" without a fresh check, and a failed re-verification did
 not downgrade it. The Product Manager Reviewer now stamps every ``Verified:
 YES`` premise with ``Observed-at`` (``YYYY-MM-DDTHH:MM:SSZ``, UTC), ``Kind``
 (``STATIC`` or ``LIVE``) and ``Tool-call`` (``<ToolName>: <input>``). This script
-checks the *shape* of those stamps and the dispatch time window.
+checks the *shape* of those stamps and the dispatch time window. One pair of
+backticks around the whole ``Tool-call`` value is ignored (#3994).
 
 A "round" is one dispatch. A check is "this round" iff ``Observed-at`` is at or
 after ``stage_started_at`` (floored to the second) in the context file and not
@@ -254,6 +255,9 @@ def _observed_at_reasons(
 def _tool_call_reasons(value: str | None) -> list[str]:
     if not value:
         return [_REASON_TOOL_CALL_MISSING]
+    # Why: the reviewer spec shows this value in inline code (#3994).
+    if value.startswith("`") and value.endswith("`"):
+        value = value[1:-1]
     if not _TOOL_CALL_RE.fullmatch(value):
         return [_REASON_TOOL_CALL_MALFORMED]
     return []
