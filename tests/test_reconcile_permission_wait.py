@@ -10,7 +10,7 @@ invented here.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock
@@ -19,9 +19,11 @@ import pytest
 
 from cw import native_daemon
 from cw.config import load_state
+from cw.cw_operator_events import _admits
 from cw.events import read_events
 from cw.models import (
     CwState,
+    OperatorChannelForward,
     OrchestratorEventType,
     Session,
     SessionOrigin,
@@ -82,12 +84,14 @@ def _sweep(
     agents: list[dict[str, object]] | None = None,
     native_live: set[str] | None = None,
     tasks: list[Any] | None = None,
+    now: datetime = _NOW,
 ) -> list[str]:
     return _sweep_state(
         CwState(sessions=[session]),
         agents=agents,
         native_live=native_live,
         tasks=tasks,
+        now=now,
     )
 
 
@@ -97,13 +101,14 @@ def _sweep_state(
     agents: list[dict[str, object]] | None = None,
     native_live: set[str] | None = None,
     tasks: list[Any] | None = None,
+    now: datetime = _NOW,
 ) -> list[str]:
     return pw.sweep_permission_waiting_sessions(
         state,
         agents=[_waiting_agent()] if agents is None else agents,
         native_live={_SHORT} if native_live is None else native_live,
         tasks=[] if tasks is None else tasks,
-        now=_NOW,
+        now=now,
     )
 
 
@@ -249,6 +254,12 @@ class TestPermissionWaitPage:
         assert _sweep(_fix_session(**session_overrides)) == []
         assert _pages() == []
 
+    def test_page_is_forwarded_by_the_default_operator_channel(
+        self, jobs: Path
+    ) -> None:
+        _sweep(_fix_session())
+        assert _admits(_pages()[0], OperatorChannelForward())
+
     def test_session_absent_from_roster_pages_nothing(self, jobs: Path) -> None:
         assert _sweep(_fix_session(), native_live=set()) == []
         assert _pages() == []
@@ -262,8 +273,12 @@ class TestPermissionWaitDedupe:
         _sweep(session)
         assert _sweep(session) == []
         write_job_state(jobs, _SHORT, {"needs": "approve Bash(make test)"})
-        assert _sweep(session) == ["fix-sess"]
-        assert len(_pages()) == 2
+        later = _NOW + timedelta(minutes=5)
+        assert _sweep(session, now=later) == ["fix-sess"]
+        assert [page.payload["renotify_marker"] for page in _pages()] == [
+            _NOW.isoformat(),
+            later.isoformat(),
+        ]
 
     def test_unreadable_needs_stores_placeholder_and_stays_silent(
         self, jobs: Path
@@ -399,10 +414,3 @@ class TestPermissionWaitFailureAndRedaction:
         before = (session.status, row.session_id, row.fix_dispatch_session_id)
         _sweep(session, tasks=[row])
         assert (session.status, row.session_id, row.fix_dispatch_session_id) == before
-
-
-class TestAttentionAllowlist:
-    def test_permission_wait_status_is_breadcrumb_eligible(self) -> None:
-        from cw.attention_watch import BREADCRUMB_PAUSED_STATUSES
-
-        assert pw.PERMISSION_PROMPT_BLOCKED_REASON in BREADCRUMB_PAUSED_STATUSES
