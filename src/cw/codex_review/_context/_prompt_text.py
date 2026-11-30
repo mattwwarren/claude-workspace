@@ -125,7 +125,7 @@ def _build_output_schema_rules(
         'REQUIRED and MUST be non-empty whenever `status` is "degraded" or '
         '"failed" — a degraded or failed reviewer with a blank `detail` is '
         "rejected as a schema violation, exactly like a blank `detail` on the "
-        'empty-findings `status="ok"` case above. Every '
+        'empty-findings `status="ok"` case above. '
         f"{REVIEW_SEVERITY_BAR} {REVIEW_TRIGGER_IN_CONSEQUENCE} "
         "Every finding's `evidence` MUST be a verbatim substring of the claimed file's "
         "changed lines. Report no prose outside the JSON object."

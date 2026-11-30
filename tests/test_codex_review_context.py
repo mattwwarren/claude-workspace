@@ -1628,21 +1628,21 @@ class TestCodexPromptBytesPinned:
         from cw.codex_review._context._prompt_text import _OUTPUT_SCHEMA_RULES
 
         # re-pinned on purpose by #3996 (severity bar in the shared schema rules)
-        assert len(_OUTPUT_SCHEMA_RULES) == 2606
+        assert len(_OUTPUT_SCHEMA_RULES) == 2600
         assert _sha256(_OUTPUT_SCHEMA_RULES) == (
-            "c28efcc8822f61a3fd9c0a70084375d737f842917e220ee54a73018ccc039811"
+            "1156e6375b73ca4df253e1a0652e5f164ec96f5acb1249bab3117215debe5777"
         )
 
     def test_capable_variant_bytes_are_pinned(self) -> None:
         # re-pinned on purpose by #3996 (severity bar in the shared schema rules)
         assert _sha256(_OUTPUT_INSTRUCTIONS_CAPABLE) == (
-            "f8d52f448921da6a39ee54e53ca39f844afefd4ae4073cef23d6a020d2f84148"
+            "fc999687ed8f6e56031bb1b5999c816e184545a0ce32338b5486cd8a52a0acbb"
         )
 
     def test_inlined_only_variant_bytes_are_pinned(self) -> None:
         # re-pinned on purpose by #3996 (severity bar in the shared schema rules)
         assert _sha256(_OUTPUT_INSTRUCTIONS_INLINED_ONLY) == (
-            "714fda86bc393770ddfd3e0f32511cd2b9994966f179f39f956439bafd0b24b1"
+            "a69ea299705b3d222e299615f9c5f4ae2e578bbe4476a74f3cda9a6f429ef6dc"
         )
 
     @pytest.mark.parametrize(

@@ -292,12 +292,12 @@ def _prompt(
 # pre-#2980 capture above.
 _GOLDEN = {
     "codex": (
-        4343,
-        "7b1017b8fe7d24c24350138131fa8b2578252a3c9f7973064ac16d8ceaae3cc3",
+        4337,
+        "2e7bffc631f16f56c0fce3c8a0414f52eec9fecab0bae3878f792dd41bbda14d",
     ),
     "claude": (
-        4866,
-        "740922cef0fc75ce9d2c70dc3d7743b81960f9a3bcee13578b488c9a218fe308",
+        4860,
+        "b14adda4f2b2c64aec07eb2f760cfaaf830cbb55826a48a92b8863fc0517ec54",
     ),
 }
 

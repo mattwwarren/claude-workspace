@@ -73,6 +73,17 @@ def test_structured_schema_rules_carry_both_constants() -> None:
         assert REVIEW_TRIGGER_IN_CONSEQUENCE in rules
 
 
+def test_schema_rules_splice_the_bar_after_a_whole_sentence() -> None:
+    from cw.codex_review._context._prompt_text import (
+        _CLAUDE_OUTPUT_SCHEMA_RULES,
+        _OUTPUT_SCHEMA_RULES,
+    )
+
+    for rules in (_OUTPUT_SCHEMA_RULES, _CLAUDE_OUTPUT_SCHEMA_RULES):
+        assert "Every Severity bar" not in rules
+        assert "case above. Severity bar (#3996)" in rules
+
+
 def test_engine_role_preamble_exempts_the_bar() -> None:
     from cw.review_engine.constants import ENGINE_ROLE_PREAMBLE
 
