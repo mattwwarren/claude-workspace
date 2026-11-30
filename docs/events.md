@@ -1042,8 +1042,8 @@ without task revert).
 live DAEMON worker's roster entry reads `status: waiting` with `waitingFor:
 permission prompt`. `paused_status` is `permission_prompt_blocked`; the
 `correlation_id` is the ticket, or the session id when there is none. Extra
-keys: `renotify_marker` (the tick time) and, when a queue row joins the session,
-`stage`. `breadcrumbs` carries the redacted request (`needs` from the job
+keys: `renotify_marker` (`<tick time>|<session id>`, so sessions sharing a ticket
+or lane each page) and, when a queue row joins the session, `stage`. `breadcrumbs` carries the redacted request (`needs` from the job
 state, or `unreported request`), a statement that nothing was approved, and
 the `claude attach` and `cw spawn close` commands. It pages once per distinct
 request and is signal-only: it never approves, stops, parks or times out.

@@ -117,7 +117,10 @@ def _page_payload(
         "breadcrumbs": _breadcrumbs(name, session),
         "crashed": False,
         "lane": row.lane if row is not None else session.lane,
-        "renotify_marker": now.isoformat(),
+        # The watch latch keys on (client, ticket or lane, status), not the
+        # session, and drops an equal marker: the tick time alone would lose
+        # all but one of the sessions first seen on one tick (#4032).
+        "renotify_marker": f"{now.isoformat()}|{session.id}",
     }
     if row is not None:
         payload["stage"] = row.stage.value

@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from cw import native_daemon
+from cw.attention_watch import Latch
 from cw.config import load_state
 from cw.cw_operator_events import _admits
 from cw.events import read_events
@@ -166,7 +167,7 @@ class TestPermissionWaitPage:
         }
         assert event.payload["ticket_id"] == "T-1"
         assert event.payload["crashed"] is False
-        assert event.payload["renotify_marker"] == _NOW.isoformat()
+        assert event.payload["renotify_marker"] == f"{_NOW.isoformat()}|fix-sess"
         assert event.payload["stage"] == row.stage.value
         assert event.correlation_id == "T-1"
         assert "claude attach abcdef12" in str(event.payload["breadcrumbs"])
@@ -265,6 +266,36 @@ class TestPermissionWaitPage:
         assert _pages() == []
 
 
+class TestPermissionWaitWatchDelivery:
+    def test_watch_latch_admits_two_sessions_sharing_a_slot(self, jobs: Path) -> None:
+        # Same client, same lane, no ticket: one latch key for both (#4032).
+        other_short = "fedcba98"
+        write_job_state(
+            jobs, other_short, json.loads(_NEEDS_FIXTURE.read_text(encoding="utf-8"))
+        )
+        state = CwState(
+            sessions=[
+                _fix_session(id="sess-a", name="client-a/scratch-a", lane="debt"),
+                _fix_session(
+                    id="sess-b",
+                    name="client-a/scratch-b",
+                    lane="debt",
+                    surface_ref=other_short,
+                ),
+            ]
+        )
+        agents = [
+            _waiting_agent(),
+            _waiting_agent(
+                id=other_short, sessionId="fedcba98-3456-4789-8abc-def012345678"
+            ),
+        ]
+        assert _sweep_state(state, agents=agents) == ["sess-a", "sess-b"]
+
+        latch = Latch()
+        assert [latch.admit(page) for page in _pages()] == [True, True]
+
+
 class TestPermissionWaitDedupe:
     def test_same_request_is_silent_and_changed_request_pages_again(
         self, jobs: Path
@@ -276,8 +307,8 @@ class TestPermissionWaitDedupe:
         later = _NOW + timedelta(minutes=5)
         assert _sweep(session, now=later) == ["fix-sess"]
         assert [page.payload["renotify_marker"] for page in _pages()] == [
-            _NOW.isoformat(),
-            later.isoformat(),
+            f"{_NOW.isoformat()}|fix-sess",
+            f"{later.isoformat()}|fix-sess",
         ]
 
     def test_unreadable_needs_stores_placeholder_and_stays_silent(
