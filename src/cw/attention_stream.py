@@ -12,12 +12,17 @@ dedupe latch, the owner pid and the scope. It is saved after every poll batch
 that read anything -- *after* the batch's lines are printed and flushed, so an
 event written to a dead stdout is replayed on the next arm (at-least-once).
 A batch that renders nothing still saves, so filtered events are not re-read.
+The latch is valid only at the cursor it was saved with: when the position a
+poll read from is no longer in the inbox, the latch is dropped (pages may
+repeat).
 
 **Start.** ``--since`` starts after that event; else a saved non-null cursor
 resumes; else the start is "now", the newest inbox event. A first arm over an
 empty inbox saves ``cursor: null`` with ``armed_empty: true``, and the next
 arm resolves that to "now" again rather than replaying the inbox from the
 start (events appended while no watcher ran are skipped, as on a first arm).
+A ``--since`` or any other start away from the saved cursor drops the saved
+latch (pages may repeat).
 
 **Owner pid.** A record naming another live pid refuses the start unless
 ``--force``. ``os.kill(pid, 0)`` cannot tell a recycled pid from the old
