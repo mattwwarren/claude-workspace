@@ -319,6 +319,17 @@ exactly where it left off — no replay, no gap, since the orchestrator inbox
 cursor semantics (`cw.events.read_events`) are already at-least-once and
 idempotent for this consumer.
 
+## Protocol era (#3968)
+
+Claude Code delivers channel notifications only on a connection opened with the
+`initialize` handshake. It first probes with `server/discover`; every channel
+proxy answers `Method not found` so the client falls back.
+
+A connected proxy is not proof of a registered channel. Check the session's MCP
+log (`mcp-logs-<server>/` under the Claude Code cache directory): a line reading
+`Channel notifications skipped: ...` means pushes are being dropped, and its
+text names the reason.
+
 ## `cw pr-channel proxy` repo scoping (#2146)
 
 The `cw-pr-events` proxy is a sibling of this channel with a different

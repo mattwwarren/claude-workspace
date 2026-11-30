@@ -234,6 +234,30 @@ def _resolve_effective_repo(
     return resolved, False
 
 
+async def serve_handshake_only(
+    mcp_server: Any, stdio_read: Any, stdio_write: Any, init_options: Any
+) -> None:
+    """Serve *mcp_server* in the ``initialize`` handshake era only (#3968).
+
+    Why not ``mcp_server.run``: it also serves the modern era, picked from the
+    client's first request. Claude Code opens with ``server/discover``, and it
+    delivers no channel notifications on a modern connection. ``serve_loop``
+    refuses that probe, so the client falls back to ``initialize``, where
+    ``claude/channel`` is declared. It does not enter the server lifespan, so
+    this does.
+    """
+    from mcp.server.runner import serve_loop
+
+    async with mcp_server.lifespan(mcp_server) as lifespan_state:
+        await serve_loop(
+            mcp_server,
+            stdio_read,
+            stdio_write,
+            lifespan_state=lifespan_state,
+            init_options=init_options,
+        )
+
+
 def run_proxy(
     client_id: str | None = None,
     *,
@@ -267,7 +291,13 @@ def run_proxy(
             stdio_server() as (stdio_read, stdio_write),
             anyio.create_task_group() as tg,
         ):
-            tg.start_soon(mcp_server.run, stdio_read, stdio_write, init_options)
+            tg.start_soon(
+                serve_handshake_only,
+                mcp_server,
+                stdio_read,
+                stdio_write,
+                init_options,
+            )
             tg.start_soon(
                 functools.partial(
                     relay_upstream, config=config, repo=repo, block_all=block_all
