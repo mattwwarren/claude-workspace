@@ -53,7 +53,7 @@ _CONNECT_TIMEOUT_SECONDS = 10.0
 UPSTREAM_DISCONNECTED = "upstream_disconnected"
 UPSTREAM_RECONNECTED = "upstream_reconnected"
 
-_CLIENT_FLAG_PLACEHOLDER = "{client_flag}"
+CLIENT_FLAG_PLACEHOLDER = "{client_flag}"
 _LINK_SENTENCE = (
     f"The proxy also pushes {UPSTREAM_DISCONNECTED} when it cannot reach the "
     f"channel server and {UPSTREAM_RECONNECTED} when it is back."
@@ -570,7 +570,7 @@ def _build_instructions(
     if not config.instructions:
         return None
     flag = f" -c {client_id}" if client_id else ""
-    static = config.instructions.replace(_CLIENT_FLAG_PLACEHOLDER, flag)
+    static = config.instructions.replace(CLIENT_FLAG_PLACEHOLDER, flag)
     parts = [
         static,
         _scope_sentence(config, client_id, repo=repo, block_all=block_all),

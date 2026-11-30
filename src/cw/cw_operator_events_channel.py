@@ -70,7 +70,8 @@ _CHANNEL_INSTRUCTIONS = (
     "a later session.needs_attention.digest. A connection scoped to one client "
     "does not receive that digest, or any event with no client (pr.registered "
     "is the exception).\n"
-    "Live only: run `cw dev-queue tasks{client_flag}` at start, again after "
+    "Live only: run `cw dev-queue tasks"
+    f"{_events_channel_base.CLIENT_FLAG_PLACEHOLDER}` at start, again after "
     f"{_events_channel_base.UPSTREAM_RECONNECTED}, and whenever you need to know "
     "which tickets are held.\n"
 )
