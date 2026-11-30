@@ -728,12 +728,25 @@ def orchestrate_run(lane: str, client_name: str | None, once: bool) -> None:
         raise click.exceptions.Exit(130) from None
 
 
-_ORCHESTRATOR_PROMPT = (
-    "You are the cw orchestrator session. Attention events arrive as "
-    '`<channel source="cw-operator">` pushes; if none arrive (the channel '
-    "server was not running at launch), arm the cw orchestrate watch Monitor "
-    "per /cw-orchestration."
-)
+def _orchestrator_prompt(client_name: str, *, channel_reachable: bool) -> str:
+    """Opening prompt for the session ``cw orchestrator-start`` spawns.
+
+    The channel is live only (#3972), so the session is told to read current
+    state itself, and to arm the Monitor only when the server really was down.
+    """
+    prompt = (
+        f"You are the cw orchestrator session for client {client_name}. "
+        'Attention events arrive as `<channel source="cw-operator">` pushes. '
+        "They are live only: nothing from before you connected is sent. Start "
+        f"by running `cw dev-queue tasks -c {client_name}` and "
+        "`cw orchestrate retire`."
+    )
+    if channel_reachable:
+        return f"{prompt} After that, silence is normal."
+    return (
+        f"{prompt} The channel server was not reachable at launch, so no pushes "
+        "will arrive: arm the cw orchestrate watch Monitor per /cw-orchestration."
+    )
 
 
 @main.command(name="orchestrator-start")
@@ -778,7 +791,8 @@ def orchestrator_start(
     """
     client_cfg = _resolve_client_or_infer(client)
     base_url = resolve_base_url()
-    if not operator_channel_reachable(base_url):
+    channel_reachable = operator_channel_reachable(base_url)
+    if not channel_reachable:
         click.echo(unreachable_warning(base_url), err=True)
     sid = new_session_id()
     config_path = write_orchestrator_mcp_config(sid, client_cfg.name)
@@ -786,7 +800,9 @@ def orchestrator_start(
         session_id = spawn_create_impl(
             client=client_cfg,
             worktree=client_cfg.workspace_path,
-            prompt=_ORCHESTRATOR_PROMPT,
+            prompt=_orchestrator_prompt(
+                client_cfg.name, channel_reachable=channel_reachable
+            ),
             label=name,
             extra_args=orchestrator_launch_args(config_path),
             permission_mode="acceptEdits",

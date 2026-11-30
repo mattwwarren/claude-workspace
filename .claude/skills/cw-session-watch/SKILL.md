@@ -103,7 +103,9 @@ session terminates.
 **Primary: subscribe to the operator channel.** Instead of blocking on a poll,
 subscribe to `cw-operator` (see the
 [operator channel](../../../docs/operator-channel.md) doc for wiring) and
-react to the terminal `task.transition` push for this ticket — read
+react to the terminal `task.transition` push for this ticket (pushes are live
+only, so check `cw dev-queue tasks` once after subscribing in case it already
+fired) — read
 `disposition` off its payload for the outcome (`shipped` / `blocked` /
 `no_op` / etc., see the Common Patterns table below), then confirm with `cw
 session show <SID> --json` as usual. **Handle `cancelled` as its own case:**

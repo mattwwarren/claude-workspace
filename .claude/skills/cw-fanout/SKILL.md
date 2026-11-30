@@ -148,7 +148,9 @@ If the session is subscribed to the `cw-operator` channel instead (see the
 `<channel source="cw-operator">` pushes play the same role: terminal
 `task.transition` pushes (read `disposition` off the payload; a `cancelled`
 transition always carries `disposition: null`, so handle it as its own case)
-and `session.needs_attention` pushes. Use one signal source, not both.
+and `session.needs_attention` pushes. Use one signal source, not both. Unlike
+the Monitor, the channel resumes no saved position: it is live only, so read
+`cw dev-queue tasks -c <C>` once after subscribing.
 
 **a. Wave lifecycle — am I done?**
 

@@ -61,9 +61,12 @@ own log and its own offset space: `cw-pr-events`, `cw-queue-events` and
 
 ## Delivery guarantees
 
-- At-least-once on `cw-pr-events` and `cw-queue-events`. `cw-operator` is
-  at-most-once: nothing missed is sent again. After a crash between durable acceptance and the ack, the
-  replayed item is identical to the live one it replaces. Dedupe on identity.
+- At-least-once on `cw-pr-events` and `cw-queue-events`. After a crash between
+  durable acceptance and the ack, the replayed item is identical to the live one
+  it replaces. Dedupe on identity.
+- `cw-operator` never replays, so a missed item is not sent again. It is not
+  duplicate-free either: its bridge can broadcast an event or digest a second
+  time, under a new offset.
 - Live delivery to each subscriber is in offset order. Fan-out happens inside
   the same critical section that assigns the offset.
 

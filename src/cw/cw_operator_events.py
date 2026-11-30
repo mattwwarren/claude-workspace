@@ -224,8 +224,9 @@ def _clear_digest_buffer(
     Called with a freshly-loaded *store* AFTER a digest broadcast has already
     gone out, per :func:`poll_and_forward_operator_channel`'s
     broadcast-before-persist ordering -- a crash before this runs just means
-    the same tickets flush again (harmless duplicate) instead of a silently
-    dropped digest (R8).
+    the same tickets flush again (harmless duplicate) instead of a digest that
+    never reaches the channel log (R8). Delivery to a session is not covered:
+    the channel is live only (#3972).
     """
     for task in store.tasks:
         if (task.ticket_id, task.client) in ticket_keys:
@@ -311,8 +312,10 @@ def poll_and_forward_operator_channel(config: OrchestratorConfig) -> None:
     live re-derivation would find nothing buffered on the next tick and the
     digest would be silently lost forever. Broadcast-then-persist means the
     same crash instead produces a harmless duplicate digest on the next tick
-    (R8: never silently drop a held ticket's attention signal). The cursor is
-    only advanced when there were events to advance past.
+    (R8: never lose a held ticket's attention signal before it is in the channel
+    log). Delivery to a session is not covered: with none connected the digest
+    is not pushed later (#3972), and the held row stays in the dev queue. The
+    cursor is only advanced when there were events to advance past.
     """
     from cw.dev_queue.storage import dev_queue_lock, load_dev_queue, save_dev_queue
     from cw.events import advance_cursor, read_events

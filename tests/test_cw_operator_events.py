@@ -444,12 +444,17 @@ class TestOperatorRouteIsLiveOnly:
         subscribed = anyio.Event()
         delivered = anyio.Event()
 
+        real_subscribe = _operator_mod._bus.subscribe
+
         def _subscribe() -> queue.SimpleQueue[dict[str, object]]:
-            q = subscribe()
+            q = real_subscribe()
             subscribed.set()
             return q
 
+        # Both spellings, so a route that went back to replaying (which calls
+        # the bus's own subscribe) still reaches the history assertion below.
         monkeypatch.setattr(_operator_mod, "subscribe", _subscribe)
+        monkeypatch.setattr(_operator_mod._bus, "subscribe", _subscribe)
 
         async def _receive() -> dict[str, object]:
             await anyio.sleep_forever()

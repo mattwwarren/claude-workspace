@@ -8,10 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A new `cw-operator` session is no longer sent the whole event history (#3972).** The operator channel is now live only: it pushes what happens after a session connects and replays nothing. Read current state with `cw dev-queue tasks`. Restart `cw queue-channel serve` to pick up the change. `cw-pr-events` and `cw-queue-events` replay as before.
-
-### Fixed
-
+- **A new `cw-operator` session is no longer sent the whole event history (#3972).** The operator channel is now live only: it pushes what happens after a session connects and replays nothing. Read current state with `cw dev-queue tasks`; `cw orchestrator-start` now tells its session to. Restart `cw queue-channel serve` to pick up the change, then restart sessions that were already connected. `cw-pr-events` and `cw-queue-events` replay as before.
 - **Channel pushes reach Claude Code again (#3968).** The `cw-operator`, `cw-pr-events` and `cw-queue-events` proxies answered Claude Code's `server/discover` probe, which put the connection in the modern MCP era, where Claude Code delivers no channel notifications. The proxies now answer the probe with `Method not found`, so the client falls back to `initialize` and registers the channel. Restart any session that was started before upgrading.
 
 ## [1.115.0] - 2026-11-29

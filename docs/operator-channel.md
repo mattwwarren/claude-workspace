@@ -320,7 +320,10 @@ crashes and restarts, the bridge's own cursor
 (`~/.local/share/cw/events/cursors/operator-channel-bridge.json`) picks up
 exactly where it left off — no replay, no gap, since the orchestrator inbox
 cursor semantics (`cw.events.read_events`) are already at-least-once and
-idempotent for this consumer.
+idempotent for this consumer. That covers the step from the inbox to the
+channel log only. Anything forwarded while no proxy is connected reaches no
+session, and a proxy does not reconnect after a server restart, so restart the
+sessions that were connected and read `cw dev-queue tasks`.
 
 ## Protocol era (#3968)
 
