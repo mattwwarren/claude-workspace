@@ -543,37 +543,40 @@ class TestFailClosedWiring:
 # ---------------------------------------------------------------------------
 
 
+class TestPrChannelInstructions:
+    """PR instructions list every PR event type and say the channel replays (#3977)."""
+
+    def test_instructions_list_every_pr_event_type_and_replay(self) -> None:
+        from cw.cw_pr_events_channel import _CONFIG
+        from cw.models.pr_channel_event import PREventType
+
+        text = _CONFIG.instructions
+        for event_type in PREventType:
+            assert event_type.value in text
+        assert "Not live only:" in text
+        assert "replays" in text
+        assert _CONFIG.live_only is False
+
+
 class TestRunProxyEnvVars:
     def _invoke_proxy_capture_url(
         self,
         monkeypatch: pytest.MonkeyPatch,
         client_id: str | None = None,
     ) -> str:
-        """Invoke run_proxy, capturing the SSE URL via sse_client patch."""
-        import contextlib
-        from contextlib import asynccontextmanager
+        """Invoke run_proxy, capturing the SSE URL it dials.
 
-        import mcp.client.sse as _sse_mod
-
+        The repo slug is stubbed so a client id resolves and the proxy connects
+        instead of failing closed (block_all never dials).
+        """
+        import cw.cw_pr_events_channel as pr_channel
         from cw.cw_pr_events_channel import run_proxy
+        from tests._shared.channel_proxy import capture_sse_url
 
-        captured: list[str] = []
-
-        class _StopEarly(Exception):  # noqa: N818
-            pass
-
-        @asynccontextmanager
-        async def _fake_sse_client(url: str, **_kw: Any) -> Any:
-            captured.append(url)
-            raise _StopEarly
-            yield
-
-        monkeypatch.setattr(_sse_mod, "sse_client", _fake_sse_client)
-
-        with contextlib.suppress(_StopEarly, RuntimeError):
-            run_proxy(client_id=client_id)
-
-        return captured[0] if captured else ""
+        monkeypatch.setattr(
+            pr_channel, "_resolve_repo_slug", lambda _git_dir: "acme/widgets"
+        )
+        return capture_sse_url(monkeypatch, lambda: run_proxy(client_id=client_id))
 
     def test_default_base_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("CW_PR_EVENTS_BASE_URL", raising=False)

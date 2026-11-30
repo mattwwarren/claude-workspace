@@ -390,37 +390,35 @@ class TestClientIdFilter:
 # ---------------------------------------------------------------------------
 
 
+class TestOperatorChannelInstructions:
+    """Operator instructions name live-only and every default type (#3977)."""
+
+    def test_instructions_name_live_only_and_every_default_type(self) -> None:
+        from cw.cw_operator_events_channel import _CONFIG
+        from cw.models.orchestrator_config.operator_forward import (
+            OperatorChannelForward,
+        )
+
+        text = _CONFIG.instructions
+        assert "Live only:" in text
+        assert "cw dev-queue tasks{client_flag}" in text
+        assert "does not receive that digest" in text
+        for event_type in OperatorChannelForward().event_types:
+            assert event_type.value in text
+        assert _CONFIG.live_only is True
+
+
 class TestRunProxyEnvVars:
     def _invoke_proxy_capture_url(
         self,
         monkeypatch: pytest.MonkeyPatch,
         client_id: str | None = None,
     ) -> str:
-        """Invoke run_proxy, capturing the SSE URL via sse_client patch."""
-        import contextlib
-        from contextlib import asynccontextmanager
-
-        import mcp.client.sse as _sse_mod
-
+        """Invoke run_proxy, capturing the SSE URL it dials."""
         from cw.cw_operator_events_channel import run_proxy
+        from tests._shared.channel_proxy import capture_sse_url
 
-        captured: list[str] = []
-
-        class _StopEarly(Exception):  # noqa: N818
-            pass
-
-        @asynccontextmanager
-        async def _fake_sse_client(url: str, **_kw: Any) -> Any:
-            captured.append(url)
-            raise _StopEarly
-            yield
-
-        monkeypatch.setattr(_sse_mod, "sse_client", _fake_sse_client)
-
-        with contextlib.suppress(_StopEarly, RuntimeError):
-            run_proxy(client_id=client_id)
-
-        return captured[0] if captured else ""
+        return capture_sse_url(monkeypatch, lambda: run_proxy(client_id=client_id))
 
     def test_default_base_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("CW_OPERATOR_EVENTS_BASE_URL", raising=False)

@@ -49,6 +49,32 @@ def _always_relay(payload: dict[str, Any]) -> bool:
     return payload.get("event") == OrchestratorEventType.PR_REGISTERED.value
 
 
+_CHANNEL_INSTRUCTIONS = (
+    "Operator-attention events from the cw orchestrator event bus. The server's "
+    "operator_channel_forward setting selects what is pushed. By default:\n"
+    "- task.transition into blocked_on_user, awaiting_operator_signoff, "
+    "completed, failed or cancelled; task.deleted\n"
+    "- session.needs_attention, operator.escalation, and "
+    "session.liveness_changed at stale_30m or worse\n"
+    "- pr.registered, pr.ci_failed, pr.review_received, pr.mergeable, pr.merged, "
+    "pr.action_taken, pr.action_failed\n"
+    "- ticket.approval_failed, ticket.snapshot_author_conflict, "
+    "gate.auto_approve_failed, gate.auto_approve_held, gate.ssh_key_bypassed, "
+    "gate.disk_pressure_bypassed\n"
+    "- requeue.review_delivery_degraded, review.verdict_comment_skipped, "
+    "outbox.entry_unverified, outbox.entry_skipped, outbox.entry_pending\n"
+    "Not pushed: other event types, and anything the server broadcast before "
+    "this connection.\n"
+    "The session.needs_attention of a held ticket (parked waiting on the "
+    "operator or a finalize gate) is not pushed on its own; it is batched into "
+    "a later session.needs_attention.digest. A connection scoped to one client "
+    "does not receive that digest, or any event with no client (pr.registered "
+    "is the exception).\n"
+    "Live only: run `cw dev-queue tasks{client_flag}` at start, again after "
+    "upstream_reconnected, and whenever you need to know which tickets are "
+    "held.\n"
+)
+
 _CONFIG = _events_channel_base.ChannelProxyConfig(
     server_name="cw-operator",
     default_base_url=_DEFAULT_BASE_URL,
@@ -58,6 +84,9 @@ _CONFIG = _events_channel_base.ChannelProxyConfig(
     notification_type=_NOTIFICATION_TYPE,
     build_meta=_build_meta,
     always_relay=_always_relay,
+    instructions=_CHANNEL_INSTRUCTIONS,
+    # The operator server never replays on connect (no replay on this channel).
+    live_only=True,
 )
 
 _extract_payload = functools.partial(
