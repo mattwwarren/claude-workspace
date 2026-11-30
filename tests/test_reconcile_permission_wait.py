@@ -463,6 +463,9 @@ class TestPermissionWaitFailureAndRedaction:
             session_id="review-sess",
             fix_dispatch_session_id="fix-sess",
         )
-        before = (session.status, row.session_id, row.fix_dispatch_session_id)
-        _sweep(session, tasks=[row])
-        assert (session.status, row.session_id, row.fix_dispatch_session_id) == before
+        latch_field = {"permission_wait_paged_needs"}
+        row_before = row.model_dump()
+        session_before = session.model_dump(exclude=latch_field)
+        assert _sweep(session, tasks=[row]) == ["fix-sess"]
+        assert row.model_dump() == row_before
+        assert session.model_dump(exclude=latch_field) == session_before
