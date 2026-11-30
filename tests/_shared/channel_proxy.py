@@ -8,7 +8,8 @@ so the module imports without the ``[mcp]`` extra.
   the builders that used to live only in ``tests/test__events_channel_base.py``.
   They take a bare notification type and a pre-built dict, unlike the per-module
   private builders, which hardcode their own module's field names.
-- ``run_with_client``: runs a proxy with an in-memory stdio client beside it.
+- ``run_with_client``: runs a proxy with an in-memory stdio client beside it,
+  and fails if the proxy exits before the client script finishes.
 - ``ProxyClient``: the stdio client end (handshake, next message, close stdin).
 - ``scripted_sse``: a fake ``sse_client`` driven by a list of steps.
 - ``capture_sse_url``: records the URL the proxy connects to.
@@ -39,6 +40,8 @@ _CLIENT_FRAMES = (
     / ("claude_code_2.1.332_mcp_handshake.jsonl")
 )
 _CLIENT_TIMEOUT_SECONDS = 5.0
+# How long a script may run on after the proxy returned (a final close_stdin).
+_SCRIPT_GRACE_SECONDS = 1.0
 
 
 def _noop_build_meta(_data: dict[str, Any]) -> dict[str, str]:
@@ -159,26 +162,43 @@ def run_with_client(
     """Run *run* (a proxy call) with an in-memory stdio client driven by *script*.
 
     The deadline encloses the proxy's whole task group, so a proxy that fails to
-    exit raises ``TimeoutError`` instead of hanging the suite.
+    exit raises ``TimeoutError`` instead of hanging the suite. A proxy that exits
+    before the script finishes raises ``AssertionError``: the rest of the script
+    would be cancelled and its assertions silently skipped.
     """
     import anyio
     import mcp.server.stdio as stdio_mod
+
+    finished = False
 
     @asynccontextmanager
     async def _fake_stdio_server() -> AsyncIterator[Any]:
         to_proxy, proxy_read = anyio.create_memory_object_stream[Any](1000)
         proxy_write, from_proxy = anyio.create_memory_object_stream[Any](1000)
         client = ProxyClient(to_proxy, from_proxy)
+        done = anyio.Event()
+
+        async def _run_script() -> None:
+            nonlocal finished
+            await script(client)
+            finished = True
+            done.set()
+
         async with anyio.create_task_group() as tg:
-            tg.start_soon(script, client)
+            tg.start_soon(_run_script)
             try:
                 with anyio.fail_after(deadline):
                     yield proxy_read, proxy_write
+                    with anyio.move_on_after(_SCRIPT_GRACE_SECONDS):
+                        await done.wait()
             finally:
                 tg.cancel_scope.cancel()
 
     monkeypatch.setattr(stdio_mod, "stdio_server", _fake_stdio_server)
     run()
+    if not finished:
+        msg = "the proxy exited before the client script finished"
+        raise AssertionError(msg)
 
 
 @dataclass

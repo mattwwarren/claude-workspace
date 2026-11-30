@@ -90,6 +90,30 @@ def _patch_delays(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
 
 
 # ---------------------------------------------------------------------------
+# The harness itself
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("opens_stdio", [True, False], ids=["opened", "never-opened"])
+def test_run_with_client_fails_when_proxy_exits_early(
+    monkeypatch: pytest.MonkeyPatch, opens_stdio: bool
+) -> None:
+    import anyio
+    import mcp.server.stdio as stdio_mod
+
+    async def _main() -> None:
+        if opens_stdio:
+            async with stdio_mod.stdio_server():
+                pass
+
+    async def _never_finishes(_client: ProxyClient) -> None:
+        await anyio.sleep_forever()
+
+    with pytest.raises(AssertionError, match="exited before the client script"):
+        run_with_client(monkeypatch, lambda: anyio.run(_main), _never_finishes)
+
+
+# ---------------------------------------------------------------------------
 # #3970: exit when stdin closes
 # ---------------------------------------------------------------------------
 
