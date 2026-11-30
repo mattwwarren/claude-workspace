@@ -22,10 +22,14 @@ had to run under a bare ``python3``; the constants are imported here.
 **Latch** (:class:`Latch`): a page is keyed by (type, client, ticket or lane
 or ``*``, paused_status / new_bucket / reason) with ``renotify_marker`` as its
 fingerprint, and a repeat is suppressed until a resolving event clears the key
-(``task.transition`` / ``ticket.requeued`` for the ticket, ``lane.resumed``
-for the lane, a client-wide ``dispatch.tick`` for ``dispatch_loop_stale``, a
-non-surfaced liveness bucket for the ticket's liveness pages). Clear events are
-applied before scope filtering and never rendered.
+(``task.transition`` / ``ticket.requeued`` / ``task.deleted`` for the ticket,
+``lane.resumed`` for the lane, a client-wide ``dispatch.tick`` for
+``dispatch_loop_stale``, a non-surfaced liveness bucket for the ticket's
+liveness pages). A ``task.transition`` that parks a row (non-parked to parked)
+clears nothing, so a page sent just before its own park transition stays
+latched. Events are cleared, scope-filtered and admitted one at a time in
+inbox order, so a batch that holds a page, its resolution and a repeat renders
+both pages. Clear events are never rendered.
 """
 
 from __future__ import annotations
@@ -46,7 +50,12 @@ from cw.dispatch import BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
 from cw.dispatch.regress_repeat import _FINALIZE_REGRESS_REPEAT_REASON
 from cw.exceptions import CwError
 from cw.focus import get_focus
-from cw.models import LivenessBucket, OrchestratorEventType
+from cw.models import (
+    OCCUPIED_LANE_STATUSES,
+    LivenessBucket,
+    OrchestratorEventType,
+    QueueItemStatus,
+)
 from cw.models.enums import PipelinePosition
 from cw.reconcile._shared import (
     SENTINEL_STAGE_MISMATCH_DEAD_SESSION_REASON,
@@ -78,7 +87,15 @@ CLEAR_TYPES: frozenset[OrchestratorEventType] = frozenset(
         OrchestratorEventType.TICKET_REQUEUED,
         OrchestratorEventType.LANE_RESUMED,
         OrchestratorEventType.DISPATCH_TICK,
+        OrchestratorEventType.TASK_DELETED,
     }
+)
+# Why: most producers record a page first and park the row after it, so the
+# park transition follows its own page in the inbox. It must not clear that
+# page, or every park would re-arm its own latch entry. Parked = the occupied
+# lane statuses that are not running (the same set as the lane-occupancy code).
+_PARKED_STATUSES: frozenset[str] = frozenset(
+    status.value for status in OCCUPIED_LANE_STATUSES - {QueueItemStatus.RUNNING}
 )
 # Only these buckets page (#2004): "live"/"stale_15m" flap during a legitimate
 # quiet stretch. Per-stage thresholds mean stale_30m is not a fixed duration,
@@ -280,6 +297,15 @@ def _status_slot(payload: dict[str, object]) -> str:
     )
 
 
+def _enters_park(event: OrchestratorEvent) -> bool:
+    """True for a ``task.transition`` that parks a row that was not parked."""
+    if event.type != OrchestratorEventType.TASK_TRANSITION:
+        return False
+    old = _text(event.payload, "old_status")
+    new = _text(event.payload, "new_status")
+    return new in _PARKED_STATUSES and old not in _PARKED_STATUSES
+
+
 def _key(event: OrchestratorEvent) -> str:
     payload = event.payload
     slot = _text(payload, "ticket_id") or _text(payload, "lane") or _ANY_SLOT
@@ -354,7 +380,7 @@ class Latch:
                     f"|{_ANY_SLOT}|{DISPATCH_LOOP_STALE_STATUS}"
                 )
                 self._entries.pop(stale, None)
-        elif ticket is not None:
+        elif ticket is not None and not _enters_park(event):
             self._drop(None, client, ticket)
         return True
 

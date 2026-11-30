@@ -158,6 +158,7 @@ class TestConstants:
             "ticket.requeued",
             "lane.resumed",
             "dispatch.tick",
+            "task.deleted",
         }
 
     def test_surfaced_liveness_is_derived_from_the_bucket_enum(self) -> None:
@@ -701,3 +702,58 @@ class TestExitLine:
             "WATCH | exited: another watcher (pid 42) owns cursor attention-acme-1;"
             " pass --force if it is stale (a recycled pid cannot be detected)"
         )
+
+
+class TestParkEntry:
+    """A transition into a park is not a resolution; the other transitions still are."""
+
+    @pytest.mark.parametrize(
+        "new_status", ["blocked_on_user", "awaiting_operator_signoff"]
+    )
+    def test_transition_into_a_park_keeps_the_latch(self, new_status: str) -> None:
+        latch = Latch()
+        assert latch.admit(_page())
+        transition = _event(
+            OrchestratorEventType.TASK_TRANSITION,
+            client=ACME,
+            ticket_id=ACME_TICKET,
+            lane=DEFAULT_LANE,
+            old_status="running",
+            new_status=new_status,
+        )
+        assert latch.clear(transition)
+        assert not latch.admit(_page())
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("blocked_on_user", "pending"),
+            ("pending", "running"),
+            ("running", "completed"),
+            ("running", "failed"),
+            ("running", "cancelled"),
+            ("blocked_on_user", "awaiting_operator_signoff"),
+        ],
+    )
+    def test_other_transitions_clear(self, old: str, new: str) -> None:
+        latch = Latch()
+        assert latch.admit(_page())
+        transition = _event(
+            OrchestratorEventType.TASK_TRANSITION,
+            client=ACME,
+            ticket_id=ACME_TICKET,
+            lane=DEFAULT_LANE,
+            old_status=old,
+            new_status=new,
+        )
+        assert latch.clear(transition)
+        assert latch.admit(_page())
+
+    def test_task_deleted_clears_the_ticket(self) -> None:
+        latch = Latch()
+        assert latch.admit(_page())
+        deleted = _event(
+            OrchestratorEventType.TASK_DELETED, client=ACME, ticket_id=ACME_TICKET
+        )
+        assert latch.clear(deleted)
+        assert latch.admit(_page())

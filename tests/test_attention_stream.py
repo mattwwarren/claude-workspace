@@ -815,3 +815,150 @@ class TestStreamHumanGate:
         task = make_blocked(stage=Stage.FINALIZE)
         line = _stream_line(task, _gate(task))
         assert line.endswith(f"| next: cw dev-queue approve {ACME_TICKET} -c {ACME}")
+
+
+_BLOCKED = QueueItemStatus.BLOCKED_ON_USER
+_PENDING = QueueItemStatus.PENDING
+_RUNNING = QueueItemStatus.RUNNING
+
+
+def _move(old: QueueItemStatus, new: QueueItemStatus) -> None:
+    record_event(
+        OrchestratorEventType.TASK_TRANSITION,
+        {
+            "client": ACME,
+            "ticket_id": ACME_TICKET,
+            "lane": DEFAULT_LANE,
+            "old_status": old.value,
+            "new_status": new.value,
+        },
+    )
+
+
+def _park() -> None:
+    """A page, then the park transition that follows it (the common producer order)."""
+    _page()
+    _move(_RUNNING, _BLOCKED)
+
+
+def _requeue() -> None:
+    """Operator requeue: the unpark, the echo, then the re-run transition."""
+    _move(_BLOCKED, _PENDING)
+    record_event(
+        OrchestratorEventType.TICKET_REQUEUED,
+        {"client": ACME, "ticket_id": ACME_TICKET},
+    )
+    _move(_PENDING, _RUNNING)
+
+
+class TestLatchReplay:
+    """Latch applies in inbox order, parks do not resolve, and it is cursor-bound."""
+
+    def test_resumed_backlog_with_a_requeue_renders_both_pages(self) -> None:
+        _arm()
+        _park()
+        _requeue()
+        _park()
+        assert len(_run(_stream()).body) == 2
+
+    def test_one_live_batch_renders_both(self) -> None:
+        _arm()
+
+        def batch(n: int) -> None:
+            if n == 1:
+                _park()
+                _requeue()
+                _park()
+
+        assert len(_run(_stream(), on_sleep=batch, sleeps=2).body) == 2
+
+    def test_park_transition_in_a_later_poll_keeps_the_latch(self) -> None:
+        _arm()
+
+        def poll(n: int) -> None:
+            if n == 1:
+                _page()
+            elif n == 2:
+                _move(_RUNNING, _BLOCKED)
+            elif n == 3:
+                _page()
+
+        assert len(_run(_stream(), on_sleep=poll, sleeps=4).body) == 1
+
+    @pytest.mark.parametrize(
+        "park_first", [True, False], ids=["transition_first", "page_first"]
+    )
+    def test_repeat_after_a_park_is_suppressed(self, park_first: bool) -> None:
+        _arm()
+        if park_first:
+            _move(_RUNNING, _BLOCKED)
+            _page()
+        else:
+            _park()
+        assert len(_run(_stream()).body) == 1
+        _page()
+        assert len(_run(_stream()).body) == 0
+
+    def test_removed_then_reparked_ticket_pages_again(self) -> None:
+        _arm()
+        _move(_PENDING, _BLOCKED)
+        _page()
+        record_event(
+            OrchestratorEventType.TASK_DELETED,
+            {"client": ACME, "ticket_id": ACME_TICKET},
+        )
+        _move(_PENDING, _BLOCKED)
+        _page()
+        assert len(_run(_stream()).body) == 2
+
+    def test_pruned_cursor_drops_the_saved_latch(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _arm()
+        _page()
+        assert len(_run(_stream()).body) == 1
+        _requeue()
+        _page()
+        prune_events(keep=1, archive=False)
+        with caplog.at_level("WARNING", logger="cw.attention_stream"):
+            body = _run(_stream()).body
+        assert len(body) == 1
+        assert "no longer in the inbox" in caplog.text
+
+    def test_prune_that_keeps_the_cursor_keeps_the_latch(self) -> None:
+        _arm()
+        _page()
+        assert len(_run(_stream()).body) == 1
+        prune_events(keep=1, archive=False)
+        _page()
+        assert len(_run(_stream()).body) == 0
+
+    def test_cursor_pruned_mid_follow_drops_the_latch(self) -> None:
+        _arm()
+
+        def poll(n: int) -> None:
+            if n == 1:
+                _page()
+            elif n == 2:
+                _requeue()
+                _page()
+                prune_events(keep=1, archive=False)
+
+        assert len(_run(_stream(), on_sleep=poll, sleeps=3).body) == 2
+
+    def test_since_at_the_saved_cursor_keeps_the_latch(self) -> None:
+        _arm()
+        _page()
+        assert len(_run(_stream()).body) == 1
+        saved = _record_of(_scope())["cursor"]
+        assert isinstance(saved, str)
+        _page()
+        assert len(_run(_stream(since=saved)).body) == 0
+
+    def test_since_elsewhere_ignores_the_saved_latch(self) -> None:
+        marker = record_event(OrchestratorEventType.PR_REGISTERED, {"client": ACME})
+        _run(_stream())
+        _page()
+        assert len(_run(_stream()).body) == 1
+        _page()
+        assert len(_run(_stream(since=marker.id)).body) == 1
