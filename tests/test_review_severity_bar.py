@@ -8,10 +8,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from cw.codex_review import _REVIEWER_ROLE_AGENT_FILES, _build_reviewer_prompt
 from cw.models.review_severity_bar import (
     REVIEW_SEVERITY_BAR,
     REVIEW_TRIGGER_IN_CONSEQUENCE,
 )
+from cw.review_findings import CapturedDiff
 from tests._shared.workflow_text import _cmd, _norm, _section_between
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,7 +46,7 @@ def test_canonical_bar_names_the_rule_parts() -> None:
         "engine",
     ):
         assert needle in bar, needle
-    assert "review engine" not in bar.lower().replace("review engine findings", "")
+    assert "review engine" not in bar.lower()
 
 
 def test_trigger_rule_names_consequence() -> None:
@@ -84,6 +88,27 @@ def test_schema_rules_splice_the_bar_after_a_whole_sentence() -> None:
         assert "case above. Severity bar (#3996)" in rules
 
 
+@pytest.mark.parametrize("capable", [True, False])
+@pytest.mark.parametrize("role", sorted(_REVIEWER_ROLE_AGENT_FILES))
+def test_every_reviewer_prompt_carries_both_constants(
+    *, role: str, capable: bool
+) -> None:
+    prompt = _build_reviewer_prompt(
+        role,
+        agent_spec_text="SPEC",
+        diff=CapturedDiff(text="diff --git a/x.py b/x.py\n"),
+        changed_files=["x.py"],
+        plan_text=None,
+        ticket_text=None,
+        project_rubrics=None,
+        repo_policy_section=None,
+        sensitive_hits=[],
+        capable=capable,
+    )
+    assert REVIEW_SEVERITY_BAR in prompt
+    assert REVIEW_TRIGGER_IN_CONSEQUENCE in prompt
+
+
 def test_engine_role_preamble_exempts_the_bar() -> None:
     from cw.review_engine.constants import ENGINE_ROLE_PREAMBLE
 
@@ -103,40 +128,80 @@ def test_opencode_blocking_and_clean_prompts_carry_the_bar() -> None:
         assert REVIEW_SEVERITY_BAR in prompt, clean
 
 
-def test_clean_prompt_gives_three_should_fix_outcomes() -> None:
-    from cw.opencode_runner import build_stage_prompt
+def _passage(start: str, end: str) -> str:
+    """One Checkpoint 3a passage of ``auto-dev-review.md``, whitespace-normalized."""
+    return _norm(_section_between(_cmd("auto-dev-review.md"), start, end))
 
-    prompt = _norm(
-        build_stage_prompt("review", "3996", Path("/tmp/none"), clean_review=True)
+
+def test_4c_should_fix_bar() -> None:
+    section = _passage(
+        "- **(4c) SHOULD_FIX bar (#3996).**", "- **(4d) Plan-scope precedence"
     )
-    assert '"fix"' in prompt
-    assert '"defer"' in prompt
-    assert '"reject"' in prompt
-    assert "the confirm round (Step 4) defers every SHOULD_FIX by code" in prompt
+    for needle in (
+        "**DEFER** only a concrete wrong behavior with its trigger that you "
+        "judge non-blocking",
+        "Everything below the bar is **REJECT**",
+        "with a one-line `rationale` and files nothing",
+        "Repo review engine findings are outside this bar: never `reject` one, "
+        "and `defer` stays allowed whatever its scenario.",
+        "An operator-settled outcome (accept, reject or defer, from the "
+        "operator send-back cross-check) wins over this bar.",
+        "(4f) is the one named exception",
+    ):
+        assert needle in section, needle
 
 
-def test_checkpoint_3a_applies_the_bar() -> None:
-    section = _norm(_cmd("auto-dev-review.md"))
-    assert "(4c) SHOULD_FIX bar" in section
-    assert "with a one-line `rationale` and files nothing" in section
-    assert "An operator-settled outcome" in section
-    assert "(4f) is the one named exception" in section
+def test_4d_follows_the_bar() -> None:
+    section = _passage(
+        "- **(4d) Plan-scope precedence", "- **(4c) Operator send-back cross-check"
+    )
+    for needle in (
+        "A SHOULD_FIX below the (4c) SHOULD_FIX bar is REJECT instead",
+        "one that stays DEFER also states the trigger or the requirement in its "
+        "rationale",
+        "MUST_FIX and engine findings keep DEFER.",
+    ):
+        assert needle in section, needle
 
 
-def test_4d_and_no_diff_anchor_follow_the_bar() -> None:
-    text = _norm(_cmd("auto-dev-review.md"))
-    assert "A SHOULD_FIX below the (4c) SHOULD_FIX bar is REJECT instead" in text
+def test_no_diff_anchor_follows_the_bar() -> None:
+    section = _passage("4. **OPERATOR ACTIONABLE (#1817).**", "**Invariant:**")
+    for needle in (
+        "routes through ordinary DEFER (bucket 3) when it meets the (4c) "
+        "SHOULD_FIX bar",
+        "its rationale stating the trigger or the requirement",
+        "and REJECT otherwise",
+        "engine findings are never rejected",
+    ):
+        assert needle in section, needle
+
+
+def test_bucket_three_keeps_engine_and_operator_routing() -> None:
+    section = _passage("3. **DEFER.**", "4. **OPERATOR ACTIONABLE")
+    assert "Repo review engine findings route as they do today" in section
+    assert "an operator-dictated `defer` stands" in section
+
+
+def test_action_list_keeps_engine_and_operator_routing() -> None:
+    section = _passage("The **action list** (bucket 1)", "**Adjudication is judgment**")
+    assert "engine findings route as they do today" in section
+    assert "an operator-dictated `defer` stands" in section
+
+
+def test_forced_deferral_rationale_states_the_trigger() -> None:
+    section = _passage(
+        "- **Deferrals (bucket 3):**", "- **Operator actions (bucket 4):**"
+    )
     assert (
-        "routes through ordinary DEFER (bucket 3) when it meets the (4c) SHOULD_FIX bar"
-        in text
+        "A forced SHOULD_FIX deferral ((4d), `no_diff_anchor`) must do the same, "
+        "because the rendered entry carries no consequence field."
+    ) in section
+
+
+def test_later_defer_statements_cite_the_bar() -> None:
+    assert "Non-blocking SHOULD_FIX findings follow the (4c) SHOULD_FIX bar" in _norm(
+        _cmd("auto-dev-review.md")
     )
-
-
-def test_bucket_three_and_action_list_keep_engine_routing() -> None:
-    text = _norm(_cmd("auto-dev-review.md"))
-    assert "Repo review engine findings route as they do today" in text
-    assert "an operator-dictated `defer` stands" in text
-    assert "Non-blocking SHOULD_FIX findings follow the (4c) SHOULD_FIX bar" in text
 
 
 def test_old_default_defer_phrasing_is_gone() -> None:
@@ -166,7 +231,11 @@ def test_rfc_has_the_amendment() -> None:
 
 def test_sysadmin_and_product_manager_grades() -> None:
     sysadmin = _read(".claude/agents/sysadmin-reviewer.md")
-    assert "MUST_FIX" in sysadmin
-    assert "unless it causes a concrete wrong behavior" in _norm(sysadmin)
+    (kitchen_sink,) = [
+        line for line in sysadmin.splitlines() if line.startswith("- **Kitchen-sink**")
+    ]
+    assert "MUST_FIX" in kitchen_sink
+    assert "otherwise a NIT" in kitchen_sink
+    assert "unless it causes a concrete wrong behavior" in kitchen_sink
     pm = _read(".claude/agents/product-manager-reviewer.md")
     assert "**NIT (unjustified scope creep):**" in pm
