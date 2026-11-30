@@ -6126,6 +6126,38 @@ class TestWorkerDisallowedToolsArg:
         ]
 
 
+class TestSpawnCreateImplMainCheckoutEnterWorktreeDeny:
+    """The deny is an argv token only, never a key in the checkout (#3957)."""
+
+    def test_token_passed_and_no_permissions_key_written(
+        self,
+        tmp_config_dir: Path,
+        make_git_repo: Callable[[str], Path],
+    ) -> None:
+        from cw.spawn import spawn_create_impl
+
+        workspace = make_git_repo("main-checkout")
+        client = ClientConfig(name="main-checkout", workspace_path=workspace)
+        daemon = FakeNativeDaemonClient()
+
+        spawn_create_impl(
+            client=client,
+            worktree=client.workspace_path,
+            prompt="Do the thing.",
+            label=None,
+            native_daemon=daemon,
+        )
+
+        [session] = load_state().sessions
+        assert session.origin == SessionOrigin.DAEMON
+        extra_args = daemon.spawn_extra_args[0]
+        assert extra_args is not None
+        assert "--disallowed-tools=EnterWorktree" in extra_args
+        settings_path = workspace / ".claude" / "settings.local.json"
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        assert "permissions" not in settings
+
+
 # ---------------------------------------------------------------------------
 # Tests for #736: prompt survives as trailing positional in assembled argv
 # ---------------------------------------------------------------------------
