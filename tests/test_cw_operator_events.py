@@ -28,7 +28,6 @@ from cw.cw_operator_events import (
     broadcast,
     poll_and_forward_operator_channel,
     subscribe,
-    subscribe_with_cursor,
     unsubscribe,
 )
 from cw.events import load_cursor, record_event
@@ -411,39 +410,84 @@ class TestAckOffsetOperatorChannel:
 
 
 # ---------------------------------------------------------------------------
-# TestSubscribeWithCursorOperatorChannel
+# TestOperatorRouteIsLiveOnly
 # ---------------------------------------------------------------------------
 
 
-class TestSubscribeWithCursorOperatorChannel:
-    def test_replays_missed_events(self, tmp_events_dir: Path) -> None:
-        broadcast({"notification_type": _NOTIFICATION_TYPE, "message": "a"})
-        broadcast({"notification_type": _NOTIFICATION_TYPE, "message": "b"})
+def _operator_event(message: str) -> dict[str, str]:
+    return {
+        "notification_type": _NOTIFICATION_TYPE,
+        "message": message,
+        "title": "t",
+    }
 
-        q = subscribe_with_cursor("sub-op-1")
-        try:
-            items = []
-            while not q.empty():
-                items.append(q.get_nowait())
-            assert len(items) == 2
-        finally:
-            unsubscribe(q)
 
-    def test_live_items_equal_replay_items_with_contiguous_offsets(
+class TestOperatorRouteIsLiveOnly:
+    def test_new_connection_gets_no_history_only_later_events(
+        self, tmp_events_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Drives the real SSE route, with a client_id and no cursor (#3972)."""
+        pytest.importorskip("starlette", reason="requires mcp extras")
+        import anyio
+
+        broadcast(_operator_event("before-connect"))
+        app = _operator_mod.build_operator_routes()[0].app  # type: ignore[attr-defined]
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/sse/operator/",
+            "root_path": "",
+            "query_string": b"client_id=acme",
+            "headers": [],
+        }
+        body: list[bytes] = []
+        subscribed = anyio.Event()
+        delivered = anyio.Event()
+
+        real_subscribe = _operator_mod._bus.subscribe
+
+        def _subscribe() -> queue.SimpleQueue[dict[str, object]]:
+            q = real_subscribe()
+            subscribed.set()
+            return q
+
+        # Both spellings, so a route that went back to replaying (which calls
+        # the bus's own subscribe) still reaches the history assertion below.
+        monkeypatch.setattr(_operator_mod, "subscribe", _subscribe)
+        monkeypatch.setattr(_operator_mod._bus, "subscribe", _subscribe)
+
+        async def _receive() -> dict[str, object]:
+            await anyio.sleep_forever()
+            raise AssertionError  # unreachable
+
+        async def _send(message: dict[str, object]) -> None:
+            chunk = message.get("body")
+            if isinstance(chunk, bytes):
+                body.append(chunk)
+                if b"after-connect" in chunk:
+                    delivered.set()
+
+        async def _run() -> None:
+            with anyio.fail_after(10):
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(app, scope, _receive, _send)
+                    await subscribed.wait()
+                    broadcast(_operator_event("after-connect"))
+                    await delivered.wait()
+                    tg.cancel_scope.cancel()
+
+        anyio.run(_run)
+
+        assert b"before-connect" not in b"".join(body)
+
+    def test_live_items_equal_persisted_records_with_contiguous_offsets(
         self, tmp_events_dir: Path
     ) -> None:
-        # The live fan-out and a fresh client's replay must carry the same
-        # persisted records, offsets included (#3214).
+        # Live fan-out carries the persisted records, offsets included (#3214).
         live_q = subscribe()
         try:
             for i in range(3):
-                broadcast(
-                    {
-                        "notification_type": _NOTIFICATION_TYPE,
-                        "message": f"m{i}",
-                        "title": "t",
-                    }
-                )
+                broadcast(_operator_event(f"m{i}"))
             live: list[dict[str, object]] = []
             while not live_q.empty():
                 live.append(live_q.get_nowait())
@@ -452,44 +496,6 @@ class TestSubscribeWithCursorOperatorChannel:
 
         assert [r["offset"] for r in live] == [0, 1, 2]
         assert _operator_mod._read_events_from_offset(0) == live
-
-        q = subscribe_with_cursor("fresh-client")
-        try:
-            replay: list[dict[str, object]] = []
-            while not q.empty():
-                replay.append(q.get_nowait())
-        finally:
-            unsubscribe(q)
-        assert replay == live
-
-    def test_resume_from_acked_cursor_replays_only_the_tail_equal_to_live(
-        self, tmp_events_dir: Path
-    ) -> None:
-        live_q = subscribe()
-        try:
-            for i in range(3):
-                broadcast(
-                    {
-                        "notification_type": _NOTIFICATION_TYPE,
-                        "message": f"m{i}",
-                        "title": "t",
-                    }
-                )
-            live: list[dict[str, object]] = []
-            while not live_q.empty():
-                live.append(live_q.get_nowait())
-        finally:
-            unsubscribe(live_q)
-
-        ack_offset("sub-resume", 2)
-        q = subscribe_with_cursor("sub-resume")
-        try:
-            tail: list[dict[str, object]] = []
-            while not q.empty():
-                tail.append(q.get_nowait())
-        finally:
-            unsubscribe(q)
-        assert tail == [live[2]]
 
 
 # ---------------------------------------------------------------------------

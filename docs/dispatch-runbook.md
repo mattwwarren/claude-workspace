@@ -348,7 +348,9 @@ running and the `cw-operator` MCP server loaded into the session (see the
 `task.transition` pushes (read `disposition` off the payload) and
 `session.needs_attention` pushes arrive on `<channel source="cw-operator">` —
 drive the wave-watch loop off those pushes and the primary path needs zero
-poll turns. A `cancelled` transition also forwards through the channel but
+poll turns. Pushes are live only (#3972): read `cw dev-queue tasks -c <C>`
+once after connecting. A proxy does not reconnect: after a disconnect, restart
+the session (or arm the watch Monitor), then read state again. A `cancelled` transition also forwards through the channel but
 always carries `disposition: null`; handle it as its own case ("cancelled, no
 disposition to report"), not an error.
 
@@ -7213,7 +7215,9 @@ cannot prove downstream processing and does not enforce per-subscription
 delivery. It only keeps the cursor between its current value and the
 next-offset frontier (the offset the next appended event will get). The same
 semantics apply to the queue channel's `/ack` and the operator channel's
-`/operator/ack`, which share the same bus.
+`/operator/ack`, which share the same bus. The operator channel is the
+exception on replay: it is live only (#3972), so its cursor does not affect
+what a subscriber receives.
 
 - **Request:** `{"client_id": <non-blank string>, "offset": <non-negative
   integer>}`. Types are strict: a bool, string or float offset is rejected, as

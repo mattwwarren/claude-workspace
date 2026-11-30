@@ -273,8 +273,12 @@ mounts the three `cw-operator` routes alongside its own three). Start (or
 keep running) `cw queue-channel serve` as usual; `cw-operator` becomes
 available on the same host/port automatically.
 
-Live items and replayed items carry the same `offset`, and the cursor is the
-next offset to read. See [`event-channel-wire-contract.md`](event-channel-wire-contract.md).
+**Pushes are live only (#3972).** A connection receives the events broadcast
+after it connects and nothing earlier, so a session reads current state with
+`cw dev-queue tasks` when it starts. An event or digest broadcast while no
+session is connected is not pushed later; it stays in the channel log, and a
+held ticket stays visible in the dev queue. See
+[`event-channel-wire-contract.md`](event-channel-wire-contract.md).
 
 ### `--client-id` scoping
 
@@ -283,9 +287,8 @@ Like `cw-queue-events`, the `cw-operator` proxy accepts an optional
 against each admitted event's `client` payload field). The
 `CW_OPERATOR_EVENTS_CLIENT_ID` env var is an equivalent alternative
 (`--client-id` wins when both are set). Omitting both relays every admitted
-event across all clients. The same value doubles as the proxy's durable
-replay-cursor identity on the server; when neither is set, the hostname is
-used for cursor tracking, so reconnects still resume where they left off.
+event across all clients. The proxy also sends the value (or the hostname) as
+its `client_id` on connect; the operator server does not use it for delivery.
 
 **Known gap:** `pr.registered`'s payload has no `client` key (a pre-existing
 producer gap; fixing the producer is out of scope for this channel — see
@@ -317,7 +320,10 @@ crashes and restarts, the bridge's own cursor
 (`~/.local/share/cw/events/cursors/operator-channel-bridge.json`) picks up
 exactly where it left off — no replay, no gap, since the orchestrator inbox
 cursor semantics (`cw.events.read_events`) are already at-least-once and
-idempotent for this consumer.
+idempotent for this consumer. That covers the step from the inbox to the
+channel log only. Anything forwarded while no proxy is connected reaches no
+session, and a proxy does not reconnect after a server restart, so restart the
+sessions that were connected and read `cw dev-queue tasks`.
 
 ## Protocol era (#3968)
 

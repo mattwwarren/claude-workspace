@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import logging
 import queue
-import urllib.parse
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -80,7 +79,6 @@ unsubscribe = _bus.unsubscribe
 broadcast = _bus.broadcast
 _append_event = _bus.append_event
 _read_events_from_offset = _bus.read_events_from_offset
-subscribe_with_cursor = _bus.subscribe_with_cursor
 ack_offset = _bus.ack_offset
 _load_cursors = _bus.load_cursors
 _load_offset_from_file = _bus.load_offset_from_file
@@ -226,8 +224,9 @@ def _clear_digest_buffer(
     Called with a freshly-loaded *store* AFTER a digest broadcast has already
     gone out, per :func:`poll_and_forward_operator_channel`'s
     broadcast-before-persist ordering -- a crash before this runs just means
-    the same tickets flush again (harmless duplicate) instead of a silently
-    dropped digest (R8).
+    the same tickets flush again (harmless duplicate) instead of a digest that
+    never reaches the channel log (R8). Delivery to a session is not covered:
+    the channel is live only (#3972).
     """
     for task in store.tasks:
         if (task.ticket_id, task.client) in ticket_keys:
@@ -313,8 +312,10 @@ def poll_and_forward_operator_channel(config: OrchestratorConfig) -> None:
     live re-derivation would find nothing buffered on the next tick and the
     digest would be silently lost forever. Broadcast-then-persist means the
     same crash instead produces a harmless duplicate digest on the next tick
-    (R8: never silently drop a held ticket's attention signal). The cursor is
-    only advanced when there were events to advance past.
+    (R8: never lose a held ticket's attention signal before it is in the channel
+    log). Delivery to a session is not covered: with none connected the digest
+    is not pushed later (#3972), and the held row stays in the dev queue. The
+    cursor is only advanced when there were events to advance past.
     """
     from cw.dev_queue.storage import dev_queue_lock, load_dev_queue, save_dev_queue
     from cw.events import advance_cursor, read_events
@@ -359,6 +360,8 @@ def poll_and_forward_operator_channel(config: OrchestratorConfig) -> None:
 
 async def handle_post_operator_ack(request: Request) -> Response:
     """Handle POST /operator/ack: record the operator-channel declared prefix.
+
+    The cursor no longer affects delivery: this channel is live only (#3972).
 
     Same cursor contract as the PR channel (#3172): 200 with the effective
     cursor for valid, duplicate and stale acks; 400 for invalid input or an
@@ -409,12 +412,10 @@ def build_operator_routes() -> list[BaseRoute]:
     ) -> None:
         async with sse.connect_sse(scope, receive, send) as streams:
             read_stream, write_stream = streams
-            query = urllib.parse.parse_qs(scope.get("query_string", b"").decode())
-            client_id_list = query.get("client_id", [])
-            if client_id_list:
-                q = subscribe_with_cursor(client_id_list[0])
-            else:
-                q = subscribe()
+            # Live only (#3972): no replay, whatever client_id the proxy sends.
+            # A new session was otherwise pushed the whole log. Current state
+            # is read with `cw dev-queue`, not reconstructed from old pushes.
+            q = subscribe()
             try:
                 async with anyio.create_task_group() as tg:
                     tg.start_soon(

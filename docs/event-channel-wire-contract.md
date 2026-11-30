@@ -1,8 +1,9 @@
 # Event channel wire contract
 
 The `cw-pr-events`, `cw-queue-events` and `cw-operator` channels deliver live
-notifications over SSE and replay missed ones from a per-channel log. This page
-pins what a consumer sees on the wire and what it may rely on.
+notifications over SSE from a per-channel log. `cw-pr-events` and
+`cw-queue-events` also replay missed ones; `cw-operator` is live only (#3972).
+This page pins what a consumer sees on the wire and what it may rely on.
 
 ## Envelope
 
@@ -43,8 +44,11 @@ own log and its own offset space: `cw-pr-events`, `cw-queue-events` and
 
 ## Cursor and acknowledgement
 
-- A cursor is the **next offset to read**. Replay on subscribe selects records
-  with `offset >= cursor`.
+- A cursor is the **next offset to read**. On `cw-pr-events` and
+  `cw-queue-events`, replay on subscribe selects records with `offset >= cursor`.
+- `cw-operator` never replays: a subscriber gets only what is broadcast after it
+  connects. `/operator/ack` still records a cursor, which does not affect
+  delivery.
 - A consumer that has durably accepted offset `N` acknowledges `N + 1`:
   `POST /ack` (PR and queue channels) or `POST /operator/ack` (operator channel),
   body `{"client_id": "<id>", "offset": N + 1}`.
@@ -57,8 +61,12 @@ own log and its own offset space: `cw-pr-events`, `cw-queue-events` and
 
 ## Delivery guarantees
 
-- At-least-once. After a crash between durable acceptance and the ack, the
-  replayed item is identical to the live one it replaces. Dedupe on identity.
+- At-least-once on `cw-pr-events` and `cw-queue-events`. After a crash between
+  durable acceptance and the ack, the replayed item is identical to the live one
+  it replaces. Dedupe on identity.
+- `cw-operator` never replays, so a missed item is not sent again. It is not
+  duplicate-free either: its bridge can broadcast an event or digest a second
+  time, under a new offset.
 - Live delivery to each subscriber is in offset order. Fan-out happens inside
   the same critical section that assigns the offset.
 

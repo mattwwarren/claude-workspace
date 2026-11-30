@@ -12,6 +12,12 @@ Inside the tag body is a JSON payload with shape
 `event_type` and the event's own fields follow at the top level (a PR event
 carries `repo`, `pr_number`, `ticket_id` and `client`).
 
+## At start
+
+Pushes are live only: nothing from before you connected is sent. Before waiting,
+run `cw dev-queue tasks -c <client>` to see rows already parked or gated, and
+`cw orchestrate retire` to catch PRs that merged while you were away.
+
 ## Decision table
 
 | event_type            | Action                                                                     |

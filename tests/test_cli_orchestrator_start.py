@@ -112,6 +112,30 @@ def test_launch_argv_loads_cw_operator_via_per_session_mcp_config(
     assert daemon.spawn_permission_modes[0] == "acceptEdits"
 
 
+@pytest.mark.parametrize("reachable", [True, False])
+def test_prompt_reads_state_at_start_and_arms_monitor_only_when_down(
+    daemon: FakeNativeDaemonClient,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    reachable: bool,
+) -> None:
+    """The channel is live only (#3972), so the session must read state itself."""
+    monkeypatch.setattr(
+        "cw.cli.orchestrate.operator_channel_reachable", lambda *_a, **_k: reachable
+    )
+    ws = make_git_repo("ws-prompt")
+    write_clients_yaml(ClientSpec("prompt-client", ws))
+
+    result = _invoke("-c", "prompt-client")
+
+    assert result.exit_code == 0, result.output
+    prompt = daemon.spawn_calls[0][1]
+    assert "`cw dev-queue tasks -c prompt-client`" in prompt
+    assert "`cw orchestrate retire`" in prompt
+    assert "live only" in prompt
+    assert ("watch Monitor" in prompt) is not reachable
+
+
 def test_mcp_config_file_contents_and_location(
     daemon: FakeNativeDaemonClient,
     make_git_repo: Callable[..., Path],
