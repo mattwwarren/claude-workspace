@@ -908,3 +908,28 @@ class TestHandshakeEra:
         }
         assert pushed.method == "notifications/claude/channel"
         assert json.loads(pushed.params["content"]) == event
+
+    def test_stdin_eof_ends_the_server_and_closes_the_write_stream(self) -> None:
+        """A proxy whose client has gone must not linger (#3968)."""
+        import anyio
+        from mcp.server import Server
+
+        from cw._events_channel_base import serve_handshake_only
+
+        async def _run() -> None:
+            server: Server = Server("eof-test")
+            to_proxy, proxy_read = anyio.create_memory_object_stream[Any](1)
+            proxy_write, from_proxy = anyio.create_memory_object_stream[Any](1)
+            await to_proxy.aclose()
+            async with from_proxy:
+                with anyio.fail_after(5):
+                    await serve_handshake_only(
+                        server,
+                        proxy_read,
+                        proxy_write,
+                        server.create_initialization_options(),
+                    )
+                    with pytest.raises(anyio.EndOfStream):
+                        await from_proxy.receive()
+
+        anyio.run(_run)
