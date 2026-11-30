@@ -630,6 +630,32 @@ def test_exception_group_failure_is_retried_and_logged(
     assert delays[:2] == [1, 2]
 
 
+class _Interrupt(BaseException):
+    """Stands in for KeyboardInterrupt/SystemExit, which pytest treats specially."""
+
+
+def test_base_exception_group_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = _config()
+    monkeypatch.delenv(config.client_id_env, raising=False)
+    monkeypatch.delenv(config.base_url_env, raising=False)
+    record_sleeps(monkeypatch)
+    group = BaseExceptionGroup("g", [_Interrupt()])
+    script = scripted_sse(monkeypatch, [Fail(group), Hang()])
+
+    async def _client_script(client: ProxyClient) -> None:
+        import anyio
+
+        await client.handshake()
+        await anyio.sleep_forever()
+
+    with pytest.raises(BaseExceptionGroup) as excinfo:
+        run_with_client(
+            monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
+        )
+    assert excinfo.group_contains(_Interrupt)
+    assert len(script.urls) == 1
+
+
 def _open_read() -> Any:
     import anyio
 

@@ -530,9 +530,7 @@ async def _supervise_upstream(
                 )
                 return
             reason = "stream ended"
-        except (Exception, BaseExceptionGroup) as exc:
-            # anyio raises BaseExceptionGroup for errors inside a task group,
-            # so a plain `except Exception` would miss a relay error here.
+        except Exception as exc:
             reason = _describe_error(exc)
             if link.down:
                 logger.debug(
