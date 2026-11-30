@@ -3,6 +3,8 @@
 The `cw-pr-events`, `cw-queue-events` and `cw-operator` channels deliver live
 notifications over SSE from a per-channel log. `cw-pr-events` and
 `cw-queue-events` also replay missed ones; `cw-operator` is live only (#3972).
+The stdio proxies ask for that replay on their first connect only (see "Proxy
+reconnect").
 This page pins what a consumer sees on the wire and what it may rely on.
 
 ## Envelope
@@ -82,11 +84,12 @@ connection and retries it when the link fails. Its behaviour:
   the next successful connect. Each is sent as an error-level log push and then a
   channel push, with `event` `upstream_disconnected` or `upstream_reconnected`. The
   notices wait for the client's `initialized`.
-- Replay: the server still replays its whole log on connect, because no cursor
-  advances (cursors move only on ack; see "Delivery guarantees"). Within one proxy
-  process, an item with the same `(offset, message)` as one already handled is
-  dropped, so a reconnect does not repeat it. The set lives in memory and is
-  lost on restart.
+- Live only: the first connect attempt of a proxy process subscribes with
+  `client_id`, so the `cw-pr-events` and `cw-queue-events` servers still replay
+  their log then (#3972 removes that). Every later attempt omits it, so the
+  connection is live only, including when the first attempt failed. There is no
+  cursor resume: events from the gap are not sent, and the recovery notice says
+  so. This holds for all three channels.
 - A failing item (one the proxy cannot extract, filter or build) is logged with
   its traceback and skipped. It is not a link failure and does not reconnect.
 - Stdin: the proxy exits when the client closes stdin, even while upstream is up.

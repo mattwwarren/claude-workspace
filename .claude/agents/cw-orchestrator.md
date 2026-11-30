@@ -38,8 +38,8 @@ server. Their tag carries `event_type` and `client` only, and the body is
 
 - `upstream_disconnected`: no events are arriving. Say so in one line. Take no
   action on any row, and do not read the silence as "nothing to do".
-- `upstream_reconnected`: events from the gap are not replayed and may be
-  missing; read current state at its source. Run
+- `upstream_reconnected`: events from the gap were not sent; read current state
+  at its source. Run
   `cw dev-queue tasks -c <client>` and `cw orchestrate retire`, as at start.
 
 ## Other event types
