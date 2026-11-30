@@ -841,14 +841,76 @@ def _park() -> None:
     _move(_RUNNING, _BLOCKED)
 
 
-def _requeue() -> None:
-    """Operator requeue: the unpark, the echo, then the re-run transition."""
-    _move(_BLOCKED, _PENDING)
+def _requeued_echo() -> None:
+    """A bare ``ticket.requeued``, with no transition beside it."""
     record_event(
         OrchestratorEventType.TICKET_REQUEUED,
         {"client": ACME, "ticket_id": ACME_TICKET},
     )
+
+
+def _requeue() -> None:
+    """Operator requeue: the unpark, the echo, then the re-run transition."""
+    _move(_BLOCKED, _PENDING)
+    _requeued_echo()
     _move(_PENDING, _RUNNING)
+
+
+def _liveness(bucket: str) -> None:
+    record_event(
+        OrchestratorEventType.SESSION_LIVENESS_CHANGED,
+        {
+            "client": ACME,
+            "ticket_id": ACME_TICKET,
+            "session_id": "sess-abcdef1234567890",
+            "stage": "impl",
+            "new_bucket": bucket,
+            "stale_minutes": 32.4,
+        },
+    )
+
+
+def _starved_page() -> None:
+    record_event(
+        _NA,
+        {
+            "client": ACME,
+            "ticket_id": None,
+            "paused_status": "lane_circuit_paused",
+            "breadcrumbs": "pending=2",
+            "lane": DEFAULT_LANE,
+        },
+    )
+
+
+def _lane_resumed() -> None:
+    record_event(
+        OrchestratorEventType.LANE_RESUMED, {"client": ACME, "lane": DEFAULT_LANE}
+    )
+
+
+def _loop_stale_page() -> None:
+    record_event(
+        _NA,
+        {"client": ACME, "ticket_id": None, "paused_status": "dispatch_loop_stale"},
+    )
+
+
+def _client_tick() -> None:
+    record_event(OrchestratorEventType.DISPATCH_TICK, {"client": ACME, "claimed": 0})
+
+
+# (page, the event that resolves it)
+_CLEAR_CASES: dict[str, tuple[Callable[[], object], Callable[[], object]]] = {
+    "ticket_requeued": (_page, _requeued_echo),
+    "transition_out_of_park": (_page, lambda: _move(_BLOCKED, _PENDING)),
+    "liveness_recovered": (
+        lambda: _liveness("stale_30m"),
+        lambda: _liveness("live"),
+    ),
+    "lane_resumed": (_starved_page, _lane_resumed),
+    "dispatch_tick": (_loop_stale_page, _client_tick),
+}
 
 
 class TestLatchReplay:
@@ -860,6 +922,40 @@ class TestLatchReplay:
         _requeue()
         _park()
         assert len(_run(_stream()).body) == 2
+
+    def test_live_page_requeue_page_renders_both(self) -> None:
+        _arm()
+
+        def poll(n: int) -> None:
+            if n in (1, 3):
+                _park()
+            elif n == 2:
+                _requeue()
+
+        assert len(_run(_stream(), on_sleep=poll, sleeps=4).body) == 2
+
+    @pytest.mark.parametrize("case", sorted(_CLEAR_CASES))
+    def test_each_clear_kind_re_arms_within_one_batch(self, case: str) -> None:
+        page, clear = _CLEAR_CASES[case]
+        _arm()
+        page()
+        clear()
+        page()
+        assert len(_run(_stream()).body) == 2
+
+    def test_repeat_in_one_backlog_without_a_clear_renders_once(self) -> None:
+        _arm()
+        _page()
+        _page()
+        assert len(_run(_stream()).body) == 1
+
+    def test_saved_latch_cleared_by_a_replayed_requeue(self) -> None:
+        _arm()
+        _park()
+        assert len(_run(_stream()).body) == 1
+        _requeue()
+        _park()
+        assert len(_run(_stream()).body) == 1
 
     def test_one_live_batch_renders_both(self) -> None:
         _arm()
@@ -945,6 +1041,35 @@ class TestLatchReplay:
                 prune_events(keep=1, archive=False)
 
         assert len(_run(_stream(), on_sleep=poll, sleeps=3).body) == 2
+
+    def test_inbox_emptied_mid_follow_drops_the_latch(self) -> None:
+        _arm()
+
+        def poll(n: int) -> None:
+            if n in (1, 3):
+                _page()
+            elif n == 2:
+                prune_events(keep=0, archive=False)
+
+        assert len(_run(_stream(), on_sleep=poll, sleeps=4).body) == 2
+
+    def test_since_replay_ignores_the_saved_latch(self) -> None:
+        _arm()
+        marker = record_event(OrchestratorEventType.PR_REGISTERED, {"client": ACME})
+        _park()
+        _requeue()
+        _park()
+        assert len(_run(_stream()).body) == 2
+        assert len(_run(_stream(since=marker.id)).body) == 2
+
+    def test_since_skipping_ahead_ignores_the_saved_latch(self) -> None:
+        _arm()
+        _page()
+        assert len(_run(_stream()).body) == 1
+        _requeue()
+        marker = record_event(OrchestratorEventType.PR_REGISTERED, {"client": ACME})
+        _page()
+        assert len(_run(_stream(since=marker.id)).body) == 1
 
     def test_since_at_the_saved_cursor_keeps_the_latch(self) -> None:
         _arm()
