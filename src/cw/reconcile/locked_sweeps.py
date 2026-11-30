@@ -52,6 +52,7 @@ from cw.reconcile.main_drift import (
     _act_on_main_drift_candidates,
     _detect_main_drift_candidates,
 )
+from cw.reconcile.permission_wait import sweep_permission_waiting_sessions
 from cw.reconcile.review_recipes import run_review_recipes
 from cw.reconcile.routed_result_sessions import sweep_routed_result_sessions
 from cw.reconcile.shipped_release import run_shipped_release
@@ -170,6 +171,7 @@ def _run_post_guard_sweeps(
     state: CwState,
     *,
     now: datetime,
+    agents: list[dict[str, object]],
     native_live: set[str],
     surface_to_full: dict[str, str],
     config: OrchestratorConfig,
@@ -224,6 +226,16 @@ def _run_post_guard_sweeps(
         native_live=native_live,
         config=config,
         task_by_ticket=task_by_ticket,
+    )
+
+    # Permission-wait page (#3957): signal-only, roster-driven, pages each new
+    # permission prompt once. Never approves, stops or times out the session.
+    sweep_permission_waiting_sessions(
+        state,
+        agents=agents,
+        native_live=native_live,
+        tasks=tasks,
+        now=now,
     )
 
     # Stranded routed-result sessions (#2524). First the shipped release

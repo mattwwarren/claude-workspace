@@ -19,6 +19,7 @@ from cw.native_daemon import (
     _is_native_surface_ref,
     daemon_worker_tmpdir_env,
     get_native_daemon_client,
+    read_supervisor_needs,
     read_supervisor_resume_session_id,
     resolve_permission_mode,
     wait_for_roster_presence,
@@ -1829,3 +1830,47 @@ class TestReadSupervisorResumeSessionId:
             json.dumps(["not", "a", "dict"]), encoding="utf-8"
         )
         assert read_supervisor_resume_session_id(short_id, jobs_path=tmp_path) is None
+
+
+class TestReadSupervisorNeeds:
+    """``read_supervisor_needs`` shares the job-state reader (#3957)."""
+
+    @staticmethod
+    def _write(tmp_path: Path, short_id: str, raw: bytes) -> None:
+        state_dir = tmp_path / short_id
+        state_dir.mkdir()
+        (state_dir / "state.json").write_bytes(raw)
+
+    def test_reads_the_captured_reported_shape(self, tmp_path: Path) -> None:
+        fixture = (
+            Path(__file__).parent / "fixtures" / "claude_job_state_blocked_needs.json"
+        )
+        self._write(tmp_path, "abcdef12", fixture.read_bytes())
+        assert (
+            read_supervisor_needs("abcdef12", jobs_path=tmp_path)
+            == "approve Entering worktree"
+        )
+
+    def test_missing_file_is_none(self, tmp_path: Path) -> None:
+        assert read_supervisor_needs("nope0000", jobs_path=tmp_path) is None
+
+    def test_missing_key_is_none(self, tmp_path: Path) -> None:
+        self._write(tmp_path, "abcdef12", b'{"state": "blocked"}')
+        assert read_supervisor_needs("abcdef12", jobs_path=tmp_path) is None
+
+    @pytest.mark.parametrize("value", ["null", "7", '["approve"]'])
+    def test_non_string_needs_is_none(self, tmp_path: Path, value: str) -> None:
+        self._write(tmp_path, "abcdef12", f'{{"needs": {value}}}'.encode())
+        assert read_supervisor_needs("abcdef12", jobs_path=tmp_path) is None
+
+    def test_malformed_json_is_none(self, tmp_path: Path) -> None:
+        self._write(tmp_path, "abcdef12", b'{"needs": ')
+        assert read_supervisor_needs("abcdef12", jobs_path=tmp_path) is None
+
+    def test_undecodable_bytes_are_none_not_an_error(self, tmp_path: Path) -> None:
+        self._write(tmp_path, "abcdef12", b'{"needs": "\xff\xfe"}')
+        assert read_supervisor_needs("abcdef12", jobs_path=tmp_path) is None
+
+    def test_non_dict_payload_is_none(self, tmp_path: Path) -> None:
+        self._write(tmp_path, "abcdef12", b'["needs"]')
+        assert read_supervisor_needs("abcdef12", jobs_path=tmp_path) is None

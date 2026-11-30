@@ -22,7 +22,11 @@ from __future__ import annotations
 from cw.config import load_effective_clients
 from cw.gh import branch_exists_on_origin, fetch_branch_prs, pr_is_merged_for_ticket
 from cw.native_daemon import _host_timezone as host_timezone
-from cw.native_daemon import get_native_daemon_client, read_supervisor_resume_session_id
+from cw.native_daemon import (
+    get_native_daemon_client,
+    read_supervisor_needs,
+    read_supervisor_resume_session_id,
+)
 from cw.notify import fire_push_notification
 from cw.worktree import probe_checked_out_branch
 
@@ -35,5 +39,6 @@ __all__ = [
     "load_effective_clients",
     "pr_is_merged_for_ticket",
     "probe_checked_out_branch",
+    "read_supervisor_needs",
     "read_supervisor_resume_session_id",
 ]

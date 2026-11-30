@@ -864,6 +864,28 @@ def get_native_daemon_client() -> NativeDaemonClient:
     return RealNativeDaemonClient()
 
 
+def _read_supervisor_state(
+    short_id: str, jobs_path: Path | None
+) -> dict[str, Any] | None:
+    """Parse ``<jobs>/<short_id>/state.json`` into a dict, or None.
+
+    Any read, decode or parse failure, or a non-object payload, yields None.
+    ``UnicodeDecodeError`` is caught too: the permission-wait sweep calls this
+    inside the reconcile tick, where an undecodable file must not abort it.
+    """
+    base = jobs_path if jobs_path is not None else _JOBS_PATH
+    state_path = base / short_id / "state.json"
+    try:
+        raw = state_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    try:
+        data: object = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def read_supervisor_resume_session_id(
     short_id: str, *, jobs_path: Path | None = None
 ) -> str | None:
@@ -875,17 +897,24 @@ def read_supervisor_resume_session_id(
     any of these as "no continuity claim from the supervisor" rather than
     an error. See RFC 0001 Row 8 and GitHub issue #519.
     """
-    base = jobs_path if jobs_path is not None else _JOBS_PATH
-    state_path = base / short_id / "state.json"
-    try:
-        raw = state_path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    try:
-        data: dict[str, Any] = json.loads(raw)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, dict):
+    data = _read_supervisor_state(short_id, jobs_path)
+    if data is None:
         return None
     value = data.get("resumeSessionId")
+    return value if isinstance(value, str) else None
+
+
+def read_supervisor_needs(
+    short_id: str, *, jobs_path: Path | None = None
+) -> str | None:
+    """Return the supervisor's ``needs`` string for *short_id*, or None.
+
+    ``needs`` names what a session waits on (for a permission wait, the request
+    such as ``approve Entering worktree``). Same file and failure contract as
+    :func:`read_supervisor_resume_session_id`; a non-string value is None (#3957).
+    """
+    data = _read_supervisor_state(short_id, jobs_path)
+    if data is None:
+        return None
+    value = data.get("needs")
     return value if isinstance(value, str) else None

@@ -675,6 +675,7 @@ class TestRunPostGuardSweeps:
                 "_detect_idle_candidates": [],
                 "_act_on_idle_candidates": None,
                 "record_session_liveness_changes": None,
+                "sweep_permission_waiting_sessions": [],
                 "run_shipped_release": [],
                 "sweep_routed_result_sessions": None,
                 "detect_and_park_mid_turn_usage_limits": ["T-9"],
@@ -690,6 +691,7 @@ class TestRunPostGuardSweeps:
         reverted = locked_sweeps._run_post_guard_sweeps(
             CwState(sessions=[]),
             now=datetime(2026, 1, 1, tzinfo=UTC),
+            agents=[],
             native_live={"live-ref"},
             surface_to_full={"live-ref": "live-ref-full"},
             config=OrchestratorConfig(),
@@ -711,6 +713,7 @@ class TestRunPostGuardSweeps:
             "_detect_idle_candidates",
             "_act_on_idle_candidates",
             "record_session_liveness_changes",
+            "sweep_permission_waiting_sessions",
             "run_shipped_release",
             "sweep_routed_result_sessions",
             "detect_and_park_mid_turn_usage_limits",
