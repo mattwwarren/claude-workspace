@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Review findings are deferred or filed only above a raised severity bar (#3996).** A `SHOULD_FIX` needs a concrete wrong behavior with its trigger, or an unmet explicit requirement; a below-bar finding is rejected (Claude-native lane) or graded `NIT` and files nothing. This relaxes RFC 0017 D-7, which required every deferral to be ticketed. It applies to every client.
+
 ### Fixed
 
 - **A new `cw-operator` session is no longer sent the whole event history (#3972).** The operator channel is now live only: it pushes what happens after a session connects and replays nothing. Read current state with `cw dev-queue tasks`; `cw orchestrator-start` now tells its session to. Restart `cw queue-channel serve` to pick up the change, then restart sessions that were already connected. `cw-pr-events` and `cw-queue-events` replay as before.

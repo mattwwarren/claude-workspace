@@ -47,10 +47,10 @@ These are firm leans, decided to unblock the breakout. Each one can be reversed 
 - **D-3 — A round counts only when the engine reports complete coverage.** An engine summary whose coverage is not `COMPLETE` is a failed round, never a clean one.
 - **D-4 — A head-pinned sign-off attestation lives on the row.** It is written when the review stage exits clean, is valid only for its `head_sha`, and is serialized into `queue_metadata.review_attestation` on every later spawn. A missing, unreadable or wrong-head attestation counts as no pass.
 - **D-5 — The engine's adjudication is final; cw routes.** Checkpoint 3a routes each engine finding to fix, defer to debt, or park for the operator. cw never rejects an engine finding. A finding cw believes is a false positive becomes an operator park.
-- **D-6 — Accepted debt clears the review.** A deferred finding counts as cleared for convergence and for the attestation. The coordinating agent may defer SHOULD_FIX. Only the operator defers MUST_FIX, through the existing override. Engine `coverage.*` and `acceptance.*` findings and plan deviations are never deferrable. A re-raised finding whose fingerprint is already deferred stays deferred and does not count as new.
-- **D-7 — Debt is filed when deferred.** cw code files the ticket at deferral time, labels it with its PR and records the ID on the attestation. Where the tracker must go through MCP, cw emits the payload and verifies the IDs the worker reports back. The sweep closes debt tickets whose PR closed unmerged, with a back-link.
+- **D-6 — Accepted debt clears the review.** A deferred finding counts as cleared for convergence and for the attestation. The coordinating agent may defer SHOULD_FIX. Only the operator defers MUST_FIX, through the existing override. Engine `coverage.*` and `acceptance.*` findings and plan deviations are never deferrable. A re-raised finding whose fingerprint is already deferred stays deferred and does not count as new. (Amended by #3996.)
+- **D-7 — Debt is filed when deferred.** cw code files the ticket at deferral time, labels it with its PR and records the ID on the attestation. Where the tracker must go through MCP, cw emits the payload and verifies the IDs the worker reports back. The sweep closes debt tickets whose PR closed unmerged, with a back-link. (Amended by #3996.)
 - **D-8 — Debt can be auto-scheduled.** A per-client toggle names a lane that must be declared, or config load fails. Debt tickets are queued into that lane when the parent PR merges, never earlier. Debt filed from a row in that lane is filed but never auto-queued.
-- **D-9 — Confirm escalates; it does not judge.** The independent confirm round still runs after an engine pass. A confirm MUST_FIX parks for the operator. A confirm SHOULD_FIX is deferred to debt automatically.
+- **D-9 — Confirm escalates; it does not judge.** The independent confirm round still runs after an engine pass. A confirm MUST_FIX parks for the operator. A confirm SHOULD_FIX is deferred to debt automatically. (Amended by #3996.)
 - **D-10 — Existing extension files stay where they are.** `review-extras.md`, `review-policy.md` and `sensitive-files.yml` are not moved to a new directory in this RFC. D-2 applies to them at their current paths.
 - **D-11 — The client names the engine.** `clients.yaml` names the engine skill (operator opt-in, ADR-0020). The repo provides the skill files. Nothing probes for an engine implicitly.
 - **D-12 — The engine summary is a cw-owned, versioned schema.** cw passes the engine an output path. The engine writes a JSON summary there: verdict, coverage status, counts, findings with stable fingerprints, acceptance rows, risk, gate signals and `head_sha`. cw validates it strictly and fails closed. cw never parses an engine's markdown report.
@@ -278,3 +278,13 @@ Issues: Epic I #3033 · Epic II #3034 · Epic III #3035 · S1 #3036 · S2 #3037 
 Pulled in: #2999 · #2834 · #2008. Supersedes: #3024.
 
 Milestone: https://github.com/mattwwarren/claude-workspace/milestone/23
+
+## Amendment (#3996): a finding below the severity bar is not debt
+
+Operator decision, 2026-11-30. This relaxes the rule that every deferral is ticketed (D-7).
+
+- **D-6 and D-7.** The coordinating agent defers a built-in SHOULD_FIX for a concrete wrong behavior with its trigger, judged non-blocking; it is still filed. An unmet explicit requirement is fixed. It is deferred only where the review stage cannot fix it (out of plan scope, no diff anchor) or where code forces the defer (the codex lane, the OpenCode confirm round, and a confirm round after an engine pass); the Claude-native confirm round after a built-in loop is adjudicated under the same bar. A finding below the bar is not debt: the Claude-native lane rejects it, codex and opencode grade it NIT (opencode may also reject it), and nothing is filed.
+- **Exceptions.** A SHOULD_FIX evidence gap is still deferred by code, a decided-constraint contest is still deferred, and an operator-dictated outcome stands.
+- **D-9.** The confirm reviewer's severity definition carries the bar, so a below-bar finding is NIT. In a confirm round after an engine pass, cw still defers every SHOULD_FIX automatically.
+- **Limit (D-1).** The bar does not apply to repo review engine findings; their severity belongs to the engine's repo.
+- **Unchanged.** MUST_FIX, never-deferrable engine `coverage.*` and `acceptance.*` findings, and the rule against deferring plan deviations.

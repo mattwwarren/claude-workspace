@@ -293,3 +293,32 @@ def test_claude_md_documents_the_real_cw_guard() -> None:
     text = _norm(_read("CLAUDE.md"))
     for needle in ("tests/_real_cw_guard.py", "real_cw_write_allowed", ".cw/tmp"):
         assert needle in text
+
+
+def test_h3_bar_applies_to_should_fix_only() -> None:
+    """#3996: the severity bar tests SHOULD_FIX entries; MUST_FIX is filed as before."""
+    h3 = _norm(_h3())
+    assert "apply this test to `severity: SHOULD_FIX` entries only" in h3
+    assert "a `MUST_FIX` entry is filed as before" in h3
+    assert "A boilerplate rationale alone is not a reason to skip" in h3
+    assert "A skipped entry still counts as harvested: label the PR." in _norm(_h3())
+
+
+def test_h3_outside_the_bar_keeps_engine_and_operator_defers() -> None:
+    h3 = _norm(_h3())
+    assert "an entry carrying a `rule_id:` line" in h3
+    assert "every entry of a PR whose cw client sets `review.engine`" in h3
+    assert "the operator comment that dictated the `defer`" in h3
+    assert "the evidence-gap exception" in h3
+
+
+def test_runbook_what_is_filed_paragraph() -> None:
+    section = _norm(
+        _section_between(
+            _read("docs/dispatch-runbook.md"), "## Review debt filing", "\n## "
+        )
+    )
+    assert "**What is filed (#3996).**" in section
+    assert "cw's filing code applies no test of its own" in section
+    assert "`src/cw/models/review_severity_bar.py`" in section
+    assert "The baselined-mypy record is still filed" in section
