@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Channel pushes reach Claude Code again (#3968).** The `cw-operator`, `cw-pr-events` and `cw-queue-events` proxies answered Claude Code's `server/discover` probe, which put the connection in the modern MCP era, where Claude Code delivers no channel notifications. The proxies now answer the probe with `Method not found`, so the client falls back to `initialize` and registers the channel. Restart any session that was started before upgrading.
+
 ## [1.115.0] - 2026-11-29
 
 ### Added

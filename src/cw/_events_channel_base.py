@@ -234,6 +234,47 @@ def _resolve_effective_repo(
     return resolved, False
 
 
+async def refuse_discover_probe(
+    stdio_read: Any, forward_send: Any, stdio_write: Any
+) -> None:
+    """Forward client messages, answering ``server/discover`` as unknown (#3968).
+
+    Why: ``mcp`` locks a stdio connection to the protocol era of its first
+    request. Claude Code opens with ``server/discover``, which selects the
+    modern era, and Claude Code delivers no channel notifications on a modern
+    connection. Refusing the probe here, before ``mcp`` sees it, makes the
+    client fall back to ``initialize``, where ``claude/channel`` is declared.
+    """
+    from mcp.shared.message import SessionMessage
+    from mcp.types import METHOD_NOT_FOUND, ErrorData, JSONRPCError, JSONRPCRequest
+
+    async with forward_send:
+        async for item in stdio_read:
+            message = item.message if isinstance(item, SessionMessage) else None
+            if (
+                isinstance(message, JSONRPCRequest)
+                and message.method == "server/discover"
+            ):
+                error = ErrorData(code=METHOD_NOT_FOUND, message="Method not found")
+                reply = JSONRPCError(jsonrpc="2.0", id=message.id, error=error)
+                await stdio_write.send(SessionMessage(message=reply))
+                continue
+            await forward_send.send(item)
+
+
+async def serve_handshake_only(
+    mcp_server: Any, stdio_read: Any, stdio_write: Any, init_options: Any
+) -> None:
+    """Run *mcp_server* so that only the ``initialize`` handshake can open it."""
+    import anyio
+
+    forward_send, forward_read = anyio.create_memory_object_stream[Any]()
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(refuse_discover_probe, stdio_read, forward_send, stdio_write)
+        await mcp_server.run(forward_read, stdio_write, init_options)
+        tg.cancel_scope.cancel()
+
+
 def run_proxy(
     client_id: str | None = None,
     *,
@@ -267,7 +308,13 @@ def run_proxy(
             stdio_server() as (stdio_read, stdio_write),
             anyio.create_task_group() as tg,
         ):
-            tg.start_soon(mcp_server.run, stdio_read, stdio_write, init_options)
+            tg.start_soon(
+                serve_handshake_only,
+                mcp_server,
+                stdio_read,
+                stdio_write,
+                init_options,
+            )
             tg.start_soon(
                 functools.partial(
                     relay_upstream, config=config, repo=repo, block_all=block_all

@@ -825,3 +825,86 @@ class TestDurableOffsetOnTheWire:
         assert _WIRE_BLOCK_OPEN in doc, "wire example block missing from contract doc"
         block = doc.split(_WIRE_BLOCK_OPEN, 1)[1].split("```", 1)[0]
         assert json.loads(block) == observed
+
+
+# ---------------------------------------------------------------------------
+# TestHandshakeEra
+# ---------------------------------------------------------------------------
+
+# Frames Claude Code 2.1.332 wrote to a proxy's stdin, captured verbatim: the
+# server/discover probe, then the initialize fallback it sends once the probe
+# is refused.
+_CLIENT_FRAMES = (
+    Path(__file__).parent / "fixtures" / "claude_code_2.1.332_mcp_handshake.jsonl"
+)
+
+
+class TestHandshakeEra:
+    def test_probe_refused_then_channel_declared_and_pushed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """run_proxy against a real client's opening frames (#3968).
+
+        Claude Code drops channel notifications on a modern-era connection, so
+        the proxy must refuse server/discover, declare claude/channel in the
+        initialize result, and still relay upstream events.
+        """
+        from contextlib import asynccontextmanager
+
+        import anyio
+        import mcp.client.sse as sse_mod
+        import mcp.server.stdio as stdio_mod
+        from mcp import types
+
+        discover, initialize, initialized = (
+            SessionMessage(message=types.jsonrpc_message_adapter.validate_json(line))
+            for line in _CLIENT_FRAMES.read_text(encoding="utf-8").splitlines()
+        )
+        config = _make_test_config()
+        event = {"event": "probe.event", "client": "acme"}
+        replies: list[Any] = []
+
+        async def _drive(to_proxy: Any, from_proxy: Any, upstream: Any) -> None:
+            with anyio.fail_after(10):
+                async with to_proxy:
+                    await to_proxy.send(discover)
+                    replies.append((await from_proxy.receive()).message)
+                    await to_proxy.send(initialize)
+                    replies.append((await from_proxy.receive()).message)
+                    await to_proxy.send(initialized)
+                    async with upstream:
+                        await upstream.send(
+                            _make_channel_session_message(
+                                config.notification_type, event
+                            )
+                        )
+                    replies.append((await from_proxy.receive()).message)
+
+        upstream_send, upstream_read = anyio.create_memory_object_stream[Any](1)
+
+        @asynccontextmanager
+        async def _fake_sse_client(_url: str, **_kw: Any) -> Any:
+            yield upstream_read, None
+
+        @asynccontextmanager
+        async def _fake_stdio_server() -> Any:
+            to_proxy, proxy_read = anyio.create_memory_object_stream[Any](1)
+            proxy_write, from_proxy = anyio.create_memory_object_stream[Any](1)
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(_drive, to_proxy, from_proxy, upstream_send)
+                yield proxy_read, proxy_write
+
+        monkeypatch.setattr(sse_mod, "sse_client", _fake_sse_client)
+        monkeypatch.setattr(stdio_mod, "stdio_server", _fake_stdio_server)
+        monkeypatch.delenv(config.client_id_env, raising=False)
+
+        run_proxy(config=config)
+
+        refusal, handshake, pushed = replies
+        assert refusal.id == "server-discover-probe-1"
+        assert refusal.error.code == types.METHOD_NOT_FOUND
+        assert handshake.result["capabilities"]["experimental"] == {
+            "claude/channel": {}
+        }
+        assert pushed.method == "notifications/claude/channel"
+        assert json.loads(pushed.params["content"]) == event
