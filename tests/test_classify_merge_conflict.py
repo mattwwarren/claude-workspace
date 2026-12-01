@@ -80,7 +80,7 @@ def _put(repo: Path, rel: str, content: str | bytes) -> None:
 
 
 def _merge(
-    make_git_repo,  # type: ignore[no-untyped-def]  # fixture factory
+    make_git_repo: Callable[..., Path],
     name: str,
     files: dict[str, tuple[str | bytes | None, str | bytes, str | bytes]],
     *,
@@ -218,7 +218,7 @@ IMPORT_THEIRS = (
 
 
 def test_doc_append_resolves_both_sections(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _merge(
         make_git_repo,
@@ -244,7 +244,7 @@ def test_doc_append_resolves_both_sections(
 
 
 def test_import_union_dedupes_and_unions(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _merge(
         make_git_repo,
@@ -262,7 +262,7 @@ def test_import_union_dedupes_and_unions(
 
 
 def test_import_union_resolves_with_other_edits_in_the_file(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = (
         "import os\n\n\ndef a():\n    return 1\n\n\ndef b():\n    return 2\n\n\n# end\n"
@@ -295,7 +295,9 @@ def test_resolve_block_dedupes_within_a_block() -> None:
     assert merged == ["import json", "import sys", "import os"]
 
 
-def test_docs_append_resolves(make_git_repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_docs_append_resolves(
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo = _merge(
         make_git_repo,
         "docs-append",
@@ -315,7 +317,7 @@ def test_docs_append_resolves(make_git_repo, monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_multi_file_all_safe_resolves_all(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _merge(
         make_git_repo,
@@ -337,7 +339,7 @@ def test_multi_file_all_safe_resolves_all(
 
 
 def test_lines_removed_elsewhere_in_the_file_do_not_refuse_the_block(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = "keep1\nkeep2\nkeep3\nkeep4\nkeep5\nkeep6\nkeep7\nkeep8\nend\n"
     without_keep1 = base.replace("keep1\n", "", 1)
@@ -361,7 +363,7 @@ def test_lines_removed_elsewhere_in_the_file_do_not_refuse_the_block(
 
 @pytest.mark.parametrize("side", ["ours", "theirs"])
 def test_import_union_refused_when_the_span_has_base_lines(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch, side: str
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, side: str
 ) -> None:
     base = "import alpha\nimport beta\nprint(1)\n"
     deleting = "import alpha\nprint(1)\n"
@@ -379,7 +381,7 @@ def test_import_union_refused_when_the_span_has_base_lines(
 
 @pytest.mark.parametrize("side", ["ours", "theirs"])
 def test_docs_append_refused_when_the_span_has_base_lines(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch, side: str
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, side: str
 ) -> None:
     base = "alpha line\nbeta line\nprint done\n"
     deleting = "alpha line\nprint done\n"
@@ -396,7 +398,7 @@ def test_docs_append_refused_when_the_span_has_base_lines(
 
 
 def test_only_the_failing_block_is_reported(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = (
         "import os\na = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\n"
@@ -421,7 +423,7 @@ def test_only_the_failing_block_is_reported(
 
 
 def test_add_add_import_shape_is_unverifiable_as_a_file(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _merge(
         make_git_repo,
@@ -436,7 +438,7 @@ def test_add_add_import_shape_is_unverifiable_as_a_file(
 
 
 def test_add_add_docs_shape_is_unverifiable_as_a_file(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _merge(
         make_git_repo,
@@ -451,7 +453,7 @@ def test_add_add_docs_shape_is_unverifiable_as_a_file(
 
 
 def test_two_nearby_inserts_joined_by_git_are_unverifiable(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Git joins two diff3 hunks into one working block, which no hunk contains."""
     path = "docs/j.md"
@@ -473,7 +475,7 @@ def test_two_nearby_inserts_joined_by_git_are_unverifiable(
 
 
 def test_add_add_superset_shape_is_refused_as_a_blank_side_block(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = "src/pkg/new.py"
     repo = _merge(
@@ -492,7 +494,7 @@ def test_add_add_superset_shape_is_refused_as_a_blank_side_block(
 
 
 def test_markers_without_an_unmerged_index_entry_are_unverifiable(
-    make_git_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     literal = _literal(tmp_path, "CHANGELOG.md", _conflict(["## A"], ["## B"]))
     # No ``detail`` assertion here: tmp_path may itself sit inside a repo.
@@ -517,7 +519,7 @@ def test_markers_without_an_unmerged_index_entry_are_unverifiable(
 
 
 def test_a_working_file_edited_after_the_merge_is_unverifiable(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _merge(
         make_git_repo,
@@ -542,7 +544,7 @@ def test_a_working_file_edited_after_the_merge_is_unverifiable(
 
 
 def test_a_git_failure_is_unverifiable(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _merge(
         make_git_repo,
@@ -563,12 +565,24 @@ def test_a_git_failure_is_unverifiable(
     )
 
     def merge_file_129(
-        *args: object, **kwargs: object
+        argv: list[str],
+        *,
+        capture_output: bool,
+        text: bool,
+        encoding: str,
+        env: dict[str, str],
+        check: bool,
     ) -> subprocess.CompletedProcess[str]:
-        argv = list(args[0])  # type: ignore[call-overload]
         if "merge-file" in argv:
             return subprocess.CompletedProcess(argv, 129, "", "unknown option")
-        return real_run(*args, **kwargs)  # type: ignore[arg-type]
+        return real_run(
+            argv,
+            capture_output=capture_output,
+            text=text,
+            encoding=encoding,
+            env=env,
+            check=check,
+        )
 
     monkeypatch.setattr(_mod.subprocess, "run", merge_file_129)
     _assert_refused(
@@ -579,7 +593,7 @@ def test_a_git_failure_is_unverifiable(
 
 
 def test_a_marker_like_base_line_is_unverifiable(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     marker_line = "=" * 40
     repo = _merge(
@@ -601,7 +615,7 @@ def test_a_marker_like_base_line_is_unverifiable(
 
 
 def test_a_non_utf8_merge_base_is_unverifiable(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _merge(
         make_git_repo,
@@ -622,7 +636,7 @@ def test_a_non_utf8_merge_base_is_unverifiable(
 
 
 def test_crlf_base_lines_are_still_refused(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = "import alpha\r\nimport beta\r\nprint(1)\r\n"
     deleting = "import alpha\r\nprint(1)\r\n"
@@ -638,7 +652,7 @@ def test_crlf_base_lines_are_still_refused(
 
 
 def test_append_to_a_base_without_trailing_newline_is_refused(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _merge(
         make_git_repo,
@@ -653,7 +667,7 @@ def test_append_to_a_base_without_trailing_newline_is_refused(
 
 
 def test_repeated_identical_lines_with_base_lines_are_refused(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = "import a\nimport a\ny = 1\n"
     ours = "import b\nimport b\ny = 1\n"
@@ -667,7 +681,7 @@ def test_repeated_identical_lines_with_base_lines_are_refused(
 
 
 def test_rename_with_content_conflict_is_checked_at_the_destination(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     body = "".join(f"value_{i} = {i}\n" for i in range(14))
     base = f"{body}def f() -> int:\n    return 1\n"
@@ -685,7 +699,7 @@ def test_rename_with_content_conflict_is_checked_at_the_destination(
 
 
 def test_user_diff_config_does_not_change_the_verdict(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo = _merge(
         make_git_repo,
@@ -704,7 +718,7 @@ def test_user_diff_config_does_not_change_the_verdict(
 
 
 def test_a_non_default_diff_algorithm_that_changes_the_markers_is_unverifiable(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = "import d\nimport d\nimport e\n"
     ours = "import e\nimport d\nimport d\n"
@@ -744,7 +758,7 @@ def test_overlapping_logic_conflict_is_unsafe(tmp_path: Path) -> None:
 
 
 def test_doc_category_gated_by_path_not_content_shape(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A CHANGELOG-shaped disjoint append in a source file must still refuse."""
     repo = _merge(
@@ -766,7 +780,7 @@ def test_doc_category_gated_by_path_not_content_shape(
 
 
 def test_atomicity_one_unsafe_file_blocks_all_writes(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     doc_base = "# Changelog\n"
     doc_ours = "# Changelog\n\n## Added\n- ours\n"
@@ -875,7 +889,7 @@ def test_unreadable_conflicted_file_exits_2_no_writes(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("side", ["ours", "theirs"])
 def test_delete_versus_modify_is_refused_and_writes_nothing(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch, side: str
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, side: str
 ) -> None:
     base = "def run():\n    step(force=False)\n    done()\n"
     deleting = "def run():\n    done()\n"
@@ -904,7 +918,7 @@ def test_delete_versus_modify_is_refused_and_writes_nothing(
     ids=["source", "import"],
 )
 def test_a_superset_insert_is_refused_as_a_blank_side_block(
-    make_git_repo,
+    make_git_repo: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
     side: str,
     content: tuple[str, str, str],
@@ -931,7 +945,7 @@ def test_a_superset_insert_is_refused_as_a_blank_side_block(
 
 @pytest.mark.parametrize("side", ["ours", "theirs"])
 def test_a_blank_side_block_in_a_docs_file_is_refused(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch, side: str
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, side: str
 ) -> None:
     base = "intro\nkeep this note\nfoot\n"
     deleting = "intro\nfoot\n"
@@ -948,7 +962,7 @@ def test_a_blank_side_block_in_a_docs_file_is_refused(
 
 
 def test_a_blank_side_block_refuses_the_whole_file(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = "import os\na = 1\nb = 2\nc = 3\nd = 4\nkill = 7\n"
     ours = "import os\nimport re\na = 1\nb = 2\nc = 3\nd = 4\n"
@@ -962,7 +976,9 @@ def test_a_blank_side_block_refuses_the_whole_file(
 
 
 @pytest.mark.parametrize("side", ["ours", "theirs"])
-def test_git_merges_a_truly_one_sided_insert_cleanly(make_git_repo, side: str) -> None:
+def test_git_merges_a_truly_one_sided_insert_cleanly(
+    make_git_repo: Callable[..., Path], side: str
+) -> None:
     """The sample behind removing the one_sided_insert category: git merges it."""
     base = "alpha\nomega\nzeta\n"
     editing = "alpha\nomega\nzeta2\n"
@@ -1069,7 +1085,9 @@ def _run_cli(
     )
 
 
-def test_cli_exit_code_and_json_contract(make_git_repo, tmp_path: Path) -> None:
+def test_cli_exit_code_and_json_contract(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
     repo = _merge(
         make_git_repo,
         "cli-contract",
@@ -1114,7 +1132,9 @@ def _listing_in(tmp_path: Path, rels: list[str]) -> Path:
     return listing
 
 
-def test_cli_human_summary_without_json_flag(make_git_repo, tmp_path: Path) -> None:
+def test_cli_human_summary_without_json_flag(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
     repo = _merge(
         make_git_repo,
         "cli-human",
@@ -1134,7 +1154,9 @@ def test_cli_human_summary_without_json_flag(make_git_repo, tmp_path: Path) -> N
     assert "doc_append" in result.stdout
 
 
-def test_cli_human_summary_on_refusal(make_git_repo, tmp_path: Path) -> None:
+def test_cli_human_summary_on_refusal(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
     repo = _merge(
         make_git_repo,
         "cli-refusal",
