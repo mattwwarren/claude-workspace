@@ -3,6 +3,8 @@
 The `cw-pr-events`, `cw-queue-events` and `cw-operator` channels deliver live
 notifications over SSE from a per-channel log. `cw-pr-events` and
 `cw-queue-events` also replay missed ones; `cw-operator` is live only (#3972).
+The stdio proxies ask for that replay on their first connect only (see "Proxy
+reconnect").
 This page pins what a consumer sees on the wire and what it may rely on.
 
 ## Envelope
@@ -69,6 +71,30 @@ own log and its own offset space: `cw-pr-events`, `cw-queue-events` and
   time, under a new offset.
 - Live delivery to each subscriber is in offset order. Fan-out happens inside
   the same critical section that assigns the offset.
+
+## Proxy reconnect
+
+The stdio proxy in front of an SSE channel server (#3975) keeps one upstream
+connection and retries it when the link fails. Its behaviour:
+
+- Backoff: 1 s, doubling to 30 s, no jitter, unlimited retries. A connection
+  that stayed up at least 60 s resets the count. Each attempt has a 10 s connect
+  deadline, cleared once connected.
+- Notices: one loss notice when the link goes down, and one recovery notice on
+  the next successful connect. Each is sent as an error-level log push and then a
+  channel push, with `event` `upstream_disconnected` or `upstream_reconnected`. The
+  notices wait for the client's `initialized`.
+- Live only: the first connect attempt of a proxy process subscribes with
+  `client_id`, so the `cw-pr-events` and `cw-queue-events` servers still replay
+  their log then (#3972 removes that). Every later attempt omits it, so the
+  connection is live only, including when the first attempt failed. There is no
+  cursor resume: events from the gap are not replayed and may not have been
+  sent, and the recovery notice says so. This holds for all three channels.
+- A failing item (one the proxy cannot extract, filter or build) is logged with
+  its traceback and skipped. It is not a link failure and does not reconnect.
+- Stdin: the proxy exits when the client closes stdin, even while upstream is up.
+- Acks: the proxy never POSTs an ack. Sending a notification is not evidence
+  that the consumer completed anything.
 
 ## Limits
 

@@ -18,6 +18,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A new `cw-operator` session is no longer sent the whole event history (#3972).** The operator channel is now live only: it pushes what happens after a session connects and replays nothing. Read current state with `cw dev-queue tasks`; `cw orchestrator-start` now tells its session to. Restart `cw queue-channel serve` to pick up the change, then restart sessions that were already connected. `cw-pr-events` and `cw-queue-events` replay as before.
 - **Channel pushes reach Claude Code again (#3968).** The `cw-operator`, `cw-pr-events` and `cw-queue-events` proxies answered Claude Code's `server/discover` probe, which put the connection in the modern MCP era, where Claude Code delivers no channel notifications. The proxies now answer the probe with `Method not found`, so the client falls back to `initialize` and registers the channel. Restart any session that was started before upgrading.
 
+- **Channel proxies exit when their client closes stdin (#3970).** A proxy kept running after its client went away, and a later push crashed it with `ClosedResourceError`. The proxy now exits on stdin EOF, even while upstream is still up, and a send to a closed client stops the relay instead of raising.
+
+- **Channel proxies reconnect when the channel server restarts (#3975).** A proxy used to stop for good when the server went away or restarted. It now reconnects with backoff (1 s, doubling to 30 s) and pushes `upstream_disconnected` and `upstream_reconnected`, so a session can tell that events were missed. All three channels are live only: events from a gap are not replayed and may not have been sent, so read current state at its source. A proxy's first connect attempt still receives the `cw-pr-events` and `cw-queue-events` server replay (#3972 removes it); every later attempt is live only, so when the first attempt fails, no later connect receives a replay. The orchestrator agent acts on the two notices. Sessions started before this change need one restart.
+
+- **Channel proxies tell the session what they forward (#3977).** Each proxy now sends its scope in the server instructions: the client or repo it forwards. The `cw-pr-events` instructions also say the channel is live only and events from a gap may not have been sent. The `cw-operator` instructions say it is live only, that anything the server broadcast before this connection is not pushed, and to read `cw dev-queue tasks` at start and again after `upstream_reconnected`.
+
 ## [1.115.0] - 2026-11-29
 
 ### Added

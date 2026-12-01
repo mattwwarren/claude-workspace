@@ -2,8 +2,9 @@
 
 Isolated from :mod:`cw._util` because that module must stay ``anyio``-free so
 :mod:`cw.cli` and :mod:`cw.reconcile` load at base install (``anyio`` is only
-available with the ``[mcp]`` extra). This module is imported solely by the SSE
-event-server ``_drain`` closures, which already require the extra.
+available with the ``[mcp]`` extra). Its consumers are the SSE event-server
+``_drain`` closures and the channel proxy's stdio writes
+(:mod:`cw._events_channel_base`), which already require the extra.
 """
 
 from __future__ import annotations
