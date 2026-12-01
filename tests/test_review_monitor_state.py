@@ -175,7 +175,7 @@ _CORRUPT_KINDS = ["truncated", "wrong_shape", "non_object", "invalid_utf8"]
 
 
 def _lock_path() -> Path:
-    state_file = helpers.get("state_path_for_repo")(helpers.REPO)
+    state_file: Path = helpers.get("state_path_for_repo")(helpers.REPO)
     return state_file.with_name(state_file.name + ".lock")
 
 
