@@ -8,16 +8,24 @@ their own (:mod:`cw.stuck_pending`). Silence means healthy.
 
 **Cursor.** The position is the consumer cursor record
 ``events_dir()/cursors/<scope consumer>.json``, whose ``extra`` holds the
-dedupe latch, the owner pid and the scope. It is saved after every poll batch
-that read anything -- *after* the batch's lines are printed and flushed, so an
-event written to a dead stdout is replayed on the next arm (at-least-once).
-A batch that renders nothing still saves, so filtered events are not re-read.
+dedupe latch and its version marker, the owner pid and the scope. It is saved
+after every poll batch that read
+anything -- *after* the batch's lines are printed and flushed, so an event
+written to a dead stdout is replayed on the next arm (at-least-once). A batch
+that renders nothing still saves, so filtered events are not re-read. The latch
+is valid only at the cursor it was saved with: when the position a poll read
+from is no longer in the inbox, the latch is dropped (pages may repeat). A
+latch saved without the current version marker is also dropped, at start, so
+the first arm after an upgrade may repeat some pages.
 
 **Start.** ``--since`` starts after that event; else a saved non-null cursor
 resumes; else the start is "now", the newest inbox event. A first arm over an
 empty inbox saves ``cursor: null`` with ``armed_empty: true``, and the next
 arm resolves that to "now" again rather than replaying the inbox from the
 start (events appended while no watcher ran are skipped, as on a first arm).
+A ``--since`` or any other start away from the saved cursor drops the saved
+latch (pages may repeat), as does a saved latch with a missing or different
+version marker.
 
 **Owner pid.** A record naming another live pid refuses the start unless
 ``--force``. ``os.kill(pid, 0)`` cannot tell a recycled pid from the old
@@ -55,6 +63,7 @@ from cw.config import load_state
 from cw.dev_queue import load_dev_queue
 from cw.events_follow import (
     InboxFollower,
+    inbox_holds,
     last_event_id,
     load_cursor_record,
     save_cursor_record,
@@ -100,6 +109,48 @@ class _StdoutFailedError(Exception):
     def __init__(self, cause: OSError) -> None:
         super().__init__(str(cause))
         self.cause = cause
+
+
+_LOST_CURSOR_MSG = (
+    "cursor %s is no longer in the inbox; dropping the attention latch"
+    " (pages may repeat)"
+)
+_OTHER_START_MSG = (
+    "starting after %s, not the saved cursor %s; dropping the saved attention latch"
+)
+_OLD_LATCH_MSG = (
+    "saved attention latch has %s=%r, not %d; dropping it (pages may repeat)"
+)
+
+# Marks, in a cursor record's ``extra``, the semantics the saved latch was built
+# under. Bump the value when a previously saved latch can no longer be trusted.
+LATCH_VERSION_KEY = "latch_version"
+LATCH_VERSION = 2
+
+
+def _restored_latch(
+    extra: dict[str, object], *, start: str | None, saved: object
+) -> Latch:
+    """The saved latch when it can still be trusted, else empty.
+
+    The latch describes the position it was saved at, so ``--since`` or a start
+    elsewhere gets none. A record without the current version marker gets none
+    either: before #3134 every clear in a batch ran before any admit, so such a
+    latch can hold the key of a row that has since resumed, and trusting it
+    would hide that row's next park. Repeats are within the
+    duplicates-never-loss contract.
+    """
+    latch = extra.get("latch")
+    if start != saved:
+        if latch:
+            logger.info(_OTHER_START_MSG, start, saved)
+        return Latch()
+    version = extra.get(LATCH_VERSION_KEY)
+    if version != LATCH_VERSION:
+        if latch:
+            logger.warning(_OLD_LATCH_MSG, LATCH_VERSION_KEY, version, LATCH_VERSION)
+        return Latch()
+    return Latch.from_dict(latch)
 
 
 def _raise_stopped(signum: int, _frame: FrameType | None) -> None:
@@ -199,6 +250,7 @@ class AttentionStream:
             cursor,
             {
                 "latch": self._latch.to_dict(),
+                LATCH_VERSION_KEY: LATCH_VERSION,
                 "owner_pid": self._pid,
                 "scope": self._scope.to_dict(),
                 "armed_empty": cursor is None,
@@ -210,26 +262,36 @@ class AttentionStream:
     def step(self) -> list[str]:
         """Poll the inbox once; return the lines to print for what arrived.
 
-        Clear events are applied to the latch before scope filtering (D6) and
-        never rendered. Persisting is the caller's job, after printing.
+        Events are applied one at a time in inbox order: a clear (never
+        rendered), then scope, then admit. A batch holding a page, its
+        resolution and a repeat therefore renders both pages. The latch is
+        valid only at the cursor it was saved with, so when the position this
+        poll read from is no longer in the inbox (pruned), it is dropped first:
+        the clears that would have resolved its keys may be gone. Persisting is
+        the caller's job, after printing.
         """
+        anchor = self._follower.cursor
         events = self._follower.poll()
         if not events:
             return []
         self._unsaved = True
-        watched = [
-            e for e in events if not self._latch.clear(e) and e.type in WATCHED_TYPES
-        ]
-        if not watched:
-            return []
-        rows = RowIndex(load_dev_queue(), self._scope.client)
+        if anchor is not None and not inbox_holds(anchor):
+            logger.warning(_LOST_CURSOR_MSG, anchor)
+            self._latch = Latch()
+        rows: RowIndex | None = None
         state: list[CwState] = []
         sources = ViewSources()
-        return [
-            render_event(event, self._command(event, rows, state, sources))
-            for event in watched
-            if in_scope(event, self._scope, rows) and self._latch.admit(event)
-        ]
+        lines: list[str] = []
+        for event in events:
+            if self._latch.clear(event) or event.type not in WATCHED_TYPES:
+                continue
+            if rows is None:
+                rows = RowIndex(load_dev_queue(), self._scope.client)
+            if in_scope(event, self._scope, rows) and self._latch.admit(event):
+                lines.append(
+                    render_event(event, self._command(event, rows, state, sources))
+                )
+        return lines
 
     @staticmethod
     def _command(
@@ -361,7 +423,8 @@ class AttentionStream:
                 [scope_line, exit_line(refused_reason(owner, self._scope.consumer))],
             )
             return EXIT_ERROR
-        self._latch = Latch.from_dict(extra.get("latch"))
+        saved = record.get("cursor") if record is not None else None
+        self._latch = _restored_latch(extra, start=cursor, saved=saved)
         self._follower = InboxFollower(cursor)
         self._save(cursor)
         _emit(out, [scope_line])
