@@ -41,11 +41,11 @@ from cw.dev_queue.approval import (
     _raise_if_terminal_stage,
     _raise_stage_not_in_pipeline,
     _record_body_drift,
-    _stamp_plan_approval,
 )
 from cw.dev_queue.crud import _find_ticket
 from cw.dev_queue.lifecycle import _plan_is_reviewed
 from cw.dev_queue.next_commands import dev_queue_command
+from cw.dev_queue.plan_signing import _stamp_plan_approval
 from cw.dev_queue.refusal import refusal_hint
 from cw.dev_queue.storage import _lock, load_dev_queue, save_dev_queue
 from cw.events import record_event

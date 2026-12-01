@@ -505,7 +505,7 @@ class TestPrNumberAndSlugFallbacks:
         assert pr_number_from_url(None) is None
         assert pr_number_from_url("https://example.com/not-a-pr") is None
 
-    def test_grant_repo_slug_is_none_for_an_unknown_client(self) -> None:
-        from cw.cli.dev_queue.approve import _grant_repo_slug
+    def testclient_repo_slug_is_none_for_an_unknown_client(self) -> None:
+        from cw.cli.dev_queue.approve import client_repo_slug
 
-        assert _grant_repo_slug("no-such-client-3772") is None
+        assert client_repo_slug("no-such-client-3772") is None

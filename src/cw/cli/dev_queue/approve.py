@@ -198,7 +198,7 @@ def _close_orphans_after_approve(
     )
 
 
-def _grant_repo_slug(client_name: str) -> str | None:
+def client_repo_slug(client_name: str) -> str | None:
     """The origin ``owner/repo`` a scope-drift grant binds to, resolved here.
 
     Resolved in the CLI, before the queue lock: ``cw.dev_queue`` cannot import
@@ -250,7 +250,7 @@ def _approve_scope_drift(
             resolved,
             extra_files,
             bounded=True,
-            repo=_grant_repo_slug(resolved),
+            repo=client_repo_slug(resolved),
             expected=expected,
         )
     except ScopeGrantNotAppliedError as exc:

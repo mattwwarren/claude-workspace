@@ -173,7 +173,8 @@ def _read_confirm(
     return ledger, verdict
 
 
-def _scope_blocker_details(task: TicketTask, session: Session) -> str | None:
+def park_blocker(task: TicketTask, session: Session) -> str | None:
+    """Return the blocker details the parking session recorded for this park."""
     result = session.last_result
     if (
         result is None
@@ -188,7 +189,7 @@ def _scope_blocker_details(task: TicketTask, session: Session) -> str | None:
     return details if isinstance(details, str) else None
 
 
-def _exact_scope_paths(details: str) -> list[str]:
+def exact_scope_paths(details: str) -> list[str]:
     """Accept producer text only when it preserves the count and exact paths."""
     header, *lines = details.removesuffix("\n").split("\n")
     match = _CODEX_DRIFT_HEADER.fullmatch(header)
@@ -212,9 +213,8 @@ def _exact_scope_paths(details: str) -> list[str]:
     return paths
 
 
-def _park_ledger_path(
-    task: TicketTask, session: Session | None, *, locked_path: Path | None = None
-) -> Path | None:
+def park_worktree(task: TicketTask, session: Session | None) -> Path | None:
+    """Return the parking session's absolute worktree, or None when unbound."""
     if (
         session is None
         or session.id != task.session_id
@@ -225,6 +225,15 @@ def _park_ledger_path(
     # agree; the current worktree configuration may point at another checkout.
     tree = session.worktree_path
     if tree is None or not tree.is_absolute() or task.worktree_path not in (None, tree):
+        return None
+    return tree
+
+
+def _park_ledger_path(
+    task: TicketTask, session: Session | None, *, locked_path: Path | None = None
+) -> Path | None:
+    tree = park_worktree(task, session)
+    if tree is None:
         return None
     ledger = tree / LEDGER_RELATIVE_PATH
     try:
@@ -279,8 +288,8 @@ def scope_park_snapshot(
     path = _park_ledger_path(task, session, locked_path=locked_path)
     if path is None:
         return None
-    details = _scope_blocker_details(task, session)
-    paths = _exact_scope_paths(details or "")
+    details = park_blocker(task, session)
+    paths = exact_scope_paths(details or "")
     if not paths:
         return None
     try:
@@ -313,7 +322,7 @@ def scope_park_snapshot(
 
 
 def check_adopted_pr_head(
-    task: TicketTask, expected: ScopeGrantExpectation, repo: str | None
+    task: TicketTask, expected_head: str, repo: str | None
 ) -> tuple[str, str]:
     """Check the live head of the adopted open PR and return its head and base."""
     pr = parse_pr_url(task.adopted_pr_url or "")
@@ -324,7 +333,7 @@ def check_adopted_pr_head(
         or parse_pr_url(task.pr_url or "") != pr
     ):
         raise ScopeGrantNotAppliedError(PARK_CHANGED)
-    if task.adopted_head_sha != expected.head:
+    if task.adopted_head_sha != expected_head:
         raise ScopeGrantNotAppliedError(_STALE_HEAD)
     try:
         live = fetch_pr_view(
@@ -343,7 +352,7 @@ def check_adopted_pr_head(
         or live.get("isCrossRepository") is not False
     ):
         raise ScopeGrantNotAppliedError(PARK_CHANGED)
-    if oid != expected.head:
+    if oid != expected_head:
         raise ScopeGrantNotAppliedError(_STALE_HEAD)
     base = live.get("baseRefName")
     if not isinstance(base, str) or not base:
