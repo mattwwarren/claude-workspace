@@ -81,6 +81,7 @@ from tests._reconcile_helpers import (
     _write_transcript_records,
 )
 from tests._shared.cli_preflight import _write_project_config_yaml
+from tests._shared.scope_park_builders import RECOVERY_ONLY_FIELDS
 from tests._shared.session_seeding import (
     _audit_failure_logged,
     _fail_audit_append,
@@ -11817,8 +11818,11 @@ class TestDevQueueTasksPrState:
         result = runner.invoke(main, ["dev-queue", "tasks", "--json"])
         assert result.exit_code == 0, result.output
         data = _json.loads(result.output)
+        # #4042: an unconfigured row lacks exactly the recovery-only fields.
         missing = set(TicketTask.model_fields.keys()) - set(data[0].keys())
-        assert not missing, f"tasks --json is missing fields: {sorted(missing)}"
+        assert missing == RECOVERY_ONLY_FIELDS, (
+            f"tasks --json is missing fields: {sorted(missing)}"
+        )
 
     def test_tasks_json_projects_blocked_on_pr_to_int_with_repo(
         self, tmp_config_dir: Path
@@ -11855,7 +11859,8 @@ class TestDevQueueTasksPrState:
         assert rows["GEN-2"]["blocked_on_repo"] == "acme/widgets"
         assert rows["GEN-3"]["blocked_on_pr"] is None
         assert rows["GEN-3"]["blocked_on_repo"] is None
-        expected_keys = set(TicketTask.model_fields) | {"blocked_on_repo"}
+        dumped_fields = set(TicketTask.model_fields) - RECOVERY_ONLY_FIELDS
+        expected_keys = dumped_fields | {"blocked_on_repo"}
         assert all(set(row) == expected_keys for row in rows.values())
 
     def test_tasks_human_table_operator_relevant_fields_present(
