@@ -282,6 +282,20 @@ class TestFilterFailures:
         assert "qqqq" not in clause
         assert "<redacted>" in clause
 
+    def test_a_secret_line_pulled_into_the_cap_by_redaction_is_withheld(
+        self, h: Harness
+    ) -> None:
+        # Eight short tokens put the secret line past raw offset 300. Redaction
+        # shrinks them before the cap, so the line lands inside the window; the
+        # head gate must withhold it, not only redact the tokens.
+        token = "sk-" + "a" * 40
+        stderr = " ".join([token] * 8) + "\npassword: hunter2hunter2\n"
+        self._stub(f"import sys\nsys.stderr.write({stderr!r})\nsys.exit(2)\n")
+        h.mine((9, "dev/other")).diff(9, "src/a.py")
+        (clause,) = h.run().conflicts
+        assert "hunter2" not in clause
+        assert "source text withheld" in clause
+
     @pytest.mark.parametrize(
         "stdout",
         [

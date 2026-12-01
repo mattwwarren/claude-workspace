@@ -25,12 +25,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from cw._git import git_clean_env, git_output, run_git
+from cw._text import redact
 from cw.codex_fix_loop.guard_script import find_guard_script, script_marker_ok
 from cw.gh import OpenPrHead, fetch_open_pr_heads, fetch_pr_changed_files
 from cw.merge_probe import merge_tree
 from cw.stage_verification.finalize_gates import run_cw_cli
 from cw.stage_verification.finalize_result import AGENT_BLOCK, FinalizeBlock
-from cw.stage_verification.posted_text import redact_and_cap
+from cw.stage_verification.posted_text import redact_and_cap, withhold_secret_lines
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -49,8 +50,12 @@ _TAIL: Final = 300
 
 
 def _tail(text: str) -> str:
-    # Cap after redaction: a head cut first can split a token so it no longer matches.
-    return redact_and_cap(text.strip(), max_total_chars=_TAIL)
+    # Redact, then withhold, then cap: a cut first can split a token or a
+    # secret assignment so it no longer matches, and redaction can shrink a
+    # secret line into the window, so the withhold must run before the cap.
+    return redact_and_cap(
+        withhold_secret_lines(redact(text.strip())), max_total_chars=_TAIL
+    )
 
 
 @dataclass(frozen=True)
