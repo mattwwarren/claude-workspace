@@ -1,7 +1,7 @@
 """The human-gate and finalize-park rules (0a-0e) and the BLOCKED_ON_USER
 rules (5-11): scope drift, must-fix (overridden, held and no-finalize
-variants), attempt cap, salvage, drain, the approval gate and
-sessionless rows.
+variants), the plan recovery holds, attempt cap, salvage, drain, the approval
+gate and sessionless rows.
 """
 
 from __future__ import annotations
@@ -57,12 +57,29 @@ from cw.dev_queue.next_commands._common import (
 from cw.models import DispatchSkipReason, QueueItemStatus, ReapReason, Stage
 from cw.models.enums import DEPENDENCY_HOLD_DISPOSITION
 from cw.models.merge_prerequisite import unsatisfied
+from cw.models.scope_recovery import (
+    PLAN_SIGNATURE_HOLD_DISPOSITION,
+    SCOPE_ARCHIVE_INCOMPLETE_DISPOSITION,
+    STAGE_UNAVAILABLE_DISPOSITION,
+    awaits_plan_signature,
+    holds_reviewed_plan,
+)
 from cw.models.ticket_view import NextCommand
 from cw.review_convergence import TIP_CHECK_FETCH_FAILED
+from cw.review_engine.constants import CAUSE_BACKEND_UNSUPPORTED
 
 if TYPE_CHECKING:
     from cw.models import Session, TicketTask
 
+
+# The lane cannot run the stage a recovered row needs (#4042).
+_LANE_HOLD_DISPOSITIONS: frozenset[str] = frozenset(
+    {CAUSE_BACKEND_UNSUPPORTED, STAGE_UNAVAILABLE_DISPOSITION}
+)
+_RECOVERY_HOLD_DISPOSITIONS: frozenset[str] = _LANE_HOLD_DISPOSITIONS | {
+    PLAN_SIGNATURE_HOLD_DISPOSITION,
+    SCOPE_ARCHIVE_INCOMPLETE_DISPOSITION,
+}
 
 # --- predicates: (task, session) -> bool --------------------------------------
 
@@ -151,6 +168,11 @@ def _at_approval_gate(task: TicketTask, session: Session | None) -> bool:
     )
 
 
+def _recovery_held(task: TicketTask, _session: Session | None) -> bool:
+    """A local hold of the plan scope drift recovery (#4042)."""
+    return _is_blocked(task) and task.disposition in _RECOVERY_HOLD_DISPOSITIONS
+
+
 def _dependency_held(task: TicketTask, _session: Session | None) -> bool:
     return _is_blocked(task) and task.disposition == DEPENDENCY_HOLD_DISPOSITION
 
@@ -162,8 +184,18 @@ def _sessionless(task: TicketTask, session: Session | None) -> bool:
 # --- builders: (task) -> commands, in the order they should be tried ---------
 
 
+# What ``approve`` does to a held row whose returned plan is not reviewed.
+_UNREVIEWED_PLAN_PURPOSE = (
+    "re-run plan review; no returned plan is reviewed yet, so nothing is signed"
+)
+
+
 def _human_gate_purpose(task: TicketTask) -> str:
-    if task.status == QueueItemStatus.AWAITING_OPERATOR_SIGNOFF:
+    if holds_reviewed_plan(task):
+        body = "sign the returned plan, which advances the ticket past plan"
+    elif awaits_plan_signature(task):
+        body = _UNREVIEWED_PLAN_PURPOSE
+    elif task.status == QueueItemStatus.AWAITING_OPERATOR_SIGNOFF:
         body = "clear the operator-signoff gate so the ticket ships"
     elif task.disposition == FINALIZE_GATE_HELD_DISPOSITION:
         body = "release the operator-set finalize hold so the ticket finalizes"
@@ -481,10 +513,12 @@ def _drain_commands(task: TicketTask) -> list[NextCommand]:
 
 
 def _gate_commands(task: TicketTask) -> list[NextCommand]:
-    return [
-        _approve(task, f"release the {task.stage.value} approval gate"),
-        _requeue_at_stage(task),
-    ]
+    purpose = (
+        _UNREVIEWED_PLAN_PURPOSE
+        if awaits_plan_signature(task)
+        else f"release the {task.stage.value} approval gate"
+    )
+    return [_approve(task, purpose), _requeue_at_stage(task)]
 
 
 def _gate_terminal_commands(task: TicketTask) -> list[NextCommand]:
@@ -492,6 +526,55 @@ def _gate_terminal_commands(task: TicketTask) -> list[NextCommand]:
     # stage jumps no gate (REVIEW is behind it), so the opt-in is not consulted.
     purpose = f"re-run the {task.stage.value} stage; {_TERMINAL_REFUSES}"
     return [_requeue_at_stage(task, purpose)]
+
+
+def _recovery_command(task: TicketTask) -> list[NextCommand]:
+    """Re-running the recovery that left an incomplete archive (#4042).
+
+    None once the pending receipt is superseded: the command would be refused as
+    ``park_replaced``, and the next claim finishes the archive.
+    """
+    pending = next(
+        (
+            receipt
+            for receipt in reversed(task.scope_recoveries)
+            if receipt.action == "replan" and receipt.state == "pending"
+        ),
+        None,
+    )
+    if pending is None or pending.superseded_at is not None:
+        return []
+    command = dev_queue_command(
+        "recover-plan-scope-drift",
+        task,
+        "--action",
+        pending.action,
+        "--expected-head",
+        shlex.quote(pending.head_sha),
+        "--expected-park",
+        shlex.quote(pending.park_token),
+    )
+    purpose = (
+        "archive incomplete: resolve the file named in the park, then re-run the"
+        " recovery"
+    )
+    return [NextCommand(command=command, purpose=purpose)]
+
+
+def _recovery_hold_commands(task: TicketTask) -> list[NextCommand]:
+    if task.disposition == SCOPE_ARCHIVE_INCOMPLETE_DISPOSITION:
+        return [
+            *_recovery_command(task),
+            _requeue(task, "requeue; the next claim also finishes the archive"),
+        ]
+    if task.disposition == PLAN_SIGNATURE_HOLD_DISPOSITION:
+        purpose = "unsigned returned plan blocked from a later stage; re-run planning"
+    else:
+        purpose = (
+            f"{task.stage.value} cannot run on this lane; restore the stage on"
+            " claude-native or codex, then re-run it"
+        )
+    return [_requeue(task, purpose)]
 
 
 def _sessionless_commands(task: TicketTask) -> list[NextCommand]:

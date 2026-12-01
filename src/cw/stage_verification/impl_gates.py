@@ -19,11 +19,14 @@ touched Python files, :mod:`cw.codex_impl._type_gate`, #3531).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
 import sys
+import tomllib
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from cw._git import git_clean_env, git_output, run_git
@@ -56,7 +59,6 @@ from cw.worktree import _parse_numstat_totals
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
-    from pathlib import Path
 
     from cw.auto_dev_result.schema._vocab import ScopeTier
     from cw.codex_fix_loop.gates import GatePlan, GateScope
@@ -234,6 +236,61 @@ def _marker_block(script: Path) -> ImplBlock | None:
         "`# cw-script-version: N` comment line in the first 5 lines); the "
         "scope-conformance script was not run",
     )
+
+
+def _installed_scope_script(worktree: Path) -> Path | None:
+    """The published scope script, or None when it cannot speak for *worktree*.
+
+    None when it is absent, its version marker is stale, or the worktree carries
+    a repo-local copy that differs (gate 2 would run that one instead).
+    """
+    installed = Path.home() / ".claude" / "scripts" / SCOPE_SCRIPT_NAME
+    if not installed.is_file() or not script_marker_ok(
+        installed, MIN_SCOPE_SCRIPT_VERSION
+    ):
+        return None
+    local = _scope_script(worktree)
+    if local is not None and local.read_bytes() != installed.read_bytes():
+        return None
+    return installed
+
+
+def _scope_thresholds_table(worktree: Path) -> object:
+    """The worktree's ``[tool.cw.scope_conformance]`` table, ``{}`` when unread.
+
+    The script falls back to its shipped defaults on every read error, so an
+    unreadable table and an absent one are the same policy.
+    """
+    try:
+        with (worktree / "pyproject.toml").open("rb") as handle:
+            data: object = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    for key in ("tool", "cw", "scope_conformance"):
+        data = data.get(key, {}) if isinstance(data, dict) else {}
+    return data
+
+
+def scope_policy_fingerprint(worktree: Path) -> str | None:
+    """A sha256 of the scope gate's policy for *worktree*, None when unavailable.
+
+    Covers the installed gate script and the worktree's threshold table (#4042).
+    Reads files only.
+    """
+    try:
+        script = _installed_scope_script(worktree)
+        if script is None:
+            return None
+        script_digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    except OSError:
+        return None
+    canonical = json.dumps(
+        [script_digest, _scope_thresholds_table(worktree)],
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def approved_extra(worktree: Path, task: TicketTask) -> tuple[list[str], list[str]]:

@@ -42,7 +42,7 @@ from cw.dev_queue.lifecycle import (
 )
 from cw.dev_queue.next_commands import dev_queue_command, is_human_kept_gate
 from cw.dev_queue.plan_promotion import DEV_QUEUE_APPROVE_ACTOR, promote_plan_draft
-from cw.dev_queue.plan_signing import _stamp_plan_approval
+from cw.dev_queue.plan_signing import _stamp_plan_approval, settle_plan_signature
 from cw.dev_queue.refusal import refusal_hint, refusal_suffix_for_stages
 from cw.dev_queue.review_less_release import (
     is_review_less_release,
@@ -61,6 +61,7 @@ from cw.models import (
     Stage,
 )
 from cw.models.enums import stage_position
+from cw.models.scope_recovery import awaits_plan_signature
 from cw.plan_fingerprint import (
     PLAN_DRAFT_RELATIVE_PATH,
     compute_body_sha,
@@ -94,10 +95,17 @@ REVIEW_APPROVED_SHA_KEY = "review_approved_sha"
 AUDIT_EVENT_RECORDED_KEY = "audit_event_recorded"
 # True iff THIS call was the #2779 review-less release; absent otherwise.
 REVIEW_LESS_RELEASE_KEY = "review_less_release"
+# True iff THIS call re-queued planning for a returned plan it could not sign
+# (#4042); absent otherwise.
+RETURNED_PLAN_UNSIGNED_KEY = "returned_plan_unsigned"
 
 
 def approve_ticket(
-    ticket_id: str, client_name: str, *, bounded: bool = False
+    ticket_id: str,
+    client_name: str,
+    *,
+    bounded: bool = False,
+    signer: str | None = None,
 ) -> dict[str, str | bool | None]:
     """Approve a plan/review approval gate, or clear an operator-signoff gate.
 
@@ -139,6 +147,12 @@ def approve_ticket(
     signoff re-route, the SHA None when the sentinel carried none; both None
     on every other path, the signoff clear included).
 
+    *signer* is the operator login that signs the plan of an adopted row at
+    PLAN (#4042, ``plan_signing.resolve_plan_signer``). A row holding a
+    returned plan is approved only by signing it; when that plan is not
+    reviewed the call re-queues planning, signs nothing and adds
+    ``returned_plan_unsigned=True``.
+
     On a lane with no review stage a finalize Step 4.0 approval park is not
     refused at the terminal stage: ``cw.dev_queue.review_less_release`` binds
     an operator approval to the worktree HEAD and leaves the row parked
@@ -158,7 +172,9 @@ def approve_ticket(
         # operator_initiated=True: this entry point IS the human `cw dev-queue
         # approve` path, the one caller authorised to release an RFC 0011 A3
         # force hold (#1160).
-        return _approve_ticket_locked(ticket_id, client_name, operator_initiated=True)
+        return _approve_ticket_locked(
+            ticket_id, client_name, operator_initiated=True, signer=signer
+        )
 
 
 def revoke_plan_approval(
@@ -222,6 +238,7 @@ def revoke_plan_approval(
 
         task.plan_approved_at = None
         task.plan_approved_fingerprint = None
+        task.plan_signature = None
         try:
             save_dev_queue(store)
         except Exception:
@@ -430,7 +447,12 @@ def _promote_plan_draft_on_direct_advance(
     """
     if task.stage != Stage.PLAN or plan_reviewed is not None:
         return False
-    raw_fingerprint = (session.last_result or {}).get(PLAN_DRAFT_FINGERPRINT_KEY)
+    # #4042: a returned plan just signed binds a matching draft to the
+    # signature, not to the sentinel, whose fingerprint may be null.
+    signed = task.plan_hold.signed_fingerprint if task.plan_hold else None
+    raw_fingerprint = signed or (session.last_result or {}).get(
+        PLAN_DRAFT_FINGERPRINT_KEY
+    )
     expected_fingerprint = raw_fingerprint if isinstance(raw_fingerprint, str) else ""
     return promote_plan_draft(
         task,
@@ -698,6 +720,7 @@ def _approve_ticket_locked(
     resolved_task: TicketTask | None = None,
     plan_reviewed: bool | None = None,
     operator_initiated: bool = False,
+    signer: str | None = None,
 ) -> dict[str, str | bool | None]:
     """Lock-free body of :func:`approve_ticket`.
 
@@ -744,6 +767,10 @@ def _approve_ticket_locked(
     When the hold fires, this function performs NO mutation at all -- the row
     is already parked and stays exactly as it is -- and reports
     ``finalize_held=True`` so the caller can emit its own correction event.
+
+    ``signer`` (#4042) is the operator login ``approve`` resolved before the
+    lock. The advance branch passes it to ``settle_plan_signature``, which
+    refuses a returned plan without it; recipes pass none.
 
     On the direct plan->impl advance of the public/CLI path
     (``plan_reviewed is None``), an approved ``.cw/plan-draft.md`` is promoted
@@ -885,6 +912,17 @@ def _approve_ticket_locked(
         _reset_for_same_stage_requeue(task)
         plan_requeued = True
     else:
+        # #4042: before promotion, which deletes the draft a signature reads.
+        stamped_fingerprint = (
+            settle_plan_signature(
+                task,
+                client_cfg,
+                session,
+                operator_initiated=operator_initiated,
+                signer=signer,
+            )
+            or stamped_fingerprint
+        )
         plan_promoted = _promote_plan_draft_on_direct_advance(
             task,
             client_cfg,
@@ -933,4 +971,9 @@ def _approve_ticket_locked(
         REVIEW_APPROVER_KIND_KEY: review_stamp[0] if review_stamp else None,
         REVIEW_APPROVED_SHA_KEY: review_stamp[1] if review_stamp else None,
         AUDIT_EVENT_RECORDED_KEY: audit_event_recorded,
+        **(
+            {RETURNED_PLAN_UNSIGNED_KEY: True}
+            if plan_requeued and awaits_plan_signature(task)
+            else {}
+        ),
     }

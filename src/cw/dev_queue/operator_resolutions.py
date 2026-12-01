@@ -52,6 +52,7 @@ from cw.events import record_event
 from cw.exceptions import ApproveGateError
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
 from cw.models.operator_resolution import OperatorResolution
+from cw.models.scope_recovery import awaits_plan_signature
 from cw.operator_identity import resolve_actor_or_empty
 
 if TYPE_CHECKING:
@@ -324,6 +325,14 @@ def _stamp_at_gate(
         msg = (
             f"Cannot use --approve on ticket '{ticket_id}': plan approval must be"
             " operator-initiated. Nothing was recorded."
+        )
+        raise ApproveGateError(msg)
+    if awaits_plan_signature(task):
+        approve = dev_queue_command("approve", task)
+        msg = (
+            f"Cannot use --approve on ticket '{ticket_id}': the row holds a"
+            f" returned plan awaiting signature, which only `{approve}` records."
+            " Nothing was recorded. Record the decisions without --approve."
         )
         raise ApproveGateError(msg)
     # Keep this cycle-breaking import deferred; ``cw.executor`` imports code

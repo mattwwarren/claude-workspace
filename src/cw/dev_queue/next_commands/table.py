@@ -48,6 +48,8 @@ from cw.dev_queue.next_commands.parked import (
     _must_fix_overridden,
     _must_fix_overridden_commands,
     _must_fix_overridden_held_commands,
+    _recovery_held,
+    _recovery_hold_commands,
     _review_approval_gate_parked,
     _review_held,
     _review_held_commands,
@@ -194,6 +196,10 @@ _RULES: tuple[_Rule, ...] = (
     # regress second, because the row cannot tell a contest, a checklist and an
     # evidence gap apart.
     _Rule(_review_held, _review_held_commands),  # 6d
+    # 6e (#4042): the local holds of the plan scope drift recovery. Each lists
+    # the exit that releases it; the approval gate of a returned plan is rule
+    # 0b's or rule 9's instead.
+    _Rule(_recovery_held, _recovery_hold_commands),  # 6e
     _Rule(_attempt_capped, _attempt_capped_commands),  # 6b
     _Rule(_salvage_parked, _salvage_commands),  # 7
     _Rule(_drain_held, _drain_commands),  # 8

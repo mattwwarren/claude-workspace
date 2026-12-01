@@ -218,6 +218,17 @@ def awaits_plan_signature(task: TicketTask) -> bool:
     return task.plan_hold is not None and task.plan_hold.signed_at is None
 
 
+def holds_reviewed_plan(task: TicketTask) -> bool:
+    """Whether the row's current session left a reviewed plan awaiting signature."""
+    hold = task.plan_hold
+    return (
+        hold is not None
+        and hold.signed_at is None
+        and hold.reviewed_session_id is not None
+        and hold.reviewed_session_id == task.session_id
+    )
+
+
 def _is_open_retry(receipt: ScopeRecoveryReceipt) -> bool:
     return receipt.action == _RETRY_ACTION and receipt.state == "pending"
 

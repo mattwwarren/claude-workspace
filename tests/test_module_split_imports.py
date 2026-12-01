@@ -17,7 +17,7 @@ passed before any source moved:
    it, so re-importing a moved consumer would silently decouple the patch (the
    ``cw.dispatch.routing`` trap, pinned the same way in
    ``tests/test_dispatch_routing_package.py``).
-4. The ``next_commands`` rule table keeps its 18 entries in first-match order.
+4. The ``next_commands`` rule table keeps its 23 entries in first-match order.
 5. The ``cw.models.tasks`` JSON schemas are byte-for-byte unchanged against
    ``tests/fixtures/models_tasks_schemas.json``, captured from the unsplit
    module and regenerated (``json.dumps(..., indent=1)`` plus a newline) only
@@ -253,6 +253,7 @@ _EXPECTED_RULES = (
     ("_must_fix_overridden", "_must_fix_overridden_commands"),
     ("_must_fix", "_must_fix_commands"),
     ("_review_held", "_review_held_commands"),
+    ("_recovery_held", "_recovery_hold_commands"),
     ("_attempt_capped", "_attempt_capped_commands"),
     ("_salvage_parked", "_salvage_commands"),
     ("_drain_held", "_drain_commands"),

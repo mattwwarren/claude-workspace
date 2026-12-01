@@ -10,9 +10,13 @@ All values are synthetic.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import copy
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Final
 
+from cw._util import claude_project_dir
 from cw.models.scope_recovery import (
     PlanSignature,
     PlanSignatureHold,
@@ -40,6 +44,11 @@ PARK_DIGEST: Final = "d" * 64
 PARK_FINGERPRINT: Final = "f" * 64
 PARK_PR_URL: Final = "https://github.com/acme/widgets/pull/7"
 PARK_WORKTREE: Final = "/work/acme/t-1"
+PARK_CLAUDE_SESSION: Final = "0f0e0d0c-1111-2222-3333-444455556666"
+# Records captured from a Claude Code plan-stage session, values redacted.
+_STATION_RECORDS: Final = (
+    Path(__file__).parent.parent / "fixtures" / "claude_plan_station_records.json"
+)
 
 
 def make_plan_signature(**overrides: object) -> PlanSignature:
@@ -152,3 +161,83 @@ def make_recovered_task(**overrides: object) -> TicketTask:
     }
     kwargs.update(overrides)
     return TicketTask.model_validate(kwargs)
+
+
+class PlanStationHarness:
+    """Writes harness-shaped plan-station records for one parent session.
+
+    *plan* is the text each station reads unless ``spawn`` is given another;
+    spawn times are offsets in minutes from *since*.
+    """
+
+    def __init__(
+        self,
+        worktree: Path,
+        *,
+        plan: str,
+        since: datetime = PARK_APPLIED_AT,
+        csid: str = PARK_CLAUDE_SESSION,
+    ) -> None:
+        self._captured = json.loads(_STATION_RECORDS.read_text(encoding="utf-8"))
+        self._plan = plan
+        self._since = since
+        self.project = claude_project_dir(worktree)
+        self.subagents = self.project / csid / "subagents"
+        self.subagents.mkdir(parents=True)
+        self.parent = self.project / f"{csid}.jsonl"
+        self.parent.write_text("", encoding="utf-8")
+
+    def record(self, key: str) -> dict[str, object]:
+        """A fresh copy of the captured record named *key*."""
+        captured: dict[str, object] = copy.deepcopy(self._captured[key])
+        return captured
+
+    def _append(self, path: Path, record: object) -> None:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record) + "\n")
+
+    def spawn(
+        self,
+        station: str,
+        agent_id: str,
+        *,
+        minutes: int = 5,
+        finished: bool = True,
+        reads: list[tuple[str, int, int]] | None = None,
+        text: str | None = None,
+        meta_type: str | None = None,
+    ) -> None:
+        """Record one station spawn, its meta file and its Read results."""
+        use_id = f"toolu_{agent_id}"
+        parent = copy.deepcopy(self._captured["parent_record"])
+        stamp = self._since + timedelta(minutes=minutes)
+        parent["timestamp"] = stamp.isoformat().replace("+00:00", "Z")
+        block = parent["message"]["content"][0]
+        block["id"] = use_id
+        block["input"]["subagent_type"] = station
+        self._append(self.parent, parent)
+        meta = copy.deepcopy(self._captured["meta"])
+        meta.update(
+            {
+                "agentType": meta_type or station,
+                "toolUseId": use_id,
+                "finished": finished,
+            }
+        )
+        (self.subagents / f"agent-{agent_id}.meta.json").write_text(
+            json.dumps(meta), encoding="utf-8"
+        )
+        lines = (self._plan if text is None else text).split("\n")
+        total = len(lines)
+        transcript = self.subagents / f"agent-{agent_id}.jsonl"
+        transcript.write_text("", encoding="utf-8")
+        for path, start, count in reads or [("/tmp/plan-for-review.md", 1, total)]:
+            record = copy.deepcopy(self._captured["read_record"])
+            record["toolUseResult"]["file"] = {
+                "filePath": path,
+                "content": "\n".join(lines[start - 1 : start - 1 + count]),
+                "startLine": start,
+                "numLines": count,
+                "totalLines": total,
+            }
+            self._append(transcript, record)
