@@ -107,12 +107,15 @@ def test_build_fence_snapshot_carries_the_strict_tolerance_opt_out(
     assert snapshot.default_merge_tolerance is expected
 
 
-def test_build_fence_snapshot_without_worktree() -> None:
-    snapshot = build_fence_snapshot(
-        _make_task(worktree_path=None), _client_with_lanes()
+def test_build_fence_snapshot_without_worktree(tmp_path: Path) -> None:
+    client = _client_with_lanes().model_copy(
+        update={"workspace_path": tmp_path / "ws", "worktree_base": tmp_path / "wt"}
     )
 
+    snapshot = build_fence_snapshot(_make_task(worktree_path=None), client)
+
     assert snapshot.ledger_path is None
+    assert snapshot.derived_checkout is None
 
 
 # --- Step 4.0 wiring ----------------------------------------------------------
