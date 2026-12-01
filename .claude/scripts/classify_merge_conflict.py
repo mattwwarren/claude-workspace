@@ -336,12 +336,22 @@ def _git(directory: Path, *args: str) -> subprocess.CompletedProcess[str]:
         raise MergeBaseError(message) from exc
 
 
+def _first_line(stderr: str) -> str:
+    """The first line of git's stderr.
+
+    A usage failure goes on to print every option. The codex caller keeps only
+    the tail of this script's output, so that text would push the reason out.
+    """
+    return next(iter(stderr.strip().splitlines()), "")
+
+
 def _stage_blobs(target: Path) -> dict[int, str]:
     """Map each index stage of *target* to its blob id; require stages 2 and 3."""
     result = _git(target.parent, "ls-files", "-u", "-z", "--", target.name)
     if result.returncode != 0:
         message = (
-            f"git ls-files failed (exit {result.returncode}): {result.stderr.strip()}"
+            f"git ls-files failed (exit {result.returncode}):"
+            f" {_first_line(result.stderr)}"
         )
         raise MergeBaseError(message)
     stages: dict[int, str] = {}
@@ -372,7 +382,8 @@ def _render_diff3(target: Path, stages: dict[int, str]) -> str:
     # 0..127 is the conflict count; a negative code or 128+ is an error.
     if result.returncode < 0 or result.returncode > 127:
         message = (
-            f"git merge-file failed (exit {result.returncode}): {result.stderr.strip()}"
+            f"git merge-file failed (exit {result.returncode}):"
+            f" {_first_line(result.stderr)}"
         )
         raise MergeBaseError(message)
     return result.stdout

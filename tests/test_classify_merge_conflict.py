@@ -199,6 +199,45 @@ def _assert_refused(
     return entries
 
 
+# stderr of a `git merge-file` usage failure, captured from git 2.56.0 with the
+# option name changed to the one a git older than 2.44 does not know.
+_USAGE_ERROR = "error: unknown option `diff-algorithm=histogram'\n"
+_USAGE_BLOCK = """\
+usage: git merge-file [<options>] [-L <name1> [-L <orig> [-L <name2>]]] \
+<file1> <orig-file> <file2>
+
+    -p, --[no-]stdout     send results to standard output
+    --[no-]object-id      use object IDs instead of filenames
+    --[no-]diff3          use a diff3 based merge
+    --[no-]zdiff3         use a zealous diff3 based merge
+    --[no-]ours           for conflicts, use our version
+    --[no-]theirs         for conflicts, use their version
+    --[no-]union          for conflicts, use a union version
+    --diff-algorithm <algorithm>
+                          choose a diff algorithm
+    --[no-]marker-size <n>
+                          for conflicts, use this marker size
+    -q, --[no-]quiet      do not warn about conflicts
+    -L <name>             set labels for file1/orig-file/file2
+"""
+
+
+def _fail_git(
+    monkeypatch: pytest.MonkeyPatch,
+    real_run: Callable[..., subprocess.CompletedProcess[str]],
+    subcommand: str,
+    stderr: str,
+) -> None:
+    """Make the script's `git <subcommand>` exit 129 with *stderr*."""
+
+    def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if subcommand in argv:
+            return subprocess.CompletedProcess(argv, 129, "", stderr)
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(_mod.subprocess, "run", run)
+
+
 IMPORT_BASE = (
     "from __future__ import annotations\n\n\ndef main() -> None:\n    return None\n"
 )
@@ -564,31 +603,38 @@ def test_a_git_failure_is_unverifiable(
         [(None, _UNVERIFIABLE, "could not run git: boom")],
     )
 
-    def merge_file_129(
-        argv: list[str],
-        *,
-        capture_output: bool,
-        text: bool,
-        encoding: str,
-        env: dict[str, str],
-        check: bool,
-    ) -> subprocess.CompletedProcess[str]:
-        if "merge-file" in argv:
-            return subprocess.CompletedProcess(argv, 129, "", "unknown option")
-        return real_run(
-            argv,
-            capture_output=capture_output,
-            text=text,
-            encoding=encoding,
-            env=env,
-            check=check,
-        )
-
-    monkeypatch.setattr(_mod.subprocess, "run", merge_file_129)
+    _fail_git(monkeypatch, real_run, "merge-file", "unknown option")
     _assert_refused(
         lambda: _resolve(monkeypatch, repo, ["docs/fail.md"]),
         [repo / "docs/fail.md"],
         [(None, _UNVERIFIABLE, "git merge-file failed (exit 129): unknown option")],
+    )
+
+
+@pytest.mark.parametrize("subcommand", ["ls-files", "merge-file"])
+def test_only_the_first_line_of_a_git_error_reaches_the_detail(
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    subcommand: str,
+) -> None:
+    """The codex caller keeps only the tail of the output: usage text must not."""
+    repo = _merge(
+        make_git_repo,
+        f"git-usage-{subcommand}",
+        {"docs/fail.md": ("base\n", "base\nours\n", "base\ntheirs\n")},
+    )
+    assert len(_USAGE_BLOCK) > 500
+    _fail_git(monkeypatch, subprocess.run, subcommand, _USAGE_ERROR + _USAGE_BLOCK)
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["docs/fail.md"]),
+        [repo / "docs/fail.md"],
+        [
+            (
+                None,
+                _UNVERIFIABLE,
+                f"git {subcommand} failed (exit 129): {_USAGE_ERROR.rstrip()}",
+            )
+        ],
     )
 
 
