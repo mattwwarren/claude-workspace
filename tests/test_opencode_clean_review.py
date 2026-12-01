@@ -161,6 +161,31 @@ def _loop_round_step_text(prompt: str) -> str:
     return prompt[prompt.index("3. Loop round") : prompt.index("4. Confirm round")]
 
 
+class TestShouldFixOutcomes:
+    """#3996: the loop round's three SHOULD_FIX outcomes."""
+
+    def test_each_condition_maps_to_its_outcome(self, prompt: str) -> None:
+        step = _loop_round_step_text(prompt)
+
+        for clause in (
+            "a SHOULD_FIX for an unmet explicit requirement, or for a failure "
+            'you judge blocking → "fix"; ',
+            "a SHOULD_FIX for a concrete wrong behavior with its trigger that "
+            'you judge non-blocking → "defer" with a rationale stating both (a '
+            "deferred SHOULD_FIX never gates); ",
+            "a SHOULD_FIX with neither a failure nor an unmet requirement → "
+            '"reject" with the rationale (nothing is filed); ',
+        ):
+            assert clause in step, clause
+        assert 'every SHOULD_FIX → "defer"' not in prompt
+
+    def test_the_confirm_round_limit_is_named(self, prompt: str) -> None:
+        assert (
+            "These SHOULD_FIX outcomes are for loop rounds; the confirm round "
+            "(Step 4) defers every SHOULD_FIX by code."
+        ) in _loop_round_step_text(prompt)
+
+
 class TestCliContract:
     """Every command and flag the prompt names exists on the real CLI."""
 

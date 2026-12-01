@@ -15,7 +15,8 @@ This is a text-only module: :mod:`cw.opencode_runner` stays the composer
 :func:`clean_review_body` and :data:`CLEAN_REVIEW_SENTINEL_TEMPLATE` from here.
 Nothing here imports :mod:`cw.opencode_runner`; the only cw imports are the
 :data:`cw.models.OPENCODE_BACKEND` and :data:`cw.models.HOOK_CONTEXT_RELATIVE_PATH`
-constants, so the loop backend the prompt stamps and the hook-context file it
+constants and the severity bar :data:`cw.models.review_severity_bar.REVIEW_SEVERITY_BAR`
+(#3996), so the loop backend the prompt stamps and the hook-context file it
 reads cannot drift from the ones the engine and the context writer use. The
 blocking REVIEW prompt is a
 separate builder there and never reads this module.
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 from cw.bindings_block import REVIEW_NO_TRACKER_LINE
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH, OPENCODE_BACKEND
+from cw.models.review_severity_bar import REVIEW_SEVERITY_BAR
 
 #: ``jq`` filter turning the exit-0 stdout of ``cw review confirm`` into a
 #: ``record-round`` confirm payload. The verdict is passed raw; the prompt pipes
@@ -130,13 +132,22 @@ def _loop_round_step() -> str:
         "   c. Build FINDINGS, a JSON list with one object per MUST_FIX or "
         'SHOULD_FIX finding: {"severity": "MUST_FIX" or "SHOULD_FIX", '
         '"file": "<repo-relative path>", "summary": "<one line>", '
-        '"outcome": "<outcome>", "rationale": "<why>"}. Outcome: a MUST_FIX '
+        '"outcome": "<outcome>", "rationale": "<why>"}. '
+        f"{REVIEW_SEVERITY_BAR} "
+        "Outcome: a MUST_FIX "
         'you will fix → "fix"; a MUST_FIX that is a false positive → '
-        '"reject" with the rationale; every SHOULD_FIX → "defer" with the '
-        "rationale (SHOULD_FIX never gates); a MUST_FIX with no diff anchor "
+        '"reject" with the rationale; a SHOULD_FIX for an unmet explicit '
+        'requirement, or for a failure you judge blocking → "fix"; a '
+        "SHOULD_FIX for a concrete wrong behavior with its trigger that you "
+        'judge non-blocking → "defer" with a rationale stating both (a deferred '
+        "SHOULD_FIX never gates); a SHOULD_FIX with neither a failure nor an "
+        'unmet requirement → "reject" with the rationale (nothing is filed); a '
+        "MUST_FIX with no diff anchor "
         "that only the operator can discharge (a ticket to file, an external "
         'system) → "operator_action" with the action as the rationale. Omit '
-        "NIT findings. Reuse the same file and summary wording when a "
+        "NIT findings. These SHOULD_FIX outcomes are for loop rounds; the "
+        "confirm round (Step 4) defers every SHOULD_FIX by code. Reuse the "
+        "same file and summary wording when a "
         "finding recurs, so the ledger recognizes it. The MUST_FIX and "
         "SHOULD_FIX counts of the first loop round you record are "
         "review.must_fix_initial and review.should_fix in the sentinel.\n"

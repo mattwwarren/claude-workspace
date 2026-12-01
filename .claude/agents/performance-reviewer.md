@@ -290,6 +290,7 @@ async def get_user_data(user_ids):
 - Missing indexes on frequently queried columns
 
 ### Major (Should Fix):
+Each is SHOULD_FIX only with a measurement or a concrete trigger that produces wrong behavior; unmeasured performance is NIT.
 - Inefficient ORM usage
 - Missing caching on expensive operations
 - Sequential API calls that could be parallel

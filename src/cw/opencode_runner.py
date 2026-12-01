@@ -46,6 +46,7 @@ from cw.executor_diagnostics import (
 )
 from cw.executor_launch import _launch_logged_subprocess
 from cw.models.bindings import Bindings, Harness
+from cw.models.review_severity_bar import REVIEW_SEVERITY_BAR
 from cw.opencode_clean_review import (
     CLEAN_REVIEW_SENTINEL_TEMPLATE,
     REVIEW_CONFIG_INSTRUCTION,
@@ -609,6 +610,7 @@ def _review_prompt(ticket_id: str, session_id: str | None = None) -> str:
         "gates (read CLAUDE.md for the list). Classify each finding MUST_FIX "
         "or SHOULD_FIX and record the initial counts BEFORE fixing anything "
         "— those exact numbers go in the sentinel.\n"
+        f"{REVIEW_SEVERITY_BAR}\n"
         "4. Fix every MUST_FIX (at most 2 fix cycles), re-running tests and "
         "gates after each cycle; commit and push fixes with `git push origin "
         "HEAD:refs/heads/<branch-name>`. MUST_FIX findings still unresolved "

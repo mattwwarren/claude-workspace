@@ -88,6 +88,24 @@ def test_new_defer_is_written_to_the_artifact_and_never_filed(
     assert calls == []
 
 
+def test_rejected_should_fix_leaves_no_artifact_and_files_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #3996: a finding below the severity bar is rejected, so it is not debt.
+    artifact = _in_session(tmp_path, monkeypatch)
+    calls = stub_run_debt_filing(monkeypatch, target=_TARGET)
+    findings = [
+        round_finding(
+            "SHOULD_FIX", "No scenario", outcome="reject", rationale="below the bar"
+        )
+    ]
+
+    file_round_deferrals(fresh_ledger(), _payload(), findings, now=_NOW)
+
+    assert not artifact.exists()
+    assert calls == []
+
+
 def test_settled_defer_is_not_rewritten(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

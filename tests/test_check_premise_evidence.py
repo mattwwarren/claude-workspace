@@ -181,7 +181,7 @@ def _scan_one(
 
 def test_script_version_marker_is_line_two() -> None:
     lines = _SCRIPT.read_text().splitlines()
-    assert lines[1] == "# cw-script-version: 1"
+    assert lines[1] == "# cw-script-version: 2"
 
 
 def test_script_has_no_cw_import() -> None:
@@ -419,12 +419,55 @@ def test_scan_reason_tool_call_missing(value: str | None) -> None:
 
 @pytest.mark.parametrize(
     "value",
-    ["curl https://example.test", "Bash:", "Bash:   ", "bad name: x", "1Bash: x"],
+    [
+        "curl https://example.test",
+        "Bash:",
+        "Bash:   ",
+        "bad name: x",
+        "1Bash: x",
+        # Backtick tolerance (#3994): only one outer pair is removed.
+        "`curl https://example.test`",
+        "`Bash:`",
+        "`<ToolName>: <input>`",
+        "``Bash: ls``",
+        "`Bash: ls",
+        "`Bash`: ls",
+        "``",
+        "`",
+    ],
 )
 def test_scan_reason_tool_call_malformed(value: str) -> None:
     item = _scan_one({"Tool-call": value})
     assert item["verdict"] == "UNBOUND"
     assert item["reasons"] == ["tool-call-malformed"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "`Bash: git --version`",
+        "`mcp__srv__tool: {}`",
+        "`Bash: echo `date``",
+    ],
+)
+def test_scan_backticked_tool_call_binds(value: str) -> None:
+    assert _scan_one({"Tool-call": value})["verdict"] == "BOUND"
+
+
+def test_scan_spec_tool_call_example_binds_as_rendered() -> None:
+    spec = (
+        _REPO_ROOT / ".claude" / "agents" / "product-manager-reviewer.md"
+    ).read_text()
+    rendered = "`Bash: curl -s https://example.test/api`"
+    assert rendered in spec
+    assert _scan_one({"Tool-call": rendered})["verdict"] == "BOUND"
+
+
+def test_draft_backticked_tool_call() -> None:
+    fresh = _one(_draft_eval(_draft(_new_entry(tool_call="`Bash: tool --help`"))))
+    assert fresh["verdict"] == "FRESH"
+    malformed = _one(_draft_eval(_draft(_new_entry(tool_call="`no colon`"))))
+    assert malformed["reasons"] == ["tool-call-malformed"]
 
 
 @pytest.mark.parametrize(
