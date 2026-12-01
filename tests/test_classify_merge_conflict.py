@@ -375,6 +375,13 @@ def test_multi_file_all_safe_resolves_all(
     verdict = json.loads(out)
     assert sorted(verdict["resolved_files"]) == ["CHANGELOG.md", "src/pkg/mod.py"]
     assert verdict["categories"] == {"doc_append": 1, "import_union": 1}
+    assert (repo / "CHANGELOG.md").read_text(encoding="utf-8") == (
+        "# Changelog\n\n## Added\n- ours\n## Fixed\n- theirs\n"
+    )
+    assert (repo / "src/pkg/mod.py").read_text(encoding="utf-8") == (
+        "from __future__ import annotations\n\nimport json\nimport sys\nimport os\n\n\n"
+        "def main() -> None:\n    return None\n"
+    )
 
 
 def test_lines_removed_elsewhere_in_the_file_do_not_refuse_the_block(
