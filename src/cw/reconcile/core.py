@@ -473,10 +473,12 @@ def _reconcile_locked(
     # --json` returns sessionId as a full UUID; normalize_roster keys it by
     # the 8-char short id cw stores as surface_ref.
     unavailable: RosterUnavailableError | None = None
+    agents: list[dict[str, object]] = []
     try:
-        native_live, surface_to_full = normalize_roster(lookup_roster(roster_snapshot))
+        agents = lookup_roster(roster_snapshot)
+        native_live, surface_to_full = normalize_roster(agents)
     except RosterUnavailableError as exc:
-        native_live, surface_to_full = set(), {}
+        agents, native_live, surface_to_full = [], set(), {}
         unavailable = exc
     # The roster-independent sweeps (foreign-result, local harvest, main
     # drift, leaked workers) run BEFORE the outage guard below.
@@ -513,6 +515,7 @@ def _reconcile_locked(
     mid_turn_usage_limit_reverted = _run_post_guard_sweeps(
         state,
         now=now,
+        agents=agents,
         native_live=native_live,
         surface_to_full=surface_to_full,
         config=orchestrator_config,

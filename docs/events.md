@@ -1038,6 +1038,16 @@ without task revert).
 
 ### `session.needs_attention`
 
+**Permission-wait page (#3957).** `cw.reconcile.permission_wait` emits it when a
+live DAEMON worker's roster entry reads `status: waiting` with `waitingFor:
+permission prompt`. `paused_status` is `permission_prompt_blocked`; the
+`correlation_id` is the ticket, or the session id when there is none. Extra
+keys: `renotify_marker` (`<tick time>|<session id>`, so sessions sharing a ticket
+or lane each page) and, when a queue row joins the session, `stage`. `breadcrumbs` carries the redacted request (`needs` from the job
+state, or `unreported request`), a statement that nothing was approved, and
+the `claude attach` and `cw spawn close` commands. It pages once per distinct
+request and is signal-only: it never approves, stops, parks or times out.
+
 **Emitter:** `revert_timed_out_tasks`, `revert_completed_silent_tasks`, the
 liveness sweep's distress check (`record_session_liveness_changes`), and the
 Stop hook's abandoned-exit park (`_route_stopped_without_sentinel`, invoked

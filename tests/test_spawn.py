@@ -608,6 +608,7 @@ class TestSpawnCreateImplWorkerEffort:
             "claude-opus-5-5",
             WORKER_EFFORT_FLAG,
             "medium",
+            "--disallowed-tools=EnterWorktree",
         ]
 
     def test_opus_55_pin_with_inherit_emits_no_effort_flag(
@@ -627,6 +628,7 @@ class TestSpawnCreateImplWorkerEffort:
         assert self._spawn(client, make_git_repo, "wt-effort-inherit") == [
             "--model",
             "claude-opus-5-5",
+            "--disallowed-tools=EnterWorktree",
         ]
 
     def test_explicit_high_on_sonnet_forwards(
@@ -649,6 +651,7 @@ class TestSpawnCreateImplWorkerEffort:
             "claude-sonnet-5-5",
             WORKER_EFFORT_FLAG,
             "high",
+            "--disallowed-tools=EnterWorktree",
         ]
 
     def test_unpinned_unset_effort_emits_no_args(
@@ -658,7 +661,9 @@ class TestSpawnCreateImplWorkerEffort:
         make_git_repo: Callable[[str], Path],
     ) -> None:
         client = ClientConfig(name="acme", workspace_path=tmp_path)
-        assert self._spawn(client, make_git_repo, "wt-effort-unpinned") is None
+        assert self._spawn(client, make_git_repo, "wt-effort-unpinned") == [
+            "--disallowed-tools=EnterWorktree"
+        ]
 
     def test_effort_orders_after_model_before_disallow_and_caller_extras(
         self,
@@ -727,6 +732,7 @@ class TestSpawnCreateImplWorkerModel:
         assert daemon.spawn_extra_args[0] == [
             "--model",
             "claude-sonnet-4-6-20251015",
+            "--disallowed-tools=EnterWorktree",
         ]
 
     def test_spawn_create_impl_no_worker_model_omits_model_flag(
@@ -750,7 +756,7 @@ class TestSpawnCreateImplWorkerModel:
             native_daemon=daemon,
         )
 
-        assert daemon.spawn_extra_args[0] is None
+        assert daemon.spawn_extra_args[0] == ["--disallowed-tools=EnterWorktree"]
 
     def test_spawn_create_impl_worker_model_haiku_passes_through_opaque(
         self,
@@ -783,6 +789,7 @@ class TestSpawnCreateImplWorkerModel:
         assert daemon.spawn_extra_args[0] == [
             "--model",
             "claude-haiku-4-5-20251001",
+            "--disallowed-tools=EnterWorktree",
         ]
 
 
@@ -811,7 +818,11 @@ class TestSpawnCreateImplExtraArgsPermissionMode:
             extra_args=["--resume", "abc12345"],
         )
 
-        assert daemon.spawn_extra_args[0] == ["--resume", "abc12345"]
+        assert daemon.spawn_extra_args[0] == [
+            "--disallowed-tools=EnterWorktree",
+            "--resume",
+            "abc12345",
+        ]
 
     def test_spawn_create_impl_merges_worker_model_and_extra_args(
         self,
@@ -845,6 +856,7 @@ class TestSpawnCreateImplExtraArgsPermissionMode:
         assert daemon.spawn_extra_args[0] == [
             "--model",
             "claude-sonnet-4-6-20251015",
+            "--disallowed-tools=EnterWorktree",
             "--resume",
             "abc12345",
         ]
@@ -5943,7 +5955,7 @@ class TestDisallowedMcpTools:
         tmp_path: Path,
         make_git_repo: Callable[[str], Path],
     ) -> None:
-        """No orchestrator config written → defaults to [] → no disallow flag."""
+        """No operator patterns → only cw's EnterWorktree deny token (#3957)."""
         from cw.spawn import spawn_create_impl
 
         client = _make_client(tmp_path)
@@ -5958,7 +5970,7 @@ class TestDisallowedMcpTools:
             native_daemon=daemon,
         )
 
-        assert daemon.spawn_extra_args[0] is None
+        assert daemon.spawn_extra_args[0] == ["--disallowed-tools=EnterWorktree"]
 
     def test_single_pattern_injects_single_token(
         self,
@@ -5983,7 +5995,7 @@ class TestDisallowedMcpTools:
         )
 
         assert daemon.spawn_extra_args[0] == [
-            "--disallowed-tools=mcp__plugin_linear_linear__*"
+            "--disallowed-tools=EnterWorktree,mcp__plugin_linear_linear__*"
         ]
 
     def test_multiple_patterns_comma_joined_single_token(
@@ -6009,7 +6021,7 @@ class TestDisallowedMcpTools:
         )
 
         assert daemon.spawn_extra_args[0] == [
-            "--disallowed-tools=mcp__plugin_linear_linear__*,mcp__foo__*"
+            "--disallowed-tools=EnterWorktree,mcp__plugin_linear_linear__*,mcp__foo__*"
         ]
         # #733 guard: always one token, never split across multiple flags.
         assert len(daemon.spawn_extra_args[0]) == 1
@@ -6045,7 +6057,7 @@ class TestDisallowedMcpTools:
         assert daemon.spawn_extra_args[0] == [
             "--model",
             "claude-sonnet-4-6-20251015",
-            "--disallowed-tools=mcp__plugin_linear_linear__*",
+            "--disallowed-tools=EnterWorktree,mcp__plugin_linear_linear__*",
         ]
 
     def test_extra_args_appended_after_disallow(
@@ -6072,10 +6084,78 @@ class TestDisallowedMcpTools:
         )
 
         assert daemon.spawn_extra_args[0] == [
-            "--disallowed-tools=mcp__plugin_linear_linear__*",
+            "--disallowed-tools=EnterWorktree,mcp__plugin_linear_linear__*",
             "--resume",
             "abc12345",
         ]
+
+
+class TestWorkerDisallowedToolsArg:
+    """``worker_disallowed_tools_arg``: cw's EnterWorktree deny (#3957)."""
+
+    def test_no_config_denies_enter_worktree_only(self, tmp_config_dir: Path) -> None:
+        from cw.spawn import worker_disallowed_tools_arg
+
+        assert worker_disallowed_tools_arg(orchestrator=False) == [
+            "--disallowed-tools=EnterWorktree"
+        ]
+
+    def test_configured_patterns_join_the_same_token(
+        self, tmp_config_dir: Path
+    ) -> None:
+        from cw.spawn import worker_disallowed_tools_arg
+
+        _write_orchestrator_disallow(["mcp__foo__*"])
+        assert worker_disallowed_tools_arg(orchestrator=False) == [
+            "--disallowed-tools=EnterWorktree,mcp__foo__*"
+        ]
+
+    def test_orchestrator_gets_no_enter_worktree_deny(
+        self, tmp_config_dir: Path
+    ) -> None:
+        from cw.spawn import worker_disallowed_tools_arg
+
+        assert worker_disallowed_tools_arg(orchestrator=True) == []
+
+    def test_orchestrator_keeps_operator_patterns(self, tmp_config_dir: Path) -> None:
+        from cw.spawn import worker_disallowed_tools_arg
+
+        _write_orchestrator_disallow(["mcp__foo__*"])
+        assert worker_disallowed_tools_arg(orchestrator=True) == [
+            "--disallowed-tools=mcp__foo__*"
+        ]
+
+
+class TestSpawnCreateImplMainCheckoutEnterWorktreeDeny:
+    """The deny is an argv token only, never a key in the checkout (#3957)."""
+
+    def test_token_passed_and_no_permissions_key_written(
+        self,
+        tmp_config_dir: Path,
+        make_git_repo: Callable[[str], Path],
+    ) -> None:
+        from cw.spawn import spawn_create_impl
+
+        workspace = make_git_repo("main-checkout")
+        client = ClientConfig(name="main-checkout", workspace_path=workspace)
+        daemon = FakeNativeDaemonClient()
+
+        spawn_create_impl(
+            client=client,
+            worktree=client.workspace_path,
+            prompt="Do the thing.",
+            label=None,
+            native_daemon=daemon,
+        )
+
+        [session] = load_state().sessions
+        assert session.origin == SessionOrigin.DAEMON
+        extra_args = daemon.spawn_extra_args[0]
+        assert extra_args is not None
+        assert "--disallowed-tools=EnterWorktree" in extra_args
+        settings_path = workspace / ".claude" / "settings.local.json"
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        assert "permissions" not in settings
 
 
 # ---------------------------------------------------------------------------
@@ -6144,6 +6224,47 @@ class TestSpawnArgvPromptPositional:
         assert full_argv[-1] == prompt
         # Extra sanity: the prompt reached spawn_bg unmodified.
         assert received_prompt == prompt
+
+    def test_cw_disallow_token_alone_leaves_prompt_trailing(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        make_git_repo: Callable[[str], Path],
+    ) -> None:
+        """With only cw's own deny, the prompt is still the final argv token.
+
+        No operator disallow config and no ``worker_model``, so cw's
+        ``EnterWorktree`` token (#3957) sits directly before the prompt, where
+        a two-token form would consume it (#733).
+        """
+        from cw.native_daemon import _DEFAULT_PERMISSION_MODE, _build_spawn_argv
+        from cw.spawn import spawn_create_impl
+
+        workspace = tmp_path / "workspace" / "gh-argv-own-deny"
+        workspace.mkdir(parents=True)
+        client = ClientConfig(name="gh-argv-own-deny", workspace_path=workspace)
+        prompt = "/auto-dev 3957 --headless"
+        daemon = FakeNativeDaemonClient()
+        worktree = make_git_repo("wt-argv-own-deny")
+
+        spawn_create_impl(
+            client=client,
+            worktree=worktree,
+            prompt=prompt,
+            label="auto-dev-3957",
+            native_daemon=daemon,
+        )
+
+        _, received_prompt = daemon.spawn_calls[0]
+        extra_args = daemon.spawn_extra_args[0]
+        assert extra_args == ["--disallowed-tools=EnterWorktree"]
+        full_argv = _build_spawn_argv(
+            mode=_DEFAULT_PERMISSION_MODE,
+            extra_args=extra_args,
+            prompt=received_prompt,
+        )
+
+        assert full_argv[-1] == prompt
 
 
 # ---------------------------------------------------------------------------
@@ -7354,6 +7475,51 @@ def test_spawn_create_impl_orchestrator_flag_stamps_is_orchestrator(
     assert sess is not None
     assert sess.is_orchestrator is True
     assert sess.purpose is SessionPurpose.IMPL
+
+
+def test_spawn_create_impl_orchestrator_gets_no_enter_worktree_deny(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    make_git_repo: Callable[[str], Path],
+) -> None:
+    """#3957: the call site passes the orchestrator flag to the deny helper."""
+    from cw.spawn import spawn_create_impl
+
+    daemon = FakeNativeDaemonClient()
+
+    spawn_create_impl(
+        client=_make_client(tmp_path),
+        worktree=make_git_repo("worktree-orchestrator-deny"),
+        prompt="You are the orchestrator session.",
+        label="orchestrator",
+        native_daemon=daemon,
+        orchestrator=True,
+    )
+
+    extra = daemon.spawn_extra_args[0] or []
+    assert not any("EnterWorktree" in arg for arg in extra)
+
+
+def test_spawn_create_impl_fix_purpose_carries_enter_worktree_deny(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    make_git_repo: Callable[[str], Path],
+) -> None:
+    """#3957: the fix session that hit the prompt gets the deny."""
+    from cw.spawn import spawn_create_impl
+
+    daemon = FakeNativeDaemonClient()
+
+    spawn_create_impl(
+        client=_make_client(tmp_path),
+        worktree=make_git_repo("worktree-fix-deny"),
+        prompt="fix the MUST_FIX items",
+        label="fix-GEN-1",
+        native_daemon=daemon,
+        purpose=SessionPurpose.FIX,
+    )
+
+    assert daemon.spawn_extra_args[0] == ["--disallowed-tools=EnterWorktree"]
 
 
 def test_spawn_create_impl_default_leaves_is_orchestrator_false(

@@ -101,6 +101,27 @@ def build_disallowed_tools_arg(patterns: list[str]) -> list[str]:
     return [f"--disallowed-tools={','.join(patterns)}"]
 
 
+# Claude Code's worktree-entry tool. A cw worker is already isolated in its own
+# dispatch worktree, but a background session's system prompt tells it to call
+# this tool before editing; the call then blocks on a permission prompt nobody
+# answers. Denying it makes the call fail fast (#3957).
+_ENTER_WORKTREE_TOOL_NAME = "EnterWorktree"
+
+
+def worker_disallowed_tools_arg(*, orchestrator: bool) -> list[str]:
+    """Return the one ``--disallowed-tools`` token for a DAEMON worker spawn.
+
+    cw's own ``EnterWorktree`` deny rides the same ``=``-joined token as the
+    operator's ``OrchestratorConfig.disallowed_mcp_tools`` (#733 shape). Registered
+    orchestrators get only the operator's patterns. USER-origin sessions never
+    reach this helper.
+    """
+    own = [] if orchestrator else [_ENTER_WORKTREE_TOOL_NAME]
+    return build_disallowed_tools_arg(
+        [*own, *load_orchestrator_config().disallowed_mcp_tools]
+    )
+
+
 # Max chars kept for blocker.details in prior_attempts_summary entries — long
 # details (tracebacks, test output) would bloat the context injected into the
 # next retry's prompt. 500 chars captures the failure type without dragging in
@@ -911,9 +932,7 @@ def spawn_create_impl(
     final_extra.extend(
         resolve_worker_effort_args(client.worker_model, client.worker_effort)
     )
-    final_extra.extend(
-        build_disallowed_tools_arg(load_orchestrator_config().disallowed_mcp_tools)
-    )
+    final_extra.extend(worker_disallowed_tools_arg(orchestrator=orchestrator))
     if extra_args:
         final_extra.extend(extra_args)
 

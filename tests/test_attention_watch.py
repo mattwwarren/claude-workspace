@@ -50,6 +50,7 @@ from cw.reconcile._shared import (
     SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,
 )
 from cw.reconcile.dirty_checks import WORKTREE_PROBE_UNAVAILABLE_STATUS
+from cw.reconcile.permission_wait import PERMISSION_PROMPT_BLOCKED_REASON
 from cw.stuck_pending import PendingBlock
 from tests._ticket_view_helpers import (
     ACME,
@@ -646,6 +647,37 @@ class TestRenderEvent:
             OrchestratorEventType.SESSION_PHANTOM_REVERTED, client=ACME, ticket_id="T-5"
         )
         assert "| #T-5 |  |" in render_event(event, None)
+
+
+class TestPermissionPromptPage:
+    """#3957: the permission-wait page keeps its reason and pages per episode."""
+
+    def test_status_is_breadcrumb_eligible(self) -> None:
+        assert PERMISSION_PROMPT_BLOCKED_REASON in BREADCRUMB_PAUSED_STATUSES
+
+    def test_rendered_line_carries_the_request_as_reason(self) -> None:
+        line = render_event(
+            _page(
+                paused_status=PERMISSION_PROMPT_BLOCKED_REASON,
+                breadcrumbs="Permission request: approve Entering worktree.",
+            ),
+            None,
+        )
+        assert "reason=" in line
+        assert "approve Entering worktree" in line
+
+    def test_latch_admits_a_later_episode(self) -> None:
+        latch = Latch()
+        first, later = (
+            _page(
+                paused_status=PERMISSION_PROMPT_BLOCKED_REASON,
+                renotify_marker=marker,
+            )
+            for marker in ("2026-11-30T12:00:00+00:00", "2026-11-30T12:05:00+00:00")
+        )
+        assert latch.admit(first)
+        assert not latch.admit(first)
+        assert latch.admit(later)
 
 
 class TestFirstNextCommand:

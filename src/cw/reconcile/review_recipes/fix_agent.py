@@ -136,6 +136,26 @@ def _resolve_fix_remote_ref(
     return None
 
 
+_FIX_WORKTREE_PREAMBLE = (
+    "You are already isolated: cw started this session inside its own git "
+    "worktree, `{worktree}`. The background-session instruction to call "
+    "`EnterWorktree` before editing does not apply here, even though this path "
+    "is not under `.claude/worktrees/`. Edit, commit and push in this directory. "
+    "`EnterWorktree` is denied for cw workers; do not call it or create another "
+    "worktree."
+)
+
+
+def _fix_worktree_preamble(worktree: Path) -> str:
+    """Tell a fix session it already sits in its own worktree (#3957).
+
+    Answers the background-session system instruction directly, because the
+    instruction's own exemption (``.claude/worktrees/``) does not cover cw's
+    ``~/.cw/wt/`` worktrees.
+    """
+    return _FIX_WORKTREE_PREAMBLE.format(worktree=worktree)
+
+
 def dispatch_fix_agent(
     *,
     client: ClientConfig,
@@ -341,6 +361,8 @@ def dispatch_fix_agent(
     present = [note for note in notes if note is not None]
     if present:
         effective_prompt = f"_Friction note: {' '.join(present)}_\n\n{effective_prompt}"
+    # Outermost, so the prompt still ends with the Health Check block (#3957).
+    effective_prompt = f"{_fix_worktree_preamble(worktree)}\n\n{effective_prompt}"
 
     # Function-local import breaks the cw.spawn <-> cw.reconcile cycle
     # (address_review.py does the identical thing for the same reason).

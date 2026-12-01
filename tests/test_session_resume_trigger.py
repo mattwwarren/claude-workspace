@@ -584,7 +584,11 @@ class TestNativeDaemonResumeTriggerAdapter:
         assert result.delivered is True
         extra_args = mock_native_daemon.spawn_extra_args[0]
         assert extra_args is not None
-        assert extra_args[-2:] == [WORKER_EFFORT_FLAG, "medium"]
+        assert extra_args[-3:] == [
+            WORKER_EFFORT_FLAG,
+            "medium",
+            "--disallowed-tools=EnterWorktree",
+        ]
         assert extra_args[extra_args.index("--model") + 1] == "claude-opus-5-5"
 
     def test_spawn_cwd_is_the_resolved_resume_cwd(

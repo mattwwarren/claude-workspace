@@ -155,6 +155,7 @@ _SEAMS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("sweep_leaked_daemon_workers", _LOCKED_SWEEPS, ("_run_pre_guard_sweeps",)),
     ("_detect_idle_candidates", _LOCKED_SWEEPS, ("_run_post_guard_sweeps",)),
     ("record_session_liveness_changes", _LOCKED_SWEEPS, ("_run_post_guard_sweeps",)),
+    ("sweep_permission_waiting_sessions", _LOCKED_SWEEPS, ("_run_post_guard_sweeps",)),
     ("run_shipped_release", _LOCKED_SWEEPS, ("_run_post_guard_sweeps",)),
     ("sweep_routed_result_sessions", _LOCKED_SWEEPS, ("_run_post_guard_sweeps",)),
     (

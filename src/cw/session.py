@@ -14,7 +14,6 @@ if TYPE_CHECKING:
 from cw.bindings_block import bindings_block_for
 from cw.config import (
     get_client,
-    load_orchestrator_config,
     load_state,
     mutate_state,
     save_state,
@@ -46,7 +45,7 @@ from cw.spawn import (
     _ROSTER_POLL_TIMEOUT_SECS,
     _verify_roster_registration,
     _write_hook_context,
-    build_disallowed_tools_arg,
+    worker_disallowed_tools_arg,
 )
 from cw.worker_effort import resolve_worker_effort_args
 from cw.worktree import (
@@ -420,8 +419,9 @@ def _resume_spawn_args(
     (USER-origin inherits the operator's interactive defaults): forward
     ``--model`` from ``client.worker_model`` (#248), forward ``--effort``
     from ``client.worker_effort`` (#2350), forward any
-    ``OrchestratorConfig.disallowed_mcp_tools`` restriction (replaces the
-    former tracker-gated Linear block, #726), and fall back to
+    ``worker_disallowed_tools_arg`` deny (cw's ``EnterWorktree`` deny, #3957,
+    plus the operator's ``OrchestratorConfig.disallowed_mcp_tools``; registered
+    orchestrators get only the operator's patterns), and fall back to
     ``bypassPermissions`` when the pinned model lacks ``--permission-mode
     auto`` (#1111).
     """
@@ -440,7 +440,7 @@ def _resume_spawn_args(
     ]
     extra_args = [
         *extra_args,
-        *build_disallowed_tools_arg(load_orchestrator_config().disallowed_mcp_tools),
+        *worker_disallowed_tools_arg(orchestrator=session.is_orchestrator),
     ]
 
     permission_mode = resolve_permission_mode(client.worker_model)
