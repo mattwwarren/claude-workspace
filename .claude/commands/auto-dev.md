@@ -337,6 +337,14 @@ Bash call. Both are covered by rule 3 below.
    `git stash apply <sha>` (never `pop`), then re-find the entry by tag and
    drop it. `cw guard-git-stash` refuses the unsafe forms in a Claude-hosted
    headless worker's Bash call (#1418).
+5. Never wait in a `while` or `until` loop on `pgrep` or `pidof`. Both match
+   every process on the host, so another worktree's identical test run keeps
+   the loop alive, and `pgrep -f` also matches the loop's own shell, whose
+   command line contains the pattern. Run the command in the foreground with
+   `timeout <N>` (rules 1 and 3). If you must wait on something you started,
+   wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside
+   a loop is fine. `cw guard-busy-wait` refuses these loops in a Claude-hosted
+   worker's Bash call (#3029).
 
 `auto-dev-review.md`'s Step 3a dispatch-shape section carries a sibling
 instance of this rule's principle for reviewer dispatch: a teammate/agent-team
