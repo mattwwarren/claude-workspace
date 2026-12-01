@@ -49,7 +49,8 @@ _TAIL: Final = 300
 
 
 def _tail(text: str) -> str:
-    return redact_and_cap(text.strip()[:_TAIL])
+    # Cap after redaction: a head cut first can split a token so it no longer matches.
+    return redact_and_cap(text.strip(), max_total_chars=_TAIL)
 
 
 @dataclass(frozen=True)
