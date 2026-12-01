@@ -999,6 +999,25 @@ def test_doc_category_gated_by_path_not_content_shape(
     )
 
 
+def test_changelog_named_source_module_refused_not_doc_appended(
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4057: two competing insertions into a changelog*.py module with an
+    empty merge-base span must refuse as unsafe, not concatenate as doc_append."""
+    target = "src/cw/reconcile/review_recipes/changelog_repair.py"
+    repo = _merge(
+        make_git_repo,
+        "changelog-source",
+        {target: ("X = 0\n", "X = 0\nOURS = 1\n", "X = 0\nTHEIRS = 2\n")},
+    )
+    assert _blocks(repo, target) == [(["OURS = 1"], ["THEIRS = 2"])]
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, [target]),
+        [repo / target],
+        [(1, _UNSAFE_SHAPE, _NO_DETAIL)],
+    )
+
+
 def test_atomicity_one_unsafe_file_blocks_all_writes(
     make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1254,6 +1273,38 @@ def test_is_doc_path_allowlist() -> None:
     assert not _mod.is_doc_path("src/cw/cli.py")
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/cw/reconcile/review_recipes/changelog_repair.py",
+        "src/cw/changelog_sync.py",
+        ".github/workflows/changelog-gate.yml",
+        "CHANGELOG.py",
+        "CHANGELOG.md.orig",
+    ],
+)
+def test_is_doc_path_rejects_changelog_named_source(path: str) -> None:
+    """#4057: a changelog* name qualifies only with a doc suffix."""
+    assert not _mod.is_doc_path(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "CHANGELOG.md",
+        "CHANGELOG",
+        "changelog.rst",
+        "ChangeLog.TXT",
+        "CHANGELOG-notes.md",
+        "CHANGELOG-2025.md",
+        "pkg/sub/CHANGELOG.md",
+        "docs/changelog_helper.py",
+    ],
+)
+def test_is_doc_path_accepts_changelog_documentation(path: str) -> None:
+    assert _mod.is_doc_path(path)
+
+
 def test_is_doc_path_excludes_non_docs_markdown() -> None:
     """A bare .md suffix outside docs/ is NOT doc-safe -- this repo's own
     orchestration prose lives exactly there, and the binding operator
@@ -1418,7 +1469,7 @@ def test_cli_human_summary_on_refusal(
 def test_classify_merge_conflict_declares_cw_script_version_header() -> None:
     """Line 2 (index 1) carries the marker the #2141 resolvers grep for."""
     lines = _SCRIPT.read_text(encoding="utf-8").splitlines()
-    assert lines[1] == "# cw-script-version: 2"
+    assert lines[1] == "# cw-script-version: 3"
 
 
 def test_a_block_matching_no_single_diff3_hunk_is_unverifiable(

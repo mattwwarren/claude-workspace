@@ -32,7 +32,6 @@ from cw.auto_dev_result.schema import FINALIZE_REGRESS_BLOCKER_REASONS
 from tests._shared.guard_fences import (
     GUARD_FENCE_INVOKED,
     GUARD_MARKER_BAD_CASES,
-    GUARD_MARKER_CURRENT,
     _placement,
     guard_candidate_path,
     run_guard_fence,
@@ -43,10 +42,10 @@ _SECTION_HEADING = "Semantic auto-resolve attempt (operator direction, #1850)"
 _TEMPLATE_HEADING = "**Sentinel template — `merge_conflict_post_push` blocker:**"
 
 _SCRIPT = "classify_merge_conflict.py"
-# The classifier's own minimum (#3930): the stub must carry it to reach the invoke.
-_CLASSIFIER_MARKER_CURRENT = "# cw-script-version: 2\n"
-# The previous minimum: a v1 stub is stale for the classifier and must hard-stop.
-_CLASSIFIER_MARKER_PREVIOUS = GUARD_MARKER_CURRENT
+# The classifier's own minimum (#4057): the stub must carry it to reach the invoke.
+_CLASSIFIER_MARKER_CURRENT = "# cw-script-version: 3\n"
+# The previous minimum: a v2 stub is stale for the classifier and must hard-stop.
+_CLASSIFIER_MARKER_PREVIOUS = "# cw-script-version: 2\n"
 
 # Sentinel standing in for the real resolver invocation, so the executable
 # fence test can observe *whether* the fence reached it without running it.

@@ -287,7 +287,7 @@ def test_a_stale_classifier_marker_is_agent_block(repo: Repo) -> None:
     script = install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
     script.write_text(
         script.read_text(encoding="utf-8").replace(
-            "# cw-script-version: 2", "# cw-script-version: 0"
+            "# cw-script-version: 3", "# cw-script-version: 0"
         ),
         encoding="utf-8",
     )
@@ -298,7 +298,7 @@ def test_a_stale_classifier_marker_is_agent_block(repo: Repo) -> None:
     assert outcome.block.reason == AGENT_BLOCK
     assert outcome.block.details == (
         f"Step 4c.5: HEADLESS BLOCK — classify_merge_conflict.py at {script} — "
-        "missing/stale cw-script-version marker (need >= 2)"
+        "missing/stale cw-script-version marker (need >= 3)"
     )
     _assert_untouched(repo, pre, tip)
 

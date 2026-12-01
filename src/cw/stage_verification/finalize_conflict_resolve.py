@@ -70,7 +70,7 @@ __all__ = [
 ]
 
 CLASSIFIER_SCRIPT_NAME: Final = "classify_merge_conflict.py"
-MIN_CLASSIFIER_VERSION: Final = 2
+MIN_CLASSIFIER_VERSION: Final = 3
 CLASSIFIER_ABSENT_FRICTION: Final = "classify_merge_conflict: script absent, skipped"
 #: The re-check read MERGEABLE after a classifier-resolved merge.
 SEMANTIC_RESOLVED: Final = "semantic_merge_conflict_auto_resolved"
