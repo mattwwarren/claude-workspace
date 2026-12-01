@@ -15,6 +15,7 @@ from cw.stage_verification.posted_text import (
     describe_added_line,
     redact_and_cap,
     redact_and_cap_bytes,
+    redacted_tail,
     withhold_secret_lines,
 )
 
@@ -118,6 +119,22 @@ class TestDescribeAddedLine:
         out = withhold_secret_lines("ok line\npassword=hunter2\nfine")
 
         assert out == f"ok line\n{WITHHELD}\nfine"
+
+
+class TestRedactedTail:
+    """Redaction must not eat the marker that gets a line withheld (#3935)."""
+
+    @pytest.mark.parametrize(
+        "line",
+        ['token: str = "synthetic-pw"', 'token = "synthetic one two"'],
+    )
+    def test_secret_assignment_is_withheld_whole(self, line: str) -> None:
+        assert redacted_tail(line) == WITHHELD
+
+    def test_bare_marker_does_not_expose_the_next_assignment(self) -> None:
+        out = redacted_tail("token:\npassword = synthetic-pw")
+
+        assert "synthetic-pw" not in out
 
 
 class TestRedactAndCapIsTheOnlyPostedPath:
