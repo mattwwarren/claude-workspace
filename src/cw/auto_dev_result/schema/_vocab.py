@@ -283,7 +283,9 @@ REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON: Literal[
 # merely unreachable). Finalize's create-path gate-timeout classifier (#3380)
 # also emits it, at `stage4b_pr_create` with no `pr_info`, when `/prep-pr`
 # Step 7 returns its nested headless `gate_timeout` marker on a clean worktree;
-# a dirty worktree still collapses that marker to `agent_block`.
+# a dirty worktree still collapses that marker to `agent_block`. Finalize Step
+# 4c.1b (#4064) emits the same create-path form when its own pre-spawn gate run
+# is cut off.
 GATE_TIMEOUT_BLOCKER_REASON: Literal["gate_timeout"] = "gate_timeout"
 # blocker.reason headless finalize emits when the base branch's
 # `quality_gates.ci_evidence` maps a gate to CI checks that have not all

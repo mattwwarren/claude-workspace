@@ -573,9 +573,39 @@ fi
 `true`. `isolation: "worktree"` is reserved for a human hand-running `/auto-dev-finalize`
 from a normal checkout.
 
+<!-- el: finalize.pre-spawn-gate-run -->
+#### Step 4c.1b — run the quality gates here before spawning (headless only) (#4064)
+
+**When.** Headless (`--headless` in "$ARGUMENTS") and `IN_DISPATCH_WORKTREE=true`. Otherwise go to Step 4c.2: an isolated child has its own worktree, so a pass recorded here would not carry over. Why: *Subagent ceiling* in `auto-dev.md` Worker Execution Discipline. A foreground call in the child is cut at 180s, so this session runs and records the gates, and `/prep-pr` Step 7 then skips the ones that passed.
+
+Run every command from the session worktree root. Shell state does not persist between Bash calls (Step 4c.6), so resolve `PREP_PR_STATE` and `$BASE` again in each call, and settle `HEAD` before anything else.
+
+1. **Settle `HEAD` first.** A pass holds only at the same commit on a clean tree.
+   - Commit pending work the way `/prep-pr` Step 0 does headless (AUTO-COMMIT).
+   - Run the git-refresh fence from "Agent prompt must include" in Step 4c.2, and after a merge the push block there. Cite them; do not copy them (`test_auto_dev_finalize_early_push` matches the recipe there).
+   - Their BLOCK rules apply to this session. A failed push or a verify mismatch means do not spawn: an Unavailability-classifier signature gives `push_auth_failed`, else `agent_block`; `stage_reached` and `blocker.stage` are `stage4b_pr_create`; name the site `Step 4c.1b push` in `blocker.details` (for example `Step 4c.1b push: Permission denied (publickey)`). The signature table and sentinel template are in the appendix, "Unavailability classifier: signature table, sentinel, and push sites".
+   - A conflicting merge from the git-refresh fence follows that fence's own BLOCK rule: do not spawn; `agent_block` at `stage4b_pr_create` with `details: "Step 4c.1b: HEADLESS BLOCK — merge conflict: <files>"`.
+2. **Detect the gates.** Use the resolver fence and `detect-gates` from the shared quality-gate runner contract (Step 4c.5 item 5).
+   - Script absent or stale, or `detect-gates` fails: EXIT `blocked`, `agent_block`, `details: "Step 4c.1b: HEADLESS BLOCK — prep_pr_state.py <cause>"`.
+   - Zero gates: go to Step 4c.2.
+3. **Defer what CI carries.** Run `"$PREP_PR_STATE" ci-deferral --base <base>`. Skip the gates in `deferred`; `/prep-pr` Step 7 owns the CI-evidence hold, so set none here. Non-zero exit, non-JSON, or no `deferred` key: run every gate.
+4. **Run every other gate**, in `detect-gates` order, not only the slow ones. Two reasons: a short gate left to the child could autofix and commit, which voids every stamp; and an environment-mutating gate (`uv-sync`) is run but never stamped, so the child re-runs it, which is cheap. One foreground Bash call per gate. For each gate:
+   - `gate-pass check <name>`; `skip: true` means go to the next gate.
+   - `gate-timeout <name>`.
+   - Run `command` with tool `timeout` = `foreground_ceiling_s * 1000`. Add no shell `timeout` wrapper. This is a deliberate exception to Worker Execution Discipline rule 1 (`auto-dev.md`), which asks for both: a wrapper's exit 124 would read as a gate failure (`agent_block`) instead of the cut-off that `gate_timeout` classifies. The tool `timeout` is still required. Never background.
+   - Compare the filtered status `git status --porcelain -- . ':(exclude).claude/prep-pr-state.json'` with its value before the gate.
+   - On exit 0 with an unchanged tree, `gate-pass record <name> --base <base>`. `recorded: false` with `environment-mutating` is expected.
+5. **Cut off at the ceiling.** Classify per Step 4c.6 "Timeout classification" (dirty tree wins). Clean tree: stop, run no later gate, do not spawn, and emit the create-path `gate_timeout` sentinel (appendix, "Create path variant (#3380)").
+6. **Failure.** Non-zero exit, and the `detect-gates` output prints an `autofix` for that gate: run it once and re-run the gate. Use only that field; do not fall back to `.claude/project-config.yaml` `quality_gates.autofix`, which is scoped to the codex fix loop. If the gate passes, commit, push and verify with the same push block as item 1, and restart at item 4. Item 1's BLOCK rules and the `Step 4c.1b push` label apply to this push too. If the gate has no `autofix`, if it still fails after the retry, or if a gate dirtied the tree:
+   - Do not spawn and do not fix.
+   - Run the Base-branch-state classifier (#2320) first.
+   - Else EXIT `blocked`, `blocker.reason: "agent_block"`, `stage_reached` and `blocker.stage` `stage4b_pr_create`, `pr: null`, `details: "Step 4c.1b: HEADLESS BLOCK — gate <name> failed: <output tail>"`.
+   - No new `blocker.reason`.
+7. **All passed.** Add `pre_spawn_gates: passed at <HEAD sha>` to `friction_highlights`; go to Step 4c.2.
+
 #### Step 4c.2 — spawn the agent, `isolation` flag SET BY the gate
 
-Only now, with `IN_DISPATCH_WORKTREE` decided by Step 4c.1, spawn the agent.
+Only now, with `IN_DISPATCH_WORKTREE` decided by Step 4c.1, and, headless, Step 4c.1b done, spawn the agent.
 Spawn a **general-purpose** agent (`model: "sonnet"`) scoped to run `/prep-pr` — pass
 `subagent_type: "general-purpose"` (#2211) — and set its `isolation` flag from the gate
 result per the two cases below:
@@ -605,6 +635,7 @@ result per the two cases below:
 5. Before spawning, render the resulting `PR_TITLE` to its concrete, shell-quoted literal value. Put that literal in the child prompt and every `/prep-pr` invocation below; the child must not read `.cw/plan.md`/`.cw/context.json`, assign its own title, or receive an unresolved title-variable placeholder.
 
 **Agent prompt must include:**
+- **Subagent ceiling (#4064):** tell the child that a foreground command is cut at 180s. Step 4c.1b recorded the gate passes for `HEAD`, and `/prep-pr` Step 7's `gate-pass check` skips them: run no gate or test suite outside Step 7, and do not run `prep_pr_state.py clean` before Step 10. If `HEAD` moved and a gate re-runs, follow Step 7's headless timeout branch. A project ship-it gate cut that way cannot pass: return `HEADLESS BLOCK` with `gate: "Step 8 ship-it: <gate name>"`.
 - Branch name, fork point SHA (from Checkpoint 2), and ticket ID
 - Instruction to re-checkout the branch from origin AND merge `<base>` only if it conflicts:
   ```bash

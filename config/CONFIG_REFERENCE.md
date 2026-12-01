@@ -3001,6 +3001,7 @@ quality_gates:
   `clamped: true`, the requested value in `configured_s`, and a `note`
   explaining the clamp. Every response also carries `source`
   (`project-config` or `default`).
+  Inside a subagent the effective limit is 180s whatever this value (`auto-dev.md` Worker Execution Discipline, *Subagent ceiling*), so headless finalize runs the gates itself before spawning `/prep-pr` (#4064). A one-hour subagent prompt-cache TTL also lifts it; cw does not set it.
 - **Invalid values.** Each value must be a positive integer of seconds
   (booleans, floats, strings, `0` and negatives are rejected). A bad entry is
   skipped with a warning on stderr and does not affect its siblings. A
