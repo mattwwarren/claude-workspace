@@ -34,8 +34,8 @@ _INCIDENT = (
 _PROSE_ROOTS = ("commands", "skills", "agents")
 
 
-def _discipline_section() -> str:
-    return _norm(
+def test_auto_dev_discipline_rule_5_follows_rule_4_and_carries_the_recipe() -> None:
+    section = _norm(
         _section_between(
             _cmd("auto-dev.md"),
             "## Worker Execution Discipline",
@@ -43,19 +43,11 @@ def _discipline_section() -> str:
         )
     )
 
-
-def test_auto_dev_discipline_has_rule_5_after_rule_4() -> None:
-    section = _discipline_section()
-
     rule_4 = section.index("4. Never run a bare `git stash`")
     rule_5 = section.index("5. Never wait in a `while` or `until` loop")
     assert rule_4 < rule_5
 
-
-def test_auto_dev_discipline_rule_5_carries_the_recipe() -> None:
-    section = _discipline_section()
-    rule = section[section.index("5. Never wait in a `while` or `until` loop") :]
-
+    rule = section[rule_5:]
     for literal in (
         "`pgrep` or `pidof`",
         "match every process on the host",
