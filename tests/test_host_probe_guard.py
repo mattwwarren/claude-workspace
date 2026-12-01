@@ -39,7 +39,12 @@ import pytest
 
 from cw import dispatch_supervisor as sup
 from cw.cli import main as cw_main
-from cw.dispatch_supervisor import _SIGHUP_DEFAULT_TRAMPOLINE, run_supervised_serve
+from cw.dispatch_supervisor import (
+    _SIGHUP_DEFAULT_TRAMPOLINE,
+    ServeOptions,
+    build_child_argv,
+    run_supervised_serve,
+)
 from tests._host_probe_guard import (
     CW_RUNS_UNTIL_STOPPED,
     CW_STREAMS_WITH,
@@ -743,10 +748,16 @@ class TestBlockedCwCommand:
                 [sys.executable, "-m", "cw", "-v", "dev-queue", "serve"],
                 "dev-queue serve",
             ),
+            ([sys.executable, "-m", "cw", "orchestrate", "run"], "orchestrate run"),
             ([sys.executable, "-m", "cw", "orchestrate", "watch"], "orchestrate watch"),
             ([sys.executable, "-m", "cw", "board"], "board"),
             ([sys.executable, "-m", "cw", "watch"], "watch"),
             ([sys.executable, "-m", "cw", "pr-channel", "serve"], "pr-channel serve"),
+            ([sys.executable, "-m", "cw", "pr-channel", "proxy"], "pr-channel proxy"),
+            (
+                [sys.executable, "-m", "cw", "queue-channel", "serve"],
+                "queue-channel serve",
+            ),
             (
                 [sys.executable, "-m", "cw", "queue-channel", "proxy"],
                 "queue-channel proxy",
@@ -767,6 +778,22 @@ class TestBlockedCwCommand:
         self, args: list[str], command: str, tmp_path: Path
     ) -> None:
         assert blocked_cw_command(args, root=tmp_path) == command
+
+    @pytest.mark.parametrize("reset_sighup", [False, True])
+    def test_the_supervisor_child_argv_is_judged(
+        self, reset_sighup: bool, tmp_path: Path
+    ) -> None:
+        options = ServeOptions(
+            max_parallel=2,
+            use_plan=True,
+            parent="parent",
+            quiet=True,
+            auto_ff=True,
+            client="client",
+            max_restarts=-1,
+        )
+        argv = build_child_argv(options, reset_sighup=reset_sighup)
+        assert blocked_cw_command(argv, root=tmp_path) == "dev-queue serve"
 
     @pytest.mark.parametrize(
         "args",
