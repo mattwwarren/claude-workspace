@@ -934,6 +934,31 @@ def test_a_block_that_is_only_part_of_its_hunk_is_refused(
     )
 
 
+def test_known_limit_a_shared_line_beyond_base_lines_is_not_judged(
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Known limit, pinned: this resolves into unbalanced markup.
+
+    Both sides wrap the same base lines in a code fence. Git adds the shared
+    closing fence once, and merge-base lines separate it from the conflict
+    block, so it is outside the block's diff3 hunk and is never judged.
+    """
+    steps = "step 1\nstep 2\nstep 3\nstep 4\nstep 5\n"
+    base = f"intro\n{steps}outro\n"
+    ours = f"intro\n```bash\n{steps}```\noutro\n"
+    theirs = f"intro\n```text\n{steps}```\noutro\n"
+    repo = _merge(make_git_repo, "split-wrap", {"docs/r.md": (base, ours, theirs)})
+    assert _blocks(repo, "docs/r.md") == [(["```bash"], ["```text"])]
+
+    code, out = _resolve(monkeypatch, repo, ["docs/r.md"])
+
+    assert code == 0, out
+    assert json.loads(out)["categories"] == {"doc_append": 1}
+    resolved = (repo / "docs/r.md").read_text(encoding="utf-8")
+    assert resolved == f"intro\n```bash\n```text\n{steps}```\noutro\n"
+
+
 # ---------------------------------------------------------------------------
 # Refuse-and-park
 # ---------------------------------------------------------------------------

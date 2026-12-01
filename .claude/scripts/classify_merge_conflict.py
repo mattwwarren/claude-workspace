@@ -65,6 +65,10 @@ What the check cannot see:
       as empty, so a block there can still resolve.
     - Move versus delete. A line one side deleted and the other moved can
       survive at its new position, because the span there is empty.
+    - A line both sides added that merge-base lines separate from the block.
+      Git keeps it once, outside the block's hunk, and it is not judged. So
+      wrapping the same existing text two different ways can resolve into
+      unbalanced markup, for example two code fence openers and one closer.
 
 Requires git 2.44 or newer (`merge-file --diff-algorithm`); older git exits
 129 and the file is refused. Git reads its index with `--literal-pathspecs`
@@ -444,6 +448,9 @@ def _hunk_fits(category: str, block: ConflictBlock, hunk: ConflictBlock) -> bool
     Why: ``git merge`` moves lines both sides added out of the working block and
     keeps them once. The block alone can then pass its shape test while
     concatenating it loses or merges content.
+
+    Only the matched hunk is judged, so a shared line that merge-base lines
+    separate from the block is not seen (see "What the check cannot see").
     """
     if category == CATEGORY_IMPORT_UNION:
         return all(

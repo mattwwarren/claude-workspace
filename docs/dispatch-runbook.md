@@ -5179,8 +5179,12 @@ Everything below is cw-run Python; no codex turn gets write access.
   cannot verify (no merge base, add/add included, or a working file that no
   longer matches its re-render) is refused whole (`merge_base_unverifiable`).
   It needs git 2.44 or newer. It cannot see a deletion the merge base does not
-  show (for example after a squash-merged parent), nor a move-versus-delete: a
-  line one side deleted and the other moved can survive. On exit 0 cw stages the resolved files,
+  show (for example after a squash-merged parent), nor a move-versus-delete (a
+  line one side deleted and the other moved can survive), nor a line both sides
+  added that merge-base lines separate from the block (git keeps it once and it
+  is not judged, so wrapping the same existing text two different ways can
+  resolve into unbalanced markup, for example two code fence openers and one
+  closer). On exit 0 cw stages the resolved files,
   commits `Merge origin/<base> (semantic auto-resolve: <categories>)` with an
   `Auto-Resolved-By: classify_merge_conflict.py (#1850)` trailer, runs the
   quality gates on the `resolve` path (no CI consult, no classifier), pushes
