@@ -223,6 +223,32 @@ def test_import_union_dedupes_and_unions(
     assert "<<<<<<<" not in "\n".join(resolved)
 
 
+def test_import_union_resolves_with_other_edits_in_the_file(
+    make_git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = (
+        "import os\n\n\ndef a():\n    return 1\n\n\ndef b():\n    return 2\n\n\n# end\n"
+    )
+    ours = base.replace("import os\n", "import os\nimport re\n").replace(
+        "return 1\n", "return 10\n"
+    )
+    theirs = base.replace("import os\n", "import os\nimport sys\n").replace(
+        "# end\n", ""
+    )
+    path = "src/pkg/mod.py"
+    repo = _merge(make_git_repo, "import-other-edits", {path: (base, ours, theirs)})
+    text = (repo / path).read_text(encoding="utf-8")
+    blocks = [s for s in _mod.parse_segments(text) if isinstance(s, _mod.ConflictBlock)]
+    assert [(b.ours, b.theirs) for b in blocks] == [(["import re"], ["import sys"])]
+    code, out = _resolve(monkeypatch, repo, [path])
+    assert code == 0, out
+    assert json.loads(out)["categories"] == {"import_union": 1}
+    assert (repo / path).read_text(encoding="utf-8") == (
+        "import os\nimport re\nimport sys\n\n\ndef a():\n    return 10\n\n\n"
+        "def b():\n    return 2\n\n\n"
+    )
+
+
 def test_resolve_block_dedupes_within_a_block() -> None:
     """Git trims a shared import out of a real block, so pin dedupe directly."""
     merged = _mod.resolve_block(
