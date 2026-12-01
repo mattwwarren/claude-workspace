@@ -1,0 +1,425 @@
+"""Shared helpers for the channel-proxy tests (#3970, #3975, #3977).
+
+A plain helper module, not a fixture module: the base and lifecycle test files
+import these names explicitly. ``mcp`` and ``anyio`` imports stay function-local
+so the module imports without the ``[mcp]`` extra.
+
+- ``_make_test_config``, ``_noop_build_meta``, ``_make_channel_session_message``:
+  the builders that used to live only in ``tests/test__events_channel_base.py``.
+  They take a bare notification type and a pre-built dict, unlike the per-module
+  private builders, which hardcode their own module's field names.
+- ``run_with_client``: runs a proxy with an in-memory stdio client beside it,
+  and fails if the proxy exits before the client script finishes.
+- ``ProxyClient``: the stdio client end (handshake, next message, close stdin).
+- ``scripted_sse``: a fake ``sse_client`` driven by a list of steps.
+- ``capture_sse_url``: records the URL the proxy connects to.
+- ``record_sleeps``: records ``anyio.sleep`` delays without real waiting.
+- ``LocalSseServer``: a real HTTP/SSE server on 127.0.0.1 that can be stopped
+  and restarted on the same port, framed the way mcp's server frames events, and
+  replaying its log only to a request that sends ``client_id``.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.parse
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast, override
+
+if TYPE_CHECKING:
+    import pytest
+
+    from cw._events_channel_base import ChannelProxyConfig
+
+# Frames Claude Code 2.1.332 wrote to a proxy's stdin, captured verbatim: the
+# server/discover probe, then the initialize fallback it sends once the probe
+# is refused.
+_CLIENT_FRAMES = (
+    Path(__file__).resolve().parent.parent
+    / "fixtures"
+    / ("claude_code_2.1.332_mcp_handshake.jsonl")
+)
+_CLIENT_TIMEOUT_SECONDS = 5.0
+# How long a script may run on after the proxy returned (a final close_stdin).
+_SCRIPT_GRACE_SECONDS = 1.0
+
+
+def _noop_build_meta(_data: dict[str, Any]) -> dict[str, str]:
+    return {}
+
+
+def _make_test_config(**overrides: Any) -> ChannelProxyConfig:
+    from cw._events_channel_base import ChannelProxyConfig
+
+    base: dict[str, Any] = {
+        "server_name": "events-base-test-server",
+        "default_base_url": "http://127.0.0.1:9099",
+        "base_url_env": "_EVENTS_BASE_TEST_BASE_URL",
+        "client_id_env": "_EVENTS_BASE_TEST_CLIENT_ID",
+        "sse_path": "/sse/events-base-test/",
+        "notification_type": "events-base-test-event",
+        "build_meta": _noop_build_meta,
+    }
+    base.update(overrides)
+    return ChannelProxyConfig(**base)
+
+
+def _make_channel_session_message(
+    notification_type: str,
+    message_dict: dict[str, Any],
+    *,
+    logger: str = "cw-events-channel-base",
+    title: str = "test-notification",
+) -> Any:
+    """Build a server-shaped SessionMessage for the generic base functions."""
+    from mcp.shared.message import SessionMessage
+    from mcp.types import JSONRPCNotification
+
+    data: dict[str, Any] = {
+        "notification_type": notification_type,
+        "message": json.dumps(message_dict),
+        "title": title,
+    }
+    return SessionMessage(
+        message=JSONRPCNotification(
+            jsonrpc="2.0",
+            method="notifications/message",
+            params={"level": "info", "logger": logger, "data": data},
+        )
+    )
+
+
+class ProxyClient:
+    """The stdio client end of a proxy run: sends frames, reads replies."""
+
+    def __init__(self, to_proxy: Any, from_proxy: Any) -> None:
+        self._to_proxy = to_proxy
+        self._from_proxy = from_proxy
+
+    async def initialize(self) -> Any:
+        """Send the captured ``initialize`` frame; return the reply message."""
+        await self._to_proxy.send(_client_frame(1))
+        return await self.next_message()
+
+    async def initialized(self) -> None:
+        """Send the captured ``notifications/initialized`` frame."""
+        await self._to_proxy.send(_client_frame(2))
+
+    async def handshake(self) -> Any:
+        """``initialize`` then ``initialized``; returns the initialize reply."""
+        reply = await self.initialize()
+        await self.initialized()
+        return reply
+
+    async def send(self, session_msg: Any) -> None:
+        await self._to_proxy.send(session_msg)
+
+    async def next_message(self) -> Any:
+        """Next message the proxy wrote to stdout, bounded by a deadline."""
+        import anyio
+
+        with anyio.fail_after(_CLIENT_TIMEOUT_SECONDS):
+            return (await self._from_proxy.receive()).message
+
+    def drain_nowait(self) -> list[Any]:
+        """Every message already written and not yet read; never waits."""
+        import anyio
+
+        messages: list[Any] = []
+        while True:
+            try:
+                messages.append(self._from_proxy.receive_nowait().message)
+            except anyio.WouldBlock:
+                return messages
+
+    async def close_stdin(self) -> None:
+        await self._to_proxy.aclose()
+
+
+def _client_frame(index: int) -> Any:
+    """One captured client frame: 0 discover, 1 initialize, 2 initialized."""
+    from mcp import types
+    from mcp.shared.message import SessionMessage
+
+    line = _CLIENT_FRAMES.read_text(encoding="utf-8").splitlines()[index]
+    return SessionMessage(message=types.jsonrpc_message_adapter.validate_json(line))
+
+
+def run_with_client(
+    monkeypatch: pytest.MonkeyPatch,
+    run: Callable[[], None],
+    script: Callable[[ProxyClient], Awaitable[None]],
+    *,
+    deadline: float = 10.0,
+) -> None:
+    """Run *run* (a proxy call) with an in-memory stdio client driven by *script*.
+
+    The deadline encloses the proxy's whole task group, so a proxy that fails to
+    exit raises ``TimeoutError`` instead of hanging the suite. A proxy that exits
+    before the script finishes raises ``AssertionError``: the rest of the script
+    would be cancelled and its assertions silently skipped.
+    """
+    import anyio
+    import mcp.server.stdio as stdio_mod
+
+    finished = False
+
+    @asynccontextmanager
+    async def _fake_stdio_server() -> AsyncIterator[Any]:
+        to_proxy, proxy_read = anyio.create_memory_object_stream[Any](1000)
+        proxy_write, from_proxy = anyio.create_memory_object_stream[Any](1000)
+        client = ProxyClient(to_proxy, from_proxy)
+        done = anyio.Event()
+
+        async def _run_script() -> None:
+            nonlocal finished
+            await script(client)
+            finished = True
+            done.set()
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_run_script)
+            try:
+                with anyio.fail_after(deadline):
+                    yield proxy_read, proxy_write
+                    with anyio.move_on_after(_SCRIPT_GRACE_SECONDS):
+                        await done.wait()
+            finally:
+                tg.cancel_scope.cancel()
+
+    monkeypatch.setattr(stdio_mod, "stdio_server", _fake_stdio_server)
+    run()
+    if not finished:
+        msg = "the proxy exited before the client script finished"
+        raise AssertionError(msg)
+
+
+@dataclass
+class Fail:
+    """A scripted attempt that raises on connect."""
+
+    exc: BaseException
+
+
+@dataclass
+class Hang:
+    """A scripted attempt that never finishes connecting."""
+
+
+@dataclass
+class Connect:
+    """A scripted attempt that connects and reads from *read*."""
+
+    read: Any
+
+
+@dataclass
+class ScriptedSse:
+    steps: list[Fail | Hang | Connect]
+    urls: list[str] = field(default_factory=list)
+    calls: int = 0
+
+    def next_step(self) -> Fail | Hang | Connect:
+        # The last step repeats once the script is exhausted.
+        index = min(self.calls, len(self.steps) - 1)
+        self.calls += 1
+        return self.steps[index]
+
+
+def scripted_sse(
+    monkeypatch: pytest.MonkeyPatch, steps: list[Fail | Hang | Connect]
+) -> ScriptedSse:
+    """Patch ``sse_client`` so each attempt follows the next step."""
+    import anyio
+    import mcp.client.sse as sse_mod
+
+    script = ScriptedSse(steps=steps)
+
+    @asynccontextmanager
+    async def _fake_sse_client(url: str, **_kw: Any) -> AsyncIterator[Any]:
+        script.urls.append(url)
+        step = script.next_step()
+        if isinstance(step, Fail):
+            raise step.exc
+        if isinstance(step, Hang):
+            await anyio.sleep_forever()
+        if isinstance(step, Connect):
+            yield step.read, None
+
+    monkeypatch.setattr(sse_mod, "sse_client", _fake_sse_client)
+    return script
+
+
+def capture_sse_url(monkeypatch: pytest.MonkeyPatch, run: Callable[[], None]) -> str:
+    """Run the proxy against a fake upstream and return the URL it dialled.
+
+    The fake upstream records the URL and then waits forever; the fake stdin
+    closes once the URL has been recorded, which ends the proxy.
+    """
+    import anyio
+    import mcp.client.sse as sse_mod
+
+    urls: list[str] = []
+
+    @asynccontextmanager
+    async def _fake_sse_client(url: str, **_kw: Any) -> AsyncIterator[Any]:
+        urls.append(url)
+        await anyio.sleep_forever()
+        yield None, None
+
+    async def _close_after_connect(client: ProxyClient) -> None:
+        with anyio.fail_after(_CLIENT_TIMEOUT_SECONDS):
+            while not urls:
+                await anyio.lowlevel.checkpoint()
+        await client.close_stdin()
+
+    monkeypatch.setattr(sse_mod, "sse_client", _fake_sse_client)
+    run_with_client(monkeypatch, run, _close_after_connect)
+    if not urls:
+        msg = "the proxy never requested an SSE URL"
+        raise AssertionError(msg)
+    return urls[0]
+
+
+def record_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Record every ``anyio.sleep`` delay, yielding to the loop without waiting."""
+    import anyio
+
+    real_sleep = anyio.sleep
+    delays: list[float] = []
+
+    async def _recorder(seconds: float) -> None:
+        delays.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(anyio, "sleep", _recorder)
+    return delays
+
+
+class _Server(ThreadingHTTPServer):
+    """A threading HTTP server that knows the LocalSseServer it serves."""
+
+    def __init__(self, address: tuple[str, int], owner: LocalSseServer) -> None:
+        self.owner = owner
+        super().__init__(address, _Handler)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    """Streams the server's framed event log to one connection."""
+
+    protocol_version = "HTTP/1.0"
+
+    @override
+    def do_GET(self) -> None:
+        owner = cast("_Server", self.server).owner
+        # Fixed before the endpoint frame, so a connected client's start point
+        # is settled and a later publish is always live for it.
+        index = owner.note_connection(self.path)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        try:
+            self.wfile.write(owner.endpoint_frame())
+            self.wfile.flush()
+            while True:
+                frames = owner.frames_from(index)
+                if frames is None:
+                    return
+                for frame in frames:
+                    self.wfile.write(frame)
+                    index += 1
+                self.wfile.flush()
+        except OSError:
+            return
+
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+
+class LocalSseServer:
+    """A stoppable SSE server whose log survives restarts, like the event bus.
+
+    As the real servers do: a connection that sends ``client_id`` is sent the
+    whole log (the server never advances a cursor, #3993) and one without it is
+    sent no backlog; both then get what is published while they stay open.
+    """
+
+    def __init__(self) -> None:
+        self.port = 0
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._cond = threading.Condition()
+        self._log: list[bytes] = []
+        self._running = False
+        self.connections = 0
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def note_connection(self, path: str) -> int:
+        """Count one connection; return the log index it is sent from."""
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        with self._cond:
+            self.connections += 1
+            self._cond.notify_all()
+            return 0 if "client_id" in query else len(self._log)
+
+    def start(self) -> None:
+        server = _Server(("127.0.0.1", self.port), self)
+        server.daemon_threads = True
+        self.port = server.server_address[1]
+        self._server = server
+        self._running = True
+        self._thread = threading.Thread(target=server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        with self._cond:
+            self._running = False
+            self._cond.notify_all()
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+        self._server = None
+        self._thread = None
+
+    def endpoint_frame(self) -> bytes:
+        return b"event: endpoint\ndata: /messages/?session_id=test\n\n"
+
+    def frames_from(self, index: int) -> list[bytes] | None:
+        """Frames at or after *index*, waiting for new ones; None once stopped."""
+        with self._cond:
+            while self._running and index >= len(self._log):
+                self._cond.wait(timeout=0.05)
+            if not self._running:
+                return None
+            return list(self._log[index:])
+
+    def publish(
+        self, message: dict[str, Any], *, notification_type: str, offset: int
+    ) -> None:
+        """Append one event framed exactly as the real server frames it."""
+        from cw._events_channel_base import build_server_notification
+
+        envelope = {
+            "notification_type": notification_type,
+            "message": json.dumps(message),
+            "title": "test-notification",
+            "offset": offset,
+        }
+        payload = build_server_notification("local-sse", envelope).message
+        body = payload.model_dump_json(by_alias=True, exclude_unset=True)
+        frame = f"event: message\ndata: {body}\n\n".encode()
+        with self._cond:
+            self._log.append(frame)
+            self._cond.notify_all()

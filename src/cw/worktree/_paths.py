@@ -177,7 +177,9 @@ def resolve_task_worktree(
     probe and returns the derived path whenever it exists, so the call runs no
     subprocess and is safe under ``sessions_lock`` (ADR-0019). Only a caller
     whose file authenticates itself may use it: the attestation builder reads
-    a convergence ledger there and checks its ticket id and clean sha.
+    a convergence ledger there and checks its ticket id and clean sha. The
+    repair fence (#4040) is the second such caller: it snapshots the path under
+    the lock, then probes the checkout after the lock before trusting the ledger.
     """
     if task.worktree_path is not None:
         return task.worktree_path

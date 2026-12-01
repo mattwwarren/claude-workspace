@@ -9,8 +9,8 @@ straight-line from ``_reconcile_locked`` in a fixed order:
   snapshot ``reconcile()`` captured, #2550).
 - ``_run_post_guard_sweeps`` — after the outage guard: session-id backfill
   and supervisor check, the RUNNING-row advisories, the emitted-sentinel
-  router, liveness, the shipped release and routed-result page, and the
-  mid-turn usage-limit sweep.
+  router, liveness, the permission-wait page, the shipped release and
+  routed-result page, and the mid-turn usage-limit sweep.
 - ``_run_terminal_backstops_and_sweeps`` — both terminal tails (with and
   without phantoms): the TicketTask backstops and the RFC 0008 capstone
   sweeps.
@@ -52,6 +52,7 @@ from cw.reconcile.main_drift import (
     _act_on_main_drift_candidates,
     _detect_main_drift_candidates,
 )
+from cw.reconcile.permission_wait import sweep_permission_waiting_sessions
 from cw.reconcile.review_recipes import run_review_recipes
 from cw.reconcile.routed_result_sessions import sweep_routed_result_sessions
 from cw.reconcile.shipped_release import run_shipped_release
@@ -170,6 +171,7 @@ def _run_post_guard_sweeps(
     state: CwState,
     *,
     now: datetime,
+    agents: list[dict[str, object]],
     native_live: set[str],
     surface_to_full: dict[str, str],
     config: OrchestratorConfig,
@@ -190,8 +192,11 @@ def _run_post_guard_sweeps(
     snapshot's capture time (#2550); it goes to the mid-turn usage-limit sweep
     so an in-flight act does not read a session spawned or resumed after the
     capture as stopped (its ref may postdate the roster). ``None`` (the
-    default) spares no session. Returns the tickets the mid-turn usage-limit
-    sweep reverted to PENDING.
+    default) spares no session. *agents* is the unfiltered roster entries of
+    that same tick snapshot; the permission-wait page reads them for the
+    fields *native_live* / *surface_to_full* drop. A failed roster read that
+    does not stop the tick leaves all three empty. Returns the tickets the
+    mid-turn usage-limit sweep reverted to PENDING.
     """
     _backfill_claude_session_ids(state, surface_to_full)
     _verify_supervisor_session_id(state)
@@ -224,6 +229,16 @@ def _run_post_guard_sweeps(
         native_live=native_live,
         config=config,
         task_by_ticket=task_by_ticket,
+    )
+
+    # Permission-wait page (#3957): signal-only, roster-driven, pages each new
+    # permission prompt once. Never approves, stops or times out the session.
+    sweep_permission_waiting_sessions(
+        state,
+        agents=agents,
+        surface_to_full=surface_to_full,
+        tasks=tasks,
+        now=now,
     )
 
     # Stranded routed-result sessions (#2524). First the shipped release

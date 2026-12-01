@@ -50,6 +50,7 @@ from cw.reconcile._shared import (
     SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,
 )
 from cw.reconcile.dirty_checks import WORKTREE_PROBE_UNAVAILABLE_STATUS
+from cw.reconcile.permission_wait import PERMISSION_PROMPT_BLOCKED_REASON
 from cw.stuck_pending import PendingBlock
 from tests._ticket_view_helpers import (
     ACME,
@@ -158,6 +159,7 @@ class TestConstants:
             "ticket.requeued",
             "lane.resumed",
             "dispatch.tick",
+            "task.deleted",
         }
 
     def test_surfaced_liveness_is_derived_from_the_bucket_enum(self) -> None:
@@ -648,6 +650,37 @@ class TestRenderEvent:
         assert "| #T-5 |  |" in render_event(event, None)
 
 
+class TestPermissionPromptPage:
+    """#3957: the permission-wait page keeps its reason and pages per episode."""
+
+    def test_status_is_breadcrumb_eligible(self) -> None:
+        assert PERMISSION_PROMPT_BLOCKED_REASON in BREADCRUMB_PAUSED_STATUSES
+
+    def test_rendered_line_carries_the_request_as_reason(self) -> None:
+        line = render_event(
+            _page(
+                paused_status=PERMISSION_PROMPT_BLOCKED_REASON,
+                breadcrumbs="Permission request: approve Entering worktree.",
+            ),
+            None,
+        )
+        assert "reason=" in line
+        assert "approve Entering worktree" in line
+
+    def test_latch_admits_a_later_episode(self) -> None:
+        latch = Latch()
+        first, later = (
+            _page(
+                paused_status=PERMISSION_PROMPT_BLOCKED_REASON,
+                renotify_marker=marker,
+            )
+            for marker in ("2026-11-30T12:00:00+00:00", "2026-11-30T12:05:00+00:00")
+        )
+        assert latch.admit(first)
+        assert not latch.admit(first)
+        assert latch.admit(later)
+
+
 class TestFirstNextCommand:
     def test_no_row_is_none(self) -> None:
         assert first_next_command(None, None) is None
@@ -701,3 +734,58 @@ class TestExitLine:
             "WATCH | exited: another watcher (pid 42) owns cursor attention-acme-1;"
             " pass --force if it is stale (a recycled pid cannot be detected)"
         )
+
+
+class TestParkEntry:
+    """A transition into a park is not a resolution; the other transitions still are."""
+
+    @pytest.mark.parametrize(
+        "new_status", ["blocked_on_user", "awaiting_operator_signoff"]
+    )
+    def test_transition_into_a_park_keeps_the_latch(self, new_status: str) -> None:
+        latch = Latch()
+        assert latch.admit(_page())
+        transition = _event(
+            OrchestratorEventType.TASK_TRANSITION,
+            client=ACME,
+            ticket_id=ACME_TICKET,
+            lane=DEFAULT_LANE,
+            old_status="running",
+            new_status=new_status,
+        )
+        assert latch.clear(transition)
+        assert not latch.admit(_page())
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("blocked_on_user", "pending"),
+            ("pending", "running"),
+            ("running", "completed"),
+            ("running", "failed"),
+            ("running", "cancelled"),
+            ("blocked_on_user", "awaiting_operator_signoff"),
+        ],
+    )
+    def test_other_transitions_clear(self, old: str, new: str) -> None:
+        latch = Latch()
+        assert latch.admit(_page())
+        transition = _event(
+            OrchestratorEventType.TASK_TRANSITION,
+            client=ACME,
+            ticket_id=ACME_TICKET,
+            lane=DEFAULT_LANE,
+            old_status=old,
+            new_status=new,
+        )
+        assert latch.clear(transition)
+        assert latch.admit(_page())
+
+    def test_task_deleted_clears_the_ticket(self) -> None:
+        latch = Latch()
+        assert latch.admit(_page())
+        deleted = _event(
+            OrchestratorEventType.TASK_DELETED, client=ACME, ticket_id=ACME_TICKET
+        )
+        assert latch.clear(deleted)
+        assert latch.admit(_page())

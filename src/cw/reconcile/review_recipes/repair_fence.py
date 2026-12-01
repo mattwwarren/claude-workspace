@@ -31,18 +31,22 @@ This module re-evaluates the same decisions in Python against the new head:
   rebuilt tree unchanged (#3375) and passes its clean-sha remap (#2921), which
   this module applies in memory and never writes.
 
-Lockless; git runs only inside
+Lockless snapshot: :func:`build_fence_snapshot` runs no subprocess, so it is
+safe under ``sessions_lock`` (ADR-0019). Git runs after the lock only: inside
 :func:`cw.review_approval.evaluate_review_approval` (through
-:func:`cw._git.run_git`, each call with a timeout).
-:func:`evaluate_repair_fence` never raises: a git failure or timeout is
-``unreadable``, and an unreadable ledger is ``no_clean_round``.
+:func:`cw._git.run_git`, each call with a timeout), and for a derived worktree
+the branch probe in :func:`_load_own_ledger` (#4040), which reuses
+:func:`cw.worktree._checked_out_branch` and has no timeout.
+:func:`evaluate_repair_fence` never raises: a git failure or a
+:func:`cw._git.run_git` timeout is ``unreadable``, a failed branch probe is a
+refused checkout, and an unreadable ledger is ``no_clean_round``.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from cw.models import resolve_base_branch
+from cw.models import resolve_base_branch, resolve_feature_branch
 from cw.review_approval import (
     ApprovalInputs,
     evaluate_review_approval,
@@ -55,6 +59,7 @@ from cw.review_convergence import (
     load_ledger,
     remap_clean_sha,
 )
+from cw.worktree import _checked_out_branch, resolve_task_worktree
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -73,7 +78,7 @@ _TIP_NO_CLEAN_ROUND: TipReason = "no_clean_round"
 
 
 class FenceSnapshot(NamedTuple):
-    """The fence inputs, copied off the row under the lock (no I/O)."""
+    """The fence inputs, copied off the row under the lock (no subprocess)."""
 
     ticket_id: str
     tier: str | None
@@ -83,6 +88,9 @@ class FenceSnapshot(NamedTuple):
     ledger_path: Path | None
     base_branch: str
     default_merge_tolerance: bool = True
+    # Set only for a derived (unstamped) worktree: (path, branch it must be on),
+    # probed after the lock before its ledger is trusted (#4040).
+    derived_checkout: tuple[Path, str] | None = None
 
 
 class FenceVerdict(NamedTuple):
@@ -112,23 +120,30 @@ class _TipCheck(NamedTuple):
 
 
 def build_fence_snapshot(task: TicketTask, client_cfg: ClientConfig) -> FenceSnapshot:
-    """Copy the fence inputs off *task* and its client config. Pure."""
+    """Copy the fence inputs off *task* and its client config (#4040).
+
+    Runs no subprocess: the worktree resolves through
+    :func:`cw.worktree.resolve_task_worktree` with ``verify_checkout=False``,
+    so the snapshot is safe under ``sessions_lock``. A derived worktree's
+    checkout is probed later, after the lock, in :func:`_load_own_ledger`.
+    """
     # task.review_attestation (#3040) is deliberately not a fence input: the
     # fence guards the review approval; the attestation is a separate claim.
     kind = task.review_approver_kind
+    worktree = resolve_task_worktree(task, client_cfg, verify_checkout=False)
+    derived: tuple[Path, str] | None = None
+    if worktree is not None and task.worktree_path is None:
+        derived = (worktree, resolve_feature_branch(task.ticket_id, client_cfg, task))
     return FenceSnapshot(
         ticket_id=task.ticket_id,
         tier=resolve_row_scope_tier(task),
         review_approver_kind=None if kind is None else str(kind),
         review_approved_sha=task.review_approved_sha,
         clean_mode=client_cfg.review.is_clean,
-        ledger_path=(
-            None
-            if task.worktree_path is None
-            else task.worktree_path / LEDGER_RELATIVE_PATH
-        ),
+        ledger_path=None if worktree is None else worktree / LEDGER_RELATIVE_PATH,
         base_branch=resolve_base_branch(client_cfg, task),
         default_merge_tolerance=client_cfg.review.default_merge_tolerance,
+        derived_checkout=derived,
     )
 
 
@@ -139,6 +154,10 @@ def _load_own_ledger(
     path = snapshot.ledger_path
     if path is None:
         return None, "the row has no worktree, so no ledger"
+    if snapshot.derived_checkout is not None:
+        worktree, branch = snapshot.derived_checkout
+        if _checked_out_branch(worktree) != branch:
+            return None, f"worktree {worktree} is not checked out on {branch!r}"
     try:
         ledger = load_ledger(path)
     except (OSError, ValueError) as exc:

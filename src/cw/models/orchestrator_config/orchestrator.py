@@ -590,8 +590,10 @@ class OrchestratorConfig(BaseModel):
     # refuses a genuinely occupied worktree, just one claim later.
     occupancy_gate_enabled: bool = True
     # Tool-name patterns forwarded to EVERY DAEMON worker spawn as a single
-    # `--disallowed-tools=<comma-joined>` token (cw.spawn.build_disallowed_tools_arg).
-    # Default empty: cw forces no tool restriction on workers. Replaces the
+    # `--disallowed-tools=<comma-joined>` token (cw.spawn.worker_disallowed_tools_arg,
+    # which also carries cw's own ``EnterWorktree`` deny for non-orchestrator
+    # workers, #3957). Default empty: this list adds no operator restriction.
+    # Replaces the
     # former hard-coded, tracker-gated Linear-MCP block (#726) — restricting an
     # MCP whose headless auth behaves badly is the operator's policy to set
     # here, not cw's to impose from a tracker heuristic. Patterns use claude's

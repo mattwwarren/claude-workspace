@@ -4,8 +4,8 @@ Covers only what is genuinely new/shared and not already exercised end-to-end
 by tests/test_cw_{queue,pr,operator}_events_channel.py: the generic
 ChannelProxyConfig carrier, extract_payload/build_outbound_notification
 parameterized on an arbitrary notification_type, relay_upstream's two
-injectable hooks (filter_by_client, always_relay), and run_proxy's R1
-(no `instructions=` kwarg) contract plus generic env-var/URL construction.
+injectable hooks (filter_by_client, always_relay), run_proxy's instructions
+composition (#3977), and generic env-var/URL construction.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from mcp.types import JSONRPCNotification, JSONRPCResponse
 
 from cw._events_channel_base import (
     ChannelProxyConfig,
+    _build_instructions,
     _resolve_effective_repo,
     build_outbound_notification,
     build_server_notification,
@@ -35,57 +36,12 @@ from cw._events_channel_base import (
     relay_upstream,
     run_proxy,
 )
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _make_channel_session_message(
-    notification_type: str,
-    message_dict: dict[str, Any],
-    *,
-    logger: str = "cw-events-channel-base",
-    title: str = "test-notification",
-) -> SessionMessage:
-    """Build a server-shaped SessionMessage for the generic base functions.
-
-    Deliberately not a shared conftest fixture -- see the plan's Test-helper
-    inventory: this signature (bare notification_type + pre-built dict) has
-    no per-module field contract, unlike the three existing per-module
-    private builders which hardcode their own module's field names.
-    """
-    data = {
-        "notification_type": notification_type,
-        "message": json.dumps(message_dict),
-        "title": title,
-    }
-    return SessionMessage(
-        message=JSONRPCNotification(
-            jsonrpc="2.0",
-            method="notifications/message",
-            params={"level": "info", "logger": logger, "data": data},
-        )
-    )
-
-
-def _noop_build_meta(_data: dict[str, Any]) -> dict[str, str]:
-    return {}
-
-
-def _make_test_config(**overrides: Any) -> ChannelProxyConfig:
-    base: dict[str, Any] = {
-        "server_name": "events-base-test-server",
-        "default_base_url": "http://127.0.0.1:9099",
-        "base_url_env": "_EVENTS_BASE_TEST_BASE_URL",
-        "client_id_env": "_EVENTS_BASE_TEST_CLIENT_ID",
-        "sse_path": "/sse/events-base-test/",
-        "notification_type": "events-base-test-event",
-        "build_meta": _noop_build_meta,
-    }
-    base.update(overrides)
-    return ChannelProxyConfig(**base)
-
+from tests._shared.channel_proxy import (
+    _client_frame,
+    _make_channel_session_message,
+    _make_test_config,
+    capture_sse_url,
+)
 
 # ---------------------------------------------------------------------------
 # TestChannelProxyConfig
@@ -617,35 +573,136 @@ class TestResolveEffectiveRepo:
 # ---------------------------------------------------------------------------
 
 
-class TestRunProxy:
-    def test_server_constructed_without_instructions_kwarg(
+SCOPE_CLIENT = "acme"
+
+
+def _initialize_result(
+    monkeypatch: pytest.MonkeyPatch,
+    config: ChannelProxyConfig,
+    client_id: str | None = None,
+    *,
+    all_repos: bool = False,
+) -> dict[str, Any]:
+    """Run the proxy through a real handshake and return the initialize result."""
+    from tests._shared.channel_proxy import Hang, run_with_client, scripted_sse
+
+    replies: list[Any] = []
+
+    async def _script(client: Any) -> None:
+        replies.append(await client.handshake())
+        await client.close_stdin()
+
+    scripted_sse(monkeypatch, [Hang()])
+    run_with_client(
+        monkeypatch,
+        lambda: run_proxy(client_id=client_id, config=config, all_repos=all_repos),
+        _script,
+    )
+    return dict(replies[0].result)
+
+
+class TestRunProxyInstructions:
+    """Instructions composition (#3977), checked on the real initialize result."""
+
+    def test_run_proxy_passes_instructions(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Direct regression test for R1: Server(config.server_name) stays a
+        config = _make_test_config(instructions="Static text for the reader.")
+        monkeypatch.delenv(config.client_id_env, raising=False)
+        result = _initialize_result(monkeypatch, config)
+        assert result["instructions"].startswith("Static text for the reader.")
 
-        single positional arg -- ChannelProxyConfig.instructions is stored
-        but never read by run_proxy. Fails loudly if a future change wires
-        config.instructions through.
-        """
-        import mcp.server as _server_mod
+    def test_empty_instructions_omitted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        config = _make_test_config()
+        monkeypatch.delenv(config.client_id_env, raising=False)
+        result = _initialize_result(monkeypatch, config)
+        assert "instructions" not in result
 
-        calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    @pytest.mark.parametrize(
+        ("overrides", "client_id", "all_repos", "expected_scope"),
+        [
+            pytest.param(
+                {"filter_by_client": True},
+                SCOPE_CLIENT,
+                False,
+                f"Scope: only events whose client field is {SCOPE_CLIENT!r}; "
+                "events with no client are not forwarded.",
+                id="client-filter",
+            ),
+            pytest.param(
+                {
+                    "filter_by_client": True,
+                    "always_relay": lambda payload: payload.get("event") == "x",
+                },
+                SCOPE_CLIENT,
+                False,
+                f"Scope: only events whose client field is {SCOPE_CLIENT!r}, plus "
+                "the exception named above.",
+                id="client-filter-always-relay",
+            ),
+            pytest.param(
+                {
+                    "filter_by_client": False,
+                    "filter_by_repo": True,
+                    "resolve_repo": lambda _client: "acme/widgets",
+                },
+                SCOPE_CLIENT,
+                False,
+                "Scope: PR events for repo acme/widgets only (resolved from client "
+                f"{SCOPE_CLIENT!r}).",
+                id="repo-filter",
+            ),
+            pytest.param(
+                {"filter_by_client": False},
+                None,
+                False,
+                "Scope: not scoped; events for every client or repo are forwarded.",
+                id="unscoped",
+            ),
+            pytest.param(
+                {
+                    "filter_by_repo": True,
+                    "resolve_repo": lambda _client: None,
+                },
+                SCOPE_CLIENT,
+                False,
+                f"Scope: repo resolution failed for client {SCOPE_CLIENT!r}, so "
+                "this proxy does not connect to the channel server and nothing "
+                "described above is pushed.",
+                id="block-all",
+            ),
+        ],
+    )
+    def test_instructions_name_scope(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        overrides: dict[str, Any],
+        client_id: str | None,
+        all_repos: bool,
+        expected_scope: str,
+    ) -> None:
+        config = _make_test_config(instructions="Static text.", **overrides)
+        monkeypatch.delenv(config.client_id_env, raising=False)
+        monkeypatch.delenv(config.base_url_env, raising=False)
+        result = _initialize_result(monkeypatch, config, client_id, all_repos=all_repos)
+        text = result["instructions"]
+        assert expected_scope in text
+        link = "upstream_disconnected"
+        if expected_scope.startswith("Scope: repo resolution failed"):
+            assert link not in text
+        else:
+            assert link in text
 
-        class _StopEarly(Exception):  # noqa: N818
-            pass
-
-        class _FakeServer:
-            def __init__(self, *args: Any, **kwargs: Any) -> None:
-                calls.append((args, kwargs))
-                raise _StopEarly
-
-        monkeypatch.setattr(_server_mod, "Server", _FakeServer)
-        config = _make_test_config(instructions="some unused instructions")
-
-        with pytest.raises(_StopEarly):
-            run_proxy(config=config)
-
-        assert calls == [((config.server_name,), {})]
+    def test_instructions_render_client_flag(self) -> None:
+        config = _make_test_config(instructions="run `x{client_flag}`")
+        scoped = _build_instructions(config, "acme", repo=None, block_all=False)
+        unscoped = _build_instructions(config, None, repo=None, block_all=False)
+        assert scoped is not None
+        assert unscoped is not None
+        assert scoped.startswith("run `x -c acme`")
+        assert unscoped.startswith("run `x`")
+        assert "{client_flag}" not in scoped
+        assert "{client_flag}" not in unscoped
 
 
 # ---------------------------------------------------------------------------
@@ -662,29 +719,11 @@ class TestRunProxyEnvVars:
         *,
         all_repos: bool = False,
     ) -> str:
-        """Invoke run_proxy, capturing the SSE URL via sse_client patch."""
-        import contextlib
-        from contextlib import asynccontextmanager
-
-        import mcp.client.sse as _sse_mod
-
-        captured: list[str] = []
-
-        class _StopEarly(Exception):  # noqa: N818
-            pass
-
-        @asynccontextmanager
-        async def _fake_sse_client(url: str, **_kw: Any) -> Any:
-            captured.append(url)
-            raise _StopEarly
-            yield
-
-        monkeypatch.setattr(_sse_mod, "sse_client", _fake_sse_client)
-
-        with contextlib.suppress(_StopEarly, RuntimeError):
-            run_proxy(client_id=client_id, config=config, all_repos=all_repos)
-
-        return captured[0] if captured else ""
+        """Invoke run_proxy, capturing the SSE URL it dials."""
+        return capture_sse_url(
+            monkeypatch,
+            lambda: run_proxy(client_id=client_id, config=config, all_repos=all_repos),
+        )
 
     def test_default_base_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
         config = _make_test_config()
@@ -831,13 +870,6 @@ class TestDurableOffsetOnTheWire:
 # TestHandshakeEra
 # ---------------------------------------------------------------------------
 
-# Frames Claude Code 2.1.332 wrote to a proxy's stdin, captured verbatim: the
-# server/discover probe, then the initialize fallback it sends once the probe
-# is refused.
-_CLIENT_FRAMES = (
-    Path(__file__).parent / "fixtures" / "claude_code_2.1.332_mcp_handshake.jsonl"
-)
-
 
 class TestHandshakeEra:
     def test_probe_refused_then_channel_declared_and_pushed(
@@ -856,10 +888,9 @@ class TestHandshakeEra:
         import mcp.server.stdio as stdio_mod
         from mcp import types
 
-        discover, initialize, initialized = (
-            SessionMessage(message=types.jsonrpc_message_adapter.validate_json(line))
-            for line in _CLIENT_FRAMES.read_text(encoding="utf-8").splitlines()
-        )
+        discover = _client_frame(0)
+        initialize = _client_frame(1)
+        initialized = _client_frame(2)
         config = _make_test_config()
         event = {"event": "probe.event", "client": "acme"}
         replies: list[Any] = []
@@ -912,8 +943,8 @@ class TestHandshakeEra:
     def test_stdin_eof_ends_the_server_and_closes_the_write_stream(self) -> None:
         """serve_handshake_only returns and closes the write stream on EOF (#3968).
 
-        This covers the server task only. The proxy as a whole does not exit on
-        stdin EOF, because relay_upstream keeps running: see #3970.
+        This covers the server task only. The whole proxy also exits on stdin EOF
+        while upstream stays open: see test__events_channel_lifecycle.py (#3970).
         """
         import anyio
         from mcp.server import Server

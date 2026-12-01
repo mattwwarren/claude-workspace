@@ -288,7 +288,8 @@ against each admitted event's `client` payload field). The
 `CW_OPERATOR_EVENTS_CLIENT_ID` env var is an equivalent alternative
 (`--client-id` wins when both are set). Omitting both relays every admitted
 event across all clients. The proxy also sends the value (or the hostname) as
-its `client_id` on connect; the operator server does not use it for delivery.
+its `client_id` on its first connect; the operator server does not use it for
+delivery.
 
 **Known gap:** `pr.registered`'s payload has no `client` key (a pre-existing
 producer gap; fixing the producer is out of scope for this channel — see
@@ -321,9 +322,13 @@ crashes and restarts, the bridge's own cursor
 exactly where it left off — no replay, no gap, since the orchestrator inbox
 cursor semantics (`cw.events.read_events`) are already at-least-once and
 idempotent for this consumer. That covers the step from the inbox to the
-channel log only. Anything forwarded while no proxy is connected reaches no
-session, and a proxy does not reconnect after a server restart, so restart the
-sessions that were connected and read `cw dev-queue tasks`.
+channel log only. A proxy reconnects with backoff (1 s, doubling to 30 s) when
+the server is down or restarts, and it pushes `upstream_disconnected` and
+`upstream_reconnected` so the session can tell. Events from the gap are not
+replayed and may not have been sent: after `upstream_reconnected`, read
+`cw dev-queue tasks`. The proxy exits when the client closes its stdin.
+Sessions started before this change need one restart to get the reconnecting
+proxy (#3975).
 
 ## Protocol era (#3968)
 

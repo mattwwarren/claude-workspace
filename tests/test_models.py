@@ -159,6 +159,17 @@ class TestSession:
         assert s.completed_reason is None
         assert s.completed_at is None
 
+    def test_permission_wait_latch_defaults_to_none(self) -> None:
+        """#3957: pre-upgrade persisted state has no latch key and loads None."""
+        raw = {
+            "name": "c/impl",
+            "client": "c",
+            "purpose": "impl",
+            "workspace_path": "/dev/null",
+        }
+        s = Session.model_validate(raw)
+        assert s.permission_wait_paged_needs is None
+
     def test_legacy_last_handoff_path_ignored_on_load(self) -> None:
         raw = {
             "name": "c/impl",

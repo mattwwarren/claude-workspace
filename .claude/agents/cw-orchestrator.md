@@ -30,11 +30,23 @@ by the `auto_fix_ci` and `address_review` review recipes
 (`cw.reconcile.review_recipes`, RFC 0010), so the CI-failure and review-received
 rows have been retired from this table.
 
+## Link notices
+
+The channel proxy pushes two events about its own connection to the channel
+server. Their tag carries `event_type` and `client` only, and the body is
+`{event, client, message}`.
+
+- `upstream_disconnected`: no events are arriving. Say so in one line. Take no
+  action on any row, and do not read the silence as "nothing to do".
+- `upstream_reconnected`: events from the gap are not replayed and may not have
+  been sent; read current state at its source. Run
+  `cw dev-queue tasks -c <client>` and `cw orchestrate retire`, as at start.
+
 ## Other event types
 
 The `cw-operator` channel forwards more than the two rows above. For any
-`event_type` not in the table, take no automatic action: the table is the only
-place this agent acts.
+`event_type` not in the table or under *Link notices*, take no automatic action:
+those two sections are the only places this agent acts.
 
 - `session.needs_attention`, `operator.escalation`, and any type whose name ends
   in `_failed` or `_held` mean a person or the orchestrator must look at a row.

@@ -3,16 +3,21 @@
 Extracted from cw_queue_events_channel.py, cw_pr_events_channel.py, and
 cw_operator_events_channel.py (#1305), which had ~90% identical
 payload-extraction / notification-building / relay / proxy-lifecycle logic.
-Two constraints from the original three modules are preserved here:
+Constraints preserved here:
 
 1. Every ``mcp.*``/``anyio`` import stays function-local (never hoisted to
    module top level) so this module -- like its predecessors -- has no hard
-   dependency on the optional ``[mcp]`` extra at import time.
+   dependency on the optional ``[mcp]`` extra at import time. The stdlib-only
+   cw helpers imported at top level (``cw._util``, ``cw._sse_util``) are safe.
 2. This module has no reference whatsoever to cw_queue_events_server,
    cw_pr_events_server, or cw_operator_events (avoids triggering their
    module-level I/O at import time) and no dependency on any other cw.*
    domain model -- each shim keeps its own literal constants and, where
    needed (operator's OrchestratorEventType), its own domain imports.
+
+The proxy supervises one upstream SSE connection: it reconnects with backoff
+(#3975) and exits when the stdio client closes stdin (#3970). Only the first
+connect sends ``client_id``; every later one is live only, with no cursor resume.
 """
 
 from __future__ import annotations
@@ -20,16 +25,39 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import math
 import os
 import socket
 import urllib.parse
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
+from cw._sse_util import _send_or_close
+from cw._util import exponential_backoff_seconds
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
+
+# Reconnect schedule (#3975). Delays are 1, 2, 4, 8, 16, 30, 30... with no jitter.
+_RECONNECT_INITIAL_SECONDS = 1
+_RECONNECT_CAP_SECONDS = 30
+# A connection that stayed up at least this long resets the backoff counter.
+_RECONNECT_HEALTHY_SECONDS = 60.0
+# Deadline for one connect attempt, through the endpoint event. Cleared once
+# connected, so a healthy quiet stream is never cut by it.
+_CONNECT_TIMEOUT_SECONDS = 10.0
+
+# Link notice event names, as a consumer sees them (#3975).
+UPSTREAM_DISCONNECTED = "upstream_disconnected"
+UPSTREAM_RECONNECTED = "upstream_reconnected"
+
+CLIENT_FLAG_PLACEHOLDER = "{client_flag}"
+_LINK_SENTENCE = (
+    f"The proxy also pushes {UPSTREAM_DISCONNECTED} when it cannot reach the "
+    f"channel server and {UPSTREAM_RECONNECTED} when it is back."
+)
 
 
 def build_server_notification(
@@ -137,9 +165,13 @@ def build_outbound_notification(
 
 async def _send_repo_resolution_failure(
     stdio_write: Any, client_id: str | None, config: ChannelProxyConfig
-) -> None:
-    """Surface a fail-closed repo-resolution failure on the stdio side."""
-    await stdio_write.send(
+) -> bool:
+    """Surface a fail-closed repo-resolution failure on the stdio side.
+
+    Returns False when the stdio client has already gone.
+    """
+    return await _send_or_close(
+        stdio_write,
         build_server_notification(
             config.server_name,
             {
@@ -153,8 +185,37 @@ async def _send_repo_resolution_failure(
                 ),
             },
             level="error",
-        )
+        ),
     )
+
+
+def _prepare_outbound(
+    item: Any,
+    *,
+    config: ChannelProxyConfig,
+    client_id: str | None,
+    repo: str | None,
+) -> Any | None:
+    """Filter and build one upstream item. None means it is not forwarded.
+
+    May raise on a malformed payload; the relay guards each item (#3975).
+    """
+    payload = extract_payload(item, config.notification_type)
+    if payload is None:
+        return None
+    if config.always_relay is not None and config.always_relay(payload):
+        return build_outbound_notification(payload, config.build_meta)
+    # Proxy-side client filter: skip events for other clients
+    if config.filter_by_client and client_id and payload.get("client") != client_id:
+        return None
+    # Proxy-side repo filter: skip events for other repos (#2146)
+    if (
+        config.filter_by_repo
+        and repo
+        and str(payload.get("repo", "")).casefold() != repo.casefold()
+    ):
+        return None
+    return build_outbound_notification(payload, config.build_meta)
 
 
 async def relay_upstream(
@@ -165,41 +226,42 @@ async def relay_upstream(
     config: ChannelProxyConfig,
     repo: str | None = None,
     block_all: bool = False,
-) -> None:
+) -> bool:
     """Read from SSE stream, write matching-type notifications to stdio.
 
     ``block_all`` is the fail-closed signal from :func:`_resolve_effective_repo`
     and is checked before every per-event filter: it means repo resolution was
     attempted for *client_id* and failed, so nothing is forwarded at all.
+
+    Returns False when the stdio client has gone (the caller stops), True when
+    the upstream stream ended.
     """
     if block_all:
-        await _send_repo_resolution_failure(stdio_write, client_id, config)
+        if not await _send_repo_resolution_failure(stdio_write, client_id, config):
+            return False
         async for _item in sse_read:
             pass
-        return
+        return True
     async for item in sse_read:
         if isinstance(item, Exception):
             logger.debug("sse read error: %s", item)
             continue
-        payload = extract_payload(item, config.notification_type)
-        if payload is None:
+        try:
+            outbound = _prepare_outbound(
+                item, config=config, client_id=client_id, repo=repo
+            )
+        except Exception:
+            # One bad item is not a link failure: log it and keep relaying (#3975).
+            logger.exception(
+                "%s: skipping an upstream item that could not be relayed",
+                config.server_name,
+            )
             continue
-        if config.always_relay is not None and config.always_relay(payload):
-            outbound = build_outbound_notification(payload, config.build_meta)
-            await stdio_write.send(outbound)
+        if outbound is None:
             continue
-        # Proxy-side client filter: skip events for other clients
-        if config.filter_by_client and client_id and payload.get("client") != client_id:
-            continue
-        # Proxy-side repo filter: skip events for other repos (#2146)
-        if (
-            config.filter_by_repo
-            and repo
-            and str(payload.get("repo", "")).casefold() != repo.casefold()
-        ):
-            continue
-        outbound = build_outbound_notification(payload, config.build_meta)
-        await stdio_write.send(outbound)
+        if not await _send_or_close(stdio_write, outbound):
+            return False
+    return True
 
 
 def _resolve_effective_repo(
@@ -258,53 +320,329 @@ async def serve_handshake_only(
         )
 
 
+def _describe_error(exc: BaseException) -> str:
+    """``Type: message`` of the first leaf of a possibly nested exception group."""
+    leaf: BaseException = exc
+    while isinstance(leaf, BaseExceptionGroup) and leaf.exceptions:
+        leaf = leaf.exceptions[0]
+    return f"{type(leaf).__name__}: {leaf}"
+
+
+@dataclass
+class _LinkState:
+    """Mutable link status for one proxy process, shared across attempts."""
+
+    down: bool = False
+    connected_at: float | None = None
+
+
+async def _notify_link(
+    stdio_write: Any,
+    config: ChannelProxyConfig,
+    client_id: str | None,
+    *,
+    event: str,
+    message: str,
+) -> bool:
+    """Send one link notice: an error-level log push, then a channel push.
+
+    Returns False when the stdio client has gone.
+    """
+    data: dict[str, Any] = {"event": event, "client": client_id, "message": message}
+    meta: dict[str, str] = {"event_type": event}
+    if client_id:
+        meta["client"] = client_id
+    if not await _send_or_close(
+        stdio_write,
+        build_server_notification(config.server_name, data, level="error"),
+    ):
+        return False
+    return await _send_or_close(
+        stdio_write,
+        build_outbound_notification(data, lambda _data: meta),
+    )
+
+
+def _disconnected_message(config: ChannelProxyConfig, base_url: str) -> str:
+    return (
+        f"{config.server_name}: not connected to the channel server at "
+        f"{base_url}{config.sse_path}; no events are arriving. Retrying with backoff."
+    )
+
+
+def _reconnected_message(config: ChannelProxyConfig) -> str:
+    return (
+        f"{config.server_name}: connected to the channel server. Events from the "
+        "gap are not replayed and may not have been sent; read current state at its "
+        "source."
+    )
+
+
+async def _relay_one_connection(
+    *,
+    sse_url: str,
+    config: ChannelProxyConfig,
+    client_id: str | None,
+    repo: str | None,
+    link: _LinkState,
+    stdio_write: Any,
+) -> bool:
+    """One upstream attempt. False means the stdio client is gone."""
+    import anyio
+    from mcp.client.sse import sse_client
+
+    link.connected_at = None
+    with anyio.fail_after(_CONNECT_TIMEOUT_SECONDS) as scope:
+        async with sse_client(sse_url) as (sse_read, _sse_write):
+            # Connected: the deadline covered only the connect; a quiet stream
+            # is governed by the library's own read timeout.
+            scope.deadline = math.inf
+            link.connected_at = anyio.current_time()
+            if link.down:
+                link.down = False
+                logger.warning("%s: upstream reconnected", config.server_name)
+                if not await _notify_link(
+                    stdio_write,
+                    config,
+                    client_id,
+                    event=UPSTREAM_RECONNECTED,
+                    message=_reconnected_message(config),
+                ):
+                    return False
+            return await relay_upstream(
+                sse_read,
+                stdio_write,
+                client_id,
+                config=config,
+                repo=repo,
+            )
+
+
+def _backoff_after_failure(failures: int) -> int:
+    return exponential_backoff_seconds(
+        failures,
+        initial_seconds=_RECONNECT_INITIAL_SECONDS,
+        cap_seconds=_RECONNECT_CAP_SECONDS,
+    )
+
+
+async def _supervise_upstream(
+    *,
+    base_url: str,
+    sse_url: str,
+    config: ChannelProxyConfig,
+    client_id: str | None,
+    repo: str | None,
+    block_all: bool,
+    stdio_write: Any,
+    client_ready: Any,
+) -> None:
+    """Keep one upstream connection alive until the stdio client goes.
+
+    The relay's ``block_all`` path runs once over an already-closed stream: it
+    sends the single repo-resolution notice and never connects.
+    """
+    import anyio
+
+    if block_all:
+        await client_ready.wait()
+        empty_send, empty_read = anyio.create_memory_object_stream[Any](0)
+        empty_send.close()
+        async with empty_read:
+            await relay_upstream(
+                empty_read,
+                stdio_write,
+                client_id,
+                config=config,
+                repo=repo,
+                block_all=True,
+            )
+        return
+
+    link = _LinkState()
+    failures = 0
+    while True:
+        # link.down is True on every attempt after the first. Those omit
+        # client_id, so the server subscribes them live only (no replay). Read
+        # it here: a successful connect clears it.
+        attempt_url = f"{base_url}{config.sse_path}" if link.down else sse_url
+        try:
+            if not await _relay_one_connection(
+                sse_url=attempt_url,
+                config=config,
+                client_id=client_id,
+                repo=repo,
+                link=link,
+                stdio_write=stdio_write,
+            ):
+                logger.debug(
+                    "%s: stdio client closed; stopping upstream relay",
+                    config.server_name,
+                )
+                return
+            reason = "stream ended"
+        except Exception as exc:
+            reason = _describe_error(exc)
+            if link.down:
+                logger.debug(
+                    "%s: upstream error detail", config.server_name, exc_info=True
+                )
+            else:
+                logger.exception("%s: upstream attempt failed", config.server_name)
+
+        if (
+            link.connected_at is not None
+            and anyio.current_time() - link.connected_at >= _RECONNECT_HEALTHY_SECONDS
+        ):
+            failures = 0
+        failures += 1
+        delay = _backoff_after_failure(failures)
+        if not link.down:
+            link.down = True
+            logger.warning(
+                "%s: upstream unavailable (%s); retrying with backoff",
+                config.server_name,
+                reason,
+            )
+            # Hold the loss notice until the client has finished the handshake.
+            await client_ready.wait()
+            if not await _notify_link(
+                stdio_write,
+                config,
+                client_id,
+                event=UPSTREAM_DISCONNECTED,
+                message=_disconnected_message(config, base_url),
+            ):
+                logger.debug(
+                    "%s: stdio client closed; stopping upstream relay",
+                    config.server_name,
+                )
+                return
+        logger.debug(
+            "%s: attempt %d ended (%s); next in %ss",
+            config.server_name,
+            failures,
+            reason,
+            delay,
+        )
+        await anyio.sleep(delay)
+
+
+def _scope_sentence(
+    config: ChannelProxyConfig,
+    client_id: str | None,
+    *,
+    repo: str | None,
+    block_all: bool,
+) -> str:
+    if block_all:
+        return (
+            f"Scope: repo resolution failed for client {client_id!r}, so this "
+            "proxy does not connect to the channel server and nothing described "
+            "above is pushed."
+        )
+    if config.filter_by_repo and repo:
+        return (
+            f"Scope: PR events for repo {repo} only (resolved from client "
+            f"{client_id!r})."
+        )
+    if config.filter_by_client and client_id:
+        if config.always_relay is not None:
+            return (
+                f"Scope: only events whose client field is {client_id!r}, plus "
+                "the exception named above."
+            )
+        return (
+            f"Scope: only events whose client field is {client_id!r}; events "
+            "with no client are not forwarded."
+        )
+    return "Scope: not scoped; events for every client or repo are forwarded."
+
+
+def _build_instructions(
+    config: ChannelProxyConfig,
+    client_id: str | None,
+    *,
+    repo: str | None,
+    block_all: bool,
+) -> str | None:
+    """Compose the server instructions, or None when the channel has none."""
+    if not config.instructions:
+        return None
+    flag = f" -c {client_id}" if client_id else ""
+    static = config.instructions.replace(CLIENT_FLAG_PLACEHOLDER, flag)
+    parts = [
+        static,
+        _scope_sentence(config, client_id, repo=repo, block_all=block_all),
+    ]
+    if not block_all:
+        parts.append(_LINK_SENTENCE)
+    return "\n\n".join(parts)
+
+
 def run_proxy(
     client_id: str | None = None,
     *,
     config: ChannelProxyConfig,
     all_repos: bool = False,
 ) -> None:
-    """Start the stdio MCP proxy. Blocks until the SSE connection closes."""
+    """Start the stdio MCP proxy. Returns when the stdio client closes stdin."""
     import anyio
-    from mcp.client.sse import sse_client
+    from mcp import types
     from mcp.server import Server
     from mcp.server.stdio import stdio_server
 
     base_url = os.environ.get(config.base_url_env, config.default_base_url)
     # filter_client: the cw client name to filter events by (None = relay all)
     filter_client = client_id or os.environ.get(config.client_id_env)
-    # cursor_id: the SSE subscription identity for replay cursor tracking
+    # cursor_id: the SSE subscription identity, sent on the first connect only
     cursor_id = filter_client or socket.gethostname()
     sse_url = f"{base_url}{config.sse_path}?client_id={urllib.parse.quote(cursor_id)}"
     repo, block_all = _resolve_effective_repo(
         filter_client, config, all_repos=all_repos
     )
 
-    mcp_server: Server = Server(config.server_name)
+    mcp_server: Server = Server(
+        config.server_name,
+        instructions=_build_instructions(
+            config, filter_client, repo=repo, block_all=block_all
+        ),
+    )
     init_options = mcp_server.create_initialization_options(
         experimental_capabilities={"claude/channel": {}},
     )
 
     async def _main() -> None:
+        # Link notices wait for the client's handshake to finish (#3975).
+        client_ready = anyio.Event()
+
+        async def _on_initialized(_ctx: Any, _params: Any) -> None:
+            client_ready.set()
+
+        mcp_server.add_notification_handler(
+            "notifications/initialized", types.NotificationParams, _on_initialized
+        )
         async with (
-            sse_client(sse_url) as (sse_read, _sse_write),
             stdio_server() as (stdio_read, stdio_write),
             anyio.create_task_group() as tg,
         ):
             tg.start_soon(
-                serve_handshake_only,
-                mcp_server,
-                stdio_read,
-                stdio_write,
-                init_options,
-            )
-            tg.start_soon(
                 functools.partial(
-                    relay_upstream, config=config, repo=repo, block_all=block_all
-                ),
-                sse_read,
-                stdio_write,
-                filter_client,
+                    _supervise_upstream,
+                    base_url=base_url,
+                    sse_url=sse_url,
+                    config=config,
+                    client_id=filter_client,
+                    repo=repo,
+                    block_all=block_all,
+                    stdio_write=stdio_write,
+                    client_ready=client_ready,
+                )
             )
+            # The server returns on stdin EOF (#3970); the group then ends.
+            await serve_handshake_only(
+                mcp_server, stdio_read, stdio_write, init_options
+            )
+            tg.cancel_scope.cancel()
 
     anyio.run(_main)

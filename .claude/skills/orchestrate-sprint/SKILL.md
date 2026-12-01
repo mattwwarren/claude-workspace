@@ -285,8 +285,8 @@ client-scoped `cw-operator` channel through a per-session `--mcp-config` file,
 so attention events arrive as `<channel source="cw-operator">` pushes: skip
 the Monitor below and triage each push as it lands. Pushes are live only, so
 read `cw dev-queue tasks -c <C>` once at start for anything already parked. If `cw orchestrator-start`
-warned at launch that the channel server was not reachable, no pushes will
-come; arm the Monitor below instead. On a terminal, `cw orchestrator-start` attaches your terminal to the session by default (`--detach` opts out); an agent running it from a Bash tool call is non-TTY, so it never attaches and gets the printed `claude attach` command. Every other start (an interactive
+warned at launch that the channel server was not reachable, no pushes come
+until the server is up (the proxy keeps retrying); arm the Monitor below instead. On a terminal, `cw orchestrator-start` attaches your terminal to the session by default (`--detach` opts out); an agent running it from a Bash tool call is non-TTY, so it never attaches and gets the printed `claude attach` command. Every other start (an interactive
 session, `/orchestrate-sprint` in a plain terminal) uses the Monitor.
 
 Arm **one** `Monitor` on the attention stream, once per sprint:
@@ -314,7 +314,10 @@ caps every Monitor at 30 minutes (`timeout_ms: 1800000` is the ceiling), so
 the Monitor ends on its own about every half hour; re-arm it then, with the
 same command. The process saves its position after each printed line, so a
 re-arm (or a restart of any kind) resumes exactly where the last run stopped:
-nothing replayed, nothing lost.
+nothing replayed, nothing lost. That holds only while the saved position is
+still in the inbox. If it was pruned, or `--since` names another position, the
+dedupe memory is dropped and some pages may repeat. The first arm after
+upgrading also drops the saved dedupe memory.
 
 **Read the first line.** It is always the resolved scope, on stdout so the
 Monitor shows it:
@@ -362,8 +365,10 @@ What it pages on: `session.needs_attention`, `operator.escalation`,
 `session.liveness_changed` (`stale_30m`/`stale_45m` only). A repeated page —
 the same ticket (or lane) parked the same way, including the per-lane
 "starved lane" page and the `dispatch_loop_stale` page — is suppressed until
-something resolves it (the ticket transitions or is requeued, the lane is
-resumed, dispatch ticks again), so a parked session does not spam you. Events
+something resolves it (the ticket transitions out of its park or is requeued,
+the row is removed, the lane is resumed, dispatch ticks again), so a parked
+session does not spam you. The transition that parks a ticket does not count
+as resolving it. Events
 arrive to *you*; you triage; you push the human only what a product/scope fork
 or opted-in gate requires of them.
 

@@ -17,6 +17,7 @@ from cw.events import (
 )
 from cw.events_follow import (
     InboxFollower,
+    inbox_holds,
     last_event_id,
     load_cursor_record,
     save_cursor_record,
@@ -290,3 +291,21 @@ class TestCursorRecord:
         assert record is not None
         assert record["cursor"] is None
         assert load_cursor("attention-empty") is None
+
+
+class TestInboxHolds:
+    def test_recorded_id_is_held(self, tmp_events_dir: Path) -> None:
+        assert inbox_holds(_record(1).id)
+
+    def test_unknown_id_is_not_held(self, tmp_events_dir: Path) -> None:
+        _record(1)
+        assert not inbox_holds("no-such-id")
+
+    def test_pruned_id_is_not_held(self, tmp_events_dir: Path) -> None:
+        pruned = _record(1)
+        _record(2)
+        prune_events(keep=1, archive=False)
+        assert not inbox_holds(pruned.id)
+
+    def test_missing_inbox_is_not_held(self, tmp_events_dir: Path) -> None:
+        assert not inbox_holds("anything")

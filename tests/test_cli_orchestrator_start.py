@@ -109,6 +109,8 @@ def test_launch_argv_loads_cw_operator_via_per_session_mcp_config(
     ]
     assert "--strict-mcp-config" not in extra
     assert "server:cw-pr-events" not in extra
+    # #3957: a registered orchestrator is exempt from the worker deny.
+    assert not any("EnterWorktree" in arg for arg in extra)
     assert daemon.spawn_permission_modes[0] == "acceptEdits"
 
 
@@ -134,6 +136,7 @@ def test_prompt_reads_state_at_start_and_arms_monitor_only_when_down(
     assert "`cw orchestrate retire`" in prompt
     assert "live only" in prompt
     assert ("watch Monitor" in prompt) is not reachable
+    assert ("until it is up" in prompt) is not reachable
 
 
 def test_mcp_config_file_contents_and_location(

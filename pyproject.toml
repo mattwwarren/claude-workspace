@@ -1,6 +1,6 @@
 [project]
 name = "claude-workspace"
-version = "1.115.0"
+version = "1.116.0"
 description = "Multi-session workspace orchestrator for Claude Code"
 readme = "README.md"
 authors = [
@@ -534,6 +534,7 @@ ignore = [
 "tests/test_cw_queue_events_channel.py" = ["E402"]
 "tests/test_channels_queue_events.py" = ["E402"]
 "tests/test_cw_operator_events_channel.py" = ["E402"]
+"tests/test__events_channel_lifecycle.py" = ["E402"]
 "tests/test__sse_util.py" = ["E402"]
 "tests/test__events_channel_base.py" = ["E402"]
 "tests/**" = [
