@@ -2368,7 +2368,7 @@ from a hook subprocess.
 {
   "client": "<str | null>",
   "lane": "<str | null>",
-  "reason": "bare_noop | bare_sleep | repeat_threshold",
+  "reason": "bare_noop | bare_sleep | repeat_threshold | process_scan_wait",
   "command_hash": "<str>",
   "repeat_threshold": "<int | null>",
   "window_seconds": "<int | null>"
@@ -2378,8 +2378,10 @@ from a hook subprocess.
 `reason` names which rule tripped: `bare_noop` for a bare `true`/`:`,
 `bare_sleep` for a bare `sleep N` with no follow-on work, and
 `repeat_threshold` for the same command repeated past the configured count
-inside the rolling window. `repeat_threshold`/`window_seconds` carry the
-resolved values that tripped, and are `null` for the two stateless reasons.
+inside the rolling window, and `process_scan_wait` (#3029) for a `while`/`until`
+loop that calls `pgrep` or `pidof`, in a foreground or backgrounded call.
+`repeat_threshold`/`window_seconds` carry the resolved values that tripped, and
+are `null` for the three stateless reasons.
 
 `command_hash` is a truncated SHA-256 of the whitespace-normalized command,
 **not** the command text — shell commands routinely embed secrets inline, and
