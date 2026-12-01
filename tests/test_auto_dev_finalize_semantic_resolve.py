@@ -43,6 +43,10 @@ _SECTION_HEADING = "Semantic auto-resolve attempt (operator direction, #1850)"
 _TEMPLATE_HEADING = "**Sentinel template — `merge_conflict_post_push` blocker:**"
 
 _SCRIPT = "classify_merge_conflict.py"
+# The classifier's own minimum (#3930): the stub must carry it to reach the invoke.
+_CLASSIFIER_MARKER_CURRENT = "# cw-script-version: 2\n"
+# The previous minimum: a v1 stub is stale for the classifier and must hard-stop.
+_CLASSIFIER_MARKER_PREVIOUS = GUARD_MARKER_CURRENT
 
 # Sentinel standing in for the real resolver invocation, so the executable
 # fence test can observe *whether* the fence reached it without running it.
@@ -104,7 +108,9 @@ def test_stale_guard_fence_reaches_the_resolver_on_a_current_marker(
     no local ``.claude/scripts/`` relying on the ``install-skills.sh`` symlink
     (#2096) — and it never ran before this round's parametrization.
     """
-    result = _run_stale_guard(tmp_path, **_placement(location, GUARD_MARKER_CURRENT))
+    result = _run_stale_guard(
+        tmp_path, **_placement(location, _CLASSIFIER_MARKER_CURRENT)
+    )
     assert result.returncode == 0, f"{location}: {result.stderr}"
     assert _INVOKED in result.stdout
     # The stub echoes its argument vector, so *which* copy was resolved is
@@ -117,7 +123,10 @@ def test_stale_guard_fence_reaches_the_resolver_on_a_current_marker(
 
 
 @pytest.mark.parametrize("location", ["repo_local", "global_only"])
-@pytest.mark.parametrize(("label", "script_body"), GUARD_MARKER_BAD_CASES)
+@pytest.mark.parametrize(
+    ("label", "script_body"),
+    [*GUARD_MARKER_BAD_CASES, ("previous_minimum", _CLASSIFIER_MARKER_PREVIOUS)],
+)
 def test_stale_guard_fence_hard_stops_without_invoking(
     tmp_path: Path, location: str, label: str, script_body: str
 ) -> None:
