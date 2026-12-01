@@ -757,6 +757,9 @@ class TestBlockedCwCommand:
             ),
             ([sys.executable, "-m", "cw", "event", "tail", "--follow"], "event tail"),
             ([sys.executable, "-m", "cw", "event", "tail", "-f"], "event tail"),
+            # Bundled short flags: Click reads each as follow plus a valued option.
+            ([sys.executable, "-m", "cw", "event", "tail", "-fc", "x"], "event tail"),
+            ([sys.executable, "-m", "cw", "event", "tail", "-fn", "5"], "event tail"),
             (_TRAMPOLINE_ARGV, "dev-queue serve"),
         ],
     )
@@ -805,6 +808,7 @@ class TestBlockedCwCommand:
             [sys.executable, "-m", "cw", "review", "check-approval"],
             [sys.executable, "-m", "cw", "dev-queue", "adopted-prs"],
             [sys.executable, "-m", "cw", "event", "tail"],
+            [sys.executable, "-m", "cw", "event", "tail", "-cfoo"],
             [sys.executable, "-c", "import cw; cw dev-queue serve"],
             ["tool", "commit", "-m", "cw"],
             [sys.executable, "-m", "cw"],

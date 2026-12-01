@@ -362,6 +362,16 @@ def _module_tail(words: list[str]) -> list[str] | None:
     return None
 
 
+def _has_stream_flag(words: set[str], stream_flags: frozenset[str]) -> bool:
+    """Whether *words* turns streaming on, alone or bundled (``-fn 5``).
+
+    Only a bundle that starts with the short flag counts: the other short
+    options take values, so in ``-cfoo`` the ``f`` belongs to ``-c``.
+    """
+    short = tuple(flag for flag in stream_flags if not flag.startswith("--"))
+    return any(word in stream_flags or word.startswith(short) for word in words)
+
+
 def _long_running_command(tail: list[str]) -> str | None:
     """The matched table key, space-joined, if *tail* names a long-running command."""
     rest = tail
@@ -372,7 +382,9 @@ def _long_running_command(tail: list[str]) -> str | None:
             continue
         flags = set(rest[len(key) :])
         if key in CW_STREAMS_WITH:
-            return " ".join(key) if flags & CW_STREAMS_WITH[key] else None
+            return (
+                " ".join(key) if _has_stream_flag(flags, CW_STREAMS_WITH[key]) else None
+            )
         return None if flags & CW_RUNS_UNTIL_STOPPED[key] else " ".join(key)
     return None
 
