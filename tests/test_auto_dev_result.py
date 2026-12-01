@@ -5077,21 +5077,19 @@ class TestGateTimeoutBlockerReason:
     stays `agent_block`.
 
     Reuse path (#3372): headless finalize Step 4c.6 emits a top-level
-    `blocker.reason: "gate_timeout"` when the executor's per-call foreground
-    timeout cuts a reuse-path quality gate off. That reason parks the row
+    `blocker.reason: "gate_timeout"` when a reuse-path quality gate call is
+    cut off at its foreground ceiling. That reason parks the row
     BLOCKED_ON_USER at FINALIZE and is deliberately absent from both
     FINALIZE_REGRESS_BLOCKER_REASONS and OPERATOR_UNAVAILABLE_BLOCKER_REASONS
     (same precedent as automerge_not_armed, not push_auth_failed).
 
-    Create path (#3380): finalize's create-path gate-timeout classifier
-    promotes /prep-pr Step 7's headless PREP_PR_BLOCK `reason: gate_timeout`
-    marker to the same top-level reason on a clean worktree, at
-    `stage4b_pr_create` with `pr: null` and no `pr_info` (no PR exists yet).
-    On a dirty worktree the marker still falls through the "Any other agent
-    BLOCK" gate-collapse row (docs/headless-contract.md Sec 2), so the
-    top-level blocker.reason is "agent_block" with the block's own
-    `reason: gate_timeout` / `gate: <name>` fields preserved verbatim inside
-    blocker.details.
+    Create path (#3380, #4049): finalize's create-path gate-timeout classifier
+    emits the same top-level reason when a cut-off /prep-pr Step 7 gate or
+    Step 8 ship-it pre-PR gate is what stopped the run before a PR existed,
+    however the stop was reported, at `stage4b_pr_create` with `pr: null` and
+    no `pr_info`. On a dirty worktree the run falls through the "Any other
+    agent BLOCK" gate-collapse row (docs/headless-contract.md Sec 2), so the
+    top-level blocker.reason is "agent_block".
     """
 
     def test_constant_value_and_registration(self) -> None:
@@ -5147,11 +5145,10 @@ class TestGateTimeoutBlockerReason:
         self,
     ) -> None:
         """Create path, dirty worktree: the create-path gate-timeout
-        classifier (#3380) does not promote, so the /prep-pr Step 7
-        gate_timeout PREP_PR_BLOCK collapses through the generic "Any other
-        agent BLOCK" row and blocker.reason is the literal "agent_block" -- a
-        member of FINALIZE_REGRESS_BLOCKER_REASONS and therefore
-        regress-eligible.
+        classifier (#3380, #4049) does not promote, so the cut-off gate
+        collapses through the generic "Any other agent BLOCK" row and
+        blocker.reason is the literal "agent_block" -- a member of
+        FINALIZE_REGRESS_BLOCKER_REASONS and therefore regress-eligible.
         """
         p = _blocked_payload()
         p["blocker"]["reason"] = "agent_block"

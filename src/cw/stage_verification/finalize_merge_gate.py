@@ -30,7 +30,11 @@ from cw.gh import OpenPrHead, fetch_open_pr_heads, fetch_pr_changed_files
 from cw.merge_probe import merge_tree
 from cw.stage_verification.finalize_gates import run_cw_cli
 from cw.stage_verification.finalize_result import AGENT_BLOCK, FinalizeBlock
-from cw.stage_verification.posted_text import redact_and_cap
+from cw.stage_verification.posted_text import (
+    TRUNCATION_MARKER,
+    WITHHELD,
+    redact_and_cap,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -49,7 +53,22 @@ _TAIL: Final = 300
 
 
 def _tail(text: str) -> str:
-    return redact_and_cap(text.strip()[:_TAIL])
+    # The detail is built only from text within the first _TAIL raw characters:
+    # redaction shrinks text, so capping after it would pull later text in.
+    # This cut may precede redaction, the one exception to redact-before-cut
+    # (operator constraint 22 item 4 on #3935), because it falls on a line
+    # boundary and so splits no token.
+    stripped = text.strip()
+    selected = stripped
+    if len(stripped) > _TAIL:
+        end = stripped.rfind("\n", 0, _TAIL + 1)
+        if end == -1:
+            return WITHHELD
+        selected = stripped[:end]
+    detail = redact_and_cap(selected, max_total_chars=_TAIL)
+    if selected != stripped and not detail.endswith(TRUNCATION_MARKER):
+        return f"{detail}{TRUNCATION_MARKER}"
+    return detail
 
 
 @dataclass(frozen=True)

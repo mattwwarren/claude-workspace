@@ -18,7 +18,7 @@ assertions over the doc text, using the shared readers from
 
 from __future__ import annotations
 
-from tests._shared.workflow_text import _cmd, _step4c2_section
+from tests._shared.workflow_text import _cmd, _norm, _section_between, _step4c2_section
 
 
 def test_finalize_brief_keeps_project_shipit_gates() -> None:
@@ -50,3 +50,26 @@ def test_prep_pr_step8_skip_review_never_reaches_project_shipit() -> None:
     assert (
         "never fill in a value the ship-it copies from a gate that did not run" in text
     )
+
+
+def test_prep_pr_step8_ceiling_only_bounds_the_call() -> None:
+    """#4049: the Step 8 paragraph bounds how long a call runs; it does not
+    redefine the project ship-it's commands, retries or exit-code meanings."""
+    section = _norm(
+        _section_between(
+            _cmd("prep-pr.md"),
+            "**Headless: a gate command is held to the foreground ceiling (#4049).**",
+            "- **If a command file was found**",
+        )
+    )
+    for token in (
+        'Precedence over "exactly as it says" above',
+        "on how long a call may run, this paragraph wins",
+        "polling protocol and exit-code meanings, the project ship-it takes precedence",
+        "`timeout` set to 600000",
+        "no call may run over that ceiling",
+        "`<N>` at 570 or more",
+        "A cut-off is not a failed gate",
+    ):
+        assert token in section, token
+    assert "any other non-zero" not in section

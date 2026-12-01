@@ -26,7 +26,7 @@ from cw.gh import fetch_pr_view, fetch_repo_name_with_owner, github_pr_url
 from cw.merge_probe import merge_tree, probe_default_merge
 from cw.stage_verification.baseline import unmerged_paths
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
-from cw.stage_verification.posted_text import redact_and_cap
+from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -164,7 +164,7 @@ def fetch_default_branch(worktree: Path, base_branch: str) -> str | None:
     except (subprocess.TimeoutExpired, OSError) as exc:
         return f"git fetch origin {base_branch} did not run: {redact_and_cap(str(exc))}"
     if fetched.returncode != 0:
-        tail = redact_and_cap((fetched.stderr or "").strip()[-_ERROR_TAIL_CHARS:])
+        tail = redacted_tail(fetched.stderr or "")
         return f"git fetch origin {base_branch} failed: {tail}"
     return None
 

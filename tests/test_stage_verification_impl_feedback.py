@@ -32,6 +32,7 @@ from tests._shared.git_repos import (
     git_in,
     push_commit_to_origin,
 )
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._tool_fakes import FakeGhCli
 
 if TYPE_CHECKING:
@@ -208,6 +209,16 @@ class TestProbeDefaultBranch:
         assert outcome.needs_merge is False
         assert outcome.friction[0].startswith("merge_probe_unavailable")
         assert "did not run" in outcome.friction[0]
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_straddling_the_fetch_cut_never_reaches_the_friction(
+        self, repo: Path, secret: str, marker: str
+    ) -> None:
+        failed = subprocess.CompletedProcess([], 128, "", secret)
+        with patch("cw.stage_verification.impl_feedback.run_git", return_value=failed):
+            outcome = probe_default_branch(repo, base_branch="main", repair=True)
+        assert CUT_LEAK_MARKER not in outcome.friction[0]
+        assert marker in outcome.friction[0]
 
     @pytest.mark.parametrize("repair", [False, True])
     def test_up_to_date_does_not_merge(self, repo: Path, repair: bool) -> None:

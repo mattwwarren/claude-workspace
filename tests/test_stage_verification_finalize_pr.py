@@ -50,6 +50,7 @@ from cw.stage_verification.impl_feedback import (
 )
 from tests._codex_review_helpers import fresh_impl_repo, merge_view
 from tests._shared.git_repos import git_in
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._tool_fakes import FakeGhCli
 
 if TYPE_CHECKING:
@@ -514,6 +515,34 @@ class TestCreatePr:
         assert isinstance(block, FinalizeBlock)
         assert block.reason == "operator_unavailable"
         assert "no PR URL" in block.details
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_straddling_the_cut_never_reaches_a_failed_create(
+        self, gh: FakeGhCli, worktree: Path, tmp_path: Path, secret: str, marker: str
+    ) -> None:
+        gh.reply("pr", "create", returncode=1, stderr=secret)
+        body = tmp_path / "b.md"
+        body.write_text("b", encoding="utf-8")
+        block = create_pr_for(
+            worktree, base="main", branch=_BRANCH, title="t", body_file=body
+        )
+        assert isinstance(block, FinalizeBlock)
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_straddling_the_cut_never_reaches_a_missing_url(
+        self, gh: FakeGhCli, worktree: Path, tmp_path: Path, secret: str, marker: str
+    ) -> None:
+        gh.reply("pr", "create", stdout=secret)
+        body = tmp_path / "b.md"
+        body.write_text("b", encoding="utf-8")
+        block = create_pr_for(
+            worktree, base="main", branch=_BRANCH, title="t", body_file=body
+        )
+        assert isinstance(block, FinalizeBlock)
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
 
 
 # --- mergeability -------------------------------------------------------------

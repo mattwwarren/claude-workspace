@@ -61,6 +61,7 @@ from tests._shared.bindings_builders import bindings_linear_mcp
 from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.git_repos import git_in
 from tests._shared.outbox_builders import entries_for
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._shared.ticket_context import make_snapshot
 from tests._tool_fakes import (
     FakeCwCli,
@@ -1373,6 +1374,19 @@ def test_a_turn_failure_is_codex_error(harness: Callable[..., Harness]) -> None:
     _assert_block(result, "codex_error", stage="stage4b_pr_create")
     assert result.blocker is not None
     assert "exploded" in result.blocker.details
+
+
+@pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+def test_a_secret_straddling_the_turn_failure_cut_never_reaches_the_details(
+    harness: Callable[..., Harness], secret: str, marker: str
+) -> None:
+    h = harness()
+    h.turn(result=CodexRunResult(returncode=2, stdout="", stderr=secret))
+    result = h.run()
+    _assert_block(result, "codex_error", stage="stage4b_pr_create")
+    assert result.blocker is not None
+    assert CUT_LEAK_MARKER not in result.blocker.details
+    assert marker in result.blocker.details
 
 
 def test_docs_root_missing_blocks_plan_missing_context(
