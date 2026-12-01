@@ -5165,7 +5165,26 @@ Everything below is cw-run Python; no codex turn gets write access.
   own interpreter, from the worktree: absent parks with
   `classify_merge_conflict: script absent, skipped`; a stale marker is
   `agent_block`; a refusal, a launch failure, a timeout or unreadable exit-0
-  JSON aborts the merge and parks. On exit 0 cw stages the resolved files,
+  JSON aborts the merge and parks. The script resolves two shapes only:
+  `import_union`, and `doc_append` on a `docs/` or CHANGELOG path. A block
+  with a blank side is always refused (`blank_side_block`). Any other safe-shaped
+  block resolves only when its merge-base span is empty: the script re-renders
+  the conflict with `git merge-file --diff3` from the index stages and refuses a
+  block whose base section has lines (`base_lines_removed_or_changed`). It also
+  judges the whole diff3 hunk, because `git merge` keeps lines both sides added
+  once, outside the block: for `import_union` every non-blank line of both hunk
+  sides must be an import, and for `doc_append` each hunk side's non-blank lines
+  must equal the block's. Otherwise the block is refused
+  (`shared_lines_outside_block`), a shared docs heading included. A file it
+  cannot verify (no merge base, add/add included, or a working file that no
+  longer matches its re-render) is refused whole (`merge_base_unverifiable`).
+  It needs git 2.44 or newer. It cannot see a deletion the merge base does not
+  show (for example after a squash-merged parent), nor a move-versus-delete (a
+  line one side deleted and the other moved can survive), nor a line both sides
+  added that merge-base lines separate from the block (git keeps it once and it
+  is not judged, so wrapping the same existing text two different ways can
+  resolve into unbalanced markup, for example two code fence openers and one
+  closer). On exit 0 cw stages the resolved files,
   commits `Merge origin/<base> (semantic auto-resolve: <categories>)` with an
   `Auto-Resolved-By: classify_merge_conflict.py (#1850)` trailer, runs the
   quality gates on the `resolve` path (no CI consult, no classifier), pushes

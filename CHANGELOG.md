@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Merge auto-resolve refuses blank-side blocks and any block whose merge-base span is not verified empty (#3930).** Blocks with an empty side are no longer resolved (this retires the `one_sided_insert` category). The `import_union` and `doc_append` shapes resolve only when a `git merge-file --diff3` re-render of the index shows no base lines in the block's span; add/add conflicts and anything unverifiable now park. A block also parks (`shared_lines_outside_block`) when git kept lines both sides added outside it and the whole hunk no longer fits its shape. The check cannot see a deletion the merge base does not show, a moved line the other side deleted, or a line both sides added that merge-base lines separate from the block: git keeps it once, so wrapping the same existing text two different ways can resolve into unbalanced markup (for example two code fence openers and one closer). It needs git 2.44 or newer. Run `scripts/install-skills.sh` after upgrading: a v1 script now stops as `agent_block`.
+
 ## [1.116.0] - 2026-12-01
 
 ### Changed

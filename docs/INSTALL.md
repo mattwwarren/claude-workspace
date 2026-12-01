@@ -13,6 +13,9 @@ Install these before installing cw:
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | Yes | AI coding assistant | `npm install -g @anthropic-ai/claude-code` |
 | [peon-ping](https://github.com/PeonPing/peon-ping) | No | Sound notifications when Claude needs attention | `curl -fsSL peonping.com/install \| bash` |
 
+Git 2.44 or newer is needed for merge auto-resolve (`classify_merge_conflict.py`, which
+reads the index with `git merge-file --diff-algorithm`) and for its tests. CI runs git 2.56.
+
 ### Verifying Prerequisites
 
 ```bash

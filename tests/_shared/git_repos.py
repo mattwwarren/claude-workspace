@@ -185,6 +185,18 @@ def commit_tracked_file(worktree: Path, relpath: str, content: str = "x = 1\n") 
     _git_sandbox.run("commit", "-m", f"add {relpath}", cwd=worktree)
 
 
+def seed_shared_base(worktree: Path, branch: str, name: str, content: str) -> None:
+    """Commit *name* as a shared merge base on *branch* and publish it to origin main.
+
+    A conflict resolved through a real merge needs a merge-base version of the
+    file (index stage 1). Committing the base on the branch and pushing it to
+    ``origin/main`` gives both sides of a later divergence that base, so the
+    merge is an ordinary three-way one rather than add/add.
+    """
+    commit_tracked_file(worktree, name, content)
+    git_in(worktree, "push", "origin", f"{branch}:main", branch)
+
+
 def dirty_tracked_file(
     worktree: Path,
     relpath: str,

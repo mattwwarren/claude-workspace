@@ -43,6 +43,7 @@ from tests._shared.git_repos import (
     dirty_tracked_file,
     git_in,
     push_commit_to_origin,
+    seed_shared_base,
 )
 from tests._shared.scope_grant_builders import install_real_guard_script
 
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
     from tests._tool_fakes import FakeGhCli
 
 _BRANCH = "dev/T-9"
+_SHARED_BASE = "# shared\n"
 _URL = "https://github.com/o/r/pull/9"
 _DOC = "CHANGELOG-notes.md"
 _PARK = FinalizeBlock(
@@ -87,10 +89,18 @@ class Repo:
         return done.returncode == 0
 
     def ours_and_theirs(self, name: str, ours: str, theirs: str) -> None:
-        """Commit *name* on the branch and push it; push a rival to origin/main."""
-        commit_tracked_file(self.worktree, name, ours)
+        """Share a merge base, commit *ours* on the branch, push rival *theirs* to main.
+
+        The shared base is what makes the later merge a real three-way one: the
+        classifier refuses add/add (no index stage 1), so an unseeded conflict
+        would never resolve.
+        """
+        seed_shared_base(self.worktree, _BRANCH, name, _SHARED_BASE)
+        commit_tracked_file(self.worktree, name, _SHARED_BASE + ours)
         git_in(self.worktree, "push", "origin", _BRANCH)
-        push_commit_to_origin(self.origin, "main", self.side, name, theirs)
+        push_commit_to_origin(
+            self.origin, "main", self.side, name, _SHARED_BASE + theirs
+        )
 
     def base_adds(self, name: str, content: str = "base\n") -> None:
         push_commit_to_origin(self.origin, "main", self.side, name, content)
@@ -277,7 +287,7 @@ def test_a_stale_classifier_marker_is_agent_block(repo: Repo) -> None:
     script = install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
     script.write_text(
         script.read_text(encoding="utf-8").replace(
-            "# cw-script-version: 1", "# cw-script-version: 0"
+            "# cw-script-version: 2", "# cw-script-version: 0"
         ),
         encoding="utf-8",
     )
@@ -288,8 +298,37 @@ def test_a_stale_classifier_marker_is_agent_block(repo: Repo) -> None:
     assert outcome.block.reason == AGENT_BLOCK
     assert outcome.block.details == (
         f"Step 4c.5: HEADLESS BLOCK — classify_merge_conflict.py at {script} — "
-        "missing/stale cw-script-version marker (need >= 1)"
+        "missing/stale cw-script-version marker (need >= 2)"
     )
+    _assert_untouched(repo, pre, tip)
+
+
+def test_a_delete_versus_modify_conflict_is_refused_and_aborted(repo: Repo) -> None:
+    """The ticket reproduction (#3930): one side deletes a line, the other edits it."""
+    install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
+    clash = "clash.py"
+    seed_shared_base(
+        repo.worktree,
+        _BRANCH,
+        clash,
+        "def run():\n    step(force=False)\n    done()\n",
+    )
+    commit_tracked_file(repo.worktree, clash, "def run():\n    done()\n")
+    git_in(repo.worktree, "push", "origin", _BRANCH)
+    push_commit_to_origin(
+        repo.origin,
+        "main",
+        repo.side,
+        clash,
+        "def run():\n    step(force=True)\n    done()\n",
+    )
+    pre, tip = repo.head(), repo.origin_tip()
+    outcome = _resolve(repo, run_gates=_never_gates)
+    block = outcome.block
+    assert block is not None
+    assert block.reason == MERGE_CONFLICT_POST_PUSH
+    assert "blank_side_block" in block.details
+    assert outcome.head is None
     _assert_untouched(repo, pre, tip)
 
 
