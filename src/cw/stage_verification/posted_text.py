@@ -87,17 +87,22 @@ def withhold_secret_lines(text: str) -> str:
 
 
 def redacted_tail(text: str) -> str:
-    """The end of subprocess *text*, secrets withheld before anything is cut.
+    """The end of subprocess *text*, secrets redacted or withheld before any cut.
 
-    A cut first could drop the ``password =`` or token prefix that marks a
-    secret and keep its value. JSON output escapes the quotes of a quoted source
-    line, so each line is also checked unescaped.
+    Order matters in two directions. The whole text is redacted first, so a
+    marker line (``token:``) and the value on the next line are still seen
+    together; withholding a marker line first would detach that value from its
+    prefix and leave it readable. Then secret-looking lines are withheld, and
+    only then is the tail cut, so a cut never drops a prefix and keeps its
+    value. JSON output escapes the quotes of a quoted source line, so each line
+    is also checked unescaped.
     """
+    redacted = redact(text.strip())
     safe = "\n".join(
         WITHHELD if looks_like_secret(line.replace('\\"', '"')) else line
-        for line in text.strip().splitlines()
+        for line in redacted.splitlines()
     )
-    return redact_and_cap(redact(safe)[-OUTPUT_TAIL_CHARS:])
+    return redact_and_cap(safe[-OUTPUT_TAIL_CHARS:])
 
 
 def describe_added_line(text: str) -> str:
