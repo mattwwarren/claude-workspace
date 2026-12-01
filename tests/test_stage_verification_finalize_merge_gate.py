@@ -270,6 +270,18 @@ class TestFilterFailures:
         assert "exited 2" in clause
         assert "bad input" in clause
 
+    def test_a_token_straddling_the_head_cut_never_reaches_the_clause(
+        self, h: Harness
+    ) -> None:
+        # The 300-character head cut leaves ``ghp_`` plus 25 characters, which
+        # the redactor no longer matches; the value sits inside the line cap.
+        stderr = ("y" * 99 + "\n") * 2 + "y" * 70 + " ghp_" + "q" * 36
+        self._stub(f"import sys\nsys.stderr.write({stderr!r})\nsys.exit(2)\n")
+        h.mine((9, "dev/other")).diff(9, "src/a.py")
+        (clause,) = h.run().conflicts
+        assert "qqqq" not in clause
+        assert "<redacted>" in clause
+
     @pytest.mark.parametrize(
         "stdout",
         [
