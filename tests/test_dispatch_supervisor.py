@@ -6,6 +6,11 @@ private ``_FakeChild`` / ``_Harness`` helpers below; the clock is the shared
 backoff and stall window is a pure function of the scripted children. Tests
 that raise a real signal or spawn a real process carry ``platform_sensitive``
 and pin the SIGHUP disposition with ``sighup_disposition``.
+
+Real-process tests are argv-checked, bounded and reaped (#3981): they spawn
+only through ``_bounded_real_children``, which refuses any argv but the one the
+test expects before it launches, bounds the supervisor loop by a real-time
+deadline, and kills and waits on every child on exit.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ import os
 import signal
 import subprocess
 import sys
+import time as real_time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -44,7 +50,7 @@ from tests._loop_identity_helpers import (
 from tests._shared.lock_helpers import _FakeClock
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 _IDENT_A = CodeIdentity(VERSION, COMMIT_A)
@@ -1020,7 +1026,10 @@ def test_real_subprocess_sighup_roundtrip(
     monkeypatch.setattr(sup, "_DRIFT_POLL_SECONDS", 0.05)
     monkeypatch.setattr(sup, "_POLL_SECONDS", 0.05)
     patch_checkout_identity(monkeypatch, commit=COMMIT_B)
-    with sighup_disposition(signal.SIG_DFL):
+    with (
+        sighup_disposition(signal.SIG_DFL),
+        _bounded_real_children(monkeypatch, argv),
+    ):
         run_supervised_serve(
             max_parallel=None,
             use_plan=False,
@@ -1035,3 +1044,126 @@ def test_real_subprocess_sighup_roundtrip(
     # second start proves the supervisor respawned after the child's exit 75.
     starts = (tmp_path / "first-child-ran.starts").read_text().splitlines()
     assert starts == ["start", "start"]
+
+
+_SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)"]
+_BOOM_MESSAGE = "boom"
+
+
+@contextlib.contextmanager
+def _bounded_real_children(
+    monkeypatch: pytest.MonkeyPatch,
+    expected_argv: list[str],
+    *,
+    deadline_seconds: float = 60.0,
+) -> Iterator[list[sup._Child]]:
+    """Spawn real children only of *expected_argv*, under a real-time deadline.
+
+    ``_spawn_child`` refuses any other argv before it launches anything. The
+    supervisor's ``time`` is the fake clock, so each poll also checks the real
+    monotonic clock and really sleeps; past *deadline_seconds* the block fails
+    with ``supervisor never finished``. The 60s default exceeds the fake
+    child's own 30s, so a child-side failure surfaces as itself. On exit every
+    spawned child still alive is killed and waited on.
+    """
+    real_spawn = sup._spawn_child
+    children: list[sup._Child] = []
+    real_deadline = real_time.monotonic() + deadline_seconds
+
+    def _checked_spawn(argv: list[str], env: dict[str, str]) -> sup._Child:
+        if argv != expected_argv:
+            msg = f"unexpected child argv: {argv!r}"
+            raise AssertionError(msg)
+        child = real_spawn(argv, env)
+        children.append(child)
+        return child
+
+    def _tick(_count: int) -> None:
+        if real_time.monotonic() > real_deadline:
+            msg = "supervisor never finished"
+            raise AssertionError(msg)
+        real_time.sleep(0.05)
+
+    monkeypatch.setattr(sup, "_spawn_child", _checked_spawn)
+    monkeypatch.setattr(sup, "time", _FakeClock(on_sleep=_tick))
+    try:
+        yield children
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=10)
+
+
+def test_bounded_children_rejects_an_unexpected_argv_before_spawning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    launched: list[list[str]] = []
+
+    def _record(argv: list[str], env: dict[str, str]) -> sup._Child:
+        launched.append(argv)
+        msg = "the real spawn must not run"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(sup, "_spawn_child", _record)
+    with _bounded_real_children(monkeypatch, _SLEEPER), pytest.raises(AssertionError):
+        sup._spawn_child(["cw", "dev-queue", "serve"], dict(os.environ))
+
+    assert launched == []
+
+
+def _spawn_then_raise(
+    monkeypatch: pytest.MonkeyPatch, children_out: list[list[sup._Child]]
+) -> None:
+    with _bounded_real_children(monkeypatch, _SLEEPER) as children:
+        children_out.append(children)
+        sup._spawn_child(_SLEEPER, dict(os.environ))
+        raise RuntimeError(_BOOM_MESSAGE)
+
+
+@pytest.mark.platform_sensitive
+def test_bounded_children_reaps_a_live_child_when_the_block_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[list[sup._Child]] = []
+
+    with pytest.raises(RuntimeError, match=_BOOM_MESSAGE):
+        _spawn_then_raise(monkeypatch, seen)
+
+    (children,) = seen
+    assert len(children) == 1
+    assert children[0].poll() is not None
+
+
+def _sleeper_builder(_options: ServeOptions, *, reset_sighup: bool) -> list[str]:
+    assert reset_sighup is False
+    return _SLEEPER
+
+
+@pytest.mark.platform_sensitive
+def test_supervisor_with_a_child_that_never_registers_is_bounded_and_reaped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The incident shape: a child that never registers is bounded and reaped."""
+    monkeypatch.setattr(sup, "build_child_argv", _sleeper_builder)
+    monkeypatch.setattr(sup, "probe_install", lambda _timeout: (True, ""))
+    monkeypatch.setattr(sup, "_POLL_SECONDS", 0.05)
+    patch_checkout_identity(monkeypatch)
+
+    with (
+        sighup_disposition(signal.SIG_DFL),
+        _bounded_real_children(monkeypatch, _SLEEPER, deadline_seconds=1.0) as children,
+        pytest.raises(AssertionError, match="supervisor never finished"),
+    ):
+        run_supervised_serve(
+            max_parallel=None,
+            use_plan=False,
+            parent=None,
+            quiet=True,
+            auto_ff=True,
+            client=None,
+            max_restarts=-1,
+        )
+
+    assert children
+    assert children[0].poll() is not None
