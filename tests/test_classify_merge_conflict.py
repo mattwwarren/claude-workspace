@@ -25,11 +25,16 @@ import subprocess
 import sys
 import types
 from pathlib import Path
+from typing import TYPE_CHECKING
+from unittest.mock import ANY
 
 import pytest
 
 from tests import _git_sandbox
 from tests._shared.git_repos import git_in
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 pytestmark = pytest.mark.release_cut
 
@@ -157,8 +162,41 @@ def _run_literal(tmp_path: Path, paths: list[Path]) -> tuple[int, str]:
     return code, buf.getvalue()
 
 
-def _unsafe_reasons(out: str) -> list[str]:
-    return [b["reason"] for f in json.loads(out)["files"] for b in f["unsafe_blocks"]]
+_NO_DETAIL = "<no detail key>"
+_BLANK_SIDE = "blank_side_block"
+_BASE_LINES = "base_lines_removed_or_changed"
+_UNVERIFIABLE = "merge_base_unverifiable"
+_UNSAFE_SHAPE = "overlapping_change_in_non_doc_path"
+_NO_STAGE_1 = "no merge-base version (index stage 1) of this path"
+_PROJECTION_MISMATCH = "working file does not match a diff3 re-render of the index"
+_NO_SINGLE_HUNK = "block does not match exactly one diff3 hunk"
+
+
+def _base_lines_detail(count: int) -> str:
+    return f"{count} merge-base line(s) in this block's span were removed or changed"
+
+
+def _assert_refused(
+    run: Callable[[], tuple[int, str]],
+    files: list[Path],
+    expected: list[tuple[int | None, str, object]],
+) -> list[dict[str, object]]:
+    """Run the resolver and assert a complete refusal that wrote nothing.
+
+    *expected* is the whole entry list as (block, reason, detail), with
+    ``_NO_DETAIL`` for an entry that must carry no ``detail`` key. The bytes of
+    *files* must be the same after the run. Returns the entries.
+    """
+    before = [path.read_bytes() for path in files]
+    code, out = run()
+    assert code == 1, out
+    verdict = json.loads(out)
+    assert verdict["safe"] is False
+    entries = [entry for f in verdict["files"] for entry in f["unsafe_blocks"]]
+    actual = [(e["block"], e["reason"], e.get("detail", _NO_DETAIL)) for e in entries]
+    assert actual == expected
+    assert [path.read_bytes() for path in files] == before
+    return entries
 
 
 IMPORT_BASE = (
@@ -332,10 +370,11 @@ def test_import_union_refused_when_the_span_has_base_lines(
     repo = _merge(
         make_git_repo, f"import-refuse-{side}", {"src/pkg/x.py": (base, ours, theirs)}
     )
-    code, out = _resolve(monkeypatch, repo, ["src/pkg/x.py"])
-    assert code == 1
-    assert "base_lines_removed_or_changed" in _unsafe_reasons(out)
-    assert "<<<<<<<" in (repo / "src/pkg/x.py").read_text(encoding="utf-8")
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["src/pkg/x.py"]),
+        [repo / "src/pkg/x.py"],
+        [(1, _BASE_LINES, _base_lines_detail(2))],
+    )
 
 
 @pytest.mark.parametrize("side", ["ours", "theirs"])
@@ -349,9 +388,11 @@ def test_docs_append_refused_when_the_span_has_base_lines(
     repo = _merge(
         make_git_repo, f"docs-refuse-{side}", {"docs/notes.md": (base, ours, theirs)}
     )
-    code, out = _resolve(monkeypatch, repo, ["docs/notes.md"])
-    assert code == 1
-    assert "base_lines_removed_or_changed" in _unsafe_reasons(out)
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["docs/notes.md"]),
+        [repo / "docs/notes.md"],
+        [(1, _BASE_LINES, _base_lines_detail(2))],
+    )
 
 
 def test_only_the_failing_block_is_reported(
@@ -372,12 +413,11 @@ def test_only_the_failing_block_is_reported(
     repo = _merge(
         make_git_repo, "only-failing", {"src/pkg/two.py": (base, ours, theirs)}
     )
-    code, out = _resolve(monkeypatch, repo, ["src/pkg/two.py"])
-    assert code == 1
-    entries = json.loads(out)["files"][0]["unsafe_blocks"]
-    assert [entry["block"] for entry in entries] == [2]
-    assert entries[0]["reason"] == "base_lines_removed_or_changed"
-    assert "<<<<<<<" in (repo / "src/pkg/two.py").read_text(encoding="utf-8")
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["src/pkg/two.py"]),
+        [repo / "src/pkg/two.py"],
+        [(2, _BASE_LINES, _base_lines_detail(1))],
+    )
 
 
 def test_add_add_import_shape_is_unverifiable_as_a_file(
@@ -388,13 +428,11 @@ def test_add_add_import_shape_is_unverifiable_as_a_file(
         "add-add-import",
         {"src/pkg/new.py": (None, "import a\n", "import b\n")},
     )
-    code, out = _resolve(monkeypatch, repo, ["src/pkg/new.py"])
-    assert code == 1
-    entries = json.loads(out)["files"][0]["unsafe_blocks"]
-    assert len(entries) == 1
-    assert entries[0]["block"] is None
-    assert entries[0]["reason"] == "merge_base_unverifiable"
-    assert entries[0]["detail"] == "no merge-base version (index stage 1) of this path"
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["src/pkg/new.py"]),
+        [repo / "src/pkg/new.py"],
+        [(None, _UNVERIFIABLE, _NO_STAGE_1)],
+    )
 
 
 def test_add_add_docs_shape_is_unverifiable_as_a_file(
@@ -405,11 +443,11 @@ def test_add_add_docs_shape_is_unverifiable_as_a_file(
         "add-add-docs",
         {"docs/fresh.md": (None, "ours prose\n", "theirs prose\n")},
     )
-    code, out = _resolve(monkeypatch, repo, ["docs/fresh.md"])
-    assert code == 1
-    entries = json.loads(out)["files"][0]["unsafe_blocks"]
-    assert [e["reason"] for e in entries] == ["merge_base_unverifiable"]
-    assert entries[0]["block"] is None
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["docs/fresh.md"]),
+        [repo / "docs/fresh.md"],
+        [(None, _UNVERIFIABLE, _NO_STAGE_1)],
+    )
 
 
 def test_two_nearby_inserts_joined_by_git_are_unverifiable(
@@ -422,19 +460,16 @@ def test_two_nearby_inserts_joined_by_git_are_unverifiable(
         "joined-inserts",
         {path: ("k1\nk2\nk3\n", "k1\no1\nk2\no2\nk3\n", "k1\nt1\nk2\nt2\nk3\n")},
     )
-    before = (repo / path).read_bytes()
-    text = before.decode("utf-8")
+    text = (repo / path).read_text(encoding="utf-8")
     blocks = [s for s in _mod.parse_segments(text) if isinstance(s, _mod.ConflictBlock)]
     assert [(b.ours, b.theirs) for b in blocks] == [
         (["o1", "k2", "o2"], ["t1", "k2", "t2"])
     ]
-    code, out = _resolve(monkeypatch, repo, [path])
-    assert code == 1
-    entries = json.loads(out)["files"][0]["unsafe_blocks"]
-    assert [(e["block"], e["reason"], e["detail"]) for e in entries] == [
-        (1, "merge_base_unverifiable", "block does not match exactly one diff3 hunk")
-    ]
-    assert (repo / path).read_bytes() == before
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, [path]),
+        [repo / path],
+        [(1, _UNVERIFIABLE, _NO_SINGLE_HUNK)],
+    )
 
 
 def test_add_add_superset_shape_is_refused_as_a_blank_side_block(
@@ -446,23 +481,26 @@ def test_add_add_superset_shape_is_refused_as_a_blank_side_block(
         "add-add-superset",
         {path: (None, "alpha\nbeta\nomega\n", "alpha\nbeta\ngamma\nomega\n")},
     )
-    before = (repo / path).read_bytes()
-    text = before.decode("utf-8")
+    text = (repo / path).read_text(encoding="utf-8")
     blocks = [s for s in _mod.parse_segments(text) if isinstance(s, _mod.ConflictBlock)]
     assert [(b.ours, b.theirs) for b in blocks] == [([], ["gamma"])]
-    code, out = _resolve(monkeypatch, repo, [path])
-    assert code == 1
-    assert _unsafe_reasons(out) == ["blank_side_block"]
-    assert (repo / path).read_bytes() == before
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, [path]),
+        [repo / path],
+        [(1, _BLANK_SIDE, _NO_DETAIL)],
+    )
 
 
 def test_markers_without_an_unmerged_index_entry_are_unverifiable(
     make_git_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     literal = _literal(tmp_path, "CHANGELOG.md", _conflict(["## A"], ["## B"]))
-    code, out = _run_literal(tmp_path, [literal])
-    assert code == 1
-    assert _unsafe_reasons(out) == ["merge_base_unverifiable"]
+    # No ``detail`` assertion here: tmp_path may itself sit inside a repo.
+    _assert_refused(
+        lambda: _run_literal(tmp_path, [literal]),
+        [literal],
+        [(None, _UNVERIFIABLE, ANY)],
+    )
 
     repo = _merge(
         make_git_repo,
@@ -471,11 +509,11 @@ def test_markers_without_an_unmerged_index_entry_are_unverifiable(
         expect_conflict=True,
     )
     git_in(repo, "add", "docs/hand.md")
-    code, out = _resolve(monkeypatch, repo, ["docs/hand.md"])
-    assert code == 1
-    entries = json.loads(out)["files"][0]["unsafe_blocks"]
-    assert entries[0]["reason"] == "merge_base_unverifiable"
-    assert entries[0]["detail"] == ("not an unmerged path with both sides in the index")
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["docs/hand.md"]),
+        [repo / "docs/hand.md"],
+        [(None, _UNVERIFIABLE, "not an unmerged path with both sides in the index")],
+    )
 
 
 def test_a_working_file_edited_after_the_merge_is_unverifiable(
@@ -496,11 +534,10 @@ def test_a_working_file_edited_after_the_merge_is_unverifiable(
     target.write_text(
         target.read_text(encoding="utf-8") + "hand edit\n", encoding="utf-8"
     )
-    code, out = _resolve(monkeypatch, repo, ["docs/edited.md"])
-    assert code == 1
-    entries = json.loads(out)["files"][0]["unsafe_blocks"]
-    assert entries[0]["detail"] == (
-        "working file does not match a diff3 re-render of the index"
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["docs/edited.md"]),
+        [target],
+        [(None, _UNVERIFIABLE, _PROJECTION_MISMATCH)],
     )
 
 
@@ -519,10 +556,10 @@ def test_a_git_failure_is_unverifiable(
         raise OSError(message)
 
     monkeypatch.setattr(_mod.subprocess, "run", unlaunchable)
-    code, out = _resolve(monkeypatch, repo, ["docs/fail.md"])
-    assert code == 1
-    assert (
-        "could not run git" in json.loads(out)["files"][0]["unsafe_blocks"][0]["detail"]
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["docs/fail.md"]),
+        [repo / "docs/fail.md"],
+        [(None, _UNVERIFIABLE, "could not run git: boom")],
     )
 
     def merge_file_129(
@@ -534,10 +571,11 @@ def test_a_git_failure_is_unverifiable(
         return real_run(*args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(_mod.subprocess, "run", merge_file_129)
-    code, out = _resolve(monkeypatch, repo, ["docs/fail.md"])
-    assert code == 1
-    detail = json.loads(out)["files"][0]["unsafe_blocks"][0]["detail"]
-    assert detail.startswith("git merge-file failed (exit 129)")
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["docs/fail.md"]),
+        [repo / "docs/fail.md"],
+        [(None, _UNVERIFIABLE, "git merge-file failed (exit 129): unknown option")],
+    )
 
 
 def test_a_marker_like_base_line_is_unverifiable(
@@ -555,11 +593,11 @@ def test_a_marker_like_base_line_is_unverifiable(
             )
         },
     )
-    code, out = _resolve(monkeypatch, repo, ["docs/marker.md"])
-    assert code == 1
-    entries = json.loads(out)["files"][0]["unsafe_blocks"]
-    assert entries[0]["reason"] == "merge_base_unverifiable"
-    assert entries[0]["detail"] == "diff3 render could not be parsed"
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["docs/marker.md"]),
+        [repo / "docs/marker.md"],
+        [(None, _UNVERIFIABLE, "diff3 render could not be parsed")],
+    )
 
 
 def test_a_non_utf8_merge_base_is_unverifiable(
@@ -576,10 +614,11 @@ def test_a_non_utf8_merge_base_is_unverifiable(
             )
         },
     )
-    code, out = _resolve(monkeypatch, repo, ["docs/latin.md"])
-    assert code == 1
-    entries = json.loads(out)["files"][0]["unsafe_blocks"]
-    assert entries[0]["detail"] == "git output is not UTF-8"
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["docs/latin.md"]),
+        [repo / "docs/latin.md"],
+        [(None, _UNVERIFIABLE, "git output is not UTF-8")],
+    )
 
 
 def test_crlf_base_lines_are_still_refused(
@@ -591,9 +630,11 @@ def test_crlf_base_lines_are_still_refused(
     repo = _merge(
         make_git_repo, "crlf", {"src/pkg/crlf.py": (base, deleting, renaming)}
     )
-    code, out = _resolve(monkeypatch, repo, ["src/pkg/crlf.py"])
-    assert code == 1
-    assert "base_lines_removed_or_changed" in _unsafe_reasons(out)
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["src/pkg/crlf.py"]),
+        [repo / "src/pkg/crlf.py"],
+        [(1, _BASE_LINES, _base_lines_detail(2))],
+    )
 
 
 def test_append_to_a_base_without_trailing_newline_is_refused(
@@ -604,9 +645,11 @@ def test_append_to_a_base_without_trailing_newline_is_refused(
         "no-trailing-newline",
         {"docs/tail.md": ("end", "end\nours\n", "end\ntheirs\n")},
     )
-    code, out = _resolve(monkeypatch, repo, ["docs/tail.md"])
-    assert code == 1
-    assert "base_lines_removed_or_changed" in _unsafe_reasons(out)
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["docs/tail.md"]),
+        [repo / "docs/tail.md"],
+        [(1, _BASE_LINES, _base_lines_detail(1))],
+    )
 
 
 def test_repeated_identical_lines_with_base_lines_are_refused(
@@ -616,9 +659,11 @@ def test_repeated_identical_lines_with_base_lines_are_refused(
     ours = "import b\nimport b\ny = 1\n"
     theirs = "import a\nimport c\ny = 1\n"
     repo = _merge(make_git_repo, "repeated", {"src/pkg/rep.py": (base, ours, theirs)})
-    code, _out = _resolve(monkeypatch, repo, ["src/pkg/rep.py"])
-    assert code == 1
-    assert "<<<<<<<" in (repo / "src/pkg/rep.py").read_text(encoding="utf-8")
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["src/pkg/rep.py"]),
+        [repo / "src/pkg/rep.py"],
+        [(1, _BASE_LINES, _base_lines_detail(2))],
+    )
 
 
 def test_rename_with_content_conflict_is_checked_at_the_destination(
@@ -652,6 +697,10 @@ def test_user_diff_config_does_not_change_the_verdict(
     code, out = _resolve(monkeypatch, repo, ["src/pkg/mod.py"])
     assert code == 0, out
     assert json.loads(out)["categories"] == {"import_union": 1}
+    assert (repo / "src/pkg/mod.py").read_text(encoding="utf-8") == (
+        "from __future__ import annotations\n\nimport json\nimport sys\nimport os\n\n\n"
+        "def main() -> None:\n    return None\n"
+    )
 
 
 def test_a_non_default_diff_algorithm_that_changes_the_markers_is_unverifiable(
@@ -672,14 +721,11 @@ def test_a_non_default_diff_algorithm_that_changes_the_markers_is_unverifiable(
     assert _mod.classify_block("src/pkg/mod.py", blocks[0].ours, blocks[0].theirs) == (
         "import_union"
     )
-    code, out = _resolve(monkeypatch, repo, ["src/pkg/mod.py"])
-    assert code == 1
-    entries = json.loads(out)["files"][0]["unsafe_blocks"]
-    assert [e["reason"] for e in entries] == ["merge_base_unverifiable"]
-    assert entries[0]["detail"] == (
-        "working file does not match a diff3 re-render of the index"
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["src/pkg/mod.py"]),
+        [repo / "src/pkg/mod.py"],
+        [(None, _UNVERIFIABLE, _PROJECTION_MISMATCH)],
     )
-    assert "<<<<<<<" in (repo / "src/pkg/mod.py").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -690,13 +736,11 @@ def test_a_non_default_diff_algorithm_that_changes_the_markers_is_unverifiable(
 def test_overlapping_logic_conflict_is_unsafe(tmp_path: Path) -> None:
     content = "def f() -> int:\n" + _conflict(["    value = 1"], ["    value = 2"])
     target = _literal(tmp_path, "src/pkg/mod.py", content)
-    code, out = _run_literal(tmp_path, [target])
-    assert code == 1
-    verdict = json.loads(out)
-    assert verdict["safe"] is False
-    assert verdict["files"][0]["path"] == str(target)
-    assert verdict["files"][0]["unsafe_blocks"]
-    assert target.read_text(encoding="utf-8") == content
+    _assert_refused(
+        lambda: _run_literal(tmp_path, [target]),
+        [target],
+        [(1, _UNSAFE_SHAPE, _NO_DETAIL)],
+    )
 
 
 def test_doc_category_gated_by_path_not_content_shape(
@@ -714,11 +758,11 @@ def test_doc_category_gated_by_path_not_content_shape(
             )
         },
     )
-    code, out = _resolve(monkeypatch, repo, ["src/pkg/mod.py"])
-    assert code == 1
-    assert json.loads(out)["safe"] is False
-    assert _unsafe_reasons(out) == ["overlapping_change_in_non_doc_path"]
-    assert "<<<<<<<" in (repo / "src/pkg/mod.py").read_text(encoding="utf-8")
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["src/pkg/mod.py"]),
+        [repo / "src/pkg/mod.py"],
+        [(1, _UNSAFE_SHAPE, _NO_DETAIL)],
+    )
 
 
 def test_atomicity_one_unsafe_file_blocks_all_writes(
@@ -739,31 +783,32 @@ def test_atomicity_one_unsafe_file_blocks_all_writes(
             ),
         },
     )
-    before_doc = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
-    before_src = (repo / "src/pkg/mod.py").read_text(encoding="utf-8")
-    code, out = _resolve(monkeypatch, repo, ["CHANGELOG.md", "src/pkg/mod.py"])
-    assert code == 1
-    assert json.loads(out)["safe"] is False
-    assert (repo / "CHANGELOG.md").read_text(encoding="utf-8") == before_doc
-    assert (repo / "src/pkg/mod.py").read_text(encoding="utf-8") == before_src
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["CHANGELOG.md", "src/pkg/mod.py"]),
+        [repo / "CHANGELOG.md", repo / "src/pkg/mod.py"],
+        [(1, _UNSAFE_SHAPE, _NO_DETAIL)],
+    )
 
 
 def test_no_conflict_markers_is_unsafe(tmp_path: Path) -> None:
     """A listed file with no markers (delete/modify, binary) is not resolvable."""
     target = _literal(tmp_path, "CHANGELOG.md", "# Changelog\n\nno markers here\n")
-    code, out = _run_literal(tmp_path, [target])
-    assert code == 1
-    assert "no_conflict_markers" in json.dumps(json.loads(out))
+    _assert_refused(
+        lambda: _run_literal(tmp_path, [target]),
+        [target],
+        [(None, "no_conflict_markers", _NO_DETAIL)],
+    )
 
 
 def test_malformed_conflict_markers_treated_as_unsafe(tmp_path: Path) -> None:
     truncated = "# Changelog\n<<<<<<< HEAD\nours\n=======\ntheirs\n"
     target = _literal(tmp_path, "CHANGELOG.md", truncated)
-    code, out = _run_literal(tmp_path, [target])
-    assert code in (1, 2)
-    assert target.read_text(encoding="utf-8") == truncated
-    if code == 1:
-        assert json.loads(out)["safe"] is False
+    detail = "unterminated conflict block: missing '>>>>>>>'"
+    _assert_refused(
+        lambda: _run_literal(tmp_path, [target]),
+        [target],
+        [(None, "malformed_conflict_markers", detail)],
+    )
 
 
 def test_diff3_base_marker_treated_as_unsafe(tmp_path: Path) -> None:
@@ -772,23 +817,34 @@ def test_diff3_base_marker_treated_as_unsafe(tmp_path: Path) -> None:
         "<<<<<<< HEAD\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> origin/main\n"
     )
     target = _literal(tmp_path, "CHANGELOG.md", diff3)
-    code, _ = _run_literal(tmp_path, [target])
-    assert code == 1
-    assert target.read_text(encoding="utf-8") == diff3
+    detail = "unexpected marker at line 4: '||||||| base'"
+    _assert_refused(
+        lambda: _run_literal(tmp_path, [target]),
+        [target],
+        [(None, "malformed_conflict_markers", detail)],
+    )
 
 
 def test_nested_open_marker_treated_as_unsafe(tmp_path: Path) -> None:
     nested = "<<<<<<< HEAD\nours\n<<<<<<< HEAD\n=======\ntheirs\n>>>>>>> origin/main\n"
     target = _literal(tmp_path, "CHANGELOG.md", nested)
-    code, _ = _run_literal(tmp_path, [target])
-    assert code == 1
+    detail = "unexpected marker at line 3: '<<<<<<< HEAD'"
+    _assert_refused(
+        lambda: _run_literal(tmp_path, [target]),
+        [target],
+        [(None, "malformed_conflict_markers", detail)],
+    )
 
 
 def test_stray_close_marker_treated_as_unsafe(tmp_path: Path) -> None:
     stray = "# Changelog\n>>>>>>> origin/main\n"
     target = _literal(tmp_path, "CHANGELOG.md", stray)
-    code, _ = _run_literal(tmp_path, [target])
-    assert code == 1
+    detail = "stray marker at line 2: '>>>>>>> origin/main'"
+    _assert_refused(
+        lambda: _run_literal(tmp_path, [target]),
+        [target],
+        [(None, "malformed_conflict_markers", detail)],
+    )
 
 
 def test_unreadable_conflicted_files_list_exits_2_no_writes(tmp_path: Path) -> None:
@@ -828,16 +884,14 @@ def test_delete_versus_modify_is_refused_and_writes_nothing(
     repo = _merge(
         make_git_repo, f"clash-{side}", {"src/pkg/clash.py": (base, ours, theirs)}
     )
-    before = (repo / "src/pkg/clash.py").read_text(encoding="utf-8")
-    code, out = _resolve(monkeypatch, repo, ["src/pkg/clash.py"])
-    assert code == 1
-    entry = json.loads(out)["files"][0]["unsafe_blocks"][0]
-    assert entry["reason"] == "blank_side_block"
+    entries = _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["src/pkg/clash.py"]),
+        [repo / "src/pkg/clash.py"],
+        [(1, _BLANK_SIDE, _NO_DETAIL)],
+    )
     kept = "    step(force=True)"
     heads = ("", kept) if side == "ours" else (kept, "")
-    assert (entry["ours_head"], entry["theirs_head"]) == heads
-    assert "detail" not in entry
-    assert (repo / "src/pkg/clash.py").read_text(encoding="utf-8") == before
+    assert (entries[0]["ours_head"], entries[0]["theirs_head"]) == heads
 
 
 @pytest.mark.parametrize("side", ["ours", "theirs"])
@@ -868,10 +922,11 @@ def test_a_superset_insert_is_refused_as_a_blank_side_block(
     repo = _merge(
         make_git_repo, f"superset-{side}-{content[1][:3]}", {path: (base, ours, theirs)}
     )
-    code, out = _resolve(monkeypatch, repo, [path])
-    assert code == 1
-    assert _unsafe_reasons(out) == ["blank_side_block"]
-    assert "<<<<<<<" in (repo / path).read_text(encoding="utf-8")
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, [path]),
+        [repo / path],
+        [(1, _BLANK_SIDE, _NO_DETAIL)],
+    )
 
 
 @pytest.mark.parametrize("side", ["ours", "theirs"])
@@ -885,9 +940,11 @@ def test_a_blank_side_block_in_a_docs_file_is_refused(
     repo = _merge(
         make_git_repo, f"docs-blank-{side}", {"docs/notes.md": (base, ours, theirs)}
     )
-    code, out = _resolve(monkeypatch, repo, ["docs/notes.md"])
-    assert code == 1
-    assert _unsafe_reasons(out) == ["blank_side_block"]
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["docs/notes.md"]),
+        [repo / "docs/notes.md"],
+        [(1, _BLANK_SIDE, _NO_DETAIL)],
+    )
 
 
 def test_a_blank_side_block_refuses_the_whole_file(
@@ -897,10 +954,11 @@ def test_a_blank_side_block_refuses_the_whole_file(
     ours = "import os\nimport re\na = 1\nb = 2\nc = 3\nd = 4\n"
     theirs = "import os\nimport sys\na = 1\nb = 2\nc = 3\nd = 4\nkill = 8\n"
     repo = _merge(make_git_repo, "mixed", {"src/pkg/mix.py": (base, ours, theirs)})
-    code, out = _resolve(monkeypatch, repo, ["src/pkg/mix.py"])
-    assert code == 1
-    entries = json.loads(out)["files"][0]["unsafe_blocks"]
-    assert [(e["block"], e["reason"]) for e in entries] == [(2, "blank_side_block")]
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, ["src/pkg/mix.py"]),
+        [repo / "src/pkg/mix.py"],
+        [(2, _BLANK_SIDE, _NO_DETAIL)],
+    )
 
 
 @pytest.mark.parametrize("side", ["ours", "theirs"])
@@ -1035,11 +1093,14 @@ def test_cli_exit_code_and_json_contract(make_git_repo, tmp_path: Path) -> None:
     assert payload["resolved_files"] == ["CHANGELOG.md"]
     assert payload["categories"]["doc_append"] == 1
 
-    refused = _run_cli(_listing_in(tmp_path, ["src/pkg/bad.py"]), cwd=repo)
-    assert refused.returncode == 1
-    refused_payload = json.loads(refused.stdout)
-    assert refused_payload["safe"] is False
-    assert refused_payload["files"][0]["path"] == "src/pkg/bad.py"
+    def run_refused() -> tuple[int, str]:
+        refused = _run_cli(_listing_in(tmp_path, ["src/pkg/bad.py"]), cwd=repo)
+        assert json.loads(refused.stdout)["files"][0]["path"] == "src/pkg/bad.py"
+        return refused.returncode, refused.stdout
+
+    _assert_refused(
+        run_refused, [repo / "src/pkg/bad.py"], [(1, _UNSAFE_SHAPE, _NO_DETAIL)]
+    )
 
     usage = _run_cli(tmp_path / "absent.txt", cwd=repo)
     assert usage.returncode == 2
@@ -1079,11 +1140,13 @@ def test_cli_human_summary_on_refusal(make_git_repo, tmp_path: Path) -> None:
         "cli-refusal",
         {"src/pkg/bad.py": ("x = 0\n", "x = 1\n", "x = 2\n")},
     )
+    before = (repo / "src/pkg/bad.py").read_bytes()
     result = _run_cli(
         _listing_in(tmp_path, ["src/pkg/bad.py"]), cwd=repo, json_flag=False
     )
     assert result.returncode == 1
     assert result.stdout.startswith("classify_merge_conflict: refused")
+    assert (repo / "src/pkg/bad.py").read_bytes() == before
 
 
 def test_classify_merge_conflict_declares_cw_script_version_header() -> None:
