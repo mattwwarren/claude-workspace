@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cw-script-version: 2
+# cw-script-version: 3
 """Gate script: mechanically resolve a narrow, fail-closed set of conflicts (#1850).
 
 Usage (from `/auto-dev-finalize` Step 4c.5, semantic auto-resolve attempt):
@@ -25,7 +25,7 @@ Safe categories, per block (a blank side is refused before either applies):
         (Python `import`/`from ... import`, JS/TS `import ...`). Resolution:
         the union of unique lines in first-seen order (ours, then theirs).
     doc_append — the file path is on the documentation allowlist (see
-        `is_doc_path`: CHANGELOG-named files or anything under the
+        `is_doc_path`: CHANGELOG-named files with a doc suffix, or anything under the
         repo-root `docs/` directory — root-anchored, never a bare `.md`
         suffix or a `docs`-named directory nested elsewhere in the tree) and
         both sides are non-empty. Resolution: our block followed by their
@@ -143,6 +143,8 @@ _IMPORT_RE = re.compile(r"^\s*(?:import\b|from\s+\S+\s+import\b)")
 
 _DOC_DIR = "docs"
 _CHANGELOG_PREFIX = "CHANGELOG"
+# A changelog* name is documentation only with one of these suffixes (#4057).
+_CHANGELOG_DOC_SUFFIXES = frozenset({"", ".md", ".rst", ".txt"})
 
 
 class ConflictParseError(Exception):
@@ -189,8 +191,9 @@ class _Projection:
 def is_doc_path(path: str) -> bool:
     """Return True if *path* is on the documentation allowlist.
 
-    The allowlist is deliberately narrow and purely path-based: a CHANGELOG by
-    any extension, or anything under the **repo-root** ``docs/`` directory.
+    The allowlist is deliberately narrow and purely path-based: a CHANGELOG
+    name with a doc suffix (``""``, ``.md``, ``.rst``, ``.txt``, compared
+    case-insensitively), or anything under the **repo-root** ``docs/`` directory.
     The invariant is root anchoring, not "a `docs` path segment anywhere":
     conflicted-file paths arrive repo-relative, so `docs` must be the *first*
     path component. A directory named `docs` nested elsewhere (e.g.
@@ -201,7 +204,10 @@ def is_doc_path(path: str) -> bool:
     category.
     """
     parsed = Path(path)
-    if parsed.name.upper().startswith(_CHANGELOG_PREFIX):
+    if (
+        parsed.name.upper().startswith(_CHANGELOG_PREFIX)
+        and parsed.suffix.lower() in _CHANGELOG_DOC_SUFFIXES
+    ):
         return True
     return bool(parsed.parts) and parsed.parts[0] == _DOC_DIR
 

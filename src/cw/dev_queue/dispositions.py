@@ -69,12 +69,12 @@ REVIEW_ENGINE_MODIFIED_DISPOSITION: Final = "review_engine_modified"
 REVIEW_ENGINE_UNSUPPORTED_DISPOSITION: Final = (
     REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON
 )
-# #3372: a FINALIZE row parked because the executor's foreground timeout cut a
-# quality gate off, on the reuse path or (#3380) on the create path, where no
-# PR exists and the row carries no `pr_url`. An operator-gated park: not a HOLD, not a
+# #3372: a FINALIZE row parked because a gate was cut off at the foreground
+# ceiling, on the reuse path or (#3380) on the create path, where no PR exists
+# and the row carries no `pr_url`. An operator-gated park: not a HOLD, not a
 # DRAIN, not escalation-eligible and not reap-eligible. The orchestrator
 # releases it by running the gate by hand, `prep_pr_state.py gate-pass record`
-# and `cw dev-queue requeue`.
+# (only for a gate `detect-gates` names, #4049) and `cw dev-queue requeue`.
 GATE_TIMEOUT_DISPOSITION: Final = "gate_timeout"
 # #3618: a FINALIZE row parked because mapped CI checks
 # (`quality_gates.ci_evidence`) have not all finished green at the PR head; cw
