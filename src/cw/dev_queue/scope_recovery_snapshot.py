@@ -16,9 +16,9 @@ from typing import TYPE_CHECKING, Final, NamedTuple
 
 from cw.dev_queue.next_commands import is_human_kept_gate
 from cw.dev_queue.plan_signing import (
-    _read_plan_file,
-    _scope_policy,
+    installed_scope_policy,
     plan_return_refusal,
+    read_plan_file,
 )
 from cw.dev_queue.scope_drift_guard import (
     PARK_CHANGED,
@@ -300,7 +300,7 @@ def signed_plan(
 
 
 def _policy_refusal(owned: OwnedPark, signature: PlanSignature) -> str | None:
-    scope_policy = _scope_policy(owned.worktree)
+    scope_policy = installed_scope_policy(owned.worktree)
     if scope_policy is None or signature.scope_policy is None:
         return "scope_gate_unavailable"
     if (
@@ -311,7 +311,7 @@ def _policy_refusal(owned: OwnedPark, signature: PlanSignature) -> str | None:
     return None
 
 
-def _has_prior_grant(task: TicketTask, signature: PlanSignature) -> bool:
+def has_prior_grant(task: TicketTask, signature: PlanSignature) -> bool:
     """Whether a grant the next spawn could carry widens the signed fence."""
     identity = (task.client, task.ticket_id, task.created_at)
     granted = set(task.scope_drift_approved_extra_files or [])
@@ -378,7 +378,7 @@ def _authority_refusal(
     """The backend, the grants and the recorded blocker a retry relies on."""
     if facts.impl_backend not in RETRY_IMPL_BACKENDS:
         return CAUSE_BACKEND_UNSUPPORTED
-    if _has_prior_grant(task, signature):
+    if has_prior_grant(task, signature):
         return "prior_grant"
     return _blocker_refusal(task, matched)
 
@@ -426,7 +426,7 @@ def recovery_snapshot(
         return RecoverySnapshot(
             token, refused, checked, None, paths, base_branch, None, None
         )
-    plan = _read_plan_file(checked.worktree / CW_DIRECTORY / PLAN_FILE_NAME)
+    plan = read_plan_file(checked.worktree / CW_DIRECTORY / PLAN_FILE_NAME)
     plan_text = None if plan is None else plan.text
     matched = _episode_bindings(task, checked, paths)
     retry = _retry_refusal(task, facts, checked, plan_text, matched)

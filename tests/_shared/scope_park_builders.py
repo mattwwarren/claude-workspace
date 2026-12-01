@@ -21,7 +21,11 @@ from cw._util import claude_project_dir
 from cw.codex_review import make_codex_blocked
 from cw.config import get_client, load_state, save_state
 from cw.dev_queue import load_dev_queue, save_dev_queue
-from cw.dev_queue.scope_recovery import RecoveryRequest, record_scope_blocker
+from cw.dev_queue.scope_recovery import (
+    RecoveryRequest,
+    record_scope_blocker,
+    recover_plan_scope_drift,
+)
 from cw.dev_queue.scope_recovery_snapshot import recovery_snapshot
 from cw.models import QueueItemStatus, SessionStatus, Stage
 from cw.models.pr_ref import PrRef
@@ -35,14 +39,22 @@ from cw.models.scope_recovery import (
 )
 from cw.models.tasks.ticket_task import TicketTask
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.review_convergence import (
+    bind_confirm_verdict,
+    load_ledger,
+    save_ledger,
+    save_round_verdict,
+)
 from cw.scope_grants import review_policy_fingerprint
 from cw.scope_recovery_facts import read_recovery_facts
 from cw.stage_verification.impl_gates import (
     SCOPE_SCRIPT_NAME,
+    measure_installed_scope,
     scope_policy_fingerprint,
 )
 from cw.worktree import worktree_path_for
 from tests._clients_yaml import ClientSpec, write_clients_yaml
+from tests._review_convergence_helpers import engine_confirm_verdict
 from tests._shared.git_repos import add_bare_origin, git_in
 from tests._shared.scope_grant_builders import drift_details
 from tests._ticket_view_helpers import (
@@ -61,8 +73,11 @@ if TYPE_CHECKING:
     import pytest
 
     from cw.dev_queue.merge_prerequisites import PrerequisiteResult
+    from cw.dev_queue.scope_recovery import RecoveryResult
     from cw.dev_queue.scope_recovery_snapshot import RecoverySnapshot
+    from cw.dev_queue.scope_recovery_state import RecoveryFacts
     from cw.models.scope_recovery import ScopeRecoveryAction
+    from cw.native_daemon import NativeDaemonClient
 
 # The ``TicketTask`` fields left out of a dump while unset or empty: the sole
 # exception to the full-field ``tasks --json`` contract (#1618). A literal on
@@ -484,6 +499,80 @@ def _seed_park(
         stage_reached="stage2_impl",
     ).model_dump(mode="json")
     seed_queue([task], sessions=[session])
+
+
+def recover_park(
+    park: RecoveryPark,
+    daemon: NativeDaemonClient,
+    action: ScopeRecoveryAction = "replan",
+    *,
+    request: RecoveryRequest | None = None,
+    read_facts: Callable[[TicketTask], RecoveryFacts] = read_recovery_facts,
+    repo: str | None = RECOVERY_SLUG,
+    bounded: bool = False,
+) -> RecoveryResult:
+    """Run one recovery of *park* through the library, as the CLI wires it."""
+    return recover_plan_scope_drift(
+        ACME_TICKET,
+        ACME,
+        request or park.request(action),
+        read_facts=read_facts,
+        repo=repo,
+        actor="octo",
+        native_daemon=daemon,
+        meter=measure_installed_scope,
+        bounded=bounded,
+    )
+
+
+def write_confirm_ledger(worktree: Path, head: str, *, ticket_id: str) -> Path:
+    """The confirm evidence a guarded scope drift grant is read from."""
+    ledger_path = worktree / ".cw" / "review-convergence.json"
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    finding = {
+        "severity": "MUST_FIX",
+        "file": "src/widget.py",
+        "summary_normalized": "Cover the widget",
+    }
+    confirm = {
+        "round": 2,
+        "kind": "confirm",
+        "backend": "claude",
+        "reviewed_sha": head,
+        "new_accepted": 1,
+        "new_fix": 1,
+        "new_operator_action": 0,
+        "new_settled": 0,
+        "resurfaced_settled": 0,
+        "clean": False,
+        "roster": [],
+        "recorded_at": "2026-01-01T00:00:00Z",
+    }
+    ledger_path.write_text(
+        json.dumps(
+            {
+                "ticket_id": ticket_id,
+                "fork_point": "f" * 40,
+                "max_cycles": 2,
+                "loop_backend": "codex",
+                "confirm_backend": "claude",
+                "checkpoint_3a_sha": head,
+                "status": "stopped",
+                "stop_reason": "confirm_must_fix",
+                "stop_identities": [finding],
+                "rounds": [confirm],
+            }
+        ),
+        encoding="utf-8",
+    )
+    verdict = engine_confirm_verdict(
+        must_fix=["Cover the widget"], sha=head, file="src/widget.py"
+    )
+    save_round_verdict(ledger_path, 2, verdict)
+    ledger = load_ledger(ledger_path)
+    assert ledger is not None
+    save_ledger(ledger_path, bind_confirm_verdict(ledger, 2, verdict))
+    return ledger_path
 
 
 class PlanStationHarness:

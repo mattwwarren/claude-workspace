@@ -112,7 +112,7 @@ from cw.stage_verification.impl_feedback import (
     ProbeOutcome,
     merge_default_on_conflict,
     probe_default_branch,
-    verify_review_feedback,
+    verify_entry_bindings,
 )
 from cw.stage_verification.impl_gates import (
     approved_extra,
@@ -453,7 +453,7 @@ def _guards(run: _Run) -> tuple[str | None, GitFacts] | ImplBlock:
             base_branch=run.base_branch,
         )
     if block is None:
-        block = verify_review_feedback(run.task, run.worktree)
+        block = verify_entry_bindings(run.task, run.worktree)
     if block is not None:
         return block
     return plan_text, git_facts(run.worktree, run.base_branch)

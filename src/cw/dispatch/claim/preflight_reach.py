@@ -397,7 +397,9 @@ def preflight_before_spawn(
 ) -> _SpawnOutcome | None:
     """Park a claimed row that must not spawn, before any worktree work.
 
-    First the scope drift recovery gate (#4042, any backend), then the codex
+    First the scope drift recovery gate (#4042, any backend): it finishes a
+    pending replan archive and stops a held plan or an open retry that may not
+    spawn. Then the codex
     capability gate (#1238, codex rows at any stage, not opt-in): it reads the
     TTL-cached ``codex --version`` probe, where capable clears the park streak
     and anything else is an environmental park (``count_streak=True``).

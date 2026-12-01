@@ -303,6 +303,7 @@ def build_ticket_view(
             details=details,
             client_cfg=client_cfg,
             session=_scope_grant_session(task, session),
+            rows=store.tasks,
         ),
         advisory_note=task.advisory_note,
         lane=task.lane,
@@ -815,15 +816,23 @@ def _approval_text(approval: ApprovalView | None) -> str:
 
 
 def _scope_decision_text(decision: ScopeDecisionView | None) -> str:
-    """One line: owner, carried and new paths, and the next action (#3772)."""
+    """One line: owner, carried and new paths, and the next action (#3772).
+
+    A park a recovery can act on also names its token and commands (#4042).
+    """
     if decision is None:
         return _ABSENT
     carried = ", ".join(decision.carried_paths) or _ABSENT
     new = ", ".join(decision.new_paths) or _ABSENT
-    return (
+    text = (
         f"owner={decision.owner}; carried={carried}; new={new};"
         f" next={decision.next_action}"
     )
+    recovery = decision.recovery
+    if recovery is None:
+        return text
+    commands = " | ".join(a.command for a in recovery.actions) or _ABSENT
+    return f"{text}; recovery_park={recovery.park_token}; recovery={commands}"
 
 
 def _attestation_text(approval: ApprovalView | None) -> str:

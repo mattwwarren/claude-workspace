@@ -17,16 +17,33 @@ from threading import Barrier
 from typing import TYPE_CHECKING
 
 import pytest
+from click.testing import CliRunner
 
-from cw.config import dev_queue_file, get_client, load_state, save_state, state_file
+from cw.cli import main
+from cw.config import (
+    dev_queue_file,
+    get_client,
+    load_clients,
+    load_orchestrator_config,
+    load_state,
+    orchestrator_config_file,
+    save_state,
+    state_file,
+)
 from cw.dev_queue import (
     approve_scope_drift_ticket,
     load_dev_queue,
     requeue_ticket,
     save_dev_queue,
 )
+from cw.dev_queue.approval import _approve_ticket_locked
 from cw.dev_queue.lifecycle import transition_task_status
 from cw.dev_queue.merge_prerequisites import remove_prerequisite
+from cw.dev_queue.next_commands import is_human_kept_gate
+from cw.dev_queue.plan_station_evidence import (
+    PLAN_REVIEWER,
+    PLAN_SOUNDNESS_REVIEWER,
+)
 from cw.dev_queue.scope_drift_guard import (
     ScopeGrantExpectation,
     ScopeGrantNotAppliedError,
@@ -36,7 +53,6 @@ from cw.dev_queue.scope_recovery import (
     RecoveryRequest,
     lookup_replay,
     record_scope_blocker,
-    recover_plan_scope_drift,
 )
 from cw.dev_queue.scope_recovery_snapshot import recovery_snapshot
 from cw.dev_queue.scope_recovery_state import (
@@ -64,10 +80,17 @@ from cw.models import (
 from cw.models.pr_ref import PrRef
 from cw.models.review_feedback import ReviewFeedback
 from cw.models.scope_recovery import blocker_digest, open_retry
+from cw.reconcile.gate_recipes import gate_recipe_will_release
 from cw.scope_recovery_facts import read_recovery_facts
 from cw.session_retention import prune_sessions
-from cw.stage_verification.impl_gates import measure_installed_scope
+from tests._cli_review_helpers import _write_session_context
 from tests._clients_yaml import ClientSpec, executor_backend_extra, write_clients_yaml
+from tests._loop_identity_helpers import (
+    COMMIT_A,
+    COMMIT_B,
+    patch_checkout_identity,
+    write_loop_record,
+)
 from tests._shared.git_repos import git_in
 from tests._shared.merge_prerequisite_builders import (
     claim_next,
@@ -75,6 +98,7 @@ from tests._shared.merge_prerequisite_builders import (
 )
 from tests._shared.scope_grant_builders import drift_details, make_grant
 from tests._shared.scope_park_builders import (
+    PARK_CLAUDE_SESSION,
     PARK_PARKED_AT,
     PARK_ROW_CREATED,
     RECOVERY_BLOCKER_NUMBER,
@@ -85,13 +109,23 @@ from tests._shared.scope_park_builders import (
     RECOVERY_SESSION,
     RECOVERY_SLUG,
     RECOVERY_UPSTREAM,
+    PlanStationHarness,
     build_recovery_park,
     make_receipt,
+    recover_park,
 )
-from tests._ticket_view_helpers import ACME, ACME_TICKET, events_of, make_task
+from tests._ticket_view_helpers import (
+    ACME,
+    ACME_TICKET,
+    bound_session_for,
+    events_of,
+    make_task,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+    from click.testing import Result
 
     from cw.dev_queue.scope_recovery import RecoveryResult
     from cw.dev_queue.scope_recovery_state import RecoveryFacts
@@ -122,23 +156,9 @@ def recover(mock_native_daemon: FakeNativeDaemonClient) -> Callable[..., object]
     def _recover(
         park: RecoveryPark,
         action: ScopeRecoveryAction = _REPLAN,
-        *,
-        request: RecoveryRequest | None = None,
-        read_facts: Callable[[TicketTask], RecoveryFacts] = read_recovery_facts,
-        repo: str | None = RECOVERY_SLUG,
-        bounded: bool = False,
+        **kwargs: object,
     ) -> RecoveryResult:
-        return recover_plan_scope_drift(
-            ACME_TICKET,
-            ACME,
-            request or park.request(action),
-            read_facts=read_facts,
-            repo=repo,
-            actor="octo",
-            native_daemon=mock_native_daemon,
-            meter=measure_installed_scope,
-            bounded=bounded,
-        )
+        return recover_park(park, mock_native_daemon, action, **kwargs)
 
     return _recover
 
@@ -2121,3 +2141,660 @@ class TestBindBlocker:
 
         assert result.stale_reason == "retry_invalidated"
         assert result.receipt.closed_reason == "superseded"
+
+
+# -- show, the CLI verb and the claim -------------------------------------------
+
+_CLI = "cw.cli.dev_queue.recover"
+_SUPERVISOR = "queue-supervisor"
+_OPERATOR = "octo-operator"
+_IN_WORKER = (
+    "dev-queue recover-plan-scope-drift is an operator verb: a dispatched worker"
+    " must not recover its own park"
+)
+_LOOP_REFUSAL = "Cannot safely record a plan scope drift recovery while"
+
+
+@pytest.fixture
+def supervisor(
+    monkeypatch: pytest.MonkeyPatch, mock_native_daemon: FakeNativeDaemonClient
+) -> None:
+    """An external queue supervisor: an ordinary identity outside any dispatch
+    worker, with a healthy dispatch loop of known identity."""
+    monkeypatch.delenv("TMPDIR", raising=False)
+    monkeypatch.setattr(f"{_CLI}.client_repo_slug", lambda _c: RECOVERY_SLUG)
+    monkeypatch.setattr(f"{_CLI}.get_native_daemon_client", lambda: mock_native_daemon)
+    monkeypatch.setattr("cw.operator_identity.cached_gh_login", lambda: _SUPERVISOR)
+    write_loop_record()
+    patch_checkout_identity(monkeypatch)
+
+
+def _stale_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    write_loop_record(commit=COMMIT_A)
+    patch_checkout_identity(monkeypatch, commit=COMMIT_B)
+
+
+def _run_cli(*args: str) -> Result:
+    # No input: a confirmation prompt would abort the command.
+    return CliRunner().invoke(main, ["dev-queue", *args], input="")
+
+
+def _recover_args(
+    action: str, token: str, head: str, ticket: str = ACME_TICKET
+) -> list[str]:
+    return [
+        "recover-plan-scope-drift",
+        ticket,
+        "-c",
+        ACME,
+        "--action",
+        action,
+        "--expected-head",
+        head,
+        "--expected-park",
+        token,
+    ]
+
+
+def _show_recovery() -> dict[str, object]:
+    result = _run_cli("show", ACME_TICKET, "-c", ACME, "--json")
+    assert result.exit_code == 0, result.output
+    decision = json.loads(result.stdout)["scope_decision"]
+    recovery: dict[str, object] = decision["recovery"]
+    return recovery
+
+
+def _listed(recovery: dict[str, object]) -> dict[str, str]:
+    actions = recovery["actions"]
+    assert isinstance(actions, list)
+    return {entry["action"]: entry["command"] for entry in actions}
+
+
+def _first_line(result: Result) -> dict[str, object]:
+    payload: dict[str, object] = json.loads(result.stdout.splitlines()[0])
+    return payload
+
+
+def _assert_cli_refused(park: RecoveryPark, args: list[str], message: str) -> Result:
+    """The command exits 1 saying *message*, writing neither queue nor ``.cw``."""
+    queue, tree = dev_queue_file().read_bytes(), _cw_tree(park.worktree)
+    result = _run_cli(*args)
+    assert result.exit_code == 1, result.output
+    assert message in result.stderr
+    assert dev_queue_file().read_bytes() == queue
+    assert _cw_tree(park.worktree) == tree
+    assert events_of(OrchestratorEventType.TICKET_REQUEUED) == []
+    return result
+
+
+def _not_applied(reason: str) -> str:
+    return (
+        f"Plan scope drift recovery not applied ({reason}); nothing changed."
+        f" Re-read the row with `cw dev-queue show {ACME_TICKET} -c {ACME}"
+        " --json`."
+    )
+
+
+@pytest.mark.usefixtures("supervisor")
+class TestShowCliClaim:
+    @pytest.mark.parametrize("backend", [None, "codex"])
+    def test_an_external_supervisor_replans_unattended(
+        self, make_park: Callable[..., RecoveryPark], backend: str | None
+    ) -> None:
+        extra = executor_backend_extra("plan", backend) if backend else {}
+        park = make_park(client_extra=extra)
+        recovery = _show_recovery()
+        command = _listed(recovery)[_REPLAN]
+        assert command == (
+            f"cw dev-queue recover-plan-scope-drift {ACME_TICKET} -c {ACME}"
+            f" --action replan --expected-head {park.head} --expected-park"
+            f" {recovery['park_token']}"
+        )
+        assert list(_listed(recovery)) == [_REPLAN]
+
+        result = _run_cli(*command.split()[2:])
+
+        assert result.exit_code == 0, result.output
+        payload = _first_line(result)
+        assert list(payload) == [
+            "scope_recovery",
+            "changed",
+            "event_recorded",
+            "receipt",
+        ]
+        assert (payload["scope_recovery"], payload["changed"]) == ("applied", True)
+        receipt = payload["receipt"]
+        assert isinstance(receipt, dict)
+        assert receipt["actor"] == _SUPERVISOR
+        assert (
+            f"Recovery replan applied to {ACME_TICKET} ({ACME}): impl -> plan. No"
+            " files were granted." in result.stdout
+        )
+        assert f"ticket: {ACME_TICKET}" in result.stdout
+        assert result.stderr == ""
+        claimed = claim_next(get_client(ACME), lane=DEFAULT_LANE)
+        assert claimed is not None
+        assert claimed.stage == Stage.PLAN
+        assert claimed.plan_hold is not None
+        assert claimed.scope_grants == []
+        assert claimed.scope_drift_approved_extra_files is None
+
+    def test_retry_from_show_to_claim(
+        self, make_park: Callable[..., RecoveryPark]
+    ) -> None:
+        park = make_park()
+        park.bind()
+        park.merge_blocker()
+        listed = _listed(_show_recovery())
+        assert list(listed) == [_REPLAN, _RETRY]
+        text = _run_cli("show", ACME_TICKET, "-c", ACME)
+        token = park.token()
+        assert (
+            f"; recovery_park={token}; recovery={listed[_REPLAN]} |"
+            f" {listed[_RETRY]}" in text.stdout
+        )
+
+        result = _run_cli(*listed[_RETRY].split()[2:])
+
+        assert result.exit_code == 0, result.output
+        assert (
+            f"Recovery retry-original-plan applied to {ACME_TICKET} ({ACME}): impl"
+            " -> impl. No files were granted." in result.stdout
+        )
+        claimed = claim_next(get_client(ACME), lane=DEFAULT_LANE)
+        assert claimed is not None
+        assert (claimed.stage, claimed.scope_grants) == (Stage.IMPL, [])
+        assert open_retry(claimed) is not None
+
+    @pytest.mark.parametrize("backend", ["opencode", "local"])
+    def test_a_lane_without_review_stations_is_unlisted_and_refused(
+        self, make_park: Callable[..., RecoveryPark], backend: str
+    ) -> None:
+        park = make_park(client_extra=executor_backend_extra("plan", backend))
+        marked = (
+            "<!-- plan-spec-reviewed: 2026-11-04 v2 -->\n"
+            "<!-- plan-soundness-reviewed: 2026-11-04 v1 -->\n\n" + RECOVERY_PLAN
+        )
+        (park.worktree / ".cw" / "plan.md").write_text(marked, encoding="utf-8")
+        recovery = _show_recovery()
+        assert _listed(recovery) == {}
+        assert "; recovery=-" in _run_cli("show", ACME_TICKET, "-c", ACME).stdout
+
+        result = _assert_cli_refused(
+            park,
+            _recover_args(_REPLAN, str(recovery["park_token"]), park.head),
+            _not_applied("backend_unsupported"),
+        )
+
+        assert _first_line(result) == {
+            "scope_recovery": "not_applied",
+            "reason": "backend_unsupported",
+        }
+
+    def test_a_refused_retry_names_the_open_replan(
+        self, make_park: Callable[..., RecoveryPark]
+    ) -> None:
+        park = make_park()
+        park.bind()
+        park.merge_blocker(squash=True)
+
+        _assert_cli_refused(
+            park,
+            _recover_args(_RETRY, park.token(), park.head),
+            _not_applied("scope_still_exceeded")
+            + " Reviewed replan remains available: --action replan.",
+        )
+
+    def test_an_active_gate_is_unlisted_and_refused(
+        self, make_park: Callable[..., RecoveryPark]
+    ) -> None:
+        park = make_park()
+        token = park.token()
+        park.edit_row(disposition="finalize_gate_held")
+        shown = _run_cli("show", ACME_TICKET, "-c", ACME, "--json")
+        assert "recovery" not in json.loads(shown.stdout)["scope_decision"]
+
+        _assert_cli_refused(
+            park, _recover_args(_REPLAN, token, park.head), _not_applied("human_gate")
+        )
+
+    @pytest.mark.parametrize("where", ["cwd", "tmpdir"])
+    def test_a_dispatched_worker_is_refused(
+        self,
+        make_park: Callable[..., RecoveryPark],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        where: str,
+    ) -> None:
+        park = make_park()
+        args = _recover_args(_REPLAN, park.token(), park.head)
+        worker = tmp_path / "worker"
+        _write_session_context(worker, headless=True)
+        if where == "cwd":
+            monkeypatch.chdir(worker)
+        else:
+            monkeypatch.setenv("TMPDIR", str(worker))
+
+        result = _assert_cli_refused(park, args, _IN_WORKER)
+
+        assert result.stdout == ""
+
+    @pytest.mark.parametrize("loop", ["stale", "unknown"])
+    def test_a_stale_or_unverifiable_loop_is_refused(
+        self,
+        make_park: Callable[..., RecoveryPark],
+        monkeypatch: pytest.MonkeyPatch,
+        loop: str,
+    ) -> None:
+        park = make_park()
+        args = _recover_args(_REPLAN, park.token(), park.head)
+        if loop == "stale":
+            _stale_loop(monkeypatch)
+        else:
+            write_loop_record(with_identity=False)
+
+        _assert_cli_refused(park, args, _LOOP_REFUSAL)
+
+    @pytest.mark.parametrize(
+        ("head", "token", "message"),
+        [
+            ("abc", None, "--expected-head must be a full lowercase commit ID"),
+            (
+                None,
+                "a" * 64,
+                "--expected-park must be a recovery park token (recovery-<64 hex>)",
+            ),
+        ],
+    )
+    def test_malformed_expectations_are_usage_errors(
+        self,
+        make_park: Callable[..., RecoveryPark],
+        head: str | None,
+        token: str | None,
+        message: str,
+    ) -> None:
+        park = make_park()
+        args = _recover_args(_REPLAN, token or park.token(), head or park.head)
+
+        result = _run_cli(*args)
+
+        assert result.exit_code == 2
+        assert message in result.stderr
+
+    def test_a_grant_command_rejects_the_recovery_token(
+        self, make_park: Callable[..., RecoveryPark]
+    ) -> None:
+        park = make_park()
+
+        result = _run_cli(
+            "approve",
+            ACME_TICKET,
+            "-c",
+            ACME,
+            "--scope-drift",
+            "src/widgets.py",
+            "--expected-head",
+            park.head,
+            "--expected-park",
+            park.token(),
+        )
+
+        assert result.exit_code == 2
+        assert "64-character lowercase hex token" in result.stderr
+
+    @pytest.mark.parametrize("config", ["unknown-client", "broken-orchestrator"])
+    def test_unloadable_config_refuses(
+        self,
+        make_park: Callable[..., RecoveryPark],
+        config: str,
+    ) -> None:
+        park = make_park()
+        args = _recover_args(_REPLAN, park.token(), park.head)
+        if config == "unknown-client":
+            write_clients_yaml(ClientSpec("someone-else", park.repo))
+        else:
+            broken = orchestrator_config_file()
+            broken.parent.mkdir(parents=True, exist_ok=True)
+            broken.write_text("- a list\n", encoding="utf-8")
+
+        _assert_cli_refused(park, args, _not_applied("park_changed"))
+
+    def test_a_live_session_is_named_and_never_requeued(
+        self,
+        make_park: Callable[..., RecoveryPark],
+        mock_native_daemon: FakeNativeDaemonClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        park = make_park()
+        args = _recover_args(_REPLAN, park.token(), park.head)
+
+        def _live(*_a: object, **_kw: object) -> None:
+            msg = "live"
+            raise RequeueLiveSessionError(msg, session_ids=("s-1", "s-2"))
+
+        monkeypatch.setattr(
+            "cw.dev_queue.scope_recovery._refuse_if_live_session", _live
+        )
+
+        _assert_cli_refused(
+            park,
+            args,
+            "Plan scope drift recovery not applied (live_session); nothing changed."
+            " A session for this ticket is live: s-1, s-2. Recovery never stops a"
+            " session. After it finishes, close it with `cw spawn close s-1`"
+            " (never --requeue) and re-read show.",
+        )
+
+    def test_an_unreadable_roster_says_so(
+        self,
+        make_park: Callable[..., RecoveryPark],
+        mock_native_daemon: FakeNativeDaemonClient,
+    ) -> None:
+        park = make_park()
+        args = _recover_args(_REPLAN, park.token(), park.head)
+        mock_native_daemon.roster_unreadable = True
+
+        _assert_cli_refused(
+            park,
+            args,
+            "Plan scope drift recovery not applied (roster_unreadable); nothing"
+            " changed. The daemon roster cannot be read, so a live session cannot"
+            " be ruled out. Fix the roster and retry.",
+        )
+
+    def test_leftovers_are_named_on_stderr(
+        self,
+        make_park: Callable[..., RecoveryPark],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        park = make_park()
+        park.bind()
+        args = _recover_args(_REPLAN, park.token(), park.head)
+
+        def _locked(self: Path, _target: Path) -> Path:
+            msg = f"permission denied: {self.name}"
+            raise PermissionError(msg)
+
+        monkeypatch.setattr(Path, "rename", _locked)
+
+        result = _run_cli(*args)
+
+        assert result.exit_code == 0, result.output
+        assert (
+            "Archive of the returned plan files is incomplete (plan.md: permission"
+            " denied: plan.md); resolve it and re-run this command. A pending row"
+            " is also finished at its next claim." in result.stderr
+        )
+        assert (
+            f"Merge prerequisite PR #{RECOVERY_BLOCKER_NUMBER} still holds the row;"
+            " if it closed unmerged, release it with `cw dev-queue prerequisite"
+            f" {ACME_TICKET} -c {ACME} --pr {RECOVERY_BLOCKER_NUMBER} --remove`."
+            in result.stderr
+        )
+        replay = _run_cli(*args)
+        assert replay.exit_code == 0, replay.output
+        assert "Archive of the returned plan files is incomplete" in replay.stderr
+
+
+@pytest.mark.usefixtures("supervisor")
+class TestCliReplay:
+    def test_a_replay_prints_the_receipt_without_a_loop_or_config(
+        self,
+        make_park: Callable[..., RecoveryPark],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        park = make_park()
+        args = _recover_args(_REPLAN, park.token(), park.head)
+        assert _run_cli(*args).exit_code == 0
+        _stale_loop(monkeypatch)
+        queue = dev_queue_file().read_bytes()
+
+        result = _run_cli(*args)
+
+        assert result.exit_code == 0, result.output
+        [line] = result.stdout.splitlines()
+        payload = json.loads(line)
+        assert list(payload) == [
+            "scope_recovery",
+            "changed",
+            "event_recorded",
+            "current",
+            "receipt",
+        ]
+        assert (payload["scope_recovery"], payload["changed"]) == (
+            "already_applied",
+            False,
+        )
+        assert payload["current"] == {
+            "status": "pending",
+            "stage": "plan",
+            "blocked_reason": None,
+        }
+        assert dev_queue_file().read_bytes() == queue
+
+    def test_a_replay_that_must_write_passes_the_loop_guard(
+        self,
+        make_park: Callable[..., RecoveryPark],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        park = make_park()
+        args = _recover_args(_REPLAN, park.token(), park.head)
+        with monkeypatch.context() as patched:
+
+            def _down(*_a: object, **_kw: object) -> None:
+                msg = "inbox unwritable"
+                raise OSError(msg)
+
+            patched.setattr("cw.dev_queue.scope_recovery.record_event", _down)
+            first = _run_cli(*args)
+        assert _first_line(first)["event_recorded"] is False
+        with monkeypatch.context() as patched:
+            _stale_loop(patched)
+            refused = _run_cli(*args)
+        assert refused.exit_code == 1
+        assert _LOOP_REFUSAL in refused.stderr
+        assert events_of(OrchestratorEventType.TICKET_REQUEUED) == []
+
+        write_loop_record()
+        patch_checkout_identity(monkeypatch)
+        again = _run_cli(*args)
+
+        assert again.exit_code == 0, again.output
+        assert _first_line(again)["event_recorded"] is True
+        assert len(events_of(OrchestratorEventType.TICKET_REQUEUED)) == 1
+
+    @pytest.mark.parametrize(
+        ("mutate", "request_fields", "reason"),
+        [
+            (None, {"action": _RETRY}, "other_action"),
+            (None, {"head": _OTHER_HEAD}, "stale_head"),
+            ("newer_row", {}, "owner_changed"),
+            ("recreated", {}, "owner_changed"),
+            ("cancel", {}, "row_cancelled"),
+            ("invalidate", {}, "retry_invalidated"),
+            ("supersede", {}, "park_replaced"),
+            ("later", {}, "park_replaced"),
+        ],
+    )
+    def test_every_stale_code_exits_1_and_writes_nothing(
+        self,
+        make_park: Callable[..., RecoveryPark],
+        mutate: str | None,
+        request_fields: dict[str, str],
+        reason: str,
+    ) -> None:
+        park = make_park()
+        token = park.token()
+        assert _run_cli(*_recover_args(_REPLAN, token, park.head)).exit_code == 0
+        _mutate_after_replan(park, mutate)
+        queue = dev_queue_file().read_bytes()
+        fields = {"action": _REPLAN, "head": park.head, **request_fields}
+
+        result = _run_cli(*_recover_args(fields["action"], token, fields["head"]))
+
+        assert result.exit_code == 1, result.output
+        payload = _first_line(result)
+        assert list(payload) == [
+            "scope_recovery",
+            "changed",
+            "reason",
+            "current",
+            "receipt",
+        ]
+        assert (payload["scope_recovery"], payload["reason"]) == ("stale", reason)
+        assert payload["changed"] is False
+        assert (
+            "This receipt is history; it authorizes nothing now"
+            f" ({reason}). Nothing changed." in result.stderr
+        )
+        assert "already_applied" not in result.output
+        assert dev_queue_file().read_bytes() == queue
+
+
+@pytest.mark.usefixtures("supervisor")
+class TestReturnedPlanSignature:
+    """Constraint 26: a supervisor routes the recovery; only the operator signs."""
+
+    def test_only_the_operator_signs_the_returned_plan(
+        self,
+        make_park: Callable[..., RecoveryPark],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        park = make_park()
+        args = _recover_args(_REPLAN, park.token(), park.head)
+        assert _run_cli(*args).exit_code == 0
+        _plan_returned_for_review(park)
+        row = park.row()
+        assert row.disposition == "approval_gate"
+
+        # An unattended recipe neither releases the row nor can sign it.
+        assert not gate_recipe_will_release(
+            row,
+            load_state().sessions[-1].last_result,
+            load_clients(),
+            load_orchestrator_config(),
+        )
+        queue = dev_queue_file().read_bytes()
+        with pytest.raises(ApproveGateError, match="only be signed by the operator"):
+            _approve_ticket_locked(
+                ACME_TICKET, ACME, plan_reviewed=True, signer=_OPERATOR
+            )
+        assert dev_queue_file().read_bytes() == queue
+        monkeypatch.setattr(
+            "cw.dev_queue.plan_signing.resolve_operator_login",
+            lambda _client: _OPERATOR,
+        )
+
+        approved = _run_cli("approve", ACME_TICKET, "-c", ACME)
+
+        assert approved.exit_code == 0, approved.output
+        signed = park.row()
+        assert signed.stage == Stage.IMPL
+        assert signed.plan_signature is not None
+        assert (signed.plan_signature.mechanism, signed.plan_signature.actor) == (
+            "operator",
+            _OPERATOR,
+        )
+        assert signed.scope_recoveries[0].actor == _SUPERVISOR
+
+    @pytest.mark.parametrize(
+        ("scope_hint", "gate"),
+        [
+            (None, "finalize_gate_held"),
+            # The large-tier approval gate comes first at the review exit.
+            ("large", "approval_gate"),
+        ],
+    )
+    def test_future_gates_survive_to_fire_after_replan(
+        self,
+        make_park: Callable[..., RecoveryPark],
+        monkeypatch: pytest.MonkeyPatch,
+        scope_hint: str | None,
+        gate: str,
+    ) -> None:
+        park = make_park()
+        park.edit_row(hold_finalize="manual", signoff="operator", scope_hint=scope_hint)
+        assert list(_listed(_show_recovery())) == [_REPLAN]
+        assert _run_cli(*_recover_args(_REPLAN, park.token(), park.head)).exit_code == 0
+        _plan_returned_for_review(park)
+        monkeypatch.setattr(
+            "cw.dev_queue.plan_signing.resolve_operator_login",
+            lambda _client: _OPERATOR,
+        )
+        assert _run_cli("approve", ACME_TICKET, "-c", ACME).exit_code == 0
+        assert park.row().stage == Stage.IMPL
+
+        _stage_succeeds(park, "stage2_impl")
+        assert park.row().stage == Stage.REVIEW
+        _stage_succeeds(park, "stage3_review")
+
+        row = park.row()
+        assert (row.status, row.stage) == (
+            QueueItemStatus.BLOCKED_ON_USER,
+            Stage.REVIEW,
+        )
+        assert row.disposition == gate
+        assert is_human_kept_gate(row)
+        assert (row.hold_finalize, row.signoff, row.scope_hint) == (
+            "manual",
+            "operator",
+            scope_hint,
+        )
+
+    def test_retry_is_offered_with_future_gates(
+        self, make_park: Callable[..., RecoveryPark]
+    ) -> None:
+        park = make_park()
+        park.edit_row(hold_finalize="manual", signoff="operator", scope_hint="large")
+        park.bind()
+        park.merge_blocker()
+
+        assert list(_listed(_show_recovery())) == [_REPLAN, _RETRY]
+
+
+def _stage_succeeds(park: RecoveryPark, stage_reached: str) -> None:
+    """Claim the row, record a finished session and route its stage success."""
+    assert claim_next(get_client(ACME), lane=DEFAULT_LANE) is not None
+    row = park.row()
+    session = bound_session_for(
+        row,
+        id=f"sess-{stage_reached}",
+        worktree_path=park.worktree,
+        stage=row.stage,
+        status=SessionStatus.COMPLETED,
+        claude_session_id=PARK_CLAUDE_SESSION,
+        started_at=datetime.now(UTC),
+    )
+    sentinel: dict[str, object] = {
+        "ticket_id": ACME_TICKET,
+        "status": "stage_complete",
+        "stage_reached": stage_reached,
+        "scope": {"tier": "small", "forbidden_touched": False},
+    }
+    session.last_result = sentinel
+    state = load_state()
+    state.sessions.append(session)
+    save_state(state)
+    store = load_dev_queue()
+    task = store.tasks[0]
+    task.session_id = session.id
+    assert apply_staged_decision(
+        task, "stage_complete", sentinel, {ACME: get_client(ACME)}
+    )
+    task.adopted_repin_due = False
+    save_dev_queue(store)
+
+
+def _plan_returned_for_review(park: RecoveryPark) -> None:
+    """The planner writes a new plan, both stations read it and it parks."""
+    plan = (
+        "<!-- plan-spec-reviewed: 2026-12-01 v2 -->\n"
+        "<!-- plan-soundness-reviewed: 2026-12-01 v1 -->\n\n" + RECOVERY_PLAN
+    )
+    (park.worktree / ".cw" / "plan.md").write_text(plan, encoding="utf-8")
+    hold = park.row().plan_hold
+    assert hold is not None
+    harness = PlanStationHarness(park.worktree, plan=plan, since=hold.applied_at)
+    harness.spawn(PLAN_REVIEWER, "a1")
+    harness.spawn(PLAN_SOUNDNESS_REVIEWER, "a2")
+    _stage_succeeds(park, "stage1_plan")

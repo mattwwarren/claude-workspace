@@ -58,6 +58,7 @@ from cw.dev_queue.gate_backoff import (
 )
 from cw.dispatch.routing.pr_refs import _extract_blocked_on_pr
 from cw.dispatch.routing.stage_walk import _is_earlier_stage_report
+from cw.dispatch.scope_retry import route_retry_boundary_block
 from cw.events import record_event
 from cw.models import (
     OrchestratorEventType,
@@ -411,6 +412,9 @@ def _route_stage_failure(
         # first and returns immediately so that fact does not have to hold
         # forever.
         _park_must_fix_mechanically_rejected(task)
+        return
+    # #4042: a retry worker's boundary block closes or defers the retry.
+    if route_retry_boundary_block(task, status, blocker):
         return
     if (
         status == "blocked"

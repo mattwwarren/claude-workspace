@@ -24,7 +24,9 @@ from cw.stage_verification.impl_feedback import (
     STALE_PREFIX,
     merge_default_on_conflict,
     probe_default_branch,
+    verify_entry_bindings,
     verify_review_feedback,
+    verify_scope_retry,
 )
 from tests._codex_review_helpers import fresh_impl_repo
 from tests._shared.git_repos import (
@@ -32,10 +34,18 @@ from tests._shared.git_repos import (
     git_in,
     push_commit_to_origin,
 )
+from tests._shared.scope_park_builders import (
+    RECOVERY_BRANCH,
+    build_recovery_park,
+    recover_park,
+)
 from tests._tool_fakes import FakeGhCli
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from cw.native_daemon import FakeNativeDaemonClient
+    from tests._shared.scope_park_builders import RecoveryPark
 
 _BRANCH = "dev/T-1"
 _REPO = "o/r"
@@ -339,3 +349,123 @@ class TestMergeDefaultOnConflict:
         outcome = merge_default_on_conflict(repo, base_branch="no-such-branch")
         assert isinstance(outcome, ImplBlock)
         assert outcome.reason == IMPL_FAILED
+
+
+@pytest.fixture
+def retried(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    mock_native_daemon: FakeNativeDaemonClient,
+) -> RecoveryPark:
+    """A real park whose retry is open: worktree, origin and proven base."""
+    park = build_recovery_park(tmp_path, make_git_repo, monkeypatch)
+    park.bind()
+    park.merge_blocker()
+    recover_park(park, mock_native_daemon, "retry-original-plan")
+    return park
+
+
+def _boundary(park: RecoveryPark, prefix: str) -> str:
+    block = verify_scope_retry(park.row(), park.worktree)
+    assert block is not None
+    assert block.reason == IMPL_FAILED
+    assert block.details.startswith(f"{prefix}: ")
+    return block.details
+
+
+def _base_moves(park: RecoveryPark) -> None:
+    git_in(park.repo, "commit", "-q", "--allow-empty", "-m", "later")
+    git_in(park.repo, "push", "-q", "origin", "main")
+
+
+def _origin_head_moves(park: RecoveryPark) -> None:
+    git_in(park.worktree, "commit", "-q", "--allow-empty", "-m", "pushed")
+    git_in(park.worktree, "push", "-q", "origin", RECOVERY_BRANCH)
+    git_in(park.worktree, "reset", "-q", "--hard", park.head)
+
+
+def _origin_branch_deleted(park: RecoveryPark) -> None:
+    git_in(park.repo, "push", "-q", "origin", "--delete", RECOVERY_BRANCH)
+
+
+def _local_head_moves(park: RecoveryPark) -> None:
+    git_in(park.worktree, "commit", "-q", "--allow-empty", "-m", "local")
+
+
+class TestVerifyScopeRetry:
+    """#4042: the codex worker's retry boundary, on a real repository."""
+
+    def test_an_unmoved_head_and_base_hold(self, retried: RecoveryPark) -> None:
+        assert verify_scope_retry(retried.row(), retried.worktree) is None
+        assert verify_entry_bindings(retried.row(), retried.worktree) is None
+
+    @pytest.mark.parametrize(
+        ("move", "named"),
+        [
+            (_base_moves, "origin refs/heads/main is "),
+            (_origin_head_moves, f"origin refs/heads/{RECOVERY_BRANCH} is "),
+            (_origin_branch_deleted, f"origin refs/heads/{RECOVERY_BRANCH} is None"),
+            (_local_head_moves, "local HEAD is "),
+        ],
+        ids=["base", "origin-head", "missing-ref", "local-head"],
+    )
+    def test_a_value_read_and_different_is_stale(
+        self,
+        retried: RecoveryPark,
+        move: Callable[[RecoveryPark], None],
+        named: str,
+    ) -> None:
+        move(retried)
+
+        assert named in _boundary(retried, "scope_retry_stale")
+
+    def test_an_unreachable_origin_is_unreadable(self, retried: RecoveryPark) -> None:
+        gone = retried.origin.parent / "no-such-origin"
+        git_in(retried.worktree, "remote", "set-url", "origin", str(gone))
+
+        _boundary(retried, "scope_retry_unreadable")
+
+    @pytest.mark.parametrize(
+        "failure",
+        [subprocess.TimeoutExpired("git", 1), OSError("no git")],
+        ids=["timeout", "launch"],
+    )
+    def test_a_command_that_cannot_run_is_unreadable(
+        self, retried: RecoveryPark, failure: Exception
+    ) -> None:
+        with patch("cw.stage_verification.impl_feedback.run_git", side_effect=failure):
+            _boundary(retried, "scope_retry_unreadable")
+
+    def test_an_unreadable_local_head_is_unreadable(
+        self, retried: RecoveryPark
+    ) -> None:
+        with patch(
+            "cw.stage_verification.impl_feedback._local_state", return_value=None
+        ):
+            _boundary(retried, "scope_retry_unreadable")
+
+    def test_a_row_without_an_open_retry_is_not_bound(self, repo: Path) -> None:
+        task = TicketTask(ticket_id="T-1", client="test", branch=_BRANCH)
+
+        assert verify_scope_retry(task, repo) is None
+        assert verify_entry_bindings(task, repo) is None
+
+    def test_the_retry_is_checked_before_the_feedback(
+        self, retried: RecoveryPark, gh: FakeGhCli
+    ) -> None:
+        row = retried.row()
+        row.review_feedback = ReviewFeedback(
+            repo=_REPO,
+            pr_number=_PR,
+            reviewed_sha=retried.head,
+            captured_at=datetime(2026, 11, 1, tzinfo=UTC),
+            report="red",
+        )
+        _local_head_moves(retried)
+
+        block = verify_entry_bindings(row, retried.worktree)
+
+        assert block is not None
+        assert block.details.startswith("scope_retry_stale")
+        assert gh.calls == []

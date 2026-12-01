@@ -23,7 +23,8 @@ is on.
   ``wait`` already exits 2 on such a park and a PENDING row carries the code
   only briefly (before the park) or from a stale per-ticket tick after a
   requeue. Likewise ``ticket_closed``, which dispatch reports while cancelling
-  the row (already terminal).
+  the row (already terminal). ``scope_retry_unverified`` (#4042) is re-checked
+  by dispatch on every claim, and dispatch pages a persisting streak itself.
 
 Freshness: the ssh-key and disk-pressure gates are re-emitted on every
 dispatch tick while they hold (client-wide ``dispatch.tick``), so an
@@ -78,6 +79,9 @@ SELF_CLEARING_SKIP_REASONS: frozenset[str] = frozenset(
         DispatchSkipReason.STALE_PR_BLOCKED.value,
         DispatchSkipReason.BINDING_BLOCKED.value,
         DispatchSkipReason.TICKET_CLOSED.value,
+        # Dispatch pages a persisting streak itself (#4042): this watcher's
+        # timer would reset on each backoff.
+        DispatchSkipReason.SCOPE_RETRY_UNVERIFIED.value,
         DispatchSkipReason.CAP_FULL.value,
         DispatchSkipReason.LANE_CAP_BLOCKED.value,
         DispatchSkipReason.HOST_CAPACITY_GATED.value,

@@ -68,7 +68,7 @@ _PLAN_RELATIVE_PATH: Final = Path(".cw") / "plan.md"
 _FINGERPRINT_DISPLAY_LEN: Final = 12
 
 
-class _PlanFile(NamedTuple):
+class PlanFile(NamedTuple):
     text: str
     fingerprint: str
     files: list[str]
@@ -157,7 +157,7 @@ def _stamp_plan_approval(
     return task.plan_approved_fingerprint
 
 
-def _read_plan_file(path: Path) -> _PlanFile | None:
+def read_plan_file(path: Path) -> PlanFile | None:
     """A regular, non-symlink UTF-8 plan file under a real ``.cw``, or None."""
     try:
         if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
@@ -165,7 +165,7 @@ def _read_plan_file(path: Path) -> _PlanFile | None:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
-    return _PlanFile(
+    return PlanFile(
         text, compute_plan_draft_fingerprint(text), parse_plan_files_modified(text)
     )
 
@@ -182,14 +182,14 @@ def _has_current_signoff(body: str) -> bool:
     return True
 
 
-def _signoff_marked_plan(tree: Path) -> _PlanFile | None:
+def _signoff_marked_plan(tree: Path) -> PlanFile | None:
     """``.cw/plan.md`` with current markers and no differing draft beside it."""
-    plan = _read_plan_file(tree / _PLAN_RELATIVE_PATH)
+    plan = read_plan_file(tree / _PLAN_RELATIVE_PATH)
     if plan is None or not _has_current_signoff(plan.text):
         return None
     draft_path = tree / PLAN_DRAFT_RELATIVE_PATH
     if draft_path.is_symlink() or draft_path.exists():
-        draft = _read_plan_file(draft_path)
+        draft = read_plan_file(draft_path)
         if draft is None or draft.fingerprint != plan.fingerprint:
             return None
     return plan
@@ -299,7 +299,7 @@ def park_for_plan_signature(
     )
 
 
-def _scope_policy(tree: Path) -> str | None:
+def installed_scope_policy(tree: Path) -> str | None:
     """The installed scope gate's policy hash, or None when it is unavailable."""
     # Deferred: the stage-verification gates import the codex fix-loop modules,
     # which reach back into ``cw.dev_queue``.
@@ -311,7 +311,7 @@ def _scope_policy(tree: Path) -> str | None:
 def _signature(
     client_cfg: ClientConfig,
     tree: Path,
-    plan: _PlanFile,
+    plan: PlanFile,
     *,
     mechanism: PlanSignatureMechanism,
     actor: str,
@@ -323,7 +323,7 @@ def _signature(
         files=plan.files,
         worktree=str(tree),
         review_policy=review_policy_fingerprint(client_cfg.review),
-        scope_policy=_scope_policy(tree),
+        scope_policy=installed_scope_policy(tree),
         mechanism=mechanism,
         actor=actor,
         human_required=human_required,
@@ -403,7 +403,7 @@ def _record_ordinary_signature(
     if fingerprint is None or tree is None:
         return
     candidates = (
-        _read_plan_file(tree / relative)
+        read_plan_file(tree / relative)
         for relative in (PLAN_DRAFT_RELATIVE_PATH, _PLAN_RELATIVE_PATH)
     )
     plan = next(

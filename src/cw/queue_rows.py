@@ -126,6 +126,7 @@ def _revert_claimed_task_to_pending(
     expected_session_id: str | None = None,
     created_at: datetime | None = None,
     unproductive: bool = True,
+    settle_adopted_pin: bool = True,
 ) -> bool:
     """Revert a still-RUNNING claimed task back to PENDING, clearing session_id.
 
@@ -142,6 +143,12 @@ def _revert_claimed_task_to_pending(
     spawn_error_count and sets next_eligible_at to enforce exponential backoff
     before the task is re-claimed.  The usage-limit path passes stamp_backoff=False
     because it has its own fleet-wide backoff mechanism.  See GitHub #868.
+
+    *settle_adopted_pin* False (#4042) is for the release of a claim that ran no
+    session and whose own gate rereads the adopted head: the row is not flagged
+    for the session-end re-pin, so it stays claimable while origin is
+    unreadable. A claim only takes an unflagged row, so this restores the
+    pre-claim state.
 
     *hook_context_conflict_session_id* (GitHub #1674) mirrors *stamp_backoff*'s
     conditional-stamp shape: it is applied only when the caller supplies a
@@ -224,6 +231,8 @@ def _revert_claimed_task_to_pending(
             )
             reverted = True
             stored_task.session_id = None
+            if not settle_adopted_pin:
+                stored_task.adopted_repin_due = False
             if defer_for is not None:
                 stored_task.attempts = max(0, stored_task.attempts - 1)
                 stored_task.next_eligible_at = datetime.now(UTC) + defer_for

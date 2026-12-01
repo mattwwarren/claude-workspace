@@ -1,7 +1,7 @@
 """The human-gate and finalize-park rules (0a-0e) and the BLOCKED_ON_USER
-rules (5-11): scope drift, must-fix (overridden, held and no-finalize
-variants), the plan recovery holds, attempt cap, salvage, drain, the approval
-gate and sessionless rows.
+rules (4a-11): a restored drift park, scope drift, must-fix (overridden, held
+and no-finalize variants), the plan recovery holds, attempt cap, salvage, drain,
+the approval gate and sessionless rows.
 """
 
 from __future__ import annotations
@@ -63,6 +63,7 @@ from cw.models.scope_recovery import (
     STAGE_UNAVAILABLE_DISPOSITION,
     awaits_plan_signature,
     holds_reviewed_plan,
+    restored_park,
 )
 from cw.models.ticket_view import NextCommand
 from cw.review_convergence import TIP_CHECK_FETCH_FAILED
@@ -119,6 +120,11 @@ def _scope_drift(task: TicketTask, _session: Session | None) -> bool:
         and task.blocked_reason == PLAN_SCOPE_DRIFT_BLOCKER_REASON
         and task.stage == Stage.IMPL
     )
+
+
+def _restored_park(task: TicketTask, _session: Session | None) -> bool:
+    """A drift park an invalidated scope drift retry restored (#4042)."""
+    return _is_blocked(task) and restored_park(task) is not None
 
 
 def _must_fix(task: TicketTask, _session: Session | None) -> bool:
@@ -295,6 +301,25 @@ def _scope_drift_commands(task: TicketTask) -> list[NextCommand]:
             SCOPE_DRIFT_PATHS_PLACEHOLDER,
         ),
         _requeue(task, "re-run impl without granting the extra files"),
+    ]
+
+
+# Static: the builder sees only the row, so it names the exit for a park whose
+# session record is gone as well.
+_RESTORED_PARK_PURPOSE = (
+    "the retry was invalidated: use scope_decision.recovery or the guarded grant"
+    " this view lists. With no session record neither exists: remove the row with"
+    " `cw dev-queue remove`, then re-adopt the PR"
+)
+
+
+def _restored_park_commands(task: TicketTask) -> list[NextCommand]:
+    """Only ``show``: no unguarded grant and no plain requeue of a restored park."""
+    return [
+        NextCommand(
+            command=dev_queue_command("show", task, "--json"),
+            purpose=_RESTORED_PARK_PURPOSE,
+        )
     ]
 
 

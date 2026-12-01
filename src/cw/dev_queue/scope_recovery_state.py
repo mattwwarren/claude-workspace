@@ -23,12 +23,13 @@ from cw.auto_dev_result import PLAN_SCOPE_DRIFT_BLOCKER_REASON
 from cw.config import load_state
 from cw.dev_queue.lifecycle import transition_task_status
 from cw.exceptions import CwError
-from cw.models import QueueItemStatus
+from cw.models import TERMINAL_SESSION_STATUSES, QueueItemStatus
 from cw.models.enums import TERMINAL_QUEUE_STATUSES
 from cw.models.scope_recovery import (
     SCOPE_ARCHIVE_INCOMPLETE_DISPOSITION,
     ArchivedArtifact,
     blocker_digest,
+    invalidate_open_retry,
     restored_park,
 )
 
@@ -240,6 +241,50 @@ class RecoveryFacts(NamedTuple):
 
 
 type RecoveryFactsReader = Callable[[TicketTask], RecoveryFacts]
+
+
+def _rebindable_session_id(
+    receipt: ScopeRecoveryReceipt, client_name: str, session: Session | None
+) -> str | None:
+    """The original session id a restored park may bind to, else None.
+
+    Only the exact record, of this client, finished, in the receipt's worktree.
+    Anything else would hold a lane slot or name another tree.
+    """
+    if (
+        session is None
+        or session.id != receipt.session_id
+        or session.client != client_name
+        or session.status not in TERMINAL_SESSION_STATUSES
+        or str(session.worktree_path) != receipt.worktree
+    ):
+        return None
+    return session.id
+
+
+def invalidate_scope_retry(
+    task: TicketTask, reason: str, *, hot_session: Session | None
+) -> None:
+    """Close the open retry as invalidated and restore its IMPL drift park.
+
+    The park is a new episode: a new ``completed_at`` outdates every token and
+    binding, the original blocker digest is restored and the receipt records
+    when. *hot_session* is the receipt's session as read from hot state; the row
+    binds it only when it still matches. A row with no open retry is left alone.
+    The caller holds the queue lock and saves.
+    """
+    receipt = invalidate_open_retry(task, reason)
+    if receipt is None:
+        return
+    transition_task_status(
+        task,
+        QueueItemStatus.BLOCKED_ON_USER,
+        blocked_reason=PLAN_SCOPE_DRIFT_BLOCKER_REASON,
+        unproductive=False,
+    )
+    task.park_blocker_digest = receipt.blocker_digest
+    task.session_id = _rebindable_session_id(receipt, task.client, hot_session)
+    receipt.restored_parked_at = task.completed_at
 
 
 # -- receipts -----------------------------------------------------------------

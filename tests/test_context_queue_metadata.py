@@ -10,11 +10,16 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+import pytest
 
 from cw.context_queue_metadata import (
     BRANCH_KEY,
     OPERATOR_RESOLUTIONS_SOURCE_KEY,
+    PLAN_RETURN_KEY,
     REVIEW_APPROVAL_KEY,
+    SCOPE_RETRY_KEY,
     base_branch_from_context,
     build_queue_metadata,
     operator_resolutions_source,
@@ -35,13 +40,25 @@ from cw.models.review_attestation import (
     ReviewAttestation,
 )
 from cw.models.review_feedback import REVIEW_FEEDBACK_KEY, ReviewFeedback
+from cw.models.scope_recovery import ReplacedAuthority
 from tests._shared.operator_direction_builders import (
     make_impl_row,
     make_operator_constraint,
     make_resolution,
 )
+from tests._shared.scope_park_builders import (
+    PARK_BASE,
+    PARK_HEAD,
+    make_plan_hold,
+    make_receipt,
+    make_retry_proof,
+)
 from tests._shared.session_seeding import _make_ticket_task
 from tests._ticket_view_helpers import make_resolutions
+
+if TYPE_CHECKING:
+    from cw.models import TicketTask
+    from cw.models.scope_recovery import ScopeRecoveryReceipt
 
 _APPROVED_AT = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 _RECORDED_AT = datetime(2026, 10, 2, 9, 30, tzinfo=UTC)
@@ -74,6 +91,8 @@ def test_key_set_is_the_old_one_plus_operator_resolutions() -> None:
         BRANCH_KEY,
         REVIEW_FEEDBACK_KEY,
         REVIEW_ATTESTATION_KEY,
+        PLAN_RETURN_KEY,
+        SCOPE_RETRY_KEY,
     }
 
 
@@ -115,6 +134,8 @@ def test_populated_task_values_match_the_old_inline_dict() -> None:
         BRANCH_KEY: None,
         REVIEW_FEEDBACK_KEY: None,
         REVIEW_ATTESTATION_KEY: None,
+        PLAN_RETURN_KEY: None,
+        SCOPE_RETRY_KEY: None,
     }
 
 
@@ -408,3 +429,117 @@ class TestBaseBranchFromContext:
 
     def test_missing_everything_returns_none(self) -> None:
         assert base_branch_from_context({}) is None
+
+
+def _returned_row(**overrides: object) -> TicketTask:
+    """A row holding a returned plan, with the replan receipt it came from."""
+    feedback = ReviewFeedback(
+        repo="acme/widgets",
+        pr_number=7,
+        reviewed_sha=PARK_HEAD,
+        captured_at=_APPROVED_AT,
+        report="Cover the widget.",
+    )
+    hold = make_plan_hold()
+    receipt = make_receipt(
+        action="replan",
+        proof=None,
+        to_stage="plan",
+        transition_id=hold.transition_id,
+        replaced=ReplacedAuthority(review_feedback=feedback),
+    )
+    fields: dict[str, object] = {
+        "stage": Stage.PLAN,
+        "adopted_head_sha": PARK_HEAD,
+        "branch": "topic/widgets",
+        "plan_hold": hold,
+        "scope_recoveries": [receipt],
+    }
+    fields.update(overrides)
+    return _make_ticket_task(**fields)
+
+
+class TestPlanReturn:
+    """#4042 (v25): what a planner is told about a returned plan."""
+
+    def test_pending_hold_describes_the_return_with_matching_feedback(self) -> None:
+        row = _returned_row()
+        [receipt] = row.scope_recoveries
+        assert receipt.replaced is not None
+        feedback = receipt.replaced.review_feedback
+        assert feedback is not None
+
+        metadata = build_queue_metadata(row)
+
+        assert metadata[PLAN_RETURN_KEY] == {
+            "transition_id": receipt.transition_id,
+            "returned_at": receipt.applied_at.isoformat(),
+            "head_sha": PARK_HEAD,
+            "park_extra_files": ["src/upstream.py"],
+            "historical_review_feedback": feedback.model_dump(mode="json"),
+        }
+        # Never active review authority.
+        assert metadata[REVIEW_FEEDBACK_KEY] is None
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            {"adopted_head_sha": "9" * 40},
+            {
+                "scope_recoveries": [
+                    make_receipt(action="replan", proof=None, transition_id="1" * 32)
+                ]
+            },
+        ],
+        ids=["moved-head", "nothing-replaced"],
+    )
+    def test_feedback_is_withheld(self, row: dict[str, object]) -> None:
+        metadata = build_queue_metadata(_returned_row(**row))
+
+        plan_return = metadata[PLAN_RETURN_KEY]
+        assert isinstance(plan_return, dict)
+        assert plan_return["historical_review_feedback"] is None
+        assert plan_return["head_sha"] == PARK_HEAD
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            {"plan_hold": None},
+            {"plan_hold": make_plan_hold(signed_at=_APPROVED_AT)},
+            {"scope_recoveries": []},
+        ],
+        ids=["no-hold", "signed", "no-receipt"],
+    )
+    def test_null_without_a_pending_hold(self, row: dict[str, object]) -> None:
+        assert build_queue_metadata(_returned_row(**row))[PLAN_RETURN_KEY] is None
+
+
+class TestScopeRetry:
+    """#4042 (v25): the boundary a retry worker rechecks before writing."""
+
+    def test_open_retry_at_impl(self) -> None:
+        receipt = make_receipt()
+        row = _make_ticket_task(stage=Stage.IMPL, scope_recoveries=[receipt])
+
+        assert build_queue_metadata(row)[SCOPE_RETRY_KEY] == {
+            "transition_id": receipt.transition_id,
+            "head_sha": PARK_HEAD,
+            "base_branch": "main",
+            "bound_base_oid": PARK_BASE,
+            "proof_base_oid": make_retry_proof().proof_base_oid,
+        }
+
+    @pytest.mark.parametrize(
+        ("stage", "receipt"),
+        [
+            (Stage.REVIEW, make_receipt()),
+            (Stage.IMPL, make_receipt(state="settled")),
+            (Stage.IMPL, make_receipt(state="invalidated")),
+            (Stage.IMPL, make_receipt(proof=None)),
+        ],
+        ids=["past-impl", "settled", "invalidated", "no-proof"],
+    )
+    def test_null_otherwise(self, stage: Stage, receipt: ScopeRecoveryReceipt) -> None:
+        row = _make_ticket_task(stage=stage, scope_recoveries=[receipt])
+
+        assert build_queue_metadata(row)[SCOPE_RETRY_KEY] is None

@@ -138,6 +138,7 @@ from cw.dispatch.routing.stage_walk import (
     _StagePosition,
     _walk_stage_pointer_forward,
 )
+from cw.dispatch.scope_retry import end_streak_on_worker_result
 from cw.events import record_event
 from cw.executor import resolve_pipeline_stages
 from cw.models import (
@@ -771,6 +772,9 @@ def _decide_staged_route(
             correlation_id=task.ticket_id,
         )
         return False
+    # #4042: an accepted result from an open retry's worker ends its unverified
+    # streak, unless it is that worker's own unreadable boundary report.
+    end_streak_on_worker_result(task, status, last_result)
     _persist_carried_context(task, last_result)
     if walk_outcome == "parked":
         # A later-stage sentinel that stopped at a REVIEW gate: the task is

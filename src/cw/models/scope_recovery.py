@@ -57,6 +57,13 @@ RETRY_IMPL_BACKENDS: Final[frozenset[str]] = frozenset(
     {CLAUDE_NATIVE_BACKEND, CODEX_BACKEND}
 )
 
+# The prefixes a worker's boundary check starts its blocker details with: the
+# head or base was read and differs, or a read failed.
+SCOPE_RETRY_STALE_PREFIX: Final = "scope_retry_stale"
+SCOPE_RETRY_UNREADABLE_PREFIX: Final = "scope_retry_unreadable"
+# Why a retry closed from its worker's boundary report was invalidated.
+WORKER_BOUNDARY_CLOSED_REASON: Final = "worker_boundary"
+
 _RETRY_ACTION: Final = "retry-original-plan"
 
 ScopeRecoveryAction = Literal["replan", "retry-original-plan"]
@@ -243,6 +250,11 @@ def _is_open_retry(receipt: ScopeRecoveryReceipt) -> bool:
 def open_retry(task: TicketTask) -> ScopeRecoveryReceipt | None:
     """Return the latest retry receipt whose authority is still open."""
     return next((r for r in reversed(task.scope_recoveries) if _is_open_retry(r)), None)
+
+
+def impl_retry(task: TicketTask) -> ScopeRecoveryReceipt | None:
+    """Return the open retry the row's IMPL stage runs under, if any."""
+    return open_retry(task) if task.stage == Stage.IMPL else None
 
 
 def restored_park(task: TicketTask) -> ScopeRecoveryReceipt | None:
