@@ -1,10 +1,11 @@
-"""Writers for skill, command and context files under a test's fake
-``~/.claude`` tree, plus the skill-listing record builder. Moved from
-``tests/conftest.py`` (#2668).
+"""Writers for skill, command, context and supervisor job-state files under a
+test's fake ``~/.claude`` tree, plus the skill-listing record builder. Moved
+from ``tests/conftest.py`` (#2668); the job-state writer is from #3957.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -68,6 +69,19 @@ def write_context_files(
         rule_path = claude_dir / "rules" / f"{rel}.md"
         rule_path.parent.mkdir(parents=True, exist_ok=True)
         rule_path.write_text(text, encoding="utf-8")
+
+
+def write_job_state(
+    jobs_path: Path, short_id: str, payload: Mapping[str, object]
+) -> Path:
+    """Write ``<jobs_path>/<short_id>/state.json`` and return its path.
+
+    Overwrites an existing file, so a test can change what a session waits on.
+    """
+    path = jobs_path / short_id / "state.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(dict(payload)), encoding="utf-8")
+    return path
 
 
 def skill_listing_record(

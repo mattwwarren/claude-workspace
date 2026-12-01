@@ -62,6 +62,7 @@ from cw.reconcile._shared import (
     SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,
 )
 from cw.reconcile.dirty_checks import WORKTREE_PROBE_UNAVAILABLE_STATUS
+from cw.reconcile.permission_wait import PERMISSION_PROMPT_BLOCKED_REASON
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -113,6 +114,9 @@ BREADCRUMB_PAUSED_STATUSES: frozenset[str] = BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
     SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,
     WORKTREE_PROBE_UNAVAILABLE_STATUS,
     SHIPPED_PR_CHECKS_FAILED_REASON,
+    # #3957: its breadcrumb is the redacted request plus the attach and close
+    # commands, which are always actionable.
+    PERMISSION_PROMPT_BLOCKED_REASON,
 }
 LATCH_MAX_KEYS = 512
 CONSUMER_PREFIX = "attention"

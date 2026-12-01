@@ -843,6 +843,19 @@ emitted when the counter is persisted before the block decision is printed.
 
 ---
 
+### 6g. Permission-wait page (#3957)
+
+A DAEMON worker whose roster entry reads `status: waiting` with `waitingFor:
+permission prompt` is blocked on a tool approval nobody answers. The
+permission-wait sweep (`cw.reconcile.permission_wait`) pages it once per
+distinct request as `session.needs_attention` with `paused_status:
+permission_prompt_blocked`. The page does not change the session or its row.
+Remedies, all operator-run: attach with `claude attach <surface_ref>` and
+answer the prompt there; or close it with `cw spawn close <session_id>` when
+the work is abandoned. The sweep never approves, stops, parks or requeues a
+session, and a session that leaves the wait clears the latch so a later block
+pages again.
+
 ## 7. Cross-references
 
 - [`docs/dispatch-runbook.md`](dispatch-runbook.md) — full end-to-end dispatch procedure.

@@ -6199,6 +6199,8 @@ a checklist with one item per deferred finding (see "The roll-up issue" below).
 Ticket #3060 filed 52 separate issues in two minutes before this; it now files
 one.
 
+**What is filed (#3996).** The severity bar acts through severity and the recorded outcome. cw's filing code applies no test of its own and files every `defer` it is given. The bar itself is `REVIEW_SEVERITY_BAR` in `src/cw/models/review_severity_bar.py`. A built-in `SHOULD_FIX` is deferred only for a concrete failure, or a requirement the stage cannot fix; a below-bar one is rejected and nothing is filed. Evidence gaps, contests, operator-dictated defers, engine findings and `MUST_FIX` deferrals are handled as before. Code defers every `SHOULD_FIX` in the codex lane, in the OpenCode confirm round (`--defer-should-fix`) and in a confirm round after an engine pass; the Claude-native confirm round after a built-in loop is adjudicated under the (4c) SHOULD_FIX bar. The baselined-mypy record is still filed, because it records a failing configured gate. Step H3 tests unticketed `SHOULD_FIX` entries only. Round recording writes neither `rule_id:` nor `fingerprint:`, so on a client that sets `review.engine` H3 files every unticketed entry.
+
 **Where it happens.**
 
 - `cw review adjudicate` (review Checkpoint 3a) files every ticketless `defer`

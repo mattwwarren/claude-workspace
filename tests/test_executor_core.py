@@ -156,7 +156,11 @@ def test_spawn_effort_follows_effective_model_stage_wins(
 
     args = mock_native_daemon.spawn_extra_args[0]
     assert args is not None
-    assert args[-2:] == [WORKER_EFFORT_FLAG, "medium"]
+    assert args[-3:] == [
+        WORKER_EFFORT_FLAG,
+        "medium",
+        "--disallowed-tools=EnterWorktree",
+    ]
 
 
 def test_spawn_stage_sonnet_over_opus_pin_omits_effort(
@@ -210,7 +214,11 @@ def test_spawn_client_worker_effort_survives_model_copy(
 
     args = mock_native_daemon.spawn_extra_args[0]
     assert args is not None
-    assert args[-2:] == [WORKER_EFFORT_FLAG, "high"]
+    assert args[-3:] == [
+        WORKER_EFFORT_FLAG,
+        "high",
+        "--disallowed-tools=EnterWorktree",
+    ]
 
 
 def test_spawn_stage_model_wins(

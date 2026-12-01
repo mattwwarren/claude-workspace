@@ -159,6 +159,33 @@ def test_the_context_supplies_client_and_ticket(
     assert all(snapshot == () for snapshot in cli.lock_snapshots)
 
 
+def test_a_rejected_should_fix_files_no_issue_and_records_no_debt(
+    repo: Path, cli: FakeGhCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #3996: a finding below the severity bar is rejected, so it is not debt.
+    _github_client(repo, monkeypatch)
+    _write_session_context(repo, headless=True, client=_CLIENT, ticket_id=_TICKET)
+    accepted = _accepted_payload(
+        line_start=2, line_end=2, file=_FILE, severity="SHOULD_FIX"
+    )
+    rejection = _defer_entry(
+        file=_FILE,
+        severity="SHOULD_FIX",
+        outcome="reject",
+        rationale="below the severity bar",
+    )
+    result = _adjudicate(
+        payload=json.dumps(
+            {"verdict": _verdict_payload(accepted), "adjudications": [rejection]}
+        )
+    )
+    assert result.exit_code == 0, result.output
+    verdict = json.loads(result.stdout)
+    assert verdict["accepted"][0]["disposition"] == "rejected"
+    assert _creates(cli) == []
+    assert not read_review_debt(_TICKET, _CLIENT)
+
+
 def test_flags_override_the_context(
     repo: Path, cli: FakeGhCli, monkeypatch: pytest.MonkeyPatch
 ) -> None:

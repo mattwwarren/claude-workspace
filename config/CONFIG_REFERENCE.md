@@ -2442,8 +2442,9 @@ attention_digest_window_end_hour: 20    # local to attention_digest_window_tz
 attention_digest_idle_floor_seconds: 60
 
 # Tool-name patterns denied to EVERY DAEMON worker spawn, forwarded as a single
-# `--disallowed-tools=<comma-joined>` token (GitHub #726/#733). Default empty:
-# cw imposes no tool restriction on workers. Global by design — one fleet-wide
+# `--disallowed-tools=<comma-joined>` token (GitHub #726/#733). cw itself always
+# denies `EnterWorktree` for spawned non-orchestrator workers (#3957); this list
+# adds no operator restriction by default. Global by design — one fleet-wide
 # policy, no per-lane/per-client override. Patterns use claude's
 # `--disallowed-tools` glob syntax; entries must be non-blank and comma-free
 # (comma is the join delimiter). Replaces the former hard-coded, tracker-gated

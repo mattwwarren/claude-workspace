@@ -247,7 +247,7 @@ def test_pre_pass_is_headless_only_and_a_noop_without_context_file() -> None:
 def test_pre_pass_resolves_script_with_deviation_and_friction_texts() -> None:
     para = _pre_pass()
     assert "Existence is not enough" in para
-    assert "`cw-script-version` 1" in para
+    assert "`cw-script-version` 2" in para
     assert "$SESSION_WT/.claude/scripts/check_premise_evidence.py" in para
     assert "$HOME/.claude/scripts/check_premise_evidence.py" in para
     assert "not a HEADLESS BLOCK" in para

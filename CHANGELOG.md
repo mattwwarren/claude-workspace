@@ -6,9 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Review findings are deferred or filed only above a raised severity bar (#3996).** A `SHOULD_FIX` needs a concrete wrong behavior with its trigger, or an unmet explicit requirement; a below-bar finding is rejected (Claude-native lane) or graded `NIT` and files nothing. This relaxes RFC 0017 D-7, which required every deferral to be ticketed. It applies to every client.
+
 ### Fixed
 
 - **`cw orchestrate watch` no longer hides a repeat park after a requeue (#3134).** Events apply in inbox order, so a batch holding a page, its requeue and a repeat page renders both pages. The transition that parks a ticket no longer clears its own page. Removing a row (`task.deleted`) clears its pages. The dedupe memory is dropped when the saved position is gone or overridden (`--since`), so a repeat may show rather than a page being lost. The first arm after upgrading drops the saved dedupe memory, so some pages may repeat once.
+- **Spawned workers no longer block on the worktree-entry prompt (#3957).** Background sessions were told to call `EnterWorktree` before editing, even though cw had already put them in their own worktree, and the call then waited on a permission prompt nobody answers. cw now denies `EnterWorktree` for every spawned non-orchestrator worker (argv only, nothing written to settings), and the fix prompt says the session is already isolated. A worker that does wait on a permission prompt now pages the operator once per distinct request (`session.needs_attention`, `paused_status: permission_prompt_blocked`); cw never approves or stops it. Restart sessions that were started before upgrading.
+- **A backticked `Tool-call` line no longer unbinds a self-verified premise (#3994).** `check_premise_evidence.py` ignores one pair of backticks around the whole value, in both `scan-block` and `draft`; a value that is not `<ToolName>: <input>` is still rejected. The script is now `cw-script-version` 2, so an older copy is skipped as stale.
 - **A new `cw-operator` session is no longer sent the whole event history (#3972).** The operator channel is now live only: it pushes what happens after a session connects and replays nothing. Read current state with `cw dev-queue tasks`; `cw orchestrator-start` now tells its session to. Restart `cw queue-channel serve` to pick up the change, then restart sessions that were already connected. `cw-pr-events` and `cw-queue-events` replay as before.
 - **Channel pushes reach Claude Code again (#3968).** The `cw-operator`, `cw-pr-events` and `cw-queue-events` proxies answered Claude Code's `server/discover` probe, which put the connection in the modern MCP era, where Claude Code delivers no channel notifications. The proxies now answer the probe with `Method not found`, so the client falls back to `initialize` and registers the channel. Restart any session that was started before upgrading.
 

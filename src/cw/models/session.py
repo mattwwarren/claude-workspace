@@ -197,6 +197,10 @@ class Session(BaseModel):
     # STALE_45M. A due re-evaluation with an equal key only re-arms. No schema
     # bump: the field is defaulted (precedent #2437).
     liveness_attention_evidence_key: str | None = None
+    # #3957 permission-wait page latch: the redacted, truncated ``needs`` the
+    # last page fired on (``unreported request`` when unreadable). Cleared when
+    # the roster no longer shows a permission wait. No schema bump: defaulted.
+    permission_wait_paged_needs: str | None = None
     # RFC 0012 S2 — provenance of last_result: which mechanism wrote it
     # (cw result emit, the Stop hook harvest, an executor's direct write, git
     # synthesis, or transcript salvage). Stamped by the emit_result_locked
