@@ -745,7 +745,8 @@ def _orchestrator_prompt(client_name: str, *, channel_reachable: bool) -> str:
         return f"{prompt} After that, silence is normal."
     return (
         f"{prompt} The channel server was not reachable at launch, so no pushes "
-        "will arrive: arm the cw orchestrate watch Monitor per /cw-orchestration."
+        "will arrive until it is up (the proxy keeps retrying): arm the cw "
+        "orchestrate watch Monitor per /cw-orchestration."
     )
 
 

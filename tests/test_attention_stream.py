@@ -815,3 +815,298 @@ class TestStreamHumanGate:
         task = make_blocked(stage=Stage.FINALIZE)
         line = _stream_line(task, _gate(task))
         assert line.endswith(f"| next: cw dev-queue approve {ACME_TICKET} -c {ACME}")
+
+
+_BLOCKED = QueueItemStatus.BLOCKED_ON_USER
+_PENDING = QueueItemStatus.PENDING
+_RUNNING = QueueItemStatus.RUNNING
+
+
+def _move(old: QueueItemStatus, new: QueueItemStatus) -> None:
+    record_event(
+        OrchestratorEventType.TASK_TRANSITION,
+        {
+            "client": ACME,
+            "ticket_id": ACME_TICKET,
+            "lane": DEFAULT_LANE,
+            "old_status": old.value,
+            "new_status": new.value,
+        },
+    )
+
+
+def _park() -> None:
+    """A page, then the park transition that follows it (the common producer order)."""
+    _page()
+    _move(_RUNNING, _BLOCKED)
+
+
+def _requeued_echo() -> None:
+    """A bare ``ticket.requeued``, with no transition beside it."""
+    record_event(
+        OrchestratorEventType.TICKET_REQUEUED,
+        {"client": ACME, "ticket_id": ACME_TICKET},
+    )
+
+
+def _requeue() -> None:
+    """Operator requeue: the unpark, the echo, then the re-run transition."""
+    _move(_BLOCKED, _PENDING)
+    _requeued_echo()
+    _move(_PENDING, _RUNNING)
+
+
+def _liveness(bucket: str) -> None:
+    record_event(
+        OrchestratorEventType.SESSION_LIVENESS_CHANGED,
+        {
+            "client": ACME,
+            "ticket_id": ACME_TICKET,
+            "session_id": "sess-abcdef1234567890",
+            "stage": "impl",
+            "new_bucket": bucket,
+            "stale_minutes": 32.4,
+        },
+    )
+
+
+def _starved_page() -> None:
+    record_event(
+        _NA,
+        {
+            "client": ACME,
+            "ticket_id": None,
+            "paused_status": "lane_circuit_paused",
+            "breadcrumbs": "pending=2",
+            "lane": DEFAULT_LANE,
+        },
+    )
+
+
+def _lane_resumed() -> None:
+    record_event(
+        OrchestratorEventType.LANE_RESUMED, {"client": ACME, "lane": DEFAULT_LANE}
+    )
+
+
+def _loop_stale_page() -> None:
+    record_event(
+        _NA,
+        {"client": ACME, "ticket_id": None, "paused_status": "dispatch_loop_stale"},
+    )
+
+
+def _client_tick() -> None:
+    record_event(OrchestratorEventType.DISPATCH_TICK, {"client": ACME, "claimed": 0})
+
+
+# (page, the event that resolves it)
+_CLEAR_CASES: dict[str, tuple[Callable[[], object], Callable[[], object]]] = {
+    "ticket_requeued": (_page, _requeued_echo),
+    "transition_out_of_park": (_page, lambda: _move(_BLOCKED, _PENDING)),
+    "liveness_recovered": (
+        lambda: _liveness("stale_30m"),
+        lambda: _liveness("live"),
+    ),
+    "lane_resumed": (_starved_page, _lane_resumed),
+    "dispatch_tick": (_loop_stale_page, _client_tick),
+}
+
+
+class TestLatchReplay:
+    """Latch applies in inbox order, parks do not resolve, and it is cursor-bound."""
+
+    def test_resumed_backlog_with_a_requeue_renders_both_pages(self) -> None:
+        _arm()
+        _park()
+        _requeue()
+        _park()
+        assert len(_run(_stream()).body) == 2
+
+    def test_live_page_requeue_page_renders_both(self) -> None:
+        _arm()
+
+        def poll(n: int) -> None:
+            if n in (1, 3):
+                _park()
+            elif n == 2:
+                _requeue()
+
+        assert len(_run(_stream(), on_sleep=poll, sleeps=4).body) == 2
+
+    @pytest.mark.parametrize("case", sorted(_CLEAR_CASES))
+    def test_each_clear_kind_re_arms_within_one_batch(self, case: str) -> None:
+        page, clear = _CLEAR_CASES[case]
+        _arm()
+        page()
+        clear()
+        page()
+        assert len(_run(_stream()).body) == 2
+
+    def test_repeat_in_one_backlog_without_a_clear_renders_once(self) -> None:
+        _arm()
+        _page()
+        _page()
+        assert len(_run(_stream()).body) == 1
+
+    def test_saved_latch_cleared_by_a_replayed_requeue(self) -> None:
+        _arm()
+        _park()
+        assert len(_run(_stream()).body) == 1
+        _requeue()
+        _park()
+        assert len(_run(_stream()).body) == 1
+
+    def test_one_live_batch_renders_both(self) -> None:
+        _arm()
+
+        def batch(n: int) -> None:
+            if n == 1:
+                _park()
+                _requeue()
+                _park()
+
+        assert len(_run(_stream(), on_sleep=batch, sleeps=2).body) == 2
+
+    def test_park_transition_in_a_later_poll_keeps_the_latch(self) -> None:
+        _arm()
+
+        def poll(n: int) -> None:
+            if n == 1:
+                _page()
+            elif n == 2:
+                _move(_RUNNING, _BLOCKED)
+            elif n == 3:
+                _page()
+
+        assert len(_run(_stream(), on_sleep=poll, sleeps=4).body) == 1
+
+    @pytest.mark.parametrize(
+        "park_first", [True, False], ids=["transition_first", "page_first"]
+    )
+    def test_repeat_after_a_park_is_suppressed(self, park_first: bool) -> None:
+        _arm()
+        if park_first:
+            _move(_RUNNING, _BLOCKED)
+            _page()
+        else:
+            _park()
+        assert len(_run(_stream()).body) == 1
+        _page()
+        assert len(_run(_stream()).body) == 0
+
+    def test_removed_then_reparked_ticket_pages_again(self) -> None:
+        _arm()
+        _move(_PENDING, _BLOCKED)
+        _page()
+        record_event(
+            OrchestratorEventType.TASK_DELETED,
+            {"client": ACME, "ticket_id": ACME_TICKET},
+        )
+        _move(_PENDING, _BLOCKED)
+        _page()
+        assert len(_run(_stream()).body) == 2
+
+    def test_pruned_cursor_drops_the_saved_latch(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _arm()
+        _page()
+        assert len(_run(_stream()).body) == 1
+        _requeue()
+        _page()
+        prune_events(keep=1, archive=False)
+        with caplog.at_level("WARNING", logger="cw.attention_stream"):
+            body = _run(_stream()).body
+        assert len(body) == 1
+        assert "no longer in the inbox" in caplog.text
+
+    def test_prune_that_keeps_the_cursor_keeps_the_latch(self) -> None:
+        _arm()
+        _page()
+        assert len(_run(_stream()).body) == 1
+        prune_events(keep=1, archive=False)
+        _page()
+        assert len(_run(_stream()).body) == 0
+
+    def test_cursor_pruned_mid_follow_drops_the_latch(self) -> None:
+        _arm()
+
+        def poll(n: int) -> None:
+            if n == 1:
+                _page()
+            elif n == 2:
+                _requeue()
+                _page()
+                prune_events(keep=1, archive=False)
+
+        assert len(_run(_stream(), on_sleep=poll, sleeps=3).body) == 2
+
+    def test_inbox_emptied_mid_follow_drops_the_latch(self) -> None:
+        _arm()
+
+        def poll(n: int) -> None:
+            if n in (1, 3):
+                _page()
+            elif n == 2:
+                prune_events(keep=0, archive=False)
+
+        assert len(_run(_stream(), on_sleep=poll, sleeps=4).body) == 2
+
+    def test_since_replay_ignores_the_saved_latch(self) -> None:
+        _arm()
+        marker = record_event(OrchestratorEventType.PR_REGISTERED, {"client": ACME})
+        _park()
+        _requeue()
+        _park()
+        assert len(_run(_stream()).body) == 2
+        assert len(_run(_stream(since=marker.id)).body) == 2
+
+    def test_since_skipping_ahead_ignores_the_saved_latch(self) -> None:
+        _arm()
+        _page()
+        assert len(_run(_stream()).body) == 1
+        _requeue()
+        marker = record_event(OrchestratorEventType.PR_REGISTERED, {"client": ACME})
+        _page()
+        assert len(_run(_stream(since=marker.id)).body) == 1
+
+    def test_since_at_the_saved_cursor_keeps_the_latch(self) -> None:
+        _arm()
+        _page()
+        assert len(_run(_stream()).body) == 1
+        saved = _record_of(_scope())["cursor"]
+        assert isinstance(saved, str)
+        _page()
+        assert len(_run(_stream(since=saved)).body) == 0
+
+    def test_since_elsewhere_ignores_the_saved_latch(self) -> None:
+        marker = record_event(OrchestratorEventType.PR_REGISTERED, {"client": ACME})
+        _run(_stream())
+        _page()
+        assert len(_run(_stream()).body) == 1
+        _page()
+        assert len(_run(_stream(since=marker.id)).body) == 1
+
+    @pytest.mark.parametrize("marker", [None, 1], ids=["no_marker", "different_marker"])
+    def test_latch_without_the_current_marker_is_dropped(
+        self, marker: int | None, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _arm()
+        _park()
+        assert len(_run(_stream()).body) == 1
+        extra = dict(_extra(_scope()))
+        assert extra["latch"]
+        assert extra.pop("latch_version") == 2
+        if marker is not None:
+            extra["latch_version"] = marker
+        cursor = _record_of(_scope())["cursor"]
+        assert isinstance(cursor, str)
+        save_cursor_record(_scope().consumer, cursor, extra)
+        _park()
+
+        with caplog.at_level("WARNING", logger="cw.attention_stream"):
+            body = _run(_stream()).body
+
+        assert len(body) == 1
+        assert f"latch_version={marker!r}, not 2; dropping it" in caplog.text

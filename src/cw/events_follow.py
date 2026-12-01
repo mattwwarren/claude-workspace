@@ -9,6 +9,9 @@ those primitives: a ``prune_events`` rewrite is re-resolved from the last
 delivered *unfiltered* event id, replaying the surviving suffix when that id
 is gone (at-least-once).
 
+:func:`inbox_holds` tells a caller whether an event id is still in the live
+inbox, so it can detect that the position it read from was lost.
+
 :func:`save_cursor_record` / :func:`load_cursor_record` write and read the
 same ``events_dir()/cursors/<consumer>.json`` file as
 :func:`cw.events.advance_cursor` / :func:`cw.events.load_cursor`, as a
@@ -32,7 +35,9 @@ from cw.events import (
     _FollowState,
     _poll_follow_state,
     _resolve_follow_start,
+    inbox_path,
 )
+from cw.events_tail import locate_after_event
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -74,6 +79,15 @@ def last_event_id() -> str | None:
     """The id of the newest event in the inbox, or None when it is empty."""
     events, _read = _resolve_follow_start(None)
     return events[-1].id if events else None
+
+
+def inbox_holds(event_id: str) -> bool:
+    """True when the live inbox still has a line for *event_id*.
+
+    False for a pruned, archived or unknown id and for a missing or unreadable
+    inbox. Takes no lock and does not raise on I/O errors.
+    """
+    return locate_after_event(inbox_path(), event_id) is not None
 
 
 def save_cursor_record(

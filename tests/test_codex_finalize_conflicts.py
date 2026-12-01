@@ -37,7 +37,12 @@ from cw.stage_verification.finalize_result import (
 from tests._codex_review_helpers import install_home_prep_pr_state, merge_view
 from tests._git_sandbox import run as git_run
 from tests._shared.base_branch_builders import ROW_BASE, push_epic_base
-from tests._shared.git_repos import commit_tracked_file, git_in, push_commit_to_origin
+from tests._shared.git_repos import (
+    commit_tracked_file,
+    git_in,
+    push_commit_to_origin,
+    seed_shared_base,
+)
 from tests._shared.scope_grant_builders import install_real_guard_script
 from tests._tool_fakes import (
     GhReply,
@@ -184,9 +189,10 @@ def test_a_conflicting_default_branch_merge_is_resolved_pushed_and_shipped(
     install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
     h = harness().trace()
     log = _logging_gates(tmp_path)
-    _branch_commit(h, _DOC, "ours\n")
+    seed_shared_base(h.worktree, BRANCH, _DOC, "base\n")
+    _branch_commit(h, _DOC, "base\nours\n")
     pre_merge = h.local_head()
-    _racing_turn(h, tmp_path, _DOC, "theirs\n")
+    _racing_turn(h, tmp_path, _DOC, "base\ntheirs\n")
     _merge_view(h, "CONFLICTING", "DIRTY")
     _publish_rescripts(h)
 
@@ -240,10 +246,11 @@ def test_a_gate_red_only_after_the_merge_is_reverted(
 ) -> None:
     install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
     h = harness()
-    _logging_gates(tmp_path, f'test "$(wc -l < {_DOC})" -le 1')
-    _branch_commit(h, _DOC, "ours\n")
+    _logging_gates(tmp_path, f'test "$(wc -l < {_DOC})" -le 2')
+    seed_shared_base(h.worktree, BRANCH, _DOC, "base\n")
+    _branch_commit(h, _DOC, "base\nours\n")
     head, tip = h.local_head(), h.origin_tip()
-    _racing_turn(h, tmp_path, _DOC, "theirs\n")
+    _racing_turn(h, tmp_path, _DOC, "base\ntheirs\n")
     _merge_view(h, "CONFLICTING", "DIRTY")
 
     result = h.run()

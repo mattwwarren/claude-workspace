@@ -76,6 +76,13 @@ def _toplevel_not_main_checkout(repo: Path) -> str:
     return str(_script("check_not_main_checkout")._git_toplevel(repo))
 
 
+def _toplevel_classify_merge_conflict(repo: Path) -> str:
+    result = _script("classify_merge_conflict")._git(
+        repo, "rev-parse", "--show-toplevel"
+    )
+    return result.stdout.strip()
+
+
 def _toplevel_review_monitor_shell(repo: Path) -> str:
     result: str = _shell()._run_git(["rev-parse", "--show-toplevel"], cwd=str(repo))
     return result
@@ -87,6 +94,7 @@ _PROBES: list[tuple[str, Callable[[Path], str]]] = [
     ("prep_pr_finalize.git", _toplevel_prep_pr_finalize),
     ("check_changelog_frozen._repo_root", _toplevel_changelog_frozen),
     ("check_not_main_checkout._git_toplevel", _toplevel_not_main_checkout),
+    ("classify_merge_conflict._git", _toplevel_classify_merge_conflict),
     ("review_monitor_lib.shell._run_git", _toplevel_review_monitor_shell),
 ]
 
@@ -108,6 +116,7 @@ def test_script_git_answers_for_the_real_repo(
         "prep_pr_finalize",
         "check_changelog_frozen",
         "check_not_main_checkout",
+        "classify_merge_conflict",
     ],
 )
 def test_script_strip_helper_drops_every_git_variable(
