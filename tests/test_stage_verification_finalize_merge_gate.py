@@ -297,6 +297,29 @@ class TestFilterFailures:
         assert "source text withheld" in clause
 
     @pytest.mark.parametrize(
+        "secret_lines",
+        [
+            'token: str = "hunter2hunter2"',
+            'token = "synth hunter2hunter2"',
+            '{\\"password\\": \\"hunter2hunter2\\"}',
+            "X-Auth-Token: Basic hunter2hunter2",
+            "token:\npassword = hunter2hunter2",
+        ],
+    )
+    def test_a_secret_line_past_raw_offset_300_is_withheld_before_redaction(
+        self, h: Harness, secret_lines: str
+    ) -> None:
+        # Eight short tokens push the secret past raw offset 300. Redaction
+        # shrinks them, which would drop the marker or pull the line into the
+        # cap, so the raw-line guard must withhold the whole detail first.
+        token = "sk-" + "a" * 40
+        stderr = " ".join([token] * 8) + "\n" + secret_lines + "\n"
+        self._stub(f"import sys\nsys.stderr.write({stderr!r})\nsys.exit(2)\n")
+        h.mine((9, "dev/other")).diff(9, "src/a.py")
+        (clause,) = h.run().conflicts
+        assert "hunter2" not in clause
+
+    @pytest.mark.parametrize(
         "stdout",
         [
             "not json",

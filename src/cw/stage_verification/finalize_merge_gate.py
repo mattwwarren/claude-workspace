@@ -31,7 +31,12 @@ from cw.gh import OpenPrHead, fetch_open_pr_heads, fetch_pr_changed_files
 from cw.merge_probe import merge_tree
 from cw.stage_verification.finalize_gates import run_cw_cli
 from cw.stage_verification.finalize_result import AGENT_BLOCK, FinalizeBlock
-from cw.stage_verification.posted_text import redact_and_cap, withhold_secret_lines
+from cw.stage_verification.posted_text import (
+    WITHHELD,
+    looks_like_secret,
+    redact_and_cap,
+    withhold_secret_lines,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -50,11 +55,19 @@ _TAIL: Final = 300
 
 
 def _tail(text: str) -> str:
-    # Redact, then withhold, then cap: a cut first can split a token or a
-    # secret assignment so it no longer matches, and redaction can shrink a
-    # secret line into the window, so the withhold must run before the cap.
+    # Raw-line guard first: redact() can consume a secret-named marker (or the
+    # escaped quotes hide it), so a secret line is checked before redaction runs,
+    # unescaped as redacted_tail does. Any hit withholds the whole detail.
+    stripped = text.strip()
+    if any(
+        looks_like_secret(line.replace('\\"', '"')) for line in stripped.splitlines()
+    ):
+        return WITHHELD
+    # Then redact, withhold, cap: a cut first can split a token or a secret
+    # assignment so it no longer matches, and redaction can shrink a secret line
+    # into the window, so the withhold must run before the cap.
     return redact_and_cap(
-        withhold_secret_lines(redact(text.strip())), max_total_chars=_TAIL
+        withhold_secret_lines(redact(stripped)), max_total_chars=_TAIL
     )
 
 
