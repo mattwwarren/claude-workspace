@@ -8,13 +8,15 @@ their own (:mod:`cw.stuck_pending`). Silence means healthy.
 
 **Cursor.** The position is the consumer cursor record
 ``events_dir()/cursors/<scope consumer>.json``, whose ``extra`` holds the
-dedupe latch, the owner pid and the scope. It is saved after every poll batch
-that read anything -- *after* the batch's lines are printed and flushed, so an
-event written to a dead stdout is replayed on the next arm (at-least-once).
-A batch that renders nothing still saves, so filtered events are not re-read.
-The latch is valid only at the cursor it was saved with: when the position a
-poll read from is no longer in the inbox, the latch is dropped (pages may
-repeat).
+dedupe latch and its version marker, the owner pid and the scope. It is saved
+after every poll batch that read
+anything -- *after* the batch's lines are printed and flushed, so an event
+written to a dead stdout is replayed on the next arm (at-least-once). A batch
+that renders nothing still saves, so filtered events are not re-read. The latch
+is valid only at the cursor it was saved with: when the position a poll read
+from is no longer in the inbox, the latch is dropped (pages may repeat). A
+latch saved without the current version marker is also dropped, at start, so
+the first arm after an upgrade may repeat some pages.
 
 **Start.** ``--since`` starts after that event; else a saved non-null cursor
 resumes; else the start is "now", the newest inbox event. A first arm over an
@@ -22,7 +24,8 @@ empty inbox saves ``cursor: null`` with ``armed_empty: true``, and the next
 arm resolves that to "now" again rather than replaying the inbox from the
 start (events appended while no watcher ran are skipped, as on a first arm).
 A ``--since`` or any other start away from the saved cursor drops the saved
-latch (pages may repeat).
+latch (pages may repeat), as does a saved latch with a missing or different
+version marker.
 
 **Owner pid.** A record naming another live pid refuses the start unless
 ``--force``. ``os.kill(pid, 0)`` cannot tell a recycled pid from the old
@@ -115,21 +118,39 @@ _LOST_CURSOR_MSG = (
 _OTHER_START_MSG = (
     "starting after %s, not the saved cursor %s; dropping the saved attention latch"
 )
+_OLD_LATCH_MSG = (
+    "saved attention latch has %s=%r, not %d; dropping it (pages may repeat)"
+)
+
+# Marks, in a cursor record's ``extra``, the semantics the saved latch was built
+# under. Bump the value when a previously saved latch can no longer be trusted.
+LATCH_VERSION_KEY = "latch_version"
+LATCH_VERSION = 2
 
 
 def _restored_latch(
     extra: dict[str, object], *, start: str | None, saved: object
 ) -> Latch:
-    """The saved latch when the stream starts at the saved cursor, else empty.
+    """The saved latch when it can still be trusted, else empty.
 
-    The latch describes the position it was saved at; ``--since`` or a start
-    elsewhere gets none (repeats are within the duplicates-never-loss contract).
+    The latch describes the position it was saved at, so ``--since`` or a start
+    elsewhere gets none. A record without the current version marker gets none
+    either: before #3134 every clear in a batch ran before any admit, so such a
+    latch can hold the key of a row that has since resumed, and trusting it
+    would hide that row's next park. Repeats are within the
+    duplicates-never-loss contract.
     """
-    if start == saved:
-        return Latch.from_dict(extra.get("latch"))
-    if extra.get("latch"):
-        logger.info(_OTHER_START_MSG, start, saved)
-    return Latch()
+    latch = extra.get("latch")
+    if start != saved:
+        if latch:
+            logger.info(_OTHER_START_MSG, start, saved)
+        return Latch()
+    version = extra.get(LATCH_VERSION_KEY)
+    if version != LATCH_VERSION:
+        if latch:
+            logger.warning(_OLD_LATCH_MSG, LATCH_VERSION_KEY, version, LATCH_VERSION)
+        return Latch()
+    return Latch.from_dict(latch)
 
 
 def _raise_stopped(signum: int, _frame: FrameType | None) -> None:
@@ -229,6 +250,7 @@ class AttentionStream:
             cursor,
             {
                 "latch": self._latch.to_dict(),
+                LATCH_VERSION_KEY: LATCH_VERSION,
                 "owner_pid": self._pid,
                 "scope": self._scope.to_dict(),
                 "armed_empty": cursor is None,

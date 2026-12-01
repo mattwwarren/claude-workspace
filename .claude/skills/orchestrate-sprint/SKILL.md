@@ -316,7 +316,8 @@ same command. The process saves its position after each printed line, so a
 re-arm (or a restart of any kind) resumes exactly where the last run stopped:
 nothing replayed, nothing lost. That holds only while the saved position is
 still in the inbox. If it was pruned, or `--since` names another position, the
-dedupe memory is dropped and some pages may repeat.
+dedupe memory is dropped and some pages may repeat. The first arm after
+upgrading also drops the saved dedupe memory.
 
 **Read the first line.** It is always the resolved scope, on stdout so the
 Monitor shows it:

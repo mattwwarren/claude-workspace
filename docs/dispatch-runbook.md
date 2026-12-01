@@ -842,7 +842,8 @@ event-bus cursor store (`events_dir()/cursors/attention-<client>-<hash>.json`)
 after each printed line, so a restart or re-arm resumes exactly where it
 stopped. The dedupe memory is kept only while that saved position is still in
 the inbox; when it is pruned or the start is overridden with `--since`, the
-memory is dropped and some pages may repeat. For a human-kept gate the
+memory is dropped and some pages may repeat. The first arm after upgrading
+also drops the saved dedupe memory. For a human-kept gate the
 `| next:` field instead reads `HUMAN GATE: cw dev-queue show <T> -c <C>`: an
 operator-only stop sign to notify the human, not a command to run (#2760). Its
 **first stdout line is the resolved scope** (`WATCH | scope | client=… |

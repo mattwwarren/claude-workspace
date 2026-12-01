@@ -1087,3 +1087,26 @@ class TestLatchReplay:
         assert len(_run(_stream()).body) == 1
         _page()
         assert len(_run(_stream(since=marker.id)).body) == 1
+
+    @pytest.mark.parametrize("marker", [None, 1], ids=["no_marker", "different_marker"])
+    def test_latch_without_the_current_marker_is_dropped(
+        self, marker: int | None, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _arm()
+        _park()
+        assert len(_run(_stream()).body) == 1
+        extra = dict(_extra(_scope()))
+        assert extra["latch"]
+        assert extra.pop("latch_version") == 2
+        if marker is not None:
+            extra["latch_version"] = marker
+        cursor = _record_of(_scope())["cursor"]
+        assert isinstance(cursor, str)
+        save_cursor_record(_scope().consumer, cursor, extra)
+        _park()
+
+        with caplog.at_level("WARNING", logger="cw.attention_stream"):
+            body = _run(_stream()).body
+
+        assert len(body) == 1
+        assert f"latch_version={marker!r}, not 2; dropping it" in caplog.text
