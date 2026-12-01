@@ -4450,19 +4450,22 @@ with the rationale "SHOULD_FIX from the independent confirm round after a repo r
   when the open-issue listing hits its limit.
 
 **Park: `gate_timeout` (#3372).** On the finalize open-PR reuse path (Step
-4c.6), the executor cut a quality gate call off at its foreground ceiling (600 s
+4c.6), a quality gate call was cut off at its foreground ceiling (600 s
 at most) and the worktree stayed clean. What counts as a timeout is defined in
 `.claude/commands/auto-dev-finalize.md` Step 4c.6 "Headless ceiling"; a gate
-that exits non-zero, including 124 or 137, is still an `agent_block` failure.
+that exits non-zero on its own, including 124 or 137, is still an `agent_block`
+failure (an exit 124 from the worker's own ceiling wrapper is a cut-off, not a gate
+exit).
 The worker ran no `gh pr merge`, so auto-merge was left as found, and it ran no
 later gate (`blocker.details` names the timed-out gate, the head, the ceiling
 and the gates not run). The row parks `BLOCKED_ON_USER` at finalize with
 `blocker.reason: "gate_timeout"` and disposition `gate_timeout`; it is never
 regressed to impl and charges no attempt. `pr_url` is stamped, so if the PR
-merges on its own cw releases the row. On the create path (#3380), a headless
-`/prep-pr` Step 7 gate the executor cut off returns its nested `gate_timeout`
-marker before Step 8 creates a PR; finalize's Create-path gate-timeout
-classifier promotes it to the same park when the worktree is clean. That
+merges on its own cw releases the row. On the create path (#3380), finalize's Create-path gate-timeout classifier
+parks the same way when a `/prep-pr` Step 7 quality gate or a Step 8 ship-it
+pre-PR gate cut off at the ceiling is what stopped the run before a PR existed
+(#4049), however `/prep-pr` reported it, no gate ran to completion and failed,
+and the worktree is clean. That
 sentinel carries `pr: null`, no `pr_info` and `blocker.stage:
 "stage4b_pr_create"`, so the row has no PR and no `pr_url`: no Variant A
 auto-release applies, and only the requeue below releases it. Release it (Who:
@@ -4476,9 +4479,11 @@ orchestrator):
    should reflect a synced environment. Then run the timed-out gate by hand
    with no time limit, using the command exactly as `detect-gates` prints it,
    `&&` parts included (the stamp binds to that command string).
+   A `Step 8 ship-it` gate (create path) is not one `detect-gates` prints: run
+   it as the project ship-it defines it.
 3. Stampable gates are any gate whose command does not install or sync: `uv
-   run ...` test and lint gates, and `uv lock --check`. If the gate passes on a
-   clean tree, run `prep_pr_state.py gate-pass record <gate>` there (the gate
+   run ...` test and lint gates, and `uv lock --check`. For a gate `detect-gates` names: if it
+   passes on a clean tree, run `prep_pr_state.py gate-pass record <gate>` there (the gate
    name exactly as `blocker.details` gives it) and check the JSON for
    `recorded: true`; `recorded: false` with `dirty-worktree` or
    `head-unresolved` means finalize re-runs the gate. Then run
@@ -4494,6 +4499,10 @@ orchestrator):
    was removed, finalize re-runs the gate and may park again; re-record the
    pass. A create-path row has no PR, and worktree GC keeps a worktree with no
    PR too.
+   A `Step 8 ship-it` gate has no stamp: record no gate-pass, and requeue once it
+   passes. The requeue runs it again with each call under the same 600 s ceiling
+   (`quality_gates.timeouts` does not apply to it), so if a call cannot finish
+   within that, fix the gate or the host first.
 
 The create-path classifier promotes only on a clean tree, checked with the
 same filtered `git status --porcelain` that `gate-pass record` uses. An

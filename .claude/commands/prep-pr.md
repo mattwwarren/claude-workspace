@@ -315,8 +315,8 @@ Pass `<gate-name>` exactly as `detect-gates` printed it; names derived from a sh
 For each gate:
 1. Record the start time: capture `date -u +%Y-%m-%dT%H:%M:%SZ` as `<started>`.
 2. Run the gate command via the `Bash` tool with `timeout` set to `foreground_ceiling_s * 1000` (ms; the Bash tool accepts up to 600000ms).
-   - **If it completes within the ceiling** → proceed with the existing pass/fail handling (autofix retry, or ask/HEADLESS-BLOCK below).
-   - **If the foreground call itself times out:**
+   - **If it completes within the ceiling** (and it is not a cut-off as defined below) → proceed with the existing pass/fail handling (autofix retry, or ask/HEADLESS-BLOCK below).
+   - **If the foreground call itself times out** (the call's own `timeout` expired, or, headless, it exited 124 from a `timeout <N>` wrapper you added as your own ceiling guard, with `<N>` no more than 30 seconds under `foreground_ceiling_s`, or above it):
      - **Headless:** the foreground ceiling is this gate's *total* budget. Never re-issue the command with `run_in_background: true` and never accept a harness-offered background continuation — see `## Worker Execution Discipline` in `.claude/commands/auto-dev.md` (rule 3) for why: a backgrounded raw Bash call has no completion-notification path for a headless DAEMON session, so its completion lands as an unconsumed `queue-operation` record and the turn that ended "waiting on it" never resumes (#2251). Skip the background switch and skip points 3–4 entirely: emit the `gate_timeout` block defined in point 4 **immediately**, with `details: foreground ceiling <foreground_ceiling_s>s exceeded at <started>; not backgrounded (headless). Last captured output: <tail of the timed-out call's output>`.
      - **Interactive (no `--headless`):** this is the deliberate "switch to background" trigger. Re-issue the *same* command via `Bash` with `run_in_background: true`. The tool returns immediately with a shell id and an output-file path; record `<output_file>`.
 3. **Interactive only.** Once backgrounded, the harness passively notifies this session when the command exits (success, failure, or crash) — this is the primary detection path. Do not idle-wait; continue other Step-7 work if any, and let the notification arrive.
@@ -325,7 +325,7 @@ For each gate:
    "$PREP_PR_STATE" gate-elapsed --started <started> --ceiling-seconds <poll_ceiling_s>
    ```
    - **If a completion notification arrives before the ceiling is exceeded** → treat as authoritative: read the final output/exit code and apply the existing pass/fail handling (autofix retry, or ask/HEADLESS-BLOCK below).
-   - **If `exceeded: true` and no completion notification has arrived** → the backgrounded command's result is lost or stalled (dead backgrounding path, not merely slow). Emit the `gate_timeout` block below **immediately** — do not wait for the remaining stage budget. Note: unlike every other block in this file, `reason:` here is `gate_timeout`, not the fixed `agent_block` literal — this is a deliberate, nested-only marker; on the create path headless `/auto-dev-finalize` runs `/prep-pr`, and its create-path gate-timeout classifier (#3380) promotes the marker to the sentinel's top-level `blocker.reason: "gate_timeout"` when the worktree is clean, and otherwise collapses it to `agent_block` per the existing gate-collapse rule (the reuse-path timeout in `auto-dev-finalize.md` Step 4c.6 is the other top-level source, #3372); `gate_timeout` and the gate name survive verbatim inside `blocker.details`:
+   - **If `exceeded: true` and no completion notification has arrived** → the backgrounded command's result is lost or stalled (dead backgrounding path, not merely slow). Emit the `gate_timeout` block below **immediately** — do not wait for the remaining stage budget. Note: unlike every other block in this file, `reason:` here is `gate_timeout`, not the fixed `agent_block` literal — this is a deliberate, nested-only marker; on the create path headless `/auto-dev-finalize` runs `/prep-pr`, and its create-path gate-timeout classifier (#3380) promotes the marker to the sentinel's top-level `blocker.reason: "gate_timeout"` when the cut-off is what stopped the run, no gate ran to completion and failed and the worktree is clean (it decides from those facts, not from this block's shape), and otherwise collapses it to `agent_block` per the existing gate-collapse rule (the reuse-path timeout in `auto-dev-finalize.md` Step 4c.6 is the other top-level source, #3372); `gate_timeout` and the gate name survive verbatim inside `blocker.details`:
      ```
      <<<PREP_PR_BLOCK
      reason: gate_timeout
@@ -417,6 +417,22 @@ Only when `cw review converge config` reports `clean`; when it reports `blocking
    without creating the PR, and
    never fill in a value the ship-it copies from a gate that did not run
    (for example a risk label).
+
+   **Headless: a gate command is held to the foreground ceiling (#4049).**
+   Precedence over "exactly as it says" above: on how long a call may run, this
+   paragraph wins; on the gate's commands, arguments, retries, polling protocol
+   and exit-code meanings, the project ship-it takes precedence. Run every
+   `Bash` call a project ship-it pre-PR gate needs in the foreground with
+   `timeout` set to 600000 (a 600 s ceiling: `detect-gates` does not name these
+   gates, so there is no `gate-timeout` value for them). Never background it
+   (`## Worker Execution Discipline` rule 3 in `.claude/commands/auto-dev.md`),
+   and no call may run over that ceiling. A call is cut off at the ceiling when
+   that `timeout` expired, or when it exited 124 from a `timeout <N>` wrapper
+   you added as your own ceiling guard with `<N>` at 570 or more. A cut-off is
+   not a failed gate. When a call was cut off, the gate has not passed and the
+   project ship-it gives no further step to take, stop as above without creating
+   the PR, and say in `details:` that the call was cut off at the ceiling,
+   followed by the output tail.
 
    - **If a command file was found** (`.claude/commands/ship-it.md`): Read it and follow those instructions step-by-step. Execute every step that produces side effects (push, gh pr create, slack post, monitor register). Reading the file is not the same as running it.
    - **If a skill was found** (`…/skills/ship-it/SKILL.md`): invoke it with the
