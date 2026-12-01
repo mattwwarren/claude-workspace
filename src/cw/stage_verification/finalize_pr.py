@@ -93,7 +93,6 @@ _BIND_FIELDS: Final = "number,url,headRefName,headRefOid"
 _MERGE_FIELDS: Final = "mergeable,mergeStateStatus"
 _BLOCKING_MERGE: Final = frozenset({"CONFLICTING", "DIRTY"})
 _MERGEABLE: Final = "MERGEABLE"
-_TAIL: Final = 500
 #: A park note is one line (this module's local-only-merge note and the semantic
 #: auto-resolve's); the default per-line cap would cut it.
 NOTE_LINE_CAP: Final = 600
@@ -268,7 +267,7 @@ def create_pr_for(
         stderr = "" if done is None else done.stderr
         return FinalizeBlock(
             OPERATOR_UNAVAILABLE,
-            "gh pr create failed: " + redact_and_cap(stderr.strip()[-_TAIL:]),
+            "gh pr create failed: " + redacted_tail(stderr),
             retry_eligible=True,
         )
     url = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
@@ -276,7 +275,7 @@ def create_pr_for(
     if parsed is None:
         return FinalizeBlock(
             OPERATOR_UNAVAILABLE,
-            f"gh pr create printed no PR URL: {redact_and_cap(done.stdout[-_TAIL:])}",
+            f"gh pr create printed no PR URL: {redacted_tail(done.stdout)}",
             retry_eligible=True,
         )
     return parsed[1], url

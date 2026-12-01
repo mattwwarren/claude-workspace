@@ -32,6 +32,7 @@ from cw.stage_verification.finalize_arm import (
 )
 from cw.stage_verification.finalize_pr import PR_MERGED, PR_OPEN
 from cw.stage_verification.finalize_result import FinalizeBlock
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._tool_fakes import FakeGhCli, ScriptStub, stub_prep_pr_finalize
 
 _URL = "https://github.com/o/r/pull/7"
@@ -83,6 +84,15 @@ class TestCheckAutomergeAllowed:
         )
         assert "usage: nope" in block.details
         assert block.pr_info == _PR_INFO
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_straddling_the_cut_never_reaches_the_details(
+        self, repo: Path, secret: str, marker: str
+    ) -> None:
+        _stub(check_exit=2, check_stderr=secret)
+        block = _blocked(check_automerge_allowed(repo, _PR_INFO))
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
 
     def test_a_missing_script_is_an_invocation_error_block(self, repo: Path) -> None:
         block = _blocked(check_automerge_allowed(repo, _PR_INFO))

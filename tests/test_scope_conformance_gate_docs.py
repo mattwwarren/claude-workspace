@@ -706,10 +706,10 @@ _IMPL_GUARD_MARKER_BAD_CASES: tuple[tuple[str, str], ...] = (
 )
 
 
-# The sites whose resolver anchors to ``$GUARD_ROOT``, is exercisable by the
-# shared ``run_guard_fence`` runner, AND still shares the table's v1 minimum —
-# so the shared ``GUARD_MARKER_CURRENT``/``GUARD_MARKER_GOOD_CASES`` fixtures
-# plant a marker that is genuinely current for all three. Step 2.5 gate 2
+# The sites whose resolver anchors to ``$GUARD_ROOT`` and is exercisable by the
+# shared ``run_guard_fence`` runner. Each script's current marker comes from the
+# version table (``_current_marker``), not the shared v1 fixture (#3930).
+# Step 2.5 gate 2
 # derives its anchor from ``git worktree list`` instead, so it runs through
 # ``_run_gate2_fence`` below — same matrix, real worktrees (#2141 round 4).
 # ``check_impl_guard_staleness.py`` moved to minimum 2 (#2438) — it still uses
@@ -722,6 +722,43 @@ _GUARD_SCRIPTS = [
     "classify_merge_conflict.py",
 ]
 
+
+def _current_marker(script: str) -> str:
+    """The header a script at its table minimum carries (#3930).
+
+    Per script, not the shared v1 fixture: a minimum bump would otherwise leave
+    the matrix planting a stale marker for the bumped script.
+    """
+    return f"# cw-script-version: {_table_minimums()[script][0]}\n"
+
+
+def _previous_marker(script: str) -> str:
+    """One below the table minimum: a stale hit for *script* specifically."""
+    return f"# cw-script-version: {_table_minimums()[script][0] - 1}\n"
+
+
+def _good_cases(script: str) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (label, body.replace(GUARD_MARKER_CURRENT, _current_marker(script)))
+        for label, body in GUARD_MARKER_GOOD_CASES
+    )
+
+
+def _bad_cases(script: str) -> tuple[tuple[str, str], ...]:
+    return (*GUARD_MARKER_BAD_CASES, ("previous_minimum", _previous_marker(script)))
+
+
+_BAD_MARKER_MATRIX = [
+    (script, label, body)
+    for script in _GUARD_SCRIPTS
+    for label, body in _bad_cases(script)
+]
+_GOOD_MARKER_MATRIX = [
+    (script, label, body)
+    for script in _GUARD_SCRIPTS
+    for label, body in _good_cases(script)
+]
+
 # Where the resolved copy lives. ``global_only`` is the branch that motivated
 # this ticket at all (a client repo with no local ``.claude/scripts/``), and it
 # is also the branch an anchoring bug hides in: a cwd-relative repo-local probe
@@ -730,9 +767,8 @@ _GUARD_SCRIPTS = [
 _LOCATIONS = ["repo_local", "global_only"]
 
 
-@pytest.mark.parametrize("script", _GUARD_SCRIPTS)
+@pytest.mark.parametrize(("script", "label", "script_body"), _BAD_MARKER_MATRIX)
 @pytest.mark.parametrize("location", _LOCATIONS)
-@pytest.mark.parametrize(("label", "script_body"), GUARD_MARKER_BAD_CASES)
 def test_every_site_fence_hard_stops_without_invoking(
     tmp_path: Path, script: str, location: str, label: str, script_body: str
 ) -> None:
@@ -754,9 +790,8 @@ def test_every_site_fence_hard_stops_without_invoking(
     assert "STALE:" in result.stdout
 
 
-@pytest.mark.parametrize("script", _GUARD_SCRIPTS)
+@pytest.mark.parametrize(("script", "label", "script_body"), _GOOD_MARKER_MATRIX)
 @pytest.mark.parametrize("location", _LOCATIONS)
-@pytest.mark.parametrize(("label", "script_body"), GUARD_MARKER_GOOD_CASES)
 def test_every_site_fence_reaches_the_script_on_a_current_marker(
     tmp_path: Path, script: str, location: str, label: str, script_body: str
 ) -> None:
@@ -798,7 +833,7 @@ def test_every_site_fence_prefers_the_repo_local_copy(
     current_local = _run_site_fence(
         tmp_path / "a",
         script,
-        repo_local=GUARD_MARKER_CURRENT,
+        repo_local=_current_marker(script),
         global_copy=GUARD_MARKER_STALE,
     )
     assert current_local.returncode == 0, f"{script}: {current_local.stderr}"
@@ -816,7 +851,7 @@ def test_every_site_fence_prefers_the_repo_local_copy(
         tmp_path / "b",
         script,
         repo_local=GUARD_MARKER_STALE,
-        global_copy=GUARD_MARKER_CURRENT,
+        global_copy=_current_marker(script),
     )
     assert stale_local.returncode != 0, f"{script}: stale repo-local copy was rescued"
     assert _INVOKED not in stale_local.stdout
@@ -900,7 +935,7 @@ def test_every_site_fence_honors_cw_context_worktree_path(
     ignored the override would report the script absent instead of invoking it.
     """
     result = _run_site_fence(
-        tmp_path, script, worktree_path_override=GUARD_MARKER_CURRENT
+        tmp_path, script, worktree_path_override=_current_marker(script)
     )
     assert result.returncode == 0, f"{script}: {result.stderr}"
     assert _INVOKED in result.stdout, (

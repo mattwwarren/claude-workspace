@@ -163,7 +163,7 @@ from cw.stage_verification.finalize_review_artifacts import (
     adjudication_section,
     run_review_artifacts,
 )
-from cw.stage_verification.posted_text import redact_and_cap
+from cw.stage_verification.posted_text import redacted_tail
 from cw.ticket_snapshot import snapshot_for_stage
 from cw.tolerated_paths import tolerated_paths
 from cw.tracker_io import courier_refresher
@@ -186,7 +186,6 @@ STAGE_DONE: Final = StageIdentifier.DONE.value
 _SCHEMA_NAME: Final = "finalize-schema.json"
 _OUTPUT_NAME: Final = "finalize-output.json"
 _BODY_NAME: Final = "pr-body.md"
-_STDERR_TAIL_CHARS: Final = 500
 #: Appended to a reuse run's ``merge_conflict_post_push`` park (#3542).
 _NO_MERGE_NOTE: Final = (
     "no merge attempted: cw resolves only on a run that created the PR"
@@ -307,7 +306,7 @@ def _turn_failure(run: CodexRunResult) -> FinalizeBlock | None:
             "the FINALIZE turn hit a model capacity limit",
             retry_eligible=True,
         )
-    tail = redact_and_cap(run.stderr.strip()[-_STDERR_TAIL_CHARS:])
+    tail = redacted_tail(run.stderr)
     return FinalizeBlock(
         CODEX_ERROR, f"the FINALIZE turn exited {run.returncode}: {tail}"
     )

@@ -274,16 +274,17 @@ REVIEW_ENGINE_MODIFIED_BLOCKER_REASON: Literal["review_engine_modified"] = (
 REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON: Literal[
     "review_engine_unsupported_backend"
 ] = PreflightReason.REVIEW_ENGINE_UNSUPPORTED_BACKEND.value
-# blocker.reason headless finalize Step 4c.6 emits when the executor's per-call
-# foreground timeout cut a reuse-path quality gate call off (#3372). The row
+# blocker.reason headless finalize emits when a gate call was cut off at the
+# foreground ceiling, in Step 4c.6 on the reuse path (#3372). The row
 # parks BLOCKED_ON_USER at FINALIZE for the orchestrator to run the gate by
 # hand. Deliberately absent from FINALIZE_REGRESS_BLOCKER_REASONS (a fresh
 # IMPL session cannot make a slow gate faster) and from
 # OPERATOR_UNAVAILABLE_BLOCKER_REASONS (the gate did not finish; nothing is
-# merely unreachable). Finalize's create-path gate-timeout classifier (#3380)
-# also emits it, at `stage4b_pr_create` with no `pr_info`, when `/prep-pr`
-# Step 7 returns its nested headless `gate_timeout` marker on a clean worktree;
-# a dirty worktree still collapses that marker to `agent_block`.
+# merely unreachable). Finalize's Create-path gate-timeout classifier (#3380)
+# also emits it, at `stage4b_pr_create` with no `pr_info`, when a cut-off
+# `/prep-pr` Step 7 gate or Step 8 ship-it pre-PR gate is what stopped the run
+# before a PR existed, no gate failed and the worktree is clean, however the
+# stop was reported (#4049). Otherwise the run keeps its `agent_block`.
 GATE_TIMEOUT_BLOCKER_REASON: Literal["gate_timeout"] = "gate_timeout"
 # blocker.reason headless finalize emits when the base branch's
 # `quality_gates.ci_evidence` maps a gate to CI checks that have not all

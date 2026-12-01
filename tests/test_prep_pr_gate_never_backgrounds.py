@@ -164,6 +164,21 @@ def test_prep_pr_step7_gate_timeout_bullet_names_the_finalize_promotion() -> Non
     assert "promotes the marker" in bullet
     assert 'top-level `blocker.reason: "gate_timeout"`' in bullet
     assert "#3380" not in _headless_override_window()
+    assert "the cut-off is what stopped the run" in bullet
+
+
+def test_prep_pr_step7_wrapper_exit_124_is_the_same_timeout() -> None:
+    """#4049: the caller's own `timeout <N>` wrapper exiting 124 is the same
+    cut-off as the executor's, so the trigger line names both sources."""
+    section = _step7_section()
+    start = section.index(_FOREGROUND_TIMEOUT_ANCHOR)
+    trigger = section[start : section.index("**Headless:**", start)]
+    for token in (
+        "exited 124",
+        "`timeout <N>` wrapper",
+        "no more than 30 seconds under `foreground_ceiling_s`, or above it",
+    ):
+        assert token in trigger, token
 
 
 def test_prep_pr_step10_reads_gate_skips_before_clean() -> None:
