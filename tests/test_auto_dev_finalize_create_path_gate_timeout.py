@@ -108,6 +108,8 @@ class TestClassifierParagraph:
             "the findings comment (#2794) is not posted",
             "the cut-off is still what stopped it: promote",
             "retry a failed `gh pr list` once",
+            "record `gh_pr_list_retry_failed` in `friction_highlights`",
+            "as a residual gap, and on that or any other output",
             "what its exit codes and results mean is the project ship-it's to say",
         ):
             assert token in paragraph, token
