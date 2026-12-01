@@ -34,8 +34,6 @@ from cw.dev_queue.storage import load_dev_queue
 from cw.events import record_event
 from cw.exceptions import ApproveGateError, CwError
 from cw.models import (
-    CLAUDE_NATIVE_BACKEND,
-    CODEX_BACKEND,
     PLAN_DRAFT_FINGERPRINT_KEY,
     OrchestratorEventType,
     QueueItemStatus,
@@ -213,10 +211,12 @@ def _stations_reviewed(
     # Deferred: ``cw.executor`` reaches back through the ``cw.dev_queue``
     # package initializer.
     executor = importlib.import_module("cw.executor")
+    capabilities = importlib.import_module("cw.executor._capabilities")
     backend = executor.resolve_executor_config(Stage.PLAN, task, client_cfg).backend
-    if backend == CLAUDE_NATIVE_BACKEND:
+    evidence = capabilities.plan_station_evidence(backend)
+    if evidence == "harness_records":
         return native_stations_reviewed(session, plan_text, since=hold.applied_at)
-    return bool(backend == CODEX_BACKEND)
+    return bool(evidence == "cw_stations")
 
 
 def returned_plan_review(
