@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final, TypedDict, Unpack
 
 import pytest
 from click.testing import CliRunner
@@ -129,15 +129,43 @@ if TYPE_CHECKING:
     from click.testing import Result
 
     from cw.dev_queue.scope_recovery import RecoveryResult
-    from cw.dev_queue.scope_recovery_state import RecoveryFacts
-    from cw.models import TicketTask
-    from cw.models.scope_recovery import ScopeRecoveryAction
+    from cw.dev_queue.scope_recovery_state import RecoveryFacts, RecoveryFactsReader
+    from cw.models import DevQueueStore, TicketTask
+    from cw.models.scope_recovery import ScopeRecoveryAction, ScopeRecoveryReceipt
     from cw.native_daemon import FakeNativeDaemonClient
-    from tests._shared.scope_park_builders import RecoveryPark
+    from tests._shared.scope_park_builders import (
+        RecoverOptions,
+        RecoveryPark,
+        RecoveryParkOptions,
+    )
 
-_REPLAN = "replan"
-_RETRY = "retry-original-plan"
+_REPLAN: Final[ScopeRecoveryAction] = "replan"
+_RETRY: Final[ScopeRecoveryAction] = "retry-original-plan"
 _OTHER_HEAD = "9" * 40
+
+
+class _RequestFields(TypedDict, total=False):
+    """The :class:`RecoveryRequest` fields a replay case overrides."""
+
+    action: ScopeRecoveryAction
+    expected_head: str
+
+
+class _Owns(TypedDict):
+    """The park identity :func:`episode_owner_matches` is asked about."""
+
+    parked_at: datetime
+    digest: str
+
+
+class _BindCall(TypedDict):
+    """The keyword arguments every :func:`record_scope_blocker` call shares."""
+
+    park: str
+    read_facts: RecoveryFactsReader
+    repo: str
+    bound_base_oid: str
+    actor: str
 
 
 @pytest.fixture
@@ -146,7 +174,7 @@ def make_park(
     make_git_repo: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> Callable[..., RecoveryPark]:
-    def _make(**kwargs: object) -> RecoveryPark:
+    def _make(**kwargs: Unpack[RecoveryParkOptions]) -> RecoveryPark:
         return build_recovery_park(tmp_path, make_git_repo, monkeypatch, **kwargs)
 
     return _make
@@ -157,7 +185,7 @@ def recover(mock_native_daemon: FakeNativeDaemonClient) -> Callable[..., object]
     def _recover(
         park: RecoveryPark,
         action: ScopeRecoveryAction = _REPLAN,
-        **kwargs: object,
+        **kwargs: Unpack[RecoverOptions],
     ) -> RecoveryResult:
         return recover_park(park, mock_native_daemon, action, **kwargs)
 
@@ -1364,7 +1392,7 @@ class TestReplay:
         make_park: Callable[..., RecoveryPark],
         recover: Callable[..., RecoveryResult],
         mutate: str | None,
-        request_fields: dict[str, str],
+        request_fields: _RequestFields,
         reason: str,
     ) -> None:
         park = make_park()
@@ -1676,7 +1704,7 @@ class TestRestart:
         request = park.request(_REPLAN)
         saves: list[object] = []
 
-        def _second_fails(store: object) -> None:
+        def _second_fails(store: DevQueueStore) -> None:
             if saves:
                 msg = "disk full"
                 raise OSError(msg)
@@ -1781,7 +1809,7 @@ class TestRestart:
 
 
 class TestArchive:
-    def _receipt(self, worktree: Path) -> object:
+    def _receipt(self, worktree: Path) -> ScopeRecoveryReceipt:
         return make_receipt(
             action=_REPLAN,
             proof=None,
@@ -1939,7 +1967,7 @@ class TestParkSession:
         digest = session_blocker_digest(ACME_TICKET, session)
         assert digest == row.park_blocker_digest
         assert digest is not None
-        owns = {"parked_at": PARK_PARKED_AT, "digest": digest}
+        owns: _Owns = {"parked_at": PARK_PARKED_AT, "digest": digest}
 
         assert episode_owner_matches(row, [row], session, **owns)
         assert not episode_owner_matches(row, [row], None, **owns)
@@ -2064,7 +2092,7 @@ class TestBindBlocker:
         self, make_park: Callable[..., RecoveryPark]
     ) -> None:
         park = make_park()
-        call = {
+        call: _BindCall = {
             "park": "recovery-" + "0" * 64,
             "read_facts": read_recovery_facts,
             "repo": RECOVERY_SLUG,
@@ -2797,3 +2825,32 @@ def _plan_returned_for_review(park: RecoveryPark) -> None:
     harness.spawn(PLAN_REVIEWER, "a1")
     harness.spawn(PLAN_SOUNDNESS_REVIEWER, "a2")
     _stage_succeeds(park, "stage1_plan")
+
+
+@pytest.mark.parametrize(
+    ("error", "cause"),
+    [
+        (
+            PermissionError(errno.EACCES, "Permission denied", "/x/plan.md"),
+            "Permission denied",
+        ),
+        (OSError("/x/plan.md"), "OSError"),
+    ],
+)
+def test_archive_cause_names_the_os_reason_never_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError, cause: str
+) -> None:
+    from cw.dev_queue import scope_recovery_state
+
+    source = tmp_path / "plan.md"
+    source.write_text("plan", encoding="utf-8")
+
+    def _refuse(self: Path, _target: Path) -> Path:
+        raise error
+
+    monkeypatch.setattr(Path, "rename", _refuse)
+
+    assert (
+        scope_recovery_state._archive_entry(source, tmp_path / "a" / "plan.md", None)
+        == cause
+    )

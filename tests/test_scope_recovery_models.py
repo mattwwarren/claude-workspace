@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from datetime import timedelta
+from typing import TYPE_CHECKING, TypedDict
 
 import pytest
 from pydantic import ValidationError
@@ -54,8 +55,18 @@ from tests._shared.scope_park_builders import (
 )
 from tests._shared.session_seeding import _make_ticket_task
 
+if TYPE_CHECKING:
+    from datetime import datetime
+
 _LATER = PARK_APPLIED_AT + timedelta(hours=1)
 _SCHEMA_V67 = 67
+
+
+class _RestoredOverrides(TypedDict, total=False):
+    """The row fields a restored park case moves on."""
+
+    completed_at: datetime | None
+    created_at: datetime
 
 
 def _streaked(**overrides: object) -> ScopeRecoveryReceipt:
@@ -328,7 +339,7 @@ class TestRestoredPark:
         ],
         ids=["later-park", "requeued", "other-row"],
     )
-    def test_a_moved_on_row_has_none(self, overrides: dict[str, object]) -> None:
+    def test_a_moved_on_row_has_none(self, overrides: _RestoredOverrides) -> None:
         assert restored_park(_restored_task(**overrides)) is None
 
     @pytest.mark.parametrize(

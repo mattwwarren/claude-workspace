@@ -8,7 +8,7 @@ test HOME, gives every verdict.
 from __future__ import annotations
 
 import subprocess
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict, Unpack
 
 import pytest
 
@@ -35,10 +35,17 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.dev_queue.scope_obsolescence import ScopeMeter
-    from cw.models.scope_recovery import ScopeRetryProof
-    from tests._shared.scope_park_builders import RecoveryPark
+    from cw.models.scope_recovery import ScopeMeasurement, ScopeRetryProof
+    from tests._shared.scope_park_builders import RecoveryPark, RecoveryParkOptions
 
 _SECOND = ("src/second_0.py", "src/second_1.py", "src/second_2.py")
+
+
+class _ProveOptions(TypedDict, total=False):
+    """The keyword options of :func:`_prove`."""
+
+    repo: str
+    meter: ScopeMeter
 
 
 @pytest.fixture
@@ -47,7 +54,7 @@ def make_park(
     make_git_repo: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> Callable[..., RecoveryPark]:
-    def _make(**kwargs: object) -> RecoveryPark:
+    def _make(**kwargs: Unpack[RecoveryParkOptions]) -> RecoveryPark:
         return build_recovery_park(tmp_path, make_git_repo, monkeypatch, **kwargs)
 
     return _make
@@ -64,7 +71,7 @@ def _prove(
     )
 
 
-def _refusal(park: RecoveryPark, **kwargs: object) -> str:
+def _refusal(park: RecoveryPark, **kwargs: Unpack[_ProveOptions]) -> str:
     with pytest.raises(ScopeRecoveryNotAppliedError) as caught:
         _prove(park, **kwargs)
     return caught.value.reason
@@ -261,7 +268,9 @@ class TestProof:
         park.merge_blocker()
         quiet = iter([(False, ()), (False, ())])
 
-        def _meter(plan_text: str, touched: Sequence[str], *, worktree: Path) -> object:
+        def _meter(
+            plan_text: str, touched: Sequence[str], *, worktree: Path
+        ) -> ScopeMeasurement:
             assert plan_text == RECOVERY_PLAN
             real = measure_installed_scope(plan_text, touched, worktree=worktree)
             assert real is not None

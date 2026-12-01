@@ -5290,7 +5290,8 @@ class TestCwContextWorkspacePath:
     ) -> None:
         """cw-context.json schema_version is current (25 after the
         ``queue_metadata.plan_return`` and ``scope_retry`` keys, #4042)."""
-        from cw.spawn import CW_CONTEXT_SCHEMA_VERSION, spawn_create_impl
+        from cw.context_schema import CW_CONTEXT_SCHEMA_VERSION
+        from cw.spawn import spawn_create_impl
 
         assert CW_CONTEXT_SCHEMA_VERSION == 25
 

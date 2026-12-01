@@ -225,7 +225,9 @@ def test_odd_record_shapes_are_ignored(worktree: Path) -> None:
     with harness.parent.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(sidechain) + "\n" + json.dumps(no_stamp) + "\n")
     odd_read = harness.record("read_record")
-    odd_read["toolUseResult"]["file"]["startLine"] = None
+    odd_result = odd_read["toolUseResult"]
+    assert isinstance(odd_result, dict)
+    odd_result["file"]["startLine"] = None
     other_tool = harness.record("read_record")
     other_tool["toolUseResult"] = {"stdout": "x"}
     with (harness.subagents / "agent-a1.jsonl").open("a", encoding="utf-8") as handle:
@@ -264,7 +266,9 @@ def test_trailing_newline_in_an_earlier_chunk_does_not_clobber_a_line(
     harness.spawn(PLAN_REVIEWER, "a1", reads=[("/p.md", 3, total - 2)])
     harness.spawn(PLAN_SOUNDNESS_REVIEWER, "a2")
     head = harness.record("read_record")
-    head["toolUseResult"]["file"] = {
+    head_result = head["toolUseResult"]
+    assert isinstance(head_result, dict)
+    head_result["file"] = {
         "filePath": "/p.md",
         "content": "\n".join(_PLAN.split("\n")[:2]) + "\n",
         "startLine": 1,

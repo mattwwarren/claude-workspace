@@ -169,7 +169,9 @@ def test_review_attestation_key_is_always_present_and_serialized() -> None:
     )
     metadata = build_queue_metadata(_make_ticket_task(review_attestation=att))
     assert metadata[REVIEW_ATTESTATION_KEY] == att.model_dump(mode="json")
-    assert metadata[REVIEW_ATTESTATION_KEY]["deferrals"] is None
+    projected = metadata[REVIEW_ATTESTATION_KEY]
+    assert isinstance(projected, dict)
+    assert projected["deferrals"] is None
 
 
 def test_review_feedback_is_serialized_into_queue_metadata() -> None:

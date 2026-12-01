@@ -8,7 +8,7 @@ import logging
 import threading
 import time
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, TypedDict, cast
 
 import pytest
 from click.testing import CliRunner
@@ -80,6 +80,7 @@ from cw.models import (
     UsageLimitAct,
     WatchedPr,
 )
+from cw.models.pr_ref import PrRef
 from cw.plan_fingerprint import compute_body_sha
 from cw.reconcile.liveness_page import close_command
 from cw.worktree import is_genuinely_live_home_reason, worktree_path_for
@@ -130,9 +131,40 @@ if TYPE_CHECKING:
     from cw.models.review_feedback import ReviewFeedback
     from cw.models.scope_grant import ScopeGrant
     from cw.native_daemon import FakeNativeDaemonClient
+    from cw.review_adjudication import AdjudicationOutcome
     from cw.review_convergence import ConvergenceLedger
     from cw.review_findings import ReviewVerdict
     from tests._shared.daemon_fakes import CapturedEvent
+
+
+class _ScopeDriftSeed(TypedDict, total=False):
+    """The parked-row facts a refusal case overrides."""
+
+    stage: Stage
+    blocked_reason: str
+    status: QueueItemStatus
+
+
+class _FindingExtra(TypedDict, total=False):
+    """The adjudication an operator-action finding carries."""
+
+    outcome: AdjudicationOutcome
+    rationale: str
+
+
+class _TerminalOptIns(TypedDict, total=False):
+    """The flags that opt a terminal row into a requeue."""
+
+    from_cancelled: bool
+    from_failed: bool
+    from_completed: bool
+
+
+class _PendingOptIns(TypedDict):
+    """The flags a requeue of a PENDING row takes."""
+
+    idempotent_pending: bool
+    infer_regress: bool
 
 
 # ---------------------------------------------------------------------------
@@ -1072,7 +1104,7 @@ class TestDevQueueLaneBreakdownOccupants:
                 status=QueueItemStatus.BLOCKED_ON_USER,
                 disposition="dependency_hold",
                 blocked_reason="dependency_unmerged",
-                blocked_on_pr=42,
+                blocked_on_pr=PrRef(number=42),
             )
         )
         add_ticket(
@@ -2964,7 +2996,7 @@ class TestPruneTickets:
             )
         )
         events = capture_events("cw.dev_queue.crud", OrchestratorEventType.TASK_DELETED)
-        real_load = crud.load_dev_queue
+        real_load = load_dev_queue
         injected: list[str] = []
 
         def _load_then_race() -> DevQueueStore:
@@ -8019,8 +8051,8 @@ class TestApproveTicket:
     ) -> None:
         """Event-first ordering: a failed append aborts before persistence,
         leaving the row parked and the draft unpromoted."""
-        from cw.dev_queue import approval as approval_module
         from cw.dev_queue import approve_ticket
+        from cw.events import record_event as real_record_event
         from cw.exceptions import ApproveGateError
 
         task = self._arm_plan_pending(
@@ -8030,7 +8062,6 @@ class TestApproveTicket:
         assert task.worktree_path is not None
         cw_dir = task.worktree_path / ".cw"
         before = load_dev_queue().model_dump()
-        real_record_event = approval_module.record_event
 
         def _record(
             etype: OrchestratorEventType,
@@ -8834,7 +8865,7 @@ class TestApproveScopeDrift:
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
-        kwargs: dict[str, object],
+        kwargs: _ScopeDriftSeed,
         match: str,
     ) -> None:
         """Precedence (#3772): status, stage, reason, empty list, then exact paths."""
@@ -9755,7 +9786,7 @@ class TestApproveMustFixOverride:
         worktree, verdict, _ = self._seed_confirm_park(
             tmp_config_dir, tmp_path, monkeypatch
         )
-        extra = (
+        extra: _FindingExtra = (
             {"outcome": "operator_action", "rationale": "needs an operator"}
             if reason == "operator_action"
             else {}
@@ -13595,7 +13626,8 @@ class TestPrecheckRequeue:
         monkeypatch.setattr("cw.dev_queue.requeue.core.record_event", _no_event)
         self._seed(tmp_config_dir, tmp_path, status, Stage.REVIEW)
         before = load_dev_queue().model_dump()
-        flags = {flag: True} if flag is not None else {}
+        # *flag* is one of the opt-in names this case is parametrized with.
+        flags = cast("_TerminalOptIns", {flag: True} if flag is not None else {})
 
         precheck_requeue(
             "GEN-500",
@@ -16513,7 +16545,7 @@ class TestTransitionTaskStatus:
                 client="genhealth",
                 status=QueueItemStatus.PENDING,
                 stale_gate_detected_at=datetime.now(UTC),
-                blocked_on_pr=42,
+                blocked_on_pr=PrRef(number=42),
             )
             transition_task_status(task, status)
             assert task.stale_gate_detected_at is None, (
@@ -17030,9 +17062,8 @@ class TestHoldAwareDisposition:
             == REVIEW_ENGINE_UNSUPPORTED_DISPOSITION
         )
         assert REVIEW_ENGINE_UNSUPPORTED_DISPOSITION not in HOLD_DISPOSITIONS
-        assert (
-            REVIEW_ENGINE_UNSUPPORTED_DISPOSITION != REVIEW_ENGINE_MODIFIED_DISPOSITION
-        )
+        unsupported: str = REVIEW_ENGINE_UNSUPPORTED_DISPOSITION
+        assert unsupported != REVIEW_ENGINE_MODIFIED_DISPOSITION
         assert len(HOLD_DISPOSITIONS) == 2
 
     def test_gate_timeout_reason_returns_its_own_disposition(self) -> None:
@@ -17842,7 +17873,13 @@ class TestRegisterOrAdoptWatchedPr:
             update={"status": existing_status}
         )
         save_dev_queue(DevQueueStore(watched_prs=[existing]))
-        hold_hit = _watch_collision(load_dev_queue(), "foo/bar", 70, incoming_client)
+        # The no-client case is outside the hold path's signature; the shared
+        # predicate it forwards to accepts None, which is what this case pins.
+        collision = cast(
+            "Callable[[DevQueueStore, str, int, str | None], WatchedPr | None]",
+            _watch_collision,
+        )
+        hold_hit = collision(load_dev_queue(), "foo/bar", 70, incoming_client)
         result = register_or_adopt_watched_pr(self._watched(incoming_client))
         assert (result == "collision") is expect_collision
         assert (hold_hit is not None) is expect_collision
@@ -19927,7 +19964,7 @@ class TestRequeueRefusalsNameNextCommand:
         error = getattr(cw.exceptions, error_name)
         seed_queue([make_task(status=QueueItemStatus.PENDING, stage=row_stage)])
         sentence = _REMOVE_ADD_SENTENCE.format(stage=target)
-        kwargs = {"idempotent_pending": True, "infer_regress": True}
+        kwargs: _PendingOptIns = {"idempotent_pending": True, "infer_regress": True}
         with pytest.raises(error) as excinfo:
             requeue_ticket("ACM-1", "acme", target, native_daemon=self.fake, **kwargs)
         assert str(excinfo.value).endswith(sentence)
@@ -20177,13 +20214,14 @@ class TestFinalizeLessLaneRefusals:
         rule can match there: the forwarding is pinned on the call itself."""
         import cw.dev_queue.requeue.unblock as requeue_mod
         from cw.dev_queue import unblock_ticket
+        from cw.dev_queue.next_commands import refusal_suffix as real_suffix
         from cw.exceptions import UnblockStateError
         from cw.models import ReapReason
 
         task = make_blocked(stage=Stage.REVIEW)
         session = bound_session_for(task, reap_reason=ReapReason.SALVAGE_PARKED)
         self._seed_must_fix(tmp_path, stages, [session])
-        real_load = requeue_mod.load_dev_queue
+        real_load = load_dev_queue
         calls = 0
 
         def _flip_on_second_read() -> DevQueueStore:
@@ -20195,7 +20233,6 @@ class TestFinalizeLessLaneRefusals:
             return store
 
         seen: list[object] = []
-        real_suffix = requeue_mod.refusal_suffix
 
         def _spy(*args: Any, **kwargs: Any) -> str:
             seen.append(kwargs["finalize_in_pipeline"])
@@ -20262,7 +20299,7 @@ class TestUnblockRefusalsNameNextCommand:
         seed_queue(
             [task], [bound_session_for(task, reap_reason=ReapReason.SALVAGE_PARKED)]
         )
-        real_load = requeue_mod.load_dev_queue
+        real_load = load_dev_queue
         calls = 0
 
         def _flip_on_second_read() -> DevQueueStore:

@@ -2028,8 +2028,8 @@ def test_no_codex_cell_defers_to_3542() -> None:
     deferred = [
         element_id
         for element_id, element in _manifest().elements.items()
-        if isinstance(element.cells[CODEX_BACKEND], DeferredDisposition)
-        and element.cells[CODEX_BACKEND].ref.number == 3542
+        if isinstance(cell := element.cells[CODEX_BACKEND], DeferredDisposition)
+        and cell.ref.number == 3542
     ]
     assert deferred == []
 
@@ -2039,8 +2039,8 @@ def test_no_codex_cell_defers_to_3543() -> None:
     deferred = [
         element_id
         for element_id, element in _manifest().elements.items()
-        if isinstance(element.cells[CODEX_BACKEND], DeferredDisposition)
-        and element.cells[CODEX_BACKEND].ref.number == 3543
+        if isinstance(cell := element.cells[CODEX_BACKEND], DeferredDisposition)
+        and cell.ref.number == 3543
     ]
     assert deferred == []
 

@@ -15,7 +15,7 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, TypedDict
 
 from cw._util import claude_project_dir
 from cw.codex_review import make_codex_blocked
@@ -102,6 +102,26 @@ PARK_CLAUDE_SESSION: Final = "0f0e0d0c-1111-2222-3333-444455556666"
 _STATION_RECORDS: Final = (
     Path(__file__).parent.parent / "fixtures" / "claude_plan_station_records.json"
 )
+
+
+class RecoveryParkOptions(TypedDict, total=False):
+    """The keyword options of :func:`build_recovery_park`."""
+
+    own_extras: Sequence[str]
+    second_upstream: Sequence[str]
+    reported_extras: Sequence[str] | None
+    signed: bool
+    legacy: bool
+    client_extra: Mapping[str, object] | None
+
+
+class RecoverOptions(TypedDict, total=False):
+    """The keyword options of :func:`recover_park`."""
+
+    request: RecoveryRequest | None
+    read_facts: Callable[[TicketTask], RecoveryFacts]
+    repo: str | None
+    bounded: bool
 
 
 def make_plan_signature(**overrides: object) -> PlanSignature:

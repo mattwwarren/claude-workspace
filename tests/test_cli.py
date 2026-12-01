@@ -67,6 +67,7 @@ from cw.models import (
     Stage,
     TicketTask,
 )
+from cw.models.pr_ref import PrRef
 from cw.sprint import AppliedBuildout, BuildoutPlan
 from tests._adopt_pr_helpers import make_repair_feedback
 from tests._cli_review_helpers import _enter_operator_machine
@@ -11454,7 +11455,7 @@ class TestDevQueueTasksPrState:
                         status=QueueItemStatus.BLOCKED_ON_USER,
                         disposition="dependency_hold",
                         blocked_reason="dependency_unmerged",
-                        blocked_on_pr=88,
+                        blocked_on_pr=PrRef(number=88),
                     ),
                     TicketTask(
                         ticket_id="GEN-2322",
@@ -11836,7 +11837,9 @@ class TestDevQueueTasksPrState:
         save_dev_queue(
             DevQueueStore(
                 tasks=[
-                    TicketTask(ticket_id="GEN-1", client="c", blocked_on_pr=88),
+                    TicketTask(
+                        ticket_id="GEN-1", client="c", blocked_on_pr=PrRef(number=88)
+                    ),
                     TicketTask.model_validate(
                         {
                             "ticket_id": "GEN-2",
@@ -12942,6 +12945,7 @@ class TestDevQueueApproveCli:
         # #3772: the durable grant rides the same event; its exact-path list
         # and head are the approval's, and the CLI binds it to the slug it
         # resolved from the client's git dir.
+        assert isinstance(grant, dict)
         assert grant["paths"] == ["a.py", "b.py"]
         assert grant["head"] == self._SCOPE_DRIFT_HEAD
         assert grant["repo"] == "acme/widgets"

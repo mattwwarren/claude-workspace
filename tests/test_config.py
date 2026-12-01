@@ -2009,7 +2009,7 @@ class TestMigrateCwState:
             raise disk_full
 
         with monkeypatch.context() as patched:
-            patched.setattr(cw._state_backup.shutil, "copy2", _partial_then_fail)
+            patched.setattr("cw._state_backup.shutil.copy2", _partial_then_fail)
             with pytest.raises(OSError, match="disk full"):
                 save_state(load_state())
         assert sf.read_bytes() == original

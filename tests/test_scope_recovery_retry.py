@@ -12,7 +12,7 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final, Unpack
 
 import pytest
 from click.testing import CliRunner
@@ -85,13 +85,13 @@ if TYPE_CHECKING:
     from cw.dev_queue.scope_recovery import RecoveryRequest
     from cw.dispatch.claim.outcome import _SpawnOutcome
     from cw.models import TicketTask
-    from cw.models.scope_recovery import ScopeRecoveryReceipt
+    from cw.models.scope_recovery import ScopeRecoveryAction, ScopeRecoveryReceipt
     from cw.models.ticket_view import ScopeDecisionView
     from cw.native_daemon import FakeNativeDaemonClient
-    from tests._shared.scope_park_builders import RecoveryPark
+    from tests._shared.scope_park_builders import RecoveryPark, RecoveryParkOptions
 
-_REPLAN = "replan"
-_RETRY = "retry-original-plan"
+_REPLAN: Final[ScopeRecoveryAction] = "replan"
+_RETRY: Final[ScopeRecoveryAction] = "retry-original-plan"
 _GATE = "cw.dispatch.claim.scope_recovery_gate"
 _OTHER = "9" * 40
 _BASE_API = "repos/{owner}/{repo}/git/refs/heads/main"
@@ -106,7 +106,7 @@ def make_park(
     make_git_repo: Callable[..., Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> Callable[..., RecoveryPark]:
-    def _make(**kwargs: object) -> RecoveryPark:
+    def _make(**kwargs: Unpack[RecoveryParkOptions]) -> RecoveryPark:
         park = build_recovery_park(tmp_path, make_git_repo, monkeypatch, **kwargs)
         monkeypatch.setattr(
             f"{_GATE}._resolve_repo_slug", lambda _git_dir: RECOVERY_SLUG

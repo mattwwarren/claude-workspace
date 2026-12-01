@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 
     from click.testing import Result
 
+    from cw.models import TicketTask
     from tests._shared.scope_park_builders import RecoveryPark
 
 _DECLARE = ("prerequisite", ACME_TICKET, "-c", ACME, "--pr", "9")
@@ -71,7 +72,7 @@ def _flat(result: Result) -> str:
     return " ".join(result.output.split())
 
 
-def _held(**overrides: object) -> object:
+def _held(**overrides: object) -> TicketTask:
     fields: dict[str, object] = {
         "status": QueueItemStatus.BLOCKED_ON_USER,
         "disposition": DEPENDENCY_HOLD_DISPOSITION,

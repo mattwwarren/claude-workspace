@@ -24,7 +24,7 @@ from cw.auto_dev_result.schema._vocab import (
 )
 from cw.codex_fix_loop.commit import _git_commit
 from cw.codex_fix_loop.gate_autofix import HookRewritePolicy
-from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates
+from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates, run_cycle_gates
 from cw.codex_fix_loop.hook_failure import as_hook_failure
 from cw.codex_review import (
     CODEX_ERROR,
@@ -705,7 +705,7 @@ class TestHookRewritePinned:
         _stage(repo)
         tokens: list[str] = []
         with patch.object(
-            _gates_module, "run_cycle_gates", wraps=_gates_module.run_cycle_gates
+            _gates_module, "run_cycle_gates", wraps=run_cycle_gates
         ) as spy:
             block = run_quality_gates(
                 plan,
@@ -767,7 +767,7 @@ class TestHookRewritePinned:
         _stage(repo)
         tokens: list[str] = []
         with patch.object(
-            _gates_module, "run_cycle_gates", wraps=_gates_module.run_cycle_gates
+            _gates_module, "run_cycle_gates", wraps=run_cycle_gates
         ) as spy:
             block = run_quality_gates(
                 plan,

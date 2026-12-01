@@ -14,7 +14,7 @@ import logging
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, TypedDict, Unpack
 
 import pytest
 from click.testing import CliRunner
@@ -102,7 +102,28 @@ from tests._shared.workflow_text import _REPO_ROOT
 
 if TYPE_CHECKING:
     from cw.models import Session, TicketTask
+    from cw.models.scope_recovery import PlanSignature
     from cw.models.ticket_view import NextCommand
+
+
+class _RowOverrides(TypedDict, total=False):
+    """The row fields a scene's caller overrides."""
+
+    adopted_pr_url: str | None
+    adopted_head_sha: str | None
+    stage: Stage
+    scope_hint: str | None
+    plan_signature: PlanSignature
+
+
+class _SceneOptions(_RowOverrides, total=False):
+    """The keyword options of :func:`_scene`."""
+
+    backend: str | None
+    plan: str | None
+    stations: bool
+    session_overrides: dict[str, object] | None
+
 
 _FILES = ["src/widgets.py"]
 _SIGNER = "octo-operator"
@@ -215,7 +236,7 @@ def _route(
     return scene.row
 
 
-def _parked(tmp_path: Path, **kwargs: object) -> _Scene:
+def _parked(tmp_path: Path, **kwargs: Unpack[_SceneOptions]) -> _Scene:
     """A scene whose row routed a ``stage_complete`` and parked."""
     scene = _scene(tmp_path, **kwargs)
     _route(scene, "stage_complete")
@@ -868,7 +889,7 @@ def _ordinary(
     *,
     fingerprint: str | None = "plan.md",
     plan: str | None = None,
-    **row: object,
+    **row: Unpack[_RowOverrides],
 ) -> _Scene:
     """An unheld adopted row parked at the plan gate with a draft sentinel."""
     text = _marked() if plan is None else plan
@@ -1388,7 +1409,7 @@ class TestApproveCli:
         ],
     )
     def test_only_an_adopted_plan_row_resolves_a_signer(
-        self, tmp_path: Path, row: dict[str, object]
+        self, tmp_path: Path, row: _RowOverrides
     ) -> None:
         _scene(tmp_path, **row)
 
