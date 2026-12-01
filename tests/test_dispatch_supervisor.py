@@ -1121,6 +1121,12 @@ def _spawn_then_raise(
         raise RuntimeError(_BOOM_MESSAGE)
 
 
+def _assert_reaped(child: sup._Child) -> None:
+    """The helper itself waited on *child*; ``poll()`` here would reap it."""
+    assert isinstance(child, subprocess.Popen)
+    assert child.returncode is not None
+
+
 @pytest.mark.platform_sensitive
 def test_bounded_children_reaps_a_live_child_when_the_block_raises(
     monkeypatch: pytest.MonkeyPatch,
@@ -1132,7 +1138,7 @@ def test_bounded_children_reaps_a_live_child_when_the_block_raises(
 
     (children,) = seen
     assert len(children) == 1
-    assert children[0].poll() is not None
+    _assert_reaped(children[0])
 
 
 def _sleeper_builder(_options: ServeOptions, *, reset_sighup: bool) -> list[str]:
@@ -1166,4 +1172,4 @@ def test_supervisor_with_a_child_that_never_registers_is_bounded_and_reaped(
         )
 
     assert children
-    assert children[0].poll() is not None
+    _assert_reaped(children[0])
