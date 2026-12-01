@@ -365,9 +365,9 @@ def test_docs_append_resolves(
     assert _blocks(repo, "docs/sub/notes.md") == [(["ours note"], ["theirs note"])]
     code, out = _resolve(monkeypatch, repo, ["docs/sub/notes.md"])
     assert code == 0, out
-    resolved = (repo / "docs/sub/notes.md").read_text(encoding="utf-8")
-    assert "ours note" in resolved
-    assert "theirs note" in resolved
+    assert (repo / "docs/sub/notes.md").read_text(encoding="utf-8") == (
+        "intro line\nours note\ntheirs note\nfoot line\n"
+    )
 
 
 def test_multi_file_all_safe_resolves_all(
@@ -421,10 +421,11 @@ def test_lines_removed_elsewhere_in_the_file_do_not_refuse_the_block(
         assert _blocks(repo, "docs/notes.md") == [(["ours note"], ["theirs note"])]
         code, out = _resolve(monkeypatch, repo, ["docs/notes.md"])
         assert code == 0, out
-        resolved = (repo / "docs/notes.md").read_text(encoding="utf-8")
-        assert "ours note" in resolved
-        assert "theirs note" in resolved
-        assert "keep1" not in resolved
+        # The same text for either side: both notes kept, ``keep1`` stays removed.
+        assert (repo / "docs/notes.md").read_text(encoding="utf-8") == (
+            "keep2\nkeep3\nkeep4\nkeep5\nkeep6\nkeep7\nkeep8\nend\n"
+            "ours note\ntheirs note\n"
+        )
 
 
 @pytest.mark.parametrize("side", ["ours", "theirs"])
@@ -789,6 +790,9 @@ def test_rename_with_content_conflict_is_checked_at_the_destination(
     code, out = _resolve(monkeypatch, repo, ["src/pkg/new.py"])
     assert code == 0, out
     assert json.loads(out)["resolved_files"] == ["src/pkg/new.py"]
+    assert (repo / "src/pkg/new.py").read_text(encoding="utf-8") == (
+        f"import re\nimport sys\n{base}"
+    )
 
 
 def test_user_diff_config_does_not_change_the_verdict(
