@@ -170,6 +170,50 @@ def test_normalize_drops_only_bookkeeping_lines() -> None:
     assert normalize_plan_text(text) == "<!-- keep -->\nbody"
 
 
+def test_normalize_drops_the_scope_tier_stamp_and_its_framing() -> None:
+    stamped = (
+        "# Plan: example\n\n<!-- plan-spec-reviewed: 2026-12-01 v2 -->\n\n"
+        "**Scope tier:** small (1 files, ~10 lines, forbidden_touched=false)\n\n"
+        "## Files Modified\n\n\n- src/example.py\n"
+    )
+    assert normalize_plan_text(stamped) == normalize_plan_text(_PLAN)
+    assert "**Scope tier:** small" in normalize_plan_text("**Scope tier:** small x y")
+
+
+def test_a_final_plan_stamped_after_review_is_still_the_reviewed_plan(
+    worktree: Path,
+) -> None:
+    harness = _harness(worktree)
+    harness.spawn(PLAN_REVIEWER, "a1")
+    harness.spawn(PLAN_SOUNDNESS_REVIEWER, "a2")
+    final = _MARKED.replace(
+        "## Files Modified",
+        "**Scope tier:** small (1 files, ~10 lines, forbidden_touched=false)\n\n"
+        "## Files Modified",
+    )
+
+    assert native_stations_reviewed(_session(worktree), final, since=_SINCE)
+
+
+def test_paging_that_skips_the_empty_tail_line_is_complete(worktree: Path) -> None:
+    harness = _harness(worktree)
+    total = len(_PLAN.split("\n"))
+    harness.spawn(PLAN_REVIEWER, "a1", reads=[("/p.md", 1, 2), ("/p.md", 3, total - 3)])
+    harness.spawn(PLAN_SOUNDNESS_REVIEWER, "a2")
+
+    assert native_stations_reviewed(_session(worktree), _PLAN, since=_SINCE)
+
+
+def test_an_unread_non_empty_last_line_is_not_reviewed(worktree: Path) -> None:
+    text = _PLAN.rstrip("\n")
+    harness = PlanStationHarness(worktree, plan=text, since=_SINCE)
+    total = len(text.split("\n"))
+    harness.spawn(PLAN_REVIEWER, "a1", reads=[("/p.md", 1, total - 1)])
+    harness.spawn(PLAN_SOUNDNESS_REVIEWER, "a2")
+
+    assert not native_stations_reviewed(_session(worktree), text, since=_SINCE)
+
+
 def test_odd_record_shapes_are_ignored(worktree: Path) -> None:
     harness = _harness(worktree)
     harness.spawn(PLAN_REVIEWER, "a1")

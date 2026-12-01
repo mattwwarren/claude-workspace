@@ -44,16 +44,29 @@ PLAN_SOUNDNESS_REVIEWER: Final = "Plan Soundness Reviewer"
 PLAN_STATIONS: Final = frozenset({PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER})
 _AGENT_TOOLS: Final = frozenset({"Agent", "Task"})
 _BOOKKEEPING_LINE = re.compile(r"<!-- plan-[a-z-]+:.*-->")
+# Step 1g stamps the tier after classification; it is pipeline metadata, not
+# reviewed plan content.
+_SCOPE_TIER_LINE = re.compile(r"\*\*Scope tier:\*\* (?:small|large) \(.*\)")
 _META_SUFFIX: Final = ".meta.json"
 
 
 def normalize_plan_text(text: str) -> str:
-    """Drop signoff and bookkeeping comment lines and edge whitespace."""
-    lines = [
-        line.rstrip()
-        for line in text.splitlines()
-        if not _BOOKKEEPING_LINE.fullmatch(line.strip())
-    ]
+    """Drop signoff, bookkeeping and scope-tier lines; collapse blank runs.
+
+    Those lines are stamped around the stations' review, and dropping one
+    leaves the blank lines that framed it.
+    """
+    lines: list[str] = []
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        stripped = line.strip()
+        if _BOOKKEEPING_LINE.fullmatch(stripped) or _SCOPE_TIER_LINE.fullmatch(
+            stripped
+        ):
+            continue
+        if not line and lines and not lines[-1]:
+            continue
+        lines.append(line)
     return "\n".join(lines).strip("\n")
 
 
@@ -128,11 +141,14 @@ def _read_texts(subagent: Path) -> list[str]:
         lines = chunks.setdefault((path, total), {})
         for offset, line in enumerate(content.split("\n")[:count]):
             lines[start + offset] = line
-    return [
-        "\n".join(lines[n] for n in range(1, total + 1))
-        for (_path, total), lines in chunks.items()
-        if total > 0 and all(n in lines for n in range(1, total + 1))
-    ]
+    texts: list[str] = []
+    for (_path, total), lines in chunks.items():
+        # The Read tool counts the empty string after a file's final newline as
+        # line ``totalLines``; a reader paging by line never asks for it.
+        lines.setdefault(total, "")
+        if total > 0 and all(n in lines for n in range(1, total + 1)):
+            texts.append("\n".join(lines[n] for n in range(1, total + 1)))
+    return texts
 
 
 def _reviewed_stations(
