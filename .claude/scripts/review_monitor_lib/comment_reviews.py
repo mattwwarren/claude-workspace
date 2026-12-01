@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from review_monitor_lib.models import CommentReviewRef
 from review_monitor_lib.shell import _run_gh
-from review_monitor_lib.state import load_state, save_state
+from review_monitor_lib.state import locked_state, save_state
 
 if TYPE_CHECKING:
     from review_monitor_lib.models import MonitoredPR
@@ -51,17 +51,17 @@ def cmd_mark_comment_review(
     """
     if classification not in ("requests_changes", "neutral"):
         return {"error": f"invalid classification {classification!r}"}
-    state = load_state(repo)
     key = f"{repo}#{pr_number}"
-    pr = state.monitored.get(key)
-    if pr is None:
-        return {"error": f"PR {key} not found in monitored"}
-    ref = pr.comment_reviews.get(review_id)
-    if ref is None:
-        return {"error": f"review_id {review_id} not tracked on {key}"}
-    ref.classification = classification
-    ref.classified_at = datetime.now(UTC).isoformat()
-    save_state(state, repo)
+    with locked_state(repo) as state:
+        pr = state.monitored.get(key)
+        if pr is None:
+            return {"error": f"PR {key} not found in monitored"}
+        ref = pr.comment_reviews.get(review_id)
+        if ref is None:
+            return {"error": f"review_id {review_id} not tracked on {key}"}
+        ref.classification = classification
+        ref.classified_at = datetime.now(UTC).isoformat()
+        save_state(state, repo)
     return {
         "ok": True,
         "pr_number": pr_number,
