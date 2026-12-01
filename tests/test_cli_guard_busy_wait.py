@@ -900,6 +900,13 @@ def test_command_without_a_scan_tool_name_is_never_tokenised(
     assert calls == ["while true; do pgrep x; done"]
 
 
+def test_unparseable_command_gives_no_process_scan_verdict() -> None:
+    """The matcher itself fails open; the hook's outer wrapper is not relied on."""
+    from cw.cli.guard_busy_wait import _waits_on_process_scan
+
+    assert _waits_on_process_scan('while echo "pgrep') is False
+
+
 def test_classify_command_exempts_a_backgrounded_noop_but_not_a_scan_loop(
     tmp_path: Path,
 ) -> None:
