@@ -57,6 +57,23 @@ nothing to clean up. The ``os`` patches skip their check while a guarded
 ``Popen`` is delegating (``subprocess`` may call ``os.posix_spawn`` itself),
 so one launch is judged, and recorded, once.
 
+Long-running ``cw`` launches (#3981)
+-----------------------------------
+
+The same guard also refuses a launch of a ``cw`` command that never ends on
+its own: ``dev-queue serve``, a channel ``serve``/``proxy``, ``event tail
+--follow`` and the like (:data:`CW_RUNS_UNTIL_STOPPED`, :data:`CW_STREAMS_WITH`).
+The rule scans the whole argv for a ``-m cw`` pair, not only the program, so
+the ``nohup`` trampoline form (``py -c TRAMPOLINE py -m cw ...``) is caught too.
+A ``cw`` entry point (``argv[0]`` named ``cw``) is refused only outside the
+root, like any other tool. It is refused under the name ``"cw"``, so a test
+that drives a long-running command for real opts in with
+``@pytest.mark.tool_launch_expected("cw")``.
+
+Its limits: it does not follow grandchildren (a bash ``cw`` shim, a ``sh -c``
+payload), ``-mcw``, ``os.fork`` or ``multiprocessing``, and it does not guard
+integration tests. Fake the spawn seam, not the launch.
+
 Process table
 -------------
 
@@ -82,7 +99,7 @@ import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Literal, NoReturn, Protocol
 
 import psutil
 
@@ -271,6 +288,139 @@ def block_message(name: str, forced_present: Collection[str]) -> str:
     return message
 
 
+def cw_block_message(command: str) -> str:
+    """The ``ToolLaunchBlockedError`` text for a long-running ``cw`` *command*."""
+    return (
+        f"launch of long-running 'cw {command}' blocked in the unit tier; fake the "
+        "spawn seam (for example cw.dispatch_supervisor._spawn_child) or drive the "
+        "command in-process with a faked loop"
+    )
+
+
+# Long-running ``cw`` commands: the command words after ``-m cw`` mapped to the
+# flags that make the command return on its own. Without one of them the launch
+# never ends, so the unit tier refuses it. ``--once`` is the exemption wherever
+# a command has it.
+CW_RUNS_UNTIL_STOPPED: Mapping[tuple[str, ...], frozenset[str]] = {
+    ("dev-queue", "serve"): frozenset(),
+    ("dev-queue", "run"): frozenset({"--once"}),
+    ("orchestrate", "run"): frozenset({"--once"}),
+    ("orchestrate", "watch"): frozenset(),
+    ("board",): frozenset({"--once"}),
+    ("watch",): frozenset(),
+    ("pr-channel", "serve"): frozenset(),
+    ("pr-channel", "proxy"): frozenset(),
+    ("queue-channel", "serve"): frozenset(),
+    ("queue-channel", "proxy"): frozenset(),
+    ("operator-channel", "proxy"): frozenset(),
+}
+
+# Commands that end on their own unless given one of these flags (a stream).
+CW_STREAMS_WITH: Mapping[tuple[str, ...], frozenset[str]] = {
+    ("event", "tail"): frozenset({"--follow", "-f"}),
+}
+
+_CW_MODULES = frozenset({"cw", "cw.__main__"})
+
+
+def _text_of(value: object) -> str | None:
+    """*value* as text if it is a str, bytes or path, else ``None``."""
+    if isinstance(value, (str, bytes, os.PathLike)):
+        return os.fsdecode(value)
+    return None
+
+
+def _decoded_words(args: object, *, via_shell: bool) -> list[str] | None:
+    """The words a launch would exec, decoded; ``None`` if they are unknowable."""
+    if isinstance(args, (list, tuple)):
+        words: list[str] = []
+        for item in args:
+            text = _text_of(item)
+            if text is None:
+                return None
+            words.append(text)
+    else:
+        text = _text_of(args)
+        if text is None:
+            return None
+        words = [text]
+    if not words:
+        return None
+    if not via_shell:
+        return words
+    try:
+        return shlex.split(words[0])
+    except ValueError:
+        return None
+
+
+def _module_tail(words: list[str]) -> list[str] | None:
+    """The words after a ``-m cw`` or ``-m cw.__main__`` pair, else ``None``."""
+    for index in range(len(words) - 1):
+        if words[index] == "-m" and words[index + 1] in _CW_MODULES:
+            return words[index + 2 :]
+    return None
+
+
+def _long_running_command(tail: list[str]) -> str | None:
+    """The matched table key, space-joined, if *tail* names a long-running command."""
+    rest = tail
+    while rest and rest[0].startswith("-"):  # root options take no values
+        rest = rest[1:]
+    for key in (*CW_RUNS_UNTIL_STOPPED, *CW_STREAMS_WITH):
+        if tuple(rest[: len(key)]) != key:
+            continue
+        flags = set(rest[len(key) :])
+        if key in CW_STREAMS_WITH:
+            return " ".join(key) if flags & CW_STREAMS_WITH[key] else None
+        return None if flags & CW_RUNS_UNTIL_STOPPED[key] else " ".join(key)
+    return None
+
+
+def blocked_cw_command(
+    args: object,
+    *,
+    root: Path,
+    env: Mapping[str, str] | None = None,
+    cwd: object = None,
+    via_shell: bool = False,
+    executable: object = None,
+) -> str | None:
+    """The long-running ``cw`` command *args* would launch, else ``None``.
+
+    Two forms count. A ``cw`` entry point (``argv[0]`` named ``cw``) is judged
+    by location, like any tool: an in-root stub runs. Any other program is
+    judged by its argv: an adjacent ``-m cw`` pair anywhere in it, with no
+    root exemption, because ``-m cw`` names the real package, never a stub.
+    """
+    words = _decoded_words(args, via_shell=via_shell)
+    if not words:
+        return None
+    program = _text_of(executable) if executable is not None and not via_shell else None
+    if program is None:
+        program = words[0]
+    if PurePath(program).name == "cw":
+        if (
+            blocked_binary(
+                args,
+                {"cw"},
+                root=root,
+                env=env,
+                cwd=cwd,
+                via_shell=via_shell,
+                executable=executable,
+            )
+            is None
+        ):
+            return None
+        tail: list[str] | None = words[1:]
+    else:
+        tail = _module_tail(words)
+    if tail is None:
+        return None
+    return _long_running_command(tail)
+
+
 def _launch_site() -> str:
     """The innermost ``cw.*`` caller (else the innermost test frame), for messages."""
     frame = inspect.currentframe()
@@ -352,9 +502,23 @@ class _Guard:
             via_shell=via_shell,
             executable=executable,
         )
-        if name is None:
-            return
-        message = f"{block_message(name, self.forced_present)} [from {_launch_site()}]"
+        if name is not None:
+            site = _launch_site()
+            self._refuse(
+                name, f"{block_message(name, self.forced_present)} [from {site}]"
+            )
+        command = blocked_cw_command(
+            args,
+            root=self.root,
+            env=mapping_env,
+            cwd=cwd,
+            via_shell=via_shell,
+            executable=executable,
+        )
+        if command is not None:
+            self._refuse("cw", f"{cw_block_message(command)} [from {_launch_site()}]")
+
+    def _refuse(self, name: str, message: str) -> NoReturn:
         if self.recorder is not None:
             self.recorder.record_tool(name, message)
         raise ToolLaunchBlockedError(errno.ENOENT, message, name)
@@ -395,6 +559,19 @@ _OS_LAUNCHERS: dict[str, tuple[int, int | None]] = {
 }
 
 
+def _os_words(args: tuple[object, ...], program_at: int) -> list[object]:
+    """The program and the argv tail an ``os`` launch names, for the ``cw`` rule.
+
+    The argv (``args[program_at + 1]``) has its ``argv[0]`` replaced by the
+    program, so the tool rule still reads only the first element.
+    """
+    program = args[program_at]
+    argv = args[program_at + 1] if len(args) > program_at + 1 else None
+    if isinstance(argv, (list, tuple)):
+        return [program, *argv[1:]]
+    return [program]
+
+
 def _wrap_os_launcher(
     name: str, guard: _Guard, real: Callable[..., object]
 ) -> Callable[..., object]:
@@ -403,7 +580,7 @@ def _wrap_os_launcher(
     def _guarded(*args: object, **kwargs: object) -> object:
         if not _DELEGATING.get():
             env = args[env_at] if env_at is not None and len(args) > env_at else None
-            guard.check([args[program_at]], env=env)
+            guard.check(_os_words(args, program_at), env=env)
         with delegating():
             return real(*args, **kwargs)
 

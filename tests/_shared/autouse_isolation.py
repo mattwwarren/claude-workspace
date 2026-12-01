@@ -535,6 +535,11 @@ def _hide_optional_binaries(
     #3078). A stub from ``tests/_tool_fakes.py`` under ``tmp_path`` runs. Logic
     and limits: ``tests/_host_probe_guard.py``.
 
+    It also refuses a long-running ``cw`` command by its ``-m cw`` argv
+    (``dev-queue serve``, a channel ``serve``/``proxy``, ``event tail
+    --follow``), recorded as ``cw``: mark a deliberate one
+    ``tool_launch_expected("cw")`` (#3981).
+
     Escape hatch: ``@pytest.mark.binary_on_path("codex")`` makes a
     denylisted binary look present to ``shutil.which`` (a deterministic
     ``/usr/bin/<name>``), not merely un-hidden. It does not let a launch
