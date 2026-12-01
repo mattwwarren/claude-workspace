@@ -15,8 +15,9 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -196,6 +197,16 @@ class TestCheckBranch:
         assert block.reason == "external_state_block"
         assert "git failed" in block.details
 
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_straddling_the_cut_never_reaches_the_details(
+        self, repo: Path, secret: str, marker: str
+    ) -> None:
+        with patch.object(_gates, "git_output", side_effect=OSError(secret)):
+            block = check_branch(repo, _BRANCH)
+        assert block is not None
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
+
 
 # --- must-fix override --------------------------------------------------------
 
@@ -347,6 +358,23 @@ class TestMustFixOverride:
         assert block is not None
         assert block.reason == OPERATOR_UNAVAILABLE
         assert block.retry_eligible is True
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_straddling_the_cut_in_a_launch_error_is_never_shown(
+        self, repo: Path, secret: str, marker: str
+    ) -> None:
+        _override_script(code=0)
+        # Replace only this module's ``subprocess`` name, not the global ``run``.
+        failing = SimpleNamespace(
+            run=Mock(side_effect=OSError(secret)),
+            TimeoutExpired=subprocess.TimeoutExpired,
+        )
+        with patch.object(_gates, "subprocess", failing):
+            block = run_must_fix_override(repo, _HEAD).block
+        assert block is not None
+        assert block.reason == OPERATOR_UNAVAILABLE
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
 
 
 # --- Step 4.0 approval fence --------------------------------------------------
