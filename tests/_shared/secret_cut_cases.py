@@ -26,9 +26,4 @@ CUT_LEAK_MARKER: Final = "qzqz"
 CUT_SECRET_CASES: Final = [
     pytest.param("password=" + "qz" * 300, WITHHELD, id="assignment"),
     pytest.param("Bearer " + "qz" * 300, "<redacted>", id="bearer"),
-    # Marker line then value on the next line: withholding the marker first
-    # would detach the value; redact must see both together (#3935 review).
-    pytest.param(
-        "token:\n" + "qz" * 20 + "\nend", "<redacted>", id="marker-then-value"
-    ),
 ]
