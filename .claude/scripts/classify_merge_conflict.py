@@ -42,8 +42,9 @@ lines git assigns to its span are empty. The script re-renders the conflict
 with `git merge-file -p --diff3 --diff-algorithm=histogram --marker-size=40`
 from the index stages (stage 2 ours, stage 1 base, stage 3 theirs), matches
 each working block to exactly one diff3 hunk (both projections must agree
-first), and refuses the block if that hunk's base section has lines. A base
-line removed or changed elsewhere in the file does not refuse the block. No
+first), and refuses the block as `base_lines_removed_or_changed` if that
+hunk's base section has lines. A base line removed or changed elsewhere in the
+file does not refuse the block. No
 stage 1 (add/add), a working file that no longer matches its re-render, or a
 block that matches no single hunk is `merge_base_unverifiable`: refused.
 
