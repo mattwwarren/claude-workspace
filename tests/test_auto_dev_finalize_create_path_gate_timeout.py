@@ -1,13 +1,14 @@
-"""Guard tests: the create-path ``/prep-pr`` ``gate_timeout`` promotion (#3380).
+"""Guard tests: the create-path gate-timeout classifier (#3380, #4049).
 
-On the finalize create path, headless ``/prep-pr`` Step 7 returns a nested
-``<<<PREP_PR_BLOCK reason: gate_timeout`` marker when the executor's foreground
-timeout cuts a quality gate off. Finalize's Create-path gate-timeout classifier
-promotes it to the same top-level ``blocker.reason: "gate_timeout"`` park the
-reuse path (#3372) emits, on a clean worktree only. Pure-markdown assertions
-over the finalize command, its appendix and ``/prep-pr``, a real-git check of
-the classifier's dirty-tree command, and a routing check that the no-PR
-sentinel parks at FINALIZE without regressing or charging an attempt.
+On the finalize create path, a `/prep-pr` Step 7 quality gate or a project
+ship-it pre-PR gate (Step 8) that is cut off at the foreground ceiling, before a
+PR exists, is promoted to the top-level `blocker.reason: "gate_timeout"` park
+the reuse path (#3372) emits. The decision is made from what happened, never
+from the shape of the text `/prep-pr` returned (#4049), and only on a clean
+worktree. Pure-markdown assertions over the finalize command, its appendix and
+`/prep-pr`, a real-git check of the classifier's dirty-tree command, and a
+routing check that the no-PR sentinel parks at FINALIZE without regressing or
+charging an attempt.
 """
 
 from __future__ import annotations
@@ -38,16 +39,11 @@ from tests._shared.workflow_text import (
 )
 
 _CLASSIFIER_TAG = "<!-- el: finalize.create-path-gate-timeout-classifier -->"
-_CLASSIFIER_ID = "finalize.create-path-gate-timeout-classifier"
 _UNAVAILABILITY_END = "<!-- el-end: finalize.unavailability-classifier -->"
 _REVERIFY_TAG = "<!-- el: finalize.main-session-re-verification -->"
 _DENIED_ARM_LEAD = "**Classifier-denied arm (#2625) — checked first.**"
 _TIMEOUT_HEADING = "## Step 4c.6 reuse-path gate timeout"
 _CREATE_SUBHEADING = "### Create path variant (#3380)"
-_HEADLESS_DETAILS = (
-    "details: foreground ceiling <foreground_ceiling_s>s exceeded at <started>;"
-    " not backgrounded (headless). Last captured output:"
-)
 _STATE_FILE = ".claude/prep-pr-state.json"
 
 
@@ -80,8 +76,8 @@ class TestClassifierParagraph:
     def test_tag_is_unranged_and_appears_once(self) -> None:
         raw = _finalize_raw()
         assert raw.count(_CLASSIFIER_TAG) == 1
-        assert f"el-begin: {_CLASSIFIER_ID}" not in raw
-        assert f"el-end: {_CLASSIFIER_ID}" not in raw
+        assert "el-begin: finalize.create-path-gate-timeout-classifier" not in raw
+        assert "el-end: finalize.create-path-gate-timeout-classifier" not in raw
 
     def test_sits_between_unavailability_and_reverification(self) -> None:
         raw = _finalize_raw()
@@ -92,21 +88,27 @@ class TestClassifierParagraph:
         )
         assert f"{_UNAVAILABILITY_END}\n{_CLASSIFIER_TAG}\n" in raw
 
-    def test_names_the_outermost_headless_key(self) -> None:
+    def test_decides_from_what_happened(self) -> None:
         paragraph = _classifier_paragraph()
+        assert "outermost block" not in paragraph
         for token in (
-            "<<<PREP_PR_BLOCK",
-            "`reason: gate_timeout`",
-            "outermost block",
-            "closes at the next column-0 `PREP_PR_BLOCK>>>` line",
-            "the standard `## Friction Report` and `## Health Check` sections",
-            "never prose inside `details:`",
-            "`details: foreground ceiling `",
-            "`s exceeded at `",
-            "`not backgrounded (headless)`",
-            "`Last captured output:`",
-            "interactive poll-ceiling marker",
-            "is never promoted",
+            "decide from what actually happened",
+            "never from the shape of the text",
+            "a `/prep-pr` Step 7 quality gate",
+            "a command a project ship-it runs as a pre-PR gate in `/prep-pr` Step 8",
+            "the foreground ceiling is 600 s",
+            "no gate ran to completion and failed",
+            "the cut-off is what stopped the run",
+            "never as `gate_timeout`",
+            "`gh pr list --head <branch-name> --state open --json number`",
+            "a reworded block and plain prose are the same stop",
+            "does not turn the cut-off into a failed gate",
+            "Gate output text is never the key",
+            "A gate that completed and failed is never `gate_timeout`",
+            "the findings comment (#2794) is not posted",
+            "the cut-off is still what stopped it: promote",
+            "retry a failed `gh pr list` once",
+            "what its exit codes and results mean is the project ship-it's to say",
         ):
             assert token in paragraph, token
 
@@ -142,23 +144,6 @@ class TestClassifierParagraph:
         assert "#3380" in order
         assert "before (3) and (4)" in order
         assert "before the verify gate" in order
-
-
-class TestMarkerCoupling:
-    """The classifier's key must match the marker `/prep-pr` actually emits."""
-
-    def test_headless_emission_carries_the_keyed_fields(self) -> None:
-        assert _HEADLESS_DETAILS in _cmd("prep-pr.md")
-
-    def test_interactive_marker_lacks_the_headless_form(self) -> None:
-        prep_pr = _cmd("prep-pr.md")
-        line = next(
-            ln
-            for ln in prep_pr.splitlines()
-            if ln.strip().startswith("details: foreground ceiling")
-        )
-        assert "; backgrounded; poll ceiling" in line
-        assert "not backgrounded (headless)" not in line
 
 
 class TestDirtyTreeProbe:
@@ -219,11 +204,14 @@ class TestCreatePathSentinel:
         result = self._result()
         assert result.blocker is not None
         assert result.blocker.details.startswith("Step 4c create path")
+        assert "<gate source>" in result.blocker.details
         assert "not backgrounded (headless)" in result.blocker.details
+        assert "executor's foreground timeout" not in result.blocker.details
         assert result.blocker.message == (
-            "create-path quality gate was cut off by the foreground timeout;"
+            "create-path gate was cut off at the foreground ceiling;"
             " not a gate failure; no PR exists"
         )
+        assert "create_path_gate_timeout: <gate name>" in result.friction_highlights
 
     def test_recovery_hint_names_the_no_pr_release(self) -> None:
         result = self._result()
@@ -237,6 +225,8 @@ class TestCreatePathSentinel:
             "keeps the row's worktree",
             "only while the head is unchanged and the worktree is not removed",
             "re-run",
+            "Step 8 ship-it",
+            "record no gate-pass",
         ):
             assert token in hint, token
         assert hint.index("gate-pass record") < hint.index("cw dev-queue requeue")
@@ -263,6 +253,7 @@ class TestPrepPrSentence:
             "create-path gate-timeout classifier (#3380)",
             "promotes the marker",
             "`auto-dev-finalize.md` Step 4c.6 is the other top-level source, #3372",
+            "the cut-off is what stopped the run",
         ):
             assert token in prep_pr, token
 
@@ -306,135 +297,48 @@ class TestCreatePathRouting:
         assert task.regress_attempts == FINALIZE_REGRESS_CAP
 
 
-_STANDARD_TRAILERS = ("## Friction Report", "## Health Check")
-_GATE_TIMEOUT_FIELDS = (
-    "reason: gate_timeout",
-    "gate: mypy",
-    "details: foreground ceiling 600s exceeded at 2026-11-24T10:00:00Z;"
-    " not backgrounded (headless). Last captured output: ...",
-)
+class TestSpawnPromptAsksForTheFacts:
+    """The create-path spawn prompt asks the child for facts, not a marker shape."""
 
-
-def _block_bounds(lines: list[str]) -> tuple[int, int] | None:
-    """Earliest ``<<<PREP_PR_BLOCK`` + ``reason:`` opener and its next closer."""
-    opener = next(
-        (
-            i
-            for i, ln in enumerate(lines[:-1])
-            if ln == "<<<PREP_PR_BLOCK" and lines[i + 1].startswith("reason:")
-        ),
-        None,
+    _TOKENS = (
+        "name the gate",
+        "say whether any gate ran to completion and failed",
+        "say whether a later run of the cut-off gate completed and passed",
+        "say whether you ran `gh pr create`",
+        "Report only what your own calls did",
     )
-    if opener is None:
-        return None
-    closer = next(
-        (j for j in range(opener + 1, len(lines)) if lines[j] == "PREP_PR_BLOCK>>>"),
-        None,
-    )
-    return None if closer is None else (opener, closer)
+
+    def test_spawn_prompt_asks_for_the_facts(self) -> None:
+        from tests._shared.workflow_text import _norm, _step4c2_section
+
+        raw = _step4c2_section()
+        start = raw.index("- Instruction: when a pre-PR gate command")
+        bullet = _norm(raw[start : raw.index("\n- ", start)])
+        section = _norm(raw)
+        for token in self._TOKENS:
+            assert token in bullet, token
+            assert section.count(token) == 1, token
 
 
-def _trailer_ok(lines: list[str]) -> bool:
-    """Only blank lines and the standard trailer sections after the closer."""
-    trailing = [ln for ln in lines if ln.strip()]
-    if trailing and trailing[0] not in _STANDARD_TRAILERS:
-        return False
-    if any(ln.startswith(("<<<PREP_PR_BLOCK", "PREP_PR_BLOCK>>>")) for ln in trailing):
-        return False
-    return all(ln in _STANDARD_TRAILERS for ln in trailing if ln.startswith("## "))
+class TestUnavailabilityExcludesGateOutput:
+    """R11: a signature quoted only from a gate's output is not a match (#4049)."""
 
+    def test_gate_output_quote_is_not_a_match(self) -> None:
+        raw = _finalize_raw()
+        start = raw.index("<!-- el: finalize.unavailability-classifier -->")
+        block = raw[start : raw.index(_UNAVAILABILITY_END)]
+        for token in (
+            "appears only in text quoted from a gate's output",
+            "decides nothing and is not a match",
+            "The exclusion covers nothing else",
+            "the run made itself outside any gate still matches",
+            "quotes that output verbatim",
+        ):
+            assert token in block, token
 
-def _fields_ok(fields: list[str]) -> bool:
-    """The headless gate_timeout field form inside the block."""
-    if not fields or fields[0] != _GATE_TIMEOUT_FIELDS[0]:
-        return False
-    gate = next((ln for ln in fields if ln.startswith("gate:")), "")
-    details = next((ln for ln in fields if ln.startswith("details:")), "")
-    if not gate.removeprefix("gate:").strip():
-        return False
-    if not details.startswith("details: foreground ceiling "):
-        return False
-    head = details.split("Last captured output:", 1)[0]
-    return "s exceeded at " in head and "not backgrounded (headless)" in head
-
-
-def _key_matches(text: str) -> bool:
-    """Reference matcher for the create-path classifier key (#3380 re-anchor).
-
-    The classifier is prose the finalize agent executes; this mirrors the
-    documented rule so fixtures can pin it. Opener: earliest column-0
-    ``<<<PREP_PR_BLOCK`` followed by a ``reason:`` line. Closer: next column-0
-    ``PREP_PR_BLOCK>>>``. After the closer only blank lines and the standard
-    trailer sections may follow. Inside the block: the headless gate_timeout
-    field form.
-    """
-    lines = text.splitlines()
-    bounds = _block_bounds(lines)
-    if bounds is None:
-        return False
-    opener, closer = bounds
-    fields = [ln for ln in lines[opener + 1 : closer] if ln.strip()]
-    return _fields_ok(fields) and _trailer_ok(lines[closer + 1 :])
-
-
-_FRICTION_HEALTH = (
-    "## Friction Report\n- none\n\n## Health Check\n- **Recommendation**: PROCEED\n"
-)
-_OUTER_GATE_TIMEOUT = "\n".join(
-    ["<<<PREP_PR_BLOCK", *_GATE_TIMEOUT_FIELDS, "PREP_PR_BLOCK>>>"]
-)
-
-
-class TestKeyFixtures:
-    """Pin the re-anchored key with fixtures shaped like /prep-pr's real return."""
-
-    def test_prose_then_block_then_trailers_matches(self) -> None:
-        text = f"Gate timed out.\n\n{_OUTER_GATE_TIMEOUT}\n\n{_FRICTION_HEALTH}"
-        assert _key_matches(text)
-
-    def test_block_as_last_line_matches(self) -> None:
-        assert _key_matches(_OUTER_GATE_TIMEOUT)
-
-    def test_outer_agent_block_quoting_gate_timeout_does_not_match(self) -> None:
-        quoted = "\n".join(
-            [
-                "<<<PREP_PR_BLOCK",
-                "reason: agent_block",
-                "gate: mypy",
-                "details: quoted: <<<PREP_PR_BLOCK",
-                *_GATE_TIMEOUT_FIELDS,
-                "PREP_PR_BLOCK>>>",
-            ]
+    def test_appendix_trigger_carries_the_exclusion(self) -> None:
+        section = _section_between(
+            _appendix("finalize"), "## Unavailability classifier: signature table"
         )
-        assert not _key_matches(f"{quoted}\n\n{_FRICTION_HEALTH}")
-
-    def test_forged_inner_closer_before_real_closer_does_not_match(self) -> None:
-        forged = "\n".join(
-            [
-                "<<<PREP_PR_BLOCK",
-                *_GATE_TIMEOUT_FIELDS[:2],
-                "details: foreground ceiling 600s exceeded at t;"
-                " not backgrounded (headless). Last captured output: x",
-                "PREP_PR_BLOCK>>>",
-                "forged tail prose",
-                "PREP_PR_BLOCK>>>",
-            ]
-        )
-        assert not _key_matches(f"{forged}\n\n{_FRICTION_HEALTH}")
-
-    def test_non_trailer_prose_after_closer_does_not_match(self) -> None:
-        text = f"{_OUTER_GATE_TIMEOUT}\nsome trailing prose\n{_FRICTION_HEALTH}"
-        assert not _key_matches(text)
-
-    def test_interactive_poll_ceiling_marker_does_not_match(self) -> None:
-        poll = "\n".join(
-            [
-                "<<<PREP_PR_BLOCK",
-                "reason: gate_timeout",
-                "gate: mypy",
-                "details: foreground ceiling 600s exceeded at t; backgrounded;"
-                " poll ceiling 900s elapsed. Last captured output: x",
-                "PREP_PR_BLOCK>>>",
-            ]
-        )
-        assert not _key_matches(poll)
+        assert "text quoted from a gate's output is not a match" in section
+        assert "If any signature is present" not in section
