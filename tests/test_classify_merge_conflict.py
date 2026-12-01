@@ -412,6 +412,31 @@ def test_add_add_docs_shape_is_unverifiable_as_a_file(
     assert entries[0]["block"] is None
 
 
+def test_two_nearby_inserts_joined_by_git_are_unverifiable(
+    make_git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git joins two diff3 hunks into one working block, which no hunk contains."""
+    path = "docs/j.md"
+    repo = _merge(
+        make_git_repo,
+        "joined-inserts",
+        {path: ("k1\nk2\nk3\n", "k1\no1\nk2\no2\nk3\n", "k1\nt1\nk2\nt2\nk3\n")},
+    )
+    before = (repo / path).read_bytes()
+    text = before.decode("utf-8")
+    blocks = [s for s in _mod.parse_segments(text) if isinstance(s, _mod.ConflictBlock)]
+    assert [(b.ours, b.theirs) for b in blocks] == [
+        (["o1", "k2", "o2"], ["t1", "k2", "t2"])
+    ]
+    code, out = _resolve(monkeypatch, repo, [path])
+    assert code == 1
+    entries = json.loads(out)["files"][0]["unsafe_blocks"]
+    assert [(e["block"], e["reason"], e["detail"]) for e in entries] == [
+        (1, "merge_base_unverifiable", "block does not match exactly one diff3 hunk")
+    ]
+    assert (repo / path).read_bytes() == before
+
+
 def test_markers_without_an_unmerged_index_entry_are_unverifiable(
     make_git_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
