@@ -1167,7 +1167,9 @@ every refusal names the right one for the row (`Run: ...`), and
   The delays are not configurable. To turn the gate off for a client, see
   `merge_gate_enabled` (#2851) in `config/CONFIG_REFERENCE.md`.
 - `plan_scope_drift` (IMPL): `approve --scope-drift <paths>`, or `requeue`
-  to re-run impl without them. The grant drops stored review feedback whose
+  to re-run impl without them. An adopted PR also has two zero-grant exits,
+  `recover-plan-scope-drift --action replan|retry-original-plan` (see "Plan
+  scope drift recovery (#4042)"). The grant drops stored review feedback whose
   `reviewed_sha` is no longer the branch head (#3637); the CLI names the dropped
   sha and the `requeue --stage impl --review-feedback-file` recovery command.
   The grant is also recorded on the row (#3772): a later repair dispatch re-uses
@@ -5817,7 +5819,8 @@ review needs another PR merged first), and it does not park the row now.
 
 Operator notes:
 
-- **Downgrades.** The dev-queue schema is v66. The merge-prerequisite field
+- **Downgrades.** The dev-queue schema is v67; read "Plan scope drift recovery
+  (#4042)" below before any downgrade. The merge-prerequisite field
   arrived at v65: an older cw that loads and resaves `dev_queue.json` drops
   `merge_prerequisites`, and the gate stops applying (fail-open on downgrade
   only). After any downgrade, re-declare the prerequisites. The v66
@@ -5835,6 +5838,226 @@ Operator notes:
 - **Hand edits.** An entry edited to carry a `pr.repo` is ignored (never parks
   a row and never matches evidence). A structurally invalid entry (for example
   `pr.number` 0) fails the store load like any other typed row field.
+
+### Plan scope drift recovery (#4042)
+
+An adopted row parked `BLOCKED_ON_USER` at `impl` as `plan_scope_drift` has two
+exits that grant **no file**:
+
+```bash
+cw dev-queue recover-plan-scope-drift <T> -c <C> \
+  --action replan|retry-original-plan \
+  --expected-head <full adopted head sha> \
+  --expected-park <recovery-... token>
+```
+
+All options are required. The third exit, `approve --scope-drift <paths>`
+(§"Which verb for which park"), grants files and is unchanged; its park token is
+a different token, and each verb rejects the other's.
+
+**Who may run it.**
+
+- Native self-recovery by the worker or an unattended recipe is **not**
+  allowed: a dispatched worker is refused, and recipes never sign.
+- An authorized external queue supervisor **may** invoke the guarded CLI
+  unattended while the normal dispatch loop is healthy. There is no
+  confirmation prompt. A stale or unverifiable loop is refused
+  (`require_dispatch_loop_safe`; restart `cw dev-queue serve`).
+- Only the later returned-plan **signature** (`cw dev-queue approve`) belongs to
+  the operator personally.
+
+**Which rows.** The row must be adopted, own its park alone (no other
+non-terminal row of the ticket, branch or adopted PR; a terminal session record
+that parked it with this blocker), and have no fix dispatch, usage-limit act or
+adoption re-pin in flight. An **active** human-kept gate refuses `human_gate`.
+Future gates (`hold_finalize`, signoff, `scope_hint: large`) neither block a
+recovery nor are spent by it: they fire later as usual.
+
+**Reading the park.** `cw dev-queue show <T> -c <C> --json` carries
+`scope_decision.recovery`: `park_token` and the open `actions`, each with its
+full command. The text view appends `recovery_park=` and `recovery=`. The view
+reads only files and the queue, so the daemon roster, the live PR, the checkout
+and the merge are checked when the command runs. Retry is never listed without a
+signature and a matching blocker record.
+
+#### Choosing the action
+
+- **`replan`** returns the row to `plan`. The approval, plan signature, file
+  grants and review feedback move into the transition receipt; the old `.cw`
+  plan and review artifacts move to `.cw/archive/scope-replan-<transition_id>/`
+  (nothing is deleted); the row holds a **plan signature hold**. No attempt is
+  charged. Adoption, branch, constraints, resolutions, prerequisites,
+  `hold_finalize`, signoff and `scope_hint` are unchanged.
+- **`retry-original-plan`** re-runs `impl` on the unchanged signed plan. Use it
+  only when one external PR caused the whole park and that PR has since merged.
+- When retry is refused and replan is open, the error says
+  `Reviewed replan remains available: --action replan.`
+
+**Supported backends.** Replan needs a PLAN stage that runs the review
+stations: `claude-native` or `codex`. OpenCode's PLAN runs no station and
+`local` declares no PLAN, so replan refuses `backend_unsupported` or
+`stage_unavailable` there; an old signoff marker in `.cw/plan.md` changes
+nothing. Retry needs an IMPL backend that checks the boundary: `claude-native`
+or `codex`. Neither verb changes a lane's configuration.
+
+#### Signing a returned plan
+
+While the hold is unsigned the row cannot enter any stage past `plan`:
+`requeue` past it, the plan auto-bypass, gate recipes and `resolve --approve`
+are all refused or skipped, and a `no_op` result does not retire the PR. When
+planning finishes, cw parks the row `approval_gate`.
+
+- A **reviewed** plan pages `returned plan reviewed (<fingerprint>); awaiting
+  signature: cw dev-queue approve <T> -c <C>`. That `approve` is an
+  operator-only human gate at every scope tier; it records the signature and
+  advances the row. A signer whose operator login cannot be resolved signs
+  nothing.
+- An **unreviewed** plan raises no petition. `approve` then re-runs planning and
+  signs nothing; `requeue` re-runs it too.
+- **Review evidence.** On `claude-native`, signoff markers prove nothing: cw
+  reads the Claude Code harness's own subagent records, outside the worktree,
+  and requires that the planning session spawned both a Plan Reviewer and a Plan
+  Soundness Reviewer after the replan, that each finished, and that each read
+  text equal to the final `.cw/plan.md` (comment lines starting `<!-- plan-`
+  aside). A plan changed after its review, or reviewed from pasted prompt text,
+  is unreviewed. These records have the same trust level as the transcript
+  result sentinel cw already reads: a process that can write the operator's home
+  directory could forge either. On `codex`, cw runs both stations itself and
+  stamps the markers only when both are clean, so the markers are the evidence.
+- A plan that lists no file under `## Files Modified` is never signable: the
+  scope gate could not measure it. `approve` re-runs planning.
+
+#### Retrying the original plan
+
+Retry requires all of:
+
+1. **A native signature of the original plan.** It is recorded when an
+   `approve` (or an authorized recipe, where no human signature was required)
+   advances an adopted row out of PLAN and the sentinel's plan fingerprint
+   matches the plan file. **Limit:** an ordinary approval whose sentinel carried
+   no fingerprint (null or omitted, as when no draft was in hand) records no
+   signature, and nothing reconstructs one from a file or a tracker marker. Such
+   a row refuses `plan_unsigned`: retry is possible only after a replan, whose
+   returned plan is signed by `approve`. An adopted row enters at impl or
+   review, so only a PLAN approval made after adoption qualifies.
+2. The plan, its file list, its worktree and both policies (review settings and
+   the installed scope gate) unchanged since signing, and no grant naming a path
+   outside the signed list.
+3. **The blocker recorded while it was still open:**
+
+   ```bash
+   cw dev-queue prerequisite <T> -c <C> --pr <N> \
+     --expected-park <recovery-... token>
+   ```
+
+   This declares the merge prerequisite (or annotates an existing one) and
+   binds it to this park, head, plan and path list as the **sole** external
+   blocker. A merged PR cannot be bound, a binding is never copied to a later
+   park, and `--expected-park` cannot be combined with `--remove`. A refusal
+   prints `{"scope_blocker":"not_recorded","reason":"<code>"}` and changes
+   nothing. Re-running it for the same park prints `unchanged`.
+4. The bound PR merged, and a proof that its merge cleared the park. cw runs the
+   installed scope gate on `merge-base(base, head)..head`, once with the base tip
+   recorded at binding (it must reproduce the park's extra files) and once with
+   today's base tip (it must pass), and requires the removed files to be the
+   PR's own.
+
+**Merge-base limit.** The proof uses gate 2's own comparison. Merging the
+dependency into the base moves the fork to it when the head already contains its
+commits, so the extra files disappear. A **squash** merge leaves the fork where
+it was, so the same extras remain: retry refuses `scope_still_exceeded` and the
+way forward is replan. cw never rewrites the branch and never substitutes a
+two-dot or synthetic merge diff. A head that shares no commits with the merged
+dependency, or a codex park over uncommitted turn files, cannot retry either.
+
+An applied retry stays open until the row passes IMPL. Dispatch rereads
+everything it rests on before each spawn, and the worker rechecks origin's head
+and base tips and its local HEAD before its first write.
+
+- **Diverged** (a value was read and differs): the retry is invalidated, the
+  drift park is restored as a new park with new tokens, and one
+  `session.needs_attention` (`scope_retry_stale`) is recorded. Re-read `show`:
+  it lists the recovery actions and the guarded grant that the restored park
+  supports. If the parking session's record is gone, neither exists: remove the
+  row (`cw dev-queue remove`) and re-adopt the PR.
+- **Deferred** (a value could not be read: gh or origin access, the gate script,
+  the plan, the session record): nothing is written. The claim returns to
+  PENDING for 60 seconds, uncharged, with `scope_retry_deferred` logged and a
+  `dispatch.tick` `skip_reason: scope_retry_unverified`. A streak that lasts 15
+  minutes pages **once** (`scope_retry_unverified`). Restore the unreadable
+  source and dispatch re-checks automatically, or end the retry with
+  `cw dev-queue cancel <T> -c <C>`. A streak that includes a worker's own
+  unreadable boundary report survives a successful dispatch check: it ends only
+  when a worker gets past that check or the retry closes.
+
+#### Output, replay and refusal codes
+
+The first output line is JSON. `applied` and `already_applied` exit 0; `stale`
+and `not_applied` exit 1 and write nothing. Repeating the command with the same
+token replays it: `already_applied`, which finishes an incomplete archive or a
+missing event and changes nothing else. A token that no longer names the
+effective transition returns `stale`, with the receipt as history only:
+
+- `other_action`: the token applied the other `--action`.
+- `stale_head`: a different `--expected-head`.
+- `owner_changed`: another row now carries this ticket.
+- `row_cancelled`: the row was cancelled.
+- `retry_invalidated`: the retry was closed by a divergence, regress or later
+  drift park.
+- `park_replaced`: a later park or transition replaced this one.
+
+Refusal (`not_applied`) codes:
+
+- Row and park: `park_changed` (not that adopted drift park any more, or the
+  token moved), `human_gate`, `ownership_unproven`, `session_not_terminal`,
+  `session_pruned` (record archived: replan only), `live_session` (cw never
+  stops it; after it finishes, `cw spawn close <id>` without `--requeue`),
+  `roster_unreadable`, `row_held`, `pin_unsettled`.
+- PR, head and checkout: `stale_head`, `head_unavailable`, `base_moved`,
+  `worktree_mismatch`.
+- Lane: `stage_unavailable`, `backend_unsupported`.
+- Plan and signature (`plan_unreadable` also refuses replan for a symlinked or
+  non-regular `.cw` plan path; the rest are retry only): `plan_unsigned`,
+  `human_signature_unproven`, `plan_unreadable`, `plan_changed`,
+  `policy_changed`, `scope_gate_unavailable`, `prior_grant`.
+- Blocker (retry and binding): `external_blocker_open`, `blocker_unrecorded`,
+  `blocker_not_sole`, `park_paths_unreadable`, `blocker_unmerged`,
+  `blocker_unverified`, `blocker_not_reproduced`, `scope_still_exceeded`.
+
+#### Holds and releases
+
+- `approval_gate` with a returned plan: `approve` (operator-only when the plan
+  is reviewed; otherwise it re-runs planning).
+- `plan_signature_hold`: something tried to move an unsigned plan past `plan`.
+  `cw dev-queue requeue <T> -c <C>` re-runs planning.
+- `backend_unsupported` / `stage_unavailable`: restore the stage on
+  `claude-native` or `codex`, then `requeue`. An open retry survives this park.
+- `scope_archive_incomplete`: resolve the named file (the archive refuses to
+  overwrite a copy that differs), then re-run the recovery command `show` lists,
+  or `requeue`; the next claim finishes the archive. Nothing spawns while an
+  archive is pending.
+- `scope_retry_unverified`: a PENDING row; see **Deferred** above.
+- **A blocker that closed unmerged** keeps the row held, replan included (a
+  replan keeps prerequisites, so the row parks `dependency_hold` at its next
+  claim). Release it with
+  `cw dev-queue prerequisite <T> -c <C> --pr <N> --remove`; the signature hold
+  stays. A squash-merged bound PR costs one ordinary hold and release.
+
+#### Restart and downgrade
+
+The row, its hold and the receipt are saved in one write before anything else
+moves, so a crash leaves either the untouched park or the applied transition.
+Re-running the command, or the next claim, finishes a pending archive, and the
+`ticket.requeued` event is recorded at most once per transition.
+
+**Downgrade requirement (schema v67).** An older cw drops holds and receipts
+when it saves the queue, so a returned plan could advance unsigned. Before any
+older cw touches the queue: stop `serve`; drain affected workers; sign, or
+remove with `cw dev-queue remove`, every unsigned held row and open retry (find
+them in `cw dev-queue tasks --json`: `plan_hold` without `signed_at`, or a
+`scope_recoveries` entry of action `retry-original-plan` in state `pending`;
+cancelling is not enough). Otherwise keep the older install isolated from this
+state directory.
 
 ### Dispatch-loop staleness page (`dispatch_loop_stale`)
 

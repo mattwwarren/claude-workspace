@@ -483,7 +483,8 @@ def test_closed_list_of_plan_stage_markers_is_unchanged() -> None:
 
 def test_no_new_el_anchors_were_added() -> None:
     root = ROOT / ".claude" / "commands"
-    assert (root / "auto-dev-plan.md").read_text().count("<!-- el:") == 44
+    # 45th: the returned-plan rules (#4042).
+    assert (root / "auto-dev-plan.md").read_text().count("<!-- el:") == 45
     assert (root / "auto-dev-plan-appendix.md").read_text().count("<!-- el:") == 8
 
 

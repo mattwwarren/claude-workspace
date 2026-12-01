@@ -349,7 +349,7 @@ with `error_kind` the `blocker.reason` (an existing reason, for example
   "pending": 2,
   "running": 1,
   "cap": 3,
-  "skip_reason": "availability_gate | ssh_key_gate | disk_pressure_gate | freshness_gate | usage_limited | host_capacity_gated | cap_full | lane_cap_blocked | attempt_cap_blocked | stale_pr_blocked | binding_blocked | worktree_occupied | ticket_closed | spawn_error | lane_circuit_paused | spawn_error_backoff | no_pending | none"
+  "skip_reason": "availability_gate | ssh_key_gate | disk_pressure_gate | freshness_gate | usage_limited | host_capacity_gated | cap_full | lane_cap_blocked | attempt_cap_blocked | stale_pr_blocked | binding_blocked | worktree_occupied | ticket_closed | scope_retry_unverified | spawn_error | lane_circuit_paused | spawn_error_backoff | no_pending | none"
 }
 ```
 **Semantics:** Emitted once per client per tick. `claimed` is the number of
@@ -378,7 +378,7 @@ circuit breaker tripped after consecutive spawn errors, #875) →
 `spawn_error_backoff` (pending tasks exist but all in exponential backoff
 after spawn_error, next_eligible_at in the future; the same claim backoff also
 covers a gate-block park's wait, #2717, which reuses this value) → `no_pending` (nothing
-to claim) → `none` (at least one session spawned). Four values sit outside
+to claim) → `none` (at least one session spawned). Some values sit outside
 this per-client precedence chain, emitted **per task** instead:
 `attempt_cap_blocked` (payload carries `ticket_id`) when the attempt
 ceiling parks a task, additionally carrying `attempt_ceiling` (int) — the
@@ -407,15 +407,20 @@ is CLOSED — payload carries `ticket_id` and `cancel_reason: "ticket_closed"`
 `attempt_ceiling`; a `task.transition` PENDING→CANCELLED accompanies it, and
 the dispatcher log names the reversal `cw dev-queue requeue <T> -c <client>
 --from-cancelled`. A row the guard's per-tick read cap or budget defers emits
-no event at all. None of these is a failure: no attempt
-is charged and the lane circuit breaker is not incremented.
+no event at all. `scope_retry_unverified` (#4042) when the pre-spawn gate
+defers a claimed row whose open plan scope drift retry could not be re-read:
+payload carries `claimed: 0` and `ticket_id`, the row returns to PENDING for 60
+seconds and nothing is written to the retry's authority. A streak of 15 minutes
+also pages once (see `session.needs_attention`). None of these is a failure: no
+attempt is charged and the lane circuit breaker is not incremented.
 
 Optional extra keys, grouped by which skip-reason path emits them: `lanes`
 (per-lane breakdown) is present on the main claim-loop tick and every
 per-client skip path (`availability_gate`, `ssh_key_gate`,
 `disk_pressure_gate`, `freshness_gate`, `usage_limited`), but absent on the
-five per-task ticks (`attempt_cap_blocked`, `stale_pr_blocked`,
-`binding_blocked`, `worktree_occupied`, `ticket_closed`).
+per-task ticks (`attempt_cap_blocked`, `stale_pr_blocked`,
+`binding_blocked`, `worktree_occupied`, `ticket_closed`,
+`scope_retry_unverified`).
 `lane_occupants` (`dict[str, list[{"ticket_id": str, "status": str}]]`, a
 top-level key — deliberately *not* nested inside `lanes`, since
 `orchestrate.py`'s `_extract_lanes` hard-filters `lanes` values to
@@ -952,12 +957,41 @@ CLI commands emit thin audit events; payloads carry the obvious fields:
 | `plan.approval_revoked` | `cw dev-queue revoke-plan-approval` | `{ticket_id, client, previous_fingerprint, revoked_at, initiating_service, resolutions_source, reason}` |
 | `plan.approval_body_drift_warned` | `cw dev-queue approve` (advisory-only; never blocks or mutates the approval) | `{ticket_id, client, persisted_body_sha, live_body_sha, plan_approved_fingerprint, actor}`. Both shas come from `cw.plan_fingerprint.compute_body_sha`, which strips trailing whitespace before hashing, so a trailing-newline difference never warns (#2761). |
 | `ticket.approval_failed` | scope-drift approval compensation | `{ticket_id, client, approval_event, approval_payload, error, rolled_back, recovery_required}` |
-| `ticket.requeued` | `cw dev-queue requeue`, `cw dev-queue drain --held` (RFC 0011 A4, #1161), and dispatch's automatic FINALIZE→IMPL regress path (#770) | `{ticket_id, client, from_stage, to_stage, reason, regressed}`; `cw dev-queue requeue --reset-attempts` adds `attempts_reset: true` and `prior_unproductive_attempts` (the counter before it was zeroed, #2695), present only when the flag was passed. `cw dev-queue recover-red-pr` (#2945) records `reason: "cli_recover_red_pr"` with `regressed: true` plus `pr_url`, `head_sha`, `failing_checks`, `was_armed` and `disarmed` (true once the read-back verified auto-merge off) |
+| `ticket.requeued` | `cw dev-queue requeue`, `cw dev-queue drain --held` (RFC 0011 A4, #1161), and dispatch's automatic FINALIZE→IMPL regress path (#770) | `{ticket_id, client, from_stage, to_stage, reason, regressed}`; `cw dev-queue requeue --reset-attempts` adds `attempts_reset: true` and `prior_unproductive_attempts` (the counter before it was zeroed, #2695), present only when the flag was passed. `cw dev-queue recover-red-pr` (#2945) records `reason: "cli_recover_red_pr"` with `regressed: true` plus `pr_url`, `head_sha`, `failing_checks`, `was_armed` and `disarmed` (true once the read-back verified auto-merge off). `cw dev-queue recover-plan-scope-drift` (#4042) records `reason: "cli_recover_plan_scope_drift"`, one event per transition, with the keys listed under "Plan scope drift recovery payload" below |
 | `ticket.unblocked` | `cw dev-queue unblock` | `{ticket_id, client}` |
 | `ticket.held` | `cw dev-queue hold` (`cw.dev_queue.hold.record_hold_event`, #2321), written after the queue write and before watch registration, for every mutating outcome (an `unchanged` repeat records none); also the claim-time merge-prerequisite gate (`cw.dispatch.claim.merge_prerequisite`, #3791), written after the park's queue write with `outcome: "held"`, `pr_repo: null`, `via_ticket: null` and the entry's verified slug as `repo` | `{ticket_id, client, pr_number, repo, outcome: "held" \| "updated", previous_pr, previous_disposition, previous_blocked_reason, converted_from_worker_park, cleared_session_id, pr_repo, previous_pr_repo, via_ticket}`. Since #3634: `pr_repo` is `null` for a same-repo reference and the `owner/repo` slug (gh's canonical case) for a cross-repo one; `previous_pr_repo` applies the same rule to the prior hold and is `null` when there was none (then `previous_pr` is `null` too) or it was same-repo; `via_ticket` is `null` unless the hold was made with `--until-ticket-merged`, when it is the dependency ticket's id. `pr_number` and `previous_pr` stay ints. The durable audit record of a hold: a same-status (`BLOCKED_ON_USER` to `BLOCKED_ON_USER`) overwrite emits no `task.transition`, so `previous_disposition`/`previous_blocked_reason` (set only when the row was already `BLOCKED_ON_USER`) live only here. Unlike the older `ticket.*` family it carries `correlation_id=ticket_id`. Not in the default operator-forward set. |
 
 See the "Known legacy gap" note under `task.deleted`: the `ticket.*` family
 carries `correlation_id=None` — read `payload["ticket_id"]` to correlate.
+
+#### Plan scope drift recovery payload (#4042)
+
+`ticket.requeued` with `reason: "cli_recover_plan_scope_drift"` is built from the
+transition receipt saved on the row, and unlike the rest of the family carries
+`correlation_id=ticket_id`. A replay of the command searches the inbox for
+`transition_id` first, so a crash on either side of the write yields one event.
+A failed event write leaves the transition applied (`event_recorded: false` in
+the command output); the next replay records it. Recording a blocker
+(`cw dev-queue prerequisite --expected-park`) records no event.
+
+Every transition carries:
+
+- `ticket_id`, `client`, `from_stage`, `to_stage`.
+- `regressed`: `true` for `replan`, `false` for `retry-original-plan`.
+- `action`: `"replan"` or `"retry-original-plan"`.
+- `transition_id`: the receipt id.
+- `head_sha`, `pr_url`: the adopted head and PR the transition is bound to.
+- `park_token`: the recovery token the command named.
+- `actor`: the caller's operator login, `""` when unresolved. It is a routing
+  audit, never a signature.
+- `applied_at`.
+- `granted_files`: always `[]`.
+
+`replan` adds `archive_state` (the receipt state, `"pending"` while the archive
+is incomplete, else `"settled"`) and `archived` (the archived `.cw/` names).
+`retry-original-plan` adds `base_branch`, `bound_base_oid` (the base tip when the
+blocker was recorded), `proof_base_oid` (the base tip the proof measured),
+`blocker_repo`, `blocker_pr` and `merge_commit`.
 
 ### `focus.set`
 
@@ -1142,6 +1176,27 @@ open enum; consumers MUST tolerate unknown values. Known values:
   (`missing`, `stale` or `unreadable`) and `details`, which names the token and
   the one release, `cw dev-queue requeue <T> -c <C> --stage review`. The row is
   BLOCKED_ON_USER with `blocked_reason: review_approval_missing_pre_dispatch`.
+- Plan scope drift recovery (#4042), on adopted rows only. The payload keeps
+  the canonical nine fields and `breadcrumbs` says what to do next.
+  - `"approval_gate"` — a row holding a returned plan parked for its signature.
+    `breadcrumbs` is `returned plan reviewed (<fp12>); awaiting signature: cw
+    dev-queue approve <T> -c <C>`; or `no current reviewed .cw/plan.md; nothing
+    to sign yet: ... re-runs plan review`; or `returned plan lists no files;
+    nothing to sign: ... re-runs planning`.
+  - `"plan_signature_hold"` — something tried to move an unsigned returned plan
+    past PLAN at claim time; the release is `cw dev-queue requeue`.
+  - `"backend_unsupported"`, `"stage_unavailable"` — the claim gate found a lane
+    that cannot run the stage the recovery needs.
+  - `"scope_archive_incomplete"` — a replan's artifact archive could not be
+    finished at claim time.
+  - `"scope_retry_stale"` — an open retry was invalidated by an observed
+    divergence at claim or at the worker boundary, and its drift park restored.
+    `breadcrumbs` starts `<reason>: retry proof no longer holds; re-read cw
+    dev-queue show`.
+  - `"scope_retry_unverified"` — an open retry could not be re-verified for 15
+    minutes or more; nothing is written, and one streak pages once.
+    `breadcrumbs` names the first unverified time, the reason and the
+    `cw dev-queue cancel` exit.
 - `"changelog_repair_unarmed"` — the `repair_changelog_conflict` review
   recipe (#2771) force-pushed a repaired head but did NOT arm auto-merge,
   because the rewritten head failed the review-approval (finalize Step 4.0) or

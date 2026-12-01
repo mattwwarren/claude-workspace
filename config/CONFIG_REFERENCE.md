@@ -1040,6 +1040,24 @@ it. `approve` and `requeue` refuse with a `CwError` naming the lane and its
 resolved stages when a target stage isn't in that resolved list — they never
 silently fall back to the client default.
 
+### Plan Scope Drift Recovery Backends (#4042)
+
+`cw dev-queue recover-plan-scope-drift` adds **no configuration key**. Which
+action it offers follows the row's resolved lane pipeline, read when `show` runs
+and again when the command and the claim gate run:
+
+- `--action replan` needs a `plan` stage before `impl`, on a backend that runs
+  both plan review stations: `claude-native` or `codex`. A lane without such a
+  stage refuses `stage_unavailable`; `opencode` and any other backend refuse
+  `backend_unsupported`.
+- `--action retry-original-plan` needs an `impl` backend that checks the retry
+  boundary before it writes: `claude-native` or `codex`.
+
+A lane changed after a recovery parks the row at its next claim with the same
+code, until the stage is restored and the row requeued. cw never changes a
+lane's backend itself. See `docs/dispatch-runbook.md`, "Plan scope drift
+recovery (#4042)".
+
 ### All-codex lane (RFC 0018 D1, #3064)
 
 A lane whose stages all run on the `codex` backend (plan, impl, review and
@@ -3310,6 +3328,11 @@ are `null` when not applicable.
   - `branch` — string | `null` (v17, #2948). The row's recorded git branch
     (`TicketTask.branch`), `null` for a normal row. The auto-dev stage docs
     define `<branch-name>` as this value, else `<feature_branch_prefix>/<ticket_id>`.
+  - `plan_return` — object | `null` (v25, #4042). Set while a returned plan waits
+    for the operator's signature.
+  - `scope_retry` — object | `null` (v25, #4042). The head and base an open
+    `retry-original-plan` is bound to, at `impl` only. Both shapes are in
+    `docs/headless-contract.md`, "Plan Scope Drift Recovery: Worker Contract".
 - `world_state_snapshot` — git context captured at spawn:
   - `origin_main_sha_at_spawn` — SHA of `origin/<default_branch>` at spawn time, or `null` if the git call fails.
   - `origin_main_branch` — the client's `default_branch` (usually `"main"`).
