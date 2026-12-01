@@ -1,0 +1,149 @@
+{
+ "_source": "Captured from a Claude Code plan-stage session (harness records), all string values redacted; shapes unchanged (#4042).",
+ "meta": {
+  "agentType": "Plan Reviewer",
+  "description": "<redacted>",
+  "finished": true,
+  "model": "<redacted>",
+  "requestNonInteractive": true,
+  "requestShape": "<redacted>",
+  "spawnDepth": 1,
+  "toolUseId": "<redacted>"
+ },
+ "parent_record": {
+  "advisorModel": "<redacted>",
+  "apiBlockIndex": 3,
+  "cwd": "<redacted>",
+  "effort": "<redacted>",
+  "entrypoint": "<redacted>",
+  "gitBranch": "<redacted>",
+  "isSidechain": false,
+  "message": {
+   "container": null,
+   "content": [
+    {
+     "caller": {
+      "type": "direct"
+     },
+     "id": "<redacted>",
+     "input": {
+      "description": "<redacted>",
+      "model": "<redacted>",
+      "prompt": "<redacted>",
+      "subagent_type": "Plan Reviewer"
+     },
+     "name": "Agent",
+     "type": "tool_use"
+    }
+   ],
+   "context_management": null,
+   "diagnostics": null,
+   "id": "<redacted>",
+   "input_transformations": [],
+   "model": "<redacted>",
+   "role": "<redacted>",
+   "stop_details": null,
+   "stop_reason": "<redacted>",
+   "stop_sequence": null,
+   "type": "message",
+   "usage": {
+    "cache_creation": {
+     "ephemeral_1h_input_tokens": 0,
+     "ephemeral_5m_input_tokens": 835
+    },
+    "cache_creation_input_tokens": 835,
+    "cache_read_input_tokens": 188062,
+    "fallback_credit": null,
+    "inference_geo": "<redacted>",
+    "input_tokens": 2,
+    "iterations": [
+     {
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 0,
+       "ephemeral_5m_input_tokens": 835
+      },
+      "cache_creation_input_tokens": 835,
+      "cache_read_input_tokens": 188062,
+      "input_tokens": 2,
+      "output_tokens": 1861,
+      "type": "message"
+     }
+    ],
+    "output_tokens": 1861,
+    "output_tokens_details": {
+     "thinking_tokens": 210
+    },
+    "server_tool_use": {
+     "web_fetch_requests": 0,
+     "web_search_requests": 0
+    },
+    "service_tier": "<redacted>",
+    "speed": "<redacted>"
+   }
+  },
+  "parentUuid": "<redacted>",
+  "perTurnEffort": "<redacted>",
+  "requestId": "<redacted>",
+  "requestRef": "<redacted>",
+  "requestedModel": "<redacted>",
+  "serverClassifierRequest": "<redacted>",
+  "sessionId": "<redacted>",
+  "sessionKind": "<redacted>",
+  "session_id": "<redacted>",
+  "timestamp": "<redacted>",
+  "type": "assistant",
+  "userType": "<redacted>",
+  "uuid": "<redacted>",
+  "version": "<redacted>",
+  "wireToolInputs": {
+   "<redacted>": {
+    "description": "<redacted>",
+    "model": "<redacted>",
+    "prompt": "<redacted>",
+    "subagent_type": "Plan Reviewer"
+   }
+  }
+ },
+ "read_record": {
+  "agentId": "<redacted>",
+  "cwd": "<redacted>",
+  "entrypoint": "<redacted>",
+  "gitBranch": "<redacted>",
+  "isSidechain": true,
+  "message": {
+   "content": [
+    {
+     "content": "<redacted>",
+     "tool_use_id": "<redacted>",
+     "type": "tool_result"
+    }
+   ],
+   "role": "<redacted>"
+  },
+  "parentUuid": "<redacted>",
+  "permissionDecision": {
+   "decision": "<redacted>",
+   "reasonType": "<redacted>",
+   "source": "<redacted>"
+  },
+  "promptId": "<redacted>",
+  "sessionId": "<redacted>",
+  "sessionKind": "<redacted>",
+  "sourceToolAssistantUUID": "<redacted>",
+  "timestamp": "<redacted>",
+  "toolUseResult": {
+   "file": {
+    "content": "<redacted>",
+    "filePath": "<redacted>",
+    "numLines": 160,
+    "startLine": 1,
+    "totalLines": 160
+   },
+   "type": "text"
+  },
+  "type": "user",
+  "userType": "<redacted>",
+  "uuid": "<redacted>",
+  "version": "<redacted>"
+ }
+}
