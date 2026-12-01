@@ -396,11 +396,16 @@ def test_backoff_doubles_to_cap(monkeypatch: pytest.MonkeyPatch) -> None:
 
     async def _client_script(client: ProxyClient) -> None:
         await client.handshake()
+        loss_log, loss_channel = await _read_link_pair(client)
+        assert loss_log.method == "notifications/message"
+        assert _link_event(loss_log) == "upstream_disconnected"
+        assert loss_channel.method == "notifications/claude/channel"
+        assert loss_channel.params["meta"]["event_type"] == "upstream_disconnected"
         await _wait_until(lambda: len(delays) >= 7)
         assert delays[:7] == [1, 2, 4, 8, 16, 30, 30]
-        assert [_link_event(m) for m in client.drain_nowait()[:1]] == [
-            "upstream_disconnected"
-        ]
+        # A notice is sent before its attempt's backoff sleep, so any repeat
+        # from these seven attempts is already buffered.
+        assert client.drain_nowait() == []
         await client.close_stdin()
 
     run_with_client(
