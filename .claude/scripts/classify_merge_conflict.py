@@ -47,6 +47,12 @@ hunk's base section has lines. A base line removed or changed elsewhere in the
 file does not refuse the block. No
 stage 1 (add/add), a working file that no longer matches its re-render, or a
 block that matches no single hunk is `merge_base_unverifiable`: refused.
+The whole matched hunk is then judged too, because `git merge` keeps lines both
+sides added once, outside the working block. For `import_union` every non-blank
+line of both hunk sides must be an import; for `doc_append` each hunk side's
+non-blank lines must equal the block's. Otherwise the block is
+`shared_lines_outside_block`: refused. A heading git moves out of a docs block
+refuses it too.
 
 Blank-side blocks (one side has no non-blank line) are always refused as
 `blank_side_block`, with no git needed. Git merges a change only one side made
@@ -120,6 +126,7 @@ REASON_UNSAFE_SHAPE = "overlapping_change_in_non_doc_path"
 REASON_BLANK_SIDE = "blank_side_block"
 REASON_BASE_LINES = "base_lines_removed_or_changed"
 REASON_BASE_UNVERIFIABLE = "merge_base_unverifiable"
+REASON_SHARED_OUTSIDE = "shared_lines_outside_block"
 
 _STAGE_BASE = 1
 _STAGE_OURS = 2
@@ -427,12 +434,36 @@ def _block_entry(
     return entry
 
 
+def _non_blank(lines: list[str]) -> list[str]:
+    return [line for line in lines if line.strip()]
+
+
+def _hunk_fits(category: str, block: ConflictBlock, hunk: ConflictBlock) -> bool:
+    """True when the whole diff3 hunk around *block* still fits *category*.
+
+    Why: ``git merge`` moves lines both sides added out of the working block and
+    keeps them once. The block alone can then pass its shape test while
+    concatenating it loses or merges content.
+    """
+    if category == CATEGORY_IMPORT_UNION:
+        return all(
+            _IMPORT_RE.match(line) for line in _non_blank([*hunk.ours, *hunk.theirs])
+        )
+    return _non_blank(hunk.ours) == _non_blank(block.ours) and _non_blank(
+        hunk.theirs
+    ) == _non_blank(block.theirs)
+
+
 def _check_base_spans(
     target: Path,
     segments: list[str | ConflictBlock],
-    candidates: list[tuple[int, ConflictBlock]],
+    candidates: list[tuple[int, ConflictBlock, str]],
 ) -> list[dict[str, object]]:
-    """Refuse each candidate block whose merge-base span has lines or is unmatched.
+    """Refuse each candidate block whose diff3 hunk does not prove it safe.
+
+    A candidate is (ordinal, block, category). It is refused when it is
+    unmatched, when its merge-base span has lines, or when the hunk does not fit
+    its category.
 
     Raises `MergeBaseError` when the whole file's merge base cannot be
     established. Otherwise returns one entry per refused block (possibly none).
@@ -458,7 +489,7 @@ def _check_base_spans(
     hunk_blocks = [seg for seg in rendered if isinstance(seg, ConflictBlock)]
 
     entries: list[dict[str, object]] = []
-    for ordinal, block in candidates:
+    for ordinal, block, category in candidates:
         index = ordinal - 1
         matches = [
             hunk
@@ -479,6 +510,13 @@ def _check_base_spans(
                 " were removed or changed"
             )
             entries.append(_block_entry(ordinal, REASON_BASE_LINES, block, detail))
+            continue
+        if not _hunk_fits(category, block, hunk_blocks[matches[0]]):
+            detail = (
+                "git kept lines both sides share outside this block,"
+                " and they do not fit its category"
+            )
+            entries.append(_block_entry(ordinal, REASON_SHARED_OUTSIDE, block, detail))
     return entries
 
 
@@ -503,12 +541,12 @@ def classify_file(path: str, text: str, target: Path) -> FileVerdict:
         return verdict
 
     categories: list[str] = []
-    candidates: list[tuple[int, ConflictBlock]] = []
+    candidates: list[tuple[int, ConflictBlock, str]] = []
     for ordinal, block in enumerate(blocks, start=1):
         category = classify_block(path, block.ours, block.theirs)
         categories.append(category)
         if category != CATEGORY_UNSAFE:
-            candidates.append((ordinal, block))
+            candidates.append((ordinal, block, category))
             continue
         reason = (
             REASON_BLANK_SIDE

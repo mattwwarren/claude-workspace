@@ -171,11 +171,16 @@ def _run_literal(tmp_path: Path, paths: list[Path]) -> tuple[int, str]:
 _NO_DETAIL = "<no detail key>"
 _BLANK_SIDE = "blank_side_block"
 _BASE_LINES = "base_lines_removed_or_changed"
+_SHARED_OUTSIDE = "shared_lines_outside_block"
 _UNVERIFIABLE = "merge_base_unverifiable"
 _UNSAFE_SHAPE = "overlapping_change_in_non_doc_path"
 _NO_STAGE_1 = "no merge-base version (index stage 1) of this path"
 _PROJECTION_MISMATCH = "working file does not match a diff3 re-render of the index"
 _NO_SINGLE_HUNK = "block does not match exactly one diff3 hunk"
+_SHARED_OUTSIDE_DETAIL = (
+    "git kept lines both sides share outside this block, and they do not fit"
+    " its category"
+)
 
 
 def _base_lines_detail(count: int) -> str:
@@ -303,11 +308,12 @@ def test_import_union_dedupes_and_unions(
     code, out = _resolve(monkeypatch, repo, ["src/pkg/mod.py"])
     assert code == 0, out
     assert json.loads(out)["categories"]["import_union"] == 1
-    resolved = (repo / "src/pkg/mod.py").read_text(encoding="utf-8").splitlines()
-    assert resolved.count("import json") == 1
-    assert "import sys" in resolved
-    assert "import os" in resolved
-    assert "<<<<<<<" not in "\n".join(resolved)
+    # Git moved the shared ``import json`` out of the block; it is an import,
+    # so the whole diff3 hunk still fits the category and the block resolves.
+    assert (repo / "src/pkg/mod.py").read_text(encoding="utf-8") == (
+        "from __future__ import annotations\n\nimport json\nimport sys\nimport os\n\n\n"
+        "def main() -> None:\n    return None\n"
+    )
 
 
 def test_import_union_resolves_with_other_edits_in_the_file(
@@ -824,6 +830,103 @@ def test_a_non_default_diff_algorithm_that_changes_the_markers_is_unverifiable(
         lambda: _resolve(monkeypatch, repo, ["src/pkg/mod.py"]),
         [repo / "src/pkg/mod.py"],
         [(None, _UNVERIFIABLE, _PROJECTION_MISMATCH)],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Lines git keeps once, outside the working block (#3930)
+# ---------------------------------------------------------------------------
+
+_DOC_BASE = "# Runbook\n\nintro\n"
+_PY_BASE = "def f():\n    return 1\n"
+
+
+def _verified_section(title: str) -> str:
+    step = f"step {title.lower()}"
+    return f"{_DOC_BASE}\n## {title}\n\n{step}\n\nThen verify with doctor.\n"
+
+
+def _guarded_import(module: str) -> str:
+    guard = f"try:\n    import {module} as json\nexcept ImportError:\n"
+    return f"{guard}    json = None\n\n\n{_PY_BASE}"
+
+
+def _paren_import(module: str) -> str:
+    return f"from {module} import (\n    Thing,\n)\n\n\n{_PY_BASE}"
+
+
+def _shared_middle_section(first: str, last: str) -> str:
+    middle = "needs sudo\nset FOO=1\ncheck logs\nretry once"
+    return f"{_DOC_BASE}\n{first}\n{middle}\n{last}\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "base", "ours", "theirs", "blocks"),
+    [
+        pytest.param(
+            "src/pkg/mod.py",
+            _PY_BASE,
+            _paren_import("alpha"),
+            _paren_import("beta"),
+            [(["from alpha import ("], ["from beta import ("])],
+            id="A-parenthesized-import",
+        ),
+        pytest.param(
+            "docs/runbook.md",
+            _DOC_BASE,
+            _verified_section("A"),
+            _verified_section("B"),
+            [(["## A", "", "step a"], ["## B", "", "step b"])],
+            id="B-shared-closing-sentence",
+        ),
+        pytest.param(
+            "docs/runbook.md",
+            _DOC_BASE,
+            f"{_DOC_BASE}\n```bash\ncmd-a --force\n```\n",
+            f"{_DOC_BASE}\n```bash\ncmd-b\n```\n",
+            [(["cmd-a --force"], ["cmd-b"])],
+            id="C-shared-code-fence",
+        ),
+        pytest.param(
+            "src/pkg/mod.py",
+            _PY_BASE,
+            _guarded_import("ujson"),
+            _guarded_import("orjson"),
+            [(["    import ujson as json"], ["    import orjson as json"])],
+            id="D-shared-try-guard",
+        ),
+        pytest.param(
+            "docs/runbook.md",
+            _DOC_BASE,
+            _shared_middle_section("## Restart", "then restart"),
+            _shared_middle_section("## Rollback", "then roll back"),
+            [
+                (["## Restart"], ["## Rollback"]),
+                (["then restart"], ["then roll back"]),
+            ],
+            id="E-one-hunk-split-in-two-blocks",
+        ),
+    ],
+)
+def test_a_block_that_is_only_part_of_its_hunk_is_refused(
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    base: str,
+    ours: str,
+    theirs: str,
+    blocks: list[tuple[list[str], list[str]]],
+) -> None:
+    """Git keeps lines both sides added once, outside the block: refuse it."""
+    repo = _merge(make_git_repo, "part-of-hunk", {path: (base, ours, theirs)})
+    assert _blocks(repo, path) == blocks
+    _assert_refused(
+        lambda: _resolve(monkeypatch, repo, [path]),
+        [repo / path],
+        [
+            (ordinal, _SHARED_OUTSIDE, _SHARED_OUTSIDE_DETAIL)
+            for ordinal in range(1, len(blocks) + 1)
+        ],
     )
 
 

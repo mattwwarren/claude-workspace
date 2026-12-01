@@ -5170,7 +5170,12 @@ Everything below is cw-run Python; no codex turn gets write access.
   with a blank side is always refused (`blank_side_block`). Any other safe-shaped
   block resolves only when its merge-base span is empty: the script re-renders
   the conflict with `git merge-file --diff3` from the index stages and refuses a
-  block whose base section has lines (`base_lines_removed_or_changed`). A file it
+  block whose base section has lines (`base_lines_removed_or_changed`). It also
+  judges the whole diff3 hunk, because `git merge` keeps lines both sides added
+  once, outside the block: for `import_union` every non-blank line of both hunk
+  sides must be an import, and for `doc_append` each hunk side's non-blank lines
+  must equal the block's. Otherwise the block is refused
+  (`shared_lines_outside_block`), a shared docs heading included. A file it
   cannot verify (no merge base, add/add included, or a working file that no
   longer matches its re-render) is refused whole (`merge_base_unverifiable`).
   It needs git 2.44 or newer. It cannot see a deletion the merge base does not
