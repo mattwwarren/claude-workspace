@@ -41,6 +41,7 @@ from cw.stage_verification.finalize_ci_evidence import (
 from tests._codex_review_helpers import PrepPrStateStub, install_home_prep_pr_state
 from tests._shared.ci_evidence_fakes import CHECK, GATE, check_run, commit_status, pr
 from tests._shared.git_repos import add_bare_origin, git_in
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._tool_fakes import prepend_to_path, stub_gh_ci, stub_prep_pr_finalize
 from tests.test_prep_pr_state import _SCRIPT
 
@@ -484,6 +485,17 @@ class TestReleaseCiHold:
         )
         assert block.pr_info is not None
         assert block.pr_info["auto_merge"] is False
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_straddling_the_cut_never_reaches_the_details(
+        self, tmp_path: Path, tmp_config_dir: Path, secret: str, marker: str
+    ) -> None:
+        del tmp_config_dir
+        stub_prep_pr_finalize(Path.home(), hold_exit=1, hold_stderr=secret)
+        block = release_ci_hold(tmp_path, self._info(), head=_HEAD)
+        assert block is not None
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
 
     def test_a_missing_script_is_a_hold_error_never_a_silent_skip(
         self, tmp_path: Path, tmp_config_dir: Path

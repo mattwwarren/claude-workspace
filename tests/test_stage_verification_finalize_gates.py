@@ -15,8 +15,9 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -58,6 +59,7 @@ from cw.stage_verification.finalize_result import (
 )
 from tests._codex_review_helpers import fresh_impl_repo, install_home_prep_pr_state
 from tests._shared.git_repos import commit_tracked_file, dirty_tracked_file, git_in
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._tool_fakes import FakeCwCli, GhReply, stub_cw_cli
 
 if TYPE_CHECKING:
@@ -195,6 +197,16 @@ class TestCheckBranch:
         assert block.reason == "external_state_block"
         assert "git failed" in block.details
 
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_straddling_the_cut_never_reaches_the_details(
+        self, repo: Path, secret: str, marker: str
+    ) -> None:
+        with patch.object(_gates, "git_output", side_effect=OSError(secret)):
+            block = check_branch(repo, _BRANCH)
+        assert block is not None
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
+
 
 # --- must-fix override --------------------------------------------------------
 
@@ -282,6 +294,20 @@ class TestMustFixOverride:
         assert "exited 2" in block.details
         assert "usage error" in block.details
 
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    @pytest.mark.parametrize("stream", ["stdout", "stderr"])
+    def test_a_secret_straddling_the_cut_never_reaches_the_details(
+        self, repo: Path, stream: str, secret: str, marker: str
+    ) -> None:
+        if stream == "stdout":
+            _override_script(code=1, stdout=secret)
+        else:
+            _override_script(code=2, stderr=secret)
+        block = run_must_fix_override(repo, _HEAD).block
+        assert block is not None
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
+
     def test_script_absent_is_friction_only(self, repo: Path) -> None:
         outcome = run_must_fix_override(repo, _HEAD)
         assert outcome.block is None
@@ -332,6 +358,23 @@ class TestMustFixOverride:
         assert block is not None
         assert block.reason == OPERATOR_UNAVAILABLE
         assert block.retry_eligible is True
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_straddling_the_cut_in_a_launch_error_is_never_shown(
+        self, repo: Path, secret: str, marker: str
+    ) -> None:
+        _override_script(code=0)
+        # Replace only this module's ``subprocess`` name, not the global ``run``.
+        failing = SimpleNamespace(
+            run=Mock(side_effect=OSError(secret)),
+            TimeoutExpired=subprocess.TimeoutExpired,
+        )
+        with patch.object(_gates, "subprocess", failing):
+            block = run_must_fix_override(repo, _HEAD).block
+        assert block is not None
+        assert block.reason == OPERATOR_UNAVAILABLE
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
 
 
 # --- Step 4.0 approval fence --------------------------------------------------

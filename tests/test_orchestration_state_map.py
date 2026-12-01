@@ -592,6 +592,8 @@ def test_gate_timeout_entry_runs_gate_records_pass_then_requeues() -> None:
     assert "no time limit" in entry.text
     assert f"`{REQUEUE_COMMAND}`" in entry.text
     assert entry.text.index("gate-pass record") < entry.text.index(REQUEUE_COMMAND)
+    assert "Step 8 ship-it" in entry.text
+    assert "record nothing" in entry.text
     assert all(_ALTERNATION not in command for command in entry.commands)
     # #3380: the entry covers the create path, which has no PR.
     assert "create path" in entry.text
