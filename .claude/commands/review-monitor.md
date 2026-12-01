@@ -227,6 +227,8 @@ For each PR in the list, run:
 
 This refreshes thread state, resolves any threads that GitHub has auto-resolved, and returns updated fields for that PR. Use the refreshed data for all subsequent steps.
 
+If the `check` result for a PR carries an `error` key (for example the PR was dropped or completed while `check` ran, so it is no longer monitored), skip that PR for this cycle.
+
 ### Step 2b: Merged-PR Follow-up Tickets
 
 When the `check` output for a PR has `completed: true`, `pr_state: "MERGED"`, AND `deferred_threads` is non-empty, the PR landed with one or more reviewer points that we replied-to-defer (matched `is_deferral` language — "follow up", "next PR", "later", etc.) but never resolved in-code. The author already deemed them out-of-scope for the merging PR; the merge would otherwise drop them on the floor.
@@ -968,7 +970,10 @@ Logs land in the path set by `LOG` in the cron script. The schedule itself has n
 
 ## Notes
 
-- The state file is managed by `review_monitor.py`. Do not edit it directly.
+- The state file is managed by `review_monitor.py`. Do not edit it directly while a monitor cycle runs: state writes are serialized per repo with a lock file next to the state file (`<owner>--<repo>.json.lock`; never delete it).
+- A `drop` that lands while a `check` is running is kept, and that `check` returns an `error` saying the PR is no longer monitored. That is a normal outcome, not a failure.
+- A corrupt state file is never overwritten. Any command that would write exits 1 with `Error: ... Corrupt monitor state file <path> ...` and leaves the file exactly as found. Repair the JSON, or move the file aside by hand (which resets monitoring for that repo, including its drop records), then retry.
+- Read-only commands (`status` table, `nudge-ok`, `pending-channel-bumps`, `status --all`) print a `Warning: Corrupt monitor state file <path> ...` line to stderr and show an empty state; `status --json` fails with exit 1.
 - `register` (called with `--threads` and `--thread-details` after delta review) merges newly posted comments into the tracked state so nudge and approval logic works correctly. It is idempotent: calling it again with overlapping thread IDs is safe. Passing `--sha` also re-anchors `delta_base_sha` (the delta-review baseline).
 - `ack-delta <N> --repo <repo> --sha <new_sha>` closes a Step 3 delta review — it advances `delta_base_sha` to confirm the delta was processed. `check` never advances that baseline itself (an unconsumed reviewer delta would be lost), so Step 3 MUST end with `ack-delta`. Idempotent.
 - `complete --reason approved` removes the PR from monitoring. If merged without approval (e.g., author self-merged), the script will detect the closed state on the next `check` call and remove it automatically.

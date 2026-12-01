@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **review-monitor `check` no longer erases a concurrent `drop`, and a corrupt state file is never overwritten (#3983).** Every state read-modify-write now runs under a per-repo lock (`<owner>--<repo>.json.lock`, never deleted). `check` does its `gh` and `git` work unlocked, then commits once under the lock: a PR dropped or completed meanwhile is left alone and `check` returns an `error` saying it is no longer monitored (the skill skips that PR for the cycle), and cooldown fields written meanwhile by `record-nudge`, `mark-notified`, `mark-escalated`, `record-channel-bump` and `record-auto-fix` are kept. A corrupt, non-UTF-8 or non-object state file now makes every writing command exit 1 with `Error: ... Corrupt monitor state file <path>` and leaves the file as found; `status`, `nudge-ok`, `pending-channel-bumps` and `status --all` print a `Warning:` line on stderr and show an empty state, and `status --json` exits 1. A lock held for over 10 s fails the command with `Error:` and exit 1.
+
 ## [1.117.0] - 2026-12-01
 
 ### Fixed
