@@ -127,8 +127,7 @@ def _read_texts(subagent: Path) -> list[str]:
             continue
         lines = chunks.setdefault((path, total), {})
         for offset, line in enumerate(content.split("\n")[:count]):
-            if start + offset <= total:
-                lines[start + offset] = line
+            lines[start + offset] = line
     return [
         "\n".join(lines[n] for n in range(1, total + 1))
         for (_path, total), lines in chunks.items()

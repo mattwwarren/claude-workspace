@@ -273,3 +273,24 @@ def test_unreadable_parent_transcript_is_not_evidence(worktree: Path) -> None:
         assert not native_stations_reviewed(_session(worktree), _PLAN, since=_SINCE)
     finally:
         harness.parent.chmod(0o600)
+
+
+def test_trailing_newline_in_an_earlier_chunk_does_not_clobber_a_line(
+    worktree: Path,
+) -> None:
+    harness = _Harness(worktree)
+    total = len(_PLAN.split("\n"))
+    harness.spawn(PLAN_REVIEWER, "a1", reads=[("/p.md", 3, total - 2)])
+    harness.spawn(PLAN_SOUNDNESS_REVIEWER, "a2")
+    head = copy.deepcopy(_CAPTURED["read_record"])
+    head["toolUseResult"]["file"] = {
+        "filePath": "/p.md",
+        "content": "\n".join(_PLAN.split("\n")[:2]) + "\n",
+        "startLine": 1,
+        "numLines": 2,
+        "totalLines": total,
+    }
+    with (harness.subagents / "agent-a1.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(head) + "\n")
+
+    assert native_stations_reviewed(_session(worktree), _PLAN, since=_SINCE)
