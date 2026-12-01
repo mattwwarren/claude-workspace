@@ -9,6 +9,7 @@ main renamed ``[Unreleased]`` to ``1.1.0`` after the branch forked, and
 from __future__ import annotations
 
 import importlib.util
+import json
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,7 @@ from typing import Any
 import pytest
 
 from cw._git import run_git
-from cw.models import OrchestratorEventType
+from cw.models import OrchestratorEventType, resolve_feature_branch
 from cw.models.client import ReviewConfig
 from cw.reconcile.review_recipes import _shared, changelog_repair, repair_engine
 from cw.reconcile.review_recipes import repair_git as git_mod
@@ -27,6 +28,7 @@ from cw.reconcile.review_recipes.repair_engine import dispatch_repair
 from cw.reconcile.review_recipes.repair_git import _conflict_set
 from cw.repair_disposition import RepairDisposition as D
 from cw.review_convergence import LEDGER_RELATIVE_PATH, evaluate_tip, load_ledger
+from cw.worktree import worktree_path_for
 from tests import _git_sandbox
 from tests._changelog_cut_helpers import (
     BRANCH,
@@ -167,6 +169,74 @@ def test_real_repair_rebuilds_pushes_and_arms_small_tier(
 def _clean_task(scenario: ReleaseMovedRepo, worktree: Path, sha: str) -> Any:
     write_ledger(worktree, confirmed_ledger(sha=sha, ticket_id=TICKET))
     return repair_task(worktree_path=worktree)
+
+
+def _completed_row_with_derived_worktree(
+    scenario: ReleaseMovedRepo, client: Any, *, detach: bool = False
+) -> tuple[Any, Path]:
+    """A completed row never stamped with a worktree, and its derived tree.
+
+    Dispatch never sets ``TicketTask.worktree_path`` (#4040), so the repair
+    must find the ledger through the branch-derived path.
+    """
+    branch = resolve_feature_branch(TICKET, client)
+    worktree = worktree_path_for(client, branch)
+    git_in(
+        scenario.clone,
+        "worktree",
+        "add",
+        "-b",
+        branch,
+        str(worktree),
+        scenario.branch_sha,
+    )
+    write_ledger(worktree, confirmed_ledger(sha=scenario.branch_sha, ticket_id=TICKET))
+    if detach:
+        git_in(worktree, "checkout", "--detach")
+    task = repair_task(ticket_id=TICKET, worktree_path=None)
+    assert task.worktree_path is None
+    return task, worktree
+
+
+def test_real_clean_mode_repair_of_a_completed_row_reads_the_derived_ledger(
+    scenario: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    FakeGhHead([], oid=scenario.branch_sha).install(monkeypatch)
+    arm = FakeArmScript(scenario.clone)
+    client = make_client(scenario.clone, review=ReviewConfig(convergence="clean"))
+    task, worktree = _completed_row_with_derived_worktree(scenario, client)
+
+    assert dispatch_repair(make_repair_job(client, task=task)) == TICKET
+
+    new_tip = origin_tip(scenario)
+    ledger = load_ledger(worktree / LEDGER_RELATIVE_PATH)
+    assert ledger is not None
+    assert ledger.last_clean_sha == new_tip
+    (remap,) = ledger.clean_sha_remaps
+    assert remap.to_sha == new_tip
+    (argv,) = arm.calls()
+    assert argv[-2:] == ["--head-sha", new_tip]
+    assert payloads(OrchestratorEventType.SESSION_NEEDS_ATTENTION) == []
+    assert payloads(OrchestratorEventType.PR_ACTION_FAILED) == []
+
+
+def test_real_clean_mode_repair_refuses_a_derived_worktree_off_its_branch(
+    scenario: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    FakeGhHead([], oid=scenario.branch_sha).install(monkeypatch)
+    arm = FakeArmScript(scenario.clone)
+    client = make_client(scenario.clone, review=ReviewConfig(convergence="clean"))
+    task, worktree = _completed_row_with_derived_worktree(scenario, client, detach=True)
+    ledger_path = worktree / LEDGER_RELATIVE_PATH
+    before = ledger_path.read_bytes()
+
+    assert dispatch_repair(make_repair_job(client, task=task)) == TICKET
+
+    assert arm.calls() == []
+    assert ledger_path.read_bytes() == before
+    (attention,) = payloads(OrchestratorEventType.SESSION_NEEDS_ATTENTION)
+    assert attention["paused_status"] == "changelog_repair_unarmed"
+    assert "is not checked out on" in json.dumps(attention)
 
 
 def test_real_clean_mode_repair_remaps_the_ledger_and_arms(
