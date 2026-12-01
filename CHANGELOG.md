@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.116.0] - 2026-12-01
+
 ### Changed
 
 - **Review findings are deferred or filed only above a raised severity bar (#3996).** A `SHOULD_FIX` needs a concrete wrong behavior with its trigger, or an unmet explicit requirement; a below-bar finding is rejected (Claude-native lane) or graded `NIT` and files nothing. This relaxes RFC 0017 D-7, which required every deferral to be ticketed. It applies to every client.
