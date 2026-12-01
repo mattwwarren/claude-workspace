@@ -198,9 +198,9 @@ class TestOrderingAndSupersession:
         assert OMISSION_LINE.format(omitted=0) not in text
         assert "older entries omitted" not in text
 
-    def test_pinned_phrases_tuple_holds_all_seven(self) -> None:
-        assert len(PINNED_PHRASES) == 7
-        assert len(set(PINNED_PHRASES)) == 7
+    def test_pinned_phrases_tuple_holds_all_eight(self) -> None:
+        assert len(PINNED_PHRASES) == 8
+        assert len(set(PINNED_PHRASES)) == 8
 
 
 class TestRender:

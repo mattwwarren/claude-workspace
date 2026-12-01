@@ -35,6 +35,7 @@ from cw.review_park_findings import write_park_findings
 from cw.stage_verification.impl_operator_directions import (
     GATE_PHRASE,
     GOVERNS_PHRASE,
+    NOT_DIRECTION_PHRASE,
     SCOPE_PHRASE,
     UNTRUSTED_PHRASE,
 )
@@ -337,6 +338,7 @@ class TestOperatorDirectionsSection:
             SCOPE_PHRASE,
             GATE_PHRASE,
             GOVERNS_PHRASE,
+            NOT_DIRECTION_PHRASE,
             "RES-TEXT",
             "CON-TEXT",
         ):
