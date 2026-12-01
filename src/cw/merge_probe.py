@@ -36,7 +36,11 @@ conflict.
 
 The module is a leaf: it imports only :mod:`cw._git`. :func:`resolve_base`,
 :func:`already_merged`, :func:`failure_detail`, :func:`git_bounded` and
-:class:`GitFailedError` are public for ``cw.changelog_sync``.
+:class:`GitFailedError` are public for ``cw.changelog_sync`` and, for the
+bounded reads of the plan scope drift recovery (#4042),
+``cw.dev_queue.scope_obsolescence`` (all but :func:`resolve_base`) and
+``cw.dev_queue.scope_recovery`` (:func:`git_bounded` and
+:class:`GitFailedError`).
 """
 
 from __future__ import annotations

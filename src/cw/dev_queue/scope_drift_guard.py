@@ -20,6 +20,7 @@ from cw.gh import fetch_pr_view, github_pr_url, parse_pr_url
 from cw.models import resolve_base_branch
 from cw.models.enums import QueueItemStatus, Stage
 from cw.models.review_engine_summary import is_non_deferrable_rule
+from cw.models.scope_recovery import restored_park
 from cw.review_convergence import (
     LEDGER_RELATIVE_PATH,
     LEDGER_STATUS_IN_PROGRESS,
@@ -214,12 +215,15 @@ def exact_scope_paths(details: str) -> list[str]:
 
 
 def park_worktree(task: TicketTask, session: Session | None) -> Path | None:
-    """Return the parking session's absolute worktree, or None when unbound."""
-    if (
-        session is None
-        or session.id != task.session_id
-        or session.client != task.client
-    ):
+    """Return the parking session's absolute worktree, or None when unbound.
+
+    A restored park with no ``session_id`` is bound to the session its receipt
+    recorded (#4042).
+    """
+    bound_id = task.session_id
+    if bound_id is None and (restored := restored_park(task)) is not None:
+        bound_id = restored.session_id
+    if session is None or session.id != bound_id or session.client != task.client:
         return None
     # Dispatch records the tree on the session. An explicit queue path must
     # agree; the current worktree configuration may point at another checkout.

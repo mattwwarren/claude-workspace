@@ -12,19 +12,57 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from cw._util import claude_project_dir
+from cw.codex_review import make_codex_blocked
+from cw.config import get_client, load_state, save_state
+from cw.dev_queue import load_dev_queue, save_dev_queue
+from cw.dev_queue.scope_recovery import RecoveryRequest, record_scope_blocker
+from cw.dev_queue.scope_recovery_snapshot import recovery_snapshot
+from cw.models import QueueItemStatus, SessionStatus, Stage
+from cw.models.pr_ref import PrRef
 from cw.models.scope_recovery import (
     PlanSignature,
     PlanSignatureHold,
     ScopeBlockerBinding,
     ScopeRecoveryReceipt,
     ScopeRetryProof,
+    blocker_digest,
 )
 from cw.models.tasks.ticket_task import TicketTask
+from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.scope_grants import review_policy_fingerprint
+from cw.scope_recovery_facts import read_recovery_facts
+from cw.stage_verification.impl_gates import (
+    SCOPE_SCRIPT_NAME,
+    scope_policy_fingerprint,
+)
+from cw.worktree import worktree_path_for
+from tests._clients_yaml import ClientSpec, write_clients_yaml
+from tests._shared.git_repos import add_bare_origin, git_in
+from tests._shared.scope_grant_builders import drift_details
+from tests._ticket_view_helpers import (
+    ACME,
+    ACME_TICKET,
+    bound_session_for,
+    make_task,
+    queue_row,
+    seed_queue,
+)
+from tests._tool_fakes import FakeGhCli
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
+    import pytest
+
+    from cw.dev_queue.merge_prerequisites import PrerequisiteResult
+    from cw.dev_queue.scope_recovery_snapshot import RecoverySnapshot
+    from cw.models.scope_recovery import ScopeRecoveryAction
 
 # The ``TicketTask`` fields left out of a dump while unset or empty: the sole
 # exception to the full-field ``tasks --json`` contract (#1618). A literal on
@@ -161,6 +199,291 @@ def make_recovered_task(**overrides: object) -> TicketTask:
     }
     kwargs.update(overrides)
     return TicketTask.model_validate(kwargs)
+
+
+RECOVERY_SLUG: Final = "example/widgets"
+RECOVERY_PR_URL: Final = "https://github.com/example/widgets/pull/7"
+RECOVERY_BLOCKER_NUMBER: Final = 8
+RECOVERY_BLOCKER_URL: Final = "https://github.com/example/widgets/pull/8"
+RECOVERY_BRANCH: Final = "topic/widget"
+RECOVERY_SESSION: Final = "sess-impl"
+RECOVERY_FENCE: Final = "src/widgets.py"
+RECOVERY_UPSTREAM: Final[tuple[str, ...]] = tuple(
+    f"src/upstream_{index}.py" for index in range(6)
+)
+RECOVERY_PLAN: Final = f"# Plan\n\n## Files Modified\n\n- {RECOVERY_FENCE}\n"
+_BASE_REF_API: Final = "repos/{owner}/{repo}/git/refs/heads/main"
+_REPO_SCRIPTS = Path(__file__).resolve().parents[2] / ".claude" / "scripts"
+# ``gh pr view`` of a merged PR, captured with values redacted.
+_MERGED_PR_VIEW = (
+    Path(__file__).parent.parent / "fixtures" / "gh_pr_view_merged_prerequisite.json"
+)
+
+
+def install_scope_gate() -> Path:
+    """Publish the real scope gate script into the test HOME."""
+    installed = Path.home() / ".claude" / "scripts" / SCOPE_SCRIPT_NAME
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    installed.write_bytes((_REPO_SCRIPTS / SCOPE_SCRIPT_NAME).read_bytes())
+    return installed
+
+
+def merged_pr_view(
+    *,
+    merge_commit: str,
+    head: str,
+    files: Sequence[str],
+    overrides: Mapping[str, object] | None = None,
+) -> str:
+    """The captured merged-PR reply with this repository's values."""
+    view = json.loads(_MERGED_PR_VIEW.read_text(encoding="utf-8"))
+    template = view["files"][0]
+    view["files"] = [{**template, "path": path} for path in files]
+    view["changedFiles"] = len(files)
+    view["mergeCommit"]["oid"] = merge_commit
+    view["headRefOid"] = head
+    view.update(overrides or {})
+    return json.dumps(view)
+
+
+def _commit_files(repo: Path, branch: str, base: str, files: Sequence[str]) -> str:
+    git_in(repo, "checkout", "-q", "-b", branch, base)
+    for relpath in files:
+        path = repo / relpath
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"# {branch}\n", encoding="utf-8")
+    git_in(repo, "add", "-A")
+    git_in(repo, "commit", "-q", "-m", branch)
+    git_in(repo, "push", "-q", "origin", branch)
+    head = git_in(repo, "rev-parse", "HEAD")
+    git_in(repo, "checkout", "-q", "main")
+    return head
+
+
+@dataclass
+class RecoveryPark:
+    """A real adopted scope drift park: repository, worktree, queue and gh.
+
+    ``base`` is origin's ``main`` at the park; the adopted head is built on the
+    dependency branch ``dep``, so its extras are that branch's files.
+    """
+
+    repo: Path
+    origin: Path
+    worktree: Path
+    head: str
+    base: str
+    dep: str
+    dep_head: str
+    extras: list[str]
+    gh: FakeGhCli
+
+    def row(self) -> TicketTask:
+        return queue_row()
+
+    def edit_row(self, **fields: object) -> None:
+        """Overwrite fields of the persisted row."""
+        store = load_dev_queue()
+        task = next(t for t in store.tasks if t.ticket_id == ACME_TICKET)
+        for name, value in fields.items():
+            setattr(task, name, value)
+        save_dev_queue(store)
+
+    def edit_session(self, **fields: object) -> None:
+        state = load_state()
+        session = next(s for s in state.sessions if s.id == RECOVERY_SESSION)
+        for name, value in fields.items():
+            setattr(session, name, value)
+        save_state(state)
+
+    def snapshot(self) -> RecoverySnapshot:
+        task = self.row()
+        return recovery_snapshot(
+            task, read_recovery_facts(task), load_dev_queue().tasks
+        )
+
+    def token(self) -> str:
+        return self.snapshot().token
+
+    def request(self, action: ScopeRecoveryAction, **overrides: str) -> RecoveryRequest:
+        fields = {"expected_head": self.head, "expected_park": self.token()}
+        fields.update(overrides)
+        return RecoveryRequest(action=action, **fields)
+
+    def script_adopted_pr(self, **overrides: object) -> None:
+        """Answer the live head check of the adopted PR."""
+        view: dict[str, object] = {
+            "headRefName": RECOVERY_BRANCH,
+            "headRefOid": self.head,
+            "baseRefName": "main",
+            "state": "OPEN",
+            "isCrossRepository": False,
+        }
+        view.update(overrides)
+        self.gh.reply("pr", "view", RECOVERY_PR_URL, stdout=json.dumps(view))
+
+    def script_base(self, oid: str) -> None:
+        """Answer the origin base head read."""
+        self.gh.reply("api", _BASE_REF_API, stdout=f"{oid}\n")
+
+    def script_blocker(self, stdout: str) -> None:
+        self.gh.reply("pr", "view", RECOVERY_BLOCKER_URL, stdout=stdout)
+
+    def bind(self, number: int = RECOVERY_BLOCKER_NUMBER) -> PrerequisiteResult:
+        """Record PR *number* as the park's blocker while ``main`` is at the park."""
+        return record_scope_blocker(
+            ACME_TICKET,
+            ACME,
+            PrRef(number=number),
+            park=self.token(),
+            read_facts=read_recovery_facts,
+            repo=RECOVERY_SLUG,
+            bound_base_oid=self.base,
+            actor="octo",
+        )
+
+    def land(self, *, squash: bool = False, branch: str | None = None) -> str:
+        """Merge the dependency into origin ``main``; return the new tip."""
+        source = branch or self.dep
+        if squash:
+            git_in(self.repo, "merge", "-q", "--squash", source)
+            git_in(self.repo, "commit", "-q", "-m", f"squash {source}")
+        else:
+            git_in(self.repo, "merge", "-q", "--no-ff", "-m", "merge", source)
+        git_in(self.repo, "push", "-q", "origin", "main")
+        tip = git_in(self.repo, "rev-parse", "HEAD")
+        self.script_base(tip)
+        return tip
+
+    def merge_blocker(
+        self, *, squash: bool = False, files: Sequence[str] = RECOVERY_UPSTREAM
+    ) -> str:
+        """Land the dependency and report its PR as merged."""
+        tip = self.land(squash=squash)
+        self.script_blocker(
+            merged_pr_view(merge_commit=tip, head=self.dep_head, files=files)
+        )
+        return tip
+
+
+def build_recovery_park(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    own_extras: Sequence[str] = (),
+    second_upstream: Sequence[str] = (),
+    reported_extras: Sequence[str] | None = None,
+    signed: bool = True,
+    legacy: bool = False,
+    client_extra: Mapping[str, object] | None = None,
+) -> RecoveryPark:
+    """An adopted ``acme`` row parked ``plan_scope_drift`` on a real repository.
+
+    The signed plan names one file. The adopted head sits on the dependency
+    branch (six upstream files), plus *second_upstream* on a further branch and
+    *own_extras* of its own. *reported_extras* replaces the paths the park
+    recorded. A *legacy* park has no digest and no signature.
+    """
+    monkeypatch.chdir(tmp_path)
+    repo = make_git_repo("recovery-ws")
+    (repo / "src").mkdir()
+    (repo / RECOVERY_FENCE).write_text("widgets = 1\n", encoding="utf-8")
+    git_in(repo, "add", "-A")
+    git_in(repo, "commit", "-q", "-m", "widgets")
+    origin = add_bare_origin(repo)
+    base = git_in(repo, "rev-parse", "HEAD")
+    dep = "dep/upstream"
+    dep_head = _commit_files(repo, dep, "main", RECOVERY_UPSTREAM)
+    parent = dep
+    if second_upstream:
+        parent = "dep/second"
+        _commit_files(repo, parent, dep, second_upstream)
+    head = _commit_files(repo, RECOVERY_BRANCH, parent, [RECOVERY_FENCE, *own_extras])
+    write_clients_yaml(
+        ClientSpec(
+            ACME,
+            repo,
+            worktree_base=tmp_path / "dispatched",
+            extra=client_extra or {},
+        )
+    )
+    worktree = worktree_path_for(get_client(ACME), RECOVERY_BRANCH)
+    git_in(repo, "worktree", "add", "-q", str(worktree), RECOVERY_BRANCH)
+    install_scope_gate()
+    plan_path = worktree / ".cw" / "plan.md"
+    plan_path.parent.mkdir(parents=True)
+    plan_path.write_text(RECOVERY_PLAN, encoding="utf-8")
+    extras = sorted(
+        [*RECOVERY_UPSTREAM, *second_upstream, *own_extras]
+        if reported_extras is None
+        else reported_extras
+    )
+    _seed_park(worktree, head, extras, signed=signed and not legacy, legacy=legacy)
+    park = RecoveryPark(
+        repo=repo,
+        origin=origin,
+        worktree=worktree,
+        head=head,
+        base=base,
+        dep=dep,
+        dep_head=dep_head,
+        extras=extras,
+        gh=FakeGhCli().install(monkeypatch),
+    )
+    park.script_adopted_pr()
+    park.script_base(base)
+    return park
+
+
+def _seed_park(
+    worktree: Path, head: str, extras: list[str], *, signed: bool, legacy: bool
+) -> None:
+    """Persist the parked row and the terminal session that recorded the park."""
+    details = drift_details(extras)
+    fields: dict[str, object] = {
+        "status": QueueItemStatus.BLOCKED_ON_USER,
+        "stage": Stage.IMPL,
+        "blocked_reason": "plan_scope_drift",
+        "branch": RECOVERY_BRANCH,
+        "adopted_head_sha": head,
+        "adopted_pr_url": RECOVERY_PR_URL,
+        "pr_url": RECOVERY_PR_URL,
+        "worktree_path": worktree,
+        "session_id": RECOVERY_SESSION,
+        "created_at": PARK_ROW_CREATED,
+        "completed_at": PARK_PARKED_AT,
+        "park_blocker_digest": None
+        if legacy
+        else blocker_digest("plan_scope_drift", details),
+    }
+    if signed:
+        fingerprint = compute_plan_draft_fingerprint(RECOVERY_PLAN)
+        fields["plan_approved_at"] = PARK_ROW_CREATED
+        fields["plan_approved_fingerprint"] = fingerprint
+        fields["plan_signature"] = make_plan_signature(
+            plan_fingerprint=fingerprint,
+            files=[RECOVERY_FENCE],
+            worktree=str(worktree),
+            review_policy=review_policy_fingerprint(get_client(ACME).review),
+            scope_policy=scope_policy_fingerprint(worktree),
+        )
+    task = make_task(**fields)
+    session = bound_session_for(
+        task,
+        worktree_path=worktree,
+        stage=Stage.IMPL,
+        status=SessionStatus.COMPLETED,
+        started_at=PARK_ROW_CREATED + timedelta(hours=1),
+    )
+    session.last_result = make_codex_blocked(
+        ticket_id=ACME_TICKET,
+        worktree=worktree,
+        reason="plan_scope_drift",
+        details=details,
+        stage_reached="stage2_impl",
+    ).model_dump(mode="json")
+    seed_queue([task], sessions=[session])
 
 
 class PlanStationHarness:

@@ -32,6 +32,7 @@ from cw.auto_dev_result import (
     FINALIZE_REGRESS_CAP,
     GATE_TIMEOUT_BLOCKER_REASON,
     OPERATOR_UNAVAILABLE_BLOCKER_REASONS,
+    PLAN_SCOPE_DRIFT_BLOCKER_REASON,
     STAGE_FAILURE_STATUSES,
     STALE_DISPATCH_BLOCKER_REASON,
     is_known_blocker_reason,
@@ -64,6 +65,7 @@ from cw.models import (
     Stage,
 )
 from cw.models.pr_ref import PrRef
+from cw.models.scope_recovery import blocker_digest, supersede_receipts
 from cw.queue_rows import (
     _AUTOMERGE_NOT_ARMED_REASON,
     _PRIOR_PIPELINE_PR_OPEN_REASON,
@@ -330,6 +332,28 @@ def _stamp_blocked_on_pr(
     ):
         details = blocker.get("details") if isinstance(blocker, dict) else None
         task.blocked_on_pr = PrRef.from_number(_extract_blocked_on_pr(details))
+
+
+def _stamp_scope_drift_park(
+    task: TicketTask, blocker_reason: str | None, blocker: object
+) -> None:
+    """Record a new adopted IMPL ``plan_scope_drift`` park (#4042).
+
+    Stamps the blocker digest recovery proves ownership by, and supersedes every
+    earlier recovery receipt. Runs AFTER ``transition_task_status``, which
+    clears the digest.
+    """
+    if (
+        task.adopted_pr_url is None
+        or task.stage != Stage.IMPL
+        or blocker_reason != PLAN_SCOPE_DRIFT_BLOCKER_REASON
+    ):
+        return
+    details = blocker.get("details") if isinstance(blocker, dict) else None
+    task.park_blocker_digest = blocker_digest(
+        blocker_reason, details if isinstance(details, str) else None
+    )
+    supersede_receipts(task, "superseded", datetime.now(UTC))
 
 
 def _route_stage_failure(
@@ -622,3 +646,4 @@ def _route_stage_failure(
     # rescan is retroactive, so a row stamped here needs no cooperation
     # from this call site beyond the stamp itself.
     _stamp_blocked_on_pr(task, blocker_reason, blocker, dependency_pr)
+    _stamp_scope_drift_park(task, blocker_reason, blocker)

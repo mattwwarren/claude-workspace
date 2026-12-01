@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -20,6 +21,10 @@ from tests._shared.merge_prerequisite_builders import (
     patch_repo_slug,
     prerequisite_entry,
 )
+from tests._shared.scope_park_builders import (
+    RECOVERY_SLUG,
+    build_recovery_park,
+)
 from tests._ticket_view_helpers import (
     ACME,
     ACME_TICKET,
@@ -33,12 +38,17 @@ from tests._ticket_view_helpers import (
 from tests._tool_fakes import FakeGhCli
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from click.testing import Result
 
+    from tests._shared.scope_park_builders import RecoveryPark
+
 _DECLARE = ("prerequisite", ACME_TICKET, "-c", ACME, "--pr", "9")
 _REMOVE = (*_DECLARE, "--remove")
+# The blocker PR of the scope drift park builder.
+_DECLARE_BLOCKER = (*_DECLARE[:-1], "8")
 _OPEN_PR = gh_pr_view_json("foo/bar", 9)
 _ADOPTED = "https://github.com/foo/bar/pull/77"
 
@@ -384,6 +394,162 @@ class TestLoopGuard:
         assert queue_row().merge_prerequisites == []
 
 
+@pytest.fixture
+def park(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> RecoveryPark:
+    """An adopted scope drift park whose PR #8 is OPEN."""
+    built = build_recovery_park(tmp_path, make_git_repo, monkeypatch)
+    patch_repo_slug(monkeypatch, tmp_path, RECOVERY_SLUG)
+    built.gh.reply("pr", "view", "8", stdout=gh_pr_view_json(RECOVERY_SLUG, 8, "OPEN"))
+    return built
+
+
+def _bind(token: str, *extra: str) -> Result:
+    return invoke_dev_queue(*_DECLARE_BLOCKER, "--expected-park", token, *extra)
+
+
+def _bind_refusal(result: Result) -> str:
+    """The reason of a refused binding, checked against both outputs."""
+    assert result.exit_code == 1, result.output
+    reply = json.loads(result.stdout.splitlines()[0])
+    assert reply["scope_blocker"] == "not_recorded"
+    reason = str(reply["reason"])
+    assert (
+        f"Scope blocker not recorded ({reason}); nothing changed. Re-read the row"
+        " with `cw dev-queue show ACM-1 -c acme --json`." in _flat(result)
+    )
+    return reason
+
+
+class TestBindScopeBlocker:
+    def test_records_the_open_pr_against_the_park(self, park: RecoveryPark) -> None:
+        result = _bind(park.token())
+
+        assert result.exit_code == 0, result.output
+        assert (
+            "Recorded PR #8 as the sole external blocker of ACM-1's scope-drift"
+            " park in acme; retry-original-plan re-checks its merge when run."
+        ) in _flat(result)
+        assert "status: blocked_on_user" in result.output.splitlines()
+        assert all(snapshot == () for snapshot in park.gh.lock_snapshots[:2])
+        [entry] = queue_row().merge_prerequisites
+        [binding] = entry.scope_blockers
+        assert binding.bound_base_oid == park.base
+        assert binding.actor == entry.actor != ""
+        assert park.snapshot().refusal("retry-original-plan") is None
+
+    def test_a_second_run_is_unchanged(self, park: RecoveryPark) -> None:
+        token = park.token()
+        assert _bind(token).exit_code == 0
+
+        result = _bind(token)
+
+        assert result.exit_code == 0, result.output
+        assert (
+            "ACM-1 already records PR #8 as the blocker of this park (unchanged)."
+        ) in _flat(result)
+        [entry] = queue_row().merge_prerequisites
+        assert len(entry.scope_blockers) == 1
+
+    def test_an_ordinary_declaration_is_annotated(self, park: RecoveryPark) -> None:
+        assert invoke_dev_queue(*_DECLARE_BLOCKER).exit_code == 0
+        assert queue_row().merge_prerequisites[0].scope_blockers == []
+
+        result = _bind(park.token())
+
+        assert result.exit_code == 0, result.output
+        [entry] = queue_row().merge_prerequisites
+        assert len(entry.scope_blockers) == 1
+
+    def test_remove_drops_the_entry_with_its_bindings(self, park: RecoveryPark) -> None:
+        assert _bind(park.token()).exit_code == 0
+
+        result = invoke_dev_queue(*_DECLARE_BLOCKER, "--remove")
+
+        assert result.exit_code == 0, result.output
+        assert queue_row().merge_prerequisites == []
+
+    def test_a_stale_token_is_refused(self, park: RecoveryPark) -> None:
+        before = queue_row().model_dump()
+
+        result = _bind("recovery-" + "0" * 64)
+
+        assert _bind_refusal(result) == "park_changed"
+        assert queue_row().model_dump() == before
+
+    def test_an_unreadable_base_is_refused(self, park: RecoveryPark) -> None:
+        token = park.token()
+        park.script_base("unreadable")
+
+        assert _bind_refusal(_bind(token)) == "head_unavailable"
+        assert queue_row().merge_prerequisites == []
+
+    @pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
+    def test_a_pr_that_is_not_open_is_never_bound(
+        self, park: RecoveryPark, state: str
+    ) -> None:
+        token = park.token()
+        park.gh.reply(
+            "pr", "view", "8", stdout=gh_pr_view_json(RECOVERY_SLUG, 8, state)
+        )
+
+        result = _bind(token)
+
+        assert result.exit_code == 1
+        assert "PR #8 is" in _flat(result)
+        assert queue_row().merge_prerequisites == []
+
+    def test_a_stale_loop_refuses_before_gh(
+        self, park: RecoveryPark, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        token = park.token()
+        write_loop_record(commit=COMMIT_A)
+        patch_checkout_identity(monkeypatch, commit=COMMIT_B)
+
+        result = _bind(token)
+
+        assert result.exit_code == 1
+        assert "Cannot safely record a merge prerequisite" in result.stderr
+        assert park.gh.calls == []
+
+    def test_a_dispatch_worker_is_refused(
+        self, park: RecoveryPark, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        token = park.token()
+        monkeypatch.setattr(
+            "cw.cli._hook_io.find_cw_context", lambda _path: {"headless": True}
+        )
+
+        result = _bind(token)
+
+        assert result.exit_code == 1
+        assert "operator verb" in _flat(result)
+        assert queue_row().merge_prerequisites == []
+
+
+@pytest.mark.usefixtures("acme")
+class TestBindUsage:
+    def test_expected_park_with_remove(self) -> None:
+        result = _bind("recovery-" + "0" * 64, "--remove")
+
+        assert result.exit_code == 2
+        assert "--expected-park cannot be combined with --remove" in _flat(result)
+
+    @pytest.mark.parametrize(
+        "token", ["0" * 64, "recovery-" + "0" * 63, "recovery-" + "A" * 64, ""]
+    )
+    def test_a_token_that_is_no_recovery_token(self, token: str) -> None:
+        result = _bind(token)
+
+        assert result.exit_code == 2
+        assert (
+            "--expected-park must be a recovery park token (recovery-<64 hex>)"
+        ) in _flat(result)
+
+
 def test_help_names_the_contract() -> None:
     result = invoke_dev_queue("prerequisite", "--help")
 
@@ -393,3 +559,7 @@ def test_help_names_the_contract() -> None:
     assert "--remove" in text
     assert "same-repo" in text
     assert "operator" in text
+    assert "--expected-park" in text
+    assert "scope_decision.recovery.park_token" in text
+    assert "retry-original-plan is never offered without it." in text
+    assert "closes unmerged leaves the row held until --remove drops it" in text

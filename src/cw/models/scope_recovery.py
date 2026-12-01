@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 from pydantic import AwareDatetime, BaseModel, Field
 
@@ -143,6 +143,13 @@ class ScopeRetryProof(BaseModel):
     review_policy: str
     scope_policy: str
     proof_extra_files: list[str]
+
+
+class ScopeMeasurement(NamedTuple):
+    """The installed scope gate's verdict on one plan and touched-file list."""
+
+    triggered: bool
+    extra_files: tuple[str, ...]
 
 
 class ReplacedAuthority(BaseModel):
