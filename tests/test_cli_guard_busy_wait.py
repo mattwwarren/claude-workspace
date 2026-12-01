@@ -794,6 +794,7 @@ _PROCESS_SCAN_ALLOWED = [
         id="commented-loop-then-one-off",
     ),
     pytest.param('echo "unterminated', id="unterminated-quote"),
+    pytest.param('while echo "pgrep', id="unterminated-quote-with-pgrep"),
 ]
 
 
@@ -877,6 +878,26 @@ def test_process_scan_loop_allowed_when_guard_disabled_for_lane(
 
     assert result.exit_code == 0
     assert _blocked_events() == []
+
+
+def test_command_without_a_scan_tool_name_is_never_tokenised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cheap prefilter keeps the hook off the tokeniser for ordinary calls."""
+    import cw.cli.guard_busy_wait as guard
+
+    calls: list[str] = []
+
+    def _spy(command: str) -> list[list[str]]:
+        calls.append(command)
+        return []
+
+    monkeypatch.setattr(guard, "line_segments", _spy)
+
+    assert not guard._waits_on_process_scan("while true; do sleep 1; done")
+    assert calls == []
+    assert not guard._waits_on_process_scan("while true; do pgrep x; done")
+    assert calls == ["while true; do pgrep x; done"]
 
 
 def test_classify_command_exempts_a_backgrounded_noop_but_not_a_scan_loop(
