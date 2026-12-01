@@ -7,6 +7,7 @@ gate and a scripted ``gh``.
 
 from __future__ import annotations
 
+import errno
 import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -1702,15 +1703,14 @@ class TestRestart:
         request = park.request(_REPLAN)
 
         def _locked(self: Path, _target: Path) -> Path:
-            msg = f"permission denied: {self.name}"
-            raise PermissionError(msg)
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
 
         with monkeypatch.context() as patched:
             patched.setattr(Path, "rename", _locked)
             result = recover(park, request=request)
             assert result.archive is not None
             assert result.archive.names == ("plan.md",)
-            assert "permission denied" in result.archive.cause
+            assert result.archive.cause == "Permission denied"
             assert (result.outcome, result.receipt.state) == ("applied", "pending")
             [event] = events_of(OrchestratorEventType.TICKET_REQUEUED)
             assert event.payload["archive_state"] == "pending"
@@ -2512,8 +2512,7 @@ class TestShowCliClaim:
         args = _recover_args(_REPLAN, park.token(), park.head)
 
         def _locked(self: Path, _target: Path) -> Path:
-            msg = f"permission denied: {self.name}"
-            raise PermissionError(msg)
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
 
         monkeypatch.setattr(Path, "rename", _locked)
 
@@ -2521,8 +2520,8 @@ class TestShowCliClaim:
 
         assert result.exit_code == 0, result.output
         assert (
-            "Archive of the returned plan files is incomplete (plan.md: permission"
-            " denied: plan.md); resolve it and re-run this command. A pending row"
+            "Archive of the returned plan files is incomplete (plan.md: Permission"
+            " denied); resolve it and re-run this command. A pending row"
             " is also finished at its next claim." in result.stderr
         )
         assert (

@@ -391,7 +391,9 @@ def _archive_entry(source: Path, copy: Path, sha256: str | None) -> str | None:
             copy.parent.mkdir(parents=True, exist_ok=True)
             source.rename(copy)
         except OSError as exc:
-            return str(exc)
+            # The OS reason only: the message would carry worktree paths into
+            # the receipt, stderr and the event payload.
+            return exc.strerror or type(exc).__name__
         return None
     if os.path.lexists(copy) and sha256 is not None and file_digest(copy) != sha256:
         return _COPY_DIFFERS
