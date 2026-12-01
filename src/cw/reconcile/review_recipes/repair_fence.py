@@ -35,9 +35,11 @@ Lockless snapshot: :func:`build_fence_snapshot` runs no subprocess, so it is
 safe under ``sessions_lock`` (ADR-0019). Git runs after the lock only: inside
 :func:`cw.review_approval.evaluate_review_approval` (through
 :func:`cw._git.run_git`, each call with a timeout), and for a derived worktree
-the branch probe in :func:`_load_own_ledger` (#4040). :func:`evaluate_repair_fence`
-never raises: a git failure is ``unreadable`` or a refused checkout, and an
-unreadable ledger is ``no_clean_round``.
+the branch probe in :func:`_load_own_ledger` (#4040), which reuses
+:func:`cw.worktree._checked_out_branch` and has no timeout.
+:func:`evaluate_repair_fence` never raises: a git failure or a
+:func:`cw._git.run_git` timeout is ``unreadable``, a failed branch probe is a
+refused checkout, and an unreadable ledger is ``no_clean_round``.
 """
 
 from __future__ import annotations
@@ -76,7 +78,7 @@ _TIP_NO_CLEAN_ROUND: TipReason = "no_clean_round"
 
 
 class FenceSnapshot(NamedTuple):
-    """The fence inputs, copied off the row under the lock (no I/O)."""
+    """The fence inputs, copied off the row under the lock (no subprocess)."""
 
     ticket_id: str
     tier: str | None
