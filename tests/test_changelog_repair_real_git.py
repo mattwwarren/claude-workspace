@@ -20,7 +20,18 @@ from typing import Any
 import pytest
 
 from cw._git import run_git
-from cw.models import OrchestratorEventType, resolve_feature_branch
+from cw.dev_queue import dev_queue_lock, load_dev_queue, save_dev_queue
+from cw.dispatch import apply_staged_decision
+from cw.dispatch.claim.claimed_row import _stamp_spawn_success
+from cw.models import (
+    ClientConfig,
+    DevQueueStore,
+    OrchestratorEventType,
+    QueueItemStatus,
+    Stage,
+    TicketTask,
+    resolve_feature_branch,
+)
 from cw.models.client import ReviewConfig
 from cw.reconcile.review_recipes import _shared, changelog_repair, repair_engine
 from cw.reconcile.review_recipes import repair_git as git_mod
@@ -43,6 +54,7 @@ from tests._changelog_cut_helpers import (
 from tests._changelog_repair_helpers import (
     DEFAULT_REF,
     NEW_SHA,
+    PR_URL,
     FakeArmScript,
     FakeGhHead,
     LogEntry,
@@ -59,6 +71,7 @@ from tests._changelog_repair_helpers import (
 )
 from tests._review_convergence_helpers import confirmed_ledger, write_ledger
 from tests._shared.git_repos import git_in, push_commit_to_origin
+from tests.test_reconcile_gate_recipes import _make_task
 
 pytestmark = pytest.mark.release_cut
 
@@ -171,9 +184,42 @@ def _clean_task(scenario: ReleaseMovedRepo, worktree: Path, sha: str) -> Any:
     return repair_task(worktree_path=worktree)
 
 
+def _row_as_completion_leaves_it(client: ClientConfig, worktree: Path) -> TicketTask:
+    """A row taken through the real spawn stamp and ``shipped`` completion.
+
+    ``worktree_path`` is never set by hand: what the row holds afterwards is
+    what production leaves on it. ``pr_state`` is added last because hydration
+    writes it later, not completion.
+    """
+    task = _make_task(
+        ticket_id=TICKET,
+        status=QueueItemStatus.RUNNING,
+        stage=Stage.FINALIZE,
+        session_id=None,
+        computed_scope_tier="small",
+    )
+    save_dev_queue(DevQueueStore(tasks=[task]))
+    _stamp_spawn_success(
+        task, client_name=client.name, session_id="sess-1", worktree_path=worktree
+    )
+    with dev_queue_lock():
+        store = load_dev_queue()
+        (row,) = store.tasks
+        apply_staged_decision(
+            row,
+            "shipped",
+            {"status": "shipped", "pr": {"url": PR_URL}},
+            {client.name: client},
+        )
+        save_dev_queue(store)
+    (completed,) = load_dev_queue().tasks
+    completed.pr_state = repair_task().pr_state
+    return completed
+
+
 def _completed_row_with_derived_worktree(
-    scenario: ReleaseMovedRepo, client: Any, *, detach: bool = False
-) -> tuple[Any, Path]:
+    scenario: ReleaseMovedRepo, client: ClientConfig, *, detach: bool = False
+) -> tuple[TicketTask, Path]:
     """A completed row never stamped with a worktree, and its derived tree.
 
     Dispatch never sets ``TicketTask.worktree_path`` (#4040), so the repair
@@ -193,7 +239,8 @@ def _completed_row_with_derived_worktree(
     write_ledger(worktree, confirmed_ledger(sha=scenario.branch_sha, ticket_id=TICKET))
     if detach:
         git_in(worktree, "checkout", "--detach")
-    task = repair_task(ticket_id=TICKET, worktree_path=None)
+    task = _row_as_completion_leaves_it(client, worktree)
+    assert task.status is QueueItemStatus.COMPLETED
     assert task.worktree_path is None
     return task, worktree
 
