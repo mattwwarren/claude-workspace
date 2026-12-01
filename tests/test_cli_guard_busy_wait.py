@@ -41,6 +41,8 @@ from cw.cli.guard_busy_wait import (
     _BUSY_WAIT_HISTORY_MAXLEN,
     _BUSY_WAIT_RECENT_COMMANDS_KEY,
     _BUSY_WAIT_STATE_KEY,
+    _classify_command,
+    _GuardSettings,
     _hash_command,
 )
 from cw.config import orchestrator_config_file
@@ -875,6 +877,28 @@ def test_process_scan_loop_allowed_when_guard_disabled_for_lane(
 
     assert result.exit_code == 0
     assert _blocked_events() == []
+
+
+def test_classify_command_exempts_a_backgrounded_noop_but_not_a_scan_loop(
+    tmp_path: Path,
+) -> None:
+    """The backgrounded-call exemption lives below the process-scan rule.
+
+    ``_classify`` normally returns before a settled backgrounded call gets this
+    far, so the ordering is pinned directly on ``_classify_command``.
+    """
+    settings = _GuardSettings(enabled=True, repeat_threshold=3, window_seconds=300)
+
+    def _verdict(command: str, *, background: bool) -> str | None:
+        decision = _classify_command(
+            str(tmp_path), command, {}, settings, run_in_background=background
+        )
+        return None if decision is None else decision.reason
+
+    assert _verdict("true", background=True) is None
+    assert _verdict("true", background=False) == "bare_noop"
+    assert _verdict(_INCIDENT_COMMAND, background=True) == "process_scan_wait"
+    assert _verdict(_INCIDENT_COMMAND, background=False) == "process_scan_wait"
 
 
 def test_process_scan_block_message_gives_foreground_guidance(tmp_path: Path) -> None:
