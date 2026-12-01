@@ -26,6 +26,8 @@ _PREP_PR_WINDOW_START = "**If the foreground call itself times out"
 _PREP_PR_WINDOW_END = "**Interactive (no `--headless`)"
 _PUSH_SITE_LABEL = "Step 4c.1b push"
 _TABLE_ROW_START = "| S4c.1b pre-spawn quality gate"
+_IMPL_CEILING_BULLET_START = "**Subagent ceiling (#4064):**"
+_IMPL_CEILING_BULLET_END = "**Pre-completion merge guard (#2421):**"
 
 
 def _repo_text(relpath: str) -> str:
@@ -124,7 +126,11 @@ def test_finalize_appendix_documents_the_4c1b_cut_and_push_sites() -> None:
 
 def test_impl_gate_rows_may_be_not_run_for_the_ceiling() -> None:
     impl = _norm(_cmd("auto-dev-impl.md"))
-    assert "not_run (subagent ceiling)" in impl
+    bullet = _section_between(
+        impl, _norm(_IMPL_CEILING_BULLET_START), _norm(_IMPL_CEILING_BULLET_END)
+    )
+    assert "not_run (subagent ceiling)" in bullet
+    assert "180s" in bullet
     gate3 = impl[impl.index("**Test command exit code is 0:**") :]
     assert "not_run (subagent ceiling)" in gate3[: gate3.index("**Mypy/ruff clean")]
     completion = impl[impl.index("Hallucinating or paraphrasing") :]
