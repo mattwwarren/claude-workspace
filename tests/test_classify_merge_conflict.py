@@ -437,6 +437,25 @@ def test_two_nearby_inserts_joined_by_git_are_unverifiable(
     assert (repo / path).read_bytes() == before
 
 
+def test_add_add_superset_shape_is_refused_as_a_blank_side_block(
+    make_git_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "src/pkg/new.py"
+    repo = _merge(
+        make_git_repo,
+        "add-add-superset",
+        {path: (None, "alpha\nbeta\nomega\n", "alpha\nbeta\ngamma\nomega\n")},
+    )
+    before = (repo / path).read_bytes()
+    text = before.decode("utf-8")
+    blocks = [s for s in _mod.parse_segments(text) if isinstance(s, _mod.ConflictBlock)]
+    assert [(b.ours, b.theirs) for b in blocks] == [([], ["gamma"])]
+    code, out = _resolve(monkeypatch, repo, [path])
+    assert code == 1
+    assert _unsafe_reasons(out) == ["blank_side_block"]
+    assert (repo / path).read_bytes() == before
+
+
 def test_markers_without_an_unmerged_index_entry_are_unverifiable(
     make_git_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -798,22 +817,25 @@ def test_unreadable_conflicted_file_exits_2_no_writes(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("side", ["ours", "theirs"])
 def test_delete_versus_modify_is_refused_and_writes_nothing(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo, monkeypatch: pytest.MonkeyPatch, side: str
 ) -> None:
     base = "def run():\n    step(force=False)\n    done()\n"
     deleting = "def run():\n    done()\n"
     modifying = "def run():\n    step(force=True)\n    done()\n"
+    ours, theirs = (deleting, modifying) if side == "ours" else (modifying, deleting)
     repo = _merge(
-        make_git_repo, "clash", {"src/pkg/clash.py": (base, deleting, modifying)}
+        make_git_repo, f"clash-{side}", {"src/pkg/clash.py": (base, ours, theirs)}
     )
     before = (repo / "src/pkg/clash.py").read_text(encoding="utf-8")
     code, out = _resolve(monkeypatch, repo, ["src/pkg/clash.py"])
     assert code == 1
     entry = json.loads(out)["files"][0]["unsafe_blocks"][0]
     assert entry["reason"] == "blank_side_block"
-    assert entry["ours_head"] == ""
-    assert entry["theirs_head"] == "    step(force=True)"
+    kept = "    step(force=True)"
+    heads = ("", kept) if side == "ours" else (kept, "")
+    assert (entry["ours_head"], entry["theirs_head"]) == heads
     assert "detail" not in entry
     assert (repo / "src/pkg/clash.py").read_text(encoding="utf-8") == before
 
@@ -852,20 +874,16 @@ def test_a_superset_insert_is_refused_as_a_blank_side_block(
     assert "<<<<<<<" in (repo / path).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("side", ["ours", "theirs"])
 def test_a_blank_side_block_in_a_docs_file_is_refused(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
+    make_git_repo, monkeypatch: pytest.MonkeyPatch, side: str
 ) -> None:
     base = "intro\nkeep this note\nfoot\n"
+    deleting = "intro\nfoot\n"
+    editing = "intro\nkeep this note, edited\nfoot\n"
+    ours, theirs = (deleting, editing) if side == "ours" else (editing, deleting)
     repo = _merge(
-        make_git_repo,
-        "docs-blank",
-        {
-            "docs/notes.md": (
-                base,
-                "intro\nfoot\n",
-                "intro\nkeep this note, edited\nfoot\n",
-            )
-        },
+        make_git_repo, f"docs-blank-{side}", {"docs/notes.md": (base, ours, theirs)}
     )
     code, out = _resolve(monkeypatch, repo, ["docs/notes.md"])
     assert code == 1
@@ -885,16 +903,16 @@ def test_a_blank_side_block_refuses_the_whole_file(
     assert [(e["block"], e["reason"]) for e in entries] == [(2, "blank_side_block")]
 
 
-def test_git_merges_a_truly_one_sided_insert_cleanly(
-    make_git_repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.parametrize("side", ["ours", "theirs"])
+def test_git_merges_a_truly_one_sided_insert_cleanly(make_git_repo, side: str) -> None:
     """The sample behind removing the one_sided_insert category: git merges it."""
     base = "alpha\nomega\nzeta\n"
-    ours = "alpha\nomega\nzeta2\n"
-    theirs = "alpha\nbeta\nomega\nzeta\n"
+    editing = "alpha\nomega\nzeta2\n"
+    inserting = "alpha\nbeta\nomega\nzeta\n"
+    ours, theirs = (inserting, editing) if side == "ours" else (editing, inserting)
     repo = _merge(
         make_git_repo,
-        "clean-insert",
+        f"clean-insert-{side}",
         {"src/pkg/clean.py": (base, ours, theirs)},
         expect_conflict=False,
     )
