@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from cw.models import QueueItemStatus
+from cw.models import QueueItemStatus, resolve_feature_branch
 from cw.models.client import ReviewConfig
 from cw.reconcile.review_recipes.repair_fence import (
     FenceSnapshot,
@@ -25,6 +25,7 @@ from cw.reconcile.review_recipes.repair_fence import (
 )
 from cw.review_approval import APPROVAL_NOT_REQUIRED, APPROVAL_RECORDED, APPROVAL_STALE
 from cw.review_convergence import load_ledger
+from cw.worktree import worktree_path_for
 from tests._review_approval_helpers import (
     ApprovalRepo,
     advance_main,
@@ -81,6 +82,7 @@ def test_build_fence_snapshot_reads_the_row(tmp_path: Path) -> None:
     assert snapshot.review_approved_sha == "abc1234"
     assert snapshot.clean_mode is False
     assert snapshot.ledger_path == tmp_path / ".cw" / "review-convergence.json"
+    assert snapshot.derived_checkout is None
     assert snapshot.base_branch == "main"
 
 
@@ -105,12 +107,15 @@ def test_build_fence_snapshot_carries_the_strict_tolerance_opt_out(
     assert snapshot.default_merge_tolerance is expected
 
 
-def test_build_fence_snapshot_without_worktree() -> None:
-    snapshot = build_fence_snapshot(
-        _make_task(worktree_path=None), _client_with_lanes()
+def test_build_fence_snapshot_without_worktree(tmp_path: Path) -> None:
+    client = _client_with_lanes().model_copy(
+        update={"workspace_path": tmp_path / "ws", "worktree_base": tmp_path / "wt"}
     )
 
+    snapshot = build_fence_snapshot(_make_task(worktree_path=None), client)
+
     assert snapshot.ledger_path is None
+    assert snapshot.derived_checkout is None
 
 
 # --- Step 4.0 wiring ----------------------------------------------------------
@@ -441,3 +446,117 @@ def test_remap_that_still_fails_the_tip_is_not_carried(tmp_path: Path) -> None:
 
     assert verdict.passed is False
     assert verdict.remapped is None
+
+
+# --- Derived (unstamped) worktree, #4040 --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "recorded_branch",
+    [
+        pytest.param(None, id="default-branch"),
+        pytest.param("custom/recorded", id="recorded"),
+    ],
+)
+def test_unstamped_row_derives_its_worktree_and_checkout(
+    tmp_path: Path, recorded_branch: str | None
+) -> None:
+    client = _client_with_lanes().model_copy(
+        update={"workspace_path": tmp_path / "ws", "worktree_base": tmp_path / "wt"}
+    )
+    task = _make_task(ticket_id=TICKET_ID, worktree_path=None, branch=recorded_branch)
+    branch = resolve_feature_branch(TICKET_ID, client, task)
+    worktree = worktree_path_for(client, branch)
+    worktree.mkdir(parents=True)
+
+    snapshot = build_fence_snapshot(task, client)
+
+    assert snapshot.ledger_path == worktree / ".cw" / "review-convergence.json"
+    assert snapshot.derived_checkout == (worktree, branch)
+
+
+def test_build_fence_snapshot_launches_no_subprocess(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client_with_lanes().model_copy(
+        update={"workspace_path": tmp_path / "ws", "worktree_base": tmp_path / "wt"}
+    )
+    task = _make_task(ticket_id=TICKET_ID, worktree_path=None)
+    branch = resolve_feature_branch(TICKET_ID, client, task)
+    worktree_path_for(client, branch).mkdir(parents=True)
+
+    refusal = "build_fence_snapshot must not launch a subprocess"
+
+    def _refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError(refusal)
+
+    monkeypatch.setattr("subprocess.Popen", _refuse)
+
+    snapshot = build_fence_snapshot(task, client)
+
+    assert snapshot.derived_checkout is not None
+
+
+def test_clean_mode_derived_worktree_on_its_branch_passes(
+    repo: ApprovalRepo, tmp_path: Path
+) -> None:
+    path = write_ledger(tmp_path, confirmed_ledger(sha=head(repo.worktree)))
+
+    verdict = evaluate_repair_fence(
+        _snapshot(
+            tier="small",
+            clean_mode=True,
+            ledger_path=path,
+            derived_checkout=(repo.worktree, "feature"),
+        ),
+        repo=repo.worktree,
+        new_sha=head(repo.worktree),
+        origin_tip=head(repo.worktree),
+    )
+
+    assert verdict.passed is True
+    assert verdict.tip_reason is None
+
+
+def _checkout_other_branch(worktree: Path) -> None:
+    git_in(worktree, "checkout", "-b", "other")
+
+
+def _detach_head(worktree: Path) -> None:
+    git_in(worktree, "checkout", "--detach")
+
+
+@pytest.mark.parametrize(
+    ("prepare", "derived_name"),
+    [
+        pytest.param(_checkout_other_branch, "repo", id="other-branch"),
+        pytest.param(_detach_head, "repo", id="detached-head"),
+        pytest.param(lambda _wt: None, "plain-dir", id="not-a-repository"),
+    ],
+)
+def test_clean_mode_derived_worktree_off_its_branch_is_refused(
+    repo: ApprovalRepo,
+    tmp_path: Path,
+    prepare: Callable[[Path], None],
+    derived_name: str,
+) -> None:
+    prepare(repo.worktree)
+    derived = repo.worktree if derived_name == "repo" else tmp_path / "plain-dir"
+    derived.mkdir(exist_ok=True)
+    path = write_ledger(tmp_path, confirmed_ledger(sha=repo.approved))
+
+    verdict = evaluate_repair_fence(
+        _snapshot(
+            tier="small",
+            clean_mode=True,
+            ledger_path=path,
+            derived_checkout=(derived, "feature"),
+        ),
+        repo=repo.worktree,
+        new_sha=repo.approved,
+        origin_tip=repo.approved,
+    )
+
+    assert verdict.passed is False
+    assert verdict.tip_reason == "no_clean_round"
+    assert "is not checked out on 'feature'" in verdict.detail

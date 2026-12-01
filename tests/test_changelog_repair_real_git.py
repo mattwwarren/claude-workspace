@@ -9,6 +9,7 @@ main renamed ``[Unreleased]`` to ``1.1.0`` after the branch forked, and
 from __future__ import annotations
 
 import importlib.util
+import json
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,18 @@ from typing import Any
 import pytest
 
 from cw._git import run_git
-from cw.models import OrchestratorEventType
+from cw.dev_queue import dev_queue_lock, load_dev_queue, save_dev_queue
+from cw.dispatch import apply_staged_decision
+from cw.dispatch.claim.claimed_row import _stamp_spawn_success
+from cw.models import (
+    ClientConfig,
+    DevQueueStore,
+    OrchestratorEventType,
+    QueueItemStatus,
+    Stage,
+    TicketTask,
+    resolve_feature_branch,
+)
 from cw.models.client import ReviewConfig
 from cw.reconcile.review_recipes import _shared, changelog_repair, repair_engine
 from cw.reconcile.review_recipes import repair_git as git_mod
@@ -27,6 +39,7 @@ from cw.reconcile.review_recipes.repair_engine import dispatch_repair
 from cw.reconcile.review_recipes.repair_git import _conflict_set
 from cw.repair_disposition import RepairDisposition as D
 from cw.review_convergence import LEDGER_RELATIVE_PATH, evaluate_tip, load_ledger
+from cw.worktree import worktree_path_for
 from tests import _git_sandbox
 from tests._changelog_cut_helpers import (
     BRANCH,
@@ -41,6 +54,7 @@ from tests._changelog_cut_helpers import (
 from tests._changelog_repair_helpers import (
     DEFAULT_REF,
     NEW_SHA,
+    PR_URL,
     FakeArmScript,
     FakeGhHead,
     LogEntry,
@@ -57,6 +71,7 @@ from tests._changelog_repair_helpers import (
 )
 from tests._review_convergence_helpers import confirmed_ledger, write_ledger
 from tests._shared.git_repos import git_in, push_commit_to_origin
+from tests.test_reconcile_gate_recipes import _make_task
 
 pytestmark = pytest.mark.release_cut
 
@@ -167,6 +182,108 @@ def test_real_repair_rebuilds_pushes_and_arms_small_tier(
 def _clean_task(scenario: ReleaseMovedRepo, worktree: Path, sha: str) -> Any:
     write_ledger(worktree, confirmed_ledger(sha=sha, ticket_id=TICKET))
     return repair_task(worktree_path=worktree)
+
+
+def _row_as_completion_leaves_it(client: ClientConfig, worktree: Path) -> TicketTask:
+    """A row taken through the real spawn stamp and ``shipped`` completion.
+
+    ``worktree_path`` is never set by hand: what the row holds afterwards is
+    what production leaves on it. ``pr_state`` is added last because hydration
+    writes it later, not completion.
+    """
+    task = _make_task(
+        ticket_id=TICKET,
+        status=QueueItemStatus.RUNNING,
+        stage=Stage.FINALIZE,
+        session_id=None,
+        computed_scope_tier="small",
+    )
+    save_dev_queue(DevQueueStore(tasks=[task]))
+    _stamp_spawn_success(
+        task, client_name=client.name, session_id="sess-1", worktree_path=worktree
+    )
+    with dev_queue_lock():
+        store = load_dev_queue()
+        (row,) = store.tasks
+        apply_staged_decision(
+            row,
+            "shipped",
+            {"status": "shipped", "pr": {"url": PR_URL}},
+            {client.name: client},
+        )
+        save_dev_queue(store)
+    (completed,) = load_dev_queue().tasks
+    completed.pr_state = repair_task().pr_state
+    return completed
+
+
+def _completed_row_with_derived_worktree(
+    scenario: ReleaseMovedRepo, client: ClientConfig, *, detach: bool = False
+) -> tuple[TicketTask, Path]:
+    """A completed row never stamped with a worktree, and its derived tree.
+
+    Dispatch never sets ``TicketTask.worktree_path`` (#4040), so the repair
+    must find the ledger through the branch-derived path.
+    """
+    branch = resolve_feature_branch(TICKET, client)
+    worktree = worktree_path_for(client, branch)
+    git_in(
+        scenario.clone,
+        "worktree",
+        "add",
+        "-b",
+        branch,
+        str(worktree),
+        scenario.branch_sha,
+    )
+    write_ledger(worktree, confirmed_ledger(sha=scenario.branch_sha, ticket_id=TICKET))
+    if detach:
+        git_in(worktree, "checkout", "--detach")
+    task = _row_as_completion_leaves_it(client, worktree)
+    assert task.status is QueueItemStatus.COMPLETED
+    assert task.worktree_path is None
+    return task, worktree
+
+
+def test_real_clean_mode_repair_of_a_completed_row_reads_the_derived_ledger(
+    scenario: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    FakeGhHead([], oid=scenario.branch_sha).install(monkeypatch)
+    arm = FakeArmScript(scenario.clone)
+    client = make_client(scenario.clone, review=ReviewConfig(convergence="clean"))
+    task, worktree = _completed_row_with_derived_worktree(scenario, client)
+
+    assert dispatch_repair(make_repair_job(client, task=task)) == TICKET
+
+    new_tip = origin_tip(scenario)
+    ledger = load_ledger(worktree / LEDGER_RELATIVE_PATH)
+    assert ledger is not None
+    assert ledger.last_clean_sha == new_tip
+    (remap,) = ledger.clean_sha_remaps
+    assert remap.to_sha == new_tip
+    (argv,) = arm.calls()
+    assert argv[-2:] == ["--head-sha", new_tip]
+    assert payloads(OrchestratorEventType.SESSION_NEEDS_ATTENTION) == []
+    assert payloads(OrchestratorEventType.PR_ACTION_FAILED) == []
+
+
+def test_real_clean_mode_repair_refuses_a_derived_worktree_off_its_branch(
+    scenario: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    FakeGhHead([], oid=scenario.branch_sha).install(monkeypatch)
+    arm = FakeArmScript(scenario.clone)
+    client = make_client(scenario.clone, review=ReviewConfig(convergence="clean"))
+    task, worktree = _completed_row_with_derived_worktree(scenario, client, detach=True)
+    ledger_path = worktree / LEDGER_RELATIVE_PATH
+    before = ledger_path.read_bytes()
+
+    assert dispatch_repair(make_repair_job(client, task=task)) == TICKET
+
+    assert arm.calls() == []
+    assert ledger_path.read_bytes() == before
+    (attention,) = payloads(OrchestratorEventType.SESSION_NEEDS_ATTENTION)
+    assert attention["paused_status"] == "changelog_repair_unarmed"
+    assert "is not checked out on" in json.dumps(attention)
 
 
 def test_real_clean_mode_repair_remaps_the_ledger_and_arms(
