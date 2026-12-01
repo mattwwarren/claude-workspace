@@ -85,7 +85,7 @@ class TestLineSegments:
 
     def test_quoted_and_escaped_hash_are_not_comments(self) -> None:
         assert line_segments("echo '# a' \"# b\" \\# c\nx") == [
-            ["echo", "# a", "# b", "# c"],
+            ["echo", "# a", "# b", "#", "c"],
             ["x"],
         ]
 
