@@ -1377,8 +1377,8 @@ def test_build_stage_prompt_unsupported_stage_raises(tmp_path: Path) -> None:
 #: right after ``GIT_STASH_RULE``. Removing that one sentence as well restores
 #: the pre-#3055 digests below.
 _BLOCKING_REVIEW_PROMPT_SHA256 = {
-    None: "815a939825abe7c0944c4f3f9a1c98d64895531102c1ac76ccf02c22eca20526",
-    "abc123": "b673853e9ec57c8b3a713427cea97345769430ef99e0d396b7d4aa762731d0ee",
+    None: "95ec31fdf6c32246ce80df34e8145f50c07594ac45235a4acc1207b6432e3aa8",
+    "abc123": "1ab9b86516a5e6bfad5beb0ca4a92e538e8f2d19214d989180915d172bf37bbe",
 }
 _PRE_3055_REVIEW_PROMPT_SHA256 = {
     None: "d6f3195f494af63e2dac66d20acbdf6a9da9bfbbff401153a577a3f2aea56f7a",
