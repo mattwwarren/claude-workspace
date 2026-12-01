@@ -25,6 +25,7 @@ from cw.stage_verification.finalize_merge_gate import (
     MergeGateResult,
     run_merge_gate,
 )
+from cw.stage_verification.posted_text import TRUNCATION_MARKER, WITHHELD
 from tests._codex_review_helpers import fresh_impl_repo
 from tests._shared.git_repos import git_in
 from tests._tool_fakes import FakeCwCli, FakeGhCli, GhReply, stub_cw_cli
@@ -41,6 +42,7 @@ _REAL_SCRIPT = (
     Path(__file__).resolve().parents[1] / ".claude" / "scripts" / OVERLAP_SCRIPT_NAME
 )
 _MERGE_TREE = "cw.stage_verification.finalize_merge_gate._merge_tree"
+_TOKEN = "sk-" + "a" * 40  # synthetic; redaction shrinks it to a placeholder
 
 
 def _heads(*items: tuple[int, str] | tuple[int, str, str]) -> str:
@@ -270,54 +272,73 @@ class TestFilterFailures:
         assert "exited 2" in clause
         assert "bad input" in clause
 
+    def _clause(self, h: Harness, stderr: str) -> str:
+        self._stub(f"import sys\nsys.stderr.write({stderr!r})\nsys.exit(2)\n")
+        h.mine((9, "dev/other")).diff(9, "src/a.py")
+        (clause,) = h.run().conflicts
+        return clause
+
     def test_a_token_straddling_the_head_cut_never_reaches_the_clause(
         self, h: Harness
     ) -> None:
-        # The 300-character head cut leaves ``ghp_`` plus 25 characters, which
-        # the redactor no longer matches; the value sits inside the line cap.
-        stderr = ("y" * 99 + "\n") * 2 + "y" * 70 + " ghp_" + "q" * 36
-        self._stub(f"import sys\nsys.stderr.write({stderr!r})\nsys.exit(2)\n")
-        h.mine((9, "dev/other")).diff(9, "src/a.py")
-        (clause,) = h.run().conflicts
+        # The third line ends at raw offset 311, so it is dropped whole: no part
+        # of the token that straddles offset 300 is posted.
+        kept = ("y" * 99 + "\n") * 2
+        clause = self._clause(h, kept + "y" * 70 + " ghp_" + "q" * 36)
         assert "qqqq" not in clause
-        assert "<redacted>" in clause
+        assert "ghp_" not in clause
+        assert clause.endswith(kept.strip() + TRUNCATION_MARKER)
 
-    def test_a_secret_line_pulled_into_the_cap_by_redaction_is_withheld(
+    def test_an_unmarked_value_past_the_cut_on_a_long_first_line_is_withheld(
         self, h: Harness
     ) -> None:
-        # Eight short tokens put the secret line past raw offset 300. Redaction
-        # shrinks them before the cap, so the line lands inside the window; the
-        # head gate must withhold it, not only redact the tokens.
-        token = "sk-" + "a" * 40
-        stderr = " ".join([token] * 8) + "\npassword: hunter2hunter2\n"
-        self._stub(f"import sys\nsys.stderr.write({stderr!r})\nsys.exit(2)\n")
-        h.mine((9, "dev/other")).diff(9, "src/a.py")
-        (clause,) = h.run().conflicts
+        # Redaction would shrink the eight tokens enough to pull the value into
+        # the cap. The first line alone passes offset 300, so none of it is used.
+        clause = self._clause(h, " ".join([_TOKEN] * 8) + " hunter2hunter2")
         assert "hunter2" not in clause
-        assert "source text withheld" in clause
+        assert clause.endswith(WITHHELD)
 
     @pytest.mark.parametrize(
-        "secret_lines",
+        "later",
         [
-            'token: str = "hunter2hunter2"',
-            'token = "synth hunter2hunter2"',
-            '{\\"password\\": \\"hunter2hunter2\\"}',
-            "X-Auth-Token: Basic hunter2hunter2",
-            "token:\npassword = hunter2hunter2",
+            "y" * 60 + " hunter2hunter2",
+            "y" * 60 + " password: hunter2hunter2",
+            "y" * 60 + '\ntoken: str = "hunter2hunter2"',
+            "y" * 60 + '\ntoken = "synth hunter2hunter2"',
+            "y" * 60 + '\n{\\"password\\": \\"hunter2hunter2\\"}',
+            "y" * 60 + "\nX-Auth-Token: Basic hunter2hunter2",
+            "y" * 60 + "\ntoken:\npassword = hunter2hunter2",
         ],
     )
-    def test_a_secret_line_past_raw_offset_300_is_withheld_before_redaction(
-        self, h: Harness, secret_lines: str
+    def test_text_past_offset_300_is_never_pulled_in_by_redaction(
+        self, h: Harness, later: str
     ) -> None:
-        # Eight short tokens push the secret past raw offset 300. Redaction
-        # shrinks them, which would drop the marker or pull the line into the
-        # cap, so the raw-line guard must withhold the whole detail first.
-        token = "sk-" + "a" * 40
-        stderr = " ".join([token] * 8) + "\n" + secret_lines + "\n"
-        self._stub(f"import sys\nsys.stderr.write({stderr!r})\nsys.exit(2)\n")
-        h.mine((9, "dev/other")).diff(9, "src/a.py")
-        (clause,) = h.run().conflicts
+        # The first line (263 characters) is kept and shrinks under redaction.
+        # The second ends past offset 300, so it and all after it are dropped.
+        clause = self._clause(h, " ".join([_TOKEN] * 6) + "\n" + later + "\n")
         assert "hunter2" not in clause
+        assert "yyyy" not in clause
+        assert clause.endswith(" ".join(["<redacted>"] * 6) + TRUNCATION_MARKER)
+
+    def test_a_line_ending_at_offset_300_is_kept(self, h: Harness) -> None:
+        kept = "\n".join(["y" * 99, "y" * 99, "w" * 100])
+        clause = self._clause(h, kept + "\nzzzz")
+        assert "zzzz" not in clause
+        assert clause.endswith(kept + TRUNCATION_MARKER)
+
+    def test_input_of_300_characters_is_used_whole_and_unmarked(
+        self, h: Harness
+    ) -> None:
+        whole = "\n".join(["y" * 99, "y" * 99, "w" * 100])
+        clause = self._clause(h, f"\n  {whole}  \n")
+        assert clause.endswith(whole)
+        assert TRUNCATION_MARKER not in clause
+
+    def test_a_capped_line_with_dropped_input_has_one_marker(self, h: Harness) -> None:
+        clause = self._clause(h, "y" * 200 + "\n" + "z" * 200)
+        assert "zzzz" not in clause
+        assert clause.endswith("y" * 120 + TRUNCATION_MARKER)
+        assert clause.count(TRUNCATION_MARKER) == 1
 
     @pytest.mark.parametrize(
         "stdout",

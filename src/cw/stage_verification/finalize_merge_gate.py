@@ -25,17 +25,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from cw._git import git_clean_env, git_output, run_git
-from cw._text import redact
 from cw.codex_fix_loop.guard_script import find_guard_script, script_marker_ok
 from cw.gh import OpenPrHead, fetch_open_pr_heads, fetch_pr_changed_files
 from cw.merge_probe import merge_tree
 from cw.stage_verification.finalize_gates import run_cw_cli
 from cw.stage_verification.finalize_result import AGENT_BLOCK, FinalizeBlock
 from cw.stage_verification.posted_text import (
+    TRUNCATION_MARKER,
     WITHHELD,
-    looks_like_secret,
     redact_and_cap,
-    withhold_secret_lines,
 )
 
 if TYPE_CHECKING:
@@ -55,20 +53,22 @@ _TAIL: Final = 300
 
 
 def _tail(text: str) -> str:
-    # Raw-line guard first: redact() can consume a secret-named marker (or the
-    # escaped quotes hide it), so a secret line is checked before redaction runs,
-    # unescaped as redacted_tail does. Any hit withholds the whole detail.
+    # The detail is built only from text within the first _TAIL raw characters:
+    # redaction shrinks text, so capping after it would pull later text in.
+    # This cut may precede redaction, the one exception to redact-before-cut
+    # (operator constraint 22 item 4 on #3935), because it falls on a line
+    # boundary and so splits no token.
     stripped = text.strip()
-    if any(
-        looks_like_secret(line.replace('\\"', '"')) for line in stripped.splitlines()
-    ):
-        return WITHHELD
-    # Then redact, withhold, cap: a cut first can split a token or a secret
-    # assignment so it no longer matches, and redaction can shrink a secret line
-    # into the window, so the withhold must run before the cap.
-    return redact_and_cap(
-        withhold_secret_lines(redact(stripped)), max_total_chars=_TAIL
-    )
+    selected = stripped
+    if len(stripped) > _TAIL:
+        end = stripped.rfind("\n", 0, _TAIL + 1)
+        if end == -1:
+            return WITHHELD
+        selected = stripped[:end]
+    detail = redact_and_cap(selected, max_total_chars=_TAIL)
+    if selected != stripped and not detail.endswith(TRUNCATION_MARKER):
+        return f"{detail}{TRUNCATION_MARKER}"
+    return detail
 
 
 @dataclass(frozen=True)
