@@ -537,8 +537,8 @@ def _hide_optional_binaries(
 
     It also refuses a long-running ``cw`` command by its ``-m cw`` argv
     (``dev-queue serve``, a channel ``serve``/``proxy``, ``event tail
-    --follow``), recorded as ``cw``: mark a deliberate one
-    ``tool_launch_expected("cw")`` (#3981).
+    --follow``), recorded as ``cw``. ``tool_launch_expected("cw")`` only
+    exempts the teardown check; the launch is still refused (#3981).
 
     Escape hatch: ``@pytest.mark.binary_on_path("codex")`` makes a
     denylisted binary look present to ``shutil.which`` (a deterministic

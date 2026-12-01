@@ -66,9 +66,11 @@ its own: ``dev-queue serve``, a channel ``serve``/``proxy``, ``event tail
 The rule scans the whole argv for a ``-m cw`` pair, not only the program, so
 the ``nohup`` trampoline form (``py -c TRAMPOLINE py -m cw ...``) is caught too.
 A ``cw`` entry point (``argv[0]`` named ``cw``) is refused only outside the
-root, like any other tool. It is refused under the name ``"cw"``, so a test
-that drives a long-running command for real opts in with
-``@pytest.mark.tool_launch_expected("cw")``.
+root, like any other tool. The refusal is recorded under the name ``"cw"``.
+``@pytest.mark.tool_launch_expected("cw")`` (or the bare marker) only exempts
+the teardown failure for a refusal a test provokes on purpose; the launch
+itself is still refused. A test that needs the real command must fake the
+spawn seam, or be ``integration``-marked (this guard does not cover those).
 
 Its limits: it does not follow grandchildren (a bash ``cw`` shim, a ``sh -c``
 payload), ``-mcw``, ``os.fork`` or ``multiprocessing``, and it does not guard
