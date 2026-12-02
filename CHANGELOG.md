@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`cw event record stage.*` no longer stamps another client's `session_id` on a ticket number two clients share (#3986).** The session guard compared only `ticket_id`, so client B's ticket 173 recorded under client A's cw-context took A's `session_id`. It now also compares the payload `client` with the context `client`: a different, missing or empty payload `client` records the event as given, without the context `session_id`, with one stderr warning and exit 0. A context with no `client` derives as before. The auto-dev stage fences, the codex PLAN/IMPL/FINALIZE executors and the fix-dispatch signal now send `client`.
+
 ## [1.117.0] - 2026-12-01
 
 ### Fixed
