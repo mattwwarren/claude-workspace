@@ -152,6 +152,46 @@ def test_a_mismatched_base_refuses_before_any_merge(
     assert err.startswith(f"ERROR: {_MISMATCH_PREFIX}:")
 
 
+def test_an_already_armed_pr_never_runs_the_base_guard(
+    capsys: pytest.CaptureFixture[str],
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``before_arm`` runs only after a read-back finds the PR unarmed (#3329)."""
+    fake = ScriptedGh(
+        base_answer=_done(0, json.dumps({"baseRefName": "epic/9"})), armed=True
+    )
+    _install(monkeypatch, fake)
+    code, result, _ = _arm(capsys, repo, expect="main")
+    assert code == 0
+    assert result.get("status") != "failed"
+    assert _BASE_ARGV not in fake.calls
+    assert "merge" not in fake.verbs()
+
+
+@pytest.mark.parametrize(
+    ("answer", "prefix"),
+    [
+        (_done(0, json.dumps({"baseRefName": "epic/9"})), _MISMATCH_PREFIX),
+        (_done(1, "", "HTTP 502"), _UNREADABLE_PREFIX),
+    ],
+    ids=["mismatch", "unreadable"],
+)
+def test_the_refusal_is_written_to_stderr_with_its_prefix(
+    capsys: pytest.CaptureFixture[str],
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: subprocess.CompletedProcess[str],
+    prefix: str,
+) -> None:
+    fake = ScriptedGh(base_answer=answer)
+    _install(monkeypatch, fake)
+    code, result, err = _arm(capsys, repo, expect="main")
+    _assert_refused(code, result, fake, prefix=prefix)
+    assert err.startswith(f"ERROR: {prefix}:")
+    assert "gh pr merge --auto failed" not in err
+
+
 def test_the_base_is_compared_exactly(
     capsys: pytest.CaptureFixture[str],
     repo: Path,
