@@ -433,7 +433,7 @@ def _reap_wedge_findings(
         _RUNNING_EXCLUDED_CLASSES because that set is
         default-inclusive: left out, a RUNNING row of the same ticket id
         would be reverted to PENDING. It feeds no other selector
-        (``blocked_ticket_ids``, ``terminal_sibling_ticket_ids``,
+        (``keys.blocked``, ``keys.sibling``,
         ``daemon_reap_findings``, the leaked-worker sweep and the routed-result
         close each key off their own class). The collapse filters the row out
         again by ``_is_operator_gated_park``; the sibling cancel selects only

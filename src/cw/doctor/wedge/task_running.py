@@ -43,7 +43,8 @@ def _check_wedge_task_running_no_session(
 
     Skips tasks within SPAWN_GRACE_SECONDS of creation — newly spawned
     tasks have not yet registered their session_id. Skips a row the reconcile
-    backstops exempt (a live fix-loop handoff, #3963): reconcile owns it.
+    backstops exempt (a fix-loop handoff or an in-flight usage-limit act,
+    #3963): reconcile owns it.
     """
     findings: list[WedgeFinding] = []
     _live = {SessionStatus.ACTIVE, SessionStatus.IDLE}

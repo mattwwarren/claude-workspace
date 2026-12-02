@@ -1311,7 +1311,8 @@ common wedge conditions:
   Reconcile itself parks a row whose claiming process is provably gone
   (`unowned_running_row`, described with the other dispositions under
   "Circuit-breaker pause and held slots") and pages one it cannot tie
-  (`unowned_running_unconfirmed`).
+  (`unowned_running_unconfirmed`). It is skipped for a row mid fix-loop handoff
+  (#3963).
 - `wedge/task-running-completed-session` — reverts task to PENDING; skipped for a row mid fix-loop handoff (#3963) or whose completion event is still unconsumed (#3842).
 - `wedge/terminal-sibling-park` — a `BLOCKED_ON_USER` row with
   `disposition=terminal_sibling` (see below) that was never claimed

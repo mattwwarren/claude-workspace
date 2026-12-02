@@ -125,6 +125,18 @@ class TestFixHeldRowIsNotReported:
         row = _running(session_id=None, fix_dispatch_session_id=_FIX)
         assert _check_wedge_task_running_no_session(_state(), _queue(row)) == []
 
+    def test_class2_skips_a_held_row_whose_session_id_is_absent_from_state(
+        self,
+    ) -> None:
+        """session_id set (past spawn grace) but missing from state: still shielded."""
+        row = _running(session_id=_REVIEW, fix_dispatch_session_id=_FIX)
+        assert _check_wedge_task_running_no_session(_state(), _queue(row)) == []
+
+    def test_class2_reports_the_same_row_without_the_held_fields(self) -> None:
+        row = _running(session_id=_REVIEW)
+        findings = _check_wedge_task_running_no_session(_state(), _queue(row))
+        assert [(f.ticket_id, f.session_id) for f in findings] == [(_TICKET, _REVIEW)]
+
     def test_class2_still_reports_an_unheld_row_with_no_session(self) -> None:
         row = _running(session_id=None)
         findings = _check_wedge_task_running_no_session(_state(), _queue(row))
