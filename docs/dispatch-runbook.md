@@ -720,6 +720,12 @@ Fields worth knowing:
 - `session:` shows the bound session's status, latched liveness bucket and
   whether its daemon worker is in the live roster (`in_roster=unknown;
   roster: unreadable` when the roster file cannot be read).
+- `fix_agent:` (only on a RUNNING row mid fix-loop handoff, #3963) names the
+  fix session the row is waiting on, in the same form as `session:` (status,
+  liveness bucket, `in_roster`), or `dispatch pending (no fix session yet)`
+  while the handoff is recorded but no fix session exists; `-` otherwise. The
+  row keeps naming the completed review session in `session:` until the fix
+  session ends.
 - `pr:` is the last hydrated PR state; nothing is fetched live, and
   `hydrated: no` means the PR was never hydrated.
 - `skip_reason:` (PENDING rows only) says why the row is not dispatching and
@@ -761,7 +767,9 @@ null when none, #2321), `blocked_on_repo` (the `owner/repo` of a cross-repo
 `blocked_on_pr`, null for a same-repo one, #3634; `cw dev-queue tasks --json`
 carries the same int `blocked_on_pr` and `blocked_on_repo`), `scope_decision`
 (a `plan_scope_drift` park only: `owner`, `carried_paths`, `new_paths`,
-`next_action`; null otherwise, #3772), `blocker_details`, `advisory_note`,
+`next_action`; null otherwise, #3772), `fix_agent` (null unless the row is mid fix-loop
+handoff: `pending_dispatch`, and `session` with the same shape as `session`;
+#3963), `blocker_details`, `advisory_note`,
 `lane`, `priority`,
 `scope_hint`, `attempts`, `unproductive_attempts`, `attempt_ceiling` (null =
 no ceiling), `session` (null, or `id`/`status`/`liveness_bucket`/
@@ -1304,7 +1312,7 @@ common wedge conditions:
   (`unowned_running_row`, described with the other dispositions under
   "Circuit-breaker pause and held slots") and pages one it cannot tie
   (`unowned_running_unconfirmed`).
-- `wedge/task-running-completed-session` — reverts task to PENDING.
+- `wedge/task-running-completed-session` — reverts task to PENDING; skipped for a row mid fix-loop handoff (#3963) or whose completion event is still unconsumed (#3842).
 - `wedge/terminal-sibling-park` — a `BLOCKED_ON_USER` row with
   `disposition=terminal_sibling` (see below) that was never claimed
   (`attempts == 0`, no `session_id`) — cancels the row. Never a PENDING
@@ -1528,6 +1536,9 @@ parked:
 ```bash
 cw queue peek --client <client>
 ```
+
+A RUNNING row mid fix-loop handoff prints `WAIT`, with the fix session in its
+`session` column and as `fix_agent_session` in `--json` (#3963).
 
 An `AWAITING_OPERATOR` row is waiting on the orchestrator to triage it, not wedged — it carries no
 age/idle score and is never listed under "Suggested stops." A `STOP-OR-PEEK`
