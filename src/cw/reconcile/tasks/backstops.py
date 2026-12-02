@@ -81,6 +81,16 @@ def _pending_completion_session_ids() -> frozenset[str]:
     )
 
 
+def _completion_pending(session: Session, pending_session_ids: frozenset[str]) -> bool:
+    """True while *session*'s completion event is unconsumed and not dispositioned.
+
+    The one predicate both the reconcile backstop (#2994) and the doctor
+    detector (#3842) use: a session in *pending_session_ids* whose
+    ``recovery_disposition`` is unset is still owed its routing.
+    """
+    return session.id in pending_session_ids and session.recovery_disposition is None
+
+
 def _sessions_past_completion_grace(
     sessions: list[Session],
     now: datetime | None = None,
@@ -102,7 +112,7 @@ def _sessions_past_completion_grace(
     return [
         s
         for s in sessions
-        if (s.id not in pending_session_ids or s.recovery_disposition is not None)
+        if not _completion_pending(s, pending_session_ids)
         and (
             s.completed_at is None
             or (now - s.completed_at).total_seconds()

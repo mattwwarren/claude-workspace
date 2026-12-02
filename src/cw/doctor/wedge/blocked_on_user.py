@@ -217,6 +217,7 @@ def _check_wedge_dead_session_blocked_on_user(
                 ticket_id=task.ticket_id,
                 recipe=_dead_session_recipe(task),
                 state_file=str(state_file()),
+                client=task.client,
             )
         )
     return findings
@@ -269,6 +270,7 @@ def _check_wedge_terminal_sibling_park(queue: DevQueueStore) -> list[WedgeFindin
                 " cw doctor --reap to cancel this duplicate row."
             ),
             state_file=str(state_file()),
+            client=task.client,
         )
         for task in queue.tasks
         if _is_terminal_sibling_park(task)
@@ -357,6 +359,7 @@ def _check_wedge_operator_gated_park(
                 task, resolve_session_for_task(task, state), sources
             ),
             state_file=str(state_file()),
+            client=task.client,
         )
         for task in candidates
     ]
@@ -364,22 +367,18 @@ def _check_wedge_operator_gated_park(
 
 def _collapse_blocked_on_user_tasks(
     queue: DevQueueStore,
-    blocked_ticket_ids: set[str],
-    *,
-    client: str | None = None,
+    keys: set[tuple[str, str]],
 ) -> bool:
     """Revert oldest BLOCKED_ON_USER task to PENDING; cancel duplicates.
 
-    For each ticket_id in blocked_ticket_ids, sorts BLOCKED_ON_USER tasks by
-    created_at (ascending), reverts the first (oldest) to PENDING with
-    session_id cleared, and cancels the rest. Skips the whole ticket
-    (no mutation) when the oldest task already has ``pr_url`` set — see
-    the inline comment at the guard for why.
+    For each ``(client, ticket_id)`` in *keys*, sorts that client's
+    BLOCKED_ON_USER tasks for the ticket by created_at (ascending), reverts the
+    first (oldest) to PENDING with session_id cleared, and cancels the rest.
+    Skips the whole group (no mutation) when the oldest task already has
+    ``pr_url`` set — see the inline comment at the guard for why.
 
-    *client* limits the match to that client's rows (the scoped
-    ``cw doctor --reap --ticket`` path, #2716). ``None`` keeps ticket-id-only
-    matching across clients, which is today's unscoped behavior until #2928
-    makes the unscoped reap client-precise and removes the default.
+    Matching is client-precise (#2928): a ticket number repeats across clients,
+    so another client's row that shares the ticket id is never a duplicate here.
 
     Human-gated parks are never touched (#1653): rows whose disposition is in
     _HUMAN_GATED_PARK_DISPOSITIONS are filtered out before any mutation, as
@@ -401,11 +400,11 @@ def _collapse_blocked_on_user_tasks(
     Returns True when any mutation was applied.
     """
     changed = False
-    for ticket_id in blocked_ticket_ids:
+    for client, ticket_id in sorted(keys):
         all_blocked = [
             t
             for t in queue.tasks
-            if (client is None or t.client == client)
+            if t.client == client
             and t.ticket_id == ticket_id
             and t.status == QueueItemStatus.BLOCKED_ON_USER
         ]
@@ -454,7 +453,7 @@ def _collapse_blocked_on_user_tasks(
 
 
 def _cancel_terminal_sibling_parks(
-    queue: DevQueueStore, ticket_ids: set[str], *, client: str | None = None
+    queue: DevQueueStore, keys: set[tuple[str, str]]
 ) -> bool:
     """CANCEL every BLOCKED_ON_USER terminal_sibling park for *ticket_ids* (#2100).
 
@@ -469,17 +468,12 @@ def _cancel_terminal_sibling_parks(
     the class-7 detector uses — so this can never touch a ticket's real,
     non-duplicate row, even when *ticket_ids* also names one.
 
-    *client* limits the match to that client's rows (the scoped
-    ``cw doctor --reap --ticket`` path, #2716). ``None`` keeps ticket-id-only
-    matching across clients until #2928 removes the default.
+    *keys* are ``(client, ticket_id)`` pairs (#2928): matching is client-precise,
+    so another client's sibling park that shares a ticket number is left alone.
     """
     changed = False
     for task in queue.tasks:
-        if (
-            task.ticket_id in ticket_ids
-            and (client is None or task.client == client)
-            and _is_terminal_sibling_park(task)
-        ):
+        if (task.client, task.ticket_id) in keys and _is_terminal_sibling_park(task):
             transition_task_status(task, QueueItemStatus.CANCELLED)
             changed = True
     return changed

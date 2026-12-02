@@ -24,7 +24,12 @@ from cw.doctor._shared import WedgeFinding
 from cw.exceptions import CwError
 from cw.gh import pr_exists_for_branch
 from cw.models import QueueItemStatus, SessionStatus, resolve_feature_branch
+from cw.queue_rows import _is_backstop_exempt
 from cw.reconcile import SPAWN_GRACE_SECONDS
+from cw.reconcile.tasks.backstops import (
+    _completion_pending,
+    _pending_completion_session_ids,
+)
 
 if TYPE_CHECKING:
     from cw.models import ClientConfig, CwState, DevQueueStore, Session, TicketTask
@@ -37,14 +42,15 @@ def _check_wedge_task_running_no_session(
     """Detect RUNNING queue tasks with no associated live session.
 
     Skips tasks within SPAWN_GRACE_SECONDS of creation — newly spawned
-    tasks have not yet registered their session_id.
+    tasks have not yet registered their session_id. Skips a row the reconcile
+    backstops exempt (a live fix-loop handoff, #3963): reconcile owns it.
     """
     findings: list[WedgeFinding] = []
     _live = {SessionStatus.ACTIVE, SessionStatus.IDLE}
     live_session_ids = {s.id for s in state.sessions if s.status in _live}
     now = datetime.now(UTC)
     for task in queue.tasks:
-        if task.status != QueueItemStatus.RUNNING:
+        if task.status != QueueItemStatus.RUNNING or _is_backstop_exempt(task):
             continue
         if task.session_id is None:
             created = task.created_at
@@ -62,6 +68,7 @@ def _check_wedge_task_running_no_session(
                         "Run: cw doctor --reap to revert task to PENDING."
                     ),
                     state_file=str(state_file()),
+                    client=task.client,
                 )
             )
         elif task.session_id not in live_session_ids:
@@ -84,6 +91,7 @@ def _check_wedge_task_running_no_session(
                             "Run: cw doctor --reap to revert task to PENDING."
                         ),
                         state_file=str(state_file()),
+                        client=task.client,
                     )
                 )
     return findings
@@ -93,14 +101,30 @@ def _check_wedge_task_running_completed_session(
     state: CwState,
     queue: DevQueueStore,
 ) -> list[WedgeFinding]:
-    """Detect RUNNING queue tasks whose session is already COMPLETED."""
+    """Detect RUNNING queue tasks whose session is already COMPLETED.
+
+    Skips a row the reconcile backstops exempt (a live fix-loop handoff, #3963),
+    and a row whose completed session's completion event the dispatch cursor
+    has not consumed yet (#3842): the consumer still routes that result, so a
+    revert here would drop it. The pending ids are read lazily, only once a
+    RUNNING row points at a COMPLETED session.
+    """
     findings: list[WedgeFinding] = []
     session_by_id = {s.id: s for s in state.sessions}
+    pending_ids: frozenset[str] | None = None
     for task in queue.tasks:
-        if task.status != QueueItemStatus.RUNNING or task.session_id is None:
+        if (
+            task.status != QueueItemStatus.RUNNING
+            or task.session_id is None
+            or _is_backstop_exempt(task)
+        ):
             continue
         session = session_by_id.get(task.session_id)
         if session is None or session.status != SessionStatus.COMPLETED:
+            continue
+        if pending_ids is None:
+            pending_ids = _pending_completion_session_ids()
+        if _completion_pending(session, pending_ids):
             continue
         findings.append(
             WedgeFinding(
@@ -112,6 +136,7 @@ def _check_wedge_task_running_completed_session(
                     "Run: cw doctor --reap to revert task to PENDING."
                 ),
                 state_file=str(state_file()),
+                client=task.client,
             )
         )
     return findings
@@ -212,6 +237,7 @@ def _check_wedge_repo_ahead(
                 ticket_id=task.ticket_id,
                 recipe=recipe,
                 state_file=str(state_file()),
+                client=task.client,
             )
         )
     return findings

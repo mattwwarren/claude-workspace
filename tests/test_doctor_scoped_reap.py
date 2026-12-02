@@ -17,6 +17,7 @@ client-precise.
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -152,6 +153,7 @@ def _finding(
     ticket_id: str | None = ACME_TICKET,
     session_id: str | None = None,
     daemon_short_id: str | None = None,
+    client: str | None = ACME,
 ) -> WedgeFinding:
     return WedgeFinding(
         wedge_class=wedge_class,
@@ -160,6 +162,7 @@ def _finding(
         recipe="recipe",
         state_file="state",
         daemon_short_id=daemon_short_id,
+        client=client,
     )
 
 
@@ -270,10 +273,10 @@ class TestHelperClientKeyword:
     def _sibling_queue() -> DevQueueStore:
         return DevQueueStore(tasks=[_sibling(ACME, 0), _sibling(OTHER, 1)])
 
-    def test_collapse_with_client_leaves_other_client_untouched(self) -> None:
+    def test_collapse_keyed_on_client_leaves_other_client_untouched(self) -> None:
         queue = self._blocked_queue()
 
-        assert _collapse_blocked_on_user_tasks(queue, {ACME_TICKET}, client=ACME)
+        assert _collapse_blocked_on_user_tasks(queue, {(ACME, ACME_TICKET)})
 
         assert _statuses(queue.tasks) == [
             (OTHER, QueueItemStatus.BLOCKED_ON_USER),
@@ -281,56 +284,54 @@ class TestHelperClientKeyword:
             (ACME, QueueItemStatus.CANCELLED),
         ]
 
-    def test_cancel_with_client_leaves_other_client_untouched(self) -> None:
+    def test_cancel_keyed_on_client_leaves_other_client_untouched(self) -> None:
         queue = self._sibling_queue()
 
-        assert _cancel_terminal_sibling_parks(queue, {ACME_TICKET}, client=ACME)
+        assert _cancel_terminal_sibling_parks(queue, {(ACME, ACME_TICKET)})
 
         assert _statuses(queue.tasks) == [
             (ACME, QueueItemStatus.CANCELLED),
             (OTHER, QueueItemStatus.BLOCKED_ON_USER),
         ]
 
-    def test_default_client_keeps_ticket_id_only_matching(self) -> None:
-        """Characterizes CURRENT behavior: ticket-id-only across clients (#2928)."""
+    def test_other_client_key_touches_only_that_client(self) -> None:
+        """The OTHER key collapses OTHER's row only (#2928)."""
         blocked = self._blocked_queue()
-        siblings = self._sibling_queue()
 
-        _collapse_blocked_on_user_tasks(blocked, {ACME_TICKET})
-        _cancel_terminal_sibling_parks(siblings, {ACME_TICKET})
+        assert _collapse_blocked_on_user_tasks(blocked, {(OTHER, ACME_TICKET)})
 
         assert _statuses(blocked.tasks) == [
             (OTHER, QueueItemStatus.PENDING),
-            (ACME, QueueItemStatus.CANCELLED),
-            (ACME, QueueItemStatus.CANCELLED),
-        ]
-        assert _statuses(siblings.tasks) == [
-            (ACME, QueueItemStatus.CANCELLED),
-            (OTHER, QueueItemStatus.CANCELLED),
+            (ACME, QueueItemStatus.BLOCKED_ON_USER),
+            (ACME, QueueItemStatus.BLOCKED_ON_USER),
         ]
 
+    def test_unknown_key_mutates_nothing(self) -> None:
+        blocked = self._blocked_queue()
 
-class TestUnscopedCharacterization:
-    """Characterizes CURRENT behavior: ticket-id-only grouping across clients.
+        assert (
+            _collapse_blocked_on_user_tasks(blocked, {("nobody", ACME_TICKET)}) is False
+        )
 
-    Client-precise unscoped reap is #2928; update these tests there.
-    """
+        assert all(t.status == QueueItemStatus.BLOCKED_ON_USER for t in blocked.tasks)
 
-    @pytest.mark.parametrize("older", [ACME, OTHER])
-    def test_class5_collapse_groups_both_clients(
-        self, tmp_config_dir: Path, older: str
-    ) -> None:
-        newer = OTHER if older == ACME else ACME
-        seed_queue([_blocked(newer, 5), _blocked(older, 0)])
+
+class TestUnscopedClientPrecise:
+    """Unscoped reap is client-precise (#2928): ticket numbers repeat per client."""
+
+    def test_acme_finding_collapses_only_acme_rows(self, tmp_config_dir: Path) -> None:
+        # OTHER's row is the oldest; it must not be cancelled as a duplicate.
+        seed_queue([_blocked(OTHER, 0), _blocked(ACME, 1), _blocked(ACME, 2)])
 
         _reap_wedge_findings([_finding(_WEDGE_BLOCKED_DEAD_SESSION)])
 
-        by_client = {t.client: t for t in load_dev_queue().tasks}
-        assert by_client[older].status == QueueItemStatus.PENDING
-        assert by_client[older].session_id is None
-        assert by_client[newer].status == QueueItemStatus.CANCELLED
+        assert _disk_statuses() == [
+            (OTHER, QueueItemStatus.BLOCKED_ON_USER),
+            (ACME, QueueItemStatus.PENDING),
+            (ACME, QueueItemStatus.CANCELLED),
+        ]
 
-    def test_unscoped_running_rows_revert_for_both_clients(
+    def test_acme_running_finding_reverts_only_acme_row(
         self, tmp_config_dir: Path
     ) -> None:
         seed_queue([_running(ACME, "s-a"), _running(OTHER, "s-o")])
@@ -339,7 +340,18 @@ class TestUnscopedCharacterization:
 
         assert _disk_statuses() == [
             (ACME, QueueItemStatus.PENDING),
-            (OTHER, QueueItemStatus.PENDING),
+            (OTHER, QueueItemStatus.RUNNING),
+        ]
+
+    def test_client_less_finding_mutates_no_row(self, tmp_config_dir: Path) -> None:
+        """Fail closed: a finding with no client names no keyed row (#2928)."""
+        seed_queue([_running(ACME, "s-a"), _running(OTHER, "s-o")])
+
+        _reap_wedge_findings([_finding(_TASK_RUNNING_NO_SESSION, client=None)])
+
+        assert _disk_statuses() == [
+            (ACME, QueueItemStatus.RUNNING),
+            (OTHER, QueueItemStatus.RUNNING),
         ]
 
 
@@ -775,27 +787,9 @@ class TestNoteSkippedSessions:
 
 
 class TestScopeThreading:
-    """``scope`` reaches the selector as ``collapse_client`` (R5)."""
+    """One selector call shape for every caller; scope reaches only timeout text."""
 
-    def test_scoped_daemon_reap_passes_collapse_client(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        selector = _record_selector(monkeypatch)
-
-        _reap_daemon_sessions([(_ACME_SID, _WEDGE_ACTIVE_NO_DAEMON_ENTRY)], scope=SCOPE)
-
-        assert selector == [
-            (
-                _ACME_SID,
-                {
-                    "proposed_action": _WEDGE_ACTIVE_NO_DAEMON_ENTRY,
-                    "bounded": True,
-                    "collapse_client": ACME,
-                },
-            )
-        ]
-
-    def test_unscoped_daemon_reap_kwargs_are_unchanged(
+    def test_daemon_reap_makes_one_selector_call_shape(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         selector = _record_selector(monkeypatch)
@@ -809,21 +803,25 @@ class TestScopeThreading:
             )
         ]
 
-    def test_sessions_and_sweep_forwards_the_scope(
+    def test_sessions_and_sweep_names_the_scoped_command_on_timeout(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        seen: list[object] = []
-
         def _fake(
-            findings: list[tuple[str, str]], *, scope: ReapScope | None = None
-        ) -> tuple[list[str], list[str], list[str], None]:
-            seen.append(scope)
-            return [], [], [], None
+            findings: list[tuple[str, str]],
+        ) -> tuple[list[str], list[str], list[str], SessionsLockTimeoutError]:
+            return (
+                [],
+                [],
+                [_ACME_SID],
+                SessionsLockTimeoutError(
+                    "held", lock_path=Path("sessions.lock"), waited_s=60.0
+                ),
+            )
 
         monkeypatch.setattr("cw.doctor.wedge.reap._reap_daemon_sessions", _fake)
 
         result = _reap_sessions_and_sweep(
-            [],
+            [(_ACME_SID, _WEDGE_ACTIVE_NO_DAEMON_ENTRY)],
             [],
             run_routed=False,
             has_leaked=False,
@@ -831,12 +829,12 @@ class TestScopeThreading:
             scope=SCOPE,
         )
 
-        assert result is None
-        assert seen == [SCOPE]
+        assert result is not None
+        assert SCOPE.reap_command() in result.detail
 
 
 class TestSelectorCollapseClient:
-    """``_reap_session_by_selector(collapse_client=)`` (R5)."""
+    """``_reap_session_by_selector`` collapses within the session's client (#2928)."""
 
     @staticmethod
     def _seed() -> None:
@@ -845,29 +843,12 @@ class TestSelectorCollapseClient:
             [_session(ACME, _ACME_SID)],
         )
 
-    def test_collapse_client_leaves_other_client_untouched(
+    def test_collapse_stays_inside_the_sessions_client(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        stub_daemon_roster(tmp_path, monkeypatch)
-        self._seed()
-
-        assert _reap_session_by_selector(_ACME_SID, collapse_client=ACME)
-
-        assert _disk_statuses() == [
-            (ACME, QueueItemStatus.PENDING),
-            (OTHER, QueueItemStatus.BLOCKED_ON_USER),
-        ]
-
-    def test_omitted_keyword_collapses_both_clients(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Characterizes CURRENT behavior: ticket-id-only collapse (#2928)."""
         stub_daemon_roster(tmp_path, monkeypatch)
         self._seed()
 
@@ -875,8 +856,14 @@ class TestSelectorCollapseClient:
 
         assert _disk_statuses() == [
             (ACME, QueueItemStatus.PENDING),
-            (OTHER, QueueItemStatus.CANCELLED),
+            (OTHER, QueueItemStatus.BLOCKED_ON_USER),
         ]
+
+    def test_collapse_client_keyword_is_gone(self) -> None:
+        assert (
+            "collapse_client"
+            not in inspect.signature(_reap_session_by_selector).parameters
+        )
 
 
 def _seed_two_client_wedges() -> None:
@@ -1159,7 +1146,6 @@ class TestScopedClass8:
                 {
                     "proposed_action": _WEDGE_ACTIVE_DAEMON_STALE_NO_SENTINEL,
                     "bounded": True,
-                    "collapse_client": ACME,
                 },
             )
         ]

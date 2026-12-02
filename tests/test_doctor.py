@@ -2602,6 +2602,7 @@ class TestWedgeReapRecipes:
             ticket_id="TST-C2",
             recipe="fix",
             state_file=str(_sf()),
+            client="client-a",
         )
 
         assert _reap_wedge_findings([finding]) is None
@@ -2626,6 +2627,7 @@ class TestWedgeReapRecipes:
                 ticket_id="TST-C2",
                 recipe="fix",
                 state_file="",
+                client="client-a",
             ),
             *(
                 WedgeFinding(
@@ -2931,6 +2933,7 @@ class TestWedgeReapRecipes:
             ticket_id="TST-C3",
             recipe="fix",
             state_file=str(_sf()),
+            client="client-a",
         )
 
         _reap_wedge_findings([finding])
@@ -6024,7 +6027,7 @@ class TestWedgeDeadSessionBlockedOnUser:
         )
         queue = DevQueueStore(tasks=[gated_oldest, plain_younger])
 
-        changed = _collapse_blocked_on_user_tasks(queue, {"TST-2730-C"})
+        changed = _collapse_blocked_on_user_tasks(queue, {("client-a", "TST-2730-C")})
 
         assert changed is True
         assert gated_oldest.status == QueueItemStatus.BLOCKED_ON_USER
@@ -6040,7 +6043,10 @@ class TestWedgeDeadSessionBlockedOnUser:
         )
         queue = DevQueueStore(tasks=[task])
 
-        assert _collapse_blocked_on_user_tasks(queue, {"TST-2730-D"}) is False
+        assert (
+            _collapse_blocked_on_user_tasks(queue, {("client-a", "TST-2730-D")})
+            is False
+        )
         assert task.status == QueueItemStatus.BLOCKED_ON_USER
 
     def test_collapse_leaves_human_gated_sibling_untouched(
@@ -6458,7 +6464,7 @@ class TestWedgeDeadSessionBlockedOnUser:
         save_dev_queue(DevQueueStore(tasks=[sibling_oldest, dead_younger]))
 
         store = load_dev_queue()
-        changed = _collapse_blocked_on_user_tasks(store, {"TST-2100-B"})
+        changed = _collapse_blocked_on_user_tasks(store, {("client-a", "TST-2100-B")})
         assert changed is True
         save_dev_queue(store)
 
@@ -10345,6 +10351,7 @@ class TestPendingWorktreeOccupiedWedge:
                 ticket_id="TST-Y",
                 recipe="inspect",
                 state_file=str(_sf()),
+                client="client-a",
             ),
             WedgeFinding(
                 wedge_class="wedge/task-running-no-session",
@@ -10352,6 +10359,7 @@ class TestPendingWorktreeOccupiedWedge:
                 ticket_id="TST-X",
                 recipe="fix",
                 state_file=str(_sf()),
+                client="client-a",
             ),
         ]
 
@@ -10405,6 +10413,7 @@ class TestPendingWorktreeOccupiedWedge:
                 ticket_id="TST-X",
                 recipe="fix",
                 state_file=str(_sf()),
+                client="client-b",
             ),
         ]
 
