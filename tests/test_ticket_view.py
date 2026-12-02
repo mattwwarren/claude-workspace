@@ -77,7 +77,7 @@ from tests._ticket_view_helpers import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from cw.models import TicketTask
+    from cw.models import Session, TicketTask
 
 
 _C = ACME
@@ -1337,20 +1337,16 @@ class TestFixAgent:
     """#3963: `show` names the fix agent a held RUNNING row is waiting on."""
 
     @staticmethod
-    def _fix_session(session_id: str = "fix-1", *, in_state: bool = True) -> object:
+    def _fix_session() -> Session:
         from cw.models import SessionStatus
         from tests._shared.session_seeding import _make_daemon_session
 
-        return (
-            _make_daemon_session(
-                id=session_id,
-                name=f"{_C}/fix/{_T}",
-                client=_C,
-                status=SessionStatus.ACTIVE,
-                surface_ref=_SURFACE,
-            )
-            if in_state
-            else None
+        return _make_daemon_session(
+            id="fix-1",
+            name=f"{_C}/fix/{_T}",
+            client=_C,
+            status=SessionStatus.ACTIVE,
+            surface_ref=_SURFACE,
         )
 
     def test_held_row_names_the_fix_session(
@@ -1419,6 +1415,21 @@ class TestFixAgent:
         assert view.fix_agent.session is not None
         assert view.fix_agent.session.id == "fix-gone"
         assert view.fix_agent.session.status is None
+
+    def test_held_row_still_renders_its_stored_advisory_note(self) -> None:
+        """Read-time rendering is unchanged: the stored note is shown (#3982)."""
+        task = make_task(
+            status=QueueItemStatus.RUNNING,
+            session_id="rev-1",
+            fix_dispatch_session_id="fix-gone",
+            advisory_note="?session_mismatch",
+        )
+        seed_queue([task], [bound_session_for(task, surface_ref=_SURFACE)])
+
+        view = _build()
+
+        assert view.advisory_note == "?session_mismatch"
+        assert _line(_text(view), "reason") == "reason: ?session_mismatch (advisory)"
 
     def test_unheld_row_has_no_fix_agent(self) -> None:
         task = make_task(status=QueueItemStatus.RUNNING, session_id="rev-1")
