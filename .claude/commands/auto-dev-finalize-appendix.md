@@ -418,6 +418,11 @@ when `prep_pr_finalize.py verify --require-automerge` reported the
 }
 ```
 
+**Base-refusal variant (#3985).** It applies when the arm's JSON `gh_stderr` begins with `pr_base_mismatch:` or `pr_base_unreadable:` (attempts 0): `arm-automerge --expect-base` refused because the PR's base is not the row's base. `blocker.reason` stays `automerge_not_armed` and `blocker.details` still carries the stderr verbatim. It overrides the template's `recovery_hint` and `retry_eligible`; the generic `recovery_hint` above (re-run `arm-automerge`, or merge the PR directly) applies only to the non-base refusals:
+
+- `pr_base_mismatch:` → `retry_eligible: false`; `recovery_hint`: "Orchestrator: the PR's base is not the row's base. Retarget the PR to the row's base, then requeue finalize. Do not run `arm-automerge` without `--expect-base` and do not merge the PR directly".
+- `pr_base_unreadable:` → `retry_eligible: true`; `recovery_hint`: "Orchestrator: the PR's base could not be read. Re-check `gh pr view <pr-number> --json baseRefName`, then requeue finalize. Do not arm or merge the PR by hand".
+
 **Variants** — the template above is written for the retries-exhausted path. Fill `blocker.details` and `blocker.message` per the path that emitted the sentinel; every other field is unchanged:
 
 - (a) Retries exhausted (`arm-automerge` exit 1): the template above as written.
