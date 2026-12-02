@@ -104,6 +104,7 @@ _TEXT_KEYS = [
     "attempt_ceiling",
     "session",
     "attention",
+    "fix_agent",
     "last_result",
     "pr",
     "auto_merge_rearm_pr",
@@ -150,6 +151,7 @@ _DOCUMENTED_FIELDS = {
     "completed_at",
     "next",
     "scope_decision",
+    "fix_agent",
 }
 
 
@@ -1329,3 +1331,100 @@ class TestLanePause:
             "    auto-resume: off (lane_circuit_auto_resume_minutes=0)"
             in _skip_reason_block(view)
         )
+
+
+class TestFixAgent:
+    """#3963: `show` names the fix agent a held RUNNING row is waiting on."""
+
+    @staticmethod
+    def _fix_session(session_id: str = "fix-1", *, in_state: bool = True) -> object:
+        from cw.models import SessionStatus
+        from tests._shared.session_seeding import _make_daemon_session
+
+        return (
+            _make_daemon_session(
+                id=session_id,
+                name=f"{_C}/fix/{_T}",
+                client=_C,
+                status=SessionStatus.ACTIVE,
+                surface_ref=_SURFACE,
+            )
+            if in_state
+            else None
+        )
+
+    def test_held_row_names_the_fix_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        patch_roster(monkeypatch, {_SURFACE})
+        review = make_task(
+            status=QueueItemStatus.RUNNING,
+            session_id="rev-1",
+            fix_dispatch_session_id="fix-1",
+        )
+        review_session = bound_session_for(review, surface_ref=_SURFACE)
+        seed_queue([review], [review_session, self._fix_session()])
+
+        view = _build()
+
+        assert view.fix_agent is not None
+        assert view.fix_agent.pending_dispatch is False
+        assert view.fix_agent.session is not None
+        assert view.fix_agent.session.id == "fix-1"
+        assert view.fix_agent.session.status == "active"
+        assert view.fix_agent.session.in_roster is True
+        fix_lines = [
+            ln for ln in _text(view).splitlines() if ln.startswith("fix_agent:")
+        ]
+        assert len(fix_lines) == 1
+        assert "fix-1" in fix_lines[0]
+
+    def test_pending_dispatch_has_no_session(self) -> None:
+        from cw.models.tasks.records import PendingFixDispatch
+
+        pending = PendingFixDispatch(
+            prompt="p",
+            label="review",
+            cycle=1,
+            requested_by_session_id="rev-1",
+            requested_at=_NOW,
+        )
+        task = make_task(
+            status=QueueItemStatus.RUNNING,
+            session_id="rev-1",
+            pending_fix_dispatch=pending,
+        )
+        seed_queue([task], [bound_session_for(task, surface_ref=_SURFACE)])
+
+        view = _build()
+
+        assert view.fix_agent is not None
+        assert view.fix_agent.pending_dispatch is True
+        assert view.fix_agent.session is None
+        assert _line(_text(view), "fix_agent") == (
+            "fix_agent: dispatch pending (no fix session yet)"
+        )
+
+    def test_fix_session_missing_from_state_is_named_not_found(self) -> None:
+        task = make_task(
+            status=QueueItemStatus.RUNNING,
+            session_id="rev-1",
+            fix_dispatch_session_id="fix-gone",
+        )
+        seed_queue([task], [bound_session_for(task, surface_ref=_SURFACE)])
+
+        view = _build()
+
+        assert view.fix_agent is not None
+        assert view.fix_agent.session is not None
+        assert view.fix_agent.session.id == "fix-gone"
+        assert view.fix_agent.session.status is None
+
+    def test_unheld_row_has_no_fix_agent(self) -> None:
+        task = make_task(status=QueueItemStatus.RUNNING, session_id="rev-1")
+        seed_queue([task], [bound_session_for(task, surface_ref=_SURFACE)])
+
+        view = _build()
+
+        assert view.fix_agent is None
+        assert _line(_text(view), "fix_agent") == "fix_agent: -"

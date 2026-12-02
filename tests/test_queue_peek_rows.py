@@ -1723,3 +1723,67 @@ class TestStopContinuationPeekFields:
             status=QueueItemStatus.BLOCKED_ON_USER, stop_continuations=1
         )
         assert queue_peek.format_row(task, {}, NOW)["stop_continuations"] == 1
+
+
+class TestFixAgentRows:
+    """#3963: a RUNNING row mid fix-loop handoff is WAIT, naming the fix agent."""
+
+    _REVIEW = "review12345678abc"
+    _FIX = "fix-1234567890abc"
+
+    def _held(self, **overrides: object) -> TicketTask:
+        kwargs: dict[str, object] = {
+            "ticket_id": "3963",
+            "client": "c",
+            "status": QueueItemStatus.RUNNING,
+            "session_id": self._REVIEW,
+            "attempts": 1,
+        }
+        kwargs.update(overrides)
+        return TicketTask.model_validate(kwargs)
+
+    def test_running_fix_agent_is_a_wait_row_naming_the_fix_session(self) -> None:
+        row = queue_peek.format_row(
+            self._held(fix_dispatch_session_id=self._FIX), {}, NOW
+        )
+        assert row["recommend"] == "WAIT"
+        assert row["session"] == "fix-12345678"
+        assert row["fix_agent_session"] == self._FIX
+        assert row["fix_dispatch_pending"] is False
+        assert row["age_min"] is None
+        assert "fix agent running" in row["reason"]
+        assert self._FIX in row["reason"]
+
+    def test_pending_dispatch_has_no_session_yet(self) -> None:
+        from cw.models.tasks.records import PendingFixDispatch
+
+        pending = PendingFixDispatch(
+            prompt="p",
+            label="review",
+            cycle=1,
+            requested_by_session_id=self._REVIEW,
+            requested_at=NOW,
+        )
+        row = queue_peek.format_row(self._held(pending_fix_dispatch=pending), {}, NOW)
+        assert row["recommend"] == "WAIT"
+        assert row["session"] == "-"
+        assert row["fix_agent_session"] is None
+        assert row["fix_dispatch_pending"] is True
+        assert "dispatch pending" in row["reason"]
+
+    def test_unheld_running_row_carries_no_fix_agent_keys(self) -> None:
+        row = queue_peek.format_row(self._held(), {}, NOW)
+        assert "fix_agent_session" not in row
+        assert "fix_dispatch_pending" not in row
+
+    def test_build_peek_rows_skips_the_transcript_lookup(self) -> None:
+        with (
+            patch(
+                "cw.queue_peek.rows.load_attention_tasks",
+                return_value=[self._held(fix_dispatch_session_id=self._FIX)],
+            ),
+            patch("cw.queue_peek.rows.find_transcript_for_ticket") as mock_find,
+        ):
+            rows = queue_peek.build_peek_rows(None, NOW)
+        assert mock_find.call_count == 0
+        assert rows[0]["recommend"] == "WAIT"
