@@ -319,15 +319,80 @@ class TestHelperClientKeyword:
 class TestUnscopedClientPrecise:
     """Unscoped reap is client-precise (#2928): ticket numbers repeat per client."""
 
-    def test_acme_finding_collapses_only_acme_rows(self, tmp_config_dir: Path) -> None:
-        # OTHER's row is the oldest; it must not be cancelled as a duplicate.
-        seed_queue([_blocked(OTHER, 0), _blocked(ACME, 1), _blocked(ACME, 2)])
+    @pytest.mark.parametrize(
+        ("other_first", "expected"),
+        [
+            pytest.param(
+                True,
+                [
+                    (OTHER, QueueItemStatus.BLOCKED_ON_USER),
+                    (ACME, QueueItemStatus.PENDING),
+                    (ACME, QueueItemStatus.CANCELLED),
+                ],
+                id="other-older",
+            ),
+            pytest.param(
+                False,
+                [
+                    (ACME, QueueItemStatus.PENDING),
+                    (ACME, QueueItemStatus.CANCELLED),
+                    (OTHER, QueueItemStatus.BLOCKED_ON_USER),
+                ],
+                id="other-newer",
+            ),
+        ],
+    )
+    def test_acme_finding_collapses_only_acme_rows(
+        self,
+        tmp_config_dir: Path,
+        other_first: bool,
+        expected: list[tuple[str, QueueItemStatus]],
+    ) -> None:
+        # Whichever client's row is oldest, OTHER's row is never cancelled as a
+        # duplicate of ACME's, and ACME's duplicate pair still collapses.
+        acme_rows = [_blocked(ACME, 1), _blocked(ACME, 2)]
+        other_row = _blocked(OTHER, 0 if other_first else 3)
+        seed_queue([other_row, *acme_rows] if other_first else [*acme_rows, other_row])
 
         _reap_wedge_findings([_finding(_WEDGE_BLOCKED_DEAD_SESSION)])
 
+        assert _disk_statuses() == expected
+
+    def test_findings_for_both_clients_collapse_each_group_independently(
+        self, tmp_config_dir: Path
+    ) -> None:
+        seed_queue(
+            [
+                _blocked(OTHER, 0),
+                _blocked(OTHER, 1),
+                _blocked(ACME, 2),
+                _blocked(ACME, 3),
+            ]
+        )
+
+        _reap_wedge_findings(
+            [
+                _finding(_WEDGE_BLOCKED_DEAD_SESSION, client=ACME),
+                _finding(_WEDGE_BLOCKED_DEAD_SESSION, client=OTHER),
+            ]
+        )
+
+        assert _disk_statuses() == [
+            (OTHER, QueueItemStatus.PENDING),
+            (OTHER, QueueItemStatus.CANCELLED),
+            (ACME, QueueItemStatus.PENDING),
+            (ACME, QueueItemStatus.CANCELLED),
+        ]
+
+    def test_acme_class7_finding_leaves_other_sibling_park_alone(
+        self, tmp_config_dir: Path
+    ) -> None:
+        seed_queue([_sibling(OTHER, 0), _sibling(ACME, 1)])
+
+        _reap_wedge_findings([_finding(_WEDGE_TERMINAL_SIBLING)])
+
         assert _disk_statuses() == [
             (OTHER, QueueItemStatus.BLOCKED_ON_USER),
-            (ACME, QueueItemStatus.PENDING),
             (ACME, QueueItemStatus.CANCELLED),
         ]
 
