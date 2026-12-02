@@ -5204,6 +5204,11 @@ Everything below is cw-run Python; no codex turn gets write access.
   HEAD when it differs) and the `git -C <worktree> reset --hard <pre-merge>`
   to run by hand once the row's branch is confirmed checked out, and is not
   retry-eligible.
+  Before the reset, tracked staged and unstaged edits are pinned under
+  `refs/cw/finalize-preserved/<sha>` (`stash create` plus `update-ref`, so the
+  shared stash reflog is untouched); the park names that ref and the
+  `git stash apply <sha>` recovery. When the pin fails the reset is refused,
+  the park says `NOT reverted` and the merge stays local.
   A failed push keeps its reason, is prefixed `Step 4c.5 semantic-resolve
   push:` (or `Step 4c.5 merge push:`) and names the merge commit that exists
   only locally.

@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A codex FINALIZE conflict park no longer discards uncommitted edits when it reverts the merge (#3984). Tracked staged and unstaged edits are pinned under `refs/cw/finalize-preserved/<sha>` before the reset and named in `blocker.details`; a failed pin keeps the merge local and not retry-eligible. Untracked files are unchanged.
+
 ## [1.117.0] - 2026-12-01
 
 ### Fixed
