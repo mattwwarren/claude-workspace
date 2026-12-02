@@ -35,6 +35,7 @@ from cw.opencode_runner import (
     OPENCODE_LOG_RELATIVE_PATH,
     OPENCODE_NO_OUTPUT,
     OPENCODE_NOT_FOUND,
+    PROCESS_WAIT_RULE,
     STAGE4A_MERGE_GATE,
     SUPPORTED_STAGES,
     RealOpencodeRunner,
@@ -1372,9 +1373,12 @@ def test_build_stage_prompt_unsupported_stage_raises(tmp_path: Path) -> None:
 #: Re-pinned ON PURPOSE by #3996: the blocking prompt gains ``REVIEW_SEVERITY_BAR``
 #: after the "Classify each finding" step. Removing that one line (and the
 #: tracker and stash lines) restores the pre-#3055 digests below.
+#: Re-pinned ON PURPOSE by #3029: the shared preamble gains ``PROCESS_WAIT_RULE``
+#: right after ``GIT_STASH_RULE``. Removing that one sentence as well restores
+#: the pre-#3055 digests below.
 _BLOCKING_REVIEW_PROMPT_SHA256 = {
-    None: "815a939825abe7c0944c4f3f9a1c98d64895531102c1ac76ccf02c22eca20526",
-    "abc123": "b673853e9ec57c8b3a713427cea97345769430ef99e0d396b7d4aa762731d0ee",
+    None: "95ec31fdf6c32246ce80df34e8145f50c07594ac45235a4acc1207b6432e3aa8",
+    "abc123": "1ab9b86516a5e6bfad5beb0ca4a92e538e8f2d19214d989180915d172bf37bbe",
 }
 _PRE_3055_REVIEW_PROMPT_SHA256 = {
     None: "d6f3195f494af63e2dac66d20acbdf6a9da9bfbbff401153a577a3f2aea56f7a",
@@ -1397,6 +1401,7 @@ def test_review_prompt_differs_from_3038_by_the_tracker_and_stash_lines_only(
     prompt = build_stage_prompt("review", "T-1", Path("/wt"), session_id=session_id)
     without = (
         prompt.replace(f"{REVIEW_NO_TRACKER_LINE}\n", "", 1)
+        .replace(f"{PROCESS_WAIT_RULE} ", "", 1)
         .replace(f"{GIT_STASH_RULE} ", "", 1)
         .replace(f"{REVIEW_SEVERITY_BAR}\n", "", 1)
     )
@@ -1575,6 +1580,38 @@ class TestGitStashRule:
         )
 
         assert GIT_STASH_RULE in prompt
+
+
+_PROCESS_WAIT_RULE_LITERAL = (
+    "Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match "
+    "every process on the host, including other worktrees' identical test "
+    "runs, and `pgrep -f` can also match your own shell, so the loop may never "
+    "exit. Run the command in the foreground instead."
+)
+
+
+class TestProcessWaitRule:
+    """#3029: every opencode stage prompt carries the process-wait rule."""
+
+    def test_the_constant_is_pinned(self) -> None:
+        assert PROCESS_WAIT_RULE == _PROCESS_WAIT_RULE_LITERAL
+        assert not any(token in PROCESS_WAIT_RULE for token in CLAUDE_ONLY_DENYLIST)
+
+    @pytest.mark.parametrize("stage", ["plan", "impl", "review"])
+    def test_stage_preamble_and_prompt_carry_it(self, stage: str) -> None:
+        preamble = _stage_preamble(stage, "T-1")
+        assert f"{GIT_STASH_RULE} {PROCESS_WAIT_RULE} " in preamble
+        prompt = build_stage_prompt(stage, "T-1", Path("/wt"), session_id="abc123")
+
+        assert PROCESS_WAIT_RULE in prompt
+        assert prompt.startswith(preamble)
+
+    def test_clean_review_prompt_carries_it(self) -> None:
+        prompt = build_stage_prompt(
+            "review", "T-1", Path("/wt"), session_id="abc123", clean_review=True
+        )
+
+        assert PROCESS_WAIT_RULE in prompt
 
 
 class TestReviewConfigInstruction:

@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A worker can no longer strand itself on a host-wide `pgrep` wait loop (#3029).** `cw guard-busy-wait` now refuses a `while` or `until` loop that calls `pgrep` or `pidof`, in a foreground or backgrounded Bash call (`process_scan_wait` on `guard.busy_wait_blocked`). Both match every process on the host, so another worktree's identical test run keeps the loop alive, and `pgrep -f` also matches the loop's own shell. The rule shares `busy_wait_guard_enabled`, and takes effect once the installed `cw` is upgraded. The auto-dev prompts, the opencode/codex stage preamble and the codex fix prompt carry the same rule as text; `cw guard-busy-wait` is best-effort (see `config/CONFIG_REFERENCE.md` for what it misses).
 - **`cw event record stage.*` no longer stamps another client's `session_id` on a ticket number two clients share (#3986).** The session guard compared only `ticket_id`, so client B's ticket 173 recorded under client A's cw-context took A's `session_id`. It now also compares the payload `client` with the context `client`: a different, missing or empty payload `client` records the event as given, without the context `session_id`, with one stderr warning and exit 0. A context with no `client` derives as before. The auto-dev stage fences, the codex PLAN/IMPL/FINALIZE executors and the fix-dispatch signal now send `client`.
 
 ## [1.117.0] - 2026-12-01

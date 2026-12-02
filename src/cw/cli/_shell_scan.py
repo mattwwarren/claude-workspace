@@ -12,6 +12,11 @@ message, an ``echo``) never form a command, and scripts handed to ``bash -c``
 or ``eval`` are followed :data:`MAX_NESTING` levels deep. Scripts that call the
 scanned binary internally, and shell constructs ``shlex`` does not model
 (backtick substitution), are not seen.
+
+:func:`segments` leaves comments to ``shlex``, which consumes the newline that
+ends a trailing comment (#3029); :func:`line_segments` is the comment-safe
+variant for scanners that need line boundaries (``guard-busy-wait``). The two
+share one tokenising loop so they cannot drift.
 """
 
 from __future__ import annotations
@@ -27,19 +32,21 @@ _EVAL: Final = "eval"
 # ``bash -c "bash -c '...'"`` is followed this many levels, then given up on.
 MAX_NESTING: Final = 2
 # Newline is punctuation rather than whitespace so each line is its own
-# segment, and a ``#`` comment line consumes only itself.
+# segment. In :func:`segments` only a whole-line ``#`` comment consumes only
+# itself: ``shlex`` swallows the newline after a trailing comment, so the next
+# line merges into the current segment (see :func:`line_segments`).
 _PUNCTUATION: Final = "();<>|&\n"
 _SEPARATOR_CHARS: Final = frozenset("();|&\n")
+# A ``#`` starts a comment only at the start of a word.
+_WORD_START_CHARS: Final = frozenset(" \t\r\n;&|()<>")
 
 
-def segments(command: str) -> list[list[str]]:
-    """*command* as simple commands: token lists split on shell separators.
-
-    Raises ``ValueError`` on an unterminated quote or escape.
-    """
+def _tokenise(command: str, *, comments: bool) -> list[list[str]]:
     lexer = shlex.shlex(command, posix=True, punctuation_chars=_PUNCTUATION)
     lexer.whitespace = lexer.whitespace.replace("\n", "")
     lexer.whitespace_split = True
+    if not comments:
+        lexer.commenters = ""
     result: list[list[str]] = [[]]
     for token in lexer:
         if token and set(token) <= _SEPARATOR_CHARS:
@@ -47,6 +54,64 @@ def segments(command: str) -> list[list[str]]:
         else:
             result[-1].append(token)
     return [segment for segment in result if segment]
+
+
+def segments(command: str) -> list[list[str]]:
+    """*command* as simple commands: token lists split on shell separators.
+
+    Raises ``ValueError`` on an unterminated quote or escape.
+    """
+    return _tokenise(command, comments=True)
+
+
+def _strip_comments(command: str) -> str:
+    """*command* with unquoted ``#`` comments and line continuations removed.
+
+    A ``#`` starts a comment only when it is unquoted, unescaped and at the
+    start of a word, so ``$#``, ``${#arr[@]}`` and ``a#b`` survive. A comment is
+    dropped up to, but not including, its newline. Outside single quotes a
+    backslash escapes one character, and a backslash-newline is a line
+    continuation and is removed without changing the word-start state.
+    """
+    out: list[str] = []
+    quote = ""
+    word_start = True
+    index = 0
+    size = len(command)
+    while index < size:
+        char = command[index]
+        if char == "\\" and quote != "'":
+            if command[index + 1 : index + 2] == "\n":
+                index += 2
+                continue
+            out.append(command[index : index + 2])
+            word_start = False
+            index += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+            word_start = False
+        elif char == "#" and word_start:
+            while index < size and command[index] != "\n":
+                index += 1
+            continue
+        else:
+            word_start = char in _WORD_START_CHARS
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def line_segments(command: str) -> list[list[str]]:
+    """Like :func:`segments`, but a comment never swallows the next line.
+
+    Comments are stripped first (see :func:`_strip_comments`) and the tokeniser
+    then treats ``#`` as an ordinary character, so every newline stays a
+    segment boundary. Raises ``ValueError`` on an unterminated quote or escape.
+    """
+    return _tokenise(_strip_comments(command), comments=False)
 
 
 def basename(token: str) -> str:
