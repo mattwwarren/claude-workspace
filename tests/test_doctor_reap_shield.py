@@ -16,13 +16,16 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+import pytest
+
+from cw.config import load_state
 from cw.dev_queue import load_dev_queue
-from cw.doctor import WedgeFinding, _reap_wedge_findings
+from cw.doctor import WedgeFinding, _reap_session_by_selector, _reap_wedge_findings
 from cw.doctor.wedge import (
     _check_wedge_task_running_completed_session,
     _check_wedge_task_running_no_session,
 )
-from cw.events import advance_cursor, record_event
+from cw.events import advance_cursor, read_events, record_event
 from cw.models import (
     CwState,
     DevQueueStore,
@@ -31,6 +34,7 @@ from cw.models import (
     SessionStatus,
 )
 from cw.models.tasks.records import PendingFixDispatch
+from cw.native_daemon import FakeNativeDaemonClient
 from cw.reconcile.tasks.backstops import backstop_targets
 from tests._shared.session_seeding import _make_daemon_session
 from tests._ticket_view_helpers import ACME, make_task, seed_queue
@@ -235,3 +239,75 @@ class TestAgreesWithTheBackstop:
         targets, _ = backstop_targets(state, [row], SessionStatus.COMPLETED, now=now)
         assert _REVIEW in {s.id for s in targets}
         assert len(_check_wedge_task_running_completed_session(state, _queue(row))) == 1
+
+
+class TestSelectorReapKeepsAHeldRow:
+    """``_reap_session_by_selector`` must not revert a held row either (#3963).
+
+    A review session still ACTIVE in state but absent from the roster is
+    reapable (class 6/8 or ``cw doctor --reap <id>``). When its own RUNNING row
+    is mid fix-loop handoff, the reap completes the session but leaves the row.
+    """
+
+    def _reap(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        row: TicketTask,
+    ) -> list[str]:
+        monkeypatch.setattr(
+            "cw.doctor.loop_health.get_native_daemon_client", FakeNativeDaemonClient
+        )
+        # The selector derives the ticket from the ``auto-dev`` session name.
+        session = _review_session(SessionStatus.ACTIVE)
+        session.name = f"{ACME}/auto-dev/{_TICKET}"
+        seed_queue([row], [session])
+
+        assert _reap_session_by_selector(_REVIEW) is True
+
+        events = read_events(
+            consumer="test_selector_reap_held",
+            event_types=[OrchestratorEventType.SESSION_REAP_AUTHORIZED],
+        )
+        assert len(events) == 1
+        mutations = events[0].payload["mutations"]
+        assert isinstance(mutations, list)
+        return [str(m) for m in mutations]
+
+    def _assert_session_completed(self) -> None:
+        status = next(s.status for s in load_state().sessions if s.id == _REVIEW)
+        assert status == SessionStatus.COMPLETED
+
+    @pytest.mark.parametrize(
+        "held",
+        [
+            pytest.param({"fix_dispatch_session_id": _FIX}, id="fix-session"),
+            pytest.param({"pending_fix_dispatch": _pending_fix()}, id="pending"),
+        ],
+    )
+    def test_held_row_stays_running_and_bound(
+        self,
+        tmp_config_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        held: dict[str, object],
+    ) -> None:
+        mutations = self._reap(monkeypatch, _running(**held))
+
+        row = load_dev_queue().tasks[0]
+        assert row.status == QueueItemStatus.RUNNING
+        assert row.session_id == _REVIEW
+        self._assert_session_completed()
+        assert "task_revert_skipped_held" in mutations
+        assert "task_reverted_to_pending" not in mutations
+        assert "blocked_task_reverted_to_pending" not in mutations
+
+    def test_unheld_row_still_reverts(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mutations = self._reap(monkeypatch, _running())
+
+        row = load_dev_queue().tasks[0]
+        assert row.status == QueueItemStatus.PENDING
+        assert row.session_id is None
+        self._assert_session_completed()
+        assert "task_reverted_to_pending" in mutations
+        assert "task_revert_skipped_held" not in mutations

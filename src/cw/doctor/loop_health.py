@@ -56,6 +56,7 @@ from cw.models import (
 )
 from cw.native_daemon import get_native_daemon_client
 from cw.orchestrate import latest_tick_summary_by_client
+from cw.queue_rows import _is_backstop_exempt
 from cw.reconcile import ticket_id_for_session
 from cw.reconcile.tasks import _client_cwd
 
@@ -346,14 +347,20 @@ def _reap_session_by_selector(
             stored_task = _find_running_row(
                 store, ticket_id, target.client, session_id=target.id
             )
-            if stored_task is not None:
+            if stored_task is not None and _is_backstop_exempt(stored_task):
+                # #3963: a row mid fix-loop handoff names this review session
+                # on purpose; the fix agent may be live, so reverting it would
+                # drop the handoff and let a second REVIEW claim start. Leave
+                # the row to its owner and skip the BLOCKED_ON_USER collapse.
+                mutations.append("task_revert_skipped_held")
+            elif stored_task is not None:
                 transition_task_status(stored_task, QueueItemStatus.PENDING)
                 stored_task.session_id = None
                 running_reverted = True
             if running_reverted:
                 mutations.append("task_reverted_to_pending")
                 save_dev_queue(store)
-            else:
+            elif stored_task is None:
                 # No RUNNING task — try to collapse dead-session BLOCKED_ON_USER rows.
                 # Why: liveness is not re-checked here because _reap_session_by_selector
                 # targets a specific session; BLOCKED_ON_USER tasks for the same ticket
