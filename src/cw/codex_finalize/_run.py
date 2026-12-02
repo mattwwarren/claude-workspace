@@ -687,6 +687,7 @@ def _bind(
         pr_url=url,
         branch=state.branch,
         head_sha=state.head,
+        base=run.base_branch,
         require_head_match=require_head,
     )
 

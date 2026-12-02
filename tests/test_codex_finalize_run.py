@@ -89,6 +89,7 @@ BRANCH = f"dev/{TICKET}"
 REPO = "o/r"
 PR_NUMBER = 7
 PR_URL = f"https://github.com/{REPO}/pull/{PR_NUMBER}"
+BIND_FIELDS = "number,url,headRefName,headRefOid,baseRefName,state"
 FINALIZE_TURN = "Codex FINALIZE addendum"
 PLAN = "## Summary\n\nAdd the widget.\n\n**Scope tier:** small\n"
 LARGE_PLAN = PLAN.replace("small", "large")
@@ -129,6 +130,8 @@ def _view(**overrides: object) -> str:
         "url": PR_URL,
         "headRefName": BRANCH,
         "headRefOid": "",
+        "baseRefName": "main",
+        "state": "OPEN",
     }
     body.update(overrides)
     return json.dumps(body)
@@ -248,7 +251,7 @@ def _script_default_gh(gh: FakeGhCli, head: str) -> None:
         "view",
         PR_URL,
         "--json",
-        "number,url,headRefName,headRefOid",
+        "number,url,headRefName,headRefOid,baseRefName,state",
         stdout=_view(headRefOid=head),
     )
     gh.reply(
@@ -683,7 +686,7 @@ def test_a_merged_pr_ships_without_gates_or_arm(
         "view",
         PR_URL,
         "--json",
-        "number,url,headRefName,headRefOid",
+        "number,url,headRefName,headRefOid,baseRefName,state",
         stdout=_view(headRefOid="b" * 40),
     )
     result = h.run()
@@ -730,7 +733,7 @@ def test_the_detector_guard_looks_up_the_recorded_branch_never_the_checkout(
         "view",
         PR_URL,
         "--json",
-        "number,url,headRefName,headRefOid",
+        "number,url,headRefName,headRefOid,baseRefName,state",
         stdout=_view(headRefName="dev/custom", headRefOid=h.head),
     )
     h.turn()
@@ -853,7 +856,7 @@ def test_a_bind_with_a_moved_head_blocks_before_gates_on_reuse(
         "view",
         PR_URL,
         "--json",
-        "number,url,headRefName,headRefOid",
+        "number,url,headRefName,headRefOid,baseRefName,state",
         stdout=_view(headRefOid="c" * 40),
     )
     result = h.run()
@@ -861,6 +864,48 @@ def test_a_bind_with_a_moved_head_blocks_before_gates_on_reuse(
     assert result.blocker is not None
     assert result.blocker.retry_eligible is True
     assert h.gates.calls() == []
+    assert h.arm.calls() == []
+
+
+def test_a_reused_pr_on_another_base_parks_before_gates_and_arm(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("OPEN"))
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        BIND_FIELDS,
+        stdout=_view(headRefOid=h.head, baseRefName="epic/9"),
+    )
+    result = h.run()
+    _assert_block(result, "external_state_block", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    assert "'epic/9'" in result.blocker.details
+    assert h.gates.calls() == []
+    assert h.arm.calls() == []
+    assert git_in(h.worktree, "rev-parse", "HEAD") == h.head
+
+
+def test_a_merged_pr_on_another_base_parks_instead_of_shipping(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("MERGED"))
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        BIND_FIELDS,
+        stdout=_view(headRefOid=h.head, baseRefName="epic/9", state="MERGED"),
+    )
+    result = h.run()
+    assert result.status == "blocked"
+    _assert_block(result, "external_state_block", stage="stage5_post_create")
     assert h.arm.calls() == []
 
 
@@ -874,7 +919,7 @@ def test_a_foreign_head_branch_on_the_live_pr_is_not_retryable(
         "view",
         PR_URL,
         "--json",
-        "number,url,headRefName,headRefOid",
+        "number,url,headRefName,headRefOid,baseRefName,state",
         stdout=_view(headRefName="dev/other", headRefOid=h.head),
     )
     result = h.run()
@@ -894,7 +939,7 @@ def test_a_created_pr_whose_head_is_not_ours_blocks_before_the_arm(
         "view",
         PR_URL,
         "--json",
-        "number,url,headRefName,headRefOid",
+        "number,url,headRefName,headRefOid,baseRefName,state",
         stdout=_view(headRefOid="d" * 40),
     )
     result = h.run()
@@ -2284,6 +2329,14 @@ def _based(
     h = harness(task_updates={"base_branch": row_base}, **kwargs)
     if row_base is not None:
         push_epic_base(h.worktree)
+        h.gh.reply(
+            "pr",
+            "view",
+            PR_URL,
+            "--json",
+            BIND_FIELDS,
+            stdout=_view(headRefOid=h.head, baseRefName=row_base),
+        )
         h.gh.reply(
             "pr",
             "view",
