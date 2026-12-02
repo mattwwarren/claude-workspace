@@ -455,7 +455,7 @@ def _collapse_blocked_on_user_tasks(
 def _cancel_terminal_sibling_parks(
     queue: DevQueueStore, keys: set[tuple[str, str]]
 ) -> bool:
-    """CANCEL every BLOCKED_ON_USER terminal_sibling park for *ticket_ids* (#2100).
+    """CANCEL every BLOCKED_ON_USER terminal_sibling park for *keys* (#2100).
 
     Deliberately NOT a reuse of ``_collapse_blocked_on_user_tasks``: that
     helper reverts the OLDEST blocked row of a ticket to PENDING because
@@ -466,7 +466,7 @@ def _cancel_terminal_sibling_parks(
     ping-pong #2100 reports). Every matching row is CANCELLED outright
     instead. Matches via ``_is_terminal_sibling_park`` — the same predicate
     the class-7 detector uses — so this can never touch a ticket's real,
-    non-duplicate row, even when *ticket_ids* also names one.
+    non-duplicate row, even when *keys* also names one.
 
     *keys* are ``(client, ticket_id)`` pairs (#2928): matching is client-precise,
     so another client's sibling park that shares a ticket number is left alone.

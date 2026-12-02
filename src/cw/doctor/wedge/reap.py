@@ -208,7 +208,9 @@ def _reap_sessions_and_sweep(
     sweep. The reaps and the close take a bounded ``sessions_lock``; the sweep
     is lock-free, so it runs even after a timeout. A timeout during the reaps
     skips the close (it would wait out the same bound again). Returns ``None``
-    when nothing timed out. *scope* is forwarded to the session reaps (#2716).
+    when nothing timed out. *scope* drives the pre-filtered findings the caller
+    passes in, the routed-result sweep and the re-run hint (#2716); the session
+    reaps themselves are client-precise on their own (#2928).
     """
     reaped, not_found, remaining, timeout = _reap_daemon_sessions(daemon_reap_findings)
     routed_status: str | None = None
@@ -391,7 +393,7 @@ def _reap_wedge_findings(
         apart.
     Class-9 (active-null-liveness-orphan, #2237): advisory only — no
         mutations. Absent from daemon_reap_findings AND listed in the
-        running_ticket_ids exclusion set (that set is default-inclusive, so
+        _RUNNING_EXCLUDED_CLASSES (that set is default-inclusive, so
         leaving it out would still revert the ticket's RUNNING task to
         PENDING). ADR-0014: its eligibility is an elapsed-time cutoff with no
         roster/PID/terminal-result evidence; the recipe names
@@ -405,7 +407,7 @@ def _reap_wedge_findings(
         detect+stop+audit authority the unconditional reconcile-pass sweep
         uses) — re-reads state fresh rather than trusting the findings'
         snapshot, mirroring class-6/8's per-session re-selection. Listed in
-        the running_ticket_ids exclusion set: its remedy is a daemon stop, not
+        _RUNNING_EXCLUDED_CLASSES: its remedy is a daemon stop, not
         a queue-task revert (a RUNNING task whose session already completed is
         class-3's job, not this class's).
     Class-11 (active-routed-result-stranded, #2524): explicit-command close
@@ -414,7 +416,7 @@ def _reap_wedge_findings(
         re-detects fresh, flips only the session, stops its worker and owns
         its own bounded ``sessions_lock``. It never reverts a row (the row
         already advanced past this session), so it is listed in the
-        running_ticket_ids exclusion set -- left out, the default-inclusive
+        _RUNNING_EXCLUDED_CLASSES -- left out, the default-inclusive
         set would revert a RUNNING row of the same ticket claimed by a new
         session.
     Class-12 (pending-worktree-occupied, #2516): advisory only. The finding
@@ -428,7 +430,7 @@ def _reap_wedge_findings(
         queue row unchanged and writes no
         audit row for it. (A session bound to the row is a separate surface,
         reaped only under class 6/8 on its own evidence.) It is listed in the
-        running_ticket_ids exclusion set because that set is
+        _RUNNING_EXCLUDED_CLASSES because that set is
         default-inclusive: left out, a RUNNING row of the same ticket id
         would be reverted to PENDING. It feeds no other selector
         (``blocked_ticket_ids``, ``terminal_sibling_ticket_ids``,
