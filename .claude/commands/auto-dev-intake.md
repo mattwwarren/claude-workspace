@@ -168,11 +168,12 @@ block); the parse rules below are tracker-aware.
      exit 1
    fi
    TICKET=$(jq -r '.ticket_id' "$CW_CTX")
+   CLIENT=$(jq -r '.client // empty' "$CW_CTX")
    cw event record stage.entered \
      --correlation-id "$TICKET" \
-     --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"s0_intake\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+     --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s0_intake\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
    ```
-   `$TICKET` is used by every subsequent stage event emission. `session_id` is deliberately not in the payload: `cw event record` fills it from `cw-context.json` (written by `cw` dispatch before spawning), because the `CW_SESSION_ID` env var does not propagate through `claude --bg` (RFC 0001 §Row 10 gap) and shell state does not persist across fences.
+   `$TICKET` and `$CLIENT` are used by every subsequent stage event emission. `$CLIENT` is the cw-context `client` (empty when the context names none); `cw event record` compares it with the context's own `client` and, when they differ or it is empty, records the event without stamping `session_id` (#3986). Because shell state does not persist across fences, a fence that finds `$CLIENT` unset re-derives it before the call with `CLIENT=$(jq -r '.client // empty' .claude/cw-context.json)`, and never sends `\"client\":\"\"` from a shell that simply lost the variable. `session_id` is deliberately not in the payload: `cw event record` fills it from `cw-context.json` (written by `cw` dispatch before spawning), because the `CW_SESSION_ID` env var does not propagate through `claude --bg` (RFC 0001 §Row 10 gap) and shell state does not persist across fences.
 
 4. **Batch mode** (filter flags given, interactive only) is rare — the full
    procedure lives in `.claude/commands/auto-dev-intake-appendix.md`, section

@@ -785,7 +785,7 @@ printf '%s' "$SENTINEL_JSON" | cw result emit -
 <!-- el: orch.stage-event-rule -->
 ## Stage event rule (#2429)
 
-A `cw event record stage.*` rejection that names a payload field (`Unknown stage '…'` / `Unknown prev_stage '…'`, per the closed stage enum in `docs/headless-contract.md` §10.2) is a bug in the calling fence — fix the payload and re-run; any other failure of the event call is ignored as today.
+A `cw event record stage.*` rejection that names a payload field (`Unknown stage '…'` / `Unknown prev_stage '…'`, per the closed stage enum in `docs/headless-contract.md` §10.2) is a bug in the calling fence — fix the payload and re-run; any other failure of the event call is ignored as today. Every stage payload carries a `client` key (the `$CLIENT` value) beside `ticket_id` (defined with `$TICKET` in `/auto-dev-intake` Step 0); a payload without it is recorded without the context `session_id` stamp (#3986).
 
 ---
 
@@ -1423,7 +1423,7 @@ and the queue task unrouted (#578 — observed four times in the 1.1 waves).
 ```bash
 cw event record stage.entered \
   --correlation-id "$TICKET" \
-  --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"done\",\"prev_stage\":\"s5_ci_waiting\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+  --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"done\",\"prev_stage\":\"s5_ci_waiting\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 ```
 
 <!-- el: orch.emit-through-cw-then-frame -->

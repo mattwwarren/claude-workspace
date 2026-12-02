@@ -249,6 +249,7 @@ class _Run:
         payload: dict[str, object] = {
             "session_id": self.sid,
             "ticket_id": self.task.ticket_id,
+            "client": self.task.client,
             "stage": stage,
             "prev_stage": prev_stage,
         }

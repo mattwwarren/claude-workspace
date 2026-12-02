@@ -1575,6 +1575,7 @@ def test_events_in_order(harness: Callable[..., Harness]) -> None:
             {
                 "session_id": SID,
                 "ticket_id": TICKET,
+                "client": "test",
                 "stage": "s2_impl_started",
                 "prev_stage": "s1_plan_reviewed",
                 "started_at": STARTED_AT,
@@ -1586,6 +1587,7 @@ def test_events_in_order(harness: Callable[..., Harness]) -> None:
             {
                 "session_id": SID,
                 "ticket_id": TICKET,
+                "client": "test",
                 "stage": "s2_impl_complete",
                 "prev_stage": "s2_impl_started",
                 "started_at": STARTED_AT,
