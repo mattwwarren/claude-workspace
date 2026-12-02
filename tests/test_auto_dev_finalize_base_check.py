@@ -9,12 +9,40 @@ from __future__ import annotations
 
 import re
 
-from tests._shared.workflow_text import _cmd, _section_between
+from tests._shared.workflow_text import (
+    _COMMANDS_ROOT,
+    _REPO_ROOT,
+    _SKILLS_ROOT,
+    _cmd,
+    _section_between,
+)
 
 _GUARD_START = "### Pre-Stage Detector Guard"
 # ``_cmd`` strips the el markers, so the section ends at the next guard heading.
 _GUARD_END = "### Step 4.0: Large-Tier Review Approval Check"
 _ARM_CALL = re.compile(r'"\$FINALIZE" arm-automerge [^\n`]*')
+# A real arm invocation, not prose such as "`arm-automerge` retries ...": the
+# resolved script (``"$FINALIZE"`` or the literal path) followed by the
+# subcommand and its arguments, ending at a backtick or line end.
+_ARM_INVOCATION = re.compile(
+    r'(?:"\$FINALIZE"|prep_pr_finalize\.py) arm-automerge [^\n`]*'
+)
+_FINALIZE_DOC = ".claude/commands/auto-dev-finalize.md"
+# Every arm site that passes ``--expect-base``: the finalize Step 4c self-heal
+# arm, the Step 4d arm and the Step 4d interactive retry line.
+_EXPECT_BASE_FILES = frozenset({_FINALIZE_DOC})
+_EXPECTED_FINALIZE_ARMS = 3
+# Arm sites that deliberately do not pass it: ship-it and review-monitor arm a
+# PR they just opened or re-armed by number, the cw-session-watch skill and the
+# appendix ``recovery_hint`` are orchestrator repair recipes.
+_UNFLAGGED_FILES = frozenset(
+    {
+        ".claude/commands/ship-it.md",
+        ".claude/commands/review-monitor.md",
+        ".claude/commands/auto-dev-finalize-appendix.md",
+        ".claude/skills/cw-session-watch/SKILL.md",
+    }
+)
 
 
 def _guard() -> str:
@@ -57,12 +85,40 @@ def test_an_unreadable_base_is_operator_unavailable_and_retryable() -> None:
     assert "`retry_eligible: true`" in guard
 
 
-def test_both_claude_arm_sites_pass_expect_base_after_head_sha() -> None:
+def test_every_finalize_arm_passes_expect_base_after_head_sha() -> None:
     arms = _ARM_CALL.findall(_cmd("auto-dev-finalize.md"))
     with_base = [a for a in arms if "--expect-base" in a]
-    assert len(with_base) >= 3, with_base
+    assert len(arms) == len(with_base) == _EXPECTED_FINALIZE_ARMS, arms
     for arm in with_base:
         assert arm.index("--head-sha") < arm.index("--expect-base")
+
+
+def _arm_invocations_by_file() -> dict[str, list[str]]:
+    docs = [*_COMMANDS_ROOT.rglob("*.md"), *_SKILLS_ROOT.rglob("*.md")]
+    found: dict[str, list[str]] = {}
+    for path in sorted(docs):
+        arms = _ARM_INVOCATION.findall(path.read_text(encoding="utf-8"))
+        if arms:
+            found[path.relative_to(_REPO_ROOT).as_posix()] = arms
+    return found
+
+
+def test_only_the_allow_listed_files_pass_expect_base_to_arm_automerge() -> None:
+    found = _arm_invocations_by_file()
+    unlisted = sorted(set(found) - _EXPECT_BASE_FILES - _UNFLAGGED_FILES)
+    assert not unlisted, (
+        f"unlisted arm-automerge invocation in {unlisted}: add each to "
+        "_EXPECT_BASE_FILES (passes --expect-base) or _UNFLAGGED_FILES"
+    )
+    flagged = {
+        name
+        for name, arms in found.items()
+        if any("--expect-base" in arm for arm in arms)
+    }
+    assert flagged == _EXPECT_BASE_FILES, flagged
+    for name in sorted(_UNFLAGGED_FILES):
+        assert name in found, f"{name} has no arm-automerge invocation left"
+        assert not any("--expect-base" in arm for arm in found[name]), name
 
 
 def test_the_base_refusal_is_a_generic_arm_failure_not_retried() -> None:
