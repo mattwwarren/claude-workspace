@@ -3405,11 +3405,16 @@ PENDING, has not run, and is not flagged `adopted_repin_due`. A descendant
 head is absorbed by `settle_adopted_pins` after a session exit. A COMPLETED
 row with armed auto-merge is not re-checked; the only backstops are
 finalize's `pr-sha-matches` and `arm-automerge --match-head-commit`, both at
-arm time only. Base drift has the same residual: a PR retargeted after intake
-keeps its head SHA, so the pinned-head park never fires, and nothing re-reads
-`baseRefName` at arm-automerge or finalize time (`--match-head-commit` pins
-the head only). Accepted in RFC 0020 B2 with no mechanism added; an arm-time
-base check is left to S3/D1.
+arm time only. Base drift is checked where a PR is reused (#3985): a PR
+retargeted after intake keeps its head SHA, so the pinned-head park never
+fires, but the codex bind and the Claude Detector Guard now compare the PR's
+`baseRefName` with the row's base before anything is armed or merged. A
+mismatch parks `external_state_block` (`retry_eligible: false`) and an
+unreadable base parks `operator_unavailable`. Claude arms pass
+`--expect-base`, so `arm-automerge` refuses `pr_base_mismatch:` or
+`pr_base_unreadable:` before any `gh pr merge` call. cw never retargets a PR.
+A retarget after the arm is still unchecked: `--match-head-commit` pins the
+head only, and `verify_pr_state` reads the base back but does not compare it.
 
 **Landing PR (RFC 0020 D-4, D-8, D-10).** An epic lands as one PR from the
 epic branch to the default branch, adopted under the epic's parent ticket with
@@ -5007,8 +5012,11 @@ cw does every mechanical or ordering-critical step in Python:
 - **Guards, in order.** The MUST_FIX override check, the tier resolution
   (`scope_tier_unresolvable` when it cannot be resolved), the checked-out
   branch against the feature branch (`external_state_block`), then the
-  Detector Guard: an OPEN PR takes the reuse path, a CLOSED PR blocks
-  `pr_already_terminal` (`retry_eligible: false`), no PR takes the create path.
+  Detector Guard: an OPEN PR takes the reuse path after a base check (its
+  `baseRefName` must equal the row's base, else `external_state_block`, #3985),
+  a MERGED PR on another base also parks rather than shipping, a CLOSED PR
+  blocks `pr_already_terminal` (`retry_eligible: false`), no PR takes the
+  create path.
 - **Approval fence.** Steps 4.0 and 4.0b park `review_pending_approval` (a
   Large tier, or an unconverged clean-mode review) and are re-run immediately
   before the arm.

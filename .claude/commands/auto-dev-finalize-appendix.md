@@ -489,7 +489,7 @@ next section's sentinel. A passing run never reads this section.
 
 **Field sources (fill each placeholder from its source, one per field):**
 
-- `pr_info.number` and `pr_info.url`: the Pre-Stage Detector Guard's `gh pr view <branch-name> --json number,state,url` call.
+- `pr_info.number` and `pr_info.url`: the Pre-Stage Detector Guard's `gh pr view <branch-name> --json number,state,url,baseRefName` call.
 - `pr_info.base`: a read-only call in this failure path: `gh pr view <pr_number> --json baseRefName --jq .baseRefName`. Never the literal `"main"`; the reuse path does not otherwise read the base.
 - `<head_sha>` (in `details` only): the `HEAD_SHA` captured at the top of Step 4c.6. No `commits` key is added.
 - `scope`, `plan_source`, `branch`, `worktree_path`: the "Resolve carried-through context" step in the core doc.

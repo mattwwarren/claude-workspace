@@ -109,8 +109,12 @@ The script prints `{"status", "reviewed_sha", "findings", "override", "detail"}`
 Before invoking Step 4a, check for an existing PR on **this ticket's branch** (distinct from Step 4a, which scans all open pipeline PRs):
 
 ```bash
-gh pr view <branch-name> --json number,state,url 2>/dev/null
+gh pr view <branch-name> --json number,state,url,baseRefName 2>/dev/null
 ```
+
+**Base check (#3985).** For a found PR that is **OPEN or MERGED**, compare its `baseRefName` with `<base>` by exact, case-sensitive string match, before any disposition below. A reused PR is otherwise armed and merged as this row's success even when a human retargeted it to another base. On a mismatch, EXIT `blocked` (headless) with `blocker.reason: "external_state_block"` and `retry_eligible: false`. If `baseRefName` is absent, empty or not a string, EXIT `blocked` with `blocker.reason: "operator_unavailable"` and `retry_eligible: true`, because the base cannot be read. Interactive: report the same and stop. Either way nothing is armed or merged, and cw never retargets the PR. The `blocker.details` text splits by the PR's state:
+- **OPEN:** `PR #<N> targets base '<pr_base>' but the row's base is '<base>'; cw never retargets a PR. Retarget the PR to '<base>', then requeue finalize; nothing was armed or merged`.
+- **MERGED:** `PR #<N> was merged into '<pr_base>', not the row's base '<base>'; requeueing finalize cannot clear this. Settle or cancel the row by hand; nothing was armed or merged`. Do not suggest a requeue.
 
 - **PR exists and is OPEN** → **Headless:** first run Step 4.0, then Step 4.0b. Only after both pass: reuse the PR, skip the `/prep-pr` create-step (Step 4c) and Step 4c.5, run Step 4c.6 (the quality gates `/prep-pr` Step 7 would have run or deferred to CI, against the branch tip), and only then proceed to Step 4d (auto-merge enablement + ticket comment if not already posted) and then Stage 5. **Interactive:** Step 4.0 does not run; reuse the PR, skip Step 4c, run Step 4c.6, and proceed to Step 4d and then Stage 5.
 - **PR exists and is MERGED** → detector should have returned `merged`; surface as already-done and exit successfully with `status: shipped`. Step 4.0 does not run: nothing ships.
@@ -769,10 +773,10 @@ Required: parse the JSON. `status` must be `"ok"` and `pr_number` must be non-nu
       friction_highlights+=("draft_flipped_ready")
     fi
   fi
-  "$FINALIZE" arm-automerge <pr_number> --repo-path <worktree> --head-sha <head_sha>
+  "$FINALIZE" arm-automerge <pr_number> --repo-path <worktree> --head-sha <head_sha> --expect-base <base>
   ```
 
-  Dispositions by `arm-automerge` exit: **0** (`armed` / `merged`) → re-run the `verify` above; emit the sentinel only if it still fails. **1** (bounded retries exhausted) → emit the sentinel with the JSON `gh_stderr` (or "none -- gh exited 0 but autoMergeRequest read back null") in `blocker.details`. An exit 1 whose JSON `gh_stderr` begins with `changelog_merge_freeze:` is a refusal, not a failed arm: emit no sentinel, proceed to Step 4c.5, and let Step 4d's arm apply its **Merge-freeze refusal (#3190)** paragraph. An exit 1 whose JSON `gh_stderr` begins with `pr_conflicting:` and whose `<base>` differs from the repo default branch (origin/HEAD name) is the same kind of refusal: emit no sentinel, proceed to Step 4c.5, and let Step 4d apply its **Conflicting-PR refusal (#3861).** paragraph; a default base keeps the generic sentinel. **2 or any code other than 0/1/3** (an actual exit status: 127 unset `FINALIZE`, 126, a traceback) → emit the sentinel with `blocker.details` beginning `arm-automerge invocation error (exit <code>, not a gh failure): <stderr>`; never retried, never proceed as armed (a stale script copy lacking the subcommand lands here). **3** (the script saw `pr.auto_merge: false`; no gh call was made) → set the sentinel's `pr.auto_merge` to `false`, leave the PR open, skip the re-verify and the sentinel, and proceed to Step 4c.5.
+  Dispositions by `arm-automerge` exit: **0** (`armed` / `merged`) → re-run the `verify` above; emit the sentinel only if it still fails. **1** (bounded retries exhausted) → emit the sentinel with the JSON `gh_stderr` (or "none -- gh exited 0 but autoMergeRequest read back null") in `blocker.details`. An exit 1 whose JSON `gh_stderr` begins with `pr_base_mismatch:` or `pr_base_unreadable:` (attempts 0) is a base refusal (#3985): take this generic branch with the stderr verbatim, never retry by re-arming, and never repair it. An exit 1 whose JSON `gh_stderr` begins with `changelog_merge_freeze:` is a refusal, not a failed arm: emit no sentinel, proceed to Step 4c.5, and let Step 4d's arm apply its **Merge-freeze refusal (#3190)** paragraph. An exit 1 whose JSON `gh_stderr` begins with `pr_conflicting:` and whose `<base>` differs from the repo default branch (origin/HEAD name) is the same kind of refusal: emit no sentinel, proceed to Step 4c.5, and let Step 4d apply its **Conflicting-PR refusal (#3861).** paragraph; a default base keeps the generic sentinel. **2 or any code other than 0/1/3** (an actual exit status: 127 unset `FINALIZE`, 126, a traceback) → emit the sentinel with `blocker.details` beginning `arm-automerge invocation error (exit <code>, not a gh failure): <stderr>`; never retried, never proceed as armed (a stale script copy lacking the subcommand lands here). **3** (the script saw `pr.auto_merge: false`; no gh call was made) → set the sentinel's `pr.auto_merge` to `false`, leave the PR open, skip the re-verify and the sentinel, and proceed to Step 4c.5.
 
   `<head_sha>` is the `head_sha` field of the verify JSON just parsed (the local HEAD that `pr-sha-matches` compared to the PR head); `arm-automerge` pins the arm to it with `gh pr merge --match-head-commit`, so a head mismatch surfaces as exit 1 with gh's message in `gh_stderr`. Exit 2 here can also mean `.claude/project-config.yaml` exists but `pr.auto_merge` cannot be determined (fail closed, #2581); the stderr in `blocker.details` names the reason.
 - **Otherwise** (not the sole failed check) emit the `automerge_not_armed` sentinel and stop — do NOT proceed to Step 4c.5.
@@ -1227,7 +1231,7 @@ After `/prep-pr` returns with a PR number:
        friction_highlights+=("draft_flipped_ready")
      fi
    fi
-   "$FINALIZE" arm-automerge <pr-number> --repo-path <worktree> --head-sha "$HEAD_SHA"
+   "$FINALIZE" arm-automerge <pr-number> --repo-path <worktree> --head-sha "$HEAD_SHA" --expect-base "<base>"
    ```
 
    Carry its JSON into the sentinel. Exit **0** (`armed` / `merged`) → proceed to the verify below. Exit **1** → the arm failed: take the interactive AskUserQuestion / headless sentinel below with the JSON `gh_stderr` (or "gh exited 0 but autoMergeRequest read back null") in `blocker.details`. Exit **2 or any code other than 0/1/3** → same failure branch, with `blocker.details` beginning `arm-automerge invocation error (exit <code>, not a gh failure): <stderr>`; never retried. Exit **3** (the script itself saw `pr.auto_merge: false`; no gh call was made) → treat as the seam-disallowed leave-open case: set the sentinel's `pr.auto_merge` to `false`, leave the PR open, skip the verify, no BLOCK and no `automerge_not_armed` sentinel; continue to step 4. Auto-merge may be enabled on a draft PR — it won't trigger until the PR is marked ready (`/review-monitor` does this when the stack parent merges) AND CI passes. Enable whenever the seam permits it, EXCEPT when the UI Evidence Gate above resolved to "Hold" (interactive) or fired in headless: then skip this step and set `pr.auto_merge` to `false` regardless of what the seam said.
@@ -1254,7 +1258,7 @@ After `/prep-pr` returns with a PR number:
    (gh stderr: <gh_stderr from the JSON, or "gh exited 0 but autoMergeRequest read back null">).
 
    Options:
-   1. Retry — re-check `check-automerge-allowed`, then run `"$FINALIZE" arm-automerge <pr-number> --repo-path <worktree> --head-sha "$HEAD_SHA"` again (re-run the resolver and `git rev-parse HEAD` in the same Bash call) and re-verify
+   1. Retry — re-check `check-automerge-allowed`, then run `"$FINALIZE" arm-automerge <pr-number> --repo-path <worktree> --head-sha "$HEAD_SHA" --expect-base "<base>"` again (re-run the resolver and `git rev-parse HEAD` in the same Bash call) and re-verify
    2. Leave open — do not enable auto-merge here; the orchestrator arms or merges it
    3. Abort — stop pipeline
    ```
