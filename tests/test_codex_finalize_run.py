@@ -909,6 +909,47 @@ def test_a_merged_pr_on_another_base_parks_instead_of_shipping(
     assert h.arm.calls() == []
 
 
+def test_a_row_base_run_reusing_a_default_base_pr_parks(
+    harness: Callable[..., Harness],
+) -> None:
+    h, _base = _based(harness, ROW_BASE)
+    h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("OPEN"))
+    # Re-script after _based: the later reply wins in FakeGhCli.
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        BIND_FIELDS,
+        stdout=_view(headRefOid=h.head, baseRefName="main"),
+    )
+    result = h.run()
+    _assert_block(result, "external_state_block", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    assert "'main'" in result.blocker.details
+    assert repr(ROW_BASE) in result.blocker.details
+    assert h.gates.calls() == []
+    assert h.arm.calls() == []
+
+
+def test_a_bind_view_without_base_ref_name_fails_closed(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("OPEN"))
+    view = json.loads(_view(headRefOid=h.head))
+    del view["baseRefName"]
+    h.gh.reply("pr", "view", PR_URL, "--json", BIND_FIELDS, stdout=json.dumps(view))
+    result = h.run()
+    _assert_block(result, "operator_unavailable", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is True
+    assert "baseRefName" in result.blocker.details
+    assert h.gates.calls() == []
+    assert h.arm.calls() == []
+
+
 def test_a_foreign_head_branch_on_the_live_pr_is_not_retryable(
     harness: Callable[..., Harness],
 ) -> None:
@@ -944,6 +985,29 @@ def test_a_created_pr_whose_head_is_not_ours_blocks_before_the_arm(
     )
     result = h.run()
     _assert_block(result, "external_state_block", stage="stage5_post_create")
+    assert len(h.created()) == 1
+    assert h.arm.calls() == []
+
+
+def test_a_created_pr_on_another_base_parks_before_the_arm(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn()
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        BIND_FIELDS,
+        stdout=_view(headRefOid=h.head, baseRefName="epic/9"),
+    )
+    result = h.run()
+    _assert_block(result, "external_state_block", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    assert "'epic/9'" in result.blocker.details
+    assert "'main'" in result.blocker.details
     assert len(h.created()) == 1
     assert h.arm.calls() == []
 
