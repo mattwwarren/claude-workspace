@@ -17,7 +17,9 @@ Every refusal returns the caller's original park with a note saying what was
 tried. A failed gate resets the merge away only when this run made it
 (``HEAD`` is that merge commit and ``HEAD^1`` the pre-merge sha on the
 expected branch); otherwise the note says the merge is left local and what to
-run by hand. :class:`ResolveOutcome`
+run by hand. Uncommitted tracked edits are pinned under
+``refs/cw/finalize-preserved/<sha>`` before the reset, and a failed pin keeps the
+merge local. :class:`ResolveOutcome`
 ``head`` is the merge sha only once it is pushed and verified on origin.
 
 Imports no ``cw.codex_*`` module (the stage-verification ratchet).
@@ -85,6 +87,7 @@ _CLASSIFIER_TIMEOUT: Final = 120
 _NOT_ATTEMPTED: Final = "semantic auto-resolve not attempted"
 _ATTEMPTED: Final = "semantic auto-resolve attempted"
 _GIT_ERRORS: Final = (subprocess.SubprocessError, OSError)
+_PRESERVE_REF_ROOT: Final = "refs/cw/finalize-preserved"
 
 
 @dataclass(frozen=True)
@@ -106,6 +109,18 @@ class _Attempt:
     branch: str
     pre_merge: str
     pr_url: str
+
+
+@dataclass(frozen=True)
+class _Revert:
+    """What :func:`_revert` did.
+
+    *why* is ``None`` when the revert may proceed or is done, else the refusal.
+    *preserved* is the ref that pins discarded edits, ``""`` when there are none.
+    """
+
+    why: str | None = None
+    preserved: str = ""
 
 
 def _capped(text: str) -> str:
@@ -392,8 +407,8 @@ def _commit(
 # -- gates and the revert ------------------------------------------------------
 
 
-def _revert(attempt: _Attempt, merge_sha: str) -> str | None:
-    """Reset the merge this run made; ``None`` on success, else why not.
+def _revert_refusal(attempt: _Attempt, merge_sha: str) -> str | None:
+    """Why this run may not reset its merge; ``None`` when it may.
 
     *merge_sha* is that merge. Any other ``HEAD``, a different commit on the
     same first parent included, is left alone.
@@ -406,10 +421,57 @@ def _revert(attempt: _Attempt, merge_sha: str) -> str | None:
     if not merge_sha or _local_head(attempt.worktree) != merge_sha:
         shown = merge_sha or "(unreadable)"
         return f"HEAD is not the merge commit {shown} this run made"
-    reset = _git(attempt.worktree, ["reset", "--hard", attempt.pre_merge])
-    if reset.returncode != 0:
-        return f"git reset --hard {attempt.pre_merge} failed: {_output(reset)}"
     return None
+
+
+def _preserve_failed(detail: str) -> str:
+    return (
+        f"uncommitted tracked edits could not be preserved ({detail}); "
+        "a by-hand reset would discard them, so save them first"
+    )
+
+
+def _preserve_edits(worktree: Path) -> _Revert:
+    """Pin the tracked edits a reset would discard under a ref; none is ``_Revert()``.
+
+    ``stash create`` builds a commit without touching the stash reflog or the
+    index, and ``update-ref`` keeps it reachable. A raise propagates to the
+    caller, which parks without resetting.
+    """
+    done = _git(worktree, ["stash", "create"])
+    if done.returncode != 0:
+        return _Revert(why=_preserve_failed(_output(done)))
+    sha = done.stdout.strip()
+    if not sha:
+        return _Revert()
+    ref = f"{_PRESERVE_REF_ROOT}/{sha}"
+    pinned = _git(worktree, ["update-ref", ref, sha])
+    if pinned.returncode != 0:
+        return _Revert(why=_preserve_failed(_output(pinned)))
+    return _Revert(preserved=ref)
+
+
+def _revert(attempt: _Attempt, merge_sha: str) -> _Revert:
+    """Reset the merge this run made, pinning any tracked edits it discards first.
+
+    A failed pin refuses the reset, so the edits are never discarded unsaved. A
+    reset that fails or raises after a successful pin still reports the ref.
+    """
+    refusal = _revert_refusal(attempt, merge_sha)
+    if refusal is not None:
+        return _Revert(why=refusal)
+    kept = _preserve_edits(attempt.worktree)
+    if kept.why is not None:
+        return kept
+    try:
+        reset = _git(attempt.worktree, ["reset", "--hard", attempt.pre_merge])
+    except _GIT_ERRORS as exc:
+        why = f"the revert did not finish: {redacted_tail(str(exc))}"
+        return _Revert(why=why, preserved=kept.preserved)
+    if reset.returncode != 0:
+        why = f"git reset --hard {attempt.pre_merge} failed: {_output(reset)}"
+        return _Revert(why=why, preserved=kept.preserved)
+    return kept
 
 
 def _left_local_note(attempt: _Attempt, why: str, merge_sha: str) -> str:
@@ -429,6 +491,31 @@ def _left_local_note(attempt: _Attempt, why: str, merge_sha: str) -> str:
         f' "git -C {worktree} reset --hard {attempt.pre_merge}" by hand'
         " (commits above the merge would be lost), then requeue finalize"
     )
+
+
+def _preserved_note(attempt: _Attempt, ref: str) -> str:
+    """Where the pinned edits are and the commands that recover them."""
+    sha = ref.rsplit("/", 1)[-1]
+    worktree = shlex.quote(str(attempt.worktree))
+    return (
+        f"uncommitted tracked edits preserved at {ref}; recover with"
+        f' "git -C {worktree} stash apply {sha}" or read them with'
+        f' "git diff {sha}^1 {sha}"'
+    )
+
+
+def _reverted_park(
+    attempt: _Attempt, note: str, result: _Revert, merge_sha: str
+) -> FinalizeBlock:
+    """The park after a revert attempt: reverted, or left local with why."""
+    if result.why is None:
+        parked = _noted(attempt.park, f"{note}; reverted")
+    else:
+        left = _left_local_note(attempt, result.why, merge_sha)
+        parked = replace(_noted(attempt.park, f"{note}; {left}"), retry_eligible=False)
+    if result.preserved:
+        parked = _noted(parked, _preserved_note(attempt, result.preserved))
+    return parked
 
 
 def _gate_park(
@@ -452,15 +539,12 @@ def _gate_park(
         details = block.details if block is not None else "no reason recorded"
         what = f"the quality gates could not run: {_capped(details)}"
     try:
-        why = _revert(attempt, merge_sha)
+        result = _revert(attempt, merge_sha)
     except _GIT_ERRORS as exc:
         why = f"the revert did not finish: {redacted_tail(str(exc))}"
+        result = _Revert(why=why)
     note = f"semantic auto-resolve resolved conflicts ({categories}) but {what}"
-    if why is None:
-        parked = _noted(attempt.park, f"{note}; reverted")
-    else:
-        left = _left_local_note(attempt, why, merge_sha)
-        parked = replace(_noted(attempt.park, f"{note}; {left}"), retry_eligible=False)
+    parked = _reverted_park(attempt, note, result, merge_sha)
     return _noted(parked, f"conflicted files: {_capped(', '.join(conflicted))}")
 
 
