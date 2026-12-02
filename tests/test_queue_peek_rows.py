@@ -1771,6 +1771,30 @@ class TestFixAgentRows:
         assert row["fix_dispatch_pending"] is True
         assert "dispatch pending" in row["reason"]
 
+    def test_blocked_held_row_still_returns_the_awaiting_operator_row(self) -> None:
+        """A BLOCKED_ON_USER row with fix-loop fields is the operator's, not WAIT."""
+        from cw.models.tasks.records import PendingFixDispatch
+
+        pending = PendingFixDispatch(
+            prompt="p",
+            label="review",
+            cycle=1,
+            requested_by_session_id=self._REVIEW,
+            requested_at=NOW,
+        )
+        for held in (
+            self._held(
+                status=QueueItemStatus.BLOCKED_ON_USER,
+                fix_dispatch_session_id=self._FIX,
+            ),
+            self._held(
+                status=QueueItemStatus.BLOCKED_ON_USER, pending_fix_dispatch=pending
+            ),
+        ):
+            row = queue_peek.format_row(held, {}, NOW)
+            assert row["recommend"] == "AWAITING_OPERATOR"
+            assert "fix_agent_session" not in row
+
     def test_unheld_running_row_carries_no_fix_agent_keys(self) -> None:
         row = queue_peek.format_row(self._held(), {}, NOW)
         assert "fix_agent_session" not in row
