@@ -552,7 +552,7 @@ After `/prep-pr` returns with a PR number:
    ```bash
    cw event record stage.entered \
      --correlation-id "$TICKET" \
-     --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"s4_pr_created\",\"prev_stage\":\"s3_review_complete\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+     --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s4_pr_created\",\"prev_stage\":\"s3_review_complete\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
    ```
 7. **Proceed to Stage 5** (CI Wait)
 
@@ -566,7 +566,7 @@ Note: monitor registration happens inside `/prep-pr` Step 9 — do NOT re-regist
 ```bash
 cw event record stage.entered \
   --correlation-id "$TICKET" \
-  --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"s5_ci_waiting\",\"prev_stage\":\"s4_pr_created\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+  --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s5_ci_waiting\",\"prev_stage\":\"s4_pr_created\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 ```
 
 After every push (PR creation or fix push), wait up to 10 minutes for CI to complete.

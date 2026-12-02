@@ -60,7 +60,7 @@ For each ticket in the queue:
    ```bash
    cw event record stage.entered \
      --correlation-id "$TICKET" \
-     --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"s1_plan_generated\",\"prev_stage\":\"s0_intake\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+     --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s1_plan_generated\",\"prev_stage\":\"s0_intake\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
    ```
 
 ### Step 1c: Ambiguity Verification
@@ -162,7 +162,7 @@ This token is distinct from, and never satisfied by, the CLI's write-only, audit
 ```bash
 cw event record stage.errored \
   --correlation-id "$TICKET" \
-  --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"s1_plan_reviewed\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"error_kind\":\"plan_revision_failed\"}"
+  --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s1_plan_reviewed\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"error_kind\":\"plan_revision_failed\"}"
 ```
 
 **Friction & health check note:** if either reviewer's friction is **BLOCK** (couldn't access the repo, plan malformed), treat as `agent_block` per the existing escalation path — do NOT treat agent failure as a clean review.
@@ -202,7 +202,7 @@ If Step 1c surfaced ambiguities AND the user resolved them (interactive path), O
 ```bash
 cw event record stage.entered \
   --correlation-id "$TICKET" \
-  --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"s1_plan_reviewed\",\"prev_stage\":\"s1_ambiguity_scan_complete\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+  --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s1_plan_reviewed\",\"prev_stage\":\"s1_ambiguity_scan_complete\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 ```
 
 ---

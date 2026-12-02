@@ -203,6 +203,7 @@ def test_relay_returns_false_when_stdio_closed() -> None:
     assert anyio.run(_run) is False
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "server_up", [True, False], ids=["server-open", "server-not-up"]
 )

@@ -606,3 +606,18 @@ class TestAncestorFreeDir:
 
     def test_is_never_created(self, ancestor_free_dir: Path) -> None:
         assert not ancestor_free_dir.exists()
+
+
+class TestSuiteWideCwLaunchGuard:
+    """The autouse guard refuses a long-running ``cw`` launch by real argv (#3981)."""
+
+    @pytest.mark.tool_launch_expected("cw")
+    def test_serve_with_help_is_refused_before_it_can_run(self) -> None:
+        """``--help`` makes a red run harmless: the refusal lands before any launch."""
+        with pytest.raises(ToolLaunchBlockedError):
+            subprocess.run(
+                [sys.executable, "-m", "cw", "dev-queue", "serve", "--help"],
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )

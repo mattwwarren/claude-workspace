@@ -12,7 +12,7 @@ import click
 
 from cw import queue_peek as _queue_peek
 from cw.cli._base import handle_errors, main, parse_iso_before
-from cw.cli._hook_io import context_identity
+from cw.cli._hook_io import ContextIdentity, context_identity
 from cw.config import load_state
 from cw.events import (
     advance_cursor,
@@ -106,6 +106,50 @@ def _ticket_mismatch(payload_ticket: object, context_ticket: str | None) -> bool
     return bool(payload_form) and payload_form != _canonical_ticket(context_ticket)
 
 
+def _canonical_client(value: object) -> str:
+    """Compare form of a client name: ``str()`` and stripped; None is empty (#3986)."""
+    return "" if value is None else str(value).strip()
+
+
+def _client_reason(payload_client: object, context_client: str | None) -> str | None:
+    """Why the payload's client does not match the context's, else None (#3986).
+
+    A context with no client never mismatches. When it names one, a payload
+    client that is missing, empty or whitespace-only, or differs
+    (case-sensitive), means the context may be another client's session.
+    """
+    if context_client is None:
+        return None
+    form = _canonical_client(payload_client)
+    if not form:
+        return (
+            f"payload names no client but cw-context.json client is '{context_client}'"
+        )
+    if form != context_client:
+        return (
+            f"payload client '{payload_client}' differs from"
+            f" cw-context.json client '{context_client}'"
+        )
+    return None
+
+
+def _foreign_context_reasons(
+    payload_dict: dict[str, Any], identity: ContextIdentity
+) -> list[str]:
+    """One fragment per identity key saying the context is not this event's."""
+    reasons: list[str] = []
+    payload_ticket = payload_dict.get("ticket_id")
+    if _ticket_mismatch(payload_ticket, identity.ticket_id):
+        reasons.append(
+            f"payload ticket_id '{payload_ticket}' differs from"
+            f" cw-context.json ticket_id '{identity.ticket_id}'"
+        )
+    client_reason = _client_reason(payload_dict.get("client"), identity.client)
+    if client_reason is not None:
+        reasons.append(client_reason)
+    return reasons
+
+
 def _apply_context_session_id(
     etype: OrchestratorEventType, payload_dict: dict[str, Any]
 ) -> None:
@@ -122,6 +166,14 @@ def _apply_context_session_id(
     belongs to another ticket: ``session_id`` is not derived from it, a stderr
     warning names both ids, and the payload is recorded as given.
 
+    Client guard (#3986): when the context has a ``client``, the payload's
+    ``client`` must equal it (``str()``, whitespace stripped; case-sensitive).
+    A payload client that differs, or is missing, empty or whitespace-only,
+    means the context may be another client's session: ``session_id`` is not
+    derived from it and the payload is recorded as given. A ticket mismatch
+    and a client mismatch share one warning, ticket first, and exit status
+    stays 0. A context with no ``client`` derives as before.
+
     No context session id (#3314): the payload is recorded as given, and when it
     supplies no non-empty string ``session_id`` either, a stderr warning says the
     event carries none.
@@ -135,12 +187,12 @@ def _apply_context_session_id(
         if not (isinstance(supplied, str) and supplied):
             click.echo(_NO_SESSION_WARNING, err=True)
         return
-    payload_ticket = payload_dict.get("ticket_id")
-    if _ticket_mismatch(payload_ticket, identity.ticket_id):
+    reasons = _foreign_context_reasons(payload_dict, identity)
+    if reasons:
         click.echo(
-            f"warning: payload ticket_id '{payload_ticket}' differs from"
-            f" cw-context.json ticket_id '{identity.ticket_id}'; not deriving"
-            " session_id from that context",
+            "warning: "
+            + "; ".join(reasons)
+            + "; not deriving session_id from that context",
             err=True,
         )
         return
@@ -183,6 +235,16 @@ def event_record(
     leading ``#``), the context belongs to another ticket: ``session_id`` is not
     derived and stderr gets "warning: payload ticket_id '<p>' differs from
     cw-context.json ticket_id '<c>'; not deriving session_id from that context".
+    The same holds for the client (#3986): when the context has a ``client``
+    and the payload's ``client`` differs from it (after ``str()`` and
+    stripping; case-sensitive) stderr gets "warning: payload client '<p>'
+    differs from cw-context.json client '<c>'; not deriving session_id from
+    that context", and when the payload names no client (missing, empty or
+    whitespace-only) stderr gets "warning: payload names no client but
+    cw-context.json client is '<c>'; not deriving session_id from that
+    context". Both mismatches in one call give one warning joining the
+    fragments with "; ", ticket first. The event is always recorded and the
+    exit status stays 0. A context with no ``client`` derives as before.
     With no context, or one without a string ``session_id``, the payload is
     recorded as given; if it supplies no non-empty ``session_id`` either,
     stderr gets "warning: stage event recorded without a session_id: no

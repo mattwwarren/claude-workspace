@@ -642,6 +642,10 @@ _NON_LITERAL_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
             "tests/test_git_ceiling.py",
             "TestInstalledHook.test_env_none_path_is_confined_too",
         ),
+        (
+            "tests/test_host_probe_guard.py",
+            "TestLongRunningCwLaunchGuard.test_run_and_popen_of_the_serve_argv_are_refused",
+        ),
         ("tests/test_opencode_contract_live.py", "_run_opencode"),
         (
             "tests/test_pre_push_hook_git_env.py",
