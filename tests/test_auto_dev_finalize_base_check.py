@@ -73,3 +73,26 @@ def test_the_base_refusal_is_a_generic_arm_failure_not_retried() -> None:
 
 def test_the_appendix_detector_guard_reads_the_base() -> None:
     assert "number,state,url,baseRefName` call" in _cmd("auto-dev-finalize-appendix.md")
+
+
+def test_the_appendix_sentinel_overrides_the_recovery_hint_for_a_base_refusal() -> None:
+    section = _section_between(
+        _cmd("auto-dev-finalize-appendix.md"),
+        "## Step 4c re-verification failure: the `automerge_not_armed` sentinel",
+    )
+    start = section.index("**Base-refusal variant (#3985).**")
+    # The variant sits after the template block and before the (a)-(d) list.
+    assert section.index("```\n\n", section.index("```json")) < start
+    variant = section[start : section.index("**Variants** —", start)]
+    assert "`pr_base_mismatch:` or `pr_base_unreadable:`" in variant
+    assert "`blocker.reason` stays `automerge_not_armed`" in variant
+    assert "overrides the template's `recovery_hint` and `retry_eligible`" in variant
+    mismatch = next(ln for ln in variant.splitlines() if "`pr_base_mismatch:` →" in ln)
+    assert "`retry_eligible: false`" in mismatch
+    assert "Retarget the PR to the row's base, then requeue finalize" in mismatch
+    assert "do not merge the PR directly" in mismatch
+    unreadable = next(
+        ln for ln in variant.splitlines() if "`pr_base_unreadable:` →" in ln
+    )
+    assert "`retry_eligible: true`" in unreadable
+    assert "Do not arm or merge the PR by hand" in unreadable
