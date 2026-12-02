@@ -46,7 +46,7 @@ In standalone headless invocation: emit `AUTO_DEV_RESULT` after this stage compl
 ```bash
 cw event record stage.entered \
   --correlation-id "$TICKET" \
-  --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"s3_review_started\",\"prev_stage\":\"s2_impl_complete\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+  --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s3_review_started\",\"prev_stage\":\"s2_impl_complete\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 ```
 
 <!-- el: review.spawn-review-agents -->
@@ -508,7 +508,7 @@ applies.
 ```bash
 cw event record stage.entered \
   --correlation-id "$TICKET" \
-  --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"s3_review_complete\",\"prev_stage\":\"s3_review_started\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+  --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s3_review_complete\",\"prev_stage\":\"s3_review_started\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 ```
 Clean/SHOULD_FIX + large → EXIT `review_pending_approval`. MUST_FIX persists after 5 cycles → EXIT `blocked` with `blocker.reason: "review_blocked"`.
 
@@ -574,7 +574,7 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
    ```bash
    cw event record stage.errored \
      --correlation-id "$TICKET" \
-     --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"s3_review_started\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"error_kind\":\"fix_cycle_failed\"}"
+     --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s3_review_started\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"error_kind\":\"fix_cycle_failed\"}"
    ```
    The cycle still consumed budget — a false-completion fix counts against the cap.
 

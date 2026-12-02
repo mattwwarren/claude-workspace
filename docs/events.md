@@ -292,6 +292,7 @@ captured in [ADR-0004](adr/0004-stage-events-on-orchestrator-bus.md).
 {
   "session_id": "<str>",
   "ticket_id": "<str>",
+  "client": "<str>",
   "stage": "s2_impl_started",
   "prev_stage": "s1_plan_reviewed",
   "started_at": "2026-05-23T13:01:42Z"
@@ -301,7 +302,7 @@ captured in [ADR-0004](adr/0004-stage-events-on-orchestrator-bus.md).
 `stage` and `prev_stage` MUST match the closed enum in headless-contract
 §10.2 (`s0_intake` … `done`). `session_id` is derived from the nearest
 `.claude/cw-context.json` by `cw event record` (#2651); a producer's own value
-is replaced on disagreement. The codex PLAN executor (#3060) records
+is replaced on disagreement. When the context names a `client`, the payload must carry the same `client`; a different, missing or empty one records the event without the derived `session_id` and warns once on stderr (#3986), as it does for a different `ticket_id` (#3312). The codex executors and the fix-dispatch signal record `client` themselves. The codex PLAN executor (#3060) records
 `s1_plan_generated` (`prev_stage: s0_intake`) and `s1_plan_reviewed` (`prev_stage:
 s1_plan_generated`) itself from the driver, with `correlation_id` the ticket. The
 codex IMPL executor (#3061) records `s2_impl_started` (`prev_stage:

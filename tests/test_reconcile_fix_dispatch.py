@@ -334,6 +334,7 @@ def test_act_on_pending_fix_dispatches_clears_and_escalates_on_hard_failure(
     assert errored[0].correlation_id == _TICKET
     assert errored[0].payload["session_id"] == "review-sess"
     assert errored[0].payload["ticket_id"] == _TICKET
+    assert errored[0].payload["client"] == _CLIENT
     assert errored[0].payload["stage"] == StageIdentifier.S3_REVIEW_STARTED.value
     assert errored[0].payload["phase"] == _FIX_LOOP_PHASE
     assert errored[0].payload["cycle"] == 1
@@ -386,6 +387,7 @@ def test_act_on_pending_fix_dispatches_drops_stale_handoff_when_row_reverted_to_
     assert errored[0].correlation_id == _TICKET
     assert errored[0].payload["session_id"] == "review-sess"
     assert errored[0].payload["ticket_id"] == _TICKET
+    assert errored[0].payload["client"] == _CLIENT
     assert errored[0].payload["stage"] == StageIdentifier.S3_REVIEW_STARTED.value
     assert errored[0].payload["phase"] == _FIX_LOOP_PHASE
     assert errored[0].payload["cycle"] == 1
