@@ -29,6 +29,9 @@ _COMMANDS = sorted((_ROOT / ".claude" / "commands").glob("auto-dev*.md"))
 _MIN_STAGE_INVOCATIONS = 15
 
 _TICKET_FRAGMENT = '\\"ticket_id\\":\\"$TICKET\\"'
+_CLIENT_FRAGMENT = '\\"client\\":\\"$CLIENT\\"'
+_CLIENT_DEFINITION = "CLIENT=$(jq -r '.client // empty' \"$CW_CTX\")"
+_CLIENT_REDERIVE = "CLIENT=$(jq -r '.client // empty' .claude/cw-context.json)"
 
 # Narrow needles: the legitimate ``$CW_SESSION`` warning prose in
 # ``auto-dev-impl.md`` ("never key a path on it") must stay allowed.
@@ -117,3 +120,27 @@ def test_stage_payloads_still_name_ticket() -> None:
         if _TICKET_FRAGMENT not in invocation
     ]
     assert missing == []
+
+
+def test_stage_payloads_carry_client() -> None:
+    """#3986: every stage payload names its client beside the ticket."""
+    invocations = _all_invocations()
+    assert len(invocations) >= _MIN_STAGE_INVOCATIONS, len(invocations)
+    missing = [
+        f"{name}: {invocation.splitlines()[0].strip()}"
+        for name, invocation in invocations
+        if _CLIENT_FRAGMENT not in invocation
+    ]
+    assert missing == []
+
+
+def test_intake_defines_client_before_the_first_stage_event() -> None:
+    text = _text(_ROOT / ".claude" / "commands" / "auto-dev-intake.md")
+    assert _CLIENT_DEFINITION in text
+    assert text.index(_CLIENT_DEFINITION) < text.index("cw event record stage.entered")
+
+
+def test_intake_prose_tells_a_bare_fence_to_rederive_client() -> None:
+    text = _text(_ROOT / ".claude" / "commands" / "auto-dev-intake.md")
+    first_stage = text.index("cw event record stage.entered")
+    assert _CLIENT_REDERIVE in text[first_stage:]

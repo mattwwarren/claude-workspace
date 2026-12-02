@@ -224,6 +224,7 @@ def test_the_fast_path_takes_the_approved_draft_with_no_turn(
         {
             "session_id": "sess-1",
             "ticket_id": TICKET,
+            "client": _row().client,
             "stage": "s1_ambiguity_scan_skipped",
             "prev_stage": "s1_plan_generated",
             "reason": "approved_fingerprint_match",
