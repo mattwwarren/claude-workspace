@@ -1486,6 +1486,20 @@ and `args_line`.
   run in the lane's `reviewer_sandbox_mode`, the aggregation turn always
   `read-only`: an engine whose validators need to write requires the operator
   to widen `reviewer_sandbox_mode`.
+- **Prior-round input (#3727).** With `--diff-base` the materializer prepares
+  the engine round against the current convergence ledger. A compatible prior
+  round must be in the current review epoch, use the same diff base and engine,
+  and have reviewed an ancestor of the pinned head. A delta round returns
+  `delta_instructions` after the ordinary args line. The instructions point
+  to the read-only `review-input.json` in the round directory. It contains
+  the prior and current heads, frozen `acceptance_ids`, and fingerprinted
+  `prior_findings` with dispositions and the head where each was last seen.
+  Codex gives the same input to its roles and aggregator and supplies the delta
+  diff to the roles. Review the delta and verify unresolved and previously
+  fixed findings. Reassess the frozen criteria and emit the same IDs. cw
+  validates those IDs and keeps unchanged settled echoes out of adjudication.
+  The ledger records the mode and any reason for a full fallback. Existing
+  summary schemas and the args line stay compatible.
 - **Adjudication.** An engine finding is never `reject`ed. A MUST_FIX engine
   finding may be deferred only after an operator deferred its fingerprint, with
   one exception: a MUST_FIX carrying a non-blank `evidence_gap` may `defer`
@@ -1684,9 +1698,9 @@ The model is `cw.models.review_engine_manifest.EngineManifest`, and
   must be inside the skill directory. A manifest with the key is rejected as
   `schema_invalid` by a cw that predates #3885 (fail-closed); the manifest
   version stays `1`.
-- **The round.** Every codex engine round reviews the full diff at the tip,
-  on cycle 0 and on every re-review, and runs the section 12.11 `preflight`
-  check first. Roles run sequentially under the lane's shared
+- **The round.** Every codex engine round runs the section 12.11 `preflight`
+  first. It reviews from the prior head when the ledger supports a delta
+  (section 12.10), or from the branch diff base on a full round. Roles run sequentially under the lane's shared
   `wall_clock_budget_seconds` (ADR-0014; no engine-specific timer).
 
 ## 13. Review Sign-off Attestation (RFC 0017)
@@ -1746,6 +1760,10 @@ and Rule 3) and `_record_review_approval` (`approve` and the
   is logged on the same logger. That line is a downgrade note, not a skip
   token. A codex or opencode lane is never scanned and keeps its `engine`
   label.
+- Unchanged settled echoes (#3727): a validated delta round records the
+  fingerprints cw suppressed and the digest of the source summary. At the
+  same reviewed head, attestation applies that projection to the matching
+  summary before checking for same-round defers.
 - Same-round defers (#3625): a FAIL summary whose gating findings are all
   deferrable SHOULD_FIX, each recorded on the row at that head
   (`review_engine_settlements`, written by `cw review converge record-round` and by the codex lane's fix-loop ledger seams)
