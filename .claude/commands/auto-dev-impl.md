@@ -523,6 +523,7 @@ Stage 2 agent spawn:
 - Instruction to read model/schema definitions before writing code
 - Instruction to use Read/Write tools for file operations, not Bash cp/mv/cat
 - Instruction never to run a bare `git stash`, `git stash pop` or `git stash clear` (the stash stack is shared by every worktree and session): set work aside with a temporary WIP commit; if a stash is unavoidable, use `git stash push -u -m "<unique-tag>"`, record the SHA from `git stash list --format='%H %gs'`, restore with `git stash apply <sha>`, never `pop`
+- Instruction never to wait in a `while` or `until` loop on `pgrep` or `pidof` (they match every process on the host, including other worktrees' identical test runs, so the loop may never exit): run the command in the foreground with `timeout <N>`; to wait on something you started, wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside a loop is fine
 <!-- el: impl.pre-mutation-guard -->
 - **Pre-mutation guard (hard, not prose) — #766:** Before any `git add`, `git commit`,
   or `git push`, resolve the script per "Guard-script path resolution and staleness
