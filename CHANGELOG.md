@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Repo review engines reuse the previous clean-mode round (#3727).** Claude-native and Codex receive the prior head, fingerprinted findings and their dispositions, and frozen acceptance criteria IDs. A delta skips unchanged settled anchors and keeps the existing resurfacing rules. `cw review history` reports each engine round's mode and the reason for a full review. Reinstall the cw skills after upgrading to update the Claude-native review command.
+
 ### Fixed
 
 - **A worker can no longer strand itself on a host-wide `pgrep` wait loop (#3029).** `cw guard-busy-wait` now refuses a `while` or `until` loop that calls `pgrep` or `pidof`, in a foreground or backgrounded Bash call (`process_scan_wait` on `guard.busy_wait_blocked`). Both match every process on the host, so another worktree's identical test run keeps the loop alive, and `pgrep -f` also matches the loop's own shell. The rule shares `busy_wait_guard_enabled`, and takes effect once the installed `cw` is upgraded. The auto-dev prompts, the opencode/codex stage preamble and the codex fix prompt carry the same rule as text; `cw guard-busy-wait` is best-effort (see `config/CONFIG_REFERENCE.md` for what it misses).

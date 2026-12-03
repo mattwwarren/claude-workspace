@@ -320,6 +320,7 @@ def consolidate_verdict(
         if af.finding.severity == "MUST_FIX" and af.disposition != "deferred"
     ]
     return ReviewVerdict(
+        engine_review=documents[0].engine_review if len(documents) == 1 else None,
         blocking=bool(must_fix),
         must_fix=must_fix,
         reviewed_sha=reviewed_sha,
