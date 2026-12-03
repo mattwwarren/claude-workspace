@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.118.0] - 2026-12-03
+
 ### Changed
 
 - **Repo review engines reuse the previous clean-mode round (#3727).** Claude-native and Codex receive the prior head, fingerprinted findings and their dispositions, and frozen acceptance criteria IDs. A delta skips unchanged settled anchors and keeps the existing resurfacing rules. `cw review history` reports each engine round's mode and the reason for a full review. Reinstall the cw skills after upgrading to update the Claude-native review command.
