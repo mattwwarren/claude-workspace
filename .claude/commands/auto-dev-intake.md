@@ -20,7 +20,7 @@ Stage 0 runs first in every pipeline invocation, interactive and headless. It re
 Tracker operations in this pipeline are `tickets` role operations. The active
 tracker and how to call each operation are stated once, in the `Bindings` block:
 the text between `=== BEGIN CW-INJECTED: Bindings ===` and
-`=== END CW-INJECTED: Bindings ===`. In a codex, opencode or local prompt it is
+`=== END CW-INJECTED: Bindings ===`. In a codex or opencode prompt it is
 inlined; in a claude-native session read it from the `bindings_block` key of
 `.claude/cw-context.json`. Where this pipeline says "post to the `tickets` role",
 "fetch the ticket" or "list comments", use the get-issue operation for the fetch
