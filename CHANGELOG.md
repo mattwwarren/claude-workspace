@@ -20,6 +20,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Liveness attention pages name the ticket and stage of a fix session (#4001).** A `<client>/fix-<ticket>` session is now attributed to its queue row through `fix_dispatch_session_id`, so its page and `session.liveness_changed` carry that ticket and stage. The requeue remedy is omitted for fix sessions.
 
+### Removed
+
+- **The aider-based `local` executor is removed (#3995).** `cw.executor.local`, `cw.local_runner`, the git-synthesis harvest path for aider, the `local` doctor and capability surface, the `Harness.LOCAL` binding key and the `StageExecutorConfig.endpoint` field are gone; OpenCode and Codex are unchanged. The `pathspec` dev dependency, which only the aider ignore-file test used, is dropped. `docs/spikes/local-executor-findings.md` and `scripts/probe_executor.py` are deleted.
+
+### Changed
+
+- **A `clients.yaml` that sets `backend: local` now fails to load (#3995).** The error says the backend was removed and names `opencode`, `codex` and `claude-native`; `cw doctor` reports it as a `clients.yaml` parse failure and `cw config show` exits 1 with the same text. A stray `endpoint:` key is ignored with one warning per process.
+- **A persisted `aider` liveness handle still loads (#3995).** A dead one parks `unexpected_error` at its stage entry instead of synthesizing a result from git; a recorded `aider` whose worktree holds only an opencode launch log is still harvested as opencode.
+
 ## [1.118.0] - 2026-12-03
 
 ### Changed

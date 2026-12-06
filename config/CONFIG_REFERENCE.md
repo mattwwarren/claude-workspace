@@ -139,9 +139,7 @@ review:
   role, then one read-only aggregation turn, every round over the full diff.
   A codex lane whose skill has no usable manifest, and every opencode REVIEW
   lane, parks its REVIEW rows as `review_engine_unsupported_backend`
-  (`retry_eligible: false`) instead of running the built-in roster; a local
-  REVIEW lane parks them earlier, as `stage_unsupported` (`local` declares
-  IMPL only, #3709). There is
+  (`retry_eligible: false`) instead of running the built-in roster. There is
   no load-time lane cross-check. `cw doctor` reports each such lane as the
   advisory warning `review-engine/<client>/<lane>` (names only, not gated on
   `is_clean`): a codex lane with an absent or invalid manifest (naming the
@@ -235,7 +233,7 @@ optional and takes:
   non-blank name.
 - exactly one realization: a non-empty `mcp` map, or `cli: gh`.
   - `mcp` is keyed by harness (`claude-native`, `codex`, `opencode`; `local`
-    is rejected because the local backend has no MCP). Each entry sets exactly
+    is rejected because the local backend was removed, #3995). Each entry sets exactly
     one of `server` (the MCP server name the harness's own config declares)
     or `plugin_id` (claude-native only: the `enabledPlugins` key). On
     `tickets` an entry may also map operations (`get`, `list_comments`,
@@ -862,7 +860,7 @@ clients:
 ```
 
 The prices above are illustrative, not cw's claim about any model's price.
-opencode and local (aider) sessions record the `unavailable` state with reason
+opencode sessions record the `unavailable` state with reason
 `backend_output_unpinned` (no pinned output shape for the backend; see #3552),
 so a price map has nothing to price there.
 
@@ -946,52 +944,9 @@ for the live probe.
 Each `backend` here corresponds to a harvest-authority mechanism documented in
 [`docs/headless-contract.md` §11](../docs/headless-contract.md#11-result-publishing-harvest-authority-rfc-0012)
 — `claude-native` harvests via the Stop hook (`stop_hook_harvest`), `codex`
-and `local` harvest via their supervised-child executor (`executor_direct` /
-`git_synthesis`) — for how each backend's end state ultimately reaches
+harvests via its supervised-child executor (`executor_direct`), and `opencode`
+via the dead-process harvest (`git_synthesis`) — for how each backend's end state ultimately reaches
 `Session.last_result`.
-
-### Local Backend (aider + LM Studio)
-
-Set `backend: local` to delegate a stage to `aider` running against a local
-OpenAI-compatible endpoint (e.g. LM Studio). The local model never emits a
-sentinel — `cw` synthesises an `AutoDevResult` from git state after aider
-commits.
-
-> **Edit-format warning:** aider falls back to the **model default** edit
-> format when it doesn't recognize the configured model id — which for any
-> non-Claude / OpenAI-compatible model is `whole`. In `whole` mode aider
-> regenerates the entire target file on every edit, which can blow a stage
-> timeout on a large file and present as a **model/timeout failure** rather
-> than the real cause. Set `edit-format: diff` in `~/.aider.conf.yml` (read
-> per-exec, so it applies to an already-running dispatcher with no restart)
-> — or `AIDER_EDIT_FORMAT=diff` in the *dispatcher's own* environment before
-> it starts (a shell-profile export will not reach an already-running
-> dispatcher).
-
-```yaml
-clients:
-  my-client:
-    workspace_path: /home/user/projects/my-project
-    pipeline:
-      executors:
-        impl:
-          backend: local
-          model: qwen2.5-coder-32b-instruct   # aider model; 'openai/' prefix added automatically
-          endpoint: http://localhost:1234/v1   # LM Studio default
-```
-
-Requirements:
-- `endpoint` must be set — a missing endpoint blocks with `endpoint_not_configured`.
-- `aider` must be on `$PATH` — missing binary blocks with `aider_not_found` (retry-eligible).
-- `.cw/plan.md` must exist in the worktree — absent plan blocks with `plan_missing`.
-- `OPENAI_API_KEY` env var is optional; defaults to `"local"` (LM Studio ignores the value).
-- `edit-format` is not a `cw` config field — set `edit-format: diff` in `~/.aider.conf.yml` (or `AIDER_EDIT_FORMAT=diff` in the dispatcher's own environment) to avoid aider's `whole`-mode default on unrecognized model ids.
-
-Limitations:
-- Synchronous executor: blocks the dispatch tick for the full aider run. Set
-  `max_parallel: 1` on lanes using `local` backend.
-- Suitable for `impl` stage only; not yet validated for `plan`, `review`, or `finalize`.
-- Review and finalize stages continue to use `claude-native` unless configured explicitly.
 
 ### 4-Level Precedence (highest to lowest)
 
@@ -1177,12 +1132,9 @@ the loop is on (the exit code is unchanged), and never writes
 `[OK]` names the backend that writes the convergence ledger (claude-native,
 codex or opencode), the resolved confirm backend and `max_cycles`; an opencode
 lane with `confirm_backend` unset also carries the default-on Claude egress
-note (#2806). `[FAIL]` marks a lane whose REVIEW backend writes no ledger:
-`local`, whose REVIEW-stage spawns are blocked in pre-flight before the review
-agent runs
-(`stage_unsupported`: `local` declares IMPL only, so its PLAN and FINALIZE
-spawns park the same way), or an
-unrecognized backend string that dispatch cannot resolve at all. A `[FAIL]`
+note (#2806). `[FAIL]` marks a lane whose REVIEW backend is an
+unrecognized backend string that dispatch cannot resolve at all (the removed
+`local` backend no longer loads, #3995). A `[FAIL]`
 makes `cw doctor` exit non-zero. `[WARN]` marks a lane whose
 `pipeline.stages` omits `review`, so nothing writes the ledger. Blocking
 clients are not listed.

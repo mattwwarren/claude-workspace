@@ -1058,7 +1058,11 @@ def test_clean_review_unsupported_backend_is_documented() -> None:
     assert "still ignores clean mode" not in runbook
     assert "Opencode and `local` REVIEW lanes are blocked instead" not in runbook
     assert "#### Opencode and local REVIEW lanes" not in runbook
-    heading = "#### Local REVIEW lanes under clean mode (#2797)"
+    assert "#### Local REVIEW lanes under clean mode" not in runbook
+    heading = (
+        "#### Parked `stage_unsupported` and "
+        "`clean_review_unsupported_backend` rows (#2797)"
+    )
     assert runbook.count(heading) == 1
     section = " ".join(_after(runbook, heading, span=1000).split())
     assert "blocked before any agent runs" in section
