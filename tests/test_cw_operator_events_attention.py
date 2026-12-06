@@ -192,8 +192,12 @@ def test_liveness_floor_override_still_forwards_stale_15m() -> None:
 
     pushes = _collect(config)
 
-    # A cleared (non-surfaced) bucket is never latched, so both forward.
+    # A cleared (non-surfaced) bucket is never latched, so both forward and
+    # the saved latch stays empty, as the watch's does.
     assert [p["new_bucket"] for p in pushes] == ["stale_15m", "stale_15m"]
+    record = load_cursor_record(_OPERATOR_BRIDGE_CONSUMER)
+    assert record is not None
+    assert record["extra"] == {"latch": {}, "latch_version": 2}
 
 
 def test_default_liveness_floor_matches_surfaced_liveness() -> None:
