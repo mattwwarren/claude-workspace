@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The PR and queue channels are live only (#3972, #3993).** A new subscriber to
+  `cw-pr-events` or `cw-queue-events` is no longer sent the whole log. Its first
+  connect used to replay from cursor 0, and cursors never advanced. All three
+  channels now deliver only what is broadcast after the connection opens. Restart
+  `cw pr-channel serve`, `cw queue-channel serve` and the sessions that use them.
+
+### Removed
+
+- **The ack and cursor surface (#3973).** `POST /ack` (PR and queue channels),
+  `POST /operator/ack` (operator channel) and the `channel-cursors.json`,
+  `queue-channel-cursors.json` and `operator-channel-cursors.json` files are gone.
+  The cursor files are ignored and can be deleted. No consumer inside cw used them.
+
 ## [1.117.0] - 2026-12-01
 
 ### Fixed
