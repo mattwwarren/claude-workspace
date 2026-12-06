@@ -61,6 +61,7 @@ from cw.reconcile._shared import (
     _SENTINEL_STAGE_MISMATCH_REFUSED_REASON,
     TRANSCRIPT_LIVENESS_WINDOW_SECONDS,
     _route_blocked_result_to_task,
+    fix_dispatch_row_for_session,
 )
 from tests._clients_yaml import staged_client, write_clients_yaml
 from tests._reconcile_helpers import (
@@ -3917,3 +3918,50 @@ class TestFindLiveSessionsForTicket:
             find_live_sessions_for_ticket(state, "T-1", "client-a", {self.LIVE_REF})
             == []
         )
+
+
+class TestFixDispatchRowForSession:
+    """#4001: a fix session is joined to its queue row by the fix id only."""
+
+    def test_matches_by_fix_id_and_client(self) -> None:
+        session = _make_daemon_session(name="client-a/fix-T-1", client="client-a")
+        row = _make_ticket_task(
+            ticket_id="T-1",
+            client="client-a",
+            stage=Stage.REVIEW,
+            fix_dispatch_session_id=session.id,
+        )
+        assert fix_dispatch_row_for_session(session, [row]) is row
+
+    def test_client_mismatch_returns_none(self) -> None:
+        session = _make_daemon_session(name="client-a/fix-T-1", client="client-a")
+        row = _make_ticket_task(
+            ticket_id="T-1", client="client-b", fix_dispatch_session_id=session.id
+        )
+        assert fix_dispatch_row_for_session(session, [row]) is None
+
+    def test_session_id_binding_alone_does_not_match(self) -> None:
+        session = _make_daemon_session(name="client-a/impl", client="client-a")
+        row = _make_ticket_task(
+            ticket_id="T-1", client="client-a", session_id=session.id
+        )
+        assert fix_dispatch_row_for_session(session, [row]) is None
+
+    def test_unset_fix_id_returns_none(self) -> None:
+        session = _make_daemon_session(name="client-a/fix-T-1", client="client-a")
+        row = _make_ticket_task(ticket_id="T-1", client="client-a")
+        assert fix_dispatch_row_for_session(session, [row]) is None
+
+    def test_empty_iterable_returns_none(self) -> None:
+        session = _make_daemon_session(name="client-a/fix-T-1", client="client-a")
+        assert fix_dispatch_row_for_session(session, []) is None
+
+    def test_picks_matching_row_among_several(self) -> None:
+        session = _make_daemon_session(name="client-a/fix-T-2", client="client-a")
+        other = _make_ticket_task(
+            ticket_id="T-1", client="client-a", fix_dispatch_session_id="other-sess"
+        )
+        match = _make_ticket_task(
+            ticket_id="T-2", client="client-a", fix_dispatch_session_id=session.id
+        )
+        assert fix_dispatch_row_for_session(session, [other, match]) is match

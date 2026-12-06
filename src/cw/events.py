@@ -16,10 +16,10 @@ from pydantic import BaseModel, ValidationError
 from cw._lock_guard import LockRank, lock_guard
 from cw.atomic import atomic_write_text
 from cw.config import events_dir, load_orchestrator_config
+from cw.events_stage import _STAGE_EVENT_TYPES, _validate_stage_payload
 from cw.events_tail import ANCHOR_BYTES, locate_after_event
 from cw.exceptions import CwError
 from cw.models import OrchestratorConfig, OrchestratorEvent, OrchestratorEventType
-from cw.models.enums import STAGE_IDENTIFIERS
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
@@ -57,33 +57,6 @@ def _inbox_lock() -> Iterator[None]:
             with contextlib.suppress(OSError):
                 fcntl.flock(fd, fcntl.LOCK_UN)
             fd.close()
-
-
-# Event types whose payload carries the closed headless-contract §10.2 stage
-# vocabulary in ``stage`` (required) and ``prev_stage`` (optional) (#2429,
-# moved here from ``cw.cli.queues`` by #2443 so every caller of
-# ``record_event`` -- not just ``cw event record`` -- is validated).
-_STAGE_EVENT_TYPES = frozenset(
-    {OrchestratorEventType.STAGE_ENTERED, OrchestratorEventType.STAGE_ERRORED}
-)
-
-
-def _validate_stage_payload(payload_dict: dict[str, Any]) -> None:
-    """Reject a stage-event payload whose stage fields leave the §10.2 enum.
-
-    ``stage`` is required, so a missing one fails the membership test the
-    same way a typo does. ``prev_stage`` is optional and checked only when
-    present. ``error_kind`` is an open enum (§10.3) and is not checked.
-    """
-    valid = ", ".join(sorted(STAGE_IDENTIFIERS))
-    stage = payload_dict.get("stage")
-    if stage not in STAGE_IDENTIFIERS:
-        msg = f"Unknown stage '{stage}'. Valid stages: {valid}"
-        raise CwError(msg)
-    prev_stage = payload_dict.get("prev_stage")
-    if prev_stage is not None and prev_stage not in STAGE_IDENTIFIERS:
-        msg = f"Unknown prev_stage '{prev_stage}'. Valid stages: {valid}"
-        raise CwError(msg)
 
 
 def record_event(
@@ -633,6 +606,21 @@ def _resolve_follow_start(
     return after_cursor, read
 
 
+def _replace_lost_cursor(consumer: str, lost: str, head_id: str) -> None:
+    """Re-point *consumer*'s lost cursor to *head_id* after an empty replay.
+
+    Compare-before-write: only if the cursor still equals *lost*, so a cursor a
+    real writer advanced meanwhile is kept. The check is not atomic with the
+    write; a race costs at most one bounded replay, which callers tolerate.
+    """
+    if load_cursor(consumer) != lost:
+        return
+    advance_cursor(consumer, head_id)
+    logger.info(
+        "replaced lost cursor %s for consumer %s with %s", lost, consumer, head_id
+    )
+
+
 def read_events(
     consumer: str | None = None,
     *,
@@ -654,6 +642,8 @@ def read_events(
     At-least-once delivery contract: if a consumer's cursor is not found in the
     inbox (e.g. due to inbox rotation or compaction), all events are replayed
     from the beginning. Callers using a named consumer cursor must be idempotent.
+    When such a replay delivers nothing, a lost named cursor is re-pointed to the
+    inbox head (#4039), so the warning fires once rather than on every read.
 
     Args:
         consumer: Consumer name; used to load a persisted cursor when
@@ -688,14 +678,14 @@ def read_events(
     after_cursor, found = _apply_cursor(parsed, cursor)
 
     # Cursor-not-found fallback: replay from the beginning.
-    # Why: callers are idempotent — orchestrate_retire guards on sess.status ==
-    # COMPLETED, dispatch consumer skips non-RUNNING tasks, and event tail is
-    # display-only — so replaying from the start is safe.
-    # `and parsed` matches _resolve_follow_start: an inbox that parsed to
-    # nothing (empty, or a single tolerated torn line) has lost no cursor, and
-    # "replaying from start" would be a false alarm in a daemon's logs.
-    if not found and parsed:
-        logger.warning("cursor %s not found in inbox; replaying from start", cursor)
+    # Why: callers are idempotent, so replaying from the start is safe. `parsed`
+    # must be non-empty: an inbox with no events has lost no cursor (#2692).
+    lost = cursor if (cursor is not None and not found and parsed) else None
+    if lost is not None:
+        suffix = f" (consumer={consumer})" if consumer is not None else ""
+        logger.warning(
+            "cursor %s not found in inbox; replaying from start%s", lost, suffix
+        )
 
     events = [
         event
@@ -708,6 +698,17 @@ def read_events(
             lane_names=lane_names,
         )
     ]
+
+    # #4039: a lost named cursor that replayed to nothing would warn on every
+    # poll forever. Re-point it to the snapshot's head (never past it), before
+    # `limit`, so an empty delivery is the only trigger.
+    if (
+        lost is not None
+        and not events
+        and since_cursor is None
+        and consumer is not None
+    ):
+        _replace_lost_cursor(consumer, lost, parsed[-1].id)
 
     if limit is not None:
         # events[-limit:] is correct for limit > 0; limit=0 is a Python trap
