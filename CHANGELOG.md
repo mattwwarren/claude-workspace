@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A named consumer whose cursor fell out of the inbox replays once, not on every tick (#4039).** When a persisted cursor is not in the inbox and the filtered replay delivers nothing, `read_events` re-points the cursor to the inbox head (compare-before-write, so a concurrent advance is kept). The `cursor ... not found in inbox; replaying from start` warning now names the consumer and fires once per lost cursor, instead of every dispatch tick. A replay that does deliver events still leaves the cursor for the caller's normal advance.
+
 ### Changed
 
 - **An idle dispatch loop no longer appends identical `dispatch.tick` events (#4026).** A client-wide tick with `skip_reason: no_pending`, nothing claimed, pending, running or occupied and no `last_error` is skipped when its payload equals that client's previous tick; any change, and every non-idle or per-task tick, is still logged. The latest tick per client is kept in the `dispatch_client_ticks.json` state-dir sidecar, and `cw dev-queue status`, `cw dev-queue show`, `cw orchestrate status` (without `--since`) and the watchdog's dispatch-liveness check read it, so an idle client is not shown as stale and the watchdog does not report the loop as down.

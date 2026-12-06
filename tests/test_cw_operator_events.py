@@ -10,6 +10,7 @@ its own subscriber registry and MCP route builder.
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import threading
 from collections.abc import Generator
@@ -30,7 +31,7 @@ from cw.cw_operator_events import (
     subscribe,
     unsubscribe,
 )
-from cw.events import load_cursor, record_event
+from cw.events import advance_cursor, load_cursor, record_event
 from cw.models import (
     CwState,
     LivenessBucket,
@@ -46,6 +47,7 @@ from tests._reconcile_helpers import (
     _mk_headless_daemon_session,
     _write_transcript_records,
 )
+from tests._shared.dispatch_fixtures import assert_cursor_miss_count
 
 
 @pytest.fixture(autouse=True)
@@ -591,6 +593,32 @@ class TestPollAndForwardOperatorChannel:
         config = OrchestratorConfig()
         poll_and_forward_operator_channel(config)
         assert load_cursor(_OPERATOR_BRIDGE_CONSUMER) == last.id
+
+    def test_lost_cursor_replays_once_then_stays_quiet(
+        self, tmp_events_dir: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """#4039: a lost bridge cursor with no forwardable event is re-pointed once."""
+        config = OrchestratorConfig()
+        non_forwarded = OrchestratorEventType.TICKET_ENQUEUED
+        assert non_forwarded not in config.operator_channel_forward.event_types
+        record_event(non_forwarded, {"n": 1})
+        last = record_event(non_forwarded, {"n": 2})
+        dead = "deadbeef-0000-1111-2222-333333333333"
+        advance_cursor(_OPERATOR_BRIDGE_CONSUMER, dead)
+
+        q = subscribe()
+        try:
+            with caplog.at_level(logging.WARNING, logger="cw.events"):
+                poll_and_forward_operator_channel(config)
+                poll_and_forward_operator_channel(config)
+            assert q.empty()
+        finally:
+            unsubscribe(q)
+
+        cursor = load_cursor(_OPERATOR_BRIDGE_CONSUMER)
+        assert cursor != dead
+        assert cursor == last.id
+        assert_cursor_miss_count(caplog, 1)
 
     def test_dead_session_page_forwards_once_with_commands(
         self, tmp_events_dir: Path, tmp_path: Path
