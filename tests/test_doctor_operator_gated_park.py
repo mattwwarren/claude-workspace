@@ -654,8 +654,8 @@ class TestReapNeverActs:
         task = _row(disposition, reason, session_id=_SESSION_ID)
         queue = DevQueueStore(tasks=[task])
 
-        assert _collapse_blocked_on_user_tasks(queue, {ACME_TICKET}) is False
-        assert _cancel_terminal_sibling_parks(queue, {ACME_TICKET}) is False
+        assert _collapse_blocked_on_user_tasks(queue, {(ACME, ACME_TICKET)}) is False
+        assert _cancel_terminal_sibling_parks(queue, {(ACME, ACME_TICKET)}) is False
 
         assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.session_id == _SESSION_ID
@@ -772,8 +772,8 @@ class TestReapNeverActs:
         )
         queue = DevQueueStore(tasks=[task])
 
-        assert _collapse_blocked_on_user_tasks(queue, {ACME_TICKET}) is False
-        assert _cancel_terminal_sibling_parks(queue, {ACME_TICKET}) is False
+        assert _collapse_blocked_on_user_tasks(queue, {(ACME, ACME_TICKET)}) is False
+        assert _cancel_terminal_sibling_parks(queue, {(ACME, ACME_TICKET)}) is False
 
         assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.pr_url == pr_url
