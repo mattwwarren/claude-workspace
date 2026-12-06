@@ -19,6 +19,9 @@ clients:
   #   auto_background_threshold: 50         # auto-background after N conversation turns
   #   worker_model: claude-sonnet-5-5  # pin Sonnet for auto-dev workers
   #   worker_effort: medium            # --effort for auto-dev workers (inherit = no flag)
+  #   worker_profile:                  # opt-in worker profile (RFC 0022 P1); {} = no extras
+  #     extra_mcp_servers: [notion]    # MCP servers beyond the bound roles' own
+  #     extra_plugins: []              # claude-native plugins beyond the bound roles'
   #   quality_gate_commands: "npm run lint && npm test"
   #                                         # non-Python client: replaces the
   #                                         # ruff/mypy/pytest gate sentence in
