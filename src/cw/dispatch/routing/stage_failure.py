@@ -371,7 +371,9 @@ def _route_stage_failure(
     failure behind a fresh, doomed-to-repeat IMPL dispatch. 5a measures
     ``merge_in_progress`` in the ticket's worktree before regressing and hands
     the result to ``_stage_regress`` (#2421), since ``blocker_reason`` cannot
-    tell a merge-conflict cause from any other ``agent_block``.
+    tell a merge-conflict cause from any other ``agent_block``. The measurement
+    is a filesystem read with no subprocess, so 5a is safe under
+    ``sessions_lock`` (#4053, ADR-0019).
 
     A FINALIZE ``gate_timeout`` (#3372) is outside the regress set, so it falls
     through to the generic park below: BLOCKED_ON_USER at FINALIZE, ``pr_url``
@@ -405,7 +407,14 @@ def _route_stage_failure(
         )
         # #2421: measured here, not derived from blocker_reason --
         # "agent_block" covers merge and non-merge causes alike.
-        worktree_path = resolve_task_worktree(task, clients.get(task.client))
+        # #4053: this regress can run under sessions_lock (ADR-0019), so the
+        # worktree is resolved without the verifying `git` probe and the
+        # measurement is a filesystem read. The dropped checkout guard is
+        # covered by the IMPL-gate re-check (impl_gates), which re-resolves
+        # with verification and parks on a foreign or unresolvable worktree.
+        worktree_path = resolve_task_worktree(
+            task, clients.get(task.client), verify_checkout=False
+        )
         _stage_regress(
             task,
             Stage.IMPL,

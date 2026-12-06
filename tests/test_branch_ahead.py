@@ -52,6 +52,21 @@ def _seed_repo(make_git_repo: Callable[..., Path], name: str) -> Path:
     return repo
 
 
+def _seed_linked_worktree_with_side(
+    make_git_repo: Callable[..., Path], name: str, tmp_path: Path
+) -> tuple[Path, Path]:
+    """#4053: a real linked worktree plus a ``side`` branch whose commit a clean
+    ``git merge --no-commit`` can take, so ``MERGE_HEAD`` is left set in the
+    linked worktree's own admin directory."""
+    repo = _seed_repo(make_git_repo, name)
+    git_in(repo, "checkout", "-b", "side")
+    _write_commit(repo, "side.txt", "side\n", "side")
+    git_in(repo, "checkout", _BRANCH)
+    wt = tmp_path / f"{name}-wt"
+    git_in(repo, "worktree", "add", "--detach", str(wt), _BRANCH)
+    return repo, wt
+
+
 class TestCommitsAheadOfDefault:
     def test_branch_with_no_commits_measures_zero(
         self, make_git_repo: Callable[..., Path]
@@ -282,18 +297,95 @@ class TestMergeInProgress:
 
         assert merge_in_progress(tmp_path) is None
 
-    def test_git_failure_is_unmeasurable(
+    def test_linked_worktree_mid_merge_measures_true_then_false(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """#4053: a linked worktree keeps MERGE_HEAD in its own admin dir, found
+        through the ``.git`` pointer file. Committing the merge clears it."""
+        from cw.branch_ahead import merge_in_progress
+
+        _repo, wt = _seed_linked_worktree_with_side(
+            make_git_repo, "mip-linked", tmp_path
+        )
+        git_in(wt, "merge", "--no-commit", "--no-ff", "side")
+
+        assert merge_in_progress(wt) is True
+
+        git_in(wt, "commit", "--no-edit")
+
+        assert merge_in_progress(wt) is False
+
+    def test_measurement_runs_no_subprocess(
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A missing git binary (OSError) is swallowed into None, never raised."""
-        from cw import branch_ahead as ba_mod
+        """#4053: the measurement is a filesystem read, safe under sessions_lock."""
+        from cw.branch_ahead import merge_in_progress
+
+        repo = _seed_repo(make_git_repo, "mip-nosub")
+        assert merge_in_progress(repo) is False
+
+        def boom(*args: object, **kwargs: object) -> None:
+            msg = "subprocess launched"
+            raise AssertionError(msg)
+
+        monkeypatch.setattr(subprocess, "Popen", boom)
+
+        assert merge_in_progress(repo) is False
+
+    def test_stale_gitdir_pointer_is_unmeasurable(self, tmp_path: Path) -> None:
+        """A ``.git`` file naming a git directory that no longer exists is
+        unmeasurable (None), never a measured False."""
+        from cw.branch_ahead import merge_in_progress
+
+        wt = tmp_path / "stale"
+        wt.mkdir()
+        (wt / ".git").write_text(
+            "gitdir: /nonexistent/worktrees/stale\n", encoding="utf-8"
+        )
+
+        assert merge_in_progress(wt) is None
+
+    def test_garbage_dot_git_file_is_unmeasurable(self, tmp_path: Path) -> None:
+        from cw.branch_ahead import merge_in_progress
+
+        wt = tmp_path / "garbage"
+        wt.mkdir()
+        (wt / ".git").write_text("not a gitdir pointer\n", encoding="utf-8")
+
+        assert merge_in_progress(wt) is None
+
+    def test_relative_gitdir_pointer_resolves(self, tmp_path: Path) -> None:
+        """A relative ``gitdir:`` target joins to the ``.git`` file's directory."""
+        from cw.branch_ahead import merge_in_progress
+
+        wt = tmp_path / "rel"
+        admin = wt / "admin"
+        admin.mkdir(parents=True)
+        (wt / ".git").write_text("gitdir: admin\n", encoding="utf-8")
+
+        assert merge_in_progress(wt) is False
+
+        (admin / "MERGE_HEAD").write_text("c" * 40 + "\n", encoding="utf-8")
+
+        assert merge_in_progress(wt) is True
+
+    def test_filesystem_read_error_is_unmeasurable(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An OSError from the MERGE_HEAD probe is swallowed into None."""
+        from pathlib import Path as _Path
+
+        from cw.branch_ahead import merge_in_progress
 
         repo = _seed_repo(make_git_repo, "mip-oserror")
+        real_is_file = _Path.is_file
 
-        def boom(*args: str, cwd: object, check: bool = True) -> None:
-            msg = "git not found"
-            raise OSError(msg)
+        def boom(self: _Path) -> bool:
+            if self.name == "MERGE_HEAD":
+                msg = "unreadable"
+                raise OSError(msg)
+            return real_is_file(self)
 
-        monkeypatch.setattr(ba_mod, "_run_git", boom)
+        monkeypatch.setattr(_Path, "is_file", boom)
 
-        assert ba_mod.merge_in_progress(repo) is None
+        assert merge_in_progress(repo) is None

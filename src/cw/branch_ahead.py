@@ -5,7 +5,10 @@ Answers one question: **how many commits does this worktree's HEAD carry that
 nothing — there is no diff to review, nothing to ship, and no scope decision an
 operator could meaningfully approve. Two sibling measurements share the module
 and its contracts: ``current_head_sha`` (#2123) and ``merge_in_progress``
-(#2421, whether ``MERGE_HEAD`` is still set in the worktree).
+(#2421, whether ``MERGE_HEAD`` is still set in the worktree). #4053:
+``merge_in_progress`` reads the worktree's git directory and runs no
+subprocess, so Rule 5a may call it under ``sessions_lock``; the two
+``git``-backed siblings are unchanged.
 
 Two hard contracts, the ones ``dispatch/branch_freshness`` also documents:
 
@@ -39,6 +42,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from cw.installed_resolve import gitdir_of
 from cw.worktree import _run_git
 
 if TYPE_CHECKING:
@@ -117,22 +121,26 @@ def current_head_sha(worktree_path: Path | None) -> str | None:
 def merge_in_progress(worktree_path: Path | None) -> bool | None:
     """Return whether *worktree_path* is mid-merge, or ``None`` if unmeasurable (#2421).
 
-    ``True`` means ``MERGE_HEAD`` resolves: a merge was started and never
-    concluded by a commit. Staging a resolution with ``git add`` is not enough
-    -- only the merge commit clears it. Same fail-open-never-raise contract as
-    the two siblings above; ``dispatch.impl_gates`` supplies the fail-closed
-    policy for ``None``.
+    ``True`` means ``MERGE_HEAD`` exists in the worktree's own git directory: a
+    merge was started and never concluded by a commit. Staging a resolution with
+    ``git add`` is not enough -- only the merge commit clears it. Same
+    fail-open-never-raise contract as the two siblings above;
+    ``dispatch.impl_gates`` supplies the fail-closed policy for ``None``.
+
+    #4053: a filesystem read, no subprocess, so it is safe under
+    ``sessions_lock`` (ADR-0019). ``MERGE_HEAD`` is a per-worktree pseudo-ref,
+    and git's own in-progress check (``wt_status``) is file existence, so this
+    matches ``git rev-parse --verify -q MERGE_HEAD`` for a worktree root. It
+    diverges in three corners, all on purpose: no walk-up from a subdirectory,
+    no object validation of the SHA, and a ``.git`` pointer that names a
+    missing git directory is unmeasurable (``None``), not ``False``.
     """
     if worktree_path is None or not worktree_path.exists():
         return None
+    git_dir = gitdir_of(worktree_path / ".git")
+    if git_dir is None or not git_dir.is_dir():
+        return None
     try:
-        result = _run_git(
-            "rev-parse", "--verify", "-q", "MERGE_HEAD", cwd=worktree_path, check=False
-        )
+        return (git_dir / "MERGE_HEAD").is_file()
     except OSError:
         return None
-    if result.returncode == 0:
-        return True
-    if result.returncode == 1:
-        return False
-    return None

@@ -17186,14 +17186,17 @@ class TestUnconcludedFinalizeRegressMergeGate:
         from cw.dispatch.routing import stage_failure as stage_failure_mod
 
         seen: list[Path | None] = []
+        resolve_kwargs: list[dict[str, object]] = []
 
         def _probe(path: Path | None) -> bool | None:
             seen.append(path)
             return measured
 
-        monkeypatch.setattr(
-            stage_failure_mod, "resolve_task_worktree", lambda _t, _c: _STUB_WORKTREE
-        )
+        def _resolve(_t: object, _c: object, **kw: object) -> Path:
+            resolve_kwargs.append(kw)
+            return _STUB_WORKTREE
+
+        monkeypatch.setattr(stage_failure_mod, "resolve_task_worktree", _resolve)
         monkeypatch.setattr(stage_failure_mod, "merge_in_progress", _probe)
         task = self._make_task("UFM-S1", stage=Stage.FINALIZE, marker=None)
         task.stage_base_ref = self._MARKER
@@ -17206,6 +17209,7 @@ class TestUnconcludedFinalizeRegressMergeGate:
 
         assert task.stage == Stage.IMPL
         assert seen == [_STUB_WORKTREE]
+        assert resolve_kwargs == [{"verify_checkout": False}]
         assert task.finalize_regress_branch_head == self._MARKER
         assert task.finalize_regress_merge_conflict_detected is (measured is True)
 
