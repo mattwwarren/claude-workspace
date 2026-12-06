@@ -650,7 +650,9 @@ authorities can route that staged result to the dev-queue row:
 - **The Stop hook.** `signal_stop` routes a staged emit_cli result on the next
   Stop, **including one whose `background_tasks` is still non-empty**. A
   lock-free peek at the session decides whether anything is staged. With
-  nothing staged, the hook defers exactly as it always has (issue #151). With
+  nothing staged, the deferral decision is unchanged (issue #151), but it now
+  leaves an audit record: a log line, plus a `session.stop_hook_early_return`
+  event for a DAEMON session (ADR-0003, Amendment (#4034)). With
   a staged result, the task is routed immediately, but the session's own
   completion (`SESSION_COMPLETED`, daemon stop) waits until the background work
   drains. The one exception is a `BlockedResult` that lands the row
