@@ -16,9 +16,9 @@ from typing import TYPE_CHECKING, Any, Self
 
 import pytest
 from click.testing import CliRunner
-from cw.claude_usage import read_transcript_usage
 
 from cw import claude_usage
+from cw.claude_usage import read_transcript_usage
 from cw.cli import main
 from cw.config import load_state, save_state
 from cw.models.usage import (
@@ -215,6 +215,41 @@ def test_repeated_id_takes_the_usage_of_the_max_output_record(
         expected_output,
         1,
     )
+
+
+def test_a_repeated_id_whose_later_record_lacks_usage_keeps_the_usable_one(
+    tmp_path: Path,
+) -> None:
+    path = _write(
+        tmp_path / "t.jsonl",
+        [
+            _assistant("msg_1", "m1", _usage_dict(2, 0, 9, 7)),
+            _assistant("msg_1", "m1", None),
+        ],
+    )
+
+    usage = read_transcript_usage(path)
+
+    assert usage.state is UsageState.RECORDED
+    assert usage.unavailable_turns == 0
+    assert usage.by_model["m1"].turns == 1
+
+
+def test_a_repeated_id_whose_first_record_lacks_usage_takes_the_later_one(
+    tmp_path: Path,
+) -> None:
+    path = _write(
+        tmp_path / "t.jsonl",
+        [
+            _assistant("msg_1", "m1", None),
+            _assistant("msg_1", "m1", _usage_dict(2, 0, 9, 7)),
+        ],
+    )
+
+    usage = read_transcript_usage(path)
+
+    assert usage.state is UsageState.RECORDED
+    assert usage.by_model["m1"].input_tokens == 11
 
 
 def test_synthetic_records_never_reach_by_model(tmp_path: Path) -> None:

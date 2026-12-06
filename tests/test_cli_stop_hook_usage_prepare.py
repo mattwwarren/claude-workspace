@@ -552,6 +552,49 @@ def test_snapshot_failure_fails_open_and_warns_once(
     assert records[0].exc_info is not None
 
 
+def test_snapshot_failure_keeps_the_prior_usage_record(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cw.cli.stop_hook import locked
+
+    prior = _usage(1, 1)
+    session, worktree = _seed(tmp_path, prior=prior)
+    real_load = locked.load_state
+
+    def _fail_pre_lock() -> Any:
+        if held_locks() == ():
+            msg = "pre-lock sessions.json read failed"
+            raise OSError(msg)
+        return real_load()
+
+    monkeypatch.setattr(locked, "load_state", _fail_pre_lock)
+
+    _stop(worktree)
+
+    assert _reload(session.id).status is SessionStatus.COMPLETED
+    assert _reload(session.id).usage == prior
+
+
+def test_a_context_without_a_ticket_id_warns_with_ticket_none(
+    tmp_config_dir: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _session, worktree = _seed(tmp_path, transcript=False)
+    context = _read_context(worktree)
+    del context["ticket_id"]
+    (worktree / HOOK_CONTEXT_RELATIVE_PATH).write_text(
+        json.dumps(context), encoding="utf-8"
+    )
+
+    with caplog.at_level(logging.WARNING, logger=_PINNED_LOGGER):
+        _stop(worktree)
+
+    warnings = _usage_warnings(caplog)
+    assert len(warnings) == 1
+    assert " ticket=none " in warnings[0].getMessage()
+
+
 def test_read_failure_fails_open_without_leaking_the_exception_text(
     tmp_config_dir: Path,
     tmp_path: Path,
