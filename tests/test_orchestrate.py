@@ -19,7 +19,7 @@ from cw.cli import main
 from cw.config import load_state, save_state
 from cw.dev_queue import add_ticket, save_dev_queue
 from cw.dispatch import FRESHNESS_MAIN_BEHIND, FRESHNESS_NON_MAIN_HEAD
-from cw.events import inbox_path, read_events, record_event
+from cw.events import advance_cursor, inbox_path, load_cursor, read_events, record_event
 from cw.exceptions import CwError, SessionsLockTimeoutError
 from cw.gh import github_pr_url
 from cw.models import (
@@ -42,6 +42,7 @@ from cw.models import (
 )
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.orchestrate import (
+    _RETIREMENT_CONSUMER,
     _REVIEW_MONITOR_SCRIPT,
     EventSummary,
     MissingWorkerEntry,
@@ -68,7 +69,11 @@ from cw.tick_snapshot import record_client_tick
 from tests import _git_sandbox
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._reconcile_helpers import probe_sessions_lock_free
-from tests._shared.dispatch_fixtures import _seed_inbox_with_cursor, _spy_parse_lines
+from tests._shared.dispatch_fixtures import (
+    _seed_inbox_with_cursor,
+    _spy_parse_lines,
+    assert_cursor_miss_count,
+)
 from tests._shared.session_seeding import (
     _make_daemon_session,
     _make_ticket_task,
@@ -398,6 +403,29 @@ class TestRetireMergedPRs:
         caplog.clear()
         assert retire_merged_prs(runner=runner) == []
         assert _orchestrate_messages(caplog) == []
+
+    def test_lost_cursor_replays_once_then_stays_quiet(
+        self,
+        tmp_orchestrate_dirs: Path,
+        fake_runner: tuple[list[list[str]], _RunnerFn],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """#4039: a lost retirement cursor with no pr.merged is re-pointed once."""
+        record_event(OrchestratorEventType.TICKET_ENQUEUED, {"ticket_id": "T-1"})
+        last = record_event(OrchestratorEventType.TICKET_ENQUEUED, {"ticket_id": "T-2"})
+        dead = "deadbeef-0000-1111-2222-333333333333"
+        advance_cursor(_RETIREMENT_CONSUMER, dead)
+        calls, runner = fake_runner
+
+        with caplog.at_level(logging.WARNING, logger="cw.events"):
+            assert retire_merged_prs(runner=runner) == []
+            assert retire_merged_prs(runner=runner) == []
+
+        cursor = load_cursor(_RETIREMENT_CONSUMER)
+        assert cursor != dead
+        assert cursor == last.id
+        assert_cursor_miss_count(caplog, 1)
+        assert calls == []
 
 
 # ---------------------------------------------------------------------------
