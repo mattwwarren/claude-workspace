@@ -272,9 +272,6 @@ ignore = [
     # with no RUNTIME use of any of them.
     "TC001",
 ]
-"src/cw/tui.py" = [
-    "TCH003",  # WatchRow Pydantic model needs runtime access to Path
-]
 "src/cw/pr_events_auth.py" = [
     # CW_PR_EVENTS_HMAC_SECRET_ENV holds an ENV VAR NAME string, not a secret
     # value -- bandit's heuristic flags any "*_ENV"/"*SECRET*" name assigned a

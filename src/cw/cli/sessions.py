@@ -38,7 +38,7 @@ def list_sessions() -> None:
 
     Read-only: never reconciles, takes no sessions lock and runs no ``gh`` or
     ``git``. A dead session shows as recorded until the next dispatch tick,
-    ``cw start`` or ``cw doctor --reap``. For scripts use
+    ``cw doctor --reap``. For scripts use
     ``cw session list --json``.
     """
     _display_sessions()
@@ -52,7 +52,7 @@ def status() -> None:
     Read-only: never reconciles, takes no sessions lock and runs no ``gh`` or
     ``git``. Shows sessions as recorded, plus the last dispatch tick's
     freshness gates. A dead session stays listed until the next dispatch tick,
-    ``cw start`` or ``cw doctor --reap``. For scripts use
+    ``cw doctor --reap``. For scripts use
     ``cw session list --json``.
     """
     _display_status()

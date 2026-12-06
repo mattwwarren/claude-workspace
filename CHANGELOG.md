@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+
+- The interactive session commands `cw start`, `cw bg`, `cw resume`, `cw done`,
+  `cw watch` and `cw daemon` are removed from the CLI, with no stub or
+  deprecation shim (RFC 0013 A1). `cw list`, `cw status`, `cw peek`, `cw guide`
+  and `cw completion` are unchanged. The `cw.tui` module (`watch_flat`) is
+  deleted with them. For the replacement, close a finished session with
+  `cw spawn close <name>` and remove its worktree with `cw worktree gc`.
+
 ## [1.118.0] - 2026-12-03
 
 ### Changed

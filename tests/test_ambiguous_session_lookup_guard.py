@@ -79,29 +79,14 @@ _FIND_BY_NAME_OR_ID_ALLOWLIST: dict[tuple[str, str], _Classification] = {
         "user-name-reachable:handle_errors",
         ((_SESSIONS_CLI, "peek"),),
     ),
-    # `cw start --parent <TEXT>`.
-    ("cw/session.py", "start_session"): (
-        "user-name-reachable:handle_errors",
-        ((_SESSIONS_CLI, "start"),),
-    ),
-    # `cw bg [SESSION_NAME]` and `cw done [SESSION_NAME]`.
-    ("cw/session.py", "_resolve_session"): (
-        "user-name-reachable:handle_errors",
-        ((_SESSIONS_CLI, "bg"), (_SESSIONS_CLI, "done")),
-    ),
-    # `cw resume <SESSION_NAME>`, plus its two closures capturing the same name.
-    ("cw/session.py", "resume_session"): (
-        "user-name-reachable:handle_errors",
-        ((_SESSIONS_CLI, "resume"),),
-    ),
-    ("cw/session.py", "resume_session.<locals>._update_live"): (
-        "user-name-reachable:handle_errors",
-        ((_SESSIONS_CLI, "resume"),),
-    ),
-    ("cw/session.py", "resume_session.<locals>._update_dead"): (
-        "user-name-reachable:handle_errors",
-        ((_SESSIONS_CLI, "resume"),),
-    ),
+    # RFC 0013 A1 removed `cw start`/`bg`/`resume`/`done`, the only CLI paths
+    # that took a session name into these functions. No command reaches them by
+    # name now, so they are id-only until cw/session.py is deleted (follow-up).
+    ("cw/session.py", "start_session"): ("id-only", ()),
+    ("cw/session.py", "_resolve_session"): ("id-only", ()),
+    ("cw/session.py", "resume_session"): ("id-only", ()),
+    ("cw/session.py", "resume_session.<locals>._update_live"): ("id-only", ()),
+    ("cw/session.py", "resume_session.<locals>._update_dead"): ("id-only", ()),
     # `cw orchestrate workers <ORCHESTRATOR_ID>` (the worker_id lookup in the
     # same function iterates orch.worker_session_ids, id-only).
     ("cw/orchestrate.py", "orchestrator_workers"): (
