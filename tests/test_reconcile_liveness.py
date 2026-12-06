@@ -2006,3 +2006,32 @@ def test_non_fix_session_bound_only_by_session_id_is_not_attributed(
     assert cand.ticket_id is None
     assert cand.stage is DEFAULT_STAGE
     assert cand.fix_dispatch is False
+
+
+def test_fix_session_liveness_changed_event_names_ticket_and_stage(
+    tmp_config_dir: Path, tmp_path: Path, home: Path
+) -> None:
+    sess = _fix_session(tmp_path)
+    _write_api_error_transcript(home, tmp_path / "wt")
+
+    _sweep(CwState(sessions=[sess]), _NOW, task_by_ticket={"T-1": _fix_row()})
+
+    (changed,) = _events_of(OrchestratorEventType.SESSION_LIVENESS_CHANGED)
+    assert changed["ticket_id"] == "T-1"
+    assert changed["stage"] == Stage.REVIEW.value
+
+
+def test_fix_session_stage_drives_the_liveness_floor(
+    tmp_config_dir: Path, tmp_path: Path, home: Path
+) -> None:
+    """REVIEW floor 60m suppresses a flat-50m fix session; no row pages it."""
+    sess = _fix_session(tmp_path)
+    _write_api_error_transcript(home, tmp_path / "wt")
+    state = CwState(sessions=[sess])
+    config = OrchestratorConfig(liveness_first_bucket_by_stage={Stage.REVIEW: 60})
+
+    with_row = _sweep(state, _NOW, task_by_ticket={"T-1": _fix_row()}, config=config)
+    without_row = _sweep(state, _NOW, task_by_ticket={})
+
+    assert with_row == []
+    assert [c.new_bucket for c in without_row] == [LivenessBucket.STALE_45M]
