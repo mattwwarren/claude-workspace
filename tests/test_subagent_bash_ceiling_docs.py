@@ -113,6 +113,8 @@ def test_step_4c2_names_the_subagent_ceiling() -> None:
     section = _norm(_step4c2_section())
     assert "Subagent ceiling" in section
     assert "gate-pass" in section
+    assert "run no detected quality gate outside Step 7" in section
+    assert "Step 8's project ship-it gate still runs" in section
 
 
 def test_prep_pr_headless_window_names_the_180s_cut() -> None:
