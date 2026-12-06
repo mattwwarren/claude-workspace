@@ -1881,7 +1881,11 @@ name and type):
   `session_age`.
 - `close_command` (`str`) — always present.
 - `requeue_command` (`str | null`) — always present; null when the session
-  has no ticket.
+  has no ticket, or is a fix session. A fix session (bound to its queue row by
+  `fix_dispatch_session_id`, #4001) names that row's `ticket_id` and `stage`,
+  but the page omits the requeue remedy: closing the fix session releases the
+  live RUNNING row through the fix_dispatch completion watcher, and a requeue
+  would be wrong.
 - `evidence_key` (`str`) — the key this page fired on.
 
 Two measurement bases: `last_record_*` describe the final record of the
@@ -1907,7 +1911,10 @@ resolves to a ticket currently parked in a hold-class disposition
 `"awaiting_operator_availability"` `paused_status` value above, a different
 namespace). Every other `paused_status` still forwards immediately,
 unbatched. See `docs/operator-channel.md`'s "Digest coalescing" section for
-the full buffer/window/flush contract.
+the full buffer/window/flush contract. This rule now also applies to a fix
+session's page, because it carries the review row's `ticket_id` (#4001);
+unlikely in practice, since a row with a live fix session is normally
+`RUNNING`.
 
 ### `session.message_sent`
 
@@ -2309,7 +2316,9 @@ per-observation counter, unlike `idle_observation_count`): the sweep runs
 every reconcile tick but only emits, and only mutates
 `Session.liveness_bucket`, when the newly-classified bucket differs from
 what is already persisted. Pure observation: this sweep never dispositions
-a session or mutates the dev queue.
+a session or mutates the dev queue. `ticket_id` and `stage` are likewise
+populated for a fix session (`<client>/fix-<ticket>`), attributed to its queue
+row through `fix_dispatch_session_id` (#4001).
 
 Gating mirrors the idle-watchdog sweep's 3-condition gate (DAEMON origin +
 `_LIVE_STATUSES` + `surface_ref` present in the daemon's live roster) but
