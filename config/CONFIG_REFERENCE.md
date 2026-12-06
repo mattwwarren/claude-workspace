@@ -410,8 +410,9 @@ role's realization for that harness, in role order `tickets`, `knowledge`,
 `code_host`, `chat`, then `extra_mcp_servers`. `plugins` is the `plugin_id` of
 each plugin-realized claude-native role, then `extra_plugins`. Skills come from
 the repo's own `.claude/` tree. A `cli` role, or a role with no realization for
-that harness, contributes nothing. The `local` backend and an unknown backend
-resolve to empty sets. Order is fixed and stable, and a repeated name appears
+that harness, contributes nothing. An unknown backend string resolves to empty
+sets. The `local` backend takes the extras but no role-derived entries, since
+no role has a realization for it. Order is fixed and stable, and a repeated name appears
 once (first occurrence wins).
 
 **Lanes.** A lane block replaces the client's block wholesale, extras

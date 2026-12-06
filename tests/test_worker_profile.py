@@ -154,16 +154,24 @@ class TestResolution:
             ResolvedWorkerProfile()
         )
 
-    @pytest.mark.parametrize("harness", ["nope", "local"])
-    def test_unknown_backend_and_local_return_empty_sets(self, harness: str) -> None:
+    def test_unknown_backend_returns_empty_sets(self) -> None:
         client = make_client(
             bindings=bindings_linear_mcp(plugin_id=_PLUGIN), profile=_EXTRAS
         )
-        resolved = resolve_worker_profile(client, None, harness)
+        resolved = resolve_worker_profile(client, None, "nope")
         assert resolved is not None
         assert resolved.mcp_servers == ()
         assert resolved.plugins == ()
         assert resolved.skill_sources == (SkillSource.REPO_CLAUDE,)
+
+    def test_local_takes_extras_but_no_role_derived_entries(self) -> None:
+        client = make_client(
+            bindings=bindings_linear_mcp(plugin_id=_PLUGIN), profile=_EXTRAS
+        )
+        resolved = resolve_worker_profile(client, None, "local")
+        assert resolved is not None
+        assert resolved.mcp_servers == tuple(_EXTRAS.extra_mcp_servers)
+        assert resolved.plugins == tuple(_EXTRAS.extra_plugins)
 
     def test_result_is_frozen_and_tuple_typed(self) -> None:
         client = make_client(bindings=bindings_linear_mcp(), profile=_EXTRAS)
