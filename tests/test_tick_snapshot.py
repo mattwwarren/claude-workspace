@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from freezegun import freeze_time
 
+from cw import tick_snapshot
 from cw.atomic import atomic_write_text
 from cw.config import clients_file, state_dir
 from cw.events import read_events
@@ -30,6 +31,12 @@ _T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 _SIDECAR = "dispatch_client_ticks.json"
 _ACME = "acme"
 _BETA = "beta"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_unsynced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts with an empty module-level unsynced set."""
+    monkeypatch.setattr(tick_snapshot, "_unsynced", set())
 
 
 def _idle(client: str = _ACME, **overrides: object) -> dict[str, object]:
@@ -217,6 +224,46 @@ class TestRecordClientTick:
         # The retried snapshot is written, so the next idle repeat suppresses.
         assert _record_at(later + timedelta(seconds=30), _idle()) is False
         assert len(_ticks()) == 2
+
+    def test_lost_write_after_logged_tick_does_not_suppress_next_idle(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A write lost after a logged tick must not let a stale payload suppress."""
+        _record_at(_T0, _idle())  # X: logged, written
+        real_write = atomic_write_text
+        broken = {"on": True}
+
+        def _flaky(path: Path, text: str) -> None:
+            if broken["on"]:
+                msg = "transient"
+                raise OSError(msg)
+            real_write(path, text)
+
+        monkeypatch.setattr("cw.tick_snapshot.atomic_write_text", _flaky)
+        # Y: appended, but its snapshot write is lost; stored payload stays X.
+        assert _record_at(_T0 + timedelta(seconds=30), _idle(cap=3)) is True
+        assert len(_ticks()) == 2
+        broken["on"] = False
+
+        # Idle X again: the log ends at Y, so it must be appended, not suppressed.
+        assert _record_at(_T0 + timedelta(seconds=60), _idle()) is True
+        assert len(_ticks()) == 3
+        assert _ticks()[-1].payload["cap"] == 2
+
+        # Back in sync: the next identical idle tick suppresses again.
+        assert _record_at(_T0 + timedelta(seconds=90), _idle()) is False
+        assert len(_ticks()) == 3
+
+    def test_sequence_with_working_writes_appends_changes_and_suppresses_repeat(
+        self, tmp_config_dir: Path
+    ) -> None:
+        assert _record_at(_T0, _idle()) is True
+        assert _record_at(_T0 + timedelta(seconds=30), _idle(cap=3)) is True
+        assert _record_at(_T0 + timedelta(seconds=60), _idle()) is True
+        assert len(_ticks()) == 3
+
+        assert _record_at(_T0 + timedelta(seconds=90), _idle()) is False
+        assert len(_ticks()) == 3
 
     def test_record_event_failure_leaves_sidecar_unchanged(
         self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch

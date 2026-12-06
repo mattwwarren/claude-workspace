@@ -26,10 +26,13 @@ logged (fail-open). A tick is suppressed only once the refreshed snapshot that
 stands in for it was written; if that write fails, the tick is logged instead,
 so an unwritable sidecar can never freeze the log's liveness signal. The inbox
 append of a logged tick happens before its snapshot write, so a failed append
-raises as before and never advances the snapshot. A write lost after a LOGGED
-tick can leave a stale stored payload, which at worst suppresses one later idle
-tick from the raw log while the overlay readers stay correct. The
-read-modify-write is not locked: the dispatch singleton lock (#1362) makes a
+raises as before and never advances the snapshot. A snapshot write lost after a
+LOGGED tick marks the client unsynced for the life of the process, so its next
+tick is logged rather than suppressed and the stored payload never outlives the
+log's last tick. Only a process restart between the lost write and the next tick
+can still leave a stale stored payload, which then suppresses at most idle ticks
+equal to it until the next change; the overlay readers stay correct either way.
+The read-modify-write is not locked: the dispatch singleton lock (#1362) makes a
 second writer rare, and a lost update costs one extra logged tick.
 """
 
@@ -62,6 +65,11 @@ _LAST_ERROR_KEY = "last_error"
 _IDLE_ZERO_KEYS = ("claimed", "pending", "running", "occupied")
 
 _PAYLOAD_ADAPTER: TypeAdapter[dict[str, Any]] = TypeAdapter(dict[str, Any])
+
+# Clients whose stored payload may lag the last tick appended to the log: the
+# snapshot write after a logged tick failed. Never suppress these. In-process
+# state suffices because the dispatch singleton lock (#1362) means one writer.
+_unsynced: set[str] = set()
 
 
 class ClientTickRecord(BaseModel):
@@ -125,8 +133,9 @@ def record_client_tick(payload: dict[str, object]) -> bool:
 
     Returns True when the tick was appended to the inbox, False when it was
     suppressed. A tick is suppressed only when the refreshed snapshot was
-    written; if that write fails the tick is appended instead (fail-open), so
-    the log keeps proving liveness. A payload with no string ``client`` is
+    written and the stored payload is known to match the last appended tick; if
+    that write fails the tick is appended instead (fail-open), so the log keeps
+    proving liveness. A payload with no string ``client`` is
     always logged and never snapshotted.
     """
     client = payload.get(_CLIENT_KEY)
@@ -138,6 +147,7 @@ def record_client_tick(payload: dict[str, object]) -> bool:
     previous = store.clients.get(client)
     suppress = (
         previous is not None
+        and client not in _unsynced
         and is_idle_tick(normalised)
         and previous.payload == normalised
     )
@@ -147,12 +157,30 @@ def record_client_tick(payload: dict[str, object]) -> bool:
         )
         if _write_store(store):
             return False
+    _append_and_snapshot(client, payload, normalised, store)
+    return True
+
+
+def _append_and_snapshot(
+    client: str,
+    payload: dict[str, object],
+    normalised: dict[str, Any],
+    store: ClientTickStore,
+) -> None:
+    """Append the tick to the inbox, then snapshot it and track sync state.
+
+    A lost snapshot write leaves the stored payload behind the log, so the
+    client is marked unsynced and its next tick is not suppressed; a write that
+    lands puts it back in sync.
+    """
     event = record_event(OrchestratorEventType.DISPATCH_TICK, payload)
     store.clients[client] = ClientTickRecord(
         seen_at=event.created_at, payload=normalised
     )
-    _write_store(store)
-    return True
+    if _write_store(store):
+        _unsynced.discard(client)
+    else:
+        _unsynced.add(client)
 
 
 def _newest_client_wide_tick(
