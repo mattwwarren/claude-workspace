@@ -19,7 +19,6 @@ from cw.attention_watch import (
     CLEAR_TYPES,
     LATCH_MAX_KEYS,
     SURFACED_LIVENESS,
-    WATCHED_TYPES,
     Latch,
     RowIndex,
     ScopeSource,
@@ -45,6 +44,7 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
 )
+from cw.models.enums import WATCHED_TYPES
 from cw.reconcile._shared import (
     SENTINEL_STAGE_MISMATCH_DEAD_SESSION_REASON,
     SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,

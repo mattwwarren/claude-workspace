@@ -22,11 +22,20 @@ from cw.attention_stream import (
     EXIT_SIGINT,
     EXIT_SIGTERM,
     AttentionStream,
+    latch_at_anchor,
+    latch_from_extra,
+    next_command_for_event,
 )
-from cw.attention_watch import ScopeSource, WatchScope, first_next_command
+from cw.attention_watch import (
+    Latch,
+    RowIndex,
+    ScopeSource,
+    WatchScope,
+    first_next_command,
+)
 from cw.codex_review import CODEX_MUST_FIX_FINDINGS
 from cw.config import orchestrator_config_file
-from cw.dev_queue import FINALIZE_GATE_HELD_DISPOSITION
+from cw.dev_queue import FINALIZE_GATE_HELD_DISPOSITION, load_dev_queue
 from cw.events import prune_events, record_event
 from cw.events_follow import load_cursor_record, save_cursor_record
 from cw.models import (
@@ -38,6 +47,7 @@ from cw.models import (
 )
 from cw.models.enums import PipelinePosition
 from cw.models.ticket_view import NextCommand
+from cw.ticket_view import ViewSources
 from tests._shared.lock_helpers import _FakeClock
 from tests._ticket_view_helpers import (
     ACME,
@@ -1095,3 +1105,66 @@ class TestLatchReplay:
 
         assert len(body) == 1
         assert f"latch_version={marker!r}, not 2; dropping it" in caplog.text
+
+
+class TestSharedHelpers:
+    """The helpers the operator channel bridge shares with the stream (#3976)."""
+
+    def test_next_command_for_event_is_the_rows_first_command(self) -> None:
+        seed_queue([make_task(status=QueueItemStatus.PENDING)])
+        event = _page()
+        rows = RowIndex(load_dev_queue(), ACME)
+
+        command = next_command_for_event(event, rows, [], ViewSources())
+
+        assert command == f"cw dev-queue wait {ACME_TICKET} -c {ACME}"
+
+    def test_next_command_for_event_without_row_is_none(self) -> None:
+        event = _page("T-GHOST")
+        rows = RowIndex(load_dev_queue(), ACME)
+
+        assert next_command_for_event(event, rows, [], ViewSources()) is None
+
+    def test_latch_from_extra_restores_current_version(self) -> None:
+        event = _page()
+        latch = Latch()
+        assert latch.admit(event)
+
+        restored = latch_from_extra({"latch": latch.to_dict(), "latch_version": 2})
+
+        assert restored.admit(event) is False
+
+    @pytest.mark.parametrize("version", [None, 1])
+    def test_latch_from_extra_drops_other_versions(self, version: int | None) -> None:
+        event = _page()
+        latch = Latch()
+        assert latch.admit(event)
+
+        restored = latch_from_extra(
+            {"latch": latch.to_dict(), "latch_version": version}
+        )
+
+        assert restored.to_dict() == {}
+
+    def test_latch_at_anchor_keeps_latch_while_anchor_in_inbox(self) -> None:
+        event = _page()
+        latch = Latch()
+        assert latch.admit(event)
+
+        assert latch_at_anchor(latch, event.id) is latch
+        assert latch_at_anchor(latch, None) is latch
+
+    def test_latch_at_anchor_drops_latch_for_pruned_anchor(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        event = _page()
+        _page("T-2")
+        latch = Latch()
+        assert latch.admit(event)
+        prune_events(keep=1, archive=False)
+
+        with caplog.at_level("WARNING", logger="cw.attention_stream"):
+            kept = latch_at_anchor(latch, event.id)
+
+        assert kept.to_dict() == {}
+        assert "no longer in the inbox" in caplog.text

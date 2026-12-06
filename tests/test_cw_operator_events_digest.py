@@ -253,6 +253,39 @@ class TestDigestBuffering:
         finally:
             unsubscribe(q)
 
+    def test_held_needs_attention_still_digest_buffered_and_repeat_dropped(
+        self, tmp_events_dir: Path
+    ) -> None:
+        """#3976 R5: the latch runs before the digest classify step. A held
+        page is buffered once, its unresolved repeat is dropped by the latch
+        (never forwarded, never re-buffered), and the digest still flushes on
+        the existing window and idle-floor rules."""
+        save_dev_queue(DevQueueStore(tasks=[_held_task("T-1")]))
+        q = subscribe()
+        try:
+            with freezegun.freeze_time(_INSIDE_WINDOW) as frozen:
+                _attention_event("T-1")
+                poll_and_forward_operator_channel(OrchestratorConfig())
+                first = load_dev_queue().tasks[0].attention_digest_buffered_at
+                assert first is not None
+                assert q.empty()
+
+                frozen.tick(delta=timedelta(seconds=30))
+                _attention_event("T-1")
+                poll_and_forward_operator_channel(OrchestratorConfig())
+                assert q.empty()
+                assert load_dev_queue().tasks[0].attention_digest_buffered_at == first
+
+                frozen.tick(delta=timedelta(seconds=31))
+                poll_and_forward_operator_channel(OrchestratorConfig())
+                items = drain(q)
+        finally:
+            unsubscribe(q)
+        assert len(items) == 1
+        data = json.loads(items[0]["message"])
+        assert data["digest"] is True
+        assert [e["ticket_id"] for e in data["entries"]] == ["T-1"]
+
     def test_ticketless_event_never_buffered(self, tmp_events_dir: Path) -> None:
         """A fleet-wide session.needs_attention (no owning ticket, e.g.
         gating/availability.py's gh_availability_outage shape) always forwards
