@@ -1970,3 +1970,39 @@ def test_fix_session_fails_open_on_client_mismatch(
     assert cand.ticket_id is None
     assert cand.stage is DEFAULT_STAGE
     assert cand.fix_dispatch is False
+
+
+def test_fix_session_fails_open_on_shadowed_row(
+    tmp_config_dir: Path, tmp_path: Path, home: Path
+) -> None:
+    """No row in the map (shadowed by another row for the ticket): no attribution."""
+    sess = _fix_session(tmp_path)
+    _write_api_error_transcript(home, tmp_path / "wt")
+
+    (cand,) = _sweep(CwState(sessions=[sess]), _NOW, task_by_ticket={})
+
+    assert cand.ticket_id is None
+    assert cand.stage is DEFAULT_STAGE
+    assert cand.fix_dispatch is False
+
+
+def test_non_fix_session_bound_only_by_session_id_is_not_attributed(
+    tmp_config_dir: Path, tmp_path: Path, home: Path
+) -> None:
+    """A non-fix-named session is not joined to a row through session_id alone."""
+    sess = _make_daemon_session(
+        surface_ref="fake-short-id",
+        worktree_path=tmp_path / "wt",
+        started_at=_STARTED_AT,
+        name="client-a/impl",
+    )
+    row = _fix_row().model_copy(
+        update={"session_id": "sess-1", "fix_dispatch_session_id": None}
+    )
+    _write_api_error_transcript(home, tmp_path / "wt")
+
+    (cand,) = _sweep(CwState(sessions=[sess]), _NOW, task_by_ticket={"T-1": row})
+
+    assert cand.ticket_id is None
+    assert cand.stage is DEFAULT_STAGE
+    assert cand.fix_dispatch is False
