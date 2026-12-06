@@ -26,7 +26,7 @@ _PREP_PR_WINDOW_START = "**If the foreground call itself times out"
 _PREP_PR_WINDOW_END = "**Interactive (no `--headless`)"
 _PUSH_SITE_LABEL = "Step 4c.1b push"
 _TABLE_ROW_START = "| S4c.1b pre-spawn quality gate"
-_IMPL_CEILING_BULLET_START = "**Subagent ceiling (#4064):**"
+_IMPL_CEILING_BULLET_START = "**Subagent ceiling:**"
 _IMPL_CEILING_BULLET_END = "**Pre-completion merge guard (#2421):**"
 
 
@@ -51,7 +51,7 @@ def _step_4c1b() -> str:
 def test_worker_discipline_states_the_subagent_ceiling() -> None:
     paragraph = _ceiling_paragraph()
     for phrase in (
-        "Subagent ceiling (#4064)",
+        "Subagent ceiling",
         "180s",
         "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL",
         "subagentPromptCacheTtl",
