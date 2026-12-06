@@ -6,13 +6,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **`review-sweep.md`'s six reviewer roles are settled as ad-hoc, prompt-defined roles, not registered agents (#2253).** `silent-failure-hunter`, `pr-test-analyzer` and `type-design-analyzer` were written in the kebab-case style of registered agents but never had a definition in this repo, which made a reader take them for agent types. They are renamed `Silent Failure Hunter`, `PR Test Analyzer` and `Type Design Analyzer`, matching the other three, and the role note says where the names come from (the `pr-review-toolkit` plugin) and why the repo keeps its own `Test Reviewer`. No agent file is added and every role still spawns as `general-purpose` with an unchanged prompt, so review behavior does not change; only the `[Agent Name]` prefix on posted comments for those three roles reads in Title Case.
 ### Fixed
 
 - **`cw doctor --reap` leaves a fix-loop handoff alone (#3963).** `cw dev-queue show` gains a `fix_agent` line (and `--json` field): the fix session id, its status and roster liveness, or "dispatch pending". `cw queue peek` reports a row mid fix-loop handoff as `WAIT`, with the fix session in its `session` column and `fix_agent_session` / `fix_dispatch_pending` in `--json`, instead of scoring the completed review session. cw no longer stamps `?session_mismatch` on such a row. `cw doctor` no longer reports `task-running-completed-session` or `task-running-no-session` for such a row, and `--reap` no longer reverts it. The `TicketView` change is additive, with no schema version bump.
 - **`cw doctor --reap` leaves an unconsumed completion alone (#3842).** A RUNNING row whose completed session's `session.completed` event the dispatch cursor has not consumed is neither reported nor reverted.
 - **`cw doctor --reap` is client-precise on purpose (#2928).** The unscoped `cw doctor --reap` and `cw doctor --reap <session>` match the BLOCKED_ON_USER collapse, the terminal-sibling cancel and the RUNNING revert on `(client, ticket)`. A BLOCKED_ON_USER row of one client is no longer cancelled as a duplicate of another client's row that shares its ticket number. `WedgeFinding` gains a `client` field.
+- **The PR and queue channels are live only (#3972, #3993).** A new subscriber to
+  `cw-pr-events` or `cw-queue-events` is no longer sent the whole log. Its first
+  connect used to replay from cursor 0, and cursors never advanced. All three
+  channels now deliver only what is broadcast after the connection opens. Restart
+  `cw pr-channel serve`, `cw queue-channel serve` and the sessions that use them.
 - **A codex FINALIZE UI-evidence hold no longer advises auto-merge on a repo that disables it (#3997).** An unarmed held PR now runs `check-automerge-allowed`: an allowed PR keeps `attach_ui_evidence_and_enable_automerge`, a disallowed one gets `attach_ui_evidence` only, and a check error blocks `automerge_not_armed` as `_arm_pr` does. The hold still never arms.
 - **A named consumer whose cursor fell out of the inbox replays once, not on every tick (#4039).** When a persisted cursor is not in the inbox and the filtered replay delivers nothing, `read_events` re-points the cursor to the inbox head (compare-before-write, so a concurrent advance is kept). The `cursor ... not found in inbox; replaying from start` warning now names the consumer and fires once per lost cursor, instead of every dispatch tick. A replay that does deliver events still leaves the cursor for the caller's normal advance.
+
+
+### Removed
+
+- **The ack and cursor surface (#3973).** `POST /ack` (PR and queue channels),
+  `POST /operator/ack` (operator channel) and the `channel-cursors.json`,
+  `queue-channel-cursors.json` and `operator-channel-cursors.json` files are gone.
+  The cursor files are ignored and can be deleted. No consumer inside cw used them.
 
 ### Changed
 

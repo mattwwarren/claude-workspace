@@ -1,18 +1,18 @@
 """Generic event-bus core for the channel servers.
 
-``EventBus`` owns the append/subscribe/broadcast/cursor machinery that was
+``EventBus`` owns the append/subscribe/broadcast machinery that was
 duplicated across the channel servers (``cw_queue_events_server`` migrated
 first, #1303; the PR and operator servers are follow-up tickets). It is a
 direct extraction of those module-level functions with ``self.`` state — the
 lock nesting, fsync durability, and #433 TOCTOU ordering are preserved exactly.
 
 Path resolution is deliberately deferred to call time: ``__init__`` stores only
-the file *names*, and every method recomputes ``state_dir() / self.events_file``
-(or ``self.cursors_file``) inline, so the autouse test fixture that monkeypatches
-``cw.config.STATE_DIR`` per-test is honoured (R4). The two locks
-(``self.lock`` for the subscriber list, ``self.file_lock`` for the on-disk log
-and cursors) are separate, non-reentrant ``threading.Lock`` instances and must
-never be collapsed into one or promoted to an ``RLock`` (R5).
+the file *name*, and every method recomputes ``state_dir() / self.events_file``
+inline, so the autouse test fixture that monkeypatches ``cw.config.STATE_DIR``
+per-test is honoured (R4). The two locks (``self.lock`` for the subscriber
+list, ``self.file_lock`` for the on-disk log) are separate, non-reentrant
+``threading.Lock`` instances and must never be collapsed into one or promoted
+to an ``RLock`` (R5).
 
 Attributes and methods are intentionally PUBLIC (no leading underscore): the
 server module binds its historic underscored module-level names to them as
@@ -23,16 +23,11 @@ SLF001 private-member-access rule (R2).
 ``load_offset_from_file`` determines the current offset via a bounded reverse
 read from EOF rather than parsing the whole channel log (#1986).
 
-Cursor contract (#3172): a subscriber's cursor is the NEXT offset to read —
-every record with ``offset < cursor`` has been handled by that subscriber, and
-replay returns records with ``offset >= cursor``. ``ack_offset`` records the
-subscriber's *declared durable prefix*. The server cannot prove downstream
-processing and does not enforce per-subscription delivery; it only stops a
-declaration from violating the log's structure: the identity must be a
-non-blank string, the offset a non-negative integer, a duplicate or regressing
-ack is a no-op returning the effective cursor, and an ack beyond the next-offset
-frontier is rejected with ``ValueError``. ``ack_offset`` cannot rewind or
-repair a persisted cursor that is too high.
+Live-only delivery (#3972): every channel subscriber receives only the records
+broadcast after it subscribed. There is no per-subscriber cursor, no
+acknowledgement and no replay on subscribe. The event log is still written
+(each record carries its ``offset``), and ``read_events_from_offset`` still
+reads it for tests and debugging; nothing on the subscribe path reads it.
 """
 
 from __future__ import annotations
@@ -45,9 +40,6 @@ import queue
 import threading
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-from cw.atomic import atomic_write_text
 from cw.config import state_dir
 
 if TYPE_CHECKING:
@@ -129,7 +121,7 @@ def _last_offset_from_reverse_scan(path: Path, events_file: str) -> int | None:
     in file position, even though each process's own writes are. Returning the
     first valid offset found walking backward can therefore return a value
     lower than the true max, which would make the next ``append_event`` reuse
-    an offset already on disk and replay events to subscribers.
+    an offset already on disk.
 
     Returns ``None`` if BOF is reached with no valid record.
     """
@@ -154,63 +146,29 @@ def _last_offset_from_reverse_scan(path: Path, events_file: str) -> int | None:
     return None
 
 
-_BLANK_CLIENT_ID_MSG = "ack client_id must be a non-blank string, got {client_id!r}"
-_BAD_OFFSET_MSG = "ack offset must be a non-negative integer, got {offset!r}"
-
-
-def _validate_ack(client_id: object, offset: object) -> None:
-    """Raise ``ValueError`` unless ``client_id``/``offset`` form a valid ack.
-
-    The identity is stored verbatim (never stripped) so SSE ``?client_id=`` and
-    ACK identities stay equal; it only has to be a non-blank ``str``. The offset
-    must be a real ``int`` (``bool`` is an ``int`` subclass and is rejected) and
-    non-negative.
-    """
-    if not isinstance(client_id, str) or not client_id.strip():
-        raise ValueError(_BLANK_CLIENT_ID_MSG.format(client_id=client_id))
-    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-        raise ValueError(_BAD_OFFSET_MSG.format(offset=offset))
-
-
-class AckRequest(BaseModel):
-    """Strict ``/ack`` request body shared by the three channel servers."""
-
-    model_config = ConfigDict(strict=True)
-
-    client_id: str
-    offset: int = Field(ge=0)
-
-    @field_validator("client_id")
-    @classmethod
-    def _client_id_not_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError(_BLANK_CLIENT_ID_MSG.format(client_id=value))
-        return value
-
-
 class EventBus:
-    """Append/subscribe/broadcast/cursor core shared by the channel servers."""
+    """Append/subscribe/broadcast core shared by the channel servers (live-only)."""
 
     def __init__(
         self,
         *,
         events_file: str,
-        cursors_file: str,
         log_label: str,
     ) -> None:
         self.events_file = events_file
-        self.cursors_file = cursors_file
         self.log_label = log_label
 
         self.lock = threading.Lock()
         self.subscribers: list[queue.SimpleQueue[dict[str, Any]]] = []
 
         self.file_lock = threading.Lock()
-        self.cursors: dict[str, int] = {}
         self.event_offset: list[int] = [0]
 
     def subscribe(self) -> queue.SimpleQueue[dict[str, Any]]:
-        """Register a subscriber queue and return it."""
+        """Register a live subscriber queue and return it.
+
+        The queue receives only records broadcast after this call (#3972).
+        """
         q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
         with self.lock:
             self.subscribers.append(q)
@@ -233,9 +191,9 @@ class EventBus:
         Caller MUST hold ``file_lock``.
 
         The envelope is ``{**notification, "offset": N}``: the exact line written
-        to the events file, returned unchanged so live fan-out and replay carry
-        the same record. Offset increments only after fsync, so a failed write
-        does not burn an offset.
+        to the events file, returned unchanged so live fan-out carries the same
+        record that was persisted. Offset increments only after fsync, so a
+        failed write does not burn an offset.
         """
         path = state_dir() / self.events_file
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -253,12 +211,7 @@ class EventBus:
             return self._append_locked(notification)
 
     def read_events_from_offset_locked(self, from_offset: int) -> list[dict[str, Any]]:
-        """Read events with offset >= from_offset. Caller MUST hold ``file_lock``.
-
-        The non-re-entrant read core. ``subscribe_with_cursor`` calls this while
-        already holding ``file_lock`` (the public wrapper below would deadlock —
-        ``file_lock`` is a plain, non-reentrant ``threading.Lock``).
-        """
+        """Read events with offset >= from_offset. Caller MUST hold ``file_lock``."""
         path = state_dir() / self.events_file
         if not path.exists():
             return []
@@ -283,35 +236,6 @@ class EventBus:
         with self.file_lock:
             return self.read_events_from_offset_locked(from_offset)
 
-    def load_cursors(self) -> dict[str, int]:
-        """Load per-subscriber cursors from disk."""
-        with self.file_lock:
-            path = state_dir() / self.cursors_file
-            if not path.exists():
-                return {}
-            try:
-                data = json.loads(path.read_text())
-                if not isinstance(data, dict):
-                    logger.warning("%s: unexpected shape, ignoring", self.cursors_file)
-                    return {}
-                return {str(k): int(v) for k, v in data.items()}
-            except json.JSONDecodeError:
-                logger.warning("%s: corrupt, ignoring", self.cursors_file)
-                return {}
-
-    def next_offset_on_disk_locked(self) -> int:
-        """Next offset implied by the events file. Caller MUST hold ``file_lock``.
-
-        The non-re-entrant core of ``load_offset_from_file`` (``file_lock`` is a
-        plain ``threading.Lock``, so ``ack_offset`` cannot call the locking
-        wrapper while it already holds the lock).
-        """
-        path = state_dir() / self.events_file
-        if not path.exists():
-            return 0
-        found = _last_offset_from_reverse_scan(path, self.events_file)
-        return found + 1 if found is not None else 0
-
     def load_offset_from_file(self) -> int:
         """Determine current offset via a bounded reverse read from EOF (#1986).
 
@@ -323,73 +247,18 @@ class EventBus:
         chunk, not the first record found, is required for correctness.
         """
         with self.file_lock:
-            return self.next_offset_on_disk_locked()
-
-    def subscribe_with_cursor(
-        self, client_id: str
-    ) -> queue.SimpleQueue[dict[str, Any]]:
-        """Subscribe and replay any missed events since the client's last cursor.
-
-        TOCTOU fix (#433): register the subscriber AND read the replay backlog
-        while holding ``file_lock``, so no ``broadcast()`` can append+fan-out in
-        the gap. ``append_event`` takes ``file_lock`` to persist, so while we
-        hold it no new event can be appended; any event appended after we
-        release is therefore delivered exactly once via the live fan-out path to
-        the now-registered queue — never lost (the earlier snapshot-then-subscribe
-        ordering could drop the boundary event) and never duplicated (it is not
-        in the backlog we replay).
-        """
-        with self.file_lock:
-            cursor = self.cursors.get(client_id, 0)
-            q = self.subscribe()
-            missed = self.read_events_from_offset_locked(cursor)
-            for record in missed:
-                q.put_nowait(record)
-        return q
-
-    def ack_offset(self, client_id: str, offset: int) -> int:
-        """Record the subscriber's declared durable prefix; return the cursor.
-
-        The cursor is the next offset to read: the subscriber declares every
-        record with ``offset < cursor`` handled. The server cannot prove
-        downstream processing and does not enforce per-subscription delivery.
-
-        - Invalid identity (blank / non-str) or offset (bool, non-int,
-          negative) raises ``ValueError``.
-        - A duplicate or regressing ack (``offset <= current``) is a no-op: no
-          frontier read, no write; the effective (higher) cursor is returned.
-        - An ack beyond the next-offset frontier raises ``ValueError`` with state
-          unchanged. ``offset == frontier`` ("caught up") is accepted.
-
-        The write is persist-then-assign: a failed write leaves memory
-        unchanged, so a retry reaches disk. This cannot rewind or repair a
-        persisted cursor that is too high.
-        """
-        _validate_ack(client_id, offset)
-        with self.file_lock:
-            current = self.cursors.get(client_id)
-            if current is not None and offset <= current:
-                return current
-            frontier = max(self.event_offset[0], self.next_offset_on_disk_locked())
-            if offset > frontier:
-                msg = (
-                    f"ack offset {offset} is beyond the next-offset "
-                    f"frontier {frontier} for client {client_id!r}"
-                )
-                raise ValueError(msg)
-            path = state_dir() / self.cursors_file
-            path.parent.mkdir(parents=True, exist_ok=True)
-            # Persist FIRST, then assign in place (module aliases hold this dict).
-            atomic_write_text(path, json.dumps({**self.cursors, client_id: offset}))
-            self.cursors[client_id] = offset
-            return offset
+            path = state_dir() / self.events_file
+            if not path.exists():
+                return 0
+            found = _last_offset_from_reverse_scan(path, self.events_file)
+            return found + 1 if found is not None else 0
 
     def broadcast(self, notification: dict[str, Any]) -> None:
         """Persist ``notification`` then fan out the same durable envelope.
 
         Fan-out runs inside ``file_lock`` so live delivery order equals offset
         order across concurrent broadcasters. Nesting is ``file_lock`` then
-        ``lock``, the same order ``subscribe_with_cursor`` uses.
+        ``lock``.
         """
         with self.file_lock:  # persist, then fan out in offset order
             record = self._append_locked(notification)

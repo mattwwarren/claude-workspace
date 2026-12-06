@@ -7285,46 +7285,30 @@ has nothing to compare against) is push-only; if the relay is down when a
 `COMMENTED` review lands, that specific notification is missed, though the
 review itself remains visible via `gh pr view`.
 
-### 10.5 Replay cursor and /ack contract (#3172)
+### 10.5 Live-only delivery; no replay cursor or /ack (#3972, supersedes #3172)
 
-A subscriber's replay cursor is the **next offset to read**: every record with
-an offset below the cursor has been handled by that subscriber, and
-`subscribe_with_cursor` replays records with `offset >= cursor`.
+All three channels (`cw-pr-events`, `cw-queue-events`, `cw-operator`) are live
+only. A subscriber receives the records broadcast after its connection opens,
+and nothing before. There is no `subscribe_with_cursor` replay, no per-subscriber
+cursor, and no `POST /ack` or `POST /operator/ack` endpoint. The SSE URL carries
+no `client_id`, and the servers ignore one if an older proxy still sends it.
 
-`POST /ack` records the subscriber's *declared durable prefix*. The server
-cannot prove downstream processing and does not enforce per-subscription
-delivery. It only keeps the cursor between its current value and the
-next-offset frontier (the offset the next appended event will get). The same
-semantics apply to the queue channel's `/ack` and the operator channel's
-`/operator/ack`, which share the same bus. The operator channel is the
-exception on replay: it is live only (#3972), so its cursor does not affect
-what a subscriber receives.
-
-- **Request:** `{"client_id": <non-blank string>, "offset": <non-negative
-  integer>}`. Types are strict: a bool, string or float offset is rejected, as
-  is a blank or whitespace-only `client_id`. The id is stored verbatim.
-- **200** `{"status": "ok", "cursor": <effective cursor>}` for a valid advance,
-  a duplicate, or a stale (regressing) ACK. A duplicate or regressing ACK is a
-  silent no-op: nothing is written and the response carries the higher,
-  effective cursor. An ACK equal to the frontier ("caught up") is accepted.
-- **400** `{"error": "<message>"}` for invalid input or an ACK beyond the
-  frontier, with persisted and in-memory state unchanged. The future-ACK message
-  reads `ack offset <N> is beyond the next-offset frontier <F> for client
-  '<id>'`.
-- **Behavior change:** an ACK beyond the persisted next-offset frontier is now a
-  hard 400. There is no deprecation window; earlier builds accepted and stored
-  any integer.
-- **No rewind, no repair:** `/ack` cannot rewind or repair a persisted cursor
-  that is too high (poisoned or rewound). A regressing ACK is a silent no-op.
-  Today the recovery is to edit the channel's cursors file in the state
-  directory and restart the server. An operator rewind/repair command is
-  tracked in #3209.
-- **Frontier note:** besides the in-memory counter, the frontier consults the
-  events file with `_last_offset_from_reverse_scan`, which takes the max over
-  only the first non-empty read group. Under cross-process interleaving it can
-  undercount; a false "future" 400 would also need the in-memory counter to be
-  stale, so exposure is narrow.
-- Out of scope: the events-log retention floor (#1991).
+- **Why:** replay on subscribe re-sent the whole log to any new subscriber, and
+  the cursors never advanced (#3993). The ack and cursor surface had no consumer
+  inside cw (#3973).
+- **Gap events:** a session that connects after a broadcast is never sent it. A
+  bridge or poller that catches up after a restart can still broadcast gap events
+  as live pushes, so a pushed item may be old. Read current state at its source
+  (`cw dev-queue`, the PR, the ticket).
+- **Legacy files:** `channel-cursors.json`, `queue-channel-cursors.json` and
+  `operator-channel-cursors.json` under the state directory are ignored. They may
+  be deleted. Nothing needs to be repaired or rewound, so the #3209 recovery
+  (edit the cursors file) no longer applies.
+- **Restart:** after this change, restart `cw pr-channel serve`,
+  `cw queue-channel serve` and the sessions that use them, so the proxies stop
+  sending `client_id`.
+- Out of scope: the events-log retention floor (#1991). The log is still written,
+  and each record carries its `offset`.
 
 ---
 
