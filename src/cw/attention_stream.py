@@ -45,7 +45,6 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, TextIO
 
 from cw.attention_watch import (
-    WATCHED_TYPES,
     Latch,
     RowIndex,
     error_reason,
@@ -69,6 +68,7 @@ from cw.events_follow import (
     save_cursor_record,
 )
 from cw.models import QueueItemStatus
+from cw.models.enums import WATCHED_TYPES
 from cw.reconcile._shared import resolve_session_for_task
 from cw.stuck_pending import SECONDS_PER_MINUTE, PendingTracker, scan_pending
 from cw.ticket_view import ViewSources, next_command_facts

@@ -19,6 +19,9 @@ had to run under a bare ``python3``; the constants are imported here.
    kept iff that lane is in scope. Only an unknowable lane fails open, and
    only when the lane set is non-empty.
 
+**Watched types**: :data:`cw.models.enums.WATCHED_TYPES` (shared with the
+cw-operator channel's default forward set, #3976).
+
 **Latch** (:class:`Latch`): a page is keyed by (type, client, ticket or lane
 or ``*``, paused_status / new_bucket / reason) with ``renotify_marker`` as its
 fingerprint, and a repeat is suppressed until a resolving event clears the key
@@ -71,17 +74,6 @@ if TYPE_CHECKING:
     from cw.models import DevQueueStore, OrchestratorEvent, Session, TicketTask
     from cw.stuck_pending import PendingBlock
 
-WATCHED_TYPES: frozenset[OrchestratorEventType] = frozenset(
-    {
-        OrchestratorEventType.SESSION_NEEDS_ATTENTION,
-        OrchestratorEventType.OPERATOR_ESCALATION,
-        OrchestratorEventType.SESSION_TIMED_OUT,
-        OrchestratorEventType.SESSION_REAP_PROPOSED,
-        OrchestratorEventType.SESSION_STAGE_TIMED_OUT_RETRIED,
-        OrchestratorEventType.SESSION_PHANTOM_REVERTED,
-        OrchestratorEventType.SESSION_LIVENESS_CHANGED,
-    }
-)
 CLEAR_TYPES: frozenset[OrchestratorEventType] = frozenset(
     {
         OrchestratorEventType.TASK_TRANSITION,

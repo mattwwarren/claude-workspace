@@ -12,7 +12,9 @@ Submodules:
 * ``reap`` — ``ReapReason`` and ``ReapPolicy``.
 * ``pipeline`` — ``Stage``, ``PipelinePosition``, ``stage_position`` and the
   stage-identifier vocabulary.
-* ``event_types`` — ``OrchestratorEventType`` (kept whole; see its docstring).
+* ``event_types`` — ``OrchestratorEventType`` (kept whole; see its docstring)
+  and ``WATCHED_TYPES``, the types the attention watch and operator channel
+  page on.
 * ``dispatch`` — ``DispatchSkipReason``.
 * ``codex`` — harvest outcome, reasoning effort and sandbox modes.
 
@@ -30,7 +32,7 @@ from cw.models.enums.codex import (
     SandboxMode,
 )
 from cw.models.enums.dispatch import DispatchSkipReason
-from cw.models.enums.event_types import OrchestratorEventType
+from cw.models.enums.event_types import WATCHED_TYPES, OrchestratorEventType
 from cw.models.enums.pipeline import (
     STAGE_IDENTIFIERS,
     PipelinePosition,
@@ -66,6 +68,7 @@ __all__ = [
     "TERMINAL_QUEUE_STATUSES",
     "TERMINAL_SESSION_STATUSES",
     "WATCHED_PR_SOURCE_DEPENDENCY_HOLD",
+    "WATCHED_TYPES",
     "WORKER_PURPOSES",
     "CodexHarvestOutcome",
     "CompletionReason",
