@@ -894,7 +894,7 @@ The resolution this step applies obeys one CHANGELOG rule. When resolving a CHAN
 4. **Classify and resolve — one attempt, no loops:**
 
    ```bash
-   MIN_VERSION=2  # per the script version table in auto-dev-impl.md
+   MIN_VERSION=3  # per the script version table in auto-dev-impl.md
    GUARD_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")
    CTX_WORKTREE=$(jq -r '.worktree_path // empty' \
      "$GUARD_ROOT/.claude/cw-context.json" 2>/dev/null)
@@ -927,7 +927,7 @@ The resolution this step applies obeys one CHANGELOG rule. When resolving a CHAN
    The script resolves only two enumerated safe shapes (`import_union`, and a path-gated `doc_append`), atomically across every conflicted file, and writes nothing at all if any block is unsafe. A block with a blank side is always refused. A safe shape is resolved only when the block's merge-base span, taken from a `git merge-file --diff3` re-render of the index stages (git 2.44 or newer), is empty. A span with base lines, or one that cannot be established (every add/add file included), is refused. So is a block whose diff3 hunk holds lines both sides share, which git kept outside the block, that do not fit its category: every non-blank line of both hunk sides must be an import for `import_union`, and each hunk side's non-blank lines must equal the block's for `doc_append`.
 
    - **Absent from both locations** → do NOT invoke `uv run python` against a nonexistent path. Log `"classify_merge_conflict: script absent, skipped"` in `friction_highlights`, `git merge --abort`, and fall through to the unchanged `merge_conflict_post_push` sentinel below — the same terminal outcome as a refusal, honestly labelled instead of surfacing a raw `FileNotFoundError` as `$RESOLVE_OUTPUT`. Unlike this pipeline's other guard sites, absence here is not "continue non-blocking": a conflict nothing classified was always going to park for the orchestrator.
-   - **Candidate found but its marker is missing or below minimum** → EXIT `blocked` with `blocker.reason: "agent_block"` (this doc's fixed catch-all convention — do not invent a new reason), `blocker.details: "Step 4c.5: HEADLESS BLOCK — classify_merge_conflict.py at <resolved-path> — missing/stale cw-script-version marker (need >= 2)"`, and STOP. A resolver that cannot be trusted to have classified the conflict at all is a tooling-integrity failure, not a classification outcome; do not fold it in with genuine refusals.
+   - **Candidate found but its marker is missing or below minimum** → EXIT `blocked` with `blocker.reason: "agent_block"` (this doc's fixed catch-all convention — do not invent a new reason), `blocker.details: "Step 4c.5: HEADLESS BLOCK — classify_merge_conflict.py at <resolved-path> — missing/stale cw-script-version marker (need >= 3)"`, and STOP. A resolver that cannot be trusted to have classified the conflict at all is a tooling-integrity failure, not a classification outcome; do not fold it in with genuine refusals.
    - **Exit 1 or 2 (refused)** → `git merge --abort`, then fall through to the **existing, unchanged** `merge_conflict_post_push` sentinel below, appending to `blocker.details`: `"; semantic auto-resolve attempted — refused: $RESOLVE_OUTPUT"`.
    - **Exit 0 (resolved)** → stage the reported `resolved_files`, confirm nothing is still unmerged, and commit with a message that records what was auto-synthesized (never `--no-edit` — the default merge message is the only artifact of this event that outlives the pipeline run, since `friction_highlights` does not persist):
 
