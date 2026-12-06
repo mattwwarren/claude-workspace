@@ -993,3 +993,138 @@ class TestComputeJsonlIdleMin:
         task = make_ticket_task("902", worktree_path=None)
         result = queue_peek._compute_jsonl_idle_min(task, NOW)
         assert result == 5.0
+
+
+# ---------------------------------------------------------------------------
+# find_fix_session_transcript (#4034)
+# ---------------------------------------------------------------------------
+
+_FIX_ID = "fix00001"
+_FIX_CSID = "f1f1f1f1-0000-0000-0000-000000000000"
+
+
+def _fix_worktree(tmp_path: Path) -> tuple[Path, Path]:
+    """A worktree plus its (created) Claude project dir."""
+    worktree = tmp_path / ".cw" / "wt" / "abc123" / "dev-4034"
+    worktree.mkdir(parents=True)
+    proj = claude_project_dir(worktree)
+    proj.mkdir(parents=True, exist_ok=True)
+    return worktree, proj
+
+
+def _fix_refs(
+    worktree: Path | None,
+    *,
+    claude_session_id: str | None = None,
+    surface_ref: str | None = None,
+) -> dict[str, object]:
+    """The fix session's refs, loaded through the real per-pass index."""
+    write_sessions(
+        locate.CW_STATE,
+        [
+            {
+                "id": _FIX_ID,
+                "claude_session_id": claude_session_id,
+                "surface_ref": surface_ref,
+                "started_at": "2000-01-01T00:00:00+00:00",
+                "worktree_path": str(worktree) if worktree is not None else None,
+            }
+        ],
+    )
+    return locate._load_session_refs(
+        _FIX_ID, locate._load_session_refs_index([_FIX_ID])
+    )
+
+
+class TestFindFixSessionTranscript:
+    """A fix session's transcript is its own, or nothing (#4034)."""
+
+    def test_csid_hit_returns_exact_jsonl(
+        self, patched_peek: None, tmp_path: Path
+    ) -> None:
+        worktree, proj = _fix_worktree(tmp_path)
+        jsonl = make_jsonl(proj, _FIX_CSID, "2026-06-20T11:00:00Z", "fix")
+        refs = _fix_refs(worktree, claude_session_id=_FIX_CSID)
+
+        assert locate.find_fix_session_transcript(refs, None) == jsonl
+
+    def test_no_csid_surface_hit_returns_surface_jsonl(
+        self, patched_peek: None, tmp_path: Path
+    ) -> None:
+        worktree, proj = _fix_worktree(tmp_path)
+        jsonl = make_jsonl(proj, "feed0001-full-uuid", "2026-06-20T11:00:00Z", "fix")
+        refs = _fix_refs(worktree, surface_ref="feed0001")
+
+        assert locate.find_fix_session_transcript(refs, None) == jsonl
+
+    def test_surface_miss_with_newer_sibling_jsonl_returns_none(
+        self, patched_peek: None, tmp_path: Path
+    ) -> None:
+        """The review session's newer jsonl must not stand in (no layer 3)."""
+        worktree, proj = _fix_worktree(tmp_path)
+        sibling = make_jsonl(proj, "rev00001-full-uuid", "2026-06-20T11:59:00Z", "rev")
+        mtime = NOW.timestamp()
+        os.utime(sibling, (mtime, mtime))
+        refs = _fix_refs(worktree, surface_ref="feed0001")
+
+        assert locate.find_fix_session_transcript(refs, None) is None
+
+    def test_csid_miss_with_newer_sibling_jsonl_returns_none(
+        self, patched_peek: None, tmp_path: Path
+    ) -> None:
+        worktree, proj = _fix_worktree(tmp_path)
+        make_jsonl(proj, "rev00001-full-uuid", "2026-06-20T11:59:00Z", "rev")
+        refs = _fix_refs(worktree, claude_session_id=_FIX_CSID)
+
+        assert locate.find_fix_session_transcript(refs, None) is None
+
+    def test_empty_refs_returns_none_even_with_a_jsonl_present(
+        self, patched_peek: None, tmp_path: Path
+    ) -> None:
+        """No Session row (the #2590 tombstone case): never the heuristic."""
+        worktree, proj = _fix_worktree(tmp_path)
+        make_jsonl(proj, "rev00001-full-uuid", "2026-06-20T11:59:00Z", "rev")
+        project_named = locate.CLAUDE_PROJECTS / "-home-user-dev-4034"
+        make_jsonl(project_named, "other", "2026-06-20T11:59:00Z", "/auto-dev 4034")
+
+        assert locate.find_fix_session_transcript({}, worktree) is None
+
+    def test_both_ids_null_returns_none_never_started(
+        self, patched_peek: None, tmp_path: Path
+    ) -> None:
+        worktree, proj = _fix_worktree(tmp_path)
+        make_jsonl(proj, "rev00001-full-uuid", "2026-06-20T11:59:00Z", "rev")
+        refs = _fix_refs(worktree)
+        assert refs["matched"] is True
+
+        assert locate.find_fix_session_transcript(refs, worktree) is None
+
+    def test_falls_back_to_row_worktree_when_session_has_none(
+        self, patched_peek: None, tmp_path: Path
+    ) -> None:
+        worktree, proj = _fix_worktree(tmp_path)
+        jsonl = make_jsonl(proj, _FIX_CSID, "2026-06-20T11:00:00Z", "fix")
+        refs = _fix_refs(None, claude_session_id=_FIX_CSID)
+
+        assert locate.find_fix_session_transcript(refs, worktree) == jsonl
+
+    def test_session_worktree_wins_over_row_worktree(
+        self, patched_peek: None, tmp_path: Path
+    ) -> None:
+        worktree, proj = _fix_worktree(tmp_path)
+        jsonl = make_jsonl(proj, _FIX_CSID, "2026-06-20T11:00:00Z", "fix")
+        refs = _fix_refs(worktree, claude_session_id=_FIX_CSID)
+
+        assert locate.find_fix_session_transcript(refs, tmp_path / "elsewhere") == jsonl
+
+    def test_no_worktree_anywhere_returns_none_without_a_project_dir_lookup(
+        self, patched_peek: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        refs = _fix_refs(None, claude_session_id=_FIX_CSID)
+        looked_up: list[object] = []
+        monkeypatch.setattr(
+            locate, "claude_project_dir", lambda p: looked_up.append(p) or Path(p)
+        )
+
+        assert locate.find_fix_session_transcript(refs, None) is None
+        assert looked_up == []

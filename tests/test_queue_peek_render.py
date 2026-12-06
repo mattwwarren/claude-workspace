@@ -163,3 +163,26 @@ def test_print_table_shows_auto_continued_line_only_when_set(
     )
     queue_peek.render.print_table([plain])
     assert "auto-continued" not in capsys.readouterr().out
+
+
+def test_print_table_shows_fix_session_line_only_when_set(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A fix-session line prints only on a row carrying ``fix_session`` (#4034)."""
+    queue_peek.print_table([{**_WAIT_ROW, "fix_session": "fix0123456789abcdef"}])
+    assert "    └─ fix session: fix0123456789abcdef" in capsys.readouterr().out
+
+    queue_peek.print_table([_WAIT_ROW])
+    assert "fix session" not in capsys.readouterr().out
+
+
+def test_print_table_fix_session_line_follows_auto_continued_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The fix-session line sits after the ``stop_continuations`` line (#4034)."""
+    row = {**_STOP_ROW, "stop_continuations": 1, "fix_session": "fix00001"}
+    queue_peek.print_table([row])
+    lines = [ln.strip() for ln in capsys.readouterr().out.splitlines()]
+    assert lines.index("└─ auto-continued: 1") + 1 == lines.index(
+        "└─ fix session: fix00001"
+    )

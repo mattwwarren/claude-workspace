@@ -27,10 +27,12 @@ from cw.models import (
     LaneConcurrencyOverride,
     MustFixOverride,
     QueueItemStatus,
+    SessionPurpose,
     Stage,
 )
 from cw.models.ticket_view import NextCommand, TicketView
 from tests._cli_review_helpers import _enter_operator_machine
+from tests._shared.session_seeding import _make_daemon_session
 from tests._ticket_view_helpers import (
     ACME,
     ACME_TICKET,
@@ -109,6 +111,48 @@ class TestShow:
         view = TicketView.model_validate_json(result.stdout)
         assert (view.ticket_id, view.client) == (_T, _C)
         assert view.schema_version == 1
+
+    def test_json_carries_fix_dispatch(self) -> None:
+        task = make_task(
+            status=QueueItemStatus.RUNNING,
+            session_id="sess-1",
+            fix_dispatch_session_id="fix-sess",
+        )
+        fix = _make_daemon_session(
+            id="fix-sess",
+            name=f"{_C}/fix/{_T}",
+            client=_C,
+            purpose=SessionPurpose.FIX,
+        )
+        seed_queue([task], [bound_session_for(task), fix])
+        result = invoke_dev_queue("show", _T, "-c", _C, "--json")
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["fix_dispatch"]["session_id"] == "fix-sess"
+        assert payload["fix_dispatch"]["session"]["status"] == "active"
+        view = TicketView.model_validate_json(result.stdout)
+        assert view.fix_dispatch is not None
+
+    def test_json_fix_dispatch_is_null_without_one(self) -> None:
+        seed_queue([make_task()])
+        result = invoke_dev_queue("show", _T, "-c", _C, "--json")
+        assert json.loads(result.stdout)["fix_dispatch"] is None
+
+    def test_text_has_fix_dispatch_line(self) -> None:
+        task = make_task(
+            status=QueueItemStatus.RUNNING,
+            session_id="sess-1",
+            fix_dispatch_session_id="fix-gone",
+        )
+        seed_queue([task], [bound_session_for(task)])
+        result = invoke_dev_queue("show", _T, "-c", _C)
+        assert result.exit_code == 0, result.output
+        assert "fix_dispatch: fix-gone (session not found)" in stdout_lines(result)
+
+    def test_text_fix_dispatch_line_is_absent_marker(self) -> None:
+        seed_queue([make_task()])
+        result = invoke_dev_queue("show", _T, "-c", _C)
+        assert "fix_dispatch: -" in stdout_lines(result)
 
     def test_client_auto_found(self) -> None:
         seed_queue([make_task()])

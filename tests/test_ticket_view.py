@@ -105,6 +105,7 @@ _TEXT_KEYS = [
     "attempt_ceiling",
     "session",
     "attention",
+    "fix_dispatch",
     "last_result",
     "pr",
     "auto_merge_rearm_pr",
@@ -151,6 +152,7 @@ _DOCUMENTED_FIELDS = {
     "completed_at",
     "next",
     "scope_decision",
+    "fix_dispatch",
 }
 
 
