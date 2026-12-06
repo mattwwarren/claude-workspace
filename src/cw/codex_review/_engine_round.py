@@ -1,7 +1,7 @@
 """One repo review engine pass on a codex review lane (RFC 0018 A4, #3216).
 
 The in-process codex version of ``auto-dev-review.md`` Step 3a.5. Each pass
-reviews the full diff at the tip (R2), on cycle 0 and on every re-review:
+reviews the pinned head, reusing compatible prior state for a delta (#3727):
 
 1. capture HEAD and run the D-13 preflight against the loop's diff base (R19);
 2. materialize the default-branch skill and load its ``cw-engine.json``;
@@ -64,6 +64,7 @@ from cw.review_engine.materialize import (
     materialize_skill,
 )
 from cw.review_engine.preflight import run_preflight
+from cw.review_engine.prior import render_delta_instructions, round_input_path
 from cw.review_engine.skill import ResolvedSkill, SkillResolutionError
 from cw.review_engine.validate import (
     SummaryFailure,
@@ -81,6 +82,7 @@ if TYPE_CHECKING:
     from cw.codex_review._shard_run import ShardedRun
     from cw.codex_runner import CodexRunner
     from cw.models import TicketTask
+    from cw.models.engine_round import EngineRoundInput
     from cw.review_engine.context import EngineContext
     from cw.review_engine_manifest_io import LoadedEngineManifest
     from cw.review_findings import Finding, ReviewVerdict
@@ -148,6 +150,7 @@ class _Loaded(NamedTuple):
     #: The default-branch commit and skill the manifest was read from (#3885).
     commit: str
     skill: ResolvedSkill
+    setup: EngineRoundInput | None = None
 
 
 def engine_unresolvable_blocked(
@@ -250,7 +253,7 @@ def _park(inputs: EnginePassInputs, cycle: int, reason: str, details: str) -> _F
 
 def _preflight(
     spec: EngineRoundSpec, inputs: EnginePassInputs, cycle: int
-) -> _Failure | None:
+) -> _Failure | str:
     """The D-13 guard: a branch touching the engine's own paths parks (R19)."""
     context = spec.context
     try:
@@ -269,18 +272,27 @@ def _preflight(
             "`cw review engine allow` naming the HEAD, then requeue"
         )
         return _park(inputs, cycle, REVIEW_ENGINE_MODIFIED_BLOCKER_REASON, details)
-    return None
+    return diff_base
 
 
 def _materialize_roster(
-    spec: EngineRoundSpec, inputs: EnginePassInputs, cycle: int, round_id: str
+    spec: EngineRoundSpec,
+    inputs: EnginePassInputs,
+    cycle: int,
+    round_id: str,
+    diff_base: str,
 ) -> _Loaded | _Failure:
     """Copy the default-branch skill into the round dir and load its manifest."""
     context = spec.context
     head = _capture_head_sha(inputs.worktree)
     try:
         materialized = materialize_skill(
-            inputs.worktree, round_id=round_id, expect_head=head, context=context
+            inputs.worktree,
+            round_id=round_id,
+            expect_head=head,
+            context=context,
+            diff_base=diff_base,
+            backend=CODEX_BACKEND,
         )
     except MaterializeError as exc:
         return _unresolvable(inputs, cycle, context.skill, exc.cause)
@@ -303,6 +315,7 @@ def _materialize_roster(
         read.loaded,
         materialized.commit,
         materialized.skill,
+        materialized.round_input,
     )
 
 
@@ -333,12 +346,18 @@ def _run_completion(
     return _agent_block(inputs, cycle, failure.reason, failure.detail)
 
 
-def _engine_roster(loaded: LoadedEngineManifest) -> EngineRoster:
+def _delta_instructions(loaded: _Loaded) -> str:
+    path = round_input_path(loaded.summary_path.parent)
+    rendered = render_delta_instructions(path, loaded.setup)
+    return f"\n\n{rendered}" if rendered else ""
+
+
+def _engine_roster(loaded: _Loaded) -> EngineRoster:
     """The manifest roles, each spec prefixed with the role preamble (Choice A)."""
     return EngineRoster(
         tuple(
-            (role, f"{ENGINE_ROLE_PREAMBLE}\n\n{text}")
-            for role, text in loaded.agent_specs.items()
+            (role, f"{ENGINE_ROLE_PREAMBLE}\n\n{text}{_delta_instructions(loaded)}")
+            for role, text in loaded.manifest.agent_specs.items()
         )
     )
 
@@ -359,7 +378,7 @@ def _role_failure(run: ShardedRun) -> tuple[str, str] | None:
 def _run_roles(
     inputs: EnginePassInputs, cycle: int, prepared: _ReviewPassInputs
 ) -> ShardedRun | _Failure:
-    """Every manifest role over the full diff; any failure skips the aggregator."""
+    """Run every manifest role; any failure skips the aggregator."""
     run = run_prepared_roles(
         prepared,
         runner=inputs.runner,
@@ -391,7 +410,8 @@ def _run_aggregation(
         runner=relabeled(inputs.runner, UsageStage.ENGINE_AGGREGATE),
         worktree=inputs.worktree,
         head_sha=loaded.head,
-        aggregation_prompt=loaded.manifest.aggregation_prompt,
+        aggregation_prompt=loaded.manifest.aggregation_prompt
+        + _delta_instructions(loaded),
         role_documents=[
             (doc.reviewer_role, doc.model_dump_json()) for doc in run.documents
         ],
@@ -406,7 +426,10 @@ def _run_aggregation(
     else:
         precheck = engine_precheck(inputs.worktree, loaded.head)
         outcome = precheck or validate_engine_summary(
-            loaded.summary_path, expect_head=loaded.head, skill=spec.context.skill
+            loaded.summary_path,
+            expect_head=loaded.head,
+            skill=spec.context.skill,
+            setup=loaded.setup,
         )
     if isinstance(outcome, SummaryFailure):
         return _agent_block(
@@ -459,14 +482,16 @@ def _prepare(inputs: EnginePassInputs, loaded: _Loaded) -> _ReviewPassInputs:
     return _prepare_review_pass(
         inputs.task,
         inputs.worktree,
-        inputs.base_branch,
+        loaded.setup.diff_base if loaded.setup is not None else inputs.base_branch,
         config_branch=inputs.config_branch,
         runner=inputs.runner,
         session_id=inputs.session_id,
-        delta_from_sha=None,
+        delta_from_sha=loaded.setup.basis.prior_head
+        if loaded.setup is not None
+        else None,
         prior_open_findings=inputs.prior_open_findings,
         reviewer_sandbox_mode=inputs.reviewer_sandbox_mode,
-        engine_roster=_engine_roster(loaded.manifest),
+        engine_roster=_engine_roster(loaded),
         snapshots=inputs.snapshots,
     )
 
@@ -478,16 +503,16 @@ def run_engine_pass(
     cycle: int,
     round_id: str | None = None,
 ) -> EnginePassOutcome:
-    """Run one full-diff engine pass; see the module docstring for the steps.
+    """Run one full or delta engine pass; see the module docstring for the steps.
 
     *round_id* defaults to a fresh ``codex-<cycle>-<hex>`` id. A prompt the
     planner cannot fit raises :class:`~cw.codex_review.ReviewInputTooLargeError`.
     """
     rid = round_id or f"codex-{cycle}-{uuid.uuid4().hex[:12]}"
-    blocked = _preflight(spec, inputs, cycle)
-    if blocked is not None:
-        return EnginePassOutcome(blocked.result, None, None)
-    loaded = _materialize_roster(spec, inputs, cycle, rid)
+    diff_base = _preflight(spec, inputs, cycle)
+    if isinstance(diff_base, _Failure):
+        return EnginePassOutcome(diff_base.result, None, None)
+    loaded = _materialize_roster(spec, inputs, cycle, rid, diff_base)
     if isinstance(loaded, _Failure):
         return EnginePassOutcome(loaded.result, None, None)
     _log.info(

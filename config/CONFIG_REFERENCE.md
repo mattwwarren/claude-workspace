@@ -1466,8 +1466,10 @@ a lane only after roughly 20 clean events on that lane with no distinct-defect
 pair among them; one distinct-defect pair is a reason to tighten the thresholds
 rather than to arm. `cw event tail` reads only the live inbox — auto-prune
 *archives* older events to `events/inbox.<YYYY-MM-DD>.jsonl` under the events
-directory rather than deleting them, so read those files for older ones, or
-raise `event_inbox_retention_count`.
+directory, and those archives are deleted once they are older than
+`event_archive_retention_days` (default 30). To keep a longer measurement
+window, raise `event_inbox_retention_count` or `event_archive_retention_days`
+before you start counting.
 
 **Know what is settled, and be able to undo it.** Before arming a lane, read
 the ledger the tier will be matching against:
@@ -1617,19 +1619,61 @@ worker's `.claude/settings.local.json` (alongside `cw guard-cwd`, on the same
 `Bash` matcher). It blocks a Bash tool call — exit 2, with the reason fed back
 to the agent on stderr — when the call is a busy-wait rather than work:
 
+- a `while` or `until` loop that calls `pgrep` or `pidof` (#3029), in a
+  foreground **or backgrounded** call,
 - a bare `true` or `:` no-op,
 - a bare `sleep N` with no follow-on work (`sleep 5 && ./run_tests.sh` passes),
 - the same command repeated `busy_wait_guard_repeat_threshold` times inside a
   rolling `busy_wait_guard_window_seconds` window.
 
-Why it exists: Agent-tool spawns are asynchronous unconditionally, so a worker
-that wants to "wait" for one has no blocking primitive and reaches for a no-op
-poll loop instead (#1944 observed one headless review pass spending 173 of its
-234 Bash calls on `true`). After ADR-0014 removed every kill timer, the only
-automated stuck-worker signal left is the transcript-staleness liveness sweep
-— and a poll loop keeps the transcript fresh, so the spinning worker
-classifies as LIVE and `session.needs_attention` never fires. The correct
-behavior is to end the turn; the spawn's completion notification resumes it.
+Why the no-op rules exist: Agent-tool spawns are asynchronous unconditionally,
+so a worker that wants to "wait" for one has no blocking primitive and reaches
+for a no-op poll loop instead (#1944 observed one headless review pass spending
+173 of its 234 Bash calls on `true`). After ADR-0014 removed every kill timer,
+the only automated stuck-worker signal left is the transcript-staleness
+liveness sweep — and a poll loop keeps the transcript fresh, so the spinning
+worker classifies as LIVE and `session.needs_attention` never fires. For that
+async-spawn case the correct behavior is to end the turn; the spawn's
+completion notification resumes it.
+
+Why the process-scan rule exists (#3029): `pgrep` and `pidof` match every
+process on the host, so a sibling worktree's identical test run keeps the loop
+alive, and `pgrep -f` also matches the loop's own shell, whose command line
+contains the pattern. The loop can therefore never exit, even with a single
+worker, and the session strands. This guidance differs from the async-spawn
+case: run the command in the foreground with `timeout <N>` and a matching tool
+timeout, or wait on something you started through its own pid or exit-code
+file. The rule applies to backgrounded calls as well, and it is the one rule a
+backgrounded call is not exempt from.
+
+Still allowed: a one-off `pgrep -af x` outside a loop, `for` and `select`
+loops, `kill -0 "$pid"` loops, exit-code-file polls such as
+`until [ -f <rc> ]`, the words inside a quoted multi-word argument or a comment,
+and `done < <(pgrep ...)` on a loop that is not itself a wait on `pgrep`.
+
+The matcher is best-effort, not adversarial. It tokenises with `shlex`
+(comment-safe, so a trailing `# note` does not hide the next line) and follows
+`bash -c` and `eval` scripts two levels deep.
+
+- Missed (allowed): a heredoc body with an unbalanced quote (`don't`) anywhere
+  in the command, because tokenising raises and the whole command fails open;
+  a loop inside a quoted command substitution, `out="$(while pgrep a; do ...;
+  done)"`; `while ps ... | grep` loops; a function that wraps `pgrep` and is
+  called from the loop; `for`-bounded polls; script files; scripts nested
+  deeper than two levels.
+- Refused although harmless: a heredoc body that contains the loop; a heredoc
+  body line starting with `while` or `until` (for example embedded Python),
+  which opens a loop frame no `done` closes, so a later one-off `pgrep` in the
+  same command is refused; a loop that only passes the word as an argument
+  (`while read f; do grep pgrep "$f"; done`). A heredoc body line starting with
+  `done` can also close a real frame early. Write such files with the Write
+  tool instead.
+
+The process-scan rule shares the `busy_wait_guard_enabled` switch (global and
+per lane), so a lane that disabled the guard is not protected by the hook. The
+prompt rule still applies there, and the codex and opencode runners, which have
+no hooks, get the same rule as prompt text only. The hook takes effect once the
+installed `cw` is upgraded.
 
 Every block also records a `guard.busy_wait_blocked` event (see
 [docs/events.md](../docs/events.md)) carrying the reason and a hash of the
@@ -2358,6 +2402,17 @@ sessions_auto_prune_interval_minutes: 60
 worker_tmp_fallback_retention_enabled: true
 worker_tmp_fallback_retention_days: 7
 worker_tmp_fallback_retention_interval_minutes: 60
+
+# Retention for the dated event-inbox archives (#4026). The inbox auto-prune
+# moves pruned events into events/inbox.<UTC date>.jsonl; nothing reads those
+# files back. `cw dev-queue serve` sweeps them hourly after a tick: a file whose
+# filename date is more than this many days before today (UTC) is deleted.
+# 0 keeps archives forever. Only inbox.<date>.jsonl names are touched: the live
+# inbox.jsonl, cursors, lock files and the session-store archives
+# (sessions.*.json in the state dir) are never deleted. `cw doctor`'s
+# "event-archives" check reports the archive count, size, oldest date and the
+# last sweep (advisory; WARN only when the last sweep failed).
+event_archive_retention_days: 30
 
 # Global default operator-signoff gate (RFC 0007 Phase 3, GitHub #990).
 # "none" (default): no gate — the existing staged-advance rules apply.

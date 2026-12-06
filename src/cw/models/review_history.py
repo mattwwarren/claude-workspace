@@ -21,6 +21,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from cw.models.engine_round import EngineRoundBasis
+
 REVIEW_HISTORY_SCHEMA_VERSION = 1
 
 ConvergenceMode = Literal["clean", "blocking", "unknown"]
@@ -159,6 +161,11 @@ class RoundView(BaseModel):
         ),
     )
     roster: list[str] = Field(default_factory=list)
+    engine_review: EngineRoundBasis | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Full or delta engine review and its reason or prior head.",
+    )
     new_accepted: int | None = None
     new_fix: int | None = None
     new_operator_action: int | None = None

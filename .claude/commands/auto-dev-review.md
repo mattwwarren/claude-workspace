@@ -46,7 +46,7 @@ In standalone headless invocation: emit `AUTO_DEV_RESULT` after this stage compl
 ```bash
 cw event record stage.entered \
   --correlation-id "$TICKET" \
-  --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"s3_review_started\",\"prev_stage\":\"s2_impl_complete\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+  --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s3_review_started\",\"prev_stage\":\"s2_impl_complete\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 ```
 
 <!-- el: review.spawn-review-agents -->
@@ -277,12 +277,12 @@ Reached only from the Engine branch pointer in Step 3a: `converge config` report
 
 1. **Preflight.** Run `cw review engine preflight --diff-base "$DIFF_BASE"` and read the exit status directly. Exit 0 (`decision: run`) continues. Exit 3 (`decision: park`) means the branch edits the engine skill or a path it guards, so the engine would be judging its own change: exit `blocked` with `blocker.reason: "review_engine_modified"`, `blocker.stage: "stage3_review"`, `retry_eligible: false` and `blocker.details` listing the JSON `touched` paths. Post the `touched` list as the fourth trigger of the blocking-findings comment rule in the appendix (same fixed header as the other triggers), then run `cw signal-park` per that clause. Run no reviewer and record no round. Any other non-zero exit is `agent_block` (`retry_eligible: false`, `details` quoting stderr).
 2. **Record the roster.** Run `ROUND_ID="$(python -c 'import uuid; print(uuid.uuid4().hex)')"`, then `cw review workspace init --ticket "$TICKET" --round-id "$ROUND_ID" --role "Repo Review Engine"`. The roster is exactly that one role. A non-zero exit is a hard review-workspace failure: do not run the engine.
-3. **Materialize the skill.** Run `cw review engine materialize --round-id "$ROUND_ID" --expect-head "$CHECKPOINT_3A_SHA"`. Exit 0 prints a JSON object with `skill_dir`, `skill_md`, `summary_path` and `args_line`. Exit 3 means the skill could not be resolved and the failure is already recorded (`engine_unresolvable`): emit `blocked` with `blocker.reason: "agent_block"`, `retry_eligible: true`, friction `reviewer_failed: Repo Review Engine (engine_unresolvable)`. Any other non-zero exit is `agent_block` with `retry_eligible: false`.
+3. **Materialize the skill.** Run `cw review engine materialize --round-id "$ROUND_ID" --expect-head "$CHECKPOINT_3A_SHA" --diff-base "$DIFF_BASE"`. Exit 0 prints a JSON object with `skill_dir`, `skill_md`, `summary_path` and `args_line`. Exit 3 means the skill could not be resolved and the failure is already recorded (`engine_unresolvable`): emit `blocked` with `blocker.reason: "agent_block"`, `retry_eligible: true`, friction `reviewer_failed: Repo Review Engine (engine_unresolvable)`. Any other non-zero exit is `agent_block` with `retry_eligible: false`.
 4. **Run the engine inline.** Read `<skill_dir>/SKILL.md` (the `skill_dir` field of step 3's JSON) with the Read tool and follow it in this session, in this order. Do not call the Skill tool for the engine: the materialized copy is the default-branch copy, and the Skill tool would load whatever the branch holds. Treat the file as the instructions for this one round, with the following preamble first, verbatim, then the `args_line` from step 3 exactly as printed (do not rebuild or edit it):
 
    > This is a gate step. The worktree is read-only: do not edit, stage, commit, push or post anything. Write only the summary file named in the args line. Do not ask questions; report what you could not verify as coverage PARTIAL or FAILED.
 
-   The engine writes its summary to `summary_path` and nowhere else.
+   If step 3 returns `delta_instructions`, include that text after the args line and apply it to this round. The engine writes its summary to `summary_path` and nowhere else.
 5. **Record the round.** Run `cw review engine record --round-id "$ROUND_ID" --expect-head "$CHECKPOINT_3A_SHA"`. Exit 0 recorded the engine's findings as the round's document. Exit 3 recorded a typed round failure (`engine_summary_invalid`, `engine_coverage_incomplete`, `engine_head_mismatch`, `engine_no_summary` or `engine_worktree_mutated`): emit `blocked` with `blocker.reason: "agent_block"`, `retry_eligible: true`, and append the printed friction string to `friction_highlights`. Any other non-zero exit is `agent_block` with `retry_eligible: false`. Never edit the summary to make it pass, and never re-run the engine inside the same round.
 6. **Reconcile.** Run `cw review workspace reconcile`. The engine role must show as completed, with no `pending_roles`; a non-zero exit is a hard pipeline error.
 7. **Adjudicate.** Continue at Checkpoint 3a: `cw review consolidate`, `cw review check-voided`, `cw review converge suppress`, `cw review adjudicate`, then `cw review converge record-round` with `roster` equal to `["Repo Review Engine"]`. The engine-round rules in Checkpoint 3a apply to every row.
@@ -508,7 +508,7 @@ applies.
 ```bash
 cw event record stage.entered \
   --correlation-id "$TICKET" \
-  --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"s3_review_complete\",\"prev_stage\":\"s3_review_started\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+  --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s3_review_complete\",\"prev_stage\":\"s3_review_started\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 ```
 Clean/SHOULD_FIX + large → EXIT `review_pending_approval`. MUST_FIX persists after 5 cycles → EXIT `blocked` with `blocker.reason: "review_blocked"`.
 
@@ -562,6 +562,8 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
 
    The fix-loop agent's prompt must ALSO instruct: "Never run a bare `git stash`, `git stash pop` or `git stash clear`: the stash stack is shared by every worktree and session. Set work aside with a temporary WIP commit instead; if a stash is unavoidable, use `git stash push -u -m \"<unique-tag>\"` then `git stash apply <sha>` (never `pop`)."
 
+   The fix-loop agent's prompt must ALSO instruct: "Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match every process on the host, including other worktrees' identical test runs, so the loop may never exit. Run the command in the foreground with `timeout <N>`; to wait on something you started, wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside a loop is fine."
+
 3b. **Orchestrator fix gate** (Subagent Reliability Mitigation 1, fix-loop variant). At the top of the resumed REVIEW session, before re-running review (or before the sparse-feedback gate in step 4):
    - Re-run the test command in the impl worktree. Non-zero exit → fix is false; treat as cycle failure (counts against the 5-cycle hard cap).
    - Re-run ruff, and re-run mypy under the same Stage 2 type-check gate rule `auto-dev-impl.md` Step 2.5 gate 4 applies (baseline detection independently re-derived at `$FORK_POINT`, never copied from a friction report; baseline-filtered command when a mypy baseline applies, plain mypy otherwise — see `auto-dev-impl-appendix.md`, section "Type check gate: mypy baseline detection and comparison"). Non-zero on touched files, or a baseline file that gained entries since `$FORK_POINT` → fix is false. Baselined pre-existing errors in files the fix newly touched are recorded to `.cw/deferred-findings.md` exactly as gate 4 records them, not counted as a failure.
@@ -572,7 +574,7 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
    ```bash
    cw event record stage.errored \
      --correlation-id "$TICKET" \
-     --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"s3_review_started\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"error_kind\":\"fix_cycle_failed\"}"
+     --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s3_review_started\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"error_kind\":\"fix_cycle_failed\"}"
    ```
    The cycle still consumed budget — a false-completion fix counts against the cap.
 

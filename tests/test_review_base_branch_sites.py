@@ -35,6 +35,7 @@ from cw.dispatch.review_approval_gate import _evaluate
 from cw.dispatch.review_tip_verdicts import TipCheck, TipKey
 from cw.models import ClientConfig, TicketTask
 from cw.models.client import ReviewConfig, ReviewEngineConfig
+from cw.models.engine_round import EngineRoundBasis, EngineRoundInput
 from cw.reconcile.review_recipes.repair_fence import (
     build_fence_snapshot,
     evaluate_repair_fence,
@@ -846,8 +847,8 @@ def test_engine_preflight_diffs_the_base_not_the_trust_root(
         spec, _pass_inputs(engine_repo, base_branch="main"), 0
     )
 
-    assert on_base is None
-    assert on_default is not None
+    assert on_base == git_in(wt, "rev-parse", f"origin/{ROW_BASE}")
+    assert isinstance(on_default, _engine_round._Failure)
 
 
 def test_engine_prepare_reads_config_from_the_trust_root_and_diffs_the_base(
@@ -862,13 +863,20 @@ def test_engine_prepare_reads_config_from_the_trust_root_and_diffs_the_base(
         raise _StoppedError
 
     monkeypatch.setattr(_engine_round, "_prepare_review_pass", _stop)
-    monkeypatch.setattr(_engine_round, "_engine_roster", lambda _manifest: None)
+    monkeypatch.setattr(_engine_round, "_engine_roster", lambda _loaded: None)
     inputs = _pass_inputs(engine_repo, base_branch=ROW_BASE, config_branch="main")
+    setup = EngineRoundInput(
+        head=engine_repo.head,
+        basis=EngineRoundBasis(mode="full", full_reason="first_round"),
+        diff_base=engine_repo.diff_base,
+        skill="repo-review",
+        skill_tree=engine_repo.diff_base,
+    )
 
     with pytest.raises(_StoppedError):
-        _engine_round._prepare(inputs, cast("Any", SimpleNamespace(manifest=None)))
+        _engine_round._prepare(inputs, cast("Any", SimpleNamespace(setup=setup)))
 
-    assert seen["diff_base"] == ROW_BASE
+    assert seen["diff_base"] == engine_repo.diff_base
     assert seen["config_branch"] == "main"
 
 

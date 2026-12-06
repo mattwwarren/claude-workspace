@@ -202,6 +202,7 @@ EXPECTED_EXPORTS = {
     "resolve_session_liveness_for_task",
     "roster_absence_unproven",
     "session_daemon_liveness",
+    "fix_dispatch_row_for_session",
     "ticket_id_for_session",
     # Reap policy and reap-proposed emission (_reap)
     "_REAP_PROPOSED_ACTIONS",
@@ -224,7 +225,7 @@ class TestPackageExportCompleteness:
     """Guards that ``cw.reconcile._shared`` keeps its full pre-split surface."""
 
     def test_expected_surface_size(self) -> None:
-        assert len(EXPECTED_EXPORTS) == 154
+        assert len(EXPECTED_EXPORTS) == 155
 
     def test_all_matches_full_surface(self) -> None:
         assert set(_shared.__all__) == EXPECTED_EXPORTS
