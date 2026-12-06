@@ -41,9 +41,7 @@ PENDING_SKIP_WEDGE_THRESHOLD = 60
 
 @dataclass(frozen=True)
 class PendingWorktreeOccupiedFinding(WedgeFinding):
-    """Class-12 finding retaining the owning queue client's identity."""
-
-    client: str = ""
+    """Class-12 finding; the owning queue client is the inherited ``client`` (#2928)."""
 
 
 def _recipe(streak: SkipStreak) -> str:

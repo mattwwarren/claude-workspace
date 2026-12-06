@@ -34,6 +34,7 @@ from cw.queue_peek.parse import (
     parse_transcript,
 )
 from cw.queue_peek_convergence import convergence_peek_override
+from cw.queue_rows import _is_fix_dispatch_held
 
 RECOMMEND_BLIND = "PEEK-BLIND"
 # A row parked awaiting an operator answer (#2212). Like RECOMMEND_BLIND this
@@ -54,6 +55,7 @@ _BLIND_REASON_LOCAL_HANDLE = (
 _SIGNAL_SOURCE_BLIND = "blind"
 _SIGNAL_SOURCE_TRANSCRIPT = "transcript"
 _SIGNAL_SOURCE_PARKED = "parked"
+_SIGNAL_SOURCE_FIX_LOOP = "fix_loop"
 
 
 def is_peek_row(t: TicketTask) -> bool:
@@ -218,10 +220,39 @@ def _rearm_owed_row(t: TicketTask) -> dict[str, Any]:
     return row
 
 
+def _fix_agent_row(t: TicketTask) -> dict[str, Any]:
+    """Report row for a RUNNING row mid fix-loop handoff (#3963).
+
+    The row stays bound to its completed review session, so the transcript
+    verdict would describe the wrong session. The verdict is a fixed WAIT,
+    decided before any transcript lookup, and the `session` column names the
+    fix agent instead. ``fix_agent_session`` and ``fix_dispatch_pending`` are
+    emitted only on this shape, so every other row is unchanged.
+    """
+    fix_id = t.fix_dispatch_session_id
+    row = _awaiting_operator_row(t)
+    row["recommend"] = "WAIT"
+    row["session"] = (fix_id or "-")[:12]
+    if fix_id is not None:
+        reason = (
+            f"fix agent running: session `{fix_id}`; the row stays bound to review"
+            f" session `{t.session_id}` until it ends"
+        )
+    else:
+        reason = "fix agent dispatch pending, no fix session yet"
+    row["reason"] = reason
+    row["signal_source"] = _SIGNAL_SOURCE_FIX_LOOP
+    row["fix_agent_session"] = fix_id
+    row["fix_dispatch_pending"] = t.pending_fix_dispatch is not None
+    return row
+
+
 def format_row(t: TicketTask, info: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
     """Build a report dict for one RUNNING or BLOCKED_ON_USER task."""
     if t.status is QueueItemStatus.BLOCKED_ON_USER:
         return _awaiting_operator_row(t)
+    if t.status is QueueItemStatus.RUNNING and _is_fix_dispatch_held(t):
+        return _fix_agent_row(t)
 
     signal_source: str = info.get("signal_source", _SIGNAL_SOURCE_TRANSCRIPT)
     jsonl_idle_min: float | None = info.get("jsonl_idle_min")
@@ -358,6 +389,10 @@ def build_peek_rows(client: str | None, now: dt.datetime) -> list[dict[str, Any]
             # row itself, and a parked session's transcript timestamps carry
             # no signal the AWAITING_OPERATOR branch would read.
             rows.append(_awaiting_operator_row(t))
+            continue
+        if t.status is QueueItemStatus.RUNNING and _is_fix_dispatch_held(t):
+            # No transcript lookup, parse or gh call: the verdict is fixed (#3963).
+            rows.append(_fix_agent_row(t))
             continue
         transcript = find_transcript_for_ticket(
             str(t.ticket_id), t.session_id, t.worktree_path, refs_index=refs_index

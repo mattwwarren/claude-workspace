@@ -39,6 +39,7 @@ from tests._ticket_view_helpers import (
     install_acme_client,
     invoke_dev_queue,
     make_task,
+    patch_roster,
     seed_queue,
     stdout_lines,
     write_lane_client,
@@ -138,6 +139,57 @@ class TestShow:
 
 
 _PAUSED_AT = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
+
+
+class TestShowFixAgent:
+    """``show --json`` names the fix agent a held row waits on (#3963)."""
+
+    _SURFACE = "a1b2c3d4"
+
+    def test_held_row_json_carries_the_fix_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from cw.models import SessionStatus
+        from tests._shared.session_seeding import _make_daemon_session
+
+        patch_roster(monkeypatch, {self._SURFACE})
+        review = make_task(
+            status=QueueItemStatus.RUNNING,
+            session_id="rev-1",
+            fix_dispatch_session_id="fix-1",
+        )
+        fix_session = _make_daemon_session(
+            id="fix-1",
+            name=f"{_C}/fix/{_T}",
+            client=_C,
+            status=SessionStatus.ACTIVE,
+            surface_ref=self._SURFACE,
+        )
+        seed_queue([review], [bound_session_for(review), fix_session])
+
+        result = invoke_dev_queue("show", _T, "-c", _C, "--json")
+
+        assert result.exit_code == 0, result.output
+        view = TicketView.model_validate_json(result.stdout)
+        assert view.fix_agent is not None
+        assert view.fix_agent.pending_dispatch is False
+        assert view.fix_agent.session is not None
+        assert view.fix_agent.session.id == "fix-1"
+        payload = json.loads(result.stdout)
+        assert payload["fix_agent"]["session"]["id"] == "fix-1"
+        assert payload["fix_agent"]["pending_dispatch"] is False
+
+    def test_unheld_row_json_has_null_fix_agent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        patch_roster(monkeypatch, set())
+        running = make_task(status=QueueItemStatus.RUNNING, session_id="rev-1")
+        seed_queue([running], [bound_session_for(running)])
+
+        result = invoke_dev_queue("show", _T, "-c", _C, "--json")
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["fix_agent"] is None
 
 
 def _seed_breaker_pause() -> None:
