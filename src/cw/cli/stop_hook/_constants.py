@@ -1,13 +1,16 @@
 """Reason and key constants for the ``cw.cli.stop_hook`` package.
 
 The ``sentinel_unroutable`` page reason, the ``session.last_result`` keys the
-staged-emit route merges in, and :data:`_LOGGER_NAME`, the pinned logger name
+staged-emit route merges in, the #4034 :class:`StopEarlyReturn` reasons, and
+:data:`_LOGGER_NAME`, the pinned logger name
 every submodule of this package logs under. Imports nothing from its
 siblings: the root of the package's layering. Split out of the flat
 ``cli/stop_hook.py`` (#2496).
 """
 
 from __future__ import annotations
+
+from enum import StrEnum
 
 # Pinned logger name for every record this package emits. Deliberately a
 # literal, not ``__name__``: the pre-split ``cli/stop_hook.py`` logged under
@@ -63,3 +66,30 @@ STOP_CONTINUATION_NUDGE = (
     "AUTO_DEV_RESULT sentinel, or, if something is blocking you, emit a "
     "blocked sentinel stating the reason."
 )
+
+
+class StopEarlyReturn(StrEnum):
+    """Every reason ``cw signal-stop`` returns without completing (#4034).
+
+    The value is the ``reason`` of a ``session.stop_hook_early_return`` event
+    and of its pinned-logger line. Each reason's log level and whether it is
+    persisted live in ``early_return``. The first five are identity-less:
+    they fire before a cw session id is known, so they are log-only.
+    """
+
+    STDIN_UNREADABLE = "stdin_unreadable"
+    CWD_MISSING = "cwd_missing"
+    CONTEXT_MISSING = "context_missing"
+    CONTEXT_UNREADABLE = "context_unreadable"
+    CONTEXT_SESSION_ID_INVALID = "context_session_id_invalid"
+    BACKGROUND_TASKS_PENDING = "background_tasks_pending"
+    SESSION_NOT_FOUND = "session_not_found"
+    SESSION_SETTLED = "session_settled"
+    STALE_CLAUDE_SESSION = "stale_claude_session"
+    USER_ORIGIN = "user_origin"
+    ROUTED_BACKGROUND_TASKS_PENDING = "routed_background_tasks_pending"
+    LANDED_TERMINAL = "landed_terminal"
+    PARKED_ABANDONED = "parked_abandoned"
+    STAGE_MISMATCH_REFUSED = "stage_mismatch_refused"
+    SENTINEL_UNROUTABLE = "sentinel_unroutable"
+    NO_SENTINEL_DEFERRED = "no_sentinel_deferred"

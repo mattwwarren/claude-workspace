@@ -5344,12 +5344,18 @@ class TestSignalStop:
         # #2458: nothing staged -> the lock-free peek must resolve from the
         # cw-context.json flag alone; it must never fall through to a
         # fleet-wide sessions.json load to answer "is anything staged".
-        assert load_state_call_count == 0
+        # #4034: the one lockless read is the early-return record's origin
+        # lookup, made after the peek answered; the peek itself reads none.
+        assert load_state_call_count == 1
 
         post = next(s for s in load_state().sessions if s.id == session.id)
         assert post.model_dump() == pre_snapshot
         assert self._reload_task().status == QueueItemStatus.RUNNING
-        assert read_events(consumer="t2458-nothing-staged") == []
+        # #4034: the only event is the non-paging early-return audit record.
+        assert [
+            (e.type.value, e.payload["reason"])
+            for e in read_events(consumer="t2458-nothing-staged")
+        ] == [("session.stop_hook_early_return", "background_tasks_pending")]
         assert daemon.stop_calls == []
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
         assert context["agent_spawn_stamp"]["unresolved_count"] == 1
@@ -5872,7 +5878,8 @@ class TestSignalStop:
         messages = [
             r.getMessage()
             for r in caplog.records
-            if r.name == "cw.cli.stop_hook" and "sentinel_unroutable" in r.getMessage()
+            if r.name == "cw.cli.stop_hook"
+            and r.getMessage().startswith("sentinel_unroutable:")
         ]
         assert len(messages) == 1
         assert session.id in messages[0]

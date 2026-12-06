@@ -7,8 +7,10 @@ lookup, idempotency and stale-hook guards, the USER-origin IDLE mark
 as one unit, and this is the only submodule that imports ``sessions_lock`` or
 ``load_state``. It also hosts the lockless pre-lock step
 (:func:`_prepare_sentinel_before_lock`, #2566): a session snapshot read with
-no lock held, then the transcript parse and scope git, so the locked section
-never runs a subprocess (ADR-0019). Imports ``headless`` and ``sentinel``.
+no lock held (:func:`_peek_session_for_stop`, also the #4034 origin lookup),
+then the transcript parse and scope git, so the locked section never runs a
+subprocess (ADR-0019). Skips return a typed :class:`_StopSkipped` (#4034).
+Imports ``_constants``, ``headless`` and ``sentinel``.
 Split out of the flat ``cli/stop_hook.py`` (#2496).
 """
 
@@ -18,7 +20,7 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NamedTuple
 
-from cw.cli.stop_hook._constants import _LOGGER_NAME
+from cw.cli.stop_hook._constants import _LOGGER_NAME, StopEarlyReturn
 from cw.cli.stop_hook.headless import _resolve_and_complete_headless_session
 from cw.cli.stop_hook.sentinel import (
     _prepare_headless_sentinel,
@@ -78,6 +80,37 @@ class _LockedStop(NamedTuple):
     resolution: _HeadlessResolution
 
 
+class _StopSkipped(NamedTuple):
+    """A locked-section skip: why, and the session as it was decided (#4034).
+
+    ``session`` is ``None`` only for ``SESSION_NOT_FOUND``. A NamedTuple is
+    always truthy, so callers discriminate with ``isinstance``.
+    """
+
+    reason: StopEarlyReturn
+    session: Session | None
+
+
+def _peek_session_for_stop(cw_session_id: str) -> Session | None:
+    """Lockless snapshot of one session; ``None`` when absent or unreadable.
+
+    ``save_state`` writes atomically, so the read is never torn (#2566). A
+    failed read is logged at WARNING, never raised. Used by the pre-lock
+    sentinel step and by the #4034 origin lookup at the pre-lock
+    ``background_tasks`` return.
+    """
+    try:
+        return next((s for s in load_state().sessions if s.id == cw_session_id), None)
+    except (OSError, ValueError, CwError):
+        logger.warning(
+            "session=%s pre-lock session snapshot failed; headless sentinel "
+            "will be parsed in-lock without scope verification",
+            cw_session_id,
+            exc_info=True,
+        )
+        return None
+
+
 def _prepare_sentinel_before_lock(
     context: dict[str, object],
     *,
@@ -104,18 +137,7 @@ def _prepare_sentinel_before_lock(
     """
     if not context.get(_HEADLESS_CONTEXT_KEY):
         return None
-    try:
-        snapshot = next(
-            (s for s in load_state().sessions if s.id == cw_session_id), None
-        )
-    except (OSError, ValueError, CwError):
-        logger.warning(
-            "session=%s pre-lock session snapshot failed; headless sentinel "
-            "will be parsed in-lock without scope verification",
-            cw_session_id,
-            exc_info=True,
-        )
-        return None
+    snapshot = _peek_session_for_stop(cw_session_id)
     if (
         snapshot is None
         or snapshot.origin is not SessionOrigin.DAEMON
@@ -139,12 +161,14 @@ def _resolve_stop_under_lock(
     cwd_value: str,
     cw_session_id: str,
     complete_session: bool,
-) -> _LockedStop | None:
+) -> _LockedStop | _StopSkipped:
     """Look up the session and resolve this Stop under ``sessions_lock``.
 
-    Returns ``None`` when ``signal_stop`` has nothing further to do: no such
-    session, an already-settled one (idempotency guard), a stale hook, or a
-    USER-origin session (marked IDLE here). Extracted from ``signal_stop``
+    Returns a typed :class:`_StopSkipped` when ``signal_stop`` has nothing
+    further to do: no such session, an already-settled one (idempotency
+    guard), a stale hook, or a USER-origin session (marked IDLE here). The
+    caller records it after the lock releases (#4034); nothing is emitted
+    under the lock. Extracted from ``signal_stop``
     (#2458) to keep it under the branch/return caps.
 
     #2566: the headless transcript sentinel is parsed and scope-verified by
@@ -165,8 +189,10 @@ def _resolve_stop_under_lock(
     with sessions_lock():
         state = load_state()
         session = next((s for s in state.sessions if s.id == cw_session_id), None)
-        if session is None or session.status in _SETTLED_STATUSES:
-            return None
+        if session is None:
+            return _StopSkipped(StopEarlyReturn.SESSION_NOT_FOUND, None)
+        if session.status in _SETTLED_STATUSES:
+            return _StopSkipped(StopEarlyReturn.SESSION_SETTLED, session)
 
         # Issue #285: stale-hook guard. When dispatch reuses a worktree for a
         # blocked→retry sequence, spawn_create_impl overwrites cw-context.json with
@@ -185,7 +211,7 @@ def _resolve_stop_under_lock(
             and session.surface_ref is not None
             and not claude_session_id.startswith(session.surface_ref)
         ):
-            return None
+            return _StopSkipped(StopEarlyReturn.STALE_CLAUDE_SESSION, session)
 
         # Issue #165 Phase B: USER-origin sessions are interactive — the Stop
         # hook fires at every agent turn but the human is still driving. Mark
@@ -195,7 +221,7 @@ def _resolve_stop_under_lock(
         # falls through to the existing COMPLETED transition below.
         if session.origin is SessionOrigin.USER:
             _handle_user_origin_stop(state, session, claude_session_id)
-            return None
+            return _StopSkipped(StopEarlyReturn.USER_ORIGIN, session)
 
         # Issue #176 Layer 1: headless backstop.
         #

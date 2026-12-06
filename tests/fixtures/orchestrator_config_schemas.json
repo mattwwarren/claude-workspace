@@ -1219,7 +1219,8 @@
       "review.attestation_rejected",
       "session.result_emitted",
       "daemon.leaked_worker_stopped",
-      "session.stop_continued"
+      "session.stop_continued",
+      "session.stop_hook_early_return"
      ],
      "title": "OrchestratorEventType",
      "type": "string"
@@ -1421,7 +1422,8 @@
       "review.attestation_rejected",
       "session.result_emitted",
       "daemon.leaked_worker_stopped",
-      "session.stop_continued"
+      "session.stop_continued",
+      "session.stop_hook_early_return"
      ],
      "title": "OrchestratorEventType",
      "type": "string"
@@ -3358,7 +3360,8 @@
       "review.attestation_rejected",
       "session.result_emitted",
       "daemon.leaked_worker_stopped",
-      "session.stop_continued"
+      "session.stop_continued",
+      "session.stop_hook_early_return"
      ],
      "title": "OrchestratorEventType",
      "type": "string"

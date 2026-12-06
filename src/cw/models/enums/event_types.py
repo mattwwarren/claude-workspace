@@ -581,3 +581,9 @@ class OrchestratorEventType(StrEnum):
     # not "delivered". A non-paging audit record, deliberately NOT added to
     # _DEFAULT_OPERATOR_EVENT_TYPES (orchestrator_config/operator_forward.py).
     SESSION_STOP_CONTINUED = "session.stop_continued"
+    # Stop-hook early return (GitHub #4034): ``cw signal-stop`` returned without
+    # completing the session (a deferral, an idempotent skip or an anomaly).
+    # Recorded only for DAEMON-proven sessions, plus the anomalous
+    # ``session_not_found``. A non-paging audit record, deliberately NOT added
+    # to _DEFAULT_OPERATOR_EVENT_TYPES (orchestrator_config/operator_forward.py).
+    SESSION_STOP_HOOK_EARLY_RETURN = "session.stop_hook_early_return"

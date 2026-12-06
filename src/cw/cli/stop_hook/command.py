@@ -6,8 +6,10 @@
 ``locked._resolve_stop_under_lock``, and then -- after the lock releases --
 emits ``SESSION_COMPLETED``, pages ``sentinel_unroutable`` and stops the
 native daemon worker. Both ``get_native_daemon_client().stop(...)`` calls live
-here, outside the lock. Imports ``_constants``, ``payload``, ``agent_stamp``,
-``staged_emit`` and ``locked``; never ``sessions_lock`` or ``load_state``.
+here, outside the lock. Every early return is recorded through
+``early_return`` (#4034). Imports ``_constants``, ``payload``,
+``agent_stamp``, ``staged_emit``, ``early_return`` and ``locked``; never
+``sessions_lock`` or ``load_state``.
 Split out of the flat ``cli/stop_hook.py`` (#2496).
 """
 
@@ -19,7 +21,11 @@ from typing import TYPE_CHECKING
 from cw._hook_context import _write_cw_context_locked
 from cw.cli._base import handle_errors, main
 from cw.cli._hook_io import _context_str
-from cw.cli.stop_hook._constants import _LOGGER_NAME, _SENTINEL_UNROUTABLE_REASON
+from cw.cli.stop_hook._constants import (
+    _LOGGER_NAME,
+    _SENTINEL_UNROUTABLE_REASON,
+    StopEarlyReturn,
+)
 from cw.cli.stop_hook.agent_stamp import (
     _agent_spawn_stamp_is_clear,
     _clear_agent_spawn_stamp,
@@ -27,7 +33,16 @@ from cw.cli.stop_hook.agent_stamp import (
     _summarize_background_tasks,
 )
 from cw.cli.stop_hook.continuation import maybe_continue_headless_turn
-from cw.cli.stop_hook.locked import _resolve_stop_under_lock
+from cw.cli.stop_hook.early_return import (
+    StopIdentity,
+    build_stop_identity,
+    record_stop_early_return,
+)
+from cw.cli.stop_hook.locked import (
+    _peek_session_for_stop,
+    _resolve_stop_under_lock,
+    _StopSkipped,
+)
 from cw.cli.stop_hook.payload import _resolve_signal_stop_context
 from cw.cli.stop_hook.staged_emit import _peek_staged_emit_result
 from cw.events import record_event
@@ -84,6 +99,9 @@ def signal_stop() -> None:
 
     bg_tasks = hook_payload.get("background_tasks")
     bg_count = len(bg_tasks) if isinstance(bg_tasks, list) else 0
+    identity = build_stop_identity(
+        hook_payload, context, cwd_value, cw_session_id, bg_count
+    )
     if bg_count:
         # Turn boundary with pending background work — leave the session
         # in its current status; another Stop hook will fire when the bg
@@ -121,6 +139,13 @@ def signal_stop() -> None:
         # fires: the idle sweep routes a staged emit_cli result; the phantom
         # sweep handles a daemon that has exited.
         if not _peek_staged_emit_result(context):
+            # #4034: the likeliest stranding site, so it is recorded. The
+            # lockless origin lookup keeps USER/unknown sessions log-only.
+            record_stop_early_return(
+                StopEarlyReturn.BACKGROUND_TASKS_PENDING,
+                identity,
+                _peek_session_for_stop(cw_session_id),
+            )
             return
     elif not _agent_spawn_stamp_is_clear(context):
         # #1947: this Stop has background_tasks empty/absent -- clear any
@@ -146,11 +171,13 @@ def signal_stop() -> None:
         cw_session_id=cw_session_id,
         complete_session=not bg_count,
     )
-    if locked is None:
+    if isinstance(locked, _StopSkipped):
+        record_stop_early_return(locked.reason, identity, locked.session)
         return
     session, claude_session_id, resolution = locked
 
     if resolution.rescued is None:
+        _record_unrouted_early_return(identity, session, resolution)
         _handle_unrouted_stop(session, context, resolution, bg_count)
         if resolution.continuation_candidate and not bg_count:
             maybe_continue_headless_turn(
@@ -165,6 +192,9 @@ def signal_stop() -> None:
         # If none ever fires, reconcile's stranded-routed-result sweep pages
         # the operator once (#2524) and the operator closes it (cw doctor
         # --reap or cw spawn close); the idle sweep no longer routes it.
+        record_stop_early_return(
+            StopEarlyReturn.ROUTED_BACKGROUND_TASKS_PENDING, identity, session
+        )
         return
 
     payload = _build_completed_payload(
@@ -185,6 +215,36 @@ def signal_stop() -> None:
     # missing-binary / timeout errors rather than failing the hook.
     if session.origin is SessionOrigin.DAEMON and session.surface_ref is not None:
         get_native_daemon_client().stop(session.surface_ref)
+
+
+def _unrouted_reason(
+    session: Session, resolution: _HeadlessResolution
+) -> StopEarlyReturn:
+    """Name a ``rescued is None`` bail for the #4034 audit record.
+
+    Same precedence as :func:`_handle_unrouted_stop`'s own signals: a
+    terminal landing, a #1031 route refusal and the #2135 park each have
+    their own; an unroutable staged result is paged (or was already); what
+    remains is the headless no-sentinel deferral.
+    """
+    if resolution.landed_terminal:
+        return StopEarlyReturn.LANDED_TERMINAL
+    if resolution.stage_mismatch_refused:
+        return StopEarlyReturn.STAGE_MISMATCH_REFUSED
+    if resolution.parked_abandoned:
+        return StopEarlyReturn.PARKED_ABANDONED
+    if resolution.sentinel_unroutable_already_paged or _sentinel_unroutable(
+        session, resolution
+    ):
+        return StopEarlyReturn.SENTINEL_UNROUTABLE
+    return StopEarlyReturn.NO_SENTINEL_DEFERRED
+
+
+def _record_unrouted_early_return(
+    identity: StopIdentity, session: Session, resolution: _HeadlessResolution
+) -> None:
+    """Record a ``rescued is None`` bail; never raises (#4034)."""
+    record_stop_early_return(_unrouted_reason(session, resolution), identity, session)
 
 
 def _handle_unrouted_stop(
