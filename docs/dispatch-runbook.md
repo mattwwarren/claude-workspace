@@ -5048,8 +5048,9 @@ cw does every mechanical or ordering-critical step in Python:
     off). With UI files and no media marker (`<img`, `![..](..)`,
     `user-attachments`, `.webm`, `.mp4`) the gate holds the arm: the run still
     ships `shipped` with friction `ui_evidence_missing` and `next_actions`
-    `wait_for_ci` plus `attach_ui_evidence_and_enable_automerge`. An unresolved
-    fork point, a failing diff, or UI files with an unreadable PR body hold the
+    `wait_for_ci` plus `attach_ui_evidence_and_enable_automerge` when the repo
+    allows auto-merge (`check-automerge-allowed`), otherwise `attach_ui_evidence`
+    alone (#3997). An unresolved fork point, a failing diff, or UI files with an unreadable PR body hold the
     same way with `ui_evidence_unreadable`. The media check ignores cw's own
     three sections (adjudication, operator override, sign-off block), so finding
     text such as "add alt text to `<img>`" is never evidence: put screenshots in
@@ -5061,11 +5062,16 @@ cw does every mechanical or ordering-critical step in Python:
     override (`auto-dev-finalize.md`) and later ejected from auto-merge by a bot
     is not re-armed by review-monitor's auto-fix until evidence is attached to
     its description: the re-arm carries `--require-ui-evidence` (#3940).
-  - *Hold on an armed PR.* A hold skips the seam check and the arm and reads the
-    PR's armed state instead. When the PR is already armed (a reuse run) cw does
-    not disarm: the result keeps `pr.auto_merge: true`, adds friction
-    `ui_evidence_missing_on_armed_pr` and `next_actions` `wait_for_ci` plus
-    `attach_ui_evidence`. An unreadable read-back blocks `operator_unavailable`.
+  - *Hold never arms.* A hold reads the PR's armed state and never changes it.
+    An already-armed PR (a reuse run) stays armed: the result keeps
+    `pr.auto_merge: true`, adds friction `ui_evidence_missing_on_armed_pr` and
+    `next_actions` `wait_for_ci` plus `attach_ui_evidence`. An unarmed PR runs
+    `check-automerge-allowed` (#3997): allowed keeps the
+    `attach_ui_evidence_and_enable_automerge` advice; disallowed (`pr.auto_merge:
+    false`, or an enforced CI-evidence hold) gives `attach_ui_evidence` only, with
+    no new friction. A check invocation error blocks `automerge_not_armed` (not
+    retryable); a check timeout blocks retryable `operator_unavailable`. An
+    unreadable read-back blocks `operator_unavailable`.
   - *Failed body read.* It blocks only when something depends on it: UI files
     hold the arm (above); a pending adjudication or override write blocks
     `operator_unavailable` (retry-eligible, nothing written); when only the
