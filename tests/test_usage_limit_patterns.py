@@ -7,15 +7,15 @@ captured spawn message), so the fixtures below are derived from those strings.
 from __future__ import annotations
 
 import re
-import time
 
 import pytest
 
 from cw._usage_limit_patterns import USAGE_LIMIT_PATTERNS
 from cw.exceptions import USAGE_LIMIT_RE
+from tests._shared.cpu_bounds import run_within_cpu_budget
 
 _SNAKE_CASE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
-# Generous wall-clock guard for the adversarial inputs (measured ~0.03s).
+# Generous CPU-time guard for the adversarial inputs (measured ~0.03s).
 _REDOS_BUDGET_SECONDS = 2.0
 _REPEAT_LARGE = 10_000
 _REPEAT_MEDIUM = 5_000
@@ -116,7 +116,7 @@ class TestReDoSBounds:
         ids=["limit", "usage-limit-semicolon", "your-limit", "middot-limit"],
     )
     def test_adversarial_input_finishes_quickly(self, text: str) -> None:
-        start = time.perf_counter()
-        list(USAGE_LIMIT_RE.finditer(text))
-
-        assert time.perf_counter() - start < _REDOS_BUDGET_SECONDS
+        run_within_cpu_budget(
+            lambda: list(USAGE_LIMIT_RE.finditer(text)),
+            ceiling_s=_REDOS_BUDGET_SECONDS,
+        )

@@ -13,8 +13,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from cw.models.engine_round import EngineRoundInput
 from cw.review_engine.constants import ENGINE_ROLE, EngineRoundFailure
 from cw.review_engine.materialize import engine_paths
+from cw.review_engine.prior import round_input_path
 from cw.review_engine.validate import (
     SummaryFailure,
     engine_precheck,
@@ -61,9 +63,23 @@ def record_engine_round(
     The checks are the shared core in :mod:`cw.review_engine.validate`; this
     adapter only writes the outcome to the review workspace.
     """
-    path = summary_path or engine_paths(worktree, round_id).summary_path
+    paths = engine_paths(worktree, round_id)
+    input_path = round_input_path(paths.round_dir)
+    try:
+        setup = EngineRoundInput.model_validate_json(input_path.read_bytes())
+    except FileNotFoundError:
+        setup = None
+    except (OSError, ValueError):
+        return _fail(
+            worktree,
+            EngineRoundFailure.ENGINE_SUMMARY_INVALID,
+            "engine round input could not be read",
+        )
     outcome = engine_precheck(worktree, expect_head) or validate_engine_summary(
-        path, expect_head=expect_head, skill=skill
+        summary_path or paths.summary_path,
+        expect_head=expect_head,
+        skill=skill,
+        setup=setup,
     )
     if isinstance(outcome, SummaryFailure):
         return _fail(worktree, outcome.reason, outcome.detail)

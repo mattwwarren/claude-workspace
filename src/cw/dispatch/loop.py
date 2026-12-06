@@ -35,6 +35,7 @@ from cw.dispatch_state import (
     load_usage_limited_until,
 )
 from cw.dispatch_state_marks import load_usage_limit_clear_marks
+from cw.event_archive_retention import auto_sweep_event_archives
 from cw.events import advance_cursor, read_events, record_event
 from cw.exceptions import (
     ConfigValidationError,
@@ -169,7 +170,8 @@ def _conflicting_branches_lock_free(
 def read_pending_completions() -> list[OrchestratorEvent]:
     """The unconsumed SESSION_COMPLETED events for the dispatch cursor.
 
-    Read-only: takes no dev-queue lock and moves no cursor (#2692).
+    Read-only: takes no dev-queue lock and moves no cursor (#2692), except that
+    ``read_events`` re-points a LOST dispatch cursor when nothing matched (#4039).
     """
     return read_events(
         consumer=_DISPATCH_CONSUMER,
@@ -750,13 +752,15 @@ def _run_post_tick_steps_guarded(
     PLR0915 statement budget (#2965). Order is the stale-client watchdog
     (#2076: it must scan after the tick records its events), then the sessions
     auto-prune and the fallback tmp retention (#2682), which need no particular
-    position beyond running with no guarded lock held.
+    position beyond running with no guarded lock held. The event-archive sweep
+    (#4026) is self-guarding, so it is called directly.
     """
     next_scan_at = _run_stale_client_watchdog_guarded(
         config, stale_watchdog_next_scan_at
     )
     _run_sessions_auto_prune_guarded(config)
     _run_worker_tmp_retention_guarded(config)
+    auto_sweep_event_archives(config)
     return next_scan_at
 
 

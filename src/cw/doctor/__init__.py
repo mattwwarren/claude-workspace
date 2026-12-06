@@ -34,6 +34,10 @@ re-exports. Submodules:
 - ``sessions_auto_prune`` — the last automatic sessions prune run from its
   ``sessions_auto_prune.json`` sidecar; advisory, WARN only on a failed run
   (#2965).
+- ``event_archives`` — the dated ``events/inbox.<date>.jsonl`` archives (count,
+  size, oldest date), the retention setting and the last sweep from its
+  ``event_archive_retention.json`` sidecar; advisory, WARN only on a failed
+  sweep (#4026).
 - ``worker_tmp_fallback`` — the shared ``~/.cw/tmp`` fallback mount's free GB
   and inodes, its tree size, and the last retention run; ok=False on a
   shortfall, WARN only on a failed retention run (#2682).
@@ -116,6 +120,7 @@ from cw.doctor.config_checks import (
 )
 from cw.doctor.core import run_doctor
 from cw.doctor.epic_base import _check_epic_base
+from cw.doctor.event_archives import _check_event_archives
 from cw.doctor.linkage import (
     _check_cross_repo_rows,
     _check_dispatch_repo_head,
@@ -190,6 +195,7 @@ __all__ = [
     "_check_dev_queue",
     "_check_dispatch_repo_head",
     "_check_epic_base",
+    "_check_event_archives",
     "_check_harness_capabilities",
     "_check_hook_install_python",
     "_check_inbox_size",

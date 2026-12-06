@@ -83,6 +83,7 @@ from cw.reconcile.routed_result_sessions import (
     format_orphan_sessions,
     unowned_ceiling_sessions,
 )
+from cw.tick_snapshot import with_snapshot_ticks
 from cw.usage_limit_window import render_usage_limit_lines, usage_limit_window_views
 from cw.worktree import _git_dir
 
@@ -554,8 +555,14 @@ def _echo_effective_config(
 
 
 def _read_tick_events() -> list[OrchestratorEvent]:
-    """Every ``dispatch.tick`` in the inbox: the one read status makes (#2516)."""
-    return read_events(event_types=[OrchestratorEventType.DISPATCH_TICK])
+    """Every ``dispatch.tick`` in the inbox: the one read status makes (#2516).
+
+    Plus each idle client's suppressed-tick snapshot (#4026), so an idle
+    client's tick line is not marked stale.
+    """
+    return with_snapshot_ticks(
+        read_events(event_types=[OrchestratorEventType.DISPATCH_TICK])
+    )
 
 
 def _held_by_client(

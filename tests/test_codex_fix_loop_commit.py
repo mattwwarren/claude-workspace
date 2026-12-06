@@ -941,6 +941,44 @@ class TestFixPromptGitStashRule:
         assert _GIT_STASH_BULLET in prompt
 
 
+_PROCESS_WAIT_BULLET = (
+    "- Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they "
+    "match every process on the host, including other worktrees' identical "
+    "test runs, so the loop may never exit. Run the command in the "
+    "foreground instead. A one-off call outside a loop is fine.\n"
+)
+
+
+class TestFixPromptProcessWaitRule:
+    """#3029: the process-wait rule rides the fix prompt and the repair prompt."""
+
+    def test_the_rule_sits_before_the_configuration_flags_bullet(self) -> None:
+        flags = "- Do not add new configuration flags"
+        assert f"{_PROCESS_WAIT_BULLET}{flags}" in _FIX_SCOPE_RULES
+        assert _FIX_SCOPE_RULES.endswith(_GIT_STASH_BULLET)
+
+    def test_fix_prompt_carries_it(self) -> None:
+        prompt = _build_fix_prompt(
+            [_make_finding(file="new.py", summary="MFA")],
+            plan_text=None,
+            ticket_text=None,
+            cycle=1,
+        )
+
+        assert _PROCESS_WAIT_BULLET in prompt
+
+    def test_repair_prompt_carries_it_through_the_real_standing_sections(
+        self,
+    ) -> None:
+        prompt = _build_repair_prompt(
+            "hook said no",
+            cycle=1,
+            standing_sections=_repair_standing_sections(None, None),
+        )
+
+        assert _PROCESS_WAIT_BULLET in prompt
+
+
 class TestScopeViolationsConfigSource:
     """``scope_violations`` reads the registry from the default branch (#3038)."""
 

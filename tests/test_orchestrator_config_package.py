@@ -23,6 +23,8 @@ this file pins the things that suite cannot see:
    ``ReviewEngineConfig`` docstring with ``requires_runtime_capabilities``).
    #3940 re-captured the same five entries for the ``review_monitor_opt_in``
    field on ``StageExecutorConfig``.
+   #4026 re-captured the three ``OrchestratorConfig`` entries (validation and
+   serialization schemas, default dump) for ``event_archive_retention_days``.
 2. The import surface is frozen. ``EXPECTED_EXPORTS`` is hard-coded, not
    re-derived from the package, so a dropped re-export fails loudly, and every
    ``cw.models`` re-export is the same object as the package's.

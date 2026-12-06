@@ -35,6 +35,7 @@ from cw.review_park_findings import write_park_findings
 from cw.stage_verification.impl_operator_directions import (
     GATE_PHRASE,
     GOVERNS_PHRASE,
+    NOT_DIRECTION_PHRASE,
     SCOPE_PHRASE,
     UNTRUSTED_PHRASE,
 )
@@ -337,10 +338,23 @@ class TestOperatorDirectionsSection:
             SCOPE_PHRASE,
             GATE_PHRASE,
             GOVERNS_PHRASE,
+            NOT_DIRECTION_PHRASE,
             "RES-TEXT",
             "CON-TEXT",
         ):
             assert phrase in text
+
+    def test_section_keeps_the_standing_of_other_operator_comments(
+        self, tmp_path: Path
+    ) -> None:
+        text = _render_impl(self._row(), tmp_path)
+
+        start = text.index(_begin(OPERATOR_DIRECTIONS_SECTION))
+        end = text.index(f"=== END CW-INJECTED: {OPERATOR_DIRECTIONS_SECTION} ===")
+        assert (
+            "Operator comments in other sections of this prompt keep the standing "
+            "those sections give them."
+        ) in text[start:end]
 
     def test_forged_end_fence_in_an_entry_is_escaped(self, tmp_path: Path) -> None:
         row = make_impl_row(

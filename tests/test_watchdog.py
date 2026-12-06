@@ -24,6 +24,7 @@ from cw.models import (
     TicketTask,
 )
 from cw.native_daemon import FakeNativeDaemonClient
+from cw.tick_snapshot import record_client_tick
 from cw.watchdog import (
     WatchdogStatus,
     _resolve_cw_executable_path,
@@ -216,6 +217,71 @@ class TestDispatchLivenessCheck:
         result = run_tick(
             now=_NOW, config=OrchestratorConfig(tick_interval_seconds=600)
         )
+
+        assert result.dispatch_loop_dead is False
+
+    @pytest.mark.parametrize(
+        ("snapshot_minutes_ago", "dead"),
+        [(1, False), (30, True)],
+        ids=["idle-loop-fresh-snapshot", "dead-loop-old-snapshot"],
+    )
+    def test_snapshot_tick_counts_as_liveness(
+        self,
+        tmp_config_dir: Path,
+        mock_desktop_notification: MagicMock,
+        snapshot_minutes_ago: int,
+        dead: bool,
+    ) -> None:
+        """An idle loop's suppressed ticks still prove it is alive (#4026)."""
+        import freezegun
+
+        idle: dict[str, object] = {
+            "client": "acme",
+            "claimed": 0,
+            "pending": 0,
+            "running": 0,
+            "cap": 1,
+            "skip_reason": "no_pending",
+            "occupied": 0,
+        }
+        write_clients_yaml(ClientSpec("acme", "/tmp/ws-idle-tick"))
+        with freezegun.freeze_time(_NOW - timedelta(minutes=40)):
+            assert record_client_tick(idle) is True
+        with freezegun.freeze_time(_NOW - timedelta(minutes=snapshot_minutes_ago)):
+            assert record_client_tick(idle) is False
+        save_dev_queue(DevQueueStore(tasks=[]))
+        save_state(CwState(sessions=[]))
+
+        result = run_tick(now=_NOW)
+
+        assert result.dispatch_loop_dead is dead
+
+    def test_newest_tick_wins_over_a_later_listed_snapshot(
+        self, tmp_config_dir: Path, mock_desktop_notification: MagicMock
+    ) -> None:
+        """The overlay appends snapshots last; liveness takes the newest time."""
+        import freezegun
+
+        idle: dict[str, object] = {
+            "client": "acme",
+            "claimed": 0,
+            "pending": 0,
+            "running": 0,
+            "cap": 1,
+            "skip_reason": "no_pending",
+            "occupied": 0,
+        }
+        write_clients_yaml(ClientSpec("acme", "/tmp/ws-idle-tick"))
+        with freezegun.freeze_time(_NOW - timedelta(minutes=60)):
+            record_client_tick(idle)
+        with freezegun.freeze_time(_NOW - timedelta(minutes=1)):
+            record_event(OrchestratorEventType.DISPATCH_TICK, {"client": "beta"})
+        with freezegun.freeze_time(_NOW - timedelta(minutes=15)):
+            assert record_client_tick(idle) is False
+        save_dev_queue(DevQueueStore(tasks=[]))
+        save_state(CwState(sessions=[]))
+
+        result = run_tick(now=_NOW)
 
         assert result.dispatch_loop_dead is False
 
