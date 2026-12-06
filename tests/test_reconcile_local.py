@@ -1,8 +1,9 @@
 """Unit tests for cw.reconcile.local.
 
-Local dead-process git-harvest: completes + advances a worker whose PID is
-dead, PID/start-time recycle detection, no-commits aider_no_output synthesis,
-and park_terminal_sibling_tasks policy branches.
+Local dead-process harvest: completes + advances a worker whose PID is dead,
+PID/start-time recycle detection, opencode-log synthesis, the parked-unproven
+outcome for a recorded ``aider`` handle (the executor was removed, #3995), and
+park_terminal_sibling_tasks policy branches.
 """
 
 from __future__ import annotations
@@ -13,12 +14,10 @@ import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import DEFAULT, MagicMock, patch
 
 import freezegun
 import pytest
 
-from cw._git import run_git
 from cw.auto_dev_result import AutoDevResult
 from cw.config import (
     load_state,
@@ -53,18 +52,12 @@ from cw.opencode_runner import (
 )
 from cw.reconcile import (
     ReapCandidate,
-    _act_on_local_harvest_candidates,
     _detect_local_harvest_candidates,
     reconcile,
 )
-from cw.reconcile import local as reconcile_local
 from cw.reconcile.harvest_synthesis import (
-    HarvestFacts,
-    HarvestFactsUnavailableError,
     _resolve_harvest_backend,
-    prove_harvest_backend,
 )
-from cw.reconcile.local import capture_local_harvest_facts
 from tests._clients_yaml import staged_client, write_clients_yaml
 from tests._opencode_helpers import (
     earlier_stage_then_final_log,
@@ -75,14 +68,11 @@ from tests._opencode_helpers import (
 from tests._reconcile_helpers import (
     _attention_events,
     _failing_record_event,
-    _legacy_handle_state,
-    _local_git_worktree,
     _mk_local_session,
     _save_dead_local_session,
     _stage_complete_payload,
     _touch_aider_log,
     act_on_local_harvest,
-    probe_sessions_lock_free,
 )
 from tests._shared.session_seeding import (
     _audit_failure_logged,
@@ -93,18 +83,34 @@ from tests._shared.session_seeding import (
 _PARK_REF_2468 = PrRef(number=2468)
 
 
+def _dead_opencode(start_time_ns: int = 1) -> LocalLivenessHandle:
+    """A dead opencode liveness handle (a PID this high has no /proc entry)."""
+    return LocalLivenessHandle(
+        pid=2_000_000_000, start_time_ns=start_time_ns, backend="opencode"
+    )
+
+
+def _write_stage_complete_log(worktree: Path, ticket_id: str) -> None:
+    """Leave an opencode log ending in a ``stage_complete`` for *ticket_id*."""
+    result = AutoDevResult.model_validate(
+        {**_stage_complete_payload(), "ticket_id": ticket_id}
+    )
+    write_opencode_log(worktree, [text_event(framed(result))])
+
+
 def test_local_harvest_dead_process_completes_and_advances(
     tmp_config_dir: Path,
     make_git_repo: Callable[[str], Path],
 ) -> None:
-    """Dead PID + commits → candidate → session COMPLETED, task advanced, event."""
+    """Dead PID + stage_complete log → candidate → session COMPLETED, task advanced."""
     from cw.reconcile import ProposedAction
 
-    worktree = _local_git_worktree(make_git_repo, "wt-harvest-dead", with_commit=True)
+    worktree = make_git_repo("wt-harvest-dead")
+    _write_stage_complete_log(worktree, "harv-1")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
     # A PID this high has no /proc entry → read_process_start_time_ns returns
     # None → the process reads as dead.
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=123)
+    liveness = _dead_opencode(123)
     sess = _mk_local_session("harv-1", worktree, liveness)
     state = CwState(sessions=[sess])
     save_state(state)
@@ -161,11 +167,12 @@ def test_local_harvest_stamps_git_synthesis_source(
     tmp_config_dir: Path,
     make_git_repo: Callable[[str], Path],
 ) -> None:
-    """RFC 0012 A3 (#1459): a successful git-synthesis harvest routes through
+    """RFC 0012 A3 (#1459): a successful synthesized harvest routes through
     the door and stamps ``last_result_source == GIT_SYNTHESIS``."""
-    worktree = _local_git_worktree(make_git_repo, "wt-harvest-gitsrc", with_commit=True)
+    worktree = make_git_repo("wt-harvest-gitsrc")
+    _write_stage_complete_log(worktree, "harv-gitsrc")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=5)
+    liveness = _dead_opencode(5)
     sess = _mk_local_session("harv-gitsrc", worktree, liveness)
     state = CwState(sessions=[sess])
     save_state(state)
@@ -207,16 +214,11 @@ def test_local_harvest_audit_append_failure_still_persists_result_and_routes(
     """Reconcile result-write path fails open (#2465): a broken audit inbox is
     logged, the synthesized result persists, and the task is routed exactly as
     it would be with a healthy inbox (the audit event changes no routing)."""
-    worktree = _local_git_worktree(
-        make_git_repo, "wt-harvest-audit-failure", with_commit=True
-    )
+    worktree = make_git_repo("wt-harvest-audit-failure")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
     session_id = "harv-audit-failure"
-    sess = _mk_local_session(
-        session_id,
-        worktree,
-        LocalLivenessHandle(pid=2_000_000_000, start_time_ns=11),
-    )
+    _write_stage_complete_log(worktree, session_id)
+    sess = _mk_local_session(session_id, worktree, _dead_opencode(11))
     save_state(CwState(sessions=[sess]))
     save_dev_queue(
         DevQueueStore(
@@ -337,11 +339,10 @@ def test_local_harvest_refused_by_door_leaves_session_and_task_untouched(
     already recorded), the session-completion write is suppressed and no
     SESSION_COMPLETED or result-emitted audit event fires for the candidate,
     even with a broken audit inbox (#2465)."""
-    worktree = _local_git_worktree(
-        make_git_repo, "wt-harvest-refused", with_commit=True
-    )
+    worktree = make_git_repo("wt-harvest-refused")
+    _write_stage_complete_log(worktree, "harv-refused")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=9)
+    liveness = _dead_opencode(9)
     sess = _mk_local_session("harv-refused", worktree, liveness)
     foreign = {"status": "shipped", "foreign_authority": True}
     sess.last_result = foreign
@@ -400,9 +401,7 @@ def _emit_cli_dead_session(
     """A dead LOCAL session whose worker already ran ``cw result emit`` (#2699)."""
     from cw.reconcile._shared import _stamp_sentinel_partial_route_consumed
 
-    sess = _mk_local_session(
-        ticket_id, worktree, LocalLivenessHandle(pid=2_000_000_000, start_time_ns=7)
-    )
+    sess = _mk_local_session(ticket_id, worktree, _dead_opencode(7))
     sess.last_result = {**_stage_complete_payload(), "ticket_id": ticket_id}
     sess.last_result_source = LastResultSource.EMIT_CLI
     if consumed:
@@ -453,7 +452,7 @@ def test_local_harvest_emitted_result_routes_row_and_completes_session(
     byte-identical, the door never logs a refused overwrite, and the next tick
     no longer re-detects the session.
     """
-    worktree = _local_git_worktree(make_git_repo, "wt-2699-routed", with_commit=True)
+    worktree = make_git_repo("wt-2699-routed")
     sess = _emit_cli_dead_session(worktree, "t2699-routed")
     emitted = dict(sess.last_result or {})
 
@@ -490,7 +489,7 @@ def test_local_harvest_emitted_result_completes_when_row_already_terminal(
     make_git_repo: Callable[[str], Path],
 ) -> None:
     """#2699: a row raced to COMPLETED does not keep the dead session ACTIVE."""
-    worktree = _local_git_worktree(make_git_repo, "wt-2699-term", with_commit=True)
+    worktree = make_git_repo("wt-2699-term")
     sess = _emit_cli_dead_session(worktree, "t2699-term")
 
     harvested, _ = _run_emit_cli_harvest(sess, QueueItemStatus.COMPLETED, Stage.IMPL)
@@ -507,7 +506,7 @@ def test_local_harvest_emitted_result_already_routed_completes_without_routing(
     make_git_repo: Callable[[str], Path],
 ) -> None:
     """#2699: a result a #2458 partial route already consumed is not re-routed."""
-    worktree = _local_git_worktree(make_git_repo, "wt-2699-consumed", with_commit=True)
+    worktree = make_git_repo("wt-2699-consumed")
     sess = _emit_cli_dead_session(worktree, "t2699-consumed", consumed=True)
 
     harvested, _ = _run_emit_cli_harvest(sess, QueueItemStatus.RUNNING, Stage.IMPL)
@@ -528,11 +527,11 @@ def test_local_harvest_emitted_result_stage_mismatch_pages_once_and_latches(
 
     The row already sits past the stage the worker emitted. The dead worker will
     never produce a matching result, so the harvest pages from the worker's REAL
-    result (not a git-synthesized one), stamps the latch, and stops re-offering
+    result (not a synthesized one), stamps the latch, and stops re-offering
     the session: one ``sentinel.stage_mismatch`` and one page across three ticks.
     The session stays ACTIVE and keeps the worker's own result.
     """
-    worktree = _local_git_worktree(make_git_repo, "wt-2699-mismatch", with_commit=True)
+    worktree = make_git_repo("wt-2699-mismatch")
     sess = _emit_cli_dead_session(worktree, "t2699-mismatch")
     emitted = dict(sess.last_result or {})
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
@@ -598,15 +597,14 @@ def test_local_harvest_queue_save_failure_keeps_audit_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The accepted emit audit is write-ahead of a failing queue save."""
-    worktree = _local_git_worktree(
-        make_git_repo, "wt-harvest-save-failure", with_commit=True
-    )
+    worktree = make_git_repo("wt-harvest-save-failure")
+    _write_stage_complete_log(worktree, "harv-save-failure")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
     session_id = "harv-save-failure"
     sess = _mk_local_session(
         session_id,
         worktree,
-        LocalLivenessHandle(pid=2_000_000_000, start_time_ns=10),
+        _dead_opencode(10),
     )
     save_state(CwState(sessions=[sess]))
     save_dev_queue(
@@ -661,11 +659,10 @@ def test_act_on_local_harvest_candidates_completes_on_task_already_terminal(
     subsequent tick forever, the worst-case orphan the ticket's investigation
     found. The already-terminal case must complete the session through the
     door instead, exactly like the ordinary path already does."""
-    worktree = _local_git_worktree(
-        make_git_repo, "wt-2140-harvest-terminal", with_commit=True
-    )
+    worktree = make_git_repo("wt-2140-harvest-terminal")
+    _write_stage_complete_log(worktree, "2140-harv-terminal")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=42)
+    liveness = _dead_opencode(42)
     sess = _mk_local_session("2140-harv-terminal", worktree, liveness)
     state = CwState(sessions=[sess])
     save_state(state)
@@ -720,11 +717,11 @@ def test_local_harvest_stage_mismatch_does_not_orphan_task_or_complete_session(
     """
     from cw.reconcile import ProposedAction
 
-    worktree = _local_git_worktree(
-        make_git_repo, "wt-harvest-mismatch", with_commit=True
-    )
+    worktree = make_git_repo("wt-harvest-mismatch")
+
+    _write_stage_complete_log(worktree, "harv-mismatch")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=123)
+    liveness = _dead_opencode(123)
     sess = _mk_local_session("harv-mismatch", worktree, liveness)
     state = CwState(sessions=[sess])
     save_state(state)
@@ -786,19 +783,13 @@ def _usage_tokens(session: Session) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize(
-    ("backend", "with_commit"), [("opencode", False), ("aider", False), ("aider", True)]
-)
+@pytest.mark.parametrize("backend", ["opencode", "aider"])
 def test_synthesized_harvest_stamps_usage_and_the_friction_token_once(
     tmp_config_dir: Path,
     make_git_repo: Callable[..., Path],
     backend: str,
-    *,
-    with_commit: bool,
 ) -> None:
-    worktree = _local_git_worktree(
-        make_git_repo, f"wt-usage-{backend}-{with_commit}", with_commit=with_commit
-    )
+    worktree = make_git_repo(f"wt-usage-{backend}")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
 
     session = _harvest_single(f"ses-usage-{backend}", "T-USAGE", worktree, backend)
@@ -820,11 +811,12 @@ def test_synthesized_harvest_stamps_usage_and_the_friction_token_once(
 def test_a_deferred_harvest_is_not_stamped(
     tmp_config_dir: Path, make_git_repo: Callable[..., Path]
 ) -> None:
-    worktree = _local_git_worktree(make_git_repo, "wt-usage-defer", with_commit=True)
+    worktree = make_git_repo("wt-usage-defer")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
 
-    with patch("cw.reconcile.local._harvest_sentinel_or_defer", return_value=None):
-        session = _harvest_single("ses-usage-defer", "T-DEFER", worktree, "aider")
+    # A codex candidate with no captured clean probes defers (#2563): no result
+    # is synthesized or routed, so nothing is stamped.
+    session = _harvest_single("ses-usage-defer", "T-DEFER", worktree, "codex")
 
     assert session.status != SessionStatus.COMPLETED
     assert session.usage is None
@@ -833,12 +825,13 @@ def test_a_deferred_harvest_is_not_stamped(
 def test_a_stage_mismatch_refusal_is_not_stamped(
     tmp_config_dir: Path, make_git_repo: Callable[..., Path]
 ) -> None:
-    worktree = _local_git_worktree(make_git_repo, "wt-usage-mismatch", with_commit=True)
+    worktree = make_git_repo("wt-usage-mismatch")
+    _write_stage_complete_log(worktree, "ses-usage-mismatch")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
     sess = _mk_local_session(
         "ses-usage-mismatch",
         worktree,
-        LocalLivenessHandle(pid=2_000_000_000, start_time_ns=123),
+        _dead_opencode(123),
     )
     save_state(CwState(sessions=[sess]))
     save_dev_queue(
@@ -872,7 +865,7 @@ def test_a_stage_mismatch_refusal_is_not_stamped(
 def test_emitted_result_harvest_stamps_usage_without_editing_last_result(
     tmp_config_dir: Path, make_git_repo: Callable[..., Path]
 ) -> None:
-    worktree = _local_git_worktree(make_git_repo, "wt-usage-emit", with_commit=True)
+    worktree = make_git_repo("wt-usage-emit")
     sess = _emit_cli_dead_session(worktree, "t3063-emit")
     emitted = dict(sess.last_result or {})
 
@@ -892,7 +885,7 @@ def test_local_harvest_live_process_not_harvested(
     """A live process with a matching start-time is NOT a harvest candidate."""
     from cw.process_start_time import read_process_start_time_ns
 
-    worktree = _local_git_worktree(make_git_repo, "wt-harvest-live", with_commit=True)
+    worktree = make_git_repo("wt-harvest-live")
     proc = subprocess.Popen(
         ["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
@@ -917,7 +910,7 @@ def test_local_harvest_recycled_pid_start_time_mismatch_is_dead(
 ) -> None:
     """KEY: same PID but a mismatched start-time (recycled PID) reads as dead.
 
-    Models the recycled-PID hazard: aider's PID was freed and reassigned to an
+    Models the recycled-PID hazard: the worker's PID was freed and reassigned to an
     unrelated live process. The PID exists, but its /proc start-time no longer
     matches the value captured at spawn, so the liveness pin rejects it and the
     session IS harvested. Without the start-time pin this would be a false
@@ -925,9 +918,7 @@ def test_local_harvest_recycled_pid_start_time_mismatch_is_dead(
     """
     from cw.process_start_time import read_process_start_time_ns
 
-    worktree = _local_git_worktree(
-        make_git_repo, "wt-harvest-recycled", with_commit=True
-    )
+    worktree = make_git_repo("wt-harvest-recycled")
     proc = subprocess.Popen(
         ["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
@@ -948,107 +939,13 @@ def test_local_harvest_recycled_pid_start_time_mismatch_is_dead(
         proc.wait()
 
 
-def test_local_harvest_no_commits_synthesizes_aider_no_output(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-) -> None:
-    """Dead PID + no commits → git synthesis yields blocked/aider_no_output."""
-    worktree = _local_git_worktree(make_git_repo, "wt-harvest-noout", with_commit=False)
-    write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=1)
-    sess = _mk_local_session("harv-noout", worktree, liveness)
-    state = CwState(sessions=[sess])
-    save_state(state)
-    save_dev_queue(
-        DevQueueStore(
-            tasks=[
-                TicketTask(
-                    ticket_id="harv-noout",
-                    client="client-a",
-                    status=QueueItemStatus.RUNNING,
-                    session_id="harv-noout",
-                    stage=Stage.IMPL,
-                )
-            ]
-        )
-    )
-    task_by_ticket = {t.ticket_id: t for t in load_dev_queue().tasks}
-
-    candidates = _detect_local_harvest_candidates(state, list(task_by_ticket.values()))
-    assert len(candidates) == 1
-
-    act_on_local_harvest(
-        state,
-        candidates,
-        now=datetime(2026, 1, 2, tzinfo=UTC),
-        task_by_ticket=task_by_ticket,
-    )
-
-    reloaded = next(s for s in load_state().sessions if s.id == "harv-noout")
-    assert reloaded.status == SessionStatus.COMPLETED
-    assert reloaded.last_result is not None
-    assert reloaded.last_result["status"] == "blocked"
-    assert reloaded.last_result["blocker"]["reason"] == "aider_no_output"
-
-
-def test_act_on_local_harvest_candidates_passes_session_id_to_synthesize_git_result(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """#1239: the production harvest path threads candidate.session_id into
-    synthesize_git_result so diagnostics land under the right session dir."""
-    from cw.local_runner import synthesize_git_result as _real_synth
-
-    worktree = _local_git_worktree(make_git_repo, "wt-harvest-sidspy", with_commit=True)
-    write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=7)
-    sess = _mk_local_session("harv-sidspy", worktree, liveness)
-    state = CwState(sessions=[sess])
-    save_state(state)
-    save_dev_queue(
-        DevQueueStore(
-            tasks=[
-                TicketTask(
-                    ticket_id="harv-sidspy",
-                    client="client-a",
-                    status=QueueItemStatus.RUNNING,
-                    session_id="harv-sidspy",
-                    stage=Stage.IMPL,
-                )
-            ]
-        )
-    )
-    task_by_ticket = {t.ticket_id: t for t in load_dev_queue().tasks}
-    candidates = _detect_local_harvest_candidates(state, list(task_by_ticket.values()))
-    assert len(candidates) == 1
-
-    captured: dict[str, object] = {}
-
-    def _spy(**kwargs: object) -> object:
-        captured["session_id"] = kwargs.get("session_id")
-        return _real_synth(**kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr("cw.reconcile.harvest_synthesis.synthesize_git_result", _spy)
-    act_on_local_harvest(
-        state,
-        candidates,
-        now=datetime(2026, 1, 2, tzinfo=UTC),
-        task_by_ticket=task_by_ticket,
-    )
-
-    assert captured["session_id"] == "harv-sidspy"
-
-
 def test_local_harvest_skips_session_with_surface_ref(
     tmp_config_dir: Path,
     make_git_repo: Callable[[str], Path],
 ) -> None:
     """A session with a surface_ref is daemon-roster tracked, not a local harvest."""
-    worktree = _local_git_worktree(
-        make_git_repo, "wt-harvest-surface", with_commit=True
-    )
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=1)
+    worktree = make_git_repo("wt-harvest-surface")
+    liveness = _dead_opencode(1)
     sess = _mk_local_session("harv-surface", worktree, liveness)
     # A surface_ref means the daemon roster owns liveness; harvest must skip it.
     sess.surface_ref = "some-ref"
@@ -1062,9 +959,10 @@ def test_local_harvest_act_handles_missing_task_and_no_worktree(
     make_git_repo: Callable[[str], Path],
 ) -> None:
     """Act falls back to a synthetic task when none is queued; skips no-worktree."""
-    worktree = _local_git_worktree(make_git_repo, "wt-harvest-notask", with_commit=True)
+    worktree = make_git_repo("wt-harvest-notask")
+    _write_stage_complete_log(worktree, "harv-notask")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=1)
+    liveness = _dead_opencode(1)
     sess = _mk_local_session("harv-notask", worktree, liveness)
     sess2 = _mk_local_session("harv-noworktree", worktree, liveness)
     sess2.worktree_path = None  # defensive-skip branch in the act phase
@@ -1095,10 +993,11 @@ def test_local_harvest_fires_when_daemon_query_errors(
     but the local-harvest detect+act block is placed before that guard, so a dead
     LOCAL session is still completed even in a daemon outage. See GitHub #888.
     """
-    worktree = _local_git_worktree(make_git_repo, "wt-harvest-outage", with_commit=True)
+    worktree = make_git_repo("wt-harvest-outage")
+    _write_stage_complete_log(worktree, "harv-outage")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
     now = datetime(2026, 1, 1, 0, 5, 0, tzinfo=UTC)
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=1)
+    liveness = _dead_opencode(1)
     sess = _mk_local_session(
         "harv-outage", worktree, liveness, started_at=now - timedelta(seconds=60)
     )
@@ -1569,8 +1468,8 @@ def test_local_harvest_opencode_backend_without_log_routes_to_opencode(
     make_git_repo: Callable[[str], Path],
 ) -> None:
     """backend=opencode with NO .cw/opencode.log still routes through opencode
-    synthesis (OPENCODE_NO_OUTPUT), never silently misroutes to git/aider."""
-    worktree = _local_git_worktree(make_git_repo, "wt-oc-no-log", with_commit=False)
+    synthesis (OPENCODE_NO_OUTPUT), never silently misroutes elsewhere."""
+    worktree = make_git_repo("wt-oc-no-log")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
     assert not (worktree / OPENCODE_LOG_RELATIVE_PATH).exists()
 
@@ -1580,32 +1479,6 @@ def test_local_harvest_opencode_backend_without_log_routes_to_opencode(
     result = AutoDevResult.model_validate(session.last_result)
     assert result.blocker is not None
     assert result.blocker.reason == OPENCODE_NO_OUTPUT
-
-
-def test_local_harvest_aider_backend_ignores_stray_opencode_log(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-) -> None:
-    """backend=aider with a stray .cw/opencode.log still routes through git
-    synthesis — the file's presence no longer drives dispatch.
-
-    ``.cw/aider.log`` is also present: the state a real aider run always leaves
-    (the launch opens it before ``Popen``), which is what makes the stray
-    opencode log mere noise rather than evidence of an opencode launch (#2512).
-    """
-    worktree = _local_git_worktree(make_git_repo, "wt-aider-stray", with_commit=False)
-    write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    log_path = worktree / OPENCODE_LOG_RELATIVE_PATH
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text("stale opencode output\n", encoding="utf-8")
-    _touch_aider_log(worktree)
-
-    session = _harvest_single("ses-aider-stray", "T-aider-stray", worktree, "aider")
-
-    assert session.status == SessionStatus.COMPLETED
-    result = AutoDevResult.model_validate(session.last_result)
-    assert result.blocker is not None
-    assert result.blocker.reason == "aider_no_output"
 
 
 # ---------------------------------------------------------------------------
@@ -1682,14 +1555,15 @@ def test_local_harvest_stage_mismatch_pages_once_and_stops_reoffering(
 ) -> None:
     """#2490: a refused dead-process harvest latches and pages exactly once.
 
-    Same stale-sentinel shape as the #1031 test above: git synthesis reports
+    Same stale-sentinel shape as the #1031 test above: the harvested result reports
     ``stage2_impl`` while the row sits at FINALIZE. Before the fix the refusal
     was silent and the dead candidate was re-offered (and re-refused, emitting
     another ``sentinel.stage_mismatch``) on every tick.
     """
-    worktree = _local_git_worktree(make_git_repo, "wt-harvest-page", with_commit=True)
+    worktree = make_git_repo("wt-harvest-page")
+    _write_stage_complete_log(worktree, "harv-page")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=123)
+    liveness = _dead_opencode(123)
     save_state(CwState(sessions=[_mk_local_session("harv-page", worktree, liveness)]))
     save_dev_queue(
         DevQueueStore(
@@ -1754,11 +1628,9 @@ def test_local_harvest_non_stage_refusal_neither_pages_nor_latches(
     lookup matches an excluded, non-terminal row, so ``routed`` is False for a
     reason the page and the latch must not claim is a stage mismatch.
     """
-    worktree = _local_git_worktree(
-        make_git_repo, "wt-harvest-pending", with_commit=True
-    )
+    worktree = make_git_repo("wt-harvest-pending")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=123)
+    liveness = _dead_opencode(123)
     save_state(CwState(sessions=[_mk_local_session("harv-pend", worktree, liveness)]))
     save_dev_queue(
         DevQueueStore(
@@ -1797,9 +1669,10 @@ def test_local_harvest_stage_mismatch_latch_merges_into_existing_last_result(
     make_git_repo: Callable[[str], Path],
 ) -> None:
     """An existing ``last_result`` dict keeps its own marker; the flag merges in."""
-    worktree = _local_git_worktree(make_git_repo, "wt-harvest-merge", with_commit=True)
+    worktree = make_git_repo("wt-harvest-merge")
+    _write_stage_complete_log(worktree, "harv-merge")
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=123)
+    liveness = _dead_opencode(123)
     sess = _mk_local_session("harv-merge", worktree, liveness)
     sess.last_result = {"paused_status": "silently_idle", "note": None}
     save_state(CwState(sessions=[sess]))
@@ -1860,17 +1733,18 @@ def _save_refusal_scenario(
     tmp_config_dir: Path,
     rows: dict[str, Stage],
 ) -> dict[str, TicketTask]:
-    """Dead aider sessions (id == ticket id) + RUNNING rows at the given stages.
+    """Dead opencode sessions (id == ticket id) + RUNNING rows at the given stages.
 
-    A row at FINALIZE refuses the git-synthesized ``stage_complete`` at
-    ``stage2_impl`` (stale advance claim); a row at IMPL accepts it.
+    Each worktree's log ends in a ``stage_complete`` at ``stage2_impl``. A row at
+    FINALIZE refuses it (stale advance claim); a row at IMPL accepts it.
     """
     write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    liveness = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=123)
+    liveness = _dead_opencode(123)
     sessions = []
     tasks = []
     for ticket, stage in rows.items():
-        worktree = _local_git_worktree(make_git_repo, f"wt-{ticket}", with_commit=True)
+        worktree = make_git_repo(f"wt-{ticket}")
+        _write_stage_complete_log(worktree, ticket)
         sessions.append(_mk_local_session(ticket, worktree, liveness))
         tasks.append(
             TicketTask(
@@ -2252,13 +2126,10 @@ def _forbid_synthesis_call(**_kwargs: object) -> object:
 
 
 def _forbid_synthesis(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make either result synthesizer fail the test if it is ever called."""
+    """Make the opencode result synthesizer fail the test if it is ever called."""
     monkeypatch.setattr(
         "cw.reconcile.harvest_synthesis.synthesize_opencode_result",
         _forbid_synthesis_call,
-    )
-    monkeypatch.setattr(
-        "cw.reconcile.harvest_synthesis.synthesize_git_result", _forbid_synthesis_call
     )
 
 
@@ -2363,80 +2234,6 @@ def test_legacy_handle_only_opencode_log_harvests_via_opencode_not_git(
 
 
 @pytest.mark.parametrize("logs", ["aider_only", "both", "neither"])
-def test_legacy_handle_impl_spawn_stage_git_synthesizes(
-    logs: str,
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """An IMPL spawn keeps git synthesis whatever the logs say (stage-correct there)."""
-    ticket = f"T-LEG-IMPL-{logs}"
-    worktree = _local_git_worktree(make_git_repo, f"wt-{ticket}", with_commit=True)
-    _arrange_launch_logs(worktree, logs, ticket)
-    tbt = _save_dead_local_session(
-        worktree,
-        ticket,
-        backend=None,
-        session_stage=Stage.IMPL,
-        row_stage=Stage.IMPL,
-    )
-    monkeypatch.setattr(
-        "cw.reconcile.harvest_synthesis.synthesize_opencode_result",
-        _forbid_synthesis_call,
-    )
-
-    _harvest_tick(tbt)
-
-    result = _last_result(ticket)
-    assert result.status == "stage_complete"
-    assert result.stage_reached == "stage2_impl"
-    assert result.commits
-    assert _session(ticket).status == SessionStatus.COMPLETED
-    assert _stage_mismatch_events(ticket) == []
-    assert _override_warnings(caplog) == []
-
-
-def test_legacy_handle_only_aider_log_non_impl_session_still_refused_and_paged(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Only aider.log on a FINALIZE spawn keeps git synthesis and is refused + paged.
-
-    Pins that this PR does not silently reroute a misconfigured ``local`` backend:
-    the stage guard still refuses the ``stage2_impl`` claim, exactly as before.
-    """
-    worktree = _local_git_worktree(make_git_repo, "wt-leg-aider", with_commit=True)
-    _touch_aider_log(worktree)
-    tbt = _save_dead_local_session(
-        worktree,
-        "T-LEG-AIDER",
-        backend=None,
-        session_stage=Stage.FINALIZE,
-        row_stage=Stage.FINALIZE,
-    )
-
-    _harvest_tick(tbt)
-
-    mismatches = _stage_mismatch_events("T-LEG-AIDER")
-    assert len(mismatches) == 1
-    assert mismatches[0]["sentinel_stage_reached"] == "stage2_impl"
-    pages = _attention_events("test-leg-aider", "T-LEG-AIDER")
-    assert len(pages) == 1
-    assert pages[0]["paused_status"] == "sentinel_stage_mismatch_dead_session"
-    breadcrumbs = str(pages[0]["breadcrumbs"])
-    assert "dead aider process" in breadcrumbs
-    assert "stage_complete at stage2_impl" in breadcrumbs
-    assert _row("T-LEG-AIDER").status == QueueItemStatus.RUNNING
-    assert _row("T-LEG-AIDER").stage == Stage.FINALIZE
-    session = _session("T-LEG-AIDER")
-    assert session.status == SessionStatus.ACTIVE
-    assert session.last_result == {"paused_status": "sentinel_stage_mismatch_refused"}
-    assert _override_warnings(caplog) == []
-
-
-@pytest.mark.parametrize("logs", ["both", "neither"])
 @pytest.mark.parametrize(("stage", "marker"), _PARK_STAGES)
 def test_legacy_handle_unproven_backend_parks_at_row_stage(
     logs: str,
@@ -2447,14 +2244,15 @@ def test_legacy_handle_unproven_backend_parks_at_row_stage(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Both-or-neither logs on a non-IMPL spawn: backend unproven, so the row parks.
+    """Anything but an opencode-only worktree: backend unproven, so the row parks.
 
-    Neither synthesizer runs (so no log contents are consulted) and the blocked
-    result carries the row's own entry marker -- never a later one that would walk
-    the pointer, never ``stage2_impl`` that the guard would refuse.
+    The opencode synthesizer never runs (so no log contents are consulted) and
+    the blocked result carries the row's own entry marker -- never a later one
+    that would walk the pointer, never ``stage2_impl`` that the guard would
+    refuse.
     """
     ticket = f"T-PARK-{logs}-{stage.value}"
-    worktree = _local_git_worktree(make_git_repo, f"wt-{ticket}", with_commit=True)
+    worktree = make_git_repo(f"wt-{ticket}")
     _arrange_launch_logs(worktree, logs, ticket)
     tbt = _save_dead_local_session(
         worktree,
@@ -2477,9 +2275,11 @@ def test_legacy_handle_unproven_backend_parks_at_row_stage(
         pytest.param("neither", Stage.REVIEW, "stage3_review", id="none-rev"),
         pytest.param("neither", Stage.PLAN, "stage1_plan", id="none-plan"),
         pytest.param("both", Stage.IMPL, "stage2_impl", id="both-impl"),
+        pytest.param("aider_only", Stage.IMPL, "stage2_impl", id="aider-impl"),
+        pytest.param("neither", Stage.IMPL, "stage2_impl", id="none-impl"),
     ],
 )
-def test_legacy_handle_session_stage_none_decides_by_row_stage(
+def test_legacy_handle_session_stage_none_parks_at_row_stage(
     logs: str,
     row_stage: Stage,
     marker: str,
@@ -2488,14 +2288,13 @@ def test_legacy_handle_session_stage_none_decides_by_row_stage(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """With no spawn stage on the session the row's stage is the fallback.
+    """With no spawn stage on the session the row's stage still names the marker.
 
-    An IMPL row keeps git synthesis; any other row parks, exactly as when the
-    session carries the spawn stage.
+    The unproven outcome no longer depends on the stage (an IMPL row parks too,
+    #3995): the blocked result carries the row's own entry marker.
     """
-    expect_git = row_stage is Stage.IMPL
     ticket = f"T-NOSTAGE-{logs}-{row_stage.value}"
-    worktree = _local_git_worktree(make_git_repo, f"wt-{ticket}", with_commit=True)
+    worktree = make_git_repo(f"wt-{ticket}")
     _arrange_launch_logs(worktree, logs, ticket)
     tbt = _save_dead_local_session(
         worktree,
@@ -2504,47 +2303,11 @@ def test_legacy_handle_session_stage_none_decides_by_row_stage(
         session_stage=None,
         row_stage=row_stage,
     )
-    if expect_git:
-        monkeypatch.setattr(
-            "cw.reconcile.harvest_synthesis.synthesize_opencode_result",
-            _forbid_synthesis_call,
-        )
-    else:
-        _forbid_synthesis(monkeypatch)
+    _forbid_synthesis(monkeypatch)
 
     _harvest_tick(tbt)
 
-    if expect_git:
-        result = _last_result(ticket)
-        assert result.status == "stage_complete"
-        assert result.stage_reached == marker
-    else:
-        _assert_parked_unproven(ticket, row_stage, marker, caplog)
-
-
-def test_legacy_handle_session_stage_none_synthetic_impl_task_git_synthesizes(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-) -> None:
-    """No queue row + no spawn stage: the synthetic task is IMPL, so git synthesis."""
-    worktree = _local_git_worktree(make_git_repo, "wt-synth-impl", with_commit=True)
-    write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    sess = _mk_local_session(
-        "T-SYNTH",
-        worktree,
-        LocalLivenessHandle(pid=2_000_000_000, start_time_ns=1),
-    )
-    sess.stage = None
-    save_state(_legacy_handle_state(sess))
-
-    state = load_state()
-    candidates = _detect_local_harvest_candidates(state)
-    act_on_local_harvest(state, candidates, now=_NOW, task_by_ticket={})
-
-    last_result = _session("T-SYNTH").last_result
-    assert last_result is not None
-    assert last_result["status"] == "stage_complete"
-    assert last_result["stage_reached"] == "stage2_impl"
+    _assert_parked_unproven(ticket, row_stage, marker, caplog)
 
 
 def test_recorded_opencode_with_both_logs_non_impl_still_uses_opencode_log(
@@ -2596,50 +2359,27 @@ def test_resolve_harvest_backend_passes_non_aider_through(
     assert _resolve_harvest_backend(backend, sess, task, worktree) == backend
 
 
-# (opencode.log, aider.log, session stage, row stage, expected effective backend)
+# (opencode.log, aider.log, expected effective backend) for a recorded ``aider``.
 _RULE_TABLE = [
-    pytest.param(True, False, Stage.IMPL, Stage.IMPL, "opencode", id="oc-only-impl"),
-    pytest.param(
-        True, False, Stage.FINALIZE, Stage.FINALIZE, "opencode", id="oc-only-fin"
-    ),
-    pytest.param(
-        False, True, Stage.FINALIZE, Stage.FINALIZE, "aider", id="aider-only-fin"
-    ),
-    pytest.param(False, True, Stage.IMPL, Stage.IMPL, "aider", id="aider-only-impl"),
-    pytest.param(True, True, Stage.IMPL, Stage.IMPL, "aider", id="both-impl"),
-    pytest.param(True, True, Stage.IMPL, Stage.FINALIZE, "aider", id="both-spawn-impl"),
-    pytest.param(False, False, Stage.IMPL, Stage.IMPL, "aider", id="none-impl"),
-    pytest.param(
-        False, False, Stage.IMPL, Stage.REVIEW, "aider", id="none-spawn-impl-row-rev"
-    ),
-    pytest.param(True, True, Stage.PLAN, Stage.PLAN, None, id="both-plan"),
-    pytest.param(True, True, Stage.REVIEW, Stage.REVIEW, None, id="both-review"),
-    pytest.param(True, True, Stage.FINALIZE, Stage.FINALIZE, None, id="both-final"),
-    pytest.param(True, True, Stage.HARDEN, Stage.HARDEN, None, id="both-harden"),
-    pytest.param(False, False, Stage.PLAN, Stage.PLAN, None, id="none-plan"),
-    pytest.param(False, False, Stage.REVIEW, Stage.REVIEW, None, id="none-review"),
-    pytest.param(False, False, Stage.FINALIZE, Stage.FINALIZE, None, id="none-final"),
-    pytest.param(False, False, Stage.HARDEN, Stage.HARDEN, None, id="none-harden"),
-    pytest.param(True, True, None, Stage.FINALIZE, None, id="both-nostage-final"),
-    pytest.param(False, False, None, Stage.REVIEW, None, id="none-nostage-review"),
-    pytest.param(True, True, None, Stage.IMPL, "aider", id="both-nostage-impl"),
-    pytest.param(False, False, None, Stage.IMPL, "aider", id="none-nostage-impl"),
+    pytest.param(True, False, "opencode", id="oc-only"),
+    pytest.param(False, True, None, id="aider-only"),
+    pytest.param(True, True, None, id="both"),
+    pytest.param(False, False, None, id="neither"),
 ]
 
 
 @pytest.mark.parametrize(
-    ("opencode_log", "aider_log", "session_stage", "row_stage", "expected"),
-    _RULE_TABLE,
+    "session_stage", [Stage.IMPL, Stage.FINALIZE, Stage.PLAN, None]
 )
+@pytest.mark.parametrize(("opencode_log", "aider_log", "expected"), _RULE_TABLE)
 def test_resolve_harvest_backend_rule_table(
     opencode_log: bool,
     aider_log: bool,
-    session_stage: Stage | None,
-    row_stage: Stage,
     expected: str | None,
+    session_stage: Stage | None,
     tmp_path: Path,
 ) -> None:
-    """Every row of the recorded-``aider`` behavior matrix (#2512)."""
+    """The recorded-``aider`` behavior matrix (#2512, #3995), whatever the stage."""
     logs = {
         (True, False): "opencode_only",
         (False, True): "aider_only",
@@ -2651,7 +2391,9 @@ def test_resolve_harvest_backend_rule_table(
         "s-rt", tmp_path, LocalLivenessHandle(pid=1, start_time_ns=1)
     )
     sess.stage = session_stage
-    task = TicketTask(ticket_id="T-RT", client="client-a", stage=row_stage)
+    task = TicketTask(
+        ticket_id="T-RT", client="client-a", stage=session_stage or Stage.IMPL
+    )
 
     assert _resolve_harvest_backend("aider", sess, task, tmp_path) == expected
 
@@ -2669,13 +2411,9 @@ def test_resolve_harvest_backend_oserror_probe_reads_as_absent(
     sess = _mk_local_session(
         "s-oserr", tmp_path, LocalLivenessHandle(pid=1, start_time_ns=1)
     )
-    impl = TicketTask(ticket_id="T-OS", client="client-a", stage=Stage.IMPL)
-    plan = TicketTask(ticket_id="T-OS", client="client-a", stage=Stage.PLAN)
+    task = TicketTask(ticket_id="T-OS", client="client-a", stage=Stage.IMPL)
 
-    sess.stage = Stage.IMPL
-    assert _resolve_harvest_backend("aider", sess, impl, tmp_path) == "aider"
-    sess.stage = Stage.PLAN
-    assert _resolve_harvest_backend("aider", sess, plan, tmp_path) is None
+    assert _resolve_harvest_backend("aider", sess, task, tmp_path) is None
 
 
 def test_legacy_handle_override_refusal_page_names_effective_backend(
@@ -2763,440 +2501,41 @@ def test_harvest_exception_fallback_opencode_handle_stages_at_row(
     assert _stage_mismatch_events(ticket) == []
 
 
-@pytest.mark.parametrize(("stage", "marker"), _PARK_STAGES)
-def test_harvest_exception_fallback_aider_handle_non_repo_worktree_stages_at_row(
+@pytest.mark.parametrize(
+    ("stage", "marker"),
+    [pytest.param(Stage.IMPL, "stage2_impl", id="impl"), *_PARK_STAGES],
+)
+def test_recorded_aider_handle_with_aider_log_parks_unproven(
     stage: Stage,
     marker: str,
     tmp_config_dir: Path,
-    tmp_path: Path,
+    make_git_repo: Callable[[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A failed git harvest of an advanced row stages at the row's marker too.
+    """A persisted ``aider`` handle still loads and parks; it never re-routes.
 
-    The spawn stage is IMPL (so the backend resolves to ``aider``) while the row
-    has advanced; the worktree is not a repo, so real git synthesis raises. No
-    monkeypatch: the handler runs for real and exercises the pre-impl scope flip.
+    The aider executor was removed (#3995) but its handles live on in
+    ``sessions.json``. A dead one whose worktree holds ``.cw/aider.log`` gets no
+    synthesized result at any stage: the harvest completes it with a blocked
+    ``unexpected_error`` at the row's own entry marker, which parks the row
+    BLOCKED_ON_USER and pages once.
     """
-    ticket = f"T-FB-AIDER-{stage.value}"
-    worktree = tmp_path / "not-a-repo"
-    with pytest.raises(subprocess.CalledProcessError):
-        run_git(
-            ["-C", str(worktree), "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True,
-            check=True,
-        )
+    ticket = f"T-REC-AIDER-{stage.value}"
+    worktree = make_git_repo(f"wt-{ticket}")
+    _touch_aider_log(worktree)
     tbt = _save_dead_local_session(
         worktree,
         ticket,
         backend="aider",
-        session_stage=Stage.IMPL,
+        session_stage=stage,
         row_stage=stage,
     )
+    handle = _session(ticket).local_liveness
+    assert handle is not None
+    assert handle.backend == "aider"
+    _forbid_synthesis(monkeypatch)
 
     _harvest_tick(tbt)
 
-    result = _last_result(ticket)
-    assert result.stage_reached == marker
-    assert result.scope.lines_actual == (None if marker == "stage1_plan" else 0)
-    assert result.next_actions == _LOCAL_NEXT_ACTIONS
-    assert result.blocker is not None
-    assert result.blocker.reason == _UNEXPECTED_ERROR
-    row = _row(ticket)
-    assert row.status == QueueItemStatus.BLOCKED_ON_USER
-    assert row.stage == stage
-    assert len(_fallback_warnings(caplog)) == 1
-
-
-def test_harvest_exception_fallback_aider_impl_row_keeps_stage2_impl(
-    tmp_config_dir: Path,
-    tmp_path: Path,
-) -> None:
-    """An IMPL row's fallback result still stages at ``stage2_impl`` (unchanged)."""
-    worktree = tmp_path / "not-a-repo"
-    tbt = _save_dead_local_session(
-        worktree,
-        "T-FB-IMPL",
-        backend="aider",
-        session_stage=Stage.IMPL,
-        row_stage=Stage.IMPL,
-    )
-
-    _harvest_tick(tbt)
-
-    result = _last_result("T-FB-IMPL")
-    assert result.stage_reached == "stage2_impl"
-    assert result.scope.lines_actual == 0
-    assert result.next_actions == _LOCAL_NEXT_ACTIONS
-
-
-# ---------------------------------------------------------------------------
-# #2565 -- harvest git facts are captured lockless; a miss or a timeout defers
-# ---------------------------------------------------------------------------
-
-
-def _fake_pr_not_merged(_tid: str, **_kw: object) -> tuple[bool | None, bool]:
-    return (None, True)
-
-
-def _patch_run_git(
-    monkeypatch: pytest.MonkeyPatch, side_effect: Callable[..., object]
-) -> MagicMock:
-    """Wrap ``cw.branch_git_facts.run_git``; *side_effect* DEFAULT delegates."""
-    spy = MagicMock(wraps=run_git, side_effect=side_effect)
-    monkeypatch.setattr("cw.branch_git_facts.run_git", spy)
-    return spy
-
-
-def _save_dead_aider(
-    make_git_repo: Callable[[str], Path], ticket: str, *, row_stage: Stage = Stage.IMPL
-) -> dict[str, TicketTask]:
-    """A dead recorded-aider session with an impl commit and its aider.log."""
-    worktree = _local_git_worktree(make_git_repo, f"wt-{ticket}", with_commit=True)
-    _touch_aider_log(worktree)
-    return _save_dead_local_session(
-        worktree,
-        ticket,
-        backend="aider",
-        session_stage=Stage.IMPL,
-        row_stage=row_stage,
-    )
-
-
-def _warnings(caplog: pytest.LogCaptureFixture, marker: str) -> list[logging.LogRecord]:
-    return [
-        r
-        for r in caplog.records
-        if r.name == "cw.reconcile.local" and marker in r.getMessage()
-    ]
-
-
-def test_reconcile_runs_no_git_under_sessions_lock_for_aider_harvest(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The aider harvest's git runs in reconcile()'s lockless pre-pass (#2565).
-
-    With ``cw.branch_git_facts`` off the in-lock subprocess allowlist, the suite's
-    lock-invariant harness also fails this test on any in-lock git.
-    """
-    _save_dead_aider(make_git_repo, "T-LOCKLESS")
-    lock_free: list[bool] = []
-
-    def _record(*_args: object, **_kwargs: object) -> object:
-        lock_free.append(probe_sessions_lock_free())
-        return DEFAULT
-
-    _patch_run_git(monkeypatch, _record)
-    monkeypatch.setattr("cw.reconcile.core._claude_agents_json", list)
-    monkeypatch.setattr(
-        "cw.reconcile._deps.pr_is_merged_for_ticket", _fake_pr_not_merged
-    )
-
-    report = reconcile()
-
-    assert lock_free
-    assert all(lock_free)
-    assert _session("T-LOCKLESS").status == SessionStatus.COMPLETED
-    assert _last_result("T-LOCKLESS").status == "stage_complete"
-    assert "T-LOCKLESS" in report.completed_ticket_ids
-
-
-def test_missing_facts_defer_aider_candidate_and_sweep_continues(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """No capture: the aider candidate is left as is; the opencode one harvests."""
-    write_clients_yaml(staged_client("client-a", sentinel_mismatch_veto=True))
-    dead = {"pid": 2_000_000_000, "start_time_ns": 1}
-    aider_wt = _local_git_worktree(make_git_repo, "wt-miss-aider", with_commit=True)
-    _touch_aider_log(aider_wt)
-    oc_wt = make_git_repo("wt-miss-oc")
-    sessions = [
-        _mk_local_session(
-            "T-MISS-AIDER",
-            aider_wt,
-            LocalLivenessHandle.model_validate({**dead, "backend": "aider"}),
-        ),
-        _mk_local_session(
-            "T-MISS-OC",
-            oc_wt,
-            LocalLivenessHandle.model_validate({**dead, "backend": "opencode"}),
-        ),
-    ]
-    save_state(CwState(sessions=sessions))
-    save_dev_queue(
-        DevQueueStore(
-            tasks=[
-                TicketTask(
-                    ticket_id=s.id,
-                    client="client-a",
-                    stage=Stage.IMPL,
-                    status=QueueItemStatus.RUNNING,
-                    session_id=s.id,
-                )
-                for s in sessions
-            ]
-        )
-    )
-    tbt = {t.ticket_id: t for t in load_dev_queue().tasks}
-    state = load_state()
-    candidates = _detect_local_harvest_candidates(state, list(tbt.values()))
-
-    with caplog.at_level(logging.WARNING, logger="cw.reconcile.local"):
-        harvested = _act_on_local_harvest_candidates(
-            state, candidates, now=_NOW, task_by_ticket=tbt
-        )
-
-    assert harvested == ["T-MISS-OC"]
-    assert _session("T-MISS-OC").status == SessionStatus.COMPLETED
-    aider = _session("T-MISS-AIDER")
-    assert aider.status == SessionStatus.ACTIVE
-    assert aider.last_result is None
-    assert _row("T-MISS-AIDER").status == QueueItemStatus.RUNNING
-    completed = read_events(event_types=[OrchestratorEventType.SESSION_COMPLETED])
-    assert [e.payload["session_id"] for e in completed] == ["T-MISS-OC"]
-    [miss] = _warnings(caplog, "harvest_facts_unavailable")
-    message = miss.getMessage()
-    assert "session=T-MISS-AIDER ticket=T-MISS-AIDER" in message
-    assert "never captured" in message
-
-
-def test_facts_for_changed_liveness_handle_defer(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A session re-spawned under the same id after capture misses and defers."""
-    tbt = _save_dead_aider(make_git_repo, "T-RESPAWN")
-    state = load_state()
-    facts = HarvestFacts()
-    capture_local_harvest_facts(state, list(tbt.values()), facts=facts)
-    candidates = _detect_local_harvest_candidates(state, list(tbt.values()))
-    handle = state.sessions[0].local_liveness
-    assert handle is not None
-    state.sessions[0].local_liveness = handle.model_copy(update={"start_time_ns": 99})
-
-    with caplog.at_level(logging.WARNING, logger="cw.reconcile.local"):
-        harvested = _act_on_local_harvest_candidates(
-            state, candidates, now=_NOW, task_by_ticket=tbt, harvest_facts=facts
-        )
-
-    assert harvested == []
-    assert _session("T-RESPAWN").status == SessionStatus.ACTIVE
-    [miss] = _warnings(caplog, "harvest_facts_unavailable")
-    assert "identity changed" in miss.getMessage()
-
-
-@pytest.mark.parametrize(
-    "error",
-    [
-        subprocess.CalledProcessError(128, ["git", "rev-parse"]),
-        OSError("worktree vanished"),
-    ],
-    ids=["called-process-error", "os-error"],
-)
-@pytest.mark.parametrize(("stage", "marker"), _PARK_STAGES)
-def test_captured_git_failure_parks_at_row_entry_marker(
-    stage: Stage,
-    marker: str,
-    error: Exception,
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Git's own failure is evidence: captured, replayed in-lock, and parked."""
-    ticket = f"T-GITFAIL-{stage.value}-{type(error).__name__}"
-    tbt = _save_dead_aider(make_git_repo, ticket, row_stage=stage)
-
-    def _fail(*_args: object, **_kwargs: object) -> object:
-        raise error
-
-    _patch_run_git(monkeypatch, _fail)
-
-    with caplog.at_level(logging.WARNING, logger="cw.reconcile.local"):
-        _harvest_tick(tbt)
-
-    result = _last_result(ticket)
-    assert result.status == "blocked"
-    assert result.stage_reached == marker
-    assert result.stage_reached != "stage2_impl"
-    assert result.blocker is not None
-    assert result.blocker.reason == _UNEXPECTED_ERROR
-    [warning] = _fallback_warnings(caplog)
-    assert warning.exc_info is not None
-    assert _row(ticket).status == QueueItemStatus.BLOCKED_ON_USER
-
-
-def test_captured_git_timeout_defers_and_the_next_tick_harvests(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A git timeout defers the candidate untouched; it never parks (ADR-0014)."""
-    ticket = "T-HANG"
-    tbt = _save_dead_aider(make_git_repo, ticket)
-    hang = {"on": True}
-
-    def _flaky(argv: list[str], **_kwargs: object) -> object:
-        if hang["on"]:
-            raise subprocess.TimeoutExpired(argv, 10.0)
-        return DEFAULT
-
-    _patch_run_git(monkeypatch, _flaky)
-    router = MagicMock(wraps=reconcile_local._apply_sentinel_to_task_audited)
-    monkeypatch.setattr(reconcile_local, "_apply_sentinel_to_task_audited", router)
-    session_before = _session(ticket).model_dump()
-    row_before = _row(ticket).model_dump()
-    events_before = read_events()
-
-    with caplog.at_level(logging.WARNING, logger="cw.reconcile.local"):
-        assert _harvest_tick(tbt) == []
-
-    session = _session(ticket)
-    assert session.status == SessionStatus.ACTIVE
-    assert session.last_result is None
-    assert session.model_dump() == session_before
-    assert _row(ticket).model_dump() == row_before
-    assert read_events() == events_before
-    router.assert_not_called()
-    assert len(_detect_local_harvest_candidates(load_state(), list(tbt.values()))) == 1
-    assert len(_warnings(caplog, "harvest_git_timeout")) == 1
-    [miss] = _warnings(caplog, "harvest_facts_unavailable")
-    assert "never captured" in miss.getMessage()
-
-    hang["on"] = False
-    assert _harvest_tick(tbt) == [ticket]
-    assert _session(ticket).status == SessionStatus.COMPLETED
-    assert _last_result(ticket).status == "stage_complete"
-
-
-def test_one_candidate_git_failure_does_not_abort_other_candidates(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tbt = _save_refusal_scenario(
-        make_git_repo, tmp_config_dir, {"T-BAD": Stage.IMPL, "T-GOOD": Stage.IMPL}
-    )
-    bad = str(_session("T-BAD").worktree_path)
-
-    def _fail_bad(argv: list[str], **_kwargs: object) -> object:
-        if bad in argv:
-            raise subprocess.CalledProcessError(128, argv)
-        return DEFAULT
-
-    _patch_run_git(monkeypatch, _fail_bad)
-
-    # Both complete: one with its real result, one parked on git's failure.
-    assert sorted(_harvest_tick(tbt)) == ["T-BAD", "T-GOOD"]
-
-    assert _last_result("T-GOOD").status == "stage_complete"
-    parked = _last_result("T-BAD")
-    assert parked.blocker is not None
-    assert parked.blocker.reason == _UNEXPECTED_ERROR
-    assert _row("T-BAD").status == QueueItemStatus.BLOCKED_ON_USER
-
-
-def test_pre_pass_plus_act_emit_one_backend_override_warning(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The pre-pass proves the backend silently; only the act warns, once."""
-    worktree = make_git_repo("wt-override-once")
-    _decoy_opencode_log(worktree, "T-OVERRIDE")
-    tbt = _save_dead_local_session(
-        worktree,
-        "T-OVERRIDE",
-        backend=None,
-        session_stage=Stage.FINALIZE,
-        row_stage=Stage.FINALIZE,
-    )
-
-    with caplog.at_level(logging.WARNING, logger="cw.reconcile.local"):
-        capture_local_harvest_facts(
-            load_state(), list(tbt.values()), facts=HarvestFacts()
-        )
-        assert _override_warnings(caplog) == []
-        _harvest_tick(tbt)
-
-    assert len(_override_warnings(caplog)) == 1
-
-
-def test_prove_backend_never_logs_but_resolve_warns_once(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    _arrange_launch_logs(tmp_path, "opencode_only", "T-PROVE")
-    sess = _mk_local_session(
-        "s-prove", tmp_path, LocalLivenessHandle(pid=1, start_time_ns=1)
-    )
-    task = TicketTask(ticket_id="T-PROVE", client="client-a", stage=Stage.FINALIZE)
-
-    with caplog.at_level(logging.WARNING, logger="cw.reconcile.local"):
-        assert prove_harvest_backend("aider", sess, task, tmp_path) == "opencode"
-        assert _override_warnings(caplog) == []
-        assert _resolve_harvest_backend("aider", sess, task, tmp_path) == "opencode"
-
-    assert len(_override_warnings(caplog)) == 1
-
-
-@pytest.mark.parametrize(
-    ("logs", "spawn_stage", "expected"),
-    [
-        pytest.param("aider_only", Stage.IMPL, "aider", id="aider-only-impl"),
-        pytest.param("both", Stage.IMPL, "aider", id="both-impl"),
-        pytest.param("neither", Stage.IMPL, "aider", id="neither-impl"),
-        pytest.param("opencode_only", Stage.IMPL, "opencode", id="oc-only-impl"),
-        pytest.param("opencode_only", Stage.FINALIZE, "opencode", id="oc-only-fin"),
-        pytest.param("both", Stage.FINALIZE, None, id="both-fin"),
-        pytest.param("neither", Stage.FINALIZE, None, id="neither-fin"),
-    ],
-)
-def test_backend_parity_between_capture_and_act(
-    logs: str,
-    spawn_stage: Stage,
-    expected: str | None,
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The pre-pass captures exactly the candidates the act synthesizes from git."""
-    ticket = f"T-PARITY-{logs}-{spawn_stage.value}"
-    worktree = _local_git_worktree(make_git_repo, f"wt-{ticket}", with_commit=True)
-    _arrange_launch_logs(worktree, logs, ticket)
-    tbt = _save_dead_local_session(
-        worktree,
-        ticket,
-        backend=None,
-        session_stage=spawn_stage,
-        row_stage=spawn_stage,
-    )
-    git = _patch_run_git(monkeypatch, lambda *_a, **_k: DEFAULT)
-    state = load_state()
-    facts = HarvestFacts()
-    capture_local_harvest_facts(state, list(tbt.values()), facts=facts)
-    handle = state.sessions[0].local_liveness
-    assert handle is not None
-    captured = True
-    try:
-        facts.lookup(ticket, handle, worktree, "main")
-    except HarvestFactsUnavailableError:
-        captured = False
-    candidates = _detect_local_harvest_candidates(state, list(tbt.values()))
-
-    with caplog.at_level(logging.WARNING, logger="cw.reconcile.local"):
-        _act_on_local_harvest_candidates(
-            state, candidates, now=_NOW, task_by_ticket=tbt, harvest_facts=facts
-        )
-
-    assert captured is (expected == "aider")
-    assert git.called is (expected == "aider")
-    if expected == "aider":
-        assert _last_result(ticket).status == "stage_complete"
-    elif expected is None:
-        _assert_parked_unproven(ticket, spawn_stage, "stage4a_merge_gate", caplog)
+    _assert_parked_unproven(ticket, stage, marker, caplog)

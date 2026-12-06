@@ -23,8 +23,8 @@ The behavioral suite cannot see five things the move must keep true:
    ``cw.reconcile.core.<name>`` patch fails loudly instead of silently.
 4. ``reconcile()`` keeps the ADR-0019 order: every pre-pass before the one
    bounded ``sessions_lock``, the drain in its ``finally``, then the post-lock
-   passes; and the harvest capture stays the last git/gh pre-pass, so only
-   the bounded roster refresh (#2550) follows it.
+   passes; and the closing pre-passes stay the last git/gh pre-passes, so only
+   the bounded roster refresh (#2550) follows them.
 5. The split stays small: each module is under the size flag and the two
    orchestrators keep statement headroom under ``PLR0915``.
 """
@@ -61,7 +61,6 @@ _OWNER: dict[str, str] = {
     "_capture_codex_clean_probes": _PREPASSES,
     "_capture_plan_probes": _PREPASSES,
     "_capture_dirty_checks": _PREPASSES,
-    "_capture_harvest_facts": _PREPASSES,
     "_capture_closing_prepasses": _PREPASSES,
     "_run_terminal_backstops_and_sweeps": _LOCKED_SWEEPS,
     "_without_acts_in_flight": _LOCKED_SWEEPS,
@@ -107,7 +106,6 @@ _SEAMS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "_capture_codex_clean_probes",
             "_capture_plan_probes",
             "_capture_dirty_checks",
-            "_capture_harvest_facts",
         ),
     ),
     (
@@ -118,7 +116,6 @@ _SEAMS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "_capture_codex_clean_probes",
             "_capture_plan_probes",
             "_capture_dirty_checks",
-            "_capture_harvest_facts",
         ),
     ),
     ("capture_shipped_pr_probes", _PREPASSES, ("_capture_closing_prepasses",)),
@@ -128,8 +125,6 @@ _SEAMS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         ("_capture_closing_prepasses",),
     ),
     ("capture_salvage_scope_probes", _PREPASSES, ("_capture_closing_prepasses",)),
-    ("_capture_harvest_facts", _PREPASSES, ("_capture_closing_prepasses",)),
-    ("capture_local_harvest_facts", _PREPASSES, ("_capture_harvest_facts",)),
     ("load_dev_queue", _LOCKED_SWEEPS, ("_without_acts_in_flight",)),
     ("run_unowned_running_recovery", _LOCKED_SWEEPS, _BACKSTOPS),
     ("revert_timed_out_tasks", _LOCKED_SWEEPS, _BACKSTOPS),
@@ -169,12 +164,10 @@ _SEAMS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 # ``cw.reconcile.core.<name>`` patch must raise, not silently miss.
 _DROPPED_FROM_CORE = (
     "_deps",
-    "_capture_harvest_facts",
     "_verify_supervisor_session_id",
     "capture_shipped_pr_probes",
     "capture_drift_and_cancelled_probes",
     "capture_salvage_scope_probes",
-    "capture_local_harvest_facts",
     "run_unowned_running_recovery",
     "revert_timed_out_tasks",
     "revert_completed_silent_tasks",
@@ -213,7 +206,7 @@ _PRE_PASS_ORDER = (
     "capture_review_repo_slugs",
     "_capture_dirty_checks",
     "_capture_closing_prepasses",
-    # #2550: the roster refresh is the final pre-lock step, after harvest.
+    # #2550: the roster refresh is the final pre-lock step.
     "refresh",
 )
 
@@ -221,7 +214,6 @@ _CLOSING_ORDER = (
     "capture_shipped_pr_probes",
     "capture_drift_and_cancelled_probes",
     "capture_salvage_scope_probes",
-    "_capture_harvest_facts",
 )
 
 
@@ -436,16 +428,10 @@ def test_reconcile_post_lock_passes_precede_the_early_return() -> None:
     assert completed < fix_dispatch < early_return.lineno
 
 
-def test_harvest_capture_stays_last_among_the_closing_pre_passes() -> None:
+def test_closing_pre_passes_run_in_order() -> None:
     fn = _function_def(prepasses, "_capture_closing_prepasses")
     lines = [_first_call_line(fn, name) for name in _CLOSING_ORDER]
     assert lines == sorted(lines)
-    final = fn.body[-1]
-    assert isinstance(final, ast.Return)
-    assert isinstance(final.value, ast.Tuple)
-    last = final.value.elts[-1]
-    assert isinstance(last, ast.Call)
-    assert _call_name(last) == "_capture_harvest_facts"
 
 
 # ---------------------------------------------------------------------------

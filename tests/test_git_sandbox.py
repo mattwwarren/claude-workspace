@@ -926,36 +926,6 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
         "comparison",
     ): 1,
     (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_capture_local_harvest_facts_timeout_defers_and_warns",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_capture_timeout_is_not_stored_and_propagates",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_captured_git_failure_is_replayed_on_lookup",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_synthesize_harvest_sentinel_parks_captured_git_errors",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_synthesize_harvest_sentinel_propagates_timeout_and_unavailable",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_local.py",
-        "test_captured_git_failure_parks_at_row_entry_marker",
-        "exception",
-    ): 1,
-    (
         "tests/test_review_approval.py",
         "test_full_sha_lookup_exec_failure_is_unreadable_and_transient._fail_full_sha",
         "exception",

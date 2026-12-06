@@ -189,7 +189,6 @@ def test_source_guard_no_file_read_or_opencode_reader(module: str) -> None:
         "open",
         "read_text",
         "subprocess",
-        "HarvestFacts",
         "opencode_runner",
         "harvest_synthesis",
     }

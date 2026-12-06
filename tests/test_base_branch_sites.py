@@ -25,16 +25,14 @@ from unittest.mock import MagicMock
 import pytest
 
 from cw import native_daemon
-from cw._git import run_git
 from cw.dev_queue import add_ticket, load_dev_queue
 from cw.dispatch import branch_freshness
 from cw.dispatch import review_gates as rg_mod
 from cw.exceptions import CwError, StaleWorktreeError, WorktreeError
 from cw.merge_probe import MergeProbe
-from cw.models import ClientConfig, CwState, LocalLivenessHandle, TicketTask
+from cw.models import ClientConfig, TicketTask
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.reconcile import cancelled_row_probes, fix_dispatch
-from cw.reconcile import local as local_mod
 from cw.reconcile.cancelled_row_probes import (
     CancelledRowKey,
     cancelled_row_targets,
@@ -42,10 +40,6 @@ from cw.reconcile.cancelled_row_probes import (
     new_cancelled_row_probes,
 )
 from cw.reconcile.concierge.cancelled_row import _detect_cancelled_row_candidates
-from cw.reconcile.harvest_synthesis import (
-    HarvestFacts,
-    HarvestFactsUnavailableError,
-)
 from cw.reconcile.review_recipes import changelog_repair, fix_agent, repair_engine
 from cw.reconcile.review_recipes import mechanical_repair as mech_mod
 from cw.reconcile.review_recipes._shared import RepoSlugs, ReviewRecipeCandidate
@@ -82,7 +76,6 @@ from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._reconcile_helpers import (
     _FIX_LOOP_CLIENT,
     _FIX_LOOP_TICKET,
-    _local_git_worktree,
     _make_pending_fix_dispatch,
     _seed_task,
     install_stub_dispatch,
@@ -105,7 +98,6 @@ from tests._shared.git_repos import (
     push_commit_to_origin,
 )
 from tests._shared.session_seeding import (
-    _make_daemon_session,
     _make_ticket_task,
     make_cancelled_row,
 )
@@ -935,132 +927,6 @@ class TestCancelledRowProbe:
         (candidate,) = _detect_cancelled_row_candidates([row], probes)
 
         assert candidate.evidence["default_branch"] == _BASE
-
-
-# --- harvest fork point (R3, R8) ---------------------------------------------
-
-_HANDLE = LocalLivenessHandle(pid=2_000_000_000, start_time_ns=1)
-
-
-def _harvest_target(
-    monkeypatch: pytest.MonkeyPatch,
-    worktree: Path,
-    task: TicketTask,
-    clients: dict[str, ClientConfig],
-) -> None:
-    session = _make_daemon_session(id="s-3780", client="client-a")
-    monkeypatch.setattr(
-        local_mod,
-        "_git_harvest_targets",
-        lambda *_a: [(session, _HANDLE, worktree, task)],
-    )
-    monkeypatch.setattr(
-        "cw.reconcile._deps.load_effective_clients", lambda *_a, **_kw: clients
-    )
-
-
-class TestHarvestForkPoint:
-    @pytest.mark.parametrize(
-        ("clients", "row_base", "expected"),
-        [
-            ({"client-a": "trunk"}, _BASE, _BASE),
-            ({"client-a": "trunk"}, None, "trunk"),
-            ({}, None, "main"),
-        ],
-        ids=["base", "null", "no-client"],
-    )
-    def test_capture_local_harvest_facts_passes_row_base(
-        self,
-        clients: dict[str, str],
-        row_base: str | None,
-        expected: str,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        configs = {
-            name: ClientConfig(name=name, workspace_path=tmp_path, default_branch=b)
-            for name, b in clients.items()
-        }
-        row = _make_ticket_task(client="client-a", base_branch=row_base)
-        _harvest_target(monkeypatch, tmp_path, row, configs)
-        captured: list[str] = []
-        monkeypatch.setattr(
-            HarvestFacts,
-            "capture",
-            lambda _self, _sid, _handle, _wt, base: captured.append(base),
-        )
-
-        local_mod.capture_local_harvest_facts(CwState(), [], facts=HarvestFacts())
-
-        assert captured == [expected]
-
-    @pytest.mark.parametrize(
-        ("row_base", "expected"), [(_BASE, _BASE), (None, "main")], ids=["base", "null"]
-    )
-    def test_harvest_fork_point_argv_uses_base(
-        self,
-        row_base: str | None,
-        expected: str,
-        tmp_path: Path,
-        make_git_repo: Callable[[str], Path],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        worktree = _local_git_worktree(make_git_repo, "wt-harvest", with_commit=True)
-        git_in(worktree, "update-ref", f"refs/remotes/origin/{_BASE}", "HEAD~1")
-        configs = {
-            "client-a": ClientConfig(
-                name="client-a", workspace_path=tmp_path, default_branch="main"
-            )
-        }
-        row = _make_ticket_task(client="client-a", base_branch=row_base)
-        _harvest_target(monkeypatch, worktree, row, configs)
-        spy = MagicMock(wraps=run_git)
-        monkeypatch.setattr("cw.branch_git_facts.run_git", spy)
-
-        local_mod.capture_local_harvest_facts(CwState(), [], facts=HarvestFacts())
-
-        argvs = [call.args[0] for call in spy.call_args_list]
-        assert [
-            "-C",
-            str(worktree),
-            "merge-base",
-            "HEAD",
-            f"origin/{expected}",
-        ] in argvs
-
-    def test_harvest_lookup_identity_includes_base(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(
-            "cw.reconcile.harvest_synthesis.git_facts", lambda *_a: {"commits": []}
-        )
-        store = HarvestFacts()
-        store.capture("s-3780", _HANDLE, tmp_path, _BASE)
-
-        with pytest.raises(HarvestFactsUnavailableError, match="identity changed"):
-            store.lookup("s-3780", _HANDLE, tmp_path, "main")
-        assert store.lookup("s-3780", _HANDLE, tmp_path, _BASE) == {"commits": []}
-
-    def test_harvest_synthetic_task_has_default_base(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        configs = {
-            "client-a": ClientConfig(
-                name="client-a", workspace_path=tmp_path, default_branch="trunk"
-            )
-        }
-        synthetic = TicketTask(ticket_id="", client="client-a")
-        _harvest_target(monkeypatch, tmp_path, synthetic, configs)
-        captured: list[str] = []
-        monkeypatch.setattr(
-            HarvestFacts,
-            "capture",
-            lambda _self, _sid, _handle, _wt, base: captured.append(base),
-        )
-
-        local_mod.capture_local_harvest_facts(CwState(), [], facts=HarvestFacts())
-
-        assert captured == ["trunk"]
 
 
 # --- repair engine (R3, R7) --------------------------------------------------
