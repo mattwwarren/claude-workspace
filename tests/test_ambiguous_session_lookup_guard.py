@@ -161,6 +161,8 @@ _FIND_BY_NAME_OR_ID_ALLOWLIST: dict[tuple[str, str], _Classification] = {
         "id-only",
         (),
     ),
+    # task.fix_dispatch_session_id, read-only, for `show`'s fix_agent (#3963).
+    ("cw/ticket_view.py", "_fix_agent_view"): ("id-only", ()),
     # task.session_id.
     ("cw/reconcile/gate_recipes.py", "_detect_auto_approve_review"): ("id-only", ()),
     ("cw/reconcile/gate_recipes.py", "_detect_auto_adopt_plan"): ("id-only", ()),
