@@ -604,3 +604,25 @@ class TestWorktreeChangelogSyncUnionConflict:
         assert "It never fetches" in text
         assert "The JSON keys are unchanged and the exit mapping is unchanged" in text
         assert "`disposition` may be `default_branch_base`" in text
+
+
+def test_changelog_sync_redacts_the_detail_it_prints(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hook's own output can carry a secret; the printed detail is redacted."""
+    from cw._text import redact
+    from cw.changelog_sync import ChangelogSync, SyncState
+
+    token = "ghp_" + "a" * 36
+    raw = f"git commit exited 1: hook printed {token}"
+    verdict = ChangelogSync(SyncState.UNAVAILABLE, None, None, None, (), (), raw)
+    monkeypatch.setattr("cw.cli.worktree.sync_changelog", lambda *_a, **_k: verdict)
+
+    result = CliRunner().invoke(
+        main,
+        ["worktree", "changelog-sync", "--worktree", str(tmp_path), "--base", "main"],
+    )
+
+    payload = json.loads(result.output)
+    assert payload["detail"] == redact(raw)
+    assert token not in payload["detail"]

@@ -669,6 +669,61 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
     ("tests/_changelog_repair_helpers.py", "FakeGhHead._pushed", "comparison"): 1,
     ("tests/_changelog_repair_helpers.py", "ScriptedGit.__call__", "argv-data"): 1,
     ("tests/_git_sandbox.py", "run", "argv-data"): 1,
+    (
+        "tests/test_check_changelog_frozen.py",
+        "test_reachable_tags_head_git_failure_is_a_freeze_check_error._failing",
+        "fake-return",
+    ): 1,
+    (
+        "tests/test_check_changelog_frozen.py",
+        "test_reachable_tags_merge_head_git_failure_is_a_freeze_check_error._failing",
+        "fake-return",
+    ): 1,
+    (
+        "tests/test_merge_probe.py",
+        "TestFailureDetail.test_default_ignores_stdout",
+        "fake-return",
+    ): 1,
+    (
+        "tests/test_merge_probe.py",
+        "TestFailureDetail.test_default_is_capped_at_200",
+        "fake-return",
+    ): 1,
+    (
+        "tests/test_merge_probe.py",
+        "TestFailureDetail.test_default_is_the_first_stderr_line",
+        "fake-return",
+    ): 1,
+    (
+        "tests/test_merge_probe.py",
+        "TestFailureDetail.test_default_with_no_stderr_says_no_output",
+        "fake-return",
+    ): 1,
+    (
+        "tests/test_merge_probe.py",
+        "TestFailureDetail.test_include_output_drops_blank_lines_and_keeps_indentation",
+        "fake-return",
+    ): 1,
+    (
+        "tests/test_merge_probe.py",
+        "TestFailureDetail.test_include_output_is_capped_at_the_output_limit",
+        "fake-return",
+    ): 1,
+    (
+        "tests/test_merge_probe.py",
+        "TestFailureDetail.test_include_output_keeps_stdout_lines_and_drops_info",
+        "fake-return",
+    ): 1,
+    (
+        "tests/test_merge_probe.py",
+        "TestFailureDetail.test_include_output_puts_stderr_before_stdout",
+        "fake-return",
+    ): 1,
+    (
+        "tests/test_merge_probe.py",
+        "TestFailureDetail.test_include_output_with_nothing_left_says_no_output",
+        "fake-return",
+    ): 1,
     ("tests/_review_monitor_helpers.py", "FakeCommands.run_git", "argv-data"): 1,
     (
         "tests/test_changelog_repair_ledger_remap.py",

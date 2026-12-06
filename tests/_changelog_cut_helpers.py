@@ -71,6 +71,20 @@ CL_EXPECTED_POPULATED = (
 )
 GAMMA = "- Gamma fix (#3)."
 
+RELEASED_1_2_0 = "## [1.2.0] - 2026-03-01\n\n### Fixed\n\n- Delta fix (#4).\n\n"
+#: Main after two cuts since the fork: ``[Unreleased]`` empty, 1.2.0 and 1.1.0 released.
+CL_MAIN_TWO = (
+    PREAMBLE + "## [Unreleased]\n\n" + RELEASED_1_2_0 + RELEASED_1_1_0 + RELEASED_1_0_0
+)
+#: The sync's expected result: Gamma lands under ``[Unreleased]`` on the branch side.
+CL_EXPECTED_TWO = (
+    PREAMBLE
+    + "## [Unreleased]\n\n### Fixed\n\n- Gamma fix (#3).\n\n"
+    + RELEASED_1_2_0
+    + RELEASED_1_1_0
+    + RELEASED_1_0_0
+)
+
 
 def pyproject(version: str) -> str:
     """A fixture ``pyproject.toml`` freezing every release since ``v1.0.0``."""
@@ -207,6 +221,33 @@ def cut_straddle_repo(
     git_in(scenario.clone, "fetch", "origin")
     git_in(scenario.clone, "checkout", "-q", "-b", BRANCH, scenario.branch_sha)
     return scenario
+
+
+def two_release_straddle_repo(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> ReleaseMovedRepo:
+    """A branch green on v1.0.0 whose ``origin/main`` has cut 1.1.0 AND 1.2.0 (#4070).
+
+    Same shape as :func:`cut_straddle_repo`, with a second release commit
+    pushed to main. ``main_sha`` is the 1.2.0 release commit. The tags
+    ``v1.0.0``, ``v1.1.0`` and ``v1.2.0`` are all on origin.
+    """
+    scenario = cut_straddle_repo(tmp_path, make_git_repo)
+    clone = scenario.clone
+    git_in(clone, "checkout", "-q", "-b", "rel2", "origin/main")
+    main_sha = commit_files(
+        clone,
+        {"CHANGELOG.md": CL_MAIN_TWO, "pyproject.toml": pyproject("1.2.0")},
+        "chore(release): 1.2.0",
+    )
+    git_in(clone, "tag", "v1.2.0")
+    git_in(clone, "push", "origin", "rel2:main", "--tags")
+    git_in(clone, "checkout", "-q", BRANCH)
+    git_in(clone, "branch", "-D", "rel2")
+    git_in(clone, "fetch", "origin")
+    return ReleaseMovedRepo(
+        clone, scenario.origin, scenario.base_sha, main_sha, scenario.branch_sha
+    )
 
 
 def squash_onto_origin_main(scenario: ReleaseMovedRepo) -> str:

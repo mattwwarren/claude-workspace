@@ -461,6 +461,29 @@ class TestArmRefusalRepair:
         assert outcome.block.pr_info == original.pr_info
         assert outcome.block.retry_eligible is True
 
+    def test_a_long_hook_detail_survives_into_the_arm_block(
+        self,
+        tmp_path: Path,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # A real hook report: the old 300-char cap cut the later violation rows.
+        clone = _changelog_cut_helpers.epic_sibling_repo(tmp_path, make_git_repo)
+        rows = [f"  [entry_outside_unreleased] v1.{i}.0: {'z' * 60}" for i in range(12)]
+        header = "git commit exited 1: CHANGELOG.md released sections frozen....Failed"
+        detail = "\n".join([header, "- hook id: changelog-frozen", *rows])
+        verdict = ChangelogSync(SyncState.UNAVAILABLE, None, None, None, (), (), detail)
+        monkeypatch.setattr(repair, "sync_changelog", lambda *_a, **_k: verdict)
+        _forbid_push(monkeypatch)
+
+        outcome = _repair_arm(clone, _FREEZE_STDERR)
+
+        assert outcome is not None
+        assert outcome.block is not None
+        assert rows[0] in outcome.block.details
+        assert rows[5] in outcome.block.details
+        assert rows[-1] not in outcome.block.details
+
     def test_a_dirty_worktree_refuses_the_freeze_sync(
         self, tmp_path: Path, make_git_repo: Callable[..., Path]
     ) -> None:

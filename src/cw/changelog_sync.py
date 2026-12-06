@@ -49,6 +49,7 @@ from cw.changelog_rebuild import (
     released_sections_changed,
 )
 from cw.merge_probe import (
+    OUTPUT_DETAIL_LIMIT,
     PROBE_TIMEOUT_SECONDS,
     GitFailedError,
     already_merged,
@@ -65,6 +66,7 @@ if TYPE_CHECKING:
 __all__ = [
     "COMMIT_MESSAGE",
     "COMMIT_TIMEOUT_SECONDS",
+    "DETAIL_LIMIT",
     "DISPOSITION_DEFAULT_BASE",
     "DISPOSITION_DIRTY_WORKTREE",
     "UNION_COMMIT_MESSAGE",
@@ -107,8 +109,14 @@ UNION_COMMIT_MESSAGE: Final = (
 COMMIT_TIMEOUT_SECONDS: Final = 120.0
 
 _CHANGELOG: Final = "CHANGELOG.md"
-_DETAIL_LIMIT: Final = 300
+#: Cap on ``ChangelogSync.detail``. A failing hook's own report is ~430 chars, so
+#: this is the shared figure (#4070) the finalize note reuses; 300 cut the
+#: second violation row.
+DETAIL_LIMIT: Final = OUTPUT_DETAIL_LIMIT
 _ORIGIN_PREFIX: Final = "origin/"
+#: ``git`` subcommands whose failure output is a hook's own report (#4070): a
+#: failed merge or commit prints the hook's stdout, not just its stderr.
+_OUTPUT_DETAIL_COMMANDS: Final = frozenset({"merge", "commit"})
 
 
 @dataclass(frozen=True)
@@ -121,6 +129,8 @@ class ChangelogSync:
     rebuild, or :data:`DISPOSITION_DIRTY_WORKTREE` /
     :data:`DISPOSITION_DEFAULT_BASE`. ``inserted`` holds the verbatim bullets
     placed under ``[Unreleased]`` (``moved`` on the rebuild path only).
+    A failed merge or commit (a pre-commit hook) carries the hook's own output
+    lines in ``detail`` (#4070), capped at :data:`DETAIL_LIMIT`.
     """
 
     state: SyncState
@@ -164,7 +174,7 @@ def _answer(
         disposition,
         conflicted_files,
         inserted,
-        detail[:_DETAIL_LIMIT],
+        detail[:DETAIL_LIMIT],
     )
 
 
@@ -174,7 +184,8 @@ def _checked(
     """:func:`git_bounded`, raising :class:`GitFailedError` on a non-zero exit."""
     result = git_bounded(worktree, argv, timeout)
     if result.returncode != 0:
-        raise GitFailedError(failure_detail(argv[0], result))
+        include = argv[0] in _OUTPUT_DETAIL_COMMANDS
+        raise GitFailedError(failure_detail(argv[0], result, include_output=include))
     return result
 
 

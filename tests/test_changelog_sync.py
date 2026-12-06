@@ -9,7 +9,9 @@ and mixed-ending cases and the helper-move enforcement test.
 from __future__ import annotations
 
 import ast
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,16 +26,19 @@ from tests._changelog_cut_helpers import (
     CL_BRANCH,
     CL_EXPECTED,
     CL_EXPECTED_POPULATED,
+    CL_EXPECTED_TWO,
     CL_MAIN,
     CL_MAIN_POPULATED,
+    CL_MAIN_TWO,
     GAMMA,
     RELEASED_1_0_0,
     ReleaseMovedRepo,
     commit_files,
     cut_straddle_repo,
     pyproject,
+    two_release_straddle_repo,
 )
-from tests._shared.git_repos import git_in, init_bare_origin
+from tests._shared.git_repos import git_in, init_bare_origin, install_pre_commit_hook
 
 pytestmark = pytest.mark.release_cut
 
@@ -89,6 +94,27 @@ def _committed_changelog(repo: Path) -> bytes:
 
 def _released_part(text: str) -> str:
     return text[text.index("## [1.1.0]") :]
+
+
+def _released_part_from(text: str, version: str) -> str:
+    return text[text.index(f"## [{version}]") :]
+
+
+def _freeze_hook() -> str:
+    """A real pre-commit hook: the freeze script under this interpreter."""
+    script = _TESTS.parent / ".claude" / "scripts" / "check_changelog_frozen.py"
+    return f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script))}\n"
+
+
+_FAILING_HOOK_BODY = (
+    "echo '[INFO] Checking merge-conflict files only.' >&2\n"
+    "printf '%s\\n' 'CHANGELOG.md released sections frozen....Failed'"
+    " '- hook id: changelog-frozen' '- exit code: 1' ''"
+    " 'check_changelog_frozen: 2 violation(s) (since v1.0.0):'"
+    " '  [entry_outside_unreleased] v1.2.0: x'"
+    " '  [entry_outside_unreleased] v1.1.0: y'\n"
+    "exit 1\n"
+)
 
 
 # --- moved / created-subsection ----------------------------------------------
@@ -879,3 +905,92 @@ class TestUnionConflict:
         assert "simulated merge failure" in result.detail
         assert _state(clone) == before
         assert not _merge_head(clone)
+
+
+# --- two releases since the fork, real pre-commit hook (#4070) ----------------
+
+
+def test_two_releases_since_the_fork_move_with_the_freeze_hook_installed(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    scenario = two_release_straddle_repo(tmp_path, make_git_repo)
+    clone = scenario.clone
+    install_pre_commit_hook(clone, _freeze_hook())
+
+    result = sync_changelog(clone, "main")
+
+    assert (result.state, result.disposition) == ("moved", None)
+    parents = git_in(clone, "rev-list", "--parents", "-n", "1", "HEAD").split()
+    assert parents[1:] == [scenario.branch_sha, scenario.main_sha]
+    text = _committed_changelog(clone).decode("utf-8")
+    assert text == CL_EXPECTED_TWO
+    assert _released_part_from(text, "1.2.0") == _released_part_from(
+        CL_MAIN_TWO, "1.2.0"
+    )
+    assert git_in(clone, "status", "--porcelain") == ""
+    assert not _merge_head(clone)
+
+
+def test_a_failing_hook_puts_its_own_lines_in_the_detail(
+    straddle: ReleaseMovedRepo,
+) -> None:
+    install_pre_commit_hook(straddle.clone, "#!/bin/sh\n" + _FAILING_HOOK_BODY)
+    before = _state(straddle.clone)
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert result.detail.startswith("git commit exited 1: ")
+    assert "  [entry_outside_unreleased] v1.2.0: x" in result.detail
+    assert "  [entry_outside_unreleased] v1.1.0: y" in result.detail
+    assert "[INFO]" not in result.detail
+    assert len(result.detail) <= changelog_sync.DETAIL_LIMIT
+    assert not _merge_head(straddle.clone)
+    assert _state(straddle.clone) == before
+
+
+def test_a_failed_merge_carries_its_stdout_lines(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = changelog_sync.git_bounded
+
+    def _failing_merge(
+        worktree: Path, argv: list[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        if argv[0] == "merge" and argv != ["merge", "--abort"]:
+            return subprocess.CompletedProcess(
+                argv,
+                1,
+                "Auto-merging CHANGELOG.md\nCONFLICT (content): x\n",
+                "Automatic merge failed\n",
+            )
+        return real(worktree, argv, timeout)
+
+    monkeypatch.setattr(changelog_sync, "git_bounded", _failing_merge)
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert "CONFLICT (content): x" in result.detail
+    assert not _merge_head(straddle.clone)
+
+
+def test_other_commands_keep_the_first_stderr_line_detail(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = changelog_sync.git_bounded
+
+    def _failing_status(
+        worktree: Path, argv: list[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        if argv[0] == "status":
+            return subprocess.CompletedProcess(argv, 1, "", "first\nsecond\n")
+        return real(worktree, argv, timeout)
+
+    monkeypatch.setattr(changelog_sync, "git_bounded", _failing_status)
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert "git status exited 1: first" in result.detail
+    assert "second" not in result.detail

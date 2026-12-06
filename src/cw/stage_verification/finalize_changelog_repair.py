@@ -27,7 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final
 
-from cw.changelog_sync import SyncState, sync_changelog
+from cw.changelog_sync import DETAIL_LIMIT, SyncState, sync_changelog
 from cw.stage_verification.finalize_arm import FREEZE_PREFIX, PR_CONFLICTING_PREFIX
 from cw.stage_verification.finalize_pr import (
     check_mergeability,
@@ -63,8 +63,6 @@ CHANGELOG_UNION_FRICTION: Final = "changelog_union_merged_after_sibling"
 #: Friction token recorded when the release-cut sync cleared a merge freeze (#3939).
 RELEASE_CUT_SYNC_FRICTION: Final = "changelog_synced_after_release_cut"
 
-_DETAIL_CAP: Final = 300
-
 
 @dataclass(frozen=True)
 class MergeabilityOutcome:
@@ -99,7 +97,7 @@ def _changelog_note(state: str, disposition: str | None, detail: str) -> str:
             "changelog-sync clean: the GitHub conflict is not explained by"
             " CHANGELOG union"
         )
-    shown = redact_and_cap(detail)[:_DETAIL_CAP]
+    shown = redact_and_cap(detail)[:DETAIL_LIMIT]
     return f"changelog-sync {state} ({disposition or '-'}): {shown}"
 
 

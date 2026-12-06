@@ -575,3 +575,73 @@ class TestHeadKeyword:
 
         assert _snapshot(repo) == before
         assert git_in(repo, "rev-parse", "HEAD") == head_before
+
+
+_PRE_COMMIT_STDOUT = (
+    "CHANGELOG.md released sections frozen....Failed\n"
+    "- hook id: changelog-frozen\n"
+    "- exit code: 1\n"
+    "\n"
+    "check_changelog_frozen: 2 violation(s) (since v1.0.0):\n"
+    "  [entry_outside_unreleased] v1.2.0: x\n"
+    "  [entry_outside_unreleased] v1.1.0: y\n"
+)
+
+
+class TestFailureDetail:
+    """``failure_detail`` (#4070): the default is unchanged."""
+
+    def test_default_is_the_first_stderr_line(self) -> None:
+        result = subprocess.CompletedProcess(["git"], 1, "", "a\nb\n")
+        assert merge_probe.failure_detail("commit", result) == "git commit exited 1: a"
+
+    def test_default_with_no_stderr_says_no_output(self) -> None:
+        result = subprocess.CompletedProcess(["git"], 1, "", "")
+        assert (
+            merge_probe.failure_detail("commit", result)
+            == "git commit exited 1: no output"
+        )
+
+    def test_default_ignores_stdout(self) -> None:
+        result = subprocess.CompletedProcess(["git"], 1, _PRE_COMMIT_STDOUT, "")
+        assert (
+            merge_probe.failure_detail("commit", result)
+            == "git commit exited 1: no output"
+        )
+
+    def test_default_is_capped_at_200(self) -> None:
+        result = subprocess.CompletedProcess(["git"], 1, "", "x" * 500)
+        assert len(merge_probe.failure_detail("commit", result)) == 200
+
+    def test_include_output_keeps_stdout_lines_and_drops_info(self) -> None:
+        result = subprocess.CompletedProcess(
+            ["git"],
+            1,
+            _PRE_COMMIT_STDOUT,
+            "[INFO] Checking merge-conflict files only.\n",
+        )
+        detail = merge_probe.failure_detail("commit", result, include_output=True)
+        assert "[INFO]" not in detail
+        assert "  [entry_outside_unreleased] v1.2.0: x" in detail
+        assert "  [entry_outside_unreleased] v1.1.0: y" in detail
+        assert detail.startswith("git commit exited 1: ")
+
+    def test_include_output_puts_stderr_before_stdout(self) -> None:
+        result = subprocess.CompletedProcess(["git"], 1, "out-line\n", "err-line\n")
+        detail = merge_probe.failure_detail("merge", result, include_output=True)
+        assert detail == "git merge exited 1: err-line\nout-line"
+
+    def test_include_output_drops_blank_lines_and_keeps_indentation(self) -> None:
+        result = subprocess.CompletedProcess(["git"], 1, "\n   indented\n\n", "")
+        detail = merge_probe.failure_detail("commit", result, include_output=True)
+        assert detail == "git commit exited 1:    indented"
+
+    def test_include_output_with_nothing_left_says_no_output(self) -> None:
+        result = subprocess.CompletedProcess(["git"], 1, "[INFO] only\n", "")
+        detail = merge_probe.failure_detail("commit", result, include_output=True)
+        assert detail == "git commit exited 1: no output"
+
+    def test_include_output_is_capped_at_the_output_limit(self) -> None:
+        result = subprocess.CompletedProcess(["git"], 1, "y" * 2000 + "\n", "")
+        detail = merge_probe.failure_detail("commit", result, include_output=True)
+        assert len(detail) == merge_probe.OUTPUT_DETAIL_LIMIT == 800

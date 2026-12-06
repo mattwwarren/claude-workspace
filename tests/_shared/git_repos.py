@@ -413,6 +413,14 @@ def leave_conflicting_merge(worktree: Path, base: str = "main") -> None:
     assert git_in(worktree, "rev-parse", "-q", "--verify", "MERGE_HEAD")
 
 
+def install_pre_commit_hook(repo: Path, script: str) -> None:
+    """Write *script* to ``.git/hooks/pre-commit`` of *repo* and make it executable."""
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(script, encoding="utf-8")
+    hook.chmod(0o755)
+
+
 def init_bare_origin(repo: Path) -> Path:
     """Create and attach a bare ``origin`` beside *repo*.
 

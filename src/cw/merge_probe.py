@@ -67,6 +67,13 @@ _NOT_ANCESTOR_RC: Final = 1
 #: Cap on the stderr text carried in a ``detail``.
 _DETAIL_LIMIT: Final = 200
 
+#: Cap on a ``detail`` that carries a failing command's output lines (#4070).
+#: ``cw.changelog_sync.DETAIL_LIMIT`` re-exposes it; a hook block is ~430 chars.
+OUTPUT_DETAIL_LIMIT: Final = 800
+
+#: ``git``-style informational stderr prefix that is never a failure reason.
+_NOISE_PREFIX: Final = "[INFO]"
+
 MergeTreeStatus = Literal["clean", "conflict", "unavailable"]
 ProbeState = Literal["up_to_date", "clean", "conflict", "unavailable"]
 
@@ -118,8 +125,36 @@ def git_bounded(
         raise GitFailedError(msg) from exc
 
 
-def failure_detail(argv0: str, result: subprocess.CompletedProcess[str]) -> str:
-    """``git <argv0> exited <rc>: <first stderr line>``, capped."""
+def _output_reason(result: subprocess.CompletedProcess[str]) -> str:
+    """Every non-blank stderr line, then stdout, minus ``[INFO]`` chatter (#4070).
+
+    A pre-commit hook writes its verdict to stdout and its ``[INFO]`` preamble to
+    stderr, so stdout must count or the verdict is lost.
+    """
+    lines = [
+        line
+        for stream in ((result.stderr or ""), (result.stdout or ""))
+        for line in stream.splitlines()
+        if line.strip() and not line.startswith(_NOISE_PREFIX)
+    ]
+    return "\n".join(lines) if lines else "no output"
+
+
+def failure_detail(
+    argv0: str,
+    result: subprocess.CompletedProcess[str],
+    *,
+    include_output: bool = False,
+) -> str:
+    """``git <argv0> exited <rc>: <reason>``, capped.
+
+    The default reason is the first stderr line, capped at 200 characters.
+    ``include_output`` (#4070) keeps every stderr and stdout line instead, up to
+    :data:`OUTPUT_DETAIL_LIMIT`, for a command whose failure is a hook's own report.
+    """
+    if include_output:
+        reason = _output_reason(result)
+        return f"git {argv0} exited {result.returncode}: {reason}"[:OUTPUT_DETAIL_LIMIT]
     lines = (result.stderr or "").strip().splitlines()
     reason = lines[0] if lines else "no output"
     return f"git {argv0} exited {result.returncode}: {reason}"[:_DETAIL_LIMIT]

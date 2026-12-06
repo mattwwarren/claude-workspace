@@ -8,6 +8,7 @@ from pathlib import Path
 
 import click
 
+from cw._text import redact
 from cw._util import NO_CLIENTS_MSG
 from cw.changelog_sync import SyncState, sync_changelog
 from cw.cli._base import _complete_client, handle_errors, main
@@ -347,7 +348,9 @@ def worktree_changelog_sync(worktree: Path, base: str, union_conflict: bool) -> 
     `git fetch origin <base>` first. It is refused when <base> is the default
     branch: state refused, disposition default_branch_base, exit 1. The JSON keys
     are unchanged and the exit mapping is unchanged; `disposition` may be
-    `default_branch_base`.
+    `default_branch_base`. On `unavailable`, `detail` carries the failing git
+    command's output lines (for a pre-commit hook, the hook's own report) up to
+    800 characters, redacted.
     """
     synced = sync_changelog(worktree, base, union_conflict=union_conflict)
     payload = {
@@ -358,7 +361,9 @@ def worktree_changelog_sync(worktree: Path, base: str, union_conflict: bool) -> 
         "disposition": synced.disposition,
         "conflicted_files": list(synced.conflicted_files),
         "inserted": list(synced.inserted),
-        "detail": synced.detail,
+        # The detail can carry a failing hook's whole report (#4070); redact it
+        # here, the boundary both the claude-native and codex paths post from.
+        "detail": redact(synced.detail),
     }
     click.echo(json.dumps(payload, indent=2))
     code = _SYNC_EXIT[synced.state]

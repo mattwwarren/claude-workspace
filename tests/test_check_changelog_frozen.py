@@ -1427,3 +1427,139 @@ def test_git_missing_in_the_tag_mode_fails_cleanly(
     assert captured.out == ""
     assert _GIT_LAUNCH_MSG in captured.err
     assert "Traceback" not in captured.err
+
+
+# ---------------------------------------------------------------------------
+# MERGE_HEAD: tags reachable from the merge being committed (#4070)
+# ---------------------------------------------------------------------------
+
+
+V110: Section = ("1.1.0", ["- alpha"])
+V120: Section = ("1.2.0", ["- beta"])
+
+
+@pytest.fixture
+def two_release_merge_repo(make_git_repo: Callable[..., Path]) -> Path:
+    """``feature`` (still on v1.0.0) mid-merge of ``main`` that cut 1.1.0 and 1.2.0."""
+    repo = make_git_repo("repo")
+    _commit(repo, UNRELEASED, V100, version="1.0.0", since_tag="v1.0.0", tag="v1.0.0")
+    git_in(repo, "branch", "feature")
+    _commit(
+        repo,
+        UNRELEASED,
+        V110,
+        V100,
+        version="1.1.0",
+        since_tag="v1.0.0",
+        tag="v1.1.0",
+    )
+    _commit(
+        repo,
+        UNRELEASED,
+        V120,
+        V110,
+        V100,
+        version="1.2.0",
+        since_tag="v1.0.0",
+        tag="v1.2.0",
+    )
+    git_in(repo, "checkout", "-q", "feature")
+    git_in(repo, "merge", "--no-ff", "--no-commit", "main")
+    return repo
+
+
+def test_merge_in_progress_with_two_release_tags_passes(
+    mod: types.ModuleType,
+    two_release_merge_repo: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code, payload, _ = _run(mod, two_release_merge_repo, capsys)
+    assert code == 0, payload
+    assert payload["ok"] is True
+
+
+def test_same_tree_without_merge_head_reports_two_untagged_headings(
+    mod: types.ModuleType,
+    two_release_merge_repo: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Unlink MERGE_HEAD rather than `git merge --abort`: abort reverts the
+    # working tree to the branch's one-heading CHANGELOG, which would pass.
+    (two_release_merge_repo / ".git" / "MERGE_HEAD").unlink()
+    code, payload, _ = _run(mod, two_release_merge_repo, capsys)
+    assert code == 1
+    kinds = _kinds(payload)
+    assert "entry_outside_unreleased" in kinds
+    assert "more than one untagged" in json.dumps(payload)
+
+
+def test_merge_head_in_a_linked_worktree(
+    mod: types.ModuleType,
+    two_release_merge_repo: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Every cw worker is a linked worktree: MERGE_HEAD lives in its own gitdir.
+    git_in(two_release_merge_repo, "merge", "--abort")
+    git_in(two_release_merge_repo, "checkout", "-q", "main")
+    wt = tmp_path / "wt"
+    git_in(two_release_merge_repo, "worktree", "add", "-q", str(wt), "feature")
+    git_in(wt, "merge", "--no-ff", "--no-commit", "main")
+    code, payload, _ = _run(mod, wt, capsys)
+    assert code == 0, payload
+
+
+def test_merge_head_union_does_not_forgive_a_changed_released_section(
+    mod: types.ModuleType,
+    two_release_merge_repo: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A hand edit inside the 1.1.0 section, staged into the merge, must still fail
+    # Rule 1: the union widens reachability, never the byte-identity check.
+    changelog = two_release_merge_repo / "CHANGELOG.md"
+    changelog.write_text(
+        changelog.read_text(encoding="utf-8").replace("- alpha", "- edited", 1),
+        encoding="utf-8",
+    )
+    git_in(two_release_merge_repo, "add", "CHANGELOG.md")
+    code, payload, _ = _run(mod, two_release_merge_repo, capsys)
+    assert code == 1
+    assert "section_changed" in _kinds(payload)
+
+
+def test_reachable_tags_merge_head_git_failure_is_a_freeze_check_error(
+    mod: types.ModuleType,
+    two_release_merge_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_git = mod._git
+
+    def _failing(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ("tag", "--merged") and args[2] == "MERGE_HEAD":
+            return subprocess.CompletedProcess(["git"], 1, "", "boom\n")
+        return real_git(cwd, *args)
+
+    monkeypatch.setattr(mod, "_git", _failing)
+    with pytest.raises(
+        mod.FreezeCheckError, match="git tag --merged MERGE_HEAD failed: boom"
+    ):
+        mod._reachable_tags(two_release_merge_repo)
+
+
+def test_reachable_tags_head_git_failure_is_a_freeze_check_error(
+    mod: types.ModuleType,
+    two_release_merge_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_git = mod._git
+
+    def _failing(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        if args[:3] == ("tag", "--merged", "HEAD"):
+            return subprocess.CompletedProcess(["git"], 1, "", "nope\n")
+        return real_git(cwd, *args)
+
+    monkeypatch.setattr(mod, "_git", _failing)
+    with pytest.raises(
+        mod.FreezeCheckError, match="git tag --merged HEAD failed: nope"
+    ):
+        mod._reachable_tags(two_release_merge_repo)
