@@ -352,6 +352,7 @@ def _emit_fix_dispatch_operator_signal(
         {
             "session_id": session_id,
             "ticket_id": ticket_id,
+            "client": client,
             "stage": _STAGE_FIX_LOOP.value,
             "phase": _PHASE_FIX_LOOP,
             "cycle": cycle,

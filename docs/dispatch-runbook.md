@@ -2758,9 +2758,10 @@ A `task.transition` event is used only when it names this client and ticket id
 and was created within this row's lifetime: not before the row was created, and
 not at or after the next re-enqueued row's creation. A session id is not a tie,
 because requeue transitions do not reliably carry one. Other events of the
-ticket id are counted in `notes` and never used. #3727's delta re-review lands on
-the same round entry (`kind` already names #2980's `delta` round) and these
-timings need no change for it.
+ticket id are counted in `notes` and never used. Engine loop rounds include
+`engine_review` (#3727) with `mode`, the prior head and round for a delta,
+or `full_reason` when a full review ran. The round's `kind` continues to
+describe its role in convergence.
 
 The Claude confirm round's spend cost is not recorded in the ledger or in this
 view, so the history cannot show it (#2812; see ADR-0021). The only trace is

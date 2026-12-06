@@ -511,9 +511,10 @@ def _build_hook_settings(context_path: Path) -> dict[str, dict[str, list[object]
             # isolation breach. Fail-open (exit 0) on any missing/malformed
             # context so it never blocks legit work.
             # The second command on the Bash matcher is `cw guard-busy-wait`
-            # (#1946): it blocks a bare `true`/`:`/`sleep` no-op, and an
-            # identical command repeated past the configured threshold inside a
-            # rolling window. Appended to THIS entry's hooks list rather than a
+            # (#1946): it blocks a bare `true`/`:`/`sleep` no-op, a `while`/
+            # `until` loop on `pgrep`/`pidof` (#3029), and an identical command
+            # repeated past the configured threshold inside a rolling window.
+            # Appended to THIS entry's hooks list rather than a
             # second "Bash"-matched entry (one matcher, many commands, as Stop).
             # Fail-open; busy_wait_guard_enabled in orchestrator.yaml.
             # The third is `cw background-tool-guard-pre` (#2303): in a

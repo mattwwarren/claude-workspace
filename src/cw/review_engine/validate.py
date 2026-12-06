@@ -19,13 +19,16 @@ import subprocess
 from typing import TYPE_CHECKING, NamedTuple
 
 from cw._git import git_clean_env
+from cw.models.engine_round import without_settled_echoes
 from cw.review_engine.constants import FRICTION, EngineRoundFailure
 from cw.review_engine.mapping import engine_document
+from cw.review_engine.prior import checkpoint_for, settled_echoes
 from cw.review_engine_summary_io import EngineSummaryError, load_review_engine_summary
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from cw.models.engine_round import EngineRoundInput
     from cw.models.review_engine_summary import ReviewEngineSummary
     from cw.review_findings import ReviewerFindingsDocument
 
@@ -121,7 +124,7 @@ def summary_failure(
 
 
 def validate_engine_summary(
-    path: Path, *, expect_head: str, skill: str
+    path: Path, *, expect_head: str, skill: str, setup: EngineRoundInput | None = None
 ) -> ValidatedSummary | SummaryFailure:
     """The summary at *path* checked and mapped, or why the round failed.
 
@@ -134,4 +137,26 @@ def validate_engine_summary(
     failure = summary_failure(loaded, expect_head)
     if failure is not None:
         return failure
-    return ValidatedSummary(loaded, engine_document(loaded, skill))
+    if setup is None:
+        return ValidatedSummary(loaded, engine_document(loaded, skill))
+    if setup.head != expect_head or setup.skill != skill:
+        return SummaryFailure(
+            EngineRoundFailure.ENGINE_SUMMARY_INVALID,
+            "engine round input does not match the pinned head and skill",
+        )
+    acceptance_ids = [row.id for row in loaded.acceptance]
+    if setup.basis.mode == "delta" and (
+        len(set(acceptance_ids)) != len(acceptance_ids)
+        or set(acceptance_ids) != set(setup.acceptance_ids)
+    ):
+        reason = EngineRoundFailure.ENGINE_SUMMARY_INVALID
+        detail = FRICTION[reason].format(
+            reason="acceptance_ids_changed_or_duplicated", field_path="acceptance"
+        )
+        return SummaryFailure(reason, detail)
+    echoes = settled_echoes(setup, loaded.findings)
+    screened = without_settled_echoes(loaded, echoes)
+    document = engine_document(screened, skill).model_copy(
+        update={"engine_review": checkpoint_for(setup, loaded, echoes)}
+    )
+    return ValidatedSummary(loaded, document)

@@ -717,6 +717,7 @@ def converge_record_round(
         shard_count=shard_count,
         shards_reviewed=shards_reviewed,
         engine=round_ran_engine(payload),
+        engine_review=payload.verdict.engine_review if payload.verdict else None,
     )
     out = (
         None
