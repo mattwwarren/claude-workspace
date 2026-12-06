@@ -11,6 +11,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`review-sweep.md`'s six reviewer roles are settled as ad-hoc, prompt-defined roles, not registered agents (#2253).** `silent-failure-hunter`, `pr-test-analyzer` and `type-design-analyzer` were written in the kebab-case style of registered agents but never had a definition in this repo, which made a reader take them for agent types. They are renamed `Silent Failure Hunter`, `PR Test Analyzer` and `Type Design Analyzer`, matching the other three, and the role note says where the names come from (the `pr-review-toolkit` plugin) and why the repo keeps its own `Test Reviewer`. No agent file is added and every role still spawns as `general-purpose` with an unchanged prompt, so review behavior does not change; only the `[Agent Name]` prefix on posted comments for those three roles reads in Title Case.
 ### Fixed
 
+- A codex FINALIZE conflict park no longer discards uncommitted edits when it reverts the merge (#3984). Tracked staged and unstaged edits are pinned under `refs/cw/finalize-preserved/<sha>` before the reset and named in `blocker.details`; a failed pin keeps the merge local and not retry-eligible. Untracked files are unchanged.
 - **The PR and queue channels are live only (#3972, #3993).** A new subscriber to
   `cw-pr-events` or `cw-queue-events` is no longer sent the whole log. Its first
   connect used to replay from cursor 0, and cursors never advanced. All three
