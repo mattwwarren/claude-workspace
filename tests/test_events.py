@@ -5283,3 +5283,32 @@ def test_lost_cursor_repoint_is_not_clobbered_by_concurrent_advance(
 
     monkeypatch.setattr(events_mod, "load_cursor", real_load)
     assert real_load("lost_consumer") == dead  # guard held: nothing written
+
+
+def test_explicit_lost_since_cursor_with_consumer_leaves_consumer_cursor(
+    tmp_events_dir: Path,
+) -> None:
+    """An explicit lost since_cursor is never re-pointed, even if the consumer
+    cursor holds the same dead id (compare-before-write alone would not stop it)."""
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor("explicit_consumer", dead)
+
+    read_events(
+        consumer="explicit_consumer",
+        since_cursor=dead,
+        event_types=[OrchestratorEventType.PR_MERGED],
+    )
+
+    assert load_cursor("explicit_consumer") == dead
+
+
+def test_lost_cursor_torn_only_inbox_does_not_repoint(tmp_events_dir: Path) -> None:
+    """An inbox that parses to nothing (one torn line) has no head to point at."""
+    inbox = tmp_events_dir / "inbox.jsonl"
+    inbox.write_text('{"type": "pr.registered", "incomplete"')  # no newline
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor("torn_consumer", dead)
+
+    assert read_events(consumer="torn_consumer") == []
+    assert load_cursor("torn_consumer") == dead
