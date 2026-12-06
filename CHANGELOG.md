@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **An opt-in worker profile block on clients and lanes, with a resolver (#4104).** `clients.yaml` accepts `worker_profile` on a client and on a lane, with two keys, `extra_mcp_servers` and `extra_plugins`; `{}` opts in with no extras, and an absent key keeps today's behavior. A lane's block replaces the client's wholesale. Config load checks structure only (unknown key, blank or duplicate entry). The pure resolver `cw.worker_profile.resolve_worker_profile` derives the servers, plugins and skill sources from `bindings` plus the extras. Nothing consumes it yet, and an older cw rejects the key.
+
 ### Changed
 
 - **`review-sweep.md`'s six reviewer roles are settled as ad-hoc, prompt-defined roles, not registered agents (#2253).** `silent-failure-hunter`, `pr-test-analyzer` and `type-design-analyzer` were written in the kebab-case style of registered agents but never had a definition in this repo, which made a reader take them for agent types. They are renamed `Silent Failure Hunter`, `PR Test Analyzer` and `Type Design Analyzer`, matching the other three, and the role note says where the names come from (the `pr-review-toolkit` plugin) and why the repo keeps its own `Test Reviewer`. No agent file is added and every role still spawns as `general-purpose` with an unchanged prompt, so review behavior does not change; only the `[Agent Name]` prefix on posted comments for those three roles reads in Title Case.
