@@ -58,6 +58,7 @@ from tests._reconcile_helpers import (
 )
 from tests._shared.claude_home_files import write_job_state
 from tests._shared.daemon_fakes import CapturedEvent
+from tests._shared.roster_entries import waiting_agent
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 
 
@@ -612,8 +613,7 @@ class TestReconcileLockedPermissionWait:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         self._seed(tmp_path, monkeypatch)
-        fixture = self._FIXTURES / "claude_agents_waiting_permission.json"
-        agents = json.loads(fixture.read_text(encoding="utf-8"))
+        agents = [waiting_agent()]
 
         [page] = self._tick(fresh_roster_snapshot(agents))
 

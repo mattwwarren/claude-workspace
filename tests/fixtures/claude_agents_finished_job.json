@@ -1,0 +1,13 @@
+[
+  {
+    "cwd": "/redacted/worktree",
+    "id": "abcdef12",
+    "kind": "background",
+    "name": "redacted-session",
+    "pid": 4242,
+    "sessionId": "abcdef12-3456-4789-8abc-def012345678",
+    "startedAt": 1796000000000,
+    "state": "done",
+    "status": "busy"
+  }
+]

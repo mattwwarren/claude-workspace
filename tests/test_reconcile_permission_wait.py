@@ -35,6 +35,7 @@ from cw.reconcile import _deps
 from cw.reconcile import permission_wait as pw
 from cw.reconcile.dirty_checks import normalize_roster
 from tests._shared.claude_home_files import write_job_state
+from tests._shared.roster_entries import waiting_agent
 from tests._shared.session_seeding import (
     _make_daemon_session,
     _make_ticket_task,
@@ -44,15 +45,7 @@ from tests._shared.session_seeding import (
 _FIXTURES = Path(__file__).parent / "fixtures"
 _SHORT = "abcdef12"
 _NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
-_WAITING_FIXTURE = _FIXTURES / "claude_agents_waiting_permission.json"
 _NEEDS_FIXTURE = _FIXTURES / "claude_job_state_blocked_needs.json"
-
-
-def _waiting_agent(**overrides: object) -> dict[str, object]:
-    """Load the reported-shape waiting entry and apply overrides."""
-    entry: dict[str, Any] = json.loads(_WAITING_FIXTURE.read_text(encoding="utf-8"))[0]
-    entry.update(overrides)
-    return entry
 
 
 @pytest.fixture
@@ -102,7 +95,7 @@ def _sweep_state(
     tasks: list[Any] | None = None,
     now: datetime = _NOW,
 ) -> list[str]:
-    roster = [_waiting_agent()] if agents is None else agents
+    roster = [waiting_agent()] if agents is None else agents
     _live, surface_to_full = normalize_roster(roster)
     return pw.sweep_permission_waiting_sessions(
         state,
@@ -257,7 +250,7 @@ class TestPermissionWaitPage:
     def test_no_page_when_not_a_permission_wait(
         self, jobs: Path, entry_overrides: dict[str, object]
     ) -> None:
-        assert _sweep(_fix_session(), agents=[_waiting_agent(**entry_overrides)]) == []
+        assert _sweep(_fix_session(), agents=[waiting_agent(**entry_overrides)]) == []
         assert _pages() == []
 
     @pytest.mark.parametrize(
@@ -306,8 +299,8 @@ class TestPermissionWaitWatchDelivery:
             ]
         )
         agents = [
-            _waiting_agent(),
-            _waiting_agent(
+            waiting_agent(),
+            waiting_agent(
                 id=other_short, sessionId="fedcba98-3456-4789-8abc-def012345678"
             ),
         ]
@@ -363,14 +356,14 @@ class TestPermissionWaitDedupe:
     ) -> None:
         session = _fix_session()
         _sweep(session)
-        _sweep(session, agents=[_waiting_agent(status="busy", waitingFor=None)])
+        _sweep(session, agents=[waiting_agent(status="busy", waitingFor=None)])
         assert session.permission_wait_paged_needs is None
         assert _sweep(session) == ["fix-sess"]
 
     def test_different_waiting_for_clears_latch(self, jobs: Path) -> None:
         session = _fix_session()
         _sweep(session)
-        _sweep(session, agents=[_waiting_agent(waitingFor="tool approval")])
+        _sweep(session, agents=[waiting_agent(waitingFor="tool approval")])
         assert session.permission_wait_paged_needs is None
 
     def test_absence_from_roster_keeps_latch(self, jobs: Path) -> None:
@@ -400,7 +393,7 @@ class TestPermissionWaitLatchPersistence:
         )
 
         _sweep_state(
-            load_state(), agents=[_waiting_agent(status="busy", waitingFor=None)]
+            load_state(), agents=[waiting_agent(status="busy", waitingFor=None)]
         )
 
         assert load_state().sessions[0].permission_wait_paged_needs is None
