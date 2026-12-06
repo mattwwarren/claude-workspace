@@ -9,8 +9,9 @@ straight-line from ``_reconcile_locked`` in a fixed order:
   snapshot ``reconcile()`` captured, #2550).
 - ``_run_post_guard_sweeps`` — after the outage guard: session-id backfill
   and supervisor check, the RUNNING-row advisories, the emitted-sentinel
-  router, liveness, the permission-wait page, the shipped release and
-  routed-result page, and the mid-turn usage-limit sweep.
+  router, the finished fix-session completion (#4034), liveness, the
+  permission-wait page, the shipped release and routed-result page, and the
+  mid-turn usage-limit sweep.
 - ``_run_terminal_backstops_and_sweeps`` — both terminal tails (with and
   without phantoms): the TicketTask backstops and the RFC 0008 capstone
   sweeps.
@@ -39,6 +40,7 @@ from cw.reconcile._shared import (
 from cw.reconcile.codex_reparks import run_codex_live_writer_reparks
 from cw.reconcile.concierge import run_concierge_recoveries
 from cw.reconcile.escalation import run_escalation_sweep
+from cw.reconcile.fix_session_finished import sweep_finished_fix_sessions
 from cw.reconcile.gate_recipes import run_gate_recipes
 from cw.reconcile.idle import _act_on_idle_candidates, _detect_idle_candidates
 from cw.reconcile.leaked_workers import sweep_leaked_daemon_workers
@@ -191,8 +193,9 @@ def _run_post_guard_sweeps(
     lockless snapshot, which can be seconds old. *roster_captured_at* is that
     snapshot's capture time (#2550); it goes to the mid-turn usage-limit sweep
     so an in-flight act does not read a session spawned or resumed after the
-    capture as stopped (its ref may postdate the roster). ``None`` (the
-    default) spares no session. *agents* is the unfiltered roster entries of
+    capture as stopped (its ref may postdate the roster), and to the finished
+    fix-session completion for the same reason. ``None`` (the default) spares
+    no session. *agents* is the unfiltered roster entries of
     that same tick snapshot; the permission-wait page reads them for the
     fields *native_live* / *surface_to_full* drop. A failed roster read that
     does not stop the tick leaves all three empty. Returns the tickets the
@@ -218,6 +221,24 @@ def _run_post_guard_sweeps(
         warned_blocks=warned_blocks,
     )
     _act_on_idle_candidates(state, idle_candidates, now=now, deferred=deferred)
+
+    # Finished fix-session completion (#4034): a FIX-purpose DAEMON session
+    # emits no sentinel, so the router above never routes it; when its own
+    # Stop hook returned early it would stay ACTIVE and strand its row. The
+    # harness's roster ``state == "done"`` is the evidence (ADR-0014
+    # Clarification (#4034)); not reap_policy-gated (ADR-0006 amendment). The
+    # stop is queued on `deferred`, which drains before run_fix_dispatch, so
+    # _act_on_fix_dispatch_completions unparks the row on this same tick.
+    sweep_finished_fix_sessions(
+        state,
+        agents=agents,
+        surface_to_full=surface_to_full,
+        tasks=tasks,
+        now=now,
+        config=config,
+        deferred=deferred,
+        roster_captured_at=roster_captured_at,
+    )
 
     # Signal-only liveness-bucket sweep (RFC 0008 W2): latches
     # Session.liveness_bucket transitions, emits session.liveness_changed, and

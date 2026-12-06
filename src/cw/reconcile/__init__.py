@@ -63,6 +63,10 @@ re-exports. Submodules:
 - ``_shared`` — constants, dataclasses/enums, and cross-cutting leaf helpers.
 - ``stalled`` — foreign-result completion sweep for headless sessions.
 - ``idle`` — emitted-sentinel router (#578).
+- ``fix_session_finished`` — completes a live FIX-purpose DAEMON session
+  whose harness roster entry reports ``state == "done"`` and whose row still
+  names it, after settle delays (#4034, ADR-0014 Clarification (#4034)); the
+  existing fix-dispatch completions phase then unparks the row.
 - ``liveness`` — transcript-staleness bucket sweep + operator distress
   signal (RFC 0008 W2; signal-only, no disposition).
 - ``liveness_page`` — leaf helpers for that signal's once-per-evidence-key
