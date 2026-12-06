@@ -123,6 +123,21 @@ def test_step_4c1b_gate_run_has_no_shell_timeout_wrapper() -> None:
     assert "Never background" in item4
 
 
+def test_step_4c1b_item4_requires_a_valid_stamp_for_the_tested_sha() -> None:
+    section = _step_4c1b()
+    start = section.index("Run `<command>` verbatim")
+    item4 = section[start : section.index("5. **Cut off at the ceiling.**")]
+    assert "Note `git rev-parse HEAD` before the gate" in item4
+    assert "`recorded: true`" in item4
+    assert "a `sha` equal to the noted `HEAD`" in item4
+    assert "a non-zero exit" in item4
+    assert "lacks `recorded`" in item4
+    assert "a different `sha`" in item4
+    assert "a changed `HEAD`" in item4
+    assert "Do not spawn" in item4
+    assert "when there is no JSON" in item4
+
+
 def test_step_4c2_names_the_subagent_ceiling() -> None:
     section = _norm(_step4c2_section())
     assert "Subagent ceiling" in section
