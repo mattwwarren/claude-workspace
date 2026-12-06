@@ -432,6 +432,11 @@ class TestTotalsAndRender:
         assert "gone in abc123" in first
         assert "plan-" in first
 
+    def test_render_ignores_the_yaml_key_order_of_docs(self) -> None:
+        snap = _classified_totals_snapshot()
+        shuffled = {**snap, "docs": dict(reversed(list(snap["docs"].items())))}
+        assert _mod.render_markdown(shuffled) == _mod.render_markdown(snap)
+
     def test_render_has_no_trailing_spaces_or_html_comments(self) -> None:
         snap = _classified_totals_snapshot()
         _rows(snap)[0]["snippet"] = "a | b `x` <!-- c --> "
@@ -483,7 +488,9 @@ class TestCli:
         assert _run("validate", "--snapshot", str(snap)) == 1
         assert "unclassified" in capsys.readouterr().out
         data = yaml.safe_load(snap.read_text(encoding="utf-8"))
-        snap.write_text(yaml.safe_dump(_classify(data)), encoding="utf-8")
+        snap.write_text(
+            yaml.safe_dump(_classify(data), sort_keys=False), encoding="utf-8"
+        )
         assert _run("validate", "--snapshot", str(snap)) == 0
         assert _run("validate", "--repo", str(repo), "--snapshot", str(snap)) == 0
         out = tmp_path / "out.md"
