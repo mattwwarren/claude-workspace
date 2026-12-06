@@ -2989,6 +2989,19 @@ class TestSessionsAutoPruneConfig:
         assert restored == config
 
 
+class TestEventArchiveRetentionConfig:
+    """#4026: OrchestratorConfig field for the event-archive retention sweep."""
+
+    def test_default_is_thirty_days(self) -> None:
+        assert OrchestratorConfig().event_archive_retention_days == 30
+
+    def test_zero_is_accepted_and_negative_rejected(self) -> None:
+        config = OrchestratorConfig.model_validate({"event_archive_retention_days": 0})
+        assert config.event_archive_retention_days == 0
+        with pytest.raises(ValidationError):
+            OrchestratorConfig.model_validate({"event_archive_retention_days": -1})
+
+
 class TestEventInboxAutoPruneDefaults:
     """#1980: OrchestratorConfig defaults for the event-inbox auto-prune trigger."""
 

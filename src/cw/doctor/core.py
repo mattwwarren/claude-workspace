@@ -46,6 +46,7 @@ from cw.doctor.config_checks import (
     _check_worker_tmp_pressure,
 )
 from cw.doctor.epic_base import _check_epic_base
+from cw.doctor.event_archives import _check_event_archives
 from cw.doctor.linkage import (
     _check_cross_repo_rows,
     _check_dispatch_repo_head,
@@ -481,7 +482,7 @@ def run_doctor(
     report.checks.extend(_check_loop_health())
     report.checks.extend(_check_loop_liveness())
     report.checks.append(_check_loop_code_identity())
-    report.checks.append(_check_inbox_size())
+    report.checks.extend([_check_inbox_size(), _check_event_archives()])
     report.checks.extend(
         [_check_sessions_size(), _check_lock_holds(), _check_sessions_auto_prune()]
     )

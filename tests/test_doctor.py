@@ -9436,6 +9436,30 @@ def test_sessions_auto_prune_in_json_report_ok_true(
     assert entry["ok"] is True
 
 
+def test_event_archives_check_registered_in_run_doctor(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4026: run_doctor() includes the event-archives check."""
+    _stub_claude_version_ok(monkeypatch)
+    report = run_doctor()
+    assert "event-archives" in {c.name for c in report.checks}
+
+
+def test_event_archives_in_json_report_ok_true(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4026: the advisory check reports ok=true in the --json report."""
+    _stub_claude_version_ok(monkeypatch)
+
+    result = CliRunner().invoke(main, ["doctor", "--json"])
+
+    payload = json.loads(result.output)
+    entry = next(c for c in payload["checks"] if c["name"] == "event-archives")
+    assert entry["ok"] is True
+    assert entry["warn"] is False
+    assert "retention 30d" in entry["detail"]
+
+
 def _lock_hold_marker(stage: str, at: datetime) -> str:
     """A raw capped-marker line as the lock-hold sidecar writer emits it."""
     return json.dumps(

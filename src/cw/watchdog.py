@@ -56,6 +56,7 @@ from cw.exceptions import CwError
 from cw.models import OrchestratorEventType
 from cw.notify import send_desktop_notification
 from cw.reconcile.escalation import ESCALATION_PARK_MINUTES, run_escalation_sweep
+from cw.tick_snapshot import with_snapshot_ticks
 
 if TYPE_CHECKING:
     from cw.models import OrchestratorConfig
@@ -121,11 +122,14 @@ def _check_dispatch_loop_liveness(
 
     No ``dispatch.tick`` events at all is "no evidence" (a machine that never
     ran the dispatch loop), not "dead" — returns None rather than alarming.
+    An idle loop's suppressed ticks count through their snapshot (#4026).
     """
-    events = read_events(event_types=[OrchestratorEventType.DISPATCH_TICK])
+    events = with_snapshot_ticks(
+        read_events(event_types=[OrchestratorEventType.DISPATCH_TICK])
+    )
     if not events:
         return None
-    newest = events[-1]
+    newest = max(events, key=lambda event: event.created_at)
     age_seconds = (now - newest.created_at).total_seconds()
     threshold_seconds = max(
         config.tick_interval_seconds * _DISPATCH_LIVENESS_TICK_MULTIPLIER,

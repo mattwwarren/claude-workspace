@@ -353,7 +353,19 @@ with `error_kind` the `blocker.reason` (an existing reason, for example
   "skip_reason": "availability_gate | ssh_key_gate | disk_pressure_gate | freshness_gate | usage_limited | host_capacity_gated | cap_full | lane_cap_blocked | attempt_cap_blocked | stale_pr_blocked | binding_blocked | worktree_occupied | ticket_closed | spawn_error | lane_circuit_paused | spawn_error_backoff | no_pending | none"
 }
 ```
-**Semantics:** Emitted once per client per tick. `claimed` is the number of
+**Semantics:** Emitted once per client per tick, except for idle repeats
+(#4026): a client-wide tick with `skip_reason: no_pending`, `claimed`,
+`pending`, `running` and `occupied` all 0, and no `last_error`, is not appended
+when its payload equals the client's previous tick. Any change in the payload
+is logged, and every non-idle tick is logged. Every client-wide tick, logged or
+not, also overwrites that client's `{seen_at, payload}` entry in the
+`dispatch_client_ticks.json` sidecar in the state dir. The tick-freshness
+readers (`cw dev-queue status`, `cw dev-queue show`, `cw orchestrate status`
+without `--since`, `latest_tick_summary_by_client` and the watchdog's
+dispatch-liveness check) add that snapshot as a synthetic tick when it is newer
+than the client's newest logged one, so an idle client is not reported stale.
+`cw event tail` and the inbox show only the logged ticks. Per-task ticks (with
+`ticket_id`) are always logged. `claimed` is the number of
 tasks newly spawned this tick. `pending` is the pre-claim count (read before
 the claim loop). `running` is the count of RUNNING tasks at tick start.
 `skip_reason` follows first-match precedence: `availability_gate` (fleet-wide
@@ -3881,9 +3893,9 @@ or aborts the pass — the shadow is observational.
 
 **Querying:** `cw event tail --type review.finding_claim_shadowed --json` reads
 only the **live** inbox. Auto-prune archives older events to
-`events/inbox.<YYYY-MM-DD>.jsonl` under `events_dir()` rather than deleting
-them, so read those files for older ones, or raise
-`event_inbox_retention_count`.
+`events/inbox.<YYYY-MM-DD>.jsonl` under `events_dir()`. Those archives are
+deleted once older than `event_archive_retention_days` (default 30, #4026), so
+read them while they last, or raise `event_inbox_retention_count`.
 
 Deliberately **not** added to `_DEFAULT_OPERATOR_EVENT_TYPES`, matching its
 three siblings above: it is an analysis record an operator goes looking for,
@@ -4884,6 +4896,11 @@ Behaviour notes:
   `events/inbox.<YYYY-MM-DD>.jsonl` (plain JSONL, no compression) before being
   dropped from `inbox.jsonl`. Repeated prunes on the same day append to the
   same archive file.
+- Archives are not kept forever: the dispatch loop deletes any
+  `inbox.<YYYY-MM-DD>.jsonl` dated more than `event_archive_retention_days`
+  (default 30; `0` keeps them) before today, at most once an hour (#4026).
+  `cw doctor`'s `event-archives` check reports their count, size, oldest date
+  and the last sweep.
 - `--delete` discards pruned events outright — nothing is written.
 - The read, rewrite, and archive-append happen under a single acquisition of
   the inbox lock, so a concurrent `record_event`/`read_events` call sees
