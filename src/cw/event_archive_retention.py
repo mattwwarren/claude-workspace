@@ -172,7 +172,12 @@ def sweep_event_archives(retention_days: int, now: datetime) -> SweepResult:
     if retention_days <= 0:
         return result
     now_utc = now.replace(tzinfo=UTC) if now.tzinfo is None else now
-    cutoff = (now_utc.astimezone(UTC) - timedelta(days=retention_days)).date()
+    try:
+        cutoff = (now_utc.astimezone(UTC) - timedelta(days=retention_days)).date()
+    except OverflowError:
+        # Why: an overflowing cutoff means "older than any representable date",
+        # so no archive can be older than it and there is nothing to delete.
+        return result
     for archive in _archives(events_dir()):
         if archive.day < cutoff:
             _remove(archive, result)

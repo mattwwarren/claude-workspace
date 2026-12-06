@@ -76,6 +76,22 @@ class TestSweepBoundary:
 
         assert result.removed_files == 0
 
+    @pytest.mark.parametrize(
+        "days",
+        [10**7, 10**10],
+        ids=["subtract-overflows", "timedelta-overflows"],
+    )
+    def test_overflowing_retention_deletes_nothing(
+        self, tmp_events_dir: Path, days: int
+    ) -> None:
+        old = _archive(tmp_events_dir, "2020-01-01")
+
+        result = sweep_event_archives(days, _NOW)
+
+        assert old.exists()
+        assert result.removed_files == 0
+        assert result.errors == 0
+
 
 class TestSweepNeverTouches:
     def test_non_archive_names_and_symlinks_survive(self, tmp_events_dir: Path) -> None:
@@ -246,6 +262,23 @@ class TestAutoSweep:
             freed_bytes=3,
             retention_days=30,
         )
+
+    def test_overflowing_retention_days_records_ok_and_does_not_raise(
+        self, tmp_events_dir: Path
+    ) -> None:
+        old = _archive(tmp_events_dir, "2020-01-01")
+
+        result = auto_sweep_event_archives(
+            OrchestratorConfig(event_archive_retention_days=10**7), now=_NOW
+        )
+
+        assert result == SweepResult()
+        assert old.exists()
+        status = read_sweep_status()
+        assert status is not None
+        assert status.status == "ok"
+        assert status.removed_files == 0
+        assert status.retention_days == 10**7
 
     def test_default_now_is_the_clock(self, tmp_events_dir: Path) -> None:
         with freeze_time(_NOW):
