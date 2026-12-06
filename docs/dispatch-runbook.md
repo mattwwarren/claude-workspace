@@ -6551,7 +6551,8 @@ clients:
   file survives but the inbox is replaced by an older copy (a restored backup or a rotated
   inbox) that lacks the cursor's event: `read_events` logs `cursor <id> not found in inbox;
   replaying from start` and re-reads every retained `pr.merged`, and `row_exists` no longer
-  protects a pruned row. Pruning alone does not do this: it keeps the newest contiguous suffix
+  protects a pruned row. When that replay delivers nothing, `read_events` now re-points the
+  lost named cursor to the inbox head (#4039), so the warning fires once, not on every tick. Pruning alone does not do this: it keeps the newest contiguous suffix
   of the inbox, so a pruned cursor event leaves only merges newer than the cursor, none already
   consumed. A deleted cursor file does not replay either: it is forward-only, because
   `init_cursor_at_end` re-seeds the cursor at the inbox end, so merges recorded between the

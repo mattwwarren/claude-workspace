@@ -23,6 +23,7 @@ from cw.events import (
     PruneResult,
     advance_cursor,
     init_cursor_at_end,
+    load_cursor,
     prune_events,
     read_events,
     tail_events_follow,
@@ -5174,3 +5175,111 @@ def test_dispatch_restart_stalled_event_round_trips_and_is_cli_recordable(
     assert restored.payload["child_pid"] == 42
     assert "dispatch.restart_stalled" in _VALID_EVENT_TYPES
     assert etype not in _DEFAULT_OPERATOR_EVENT_TYPES
+
+
+# ---------------------------------------------------------------------------
+# #4039: a lost named-consumer cursor is replaced after one replay
+# ---------------------------------------------------------------------------
+
+
+def test_lost_cursor_empty_filtered_read_replaces_cursor(
+    tmp_events_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Filtered-empty replay re-points the lost cursor; the warning fires once."""
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    last = events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 2})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor("lost_consumer", dead)
+
+    with caplog.at_level(logging.WARNING, logger="cw.events"):
+        first = read_events(
+            consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED]
+        )
+        second = read_events(
+            consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED]
+        )
+
+    assert first == []
+    assert second == []
+    assert load_cursor("lost_consumer") == last.id
+    misses = [r for r in caplog.records if "not found in inbox" in r.getMessage()]
+    assert len(misses) == 1
+    assert "consumer=lost_consumer" in misses[0].getMessage()
+
+
+def test_lost_cursor_non_empty_filtered_read_leaves_cursor(
+    tmp_events_dir: Path,
+) -> None:
+    """A non-empty replay keeps the dead cursor; the caller's advance replaces it."""
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    merged = events_record_event(OrchestratorEventType.PR_MERGED, {"n": 2})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor("lost_consumer", dead)
+
+    result = read_events(
+        consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED]
+    )
+
+    assert [e.id for e in result] == [merged.id]
+    assert load_cursor("lost_consumer") == dead
+
+
+def test_lost_cursor_limit_zero_does_not_repoint(tmp_events_dir: Path) -> None:
+    """limit=0 on a non-empty filtered result is not an empty replay."""
+    events_record_event(OrchestratorEventType.PR_MERGED, {"n": 1})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor("lost_consumer", dead)
+
+    result = read_events(consumer="lost_consumer", limit=0)
+
+    assert result == []
+    assert load_cursor("lost_consumer") == dead
+
+
+def test_lost_explicit_since_cursor_writes_no_consumer_cursor(
+    tmp_events_dir: Path,
+) -> None:
+    """An explicit since_cursor has no consumer, so no cursor file is written."""
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+
+    read_events(since_cursor=dead, event_types=[OrchestratorEventType.PR_MERGED])
+
+    assert not (tmp_events_dir / "cursors").exists()
+
+
+def test_found_cursor_empty_filtered_read_not_rewritten(tmp_events_dir: Path) -> None:
+    """A cursor found in the inbox is left alone even when nothing matches."""
+    head = events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    advance_cursor("live_consumer", head.id)
+
+    read_events(consumer="live_consumer", event_types=[OrchestratorEventType.PR_MERGED])
+
+    assert load_cursor("live_consumer") == head.id
+
+
+def test_lost_cursor_repoint_is_not_clobbered_by_concurrent_advance(
+    tmp_events_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compare-before-write: a cursor advanced between read and write is kept."""
+    import cw.events as events_mod
+
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advanced = "cafef00d-0000-1111-2222-333333333333"
+    advance_cursor("lost_consumer", dead)
+
+    real_load = events_mod.load_cursor
+    calls: list[str] = []
+
+    def load_then_advance(consumer: str) -> str | None:
+        calls.append(consumer)
+        if len(calls) == 1:
+            return real_load(consumer)
+        return advanced
+
+    monkeypatch.setattr(events_mod, "load_cursor", load_then_advance)
+    read_events(consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED])
+
+    monkeypatch.setattr(events_mod, "load_cursor", real_load)
+    assert real_load("lost_consumer") == dead  # guard held: nothing written

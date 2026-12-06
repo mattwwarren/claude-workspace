@@ -170,7 +170,8 @@ def _conflicting_branches_lock_free(
 def read_pending_completions() -> list[OrchestratorEvent]:
     """The unconsumed SESSION_COMPLETED events for the dispatch cursor.
 
-    Read-only: takes no dev-queue lock and moves no cursor (#2692).
+    Read-only: takes no dev-queue lock and moves no cursor (#2692), except that
+    ``read_events`` re-points a LOST dispatch cursor when nothing matched (#4039).
     """
     return read_events(
         consumer=_DISPATCH_CONSUMER,
