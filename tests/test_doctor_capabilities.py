@@ -17,7 +17,7 @@ import cw.doctor.capabilities as cap_mod
 from cw.doctor._shared import CheckResult, DoctorReport
 from cw.doctor.capabilities import _check_harness_capabilities
 from cw.doctor.core import _client_config_checks
-from cw.models import CODEX_BACKEND, LOCAL_BACKEND, OPENCODE_BACKEND, Stage
+from cw.models import CODEX_BACKEND, OPENCODE_BACKEND, Stage
 from cw.models.orchestrator_config.constants import CLAUDE_NATIVE_BACKEND
 from tests._doctor_helpers import lane_on, make_client, make_lane
 
@@ -49,7 +49,7 @@ def test_a_backend_declaring_every_routed_stage_is_ok(backend: str) -> None:
     assert _CAVEAT in result.detail
 
 
-@pytest.mark.parametrize("backend", [OPENCODE_BACKEND, LOCAL_BACKEND])
+@pytest.mark.parametrize("backend", [OPENCODE_BACKEND])
 def test_a_routed_stage_the_backend_does_not_declare_fails(backend: str) -> None:
     """R8 (#3744): ``first_unmet`` would park it ``stage_unsupported``."""
     result = _result_for(backend)
@@ -78,36 +78,25 @@ def test_empty_sandbox_renders_as_harness_managed() -> None:
 def test_mixed_lane_yields_one_result_per_backend_in_first_appearance_order() -> None:
     lane = make_lane(
         "default",
-        executors={Stage.REVIEW: CODEX_BACKEND, Stage.IMPL: LOCAL_BACKEND},
+        executors={Stage.REVIEW: CODEX_BACKEND, Stage.IMPL: OPENCODE_BACKEND},
         stages=[Stage.REVIEW, Stage.IMPL],
     )
     client = make_client(lane, name="client-a")
     results = _check_harness_capabilities({"client-a": client})
     assert [r.name for r in results] == [
         "harness-capabilities/client-a/default/codex",
-        "harness-capabilities/client-a/default/local",
+        "harness-capabilities/client-a/default/opencode",
     ]
 
 
 def test_mismatch_note_names_the_routed_stage_and_fails() -> None:
     lane = make_lane(
-        "default", executors={Stage.PLAN: LOCAL_BACKEND}, stages=[Stage.PLAN]
+        "default", executors={Stage.FINALIZE: OPENCODE_BACKEND}, stages=[Stage.FINALIZE]
     )
     client = make_client(lane, name="client-a")
     (result,) = _check_harness_capabilities({"client-a": client})
     assert "declared, not enforced" not in result.detail
     assert "parks such a spawn as stage_unsupported" in result.detail
-    assert "routes plan to local" in result.detail
-    assert result.ok is False
-    assert result.warn is False
-
-
-def test_opencode_finalize_carries_the_note_and_fails() -> None:
-    lane = make_lane(
-        "default", executors={Stage.FINALIZE: OPENCODE_BACKEND}, stages=[Stage.FINALIZE]
-    )
-    client = make_client(lane, name="client-a")
-    (result,) = _check_harness_capabilities({"client-a": client})
     assert "routes finalize to opencode" in result.detail
     assert result.ok is False
     assert result.warn is False

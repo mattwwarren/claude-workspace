@@ -39,7 +39,7 @@ _FAILURE_TAIL = (
     "`tracker_tool_unavailable` (for a write) or `plan_missing_context` (for a "
     "read), with blocker.details naming the tracker, the operation and the error."
 )
-_ALL_HARNESSES = [Harness.CLAUDE_NATIVE, Harness.CODEX, Harness.OPENCODE, Harness.LOCAL]
+_ALL_HARNESSES = [Harness.CLAUDE_NATIVE, Harness.CODEX, Harness.OPENCODE]
 
 
 def _golden(name: str, text: str) -> None:

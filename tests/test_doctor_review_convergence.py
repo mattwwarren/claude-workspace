@@ -9,11 +9,11 @@ from cw.executor._capabilities import CODEX_CAPABILITIES
 from cw.models import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
     Stage,
     TicketTask,
 )
+from cw.models.bindings import Harness
 from cw.models.client import ReviewConfig
 from cw.stage_preflight import PreflightReason
 from tests._doctor_helpers import make_client, make_lane
@@ -45,7 +45,7 @@ def test_empty_clients_returns_no_results() -> None:
 
 
 @pytest.mark.parametrize(
-    "backend", [CLAUDE_NATIVE_BACKEND, CODEX_BACKEND, OPENCODE_BACKEND, LOCAL_BACKEND]
+    "backend", [CLAUDE_NATIVE_BACKEND, CODEX_BACKEND, OPENCODE_BACKEND, "bogus"]
 )
 def test_blocking_client_emits_nothing(backend: str) -> None:
     client = make_client(make_lane("a"), make_lane("b"), backend=backend)
@@ -141,12 +141,20 @@ def test_only_an_opencode_lane_gets_the_egress_note(backend: str) -> None:
     assert _EGRESS not in result.detail
 
 
-def test_local_lane_fails_with_the_stage_reason() -> None:
-    """#3219: local declares IMPL only, so the pre-flight parks on the stage."""
-    client = make_client(backend=LOCAL_BACKEND, review=_clean())
+def test_a_lane_whose_declaration_omits_review_fails_with_the_stage_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#3219: a declaration without the REVIEW stage parks on the stage reason."""
+    caps = synthetic_capabilities(
+        harness=Harness.OPENCODE, stages=frozenset({Stage.IMPL})
+    )
+    monkeypatch.setattr(
+        "cw.doctor.review_convergence.declared_capabilities", lambda _backend: caps
+    )
+    client = make_client(backend=OPENCODE_BACKEND, review=_clean())
     (result,) = _check_review_convergence({"client-a": client})
     assert result.ok is False
-    assert "backend=local" in result.detail
+    assert "backend=opencode" in result.detail
     assert "which does not declare the REVIEW stage" in result.detail
     assert _BLOCKED in result.detail
     assert f"with reason {_STAGE_REASON}" in result.detail
@@ -190,7 +198,7 @@ def test_lane_level_claude_native_override_only_the_other_lane_fails() -> None:
     client = make_client(
         make_lane("native", backend=CLAUDE_NATIVE_BACKEND),
         make_lane("plain"),
-        backend=LOCAL_BACKEND,
+        backend="bogus",
         review=_clean(),
     )
     results = _check_review_convergence({"client-a": client})
@@ -216,7 +224,7 @@ def test_lane_without_a_review_stage_warns() -> None:
 def test_lanes_and_clients_listed_in_declared_order() -> None:
     clean = make_client(
         make_lane("a"),
-        make_lane("b", backend=LOCAL_BACKEND),
+        make_lane("b", backend="bogus"),
         make_lane("c", backend=CODEX_BACKEND),
         backend=CLAUDE_NATIVE_BACKEND,
         review=_clean(),
