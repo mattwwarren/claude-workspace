@@ -1513,7 +1513,7 @@ class TestSignalStop:
         (transcript_dir / f"{claude_session_id}.jsonl").write_text(
             json.dumps(record) + "\n"
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -1602,7 +1602,7 @@ class TestSignalStop:
         (project_dir / f"{claude_session_id}.jsonl").write_text(
             json.dumps(record) + "\n"
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -1684,7 +1684,7 @@ class TestSignalStop:
         (project_dir / f"{claude_session_id}.jsonl").write_text(
             json.dumps(record) + "\n"
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -1924,7 +1924,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_NO_OP
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2015,7 +2015,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_NO_OP
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2118,7 +2118,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_NO_OP
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2190,7 +2190,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_316_PREMISES_PENDING_V2
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2256,7 +2256,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_316_AMBIGUITIES_PENDING_V2
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2323,7 +2323,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_VALIDATION_FAILED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2403,7 +2403,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_VALIDATION_FAILED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2478,7 +2478,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_BLOCKED_RETRY
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2544,7 +2544,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_BLOCKED_NO_RETRY
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2620,7 +2620,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, stale_claude_id, _SENTINEL_251_BLOCKED_RETRY
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2762,7 +2762,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, s1_claude_id, _SENTINEL_251_BLOCKED_RETRY
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2900,7 +2900,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, sentinel_text
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -3143,7 +3143,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_918_STAGE_COMPLETE
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -3244,7 +3244,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_918_STAGE_COMPLETE
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -3343,7 +3343,7 @@ class TestSignalStop:
             claude_session_id,
             _SENTINEL_263_SCHEMA_VERSION_UNSUPPORTED,
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -3425,7 +3425,7 @@ class TestSignalStop:
             claude_session_id,
             _SENTINEL_263_SCHEMA_VERSION_UNSUPPORTED,
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -3566,7 +3566,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_918_MALFORMED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -3644,7 +3644,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_285_SHIPPED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         # Simulate EnterWorktree: nested worktree dir with cw-context.json
         # (Claude Code copies hook settings into nested worktrees, so the
@@ -3733,7 +3733,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_1149_LATER_STAGE_BLOCKED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -3874,7 +3874,7 @@ class TestSignalStop:
                 records,
                 filename=f"{self._PARK_CSID}.jsonl",
             )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -5116,7 +5116,7 @@ class TestSignalStop:
         )
         fake_home = tmp_path / f"fake-home-2458-{name}"
         fake_home.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -6191,7 +6191,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-170"
         worktree.mkdir(parents=True)
@@ -6224,7 +6224,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-731"
         worktree.mkdir(parents=True)
@@ -6274,7 +6274,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-200"
         worktree.mkdir(parents=True)
@@ -6292,7 +6292,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-201"
         worktree.mkdir(parents=True)
 
@@ -6318,7 +6318,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-202"
         worktree.mkdir(parents=True)
         encoded = str(worktree).replace("/", "-").replace(".", "-")
@@ -6355,7 +6355,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-203"
         worktree.mkdir(parents=True)
         self._write_ticket_context(worktree, "203")
@@ -6930,7 +6930,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-215"
         worktree.mkdir(parents=True)
@@ -6955,7 +6955,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-214"
         worktree.mkdir(parents=True)
@@ -6983,7 +6983,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-bad"
         worktree.mkdir(parents=True)
@@ -7012,7 +7012,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-warn-dedup"
         worktree.mkdir(parents=True)
@@ -7056,7 +7056,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-warn-dedup-multi"
         worktree.mkdir(parents=True)
@@ -7108,7 +7108,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-empty"
         worktree.mkdir(parents=True)
@@ -7127,7 +7127,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-missing"
         worktree.mkdir(parents=True)
 
@@ -7155,7 +7155,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-userblock"
         worktree.mkdir(parents=True)
         encoded = str(worktree).replace("/", "-").replace(".", "-")
@@ -7190,7 +7190,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-591a"
         worktree.mkdir(parents=True)
 
@@ -7268,7 +7268,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-591b"
         worktree.mkdir(parents=True)
 
@@ -8811,14 +8811,12 @@ class TestPeek:
         claude_session_id = session.claude_session_id
         assert claude_session_id is not None
         _write_stop_hook_transcript(fake_home, cwd, claude_session_id, text)
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
     @staticmethod
     def _patch_empty_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         """Point ``Path.home`` at an empty tmp home (no transcript present)."""
-        monkeypatch.setattr(
-            "cw.cli.sessions.Path.home", lambda: tmp_path / "empty-home"
-        )
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
 
     def test_peek_happy_path(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -8960,7 +8958,7 @@ class TestPeek:
         (transcript_dir / f"{session.claude_session_id}.jsonl").write_text(
             json.dumps(user_record) + "\n"
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         runner = CliRunner()
         result = runner.invoke(main, ["peek", session.name])
@@ -13546,7 +13544,7 @@ class TestDevQueueWaitSentinelAware:
         import json as _json
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535"
@@ -13603,7 +13601,7 @@ class TestDevQueueWaitSentinelAware:
         import json as _json
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-mp"
@@ -13658,7 +13656,7 @@ class TestDevQueueWaitSentinelAware:
         which proves the sentinel was not treated as terminal.
         """
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-sc"
@@ -13754,7 +13752,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.auto_dev_result import parse_stdout
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535b"
@@ -13810,7 +13808,7 @@ class TestDevQueueWaitSentinelAware:
         import json as _json
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535c"
@@ -13922,7 +13920,7 @@ class TestDevQueueWaitSentinelAware:
         import json as _json
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535i"
@@ -14030,7 +14028,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.cli.dev_queue._group import _WAIT_EXIT_ATTENTION
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535d"
@@ -14432,7 +14430,7 @@ class TestDevQueueWaitSentinelAware:
     ) -> None:
         """TERMINAL via sentinel without --json emits human-readable line."""
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535f"
@@ -14589,7 +14587,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.reconcile._shared._transcripts import _transcript_age_seconds
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "no-transcript"
@@ -14620,7 +14618,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.reconcile._shared._transcripts import _transcript_age_seconds
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "no-candidates"
@@ -14649,7 +14647,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.reconcile._shared._transcripts import _transcript_age_seconds
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "stale-mtime"
@@ -14754,7 +14752,7 @@ class TestDevQueueWaitSentinelAware:
         instead of trusting that leftover transcript sentinel.
         """
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-2397"
