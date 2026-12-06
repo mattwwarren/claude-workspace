@@ -333,13 +333,34 @@ class TestScope:
 
         assert _sweep(CwState(sessions=[_fix_session(tmp_path)]), tasks=tasks) == []
 
+    @pytest.mark.parametrize(
+        ("started_ago", "captured_at", "expected"),
+        [
+            (timedelta(seconds=5), _NOW, []),
+            (timedelta(hours=1), _NOW, ["fix-sess"]),
+            (timedelta(seconds=5), None, ["fix-sess"]),
+        ],
+    )
     def test_session_newer_than_roster_capture_is_spared(
-        self, tmp_path: Path, save_calls: list[CwState]
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        save_calls: list[CwState],
+        started_ago: timedelta,
+        captured_at: datetime | None,
+        expected: list[str],
     ) -> None:
-        _stamp(tmp_path)
-        session = _fix_session(tmp_path, started_at=_NOW - timedelta(seconds=5))
+        # The age is patched: a real transcript older than started_at would
+        # spare the session through the age lookup and hide this gate.
+        monkeypatch.setattr(
+            ffs, "_transcript_age_seconds", lambda _s, _n: float(_SETTLE)
+        )
+        session = _fix_session(tmp_path, started_at=_NOW - started_ago)
 
-        assert _sweep(CwState(sessions=[session]), roster_captured_at=_NOW) == []
+        assert (
+            _sweep(CwState(sessions=[session]), roster_captured_at=captured_at)
+            == expected
+        )
 
 
 class TestIdempotence:
