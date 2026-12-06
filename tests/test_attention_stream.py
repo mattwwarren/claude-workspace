@@ -31,7 +31,6 @@ from cw.events import prune_events, record_event
 from cw.events_follow import load_cursor_record, save_cursor_record
 from cw.models import (
     DEFAULT_LANE,
-    LaneConcurrencyOverride,
     OrchestratorEvent,
     OrchestratorEventType,
     QueueItemStatus,
@@ -51,7 +50,7 @@ from tests._ticket_view_helpers import (
     make_task,
     seed_queue,
     write_lane_client,
-    write_lane_override,
+    write_stuck_lane,
 )
 
 if TYPE_CHECKING:
@@ -394,24 +393,10 @@ class TestFollow:
         )
 
 
-def _stuck_lane() -> None:
-    write_lane_override(
-        ACME,
-        DEFAULT_LANE,
-        override=LaneConcurrencyOverride(
-            paused=True,
-            pause_source="circuit_breaker",
-            pause_trigger="spawn_errors",
-            consecutive_spawn_errors=3,
-            circuit_auto_resume_at=None,
-        ),
-    )
-
-
 class TestStuckScan:
     def test_emits_once_per_stuck_row(self) -> None:
         seed_queue([make_task(status=QueueItemStatus.PENDING, lane=DEFAULT_LANE)])
-        _stuck_lane()
+        write_stuck_lane()
 
         run = _run(_stream(stuck_after_minutes=1), sleeps=200)
 
@@ -426,7 +411,7 @@ class TestStuckScan:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seed_queue([make_task(status=QueueItemStatus.PENDING, lane=DEFAULT_LANE)])
-        _stuck_lane()
+        write_stuck_lane()
         calls: list[object] = []
         monkeypatch.setattr(
             "cw.attention_stream.scan_pending",
@@ -442,7 +427,7 @@ class TestStuckScan:
 
     def test_row_leaving_pending_is_forgotten(self) -> None:
         seed_queue([make_task(status=QueueItemStatus.PENDING, lane=DEFAULT_LANE)])
-        _stuck_lane()
+        write_stuck_lane()
 
         def act(n: int) -> None:
             if n == 1:
@@ -585,7 +570,7 @@ class TestExit:
 
 def test_stuck_line_timestamp_uses_now_fn() -> None:
     seed_queue([make_task(status=QueueItemStatus.PENDING, lane=DEFAULT_LANE)])
-    _stuck_lane()
+    write_stuck_lane()
     later = _NOW + timedelta(hours=1)
     clock = _FakeClock(
         on_sleep=lambda n: (
