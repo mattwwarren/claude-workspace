@@ -11,21 +11,14 @@ import pytest
 from cw.config import save_state
 from cw.dispatch.routing.cost import _accumulate_task_cost
 from cw.models import CwState, QueueItemStatus, TicketTask
-from cw.models.usage import SessionUsage, TokenTotals, UsageState
-from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
+from cw.models.usage import SessionUsage, UsageState
+from tests._shared.session_seeding import (
+    _make_daemon_session,
+    _make_ticket_task,
+    _usage,
+)
 
 _SID = "sid-cost"
-
-
-def _usage(input_tokens: int, output_tokens: int) -> SessionUsage:
-    return SessionUsage(
-        state=UsageState.RECORDED,
-        by_model={
-            "m": TokenTotals(
-                input_tokens=input_tokens, output_tokens=output_tokens, turns=1
-            )
-        },
-    )
 
 
 def _task(**overrides: object) -> TicketTask:
