@@ -13579,7 +13579,7 @@ _PRECHECK_REFUSALS: list[
         "RequeueStageError",
     ),
     (
-        QueueItemStatus.PENDING,
+        QueueItemStatus.COMPLETED,
         Stage.REVIEW,
         {"stage_override": "impl", "allow_regress": True},
         "RequeueStageError",

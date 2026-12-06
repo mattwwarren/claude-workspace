@@ -9,7 +9,6 @@ from cw.dev_queue._requeue_messages import (
     _REQUEUE_FROM_CANCELLED_STATUSES,
     _REQUEUE_FROM_COMPLETED_STATUSES,
     _REQUEUE_FROM_FAILED_STATUSES,
-    _pending_restage_hint,
     _requeue_state_error_message,
 )
 from cw.dev_queue.crud import _APPROVABLE_STATUSES, _validate_stage_in_pipeline
@@ -20,7 +19,12 @@ from cw.dev_queue.lifecycle import (
     _stage_regress,
 )
 from cw.dev_queue.next_commands import dev_queue_command
-from cw.dev_queue.refusal import bound_session, refusal_hint, refusal_suffix_for_stages
+from cw.dev_queue.refusal import (
+    bound_session,
+    refusal_hint,
+    refusal_suffix_for_stages,
+    removal_loss_sentence,
+)
 from cw.dev_queue.requeue.plan_guard import (
     _impl_bypass_plan_available,
     _impl_bypass_worktree_path,
@@ -31,6 +35,27 @@ from cw.worktree import resolve_task_worktree
 
 if TYPE_CHECKING:
     from cw.models import ClientConfig, TicketTask
+
+
+# A PENDING row is also regressable: its stage changes in place, with no
+# remove/re-add (#4051). A local superset, because _APPROVABLE_STATUSES is
+# shared by _find_ticket's tie-break, approve_ticket and approval.py.
+_REGRESSABLE_STATUSES: frozenset[QueueItemStatus] = _APPROVABLE_STATUSES | {
+    QueueItemStatus.PENDING
+}
+
+
+def is_pending_restage(task: TicketTask, stage_override: str | None) -> bool:
+    """True iff the request moves a PENDING row to another stage in place (#4051).
+
+    The complement of :func:`is_pending_requeue_noop` for a PENDING row that
+    names a different ``--stage``; the live-session guard has already run.
+    """
+    return (
+        task.status == QueueItemStatus.PENDING
+        and stage_override is not None
+        and stage_override != task.stage.value
+    )
 
 
 def is_pending_requeue_noop(
@@ -63,6 +88,7 @@ def _validate_requeue_stages(
             f"{exc} No --stage requeue can act on a row whose stage is not in its"
             " lane pipeline; fix the lane's pipeline.stages, or run"
             f" `{dev_queue_command('remove', task)}` and re-add the ticket."
+            f" {removal_loss_sentence(task)}"
         )
         raise RequeueStageError(msg) from exc
     try:
@@ -92,8 +118,8 @@ def _classify_requeue_move(
     Validates both stages against the resolved pipeline and refuses the two
     backward moves that are never allowed: a regress without
     ``allow_regress`` (unless *infer_regress*, the CLI's #2692 opt-in, treats
-    any backward target as a regress), and a regress of a row that is not
-    parked. Shared by :func:`_apply_requeue_stage` and
+    any backward target as a regress), and a regress of a row that is neither
+    parked nor PENDING (#4051). Shared by :func:`_apply_requeue_stage` and
     :func:`precheck_requeue` so the prediction and the real call cannot drift
     (#2517). "forward" includes the same-stage move. Refusals name the row's
     legal next command (#2692).
@@ -102,8 +128,7 @@ def _classify_requeue_move(
     if stages.index(target_stage) >= stages.index(task.stage):
         return "forward"
     # Both stages are proven in the pipeline: the position needs no config read.
-    suffix = refusal_suffix_for_stages(task, bound_session(task), stages)
-    hint = f"{suffix}{_pending_restage_hint(task, target_stage.value)}"
+    hint = refusal_suffix_for_stages(task, bound_session(task), stages)
     if not (allow_regress or infer_regress):
         msg = (
             f"Cannot requeue ticket '{task.ticket_id}'"
@@ -113,11 +138,11 @@ def _classify_requeue_move(
             f" Use --regress to move backward.{hint}"
         )
         raise RequeueStageError(msg)
-    if task.status not in _APPROVABLE_STATUSES:
+    if task.status not in _REGRESSABLE_STATUSES:
         msg = (
             f"Cannot regress ticket '{task.ticket_id}'"
             f" to stage '{target_stage.value}': status is"
-            f" {task.status.value!r}, expected BLOCKED_ON_USER or"
+            f" {task.status.value!r}, expected PENDING, BLOCKED_ON_USER or"
             f" AWAITING_OPERATOR_SIGNOFF.{hint}"
         )
         raise RequeueStageError(msg)
@@ -136,21 +161,21 @@ def _forward_gate_applied(
     """The forward/same-stage status gate; returns the three applied flags.
 
     The row must be at a BLOCKED_ON_USER or AWAITING_OPERATOR_SIGNOFF gate,
-    OR (opt-in) CANCELLED/FAILED/COMPLETED; otherwise raises
-    :class:`RequeueStateError`, naming the row's legal next command and, for a
-    PENDING row asked for another *stage_override*, the remove/add route
-    (#2692). Returns ``(from_cancelled_applied, from_failed_applied,
+    be a PENDING row moving to another *stage_override* in place (#4051), OR
+    (opt-in) CANCELLED/FAILED/COMPLETED; otherwise raises
+    :class:`RequeueStateError`, naming the row's legal next command (#2692).
+    Returns ``(from_cancelled_applied, from_failed_applied,
     from_completed_applied)``. Shared with :func:`precheck_requeue` (#2517).
     """
-    approvable = task.status in _APPROVABLE_STATUSES
+    approvable = task.status in _APPROVABLE_STATUSES or is_pending_restage(
+        task, stage_override
+    )
     cancelled_ok = from_cancelled and task.status in _REQUEUE_FROM_CANCELLED_STATUSES
     failed_ok = from_failed and task.status in _REQUEUE_FROM_FAILED_STATUSES
     completed_ok = from_completed and task.status in _REQUEUE_FROM_COMPLETED_STATUSES
     if not (approvable or cancelled_ok or failed_ok or completed_ok):
-        msg = (
-            f"{_requeue_state_error_message(ticket_id, task.status)}"
-            f"{refusal_hint(task)}{_pending_restage_hint(task, stage_override)}"
-        )
+        state_error = _requeue_state_error_message(ticket_id, task.status)
+        msg = f"{state_error}{refusal_hint(task)}"
         raise RequeueStateError(msg)
     return cancelled_ok, failed_ok, completed_ok
 
