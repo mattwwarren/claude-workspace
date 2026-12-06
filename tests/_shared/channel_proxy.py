@@ -16,14 +16,16 @@ so the module imports without the ``[mcp]`` extra.
 - ``record_sleeps``: records ``anyio.sleep`` delays without real waiting.
 - ``LocalSseServer``: a real HTTP/SSE server on 127.0.0.1 that can be stopped
   and restarted on the same port, framed the way mcp's server frames events, and
-  replaying its log only to a request that sends ``client_id``.
+  sending a new connection only what is published after it connects (live only,
+  #3972).
+- ``find_mount_app``, ``drive_sse_route``: drive one channel server's real SSE
+  route (the ASGI app of its ``/sse`` ``Mount``) and return the body it sent.
 """
 
 from __future__ import annotations
 
 import json
 import threading
-import urllib.parse
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -32,6 +34,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast, override
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from types import ModuleType
+
     import pytest
 
     from cw._events_channel_base import ChannelProxyConfig
@@ -346,9 +351,8 @@ class _Handler(BaseHTTPRequestHandler):
 class LocalSseServer:
     """A stoppable SSE server whose log survives restarts, like the event bus.
 
-    As the real servers do: a connection that sends ``client_id`` is sent the
-    whole log (the server never advances a cursor, #3993) and one without it is
-    sent no backlog; both then get what is published while they stay open.
+    As the real servers do (#3972): a connection is sent no backlog, whatever
+    its URL carries, and gets only what is published while it stays open.
     """
 
     def __init__(self) -> None:
@@ -365,12 +369,16 @@ class LocalSseServer:
         return f"http://127.0.0.1:{self.port}"
 
     def note_connection(self, path: str) -> int:
-        """Count one connection; return the log index it is sent from."""
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        """Count one connection; return the log index it is sent from.
+
+        Always the end of the log: the URL, query included, never selects a
+        backlog. ``path`` is kept so the handler call site stays unchanged.
+        """
+        del path
         with self._cond:
             self.connections += 1
             self._cond.notify_all()
-            return 0 if "client_id" in query else len(self._log)
+            return len(self._log)
 
     def start(self) -> None:
         server = _Server(("127.0.0.1", self.port), self)
@@ -423,3 +431,86 @@ class LocalSseServer:
         with self._cond:
             self._log.append(frame)
             self._cond.notify_all()
+
+
+def find_mount_app(routes: Sequence[Any], path: str) -> Callable[..., Awaitable[None]]:
+    """Return the ASGI app of the ``Mount`` at *path*, narrowed by ``isinstance``."""
+    from starlette.routing import Mount
+
+    for route in routes:
+        if isinstance(route, Mount) and route.path == path:
+            return cast("Callable[..., Awaitable[None]]", route.app)
+    msg = f"no Mount at {path!r} in {[getattr(r, 'path', r) for r in routes]}"
+    raise AssertionError(msg)
+
+
+def drive_sse_route(
+    route_app: Callable[..., Awaitable[None]],
+    *,
+    query_string: bytes,
+    broadcast_after_subscribe: Callable[[], bytes],
+    patch_subscribe: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str = "/sse/",
+) -> bytes:
+    """Connect to a real SSE route, broadcast once subscribed, return the body.
+
+    ``route_app`` is the ASGI app of the server's ``/sse`` ``Mount`` (the real
+    ``_sse_asgi``, through ``connect_sse``). ``patch_subscribe`` is the server
+    module: its ``subscribe`` and its ``_bus.subscribe`` are both wrapped in a
+    spy that fires once the route has subscribed, so a route that went back to
+    replaying (which calls the bus's own subscribe) still reaches the caller's
+    history assertion instead of timing out. ``broadcast_after_subscribe``
+    broadcasts one event and returns a marker the body must contain; the helper
+    waits for it, then cancels the route.
+    """
+    import queue
+
+    import anyio
+
+    body: list[bytes] = []
+    subscribed = anyio.Event()
+    delivered = anyio.Event()
+    marker: list[bytes] = []
+
+    real_subscribe = patch_subscribe._bus.subscribe
+
+    def _subscribe() -> queue.SimpleQueue[dict[str, Any]]:
+        q = real_subscribe()
+        subscribed.set()
+        return q
+
+    monkeypatch.setattr(patch_subscribe, "subscribe", _subscribe)
+    monkeypatch.setattr(patch_subscribe._bus, "subscribe", _subscribe)
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": path,
+        "root_path": "",
+        "query_string": query_string,
+        "headers": [],
+    }
+
+    async def _receive() -> dict[str, Any]:
+        await anyio.sleep_forever()
+        raise AssertionError  # unreachable
+
+    async def _send(message: dict[str, Any]) -> None:
+        chunk = message.get("body")
+        if isinstance(chunk, bytes):
+            body.append(chunk)
+            if marker and marker[0] in chunk:
+                delivered.set()
+
+    async def _run() -> None:
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(route_app, scope, _receive, _send)
+                await subscribed.wait()
+                marker.append(broadcast_after_subscribe())
+                await delivered.wait()
+                tg.cancel_scope.cancel()
+
+    anyio.run(_run)
+    return b"".join(body)

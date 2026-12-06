@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import socket
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -743,38 +742,33 @@ class TestRunProxyEnvVars:
         assert parsed.netloc == "example.com:9999"
         assert parsed.path == config.sse_path
 
-    def test_custom_client_id_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        config = _make_test_config()
-        monkeypatch.delenv(config.base_url_env, raising=False)
-        monkeypatch.setenv(config.client_id_env, "my-custom-id")
-        url = self._invoke_proxy_capture_url(monkeypatch, config)
-        parsed = urllib.parse.urlparse(url)
-        params = urllib.parse.parse_qs(parsed.query)
-        assert params.get("client_id") == ["my-custom-id"]
-
-    def test_client_id_param_overrides_env(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("arg_client_id", "env_client_id"),
+        [
+            pytest.param("explicit-id", "env-id", id="argument-beats-env"),
+            pytest.param(None, "my-custom-id", id="env-var"),
+            pytest.param("acme", None, id="argument"),
+            pytest.param(None, None, id="nothing"),
+        ],
+    )
+    def test_sse_url_is_base_plus_path_whatever_the_client_id(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        arg_client_id: str | None,
+        env_client_id: str | None,
     ) -> None:
+        """The proxy never puts a client id (or hostname) on the SSE URL (#3972)."""
         config = _make_test_config()
         monkeypatch.delenv(config.base_url_env, raising=False)
-        monkeypatch.setenv(config.client_id_env, "env-id")
+        if env_client_id is None:
+            monkeypatch.delenv(config.client_id_env, raising=False)
+        else:
+            monkeypatch.setenv(config.client_id_env, env_client_id)
         url = self._invoke_proxy_capture_url(
-            monkeypatch, config, client_id="explicit-id"
+            monkeypatch, config, client_id=arg_client_id
         )
-        parsed = urllib.parse.urlparse(url)
-        params = urllib.parse.parse_qs(parsed.query)
-        assert params.get("client_id") == ["explicit-id"]
-
-    def test_default_client_id_is_hostname(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        config = _make_test_config()
-        monkeypatch.delenv(config.base_url_env, raising=False)
-        monkeypatch.delenv(config.client_id_env, raising=False)
-        url = self._invoke_proxy_capture_url(monkeypatch, config)
-        parsed = urllib.parse.urlparse(url)
-        params = urllib.parse.parse_qs(parsed.query)
-        assert params.get("client_id") == [socket.gethostname()]
+        assert url == config.default_base_url + config.sse_path
+        assert urllib.parse.urlparse(url).query == ""
 
     def test_resolve_repo_called_once_with_client_id(
         self, monkeypatch: pytest.MonkeyPatch
@@ -833,7 +827,6 @@ class TestDurableOffsetOnTheWire:
 
         return EventBus(
             events_file="wire-test-events.jsonl",
-            cursors_file="wire-test-cursors.json",
             log_label="wire-test",
         )
 
@@ -864,6 +857,17 @@ class TestDurableOffsetOnTheWire:
         assert _WIRE_BLOCK_OPEN in doc, "wire example block missing from contract doc"
         block = doc.split(_WIRE_BLOCK_OPEN, 1)[1].split("```", 1)[0]
         assert json.loads(block) == observed
+
+
+class TestWireContractIsLiveOnly:
+    """The doc states the live-only contract and no longer describes replay (#3972)."""
+
+    def test_doc_says_live_only(self) -> None:
+        assert "live only" in WIRE_CONTRACT_DOC.read_text().lower()
+
+    @pytest.mark.parametrize("stale", ["/ack", "subscribe_with_cursor"])
+    def test_doc_does_not_mention_removed_surface(self, stale: str) -> None:
+        assert stale not in WIRE_CONTRACT_DOC.read_text()
 
 
 # ---------------------------------------------------------------------------

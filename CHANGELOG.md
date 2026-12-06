@@ -6,9 +6,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **`review-sweep.md`'s six reviewer roles are settled as ad-hoc, prompt-defined roles, not registered agents (#2253).** `silent-failure-hunter`, `pr-test-analyzer` and `type-design-analyzer` were written in the kebab-case style of registered agents but never had a definition in this repo, which made a reader take them for agent types. They are renamed `Silent Failure Hunter`, `PR Test Analyzer` and `Type Design Analyzer`, matching the other three, and the role note says where the names come from (the `pr-review-toolkit` plugin) and why the repo keeps its own `Test Reviewer`. No agent file is added and every role still spawns as `general-purpose` with an unchanged prompt, so review behavior does not change; only the `[Agent Name]` prefix on posted comments for those three roles reads in Title Case.
 ### Fixed
 
 - **review-monitor `check` no longer erases a concurrent `drop`, and a corrupt state file is never overwritten (#3983).** Every state read-modify-write now runs under a per-repo lock (`<owner>--<repo>.json.lock`, never deleted). `check` does its `gh` and `git` work unlocked, then commits once under the lock: a PR dropped or completed meanwhile is left alone and `check` returns an `error` saying it is no longer monitored (the skill skips that PR for the cycle), and cooldown fields written meanwhile by `record-nudge`, `mark-notified`, `mark-escalated`, `record-channel-bump` and `record-auto-fix` are kept. A corrupt, non-UTF-8 or non-object state file now makes every writing command exit 1 with `Error: ... Corrupt monitor state file <path>` and leaves the file as found; `status`, `nudge-ok`, `pending-channel-bumps` and `status --all` print a `Warning:` line on stderr and show an empty state, and `status --json` exits 1. A lock held for over 10 s fails the command with `Error:` and exit 1.
+- **The PR and queue channels are live only (#3972, #3993).** A new subscriber to
+  `cw-pr-events` or `cw-queue-events` is no longer sent the whole log. Its first
+  connect used to replay from cursor 0, and cursors never advanced. All three
+  channels now deliver only what is broadcast after the connection opens. Restart
+  `cw pr-channel serve`, `cw queue-channel serve` and the sessions that use them.
+
+### Removed
+
+- **The ack and cursor surface (#3973).** `POST /ack` (PR and queue channels),
+  `POST /operator/ack` (operator channel) and the `channel-cursors.json`,
+  `queue-channel-cursors.json` and `operator-channel-cursors.json` files are gone.
+  The cursor files are ignored and can be deleted. No consumer inside cw used them.
 - **A codex FINALIZE UI-evidence hold no longer advises auto-merge on a repo that disables it (#3997).** An unarmed held PR now runs `check-automerge-allowed`: an allowed PR keeps `attach_ui_evidence_and_enable_automerge`, a disallowed one gets `attach_ui_evidence` only, and a check error blocks `automerge_not_armed` as `_arm_pr` does. The hold still never arms.
 - **A named consumer whose cursor fell out of the inbox replays once, not on every tick (#4039).** When a persisted cursor is not in the inbox and the filtered replay delivers nothing, `read_events` re-points the cursor to the inbox head (compare-before-write, so a concurrent advance is kept). The `cursor ... not found in inbox; replaying from start` warning now names the consumer and fires once per lost cursor, instead of every dispatch tick. A replay that does deliver events still leaves the cursor for the caller's normal advance.
 

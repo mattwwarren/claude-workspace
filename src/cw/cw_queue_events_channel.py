@@ -9,7 +9,7 @@ from cw import _events_channel_base
 
 _DEFAULT_BASE_URL = "http://127.0.0.1:8789"
 # Intentionally not imported from cw_queue_events_server to avoid triggering
-# module-level I/O (_cursors.update/_event_offset init) at import time.
+# module-level I/O (_event_offset init) at import time.
 _NOTIFICATION_TYPE = "cw-queue-event"
 
 _CHANNEL_INSTRUCTIONS = """\
