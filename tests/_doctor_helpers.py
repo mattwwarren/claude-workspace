@@ -15,8 +15,6 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from cw.models.worker_profile import WorkerProfile
-
 from cw.config import orchestrator_config_file
 from cw.models import (
     CODEX_BACKEND,
@@ -28,6 +26,7 @@ from cw.models import (
 )
 from cw.models.bindings import Bindings
 from cw.models.client import ReviewConfig, TrackerMcpGateConfig
+from cw.models.worker_profile import WorkerProfile
 from cw.native_daemon import FakeNativeDaemonClient
 
 if TYPE_CHECKING:

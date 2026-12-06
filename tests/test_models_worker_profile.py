@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING
 import pytest
 import yaml
 from click.testing import CliRunner
-from cw.models.worker_profile import WorkerProfile
 from pydantic import ValidationError
 
 import cw.backend_mcp_config
@@ -22,6 +21,7 @@ from cw.cli import main
 from cw.config import load_clients
 from cw.exceptions import ConfigValidationError
 from cw.models import ClientConfig, LaneConfig
+from cw.models.worker_profile import WorkerProfile
 from tests.test_models_bindings import _client
 
 if TYPE_CHECKING:

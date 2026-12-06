@@ -13,12 +13,6 @@ import inspect
 from pathlib import Path
 
 import pytest
-from cw.models.worker_profile import WorkerProfile
-from cw.worker_profile import (
-    ResolvedWorkerProfile,
-    SkillSource,
-    resolve_worker_profile,
-)
 from pydantic import ValidationError
 
 from cw import opencode_runner
@@ -29,7 +23,13 @@ from cw.codex_runner import build_codex_run_argv
 from cw.models import LaneConfig
 from cw.models.bindings import Bindings, Role
 from cw.models.enums import SandboxMode
+from cw.models.worker_profile import WorkerProfile
 from cw.tracker_io._argv import build_tracker_io_argv
+from cw.worker_profile import (
+    ResolvedWorkerProfile,
+    SkillSource,
+    resolve_worker_profile,
+)
 from tests._doctor_helpers import make_client
 from tests._package_split_helpers import SRC_ROOT, _run_cold
 from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
