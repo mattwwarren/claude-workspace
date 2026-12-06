@@ -148,7 +148,11 @@ also need the `cw orchestrate watch` Monitor.
   never pushed. Channel-only types (PR, outbox, `task.transition`, ...) are
   never latched. A page with no `client` (such as the gh-availability outage
   page) is never repeat-suppressed, because the watch cannot show it either
-  and no event clears its key. The latch runs before the digest step, so a
+  and no event clears its key. Nor is a page that names neither a ticket nor
+  a lane (such as `host_tmp_exhausted` or `freshness_gate_blocked`), because
+  no clear event can resolve its key; the one exception is the
+  `dispatch_loop_stale` page, which a client-wide `dispatch.tick` clears and
+  which therefore still latches. The latch runs before the digest step, so a
   held `session.needs_attention` is still digest-buffered and its repeat is
   dropped.
 - **Latch persistence.** One latch, saved in the bridge cursor record's

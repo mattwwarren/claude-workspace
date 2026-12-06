@@ -303,6 +303,38 @@ def _is_client_less(event: OrchestratorEvent) -> bool:
     return not (isinstance(client, str) and client.strip())
 
 
+def _names(payload: dict[str, Any], key: str) -> bool:
+    """True iff *payload*[*key*] is a non-empty string.
+
+    Same blank test as the watch's ``_text``, so "names a ticket or lane"
+    agrees with the slot ``Latch`` keys the page under.
+    """
+    value = payload.get(key)
+    return isinstance(value, str) and bool(value)
+
+
+def _never_clears(event: OrchestratorEvent) -> bool:
+    """True iff no clear event can ever resolve *event*'s latch key (#3976).
+
+    Two shapes: a page that names no client, and a page that names neither a
+    ticket nor a lane (the watch keys it under the ``*`` slot). ``Latch.clear``
+    drops keys only by ticket, by lane, and the one client-wide
+    ``session.needs_attention`` ``dispatch_loop_stale`` key (cleared by a
+    ``dispatch.tick``), so that page alone keeps latching.
+    """
+    from cw.attention_watch import DISPATCH_LOOP_STALE_STATUS
+
+    if _is_client_less(event):
+        return True
+    payload = event.payload
+    if _names(payload, "ticket_id") or _names(payload, "lane"):
+        return False
+    return not (
+        event.type == OrchestratorEventType.SESSION_NEEDS_ATTENTION
+        and payload.get("paused_status") == DISPATCH_LOOP_STALE_STATUS
+    )
+
+
 def _passes_latch(
     event: OrchestratorEvent, forward: OperatorChannelForward, latch: Latch
 ) -> bool:
@@ -311,14 +343,15 @@ def _passes_latch(
     Every read event runs ``latch.clear`` first (a clear type, or a
     non-surfaced liveness bucket, resolves keys). ``_admits`` stays the
     forward gate (R2). Only a watched type that is not itself a clear is
-    repeat-suppressed by ``latch.admit``, as the watch does -- and only when
-    it names a client.
+    repeat-suppressed by ``latch.admit``, as the watch does -- and only when a
+    clear event could resolve its key (``_never_clears``).
 
-    Why: a client-less page (the gh-availability outage page is one per
-    episode, ``client=""``) is invisible to the watch, so the watch's latch
-    never applied to it, and no clear event resolves its key. Latching it
-    would hide every episode after the first, which R2 forbids: the channel
-    forwarded each one before #3976.
+    Why: R2 says nothing the channel forwarded before #3976 may be lost. A
+    page no clear event can resolve (the client-less gh-availability outage
+    page, or a client-bearing page with neither ticket nor lane such as
+    ``host_tmp_exhausted``, ``freshness_gate_blocked`` or an unprefixed
+    session's liveness page) would be latched once and then hide every later
+    episode, so the latch never applies to it.
     """
     cleared = latch.clear(event)
     if not _admits(event, forward):
@@ -326,7 +359,7 @@ def _passes_latch(
     return (
         event.type not in WATCHED_TYPES
         or cleared
-        or _is_client_less(event)
+        or _never_clears(event)
         or latch.admit(event)
     )
 

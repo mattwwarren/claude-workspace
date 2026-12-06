@@ -321,14 +321,16 @@ def test_client_less_page_is_never_repeat_suppressed() -> None:
     assert len(second) == 1
 
 
-def test_client_scoped_page_with_the_outage_shape_is_still_suppressed() -> None:
+def test_client_scoped_ticket_page_with_the_outage_shape_is_still_suppressed() -> None:
+    """The client name alone does not exempt a page: a ticket-keyed one is
+    resolvable (a transition clears it), so it still latches."""
     q = subscribe()
     try:
-        _outage_page(client=ACME)
+        _outage_page(client=ACME, ticket_id="T-1")
         _poll()
         first = _pages(_pushes(q))
         record_event(OrchestratorEventType.DISPATCH_TICK, {"claimed": 0})
-        _outage_page(client=ACME)
+        _outage_page(client=ACME, ticket_id="T-1")
         _poll()
         second = _pages(_pushes(q))
     finally:
@@ -336,6 +338,49 @@ def test_client_scoped_page_with_the_outage_shape_is_still_suppressed() -> None:
 
     assert len(first) == 1
     assert second == []
+
+
+@pytest.mark.parametrize(
+    "status", ["host_tmp_exhausted", "freshness_gate_blocked", "gh_availability_outage"]
+)
+def test_client_bearing_page_without_ticket_or_lane_is_never_repeat_suppressed(
+    status: str,
+) -> None:
+    """R2: no clear event resolves the ``*``-slot key of a page that names a
+    client but neither ticket nor lane, so latching it hides every later episode."""
+    q = subscribe()
+    try:
+        _page(None, paused_status=status)
+        _poll()
+        first = _pages(_pushes(q))
+        record_event(OrchestratorEventType.DISPATCH_TICK, {"client": ACME})
+        _page(None, paused_status=status)
+        _poll()
+        second = _pages(_pushes(q))
+    finally:
+        unsubscribe(q)
+
+    assert len(first) == 1
+    assert len(second) == 1
+
+
+def test_ticketless_liveness_page_is_forwarded_each_episode() -> None:
+    liveness = OrchestratorEventType.SESSION_LIVENESS_CHANGED
+    for bucket in ("stale_30m", "live", "stale_30m"):
+        record_event(
+            liveness, {"client": ACME, "ticket_id": None, "new_bucket": bucket}
+        )
+
+    pushes = _collect()
+
+    assert [p["new_bucket"] for p in pushes] == ["stale_30m", "stale_30m"]
+
+
+def test_lane_keyed_page_is_still_suppressed() -> None:
+    _page(None, lane="fast")
+    _page(None, lane="fast")
+
+    assert len(_pages(_collect())) == 1
 
 
 def test_non_surfaced_liveness_bucket_clears_liveness_key() -> None:
