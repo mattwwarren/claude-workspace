@@ -16,6 +16,7 @@ from typing import Final, Literal, NamedTuple, get_args
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cw.exceptions import CwError
+from cw.models.engine_round import EngineRoundRecord
 from cw.review_adjudication import AdjudicationOutcome
 from cw.review_convergence._identity import FindingIdentity
 from cw.review_findings import ReviewVerdict
@@ -392,6 +393,9 @@ class RoundRecord(BaseModel):
     shard_count: int = 1
     shards_reviewed: int = 1
     engine: bool = Field(default=False, exclude_if=lambda v: not v)
+    engine_review: EngineRoundRecord | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     # #3823: evidence-gap holds this round raised. Not counted in new_accepted;
     # dropped while 0, so a held-free round dumps byte-identically.
     new_held: int = Field(default=0, exclude_if=lambda v: v == 0)

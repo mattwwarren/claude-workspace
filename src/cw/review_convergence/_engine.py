@@ -105,6 +105,7 @@ from cw.review_convergence._tip import finalize_ready, has_independent_confirm
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from cw.models.engine_round import EngineRoundRecord
     from cw.review_convergence._backend import ResolvedBackend
     from cw.review_convergence._confirm_route import ConfirmRoute
     from cw.review_convergence._findings import Classified
@@ -363,6 +364,7 @@ def record_round(
     shard_count: int = 1,
     shards_reviewed: int = 1,
     engine: bool = False,
+    engine_review: EngineRoundRecord | None = None,
 ) -> tuple[ConvergenceLedger, RoundReport]:
     """Record one review round and decide what happens next.
 
@@ -414,6 +416,7 @@ def record_round(
         shard_count=shard_count,
         shards_reviewed=shards_reviewed,
         engine=engine,
+        engine_review=engine_review,
     )
 
 
@@ -424,6 +427,35 @@ def _park_outcome(route: ConfirmRoute) -> _Outcome:
         STOP_CONFIRM_MUST_FIX,
         list(route.park_identities),
     )
+
+
+def _carried_engine_settlements(
+    ledger: ConvergenceLedger, review: EngineRoundRecord | None
+) -> list[FindingIdentity]:
+    """Verify that a delta still belongs to this ledger before committing it."""
+    if review is None or review.basis.mode != "delta":
+        return []
+    prior = ledger.rounds[-1] if len(ledger.rounds) > ledger.epoch_start_round else None
+    if (
+        prior is None
+        or prior.round != review.basis.prior_round
+        or prior.reviewed_sha != review.basis.prior_head
+        or prior.engine_review is None
+        or not prior.engine_review.reusable
+        or (ledger.diff_base is not None and ledger.diff_base != review.diff_base)
+    ):
+        msg = "engine delta no longer matches the convergence ledger; rerun review"
+        raise ConvergenceError(msg)
+    fingerprints = set(review.unchanged_settled)
+    carried = [
+        entry.identity
+        for entry in ledger.settled
+        if entry.identity.fingerprint in fingerprints and entry.outcome == "defer"
+    ]
+    if len(carried) != len(fingerprints):
+        msg = "engine delta settlements changed during review; rerun review"
+        raise ConvergenceError(msg)
+    return carried
 
 
 def _apply_round(
@@ -440,8 +472,12 @@ def _apply_round(
     shard_count: int,
     shards_reviewed: int,
     engine: bool = False,
+    engine_review: EngineRoundRecord | None = None,
 ) -> tuple[ConvergenceLedger, RoundReport]:
     """Record the round on an open *ledger* and decide; preconditions already hold."""
+    if kind != "loop" or not engine:
+        engine_review = None
+    carried_settled = _carried_engine_settlements(ledger, engine_review)
     round_number = len(ledger.rounds) + 1
     route = (
         route_engine_confirm(ledger, findings)
@@ -454,7 +490,9 @@ def _apply_round(
         else classify_findings(ledger, findings, round_number)
     )
     settled_after = [
-        *mark_reseen(ledger.settled, classified.reseen, round_number),
+        *mark_reseen(
+            ledger.settled, [*classified.reseen, *carried_settled], round_number
+        ),
         *classified.newly_settled,
     ]
     # #3823 (R4/R5): the held memory after this round. A round is clean only when
@@ -465,6 +503,8 @@ def _apply_round(
     clean = classified.new_accepted == 0 and not held_after
     if clean:
         _guard_unread(unread)
+    if engine_review is not None and unread is not None and unread.any:
+        engine_review = engine_review.model_copy(update={"reusable": False})
     record = RoundRecord(
         round=round_number,
         kind=kind,
@@ -482,6 +522,7 @@ def _apply_round(
         shard_count=shard_count,
         shards_reviewed=shards_reviewed,
         engine=engine,
+        engine_review=engine_review,
     )
     rounds = [*ledger.rounds, record]
     held_ids = [entry.identity for entry in held_after]

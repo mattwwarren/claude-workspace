@@ -14,18 +14,23 @@ this is the enforcement surface it cited.
 Claude Code invokes this before every Bash tool call in a dispatched worker,
 wired as the second command on the existing ``"Bash"`` PreToolUse matcher in
 :func:`cw.spawn._build_hook_settings` (alongside ``cw guard-cwd``). It
-reads the hook JSON from stdin and exits ``2`` (block) on three shapes:
+reads the hook JSON from stdin and exits ``2`` (block) on four shapes:
 
-1. a bare ``true`` / ``:`` no-op,
-2. a bare ``sleep N`` with no follow-on work,
-3. the same command repeated ``repeat_threshold`` times inside a rolling
+1. a ``while``/``until`` loop that calls ``pgrep``/``pidof`` (#3029), in a
+   foreground *or* backgrounded call: both match every process on the host,
+   so another worktree's identical run keeps the loop alive, and ``pgrep -f``
+   also matches the loop's own shell,
+2. a bare ``true`` / ``:`` no-op,
+3. a bare ``sleep N`` with no follow-on work,
+4. the same command repeated ``repeat_threshold`` times inside a rolling
    ``window_seconds`` window.
 
-Everything else is a best-effort no-op (exit ``0``): a backgrounded call, an
-unreadable stdin, a missing/malformed context, a contended lock, a disabled
-guard, or any unexpected error. Mirrors ``cw guard-cwd``'s contract exactly —
-a guard that crashed or blocked spuriously would wedge every Bash call in
-every worker, which is strictly worse than not guarding.
+Everything else is a best-effort no-op (exit ``0``): a backgrounded call that
+is not such a loop, an unreadable stdin, a missing/malformed context, a
+contended lock, a disabled guard, or any unexpected error. Mirrors
+``cw guard-cwd``'s contract exactly — a guard that crashed or blocked
+spuriously would wedge every Bash call in every worker, which is strictly worse
+than not guarding.
 """
 
 from __future__ import annotations
@@ -46,6 +51,7 @@ from cw.cli._hook_io import (
     _read_hook_stdin_json,
     find_lane_config,
 )
+from cw.cli._shell_scan import MAX_NESTING, basename, line_segments, nested_scripts
 from cw.config import load_orchestrator_config
 from cw.events import record_event
 from cw.models import OrchestratorEventType
@@ -86,12 +92,24 @@ _BARE_SLEEP_RE = re.compile(r"^sleep\s+[0-9]+(\.[0-9]+)?[smhd]?\s*$")
 _REASON_BARE_NOOP = "bare_noop"
 _REASON_BARE_SLEEP = "bare_sleep"
 _REASON_REPEAT_THRESHOLD = "repeat_threshold"
+_REASON_PROCESS_SCAN_WAIT = "process_scan_wait"
 
 _REASON_LABELS = {
     _REASON_BARE_NOOP: "bare `true`/`:` no-op",
     _REASON_BARE_SLEEP: "bare `sleep` with no follow-on work",
     _REASON_REPEAT_THRESHOLD: "identical command repeated inside the window",
+    _REASON_PROCESS_SCAN_WAIT: "`pgrep`/`pidof` inside a `while`/`until` loop",
 }
+
+# #3029: a wait loop on a host-wide process scan. `while`/`until` open a wait
+# frame, `for`/`select` a non-wait one, and `done` closes the innermost.
+_WAIT_LOOPS = frozenset({"while", "until"})
+_OTHER_LOOPS = frozenset({"for", "select"})
+# Shell keywords that can precede a command word without being one.
+_LEADING_KEYWORDS = frozenset({"!", "{", "do", "then", "else", "elif", "time"})
+_PROCESS_SCAN_TOOLS = frozenset({"pgrep", "pidof"})
+# `$(pgrep ...)` / backtick forms the tokeniser leaves inside a quoted word.
+_PROCESS_SCAN_SUBSTITUTION_RE = re.compile(r"(\$\(|`)\s*([^\s()`]*/)?(pgrep|pidof)\b")
 
 
 class _GuardSettings(NamedTuple):
@@ -264,18 +282,85 @@ def _repeat_threshold_tripped(
     return tripped[0]
 
 
+def _leading_word(segment: list[str]) -> str:
+    """The command word of *segment*, past ``!``/``do``/``then``-style keywords."""
+    return next((token for token in segment if token not in _LEADING_KEYWORDS), "")
+
+
+def _update_loop_stack(stack: list[bool], segment: list[str]) -> None:
+    """Open or close a loop frame for *segment* (True marks a wait loop)."""
+    word = _leading_word(segment)
+    if word in _WAIT_LOOPS:
+        stack.append(True)
+    elif word in _OTHER_LOOPS:
+        stack.append(False)
+    elif word == "done" and stack:
+        stack.pop()
+
+
+def _segment_scans_processes(segment: list[str]) -> bool:
+    """Whether a token of *segment* is ``pgrep``/``pidof`` or substitutes one."""
+    return any(
+        basename(token) in _PROCESS_SCAN_TOOLS
+        or _PROCESS_SCAN_SUBSTITUTION_RE.search(token) is not None
+        for token in segment
+    )
+
+
+def _scan_script(command: str, *, inside_loop: bool, depth: int) -> bool:
+    """Whether *command* calls ``pgrep``/``pidof`` while a wait loop is open.
+
+    Loop state lives here rather than in :func:`cw.cli._shell_scan.command_matches`
+    because the verdict on a segment depends on the segments before it. The stack
+    is updated *before* a segment is scanned so the ``pgrep`` inside an
+    ``until`` header counts. A script handed to ``bash -c``/``eval`` inherits the
+    waiting state of the segment that carries it. Raises ``ValueError`` on an
+    unparseable command.
+    """
+    stack: list[bool] = []
+    for segment in line_segments(command):
+        _update_loop_stack(stack, segment)
+        waiting = inside_loop or any(stack)
+        if waiting and _segment_scans_processes(segment):
+            return True
+        if depth < MAX_NESTING and any(
+            _scan_script(script, inside_loop=waiting, depth=depth + 1)
+            for script in nested_scripts(segment)
+        ):
+            return True
+    return False
+
+
+def _waits_on_process_scan(command: str) -> bool:
+    """True when *command* waits in a ``while``/``until`` loop on ``pgrep``/``pidof``
+    (#3029). Best-effort: an unparseable command gives no verdict (False)."""
+    if not any(name in command for name in _PROCESS_SCAN_TOOLS):
+        return False
+    try:
+        return _scan_script(command, inside_loop=False, depth=0)
+    except ValueError:
+        return False
+
+
 def _classify_command(
     cwd_value: str,
     command: str,
     context: dict[str, object],
     settings: _GuardSettings,
+    *,
+    run_in_background: bool,
 ) -> _BlockDecision | None:
-    """Apply the three rejection rules in order; first match wins.
+    """Apply the rejection rules in order; first match wins.
 
-    Order matters: the two stateless shapes are checked before the
-    repeat-window rule so a bare no-op trips on its very first call (the
-    incident shape) rather than after N repeats, and so a blocked call never
-    consumes a slot in the rolling window.
+    The process-scan rule (#3029) runs first and applies to a backgrounded
+    call too: a backgrounded shell that loops on ``pgrep`` is the one that
+    strands. A backgrounded call otherwise returns immediately and cannot hold
+    the turn open, so it is allowed past this point.
+
+    Order matters: the stateless shapes are checked before the repeat-window
+    rule so a bare no-op trips on its very first call (the incident shape)
+    rather than after N repeats, and so a blocked call never consumes a slot in
+    the rolling window.
     """
     stripped = command.strip()
     command_hash = _hash_command(command)
@@ -296,6 +381,10 @@ def _classify_command(
             window_seconds=window_seconds,
         )
 
+    if _waits_on_process_scan(command):
+        return _decision(_REASON_PROCESS_SCAN_WAIT)
+    if run_in_background:
+        return None
     if _BARE_NOOP_RE.match(stripped):
         return _decision(_REASON_BARE_NOOP)
     if _BARE_SLEEP_RE.match(stripped):
@@ -315,17 +404,19 @@ def _is_settled_background_call(payload: dict[str, object]) -> bool:
 
     Side-effect free, unlike :func:`~cw.cli._hook_io._extract_bash_command`,
     so it can run before the enabled gate without emitting shape warnings
-    from a disabled guard. In exactly this shape the extractor returns
-    ``(command, True)`` with no warning and :func:`_classify` returns None
-    whether or not the guard is enabled -- so the config reads it would
-    trigger are pure cost.
+    from a disabled guard. For a well-formed backgrounded call that is not a
+    process-scan wait loop (#3029) the extractor returns ``(command, True)``
+    with no warning and :func:`_classify` returns None whether or not the guard
+    is enabled -- so the config reads it would trigger are pure cost. Only for
+    that shape: a backgrounded wait loop on ``pgrep`` is refused when enabled.
     """
     tool_input = payload.get("tool_input")
-    return (
-        isinstance(tool_input, dict)
-        and tool_input.get("run_in_background") is True
-        and isinstance(tool_input.get("command"), str)
-    )
+    if not (
+        isinstance(tool_input, dict) and tool_input.get("run_in_background") is True
+    ):
+        return False
+    command = tool_input.get("command")
+    return isinstance(command, str) and not _waits_on_process_scan(command)
 
 
 def _classify() -> _BlockDecision | None:
@@ -351,14 +442,15 @@ def _classify() -> _BlockDecision | None:
         return None
 
     command, run_in_background = _extract_bash_command(payload, _warn_unexpected_shape)
-    # An unclassifiable payload (already warned about) allows. So does a
-    # backgrounded call: it returns immediately and cannot hold the turn
-    # open, which is the shape this guard exists to stop — even when the
-    # command itself is a no-op.
-    if command is None or run_in_background:
+    # An unclassifiable payload (already warned about) allows. A backgrounded
+    # call is allowed too, except a process-scan wait loop (#3029), which
+    # _classify_command refuses before it reaches the no-op rules.
+    if command is None:
         return None
 
-    return _classify_command(cwd_value, command, context, settings)
+    return _classify_command(
+        cwd_value, command, context, settings, run_in_background=run_in_background
+    )
 
 
 def _threshold_text(decision: _BlockDecision) -> str:
@@ -368,16 +460,35 @@ def _threshold_text(decision: _BlockDecision) -> str:
     return f"{decision.repeat_threshold}/{decision.window_seconds}s"
 
 
+_NOTIFICATION_GUIDANCE = (
+    "Never busy-wait: end the turn; the completion notification resumes "
+    "you (see the async dispatch note in auto-dev-{plan,impl,review}.md, "
+    "#1944).\n"
+)
+_PROCESS_SCAN_GUIDANCE = (
+    "A `pgrep`/`pidof` wait loop matches other worktrees' processes, and "
+    "`pgrep -f` also matches this call's own shell, so it may never exit "
+    "(#3029). Do not retry another spelling such as `ps | grep`. Run the "
+    "command in the foreground with `timeout <N>` and a matching tool "
+    "timeout; to wait on something you started, wait on its own pid or "
+    "exit-code file. If you only mention these words in a heredoc, write "
+    "the file with the Write tool.\n"
+)
+
+
 def _block_message(decision: _BlockDecision) -> str:
     """Build the stderr record the blocked agent reads back (#1946 R8)."""
     label = _REASON_LABELS.get(decision.reason, decision.reason)
+    guidance = (
+        _PROCESS_SCAN_GUIDANCE
+        if decision.reason == _REASON_PROCESS_SCAN_WAIT
+        else _NOTIFICATION_GUIDANCE
+    )
     return (
         f"BLOCKED (#1946): cw guard-busy-wait rejected — {label} "
         f"(command_hash={decision.command_hash}, "
         f"threshold={_threshold_text(decision)}).\n"
-        "Never busy-wait: end the turn; the completion notification resumes "
-        "you (see the async dispatch note in auto-dev-{plan,impl,review}.md, "
-        "#1944).\n"
+        f"{guidance}"
         "False positive? Disable via busy_wait_guard_enabled: false (per-lane "
         "or global) in orchestrator.yaml — see CONFIG_REFERENCE.md."
     )

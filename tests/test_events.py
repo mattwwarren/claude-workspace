@@ -23,6 +23,7 @@ from cw.events import (
     PruneResult,
     advance_cursor,
     init_cursor_at_end,
+    load_cursor,
     prune_events,
     read_events,
     tail_events_follow,
@@ -35,9 +36,11 @@ from cw.models.enums import STAGE_IDENTIFIERS, StageIdentifier
 from tests._cli_review_helpers import _write_session_context
 from tests._reconcile_helpers import _auto_config
 from tests._shared.dispatch_fixtures import (
+    CURSOR_MISS,
     _seed_inbox_with_cursor,
     _spy_inbox_reads,
     _spy_parse_lines,
+    assert_cursor_miss_count,
 )
 
 if TYPE_CHECKING:
@@ -5174,3 +5177,191 @@ def test_dispatch_restart_stalled_event_round_trips_and_is_cli_recordable(
     assert restored.payload["child_pid"] == 42
     assert "dispatch.restart_stalled" in _VALID_EVENT_TYPES
     assert etype not in _DEFAULT_OPERATOR_EVENT_TYPES
+
+
+# ---------------------------------------------------------------------------
+# #4039: a lost named-consumer cursor is replaced after one replay
+# ---------------------------------------------------------------------------
+
+
+def test_lost_cursor_empty_filtered_read_replaces_cursor(
+    tmp_events_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Filtered-empty replay re-points the lost cursor; the warning fires once."""
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    last = events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 2})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor("lost_consumer", dead)
+
+    with caplog.at_level(logging.WARNING, logger="cw.events"):
+        first = read_events(
+            consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED]
+        )
+        second = read_events(
+            consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED]
+        )
+
+    assert first == []
+    assert second == []
+    assert load_cursor("lost_consumer") == last.id
+    misses = [r for r in caplog.records if "not found in inbox" in r.getMessage()]
+    assert len(misses) == 1
+    assert "consumer=lost_consumer" in misses[0].getMessage()
+
+
+def test_lost_cursor_non_empty_filtered_read_leaves_cursor(
+    tmp_events_dir: Path,
+) -> None:
+    """A non-empty replay keeps the dead cursor; the caller's advance replaces it."""
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    merged = events_record_event(OrchestratorEventType.PR_MERGED, {"n": 2})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor("lost_consumer", dead)
+
+    result = read_events(
+        consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED]
+    )
+
+    assert [e.id for e in result] == [merged.id]
+    assert load_cursor("lost_consumer") == dead
+
+
+def test_lost_cursor_limit_zero_does_not_repoint(tmp_events_dir: Path) -> None:
+    """limit=0 on a non-empty filtered result is not an empty replay."""
+    events_record_event(OrchestratorEventType.PR_MERGED, {"n": 1})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor("lost_consumer", dead)
+
+    result = read_events(consumer="lost_consumer", limit=0)
+
+    assert result == []
+    assert load_cursor("lost_consumer") == dead
+
+
+def test_lost_explicit_since_cursor_writes_no_consumer_cursor(
+    tmp_events_dir: Path,
+) -> None:
+    """An explicit since_cursor has no consumer, so no cursor file is written."""
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+
+    read_events(since_cursor=dead, event_types=[OrchestratorEventType.PR_MERGED])
+
+    assert not (tmp_events_dir / "cursors").exists()
+
+
+def test_found_cursor_empty_filtered_read_not_rewritten(tmp_events_dir: Path) -> None:
+    """A cursor found in the inbox is left alone even when nothing matches."""
+    head = events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    advance_cursor("live_consumer", head.id)
+
+    read_events(consumer="live_consumer", event_types=[OrchestratorEventType.PR_MERGED])
+
+    assert load_cursor("live_consumer") == head.id
+
+
+def test_lost_cursor_repoint_logs_one_info_line(
+    tmp_events_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The re-point logs ONE INFO line naming the consumer, lost id and new id."""
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    last = events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 2})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor("lost_consumer", dead)
+
+    with caplog.at_level(logging.INFO, logger="cw.events"):
+        read_events(
+            consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED]
+        )
+        read_events(
+            consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED]
+        )
+
+    infos = [
+        r for r in caplog.records if r.name == "cw.events" and r.levelno == logging.INFO
+    ]
+    assert len(infos) == 1
+    message = infos[0].getMessage()
+    assert "lost_consumer" in message
+    assert dead in message
+    assert last.id in message
+
+
+def test_explicit_lost_since_cursor_warning_has_no_consumer_suffix(
+    tmp_events_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An explicit lost since_cursor with no consumer names only the cursor."""
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+
+    with caplog.at_level(logging.WARNING, logger="cw.events"):
+        read_events(since_cursor=dead)
+
+    assert_cursor_miss_count(caplog, 1)
+    [miss] = [r for r in caplog.records if CURSOR_MISS in r.getMessage()]
+    assert dead in miss.getMessage()
+    assert "consumer=" not in miss.getMessage()
+
+
+def test_lost_cursor_repoint_is_not_clobbered_by_concurrent_advance(
+    tmp_events_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Compare-before-write: a cursor advanced between read and write is kept."""
+    import cw.events as events_mod
+
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advanced = "cafef00d-0000-1111-2222-333333333333"
+    advance_cursor("lost_consumer", dead)
+
+    real_load = events_mod.load_cursor
+    calls: list[str] = []
+
+    def load_then_advance(consumer: str) -> str | None:
+        calls.append(consumer)
+        if len(calls) == 1:
+            return real_load(consumer)
+        return advanced
+
+    monkeypatch.setattr(events_mod, "load_cursor", load_then_advance)
+    with caplog.at_level(logging.INFO, logger="cw.events"):
+        read_events(
+            consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED]
+        )
+
+    monkeypatch.setattr(events_mod, "load_cursor", real_load)
+    assert real_load("lost_consumer") == dead  # guard held: nothing written
+    assert not [
+        r for r in caplog.records if r.name == "cw.events" and r.levelno == logging.INFO
+    ], "guard-false skip must not log the re-point INFO line"
+
+
+def test_explicit_lost_since_cursor_with_consumer_leaves_consumer_cursor(
+    tmp_events_dir: Path,
+) -> None:
+    """An explicit lost since_cursor is never re-pointed, even if the consumer
+    cursor holds the same dead id (compare-before-write alone would not stop it)."""
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor("explicit_consumer", dead)
+
+    read_events(
+        consumer="explicit_consumer",
+        since_cursor=dead,
+        event_types=[OrchestratorEventType.PR_MERGED],
+    )
+
+    assert load_cursor("explicit_consumer") == dead
+
+
+def test_lost_cursor_torn_only_inbox_does_not_repoint(tmp_events_dir: Path) -> None:
+    """An inbox that parses to nothing (one torn line) has no head to point at."""
+    inbox = tmp_events_dir / "inbox.jsonl"
+    inbox.write_text('{"type": "pr.registered", "incomplete"')  # no newline
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor("torn_consumer", dead)
+
+    assert read_events(consumer="torn_consumer") == []
+    assert load_cursor("torn_consumer") == dead

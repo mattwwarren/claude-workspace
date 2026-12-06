@@ -61,6 +61,7 @@ from cw.models import (
 from cw.models.enums import STAGE_IDENTIFIERS
 from cw.pr_hydrate import _parse_pr_url
 from cw.reconcile._shared import _transcript_age_seconds
+from cw.tick_snapshot import with_snapshot_ticks
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -842,7 +843,7 @@ def latest_tick_summary_by_client() -> dict[str, TickSummary]:
     client's tick cadence is independent, this is not a synchronization bug.
     """
     events = read_events(event_types=[OrchestratorEventType.DISPATCH_TICK])
-    return _latest_tick_by_client(events)
+    return _latest_tick_by_client(with_snapshot_ticks(events))
 
 
 def orchestrator_status(
@@ -865,7 +866,9 @@ def orchestrator_status(
     # summarising the running list.
     all_events = read_events() if since is None else InboxFollower(since).poll()
     last_stage_by_session = _derive_last_stage_by_session(all_events)
-    last_tick = _latest_tick_by_client(all_events)
+    last_tick = _latest_tick_by_client(
+        all_events if since is not None else with_snapshot_ticks(all_events)
+    )
 
     now = datetime.now(UTC)
     state = load_state()

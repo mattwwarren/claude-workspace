@@ -17,6 +17,7 @@ from cw.cli._shell_scan import (
     basename,
     command_matches,
     dash_c_script,
+    line_segments,
     nested_scripts,
     segments,
 )
@@ -60,6 +61,65 @@ class TestSegments:
     def test_unterminated_quote_or_escape_raises(self, command: str) -> None:
         with pytest.raises(ValueError, match=r"."):
             segments(command)
+
+
+class TestLineSegments:
+    """``line_segments`` is the comment-safe tokeniser (#3029): ``segments``
+    leaves ``#`` to ``shlex``, which swallows the newline after a comment."""
+
+    def test_trailing_comment_keeps_the_newline(self) -> None:
+        assert line_segments("echo start # note\nx") == [["echo", "start"], ["x"]]
+
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            ("echo $#\nx", [["echo", "$#"], ["x"]]),
+            ("echo ${#arr[@]}\nx", [["echo", "${#arr[@]}"], ["x"]]),
+            ("echo a#b\nx", [["echo", "a#b"], ["x"]]),
+        ],
+    )
+    def test_hash_inside_a_word_is_not_a_comment(
+        self, command: str, expected: list[list[str]]
+    ) -> None:
+        assert line_segments(command) == expected
+
+    def test_quoted_and_escaped_hash_are_not_comments(self) -> None:
+        assert line_segments("echo '# a' \"# b\" \\# c\nx") == [
+            ["echo", "# a", "# b", "#", "c"],
+            ["x"],
+        ]
+
+    def test_whole_line_comment_and_comment_after_separator_are_dropped(self) -> None:
+        assert line_segments("# note\nreal cmd") == [["real", "cmd"]]
+        assert line_segments("a;# note\nb") == [["a"], ["b"]]
+        assert line_segments("a &&# note\nb") == [["a"], ["b"]]
+
+    def test_apostrophe_inside_a_comment_does_not_raise(self) -> None:
+        assert line_segments("echo hi # don't\nx") == [["echo", "hi"], ["x"]]
+
+    def test_apostrophe_after_a_quoted_hash_still_closes_the_quote(self) -> None:
+        assert line_segments("echo '#' # it's\nx") == [["echo", "#"], ["x"]]
+
+    def test_backslash_newline_is_a_line_continuation(self) -> None:
+        assert line_segments("until \\\npgrep x") == [["until", "pgrep", "x"]]
+        assert line_segments('echo "a\\\nb"') == [["echo", "ab"]]
+        assert line_segments("echo 'a\\\nb'") == [["echo", "a\\\nb"]]
+
+    def test_continuation_keeps_word_start_state(self) -> None:
+        assert line_segments("echo \\\n# c\nx") == [["echo"], ["x"]]
+
+    def test_matches_segments_for_comment_free_input(self) -> None:
+        command = "a b && c | d; e || f & g\n(h i) j"
+        assert line_segments(command) == segments(command)
+
+    @pytest.mark.parametrize("command", ['echo "oops', "echo 'oops", "echo oops\\"])
+    def test_unterminated_quote_or_escape_raises(self, command: str) -> None:
+        with pytest.raises(ValueError, match=r"."):
+            line_segments(command)
+
+    def test_segments_keeps_its_existing_comment_behaviour(self) -> None:
+        # Pinned so the sibling guards (git stash, hook install) stay unchanged.
+        assert segments("echo start # note\nx") == [["echo", "start", "x"]]
 
 
 class TestBasename:

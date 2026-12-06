@@ -346,6 +346,14 @@ Bash call. Both are covered by rule 3 below.
    `git stash apply <sha>` (never `pop`), then re-find the entry by tag and
    drop it. `cw guard-git-stash` refuses the unsafe forms in a Claude-hosted
    headless worker's Bash call (#1418).
+5. Never wait in a `while` or `until` loop on `pgrep` or `pidof`. Both match
+   every process on the host, so another worktree's identical test run keeps
+   the loop alive, and `pgrep -f` also matches the loop's own shell, whose
+   command line contains the pattern. Run the command in the foreground with
+   `timeout <N>` (rules 1 and 3). If you must wait on something you started,
+   wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside
+   a loop is fine. `cw guard-busy-wait` refuses these loops in a Claude-hosted
+   worker's Bash call (#3029).
 
 `auto-dev-review.md`'s Step 3a dispatch-shape section carries a sibling
 instance of this rule's principle for reviewer dispatch: a teammate/agent-team
@@ -785,7 +793,7 @@ printf '%s' "$SENTINEL_JSON" | cw result emit -
 <!-- el: orch.stage-event-rule -->
 ## Stage event rule (#2429)
 
-A `cw event record stage.*` rejection that names a payload field (`Unknown stage '…'` / `Unknown prev_stage '…'`, per the closed stage enum in `docs/headless-contract.md` §10.2) is a bug in the calling fence — fix the payload and re-run; any other failure of the event call is ignored as today.
+A `cw event record stage.*` rejection that names a payload field (`Unknown stage '…'` / `Unknown prev_stage '…'`, per the closed stage enum in `docs/headless-contract.md` §10.2) is a bug in the calling fence — fix the payload and re-run; any other failure of the event call is ignored as today. Every stage payload carries a `client` key (the `$CLIENT` value) beside `ticket_id` (defined with `$TICKET` in `/auto-dev-intake` Step 0); a payload without it is recorded without the context `session_id` stamp (#3986).
 
 ---
 
@@ -1423,7 +1431,7 @@ and the queue task unrouted (#578 — observed four times in the 1.1 waves).
 ```bash
 cw event record stage.entered \
   --correlation-id "$TICKET" \
-  --payload "{\"ticket_id\":\"$TICKET\",\"stage\":\"done\",\"prev_stage\":\"s5_ci_waiting\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+  --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"done\",\"prev_stage\":\"s5_ci_waiting\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
 ```
 
 <!-- el: orch.emit-through-cw-then-frame -->

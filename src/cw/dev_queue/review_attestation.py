@@ -55,6 +55,7 @@ from cw.dev_queue.review_engine_reconcile import (
 )
 from cw.events import record_event
 from cw.models import OrchestratorEventType, Stage
+from cw.models.engine_round import summary_sha256, without_settled_echoes
 from cw.models.review_attestation import (
     ATTESTATION_OVERSIZED,
     HEAD_SHA_PATTERN,
@@ -229,6 +230,29 @@ def _engine_summary_for_exit(
     return _reconciled_or_same(task, summary, ledger, head)
 
 
+def _without_recorded_echoes(
+    summary: ReviewEngineSummary, ledger: ConvergenceLedger
+) -> ReviewEngineSummary:
+    """Apply the same projection as the round, bound to its original summary."""
+    round_record = next(
+        (
+            record
+            for record in reversed(ledger.rounds[ledger.epoch_start_round :])
+            if record.engine and record.reviewed_sha == summary.head_sha
+        ),
+        None,
+    )
+    review = round_record.engine_review if round_record is not None else None
+    if (
+        review is None
+        or not review.reusable
+        or not review.suppressed_echoes
+        or review.summary_sha256 != summary_sha256(summary)
+    ):
+        return summary
+    return without_settled_echoes(summary, set(review.suppressed_echoes))
+
+
 def _reconciled_or_same(
     task: TicketTask,
     summary: ReviewEngineSummary,
@@ -241,6 +265,9 @@ def _reconciled_or_same(
     exactly as before. A hit logs one INFO line, which is not a skip token.
     """
     if summary.verdict == _ENGINE_CLEAN_VERDICT or ledger is None:
+        return summary
+    summary = _without_recorded_echoes(summary, ledger)
+    if summary.verdict == _ENGINE_CLEAN_VERDICT:
         return summary
     reconciled = reconcile_deferred_summary(
         summary,

@@ -324,6 +324,7 @@ def _record_loop_round(
         shard_count=shard_count,
         shards_reviewed=shards_reviewed,
         engine=verdict_ran_engine(verdict),
+        engine_review=verdict.engine_review,
     )
     if findings:
         # File before the row and the ledger commit (#3137): a re-run dedupes by

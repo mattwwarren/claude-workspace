@@ -292,6 +292,7 @@ captured in [ADR-0004](adr/0004-stage-events-on-orchestrator-bus.md).
 {
   "session_id": "<str>",
   "ticket_id": "<str>",
+  "client": "<str>",
   "stage": "s2_impl_started",
   "prev_stage": "s1_plan_reviewed",
   "started_at": "2026-05-23T13:01:42Z"
@@ -301,7 +302,7 @@ captured in [ADR-0004](adr/0004-stage-events-on-orchestrator-bus.md).
 `stage` and `prev_stage` MUST match the closed enum in headless-contract
 §10.2 (`s0_intake` … `done`). `session_id` is derived from the nearest
 `.claude/cw-context.json` by `cw event record` (#2651); a producer's own value
-is replaced on disagreement. The codex PLAN executor (#3060) records
+is replaced on disagreement. When the context names a `client`, the payload must carry the same `client`; a different, missing or empty one records the event without the derived `session_id` and warns once on stderr (#3986), as it does for a different `ticket_id` (#3312). The codex executors and the fix-dispatch signal record `client` themselves. The codex PLAN executor (#3060) records
 `s1_plan_generated` (`prev_stage: s0_intake`) and `s1_plan_reviewed` (`prev_stage:
 s1_plan_generated`) itself from the driver, with `correlation_id` the ticket. The
 codex IMPL executor (#3061) records `s2_impl_started` (`prev_stage:
@@ -352,7 +353,19 @@ with `error_kind` the `blocker.reason` (an existing reason, for example
   "skip_reason": "availability_gate | ssh_key_gate | disk_pressure_gate | freshness_gate | usage_limited | host_capacity_gated | cap_full | lane_cap_blocked | attempt_cap_blocked | stale_pr_blocked | binding_blocked | worktree_occupied | ticket_closed | spawn_error | lane_circuit_paused | spawn_error_backoff | no_pending | none"
 }
 ```
-**Semantics:** Emitted once per client per tick. `claimed` is the number of
+**Semantics:** Emitted once per client per tick, except for idle repeats
+(#4026): a client-wide tick with `skip_reason: no_pending`, `claimed`,
+`pending`, `running` and `occupied` all 0, and no `last_error`, is not appended
+when its payload equals the client's previous tick. Any change in the payload
+is logged, and every non-idle tick is logged. Every client-wide tick, logged or
+not, also overwrites that client's `{seen_at, payload}` entry in the
+`dispatch_client_ticks.json` sidecar in the state dir. The tick-freshness
+readers (`cw dev-queue status`, `cw dev-queue show`, `cw orchestrate status`
+without `--since`, `latest_tick_summary_by_client` and the watchdog's
+dispatch-liveness check) add that snapshot as a synthetic tick when it is newer
+than the client's newest logged one, so an idle client is not reported stale.
+`cw event tail` and the inbox show only the logged ticks. Per-task ticks (with
+`ticket_id`) are always logged. `claimed` is the number of
 tasks newly spawned this tick. `pending` is the pre-claim count (read before
 the claim loop). `running` is the count of RUNNING tasks at tick start.
 `skip_reason` follows first-match precedence: `availability_gate` (fleet-wide
@@ -1868,7 +1881,11 @@ name and type):
   `session_age`.
 - `close_command` (`str`) — always present.
 - `requeue_command` (`str | null`) — always present; null when the session
-  has no ticket.
+  has no ticket, or is a fix session. A fix session (bound to its queue row by
+  `fix_dispatch_session_id`, #4001) names that row's `ticket_id` and `stage`,
+  but the page omits the requeue remedy: closing the fix session releases the
+  live RUNNING row through the fix_dispatch completion watcher, and a requeue
+  would be wrong.
 - `evidence_key` (`str`) — the key this page fired on.
 
 Two measurement bases: `last_record_*` describe the final record of the
@@ -1894,7 +1911,10 @@ resolves to a ticket currently parked in a hold-class disposition
 `"awaiting_operator_availability"` `paused_status` value above, a different
 namespace). Every other `paused_status` still forwards immediately,
 unbatched. See `docs/operator-channel.md`'s "Digest coalescing" section for
-the full buffer/window/flush contract.
+the full buffer/window/flush contract. This rule now also applies to a fix
+session's page, because it carries the review row's `ticket_id` (#4001);
+unlikely in practice, since a row with a live fix session is normally
+`RUNNING`.
 
 ### `session.message_sent`
 
@@ -2296,7 +2316,9 @@ per-observation counter, unlike `idle_observation_count`): the sweep runs
 every reconcile tick but only emits, and only mutates
 `Session.liveness_bucket`, when the newly-classified bucket differs from
 what is already persisted. Pure observation: this sweep never dispositions
-a session or mutates the dev queue.
+a session or mutates the dev queue. `ticket_id` and `stage` are likewise
+populated for a fix session (`<client>/fix-<ticket>`), attributed to its queue
+row through `fix_dispatch_session_id` (#4001).
 
 Gating mirrors the idle-watchdog sweep's 3-condition gate (DAEMON origin +
 `_LIVE_STATUSES` + `surface_ref` present in the daemon's live roster) but
@@ -2368,7 +2390,7 @@ from a hook subprocess.
 {
   "client": "<str | null>",
   "lane": "<str | null>",
-  "reason": "bare_noop | bare_sleep | repeat_threshold",
+  "reason": "bare_noop | bare_sleep | repeat_threshold | process_scan_wait",
   "command_hash": "<str>",
   "repeat_threshold": "<int | null>",
   "window_seconds": "<int | null>"
@@ -2378,8 +2400,10 @@ from a hook subprocess.
 `reason` names which rule tripped: `bare_noop` for a bare `true`/`:`,
 `bare_sleep` for a bare `sleep N` with no follow-on work, and
 `repeat_threshold` for the same command repeated past the configured count
-inside the rolling window. `repeat_threshold`/`window_seconds` carry the
-resolved values that tripped, and are `null` for the two stateless reasons.
+inside the rolling window, and `process_scan_wait` (#3029) for a `while`/`until`
+loop that calls `pgrep` or `pidof`, in a foreground or backgrounded call.
+`repeat_threshold`/`window_seconds` carry the resolved values that tripped, and
+are `null` for the three stateless reasons.
 
 `command_hash` is a truncated SHA-256 of the whitespace-normalized command,
 **not** the command text — shell commands routinely embed secrets inline, and
@@ -3878,9 +3902,9 @@ or aborts the pass — the shadow is observational.
 
 **Querying:** `cw event tail --type review.finding_claim_shadowed --json` reads
 only the **live** inbox. Auto-prune archives older events to
-`events/inbox.<YYYY-MM-DD>.jsonl` under `events_dir()` rather than deleting
-them, so read those files for older ones, or raise
-`event_inbox_retention_count`.
+`events/inbox.<YYYY-MM-DD>.jsonl` under `events_dir()`. Those archives are
+deleted once older than `event_archive_retention_days` (default 30, #4026), so
+read them while they last, or raise `event_inbox_retention_count`.
 
 Deliberately **not** added to `_DEFAULT_OPERATOR_EVENT_TYPES`, matching its
 three siblings above: it is an analysis record an operator goes looking for,
@@ -4881,6 +4905,11 @@ Behaviour notes:
   `events/inbox.<YYYY-MM-DD>.jsonl` (plain JSONL, no compression) before being
   dropped from `inbox.jsonl`. Repeated prunes on the same day append to the
   same archive file.
+- Archives are not kept forever: the dispatch loop deletes any
+  `inbox.<YYYY-MM-DD>.jsonl` dated more than `event_archive_retention_days`
+  (default 30; `0` keeps them) before today, at most once an hour (#4026).
+  `cw doctor`'s `event-archives` check reports their count, size, oldest date
+  and the last sweep.
 - `--delete` discards pruned events outright — nothing is written.
 - The read, rewrite, and archive-append happen under a single acquisition of
   the inbox lock, so a concurrent `record_event`/`read_events` call sees
