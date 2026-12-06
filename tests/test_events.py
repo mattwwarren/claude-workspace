@@ -36,9 +36,11 @@ from cw.models.enums import STAGE_IDENTIFIERS, StageIdentifier
 from tests._cli_review_helpers import _write_session_context
 from tests._reconcile_helpers import _auto_config
 from tests._shared.dispatch_fixtures import (
+    CURSOR_MISS,
     _seed_inbox_with_cursor,
     _spy_inbox_reads,
     _spy_parse_lines,
+    assert_cursor_miss_count,
 )
 
 if TYPE_CHECKING:
@@ -5258,8 +5260,53 @@ def test_found_cursor_empty_filtered_read_not_rewritten(tmp_events_dir: Path) ->
     assert load_cursor("live_consumer") == head.id
 
 
+def test_lost_cursor_repoint_logs_one_info_line(
+    tmp_events_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The re-point logs ONE INFO line naming the consumer, lost id and new id."""
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    last = events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 2})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor("lost_consumer", dead)
+
+    with caplog.at_level(logging.INFO, logger="cw.events"):
+        read_events(
+            consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED]
+        )
+        read_events(
+            consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED]
+        )
+
+    infos = [
+        r for r in caplog.records if r.name == "cw.events" and r.levelno == logging.INFO
+    ]
+    assert len(infos) == 1
+    message = infos[0].getMessage()
+    assert "lost_consumer" in message
+    assert dead in message
+    assert last.id in message
+
+
+def test_explicit_lost_since_cursor_warning_has_no_consumer_suffix(
+    tmp_events_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An explicit lost since_cursor with no consumer names only the cursor."""
+    events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+
+    with caplog.at_level(logging.WARNING, logger="cw.events"):
+        read_events(since_cursor=dead)
+
+    assert_cursor_miss_count(caplog, 1)
+    [miss] = [r for r in caplog.records if CURSOR_MISS in r.getMessage()]
+    assert dead in miss.getMessage()
+    assert "consumer=" not in miss.getMessage()
+
+
 def test_lost_cursor_repoint_is_not_clobbered_by_concurrent_advance(
-    tmp_events_dir: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_events_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Compare-before-write: a cursor advanced between read and write is kept."""
     import cw.events as events_mod
@@ -5279,10 +5326,16 @@ def test_lost_cursor_repoint_is_not_clobbered_by_concurrent_advance(
         return advanced
 
     monkeypatch.setattr(events_mod, "load_cursor", load_then_advance)
-    read_events(consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED])
+    with caplog.at_level(logging.INFO, logger="cw.events"):
+        read_events(
+            consumer="lost_consumer", event_types=[OrchestratorEventType.PR_MERGED]
+        )
 
     monkeypatch.setattr(events_mod, "load_cursor", real_load)
     assert real_load("lost_consumer") == dead  # guard held: nothing written
+    assert not [
+        r for r in caplog.records if r.name == "cw.events" and r.levelno == logging.INFO
+    ], "guard-false skip must not log the re-point INFO line"
 
 
 def test_explicit_lost_since_cursor_with_consumer_leaves_consumer_cursor(
