@@ -356,13 +356,16 @@ def _select_forwardable(
     return to_forward, changed
 
 
-def _broadcast_stuck(clock: Callable[[], float]) -> None:
-    """Push the due stuck-pending notifications; never raises (#3976)."""
-    from cw.operator_attention import stuck_notifications
+def _start_stuck_scan(clock: Callable[[], float]) -> None:
+    """Hand the stuck-pending scan to its worker thread if due; never raises.
+
+    The scan itself (and the ``task.pending_stuck`` broadcast) runs off this
+    thread, so the poller tick never waits on it (#3976).
+    """
+    from cw.operator_attention import request_stuck_scan
 
     try:
-        for notification in stuck_notifications(clock()):
-            broadcast(notification)
+        request_stuck_scan(clock())
     except Exception:
         logger.exception("operator stuck-scan error")
 
@@ -385,8 +388,9 @@ def poll_and_forward_operator_channel(
     dropped when the saved cursor event left the inbox), a forwarded watched
     event carries the row's ``next_command``, and a stuck-pending scan (at
     most every 30 s, clock = *clock*) pushes ``task.pending_stuck``. The scan
-    runs last, after the cursor save, in its own try/except, so it can never
-    cause re-forwarding.
+    takes seconds on a large queue, so it runs on its own worker thread and
+    this call never waits for it. It is handed over last, after the cursor
+    save, in its own try/except, so it can never cause re-forwarding.
 
     RFC 0011 A6 (#1162): an admitted ``session.needs_attention`` event whose
     ticket is currently held (``HOLD_DISPOSITIONS``) is buffered onto that
@@ -458,7 +462,7 @@ def poll_and_forward_operator_channel(
             save_dev_queue(fresh_store)
     if latch is not None:
         save_cursor_record(_OPERATOR_BRIDGE_CONSUMER, events[-1].id, latch_extra(latch))
-    _broadcast_stuck(clock)
+    _start_stuck_scan(clock)
 
 
 async def handle_post_operator_ack(request: Request) -> Response:

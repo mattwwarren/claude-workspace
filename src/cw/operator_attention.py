@@ -23,6 +23,14 @@ monotonic clock, in process: a restart re-arms every timer. A row past the
 threshold yields one ephemeral ``task.pending_stuck`` push (the digest's
 envelope; never written to the inbox, never digest-buffered, live only).
 
+The scan never runs on the queue-events poller thread: each PENDING row's
+ticket view re-reads the whole dev queue and session state, so a scan costs
+seconds on a large queue. :class:`StuckScanWorker` runs it on one dedicated
+daemon thread, started on the first due scan. The poller only checks whether
+a scan is due and hands the worker the clock reading; a scan still running
+when the next is due is skipped, not queued. The scanner's next-scan time is
+touched only by the poller, its tracker only by the worker.
+
 Imported only inside ``poll_and_forward_operator_channel``, so the heavy
 imports below never load with :mod:`cw.cw_operator_events`.
 """
@@ -31,6 +39,8 @@ from __future__ import annotations
 
 import json
 import logging
+import queue
+import threading
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -43,7 +53,7 @@ from cw.attention_stream import (
     next_command_for_event,
 )
 from cw.attention_watch import CLEAR_TYPES, RowIndex
-from cw.cw_operator_events import _NOTIFICATION_TYPE
+from cw.cw_operator_events import _NOTIFICATION_TYPE, broadcast
 from cw.dev_queue import load_dev_queue
 from cw.events_follow import load_cursor_record
 from cw.models import QueueItemStatus
@@ -56,7 +66,7 @@ from cw.stuck_pending import (
 from cw.ticket_view import ViewSources
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from cw.attention_watch import Latch
     from cw.models import (
@@ -212,15 +222,87 @@ class PendingStuckScanner:
         return notifications
 
 
-_scanner = PendingStuckScanner()
+_WORKER_NAME = "operator-stuck-scan"
+_IDLE_WAIT_SECONDS = 5.0
 
 
-def stuck_notifications(at: float) -> list[dict[str, Any]]:
-    """Run the process-wide stuck scan when due; its pushes, else none.
+class StuckScanWorker:
+    """Runs :class:`PendingStuckScanner` scans on one dedicated daemon thread.
 
-    Reads the dev queue unlocked (local reads only, no subprocess).
+    The thread starts on the first accepted :meth:`submit` and lives for the
+    process. At most one scan is in flight: :meth:`submit` while one is
+    running (or handed over) is refused, so a slow scan is skipped, never
+    queued behind itself. A scan failure, or a failing *deliver*, is logged
+    with ``logger.exception`` and never ends the thread.
     """
-    scanner = _scanner
-    if not scanner.due(at):
-        return []
-    return scanner.scan(load_dev_queue().tasks, at=at, now=datetime.now(UTC))
+
+    def __init__(
+        self,
+        scanner: PendingStuckScanner,
+        deliver: Callable[[dict[str, Any]], None],
+    ) -> None:
+        self.scanner = scanner
+        self._deliver = deliver
+        self._lock = threading.Lock()
+        self._idle = threading.Event()
+        self._idle.set()
+        self._jobs: queue.Queue[tuple[float, datetime]] = queue.Queue(maxsize=1)
+        self._thread: threading.Thread | None = None
+
+    def submit(self, at: float, now: datetime) -> bool:
+        """Hand one scan to the worker; False when one is already in flight."""
+        with self._lock:
+            if not self._idle.is_set():
+                return False
+            self._idle.clear()
+            self._jobs.put_nowait((at, now))
+            if self._thread is None:
+                self._thread = threading.Thread(
+                    target=self._loop, name=_WORKER_NAME, daemon=True
+                )
+                self._thread.start()
+        return True
+
+    def wait_idle(self, timeout: float = _IDLE_WAIT_SECONDS) -> bool:
+        """Block until no scan is in flight; False when *timeout* elapsed.
+
+        A join hook for tests, so none has to sleep on the thread.
+        """
+        return self._idle.wait(timeout)
+
+    def _loop(self) -> None:
+        while True:
+            at, now = self._jobs.get()
+            try:
+                self._run(at, now)
+            finally:
+                self._idle.set()
+
+    def _run(self, at: float, now: datetime) -> None:
+        try:
+            tasks = load_dev_queue().tasks
+            for notification in self.scanner.scan(tasks, at=at, now=now):
+                self._deliver(notification)
+        except Exception:
+            logger.exception("operator stuck-scan error")
+
+
+_worker = StuckScanWorker(PendingStuckScanner(), broadcast)
+
+
+def request_stuck_scan(at: float) -> bool:
+    """Start the process-wide stuck scan when due; never waits for it.
+
+    Called from the poller thread only (it owns the scanner's next-scan time).
+    Returns True when a scan was handed to the worker. A due scan that finds
+    the previous one still running is skipped until the next interval.
+    """
+    worker = _worker
+    if not worker.scanner.due(at):
+        return False
+    return worker.submit(at, datetime.now(UTC))
+
+
+def wait_for_stuck_scan(timeout: float = _IDLE_WAIT_SECONDS) -> bool:
+    """Block until the process-wide worker has no scan in flight (test hook)."""
+    return _worker.wait_idle(timeout)

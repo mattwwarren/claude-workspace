@@ -1,10 +1,12 @@
 """Operator-channel bridge state reset (#3976).
 
 ``cw.cw_operator_events`` keeps its subscriber list, cursors and next offset on
-module objects, and ``cw.operator_attention`` keeps the process-wide stuck
-scanner, so a test that drives ``poll_and_forward_operator_channel`` must reset
-them. Non-autouse (``tests/test_shared_layer.py`` pins function-scope autouse
-fixtures to ``autouse_isolation``): opt in with
+module objects, and ``cw.operator_attention`` keeps the process-wide stuck-scan
+worker (the scan runs on its own thread; join it with
+``cw.operator_attention.wait_for_stuck_scan``), so a test that drives
+``poll_and_forward_operator_channel`` must reset them. Non-autouse
+(``tests/test_shared_layer.py`` pins function-scope autouse fixtures to
+``autouse_isolation``): opt in with
 ``pytestmark = pytest.mark.usefixtures("operator_channel_state")``.
 
 The older private copies in ``test_cw_operator_events.py``,
@@ -34,10 +36,16 @@ def _clear_operator_bus() -> None:
 
 @pytest.fixture
 def operator_channel_state(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
-    """Empty bus state and a fresh stuck scanner, before and after the test."""
-    from cw.operator_attention import PendingStuckScanner
+    """Empty bus state and a fresh stuck-scan worker, before and after the test.
+
+    Joins the worker at teardown so no scan outlives the test's tmp state.
+    """
+    from cw.cw_operator_events import broadcast
+    from cw.operator_attention import PendingStuckScanner, StuckScanWorker
 
     _clear_operator_bus()
-    monkeypatch.setattr("cw.operator_attention._scanner", PendingStuckScanner())
+    worker = StuckScanWorker(PendingStuckScanner(), broadcast)
+    monkeypatch.setattr("cw.operator_attention._worker", worker)
     yield
+    worker.wait_idle()
     _clear_operator_bus()

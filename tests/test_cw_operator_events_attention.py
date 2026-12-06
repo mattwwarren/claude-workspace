@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -38,6 +39,7 @@ from cw.models import (
     QueueItemStatus,
 )
 from cw.models.enums import WATCHED_TYPES
+from cw.operator_attention import wait_for_stuck_scan
 from cw.stuck_pending import scan_pending
 from tests._event_bus_helpers import drain
 from tests._ticket_view_helpers import (
@@ -90,7 +92,9 @@ _PRE_3976_DEFAULT = frozenset(
 
 
 def _poll(config: OrchestratorConfig | None = None, *, at: float = 0.0) -> None:
+    """One poll, then join the stuck-scan worker so its pushes have landed."""
     poll_and_forward_operator_channel(config or OrchestratorConfig(), clock=lambda: at)
+    assert wait_for_stuck_scan()
 
 
 def _pushes(q: Any) -> list[dict[str, Any]]:
@@ -645,3 +649,87 @@ def test_stuck_push_not_digest_buffered(
         pushes = _collect(at=_STUCK_AFTER)
 
     assert len(_stuck(pushes)) == 1
+
+
+# --- the scan runs off the poller thread ---------------------------------------
+
+_GATE_WAIT = 5.0
+
+
+def _poll_without_join(*, at: float) -> None:
+    poll_and_forward_operator_channel(OrchestratorConfig(), clock=lambda: at)
+
+
+def test_poll_returns_while_a_slow_scan_is_still_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed_queue([make_task(status=QueueItemStatus.PENDING)])
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow(rows: object, *, now: datetime) -> list[object]:
+        started.set()
+        assert release.wait(_GATE_WAIT)
+        return []
+
+    monkeypatch.setattr("cw.operator_attention.scan_pending", slow)
+    try:
+        _poll_without_join(at=0.0)
+        assert started.wait(_GATE_WAIT)
+        assert not release.is_set()
+    finally:
+        release.set()
+    assert wait_for_stuck_scan()
+
+
+def test_scan_still_running_is_skipped_not_queued(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed_queue([make_task(status=QueueItemStatus.PENDING)])
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[float] = []
+
+    def slow(rows: object, *, now: datetime) -> list[object]:
+        calls.append(now.timestamp())
+        started.set()
+        assert release.wait(_GATE_WAIT)
+        return []
+
+    monkeypatch.setattr("cw.operator_attention.scan_pending", slow)
+    try:
+        _poll_without_join(at=0.0)
+        assert started.wait(_GATE_WAIT)
+        _poll_without_join(at=30.0)  # due, but the first scan still runs
+    finally:
+        release.set()
+    assert wait_for_stuck_scan()
+    assert len(calls) == 1
+
+    _poll(at=45.0)  # the skipped due consumed its interval: not due again
+    assert len(calls) == 1
+    _poll(at=60.0)
+    assert len(calls) == 2
+
+
+def test_scan_failure_is_logged_and_the_next_due_scan_still_runs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    seed_queue([make_task(status=QueueItemStatus.PENDING)])
+    calls: list[float] = []
+
+    def flaky(rows: object, *, now: datetime) -> list[object]:
+        calls.append(now.timestamp())
+        if len(calls) == 1:
+            msg = "scan broke"
+            raise RuntimeError(msg)
+        return []
+
+    monkeypatch.setattr("cw.operator_attention.scan_pending", flaky)
+
+    with caplog.at_level(logging.ERROR):
+        _poll(at=0.0)
+    assert "operator stuck-scan error" in caplog.text
+    _poll(at=30.0)
+
+    assert len(calls) == 2

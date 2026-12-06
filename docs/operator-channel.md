@@ -269,12 +269,20 @@ seconds of landing in the orchestrator inbox — an acceptable latency bound
 for attention events, which are inherently lower-frequency and less
 time-critical than the queue channel's own per-tick deltas.
 
-The `task.pending_stuck` scan runs in the same tick, after the bridge has
-saved its cursor, at most once every 30 seconds. It reads the dev queue
-without a lock, builds a ticket view only for PENDING rows (none when no row
-is PENDING), and makes no network call. It has its own `try/except` (logged
-as `"operator stuck-scan error"`), so a scan failure never blocks or
-re-forwards events.
+The `task.pending_stuck` scan is due at most once every 30 seconds. The tick
+checks that and, after the bridge has saved its cursor, hands the scan to a
+dedicated daemon worker thread (`cw.operator_attention.StuckScanWorker`,
+started on the first due scan); the poller thread never runs it and never
+waits for it. The scan costs seconds on a large queue, because each PENDING
+row's ticket view re-reads the whole dev queue and session state; running it
+inline once delayed every tick's `queue.*` and operator-channel pushes by
+that long every 30 seconds. The worker reads the dev queue without a lock,
+builds a ticket view only for PENDING rows (none when no row is PENDING),
+makes no network call, and broadcasts the pushes itself. Only one scan is in
+flight: a scan still running when the next is due is skipped, not queued, so
+that interval is lost and the next is due 30 seconds later. A scan failure is
+logged as `"operator stuck-scan error"` and neither kills the worker nor
+blocks or re-forwards events.
 
 The bridge call is isolated in its own `try/except`, outside the queue
 poller's `_file_lock`, so a bug in the bridge can never block or delay the
