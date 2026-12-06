@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from freezegun import freeze_time
 
+from cw.atomic import atomic_write_text
 from cw.config import clients_file, state_dir
 from cw.events import read_events
 from cw.exceptions import ConfigValidationError
@@ -160,7 +161,7 @@ class TestRecordClientTick:
             msg = "disk full"
             raise OSError(msg)
 
-        monkeypatch.setattr("cw.sidecar_status.atomic_write_text", _boom)
+        monkeypatch.setattr("cw.tick_snapshot.atomic_write_text", _boom)
 
         with caplog.at_level("WARNING"):
             assert _record_at(_T0, _idle()) is True
@@ -168,6 +169,54 @@ class TestRecordClientTick:
         assert len(_ticks()) == 1
         assert read_client_ticks() == ClientTickStore()
         assert any(_SIDECAR in r.getMessage() for r in caplog.records)
+
+    def test_unwritable_sidecar_logs_the_idle_repeat(
+        self,
+        tmp_config_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A suppressed tick needs a durable snapshot; without one, log it."""
+        _record_at(_T0, _idle())
+
+        def _boom(*_a: object, **_k: object) -> None:
+            msg = "state dir unwritable"
+            raise OSError(msg)
+
+        monkeypatch.setattr("cw.tick_snapshot.atomic_write_text", _boom)
+
+        with caplog.at_level("WARNING"):
+            assert _record_at(_T0 + timedelta(seconds=30), _idle()) is True
+
+        assert len(_ticks()) == 2
+        assert _ticks()[-1].created_at == _T0 + timedelta(seconds=30)
+        assert read_client_ticks().clients[_ACME].seen_at == _T0
+        assert any(_SIDECAR in r.getMessage() for r in caplog.records)
+
+    def test_transient_write_failure_logs_tick_and_refreshes_snapshot(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _record_at(_T0, _idle())
+        real_write = atomic_write_text
+        calls: list[int] = []
+
+        def _fail_once(path: Path, text: str) -> None:
+            calls.append(1)
+            if len(calls) == 1:
+                msg = "transient"
+                raise OSError(msg)
+            real_write(path, text)
+
+        monkeypatch.setattr("cw.tick_snapshot.atomic_write_text", _fail_once)
+        later = _T0 + timedelta(seconds=30)
+
+        assert _record_at(later, _idle()) is True
+
+        assert len(_ticks()) == 2
+        assert read_client_ticks().clients[_ACME].seen_at == later
+        # The retried snapshot is written, so the next idle repeat suppresses.
+        assert _record_at(later + timedelta(seconds=30), _idle()) is False
+        assert len(_ticks()) == 2
 
     def test_record_event_failure_leaves_sidecar_unchanged(
         self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch

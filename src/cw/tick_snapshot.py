@@ -22,9 +22,13 @@ to the stale-loop watchdog forever. There is no age cutoff, because a dead loop'
 last tick must keep alarming.
 
 Failure modes: a missing or corrupt sidecar reads as empty, so the tick is
-logged (fail-open). The inbox append happens before the sidecar write, so a
-failed append raises as before and never advances the snapshot. A failed
-sidecar write is logged and only costs one extra logged tick next time. The
+logged (fail-open). A tick is suppressed only once the refreshed snapshot that
+stands in for it was written; if that write fails, the tick is logged instead,
+so an unwritable sidecar can never freeze the log's liveness signal. The inbox
+append of a logged tick happens before its snapshot write, so a failed append
+raises as before and never advances the snapshot. A write lost after a LOGGED
+tick can leave a stale stored payload, which at worst suppresses one later idle
+tick from the raw log while the overlay readers stay correct. The
 read-modify-write is not locked: the dispatch singleton lock (#1362) makes a
 second writer rare, and a lost update costs one extra logged tick.
 """
@@ -38,11 +42,12 @@ from typing import TYPE_CHECKING, Any
 import yaml
 from pydantic import BaseModel, Field, TypeAdapter
 
-from cw.config import load_clients
+from cw.atomic import atomic_write_text
+from cw.config import load_clients, state_dir
 from cw.events import record_event
 from cw.exceptions import CwError
 from cw.models import DispatchSkipReason, OrchestratorEvent, OrchestratorEventType
-from cw.sidecar_status import read_sidecar, write_sidecar
+from cw.sidecar_status import read_sidecar, sidecar_path
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -97,12 +102,32 @@ def _normalise(payload: Mapping[str, object]) -> dict[str, Any]:
     return normalised
 
 
+def _write_store(store: ClientTickStore) -> bool:
+    """Persist *store* to the sidecar; True on success, False (logged) on OSError.
+
+    Same write as :func:`cw.sidecar_status.write_sidecar`, but it reports the
+    outcome: a tick may be suppressed only when the snapshot standing in for it
+    was durably written.
+    """
+    try:
+        state_dir().mkdir(parents=True, exist_ok=True)
+        atomic_write_text(
+            sidecar_path(_SIDECAR_FILENAME), store.model_dump_json(indent=2)
+        )
+    except OSError:
+        _log.warning("could not write %s; continuing", _SIDECAR_FILENAME, exc_info=True)
+        return False
+    return True
+
+
 def record_client_tick(payload: dict[str, object]) -> bool:
     """Record a client-wide ``dispatch.tick`` unless it repeats an idle one.
 
     Returns True when the tick was appended to the inbox, False when it was
-    suppressed. Either way the client's snapshot is updated. A payload with no
-    string ``client`` is always logged and never snapshotted.
+    suppressed. A tick is suppressed only when the refreshed snapshot was
+    written; if that write fails the tick is appended instead (fail-open), so
+    the log keeps proving liveness. A payload with no string ``client`` is
+    always logged and never snapshotted.
     """
     client = payload.get(_CLIENT_KEY)
     if not isinstance(client, str):
@@ -117,12 +142,17 @@ def record_client_tick(payload: dict[str, object]) -> bool:
         and previous.payload == normalised
     )
     if suppress:
-        seen_at = datetime.now(UTC)
-    else:
-        seen_at = record_event(OrchestratorEventType.DISPATCH_TICK, payload).created_at
-    store.clients[client] = ClientTickRecord(seen_at=seen_at, payload=normalised)
-    write_sidecar(_SIDECAR_FILENAME, store, _log)
-    return not suppress
+        store.clients[client] = ClientTickRecord(
+            seen_at=datetime.now(UTC), payload=normalised
+        )
+        if _write_store(store):
+            return False
+    event = record_event(OrchestratorEventType.DISPATCH_TICK, payload)
+    store.clients[client] = ClientTickRecord(
+        seen_at=event.created_at, payload=normalised
+    )
+    _write_store(store)
+    return True
 
 
 def _newest_client_wide_tick(
