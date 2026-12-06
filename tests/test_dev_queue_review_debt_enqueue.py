@@ -39,6 +39,7 @@ from cw.models import (
 )
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._review_debt_helpers import _debt_record
+from tests._shared.dispatch_fixtures import assert_cursor_miss_count
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -694,6 +695,5 @@ def test_lost_cursor_replays_once_then_stays_quiet(
         assert enqueue_review_debt_for_merged_prs() == []
 
     assert load_cursor(REVIEW_DEBT_ENQUEUE_CONSUMER) != dead
-    misses = [r for r in caplog.records if "not found in inbox" in r.getMessage()]
-    assert len(misses) == 1
+    assert_cursor_miss_count(caplog, 1)
     assert _debt_rows() == []
