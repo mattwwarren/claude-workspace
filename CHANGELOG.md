@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **`review-sweep.md`'s six reviewer roles are settled as ad-hoc, prompt-defined roles, not registered agents (#2253).** `silent-failure-hunter`, `pr-test-analyzer` and `type-design-analyzer` were written in the kebab-case style of registered agents but never had a definition in this repo, which made a reader take them for agent types. They are renamed `Silent Failure Hunter`, `PR Test Analyzer` and `Type Design Analyzer`, matching the other three, and the role note says where the names come from (the `pr-review-toolkit` plugin) and why the repo keeps its own `Test Reviewer`. No agent file is added and every role still spawns as `general-purpose` with an unchanged prompt, so review behavior does not change; only the `[Agent Name]` prefix on posted comments for those three roles reads in Title Case.
 ### Fixed
 
 - **The PR and queue channels are live only (#3972, #3993).** A new subscriber to
