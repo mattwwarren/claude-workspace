@@ -48,9 +48,6 @@ dev = [
     "pytest-cov>=6.0",
     "pytest-xdist>=3.5",
     "diff-cover>=9.0",
-    # Direct test dependency (#2072): asserts the generated aiderignore against
-    # the same gitwildmatch matcher aider itself uses.
-    "pathspec>=1.0",
     # Direct test dependency: starlette.testclient imports httpx. mcp 2.x
     # depends on httpx2, not httpx, so nothing else pulls it in any more;
     # without this pin the channel-server tests fail collection on a
