@@ -143,8 +143,11 @@ def test_impl_gate_rows_may_be_not_run_for_the_ceiling() -> None:
     )
     assert "not_run (subagent ceiling)" in bullet
     assert "180s" in bullet
+    assert "consumes an artifact a deferred gate produces" in bullet
+    assert "coverage.xml" in bullet
     gate3 = impl[impl.index("**Test command exit code is 0:**") :]
     assert "not_run (subagent ceiling)" in gate3[: gate3.index("**Mypy/ruff clean")]
+    assert "declared gate order" in gate3[: gate3.index("**Mypy/ruff clean")]
     completion = impl[impl.index("Hallucinating or paraphrasing") :]
     assert "not_run (subagent ceiling)" in completion[:600]
     mitigation = _norm(_cmd("auto-dev.md"))
