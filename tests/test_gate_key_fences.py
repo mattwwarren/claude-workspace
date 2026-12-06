@@ -909,23 +909,20 @@ def test_dangling_helper_is_a_miss_with_the_target_on_stderr(
     name: str,
     code: int,
 ) -> None:
-    import time
-
     bed = GateBed(tmp_path, install=False)
     gone = tmp_path / "gone" / "gate_key.py"
     scripts = bed.home / ".claude" / "scripts"
     scripts.mkdir(parents=True)
     (scripts / "gate_key.py").symlink_to(gone)
     repo, _ = make_git_repo_with_origin("clone")
-    started = time.monotonic()
     result = bed.run(fill_gate_fence(_FENCES[name]()), repo)
-    elapsed = time.monotonic() - started
     assert result.returncode == code, result.stdout + result.stderr
     assert_gate_key_helper_missing(result.stdout)
     assert "dangling" in result.stderr
     assert str(gone) in result.stderr
-    # The executed fence must not wait out the 10 s default budget (#3662).
-    assert elapsed < 5.0
+    # CW_RESOLVE_INSTALLED_WAIT_S=0 means one poll. A fence that waited out the
+    # 10 s default budget (#3662) would report ~21 attempts instead (#4045).
+    assert "resolve-installed: 1 attempt(s) over" in result.stderr
     assert not [path for path in bed.gate_root.iterdir() if "cw-gate-" in path.name]
 
 

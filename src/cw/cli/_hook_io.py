@@ -46,6 +46,7 @@ import click
 from cw._hook_context import _read_cw_context
 from cw.config import load_clients, load_orchestrator_config
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH
+from cw.models.client import CLIENT_CONTEXT_KEY
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -144,16 +145,18 @@ class ContextIdentity(NamedTuple):
 
     session_id: str | None
     ticket_id: str | None
+    client: str | None
 
 
-_NO_CONTEXT_IDENTITY = ContextIdentity(session_id=None, ticket_id=None)
+_NO_CONTEXT_IDENTITY = ContextIdentity(session_id=None, ticket_id=None, client=None)
 
 
 def context_identity(start: Path) -> ContextIdentity:
-    """The nearest cw-context's ``session_id`` and ``ticket_id`` (#2651, #3312).
+    """The nearest cw-context's ``session_id``, ``ticket_id`` and ``client``.
 
-    One fail-open walk (:func:`find_cw_context_failopen`) reads both keys, each
-    a non-empty string or None. No context reads as both None.
+    (#2651, #3312, #3986.) One fail-open walk (:func:`find_cw_context_failopen`)
+    reads all three keys, each a non-empty string or None. No context reads as
+    all None.
     """
     context = find_cw_context_failopen(start)
     if context is None:
@@ -161,6 +164,7 @@ def context_identity(start: Path) -> ContextIdentity:
     return ContextIdentity(
         session_id=_context_str(context, "session_id"),
         ticket_id=_context_str(context, "ticket_id"),
+        client=_context_str(context, CLIENT_CONTEXT_KEY),
     )
 
 

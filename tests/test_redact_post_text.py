@@ -10,7 +10,6 @@ reader.
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,6 +18,7 @@ import pytest
 from cw import _text
 from cw import redact_post_text as _mod
 from cw.models import ClientConfig
+from tests._shared.cpu_bounds import run_within_cpu_budget
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -37,7 +37,7 @@ BEARER_SHAPE = "Bearer abc.def"
 AUTH_SHAPE = "Authorization: xyz"
 
 LONG_TARGET_CHARS = 70_000
-LONG_RUN_MAX_SECONDS = 2.0
+LONG_RUN_MAX_CPU_SECONDS = 2.0
 
 
 def _redact(text: str, *, home: str = HOME, worktrees: tuple[str, ...] = ()) -> str:
@@ -847,18 +847,18 @@ def test_long_keyword_run_redacts_in_bounded_time(keyword: str) -> None:
 
     Every hit used to scan to the end of the run and backtrack, so N hits cost
     O(N^2): 4-8 s at 48 KB, 6-11 s at this size. Capped, the same input takes
-    well under 0.1 s. The bound is an absolute wall-clock limit, not an n-vs-2n
-    ratio: a ratio of two sub-0.1 s timings swings on a loaded runner, while a
-    2 s ceiling sits ~20x above the capped time and 3-5x below the quadratic
-    one, so only an algorithmic regression crosses it. No freezegun: it would
-    freeze the clock.
+    well under 0.1 s of CPU. The bound is an absolute CPU-time ceiling. Wall
+    time was rejected: it inflated 4-7x at a load average of 70-100 (#4045).
+    A ratio was rejected too: two sub-0.1 s timings are noisy, and doubling the
+    input costs the quadratic form 4x. The 2 s ceiling sits ~20x above the capped
+    time and 3-5x below the quadratic one. No freezegun: it would freeze the
+    clock.
     """
     text = keyword * (LONG_TARGET_CHARS // len(keyword))
-    start = time.perf_counter()
-    result = _redact(text)
-    elapsed = time.perf_counter() - start
+    result = run_within_cpu_budget(
+        lambda: _redact(text), ceiling_s=LONG_RUN_MAX_CPU_SECONDS
+    )
     assert result == text
-    assert elapsed < LONG_RUN_MAX_SECONDS, elapsed
 
 
 _ESCAPE_RUN_UNITS = LONG_TARGET_CHARS // 2
@@ -877,23 +877,21 @@ _ESCAPED_QUOTE_ADVERSARIAL = {
 def test_escaped_quote_runs_redact_in_bounded_time(name: str) -> None:
     """Escapes inside a quoted value must not reintroduce backtracking.
 
-    Absolute ceiling, as in the keyword-run test.
+    Absolute CPU-time ceiling, as in the keyword-run test.
     """
     text = _ESCAPED_QUOTE_ADVERSARIAL[name]
-    start = time.perf_counter()
-    result = _redact(text)
-    elapsed = time.perf_counter() - start
+    result = run_within_cpu_budget(
+        lambda: _redact(text), ceiling_s=LONG_RUN_MAX_CPU_SECONDS
+    )
     assert result == "<redacted>"
-    assert elapsed < LONG_RUN_MAX_SECONDS, elapsed
 
 
 def test_repeated_escaped_quote_assignments_redact_in_bounded_time() -> None:
     """Many starts, each with escaped quotes before its closing quote."""
     text = 'password="\\"x ' * (LONG_TARGET_CHARS // 14)
-    start = time.perf_counter()
-    result = _redact(text)
-    elapsed = time.perf_counter() - start
-    assert elapsed < LONG_RUN_MAX_SECONDS, elapsed
+    result = run_within_cpu_budget(
+        lambda: _redact(text), ceiling_s=LONG_RUN_MAX_CPU_SECONDS
+    )
     assert "password" not in result
 
 
@@ -911,13 +909,12 @@ def test_repeated_unterminated_quote_markers_redact_in_bounded_time(unit: str) -
     """Many unterminated quoted values in one text must stay linear.
 
     Each closed-quote scan stops at the next quote of its kind and the fallback is
-    one line scan; absolute ceiling, as in the keyword-run test.
+    one line scan; absolute CPU-time ceiling, as in the keyword-run test.
     """
     text = unit * (LONG_TARGET_CHARS // len(unit))
-    start = time.perf_counter()
-    result = _redact(text)
-    elapsed = time.perf_counter() - start
-    assert elapsed < LONG_RUN_MAX_SECONDS, elapsed
+    result = run_within_cpu_budget(
+        lambda: _redact(text), ceiling_s=LONG_RUN_MAX_CPU_SECONDS
+    )
     # Markers pair up (one closes at the next), so the text between pairs is not
     # a value; what must be gone is every keyword.
     for keyword in ("password", "--token", "secret"):
@@ -1005,11 +1002,10 @@ def test_secret_flag_form_leaves_prose_and_valueless_flags_alone(text: str) -> N
 def test_long_flag_keyword_run_redacts_in_bounded_time(keyword: str) -> None:
     """The flag form shares the identifier cap: a run of hits must stay linear."""
     text = keyword * (LONG_TARGET_CHARS // len(keyword))
-    start = time.perf_counter()
-    result = _redact(text)
-    elapsed = time.perf_counter() - start
+    result = run_within_cpu_budget(
+        lambda: _redact(text), ceiling_s=LONG_RUN_MAX_CPU_SECONDS
+    )
     assert result == text
-    assert elapsed < LONG_RUN_MAX_SECONDS, elapsed
 
 
 @pytest.mark.parametrize(
@@ -1048,12 +1044,9 @@ def test_basic_auth_flag_runs_redact_in_bounded_time(text: str) -> None:
 
     The user part is capped, because a whitespace-free run scanned to its end from
     each `--user=` start was quadratic (14.6 s at 40000 repeats). Absolute
-    wall-clock ceiling, as in the keyword-run test.
+    CPU-time ceiling, as in the keyword-run test.
     """
-    start = time.perf_counter()
-    _redact(text)
-    elapsed = time.perf_counter() - start
-    assert elapsed < LONG_RUN_MAX_SECONDS, elapsed
+    run_within_cpu_budget(lambda: _redact(text), ceiling_s=LONG_RUN_MAX_CPU_SECONDS)
 
 
 _PEM_BEGIN = "-----BEGIN PRIVATE KEY-----"
@@ -1095,13 +1088,12 @@ _PEM_ADVERSARIAL = {
 def test_pem_marker_runs_redact_in_bounded_time(name: str) -> None:
     """Repeated or unterminated PEM markers must not go quadratic.
 
-    Absolute wall-clock ceiling for the same reason as the keyword-run test.
+    Absolute CPU-time ceiling for the same reason as the keyword-run test.
     """
     text = _PEM_ADVERSARIAL[name]
-    start = time.perf_counter()
-    result = _redact(text)
-    elapsed = time.perf_counter() - start
-    assert elapsed < LONG_RUN_MAX_SECONDS, elapsed
+    result = run_within_cpu_budget(
+        lambda: _redact(text), ceiling_s=LONG_RUN_MAX_CPU_SECONDS
+    )
     assert _PEM_BEGIN not in result
     assert _PGP_BEGIN not in result
     assert "AAAA" not in result

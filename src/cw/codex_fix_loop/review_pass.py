@@ -6,7 +6,7 @@ review pass over the diff", including prompt-size handling: cycle 0's
 cycle runs afterwards (#1837, #2877), and the named non-retryable
 ``agent_block`` park for a prompt the shard planner cannot fit. With a repo
 review engine configured (#3216), both passes delegate to
-:func:`_run_engine_pass` instead, which runs a full-diff engine round.
+:func:`_run_engine_pass` instead, which selects a full or delta engine round.
 
 Nothing here imports :mod:`cw.codex_fix_loop._driver`; the driver imports
 :func:`_review_cycle_zero` and :func:`_rereview` from this module and calls them
@@ -105,7 +105,7 @@ def _rereview(
     ``reviewer_sandbox_mode`` (#1767) reaches this cycle's probe and roles,
     the same mode cycle 0 ran under.
 
-    ``engine`` (#3216) runs a full-diff engine pass instead (R2); the prepared
+    ``engine`` (#3216) runs an engine pass instead; the prepared
     inputs are ``None`` only when that pass stopped before its prepare.
     """
     if engine is not None:

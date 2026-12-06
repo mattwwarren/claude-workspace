@@ -294,6 +294,7 @@ def test_small_complete_records_the_stage_events(
             {
                 "session_id": SID,
                 "ticket_id": TICKET,
+                "client": "test",
                 "stage": "s1_plan_generated",
                 "prev_stage": "s0_intake",
                 "started_at": STARTED_AT,
@@ -305,6 +306,7 @@ def test_small_complete_records_the_stage_events(
             {
                 "session_id": SID,
                 "ticket_id": TICKET,
+                "client": "test",
                 "stage": "s1_plan_reviewed",
                 "prev_stage": "s1_plan_generated",
                 "started_at": STARTED_AT,
