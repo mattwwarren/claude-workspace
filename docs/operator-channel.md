@@ -146,8 +146,10 @@ also need the `cw orchestrate watch` Monitor.
   liveness bucket for the ticket's liveness pages). The bridge reads those
   clear types even when they are not in `event_types`; such a clear is
   never pushed. Channel-only types (PR, outbox, `task.transition`, ...) are
-  never latched. The latch runs before the digest step, so a held
-  `session.needs_attention` is still digest-buffered and its repeat is
+  never latched. A page with no `client` (such as the gh-availability outage
+  page) is never repeat-suppressed, because the watch cannot show it either
+  and no event clears its key. The latch runs before the digest step, so a
+  held `session.needs_attention` is still digest-buffered and its repeat is
   dropped.
 - **Latch persistence.** One latch, saved in the bridge cursor record's
   `extra` with the watch's `latch_version`. A latch saved under another

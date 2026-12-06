@@ -297,6 +297,12 @@ def _build_operator_digest_notification(
     }
 
 
+def _is_client_less(event: OrchestratorEvent) -> bool:
+    """True iff *event*'s payload names no client (blank, null or missing)."""
+    client = event.payload.get("client")
+    return not (isinstance(client, str) and client.strip())
+
+
 def _passes_latch(
     event: OrchestratorEvent, forward: OperatorChannelForward, latch: Latch
 ) -> bool:
@@ -305,12 +311,24 @@ def _passes_latch(
     Every read event runs ``latch.clear`` first (a clear type, or a
     non-surfaced liveness bucket, resolves keys). ``_admits`` stays the
     forward gate (R2). Only a watched type that is not itself a clear is
-    repeat-suppressed by ``latch.admit``, as the watch does.
+    repeat-suppressed by ``latch.admit``, as the watch does -- and only when
+    it names a client.
+
+    Why: a client-less page (the gh-availability outage page is one per
+    episode, ``client=""``) is invisible to the watch, so the watch's latch
+    never applied to it, and no clear event resolves its key. Latching it
+    would hide every episode after the first, which R2 forbids: the channel
+    forwarded each one before #3976.
     """
     cleared = latch.clear(event)
     if not _admits(event, forward):
         return False
-    return event.type not in WATCHED_TYPES or cleared or latch.admit(event)
+    return (
+        event.type not in WATCHED_TYPES
+        or cleared
+        or _is_client_less(event)
+        or latch.admit(event)
+    )
 
 
 def _select_forwardable(

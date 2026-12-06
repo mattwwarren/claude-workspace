@@ -287,6 +287,53 @@ def test_changed_renotify_marker_repages() -> None:
     assert len(_pages(_collect())) == 2
 
 
+def _outage_page(**payload: object) -> OrchestratorEvent:
+    """The gh-availability outage page: one per episode, no client or ticket."""
+    body: dict[str, object] = {
+        "client": "",
+        "ticket_id": None,
+        "paused_status": "gh_availability_outage",
+        **payload,
+    }
+    return record_event(_NA, body)
+
+
+def test_client_less_page_is_never_repeat_suppressed() -> None:
+    """R2: the channel forwarded every outage episode before #3976, and no
+    clear event resolves that key, so a latch would hide every later episode."""
+    q = subscribe()
+    try:
+        _outage_page()
+        _poll()
+        first = _pages(_pushes(q))
+        record_event(OrchestratorEventType.DISPATCH_TICK, {"claimed": 0})
+        _outage_page()
+        _poll()
+        second = _pages(_pushes(q))
+    finally:
+        unsubscribe(q)
+
+    assert len(first) == 1
+    assert len(second) == 1
+
+
+def test_client_scoped_page_with_the_outage_shape_is_still_suppressed() -> None:
+    q = subscribe()
+    try:
+        _outage_page(client=ACME)
+        _poll()
+        first = _pages(_pushes(q))
+        record_event(OrchestratorEventType.DISPATCH_TICK, {"claimed": 0})
+        _outage_page(client=ACME)
+        _poll()
+        second = _pages(_pushes(q))
+    finally:
+        unsubscribe(q)
+
+    assert len(first) == 1
+    assert second == []
+
+
 def test_non_surfaced_liveness_bucket_clears_liveness_key() -> None:
     liveness = OrchestratorEventType.SESSION_LIVENESS_CHANGED
     for bucket in ("stale_30m", "stale_30m", "live", "stale_30m"):
