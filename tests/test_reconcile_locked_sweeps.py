@@ -750,6 +750,7 @@ class TestRunPostGuardSweeps:
                 "_stamp_session_id_mismatch_advisories": None,
                 "_detect_idle_candidates": [],
                 "_act_on_idle_candidates": None,
+                "sweep_finished_fix_sessions": [],
                 "record_session_liveness_changes": None,
                 "sweep_permission_waiting_sessions": [],
                 "run_shipped_release": [],
@@ -789,6 +790,7 @@ class TestRunPostGuardSweeps:
             "_stamp_session_id_mismatch_advisories",
             "_detect_idle_candidates",
             "_act_on_idle_candidates",
+            "sweep_finished_fix_sessions",
             "record_session_liveness_changes",
             "sweep_permission_waiting_sessions",
             "run_shipped_release",
@@ -796,6 +798,12 @@ class TestRunPostGuardSweeps:
             "detect_and_park_mid_turn_usage_limits",
         ]
         kwargs = dict(calls)
+        finished = kwargs["sweep_finished_fix_sessions"]
+        assert finished["agents"] is agents
+        assert finished["surface_to_full"] == {"live-ref": "live-ref-full"}
+        assert finished["tasks"] == []
+        assert finished["deferred"] is deferred
+        assert finished["roster_captured_at"] == captured_at
         assert kwargs["sweep_permission_waiting_sessions"]["agents"] is agents
         assert kwargs["sweep_permission_waiting_sessions"]["surface_to_full"] == {
             "live-ref": "live-ref-full"

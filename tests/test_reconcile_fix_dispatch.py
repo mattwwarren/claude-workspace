@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -56,12 +57,14 @@ from tests._reconcile_helpers import (
     _raise_unresolved,
     _save_fix_session,
     _seed_task,
+    _stamp_transcript_age,
     install_stub_dispatch,
     make_fix_loop_client,
     use_reconcile_daemon,
 )
 from tests._shared.daemon_fakes import post_launch_attention_payload
 from tests._shared.git_repos import git_in
+from tests._shared.roster_entries import agent_entry
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 from tests.test_reconcile_review_recipes import (
     _make_fix_client,
@@ -71,7 +74,6 @@ from tests.test_reconcile_review_recipes import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from tests._shared.daemon_fakes import CapturedEvent
 
@@ -2114,3 +2116,152 @@ def test_completion_on_selected_duplicate_unparks_the_live_row(
     _old, live = load_dev_queue().tasks
     assert live.fix_dispatch_session_id is None
     assert live.status == QueueItemStatus.PENDING
+
+
+def _seed_finished_fix_row(
+    tmp_path: Path,
+    *,
+    fix_status: SessionStatus = SessionStatus.ACTIVE,
+) -> None:
+    """#4034: a finished REVIEW session and a FIX session the row still names.
+
+    The fix session has a real transcript 10 minutes old (past the 300 s
+    settle delay) and no ``agent_spawn_stamp``.
+    """
+    worktree = tmp_path / "fix-wt"
+    worktree.mkdir()
+    _stamp_transcript_age(
+        Path.home(), worktree, stale_minutes=10, surface_ref="abcdef12"
+    )
+    save_state(
+        CwState(
+            sessions=[
+                _make_daemon_session(
+                    id="review-sess",
+                    name=f"{_CLIENT}/review/4034",
+                    client=_CLIENT,
+                    status=SessionStatus.COMPLETED,
+                ),
+                _make_daemon_session(
+                    id="fix-sess",
+                    name=f"{_CLIENT}/fix-4034",
+                    client=_CLIENT,
+                    purpose=SessionPurpose.FIX,
+                    status=fix_status,
+                    surface_ref="abcdef12",
+                    worktree_path=worktree,
+                    started_at=datetime.now(UTC) - timedelta(hours=1),
+                ),
+            ]
+        )
+    )
+    task = _make_ticket_task(
+        ticket_id="4034",
+        client=_CLIENT,
+        status=QueueItemStatus.RUNNING,
+        session_id="review-sess",
+        fix_dispatch_session_id="fix-sess",
+    )
+    save_dev_queue(DevQueueStore(tasks=[task]))
+
+
+def _install_finished_fix_harness(
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    mock_native_daemon: FakeNativeDaemonClient,
+    monkeypatch: pytest.MonkeyPatch,
+    agents: list[dict[str, object]],
+) -> None:
+    client = _make_fix_client(make_git_repo, tmp_path)
+    monkeypatch.setattr("cw.spawn.get_native_daemon_client", lambda: mock_native_daemon)
+    monkeypatch.setattr(
+        fix_dispatch, "load_effective_clients", lambda: {_CLIENT: client}
+    )
+    use_reconcile_daemon(monkeypatch, mock_native_daemon)
+    monkeypatch.setattr("cw.reconcile.core._claude_agents_json", lambda: agents)
+
+
+def _fix_turn_ended_completions() -> list[Any]:
+    return [
+        e
+        for e in read_events(event_types=[OrchestratorEventType.SESSION_COMPLETED])
+        if e.payload.get("reason") == "fix_turn_ended"
+    ]
+
+
+def test_reconcile_releases_row_when_fix_session_finishes_without_completing(
+    tmp_config_dir: Path,
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    mock_native_daemon: FakeNativeDaemonClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4034 acceptance: a fix session whose turn ended releases its row.
+
+    The roster entry is the finished-job fixture (``state: "done"``,
+    ``status: "busy"``), built from R1's key list because no live ``done``
+    entry was available to capture; the test cannot pass on a made-up shape.
+    """
+    _install_finished_fix_harness(
+        make_git_repo, tmp_path, mock_native_daemon, monkeypatch, [agent_entry()]
+    )
+    _seed_finished_fix_row(tmp_path)
+
+    reconcile()
+
+    fix = load_state().find_by_name_or_id("fix-sess")
+    assert fix is not None
+    assert fix.status is SessionStatus.COMPLETED
+    assert mock_native_daemon.stop_calls == ["abcdef12"]
+    updated = _only_task()
+    assert updated.status is QueueItemStatus.PENDING
+    assert updated.fix_dispatch_session_id is None
+    assert updated.unproductive_attempts == 0
+    assert len(_fix_turn_ended_completions()) == 1
+    assert read_events(event_types=[OrchestratorEventType.STAGE_ERRORED]) == []
+
+
+def test_reconcile_leaves_working_fix_session_and_row_alone(
+    tmp_config_dir: Path,
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    mock_native_daemon: FakeNativeDaemonClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4034 guard: a roster ``state`` other than ``done`` completes nothing."""
+    _install_finished_fix_harness(
+        make_git_repo,
+        tmp_path,
+        mock_native_daemon,
+        monkeypatch,
+        [agent_entry(state="working")],
+    )
+    _seed_finished_fix_row(tmp_path)
+
+    reconcile()
+
+    fix = load_state().find_by_name_or_id("fix-sess")
+    assert fix is not None
+    assert fix.status is SessionStatus.ACTIVE
+    assert mock_native_daemon.stop_calls == []
+    assert _only_task().status is QueueItemStatus.RUNNING
+    assert _fix_turn_ended_completions() == []
+
+
+def test_reconcile_does_not_recomplete_a_stop_hook_completed_fix_session(
+    tmp_config_dir: Path,
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    mock_native_daemon: FakeNativeDaemonClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4034 guard: the Stop hook already completed it; no second completion."""
+    _install_finished_fix_harness(
+        make_git_repo, tmp_path, mock_native_daemon, monkeypatch, [agent_entry()]
+    )
+    _seed_finished_fix_row(tmp_path, fix_status=SessionStatus.COMPLETED)
+
+    reconcile()
+
+    assert read_events(event_types=[OrchestratorEventType.SESSION_COMPLETED]) == []
+    assert _only_task().fix_dispatch_session_id is None
