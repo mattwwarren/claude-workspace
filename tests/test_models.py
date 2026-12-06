@@ -3077,6 +3077,11 @@ class TestOperatorChannelForward:
                 OrchestratorEventType.OUTBOX_ENTRY_UNVERIFIED,
                 OrchestratorEventType.OUTBOX_ENTRY_SKIPPED,
                 OrchestratorEventType.OUTBOX_ENTRY_PENDING,
+                # #3976: every type the attention watch pages on.
+                OrchestratorEventType.SESSION_TIMED_OUT,
+                OrchestratorEventType.SESSION_REAP_PROPOSED,
+                OrchestratorEventType.SESSION_STAGE_TIMED_OUT_RETRIED,
+                OrchestratorEventType.SESSION_PHANTOM_REVERTED,
             }
         )
 

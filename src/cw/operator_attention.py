@@ -1,0 +1,226 @@
+"""The cw-operator channel's reuse of the attention watch (#3976).
+
+Glue only: the operator channel bridge
+(:func:`cw.cw_operator_events.poll_and_forward_operator_channel`) forwards
+what ``cw orchestrate watch`` pages on, so it reuses the watch's classifier
+(:data:`cw.models.enums.WATCHED_TYPES`), its latch
+(:class:`cw.attention_watch.Latch`, :data:`cw.attention_watch.CLEAR_TYPES`,
+:func:`cw.attention_stream.latch_from_extra` and
+:func:`cw.attention_stream.latch_at_anchor`), its next-command resolver
+(:func:`cw.attention_stream.next_command_for_event`) and its stuck-pending
+scan (:func:`cw.stuck_pending.scan_pending`, :class:`cw.stuck_pending.
+PendingTracker`). No rule or type list is defined here.
+
+**Latch.** One latch, persisted in the bridge's cursor record ``extra`` with
+the watch's version marker; dropped when the saved cursor event is no longer
+in the inbox (pages may repeat, duplicates never loss).
+
+**Stuck scan.** At most once per :data:`cw.attention_stream.STUCK_SCAN_SECONDS`,
+on PENDING rows only (no ticket view is built when none is PENDING), with the
+fixed :data:`cw.stuck_pending.STUCK_PENDING_MINUTES` threshold across every
+client. The tracker is keyed ``client|ticket_id`` and runs on the caller's
+monotonic clock, in process: a restart re-arms every timer. A row past the
+threshold yields one ephemeral ``task.pending_stuck`` push (the digest's
+envelope; never written to the inbox, never digest-buffered, live only).
+
+Imported only inside ``poll_and_forward_operator_channel``, so the heavy
+imports below never load with :mod:`cw.cw_operator_events`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+from cw.attention_stream import (
+    LATCH_VERSION,
+    LATCH_VERSION_KEY,
+    STUCK_SCAN_SECONDS,
+    latch_at_anchor,
+    latch_from_extra,
+    next_command_for_event,
+)
+from cw.attention_watch import CLEAR_TYPES, RowIndex
+from cw.cw_operator_events import _NOTIFICATION_TYPE
+from cw.dev_queue import load_dev_queue
+from cw.events_follow import load_cursor_record
+from cw.models import QueueItemStatus
+from cw.stuck_pending import (
+    SECONDS_PER_MINUTE,
+    STUCK_PENDING_MINUTES,
+    PendingTracker,
+    scan_pending,
+)
+from cw.ticket_view import ViewSources
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from cw.attention_watch import Latch
+    from cw.models import (
+        CwState,
+        DevQueueStore,
+        OperatorChannelForward,
+        OrchestratorEvent,
+        OrchestratorEventType,
+        TicketTask,
+    )
+    from cw.models.ticket_view import TicketView
+    from cw.stuck_pending import PendingBlock
+
+logger = logging.getLogger(__name__)
+
+PENDING_STUCK_EVENT = "task.pending_stuck"
+
+
+def bridge_read_types(
+    forward: OperatorChannelForward,
+) -> frozenset[OrchestratorEventType]:
+    """The types the bridge reads: what it forwards plus the latch's clears.
+
+    Clear types not in ``forward.event_types`` are read only to resolve the
+    latch and are never broadcast.
+    """
+    return forward.event_types | CLEAR_TYPES
+
+
+def load_latch(consumer: str) -> Latch:
+    """*consumer*'s saved latch, or empty when absent or untrusted.
+
+    A plain ``advance_cursor`` file (no ``extra``), a missing or different
+    version marker, and a cursor event no longer in the inbox all give an
+    empty latch.
+    """
+    record = load_cursor_record(consumer) or {}
+    raw_extra = record.get("extra")
+    extra: dict[str, object] = raw_extra if isinstance(raw_extra, dict) else {}
+    cursor = record.get("cursor")
+    anchor = cursor if isinstance(cursor, str) else None
+    return latch_at_anchor(latch_from_extra(extra), anchor)
+
+
+def latch_extra(latch: Latch) -> dict[str, object]:
+    """The cursor-record ``extra`` that persists *latch* with its version."""
+    return {"latch": latch.to_dict(), LATCH_VERSION_KEY: LATCH_VERSION}
+
+
+class EventCommands:
+    """Per-poll next-command resolver over one dev-queue snapshot.
+
+    Caches one :class:`RowIndex` per payload client, one state load and one
+    :class:`ViewSources`, as the watch does per poll. Unlocked reads only, so
+    call it outside ``dev_queue_lock()``.
+    """
+
+    def __init__(self, store: DevQueueStore) -> None:
+        self._store = store
+        self._rows: dict[str, RowIndex] = {}
+        self._state: list[CwState] = []
+        self._sources = ViewSources()
+
+    def command(self, event: OrchestratorEvent) -> str | None:
+        """*event*'s row's first next command; None when it cannot be resolved.
+
+        A resolver failure is logged and gives None: the push still goes out.
+        """
+        client = event.payload.get("client")
+        if not isinstance(client, str) or not client:
+            return None
+        rows = self._rows.get(client)
+        if rows is None:
+            rows = self._rows[client] = RowIndex(self._store, client)
+        try:
+            return next_command_for_event(event, rows, self._state, self._sources)
+        except Exception:
+            logger.exception("operator next-command resolution failed for %s", event.id)
+            return None
+
+
+def build_stuck_notification(
+    view: TicketView, block: PendingBlock, *, age_seconds: float, now: datetime
+) -> dict[str, Any]:
+    """The ``task.pending_stuck`` SSE envelope (the digest's three keys).
+
+    Ephemeral, like the digest: there is no stored event, so no ``id`` or
+    ``correlation_id``.
+    """
+    minutes = int(age_seconds // SECONDS_PER_MINUTE)
+    message = {
+        "event": PENDING_STUCK_EVENT,
+        "ticket_id": view.ticket_id,
+        "client": view.client,
+        "lane": view.lane,
+        "code": block.code,
+        "detail": block.detail,
+        "pending_minutes": minutes,
+        "next_command": block.command,
+        "created_at": now.isoformat(),
+    }
+    return {
+        "notification_type": _NOTIFICATION_TYPE,
+        "message": json.dumps(message),
+        "title": f"Operator: ticket {view.ticket_id} pending {minutes}m ({block.code})",
+    }
+
+
+class PendingStuckScanner:
+    """The watch's stuck-pending scan, across every client, for the channel."""
+
+    def __init__(
+        self,
+        threshold_seconds: float = STUCK_PENDING_MINUTES * SECONDS_PER_MINUTE,
+        interval: float = STUCK_SCAN_SECONDS,
+    ) -> None:
+        self._tracker = PendingTracker(threshold_seconds)
+        self._interval = interval
+        self._next_scan: float | None = None
+
+    def due(self, at: float) -> bool:
+        """True (and the next scan scheduled) when a scan is due at monotonic *at*."""
+        if self._next_scan is not None and at < self._next_scan:
+            return False
+        self._next_scan = at + self._interval
+        return True
+
+    def scan(
+        self, tasks: Iterable[TicketTask], *, at: float, now: datetime
+    ) -> list[dict[str, Any]]:
+        """``task.pending_stuck`` pushes for PENDING rows past the threshold.
+
+        Each (client, ticket, code) fires once; *at* is monotonic seconds (the
+        age clock) and *now* dates the pushes.
+        """
+        pending = [task for task in tasks if task.status == QueueItemStatus.PENDING]
+        if not pending:
+            self._tracker.retain(set())
+            return []
+        notifications: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for probe in scan_pending(pending, now=now):
+            key = f"{probe.view.client}|{probe.view.ticket_id}"
+            seen.add(key)
+            age = self._tracker.observe(key, probe.block, at)
+            if age is not None and probe.block is not None:
+                notifications.append(
+                    build_stuck_notification(
+                        probe.view, probe.block, age_seconds=age, now=now
+                    )
+                )
+        self._tracker.retain(seen)
+        return notifications
+
+
+_scanner = PendingStuckScanner()
+
+
+def stuck_notifications(at: float) -> list[dict[str, Any]]:
+    """Run the process-wide stuck scan when due; its pushes, else none.
+
+    Reads the dev queue unlocked (local reads only, no subprocess).
+    """
+    scanner = _scanner
+    if not scanner.due(at):
+        return []
+    return scanner.scan(load_dev_queue().tasks, at=at, now=datetime.now(UTC))
