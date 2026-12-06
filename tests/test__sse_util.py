@@ -199,12 +199,12 @@ class TestServeSseSession:
         assert len(anyio.run(_run)) == 1
 
     def test_unsubscribes_when_session_raises(self) -> None:
-        async def _run() -> list[Any]:
-            sse = _FakeSse()
-            q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
-            closed: list[Any] = []
+        q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
+        closed: list[Any] = []
+
+        async def _run() -> None:
             await serve_sse_session(
-                sse,
+                _FakeSse(),
                 {},
                 None,
                 None,
@@ -213,23 +213,22 @@ class TestServeSseSession:
                 open_queue=lambda: q,
                 close_queue=closed.append,
             )
-            return closed
 
         with pytest.raises(BaseExceptionGroup):
             anyio.run(_run)
+        assert closed == [q]
 
     def test_connect_failure_never_subscribes(self) -> None:
-        async def _run() -> list[Any]:
-            sse = _FakeSse(connect_error=ValueError("no connect"))
-            opened: list[Any] = []
-            closed: list[Any] = []
+        opened: list[Any] = []
+        closed: list[Any] = []
 
-            def open_queue() -> queue.SimpleQueue[dict[str, Any]]:
-                opened.append(True)
-                return queue.SimpleQueue()
+        def open_queue() -> queue.SimpleQueue[dict[str, Any]]:
+            opened.append(True)
+            return queue.SimpleQueue()
 
+        async def _run() -> None:
             await serve_sse_session(
-                sse,
+                _FakeSse(connect_error=ValueError("no connect")),
                 {},
                 None,
                 None,
@@ -238,10 +237,11 @@ class TestServeSseSession:
                 open_queue=open_queue,
                 close_queue=closed.append,
             )
-            return opened + closed
 
         with pytest.raises(ValueError, match="no connect"):
             anyio.run(_run)
+        assert opened == []
+        assert closed == []
 
 
 class TestDrainToPeer:
