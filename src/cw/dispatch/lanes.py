@@ -46,6 +46,7 @@ from cw.reconcile import (
     _DISPATCH_LOOP_STALE_REASON,
     _FRESHNESS_BLOCK_ESCALATED_REASON,
 )
+from cw.tick_snapshot import record_client_tick
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -857,8 +858,7 @@ def _dispatch_client_lanes(
         host_capacity_gated=host_capacity.gated,
     )
 
-    record_event(
-        OrchestratorEventType.DISPATCH_TICK,
+    record_client_tick(
         {
             "client": client.name,
             "claimed": client_spawned,

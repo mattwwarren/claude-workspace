@@ -9,6 +9,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **A codex FINALIZE UI-evidence hold no longer advises auto-merge on a repo that disables it (#3997).** An unarmed held PR now runs `check-automerge-allowed`: an allowed PR keeps `attach_ui_evidence_and_enable_automerge`, a disallowed one gets `attach_ui_evidence` only, and a check error blocks `automerge_not_armed` as `_arm_pr` does. The hold still never arms.
+- **A named consumer whose cursor fell out of the inbox replays once, not on every tick (#4039).** When a persisted cursor is not in the inbox and the filtered replay delivers nothing, `read_events` re-points the cursor to the inbox head (compare-before-write, so a concurrent advance is kept). The `cursor ... not found in inbox; replaying from start` warning now names the consumer and fires once per lost cursor, instead of every dispatch tick. A replay that does deliver events still leaves the cursor for the caller's normal advance.
+
+### Changed
+
+- **An idle dispatch loop no longer appends identical `dispatch.tick` events (#4026).** A client-wide tick with `skip_reason: no_pending`, nothing claimed, pending, running or occupied and no `last_error` is skipped when its payload equals that client's previous tick; any change, and every non-idle or per-task tick, is still logged. The latest tick per client is kept in the `dispatch_client_ticks.json` state-dir sidecar, and `cw dev-queue status`, `cw dev-queue show`, `cw orchestrate status` (without `--since`) and the watchdog's dispatch-liveness check read it, so an idle client is not shown as stale and the watchdog does not report the loop as down.
+- **Event-inbox archives are deleted after `event_archive_retention_days` (#4026).** The inbox auto-prune writes trimmed events to `events/inbox.<UTC date>.jsonl`, and nothing removed those files. `cw dev-queue serve` now deletes any such archive dated more than `event_archive_retention_days` (default 30; `0` keeps them forever) before today, at most once an hour, outside any lock. Only `inbox.<date>.jsonl` files are touched; the live inbox, cursors and the session-store archives (`sessions.*.json`) are not. The new advisory `cw doctor` check `event-archives` reports the archive count, size, oldest date and the last sweep, and warns only when the last sweep failed.
+
+### Fixed
+
+- **Liveness attention pages name the ticket and stage of a fix session (#4001).** A `<client>/fix-<ticket>` session is now attributed to its queue row through `fix_dispatch_session_id`, so its page and `session.liveness_changed` carry that ticket and stage. The requeue remedy is omitted for fix sessions.
 
 ## [1.118.0] - 2026-12-03
 
