@@ -70,7 +70,7 @@ Output is a table with one row per RUNNING task, plus one row per parked task an
 | `idle_m` | Minutes since the worker's last assistant message |
 | `stage` | `stage_reached` from the last emitted sentinel |
 | `status` | `status` from the last emitted sentinel |
-| `pr` | PR number if one was opened |
+| `pr` | PR number the session owns: its sentinel PR, the row's own `pr_url`, or a `gh pr create` PR verified on the ticket's branch in the client's repo; otherwise empty |
 | `pr_state` | OPEN / MERGED / CLOSED / UNKNOWN (via `gh pr view`) |
 | `recommend` | WAIT / PEEK / STOP / STOP-OR-PEEK, or RED_SHIPPED_PR |
 
@@ -102,7 +102,12 @@ The command's recommendation is computed from this ladder. Higher rules win:
 
 1. **Stuck post-PR-merge**: `pr_state == MERGED` and `idle_min > 5` → **STOP**.
    The canonical "worker forgot to exit" pattern. PR has shipped; further
-   compute is wasted.
+   compute is wasted. A PR link the session merely read (a file, issue or log)
+   is never attributed, so it cannot trigger this rule. A PR created by a child
+   or wrapper (`/prep-pr` then `/ship-it`'s `gh pr create`, which may not appear
+   in the parent worker's transcript) shows `pr: null` until the sentinel
+   carries it; do not read the resulting "idle Nmin, no PR" reasons as worker
+   faults.
 2. **Healthy Stage-5 wait**: `status == shipped` and `pr_state == OPEN`:
    - `idle_min ≤ 15` → **WAIT** (auto-merge waiting for CI)
    - `idle_min > 15` → **PEEK** (CI may be hung; check `gh pr checks <n>`)
