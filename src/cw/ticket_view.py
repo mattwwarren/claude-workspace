@@ -76,6 +76,7 @@ from cw.reconcile._shared import (
     ticket_id_for_session,
 )
 from cw.tick_snapshot import with_snapshot_ticks
+from cw.ticket_view_fix import build_fix_dispatch_view, fix_dispatch_text
 from cw.ticket_view_scope import build_scope_decision
 
 if TYPE_CHECKING:
@@ -284,7 +285,8 @@ def build_ticket_view(
     """
     store = load_dev_queue()
     task = _find_ticket(store, ticket_id, client, warn=False)
-    session = resolve_session_for_task(task, load_state())
+    state = load_state()
+    session = resolve_session_for_task(task, state)
     client_cfg = sources.effective_client(client)
     ceiling = resolve_attempt_ceiling(client_cfg, task, sources.orchestrator_config)
     opt_in = resolve_human_opt_in(task, client_cfg, sources.orchestrator_config)
@@ -300,6 +302,7 @@ def build_ticket_view(
         blocked_reason=task.blocked_reason,
         blocked_on_pr=None if task.blocked_on_pr is None else task.blocked_on_pr.number,
         blocked_on_repo=None if task.blocked_on_pr is None else task.blocked_on_pr.repo,
+        fix_dispatch=build_fix_dispatch_view(task, state, sources),
         blocker_details=details,
         scope_decision=build_scope_decision(
             task,
@@ -882,6 +885,7 @@ def render_ticket_view(view: TicketView, *, now: datetime | None = None) -> str:
         ),
         ("session", _session_text(session)),
         ("attention", _or_absent(session.attention_state if session else None)),
+        ("fix_dispatch", fix_dispatch_text(view.fix_dispatch, _session_text)),
         ("last_result", _last_result_text(view.last_result)),
         ("pr", _pr_text(view.pr)),
         ("auto_merge_rearm_pr", _or_absent(view.auto_merge_rearm_pr_url)),
