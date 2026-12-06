@@ -2,7 +2,8 @@
 
 The constraint text is appended to the ticket's cw dev-queue row
 (:func:`cw.dev_queue.operator_constraints.record_operator_constraint`), which
-the codex review prompt and the codex fix loop read on every tracker,
+the codex review prompt, the codex fix loop and the IMPL stage (as
+``queue_metadata.operator_directions``, #3761) read on every tracker,
 independent of any tracker comment, provenance marker or operator login. The
 row is the source of truth; the block printed on stdout is a human-readable
 mirror for the orchestrator to post with its tracker's own tool.
@@ -60,8 +61,8 @@ _STDIN_LABEL = "<stdin>"
 _CONSTRAIN_IN_WORKER_MSG = (
     "Refusing to record an operator constraint from inside a dispatch worker "
     "(.claude/cw-context.json reports headless). A constraint is binding input "
-    "to the codex review and its fix loop, so a worker must not constrain its "
-    "own reviewer. Hand the text to the orchestrator session, which runs "
+    "to the codex review, its fix loop and the impl stage, so a worker must not "
+    "constrain its own reviewer. Hand the text to the orchestrator session, which runs "
     f"`{OPERATOR_CONSTRAIN_COMMAND}` outside the worker."
 )
 _UNRESOLVED_ACTOR_WARNING = (
@@ -85,7 +86,8 @@ _NO_PROHIBITION_NOTE = (
     "Note: no sentence matched a prohibition pattern (`do not add`, "
     "`don't introduce`, `must not create`, `never add`, `no new`, ...), so the "
     "fix-loop guard has nothing to enforce for this constraint; the text is "
-    "still delivered verbatim to the codex review prompt and the fix prompt."
+    "still delivered verbatim to the codex review prompt, the fix prompt and "
+    "IMPL operator directions."
 )
 _SENTENCE_RULE_HINT = (
     "Only backticked names after a prohibition phrase and before the next ';',"
@@ -181,9 +183,9 @@ def _mirror_body(record: OperatorConstraintRecord) -> str:
         f" `{OPERATOR_CONSTRAIN_COMMAND}`)\n\n"
         f"{entry.text}\n\n"
         f"_Recorded on the cw dev-queue row by {entry.actor} at"
-        f" {iso_z(entry.recorded_at)}. The codex review and fix"
-        " loop read the row, not this comment; this comment is a"
-        " human-readable mirror._\n\n"
+        f" {iso_z(entry.recorded_at)}. The row is what the codex review,"
+        " its fix loop and the impl stage read, not this comment; this"
+        " comment is a human-readable mirror and carries no authority._\n\n"
         f"{AGENT_COMMENT_MARKER}"
     )
 
@@ -215,6 +217,15 @@ def _mirror_body(record: OperatorConstraintRecord) -> str:
 def review_constrain(ticket: str, constraint_file: str, client: str | None) -> None:
     """Record binding operator constraints on the cw dev-queue row and print a
     mirror comment (#2964).
+
+    Use this to send a change back to a row on any lane. IMPL (claude and codex
+    lanes) reads it as operator directions (``queue_metadata.operator_directions``,
+    #3761); the codex review prompt and fix loop read it too. Release the row with
+    a plain `cw dev-queue requeue <T> --stage impl --regress`;
+    `--review-feedback-file` accepts only the JSON PR-review payload. At a plan
+    park use `cw dev-queue resolve`. A ticket comment written by an agent, whatever
+    markers it carries, is a mirror and carries no authority; it cannot override a
+    recorded plan assumption.
 
     Run it from the orchestrator session; it is refused only inside a headless
     dispatch worker. The text in --file

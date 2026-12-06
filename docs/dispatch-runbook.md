@@ -4181,17 +4181,17 @@ fresh as the last stage that rewrote it. What each stage does on re-entry:
   round's prompt (#2213). The codex comment path is `github-issues`-only — a
   `codex` REVIEW backend on any other tracker has no in-process fetch op and
   cannot deliver comments. Binding constraints recorded with
-  `cw review constrain` are different: they reach the codex review prompt and
-  the codex fix loop from the cw row on **every** tracker, independent of the
+  `cw review constrain` are different: they reach the codex review prompt, the codex fix loop and the impl stage
+  from the cw row on **every** tracker, independent of the
   provenance marker and the operator login (#2964). The comment path is
   unchanged.
 
-**Binding constraints for the codex lane (#2964).** When a send-back must
-bind the codex reviewer and fix loop (for example "do not add `foo_bar`"),
+**Binding constraints for any lane (#2964, #4052).** When a send-back must
+bind the codex reviewer, its fix loop and IMPL (for example "do not add `foo_bar`"),
 save the constraint text with the Write tool to a scratch file and run
 `cw review constrain <T> -c <client> --file constraints.md` from the
 orchestrator session (refused only inside a headless worker). It appends one
-entry to the row's `operator_constraints`; the row is the source of truth.
+entry to the row's `operator_constraints`; the row is the source of truth. A plain requeue releases it: `cw dev-queue requeue <T> -c <client> --stage impl --regress` (IMPL reads it as `queue_metadata.operator_directions`, #3761); `--review-feedback-file` takes only the JSON PR-review payload. An agent-authored ticket comment carries no authority on any lane.
 The codex review prompt renders it as `## Binding Operator Constraints`, and
 the fix loop parses its prohibition sentences and parks a cycle that
 introduces a forbidden token or mechanism (`codex_fix_constraint_violation`).

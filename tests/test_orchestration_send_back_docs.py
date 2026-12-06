@@ -1,0 +1,117 @@
+"""Doc pins for the any-lane binding send-back wording (#4052).
+
+A constraint recorded with ``cw review constrain`` reaches IMPL as
+``queue_metadata.operator_directions`` as well as the codex review and fix loop.
+The four send-back surfaces must say so, and must say that an agent-authored
+ticket comment carries no authority.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from tests._shared.workflow_text import _REPO_ROOT, _norm, _section_between, _skill
+
+_ANY_LANE = "any lane"
+_NO_AUTHORITY = "carries no authority"
+_RELEASE = "--stage impl --regress"
+_PAYLOAD = "JSON PR-review payload"
+_FEEDBACK_FILE = "--review-feedback-file"
+_RUNBOOK = _REPO_ROOT / "docs" / "dispatch-runbook.md"
+
+_CO_START = "- **Binding constraints (any lane).**"
+_CO_END = "- **Interactive runs on a clean-mode client.**"
+_OS_START = "- Recording a binding send-back for any lane"
+_OS_END = "**The human decides"
+_FU_START = "**Binding send-back for any lane"
+_FU_END = "When every finding is settled"
+_RB_START = "**Binding constraints for any lane"
+_RB_END = "\n\n"
+_RB_REACH = "reach the codex review prompt, the codex fix loop and the impl stage"
+
+
+def _cw_orchestration() -> str:
+    return _norm(
+        _section_between(_skill("cw-orchestration/SKILL.md"), _CO_START, _CO_END)
+    )
+
+
+def _orchestrate_sprint() -> str:
+    return _norm(
+        _section_between(_skill("orchestrate-sprint/SKILL.md"), _OS_START, _OS_END)
+    )
+
+
+def _cw_followup() -> str:
+    return _norm(_section_between(_skill("cw-followup/SKILL.md"), _FU_START, _FU_END))
+
+
+def _runbook_paragraph() -> str:
+    return _norm(
+        _section_between(_RUNBOOK.read_text(encoding="utf-8"), _RB_START, _RB_END)
+    )
+
+
+_SECTIONS = {
+    "cw-orchestration": _cw_orchestration,
+    "orchestrate-sprint": _orchestrate_sprint,
+    "cw-followup": _cw_followup,
+    "dispatch-runbook": _runbook_paragraph,
+}
+
+
+@pytest.mark.parametrize("surface", sorted(_SECTIONS))
+def test_send_back_section_says_any_lane(surface: str) -> None:
+    assert _ANY_LANE in _SECTIONS[surface]()
+
+
+@pytest.mark.parametrize("surface", sorted(_SECTIONS))
+def test_send_back_section_says_agent_comment_carries_no_authority(
+    surface: str,
+) -> None:
+    assert _NO_AUTHORITY in _SECTIONS[surface]()
+
+
+@pytest.mark.parametrize("surface", sorted(_SECTIONS))
+def test_send_back_section_releases_with_plain_impl_regress(surface: str) -> None:
+    assert _RELEASE in _SECTIONS[surface]()
+
+
+@pytest.mark.parametrize("surface", sorted(_SECTIONS))
+def test_send_back_section_limits_review_feedback_file_to_the_payload(
+    surface: str,
+) -> None:
+    section = _SECTIONS[surface]()
+
+    assert _FEEDBACK_FILE in section
+    assert _PAYLOAD in section
+
+
+def test_cw_orchestration_names_impl_key_resolve_and_marker() -> None:
+    section = _cw_orchestration()
+
+    assert "queue_metadata.operator_directions" in section
+    assert "cw dev-queue resolve" in section
+    assert "cw-agent-authored" in section
+
+
+def test_runbook_reaches_impl_on_every_tracker() -> None:
+    assert _RB_REACH in _norm(_RUNBOOK.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("skill", "stale"),
+    [
+        ("cw-orchestration/SKILL.md", "**Binding constraints.**"),
+        ("orchestrate-sprint/SKILL.md", "for the codex lane"),
+        ("cw-followup/SKILL.md", "Binding send-back for the codex lane"),
+    ],
+)
+def test_codex_only_wording_is_gone(skill: str, stale: str) -> None:
+    assert stale not in _norm(_skill(skill))
+
+
+def test_runbook_codex_only_heading_is_gone() -> None:
+    assert "Binding constraints for the codex lane" not in _norm(
+        _RUNBOOK.read_text(encoding="utf-8")
+    )

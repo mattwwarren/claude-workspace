@@ -493,6 +493,15 @@ class TestRequeueResetAttempts:
         assert result.exit_code == 0, result.output
         assert _RESET_HELP in " ".join(result.output.split())
 
+    def test_requeue_help_limits_review_feedback_file_to_the_payload(self) -> None:
+        result = invoke_dev_queue("requeue", "--help")
+        assert result.exit_code == 0, result.output
+        text = " ".join(result.output.split())
+        assert "--review-feedback-file" in text
+        assert "must be the JSON" in text  # click wraps at "PR-review"
+        assert "not Markdown" in text
+        assert "`cw review constrain`" in text
+
 
 class TestUnblockAndMoveRefusals:
     def test_unblock_at_the_terminal_stage_names_the_requeue(self) -> None:

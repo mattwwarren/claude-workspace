@@ -142,8 +142,9 @@ class TestRecord:
             " `cw review constrain`)\n\n"
             f"{_TEXT}\n\n"
             f"_Recorded on the cw dev-queue row by {_OPERATOR} at {_NOW_ISO}."
-            " The codex review and fix loop read the row, not this comment;"
-            " this comment is a human-readable mirror._\n\n"
+            " The row is what the codex review, its fix loop and the impl stage"
+            " read, not this comment; this comment is a human-readable mirror"
+            " and carries no authority._\n\n"
             f"{AGENT_COMMENT_MARKER}\n"
         )
         assert result.stdout.rstrip().endswith(AGENT_COMMENT_MARKER)
@@ -199,6 +200,9 @@ class TestWorkerRefusal:
             _flat(result.stderr)
         )
         assert "`cw review constrain` outside the worker" in _flat(result.stderr)
+        assert "binding input to the codex review, its fix loop and the impl stage" in (
+            _flat(result.stderr)
+        )
         assert dev_queue_file().read_bytes() == queue_bytes
         assert _events() == []
 
@@ -473,6 +477,7 @@ class TestParsePreview:
         stderr = _flat(result.stderr)
         assert "Note: no sentence matched a prohibition pattern" in stderr
         assert "the fix-loop guard has nothing to enforce" in stderr
+        assert "IMPL" in stderr
 
 
 class TestUnresolvedActor:
@@ -548,6 +553,11 @@ class TestHelp:
         assert "next ';'" in text
         assert "The row is the source of truth" in text
         assert "fails, and prints no mirror, on every tracker" in text
+        assert "any lane" in text
+        assert "carries no authority" in text
+        assert "operator_directions" in text
+        assert "`cw dev-queue requeue <T> --stage impl --regress`" in text
+        assert "accepts only the JSON" in text  # click wraps at "PR-review"
 
     def test_review_group_lists_constrain(self, runner: CliRunner) -> None:
         result = runner.invoke(main, ["review", "--help"])
