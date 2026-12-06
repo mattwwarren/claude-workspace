@@ -19,7 +19,6 @@ from cw.cli._shell_scan import (
     dash_c_script,
     line_segments,
     nested_scripts,
-    segments,
 )
 
 
@@ -30,9 +29,12 @@ def _starts_with(word: str) -> Callable[[list[str]], bool]:
     return _predicate
 
 
-class TestSegments:
+class TestLineSegments:
+    """``line_segments`` is the comment-safe tokeniser (#3029): comments are
+    stripped first, so a ``#`` comment never swallows the newline after it."""
+
     def test_splits_on_every_separator(self) -> None:
-        assert segments("a b && c | d; e || f & g") == [
+        assert line_segments("a b && c | d; e || f & g") == [
             ["a", "b"],
             ["c"],
             ["d"],
@@ -42,30 +44,17 @@ class TestSegments:
         ]
 
     def test_newline_separates_segments(self) -> None:
-        assert segments("a\nb c\n\nd") == [["a"], ["b", "c"], ["d"]]
+        assert line_segments("a\nb c\n\nd") == [["a"], ["b", "c"], ["d"]]
 
     def test_subshell_parentheses_separate(self) -> None:
-        assert segments("(a b) c") == [["a", "b"], ["c"]]
+        assert line_segments("(a b) c") == [["a", "b"], ["c"]]
 
     def test_quoted_separators_stay_in_one_token(self) -> None:
-        assert segments("echo 'a && b' \"c; d\"") == [["echo", "a && b", "c; d"]]
-
-    def test_comment_line_consumes_only_itself(self) -> None:
-        assert segments("# note\nreal cmd") == [["real", "cmd"]]
+        assert line_segments("echo 'a && b' \"c; d\"") == [["echo", "a && b", "c; d"]]
 
     def test_empty_command_has_no_segments(self) -> None:
-        assert segments("") == []
-        assert segments(" ; ; ") == []
-
-    @pytest.mark.parametrize("command", ['echo "oops', "echo 'oops", "echo oops\\"])
-    def test_unterminated_quote_or_escape_raises(self, command: str) -> None:
-        with pytest.raises(ValueError, match=r"."):
-            segments(command)
-
-
-class TestLineSegments:
-    """``line_segments`` is the comment-safe tokeniser (#3029): ``segments``
-    leaves ``#`` to ``shlex``, which swallows the newline after a comment."""
+        assert line_segments("") == []
+        assert line_segments(" ; ; ") == []
 
     def test_trailing_comment_keeps_the_newline(self) -> None:
         assert line_segments("echo start # note\nx") == [["echo", "start"], ["x"]]
@@ -108,18 +97,22 @@ class TestLineSegments:
     def test_continuation_keeps_word_start_state(self) -> None:
         assert line_segments("echo \\\n# c\nx") == [["echo"], ["x"]]
 
-    def test_matches_segments_for_comment_free_input(self) -> None:
-        command = "a b && c | d; e || f & g\n(h i) j"
-        assert line_segments(command) == segments(command)
+    def test_comment_free_input_tokenises_literally(self) -> None:
+        assert line_segments("a b && c | d; e || f & g\n(h i) j") == [
+            ["a", "b"],
+            ["c"],
+            ["d"],
+            ["e"],
+            ["f"],
+            ["g"],
+            ["h", "i"],
+            ["j"],
+        ]
 
     @pytest.mark.parametrize("command", ['echo "oops', "echo 'oops", "echo oops\\"])
     def test_unterminated_quote_or_escape_raises(self, command: str) -> None:
         with pytest.raises(ValueError, match=r"."):
             line_segments(command)
-
-    def test_segments_keeps_its_existing_comment_behaviour(self) -> None:
-        # Pinned so the sibling guards (git stash, hook install) stay unchanged.
-        assert segments("echo start # note\nx") == [["echo", "start", "x"]]
 
 
 class TestBasename:
@@ -207,3 +200,35 @@ class TestCommandMatches:
     def test_unterminated_quote_raises(self) -> None:
         with pytest.raises(ValueError, match=r"."):
             command_matches('needle "oops', _starts_with("needle"))
+
+    def test_trailing_comment_does_not_hide_the_next_line(self) -> None:
+        assert command_matches("git stash # note\necho x", _starts_with("echo"))
+        assert command_matches("git stash # note\necho x", _starts_with("git"))
+        assert command_matches("a # note\nb", _starts_with("b"))
+
+    @pytest.mark.parametrize("command", ["a $#\nb", "a ${#x}\nb", "a a#b\nb"])
+    def test_mid_word_hash_does_not_hide_the_next_line(self, command: str) -> None:
+        assert command_matches(command, _starts_with("b"))
+
+    def test_nested_bash_c_sees_line_after_trailing_comment(self) -> None:
+        def exact_other(segment: list[str]) -> bool:
+            return segment == ["other"]
+
+        assert command_matches('bash -c "needle # c\nother"', exact_other)
+
+    def test_nested_eval_sees_line_after_trailing_comment(self) -> None:
+        assert command_matches("eval 'x # c\nneedle'", _starts_with("needle"))
+
+    def test_two_level_nesting_sees_line_after_trailing_comment(self) -> None:
+        assert command_matches(
+            "bash -c \"bash -c 'x # c\nneedle'\"", _starts_with("needle")
+        )
+
+    def test_comment_only_trailing_text_does_not_match(self) -> None:
+        assert not command_matches("echo hi # needle", _starts_with("needle"))
+
+    def test_backslash_continuation_joins_words(self) -> None:
+        def git_stash(segment: list[str]) -> bool:
+            return segment == ["git", "stash"]
+
+        assert command_matches("git \\\nstash", git_stash)
