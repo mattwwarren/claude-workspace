@@ -20,6 +20,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `POST /operator/ack` (operator channel) and the `channel-cursors.json`,
   `queue-channel-cursors.json` and `operator-channel-cursors.json` files are gone.
   The cursor files are ignored and can be deleted. No consumer inside cw used them.
+
 ## [1.118.0] - 2026-12-03
 
 ### Changed
