@@ -70,7 +70,7 @@ _HISTORICAL_TICKETS = {
 
 _SLF001_SNIPPET = (
     "from cw.event_bus import EventBus\n\n"
-    '_bus = EventBus(events_file="e", cursors_file="c", log_label="x")\n'
+    '_bus = EventBus(events_file="e", log_label="x")\n'
     "_lock = _bus._lock\n"
 )
 
