@@ -19,6 +19,8 @@ allowed-tools: ["Bash", "Glob", "Grep", "Read", "Write", "Agent", "AskUserQuesti
 
 This stage runs the full review pass AND the fix loop (Step 3a + Step 3b) when its adjudicated action list contains fixes. A `SHOULD_FIX` finding follows the (4c) SHOULD_FIX bar: a concrete failure judged non-blocking is deferred, and one below the bar is rejected and files nothing; explicit blocking defects and unmet requirements remain actionable at any reviewer severity. It does NOT create a PR — PR creation is Stage 4 (`auto-dev-finalize.md`).
 
+**Unattended Bash (#4059).** This stage's own Bash calls run with nobody to answer a permission prompt, so a command outside the operator's allowed forms hangs the session until the orchestrator closes it. Apply `auto-dev.md`'s Worker Execution Discipline rule 6: scratch space is a fresh, uniquely named path under `.cw/tmp/` made by writing its first file with the Write tool, never `rm` over a variable or a glob, and no improvised pipe through `jq` with a filter, whatever you want to check. Commands this doc prescribes run as written.
+
 In standalone headless invocation: emit `AUTO_DEV_RESULT` after this stage completes. In the interactive monolith chain: do NOT emit the sentinel here.
 
 **Arguments:** "$ARGUMENTS"
@@ -563,6 +565,8 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
    The fix-loop agent's prompt must ALSO instruct: "Never run a bare `git stash`, `git stash pop` or `git stash clear`: the stash stack is shared by every worktree and session. Set work aside with a temporary WIP commit instead; if a stash is unavoidable, use `git stash push -u -m \"<unique-tag>\"` then `git stash apply <sha>` (never `pop`)."
 
    The fix-loop agent's prompt must ALSO instruct: "Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match every process on the host, including other worktrees' identical test runs, so the loop may never exit. Run the command in the foreground with `timeout <N>`; to wait on something you started, wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside a loop is fine."
+
+   The fix-loop agent's prompt must ALSO instruct: "Never improvise a Bash command that can stop on a permission prompt: a headless session has nobody to answer it, so it hangs until closed. Get scratch space as a fresh, uniquely named path under `.cw/tmp/`, created by writing its first file with the Write tool; never `mkdir` it and never reset it with `rm`, `rm -f` or `rm -rf` over a variable or a glob, pick a new name instead. Run one simple command per Bash call, with no improvised pipe through `jq` with a filter, and read the command's own output instead of reshaping it. Commands the stage docs prescribe run as written."
 
 3b. **Orchestrator fix gate** (Subagent Reliability Mitigation 1, fix-loop variant). At the top of the resumed REVIEW session, before re-running review (or before the sparse-feedback gate in step 4):
    - Re-run the test command in the impl worktree. Non-zero exit → fix is false; treat as cycle failure (counts against the 5-cycle hard cap).

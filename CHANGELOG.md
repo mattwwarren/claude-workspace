@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **A named consumer whose cursor fell out of the inbox replays once, not on every tick (#4039).** When a persisted cursor is not in the inbox and the filtered replay delivers nothing, `read_events` re-points the cursor to the inbox head (compare-before-write, so a concurrent advance is kept). The `cursor ... not found in inbox; replaying from start` warning now names the consumer and fires once per lost cursor, instead of every dispatch tick. A replay that does deliver events still leaves the cursor for the caller's normal advance.
+- **A headless worker's improvised scratch `rm` or `jq` pipe no longer hangs the session on a permission prompt (#4059).** `auto-dev.md`'s Worker Execution Discipline gains rule 6: use a fresh, uniquely named scratch path under `.cw/tmp/` created with the Write tool, never `rm` over a variable or a glob, no improvised pipe through `jq` with a filter, one simple command per Bash call, and prescribed commands run as written. The impl prompt list, the review fix-loop prompt and the review orchestrator's orientation carry the same instruction. This is guidance only: no `cw guard-*` hook refuses these commands, because a hook cannot know the operator's permission allowlist.
 
 ### Changed
 
