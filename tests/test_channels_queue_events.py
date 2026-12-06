@@ -37,7 +37,6 @@ from cw.cw_queue_events_server import (
     make_app,
     serve,
     subscribe,
-    subscribe_with_cursor,
     unsubscribe,
 )
 from cw.models import (
@@ -72,16 +71,14 @@ def _reset_subscribers() -> Generator[None]:
 
 @pytest.fixture(autouse=True)
 def _reset_channel_state() -> Generator[None]:
-    """Reset durable-replay in-memory state between tests."""
+    """Reset the in-memory offset counter between tests."""
     with _server_mod._file_lock:
-        _server_mod._cursors.clear()
         _server_mod._event_offset[0] = 0
     _server_mod._poller_started[0] = False
     _server_mod._last_sessions_stat[0] = None
     _server_mod._last_dev_queue_stat[0] = None
     yield
     with _server_mod._file_lock:
-        _server_mod._cursors.clear()
         _server_mod._event_offset[0] = 0
     _server_mod._poller_started[0] = False
     _server_mod._last_sessions_stat[0] = None
@@ -93,7 +90,7 @@ def _no_real_poller_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     """Neuter _run_poller for every test in this file.
 
     ``_start_poller()`` -- called internally by ``make_app()`` (exercised by
-    ``TestHandlePostAckQueueChannel``, ``TestMakeAppQueueEvents``, and this
+    ``TestQueueRouteIsLiveOnly``, ``TestMakeAppQueueEvents``, and this
     ticket's ``TestOperatorRouteOrdering``), and directly by
     ``TestStartPollerConfigValidation`` -- spawns a REAL daemon thread whose
     target loops forever on ``POLL_INTERVAL_SECONDS``. No test in this file
@@ -114,23 +111,21 @@ def _no_real_poller_thread(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _reset_operator_channel_state() -> Generator[None]:
-    """Reset the operator channel's own subscriber/cursor/offset state.
+    """Reset the operator channel's own subscriber/offset state.
 
     ``make_app()`` now wires ``cw_operator_events.build_operator_routes()``
     alongside the queue channel's own routes (#1002), so tests in this file
-    that call ``make_app()``/exercise ``/operator/ack`` must not bleed state
+    that call ``make_app()`` must not bleed state
     across tests any more than the queue channel's own globals above.
     """
     with _operator_mod._lock:
         _operator_mod._subscribers.clear()
     with _operator_mod._file_lock:
-        _operator_mod._cursors.clear()
         _operator_mod._event_offset[0] = 0
     yield
     with _operator_mod._lock:
         _operator_mod._subscribers.clear()
     with _operator_mod._file_lock:
-        _operator_mod._cursors.clear()
         _operator_mod._event_offset[0] = 0
 
 
@@ -463,212 +458,60 @@ class TestReadEventsFromOffsetQueueChannel:
 
 
 # ---------------------------------------------------------------------------
-# TestSubscribeWithCursorQueueChannel
+# TestQueueRouteIsLiveOnly (#3972)
 # ---------------------------------------------------------------------------
 
 
-class TestSubscribeWithCursorQueueChannel:
-    def test_returns_queue(self) -> None:
-        q = subscribe_with_cursor("sub1")
-        assert isinstance(q, queue.SimpleQueue)
-        unsubscribe(q)
+class TestQueueRouteIsLiveOnly:
+    """The /sse route sends a new connection only later broadcasts."""
 
-    def test_replays_missed_events(self) -> None:
-        from cw.cw_queue_events_server import _append_event
+    def test_new_connection_gets_no_history_only_later_events(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tests._shared.channel_proxy import drive_sse_route, find_mount_app
 
-        _append_event(
-            {"notification_type": _NOTIFICATION_TYPE, "message": "a", "title": "a"}
-        )
-        _append_event(
-            {"notification_type": _NOTIFICATION_TYPE, "message": "b", "title": "b"}
-        )
-        _append_event(
-            {"notification_type": _NOTIFICATION_TYPE, "message": "c", "title": "c"}
-        )
+        _seed_queue_events(3)
+        broadcast(_queue_marker_event("before-connect"))
+        app = find_mount_app(make_app().routes, "/sse")
 
-        _server_mod._cursors["sub2"] = 1
-        q = subscribe_with_cursor("sub2")
-        try:
-            items = []
-            while not q.empty():
-                items.append(q.get_nowait())
-            assert len(items) == 2
-            assert items[0]["offset"] == 1
-            assert items[1]["offset"] == 2
-        finally:
-            unsubscribe(q)
+        def _after() -> bytes:
+            broadcast(_queue_marker_event("after-connect"))
+            return b"after-connect"
 
-    def test_no_replay_when_caught_up(self) -> None:
-        from cw.cw_queue_events_server import _append_event
-
-        _append_event(
-            {"notification_type": _NOTIFICATION_TYPE, "message": "a", "title": "a"}
-        )
-        _append_event(
-            {"notification_type": _NOTIFICATION_TYPE, "message": "b", "title": "b"}
+        body = drive_sse_route(
+            app,
+            query_string=b"client_id=acme",
+            broadcast_after_subscribe=_after,
+            patch_subscribe=_server_mod,
+            monkeypatch=monkeypatch,
         )
 
-        _server_mod._cursors["sub3"] = 2
-        q = subscribe_with_cursor("sub3")
-        try:
-            assert q.empty()
-        finally:
-            unsubscribe(q)
+        assert b"before-connect" not in body
+        assert b"after-connect" in body
 
-    def test_registers_for_future_events(self) -> None:
-        q = subscribe_with_cursor("sub4")
-        try:
-            broadcast(
-                {
-                    "notification_type": _NOTIFICATION_TYPE,
-                    "message": "future",
-                    "title": "f",
-                }
-            )
-            item = q.get_nowait()
-            assert item["notification_type"] == _NOTIFICATION_TYPE
-        finally:
-            unsubscribe(q)
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "subscribe_with_cursor",
+            "ack_offset",
+            "handle_post_ack",
+            "_cursors",
+            "_load_cursors",
+            "AckRequest",
+        ],
+    )
+    def test_replay_and_ack_surface_is_gone(self, name: str) -> None:
+        assert not hasattr(_server_mod, name)
 
 
-# ---------------------------------------------------------------------------
-# TestAckOffsetQueueChannel
-# ---------------------------------------------------------------------------
+def _queue_marker_event(marker: str) -> dict[str, str]:
+    return {"notification_type": _NOTIFICATION_TYPE, "message": marker, "title": "t"}
 
 
 def _seed_queue_events(n: int) -> None:
     """Broadcast ``n`` queue events so the queue channel frontier is ``n``."""
     for i in range(n):
         broadcast({"notification_type": _NOTIFICATION_TYPE, "n": i})
-
-
-def _seed_operator_events(n: int) -> None:
-    """Broadcast ``n`` operator events so the operator frontier is ``n``."""
-    for i in range(n):
-        _operator_mod.broadcast({"n": i})
-
-
-class TestAckOffsetQueueChannel:
-    def test_persists_to_queue_channel_cursors_json(self) -> None:
-        from cw.config import state_dir
-        from cw.cw_queue_events_server import ack_offset
-
-        _seed_queue_events(5)
-        ack_offset("sub-a", 3)
-        path = state_dir() / "queue-channel-cursors.json"
-        assert path.exists()
-        data = json.loads(path.read_text())
-        assert data == {"sub-a": 3}
-
-    def test_does_not_write_channel_cursors_json(self) -> None:
-        """Must use queue-channel-cursors.json, NOT channel-cursors.json."""
-        from cw.config import state_dir
-        from cw.cw_queue_events_server import ack_offset
-
-        _seed_queue_events(6)
-        ack_offset("sub-b", 5)
-        wrong_path = state_dir() / "channel-cursors.json"
-        assert not wrong_path.exists()
-
-    def test_updates_in_memory_cursors(self) -> None:
-        from cw.cw_queue_events_server import ack_offset
-
-        _seed_queue_events(8)
-        ack_offset("sub-c", 7)
-        assert _server_mod._cursors["sub-c"] == 7
-
-    def test_overwrites_previous_cursor(self) -> None:
-        from cw.cw_queue_events_server import ack_offset
-
-        _seed_queue_events(6)
-        ack_offset("sub-d", 1)
-        ack_offset("sub-d", 5)
-        assert _server_mod._cursors["sub-d"] == 5
-
-    def test_regression_is_noop_returning_higher_cursor(self) -> None:
-        from cw.cw_queue_events_server import ack_offset
-
-        _seed_queue_events(6)
-        assert ack_offset("sub-e", 5) == 5
-        assert ack_offset("sub-e", 2) == 5
-        assert _server_mod._cursors["sub-e"] == 5
-
-    def test_future_ack_raises_value_error(self) -> None:
-        from cw.cw_queue_events_server import ack_offset
-
-        _seed_queue_events(2)
-        with pytest.raises(ValueError, match="frontier 2"):
-            ack_offset("sub-f", 3)
-        assert "sub-f" not in _server_mod._cursors
-
-
-# ---------------------------------------------------------------------------
-# TestHandlePostAckQueueChannel
-# ---------------------------------------------------------------------------
-
-
-class TestHandlePostAckQueueChannel:
-    def _make_client(self) -> TestClient:
-        return TestClient(make_app())
-
-    def test_valid_request_returns_ok(self) -> None:
-        client = self._make_client()
-        resp = client.post("/ack", json={"client_id": "c1", "offset": 0})
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "cursor": 0}
-
-    def test_invalid_body_returns_400(self) -> None:
-        client = self._make_client()
-        resp = client.post("/ack", json={"client_id": "c1"})  # missing offset
-        assert resp.status_code == 400
-
-    def test_updates_cursor(self) -> None:
-        _seed_queue_events(45)
-        client = self._make_client()
-        resp = client.post("/ack", json={"client_id": "c2", "offset": 42})
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "cursor": 42}
-        assert _server_mod._cursors["c2"] == 42
-
-    def test_regression_returns_200_with_higher_cursor(self) -> None:
-        _seed_queue_events(10)
-        client = self._make_client()
-        client.post("/ack", json={"client_id": "c3", "offset": 8})
-        resp = client.post("/ack", json={"client_id": "c3", "offset": 2})
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "cursor": 8}
-        assert _server_mod._cursors["c3"] == 8
-
-    def test_future_ack_returns_400_and_changes_nothing(self) -> None:
-        from cw.config import state_dir
-
-        _seed_queue_events(3)
-        client = self._make_client()
-        resp = client.post("/ack", json={"client_id": "c4", "offset": 4})
-        assert resp.status_code == 400
-        error = resp.json()["error"]
-        assert "4" in error
-        assert "frontier 3" in error
-        assert "c4" not in _server_mod._cursors
-        assert not (state_dir() / "queue-channel-cursors.json").exists()
-
-    def test_strict_invalid_requests_return_400(self) -> None:
-        _seed_queue_events(3)
-        client = self._make_client()
-        for body in (
-            {"client_id": "c5", "offset": -1},
-            {"client_id": "c5", "offset": True},
-            {"client_id": "c5", "offset": "1"},
-            {"client_id": "  ", "offset": 1},
-        ):
-            resp = client.post("/ack", json=body)
-            assert resp.status_code == 400, body
-        assert "c5" not in _server_mod._cursors
-
-    def test_route_registered(self) -> None:
-        app = make_app()
-        route_paths = [r.path for r in app.routes]
-        assert "/ack" in route_paths
 
 
 # ---------------------------------------------------------------------------
@@ -1022,35 +865,6 @@ class TestLazyStarlette:
 
 
 # ---------------------------------------------------------------------------
-# TestDurableReplayQueueChannel
-# ---------------------------------------------------------------------------
-
-
-class TestDurableReplayQueueChannel:
-    def test_five_events_survive_subscriber_restart(self) -> None:
-        """Primary acceptance: 5 events survive subscribe/unsubscribe cycle."""
-        for i in range(5):
-            broadcast(
-                {
-                    "notification_type": _NOTIFICATION_TYPE,
-                    "message": f"msg{i}",
-                    "title": f"t{i}",
-                }
-            )
-
-        q = subscribe_with_cursor("dispatcher")
-        try:
-            items = []
-            while not q.empty():
-                items.append(q.get_nowait())
-
-            assert len(items) == 5
-            assert {item["offset"] for item in items} == {0, 1, 2, 3, 4}
-        finally:
-            unsubscribe(q)
-
-
-# ---------------------------------------------------------------------------
 # TestLoadOffsetFromFile
 # ---------------------------------------------------------------------------
 
@@ -1103,66 +917,12 @@ class TestLoadOffsetFromFile:
 
 
 # ---------------------------------------------------------------------------
-# Defect #433: TOCTOU / fsync / poll-lock fixes (queue channel)
+# Defect #433: fsync / poll-lock fixes (queue channel)
 # ---------------------------------------------------------------------------
 
 
-class TestSubscribeWithCursorTOCTOUQueueChannel:
-    """Subscribe+replay window must not double-deliver in-flight events."""
-
-    def test_no_double_delivery_when_broadcast_races_subscribe(self) -> None:
-        """Event broadcast during subscribe+replay gap must NOT be double-delivered."""
-        from cw.cw_queue_events_server import _append_event
-
-        # Pre-append one event at offset 0; cursor starts at 0 (full replay)
-        _append_event(
-            {
-                "notification_type": _NOTIFICATION_TYPE,
-                "message": "pre",
-                "title": "pre",
-            }
-        )
-
-        results: list[list[dict[str, Any]]] = []
-        errors: list[Exception] = []
-
-        def _subscriber() -> None:
-            import time
-
-            try:
-                q = subscribe_with_cursor("toctou-queue-sub")
-                items = []
-                deadline = time.monotonic() + 1.0
-                while time.monotonic() < deadline:
-                    try:
-                        items.append(q.get_nowait())
-                    except Exception:  # noqa: BLE001
-                        time.sleep(0.01)
-                results.append(items)
-                unsubscribe(q)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(exc)
-
-        sub_thread = threading.Thread(target=_subscriber)
-        sub_thread.start()
-
-        broadcast(
-            {
-                "notification_type": _NOTIFICATION_TYPE,
-                "message": "concurrent",
-                "title": "c",
-            }
-        )
-
-        sub_thread.join(timeout=5)
-        assert not errors, f"Subscriber thread errored: {errors}"
-        assert results, "Subscriber produced no results"
-
-        items = results[0]
-        offsets = [item.get("offset") for item in items]
-        assert len(offsets) == len(set(offsets)), (
-            f"Duplicate delivery detected: offsets={offsets}"
-        )
+class TestAppendEventDurabilityQueueChannel:
+    """Appended records are flushed and fsynced before fan-out."""
 
     def test_append_event_fsyncs_after_flush(self) -> None:
         """_append_event must call os.fsync after flush (durability fix)."""
@@ -1768,19 +1528,22 @@ class TestOperatorRouteOrdering:
         paths = [r.path for r in app.routes]  # type: ignore[attr-defined]
         assert paths.index("/sse/operator") < paths.index("/sse")
         assert paths.index("/messages/operator") < paths.index("/messages")
-        assert paths.index("/operator/ack") < paths.index("/ack")
 
-    def test_all_six_routes_present_in_order(self) -> None:
+    def test_all_four_routes_present_in_order(self) -> None:
         app = make_app()
         paths = [r.path for r in app.routes]  # type: ignore[attr-defined]
         assert paths == [
             "/sse/operator",
             "/messages/operator",
-            "/operator/ack",
             "/sse",
             "/messages",
-            "/ack",
         ]
+
+    @pytest.mark.parametrize("path", ["/ack", "/operator/ack"])
+    def test_ack_routes_are_not_found(self, path: str) -> None:
+        client = TestClient(make_app())
+        resp = client.post(path, json={"client_id": "c1", "offset": 0})
+        assert resp.status_code == 404
 
     def test_operator_sse_mount_resolves_before_queue_sse_mount(self) -> None:
         """Exercise the actual ASGI dispatch mechanism -- Starlette's Router
@@ -1887,53 +1650,10 @@ class TestOperatorRouteOrdering:
 
         async def _run() -> None:
             middleware = _SSESlashMiddleware(_inner_app)
-            await middleware({"type": "http", "path": "/operator/ack"}, None, None)
+            await middleware({"type": "http", "path": "/messages/"}, None, None)
 
         anyio.run(_run)
-        assert seen_scopes[0]["path"] == "/operator/ack"
-
-    def test_operator_ack_route_functions(self) -> None:
-        _seed_operator_events(6)
-        client = TestClient(make_app())
-        resp = client.post("/operator/ack", json={"client_id": "op1", "offset": 5})
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "cursor": 5}
-
-    def test_operator_ack_invalid_body_returns_400(self) -> None:
-        client = TestClient(make_app())
-        resp = client.post("/operator/ack", json={"client_id": "op1"})  # missing offset
-        assert resp.status_code == 400
-
-    def test_operator_ack_regression_returns_200_with_higher_cursor(self) -> None:
-        _seed_operator_events(10)
-        client = TestClient(make_app())
-        client.post("/operator/ack", json={"client_id": "op2", "offset": 7})
-        resp = client.post("/operator/ack", json={"client_id": "op2", "offset": 3})
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "cursor": 7}
-        assert _operator_mod._cursors["op2"] == 7
-
-    def test_operator_ack_future_returns_400_and_changes_nothing(self) -> None:
-        from cw.config import state_dir
-
-        _seed_operator_events(3)
-        client = TestClient(make_app())
-        resp = client.post("/operator/ack", json={"client_id": "op3", "offset": 4})
-        assert resp.status_code == 400
-        error = resp.json()["error"]
-        assert "4" in error
-        assert "frontier 3" in error
-        assert "op3" not in _operator_mod._cursors
-        assert not (state_dir() / "operator-channel-cursors.json").exists()
-
-    def test_operator_ack_uses_distinct_cursor_store_from_queue_ack(self) -> None:
-        _seed_operator_events(20)
-        _seed_queue_events(25)
-        client = TestClient(make_app())
-        client.post("/operator/ack", json={"client_id": "shared-id", "offset": 10})
-        client.post("/ack", json={"client_id": "shared-id", "offset": 20})
-        assert _operator_mod._cursors["shared-id"] == 10
-        assert _server_mod._cursors["shared-id"] == 20
+        assert seen_scopes[0]["path"] == "/messages/"
 
 
 # ---------------------------------------------------------------------------

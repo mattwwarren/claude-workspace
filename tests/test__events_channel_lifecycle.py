@@ -58,12 +58,13 @@ def _event(name: str, client: str = _CLIENT) -> Any:
     return _make_channel_session_message(_EVENT_TYPE, {"event": name, "client": client})
 
 
-def _assert_only_first_url_has_client_id(
+def _assert_every_url_is_query_free(
     config: ChannelProxyConfig, urls: list[str]
 ) -> None:
+    """Every dialled URL is exactly base + sse_path: no client id, no query (#3972)."""
     live_url = f"{config.default_base_url}{config.sse_path}"
-    assert urls[0] == f"{live_url}?client_id={_CLIENT}"
-    assert urls[1:] == [live_url] * (len(urls) - 1)
+    assert urls
+    assert urls == [live_url] * len(urls)
 
 
 def _config(**overrides: Any) -> ChannelProxyConfig:
@@ -490,7 +491,7 @@ def test_server_not_up_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert delays[:2] == [1, 2]
     assert len(script.urls) == 3
-    _assert_only_first_url_has_client_id(config, script.urls)
+    _assert_every_url_is_query_free(config, script.urls)
     send.close()
 
 
@@ -665,8 +666,8 @@ def _open_read() -> Any:
     return read
 
 
-def test_later_attempts_omit_client_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only the first attempt subscribes with client_id, even after a success."""
+def test_every_attempt_url_is_query_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No attempt, first or later, sends a client_id, even after a success."""
     import anyio
 
     config = _config()
@@ -692,7 +693,7 @@ def test_later_attempts_omit_client_id(monkeypatch: pytest.MonkeyPatch) -> None:
     run_with_client(
         monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
     )
-    _assert_only_first_url_has_client_id(config, script.urls)
+    _assert_every_url_is_query_free(config, script.urls)
 
 
 def test_recovery_message_says_gap_events_were_not_sent(
