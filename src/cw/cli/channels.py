@@ -17,7 +17,7 @@ def pr_channel() -> None:
     "--client-id",
     default=None,
     help=(
-        "cw client to scope to: forward only PR events for that client's repo. "
+        "Client to scope to: forward only PR events for that client's repo. "
         "CW_PR_EVENTS_CLIENT_ID is equivalent."
     ),
 )
@@ -77,7 +77,7 @@ def queue_channel() -> None:
     "--client-id",
     default=None,
     help=(
-        "cw client to scope to: forward only events for that client. "
+        "Client to scope to: forward only events for that client. "
         "CW_QUEUE_EVENTS_CLIENT_ID is equivalent."
     ),
 )
@@ -113,7 +113,7 @@ def operator_channel() -> None:
     "--client-id",
     default=None,
     help=(
-        "cw client to scope to: forward only events for that client, plus "
+        "Client to scope to: forward only events for that client, plus "
         "pr.registered. CW_OPERATOR_EVENTS_CLIENT_ID is equivalent."
     ),
 )
