@@ -97,6 +97,18 @@ def test_step_4c1b_runs_its_steps_in_order() -> None:
     assert positions == sorted(positions)
 
 
+def test_step_4c1b_gate_run_has_no_shell_timeout_wrapper() -> None:
+    section = _step_4c1b()
+    start = section.index("Run `<command>` verbatim")
+    item4 = section[start : section.index("5. **Cut off at the ceiling.**")]
+    assert "timeout <" not in item4
+    assert "no shell `timeout` wrapper" in item4
+    assert "Worker Execution Discipline rule 1" in item4
+    assert "foreground_ceiling_s * 1000" in item4
+    assert "failed gate (item 6)" in item4
+    assert "Never background" in item4
+
+
 def test_step_4c2_names_the_subagent_ceiling() -> None:
     section = _norm(_step4c2_section())
     assert "Subagent ceiling" in section
