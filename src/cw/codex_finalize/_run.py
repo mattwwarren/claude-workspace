@@ -565,12 +565,36 @@ def _arm_repairing(
             state.friction.append(repair.friction)
 
 
+def _arm_or_hold(
+    run: _Run, state: _State, bound: BoundPr, *, hold: bool
+) -> tuple[bool, tuple[str, ...]] | FinalizeBlock | Payload:
+    """The arm decision: ``(armed, extra next_actions)``, or a block or payload.
+
+    A UI-evidence hold never arms. An unarmed held PR still gets the seam
+    verdict, so the advice names the arm only where the repo allows auto-merge.
+    """
+    if not hold:
+        armed = _arm_pr(run, state, bound)
+        return (armed, ()) if isinstance(armed, bool) else armed
+    held = _held_arm_state(run, state, bound)
+    if not isinstance(held, bool):
+        return held
+    if held:
+        return True, (ATTACH_UI_EVIDENCE,)
+    pr_info: dict[str, object] = {"number": bound.number, "url": bound.url}
+    allowed = check_automerge_allowed(run.worktree, pr_info)
+    if isinstance(allowed, FinalizeBlock):
+        return allowed
+    return False, (ATTACH_UI_EVIDENCE_AND_ARM if allowed else ATTACH_UI_EVIDENCE,)
+
+
 def _held_arm_state(run: _Run, state: _State, bound: BoundPr) -> bool | FinalizeBlock:
     """A UI-evidence hold's arm state: read, never changed (never a disarm).
 
-    The hold skips the seam check and the arm, so the claim ``verify_pr_state``
-    checks must be the PR's real state: an already-armed PR (a reuse run whose
-    earlier create armed it) stays armed and is reported as it is.
+    The read never changes the PR. ``_arm_or_hold`` runs the seam check for an
+    unarmed PR; the claim ``verify_pr_state`` checks must be the PR's real state:
+    an already-armed PR (a reuse run whose earlier create armed it) stays armed
+    and is reported as it is.
     """
     head = fetch_pr_head(bound.url, cwd=run.worktree)
     if head is None:
@@ -626,13 +650,14 @@ def _arm_and_ship(
     park = _fence(run, state)
     if park is not None:
         return park
-    armed = _held_arm_state(run, state, bound) if hold else _arm_pr(run, state, bound)
-    if not isinstance(armed, bool):
+    decision = _arm_or_hold(run, state, bound, hold=hold)
+    if not isinstance(decision, tuple):
         return (
-            armed
-            if isinstance(armed, dict)
-            else run.blocked(armed, state, STAGE5_POST_CREATE)
+            decision
+            if isinstance(decision, dict)
+            else run.blocked(decision, state, STAGE5_POST_CREATE)
         )
+    armed, extra = decision
     pr_info: dict[str, object] = {"number": bound.number, "url": bound.url}
     blocked, friction = verify_pr_state(
         run.worktree,
@@ -644,9 +669,6 @@ def _arm_and_ship(
     if blocked is not None:
         return run.blocked(blocked, state, STAGE5_POST_CREATE)
     state.friction.extend(friction)
-    extra = (
-        (ATTACH_UI_EVIDENCE if armed else ATTACH_UI_EVIDENCE_AND_ARM,) if hold else ()
-    )
     return _shipped(run, state, bound, auto_merge=armed, extra_actions=extra)
 
 

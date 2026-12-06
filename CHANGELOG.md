@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A codex FINALIZE UI-evidence hold no longer advises auto-merge on a repo that disables it (#3997).** An unarmed held PR now runs `check-automerge-allowed`: an allowed PR keeps `attach_ui_evidence_and_enable_automerge`, a disallowed one gets `attach_ui_evidence` only, and a check error blocks `automerge_not_armed` as `_arm_pr` does. The hold still never arms.
+
 ## [1.118.0] - 2026-12-03
 
 ### Changed
