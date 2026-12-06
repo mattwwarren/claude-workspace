@@ -7,6 +7,10 @@ per task from its transcript (via ``locate`` and ``parse``), its PR state
 The names below are imported into this module's namespace on purpose:
 ``build_peek_rows`` / ``format_row`` / ``gh_pr_state`` look them up here, so
 tests patch them as ``cw.queue_peek.rows.<name>``.
+
+A row names a PR only on ownership evidence (#3988): the sentinel's PR, the
+row's own ``pr_url``, or a ``gh pr create`` PR verified on the ticket's branch
+(``pr_owner``). A PR link the session merely read is never attributed.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from cw.queue_peek.parse import (
     parse_opencode_transcript,
     parse_transcript,
 )
+from cw.queue_peek.pr_owner import resolve_owned_pr
 from cw.queue_peek_convergence import convergence_peek_override
 
 RECOMMEND_BLIND = "PEEK-BLIND"
@@ -274,7 +279,7 @@ def format_row(t: TicketTask, info: dict[str, Any], now: dt.datetime) -> dict[st
         idle = child_idle
     pr_state = None
     if info.get("last_pr_number"):
-        pr_state = gh_pr_state(info["last_pr_number"])
+        pr_state = info.get("last_pr_state") or gh_pr_state(info["last_pr_number"])
     rec, reason = recommend(
         age_min=age,
         idle_min=idle,
@@ -318,6 +323,22 @@ def format_row(t: TicketTask, info: dict[str, Any], now: dt.datetime) -> dict[st
         **_rearm_owed_fields(t),
         **_stop_continuation_fields(t),
     }
+
+
+def _attribute_pr(t: TicketTask, info: dict[str, Any]) -> None:
+    """Fill ``last_pr_number`` (and a verified ``last_pr_state``) from evidence.
+
+    Does nothing when the sentinel already named a PR. Otherwise asks
+    ``resolve_owned_pr``; no ownership evidence leaves the row without a PR.
+    """
+    if info.get("last_pr_number"):
+        return
+    owned = resolve_owned_pr(t, info.get("pr_create_ref"))
+    if owned is None:
+        return
+    info["last_pr_number"] = owned.number
+    if owned.state is not None:
+        info["last_pr_state"] = owned.state
 
 
 def _red_shipped_pr_row(t: TicketTask) -> dict[str, Any]:
@@ -376,6 +397,7 @@ def build_peek_rows(client: str | None, now: dt.datetime) -> list[dict[str, Any]
             info["signal_source"] = _SIGNAL_SOURCE_TRANSCRIPT
             info["jsonl_idle_min"] = None
             info["claim_started_at"] = refs.get("started_at")
+            _attribute_pr(t, info)
         elif _is_known_idless_session(refs):
             # No mtime scan either: it would report an earlier stage's idle age.
             info = {
