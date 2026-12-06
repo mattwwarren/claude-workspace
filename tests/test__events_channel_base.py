@@ -171,8 +171,8 @@ class TestBuildOutboundNotification:
 class TestBuildServerNotification:
     """Covers the construction the three server ``_drain`` closures share.
 
-    The drains themselves are ``pragma: no cover``; this is the executed
-    assertion that the mcp ``SessionMessage``/``JSONRPCNotification`` shape
+    The drain path is exercised in ``tests/test__sse_util.py``; this is the
+    direct assertion that the mcp ``SessionMessage``/``JSONRPCNotification`` shape
     still fits (the 1.x -> 2.x change raised ``TypeError`` here in production).
     """
 

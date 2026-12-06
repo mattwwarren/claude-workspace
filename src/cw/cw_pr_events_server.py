@@ -6,7 +6,6 @@ import functools
 import json
 import logging
 import os
-import queue
 import urllib.parse
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -34,6 +33,8 @@ from cw.pr_events_auth import (
 )
 
 if TYPE_CHECKING:
+    import queue
+
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import Response
@@ -409,53 +410,32 @@ def make_app(*, allow_unsigned: bool = False) -> Starlette:
         from starlette.routing import Mount, Route
     except ImportError as exc:
         raise ImportError(MCP_EXTRA_MSG) from exc
-    import anyio
     from mcp.server import Server
     from mcp.server.sse import SseServerTransport
 
-    from cw._events_channel_base import build_server_notification
-    from cw._sse_util import _send_or_close
+    from cw._sse_util import serve_sse_session
 
     mcp_server: Server[None] = Server("cw-pr-events")
     sse = SseServerTransport("/messages")
 
-    async def _sse_asgi(  # pragma: no cover
-        scope: Any, receive: Any, send: Any
-    ) -> None:
-        async with sse.connect_sse(scope, receive, send) as streams:
-            read_stream, write_stream = streams
+    async def _sse_asgi(scope: Any, receive: Any, send: Any) -> None:
+        def _open_queue() -> queue.SimpleQueue[dict[str, Any]]:
             query = urllib.parse.parse_qs(scope.get("query_string", b"").decode())
             client_id_list = query.get("client_id", [])
             if client_id_list:
-                q = subscribe_with_cursor(client_id_list[0])
-            else:
-                q = subscribe()
-            try:
-                async with anyio.create_task_group() as tg:
-                    tg.start_soon(
-                        mcp_server.run,
-                        read_stream,
-                        write_stream,
-                        mcp_server.create_initialization_options(),
-                    )
+                return subscribe_with_cursor(client_id_list[0])
+            return subscribe()
 
-                    async def _drain() -> None:  # pragma: no cover
-                        while True:
-                            try:
-                                notification = q.get_nowait()
-                            except queue.Empty:
-                                await anyio.sleep(0.05)
-                                continue
-                            session_msg = build_server_notification(
-                                "cw-pr-events", notification
-                            )
-                            if not await _send_or_close(write_stream, session_msg):
-                                logger.debug("drain: peer stream closed, exiting")
-                                return
-
-                    tg.start_soon(_drain)
-            finally:
-                unsubscribe(q)
+        await serve_sse_session(
+            sse,
+            scope,
+            receive,
+            send,
+            mcp_server=mcp_server,
+            server_name="cw-pr-events",
+            open_queue=_open_queue,
+            close_queue=unsubscribe,
+        )
 
     app = Starlette(
         routes=[

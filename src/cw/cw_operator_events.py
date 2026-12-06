@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import logging
-import queue
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -32,6 +31,8 @@ from cw.models import (
 )
 
 if TYPE_CHECKING:
+    import queue
+
     from starlette.requests import Request
     from starlette.responses import Response
     from starlette.routing import BaseRoute
@@ -396,52 +397,32 @@ def build_operator_routes() -> list[BaseRoute]:
     ``Mount("/sse", ...)`` would otherwise prefix-swallow ``/sse/operator``.
     See GitHub #1002.
     """
-    import anyio
     from mcp.server import Server
     from mcp.server.sse import SseServerTransport
     from starlette.routing import Mount, Route
 
-    from cw._events_channel_base import build_server_notification
-    from cw._sse_util import _send_or_close
+    from cw._sse_util import serve_sse_session
 
     mcp_server: Server[None] = Server("cw-operator")
     sse = SseServerTransport("/messages/operator")
 
-    async def _sse_asgi(  # pragma: no cover
-        scope: Any, receive: Any, send: Any
-    ) -> None:
-        async with sse.connect_sse(scope, receive, send) as streams:
-            read_stream, write_stream = streams
-            # Live only (#3972): no replay, whatever client_id the proxy sends.
-            # A new session was otherwise pushed the whole log. Current state
-            # is read with `cw dev-queue`, not reconstructed from old pushes.
-            q = subscribe()
-            try:
-                async with anyio.create_task_group() as tg:
-                    tg.start_soon(
-                        mcp_server.run,
-                        read_stream,
-                        write_stream,
-                        mcp_server.create_initialization_options(),
-                    )
+    def _open_queue() -> queue.SimpleQueue[dict[str, Any]]:
+        # Live only (#3972): no replay, whatever client_id the proxy sends.
+        # A new session was otherwise pushed the whole log. Current state
+        # is read with `cw dev-queue`, not reconstructed from old pushes.
+        return subscribe()
 
-                    async def _drain() -> None:  # pragma: no cover
-                        while True:
-                            try:
-                                notification = q.get_nowait()
-                            except queue.Empty:
-                                await anyio.sleep(0.05)
-                                continue
-                            session_msg = build_server_notification(
-                                "cw-operator", notification
-                            )
-                            if not await _send_or_close(write_stream, session_msg):
-                                logger.debug("drain: peer stream closed, exiting")
-                                return
-
-                    tg.start_soon(_drain)
-            finally:
-                unsubscribe(q)
+    async def _sse_asgi(scope: Any, receive: Any, send: Any) -> None:
+        await serve_sse_session(
+            sse,
+            scope,
+            receive,
+            send,
+            mcp_server=mcp_server,
+            server_name="cw-operator",
+            open_queue=_open_queue,
+            close_queue=unsubscribe,
+        )
 
     return [
         Mount("/sse/operator", app=_sse_asgi),

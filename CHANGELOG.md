@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The channel servers stop on SIGTERM and SIGINT with a client connected (#4030).** `cw queue-channel serve` (including its `/sse/operator/` route) and `cw pr-channel serve` previously ignored SIGTERM and SIGINT once any SSE client had connected, and needed `SIGKILL`. A departed client's handler now ends without waiting for the next event, and the session end cancels the drain, so uvicorn's graceful shutdown completes.
+
 ## [1.118.0] - 2026-12-03
 
 ### Changed

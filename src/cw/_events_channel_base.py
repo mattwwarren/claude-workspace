@@ -65,11 +65,12 @@ def build_server_notification(
 ) -> Any:
     """Build the SessionMessage an SSE channel server's drain emits per event.
 
-    Shared by the three server ``_drain`` closures (pr/queue/operator), which
-    are ``pragma: no cover`` — this is the one covered site that pins the
-    ``SessionMessage(message=JSONRPCNotification(...))`` shape the mcp package
-    expects (it changed once already: 1.x wrapped it in a ``JSONRPCMessage``
-    RootModel, 2.x takes the notification directly).
+    Shared by ``cw._sse_util._drain_to_peer`` (run per session by
+    ``cw._sse_util.serve_sse_session`` for the pr/queue/operator routes), which
+    is covered directly by ``tests/test__sse_util.py``. This is also the covered
+    site that pins the ``SessionMessage(message=JSONRPCNotification(...))`` shape
+    the mcp package expects (it changed once already: 1.x wrapped it in a
+    ``JSONRPCMessage`` RootModel, 2.x takes the notification directly).
     """
     from mcp.shared.message import SessionMessage
     from mcp.types import JSONRPCNotification
