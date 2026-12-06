@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`cw guard-git-stash` and `cw guard-hook-install` read every line of a command after a trailing or mid-word `#` (#4050).** A `#` comment no longer swallows the newline after it, so an unsafe `git stash` on the next line (or inside `bash -c` / `eval`) is refused, and a `pre-commit` call after a comment is no longer falsely refused.
 - **A codex FINALIZE UI-evidence hold no longer advises auto-merge on a repo that disables it (#3997).** An unarmed held PR now runs `check-automerge-allowed`: an allowed PR keeps `attach_ui_evidence_and_enable_automerge`, a disallowed one gets `attach_ui_evidence` only, and a check error blocks `automerge_not_armed` as `_arm_pr` does. The hold still never arms.
 - **A named consumer whose cursor fell out of the inbox replays once, not on every tick (#4039).** When a persisted cursor is not in the inbox and the filtered replay delivers nothing, `read_events` re-points the cursor to the inbox head (compare-before-write, so a concurrent advance is kept). The `cursor ... not found in inbox; replaying from start` warning now names the consumer and fires once per lost cursor, instead of every dispatch tick. A replay that does deliver events still leaves the cursor for the caller's normal advance.
 
