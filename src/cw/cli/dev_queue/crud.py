@@ -4,7 +4,7 @@ clear, prune. See ``approve.py`` for the ``approve`` command."""
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import click
 from pydantic import ValidationError
@@ -26,6 +26,7 @@ from cw.dev_queue import (
     unblock_ticket,
 )
 from cw.dev_queue.crud import build_queued_task, emit_ticket_enqueued
+from cw.dev_queue.refusal import removal_loss_summary
 from cw.events import record_event
 from cw.exceptions import LockTimeoutError, RequeueLiveSessionError
 from cw.models import (
@@ -49,6 +50,9 @@ from ._settle import (
     settle_lagging_row,
 )
 from .show import echo_resulting_row
+
+if TYPE_CHECKING:
+    from cw.models import TicketTask
 
 # Stage vocabulary shared by `dev-queue add --stage` and `dev-queue requeue
 # --stage` (GitHub #1682) -- HARDEN is excluded, matching requeue's original
@@ -376,7 +380,9 @@ def dev_queue_move(
     help=(
         "Stage to requeue at (default: current stage). A later stage advances"
         " the ticket; an earlier stage on a parked ticket is a regress"
-        " (inferred, and announced on stdout)."
+        " (inferred, and announced on stdout). A PENDING row changes stage in"
+        " place, either direction, keeping its constraints, resolutions,"
+        " priority and counters."
     ),
 )
 @click.option(
@@ -487,7 +493,10 @@ def dev_queue_requeue(
 
     A ticket that is already PENDING (with no --stage, or its own stage) is
     an idempotent no-op: it exits 0, stops nothing and records no event, and
-    names any daemon-live session for the ticket on stderr. A RUNNING row
+    names any daemon-live session for the ticket on stderr. A PENDING ticket
+    given another --stage changes stage in place (forward or backward),
+    keeping its operator constraints, resolutions, priority and counters; a
+    backward move counts as a regress. A RUNNING row
     whose session already recorded its result is first routed the way the
     dispatch loop would (bounded wait), so the requeue sees the real state.
 
@@ -694,6 +703,22 @@ def dev_queue_unblock(ticket_id: str, client: str | None) -> None:
     click.echo(f"Unblocked {ticket_id} ({resolved}): cleared park markers, PENDING")
 
 
+def _warn_removed_state(ticket: str, client: str, removed: list[TicketTask]) -> None:
+    """Name, on stderr, what a removal discarded from rows holding constraints (#4051).
+
+    Printed after the rows are gone, from the rows ``remove_ticket`` deleted;
+    never blocks. A row without operator constraints prints nothing.
+    """
+    for row in removed:
+        if row.operator_constraints:
+            click.echo(
+                f"warning: removal of {ticket} ({client}) discarded"
+                f" {removal_loss_summary(row)}. Operator constraints cannot be"
+                " re-entered as recorded (each carries an actor, round and kind).",
+                err=True,
+            )
+
+
 @dev_queue.command(name="remove")
 @click.argument("tickets", nargs=-1, required=True)
 @click.option("--client", "-c", "client", required=True, help="Client name")
@@ -739,7 +764,7 @@ def dev_queue_remove(
     for index, ticket in enumerate(tickets):
         try:
             # bounded=True (#2501): operator command; nothing precedes the lock.
-            remove_ticket(
+            removed = remove_ticket(
                 ticket,
                 client,
                 remove_all=remove_all,
@@ -761,6 +786,7 @@ def dev_queue_remove(
             )
             raise
         click.echo(f"Removed {ticket} from {client} dev-queue.")
+        _warn_removed_state(ticket, client, removed)
 
 
 @dev_queue.command(name="cancel")
