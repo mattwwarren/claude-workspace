@@ -12,6 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **A reused or created PR whose base differs from the row's base now parks instead of being armed (#3985).** Finalize compared nothing on the reuse path: a PR a human retargeted to another base was armed and merged as this row's success. The codex bind and the Claude Detector Guard now compare the PR's `baseRefName` with the row's base before any arm or merge, and a MERGED PR on another base parks rather than shipping. A mismatch parks `external_state_block` with `retry_eligible: false`; an unreadable base parks `operator_unavailable`. `arm-automerge --expect-base` gives the Claude lane an arm-time backstop (`pr_base_mismatch:` / `pr_base_unreadable:`). cw never retargets a PR. Run `scripts/install-skills.sh` after upgrading so the installed `prep_pr_finalize.py` carries the flag.
+- A codex FINALIZE conflict park no longer discards uncommitted edits when it reverts the merge (#3984). Tracked staged and unstaged edits are pinned under `refs/cw/finalize-preserved/<sha>` before the reset and named in `blocker.details`; a failed pin keeps the merge local and not retry-eligible. Untracked files are unchanged.
 - **The PR and queue channels are live only (#3972, #3993).** A new subscriber to
   `cw-pr-events` or `cw-queue-events` is no longer sent the whole log. Its first
   connect used to replay from cursor 0, and cursors never advanced. All three
