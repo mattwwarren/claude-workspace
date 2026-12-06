@@ -1,11 +1,13 @@
 """Tests for the ``cw guard-busy-wait`` PreToolUse hook command (#1946).
 
 The guard blocks a Bash tool call (exit 2) when the worker is busy-waiting:
-a bare ``true``/``:`` no-op, a bare ``sleep``, or the same command repeated
-past a configured threshold inside a rolling window. Every other outcome --
-a substantive command, a backgrounded call, a missing/malformed context, an
-unreadable stdin, a disabled guard -- is a best-effort no-op (exit 0), so a
-broken hook never wedges every Bash call in every worker.
+a bare ``true``/``:`` no-op, a bare ``sleep``, the same command repeated
+past a configured threshold inside a rolling window, or a ``while``/``until``
+loop that calls ``pgrep``/``pidof`` (#3029, foreground and backgrounded alike).
+Every other outcome -- a substantive command, a backgrounded call that is not
+such a loop, a missing/malformed context, an unreadable stdin, a disabled
+guard -- is a best-effort no-op (exit 0), so a broken hook never wedges every
+Bash call in every worker.
 
 **Fixture provenance (#1946 R1).** ``_BASH_PRE_PAYLOAD`` below is NOT a
 capture. Its *envelope* keys (``session_id``, ``transcript_path``, ``cwd``,
@@ -39,6 +41,8 @@ from cw.cli.guard_busy_wait import (
     _BUSY_WAIT_HISTORY_MAXLEN,
     _BUSY_WAIT_RECENT_COMMANDS_KEY,
     _BUSY_WAIT_STATE_KEY,
+    _classify_command,
+    _GuardSettings,
     _hash_command,
 )
 from cw.config import orchestrator_config_file
@@ -698,3 +702,246 @@ def test_unknown_client_in_context_falls_back_to_global(tmp_path: Path) -> None:
     _write_hook_context_file(worktree, lane="fast")
 
     assert _invoke(worktree, "true").exit_code == _BLOCK_EXIT
+
+
+# ---------------------------------------------------------------------------
+# #3029 -- process-scan wait loops (`while`/`until` around pgrep/pidof)
+# ---------------------------------------------------------------------------
+
+_INCIDENT_COMMAND = (
+    'until ! pgrep -f "pytest tests/ -m not integration" >/dev/null; '
+    "do sleep 5; done; echo done"
+)
+
+_PROCESS_SCAN_REFUSED = [
+    pytest.param(_INCIDENT_COMMAND, id="incident-verbatim"),
+    pytest.param("while pgrep -f x >/dev/null; do sleep 5; done", id="while-pgrep"),
+    pytest.param("while pidof pytest; do sleep 5; done", id="while-pidof"),
+    pytest.param(
+        "while true; do pgrep -f x || break; sleep 5; done", id="pgrep-in-body"
+    ),
+    pytest.param(
+        "while true; do if ! pgrep -af x; then break; fi; sleep 5; done",
+        id="pgrep-in-if",
+    ),
+    pytest.param(
+        'until [ -z "$(pgrep -f x)" ]; do sleep 5; done', id="quoted-substitution"
+    ),
+    pytest.param(
+        "until [ -z $(pgrep -f x) ]; do sleep 5; done", id="unquoted-substitution"
+    ),
+    pytest.param(
+        'until [ -z "$(/usr/bin/pgrep x)" ]; do sleep 5; done',
+        id="substitution-absolute-path",
+    ),
+    pytest.param(
+        'until [ -z "`pgrep -f x`" ]; do sleep 5; done', id="quoted-backticks"
+    ),
+    pytest.param(
+        "timeout 600 bash -c 'until ! pgrep -f x; do sleep 5; done'",
+        id="bash-c-script",
+    ),
+    pytest.param('while bash -c "pgrep -f x"; do sleep 5; done', id="loop-around-bash"),
+    pytest.param('while eval "pgrep -f x"; do sleep 5; done', id="loop-around-eval"),
+    pytest.param("while /usr/bin/pgrep x; do sleep 5; done", id="absolute-pgrep"),
+    pytest.param(
+        "for i in 1 2; do while pgrep x; do sleep 1; done; done", id="while-in-for"
+    ),
+    pytest.param(
+        "while true; do select a in b; do break; done; pgrep x; sleep 1; done",
+        id="pgrep-after-select-closed",
+    ),
+    pytest.param("until ! pgrep -f x\ndo\n  sleep 5\ndone\necho done", id="multi-line"),
+    pytest.param(
+        "echo start # note\nuntil ! pgrep -f x; do sleep 5; done",
+        id="after-trailing-comment",
+    ),
+    pytest.param(
+        "echo ${#arr[@]}\nuntil ! pgrep -f x; do sleep 5; done", id="after-array-length"
+    ),
+    pytest.param("echo $#\nuntil ! pgrep -f x; do sleep 5; done", id="after-arg-count"),
+    pytest.param(
+        "echo hi # don't\nwhile pgrep x; do sleep 5; done",
+        id="after-comment-with-apostrophe",
+    ),
+    pytest.param(
+        "until \\\npgrep x; do sleep 1; done", id="backslash-newline-before-pgrep"
+    ),
+]
+
+_PROCESS_SCAN_ALLOWED = [
+    pytest.param("pgrep -af pytest", id="one-off-pgrep"),
+    pytest.param('for p in a b; do pgrep -af "$p"; done', id="for-loop"),
+    pytest.param('select p in a b; do pgrep -af "$p"; break; done', id="select-loop"),
+    pytest.param(
+        'while read -r l; do echo "$l"; done < f; pgrep -af x',
+        id="pgrep-after-closed-loop",
+    ),
+    pytest.param(
+        'while read -r p; do echo "$p"; done < <(pgrep -f x)',
+        id="pgrep-feeds-loop-input",
+    ),
+    pytest.param(
+        'while kill -0 "$pid" 2>/dev/null; do sleep 5; done', id="kill-0-poll"
+    ),
+    pytest.param("until [ -f .cw/tmp/rc ]; do sleep 5; done", id="exit-code-file-poll"),
+    pytest.param(
+        "echo 'until ! pgrep -f x; do sleep 5; done'", id="words-in-quoted-argument"
+    ),
+    pytest.param("echo hi # until pgrep x; do :; done", id="words-in-comment"),
+    pytest.param(
+        "while true; do\n  sleep 1  # wait\ndone\npgrep -af x",
+        id="commented-loop-then-one-off",
+    ),
+    pytest.param('echo "unterminated', id="unterminated-quote"),
+    pytest.param('while echo "pgrep', id="unterminated-quote-with-pgrep"),
+]
+
+
+@pytest.mark.parametrize("run_in_background", [False, True])
+@pytest.mark.parametrize("command", _PROCESS_SCAN_REFUSED)
+def test_process_scan_wait_loop_is_refused(
+    tmp_path: Path, command: str, run_in_background: bool
+) -> None:
+    """#3029: a ``while``/``until`` loop on ``pgrep``/``pidof`` is refused, in
+    both call modes (a backgrounded shell can be the one that strands)."""
+    worktree = _worktree(tmp_path)
+
+    result = _invoke(worktree, command, run_in_background=run_in_background)
+
+    assert result.exit_code == _BLOCK_EXIT, result.output
+    assert "#3029" in result.output
+
+
+@pytest.mark.parametrize("run_in_background", [False, True])
+@pytest.mark.parametrize("command", _PROCESS_SCAN_ALLOWED)
+def test_process_scan_outside_a_wait_loop_is_allowed(
+    tmp_path: Path, command: str, run_in_background: bool
+) -> None:
+    worktree = _worktree(tmp_path)
+
+    result = _invoke(worktree, command, run_in_background=run_in_background)
+
+    assert result.exit_code == 0, result.output
+
+
+def test_process_scan_block_event_has_no_threshold_fields(tmp_path: Path) -> None:
+    worktree = _worktree(tmp_path)
+
+    assert _invoke(worktree, _INCIDENT_COMMAND).exit_code == _BLOCK_EXIT
+
+    events = _blocked_events()
+    assert len(events) == 1
+    payload = events[0].payload
+    assert payload["reason"] == "process_scan_wait"
+    assert payload["repeat_threshold"] is None
+    assert payload["window_seconds"] is None
+    assert payload["command_hash"] == _hash_command(_INCIDENT_COMMAND)
+
+
+@pytest.mark.parametrize("run_in_background", [False, True])
+def test_process_scan_refusal_writes_no_rolling_window_entry(
+    tmp_path: Path, run_in_background: bool
+) -> None:
+    worktree = _worktree(tmp_path)
+
+    result = _invoke(worktree, _INCIDENT_COMMAND, run_in_background=run_in_background)
+
+    assert result.exit_code == _BLOCK_EXIT
+    assert _recent(worktree) == []
+
+
+@pytest.mark.parametrize("run_in_background", [False, True])
+def test_process_scan_loop_allowed_when_guard_disabled_globally(
+    tmp_path: Path, run_in_background: bool
+) -> None:
+    orchestrator_config_file().parent.mkdir(parents=True, exist_ok=True)
+    orchestrator_config_file().write_text(
+        "busy_wait_guard_enabled: false\n", encoding="utf-8"
+    )
+    worktree = _worktree(tmp_path)
+
+    result = _invoke(worktree, _INCIDENT_COMMAND, run_in_background=run_in_background)
+
+    assert result.exit_code == 0
+    assert _blocked_events() == []
+
+
+@pytest.mark.parametrize("run_in_background", [False, True])
+def test_process_scan_loop_allowed_when_guard_disabled_for_lane(
+    tmp_path: Path, run_in_background: bool
+) -> None:
+    _write_lane_client(tmp_path, busy_wait_guard_enabled=False)
+    worktree = _worktree(tmp_path, lane="fast")
+
+    result = _invoke(worktree, _INCIDENT_COMMAND, run_in_background=run_in_background)
+
+    assert result.exit_code == 0
+    assert _blocked_events() == []
+
+
+def test_command_without_a_scan_tool_name_is_never_tokenised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cheap prefilter keeps the hook off the tokeniser for ordinary calls."""
+    import cw.cli.guard_busy_wait as guard
+
+    calls: list[str] = []
+
+    def _spy(command: str) -> list[list[str]]:
+        calls.append(command)
+        return []
+
+    monkeypatch.setattr(guard, "line_segments", _spy)
+
+    assert not guard._waits_on_process_scan("while true; do sleep 1; done")
+    assert calls == []
+    assert not guard._waits_on_process_scan("while true; do pgrep x; done")
+    assert calls == ["while true; do pgrep x; done"]
+
+
+def test_unparseable_command_gives_no_process_scan_verdict() -> None:
+    """The matcher itself fails open; the hook's outer wrapper is not relied on."""
+    from cw.cli.guard_busy_wait import _waits_on_process_scan
+
+    assert _waits_on_process_scan('while echo "pgrep') is False
+
+
+def test_classify_command_exempts_a_backgrounded_noop_but_not_a_scan_loop(
+    tmp_path: Path,
+) -> None:
+    """The backgrounded-call exemption lives below the process-scan rule.
+
+    ``_classify`` normally returns before a settled backgrounded call gets this
+    far, so the ordering is pinned directly on ``_classify_command``.
+    """
+    settings = _GuardSettings(enabled=True, repeat_threshold=3, window_seconds=300)
+
+    def _verdict(command: str, *, background: bool) -> str | None:
+        decision = _classify_command(
+            str(tmp_path), command, {}, settings, run_in_background=background
+        )
+        return None if decision is None else decision.reason
+
+    assert _verdict("true", background=True) is None
+    assert _verdict("true", background=False) == "bare_noop"
+    assert _verdict(_INCIDENT_COMMAND, background=True) == "process_scan_wait"
+    assert _verdict(_INCIDENT_COMMAND, background=False) == "process_scan_wait"
+
+
+def test_process_scan_block_message_gives_foreground_guidance(tmp_path: Path) -> None:
+    """The completion-notification advice is wrong here: the message steers to
+    a foreground ``timeout`` call, names #3029 and the new label."""
+    worktree = _worktree(tmp_path)
+
+    result = _invoke(worktree, _INCIDENT_COMMAND)
+
+    assert result.exit_code == _BLOCK_EXIT
+    assert "#3029" in result.output
+    assert "`pgrep`/`pidof` inside a `while`/`until` loop" in result.output
+    assert "foreground" in result.output
+    assert "timeout <N>" in result.output
+    assert "ps | grep" in result.output
+    assert "Write tool" in result.output
+    assert "completion notification" not in result.output
+    assert "busy_wait_guard_enabled: false" in result.output

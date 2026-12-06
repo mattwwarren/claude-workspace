@@ -309,6 +309,15 @@ GIT_STASH_RULE: Final = (
     "Set work aside with a temporary WIP commit instead."
 )
 
+# #3029: a `pgrep`/`pidof` wait loop matches every process on the host, so it
+# can outlive the worker's own run. Rides the preamble like GIT_STASH_RULE.
+PROCESS_WAIT_RULE: Final = (
+    "Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match "
+    "every process on the host, including other worktrees' identical test "
+    "runs, and `pgrep -f` can also match your own shell, so the loop may never "
+    "exit. Run the command in the foreground instead."
+)
+
 
 def _stage_preamble(stage_value: str, ticket_id: str) -> str:
     return (
@@ -318,6 +327,7 @@ def _stage_preamble(stage_value: str, ticket_id: str) -> str:
         "working directory (the session worktree); never run git mutations "
         "against any other checkout. "
         f"{GIT_STASH_RULE} "
+        f"{PROCESS_WAIT_RULE} "
         "If a required input or tool is missing, "
         "stop and emit an honest blocked sentinel instead of improvising "
         "around it.\n\n"

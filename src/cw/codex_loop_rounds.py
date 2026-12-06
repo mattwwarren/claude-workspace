@@ -288,6 +288,7 @@ class LoopRoundRecorder:
             shards_reviewed=shards_reviewed,
             # #3216: an engine loop round routes the next confirm (D-5).
             engine=verdict_ran_engine(verdict),
+            engine_review=verdict.engine_review,
         )
 
     def _save_round(

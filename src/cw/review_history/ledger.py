@@ -111,6 +111,7 @@ def _ledger_round_view(
         backend=record.backend,
         reviewed_sha=record.reviewed_sha,
         roster=list(record.roster),
+        engine_review=record.engine_review.basis if record.engine_review else None,
         new_accepted=record.new_accepted,
         new_fix=record.new_fix,
         new_operator_action=record.new_operator_action,

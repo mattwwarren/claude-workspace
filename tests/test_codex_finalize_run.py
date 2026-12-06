@@ -387,6 +387,7 @@ def _assert_block(
     assert errored[0][1]["stage"] == "s4_pr_created"
     assert errored[0][1]["prev_stage"] == "s3_review_complete"
     assert errored[0][1]["ticket_id"] == TICKET
+    assert errored[0][1]["client"] == "test"
 
 
 def _assert_nothing_created(h: Harness, tip_before: str | None = None) -> None:
@@ -481,6 +482,7 @@ def test_create_path_events_and_session_completion_in_order(
     assert completed[1]["ticket_id"] == TICKET
     for _name, payload in events[:3]:
         assert payload["ticket_id"] == TICKET
+        assert payload["client"] == "test"
         assert payload["session_id"] == SID
         assert payload["started_at"].endswith("Z")
 

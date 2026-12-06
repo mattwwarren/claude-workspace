@@ -21,9 +21,13 @@ from cw.dev_queue.review_attestation import (
     attest_review_exit,
     record_review_attestation,
 )
+from cw.models.engine_round import EngineRoundBasis, EngineRoundRecord, summary_sha256
 from cw.models.review_attestation import FoundDuringReview
 from cw.models.review_engine_settlement import ReviewEngineSettlement
-from cw.models.review_engine_summary import MAX_ENGINE_SUMMARY_BYTES
+from cw.models.review_engine_summary import (
+    MAX_ENGINE_SUMMARY_BYTES,
+    ReviewEngineSummary,
+)
 from cw.review_convergence import (
     SettledEntry,
     finalize_ready,
@@ -556,6 +560,43 @@ def _row_with(worktree: Path, *fingerprints: str, head: str = SHA) -> TicketTask
         head_sha=head, fingerprints=list(fingerprints), recorded_at=WRITTEN_AT
     )
     return review_row(worktree, review_engine_settlements=[record])
+
+
+@pytest.mark.parametrize("changed_summary", [False, True])
+def test_attestation_uses_only_echoes_from_the_recorded_summary(
+    tmp_path: Path, changed_summary: bool
+) -> None:
+    fingerprint = _DEFER_FPS[0]
+    worktree = _settled_worktree(tmp_path, (fingerprint,))
+    ledger = load_ledger(worktree / ".cw" / "review-convergence.json")
+    assert ledger is not None
+    raw = make_summary([make_finding(fingerprint=fingerprint, severity="SHOULD_FIX")])
+    summary = ReviewEngineSummary.model_validate(raw)
+    review = EngineRoundRecord(
+        basis=EngineRoundBasis(mode="delta", prior_head=OTHER_SHA, prior_round=1),
+        diff_base=OTHER_SHA,
+        skill="code-review",
+        skill_tree=OTHER_SHA,
+        acceptance_ids=[],
+        findings=summary.findings,
+        suppressed_echoes=[fingerprint],
+        summary_sha256=summary_sha256(summary),
+    )
+    loop = ledger.rounds[0].model_copy(update={"engine": True, "engine_review": review})
+    write_ledger(
+        worktree, ledger.model_copy(update={"rounds": [loop, *ledger.rounds[1:]]})
+    )
+    write_round_summary(
+        worktree, "round-delta", raw | ({"risk": "HIGH"} if changed_summary else {})
+    )
+    _, attestation = _exit(worktree, engine_client(tmp_path))
+    if changed_summary:
+        assert attestation is None
+    else:
+        assert attestation is not None
+        assert attestation.verdict == "PASS"
+        assert attestation.counts.should_fix == 0
+        assert attestation.engine == "code-review"
 
 
 class TestSameRoundDeferral:
