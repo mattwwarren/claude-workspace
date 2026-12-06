@@ -828,11 +828,6 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
         "pytest-param",
     ): 1,
     (
-        "tests/test_local_runner.py",
-        "test_build_aiderignore_fails_open_when_git_ls_files_errors",
-        "exception",
-    ): 1,
-    (
         "tests/test_mechanical_repair.py",
         "test_success_small_tier_pushes_with_lease_and_arms_pinned_to_new_sha",
         "comparison",

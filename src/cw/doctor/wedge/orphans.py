@@ -28,7 +28,6 @@ from cw.exceptions import CwError
 from cw.executor import post_launch_recovery_guidance, resolve_executor_config
 from cw.models import (
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
     QueueItemStatus,
     SessionOrigin,
@@ -37,7 +36,6 @@ from cw.models import (
 )
 from cw.native_daemon import get_native_daemon_client
 from cw.reconcile import SPAWN_GRACE_SECONDS, ticket_id_for_session
-from cw.reconcile.harvest_synthesis import AIDER_BACKEND
 from cw.reconcile.leaked_workers import find_leaked_daemon_workers
 
 if TYPE_CHECKING:
@@ -53,7 +51,6 @@ if TYPE_CHECKING:
 # yields the close-only text; and a future fire-and-forget backend missing here
 # silently falls back to close-only.
 _FIRE_AND_FORGET_EXECUTOR_NAMES: dict[str, str] = {
-    LOCAL_BACKEND: AIDER_BACKEND,
     OPENCODE_BACKEND: OPENCODE_BACKEND,
 }
 

@@ -15944,6 +15944,27 @@ class TestConfigGroup:
             assert result.exit_code == 0, result.output
             mock_cfg.assert_called_once()
 
+    def test_config_show_removed_local_backend_exits_1_with_the_removal_text(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        """#3995: a clients.yaml naming backend: local fails the load, no fallback."""
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        (tmp_config_dir / ".config" / "cw" / "clients.yaml").write_text(
+            "clients:\n"
+            "  acme:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    pipeline:\n"
+            "      executors:\n"
+            "        impl:\n"
+            "          backend: local\n"
+        )
+        result = CliRunner().invoke(main, ["config", "show"])
+        assert result.exit_code == 1
+        assert (
+            "the 'local' (aider) executor backend was removed (#3995" in result.output
+        )
+
     def test_config_concurrency_get(self, tmp_config_dir: Path, tmp_path: Path) -> None:
         """cw config concurrency get exits 0 and shows concurrency layers."""
         runner = CliRunner()

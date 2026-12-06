@@ -12,10 +12,8 @@ from typing import TYPE_CHECKING
 
 from cw.events import record_event
 from cw.exceptions import CwError
-from cw.executor import resolve_executor_config
 from cw.models import (
     CONTEXT_JSON_RELATIVE_PATH,
-    LOCAL_BACKEND,
     OrchestratorEventType,
 )
 from cw.ticket_snapshot import (
@@ -55,13 +53,14 @@ def _invalidate_stale_context_json(
     resolutions/comments (the #1030 incident). Delete it before spawn so the
     new session always materializes fresh context.
 
-    Excluded for LocalExecutor: ``local_runner.build_task_message`` reads
-    ``.cw/context.json`` directly and degrades silently to an empty
-    ``## Ticket:`` header if it is missing (the #952 regression class).
+    Applies to every backend: no executor reads ``.cw/context.json``
+    without first re-materializing it (the aider prompt builder, which did,
+    was removed in #3995).
     """
+    # *client* stays in the signature: dropping it would ripple through
+    # _ensure_context_json_safe and its spawn caller for no behavior change.
+    del client
     if task.attempts <= 1:
-        return True
-    if resolve_executor_config(task.stage, task, client).backend == LOCAL_BACKEND:
         return True
     stale_context = worktree_path / CONTEXT_JSON_RELATIVE_PATH
     if stale_context.exists():

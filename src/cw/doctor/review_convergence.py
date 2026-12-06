@@ -19,11 +19,7 @@ States, evaluated in order:
    also ``warn=True``s: the confirm round defaults to ``claude -p``, so the
    lane needs the claude binary and login (moved from the retired
    ``all-codex-lane`` check, RFC 0019 H2b #3744);
-3. any other declared backend (``local``): ``ok=False``, and the detail names
-   the reason the stage pre-flight (:func:`cw.stage_preflight.first_unmet`)
-   parks a clean REVIEW spawn with, before the review agent runs. For
-   ``local`` that is ``stage_unsupported``: it declares IMPL only (#3219);
-4. a backend with no declaration (an unrecognized string): ``ok=False``,
+3. a backend with no declaration (an unrecognized string): ``ok=False``,
    without claiming a typed block, because ``resolve_executor`` rejects it
    before any pre-flight.
 
@@ -43,12 +39,11 @@ from cw.executor._capabilities import declared_capabilities
 from cw.executor.codex import CODEX_SUPPORTED_STAGES
 from cw.models import CODEX_BACKEND, OPENCODE_BACKEND, Stage, TicketTask
 from cw.review_convergence import resolve_confirm_backend
-from cw.stage_preflight import PreflightReason, SpawnFacts, first_unmet
+from cw.stage_preflight import PreflightReason
 from cw.stage_preflight.details import remediation
 
 if TYPE_CHECKING:
     from cw.models import ClientConfig
-    from cw.models.capabilities import HarnessCapabilities
 
 _CHECK_NAME = "review-convergence"
 
@@ -86,26 +81,6 @@ _CONFIRM_UNSET = (
     " not independent)."
 )
 _CLIENT_REF = "client '{client}' in clients.yaml"
-_GUARDED = (
-    "effective mode clean, but lane '{lane}' REVIEW executor is"
-    " backend={backend}, {why}: REVIEW-stage spawns on this lane are blocked"
-    " in pre-flight, before the review agent runs, with reason {reason}."
-    " To fix: {remediation}."
-)
-_WHY = {
-    PreflightReason.STAGE_UNSUPPORTED: "which does not declare the REVIEW stage",
-    PreflightReason.CLEAN_REVIEW_UNSUPPORTED_BACKEND: (
-        "whose REVIEW lane writes no convergence ledger"
-    ),
-}
-#: The clean REVIEW spawn the guarded state words (no engine, no feedback).
-_CLEAN_REVIEW_FACTS = SpawnFacts(
-    stage=Stage.REVIEW,
-    clean_review=True,
-    engine_refusal=None,
-    feedback=False,
-    adopted=False,
-)
 _UNRECOGNIZED = (
     "effective mode clean, but lane '{lane}' REVIEW executor is"
     " backend={backend}, which cannot honor clean mode (it writes no"
@@ -174,28 +149,6 @@ def _fix(name: str) -> str:
     return remediation(_CLIENT_REF.format(client=name))
 
 
-def _guarded_result(
-    name: str, task: TicketTask, backend: str, caps: HarnessCapabilities
-) -> CheckResult:
-    unmet = first_unmet(caps, _CLEAN_REVIEW_FACTS)
-    # A declared backend reaching this state lacks REVIEW or clean mode, so
-    # first_unmet parks with one of the two _WHY reasons; the None fallback
-    # only keeps the wording total.
-    reason = (
-        PreflightReason.CLEAN_REVIEW_UNSUPPORTED_BACKEND
-        if unmet is None
-        else unmet.reason
-    )
-    detail = _GUARDED.format(
-        lane=task.lane,
-        backend=backend,
-        why=_WHY[reason],
-        reason=reason.value,
-        remediation=_fix(name),
-    )
-    return CheckResult(_result_name(name, task), ok=False, detail=detail)
-
-
 def _unrecognized_result(name: str, task: TicketTask, backend: str) -> CheckResult:
     detail = _UNRECOGNIZED.format(
         lane=task.lane, backend=backend, remediation=_fix(name)
@@ -204,16 +157,14 @@ def _unrecognized_result(name: str, task: TicketTask, backend: str) -> CheckResu
 
 
 def _lane_result(name: str, client: ClientConfig, task: TicketTask) -> CheckResult:
-    """Classify one clean-client lane into the four documented states."""
+    """Classify one clean-client lane into the three documented states."""
     if Stage.REVIEW not in resolve_pipeline_stages(task, client):
         return _no_review_stage_result(name, task)
     backend = _lane_backend(task, client)
     caps = declared_capabilities(backend)
     if caps is None:
         return _unrecognized_result(name, task, backend)
-    if Stage.REVIEW in caps.stages and caps.clean_mode_review:
-        return _supported_result(name, task, client, backend)
-    return _guarded_result(name, task, backend, caps)
+    return _supported_result(name, task, client, backend)
 
 
 def _check_review_convergence(clients: dict[str, ClientConfig]) -> list[CheckResult]:

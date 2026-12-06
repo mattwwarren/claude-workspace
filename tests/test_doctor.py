@@ -1574,6 +1574,32 @@ class TestCheckConfigFileLoaderFailure:
         assert yaml_msg in result.detail
 
 
+class TestCheckConfigFileRemovedLocalBackend:
+    """#3995: ``backend: local`` in clients.yaml is a doctor FAIL naming the removal."""
+
+    def test_removed_backend_is_reported_as_parse_failure(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.config import clients_file
+        from cw.doctor import _check_config_file
+
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        clients_file().write_text(
+            "clients:\n"
+            "  acme:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    pipeline:\n"
+            "      executors:\n"
+            "        impl:\n"
+            "          backend: local\n"
+        )
+        result = _check_config_file()
+        assert result.ok is False
+        assert "parse failed" in result.detail
+        assert "removed (#3995" in result.detail
+
+
 class TestCheckOrchestratorConfigLoaderFailure:
     """_check_orchestrator_config mirrors _check_config_file's loader-failure
     reporting (#1200) — the pre-#1200 body never actually called

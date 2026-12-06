@@ -433,18 +433,6 @@
      "title": "Model Prices",
      "type": "object"
     },
-    "endpoint": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Endpoint"
-    },
     "reasoning_effort": {
      "anyOf": [
       {
@@ -573,18 +561,6 @@
        },
        "title": "Model Prices",
        "type": "object"
-      },
-      "endpoint": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Endpoint"
       },
       "reasoning_effort": {
        "anyOf": [
@@ -748,18 +724,6 @@
        },
        "title": "Model Prices",
        "type": "object"
-      },
-      "endpoint": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Endpoint"
       },
       "reasoning_effort": {
        "anyOf": [
@@ -2071,7 +2035,6 @@
      "description": "The harnesses an ``mcp`` map is keyed by (the backend constants).",
      "enum": [
       "claude-native",
-      "local",
       "codex",
       "opencode"
      ],
@@ -2814,18 +2777,6 @@
        },
        "title": "Model Prices",
        "type": "object"
-      },
-      "endpoint": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Endpoint"
       },
       "reasoning_effort": {
        "anyOf": [
@@ -3949,18 +3900,6 @@
        },
        "title": "Model Prices",
        "type": "object"
-      },
-      "endpoint": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Endpoint"
       },
       "reasoning_effort": {
        "anyOf": [
