@@ -685,6 +685,28 @@ def test_scan_error_does_not_block_forwarding(
     assert "operator stuck-scan error" in caplog.text
 
 
+def test_stuck_scan_request_error_does_not_block_forwarding(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def boom(_now: float) -> None:
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr("cw.operator_attention.request_stuck_scan", boom)
+    event = record_event(OrchestratorEventType.PR_MERGED, {"client": ACME})
+    q = subscribe()
+    try:
+        with caplog.at_level(logging.ERROR):
+            poll_and_forward_operator_channel(OrchestratorConfig(), clock=lambda: 0.0)
+        pushes = _pushes(q)
+    finally:
+        unsubscribe(q)
+
+    assert [p["event"] for p in pushes] == ["pr.merged"]
+    assert load_cursor(_OPERATOR_BRIDGE_CONSUMER) == event.id
+    assert "operator stuck-scan error" in caplog.text
+
+
 def test_stuck_push_not_digest_buffered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
