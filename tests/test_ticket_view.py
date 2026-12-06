@@ -50,6 +50,7 @@ from cw.models import (
 from cw.models.enums import PipelinePosition
 from cw.models.ticket_view import TicketView
 from cw.orchestrate import _latest_tick_by_client, client_tick_snapshots
+from cw.tick_snapshot import record_client_tick
 from cw.ticket_view import (
     NextCommandFacts,
     ViewSources,
@@ -621,6 +622,28 @@ class TestSkipReasonPrecedence:
         assert view.dispatch.stale is True
         assert view.dispatch.lane_stats is None
         assert "stale" in _line(_text(view), "skip_reason")
+
+    def test_idle_client_snapshot_is_fresh(self) -> None:
+        """A suppressed idle tick (#4026) still refreshes the client snapshot."""
+        seed_queue([make_task()])
+        idle: dict[str, object] = {
+            "client": _C,
+            "claimed": 0,
+            "pending": 0,
+            "running": 0,
+            "cap": 2,
+            "skip_reason": "no_pending",
+            "occupied": 0,
+        }
+        with freeze_time(_NOW - timedelta(seconds=600)):
+            assert record_client_tick(idle) is True
+        with freeze_time(_NOW - timedelta(seconds=15)):
+            assert record_client_tick(idle) is False
+        view = _build()
+        assert view.dispatch is not None
+        assert view.dispatch.source == "last_tick"
+        assert view.dispatch.as_of == _NOW - timedelta(seconds=15)
+        assert view.dispatch.stale is False
 
     def test_nothing_known(self) -> None:
         seed_queue([make_task()])

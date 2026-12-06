@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
@@ -35,7 +36,17 @@ from cw.codex_review._shard import ReviewInputTooLargeError, plan_prompt_shards
 from cw.codex_review._shard_run import ShardedRun
 from cw.codex_runner import CodexRunResult
 from cw.events import read_events
+from cw.models import CODEX_BACKEND
+from cw.models.engine_round import EngineRoundInput
 from cw.review_adjudication import VoidedFinding
+from cw.review_convergence import (
+    LEDGER_RELATIVE_PATH,
+    ResolvedBackend,
+    RoundFinding,
+    new_ledger,
+    record_round,
+    save_ledger,
+)
 from cw.review_engine.constants import (
     ENGINE_AGGREGATOR_PREAMBLE,
     ENGINE_ROLE,
@@ -48,8 +59,10 @@ from cw.review_engine.context import EngineContext
 from cw.review_engine.materialize import (
     MaterializedSkill,
     MaterializeError,
+    engine_paths,
     materialize_skill,
 )
+from cw.review_engine.prior import round_input_path
 from cw.review_engine.validate import SummaryFailure
 from cw.review_finding_dispositions import FindingDisposition, _disposition_key
 from cw.review_findings import ShardRecord
@@ -193,6 +206,68 @@ class TestPass:
         assert outcome.verdict.blocking is True
         assert [f.rule_id for f in outcome.verdict.must_fix] == ["security.injection"]
         assert outcome.verdict.must_fix[0].source == "engine"
+
+    def test_second_engine_pass_uses_a_delta_for_roles_and_aggregation(
+        self, engine_repo: EngineRepo
+    ) -> None:
+        criteria = [{"id": "ac-1", "status": "PASS", "evidence": None}]
+        runner = engine_runner(
+            aggregation=_aggregation([_MUST_FIX], acceptance=criteria)
+        )
+        first = run_pass(engine_repo, runner)
+        assert first.verdict is not None
+        assert first.verdict.engine_review is not None
+        ledger = new_ledger(
+            ticket_id=engine_repo.ticket,
+            fork_point=engine_repo.diff_base,
+            checkpoint_3a_sha=engine_repo.head,
+            max_cycles=7,
+            loop_backend=CODEX_BACKEND,
+            confirm=ResolvedBackend("claude", False),
+        )
+        finding = first.verdict.must_fix[0]
+        ledger, _ = record_round(
+            ledger,
+            kind="loop",
+            backend=CODEX_BACKEND,
+            reviewed_sha=engine_repo.head,
+            findings=[
+                RoundFinding(
+                    severity="MUST_FIX",
+                    file=finding.file,
+                    summary=finding.summary,
+                    fingerprint=finding.fingerprint,
+                    outcome="fix",
+                )
+            ],
+            roster=[ENGINE_ROLE],
+            now="2026-12-03T00:00:00Z",
+            engine=True,
+            engine_review=first.verdict.engine_review,
+        )
+        save_ledger(engine_repo.worktree / LEDGER_RELATIVE_PATH, ledger)
+        commit_tracked_file(engine_repo.worktree, "src/b.py", "y = 2\n")
+        moved = replace(
+            engine_repo, head=git_in(engine_repo.worktree, "rev-parse", "HEAD")
+        )
+
+        runner = engine_runner(aggregation=_aggregation(acceptance=criteria))
+        second = run_pass(moved, runner, cycle=1, round_id="next")
+        assert second.verdict is not None
+        checkpoint = second.verdict.engine_review
+        assert checkpoint is not None
+        assert checkpoint.basis.mode == "delta"
+        assert checkpoint.basis.prior_head == engine_repo.head
+        assert second.prepared is not None
+        assert second.prepared.delta_changed_files == {"src/b.py"}
+
+        path = round_input_path(engine_paths(moved.worktree, "next").round_dir)
+        prepared = EngineRoundInput.model_validate_json(path.read_bytes())
+        assert prepared.acceptance_ids == ["ac-1"]
+        assert prepared.prior_findings[0].finding.fingerprint == finding.fingerprint
+        assert prepared.prior_findings[0].disposition == "fixed"
+        assert all(str(path) in prompt for prompt in _stdins(runner))
+        assert len(_stdins(runner)) == 3
 
     def test_a_default_round_id_is_generated(
         self, engine_repo: EngineRepo, caplog: pytest.LogCaptureFixture
@@ -819,10 +894,21 @@ class TestManifestAtRoundTime:
         real = materialize_skill
 
         def _drop_manifest(
-            worktree: Path, *, round_id: str, expect_head: str, context: EngineContext
+            worktree: Path,
+            *,
+            round_id: str,
+            expect_head: str,
+            context: EngineContext,
+            diff_base: str,
+            backend: str,
         ) -> MaterializedSkill:
             materialized = real(
-                worktree, round_id=round_id, expect_head=expect_head, context=context
+                worktree,
+                round_id=round_id,
+                expect_head=expect_head,
+                context=context,
+                diff_base=diff_base,
+                backend=backend,
             )
             (Path(materialized.skill_dir) / "cw-engine.json").unlink()
             return materialized

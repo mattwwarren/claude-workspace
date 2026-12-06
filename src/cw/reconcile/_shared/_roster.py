@@ -168,6 +168,27 @@ def ticket_id_for_session(session_name: str) -> str | None:
     return None
 
 
+def fix_dispatch_row_for_session(
+    session: Session,
+    tasks: Iterable[TicketTask],
+) -> TicketTask | None:
+    """The queue row whose fix dispatch is this session, joined by client and fix id.
+
+    Only ``fix_dispatch_session_id`` is joined: a fix session is named
+    ``<client>/fix-<ticket>`` and never carries the review row's ``session_id``,
+    so :func:`ticket_id_for_session` cannot attribute it (#4001). Deliberately
+    not widened into ``ticket_id_for_session``: about 60 callers feed row
+    mutations from session evidence, and a fix session attached to the review
+    row there would act on the wrong row.
+    """
+    for task in tasks:
+        if task.client != session.client:
+            continue
+        if task.fix_dispatch_session_id == session.id:
+            return task
+    return None
+
+
 def _looks_like_daemon_outage(
     state: CwState,
     daemon_errored: bool,

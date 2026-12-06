@@ -69,7 +69,8 @@ def _pending_completion_session_ids() -> frozenset[str]:
     importing ``cw.dispatch.loop.read_pending_completions``: ``cw.dispatch``
     imports ``cw.reconcile``, so a module-scope import would be a cycle.
     ``tests/test_reconcile_tasks_backstops.py`` pins the mirrored name to the
-    dispatch constant. Read-only: no lock, no cursor move.
+    dispatch constant. Read-only: no lock; the one cursor move is ``read_events``
+    re-pointing a LOST dispatch cursor when nothing matched (#4039).
     """
     return frozenset(
         sid

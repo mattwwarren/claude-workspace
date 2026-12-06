@@ -77,6 +77,7 @@ from cw.reconcile._shared import (
     session_daemon_liveness,
     ticket_id_for_session,
 )
+from cw.tick_snapshot import with_snapshot_ticks
 from cw.ticket_view_scope import build_scope_decision
 
 if TYPE_CHECKING:
@@ -139,7 +140,10 @@ class ViewSources:
 
     @cached_property
     def dispatch_ticks(self) -> list[OrchestratorEvent]:
-        return read_events(event_types=[OrchestratorEventType.DISPATCH_TICK])
+        # With the idle-tick snapshot (#4026), so staleness sees suppressed ticks.
+        return with_snapshot_ticks(
+            read_events(event_types=[OrchestratorEventType.DISPATCH_TICK])
+        )
 
     @cached_property
     def client_snapshots(self) -> dict[str, TickSummary]:

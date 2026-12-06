@@ -44,6 +44,8 @@ Concern -> module:
   (plugin)
 - failing dispatch-sidecar writer for failure-path tests
   (``fail_state_writes``): ``sidecar_failures``
+- CPU-time bounds for algorithmic (ReDoS/quadratic) guards
+  (``run_within_cpu_budget``, ``cpu_seconds``): ``cpu_bounds``
 - channel-proxy builders, stdio client harness, scripted and local SSE servers
   (``_make_test_config``, ``run_with_client``, ``capture_sse_url``,
   ``LocalSseServer``): ``channel_proxy`` (plain helpers, not fixtures)

@@ -382,9 +382,9 @@ Advisory only. cw acts on these without parsing prose.
 
 | Action | When | Consumer behavior |
 |---|---|---|
-| `wait_for_ci` | `status = shipped` (always — `shipped` normally implies auto-merge enabled per §4.1) | cw polls CI; on success the orchestrator job is done, unless `pr.auto_merge` is `false`: then CI success does not merge the PR and the job is not done. If the UI-evidence gate held the arm, act on the accompanying `attach_ui_evidence_and_enable_automerge` entry and its friction (next row). If the repo's `.claude/project-config.yaml` declares `pr.auto_merge: false`, the PR is left open for a manual merge; that case adds no `next_actions` entry or friction of its own. |
-| `attach_ui_evidence_and_enable_automerge` | `status = shipped` after the UI-evidence gate held the arm (#3543): `pr.auto_merge: false`, friction `ui_evidence_missing` or `ui_evidence_unreadable` (the diff, or the PR body when there are UI files, could not be read) | Always follows `wait_for_ci`. The PR has UI files and no embedded media. The orchestrator embeds the evidence in the PR description and runs `gh pr merge --auto --squash`. |
-| `attach_ui_evidence` | codex FINALIZE (#3543): the gate fired on a PR that was already armed, `pr.auto_merge: true`, friction `ui_evidence_missing_on_armed_pr` beside `ui_evidence_missing` or `ui_evidence_unreadable` | Always follows `wait_for_ci`. cw does not disarm an armed PR. The orchestrator embeds the evidence in the PR description. |
+| `wait_for_ci` | `status = shipped` (always — `shipped` normally implies auto-merge enabled per §4.1) | cw polls CI; on success the orchestrator job is done, unless `pr.auto_merge` is `false`: then CI success does not merge the PR and the job is not done. If the UI-evidence gate held the arm, act on the accompanying `attach_ui_evidence_and_enable_automerge` or `attach_ui_evidence` entry and its friction (next rows). If the repo's `.claude/project-config.yaml` declares `pr.auto_merge: false`, the PR is left open for a manual merge; that case adds no `next_actions` entry or friction of its own. |
+| `attach_ui_evidence_and_enable_automerge` | `status = shipped` after the UI-evidence gate held the arm on an unarmed PR, and the repo allows auto-merge (`check-automerge-allowed`, #3997) (#3543): `pr.auto_merge: false`, friction `ui_evidence_missing` or `ui_evidence_unreadable` (the diff, or the PR body when there are UI files, could not be read) | Always follows `wait_for_ci`. The PR has UI files and no embedded media. The orchestrator embeds the evidence in the PR description and runs `gh pr merge --auto --squash`. |
+| `attach_ui_evidence` | codex FINALIZE (#3543): the gate fired on a PR that was already armed, `pr.auto_merge: true`, friction `ui_evidence_missing_on_armed_pr` beside `ui_evidence_missing` or `ui_evidence_unreadable`; or the gate held an unarmed PR and the repo disallows auto-merge (`pr.auto_merge: false`, or an enforced CI-evidence hold, #3997), friction `ui_evidence_missing` or `ui_evidence_unreadable` only | Always follows `wait_for_ci`. cw does not disarm an armed PR. The orchestrator embeds the evidence in the PR description; on a disallowed PR it must not enable auto-merge. |
 | `user_approve_plan` | `status = plan_pending_approval` | Notify the orchestrator that a large-scope plan is in Linear awaiting approval (the gate recipe usually clears it first; for `scope_hint: large` the orchestrator notifies the human instead of approving). |
 | `user_approve_review` | `status = review_pending_approval` | Notify the orchestrator that a branch is pushed for review (the gate recipe usually clears it first; for `scope_hint: large` the orchestrator notifies the human instead of approving). |
 | `requeue_stage_finalize` | `status = review_pending_approval`, finalize Step 4.0b park with reason `tip_check_fetch_failed` (#2910) | The tip check could not fetch origin. Once the network or credential cause is fixed, `cw dev-queue requeue <T> -c <C> --stage finalize` re-runs finalize, which re-checks the tip. No review round runs and the convergence ledger is untouched. An agent may run it unless the row carries `scope_hint: large`. |
@@ -1090,7 +1090,7 @@ Every `stage` and `prev_stage` payload value MUST match one of:
 - `stage` (str) — the stage being entered or that errored; MUST match the closed enum in §10.2.
 - `started_at` (str) — ISO8601 UTC timestamp, e.g. `2026-05-23T13:01:42Z`.
 
-`session_id` (str, the cw session that owns the run) is on every recorded `stage.entered` / `stage.errored` event but is not supplied by producers: `cw event record` fills it from the nearest `.claude/cw-context.json` (§10.4, #2651), unless that context belongs to another ticket (#3312).
+`session_id` (str, the cw session that owns the run) is on every recorded `stage.entered` / `stage.errored` event but is not supplied by producers: `cw event record` fills it from the nearest `.claude/cw-context.json` (§10.4, #2651), unless that context belongs to another ticket (#3312) or another client (#3986).
 
 **Optional:**
 
@@ -1098,6 +1098,7 @@ Every `stage` and `prev_stage` payload value MUST match one of:
 - `malformed_recommendation_count` (int) — `s1_ambiguity_scan_complete` only. Count of ambiguity items whose `Recommendation:` sub-bullet was missing or malformed (defaulted to `parked` per the fail-closed rule) rather than an explicit `PARK` (#1274); counted after the single Recommendation re-prompt and the tolerant prose-adoption rule, so an item typed by the re-prompt or adopted from its own prose is not counted (#1500). Advisory optional field; absent on payloads from producers that predate this ticket. No schema_version bump required — the payload is an open dict (§10.3, no `extra=forbid`). On this event's current emission (the AUTO-CONTINUE path only, where `parked` is empty) the value is always `0`; the non-zero case surfaces instead via the `## Pending Verification Scan` comment note, not this field.
 - `reason` (str) — `s1_ambiguity_scan_skipped` only (#2376). Names why Step 1a.0b's fast path skipped the ambiguity/premise re-scan on a resumed round; its values are `approved_fingerprint_match` (Checkpoint 1's row-path fingerprint equality already matched before Step 1c ran) and `operator_approval_no_delta` (the row has a durable approval timestamp, no newer operator-authority comment, and a matching persisted `body_sha` against the live-fetched body — all three required — so the Operator-authority delta alternate applied despite fingerprint drift). The codex PLAN lane (#3464, #3465) emits `approved_fingerprint_match` or `operator_approval_no_delta`: its fast path is fingerprint equality or the operator-authority alternate, and cw emits the event itself with no turn run. Open enum — consumers MUST tolerate unknown future values, mirroring `error_kind` below.
 - `malformed_verified_count` (int) — `s1_ambiguity_scan_complete` only. Count of premise items whose `Verified:` sub-bullet was missing or malformed (fail-closed to `NO`), plus items whose `Impact:` sub-bullet was missing, read `NONE` with no non-empty `Impact-Reason:`, or was itself a malformed token (fail-closed to `CODE-AFFECTING`), tallied across all premise buckets (#2432). Advisory optional field; absent on payloads from producers that predate this ticket. No schema_version bump required — the payload is an open dict. Unlike `malformed_recommendation_count`, this field's AUTO-CONTINUE emission is not guaranteed always-`0` (#2432): the malformed-`Verified`-only component is (fail-closed to `NO` always lands in `unverified`, which blocks AUTO-CONTINUE), but the malformed/missing-`Impact:` component can be non-zero even on an otherwise-clean AUTO-CONTINUE round, since such an item can still settle into `self_verified`/`deferred` via a well-formed `Verified:` value; the real signal for the `unverified`-blocking case remains the comment note, while a purely Impact-driven non-zero count on AUTO-CONTINUE surfaces only via `friction_highlights`.
+- `client` (str) — the client name, read from `.claude/cw-context.json`'s `client`. Producers send it (#3986) so `cw event record` can refuse to stamp another client's `session_id`: when the context names a client and this is missing, empty or different, the event is recorded without a derived `session_id`.
 
 **`stage.errored`-only:**
 
@@ -1109,12 +1110,12 @@ The skill emits stage transitions via `cw event record` from inside the headless
 
 ```bash
 cw event record stage.entered \
-  --payload '{"ticket_id":"173","stage":"s2_impl_started","prev_stage":"s1_plan_reviewed","started_at":"2026-05-23T13:01:42Z"}'
+  --payload '{"ticket_id":"173","client":"acme","stage":"s2_impl_started","prev_stage":"s1_plan_reviewed","started_at":"2026-05-23T13:01:42Z"}'
 ```
 
 The §10.2 enum is enforced, not just documented (#2429): `cw event record` rejects a `stage.entered` / `stage.errored` payload whose `stage` is missing or outside §10.2, or whose `prev_stage` is present and outside §10.2, exiting non-zero with `Unknown stage '<value>'. Valid stages: …` (or `Unknown prev_stage '<value>'. …`) and recording nothing. `error_kind` stays open (§10.3) and is not checked.
 
-`cw event record` fills `session_id` on `stage.entered` and `stage.errored` from the nearest `.claude/cw-context.json`; a conflicting value in the payload is replaced and a warning goes to stderr. The producer omits `session_id` (#2651). When the context carries a `ticket_id` and the payload a non-empty `ticket_id` that differs from it (compared after `str()`, stripping whitespace and a leading `#`; case-sensitive), the context is another ticket's: `session_id` is not derived from it, the payload is recorded as given, and stderr gets `warning: payload ticket_id '<p>' differs from cw-context.json ticket_id '<c>'; not deriving session_id from that context` (#3312). When no `.claude/cw-context.json` is found, or the nearest one has no string `session_id`, the payload is recorded as given, so a payload without `session_id` is recorded without one and does not set `last_stage` (§10.5); if the payload supplies no non-empty string `session_id` either, stderr gets `warning: stage event recorded without a session_id: no cw-context.json session_id was found from the working directory upward and the payload supplies none` (#3314).
+`cw event record` fills `session_id` on `stage.entered` and `stage.errored` from the nearest `.claude/cw-context.json`; a conflicting value in the payload is replaced and a warning goes to stderr. The producer omits `session_id` (#2651). When the context carries a `ticket_id` and the payload a non-empty `ticket_id` that differs from it (compared after `str()`, stripping whitespace and a leading `#`; case-sensitive), the context is another ticket's: `session_id` is not derived from it, the payload is recorded as given, and stderr gets `warning: payload ticket_id '<p>' differs from cw-context.json ticket_id '<c>'; not deriving session_id from that context` (#3312). When no `.claude/cw-context.json` is found, or the nearest one has no string `session_id`, the payload is recorded as given, so a payload without `session_id` is recorded without one and does not set `last_stage` (§10.5); if the payload supplies no non-empty string `session_id` either, stderr gets `warning: stage event recorded without a session_id: no cw-context.json session_id was found from the working directory upward and the payload supplies none` (#3314). When the context carries a `client`, the payload's `client` (compared after `str()` and stripping whitespace; case-sensitive) must equal it: a payload `client` that differs, or that is missing, empty or whitespace-only, means the context may be another client's session, so `session_id` is not derived from it, the payload is recorded as given, the exit status stays 0, and stderr gets one warning (#3986): `warning: payload client '<p>' differs from cw-context.json client '<c>'; not deriving session_id from that context`, or `warning: payload names no client but cw-context.json client is '<c>'; not deriving session_id from that context`. With a ticket mismatch as well, the fragments join with `; ` (ticket first) ahead of the single `; not deriving session_id from that context` tail. A context with no `client` derives as before and ignores the payload `client`. A stage event recorded without a `session_id` does not set `last_stage` (§10.5).
 
 Since #2443, this check runs inside `record_event` itself (`cw.events`), not only in the `cw event record` CLI command — every internal producer that calls `record_event` directly is validated at the same chokepoint and raises the same rejection, closing the bypass an in-process caller previously had.
 
@@ -1485,6 +1486,20 @@ and `args_line`.
   run in the lane's `reviewer_sandbox_mode`, the aggregation turn always
   `read-only`: an engine whose validators need to write requires the operator
   to widen `reviewer_sandbox_mode`.
+- **Prior-round input (#3727).** With `--diff-base` the materializer prepares
+  the engine round against the current convergence ledger. A compatible prior
+  round must be in the current review epoch, use the same diff base and engine,
+  and have reviewed an ancestor of the pinned head. A delta round returns
+  `delta_instructions` after the ordinary args line. The instructions point
+  to the read-only `review-input.json` in the round directory. It contains
+  the prior and current heads, frozen `acceptance_ids`, and fingerprinted
+  `prior_findings` with dispositions and the head where each was last seen.
+  Codex gives the same input to its roles and aggregator and supplies the delta
+  diff to the roles. Review the delta and verify unresolved and previously
+  fixed findings. Reassess the frozen criteria and emit the same IDs. cw
+  validates those IDs and keeps unchanged settled echoes out of adjudication.
+  The ledger records the mode and any reason for a full fallback. Existing
+  summary schemas and the args line stay compatible.
 - **Adjudication.** An engine finding is never `reject`ed. A MUST_FIX engine
   finding may be deferred only after an operator deferred its fingerprint, with
   one exception: a MUST_FIX carrying a non-blank `evidence_gap` may `defer`
@@ -1683,9 +1698,9 @@ The model is `cw.models.review_engine_manifest.EngineManifest`, and
   must be inside the skill directory. A manifest with the key is rejected as
   `schema_invalid` by a cw that predates #3885 (fail-closed); the manifest
   version stays `1`.
-- **The round.** Every codex engine round reviews the full diff at the tip,
-  on cycle 0 and on every re-review, and runs the section 12.11 `preflight`
-  check first. Roles run sequentially under the lane's shared
+- **The round.** Every codex engine round runs the section 12.11 `preflight`
+  first. It reviews from the prior head when the ledger supports a delta
+  (section 12.10), or from the branch diff base on a full round. Roles run sequentially under the lane's shared
   `wall_clock_budget_seconds` (ADR-0014; no engine-specific timer).
 
 ## 13. Review Sign-off Attestation (RFC 0017)
@@ -1745,6 +1760,10 @@ and Rule 3) and `_record_review_approval` (`approve` and the
   is logged on the same logger. That line is a downgrade note, not a skip
   token. A codex or opencode lane is never scanned and keeps its `engine`
   label.
+- Unchanged settled echoes (#3727): a validated delta round records the
+  fingerprints cw suppressed and the digest of the source summary. At the
+  same reviewed head, attestation applies that projection to the matching
+  summary before checking for same-round defers.
 - Same-round defers (#3625): a FAIL summary whose gating findings are all
   deferrable SHOULD_FIX, each recorded on the row at that head
   (`review_engine_settlements`, written by `cw review converge record-round` and by the codex lane's fix-loop ledger seams)
