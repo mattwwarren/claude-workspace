@@ -19,9 +19,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   connect used to replay from cursor 0, and cursors never advanced. All three
   channels now deliver only what is broadcast after the connection opens. Restart
   `cw pr-channel serve`, `cw queue-channel serve` and the sessions that use them.
-- **A codex FINALIZE UI-evidence hold no longer advises auto-merge on a repo that disables it (#3997).** An unarmed held PR now runs `check-automerge-allowed`: an allowed PR keeps `attach_ui_evidence_and_enable_automerge`, a disallowed one gets `attach_ui_evidence` only, and a check error blocks `automerge_not_armed` as `_arm_pr` does. The hold still never arms.
-- **A named consumer whose cursor fell out of the inbox replays once, not on every tick (#4039).** When a persisted cursor is not in the inbox and the filtered replay delivers nothing, `read_events` re-points the cursor to the inbox head (compare-before-write, so a concurrent advance is kept). The `cursor ... not found in inbox; replaying from start` warning now names the consumer and fires once per lost cursor, instead of every dispatch tick. A replay that does deliver events still leaves the cursor for the caller's normal advance.
-
 
 ### Removed
 
@@ -29,6 +26,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `POST /operator/ack` (operator channel) and the `channel-cursors.json`,
   `queue-channel-cursors.json` and `operator-channel-cursors.json` files are gone.
   The cursor files are ignored and can be deleted. No consumer inside cw used them.
+- **A codex FINALIZE UI-evidence hold no longer advises auto-merge on a repo that disables it (#3997).** An unarmed held PR now runs `check-automerge-allowed`: an allowed PR keeps `attach_ui_evidence_and_enable_automerge`, a disallowed one gets `attach_ui_evidence` only, and a check error blocks `automerge_not_armed` as `_arm_pr` does. The hold still never arms.
+- **A named consumer whose cursor fell out of the inbox replays once, not on every tick (#4039).** When a persisted cursor is not in the inbox and the filtered replay delivers nothing, `read_events` re-points the cursor to the inbox head (compare-before-write, so a concurrent advance is kept). The `cursor ... not found in inbox; replaying from start` warning now names the consumer and fires once per lost cursor, instead of every dispatch tick. A replay that does deliver events still leaves the cursor for the caller's normal advance.
 
 ### Changed
 
