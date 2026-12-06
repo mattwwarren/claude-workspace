@@ -1222,3 +1222,63 @@ class TestResumeTriggerResult:
 
     def test_surface_ref_defaults_to_none(self) -> None:
         assert ResumeTriggerResult(delivered=False, reason="r").surface_ref is None
+
+
+class TestMovedResumeHelpers:
+    """Branches of the helpers moved from the deleted ``cw.session`` (#2129).
+
+    The deleted ``test_session.py`` covered these before the move; without
+    these tests the USER-origin branches of the moved code have no coverage.
+    """
+
+    def test_user_worktree_impl_runs_the_main_checkout_guard(
+        self,
+        sample_client: ClientConfig,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from cw import session_resume_trigger as trigger
+        from cw.models import Session, SessionOrigin, SessionPurpose, SessionStatus
+
+        guarded: list[Path] = []
+        monkeypatch.setattr(
+            trigger,
+            "check_not_main_checkout",
+            lambda path, _client: guarded.append(path),
+        )
+        worktree = tmp_path / "wt"
+        session = Session(
+            id="user-impl",
+            name="test-client/impl",
+            client="test-client",
+            purpose=SessionPurpose.IMPL,
+            status=SessionStatus.IDLE,
+            workspace_path=sample_client.workspace_path,
+            origin=SessionOrigin.USER,
+            worktree_path=worktree,
+        )
+
+        assert trigger._resolve_resume_cwd(session, sample_client) == worktree
+        assert guarded == [worktree]
+
+    def test_user_origin_respawn_forwards_only_the_resume_flag(
+        self, sample_client: ClientConfig
+    ) -> None:
+        from cw import session_resume_trigger as trigger
+        from cw.models import Session, SessionOrigin, SessionPurpose, SessionStatus
+
+        session = Session(
+            id="user-debt",
+            name="test-client/debt",
+            client="test-client",
+            purpose=SessionPurpose.DEBT,
+            status=SessionStatus.IDLE,
+            workspace_path=sample_client.workspace_path,
+            origin=SessionOrigin.USER,
+            claude_session_id="transcript-1",
+        )
+
+        assert trigger._resume_spawn_args(session, sample_client) == (
+            ["--resume", "transcript-1"],
+            None,
+        )
