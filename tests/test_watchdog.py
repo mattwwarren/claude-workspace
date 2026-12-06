@@ -271,6 +271,7 @@ class TestDispatchLivenessCheck:
             "skip_reason": "no_pending",
             "occupied": 0,
         }
+        write_clients_yaml(ClientSpec("acme", "/tmp/ws-idle-tick"))
         with freezegun.freeze_time(_NOW - timedelta(minutes=60)):
             record_client_tick(idle)
         with freezegun.freeze_time(_NOW - timedelta(minutes=1)):
