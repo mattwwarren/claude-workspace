@@ -16,8 +16,9 @@ Constraints preserved here:
    needed (operator's OrchestratorEventType), its own domain imports.
 
 The proxy supervises one upstream SSE connection: it reconnects with backoff
-(#3975) and exits when the stdio client closes stdin (#3970). Only the first
-connect sends ``client_id``; every later one is live only, with no cursor resume.
+(#3975) and exits when the stdio client closes stdin (#3970). The SSE URL is
+always the bare ``sse_path``: every channel is live only (#3972), so the proxy
+sends no ``client_id`` on any connect.
 """
 
 from __future__ import annotations
@@ -27,8 +28,6 @@ import json
 import logging
 import math
 import os
-import socket
-import urllib.parse
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -429,7 +428,6 @@ def _backoff_after_failure(failures: int) -> int:
 async def _supervise_upstream(
     *,
     base_url: str,
-    sse_url: str,
     config: ChannelProxyConfig,
     client_id: str | None,
     repo: str | None,
@@ -460,15 +458,12 @@ async def _supervise_upstream(
         return
 
     link = _LinkState()
+    sse_url = f"{base_url}{config.sse_path}"
     failures = 0
     while True:
-        # link.down is True on every attempt after the first. Those omit
-        # client_id, so the server subscribes them live only (no replay). Read
-        # it here: a successful connect clears it.
-        attempt_url = f"{base_url}{config.sse_path}" if link.down else sse_url
         try:
             if not await _relay_one_connection(
-                sse_url=attempt_url,
+                sse_url=sse_url,
                 config=config,
                 client_id=client_id,
                 repo=repo,
@@ -595,9 +590,6 @@ def run_proxy(
     base_url = os.environ.get(config.base_url_env, config.default_base_url)
     # filter_client: the cw client name to filter events by (None = relay all)
     filter_client = client_id or os.environ.get(config.client_id_env)
-    # cursor_id: the SSE subscription identity, sent on the first connect only
-    cursor_id = filter_client or socket.gethostname()
-    sse_url = f"{base_url}{config.sse_path}?client_id={urllib.parse.quote(cursor_id)}"
     repo, block_all = _resolve_effective_repo(
         filter_client, config, all_repos=all_repos
     )
@@ -630,7 +622,6 @@ def run_proxy(
                 functools.partial(
                     _supervise_upstream,
                     base_url=base_url,
-                    sse_url=sse_url,
                     config=config,
                     client_id=filter_client,
                     repo=repo,
