@@ -6,8 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Stop-hook early returns, fix dispatches and fix sessions are visible (#4034).** Every early return of `cw signal-stop` now logs its reason on the `cw.cli.stop_hook` logger, and records the new non-paging `session.stop_hook_early_return` event for a DAEMON session (reasons such as `background_tasks_pending`, `session_settled`, `no_sentinel_deferred`; see `docs/events.md`). `cw dev-queue show` gains an additive `fix_dispatch` field (JSON) and a `fix_dispatch:` text line naming the row's fix session or pending handoff; `TICKET_VIEW_SCHEMA_VERSION` is unchanged. `cw queue peek` scores and names the outstanding fix session instead of the finished review session, and carries a `fix_session` key (with a `└─ fix session:` line) while one is outstanding.
+
 ### Fixed
 
+- **A fix session whose turn ended releases its row without an operator (#4034).** Reconcile now completes a FIX-purpose daemon session when the harness roster reports its `state` as `done`, a RUNNING row still names it as the fix dispatch, no background work is draining and its transcript has been quiet for `sentinel_unrouted_check_seconds`. It records `session.completed` with `reason: "fix_turn_ended"`, queues the worker stop, and the row returns to PENDING on the same tick for a fresh review round. The roster `status` is not read. Recorded as ADR-0014 `Clarification (#4034)` and an ADR-0006 amendment. When the Stop hook deferred on `background_tasks`, expect the release about 31 minutes after its last deferring Stop.
 - **A named consumer whose cursor fell out of the inbox replays once, not on every tick (#4039).** When a persisted cursor is not in the inbox and the filtered replay delivers nothing, `read_events` re-points the cursor to the inbox head (compare-before-write, so a concurrent advance is kept). The `cursor ... not found in inbox; replaying from start` warning now names the consumer and fires once per lost cursor, instead of every dispatch tick. A replay that does deliver events still leaves the cursor for the caller's normal advance.
 
 ### Changed

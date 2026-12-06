@@ -406,6 +406,18 @@ line in the text table) appears only once the Stop hook has auto-continued a
 no-sentinel turn for the row's current stage (#2348, `session-disposition.md` §6f).
 Absent means none; it is not a stall signal on its own.
 
+A row's `fix_session` key (`cw queue peek --json`, and the `└─ fix session: <id>`
+line in the text table) appears only while the row has an outstanding fix
+dispatch (`fix_dispatch_session_id`, #4034). Peek then scores and names the
+fix session, not the finished review session, so a STOP suggestion targets
+the worker that is actually running; a fix session with no locatable
+transcript is a `PEEK-BLIND` row naming it. A finished fix session is
+released by reconcile without an operator (`session-disposition.md` §6h):
+expect up to about 31 minutes after its last deferring Stop when the Stop
+hook deferred on `background_tasks`, otherwise about 5 minutes. To see why
+its Stop hook returned early, read
+`cw event tail --type session.stop_hook_early_return --json`.
+
 ---
 
 ## 3. Dispatch
@@ -720,6 +732,12 @@ Fields worth knowing:
 - `session:` shows the bound session's status, latched liveness bucket and
   whether its daemon worker is in the live roster (`in_roster=unknown;
   roster: unreadable` when the roster file cannot be read).
+- `fix_dispatch:` the row's outstanding fix dispatch (#4034): the bound fix
+  session as `<id> (<status>, liveness=..., in_roster=...)`, `<id> (session
+  not found)` when it is no longer in state, `handoff pending dispatch (cycle
+  N, since <ts>)` for a recorded handoff not yet spawned, or `-` for none.
+  This line is authoritative; `details:` is the review session's own
+  worker-authored `blocker.details` and can be stale.
 - `pr:` is the last hydrated PR state; nothing is fetched live, and
   `hydrated: no` means the PR was never hydrated.
 - `skip_reason:` (PENDING rows only) says why the row is not dispatching and
@@ -766,6 +784,9 @@ carries the same int `blocked_on_pr` and `blocked_on_repo`), `scope_decision`
 `scope_hint`, `attempts`, `unproductive_attempts`, `attempt_ceiling` (null =
 no ceiling), `session` (null, or `id`/`status`/`liveness_bucket`/
 `in_roster`/`attention_state`; `status` null = session no longer in state),
+`fix_dispatch` (null when the row has neither a fix session nor a pending
+handoff, else `session_id`, `session` in the same shape as `session`,
+`pending_cycle` and `pending_requested_at`; additive, #4034),
 `last_result`, `pr` (`hydrated_at` null = never hydrated), `stage_base_ref`,
 `dispatch` (null unless PENDING: `skip_reason`, `source` of
 `row`/`event`/`last_tick`/`none`, `as_of`, `stale`, `backoff_until`,

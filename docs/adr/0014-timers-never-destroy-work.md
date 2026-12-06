@@ -192,6 +192,62 @@ reasons:
 - **(d)** The bound is declared in the manifest, capped at 900 seconds, and
   kills only that process group.
 
+## Clarification (#4034): the finished fix-session completion
+
+The finished fix-session sweep (`cw.reconcile.fix_session_finished`)
+completes a live FIX-purpose DAEMON session and queues its surface stop.
+Among its gates is a transcript-age comparison, so read literally it gates a
+status mutation and a daemon stop on elapsed time. This section records it as
+an exception class. It rests on the #4034 ticket's Expected bullet 1 ("a fix
+session whose turn has ended gets completed, or a reconcile backstop
+completes it, without an operator") for automatic action, and on the
+operator's R1 resolution on #4034 for the evidence shape. Choosing a
+clarification over a signal-first sweep or an observation latch was the plan
+author's technical call, recorded as such, not an operator ruling. It is not a
+general license.
+
+- **The trigger is evidence (invariant 2).** The harness's own roster entry
+  for the session reports `state == "done"` (the shape confirmed from a real
+  capture, R1: `state: "done"`, `status: "busy"`), with no truthy
+  `waitingFor`, for a FIX-purpose DAEMON session that a RUNNING dispatch row
+  names in `fix_dispatch_session_id`. No `status` value is read or required.
+- **The ages only delay; the evidence triggers** (the #2715 wording, not
+  #3256's). Here the age is not evidence. The transcript quiet time
+  (`sentinel_unrouted_check_seconds`) and the `agent_spawn_stamp` drain check
+  are settle delays, necessary and never sufficient. A session failing the
+  roster test is spared at any age. Without roster `done`, no clock acts.
+- **Fail closed on every unevidenced case.** A missing or unknown transcript
+  age, no roster entry, a missing `state` or `sessionId`, a `waitingFor`
+  value, or a session that may be newer than the roster capture
+  (`session_may_postdate_roster`) all spare the session. The
+  `_background_work_still_draining` veto is fail-open by design: no readable
+  stamp means "do not suppress", which matters because the stamp observed on
+  #4034 was in the cleared shape. It can only delay and never evidences
+  anything, so it is not one of the fail-closed gates.
+- **Scope.** FIX-purpose DAEMON sessions with an outstanding RUNNING dispatch
+  row, and no other purpose or origin.
+- **Recoverable.** The sweep writes no queue row. The existing fix-dispatch
+  completions phase then moves the row from RUNNING to PENDING on the same
+  tick, the routine per-cycle unpark (`unproductive=False`, #2075), and a
+  fresh REVIEW round runs. Nothing removes a worktree or reverts a row into a
+  worse state. The only stop is of a worker the harness reports finished, the
+  same stop the Stop hook issues at a normal completion, queued post-lock.
+- **Residual risks, named.** A session between tool calls reports a harness
+  `state` other than `done`, so it is spared. A session waiting on a
+  background task is protected by `_background_work_still_draining`, which
+  sees only `agent_spawn_stamp` snapshots (written by the Agent pre-hook and
+  by Stop-hook `background_tasks` snapshots). A background Bash or Monitor
+  wait that no Stop has snapshotted is not seen; for it the sweep relies on
+  harness `done` plus the settle delay.
+- **Latency.** If the cause is the `background_tasks` return in
+  `cw signal-stop`, the stamp holds the sweep off until it is older than
+  `fix_loop_await_deadline_minutes` (30 min), so a release about 31 minutes
+  after the last deferring Stop is expected, not a miss. With the stamp in
+  the cleared shape, the release comes after the 300 s settle delay.
+- **What stays forbidden.** This does not authorize idle-timeout disposition
+  of any other purpose, any worktree removal, or any `status`-based trigger.
+  Any other age-gated disposition still needs a new ADR (invariant 3).
+
 ## Alternatives considered
 
 - **Keep timers but route everything through `signal_only`.** Rejected: the

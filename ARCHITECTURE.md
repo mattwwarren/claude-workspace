@@ -87,10 +87,14 @@ the default. The daemon stops that are not gated (including the merged-PR,
 routed-sentinel and foreign-result completions and the leaked-worker sweep) act
 on workers whose owning session is terminal, or absent and evidenced orphaned
 (#2670: older than the 180 s grace and homed inside a configured client's cw
-worktree base; an unevidenced worker is spared). The one exception is the
-shipped release (#2715, ADR-0006 amendment): its target session was live at
-detect time, it acts only on a recorded `shipped` result whose own PR is OPEN
-or MERGED, and it fails closed on an absent, unreadable or foreign drain stamp. Callers must count `BLOCKED_ON_USER`/`REAP_PROPOSED` sessions as
+worktree base; an unevidenced worker is spared). Two exceptions stop a
+worker whose session was live at detect time. The shipped release (#2715,
+ADR-0006 amendment) acts only on a recorded `shipped` result whose own PR is
+OPEN or MERGED, and fails closed on an absent, unreadable or foreign drain
+stamp. The finished fix-session completion (#4034, ADR-0006 amendment and
+ADR-0014 `Clarification (#4034)`) acts only on a FIX-purpose session whose
+harness roster entry reports `state == "done"` and that a RUNNING row still
+names as its fix dispatch, and fails closed on every unevidenced case. Callers must count `BLOCKED_ON_USER`/`REAP_PROPOSED` sessions as
 occupying capacity — a stalled, signal-only session does not free its slot
 just because it stopped making progress. That sentence now governs the
 per-client (session) ceiling: `counts_toward_client_ceiling`
@@ -119,9 +123,11 @@ and remains subject to ADR-0006's `reap_policy` gate. New health heuristics land
 advisories) first; promoting one to an automatic disposition requires a new
 ADR superseding this one. This is the constraint a plan reaches for when
 asked to fix a hang — "if it has been quiet for N minutes, do X to the
-session" — and it is forbidden as written. ADR-0014's `Clarification (#3256)`
-records the one roster stop an age gates (the leaked-worker sweep's 180 s
-grace) as a narrow, evidence-triggered exception.
+session" — and it is forbidden as written. ADR-0014 records two narrow,
+evidence-triggered exceptions where an age is one of the gates:
+`Clarification (#3256)` (the leaked-worker sweep's 180 s grace) and
+`Clarification (#4034)` (the finished fix-session completion, where roster
+`state == "done"` is the trigger and the transcript quiet time only delays).
 
 See `docs/adr/0006-reaping-is-gated-by-an-authority.md`,
 `docs/adr/0009-branch-absence-is-diagnostic-not-completion.md`, and
@@ -390,8 +396,10 @@ cites one of these.
     may mutate session status, dev-queue state, the daemon roster, or a
     worktree; time-based heuristics land as signals only, and a destructive
     act needs evidence or an operator command (the orchestrator session
-    counts, per ADR-0020). The leaked-worker sweep's age gate is the one
-    recorded exception (ADR-0014 `Clarification (#3256)`). — Source:
+    counts, per ADR-0020). The recorded exceptions are the leaked-worker
+    sweep's age gate (ADR-0014 `Clarification (#3256)`) and the finished
+    fix-session completion's settle delay (ADR-0014
+    `Clarification (#4034)`). — Source:
     `docs/adr/0014-timers-never-destroy-work.md`
 14. Lock discipline: state-file locks are acquired in non-decreasing rank
     (`sessions_lock`, then STATE locks, then the review ledger lock, then a
@@ -497,7 +505,8 @@ principle, grounded in the same source document.
     or "resume and emit a sentinel on timeout" path that kills a process,
     stamps `TIMED_OUT`, reverts RUNNING→PENDING, parks `BLOCKED_ON_USER`,
     stops a daemon surface, or removes a worktree because a clock ran out
-    rather than because evidence arrived. — Source:
+    rather than because evidence arrived. The ADR's recorded clarifications
+    are the only exceptions, and each is evidence-triggered. — Source:
     `docs/adr/0014-timers-never-destroy-work.md`
 14. Acquiring a lock against the hierarchy (a STATE lock then
     `sessions_lock`, anything under an inbox or history lock), calling a

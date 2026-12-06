@@ -856,6 +856,44 @@ the work is abandoned. The sweep never approves, stops, parks or requeues a
 session, and a session that leaves the wait clears the latch so a later block
 pages again.
 
+### 6h. Finished fix-session completion (#4034)
+
+A fix session (`purpose: fix`, spawned `headless=False`) emits no sentinel, so
+only its own Stop hook completes it. If that Stop returns early, the session
+stays ACTIVE and its review row stays RUNNING with `fix_dispatch_session_id`
+set. The reconcile sweep `cw.reconcile.fix_session_finished` is the backstop.
+It completes the session (COMPLETED/NORMAL, `session.completed` with `reason:
+"fix_turn_ended"`) and queues its surface stop when all of these hold:
+
+- the harness roster entry for the session reports `state == "done"` with no
+  `waitingFor` (the roster `status` is not read; a real finished job reads
+  `status: "busy"`);
+- a RUNNING row names the session in `fix_dispatch_session_id`;
+- no `agent_spawn_stamp` is still draining (an outstanding stamp younger than
+  `fix_loop_await_deadline_minutes`);
+- the transcript has been quiet for `sentinel_unrouted_check_seconds` (300 s);
+- the session is not newer than the roster capture.
+
+Anything unevidenced (no roster entry, missing `state`, unknown transcript
+age) spares the session. The existing fix-dispatch completions phase then
+moves the row to PENDING on the same tick and a fresh REVIEW round runs. The
+authority is ADR-0014 `Clarification (#4034)`.
+
+**Expected latency.** If the Stop hook deferred on `background_tasks`, its
+stamp holds the sweep off until the stamp is older than
+`fix_loop_await_deadline_minutes` (30 min): a release about 31 minutes after
+the last deferring Stop is expected, not a miss. With the stamp in the cleared
+shape, the release comes after the 300 s settle delay.
+
+**Why did the Stop hook not complete it?** Every early return of
+`cw signal-stop` now leaves a `session.stop_hook_early_return` event for a
+DAEMON session (`reason` names the branch: `background_tasks_pending`,
+`no_sentinel_deferred`, `session_settled` and so on) and a line on the
+`cw.cli.stop_hook` logger. Read them with
+`cw event tail --type session.stop_hook_early_return --json` (filter on the
+`session_id`). The full reason list is in
+[`docs/events.md`](events.md#sessionstop_hook_early_return).
+
 ## 7. Cross-references
 
 - [`docs/dispatch-runbook.md`](dispatch-runbook.md) — full end-to-end dispatch procedure.
@@ -867,6 +905,7 @@ pages again.
 - `src/cw/cli/signal_park.py` — `cw signal-park`, the §6c park-marker writer.
 - `src/cw/cli/stop_hook/command.py:_page_sentinel_unroutable` — the §6d page; `src/cw/cli/stop_hook/staged_emit.py:_peek_staged_emit_result` — the lock-free staged-result peek on the `background_tasks` path.
 - `src/cw/reconcile/idle/_detect.py:_staged_emit_candidate` — the §6d idle-sweep backstop producer.
+- `src/cw/reconcile/fix_session_finished.py:sweep_finished_fix_sessions` — the §6h finished fix-session completion; `src/cw/cli/stop_hook/early_return.py:record_stop_early_return` — the §6h Stop-hook early-return trail.
 - `src/cw/reconcile/emitted_result.py:route_emitted_result` — the shared staged-result router (#2704); `src/cw/cli/spawn.py:_route_staged_emit_result` is `cw spawn close`'s caller of it.
 - `src/cw/models/park_comment_marker.py` — the marker model and its reader.
 - `src/cw/reconcile/_shared/_transcripts.py:_locate_session_transcript` — transcript path resolver.
