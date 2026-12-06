@@ -135,39 +135,41 @@ def _stop(proc: subprocess.Popen[bytes], signals: tuple[signal.Signals, ...]) ->
         )
 
 
-# (case id, server args, SSE path or None for no client, client state, signals)
-_CASES: list[
-    tuple[str, tuple[str, ...], str | None, str, tuple[signal.Signals, ...]]
-] = [
-    ("pr-noclient-SIGTERM", _PR, None, "none", (signal.SIGTERM,)),
-    ("queue-noclient-SIGINT", _QUEUE, None, "none", (signal.SIGINT,)),
-    ("pr-connected-SIGTERM", _PR, "/sse/", "connected", (signal.SIGTERM,)),
-    ("pr-connected-SIGINT", _PR, "/sse/", "connected", (signal.SIGINT,)),
-    (
-        "pr-connected-double-SIGINT",
-        _PR,
-        "/sse/",
-        "connected",
-        (signal.SIGINT, signal.SIGINT),
-    ),
-    ("queue-connected-SIGTERM", _QUEUE, "/sse/", "connected", (signal.SIGTERM,)),
-    (
-        "queue-operator-connected-SIGTERM",
-        _QUEUE,
-        "/sse/operator/",
-        "connected",
-        (signal.SIGTERM,),
-    ),
-    (
-        "queue-operator-connected-double-SIGINT",
-        _QUEUE,
-        "/sse/operator/",
-        "connected",
-        (signal.SIGINT, signal.SIGINT),
-    ),
-    ("pr-departed-SIGTERM", _PR, "/sse/", "departed", (signal.SIGTERM,)),
-    ("queue-departed-SIGINT", _QUEUE, "/sse/", "departed", (signal.SIGINT,)),
+# (id prefix, server args, SSE path)
+_ROUTES: list[tuple[str, tuple[str, ...], str]] = [
+    ("pr", _PR, "/sse/"),
+    ("queue", _QUEUE, "/sse/"),
+    ("queue-operator", _QUEUE, "/sse/operator/"),
 ]
+_SERVERS: list[tuple[str, tuple[str, ...]]] = [("pr", _PR), ("queue", _QUEUE)]
+_SINGLE: list[tuple[str, tuple[signal.Signals, ...]]] = [
+    ("SIGTERM", (signal.SIGTERM,)),
+    ("SIGINT", (signal.SIGINT,)),
+]
+_DOUBLE: tuple[str, tuple[signal.Signals, ...]] = (
+    "double-SIGINT",
+    (signal.SIGINT, signal.SIGINT),
+)
+
+# (case id, server args, SSE path or None for no client, client state, signals)
+_Case = tuple[str, tuple[str, ...], str | None, str, tuple[signal.Signals, ...]]
+_CASES: list[_Case] = (
+    [
+        (f"{name}-noclient-{sig_id}", args, None, "none", sigs)
+        for name, args in _SERVERS
+        for sig_id, sigs in _SINGLE
+    ]
+    + [
+        (f"{name}-connected-{sig_id}", args, path, "connected", sigs)
+        for name, args, path in _ROUTES
+        for sig_id, sigs in [*_SINGLE, _DOUBLE]
+    ]
+    + [
+        (f"{name}-departed-{sig_id}", args, path, "departed", sigs)
+        for name, args, path in _ROUTES
+        for sig_id, sigs in _SINGLE
+    ]
+)
 
 
 @pytest.mark.parametrize(
