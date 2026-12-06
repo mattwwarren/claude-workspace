@@ -3,7 +3,7 @@
 :func:`park_if_unmet` builds the spawn's :class:`~cw.stage_preflight.SpawnFacts`
 from the row and the client, asks :func:`~cw.stage_preflight.first_unmet`, and
 words a park with the executor's own blocked-result constructor
-(``local_runner.make_blocked``, ``opencode_runner.make_blocked`` or
+(``blocked_result.make_blocked``, ``opencode_runner.make_blocked`` or
 ``codex_review.make_codex_blocked``). It replaces the per-backend guard modules
 and runs at their old park positions: after claim and before any binary or
 endpoint probe, so attempt charging and the persisted shape stay as they were.

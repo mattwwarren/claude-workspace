@@ -6,46 +6,39 @@ import json
 import os
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, get_args
-from unittest.mock import DEFAULT, MagicMock, patch
+from typing import TYPE_CHECKING
+from unittest.mock import MagicMock, patch
 
 import pathspec
 import pytest
 
-from cw._git import run_git
-from cw.auto_dev_result import AutoDevResult, StageReached
+from cw.auto_dev_result import AutoDevResult
+from cw.branch_git_facts import GitFacts
 from cw.executor_diagnostics import (
     ExecutorFailure,
     diagnostics_bundle_dir,
     render_bundle_path,
 )
 from cw.local_runner import (
-    _FIXED_HEALTH,
     _PATH_FREE_TASK_INSTRUCTION,
     AIDER_FILE_REQUEST_UNANSWERED,
     AIDER_NO_OUTPUT,
     AIDER_NOT_FOUND,
-    GIT_FACTS_TIMEOUT_SECONDS,
     PLAN_MISSING,
     TASK_CONTEXT_RELATIVE_PATH,
     FakePlanFetcher,
-    GitFacts,
     RealAiderRunner,
-    _blocked_scope,
     _detect_unanswered_file_request,
     aider_available,
     build_aiderignore,
     build_argv,
     build_env,
     build_task_message,
-    git_facts,
-    make_blocked,
-    read_process_start_time_ns,
     synthesize_git_result,
 )
 from cw.worktree import resolve_worker_tmpdir
 from tests import _git_sandbox
-from tests._shared.git_repos import commit_tracked_file, git_in
+from tests._shared.git_repos import commit_tracked_file
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -107,35 +100,6 @@ def test_real_runner_launch_child_gets_own_process_group(tmp_path: Path) -> None
     finally:
         proc.kill()
         proc.wait()
-
-
-# ---------------------------------------------------------------------------
-# read_process_start_time_ns
-# ---------------------------------------------------------------------------
-
-
-def test_read_start_time_ns_live_process() -> None:
-    """read_process_start_time_ns returns a positive int for a live process."""
-    proc = subprocess.Popen(
-        ["sleep", "60"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    try:
-        start = read_process_start_time_ns(proc.pid)
-        assert start is not None
-        assert start > 0
-    finally:
-        proc.kill()
-        proc.wait()
-
-
-def test_read_start_time_ns_dead_pid_returns_none() -> None:
-    """read_process_start_time_ns returns None for a PID with no live process."""
-    proc = subprocess.Popen(
-        ["true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    proc.wait()
-    # Reap complete; a PID this high is almost certainly free on a test host.
-    assert read_process_start_time_ns(2_000_000_000) is None
 
 
 # ---------------------------------------------------------------------------
@@ -1227,18 +1191,6 @@ def test_synthesize_git_result_scope_tier_large(
 
 
 # ---------------------------------------------------------------------------
-# Early-exit constants (plan spec: assert exact values)
-# ---------------------------------------------------------------------------
-
-
-def test_early_exit_scope_health_constants() -> None:
-    """_blocked_scope and _FIXED_HEALTH values satisfy stage2_impl invariants."""
-    assert _blocked_scope.tier == "small"
-    assert _blocked_scope.lines_actual == 0
-    assert _FIXED_HEALTH.lowest_agent_confidence == "LOW"
-
-
-# ---------------------------------------------------------------------------
 # plan_missing is tested via build_task_message returning None (already above)
 # ---------------------------------------------------------------------------
 
@@ -1374,120 +1326,13 @@ def test_synthesize_git_result_threads_plan_source(tmp_path: Path) -> None:
 
 
 # ----------------------------------------------------------------------
-# #1487 — git_facts delegates numstat parsing to cw.worktree
-# ----------------------------------------------------------------------
-
-
-def test_git_facts_counts_files_and_lines_via_shared_parser(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-) -> None:
-    """Regression pin: git_facts still totals numstat after the parser extraction."""
-    worktree = make_git_repo("wt-1487-facts")
-    git_in(worktree, "remote", "add", "origin", str(worktree))
-    git_in(worktree, "fetch", "origin", "main")
-    git_in(worktree, "checkout", "-b", "dev/1487-facts")
-    for i in range(2):
-        (worktree / f"f{i}.txt").write_text("a\nb\nc\n", encoding="utf-8")
-    git_in(worktree, "add", "-A")
-    git_in(worktree, "commit", "-m", "two files")
-
-    facts = git_facts(worktree, "main")
-
-    assert facts["files"] == 2
-    assert facts["lines_actual"] == 6
-    assert facts["fork_point"]
-
-
-def test_git_facts_and_compute_branch_diff_scope_agree(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-) -> None:
-    """Both scope producers must report identical numbers for the same repo state."""
-    from cw.worktree import compute_branch_diff_scope
-
-    worktree = make_git_repo("wt-1487-agree")
-    git_in(worktree, "remote", "add", "origin", str(worktree))
-    git_in(worktree, "fetch", "origin", "main")
-    git_in(worktree, "checkout", "-b", "dev/1487-agree")
-    (worktree / "only.txt").write_text("x\ny\n", encoding="utf-8")
-    git_in(worktree, "add", "-A")
-    git_in(worktree, "commit", "-m", "one file")
-
-    facts = git_facts(worktree, "main")
-    measured = compute_branch_diff_scope(worktree, "main")
-
-    assert measured is not None
-    assert (facts["files"], facts["lines_actual"]) == (
-        measured["files"],
-        measured["lines_actual"],
-    )
-
-
-# ----------------------------------------------------------------------
 # #2565 — git_facts is bounded per call; precomputed facts skip git entirely
 # ----------------------------------------------------------------------
-
-
-def _branch_with_one_commit(make_git_repo: Callable[[str], Path], name: str) -> Path:
-    """A repo with origin/main fetched and one commit on a feature branch."""
-    worktree = make_git_repo(name)
-    git_in(worktree, "remote", "add", "origin", str(worktree))
-    git_in(worktree, "fetch", "origin", "main")
-    git_in(worktree, "checkout", "-b", f"dev/{name}")
-    (worktree / "one.txt").write_text("x\n", encoding="utf-8")
-    git_in(worktree, "add", "-A")
-    git_in(worktree, "commit", "-m", "one file")
-    return worktree
 
 
 def _forbid_git(*_args: object, **_kwargs: object) -> object:
     msg = "precomputed git facts must not run git"
     raise AssertionError(msg)
-
-
-def test_git_facts_passes_a_timeout_to_every_git_call(
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-) -> None:
-    """All four git calls (rev-parse, merge-base, log, diff) carry the bound."""
-    worktree = _branch_with_one_commit(make_git_repo, "wt-2565-timeout")
-    spy = MagicMock(wraps=run_git)
-
-    with patch("cw.local_runner.run_git", spy):
-        facts = git_facts(worktree, "main")
-
-    assert facts["commits"]
-    assert [c.kwargs.get("timeout") for c in spy.call_args_list] == [
-        GIT_FACTS_TIMEOUT_SECONDS
-    ] * 4
-
-
-@pytest.mark.parametrize("subcommand", ["rev-parse", "merge-base", "log", "diff"])
-def test_git_facts_propagates_timeout_expired(
-    subcommand: str,
-    tmp_config_dir: Path,
-    make_git_repo: Callable[[str], Path],
-) -> None:
-    """A hung git call raises out of git_facts, merge-base included.
-
-    merge-base's ``CalledProcessError`` is suppressed (no fork point); its
-    timeout is not, since elapsed time is no evidence about the fork point.
-    """
-    worktree = _branch_with_one_commit(make_git_repo, f"wt-2565-hang-{subcommand}")
-
-    def _hang_on(argv: list[str], **_kwargs: object) -> object:
-        if subcommand in argv:
-            raise subprocess.TimeoutExpired(argv, GIT_FACTS_TIMEOUT_SECONDS)
-        return DEFAULT
-
-    hanging = MagicMock(wraps=run_git, side_effect=_hang_on)
-
-    with (
-        patch("cw.local_runner.run_git", hanging),
-        pytest.raises(subprocess.TimeoutExpired),
-    ):
-        git_facts(worktree, "main")
 
 
 def _commit_facts() -> GitFacts:
@@ -1548,65 +1393,6 @@ def test_synthesize_git_result_with_facts_no_commits_still_reads_log_and_diagnos
     bundles = diagnostics_bundle_dir("s-2565").glob("aider-missing_output-*.json")
     [bundle] = list(bundles)
     assert bundle.exists()
-
-
-# ---------------------------------------------------------------------------
-# make_blocked scope per stage marker (#2512)
-# ---------------------------------------------------------------------------
-
-_PRE_IMPL_MARKERS = ("stage1_plan", "stage1_pre_flight")
-
-
-@pytest.mark.parametrize("marker", _PRE_IMPL_MARKERS)
-def test_make_blocked_pre_impl_markers_null_lines_actual(
-    marker: StageReached, tmp_path: Path
-) -> None:
-    """A pre-impl marker needs null lines_actual (§3.3); it must not raise."""
-    result = make_blocked(
-        ticket_id="T-PRE",
-        worktree=tmp_path,
-        reason="unexpected_error",
-        stage_reached=marker,
-    )
-
-    assert result.scope.lines_actual is None
-    assert result.stage_reached == marker
-    assert result.blocker is not None
-    assert result.blocker.stage == marker
-    if marker == "stage1_pre_flight":
-        assert result.next_actions == ["manual_intervention"]
-    AutoDevResult.model_validate(result.model_dump(mode="json"))
-
-
-@pytest.mark.parametrize(
-    "marker", ["stage2_impl", "stage3_review", "stage4a_merge_gate"]
-)
-def test_make_blocked_post_impl_markers_keep_zero_lines_actual(
-    marker: StageReached, tmp_path: Path
-) -> None:
-    result = make_blocked(
-        ticket_id="T-POST",
-        worktree=tmp_path,
-        reason="unexpected_error",
-        stage_reached=marker,
-    )
-
-    assert result.scope.lines_actual == 0
-    assert result.stage_reached == marker
-
-
-def test_make_blocked_is_total_over_every_stage_reached(tmp_path: Path) -> None:
-    """Every StageReached value builds a valid blocked result (#2512)."""
-    for marker in get_args(StageReached):
-        result = make_blocked(
-            ticket_id="T-ALL",
-            worktree=tmp_path,
-            reason="unexpected_error",
-            stage_reached=marker,
-        )
-
-        AutoDevResult.model_validate(result.model_dump(mode="json"))
-        assert (result.scope.lines_actual is None) is (marker in _PRE_IMPL_MARKERS)
 
 
 def test_build_task_message_prepends_the_bindings_block(tmp_path: Path) -> None:

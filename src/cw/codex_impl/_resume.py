@@ -20,7 +20,7 @@ from cw.ticket_snapshot import Purpose, bound_comments
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from cw.local_runner import GitFacts
+    from cw.branch_git_facts import GitFacts
     from cw.stage_verification.impl_resume import ReentryPlan
     from cw.ticket_snapshot import SnapshotComment, SnapshotContext, TicketSnapshot
 

@@ -68,7 +68,6 @@ from typing import TYPE_CHECKING
 from cw.codex_lane_config import _resolve_codex_fix_loop_enabled
 from cw.config import load_effective_config, save_state
 from cw.events import record_event
-from cw.local_runner import read_process_start_time_ns
 from cw.models import (
     CODEX_BACKEND,
     DEFAULT_LANE,
@@ -84,6 +83,7 @@ from cw.models import (
     TicketTask,
     resolve_base_branch,
 )
+from cw.process_start_time import read_process_start_time_ns
 from cw.queue_rows import (
     _park_running_task_blocked_on_user,
     _revert_claimed_task_to_pending,

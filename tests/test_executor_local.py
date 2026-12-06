@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR
 from cw.config import load_state
 from cw.exceptions import EmitSessionNotFoundError
 from cw.executor import (
@@ -33,10 +34,8 @@ from cw.local_runner import (
     _PATH_FREE_TASK_INSTRUCTION,
     AIDER_NOT_FOUND,
     ENDPOINT_NOT_CONFIGURED,
-    LIVENESS_UNAVAILABLE,
     PLAN_MISSING,
     TASK_CONTEXT_RELATIVE_PATH,
-    UNEXPECTED_ERROR,
 )
 from cw.models import (
     LOCAL_BACKEND,

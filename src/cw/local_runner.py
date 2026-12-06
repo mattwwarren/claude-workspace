@@ -15,21 +15,18 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, runtime_checkable
-
-import psutil
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from cw._git import run_git
 from cw.auto_dev_result import (
     AutoDevResult,
-    Blocker,
     Health,
     PlanSource,
     Review,
     Scope,
-    ScopeTier,
-    StageReached,
 )
+from cw.blocked_result import BLOCKED_RESULT_SCHEMA_VERSION, make_blocked, resolve_tier
+from cw.branch_git_facts import GitFacts, git_facts
 from cw.executor_diagnostics import (
     append_diagnostics_pointer,
     build_executor_failure,
@@ -37,17 +34,11 @@ from cw.executor_diagnostics import (
 )
 from cw.executor_launch import _launch_logged_subprocess
 from cw.models import CONTEXT_JSON_RELATIVE_PATH
-from cw.worktree import _parse_numstat_totals, apply_worker_tmpdir
+from cw.models.orchestrator_config.constants import TICKET_BODY_KEY, TICKET_TITLE_KEY
+from cw.worktree import apply_worker_tmpdir
 
 if TYPE_CHECKING:
     from cw.models import TicketTask
-
-_SCHEMA_VERSION: Literal[4] = 4
-
-# Serialized keys of the intake-produced ticket context, shared with the
-# codex-review reader.
-TICKET_TITLE_KEY = "ticket_title"
-TICKET_BODY_KEY = "ticket_body"
 
 # --- Reason-string constants (exported for tests and callers) ---
 # Public (like TASK_CONTEXT_RELATIVE_PATH): cw.reconcile.local probes it to verify
@@ -66,8 +57,6 @@ AIDER_NO_OUTPUT = "aider_no_output"
 # (docs/headless-contract.md §4.2) — consumers surface unknown reasons verbatim,
 # so adding one needs no schema_version bump.
 AIDER_FILE_REQUEST_UNANSWERED = "aider_file_request_unanswered"
-UNEXPECTED_ERROR = "unexpected_error"
-LIVENESS_UNAVAILABLE = "liveness_unavailable"
 
 # The plan + ticket context handed to aider as a read-only reference (#1905).
 # Public (like CONTEXT_JSON_RELATIVE_PATH) because cw.executor.local threads it
@@ -126,30 +115,6 @@ _FILE_REQUEST_PHRASE = re.compile(
     re.IGNORECASE,
 )
 
-# --- Shared fixed constants for ALL blocked paths ---
-# scope.tier="small" and lines_actual=0 satisfy the stage2_impl post-impl
-# invariants (scope.tier and lines_actual must both be non-null after impl).
-_blocked_scope = Scope(
-    tier="small",
-    files=0,
-    lines_estimate=0,
-    lines_actual=0,
-    # TODO: forbidden-area config for local backend is a follow-on (no model today)
-    forbidden_touched=False,
-)
-_FIXED_HEALTH = Health(
-    lowest_agent_confidence="LOW",
-    any_incomplete_risk=True,
-    recommendation="EXIT_FOR_HUMAN_REVIEW",
-)
-_FIXED_REVIEW = Review(must_fix_initial=0, should_fix=0, fix_cycles_used=0)
-LOCAL_EXECUTOR_FAILURE_ACTION = "user_resolve_local_executor_failure"
-_FIXED_NEXT_ACTIONS: list[str] = [LOCAL_EXECUTOR_FAILURE_ACTION]
-# §3.3 stage-coupled invariant (auto_dev_result/schema): a pre-impl
-# stage_reached requires scope.lines_actual to be null, a post-impl one
-# requires it non-null, so make_blocked flips the fixed scope for these (#2512).
-_PRE_IMPL_STAGE_MARKERS: tuple[StageReached, ...] = ("stage1_plan", "stage1_pre_flight")
-
 
 def aider_available() -> bool:
     """Return True if the aider binary is on PATH."""
@@ -185,22 +150,6 @@ class RealAiderRunner:
         env: dict[str, str],
     ) -> subprocess.Popen[bytes]:
         return _launch_logged_subprocess(worktree, argv, env, AIDER_LOG_RELATIVE_PATH)
-
-
-def read_process_start_time_ns(pid: int) -> int | None:
-    """Return the process start-time in ns, or None if unreadable.
-
-    Uses ``psutil.Process(pid).create_time()`` (epoch seconds as a float) on all
-    platforms — no ``/proc`` field parsing or ``sys.platform`` branch — so macOS
-    and Linux share one code path (issue #921). The float is converted to integer
-    nanoseconds to preserve the historical ``int | None`` contract. Returns None
-    when the PID is gone or inaccessible — the caller treats None as "process not
-    alive".
-    """
-    try:
-        return int(psutil.Process(pid).create_time() * 1_000_000_000)
-    except (psutil.Error, ValueError):
-        return None
 
 
 @runtime_checkable
@@ -512,141 +461,6 @@ def build_env(endpoint: str, worktree: Path) -> dict[str, str]:
     return env
 
 
-# Bounds each git call ``git_facts`` makes (#2565), mirroring
-# ``codex_boot._GIT_SUBPROCESS_TIMEOUT_SECONDS``: one hung git must not stall
-# the reconcile pre-pass that collects harvest facts.
-GIT_FACTS_TIMEOUT_SECONDS: float = 10.0
-
-
-class GitFacts(TypedDict):
-    """The git metadata ``synthesize_git_result`` builds a result from."""
-
-    branch: str
-    fork_point: str
-    commits: list[str]
-    files: int
-    lines_actual: int
-
-
-def git_facts(
-    worktree: Path,
-    base_branch: str,
-    *,
-    timeout: float = GIT_FACTS_TIMEOUT_SECONDS,
-) -> GitFacts:
-    """Collect git metadata needed to synthesize an AutoDevResult.
-
-    Runs up to four git calls, each bounded by *timeout*. A failed merge-base
-    (``CalledProcessError``) reads as "no fork point"; every other failure,
-    ``subprocess.TimeoutExpired`` included, propagates. Runs git, so it must
-    never be called with ``sessions_lock`` held: the reconcile harvest
-    captures it lockless first (#2565).
-    """
-
-    def _git(*args: str) -> str:
-        result = run_git(
-            ["-C", str(worktree), *args],
-            capture_output=True,
-            check=True,
-            timeout=timeout,
-        )
-        return result.stdout.strip()
-
-    branch = _git("rev-parse", "--abbrev-ref", "HEAD")
-
-    fork_point = ""
-    with contextlib.suppress(subprocess.CalledProcessError):
-        fork_point = _git("merge-base", "HEAD", f"origin/{base_branch}")
-
-    commits: list[str] = []
-    files = 0
-    lines_actual = 0
-
-    if fork_point:
-        commits_out = _git("log", f"{fork_point}..HEAD", "--format=%H")
-        commits = [c for c in commits_out.splitlines() if c]
-
-        numstat_out = _git("diff", "--numstat", f"{fork_point}..HEAD")
-        # Shared with worktree.compute_branch_diff_scope so every producer of
-        # scope.files / scope.lines_actual counts a diff the same way (#1487).
-        files, lines_actual = _parse_numstat_totals(numstat_out)
-
-    return GitFacts(
-        branch=branch,
-        fork_point=fork_point,
-        commits=commits,
-        files=files,
-        lines_actual=lines_actual,
-    )
-
-
-def resolve_tier(scope_hint: str | None) -> ScopeTier:
-    """Map task.scope_hint to a valid ScopeTier, defaulting to 'small'.
-
-    Non-ship-path callers only; ship-path gates use
-    ``plan_files.resolve_review_scope_tier``.
-    """
-    if scope_hint == "large":
-        return "large"
-    return "small"
-
-
-def make_blocked(
-    *,
-    ticket_id: str,
-    worktree: Path,
-    reason: str,
-    details: str = "",
-    retry_eligible: bool | None = None,
-    retry_delay_seconds: int | None = None,
-    stage_reached: StageReached = "stage2_impl",
-    next_actions: list[str] | None = None,
-) -> AutoDevResult:
-    """Return a typed blocked AutoDevResult for any LocalExecutor failure mode.
-
-    ``next_actions`` defaults to the LocalExecutor label but callers outside
-    that subsystem should pass their own (#1835).
-
-    The ``stage2_impl`` default is correct only for IMPL-stage callers (aider is
-    IMPL-only); a multi-stage caller must pass
-    ``opencode_runner.stage_entry_marker(...)`` or it mis-stages the failure
-    (#2512). A pre-impl marker nulls ``scope.lines_actual`` (§3.3), mirroring
-    ``opencode_runner.make_blocked``.
-    """
-    scope = (
-        _blocked_scope.model_copy(update={"lines_actual": None})
-        if stage_reached in _PRE_IMPL_STAGE_MARKERS
-        else _blocked_scope
-    )
-    return AutoDevResult(
-        schema_version=_SCHEMA_VERSION,
-        ticket_id=ticket_id,
-        status="blocked",
-        stage_reached=stage_reached,
-        scope=scope,
-        plan_source="none",
-        review=_FIXED_REVIEW,
-        health=_FIXED_HEALTH,
-        blocker=Blocker(
-            stage=stage_reached,
-            reason=reason,
-            details=details,
-            retry_eligible=retry_eligible,
-            retry_delay_seconds=retry_delay_seconds,
-        ),
-        next_actions=(
-            next_actions
-            if next_actions is not None
-            else (
-                ["manual_intervention"]
-                if stage_reached == "stage1_pre_flight"
-                else _FIXED_NEXT_ACTIONS.copy()
-            )
-        ),
-        worktree_path=str(worktree),
-    )
-
-
 def _persist_aider_no_output_diagnostics(*, session_id: str, log_tail: str) -> None:
     """Write a ``missing_output`` diagnostics bundle for an AIDER_NO_OUTPUT harvest.
 
@@ -760,7 +574,7 @@ def synthesize_git_result(
         )
 
     return AutoDevResult(
-        schema_version=_SCHEMA_VERSION,
+        schema_version=BLOCKED_RESULT_SCHEMA_VERSION,
         ticket_id=task.ticket_id,
         status="stage_complete",
         stage_reached="stage2_impl",

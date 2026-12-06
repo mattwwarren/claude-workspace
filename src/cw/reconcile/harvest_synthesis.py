@@ -31,14 +31,13 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, cast
 
-from cw.local_runner import (
-    AIDER_LOG_RELATIVE_PATH,
+from cw.blocked_result import (
     LOCAL_EXECUTOR_FAILURE_ACTION,
     UNEXPECTED_ERROR,
-    git_facts,
     make_blocked,
-    synthesize_git_result,
 )
+from cw.branch_git_facts import git_facts
+from cw.local_runner import AIDER_LOG_RELATIVE_PATH, synthesize_git_result
 from cw.models import OPENCODE_BACKEND, Stage
 from cw.opencode_runner import (
     OPENCODE_LOG_RELATIVE_PATH,
@@ -54,7 +53,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.auto_dev_result import AutoDevResult
-    from cw.local_runner import GitFacts
+    from cw.branch_git_facts import GitFacts
     from cw.models import (
         LocalLivenessBackend,
         LocalLivenessHandle,

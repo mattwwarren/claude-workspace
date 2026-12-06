@@ -19,10 +19,10 @@ import freezegun
 import pytest
 
 from cw._git import run_git
+from cw.branch_git_facts import GitFacts
 from cw.config import load_state, save_state
 from cw.dev_queue import save_dev_queue
 from cw.events import read_events
-from cw.local_runner import GitFacts
 from cw.models import (
     CwState,
     DevQueueStore,
@@ -100,7 +100,7 @@ def test_capture_then_lookup_returns_facts_and_lookup_runs_no_git(
     store.capture(_SID, _HANDLE, worktree, _BRANCH)
     spy = MagicMock(wraps=run_git)
 
-    with patch("cw.local_runner.run_git", spy):
+    with patch("cw.branch_git_facts.run_git", spy):
         facts = store.lookup(_SID, _HANDLE, worktree, _BRANCH)
 
     assert len(facts["commits"]) == 1

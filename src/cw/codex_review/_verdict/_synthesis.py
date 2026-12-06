@@ -24,6 +24,7 @@ from cw.auto_dev_result import (
     Scope,
 )
 from cw.auto_dev_result.schema._vocab import EMPTY_DIFF_STATUS
+from cw.blocked_result import BLOCKED_RESULT_SCHEMA_VERSION, make_blocked, resolve_tier
 from cw.codex_review._const import (
     _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS,
     _CODEX_IMPL_BLOCKED_NEXT_ACTIONS,
@@ -51,7 +52,6 @@ from cw.codex_review._verdict._health import (
     _has_transient_failure,
 )
 from cw.codex_review._verdict._render import render_verdict_comment
-from cw.local_runner import _SCHEMA_VERSION, make_blocked, resolve_tier
 from cw.plan_files import (
     parse_plan_files_modified,
     parse_plan_scope_tier,
@@ -298,7 +298,7 @@ def _empty_diff_result(
     classifies this call site non-ship-path).
     """
     return AutoDevResult(
-        schema_version=_SCHEMA_VERSION,
+        schema_version=BLOCKED_RESULT_SCHEMA_VERSION,
         ticket_id=task.ticket_id,
         status=EMPTY_DIFF_STATUS,
         stage_reached=STAGE3_REVIEW,
@@ -714,7 +714,7 @@ def synthesize_codex_review_result(
         )
         return unresolvable, verdict
     result = AutoDevResult(
-        schema_version=_SCHEMA_VERSION,
+        schema_version=BLOCKED_RESULT_SCHEMA_VERSION,
         ticket_id=task.ticket_id,
         status=(
             "review_pending_approval" if tier == SCOPE_TIER_LARGE else "stage_complete"

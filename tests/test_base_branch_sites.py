@@ -1015,7 +1015,7 @@ class TestHarvestForkPoint:
         row = _make_ticket_task(client="client-a", base_branch=row_base)
         _harvest_target(monkeypatch, worktree, row, configs)
         spy = MagicMock(wraps=run_git)
-        monkeypatch.setattr("cw.local_runner.run_git", spy)
+        monkeypatch.setattr("cw.branch_git_facts.run_git", spy)
 
         local_mod.capture_local_harvest_facts(CwState(), [], facts=HarvestFacts())
 

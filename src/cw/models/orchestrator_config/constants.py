@@ -54,6 +54,12 @@ OPENCODE_BACKEND: str = "opencode"
 # so the two never drift onto different literal paths for the same file.
 CONTEXT_JSON_RELATIVE_PATH: Path = Path(".cw", "context.json")
 
+# Serialized keys of the intake-produced ticket context in that file, shared by
+# its readers (the codex-review context builder and local_runner's prompt
+# builder) so neither drifts onto a different literal key.
+TICKET_TITLE_KEY: str = "ticket_title"
+TICKET_BODY_KEY: str = "ticket_body"
+
 # Relative path of the per-worktree hook/correlation context written at spawn
 # (``spawn._write_hook_context``). Distinct LAYER from CONTEXT_JSON_RELATIVE_PATH
 # above: that file is *ticket* context (title/body/comments) materialized by

@@ -35,6 +35,7 @@ from cw.auto_dev_result import (
     REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON,
     is_known_blocker_reason,
 )
+from cw.blocked_result import make_blocked
 from cw.dev_queue.dispositions import (
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
     _hold_aware_disposition,
@@ -52,7 +53,6 @@ from cw.executor.codex import CodexExecutor
 from cw.executor.core import FakeFireAndForgetRunner
 from cw.executor.local import LocalExecutor
 from cw.executor.opencode import OpencodeExecutor
-from cw.local_runner import make_blocked
 from cw.models import (
     CODEX_BACKEND,
     LOCAL_BACKEND,

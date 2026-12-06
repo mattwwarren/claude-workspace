@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from cw.auto_dev_result import AutoDevResult
 from cw.bindings_block import bindings_block_for
+from cw.blocked_result import make_blocked
 from cw.executor._capabilities import LOCAL_CAPABILITIES
 from cw.executor._preflight import park_if_unmet
 from cw.executor.core import FireAndForgetRunner, _PreflightOK, _spawn_fire_and_forget
@@ -22,7 +23,6 @@ from cw.local_runner import (
     build_argv,
     build_env,
     build_task_message,
-    make_blocked,
 )
 from cw.models.bindings import Harness
 from cw.plan_files import parse_plan_files_modified

@@ -16,6 +16,7 @@ from unittest.mock import patch
 import pytest
 
 from cw.branch_ahead import merge_in_progress
+from cw.branch_git_facts import GitFacts
 from cw.codex_impl._resume import (
     advance_payload,
     bound_operator_comments,
@@ -23,7 +24,6 @@ from cw.codex_impl._resume import (
 )
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.dispatch.impl_gates import _should_gate_for_unconcluded_finalize_regress_merge
-from cw.local_runner import GitFacts
 from cw.merge_probe import MergeProbe
 from cw.models import Stage, TicketTask
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock

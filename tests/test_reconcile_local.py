@@ -890,7 +890,7 @@ def test_local_harvest_live_process_not_harvested(
     make_git_repo: Callable[[str], Path],
 ) -> None:
     """A live process with a matching start-time is NOT a harvest candidate."""
-    from cw.local_runner import read_process_start_time_ns
+    from cw.process_start_time import read_process_start_time_ns
 
     worktree = _local_git_worktree(make_git_repo, "wt-harvest-live", with_commit=True)
     proc = subprocess.Popen(
@@ -923,7 +923,7 @@ def test_local_harvest_recycled_pid_start_time_mismatch_is_dead(
     session IS harvested. Without the start-time pin this would be a false
     "still alive" and the session would leak forever. See GitHub #888.
     """
-    from cw.local_runner import read_process_start_time_ns
+    from cw.process_start_time import read_process_start_time_ns
 
     worktree = _local_git_worktree(
         make_git_repo, "wt-harvest-recycled", with_commit=True
@@ -2841,9 +2841,9 @@ def _fake_pr_not_merged(_tid: str, **_kw: object) -> tuple[bool | None, bool]:
 def _patch_run_git(
     monkeypatch: pytest.MonkeyPatch, side_effect: Callable[..., object]
 ) -> MagicMock:
-    """Wrap ``cw.local_runner.run_git``; *side_effect* returns DEFAULT to delegate."""
+    """Wrap ``cw.branch_git_facts.run_git``; *side_effect* DEFAULT delegates."""
     spy = MagicMock(wraps=run_git, side_effect=side_effect)
-    monkeypatch.setattr("cw.local_runner.run_git", spy)
+    monkeypatch.setattr("cw.branch_git_facts.run_git", spy)
     return spy
 
 
@@ -2877,7 +2877,7 @@ def test_reconcile_runs_no_git_under_sessions_lock_for_aider_harvest(
 ) -> None:
     """The aider harvest's git runs in reconcile()'s lockless pre-pass (#2565).
 
-    With ``cw.local_runner`` off the in-lock subprocess allowlist, the suite's
+    With ``cw.branch_git_facts`` off the in-lock subprocess allowlist, the suite's
     lock-invariant harness also fails this test on any in-lock git.
     """
     _save_dead_aider(make_git_repo, "T-LOCKLESS")

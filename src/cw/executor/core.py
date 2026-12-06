@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, runtime_checkable
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR
 from cw.codex_review._const import _CODEX_VERSION_RE
 from cw.config import load_state, save_state, sessions_lock
 from cw.events import record_event as _record_orchestrator_event
@@ -22,11 +23,6 @@ from cw.executor_diagnostics import (
     append_diagnostics_pointer,
     build_executor_failure,
     persist_diagnostics_bundle,
-)
-from cw.local_runner import (
-    LIVENESS_UNAVAILABLE,
-    UNEXPECTED_ERROR,
-    read_process_start_time_ns,
 )
 from cw.models import (
     CODEX_BACKEND,
@@ -43,6 +39,7 @@ from cw.models import (
     StageExecutorConfig,
     TicketTask,
 )
+from cw.process_start_time import read_process_start_time_ns
 from cw.reconcile import AUTO_DEV_LABEL_PREFIX
 from cw.result import emit_result_locked
 from cw.spawn import emit_spawn_post_launch_attention, spawn_create_impl

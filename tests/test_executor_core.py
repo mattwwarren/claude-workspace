@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR, make_blocked
 from cw.config import load_state
 from cw.exceptions import WorkerLaunchedError
 from cw.executor import (
@@ -36,12 +37,6 @@ from cw.executor_diagnostics import (
     diagnostics_bundle_dir,
     render_bundle_path,
 )
-from cw.local_runner import (
-    LIVENESS_UNAVAILABLE,
-    UNEXPECTED_ERROR,
-    make_blocked,
-    read_process_start_time_ns,
-)
 from cw.models import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
@@ -60,6 +55,7 @@ from cw.models import (
     StagePipelineConfig,
     TicketTask,
 )
+from cw.process_start_time import read_process_start_time_ns
 from cw.reconcile import AUTO_DEV_LABEL_PREFIX
 from tests._shared.daemon_fakes import (
     fire_and_forget_breadcrumb,
