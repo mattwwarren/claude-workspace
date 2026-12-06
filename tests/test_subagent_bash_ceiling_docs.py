@@ -170,3 +170,17 @@ def test_both_contract_tables_carry_the_4c1b_row() -> None:
     assert _TABLE_ROW_START in _cmd("auto-dev.md", raw=True)
     headless = _repo_text("docs/headless-contract.md")
     assert _TABLE_ROW_START in headless
+
+
+def test_both_contract_tables_carry_the_4c1b_merge_conflict_row() -> None:
+    row_start = "| S4c.1b pre-spawn git refresh"
+    for text in (
+        _cmd("auto-dev.md", raw=True),
+        _repo_text("docs/headless-contract.md"),
+    ):
+        row = next(line for line in text.splitlines() if line.startswith(row_start))
+        assert "merge conflict" in row
+        assert "Step 4c.1b" in row
+        assert '"agent_block"' in row
+        assert '"stage4b_pr_create"' in row
+        assert "`pr: null`" in row
