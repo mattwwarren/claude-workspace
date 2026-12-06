@@ -95,6 +95,7 @@ from cw.reconcile._shared import (
     _has_terminal_sentinel,
     _transcript_age_seconds,
     _unresolved_subagent_spawn_age_seconds,
+    fix_dispatch_row_for_session,
     ticket_id_for_session,
 )
 from cw.reconcile.liveness_page import (
@@ -208,6 +209,34 @@ class LivenessCandidate:
     evidence_key: str | None = None
     last_record: LastRecordSummary | None = None
     deduped: bool = False
+    # #4001 — True when this session is a fix dispatch attributed to its queue
+    # row through ``fix_dispatch_session_id`` (see _attribute_session). The
+    # page then names that row's ticket and stage, but ``requeue_command`` stays
+    # null: a requeue --from-cancelled is wrong for a live RUNNING review row
+    # that closing the fix session releases through the fix_dispatch watcher.
+    fix_dispatch: bool = False
+
+
+def _attribute_session(
+    session: Session,
+    task_by_ticket: dict[str, TicketTask],
+) -> tuple[str | None, TicketTask | None, TicketTask | None]:
+    """Attribute a daemon session to its ticket, row and fix row (#4001).
+
+    Returns ``(ticket_id, task, fix_row)``. The name-derived path is unchanged:
+    ``task`` is the row for the name's ticket and stays ``None`` for a fix
+    session, so the parked/usage-limit predicates and the evidence key keep
+    their current behavior. Only when the name yields no ticket does the fix
+    binding supply ``ticket_id`` and ``fix_row``. A shadowed row (last-row-wins
+    across clients) fails open to ``(None, None, None)``.
+    """
+    ticket_id = ticket_id_for_session(session.name)
+    if ticket_id is not None:
+        return ticket_id, task_by_ticket.get(ticket_id), None
+    fix_row = fix_dispatch_row_for_session(session, task_by_ticket.values())
+    if fix_row is None:
+        return None, None, None
+    return fix_row.ticket_id, None, fix_row
 
 
 def _classify_liveness_bucket(
@@ -425,9 +454,9 @@ def _detect_liveness_candidates(
             continue
         age_seconds, staleness_source = evidence
         stale_minutes = age_seconds / 60.0
-        ticket_id = ticket_id_for_session(session.name)
-        task = task_by_ticket.get(ticket_id) if ticket_id else None
-        stage = task.stage if task is not None else DEFAULT_STAGE
+        ticket_id, task, fix_row = _attribute_session(session, task_by_ticket)
+        stage_row = task if task is not None else fix_row
+        stage = stage_row.stage if stage_row is not None else DEFAULT_STAGE
         new_bucket = _classify_liveness_bucket(
             stale_minutes, stage=stage, config=config
         )
@@ -547,6 +576,7 @@ def _detect_liveness_candidates(
             dangling_tool_use=dangling_tool_use,
             unconsumed_queue_notification=unconsumed_queue_notification,
             staleness_source=staleness_source,
+            fix_dispatch=fix_row is not None,
         )
         # #2153: a deduped distress candidate is still appended -- the act
         # phase re-arms its cadence -- so the skip above stays the only one.
@@ -750,10 +780,12 @@ def _fire_dead_session_page(session: Session, candidate: LivenessCandidate) -> N
     session.liveness_attention_next_eligible_at = next_eligible_at
     session.liveness_attention_evidence_key = evidence_key
     paused_status, breadcrumbs = _distress_signal_text(candidate)
+    # #4001: a fix session names its row's ticket but gets no requeue remedy.
+    requeue_ticket_id = None if candidate.fix_dispatch else candidate.ticket_id
     suffix = format_evidence_suffix(
         candidate.last_record,
         session_id=session.id,
-        ticket_id=candidate.ticket_id,
+        ticket_id=requeue_ticket_id,
         client=session.client,
         stale_minutes=candidate.stale_minutes,
         session_age=candidate.staleness_source == _SOURCE_SESSION_AGE,
@@ -777,7 +809,7 @@ def _fire_dead_session_page(session: Session, candidate: LivenessCandidate) -> N
             **evidence_payload_fields(
                 candidate.last_record,
                 session_id=session.id,
-                ticket_id=candidate.ticket_id,
+                ticket_id=requeue_ticket_id,
                 client=session.client,
                 evidence_key=evidence_key,
             ),

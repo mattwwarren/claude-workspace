@@ -1881,7 +1881,11 @@ name and type):
   `session_age`.
 - `close_command` (`str`) — always present.
 - `requeue_command` (`str | null`) — always present; null when the session
-  has no ticket.
+  has no ticket, or is a fix session. A fix session (bound to its queue row by
+  `fix_dispatch_session_id`, #4001) names that row's `ticket_id` and `stage`,
+  but the page omits the requeue remedy: closing the fix session releases the
+  live RUNNING row through the fix_dispatch completion watcher, and a requeue
+  would be wrong.
 - `evidence_key` (`str`) — the key this page fired on.
 
 Two measurement bases: `last_record_*` describe the final record of the
