@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`cw review converge basis` derives the built-in roster's review basis (#4112, RFC 0022 R1).** The read-only command prints `full` with a `full_reason` (a closed `BasisFullReason` set) or `delta` against the prior round's `prior_head`/`prior_round`, with `diff_base`, `next_action` and `head`. An optional `basis` field on the `record-round` payload echoes that output; cw re-derives it before anything is written and refuses a mismatch with `basis no longer matches the convergence ledger; rerun review`. `RoundRecord` gains `basis` and `unread` (both dropped from dumps while unset), and the new `derive_round_basis`, `verify_round_basis`, `round_read_mode` and `round_prior_head` accessors give one place to ask whether a round was a delta. Engine behavior, `RoundKind`, `schema_version` and the engine's `review_input` are unchanged.
+
 ### Changed
 
 - **Reviewers are told shipped skills and commands carry no internal project state (#4109).** `.claude/review-extras.md` now states the rule for every review lane: a diff that adds ticket numbers, dated operator notes or incident narrative to `.claude/skills/` or `.claude/commands/` is MUST_FIX. A guard test pins each shipped doc's ticket-reference count so it can only fall.
