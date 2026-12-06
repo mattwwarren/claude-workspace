@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from freezegun import freeze_time
 
-from cw.config import state_dir
+from cw.config import clients_file, state_dir
 from cw.events import read_events
+from cw.exceptions import ConfigValidationError
 from cw.models import DispatchSkipReason, OrchestratorEvent, OrchestratorEventType
+from cw.sidecar_status import write_sidecar
 from cw.tick_snapshot import (
+    ClientTickRecord,
     ClientTickStore,
     is_idle_tick,
     read_client_ticks,
     record_client_tick,
     with_snapshot_ticks,
 )
+from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._dispatch_tick_helpers import client_tick_event, skip_tick_events
 
 _T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
@@ -43,6 +48,22 @@ def _idle(client: str = _ACME, **overrides: object) -> dict[str, object]:
     }
     payload.update(overrides)
     return payload
+
+
+def _configure(*names: str) -> None:
+    """Make *names* the clients in ``clients.yaml``."""
+    write_clients_yaml(
+        *(ClientSpec(name, workspace_path="/tmp/ws-snapshot") for name in names)
+    )
+
+
+def _snapshot_only(client: str, at: datetime, **overrides: object) -> None:
+    """Seed *client*'s snapshot with no inbox event, as after an inbox prune."""
+    payload = dict(_idle(client, **overrides))
+    payload["skip_reason"] = "no_pending"
+    store = read_client_ticks()
+    store.clients[client] = ClientTickRecord(seen_at=at, payload=payload)
+    write_sidecar(_SIDECAR, store, logging.getLogger(__name__))
 
 
 def _ticks() -> list[OrchestratorEvent]:
@@ -211,6 +232,7 @@ class TestWithSnapshotTicks:
         assert with_snapshot_ticks(events) == events
 
     def test_newer_snapshot_adds_synthetic_tick(self, tmp_config_dir: Path) -> None:
+        _configure(_ACME)
         _record_at(_T0, _idle())
         _record_at(_T0 + timedelta(minutes=20), _idle())
         logged = _ticks()
@@ -239,6 +261,7 @@ class TestWithSnapshotTicks:
     def test_snapshot_supplies_client_absent_from_log(
         self, tmp_config_dir: Path
     ) -> None:
+        _configure(_ACME, _BETA)
         _record_at(_T0, _idle(_BETA))
         other = client_tick_event(_ACME, _T0 - timedelta(minutes=1))
 
@@ -247,6 +270,7 @@ class TestWithSnapshotTicks:
         assert [e.payload["client"] for e in merged] == [_ACME, _BETA]
 
     def test_per_ticket_tick_is_not_the_client_tick(self, tmp_config_dir: Path) -> None:
+        _configure(_ACME)
         _record_at(_T0, _idle())
         per_ticket = skip_tick_events(
             _ACME,
@@ -264,6 +288,7 @@ class TestWithSnapshotTicks:
     def test_other_event_types_do_not_count_as_ticks(
         self, tmp_config_dir: Path
     ) -> None:
+        _configure(_ACME)
         _record_at(_T0, _idle())
         newer_other = OrchestratorEvent(
             type=OrchestratorEventType.PR_REGISTERED,
@@ -287,6 +312,7 @@ class TestWithSnapshotTicks:
         assert with_snapshot_ticks([newer, older]) == [newer, older]
 
     def test_tick_without_string_client_is_ignored(self, tmp_config_dir: Path) -> None:
+        _configure(_ACME)
         _record_at(_T0, _idle())
         clientless = OrchestratorEvent(
             type=OrchestratorEventType.DISPATCH_TICK,
@@ -297,6 +323,72 @@ class TestWithSnapshotTicks:
         merged = with_snapshot_ticks([clientless])
 
         assert len(merged) == 2
+
+
+class TestConfiguredClientFilter:
+    def test_unconfigured_client_is_not_overlaid(self, tmp_config_dir: Path) -> None:
+        _configure(_ACME)
+        _snapshot_only(_ACME, _T0, pending=1)
+        _snapshot_only(_BETA, _T0, pending=1)
+
+        merged = with_snapshot_ticks([])
+
+        assert [e.payload["client"] for e in merged] == [_ACME]
+
+    def test_no_clients_configured_overlays_nothing(self, tmp_config_dir: Path) -> None:
+        _snapshot_only(_ACME, _T0, pending=1)
+
+        assert with_snapshot_ticks([]) == []
+
+    def test_logged_tick_of_unconfigured_client_is_kept(
+        self, tmp_config_dir: Path
+    ) -> None:
+        _configure(_ACME)
+        gone = client_tick_event(_BETA, _T0)
+
+        assert with_snapshot_ticks([gone]) == [gone]
+
+    def test_unconfigured_client_is_absent_from_the_stale_tick_map(
+        self, tmp_config_dir: Path
+    ) -> None:
+        from cw.orchestrate import latest_tick_summary_by_client
+
+        _configure(_ACME)
+        _snapshot_only(_ACME, _T0, pending=1)
+        _snapshot_only(_BETA, _T0, pending=1)
+
+        assert set(latest_tick_summary_by_client()) == {_ACME}
+
+    @pytest.mark.parametrize(
+        "exc",
+        [ConfigValidationError("bad"), OSError("io"), ValueError("v")],
+        ids=["cwerror", "oserror", "valueerror"],
+    )
+    def test_config_load_failure_fails_open(
+        self,
+        tmp_config_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        exc: Exception,
+    ) -> None:
+        _snapshot_only(_BETA, _T0, pending=1)
+
+        def _boom() -> None:
+            raise exc
+
+        monkeypatch.setattr("cw.tick_snapshot.load_clients", _boom)
+
+        merged = with_snapshot_ticks([])
+
+        assert [e.payload["client"] for e in merged] == [_BETA]
+
+    def test_unparseable_clients_yaml_fails_open(self, tmp_config_dir: Path) -> None:
+        _snapshot_only(_BETA, _T0, pending=1)
+        _configure(_ACME)
+        clients_file().write_text("clients: [unclosed")
+
+        merged = with_snapshot_ticks([])
+
+        assert [e.payload["client"] for e in merged] == [_BETA]
 
 
 class TestPayloadNormalisation:

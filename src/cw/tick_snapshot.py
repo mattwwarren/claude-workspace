@@ -16,6 +16,10 @@ annotations, ``cw orchestrate status``). So every call also overwrites the
 client's entry in the ``dispatch_client_ticks.json`` state-dir sidecar with the
 tick's time and full payload, and :func:`with_snapshot_ticks` lets those readers
 add the snapshot to the events they read as a synthetic, never-persisted tick.
+The overlay covers only clients still in ``clients.yaml``: nothing ever removes a
+sidecar entry, so a removed or renamed client's last tick would otherwise be fed
+to the stale-loop watchdog forever. There is no age cutoff, because a dead loop's
+last tick must keep alarming.
 
 Failure modes: a missing or corrupt sidecar reads as empty, so the tick is
 logged (fail-open). The inbox append happens before the sidecar write, so a
@@ -31,9 +35,12 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+import yaml
 from pydantic import BaseModel, Field, TypeAdapter
 
+from cw.config import load_clients
 from cw.events import record_event
+from cw.exceptions import CwError
 from cw.models import DispatchSkipReason, OrchestratorEvent, OrchestratorEventType
 from cw.sidecar_status import read_sidecar, write_sidecar
 
@@ -138,15 +145,33 @@ def _newest_client_wide_tick(
     return newest
 
 
+def _configured_client_names() -> set[str] | None:
+    """The client names in ``clients.yaml``; None when it cannot be loaded.
+
+    None means "unknown", and the caller then overlays every snapshot entry
+    (fail-open), the pre-filter behaviour.
+    """
+    try:
+        return set(load_clients())
+    except (CwError, OSError, ValueError, yaml.YAMLError) as exc:
+        _log.debug(
+            "clients.yaml unreadable (%s); overlaying every tick snapshot",
+            type(exc).__name__,
+        )
+        return None
+
+
 def with_snapshot_ticks(events: list[OrchestratorEvent]) -> list[OrchestratorEvent]:
     """Return *events* plus one synthetic tick per client with a newer snapshot.
 
-    A client whose snapshot is newer than its newest client-wide tick in
-    *events* (or that has none there, e.g. pruned from the inbox) gets a
-    ``dispatch.tick`` built from the snapshot, stamped at ``seen_at`` and
-    appended. Nothing is persisted.
+    A configured client whose snapshot is newer than its newest client-wide
+    tick in *events* (or that has none there, e.g. pruned from the inbox) gets
+    a ``dispatch.tick`` built from the snapshot, stamped at ``seen_at`` and
+    appended. A client no longer in ``clients.yaml`` gets none; ticks already
+    in *events* are never filtered. Nothing is persisted.
     """
     store = read_client_ticks()
+    configured = _configured_client_names() if store.clients else None
     newest = _newest_client_wide_tick(events)
     synthetic = [
         OrchestratorEvent(
@@ -155,6 +180,7 @@ def with_snapshot_ticks(events: list[OrchestratorEvent]) -> list[OrchestratorEve
             created_at=record.seen_at,
         )
         for client, record in store.clients.items()
-        if client not in newest or record.seen_at > newest[client]
+        if (configured is None or client in configured)
+        and (client not in newest or record.seen_at > newest[client])
     ]
     return [*events, *synthetic]

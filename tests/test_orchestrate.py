@@ -3698,7 +3698,11 @@ _SNAPSHOT_LATER = _SNAPSHOT_T0 + timedelta(minutes=20)
 
 
 def _idle_client_ticks(client: str = "idle-client") -> OrchestratorEvent:
-    """Log one idle tick at T0, then suppress an identical one at T0+20m."""
+    """Log one idle tick at T0, then suppress an identical one at T0+20m.
+
+    The client is configured: the overlay only covers clients in clients.yaml.
+    """
+    write_clients_yaml(ClientSpec(client, "/tmp/ws-idle-tick"))
     payload: dict[str, object] = {
         "client": client,
         "claimed": 0,
