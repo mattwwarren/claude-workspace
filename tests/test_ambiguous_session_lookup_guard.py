@@ -79,14 +79,6 @@ _FIND_BY_NAME_OR_ID_ALLOWLIST: dict[tuple[str, str], _Classification] = {
         "user-name-reachable:handle_errors",
         ((_SESSIONS_CLI, "peek"),),
     ),
-    # RFC 0013 A1 removed `cw start`/`bg`/`resume`/`done`, the only CLI paths
-    # that took a session name into these functions. No command reaches them by
-    # name now, so they are id-only until cw/session.py is deleted (follow-up).
-    ("cw/session.py", "start_session"): ("id-only", ()),
-    ("cw/session.py", "_resolve_session"): ("id-only", ()),
-    ("cw/session.py", "resume_session"): ("id-only", ()),
-    ("cw/session.py", "resume_session.<locals>._update_live"): ("id-only", ()),
-    ("cw/session.py", "resume_session.<locals>._update_dead"): ("id-only", ()),
     # `cw orchestrate workers <ORCHESTRATOR_ID>` (the worker_id lookup in the
     # same function iterates orch.worker_session_ids, id-only).
     ("cw/orchestrate.py", "orchestrator_workers"): (
@@ -122,8 +114,6 @@ _FIND_BY_NAME_OR_ID_ALLOWLIST: dict[tuple[str, str], _Classification] = {
     # --- id-only (14) ---
     # prior_session_id is read back from cw-context.json, which cw writes.
     ("cw/spawn.py", "_write_hook_context"): ("id-only", ()),
-    # parent_session.id, already resolved by start_session's own lookup.
-    ("cw/session.py", "start_session.<locals>._append"): ("id-only", ()),
     # task.session_id values cleared by cancel_ticket.
     ("cw/cli/dev_queue/crud.py", "dev_queue_cancel"): ("id-only", ()),
     # #2321: the liveness probe looks up the row's own bound session id.

@@ -4,7 +4,7 @@ Resolves "who is the operator, on GitHub" — the login used to derive the
 counterparty axis (:data:`cw.pr_hydrate.Counterparty`) for a PR: one authored
 by the operator's own gh identity is ``"self"``.
 
-This is distinct from ``cw.prompts``'s client-name-based ``[cw identity]``
+This is distinct from the client-name-based ``[cw identity]`` session-prompt
 tag, which names a *client workspace*, not a *GitHub account* — the two
 identity concepts are unrelated and this module does not touch that one.
 
