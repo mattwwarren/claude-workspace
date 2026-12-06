@@ -206,6 +206,13 @@ class OrchestratorConfig(BaseModel):
     event_inbox_auto_prune_enabled: bool = True
     event_inbox_retention_bytes: int = 5_000_000
     event_inbox_retention_count: int = 2000
+    # Event-archive retention (#4026): the inbox auto-prune above moves pruned
+    # events into events/inbox.<UTC date>.jsonl, and nothing read or removed
+    # those files. The dispatch loop's post-tick steps sweep them hourly: a file
+    # whose filename date is more than this many days before today (UTC) is
+    # deleted. 0 keeps archives forever. Session-store archives
+    # (sessions.*.json in the state dir) are a different file set and excluded.
+    event_archive_retention_days: int = Field(default=30, ge=0)
 
     @model_validator(mode="after")
     def _validate_event_inbox_retention_ratio(self) -> OrchestratorConfig:

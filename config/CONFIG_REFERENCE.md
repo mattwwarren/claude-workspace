@@ -1466,8 +1466,10 @@ a lane only after roughly 20 clean events on that lane with no distinct-defect
 pair among them; one distinct-defect pair is a reason to tighten the thresholds
 rather than to arm. `cw event tail` reads only the live inbox — auto-prune
 *archives* older events to `events/inbox.<YYYY-MM-DD>.jsonl` under the events
-directory rather than deleting them, so read those files for older ones, or
-raise `event_inbox_retention_count`.
+directory, and those archives are deleted once they are older than
+`event_archive_retention_days` (default 30). To keep a longer measurement
+window, raise `event_inbox_retention_count` or `event_archive_retention_days`
+before you start counting.
 
 **Know what is settled, and be able to undo it.** Before arming a lane, read
 the ledger the tier will be matching against:
@@ -2400,6 +2402,17 @@ sessions_auto_prune_interval_minutes: 60
 worker_tmp_fallback_retention_enabled: true
 worker_tmp_fallback_retention_days: 7
 worker_tmp_fallback_retention_interval_minutes: 60
+
+# Retention for the dated event-inbox archives (#4026). The inbox auto-prune
+# moves pruned events into events/inbox.<UTC date>.jsonl; nothing reads those
+# files back. `cw dev-queue serve` sweeps them hourly after a tick: a file whose
+# filename date is more than this many days before today (UTC) is deleted.
+# 0 keeps archives forever. Only inbox.<date>.jsonl names are touched: the live
+# inbox.jsonl, cursors, lock files and the session-store archives
+# (sessions.*.json in the state dir) are never deleted. `cw doctor`'s
+# "event-archives" check reports the archive count, size, oldest date and the
+# last sweep (advisory; WARN only when the last sweep failed).
+event_archive_retention_days: 30
 
 # Global default operator-signoff gate (RFC 0007 Phase 3, GitHub #990).
 # "none" (default): no gate — the existing staged-advance rules apply.

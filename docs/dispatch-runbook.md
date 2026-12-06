@@ -2092,8 +2092,9 @@ Read those, judge each pair same-defect versus distinct-defect, and arm a lane
 only after ~20 clean events on it with no distinct-defect pair among them. One
 distinct-defect pair is a reason to tighten the thresholds, not to arm.
 `cw event tail` reads only the live inbox; auto-prune **archives** older events
-to `events/inbox.<YYYY-MM-DD>.jsonl` rather than deleting them, so read those
-files for older ones (or raise `event_inbox_retention_count`). Known accepted
+to `events/inbox.<YYYY-MM-DD>.jsonl`, and those files are deleted after
+`event_archive_retention_days` (default 30), so read them while they last or
+raise `event_inbox_retention_count` before counting. Known accepted
 trade-offs — the ledger is severity-blind — are recorded in ADR-0016. Before
 arming, also read [Rolling back a settle, and spotting
 drift](#rolling-back-a-settle-and-spotting-drift-2232) below: being able to
@@ -6043,6 +6044,28 @@ device are skipped. A run is capped at 5000 removals.
   warns.
 - Disable with `worker_tmp_fallback_retention_enabled: false`. Retention is not
   gated by `reap_policy`.
+
+### Event archive retention (#4026)
+
+The inbox auto-prune moves trimmed events into `events/inbox.<UTC date>.jsonl`
+under the events dir, and no code reads those files back. The dispatch loop
+sweeps them after a tick, at most once an hour, gated by the
+`event_archive_retention.json` sidecar in the state dir. A file whose filename
+date is more than `event_archive_retention_days` (default 30) before today (UTC)
+is deleted; `0` keeps archives forever.
+
+- *Scope:* only regular files named `inbox.<YYYY-MM-DD>.jsonl` with a valid
+  date. The live `inbox.jsonl`, `.inbox.lock`, `cursors/`, symlinks and the
+  session-store archives (`sessions.*.json` in the state dir, which
+  `find_session_by_id` reads) are never touched.
+- *Locking:* none. The archive writer only appends to today's file, and the
+  cutoff is always at least a day before today.
+- *Failure:* a file that cannot be removed is counted and the sweep continues.
+  A sweep that cannot list the events dir is logged, recorded as failed in the
+  sidecar and retried next hour. No event is emitted.
+- *Doctor:* `cw doctor` check `event-archives` reports the archive count, total
+  size, oldest date, the retention setting and the last sweep. It is advisory
+  (`ok` stays true) and warns only when the last sweep failed.
 
 **Tie-in to the watchdog.** A `cw dev-queue serve` wedged on `.sessions.lock`
 stops emitting `dispatch.tick`. The mainstream watchdog's dead-man's switch

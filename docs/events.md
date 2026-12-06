@@ -3881,9 +3881,9 @@ or aborts the pass — the shadow is observational.
 
 **Querying:** `cw event tail --type review.finding_claim_shadowed --json` reads
 only the **live** inbox. Auto-prune archives older events to
-`events/inbox.<YYYY-MM-DD>.jsonl` under `events_dir()` rather than deleting
-them, so read those files for older ones, or raise
-`event_inbox_retention_count`.
+`events/inbox.<YYYY-MM-DD>.jsonl` under `events_dir()`. Those archives are
+deleted once older than `event_archive_retention_days` (default 30, #4026), so
+read them while they last, or raise `event_inbox_retention_count`.
 
 Deliberately **not** added to `_DEFAULT_OPERATOR_EVENT_TYPES`, matching its
 three siblings above: it is an analysis record an operator goes looking for,
@@ -4884,6 +4884,11 @@ Behaviour notes:
   `events/inbox.<YYYY-MM-DD>.jsonl` (plain JSONL, no compression) before being
   dropped from `inbox.jsonl`. Repeated prunes on the same day append to the
   same archive file.
+- Archives are not kept forever: the dispatch loop deletes any
+  `inbox.<YYYY-MM-DD>.jsonl` dated more than `event_archive_retention_days`
+  (default 30; `0` keeps them) before today, at most once an hour (#4026).
+  `cw doctor`'s `event-archives` check reports their count, size, oldest date
+  and the last sweep.
 - `--delete` discards pruned events outright — nothing is written.
 - The read, rewrite, and archive-append happen under a single acquisition of
   the inbox lock, so a concurrent `record_event`/`read_events` call sees

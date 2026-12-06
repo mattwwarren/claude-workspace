@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Event-inbox archives are deleted after `event_archive_retention_days` (#4026).** The inbox auto-prune writes trimmed events to `events/inbox.<UTC date>.jsonl`, and nothing removed those files. `cw dev-queue serve` now deletes any such archive dated more than `event_archive_retention_days` (default 30; `0` keeps them forever) before today, at most once an hour, outside any lock. Only `inbox.<date>.jsonl` files are touched; the live inbox, cursors and the session-store archives (`sessions.*.json`) are not. The new advisory `cw doctor` check `event-archives` reports the archive count, size, oldest date and the last sweep, and warns only when the last sweep failed.
+
 ## [1.118.0] - 2026-12-03
 
 ### Changed
