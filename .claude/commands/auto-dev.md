@@ -329,9 +329,10 @@ Bash call. Both are covered by rule 3 below.
    use a fresh foreground call to resume the job. Other calls that reach their
    sized timeout take the stage's existing failure disposition (gate failure
    or `agent_block`). The exception is a cut-off at the foreground ceiling of
-   one of three headless FINALIZE gate calls: the create-path `/prep-pr`
+   one of four headless FINALIZE gate calls: the create-path `/prep-pr`
    Step 7 quality gate, the create-path `/prep-pr` Step 8 `ship-it` pre-PR
-   gate, and the Step 4c.6 reuse-path gate, whether the `/prep-pr` child runs
+   gate, the Step 4c.1b pre-spawn gate call, and the Step 4c.6 reuse-path
+   gate, whether the `/prep-pr` child runs
    it or this session reruns it. That is not a gate failure, and
    "Timeout classification (#3372)" under "Headless ceiling" in
    `auto-dev-finalize.md` Step 4c.6 says what a cut-off is. The exception

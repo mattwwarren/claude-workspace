@@ -60,6 +60,20 @@ def test_worker_discipline_states_the_subagent_ceiling() -> None:
         assert phrase in paragraph, phrase
 
 
+def test_rule3_cutoff_exception_lists_the_4c1b_pre_spawn_gate_call() -> None:
+    rule3 = _norm(
+        _section_between(
+            _cmd("auto-dev.md"),
+            "3. Never background a pipeline-dependent Bash call",
+            "\n4. Never run a bare `git stash`",
+        )
+    )
+    assert "one of four headless FINALIZE gate calls" in rule3
+    assert "the Step 4c.1b pre-spawn gate call" in rule3
+    assert "the Step 4c.6 reuse-path gate" in rule3
+    assert "a Step 4c.5 gate that does not pass" in rule3
+
+
 def test_step_4c1b_sits_between_4c1_and_4c2() -> None:
     content = _cmd("auto-dev-finalize.md")
     assert content.index("#### Step 4c.1 —") < content.index(_STEP_4C1B_START)
