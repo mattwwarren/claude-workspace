@@ -426,11 +426,9 @@ The resolution was that they are not types at all. They are prompt-defined
 roles, and every one already ran as an implicitly-general-purpose agent, so
 naming `general-purpose` explicitly is behavior-preserving and mints no new
 agent definitions. A seventh site in the same file, the confidence-scoring
-Haiku agent, was bare too and is typed now. Whether any of the six deserves to
-become a real, distinct agent is **#2253**, ordered behind this ticket — the
-kebab-case three are written in registered-agent naming style, which is exactly
-what makes them look real, so that question gets its own answer rather than a
-drive-by.
+Haiku agent, was bare too and is typed now. **#2253** then decided that the six stay
+prompt-defined roles. The three that carried plugin-style kebab-case names were
+re-styled to Title Case, and no agent files were minted for any of them.
 
 `review.md` needed no edit: its Step 3 table already names a concrete
 registered `Agent Type` for all nine reviewers. With the inventory closed, the
