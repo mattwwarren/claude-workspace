@@ -1942,6 +1942,17 @@ def test_fix_session_page_names_row_and_omits_requeue(
         f"; if you have confirmed the session is dead, run: {_CLOSE}"
     )
     assert page["close_command"] == _CLOSE
+    assert f"at stage {Stage.REVIEW.value}" in str(page["breadcrumbs"])
+    # task stays None for a fix session, so the evidence key's task leg is "none".
+    assert str(page["evidence_key"]).endswith("|none")
+
+    from cw.events import read_events
+
+    (event,) = read_events(
+        consumer="test-fix-session-page",
+        event_types=[OrchestratorEventType.SESSION_NEEDS_ATTENTION],
+    )
+    assert event.correlation_id == "T-1"
 
 
 def test_fix_session_fails_open_on_client_mismatch(
