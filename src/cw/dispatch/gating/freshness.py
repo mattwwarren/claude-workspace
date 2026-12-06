@@ -25,6 +25,7 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
 )
+from cw.tick_snapshot import record_client_tick
 from cw.worktree import (
     check_main_ff_safety,
     fast_forward_main,
@@ -319,8 +320,7 @@ def _emit_stale_skip(
     lane_occupants = _lane_occupants_for_client(
         client, queue_snapshot, session_statuses=session_statuses
     )
-    record_event(
-        OrchestratorEventType.DISPATCH_TICK,
+    record_client_tick(
         {
             "client": client.name,
             "claimed": 0,

@@ -14,6 +14,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+import pytest
+
 from cw.dispatch import TICK_STALE_SECONDS
 from cw.models import OrchestratorEvent, OrchestratorEventType, QueueItemStatus
 from cw.pending_skip_streak import (
@@ -283,3 +285,25 @@ class TestStale:
         now = _now_after(events, TICK_STALE_SECONDS)
 
         assert _single([_row()], events, now).stale is False
+
+
+class TestIdleTickSuppressionLeavesStreaksUnchanged:
+    """Dropping idle client-wide ticks (#4026) cannot move any streak."""
+
+    @pytest.mark.parametrize("idle_every", [1, 2, 5], ids=lambda n: f"every-{n}")
+    def test_streaks_match_with_and_without_interleaved_idle_ticks(
+        self, idle_every: int
+    ) -> None:
+        skips = _occupied(6) + _occupied(4, ticket_id="ACM-2")
+        interleaved: list[OrchestratorEvent] = []
+        for i, event in enumerate(skips):
+            interleaved.append(event)
+            if i % idle_every == 0:
+                at = event.created_at + timedelta(seconds=1)
+                interleaved.append(client_tick_event(ACME, at, pending=0))
+        rows = [_row(), _row(ticket_id="ACM-2")]
+        now = _now_after(interleaved)
+
+        assert pending_skip_streaks(rows, interleaved, now=now) == (
+            pending_skip_streaks(rows, skips, now=now)
+        )

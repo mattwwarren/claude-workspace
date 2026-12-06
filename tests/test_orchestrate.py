@@ -56,6 +56,7 @@ from cw.orchestrate import (
     _load_monitored_prs,
     _parse_pr_merged_event,
     clear_completed_pr_sessions,
+    latest_tick_summary_by_client,
     orchestrator_parent,
     orchestrator_status,
     orchestrator_workers,
@@ -63,6 +64,7 @@ from cw.orchestrate import (
     save_dispatch_record,
 )
 from cw.reconcile import ProposedAction
+from cw.tick_snapshot import record_client_tick
 from tests import _git_sandbox
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._reconcile_helpers import probe_sessions_lock_free
@@ -3689,3 +3691,59 @@ def test_orchestrate_run_keyboard_interrupt_during_sleep(
 
     assert result.exit_code == 130
     assert "orchestrate run: stopped." in result.output
+
+
+_SNAPSHOT_T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+_SNAPSHOT_LATER = _SNAPSHOT_T0 + timedelta(minutes=20)
+
+
+def _idle_client_ticks(client: str = "idle-client") -> OrchestratorEvent:
+    """Log one idle tick at T0, then suppress an identical one at T0+20m."""
+    payload: dict[str, object] = {
+        "client": client,
+        "claimed": 0,
+        "pending": 0,
+        "running": 0,
+        "cap": 1,
+        "skip_reason": "no_pending",
+        "occupied": 0,
+    }
+    with freeze_time(_SNAPSHOT_T0):
+        assert record_client_tick(payload) is True
+    with freeze_time(_SNAPSHOT_LATER):
+        assert record_client_tick(payload) is False
+    logged = read_events(event_types=[OrchestratorEventType.DISPATCH_TICK])
+    assert len(logged) == 1
+    return logged[0]
+
+
+class TestIdleTickSnapshotOverlay:
+    """Readers see the snapshot's tick time for an idle client (#4026)."""
+
+    def test_latest_tick_summary_uses_the_snapshot(
+        self, tmp_orchestrate_dirs: Path
+    ) -> None:
+        _idle_client_ticks()
+
+        assert latest_tick_summary_by_client()["idle-client"].tick_at == (
+            _SNAPSHOT_LATER
+        )
+
+    def test_status_without_since_uses_the_snapshot(
+        self, tmp_orchestrate_dirs: Path
+    ) -> None:
+        _idle_client_ticks()
+
+        snapshot = orchestrator_status()
+
+        assert snapshot.last_tick_by_client["idle-client"].tick_at == (_SNAPSHOT_LATER)
+        assert all(e.created_at != _SNAPSHOT_LATER for e in snapshot.recent_events)
+
+    def test_status_with_since_ignores_the_overlay(
+        self, tmp_orchestrate_dirs: Path
+    ) -> None:
+        logged = _idle_client_ticks()
+
+        snapshot = orchestrator_status(since=logged.id)
+
+        assert "idle-client" not in snapshot.last_tick_by_client

@@ -31,6 +31,7 @@ from cw.models import (
     DispatchSkipReason,
     OrchestratorEventType,
 )
+from cw.tick_snapshot import record_client_tick
 from cw.worktree import resolve_fallback_worker_tmpdir, resolve_worktree_base
 
 if TYPE_CHECKING:
@@ -312,8 +313,7 @@ def _emit_disk_pressure_skip(
     lane_occupants = _lane_occupants_for_client(
         client, queue_snapshot, session_statuses=session_statuses
     )
-    record_event(
-        OrchestratorEventType.DISPATCH_TICK,
+    record_client_tick(
         {
             "client": client.name,
             "claimed": 0,
