@@ -183,6 +183,7 @@ def test_liveness_floor_override_still_forwards_stale_15m() -> None:
     )
     assert Latch().clear(event) is True
     record_event(event.type, event.payload)
+    record_event(event.type, event.payload)
     config = OrchestratorConfig(
         operator_channel_forward=OperatorChannelForward(
             liveness_min_bucket=LivenessBucket.STALE_15M
@@ -191,7 +192,8 @@ def test_liveness_floor_override_still_forwards_stale_15m() -> None:
 
     pushes = _collect(config)
 
-    assert [p["new_bucket"] for p in pushes] == ["stale_15m"]
+    # A cleared (non-surfaced) bucket is never latched, so both forward.
+    assert [p["new_bucket"] for p in pushes] == ["stale_15m", "stale_15m"]
 
 
 def test_default_liveness_floor_matches_surfaced_liveness() -> None:

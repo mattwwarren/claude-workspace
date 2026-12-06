@@ -12,15 +12,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from cw.operator_attention import (
-    PENDING_STUCK_EVENT,
-    EventCommands,
-    PendingStuckScanner,
-    bridge_read_types,
-    build_stuck_notification,
-    latch_extra,
-    load_latch,
-)
 
 from cw.attention_stream import LATCH_VERSION, LATCH_VERSION_KEY
 from cw.attention_watch import CLEAR_TYPES, Latch
@@ -32,6 +23,15 @@ from cw.models import (
     OrchestratorEvent,
     OrchestratorEventType,
     QueueItemStatus,
+)
+from cw.operator_attention import (
+    PENDING_STUCK_EVENT,
+    EventCommands,
+    PendingStuckScanner,
+    bridge_read_types,
+    build_stuck_notification,
+    latch_extra,
+    load_latch,
 )
 from cw.stuck_pending import PendingBlock, PendingProbe
 from tests._ticket_view_helpers import make_task
@@ -235,17 +235,26 @@ def test_scanner_fires_once_after_threshold(monkeypatch: pytest.MonkeyPatch) -> 
 def test_scanner_tracks_clients_independently(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The same ticket id under another client starts its own timer."""
     _fake_scan(
         monkeypatch,
-        [[_probe("T-1", "acme")], [_probe("T-1", "acme"), _probe("T-1", "beta")]],
+        [
+            [_probe("T-1", "acme")],
+            [_probe("T-1", "acme"), _probe("T-1", "beta")],
+            [_probe("T-1", "acme"), _probe("T-1", "beta")],
+            [_probe("T-1", "acme"), _probe("T-1", "beta")],
+        ],
     )
     scanner = PendingStuckScanner(threshold_seconds=60.0)
     rows = [_pending("T-1", "acme"), _pending("T-1", "beta")]
 
     scanner.scan(rows, at=0.0, now=_NOW)
-    fired = scanner.scan(rows, at=60.0, now=_NOW)
+    scanner.scan(rows, at=30.0, now=_NOW)
+    first = scanner.scan(rows, at=60.0, now=_NOW)
+    second = scanner.scan(rows, at=90.0, now=_NOW)
 
-    assert [json.loads(n["message"])["client"] for n in fired] == ["acme"]
+    assert [json.loads(n["message"])["client"] for n in first] == ["acme"]
+    assert [json.loads(n["message"])["client"] for n in second] == ["beta"]
 
 
 def test_scanner_code_change_rearms(monkeypatch: pytest.MonkeyPatch) -> None:
