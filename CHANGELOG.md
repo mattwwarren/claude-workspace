@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **An opt-in worker profile block on clients and lanes, with a resolver (#4104).** `clients.yaml` accepts `worker_profile` on a client and on a lane, with two keys, `extra_mcp_servers` and `extra_plugins`; `{}` opts in with no extras, and an absent key keeps today's behavior. A lane's block replaces the client's wholesale. Config load checks structure only (unknown key, blank or duplicate entry). The pure resolver `cw.worker_profile.resolve_worker_profile` derives the servers, plugins and skill sources from `bindings` plus the extras. Nothing consumes it yet, and an older cw rejects the key.
+
 ### Changed
 
 - **Reviewers are told shipped skills and commands carry no internal project state (#4109).** `.claude/review-extras.md` now states the rule for every review lane: a diff that adds ticket numbers, dated operator notes or incident narrative to `.claude/skills/` or `.claude/commands/` is MUST_FIX. A guard test pins each shipped doc's ticket-reference count so it can only fall.
