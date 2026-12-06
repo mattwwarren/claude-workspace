@@ -2457,6 +2457,12 @@ operator_channel_forward:
     - outbox.entry_unverified   # GitHub #3706 — an outbox post may be public but is unconfirmed
     - outbox.entry_skipped      # GitHub #3706 — an outbox entry's body was unreadable; it is not retried
     - outbox.entry_pending      # GitHub #3706 — an outbox entry went back to pending (binding unreachable, or held)
+    # #3976 — the rest of the types `cw orchestrate watch` pages on (WATCHED_TYPES);
+    # a repeat is suppressed until it resolves, as in the watch
+    - session.timed_out
+    - session.reap_proposed
+    - session.stage_timed_out_retried
+    - session.phantom_reverted
   task_transition_statuses:
     - blocked_on_user
     - awaiting_operator_signoff

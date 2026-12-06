@@ -355,7 +355,12 @@ replayed and may not have been sent, so read state again after
 `upstream_reconnected`. Sessions started before the upgrade need one restart
 (#3975). A `cancelled` transition also forwards through the channel but
 always carries `disposition: null`; handle it as its own case ("cancelled, no
-disposition to report"), not an error.
+disposition to report"), not an error. The channel also pushes everything
+the `cw orchestrate watch` attention view pages on (timeouts, reap proposals,
+stage retries, phantom reverts, stale liveness), with the watch's repeat
+suppression and a `next_command` key, plus a `task.pending_stuck` push for a
+PENDING row stuck 15 minutes (#3976); see the operator channel doc's "Parity
+with `cw orchestrate watch`" section.
 
 An orchestrator started with `cw orchestrator-start` gets this wiring per
 session and registers as an orchestrator (`Session.is_orchestrator`, #3789),

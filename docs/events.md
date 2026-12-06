@@ -4732,8 +4732,20 @@ with cursor name `"operator-channel-bridge"`. `concierge.recovered`,
 (audit-only), as is `worktree.fast_forwarded`. The outbox drain's
 `outbox.entry_unverified`, `outbox.entry_skipped` and `outbox.entry_pending`
 (#3706) are forwarded by default; `outbox.entry_delivered` is audit-only.
+
+Since #3976 the default set also holds every type `cw orchestrate watch`
+pages on (`WATCHED_TYPES` in `cw.models.enums`), so `session.timed_out`,
+`session.reap_proposed`, `session.stage_timed_out_retried` and
+`session.phantom_reverted` forward too. A repeat of a watched page is
+suppressed by the watch's latch until a resolving event (`task.transition`,
+`ticket.requeued`, `task.deleted`, `lane.resumed`, a client-wide
+`dispatch.tick`) clears it, and each watched push carries the row's
+`next_command`. Every 30 s the bridge also runs the watch's stuck-pending scan
+and pushes an ephemeral `task.pending_stuck`, which is not a registered event
+type and is never written to this inbox.
 See [`docs/operator-channel.md`](operator-channel.md) for the filter
-reference, subscription instructions, and degradation contract.
+reference, the parity rules, subscription instructions, and degradation
+contract.
 
 ## CLI
 

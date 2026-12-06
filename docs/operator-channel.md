@@ -25,20 +25,35 @@ submodel with three fields:
 ```yaml
 operator_channel_forward:
   event_types:
+    # The types `cw orchestrate watch` pages on (WATCHED_TYPES)
+    - session.needs_attention
+    - operator.escalation
+    - session.timed_out
+    - session.reap_proposed
+    - session.stage_timed_out_retried
+    - session.phantom_reverted
+    - session.liveness_changed
+    # Channel-only types
     - task.transition
     - task.deleted
-    - session.needs_attention
     - pr.registered
     - pr.ci_failed
     - pr.review_received
     - pr.mergeable
     - pr.merged
-    - session.liveness_changed
-    - operator.escalation
     - ticket.approval_failed
     - gate.auto_approve_failed
+    - gate.auto_approve_held
     - pr.action_taken
     - pr.action_failed
+    - gate.ssh_key_bypassed
+    - gate.disk_pressure_bypassed
+    - requeue.review_delivery_degraded
+    - review.verdict_comment_skipped
+    - ticket.snapshot_author_conflict
+    - outbox.entry_unverified
+    - outbox.entry_skipped
+    - outbox.entry_pending
   task_transition_statuses:
     - blocked_on_user
     - awaiting_operator_signoff
@@ -65,12 +80,14 @@ in `orchestrator.yaml` unless you want to override it.
   default (`stale_30m`) skips the earliest, most speculative staleness
   signal (`stale_15m`) and only surfaces once a session has been quiet for a
   more concerning window.
-- Every other admitted type (`task.deleted`, `session.needs_attention`, the
-  five PR-lifecycle types `pr.registered`/`pr.ci_failed`/`pr.review_received`/
-  `pr.mergeable`/`pr.merged`, `operator.escalation`,
-  `gate.auto_approve_failed`, `pr.action_taken`, `pr.action_failed`) forwards
-  unconditionally once present in `event_types` — there is no sub-condition
-  for them.
+- Every other admitted type forwards unconditionally once present in
+  `event_types` — there is no sub-condition for them. The latch below still
+  drops a repeat of a watched type.
+
+The default set is the attention watch's `WATCHED_TYPES`
+(`cw.models.enums`) plus the channel-only types; a test pins this block to
+the code default. `task.pending_stuck` (below) is not an event type, so it
+is not listed and an `event_types` override cannot suppress it.
 
 `operator.escalation` (RFC 0008 capstone, #1015) was added to the default
 forward set: it is the durable-escalation-latch's operator-facing signal,
@@ -107,6 +124,67 @@ This mirrors `default_signoff`'s asymmetry with `reap_policy`
 (config/CONFIG_REFERENCE.md): under-forwarding here is a silent
 operator-facing regression, so a config typo must fail loudly rather than
 quietly dropping events an operator is relying on.
+
+## Parity with `cw orchestrate watch` (#3976)
+
+The channel forwards what the attention watch pages on, through the watch's
+own classifier and rules, so a session subscribed to `cw-operator` does not
+also need the `cw orchestrate watch` Monitor.
+
+- **Watched types.** The default forward set includes every type in
+  `WATCHED_TYPES`: `session.needs_attention`, `operator.escalation`,
+  `session.liveness_changed`, and since #3976 `session.timed_out`,
+  `session.reap_proposed`, `session.stage_timed_out_retried` and
+  `session.phantom_reverted`. An `operator_channel_forward` override stays
+  authoritative: a type removed from `event_types` is not forwarded.
+- **Repeat suppression.** A watched-type page is keyed and latched exactly as
+  in the watch (`cw.attention_watch.Latch`): a repeat of the same key and
+  `renotify_marker` is dropped until a resolving event clears it
+  (`task.transition` for the ticket, except one that parks the row,
+  `ticket.requeued`, `task.deleted`, `lane.resumed` for the lane, a
+  client-wide `dispatch.tick` for `dispatch_loop_stale`, or a non-surfaced
+  liveness bucket for the ticket's liveness pages). The bridge reads those
+  clear types even when they are not in `event_types`; such a clear is
+  never pushed. Channel-only types (PR, outbox, `task.transition`, ...) are
+  never latched. The latch runs before the digest step, so a held
+  `session.needs_attention` is still digest-buffered and its repeat is
+  dropped.
+- **Latch persistence.** One latch, saved in the bridge cursor record's
+  `extra` with the watch's `latch_version`. A latch saved under another
+  version, or whose saved cursor event is no longer in the inbox (pruned),
+  is dropped: some pages may repeat, none is lost.
+- **`next_command`.** Every forwarded watched-type push carries a
+  `next_command` key: the row's first next command, computed as the watch
+  computes its `next:` field (`null` when the event has no row, or when it
+  cannot be resolved). A payload key of the same name keeps its own value.
+  Other pushes are unchanged.
+- **`task.pending_stuck`.** Every 30 s the bridge runs the watch's
+  stuck-pending scan over PENDING rows of every client. A row held for 15
+  minutes by something that will not clear itself (a paused lane, the
+  ssh-key or disk-pressure gate) is pushed once per code as an ephemeral
+  `task.pending_stuck`, in the digest's envelope:
+
+  ```json
+  {
+    "event": "task.pending_stuck",
+    "ticket_id": "GEN-123",
+    "client": "acme",
+    "lane": "default",
+    "code": "lane_circuit_paused",
+    "detail": "lane default circuit breaker tripped (spawn_errors); no auto-resume is scheduled",
+    "pending_minutes": 15,
+    "next_command": "cw lane resume acme default",
+    "created_at": "2026-12-05T12:00:00+00:00"
+  }
+  ```
+
+  It is not a registered `OrchestratorEventType`, is never written to the
+  inbox, has no `id` or `correlation_id`, and is not digest-buffered. It is
+  always pushed and cannot be suppressed through `event_types`; a
+  client-scoped proxy still filters it by `client`. The stuck timer lives in
+  the server process, so a restart re-arms it.
+- **Live only.** As every push on this channel (#3972); the digest, its
+  delivery window and its idle floor are unchanged.
 
 ## Digest coalescing (RFC 0011 A6, #1162)
 
@@ -188,6 +266,13 @@ broadcasts. Events are visible to a `cw-operator` subscriber within ~2
 seconds of landing in the orchestrator inbox — an acceptable latency bound
 for attention events, which are inherently lower-frequency and less
 time-critical than the queue channel's own per-tick deltas.
+
+The `task.pending_stuck` scan runs in the same tick, after the bridge has
+saved its cursor, at most once every 30 seconds. It reads the dev queue
+without a lock, builds a ticket view only for PENDING rows (none when no row
+is PENDING), and makes no network call. It has its own `try/except` (logged
+as `"operator stuck-scan error"`), so a scan failure never blocks or
+re-forwards events.
 
 The bridge call is isolated in its own `try/except`, outside the queue
 poller's `_file_lock`, so a bug in the bridge can never block or delay the
