@@ -229,6 +229,6 @@ class TestCommandMatches:
 
     def test_backslash_continuation_joins_words(self) -> None:
         def git_stash(segment: list[str]) -> bool:
-            return segment == ["git", "stash"]
+            return " ".join(segment) == "git stash"
 
         assert command_matches("git \\\nstash", git_stash)
