@@ -136,7 +136,7 @@ def test_the_appendix_sentinel_overrides_the_recovery_hint_for_a_base_refusal() 
         _cmd("auto-dev-finalize-appendix.md"),
         "## Step 4c re-verification failure: the `automerge_not_armed` sentinel",
     )
-    start = section.index("**Base-refusal variant (#3985).**")
+    start = section.index("**Base-refusal variant.**")
     # The variant sits after the template block and before the (a)-(d) list.
     assert section.index("```\n\n", section.index("```json")) < start
     variant = section[start : section.index("**Variants** —", start)]
