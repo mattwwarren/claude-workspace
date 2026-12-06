@@ -134,6 +134,8 @@ def _find_transcript_in_project_dir(
     claude_session_id: str | None,
     surface_ref: str | None,
     started_at_iso: str | None,
+    *,
+    newest_fallback: bool = True,
 ) -> Path | None:
     """Find a transcript inside a known Claude project dir.
 
@@ -145,6 +147,10 @@ def _find_transcript_in_project_dir(
        (best-effort when backfill hasn't fired yet; may include subagent files).
 
     Returns None when project_dir does not exist or no jsonl is found.
+
+    Layer 3 is reached whenever no surface_ref is set and layer 1 found
+    nothing, including a csid whose file is missing. ``newest_fallback=False``
+    (``find_fix_session_transcript``, #4034) skips it, so a miss is None.
     """
     if not project_dir.is_dir():
         return None
@@ -168,6 +174,8 @@ def _find_transcript_in_project_dir(
             started_at=started_at,
         )
     # Layer 3: degraded fallback (both ids absent — backfill hasn't fired yet)
+    if not newest_fallback:
+        return None
     try:
         all_jsonl = sorted(
             project_dir.glob("*.jsonl"),
@@ -280,6 +288,43 @@ def _compute_jsonl_idle_min(
         now - dt.datetime.fromtimestamp(newest_mtime, tz=dt.UTC)
     ).total_seconds()
     return round(elapsed_seconds / 60.0, 1)
+
+
+def find_fix_session_transcript(
+    refs: Mapping[str, Any], worktree_path: Path | None
+) -> Path | None:
+    """Locate a fix session's own transcript, or None; never a stand-in (#4034).
+
+    *refs* is the fix session's lookup dict (``_load_session_refs``). The fix
+    session shares the review session's worktree and so its project dir, where
+    the review session's newer jsonl sits beside it. Returns None, so the peek
+    row goes blind and names the fix session, when:
+
+    - *refs* is empty (no Session row, the #2590 tombstone case) or both
+      Claude ids are null (matched Session that never started): neither layer
+      has an id to look for;
+    - no worktree resolves (``refs["worktree_path"]``, then *worktree_path*);
+    - the exact-id and surface-glob layers both miss.
+
+    Only the exact-id and surface-glob layers of
+    ``_find_transcript_in_project_dir`` run (``newest_fallback=False``: a csid
+    whose file is missing, with no surface_ref, would otherwise reach its
+    layer 3, the newest jsonl), and ``_find_transcript_heuristic`` is never
+    reached: either would score the review session.
+    """
+    csid = refs.get("claude_session_id")
+    surface_ref = refs.get("surface_ref")
+    raw_wt = refs.get("worktree_path")
+    effective_wt = Path(str(raw_wt)) if raw_wt is not None else worktree_path
+    if effective_wt is None:
+        return None
+    return _find_transcript_in_project_dir(
+        claude_project_dir(effective_wt),
+        csid,
+        surface_ref,
+        refs.get("started_at"),
+        newest_fallback=False,
+    )
 
 
 def find_transcript_for_ticket(

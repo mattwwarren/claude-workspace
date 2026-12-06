@@ -26,6 +26,7 @@ from cw.queue_peek.locate import (
     _is_known_idless_session,
     _load_session_refs,
     _load_session_refs_index,
+    find_fix_session_transcript,
     find_transcript_for_ticket,
 )
 from cw.queue_peek.parse import (
@@ -51,6 +52,9 @@ _BLIND_REASON_NEVER_STARTED = "blind — never started"
 _BLIND_REASON_LOCAL_HANDLE = (
     "blind — no Claude transcript (local process handle present)"
 )
+# Blind reason for an outstanding fix session whose own transcript cannot be
+# resolved (#4034); the reason suffix names the fix session id.
+_BLIND_REASON_FIX_NO_TRANSCRIPT = "blind — fix session has no resolvable transcript"
 _SIGNAL_SOURCE_BLIND = "blind"
 _SIGNAL_SOURCE_TRANSCRIPT = "transcript"
 _SIGNAL_SOURCE_PARKED = "parked"
@@ -96,6 +100,39 @@ def _stop_continuation_fields(t: TicketTask) -> dict[str, Any]:
     if t.stop_continuations is None:
         return {}
     return {"stop_continuations": t.stop_continuations}
+
+
+def _scored_session_id(t: TicketTask) -> str | None:
+    """The session a row is scored on (#4034).
+
+    A RUNNING row whose review session handed off to a fix session is scored on
+    that fix session until the completion watcher clears the id; the finished
+    review session's transcript says nothing about the work still running.
+    Every other row, parked ones included, is scored on its own session.
+    """
+    if t.status is QueueItemStatus.RUNNING and t.fix_dispatch_session_id:
+        return t.fix_dispatch_session_id
+    return t.session_id
+
+
+def _fix_session_fields(t: TicketTask) -> dict[str, Any]:
+    """The outstanding fix session's full id (#4034), omitted until one is set.
+
+    Omitted when unset so every row without a fix session stays byte-identical.
+    """
+    if not t.fix_dispatch_session_id:
+        return {}
+    return {"fix_session": t.fix_dispatch_session_id}
+
+
+def _with_fix_suffix(t: TicketTask, reason: str) -> str:
+    """Append the fix-session note to a scored RUNNING row's reason (#4034)."""
+    if _scored_session_id(t) == t.session_id:
+        return reason
+    return (
+        f"{reason}; fix session {t.fix_dispatch_session_id} outstanding; "
+        f"review session {t.session_id} finished"
+    )
 
 
 def load_attention_tasks(client: str | None) -> list[TicketTask]:
@@ -169,7 +206,7 @@ def _awaiting_operator_row(t: TicketTask) -> dict[str, Any]:
         )
     return {
         "ticket": t.ticket_id,
-        "session": (t.session_id or "-")[:12],
+        "session": (_scored_session_id(t) or "-")[:12],
         "client": t.client,
         "attempts": t.attempts,
         "unproductive_attempts": t.unproductive_attempts,
@@ -193,6 +230,7 @@ def _awaiting_operator_row(t: TicketTask) -> dict[str, Any]:
         "pipeline_stage": t.stage,
         **_rearm_owed_fields(t),
         **_stop_continuation_fields(t),
+        **_fix_session_fields(t),
     }
 
 
@@ -236,7 +274,7 @@ def format_row(t: TicketTask, info: dict[str, Any], now: dt.datetime) -> dict[st
             reason = "no resolvable transcript; none found"
         return {
             "ticket": t.ticket_id,
-            "session": (t.session_id or "-")[:12],
+            "session": (_scored_session_id(t) or "-")[:12],
             "client": t.client,
             "attempts": t.attempts,
             "unproductive_attempts": t.unproductive_attempts,
@@ -247,13 +285,14 @@ def format_row(t: TicketTask, info: dict[str, Any], now: dt.datetime) -> dict[st
             "pr": None,
             "pr_state": None,
             "recommend": RECOMMEND_BLIND,
-            "reason": reason,
+            "reason": _with_fix_suffix(t, reason),
             "signal_source": signal_source,
             "jsonl_idle_min": jsonl_idle_min,
             "stage_high_water": t.stage_high_water,
             "pipeline_stage": t.stage,
             **_rearm_owed_fields(t),
             **_stop_continuation_fields(t),
+            **_fix_session_fields(t),
         }
 
     claim_age = minutes_since(info.get("claim_started_at"), now)
@@ -299,7 +338,7 @@ def format_row(t: TicketTask, info: dict[str, Any], now: dt.datetime) -> dict[st
         )
     return {
         "ticket": t.ticket_id,
-        "session": (t.session_id or "-")[:12],
+        "session": (_scored_session_id(t) or "-")[:12],
         "client": t.client,
         "attempts": t.attempts,
         "unproductive_attempts": t.unproductive_attempts,
@@ -310,13 +349,14 @@ def format_row(t: TicketTask, info: dict[str, Any], now: dt.datetime) -> dict[st
         "pr": info.get("last_pr_number"),
         "pr_state": pr_state,
         "recommend": rec,
-        "reason": reason,
+        "reason": _with_fix_suffix(t, reason),
         "signal_source": signal_source,
         "jsonl_idle_min": None,
         "stage_high_water": t.stage_high_water,
         "pipeline_stage": t.stage,
         **_rearm_owed_fields(t),
         **_stop_continuation_fields(t),
+        **_fix_session_fields(t),
     }
 
 
@@ -332,15 +372,85 @@ def _red_shipped_pr_row(t: TicketTask) -> dict[str, Any]:
     return row
 
 
+def _fix_session_info(
+    t: TicketTask, refs_index: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """Transcript info for a RUNNING row's outstanding fix session (#4034).
+
+    Scores the fix session's own transcript, never the finished review
+    session's. With no resolvable transcript the row is blind and names the
+    fix session; ``_compute_jsonl_idle_min`` is deliberately not called, since
+    it would measure the review session's jsonl in the shared project dir.
+    """
+    refs = _load_session_refs(t.fix_dispatch_session_id, refs_index)
+    transcript = find_fix_session_transcript(refs, t.worktree_path)
+    if transcript is None:
+        return {
+            "signal_source": _SIGNAL_SOURCE_BLIND,
+            "jsonl_idle_min": None,
+            "blind_reason": _BLIND_REASON_FIX_NO_TRANSCRIPT,
+        }
+    info = parse_transcript(transcript)
+    info["subagent_last_asst_ts"] = _newest_subagent_ts(
+        transcript.parent, refs.get("claude_session_id")
+    )
+    info["signal_source"] = _SIGNAL_SOURCE_TRANSCRIPT
+    info["jsonl_idle_min"] = None
+    info["claim_started_at"] = refs.get("started_at")
+    return info
+
+
+def _session_info(
+    t: TicketTask, now: dt.datetime, refs_index: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """Locate and parse the transcript of one RUNNING row's scored session."""
+    if _scored_session_id(t) != t.session_id:
+        return _fix_session_info(t, refs_index)
+    transcript = find_transcript_for_ticket(
+        str(t.ticket_id), t.session_id, t.worktree_path, refs_index=refs_index
+    )
+    refs = _load_session_refs(t.session_id, refs_index)
+    if transcript is not None:
+        if transcript.name == OPENCODE_LOG_RELATIVE_PATH.name:
+            info: dict[str, Any] = parse_opencode_transcript(
+                transcript, str(t.ticket_id)
+            )
+        else:
+            info = parse_transcript(transcript)
+            info["subagent_last_asst_ts"] = _newest_subagent_ts(
+                transcript.parent, refs.get("claude_session_id")
+            )
+        info["signal_source"] = _SIGNAL_SOURCE_TRANSCRIPT
+        info["jsonl_idle_min"] = None
+        info["claim_started_at"] = refs.get("started_at")
+        return info
+    if _is_known_idless_session(refs):
+        # No mtime scan either: it would report an earlier stage's idle age.
+        return {
+            "signal_source": _SIGNAL_SOURCE_BLIND,
+            "jsonl_idle_min": None,
+            "blind_reason": (
+                _BLIND_REASON_LOCAL_HANDLE
+                if refs.get("local_liveness")
+                else _BLIND_REASON_NEVER_STARTED
+            ),
+        }
+    return {
+        "signal_source": _SIGNAL_SOURCE_BLIND,
+        "jsonl_idle_min": _compute_jsonl_idle_min(t, now, refs_index=refs_index),
+    }
+
+
 def build_peek_rows(client: str | None, now: dt.datetime) -> list[dict[str, Any]]:
     """Enumerate RUNNING, BLOCKED_ON_USER and red-shipped-PR tasks, one row each.
 
-    CW_STATE is parsed at most once per call, for the RUNNING tasks' session
-    ids; parked and red-shipped rows never read it (#2935).
+    CW_STATE is parsed at most once per call, for the RUNNING tasks' scored
+    session ids (the fix session while one is outstanding, #4034); parked and
+    red-shipped rows never read it (#2935).
     """
     tasks = load_attention_tasks(client)
     refs_index = _load_session_refs_index(
-        t.session_id for t in tasks if t.status is QueueItemStatus.RUNNING
+        _scored_session_id(t) for t in tasks if t.status is QueueItemStatus.RUNNING
     )
     rows = []
     for t in tasks:
@@ -359,40 +469,5 @@ def build_peek_rows(client: str | None, now: dt.datetime) -> list[dict[str, Any]
             # no signal the AWAITING_OPERATOR branch would read.
             rows.append(_awaiting_operator_row(t))
             continue
-        transcript = find_transcript_for_ticket(
-            str(t.ticket_id), t.session_id, t.worktree_path, refs_index=refs_index
-        )
-        refs = _load_session_refs(t.session_id, refs_index)
-        if transcript is not None:
-            if transcript.name == OPENCODE_LOG_RELATIVE_PATH.name:
-                info: dict[str, Any] = parse_opencode_transcript(
-                    transcript, str(t.ticket_id)
-                )
-            else:
-                info = parse_transcript(transcript)
-                info["subagent_last_asst_ts"] = _newest_subagent_ts(
-                    transcript.parent, refs.get("claude_session_id")
-                )
-            info["signal_source"] = _SIGNAL_SOURCE_TRANSCRIPT
-            info["jsonl_idle_min"] = None
-            info["claim_started_at"] = refs.get("started_at")
-        elif _is_known_idless_session(refs):
-            # No mtime scan either: it would report an earlier stage's idle age.
-            info = {
-                "signal_source": _SIGNAL_SOURCE_BLIND,
-                "jsonl_idle_min": None,
-                "blind_reason": (
-                    _BLIND_REASON_LOCAL_HANDLE
-                    if refs.get("local_liveness")
-                    else _BLIND_REASON_NEVER_STARTED
-                ),
-            }
-        else:
-            info = {
-                "signal_source": _SIGNAL_SOURCE_BLIND,
-                "jsonl_idle_min": _compute_jsonl_idle_min(
-                    t, now, refs_index=refs_index
-                ),
-            }
-        rows.append(format_row(t, info, now))
+        rows.append(format_row(t, _session_info(t, now, refs_index), now))
     return rows
