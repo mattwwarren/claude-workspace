@@ -45,6 +45,11 @@ headless session nothing will ever resume -- the signal fires as
 ahead of ``dangling_tool_use`` (most specific signal first). Signal-only like
 every other reason here.
 
+One attribution carve-out (#4001): a fix session (``<client>/fix-<ticket>``) is
+attributed to its queue row through ``fix_dispatch_session_id``, so its page and
+``session.liveness_changed`` name that ticket and stage. ``requeue_command``
+stays null: a requeue does not resume a fix session.
+
 One evidence-source exception (#2417): a DAEMON session with no ``surface_ref``,
 no ``claude_session_id``, no ``local_liveness`` handle, and a purpose other than
 ``ORCHESTRATE`` has no transcript to measure and was previously skipped forever
