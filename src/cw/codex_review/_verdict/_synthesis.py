@@ -174,7 +174,7 @@ def make_codex_blocked(
 ) -> AutoDevResult:
     """Codex-subsystem-owned blocked-result constructor (#1842).
 
-    Thin wrapper around ``local_runner.make_blocked()`` that permanently
+    Thin wrapper around ``cw.blocked_result.make_blocked()`` that permanently
     bakes in ``next_actions=_CODEX_REVIEW_BLOCKED_NEXT_ACTIONS`` — every
     Codex-subsystem call site uses this instead of raw ``make_blocked()``
     so a new Codex-subsystem call site inherits the correct label by
@@ -293,7 +293,7 @@ def _empty_diff_result(
 ) -> AutoDevResult:
     """The ``empty_diff_blocked`` result for a clean pass over a 0/0 diff (#1870).
 
-    ``Scope.tier`` keeps the hint-only :func:`~cw.local_runner.resolve_tier`:
+    ``Scope.tier`` keeps the hint-only :func:`~cw.blocked_result.resolve_tier`:
     the result blocks whatever the tier is, so nothing ships on it (#2767
     classifies this call site non-ship-path).
     """

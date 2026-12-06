@@ -1,7 +1,7 @@
 """StageExecutor seam, ClaudeNativeExecutor, codex capability probe, the
 shared executor-direct completion door (RFC 0005 A2, RFC 0012 A2), and the
-shared fire-and-forget spawn skeleton used by LocalExecutor,
-OpencodeExecutor (#2369), and CodexExecutor (#2388)."""
+shared fire-and-forget spawn skeleton used by OpencodeExecutor (#2369) and
+CodexExecutor (#2388)."""
 
 from __future__ import annotations
 
@@ -149,8 +149,8 @@ class StageExecutor(Protocol):
     # Invariant: a ``StageExecutor.spawn()`` that blocks the calling thread must
     # not be on the shared ``dispatch_tick`` path unless its session carries a
     # ``surface_ref``-equivalent liveness handle (bound to process start-time)
-    # that phantom/harvest detection can use for crash recovery. LocalExecutor,
-    # OpencodeExecutor, and CodexExecutor all satisfy this the same way, via
+    # that phantom/harvest detection can use for crash recovery. OpencodeExecutor
+    # and CodexExecutor both satisfy this the same way, via
     # ``Session.local_liveness`` (RFC 0005 F3, #888; #2369): each launches its
     # process fire-and-forget through ``_spawn_fire_and_forget``, records the
     # handle, and returns without blocking, so reconcile/local can recover the
@@ -320,8 +320,8 @@ def _complete_session_via_door(
 class FireAndForgetRunner(Protocol):
     """Testability seam for a fire-and-forget subprocess launch (#2369).
 
-    ``AiderRunner``, ``OpencodeRunner``, and ``RealCodexJobRunner``
-    implementations satisfy it structurally. The caller does NOT wait on the
+    ``OpencodeRunner`` and ``RealCodexJobRunner`` implementations satisfy it
+    structurally. The caller does NOT wait on the
     returned process — it captures PID + start-time as a liveness handle and
     returns immediately.
     """
@@ -392,9 +392,9 @@ def _persist_runtime_error_diagnostics(
     """Write a ``runtime_error`` diagnostics bundle for a fire-and-forget failure.
 
     *argv* is passed through raw — ``ExecutorFailure``'s ``argv_sanitized``
-    validator redacts per executor (aider's ``--message`` value, opencode's
-    trailing prompt positional; #1330 item 4, #1669). Never raises (persist
-    swallows OSError).
+    validator redacts per executor (opencode's trailing prompt positional, and
+    the removed aider backend's legacy ``--message`` value; #1330 item 4,
+    #1669). Never raises (persist swallows OSError).
     """
     failure = build_executor_failure(
         category="runtime_error",
@@ -568,10 +568,10 @@ def post_launch_recovery_guidance(*, executor_name: str, sid: str) -> str:
     The one place the text varies by backend (#2592). A ``cw codex run`` job
     completes its own session when it finishes, so a healthy one is left
     alone. ``cw spawn close`` stops only a worker with a ``surface_ref``, so
-    an aider or opencode process must be stopped first.
+    an opencode process must be stopped first.
 
     Shared with the doctor's class-9 wedge recipe
-    (``cw.doctor.wedge.orphans``, #2663), which gives an aider or opencode
+    (``cw.doctor.wedge.orphans``, #2663), which gives an opencode
     session the same stop-then-close steps.
     """
     if executor_name == CODEX_BACKEND:

@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
 # Config backend name -> executor name the ``spawn_post_launch_failed`` page
 # breadcrumb uses (``<executor> pid <pid>``): ``resolve_executor_config`` yields
-# the former (``local`` runs aider), the latter keys
+# the former, the latter keys
 # ``post_launch_recovery_guidance``. These are the fire-and-forget backends,
 # whose ``cw spawn close`` does not stop the process (#2663). Two limits: the
 # backend is read from the CURRENT config (a session records none when
@@ -115,9 +115,9 @@ def _null_liveness_orphan_recipe(
 ) -> str:
     """Recipe text for a class-9 finding; names the session id, never its name.
 
-    An aider or opencode session gets the stop-then-close steps of
+    An opencode session gets the stop-then-close steps of
     :func:`~cw.executor.post_launch_recovery_guidance` (#2663): ``cw spawn
-    close`` alone leaves their process running. Any other resolved backend
+    close`` alone leaves its process running. Any other resolved backend
     keeps the close-only command.
     """
     if backend is not None:
@@ -161,7 +161,7 @@ def _check_wedge_active_null_liveness_orphan(
     Advisory only (ADR-0014): eligibility is absence plus elapsed time, with
     no roster, dead-PID, or terminal-result evidence, so
     :func:`_reap_wedge_findings` never mutates on it. The recipe names the
-    per-session operator command, ``cw spawn close <id>``; for an aider or
+    per-session operator command, ``cw spawn close <id>``; for an
     opencode session it first says to stop the worker process, because
     ``cw spawn close`` alone does not stop it (#2663).
 

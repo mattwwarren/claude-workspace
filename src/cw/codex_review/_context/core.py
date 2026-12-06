@@ -113,9 +113,10 @@ _NO_BRANCH_CONTEXT: Mapping[str, str] = MappingProxyType({})
 def _load_ticket_context(worktree: Path) -> tuple[str | None, str | None]:
     """Return ``(plan_text, ticket_text)`` from ``.cw/plan.md`` / ``.cw/context.json``.
 
-    Reuses ``local_runner.build_task_message``'s read pattern (no tracker/network
-    call): the approved plan text and the ticket's title+body already
-    materialized in the worktree at Stage 1. The ticket text is read from the
+    Reads the plan and ticket the way the removed
+    ``local_runner.build_task_message`` did (no tracker/network call): the
+    approved plan text and the ticket's title+body already materialized in the
+    worktree at Stage 1. The ticket text is read from the
     ``ticket_title``/``ticket_body`` keys that ``auto-dev-intake.md`` Step 0d
     writes.
     """

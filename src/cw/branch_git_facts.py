@@ -1,8 +1,8 @@
 """Git metadata for a worktree's branch, used to build stage results.
 
-Why a module of its own: ``git_facts`` lived in ``cw.local_runner`` and the
-codex impl/finalize drivers and the stage-verification helpers imported it
-from there. This leaf imports only ``cw._git`` and ``cw.worktree``.
+Why a module of its own: ``git_facts`` lived in ``cw.local_runner`` (removed in
+#3995) and the codex impl/finalize drivers and the stage-verification helpers
+imported it from there. This leaf imports only ``cw._git`` and ``cw.worktree``.
 """
 
 from __future__ import annotations

@@ -1,10 +1,10 @@
 """Typed blocked ``AutoDevResult`` construction shared by the codex lanes and reconcile.
 
 Why a module of its own: ``make_blocked``, ``resolve_tier`` and the fixed
-blocked-result fields were defined in ``cw.local_runner``, which the codex
-executors, the stage-verification helpers and the reconcile harvest all
-imported for them. This leaf depends only on ``cw.auto_dev_result``, so none of
-those consumers needs the aider runner (RFC 0005 F3) to build a blocked result.
+blocked-result fields were defined in ``cw.local_runner`` (removed in #3995),
+which the codex executors, the stage-verification helpers and the reconcile
+harvest all imported for them. This leaf depends only on ``cw.auto_dev_result``,
+so none of those consumers needs an executor runner to build a blocked result.
 """
 
 from __future__ import annotations
@@ -38,7 +38,6 @@ _blocked_scope = Scope(
     files=0,
     lines_estimate=0,
     lines_actual=0,
-    # TODO: forbidden-area config for local backend is a follow-on (no model today)
     forbidden_touched=False,
 )
 _FIXED_HEALTH = Health(
@@ -77,13 +76,14 @@ def make_blocked(
     stage_reached: StageReached = "stage2_impl",
     next_actions: list[str] | None = None,
 ) -> AutoDevResult:
-    """Return a typed blocked AutoDevResult for any LocalExecutor failure mode.
+    """Return a typed blocked AutoDevResult for any executor failure mode.
 
-    ``next_actions`` defaults to the LocalExecutor label but callers outside
-    that subsystem should pass their own (#1835).
+    ``next_actions`` defaults to the fixed ``user_resolve_local_executor_failure``
+    action (a wire string kept for compatibility) but callers outside the
+    original local-executor subsystem should pass their own (#1835).
 
-    The ``stage2_impl`` default is correct only for IMPL-stage callers (aider is
-    IMPL-only); a multi-stage caller must pass
+    The ``stage2_impl`` default is correct only for IMPL-stage callers; a
+    multi-stage caller must pass
     ``opencode_runner.stage_entry_marker(...)`` or it mis-stages the failure
     (#2512). A pre-impl marker nulls ``scope.lines_actual`` (§3.3), mirroring
     ``opencode_runner.make_blocked``.

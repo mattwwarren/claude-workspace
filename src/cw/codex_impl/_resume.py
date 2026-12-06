@@ -6,7 +6,8 @@ judged it stale, the operator-authority comments newer than HEAD, and the files
 of an adopted unconcluded merge. :func:`advance_payload` is the cw-built
 sentinel for the ``advance`` disposition, where no turn runs: it vouches for
 nothing, so its health is as pessimistic as
-:func:`cw.local_runner.synthesize_git_result`'s.
+that of the git-synthesised result the removed local executor built
+(``local_runner.synthesize_git_result``, #3995).
 """
 
 from __future__ import annotations

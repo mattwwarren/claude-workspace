@@ -3,9 +3,8 @@
 Replaces the single ``codex exec review`` subprocess call with a per-reviewer-
 role loop of generic ``codex exec`` calls, each fed a materialized prompt over
 stdin and validated through the executor-neutral ``review_findings`` library
-(#1237). This package plays the same support role for ``CodexExecutor`` that
-``local_runner`` plays for ``LocalExecutor``: ``executor.py``'s Step 3 shrinks
-to a thin delegation into :func:`run_review`.
+(#1237). ``executor.py``'s Step 3 shrinks to a thin delegation into
+:func:`run_review`.
 
 Every reviewer input — the authoritative agent spec, the diff, the plan/ticket
 context, project rubrics, per-reviewer policy, and sensitive-file hits — is read

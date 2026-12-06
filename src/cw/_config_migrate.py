@@ -34,8 +34,8 @@ _HEX_SURFACE_REF_SCHEMA_VERSION = 5
 # A handle written below this version is in the old format and will never
 # compare equal to a freshly-read epoch-relative value for the same live
 # process, so it is cleared only during the upgrade pass from below this
-# version -- otherwise reconcile would misread a live aider process as dead
-# and harvest it out from under an in-flight session.
+# version -- otherwise reconcile would misread a live process (a legacy aider
+# handle included) as dead and harvest it out from under an in-flight session.
 _EPOCH_LIVENESS_SCHEMA_VERSION = 14
 
 
@@ -248,10 +248,12 @@ def _fill_session_liveness_attention_next_eligible_at_default(
 def _fill_session_local_liveness_backend_default(session_raw: dict[str, Any]) -> None:
     """Fill LocalLivenessHandle.backend (schema v19, #2369).
 
-    ``"aider"`` matches the model default but, for a handle that predates the
+    ``"aider"`` (a legacy persisted value; the aider executor was removed in
+    #3995) matches the model default but, for a handle that predates the
     field, it is a placeholder, not evidence. The raw payload cannot say which
     executor launched the process and, once saved, the value is
-    indistinguishable from a genuine aider handle, so this pass does not decide:
+    indistinguishable from a genuine legacy aider handle, so this pass does not
+    decide:
     ``cw.reconcile.harvest_synthesis._resolve_harvest_backend`` verifies it at harvest
     against the worktree's launch logs and the session's spawn stage (#2512).
     A None handle is left untouched. Idempotent.
@@ -298,11 +300,11 @@ def _clear_stale_local_liveness(session_raw: dict[str, Any]) -> None:
     A handle captured before the #921 psutil switch stores start_time_ns in
     the old boot-relative /proc format, which will never equal a freshly-read
     epoch-relative value for the same still-live process -- so leaving it in
-    place would cause reconcile to misclassify a live aider session as dead
+    place would cause reconcile to misclassify a live session as dead
     on the first pass after upgrade. Clearing it drops the fast process-exit
-    harvest path for that session; a fresh LocalExecutor spawn re-establishes
-    an epoch-relative handle. (There is no wall-clock fallback sweep anymore —
-    the process-kill timeouts were removed — so until a re-spawn, such a
+    harvest path for that session; only a freshly captured epoch-relative
+    handle restores it. (There is no wall-clock fallback sweep anymore —
+    the process-kill timeouts were removed — so until then, such a
     session surfaces only through the signal-only liveness sweep.)
     """
     if session_raw.get("local_liveness") is not None:
