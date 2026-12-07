@@ -60,6 +60,7 @@ from cw.codex_review import (
 )
 from cw.codex_review._const import _JSON_FLAG
 from cw.models.enums import DEFAULT_FIX_SANDBOX_MODE, SandboxMode
+from cw.opencode_runner import HOST_KILL_RULE
 from cw.stage_verification.baseline import (
     CycleBaseline,
     DirtyStart,
@@ -154,10 +155,7 @@ _FIX_SCOPE_RULES = (
     "improving it.\n"
     "- Do not revert, re-add, or rewrite work from earlier commits on this "
     "branch beyond what a finding explicitly requires.\n"
-    "- Never stop a process by name or pattern (`killall`, `pkill` other than "
-    "`pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or "
-    "`pidof`): these match processes across the whole host, so they can kill "
-    "another worktree's test run. Signal the pid of what you started instead.\n"
+    f"- {HOST_KILL_RULE}\n"
     "- Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they "
     "match every process on the host, including other worktrees' identical "
     "test runs, so the loop may never exit. Run the command in the "
