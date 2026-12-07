@@ -4,7 +4,7 @@ Glue only: the operator channel bridge
 (:func:`cw.cw_operator_events.poll_and_forward_operator_channel`) forwards
 what ``cw orchestrate watch`` pages on, so it reuses the watch's classifier
 (:data:`cw.models.enums.WATCHED_TYPES`), its latch
-(:class:`cw.attention_watch.Latch`, :data:`cw.attention_watch.CLEAR_TYPES`,
+(:class:`cw.attention_watch.Latch`, :data:`cw.attention_watch.LATCH_INPUT_TYPES`,
 :func:`cw.attention_stream.latch_from_extra` and
 :func:`cw.attention_stream.latch_at_anchor`), its next-command resolver
 (:func:`cw.attention_stream.next_command_for_event`) and its stuck-pending
@@ -52,7 +52,7 @@ from cw.attention_stream import (
     latch_from_extra,
     next_command_for_event,
 )
-from cw.attention_watch import CLEAR_TYPES, RowIndex
+from cw.attention_watch import LATCH_INPUT_TYPES, RowIndex
 from cw.cw_operator_events import _NOTIFICATION_TYPE, broadcast
 from cw.dev_queue import load_dev_queue
 from cw.events_follow import load_cursor_record
@@ -88,12 +88,13 @@ PENDING_STUCK_EVENT = "task.pending_stuck"
 def bridge_read_types(
     forward: OperatorChannelForward,
 ) -> frozenset[OrchestratorEventType]:
-    """The types the bridge reads: what it forwards plus the latch's clears.
+    """The types the bridge reads: what it forwards plus the latch's inputs.
 
-    Clear types not in ``forward.event_types`` are read only to resolve the
-    latch and are never broadcast.
+    Types not in ``forward.event_types`` (the clear types, and liveness for its
+    non-surfaced recovery) are read only to resolve the latch and are never
+    broadcast.
     """
-    return forward.event_types | CLEAR_TYPES
+    return forward.event_types | LATCH_INPUT_TYPES
 
 
 def load_latch(consumer: str) -> Latch:

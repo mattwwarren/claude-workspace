@@ -144,9 +144,10 @@ also need the `cw orchestrate watch` Monitor.
   `ticket.requeued`, `task.deleted`, `lane.resumed` for the lane, a
   client-wide `dispatch.tick` for `dispatch_loop_stale`, or a non-surfaced
   liveness bucket for the ticket's liveness pages). The bridge reads those
-  clear types even when they are not in `event_types`; such a clear is
-  never pushed. Channel-only types (PR, outbox, `task.transition`, ...) are
-  never latched. A page with no `client` (such as the gh-availability outage
+  clear types, and `session.liveness_changed` for the non-surfaced liveness
+  recovery, even when they are not in `event_types`; an event read only for
+  that is never pushed. Channel-only types (PR, outbox, `task.transition`,
+  ...) are never latched. A page with no `client` (such as the gh-availability outage
   page) is never repeat-suppressed, because the watch cannot show it either
   and no event clears its key. Nor is a page that names neither a ticket nor
   a lane (such as `host_tmp_exhausted` or `freshness_gate_blocked`), because

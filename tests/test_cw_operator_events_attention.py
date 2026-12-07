@@ -395,6 +395,30 @@ def test_non_surfaced_liveness_bucket_clears_liveness_key() -> None:
     assert [p["new_bucket"] for p in pushes] == ["stale_30m", "stale_30m"]
 
 
+def test_liveness_recovery_is_read_while_liveness_forwarding_is_disabled() -> None:
+    """A recovery recorded while the override drops liveness must still clear
+    the latch, or the next stall episode is hidden once it is re-enabled."""
+    liveness = OrchestratorEventType.SESSION_LIVENESS_CHANGED
+    stalled: dict[str, object] = {
+        "client": ACME,
+        "ticket_id": "T-1",
+        "new_bucket": "stale_30m",
+    }
+    record_event(liveness, stalled)
+    first = _collect()
+
+    record_event(liveness, {**stalled, "new_bucket": "live"})
+    record_event(OrchestratorEventType.PR_MERGED, {"client": ACME})
+    while_disabled = _collect(_only({OrchestratorEventType.PR_MERGED}))
+
+    record_event(liveness, stalled)
+    second = _collect()
+
+    assert [p["new_bucket"] for p in first] == ["stale_30m"]
+    assert [p["event"] for p in while_disabled] == ["pr.merged"]
+    assert [p["new_bucket"] for p in second] == ["stale_30m"]
+
+
 def test_channel_and_watch_admit_the_same_events() -> None:
     script = [
         _page("T-1"),

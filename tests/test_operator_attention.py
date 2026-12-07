@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 from cw.attention_stream import LATCH_VERSION, LATCH_VERSION_KEY
-from cw.attention_watch import CLEAR_TYPES, Latch
+from cw.attention_watch import LATCH_INPUT_TYPES, Latch
 from cw.events import advance_cursor, prune_events, record_event
 from cw.events_follow import save_cursor_record
 from cw.models import (
@@ -63,9 +63,10 @@ def _latched(event: OrchestratorEvent) -> Latch:
 # --- read set and latch persistence --------------------------------------------
 
 
-def test_bridge_read_types_adds_clear_types() -> None:
+def test_bridge_read_types_adds_latch_input_types() -> None:
     forward = OperatorChannelForward(event_types=frozenset({_NA}))
-    assert bridge_read_types(forward) == forward.event_types | CLEAR_TYPES
+    assert bridge_read_types(forward) == forward.event_types | LATCH_INPUT_TYPES
+    assert OrchestratorEventType.SESSION_LIVENESS_CHANGED in LATCH_INPUT_TYPES
 
 
 def test_latch_extra_carries_version() -> None:

@@ -83,6 +83,11 @@ CLEAR_TYPES: frozenset[OrchestratorEventType] = frozenset(
         OrchestratorEventType.TASK_DELETED,
     }
 )
+# Every type Latch.clear reacts to: a non-surfaced liveness bucket also clears,
+# so a reader that feeds a latch must read all of these.
+LATCH_INPUT_TYPES: frozenset[OrchestratorEventType] = CLEAR_TYPES | {
+    OrchestratorEventType.SESSION_LIVENESS_CHANGED
+}
 # Why: most producers record a page first and park the row after it, so the
 # park transition follows its own page in the inbox. It must not clear that
 # page, or every park would re-arm its own latch entry. Parked = the occupied

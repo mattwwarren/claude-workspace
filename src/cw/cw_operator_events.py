@@ -374,7 +374,7 @@ def poll_and_forward_operator_channel(
     dropped event must never be re-scanned on the next tick.
 
     Parity with ``cw orchestrate watch`` (#3976, :mod:`cw.operator_attention`):
-    the read set adds the watch's clear types, a watched type is
+    the read set adds the watch's latch inputs, a watched type is
     repeat-suppressed by the watch's latch (saved in the cursor record, and
     dropped when the saved cursor event left the inbox), a forwarded watched
     event carries the row's ``next_command``, and a stuck-pending scan (at
