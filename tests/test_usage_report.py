@@ -394,7 +394,15 @@ class TestByModel:
         assert row.priced_sessions == 0
 
     def test_unknown_model_never_priced(self) -> None:
-        (row,) = _build([_sess("a", _one(USAGE_UNKNOWN_MODEL))]).models
+        (row,) = _build(
+            [
+                _sess(
+                    "a",
+                    _one(USAGE_UNKNOWN_MODEL),
+                    cost={USAGE_UNKNOWN_MODEL: 1.0},
+                )
+            ]
+        ).models
         assert row.model == USAGE_UNKNOWN_MODEL
         assert row.cost_state is CostState.UNPRICED
         assert row.cost_usd is None

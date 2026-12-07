@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Final
 
 from cw.exceptions import CwError
 from cw.models.usage import (
+    USAGE_UNKNOWN_MODEL,
     SessionUsage,
     TokenTotals,
     UsageStage,
@@ -293,7 +294,7 @@ def _fold_models(
             acc = accs.setdefault(label, _ModelAcc(totals=[]))
             acc.sessions += 1
             acc.totals.extend(usage.by_model[raw] for raw in raws)
-            if all(raw in costs for raw in raws):
+            if all(raw != USAGE_UNKNOWN_MODEL and raw in costs for raw in raws):
                 acc.priced_sessions += 1
                 acc.cost += sum(costs[raw] for raw in raws)
     rows = [
