@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Self
@@ -995,3 +996,19 @@ class TestArchiveFileCountSince:
         assert (
             archive_file_count_since(datetime.fromisoformat("2026-06-01T00:30:00")) == 1
         )
+
+    def test_naive_since_is_not_read_as_host_local_time(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _touch_archive("2026-05-31")
+        _touch_archive("2026-06-01")
+        monkeypatch.setenv("TZ", "Pacific/Kiritimati")
+        time.tzset()
+        try:
+            # 2026-06-01T00:30 read as +14:00 would be 2026-05-31 in UTC.
+            naive = datetime.fromisoformat("2026-06-01T00:30:00")
+            count = archive_file_count_since(naive)
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+        assert count == 1

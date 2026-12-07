@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -32,6 +34,9 @@ from cw.usage_report import (
     window_anchor,
 )
 from tests._shared.session_seeding import _make_daemon_session, _make_usage
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 _START = datetime(2026, 12, 1, tzinfo=UTC)
 _END = datetime(2026, 12, 8, tzinfo=UTC)
@@ -135,6 +140,35 @@ class TestResolveWindow:
         assert window.end.utcoffset() == timedelta(0)
 
 
+class TestNaiveDatetimesReadAsUtc:
+    """A naive value is UTC, not local time (checked under a +14:00 host zone)."""
+
+    @pytest.fixture
+    def plus14_host_zone(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+        monkeypatch.setenv("TZ", "Pacific/Kiritimati")
+        time.tzset()
+        yield None
+        monkeypatch.undo()
+        time.tzset()
+
+    def test_naive_window_bounds_read_as_utc(self, plus14_host_zone: None) -> None:
+        window = resolve_window(
+            now=_END,
+            days=None,
+            since=datetime.fromisoformat("2026-12-01T00:00:00"),
+            until=datetime.fromisoformat("2026-12-05T00:00:00"),
+        )
+        assert window == UsageWindow(
+            start=datetime(2026, 12, 1, tzinfo=UTC),
+            end=datetime(2026, 12, 5, tzinfo=UTC),
+        )
+
+    def test_naive_session_anchor_read_as_utc(self, plus14_host_zone: None) -> None:
+        naive = datetime.fromisoformat("2026-12-01T00:00:00")
+        session = _sess("a", None, anchor=naive, completed_at=naive)
+        assert window_anchor(session) == datetime(2026, 12, 1, tzinfo=UTC)
+
+
 class TestWindowMembership:
     def test_start_inclusive_end_exclusive(self) -> None:
         at_start = _sess("a", _one(), anchor=_START)
@@ -194,6 +228,7 @@ class TestSessionCounts:
             counts.no_usage,
             counts.counted,
         ) == (4, 1, 1, 1, 1, 2)
+        assert dict(counts.unavailable_by_reason) == {"no_output": 1}
 
     def test_unavailable_grouped_by_reason(self) -> None:
         sessions = [
@@ -595,6 +630,11 @@ class TestFormatReport:
         assert "unknown: 1" in text
         assert "no usage recorded: 1" in text
         assert "partial: 1 sessions (tokens counted; 3 turns reported no usage)" in text
+
+    def test_no_stage_section_without_stage_data(self) -> None:
+        text = format_report(_build([_sess("a", _one())]))
+        assert "By stage" not in text
+        assert "By model" in text
 
     def test_empty_window_message(self) -> None:
         text = format_report(_build([]))

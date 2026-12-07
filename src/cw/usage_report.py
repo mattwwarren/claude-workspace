@@ -285,7 +285,7 @@ def _fold_models(
     accs: dict[str, _ModelAcc] = {}
     for session in sessions:
         usage = session.usage
-        if usage is None or not usage.by_model:
+        if usage is None:
             continue
         costs = session.cost_breakdown or {}
         groups = _session_model_groups(usage, include_identifiers=include_identifiers)
