@@ -162,8 +162,11 @@ def test_previously_forwarded_types_still_forwarded() -> None:
 
 
 def test_channel_only_types_not_latched() -> None:
-    record_event(OrchestratorEventType.PR_MERGED, {"client": ACME, "pr": 7})
-    record_event(OrchestratorEventType.PR_MERGED, {"client": ACME, "pr": 7})
+    # The ticket_id makes the event latchable: without the WATCHED_TYPES
+    # exemption, the second one would be dropped as a repeat.
+    payload: dict[str, object] = {"client": ACME, "ticket_id": "T-1", "pr": 7}
+    record_event(OrchestratorEventType.PR_MERGED, payload)
+    record_event(OrchestratorEventType.PR_MERGED, payload)
 
     pushes = _collect()
 
