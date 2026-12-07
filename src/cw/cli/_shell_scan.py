@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 _SHELLS: Final = frozenset({"bash", "sh", "zsh", "dash"})
 _EVAL: Final = "eval"
+_END_OF_OPTIONS: Final = "--"
 # Shell option letters that take a value (``-o pipefail``, ``+O extglob``).
 _SHELL_VALUE_OPTIONS: Final = ("o", "O")
 # Long shell options that take a separate value (bash, then zsh).
@@ -154,6 +155,8 @@ def _script_after_options(
     while index < len(args) and args[index].startswith(("-", "+")):
         arg = args[index]
         index += 1
+        if arg == _END_OF_OPTIONS:
+            break
         if arg.startswith("--"):
             index += int(arg in _SHELL_VALUE_LONG_OPTIONS)
             continue

@@ -104,6 +104,10 @@ _REFUSED = [
     "zsh --emulate sh -c 'pkill x'",
     # `ksh` is not a scanned shell, so only the --emulate skip finds this one.
     "zsh --emulate ksh -c 'pkill x'",
+    # `--` ends the options, so the next argument is the script.
+    "bash -c -- 'pkill x'",
+    "bash -c -- '-x; pkill x'",
+    "bash -c -- '+x; pkill x'",
     # Structure.
     "a; pkill x",
     "a || pkill x",
@@ -139,6 +143,8 @@ _REFUSED = [
 ]
 
 _ALLOWED = [
+    # After `--` the script is `-x`; the later argument is only `$0`.
+    "bash -c -- -x 'pkill x'",
     # Parent-scoped pkill.
     "pkill -P $$",
     "pkill -P $! -f server",
