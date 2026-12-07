@@ -15,7 +15,12 @@ from review_monitor_lib.escalation import (
     _reset_auto_fix_counter_if_stale,
 )
 from review_monitor_lib.shell import _run_gh
-from review_monitor_lib.state import cmd_list_repos, load_state, save_state
+from review_monitor_lib.state import (
+    cmd_list_repos,
+    load_state,
+    locked_state,
+    save_state,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -115,28 +120,28 @@ def cmd_record_nudge(pr_number: int, repo: str) -> None:
     Called by the Desktop schedule at *drain* time — never by the cron at
     enqueue time. Advances the 24h cooldown and increments ``nudge_count``.
     """
-    state = load_state(repo)
     key = f"{repo}#{pr_number}"
-    if key not in state.monitored:
-        logger.warning("cmd_record_nudge: %r not found in monitored", key)
-        return
-    pr = state.monitored[key]
-    pr.last_nudge_at = datetime.now(UTC).isoformat()
-    pr.nudge_count += 1
-    save_state(state, repo)
+    with locked_state(repo) as state:
+        if key not in state.monitored:
+            logger.warning("cmd_record_nudge: %r not found in monitored", key)
+            return
+        pr = state.monitored[key]
+        pr.last_nudge_at = datetime.now(UTC).isoformat()
+        pr.nudge_count += 1
+        save_state(state, repo)
 
 
 def cmd_mark_notified(pr_number: int, repo: str, state_value: str) -> None:
     """Record that a local ping has fired for *state_value* on this PR right now."""
-    state = load_state(repo)
     key = f"{repo}#{pr_number}"
-    if key not in state.monitored:
-        logger.warning("cmd_mark_notified: %r not found in monitored", key)
-        return
-    pr = state.monitored[key]
-    pr.last_notified_state = state_value
-    pr.last_notified_at = datetime.now(UTC).isoformat()
-    save_state(state, repo)
+    with locked_state(repo) as state:
+        if key not in state.monitored:
+            logger.warning("cmd_mark_notified: %r not found in monitored", key)
+            return
+        pr = state.monitored[key]
+        pr.last_notified_state = state_value
+        pr.last_notified_at = datetime.now(UTC).isoformat()
+        save_state(state, repo)
 
 
 def cmd_mark_escalated(pr_number: int, repo: str) -> None:
@@ -145,15 +150,15 @@ def cmd_mark_escalated(pr_number: int, repo: str) -> None:
     Called by the Desktop schedule at *drain* time. Advances the escalation
     cooldown and increments ``escalation_count``.
     """
-    state = load_state(repo)
     key = f"{repo}#{pr_number}"
-    if key not in state.monitored:
-        logger.warning("cmd_mark_escalated: %r not found in monitored", key)
-        return
-    pr = state.monitored[key]
-    pr.last_escalated_at = datetime.now(UTC).isoformat()
-    pr.escalation_count += 1
-    save_state(state, repo)
+    with locked_state(repo) as state:
+        if key not in state.monitored:
+            logger.warning("cmd_mark_escalated: %r not found in monitored", key)
+            return
+        pr = state.monitored[key]
+        pr.last_escalated_at = datetime.now(UTC).isoformat()
+        pr.escalation_count += 1
+        save_state(state, repo)
 
 
 def cmd_catchup() -> dict[str, list[str]]:
@@ -168,27 +173,28 @@ def cmd_catchup() -> dict[str, list[str]]:
     marked: list[str] = []
     now_iso = datetime.now(UTC).isoformat()
     for repo in cmd_list_repos():
-        state = load_state(repo)
-        dirty = False
-        for key, pr in state.monitored.items():
-            if pr.role != "author":
-                continue
-            if pr.last_notified_state is not None:
-                continue
-            attention = _compute_attention_state(
-                role=pr.role,
-                status=pr.status,
-                ci_ok=True,  # we don't have fresh check data; conservative assumption
-                merge_blocked=False,
-            )
-            if attention is None:
-                continue
-            pr.last_notified_state = attention
-            pr.last_notified_at = now_iso
-            marked.append(key)
-            dirty = True
-        if dirty:
-            save_state(state, repo)
+        with locked_state(repo) as state:
+            dirty = False
+            for key, pr in state.monitored.items():
+                if pr.role != "author":
+                    continue
+                if pr.last_notified_state is not None:
+                    continue
+                attention = _compute_attention_state(
+                    role=pr.role,
+                    status=pr.status,
+                    # No fresh check data: conservative assumption.
+                    ci_ok=True,
+                    merge_blocked=False,
+                )
+                if attention is None:
+                    continue
+                pr.last_notified_state = attention
+                pr.last_notified_at = now_iso
+                marked.append(key)
+                dirty = True
+            if dirty:
+                save_state(state, repo)
     return {"marked": marked}
 
 
@@ -197,15 +203,15 @@ def cmd_record_auto_fix(pr_number: int, repo: str) -> dict[str, Any]:
 
     Returns ``{attempts_today, remaining, capped}``.
     """
-    state = load_state(repo)
     key = f"{repo}#{pr_number}"
-    if key not in state.monitored:
-        return {"error": f"PR {key} not found in monitored"}
-    pr = state.monitored[key]
-    _reset_auto_fix_counter_if_stale(pr)
-    pr.auto_fix_attempts_today += 1
-    pr.last_auto_fix_at = datetime.now(UTC).isoformat()
-    save_state(state, repo)
+    with locked_state(repo) as state:
+        if key not in state.monitored:
+            return {"error": f"PR {key} not found in monitored"}
+        pr = state.monitored[key]
+        _reset_auto_fix_counter_if_stale(pr)
+        pr.auto_fix_attempts_today += 1
+        pr.last_auto_fix_at = datetime.now(UTC).isoformat()
+        save_state(state, repo)
     remaining = max(0, AUTO_FIX_DAILY_CAP - pr.auto_fix_attempts_today)
     return {
         "attempts_today": pr.auto_fix_attempts_today,
@@ -220,14 +226,14 @@ def cmd_record_channel_bump(pr_number: int, repo: str) -> dict[str, Any]:
     Called by the Desktop schedule at *drain* time. Advances the 24h bump
     cooldown and increments ``channel_bump_count``.
     """
-    state = load_state(repo)
     key = f"{repo}#{pr_number}"
-    if key not in state.monitored:
-        return {"error": f"PR {key} not found in monitored"}
-    pr = state.monitored[key]
-    pr.last_channel_bump_at = datetime.now(UTC).isoformat()
-    pr.channel_bump_count += 1
-    save_state(state, repo)
+    with locked_state(repo) as state:
+        if key not in state.monitored:
+            return {"error": f"PR {key} not found in monitored"}
+        pr = state.monitored[key]
+        pr.last_channel_bump_at = datetime.now(UTC).isoformat()
+        pr.channel_bump_count += 1
+        save_state(state, repo)
     return {
         "last_channel_bump_at": pr.last_channel_bump_at,
         "channel_bump_count": pr.channel_bump_count,

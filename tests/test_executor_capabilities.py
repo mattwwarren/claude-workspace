@@ -17,6 +17,7 @@ from types import ModuleType
 import pytest
 
 import cw.models as models_pkg
+from cw.codex_impl._argv import build_impl_argv
 from cw.executor import codex as codex_mod
 from cw.executor import core as core_mod
 from cw.executor import local as local_mod
@@ -36,6 +37,7 @@ from cw.models import StageExecutorConfig
 from cw.models.bindings import Harness
 from cw.models.capabilities import (
     BindingProbeKind,
+    ContextNarrowing,
     RepairEntry,
     ToolNarrowing,
     UsageSource,
@@ -78,6 +80,8 @@ _MATRIX: dict[str, dict[str, object]] = {
         "review_engine": True,
         "repair_entry": RepairEntry.SUPPORTED,
         "tool_narrowing": ToolNarrowing.PER_TOOL,
+        "mcp_context_narrowing": ContextNarrowing.NARROWABLE,
+        "skill_context_narrowing": ContextNarrowing.NARROWABLE,
         "usage_source": UsageSource.SIGNAL_STOP,
     },
     CODEX_BACKEND: {
@@ -92,6 +96,8 @@ _MATRIX: dict[str, dict[str, object]] = {
         "review_engine": True,
         "repair_entry": RepairEntry.SUPPORTED,
         "tool_narrowing": ToolNarrowing.PER_TOOL,
+        "mcp_context_narrowing": ContextNarrowing.INHERENT,
+        "skill_context_narrowing": ContextNarrowing.NONE,
         "usage_source": UsageSource.CODEX_JSON_EVENTS,
     },
     OPENCODE_BACKEND: {
@@ -104,6 +110,8 @@ _MATRIX: dict[str, dict[str, object]] = {
         "review_engine": False,
         "repair_entry": RepairEntry.BLOCKS_ANY_FEEDBACK,
         "tool_narrowing": ToolNarrowing.NONE,
+        "mcp_context_narrowing": ContextNarrowing.NONE,
+        "skill_context_narrowing": ContextNarrowing.NONE,
         "usage_source": UsageSource.UNAVAILABLE,
     },
     LOCAL_BACKEND: {
@@ -116,6 +124,8 @@ _MATRIX: dict[str, dict[str, object]] = {
         "review_engine": False,
         "repair_entry": RepairEntry.BLOCKS_ADOPTED,
         "tool_narrowing": ToolNarrowing.NONE,
+        "mcp_context_narrowing": ContextNarrowing.NONE,
+        "skill_context_narrowing": ContextNarrowing.NONE,
         "usage_source": UsageSource.UNAVAILABLE,
     },
 }
@@ -284,3 +294,17 @@ def test_declarations_identical_whether_binaries_present_or_absent(
     monkeypatch.setattr(shutil, "which", lambda *_args, **_kwargs: None)
     for backend in _BACKENDS:
         assert declared_capabilities(backend) == snapshot[backend]
+
+
+def test_codex_mcp_inherent_matches_argv_disablement(tmp_path: Path) -> None:
+    """RFC 0022 P2 (#4105): codex MCP is INHERENT (other servers disabled)."""
+    assert CODEX_CAPABILITIES.mcp_context_narrowing is ContextNarrowing.INHERENT
+    argv = build_impl_argv(
+        schema_path=tmp_path / "s.json",
+        output_path=tmp_path / "o.json",
+        model=None,
+        reasoning_effort=None,
+        sandbox_mode=SandboxMode.WORKSPACE_WRITE,
+        other_servers=("notion",),
+    )
+    assert "mcp_servers.notion.enabled=false" in argv

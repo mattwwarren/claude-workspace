@@ -41,6 +41,7 @@ from cw.models import (
     Stage,
     TicketTask,
 )
+from cw.queue_rows import _add_usage_tokens
 from cw.reconcile import _deps
 from cw.reconcile._shared._constants import (
     _LOGGER_NAME,
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from cw.models import Session
+    from cw.models.usage import SessionUsage
 
 _log = logging.getLogger(_LOGGER_NAME)
 
@@ -361,6 +363,7 @@ def _apply_sentinel_to_task(
     sentinel: AutoDevResult | BlockedResult,
     *,
     before_persist: Callable[[], bool | None] | None = None,
+    accumulate_usage: SessionUsage | None = None,
 ) -> SentinelRouteOutcome:
     """Update the matching dev-queue task based on the sentinel result.
 
@@ -393,6 +396,19 @@ def _apply_sentinel_to_task(
     ``save_dev_queue``; a failure therefore cannot leave the persisted queue
     ahead of the caller's session mutation. Returning ``False`` abandons the
     in-memory queue mutation without persisting it.
+
+    ``accumulate_usage`` (#4101, RFC 0022 M1) is the caller's prepared
+    in-memory usage record. It is added to the matched row's ``total_tokens``
+    once, under the ``dev_queue_lock`` this function already holds and in the
+    same ``save_dev_queue``, for every outcome that mutates the row from the
+    sentinel arm: a forward advance, a BlockedResult requeue to PENDING, a
+    BlockedResult landing FAILED, and the #918 rescue of a parked row. It is
+    NOT added on a stage-mismatch refusal or on the late-BlockedResult no-op
+    against a parked row, nor when ``before_persist`` abandons the write.
+    Only the Stop hook's headless call passes it (the row leaves RUNNING and
+    clears ``session_id`` here, so the ``SESSION_COMPLETED`` consumer can no
+    longer match it); ``None``, the default for every reconcile caller, leaves
+    behaviour unchanged.
     """
     cw_session_id = session.id
     with dev_queue_lock():
@@ -535,6 +551,7 @@ def _apply_sentinel_to_task(
                 ),
             )
         if mutated:
+            _add_usage_tokens(target, accumulate_usage)
             save_dev_queue(store)
         return SentinelRouteOutcome(
             rescued=rescued,

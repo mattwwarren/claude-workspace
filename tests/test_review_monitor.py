@@ -621,19 +621,17 @@ def test_load_state_default_degrades_to_empty_on_unreadable_state_file(
     assert any(_UNREADABLE_MESSAGE in r.message for r in caplog.records)
 
 
-def test_load_state_strict_still_starts_fresh_on_corrupt_json(
+def test_load_state_strict_raises_on_corrupt_json_and_leaves_the_file(
     review_monitor_state_dir: Path,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # Corrupt-but-readable content is a separate concern: strict does not touch it.
-    review_monitor_state_dir.mkdir(parents=True)
-    helpers.get("state_path_for_repo")(helpers.REPO).write_text("{not json")
+    # Corrupt-but-readable content must not read as an empty state: a strict
+    # caller goes on to write, and the write would replace the corrupt file (#3983).
+    path, payload = helpers.write_corrupt_state("truncated")
 
-    with caplog.at_level("WARNING"):
-        state = helpers.get("load_state")(helpers.REPO, strict=True)
+    with pytest.raises(helpers.get("StateCorruptError")):
+        helpers.get("load_state")(helpers.REPO, strict=True)
 
-    assert state.monitored == {}
-    assert any("Corrupt monitor state file" in r.message for r in caplog.records)
+    assert path.read_bytes() == payload
 
 
 def test_register_cli_malformed_thread_details_exits_nonzero(
@@ -655,3 +653,214 @@ def test_register_cli_malformed_thread_details_exits_nonzero(
     assert helpers.KEY in err
     assert "Traceback" not in err
     assert not helpers.get("state_path_for_repo")(helpers.REPO).exists()
+
+
+# ---------------------------------------------------------------------------
+# a corrupt state file is never overwritten (#3983)
+# ---------------------------------------------------------------------------
+
+_PR_ARGV = ["42", "--repo", helpers.REPO]
+_STATE_WRITING_ARGV = [
+    pytest.param(helpers.register_argv(), id="register"),
+    pytest.param(["drop", *_PR_ARGV], id="drop"),
+    pytest.param(["complete", *_PR_ARGV], id="complete"),
+    pytest.param(["ack-delta", *_PR_ARGV, "--sha", "abc"], id="ack-delta"),
+    pytest.param(["set-status", *_PR_ARGV, "--status", "watching"], id="set-status"),
+    pytest.param(["confirm-thread", *_PR_ARGV, "--thread", "t1"], id="confirm-thread"),
+    pytest.param(
+        ["update-slack-cursor", *_PR_ARGV, "--last-seen-ts", "1.0"],
+        id="update-slack-cursor",
+    ),
+    pytest.param(["record-nudge", *_PR_ARGV], id="record-nudge"),
+    pytest.param(["mark-notified", *_PR_ARGV, "--state", "x"], id="mark-notified"),
+    pytest.param(["mark-escalated", *_PR_ARGV], id="mark-escalated"),
+    pytest.param(["record-auto-fix", *_PR_ARGV], id="record-auto-fix"),
+    pytest.param(["record-channel-bump", *_PR_ARGV], id="record-channel-bump"),
+    pytest.param(
+        [
+            "mark-comment-review",
+            *_PR_ARGV,
+            "--review-id",
+            "R1",
+            "--classification",
+            "neutral",
+        ],
+        id="mark-comment-review",
+    ),
+    pytest.param(["check", *_PR_ARGV], id="check"),
+    pytest.param(["catchup"], id="catchup"),
+    pytest.param(
+        ["discover", "--repo", helpers.REPO, "--repo-path", "/r"], id="discover"
+    ),
+    pytest.param(
+        ["recover-reviews", "--repo", helpers.REPO, "--repo-path", "/r"],
+        id="recover-reviews",
+    ),
+]
+
+
+@pytest.mark.parametrize("argv", _STATE_WRITING_ARGV)
+def test_state_writing_cli_refuses_a_corrupt_state_file(
+    argv: list[str],
+    review_monitor_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    helpers.FakeCommands().install(monkeypatch)
+    path, payload = helpers.write_corrupt_state()
+
+    code, out, err = helpers.run_cli(monkeypatch, capsys, *argv)
+
+    assert code == 1
+    assert out == ""
+    assert "Error:" in err
+    assert str(path) in err
+    assert "Traceback" not in err
+    assert path.read_bytes() == payload
+
+
+def test_consume_pending_keeps_the_pending_file_on_a_corrupt_state_file(
+    review_monitor_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path, payload = helpers.write_corrupt_state()
+    inbox = helpers.get("PENDING_INBOX_DIR")
+    inbox.mkdir(parents=True)
+    pending = inbox / "drop.json"
+    pending_text = json.dumps(
+        {
+            "pr": "42",
+            "repo": helpers.REPO,
+            "slack_channel": "C1",
+            "slack_ts": "1.0",
+            "sha": "abc",
+        }
+    )
+    pending.write_text(pending_text)
+
+    code, out, err = helpers.run_cli(monkeypatch, capsys, "consume-pending")
+
+    assert code != 0
+    assert out == ""
+    assert str(path) in err
+    assert pending.read_text() == pending_text
+    assert path.read_bytes() == payload
+
+
+def _corrupt_warning_lines(err: str) -> list[str]:
+    return [
+        line
+        for line in err.splitlines()
+        if line.startswith("Warning: Corrupt monitor state file")
+    ]
+
+
+def test_status_json_stays_strict_on_a_corrupt_state_file(
+    review_monitor_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path, payload = helpers.write_corrupt_state()
+
+    code, out, err = helpers.run_cli(
+        monkeypatch, capsys, "status", "--repo", helpers.REPO, "--json"
+    )
+
+    assert code == 1
+    assert out == ""
+    assert "Error:" in err
+    assert str(path) in err
+    assert path.read_bytes() == payload
+
+
+def test_status_table_warns_once_and_shows_empty_state_on_a_corrupt_file(
+    review_monitor_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path, payload = helpers.write_corrupt_state()
+
+    code, out, err = helpers.run_cli(
+        monkeypatch, capsys, "status", "--repo", helpers.REPO
+    )
+
+    assert code == 0
+    assert "No PRs currently monitored." in out
+    warnings = _corrupt_warning_lines(err)
+    assert len(warnings) == 1
+    assert str(path) in warnings[0]
+    assert path.read_bytes() == payload
+
+
+def test_nudge_ok_fails_closed_with_one_warning_on_a_corrupt_file(
+    review_monitor_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path, payload = helpers.write_corrupt_state()
+
+    code, out, err = helpers.run_cli(
+        monkeypatch, capsys, "nudge-ok", "42", "--repo", helpers.REPO
+    )
+
+    assert code == 0
+    assert json.loads(out)["allowed"] is False
+    warnings = _corrupt_warning_lines(err)
+    assert len(warnings) == 1
+    assert str(path) in warnings[0]
+    assert path.read_bytes() == payload
+
+
+@pytest.mark.parametrize(
+    "argv", [["status", "--all"], ["pending-channel-bumps"]], ids=lambda a: a[0]
+)
+def test_all_repo_readers_warn_once_per_corrupt_repo(
+    argv: list[str],
+    review_monitor_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    first, first_bytes = helpers.write_corrupt_state(repo=helpers.REPO)
+    second, second_bytes = helpers.write_corrupt_state("wrong_shape", "acme/gadgets")
+
+    code, _, err = helpers.run_cli(monkeypatch, capsys, *argv)
+
+    assert code == 0
+    warnings = _corrupt_warning_lines(err)
+    assert len(warnings) == 2
+    assert sum(str(first) in line for line in warnings) == 1
+    assert sum(str(second) in line for line in warnings) == 1
+    assert first.read_bytes() == first_bytes
+    assert second.read_bytes() == second_bytes
+
+
+def test_main_reports_an_oserror_from_an_unwrapped_command_without_a_traceback(
+    review_monitor_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    helpers.seed_prs(helpers.make_pr())
+    disk_full = "disk full"
+
+    def _raise_oserror(*_a: object, **_k: object) -> None:
+        raise OSError(disk_full)
+
+    helpers.patch(monkeypatch, "save_state", _raise_oserror)
+
+    code, out, err = helpers.run_cli(
+        monkeypatch,
+        capsys,
+        "set-status",
+        "42",
+        "--repo",
+        helpers.REPO,
+        "--status",
+        "approved",
+    )
+
+    assert code == 1
+    assert out == ""
+    assert err.startswith("Error: set-status failed:")
+    assert disk_full in err
+    assert "Traceback" not in err

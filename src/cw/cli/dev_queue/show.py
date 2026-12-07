@@ -79,9 +79,10 @@ def dev_queue_show(ticket_id: str, client: str | None, output_json: bool) -> Non
     Prints one `key: value` per line in a fixed key order, every key always
     present (`-` when absent), nothing truncated: status, stage, disposition,
     blocker reason and full details, lane, priority, attempts against the
-    resolved attempt ceiling, the bound session and its daemon liveness, the
-    last result, the stored PR state, why a PENDING row is not dispatching
-    (with where that answer came from and how old it is), the approvals
+    resolved attempt ceiling, the bound session and its daemon liveness, the fix
+    agent a held row is waiting on, the last result, the stored PR state, why a
+    PENDING row is not dispatching (with where that answer came from and how old
+    it is), the approvals
     recorded on the row, and `next:` -- the commands that are legal for the
     row as it stands.
 

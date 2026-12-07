@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,8 +19,36 @@ EngineReviewMode = Literal["full", "delta"]
 FindingDisposition = Literal["fixed", "deferred", "settled", "open"]
 
 
+class BasisFullReason(StrEnum):
+    """Why a round's basis is a full review (RFC 0022 R6).
+
+    The closed vocabulary the built-in roster's ``cw review converge basis``
+    emits. ``EngineRoundBasis.full_reason`` stays ``str | None``, so ledgers
+    carrying other strings still load.
+    """
+
+    FIRST_ROUND = "first_round"
+    LEDGER_RESET = "ledger_reset"
+    MISSING_LEDGER = "missing_ledger"
+    LEDGER_UNREADABLE = "ledger_unreadable"
+    PRIOR_ROUND_INCOMPLETE = "prior_round_incomplete"
+    PRIOR_HEAD_NOT_ANCESTOR = "prior_head_not_ancestor"
+    PRIOR_HEAD_UNVERIFIABLE = "prior_head_unverifiable"
+    SAME_HEAD = "same_head"
+    BASE_CHANGED = "base_changed"
+    BACKEND_CHANGED = "backend_changed"
+    ENGINE_CHANGED = "engine_changed"
+    NOT_A_LOOP_ROUND = "not_a_loop_round"
+
+
 class EngineRoundBasis(BaseModel):
-    """The inputs and reason for a full or delta engine review."""
+    """The inputs and reason for a full or delta review.
+
+    ``diff_base`` (#4112) is the review diff base the basis was derived against.
+    The engine never sets it (its diff base lives on ``EngineRoundRecord``), so
+    engine dumps stay byte-identical; a built-in round echoes it so the next
+    round can detect a base change.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -27,6 +56,7 @@ class EngineRoundBasis(BaseModel):
     full_reason: str | None = None
     prior_head: str | None = Field(default=None, pattern=ENGINE_HEAD_SHA_RE)
     prior_round: int | None = Field(default=None, ge=1)
+    diff_base: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class EngineRoundRecord(BaseModel):
