@@ -1825,7 +1825,9 @@ class TestHostKillRule:
         assert f"{PROCESS_WAIT_RULE} {HOST_KILL_RULE} " in preamble
 
     def test_rule_reaches_the_clean_review_prompt(self) -> None:
-        prompt = build_stage_prompt("review", "T-1", Path("/wt"), session_id="abc123")
+        prompt = build_stage_prompt(
+            "review", "T-1", Path("/wt"), session_id="abc123", clean_review=True
+        )
         assert HOST_KILL_RULE in prompt
 
 
