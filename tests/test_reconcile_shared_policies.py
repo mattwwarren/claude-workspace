@@ -46,6 +46,7 @@ from cw.models import (
     Stage,
     TicketTask,
 )
+from cw.models.usage import SessionUsage, UsageState
 from cw.reconcile import (
     _STOPPED_WITHOUT_SENTINEL_REASON,
     _VALIDATION_FAILED_MAX_ATTEMPTS,
@@ -78,7 +79,11 @@ from tests._reconcile_helpers import (
     _write_transcript_records,
     call_and_drain,
 )
-from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
+from tests._shared.session_seeding import (
+    _make_daemon_session,
+    _make_ticket_task,
+    _usage,
+)
 
 
 class TestEmitReapProposed:
@@ -3965,3 +3970,244 @@ class TestFixDispatchRowForSession:
             ticket_id="T-2", client="client-a", fix_dispatch_session_id=session.id
         )
         assert fix_dispatch_row_for_session(session, [other, match]) is match
+
+
+class TestApplySentinelToTaskAccumulateUsage:
+    """#4101 (RFC 0022 M1, R15): ``accumulate_usage`` adds the prepared tokens
+    to the matched row once, under the queue lock, in the same save.
+
+    The accumulated usage is ``_usage(100, 10)``, so ``N = 110``. Each case
+    reloads the queue, so it proves the add was persisted by the one
+    ``save_dev_queue``.
+    """
+
+    _N = 110
+
+    @staticmethod
+    def _seed_running(
+        session_id: str,
+        *,
+        stage: Stage = Stage.IMPL,
+        attempts: int = 0,
+        status: QueueItemStatus = QueueItemStatus.RUNNING,
+        total_tokens: int | None = None,
+    ) -> None:
+        write_clients_yaml(staged_client("staged-client", sentinel_mismatch_veto=True))
+        task = _make_ticket_task(
+            ticket_id="GH-4101",
+            client="staged-client",
+            status=status,
+            session_id=session_id,
+            stage=stage,
+            attempts=attempts,
+            total_tokens=total_tokens,
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+
+    @staticmethod
+    def _row() -> TicketTask:
+        return next(t for t in load_dev_queue().tasks if t.ticket_id == "GH-4101")
+
+    @staticmethod
+    def _stage_complete() -> AutoDevResult:
+        payload = _stage_complete_payload()
+        payload["ticket_id"] = "GH-4101"
+        return AutoDevResult.model_validate(payload)
+
+    @staticmethod
+    def _schema_blocked() -> BlockedResult:
+        return BlockedResult(
+            blocker=Blocker(
+                stage="unknown",
+                reason=BLOCKER_REASON_SCHEMA_VERSION_UNSUPPORTED,
+                details="test: unsupported schema_version",
+            )
+        )
+
+    def test_forward_advance_counts_the_tokens(self, tmp_config_dir: Path) -> None:
+        self._seed_running("sess-4101")
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+
+        _apply_sentinel_to_task(
+            "GH-4101", session, self._stage_complete(), accumulate_usage=_usage(100, 10)
+        )
+
+        row = self._row()
+        assert row.status == QueueItemStatus.PENDING
+        assert row.stage == Stage.REVIEW
+        assert row.session_id is None
+        assert row.total_tokens == self._N
+
+    def test_existing_total_is_added_to_not_replaced(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed_running("sess-4101", total_tokens=1000)
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+
+        _apply_sentinel_to_task(
+            "GH-4101", session, self._stage_complete(), accumulate_usage=_usage(100, 10)
+        )
+
+        assert self._row().total_tokens == 1000 + self._N
+
+    def test_blocked_result_requeue_to_pending_counts_the_tokens(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed_running("sess-4101", attempts=1)
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+
+        outcome = _apply_sentinel_to_task(
+            "GH-4101", session, self._schema_blocked(), accumulate_usage=_usage(100, 10)
+        )
+
+        assert outcome.routed is True
+        row = self._row()
+        assert row.status == QueueItemStatus.PENDING
+        assert row.session_id is None
+        assert row.total_tokens == self._N
+
+    def test_blocked_result_landing_failed_counts_the_tokens(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed_running("sess-4101", attempts=_VALIDATION_FAILED_MAX_ATTEMPTS)
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+
+        outcome = _apply_sentinel_to_task(
+            "GH-4101", session, self._schema_blocked(), accumulate_usage=_usage(100, 10)
+        )
+
+        assert outcome.landed_terminal is True
+        assert outcome.routed is False
+        row = self._row()
+        assert row.status == QueueItemStatus.FAILED
+        assert row.total_tokens == self._N
+
+    def test_rescue_of_a_parked_row_counts_the_tokens(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed_running("sess-4101", status=QueueItemStatus.BLOCKED_ON_USER)
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+
+        outcome = _apply_sentinel_to_task(
+            "GH-4101", session, self._stage_complete(), accumulate_usage=_usage(100, 10)
+        )
+
+        assert outcome.rescued is True
+        assert self._row().total_tokens == self._N
+
+    def test_stage_mismatch_refusal_counts_nothing(self, tmp_config_dir: Path) -> None:
+        self._seed_running("sess-4101", stage=Stage.REVIEW)
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+
+        outcome = _apply_sentinel_to_task(
+            "GH-4101", session, self._stage_complete(), accumulate_usage=_usage(100, 10)
+        )
+
+        assert outcome.stage_refused is True
+        row = self._row()
+        assert row.status == QueueItemStatus.RUNNING
+        assert row.total_tokens is None
+
+    def test_late_blocked_result_against_a_parked_row_counts_nothing(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed_running("sess-4101", status=QueueItemStatus.BLOCKED_ON_USER)
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+
+        outcome = _apply_sentinel_to_task(
+            "GH-4101", session, self._schema_blocked(), accumulate_usage=_usage(100, 10)
+        )
+
+        assert outcome.rescued is False
+        row = self._row()
+        assert row.status == QueueItemStatus.BLOCKED_ON_USER
+        assert row.total_tokens is None
+
+    def test_default_none_leaves_the_total_untouched(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed_running("sess-4101")
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+
+        _apply_sentinel_to_task("GH-4101", session, self._stage_complete())
+
+        assert self._row().status == QueueItemStatus.PENDING
+        assert self._row().total_tokens is None
+
+    def test_before_persist_false_persists_and_counts_nothing(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed_running("sess-4101")
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+
+        _apply_sentinel_to_task(
+            "GH-4101",
+            session,
+            self._stage_complete(),
+            before_persist=lambda: False,
+            accumulate_usage=_usage(100, 10),
+        )
+
+        row = self._row()
+        assert row.status == QueueItemStatus.RUNNING
+        assert row.total_tokens is None
+
+    def test_lookup_miss_counts_nothing(self, tmp_config_dir: Path) -> None:
+        self._seed_running("sess-other")
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+
+        _apply_sentinel_to_task(
+            "GH-4101", session, self._stage_complete(), accumulate_usage=_usage(100, 10)
+        )
+
+        assert self._row().total_tokens is None
+
+    def test_unavailable_usage_adds_nothing_and_keeps_the_total(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed_running("sess-4101", total_tokens=7)
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+
+        _apply_sentinel_to_task(
+            "GH-4101",
+            session,
+            self._stage_complete(),
+            accumulate_usage=SessionUsage(state=UsageState.UNAVAILABLE),
+        )
+
+        assert self._row().status == QueueItemStatus.PENDING
+        assert self._row().total_tokens == 7
+
+    def test_a_second_routing_against_the_advanced_row_cannot_count_again(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed_running("sess-4101")
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+        sentinel = self._stage_complete()
+        _apply_sentinel_to_task(
+            "GH-4101", session, sentinel, accumulate_usage=_usage(100, 10)
+        )
+
+        _apply_sentinel_to_task(
+            "GH-4101", session, sentinel, accumulate_usage=_usage(100, 10)
+        )
+
+        assert self._row().total_tokens == self._N
+
+    def test_no_load_state_runs_under_the_queue_lock(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._seed_running("sess-4101")
+        session = _make_daemon_session(id="sess-4101", worktree_path=None)
+
+        def _boom(*_args: object, **_kwargs: object) -> object:
+            msg = "load_state must not run under the queue lock"
+            raise AssertionError(msg)
+
+        monkeypatch.setattr("cw.dispatch.routing.cost.load_state", _boom)
+
+        _apply_sentinel_to_task(
+            "GH-4101", session, self._stage_complete(), accumulate_usage=_usage(100, 10)
+        )
+
+        assert self._row().total_tokens == self._N

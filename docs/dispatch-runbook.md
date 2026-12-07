@@ -3419,11 +3419,16 @@ PENDING, has not run, and is not flagged `adopted_repin_due`. A descendant
 head is absorbed by `settle_adopted_pins` after a session exit. A COMPLETED
 row with armed auto-merge is not re-checked; the only backstops are
 finalize's `pr-sha-matches` and `arm-automerge --match-head-commit`, both at
-arm time only. Base drift has the same residual: a PR retargeted after intake
-keeps its head SHA, so the pinned-head park never fires, and nothing re-reads
-`baseRefName` at arm-automerge or finalize time (`--match-head-commit` pins
-the head only). Accepted in RFC 0020 B2 with no mechanism added; an arm-time
-base check is left to S3/D1.
+arm time only. Base drift is checked where a PR is reused (#3985): a PR
+retargeted after intake keeps its head SHA, so the pinned-head park never
+fires, but the codex bind and the Claude Detector Guard now compare the PR's
+`baseRefName` with the row's base before anything is armed or merged. A
+mismatch parks `external_state_block` (`retry_eligible: false`) and an
+unreadable base parks `operator_unavailable`. Claude arms pass
+`--expect-base`, so `arm-automerge` refuses `pr_base_mismatch:` or
+`pr_base_unreadable:` before any `gh pr merge` call. cw never retargets a PR.
+A retarget after the arm is still unchecked: `--match-head-commit` pins the
+head only, and `verify_pr_state` reads the base back but does not compare it.
 
 **Landing PR (RFC 0020 D-4, D-8, D-10).** An epic lands as one PR from the
 epic branch to the default branch, adopted under the epic's parent ticket with
@@ -4044,9 +4049,11 @@ for the CHANGELOG recipe.
   `arm_script_missing`, `disarm_failed`, `rearm_failed`, `post_push_failed`
   — as for the CHANGELOG recipe above.
 
-### Usage accounting for non-claude stage turns (#3063)
+### Usage accounting for non-claude stage turns (#3063, #4101)
 
-RFC 0018 C4. Every codex stage turn records its token usage into the session:
+RFC 0018 C4. Every codex stage turn records its token usage into the session.
+RFC 0022 M1 (#4101) adds claude-native sessions completed by the Stop hook; see
+the last bullets below.
 
 - `Session.usage` holds per-stage and per-model token totals and a state
   (`recorded`, `partial` or `unavailable`). `cw session show <id>` prints one
@@ -4068,9 +4075,31 @@ RFC 0018 C4. Every codex stage turn records its token usage into the session:
 - opencode and local (aider) sessions record the `unavailable` state with reason
   `backend_output_unpinned` at harvest completion (`no pinned output shape for
   this backend; see #3552`); the friction token is added only to a result the
-  harvest itself synthesizes, never to a worker-emitted one. Other `COMPLETED`
-  writers (`cw spawn close`, the stop hook, stalled and idle reconcile) leave a
-  session at `usage: none`.
+  harvest itself synthesizes, never to a worker-emitted one.
+- A claude-native session completed by the Stop hook records usage read from its
+  transcript, before the lock is taken and in the same write that marks it
+  `completed`: the same token record, plus `start_context_tokens` (the first
+  model turn's prompt size) and a separate `subagents` figure by model with a
+  `subagent_transcripts` count. Streamed duplicates are deduped on `message.id`.
+  No transcript is `unavailable (reason=transcript_missing)`, one that cannot be
+  read is `transcript_unreadable`, one with no usable usage is `no_usage_block`,
+  and some turns without usage make the record `partial`. Never zero. Dollar
+  cost is not recorded (`cost_usd` stays unset). A resumed session is recomputed
+  from the whole transcript, and an unavailable recompute never replaces a
+  record that was recorded or partial; the warning is still logged.
+- For claude-native, `input_tokens` includes cache reads and cache writes, so
+  `total_tokens` is dominated by cache reads and is not a billing proxy.
+  `TicketTask.total_tokens` includes these sessions (subagents excluded): the
+  hook adds a headless session's tokens once, when it routes the row, and the
+  `session.completed` consumer adds a non-headless one. A resumed session can
+  add its cumulative total twice. A headless Stop that still has background
+  tasks routes the row without tokens, so those tokens never reach the row,
+  though `Session.usage` is recorded on the completing Stop. `cost_usd` and
+  `total_cost_usd` are still not accumulated on the hook-routed path.
+- Other `COMPLETED` writers (`cw spawn close`, the reconcile salvage, idle,
+  phantom and stalled sweeps, `emitted_result`, `shipped_release`, the doctor
+  completers) leave a session at `usage: none`, which means unknown, not zero.
+  So does a Stop whose pre-lock read failed.
 - The codex fix and tracker-IO turns now run with `--json` so their usage is
   readable; the fix turn still runs without `--ephemeral`.
 
@@ -4479,7 +4508,14 @@ merges on its own cw releases the row. On the create path (#3380), finalize's Cr
 parks the same way when a `/prep-pr` Step 7 quality gate or a Step 8 ship-it
 pre-PR gate cut off at the ceiling is what stopped the run before a PR existed
 (#4049), however `/prep-pr` reported it, no gate ran to completion and failed,
-and the worktree is clean. That
+and the worktree is clean. Finalize
+Step 4c.1b (#4064) emits the create-path park when its pre-spawn run is cut off.
+A requeue re-runs from the main session the `detect-gates` gates that CI does
+not carry, so a stampable gate of that set that was cut only by the 180s
+subagent limit needs no hand run. That does not cover a cut project ship-it gate
+(Step 4c.1b does not run it), or a CI-deferred gate the child ran itself because
+`ci-hold set` failed there (Step 4c.1b skips deferred gates on every requeue).
+That
 sentinel carries `pr: null`, no `pr_info` and `blocker.stage:
 "stage4b_pr_create"`, so the row has no PR and no `pr_url`: no Variant A
 auto-release applies, and only the requeue below releases it. Release it (Who:
@@ -5021,8 +5057,11 @@ cw does every mechanical or ordering-critical step in Python:
 - **Guards, in order.** The MUST_FIX override check, the tier resolution
   (`scope_tier_unresolvable` when it cannot be resolved), the checked-out
   branch against the feature branch (`external_state_block`), then the
-  Detector Guard: an OPEN PR takes the reuse path, a CLOSED PR blocks
-  `pr_already_terminal` (`retry_eligible: false`), no PR takes the create path.
+  Detector Guard: an OPEN PR takes the reuse path after a base check (its
+  `baseRefName` must equal the row's base, else `external_state_block`, #3985),
+  a MERGED PR on another base also parks rather than shipping, a CLOSED PR
+  blocks `pr_already_terminal` (`retry_eligible: false`), no PR takes the
+  create path.
 - **Approval fence.** Steps 4.0 and 4.0b park `review_pending_approval` (a
   Large tier, or an unconverged clean-mode review) and are re-run immediately
   before the arm.

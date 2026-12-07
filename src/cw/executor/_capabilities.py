@@ -26,7 +26,8 @@ from cw.models.enums import SandboxMode, Stage
 # subagents and hooks (the `.claude/commands/auto-dev-*.md` files). Its
 # repair entry is `supported`: the commands define "Repair entry: no plan".
 # Tool narrowing is the deny-list built by `build_disallowed_tools_arg`. Usage
-# is a cost figure from `signal_stop` only.
+# is read from the session transcript by `signal_stop` (token totals and a
+# start-context figure, no dollar cost).
 CLAUDE_NATIVE_CAPABILITIES = HarnessCapabilities(
     harness=Harness.CLAUDE_NATIVE,
     stages=frozenset({Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE}),

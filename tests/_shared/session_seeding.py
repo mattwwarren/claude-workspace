@@ -29,6 +29,7 @@ from cw.models import (
     SessionStatus,
     TicketTask,
 )
+from cw.models.usage import SessionUsage, TokenTotals, UsageState
 from cw.orchestrate import TickSummary
 
 if TYPE_CHECKING:
@@ -317,6 +318,18 @@ def _make_ticket_task(**overrides: object) -> TicketTask:
     }
     kwargs.update(overrides)
     return TicketTask.model_validate(kwargs)
+
+
+def _usage(input_tokens: int, output_tokens: int) -> SessionUsage:
+    """RECORDED ``SessionUsage`` with one model ``"m"`` and ``turns=1``."""
+    return SessionUsage(
+        state=UsageState.RECORDED,
+        by_model={
+            "m": TokenTotals(
+                input_tokens=input_tokens, output_tokens=output_tokens, turns=1
+            )
+        },
+    )
 
 
 def _route_blocked(task: TicketTask, last: dict[str, object]) -> TicketTask:
