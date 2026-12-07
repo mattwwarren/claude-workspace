@@ -259,3 +259,13 @@ def test_the_section_helper_still_finds_the_discipline_section() -> None:
         _cmd("auto-dev.md"), "## Worker Execution Discipline", "## Comment provenance"
     )
     assert f"6. **{_RULE_NAME}.**" in section
+
+
+def test_finalize_probes_gate_run_before_the_first_slotted_gate() -> None:
+    """A stale install without `gate-run` runs unslotted with a note, never parks."""
+    text = (_COMMANDS / "auto-dev-finalize.md").read_text(encoding="utf-8")
+    probe = '"$PREP_PR_STATE" gate-run --help >/dev/null 2>&1'
+    assert text.count(probe) == 1
+    assert "gate_slot_unavailable: prep_pr_state.py has no gate-run" in text
+    line = next(ln for ln in text.splitlines() if probe in ln)
+    assert "never park" in line
