@@ -29,8 +29,7 @@ if TYPE_CHECKING:
 
 _SHELLS: Final = frozenset({"bash", "sh", "zsh", "dash"})
 _EVAL: Final = "eval"
-# A shell option cluster ending in one of these (``-o``, ``+O``, ``-euo``) takes
-# the next argument as its value.
+# Shell option letters that take a value (``-o pipefail``, ``+O extglob``).
 _SHELL_VALUE_OPTIONS: Final = ("o", "O")
 # ``bash -c "bash -c '...'"`` is followed this many levels, then given up on.
 MAX_NESTING: Final = 2
@@ -134,12 +133,20 @@ def without_redirects(tokens: list[str]) -> list[str]:
     return kept
 
 
-def dash_c_script(args: list[str]) -> str | None:
-    """The script a shell's ``-c`` (alone or in a cluster like ``-lc``) runs.
+def _value_per_letter(cluster: str) -> int:
+    """bash: each ``o``/``O`` in a cluster takes one following argument."""
+    return sum(cluster.count(letter) for letter in _SHELL_VALUE_OPTIONS)
 
-    The script is the first operand after the options, so an option's value
-    (``-o pipefail``) is skipped rather than read as the end of the options.
-    """
+
+def _value_after_cluster(cluster: str) -> int:
+    """zsh: letters after ``o`` are the option name, so only a final one waits."""
+    return int(cluster.endswith(_SHELL_VALUE_OPTIONS))
+
+
+def _script_after_options(
+    args: list[str], values_taken: Callable[[str], int]
+) -> str | None:
+    """The ``-c`` script in *args*, skipping *values_taken* arguments per cluster."""
     runs_script = False
     index = 0
     while index < len(args) and args[index].startswith(("-", "+")):
@@ -148,9 +155,23 @@ def dash_c_script(args: list[str]) -> str | None:
         if arg.startswith("--"):
             continue
         runs_script = runs_script or (arg.startswith("-") and "c" in arg[1:])
-        if arg.endswith(_SHELL_VALUE_OPTIONS):
-            index += 1
+        index += values_taken(arg)
     return args[index] if runs_script and index < len(args) else None
+
+
+def dash_c_scripts(args: list[str]) -> list[str]:
+    """The scripts a shell's ``-c`` (alone or in a cluster like ``-lc``) may run.
+
+    The script is the first operand after the options, so an option's value
+    (``-o pipefail``) is skipped rather than read as the end of the options.
+    Shells disagree on how many values a cluster such as ``-oc`` takes, so both
+    readings are returned: a guard must not allow what either one would run.
+    """
+    found = (
+        _script_after_options(args, values_taken)
+        for values_taken in (_value_per_letter, _value_after_cluster)
+    )
+    return list(dict.fromkeys(script for script in found if script is not None))
 
 
 def nested_scripts(segment: list[str]) -> list[str]:
@@ -161,9 +182,7 @@ def nested_scripts(segment: list[str]) -> list[str]:
         if name == _EVAL:
             scripts.append(" ".join(segment[index + 1 :]))
         elif name in _SHELLS:
-            script = dash_c_script(segment[index + 1 :])
-            if script is not None:
-                scripts.append(script)
+            scripts.extend(dash_c_scripts(segment[index + 1 :]))
     return scripts
 
 

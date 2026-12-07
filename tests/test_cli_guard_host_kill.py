@@ -90,6 +90,12 @@ _REFUSED = [
     "time -p pkill x",
     "sudo timeout 5 pkill x",
     "sudo -- pkill x",
+    # Shell option clusters taking a value, and attached option names.
+    "bash -oc pipefail 'pkill x'",
+    "bash -eoc pipefail 'pkill x'",
+    "bash -eox pipefail -c 'pkill x'",
+    "zsh -oerrexit -c 'pkill x'",
+    "zsh -coerrexit 'pkill x' arg0",
     # Structure.
     "a; pkill x",
     "a || pkill x",

@@ -16,7 +16,7 @@ from cw.cli._shell_scan import (
     MAX_NESTING,
     basename,
     command_matches,
-    dash_c_script,
+    dash_c_scripts,
     line_segments,
     nested_scripts,
 )
@@ -149,7 +149,7 @@ class TestDashCScript:
         ],
     )
     def test_finds_the_script(self, args: list[str], expected: str) -> None:
-        assert dash_c_script(args) == expected
+        assert dash_c_scripts(args) == [expected]
 
     @pytest.mark.parametrize(
         "args",
@@ -163,10 +163,40 @@ class TestDashCScript:
             ["-o", "pipefail", "script.sh"],
             ["-c", "-o", "pipefail"],
             ["-o"],
+            # bash takes ``-c`` as the option name and runs nothing.
+            ["-o", "-c", "echo hi"],
         ],
     )
     def test_no_script(self, args: list[str]) -> None:
-        assert dash_c_script(args) is None
+        assert dash_c_scripts(args) == []
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["-oc", "pipefail", "pkill x"],
+            ["-eoc", "pipefail", "pkill x"],
+            ["-eox", "pipefail", "-c", "pkill x"],
+            ["-Oc", "extglob", "pkill x"],
+            ["-oo", "pipefail", "errexit", "-c", "pkill x"],
+        ],
+    )
+    def test_each_value_letter_in_a_cluster_takes_a_value(
+        self, args: list[str]
+    ) -> None:
+        assert "pkill x" in dash_c_scripts(args)
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["-oerrexit", "-c", "pkill x"],
+            ["-coerrexit", "pkill x"],
+            ["-coerrexit", "pkill x", "arg0"],
+            ["-c", "-onomatch", "pkill x"],
+        ],
+    )
+    def test_attached_option_name_takes_no_value(self, args: list[str]) -> None:
+        """zsh reads the rest of an ``-o`` cluster as the option name."""
+        assert "pkill x" in dash_c_scripts(args)
 
 
 class TestNestedScripts:
