@@ -1,0 +1,274 @@
+"""The ``cw guard-host-kill`` PreToolUse hook handler (#4062).
+
+``pkill`` and ``killall`` match processes by name or pattern across the whole
+host, not just this worktree. A headless worker that runs ``pkill -f pytest``
+can kill another worktree's test run, and the worker never sees the damage.
+The worker should signal the pid of a process it started instead
+(:data:`SAFE_FORM`).
+
+The guard is the sixth command on the ``"Bash"`` PreToolUse matcher
+:func:`cw.spawn._build_hook_settings` writes into every Claude-hosted worker's
+``settings.local.json``, next to :mod:`cw.cli.guard_git_stash` and
+:mod:`cw.cli.guard_hook_install`. It is not :mod:`cw.cli.guard_busy_wait`: that
+guard has a per-lane kill switch and a different hazard, and turning it off must
+not turn this guard off. Codex and opencode runners write no such file and are
+not covered; for them the rule is prompt text only.
+
+Scoped to headless workers through
+:func:`cw.cli._hook_io.classify_headless_bash`: an operator or interactive
+session is never refused. Exits ``2`` with :data:`REFUSAL_REASON` on stderr;
+exits ``0`` on everything else. No toggle and no event.
+
+What is refused is the command word of each simple command, found after
+skipping keywords, ``NAME=value`` assignments and wrapper commands (``sudo``,
+``env``, ``timeout``, ``xargs`` and the rest of :data:`_WRAPPERS`, with their
+options and option values). Its basename is then tested: ``killall`` in every
+form except the info flags, and ``pkill`` except its info flags and the
+parent-scoped ``-P``/``--parent`` forms. A word that only *mentions* the name
+(``which pkill``, ``grep -r pkill src``, ``echo "pkill -f x"``) is not the
+command word, so it is allowed.
+
+Covered: quoted or backslashed names, ``/usr/bin/pkill``, stacked wrappers,
+``;``, ``&&``, ``||``, ``|``, ``&``, newlines, subshells, ``{ }``, ``bash -c``,
+``sh -c`` and ``eval`` (two levels), and heredoc bodies fed to a shell.
+
+Known gaps, allowed and documented as residual risk: ``kill $(pgrep ...)`` and
+``pgrep ... | xargs kill`` (dataflow a token guard cannot follow), ``fuser -k``,
+``kill -1``, backticks, ``find -exec``, ``ssh host pkill``, ``docker exec``, a
+third level of nesting, and any script that kills internally. A command the
+shared scanner cannot parse is allowed (shared with the sibling guards, #4149).
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Final, NamedTuple
+
+from cw.cli._base import main
+from cw.cli._hook_io import (
+    _read_hook_stdin_json,
+    classify_headless_bash,
+    enforce,
+)
+from cw.cli._lazy import GUARD_HOST_KILL_NAME
+from cw.cli._shell_scan import basename, without_redirects
+
+SAFE_FORM: Final = (
+    "To stop a process you started, signal its own pid: record it when you start "
+    'it (`<command> & echo $! > "$TMPDIR/<name>.pid"`), then run `kill '
+    '"$(cat "$TMPDIR/<name>.pid")"`; `pkill -P <pid>` signals that process\'s '
+    "children. To bound a command, run it under `timeout <N>`."
+)
+REFUSAL_REASON: Final = (
+    "BLOCKED (#4062): `pkill` and `killall` match processes by name or pattern "
+    "across the whole host, so this command can kill another worktree's test "
+    "run. Do not retry this command or another spelling of it, including "
+    "`kill $(pgrep ...)` or `pgrep ... | xargs kill`. "
+    + SAFE_FORM
+    + " If the command only mentions these words in a heredoc, write the file "
+    "with the Write tool."
+)
+
+_KILLALL: Final = "killall"
+_PKILL: Final = "pkill"
+_INFO_FLAGS_PKILL: Final = frozenset({"-h", "--help", "-V", "--version"})
+_INFO_FLAGS_KILLALL: Final = frozenset({"--help", "-l", "--list", "-V", "--version"})
+_END_OF_OPTIONS: Final = "--"
+_PARENT_LONG: Final = "--parent"
+_PARENT_SHORT: Final = "-P"
+_KEYWORDS: Final = frozenset(
+    {"!", "{", "do", "then", "else", "elif", "if", "while", "until"}
+)
+_ASSIGNMENT: Final = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+_PARENT_DIGIT_OR_DOLLAR: Final = re.compile(r"^-P[0-9$]")
+
+
+class _Wrapper(NamedTuple):
+    """How a wrapper command consumes its own arguments before the real command.
+
+    ``value_options`` are options that take a separate value; ``operands`` are
+    positional arguments the wrapper consumes (``timeout``'s duration);
+    ``lookup_options`` make the wrapper a lookup that runs nothing
+    (``command -v``).
+    """
+
+    value_options: frozenset[str]
+    operands: int = 0
+    lookup_options: frozenset[str] = frozenset()
+
+
+_WRAPPERS: Final[dict[str, _Wrapper]] = {
+    "sudo": _Wrapper(
+        frozenset(
+            {
+                "-u",
+                "-g",
+                "-h",
+                "-p",
+                "-C",
+                "-D",
+                "-r",
+                "-t",
+                "-T",
+                "-U",
+                "--user",
+                "--group",
+            }
+        )
+    ),
+    "doas": _Wrapper(frozenset({"-u", "-C", "-a"})),
+    "env": _Wrapper(frozenset({"-u", "-C", "--unset", "--chdir"})),
+    "timeout": _Wrapper(
+        frozenset({"-s", "-k", "--signal", "--kill-after"}), operands=1
+    ),
+    "nice": _Wrapper(frozenset({"-n", "--adjustment"})),
+    "ionice": _Wrapper(frozenset({"-c", "-n", "--class", "--classdata"})),
+    "stdbuf": _Wrapper(frozenset({"-i", "-o", "-e", "--input", "--output", "--error"})),
+    "xargs": _Wrapper(
+        frozenset(
+            {
+                "-a",
+                "-d",
+                "-E",
+                "-I",
+                "-L",
+                "-n",
+                "-P",
+                "-s",
+                "--arg-file",
+                "--delimiter",
+                "--max-args",
+                "--max-procs",
+            }
+        )
+    ),
+    "exec": _Wrapper(frozenset({"-a"})),
+    "time": _Wrapper(frozenset({"-o", "-f", "--output", "--format"})),
+    "nohup": _Wrapper(frozenset()),
+    "setsid": _Wrapper(frozenset()),
+    "command": _Wrapper(frozenset(), lookup_options=frozenset({"-v", "-V"})),
+}
+
+
+def _option_width(option: str, value_options: frozenset[str]) -> int:
+    """How many argv tokens the wrapper option *option* occupies (1 or 2).
+
+    A long option is two tokens only when it takes a separate value. In a short
+    cluster (``-Eu bob``) the first letter that takes a value decides: two tokens
+    when that letter ends the cluster, one when the value is attached (``-uroot``).
+    """
+    if option.startswith("--"):
+        return 2 if option in value_options else 1
+    letters = option[1:]
+    for position, letter in enumerate(letters):
+        if f"-{letter}" in value_options:
+            return 2 if position == len(letters) - 1 else 1
+    return 1
+
+
+def _after_wrapper(segment: list[str], index: int, wrapper: _Wrapper) -> int:
+    """Index of the first token after *wrapper*'s options and operands.
+
+    Returns ``len(segment)`` for a lookup (``command -v``), which runs nothing.
+    """
+    position = index
+    while position < len(segment):
+        arg = segment[position]
+        if arg == _END_OF_OPTIONS:
+            position += 1
+            break
+        if not arg.startswith("-") or arg == "-":
+            break
+        if arg in wrapper.lookup_options:
+            return len(segment)
+        position += _option_width(arg, wrapper.value_options)
+    return min(position + wrapper.operands, len(segment))
+
+
+def _command_words(segment: list[str]) -> list[str]:
+    """*segment* from its command word on, after keywords, assignments and wrappers.
+
+    Returns ``[]`` when the segment runs nothing (only assignments, a lookup).
+    Assignments are tested before the wrapper name, so ``X=/usr/bin/timeout pkill
+    y`` reads as an assignment and not as the ``timeout`` wrapper.
+    """
+    position = 0
+    while position < len(segment):
+        token = segment[position]
+        if token in _KEYWORDS or _ASSIGNMENT.match(token):
+            position += 1
+            continue
+        wrapper = _WRAPPERS.get(basename(token))
+        if wrapper is None:
+            return segment[position:]
+        position = _after_wrapper(segment, position + 1, wrapper)
+    return []
+
+
+def _parent_scoped(args: list[str]) -> bool:
+    """Whether *args* carry a ``-P``/``--parent`` scope before any ``--``.
+
+    Only the exact spellings count: ``-HUP`` and ``-PIPE`` are signals, and a
+    cluster such as ``-fP 1`` is refused (an accepted false positive).
+    """
+    for arg in args:
+        if arg == _END_OF_OPTIONS:
+            return False
+        if arg == _PARENT_SHORT or _PARENT_DIGIT_OR_DOLLAR.match(arg):
+            return True
+        if arg == _PARENT_LONG or arg.startswith(f"{_PARENT_LONG}="):
+            return True
+    return False
+
+
+def _pkill_refused(args: list[str]) -> bool:
+    """Whether ``pkill`` with *args* signals by name or pattern (not info, not -P)."""
+    if args and args[0] in _INFO_FLAGS_PKILL:
+        return False
+    return not _parent_scoped(args)
+
+
+def _killall_refused(args: list[str]) -> bool:
+    """Whether ``killall`` with *args* kills by name (not an info flag)."""
+    return not (args and args[0] in _INFO_FLAGS_KILLALL)
+
+
+def _invokes_host_kill(segment: list[str]) -> bool:
+    """Whether *segment*'s command word is a refused ``pkill`` or ``killall``."""
+    words = _command_words(without_redirects(segment))
+    if not words:
+        return False
+    name = basename(words[0])
+    if name == _PKILL:
+        return _pkill_refused(words[1:])
+    if name == _KILLALL:
+        return _killall_refused(words[1:])
+    return False
+
+
+def classify_host_kill(payload: dict[str, object] | None) -> str | None:
+    """:data:`REFUSAL_REASON` for a headless worker's host-wide kill, else None.
+
+    Total over the payload's shape; the verdict body is
+    :func:`cw.cli._hook_io.classify_headless_bash`.
+    """
+    return classify_headless_bash(payload, _invokes_host_kill, REFUSAL_REASON)
+
+
+@main.command(name=GUARD_HOST_KILL_NAME)
+def guard_host_kill() -> None:
+    """Refuse pkill and killall by name or pattern from a headless worker's Bash call.
+
+    Reads the PreToolUse hook JSON from stdin. Exits 2 on a refusal; exits 0
+    (no-op) on everything else, including a fault while reading the worker's
+    context file. See :mod:`cw.cli.guard_host_kill`.
+    """
+    # _read_hook_stdin_json already swallows its own failures. What remains is
+    # the context-file read in classify_host_kill: UnicodeDecodeError (a
+    # ValueError) from undecodable bytes, ValueError from a NUL in cwd, OSError.
+    # enforce stays outside the try so its exit-2 SystemExit is never swallowed.
+    try:
+        reason = classify_host_kill(_read_hook_stdin_json())
+    except (OSError, ValueError, TypeError):
+        return
+    enforce(reason)

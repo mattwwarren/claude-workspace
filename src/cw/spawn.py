@@ -14,7 +14,11 @@ from cw._text import redact
 from cw.atomic import atomic_write_text
 from cw.auto_dev_result import AUTO_DEV_RESULT_CURRENT_SCHEMA_VERSION
 from cw.bindings_block import bindings_block_for
-from cw.cli._lazy import GUARD_GIT_STASH_COMMAND, GUARD_HOOK_INSTALL_COMMAND
+from cw.cli._lazy import (
+    GUARD_GIT_STASH_COMMAND,
+    GUARD_HOOK_INSTALL_COMMAND,
+    GUARD_HOST_KILL_COMMAND,
+)
 from cw.config import (
     load_orchestrator_config,
     load_state,
@@ -543,6 +547,9 @@ def _build_hook_settings(context_path: Path) -> dict[str, dict[str, list[object]
                         # #1418: refuses bare `git stash`/`stash pop`, which act
                         # on the stash stack every worktree shares.
                         {"type": "command", "command": GUARD_GIT_STASH_COMMAND},
+                        # #4062: refuses pkill/killall, which match processes
+                        # across the whole host, not this worktree.
+                        {"type": "command", "command": GUARD_HOST_KILL_COMMAND},
                     ],
                 },
                 # #1646: stamp an unresolved-subagent-spawn marker before the
