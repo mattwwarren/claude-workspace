@@ -70,8 +70,10 @@ re-exports. Submodules:
   advisory warning when either is unset (RFC 0019 R1, #3702).
 - ``harness-capabilities`` — per (client, lane, backend),
   ``harness-capabilities/<client>/<lane>/<backend>``: the stages the lane
-  routes to that backend beside what the backend declares. Declared, not
-  enforced; always OK (RFC 0019 H1, #3708).
+  routes to that backend beside what the backend declares. A declaration-only
+  row that FAILs for an undeclared routed stage or a binding park, and carries
+  a profile clause when the client has a worker profile (RFC 0019 H1, #3708;
+  RFC 0022 P2, #4105).
 - ``usage_limit`` — one advisory ``usage-limit/<client>`` per active usage-limit
   back-off window, naming the command that lifts it early (#3547).
 - ``commit_hook`` — per-client advisory warning when ``.pre-commit-config.yaml``
