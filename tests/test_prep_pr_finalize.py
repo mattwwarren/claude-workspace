@@ -6,6 +6,7 @@ following tests/test_prep_pr_state.py's convention.
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import os
@@ -4285,3 +4286,118 @@ def test_cap_gh_stderr_redacts_before_the_cut() -> None:
     out = mod._cap_gh_stderr("x" * (mod.GH_STDERR_LIMIT - 20) + token)
     assert "aaaa" not in out
     assert "<redacted>" in out
+
+
+class TestGhStderrRedactedAtEveryCallSite:
+    """Each real ``gh_stderr`` cut redacts before it cuts (#4043).
+
+    The straddling text starts a token 20 characters before ``GH_STDERR_LIMIT``,
+    so a cut-then-redact site leaves a ``ghp_`` + 16-character fragment that no
+    pattern matches. The script is standalone, so no cw redactor is on any path.
+    """
+
+    _TOKEN = "ghp_" + "a" * 36
+
+    def _straddling(self, head: str = "") -> str:
+        return head + "x" * (_mod.GH_STDERR_LIMIT - len(head) - 20) + self._TOKEN
+
+    def _assert_redacted(self, text: str) -> None:
+        assert "aaaa" not in text
+        assert "<redacted>" in text
+        assert len(text) <= _mod.GH_STDERR_LIMIT
+
+    def test_arm_automerge_merge_stderr(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        merge = _cp(returncode=1, stderr=self._straddling())
+        _patch_run(monkeypatch, _always_failing_gh(merge))
+
+        result = _mod.arm_automerge(
+            42, head_sha=_SHA, attempts=1, backoff_seconds=0.0, sleep=lambda _s: None
+        )
+
+        self._assert_redacted(result.gh_stderr)
+
+    def test_finish_failed_read_back_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        read_error = self._straddling()
+
+        def _handler(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["gh", "pr", "merge"]:
+                return _cp()
+            return _cp(returncode=1, stderr=read_error)
+
+        _patch_run(monkeypatch, _handler)
+
+        result = _mod.arm_automerge(
+            42, head_sha=_SHA, attempts=1, backoff_seconds=0.0, sleep=lambda _s: None
+        )
+
+        assert result.gh_exit_code == 0
+        assert "read-back failed" in result.detail
+        self._assert_redacted(result.gh_stderr)
+
+    def test_mark_ready_flip_stderr(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _handler(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["gh", "pr", "ready"]:
+                return _cp(returncode=1, stderr=self._straddling())
+            return _cp(stdout='{"isDraft": true}')
+
+        _patch_run(monkeypatch, _handler)
+
+        result = _mod.mark_ready(42)
+
+        assert result.flipped is True
+        self._assert_redacted(result.gh_stderr)
+
+    def test_mark_ready_unreadable_is_draft_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_run(
+            monkeypatch, lambda _cmd: _cp(returncode=1, stderr=self._straddling())
+        )
+
+        result = _mod.mark_ready(42)
+
+        assert result.flipped is False
+        self._assert_redacted(result.gh_stderr)
+
+    def test_base_refusal_unreadable_base(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        head = f"{_mod.BASE_UNREADABLE_PREFIX}: PR #7 base could not be read ("
+        reason = "x" * (_mod.GH_STDERR_LIMIT - len(head) - 20) + self._TOKEN
+        monkeypatch.setattr(_mod, "_read_base_ref", lambda _n, _p: ("", reason))
+        args = argparse.Namespace(pr_number=7, attempts=1, expect_base="main")
+
+        refusal = _mod._base_refusal(args, tmp_path)
+
+        assert refusal is not None
+        assert refusal.gh_stderr.startswith(_mod.BASE_UNREADABLE_PREFIX)
+        self._assert_redacted(refusal.gh_stderr)
+
+    def test_base_refusal_result_is_redacted_directly(self) -> None:
+        args = argparse.Namespace(pr_number=7, attempts=1)
+
+        refusal = _mod._base_refusal_result(
+            args,
+            _mod.BASE_MISMATCH_PREFIX,
+            self._straddling(f"{_mod.BASE_MISMATCH_PREFIX}: "),
+        )
+
+        self._assert_redacted(refusal.gh_stderr)
+
+    def test_ui_evidence_refusal(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(_mod, "_git_toplevel", lambda _p: tmp_path)
+        monkeypatch.setattr(
+            _mod.ui_evidence,
+            "hold_reason",
+            lambda *_a, **_k: self._straddling("ui_evidence_missing: "),
+        )
+        args = argparse.Namespace(pr_number=7, attempts=1, require_ui_evidence=tmp_path)
+
+        refusal = _mod._ui_evidence_refusal(args, tmp_path)
+
+        assert refusal is not None
+        self._assert_redacted(refusal.gh_stderr)
