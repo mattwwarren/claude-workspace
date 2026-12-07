@@ -349,13 +349,14 @@ class TestPrivacyContract:
         ):
             assert needle not in result.output
 
-    def test_include_identifiers_shows_raw_model_string(
+    def test_include_identifiers_still_redacts_path_like_model(
         self, tmp_config_dir: Path
     ) -> None:
         self._seed()
         result = _run("--include-identifiers")
         assert result.exit_code == 0, result.output
-        assert "/home/secret/m.gguf" in result.stdout
+        assert "/home/secret/m.gguf" not in result.stdout
+        assert "other" in result.stdout
         assert "By client" in result.stdout
         assert "By ticket" in result.stdout
 

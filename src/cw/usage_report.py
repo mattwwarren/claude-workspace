@@ -11,7 +11,8 @@ Privacy (#2842): the default report carries no client, ticket id, session name
 or id, branch, lane or path. Model strings are free text that could embed a
 path, so only strings matching ``_MODEL_LABEL_RE`` are shown; the rest merge
 into one ``other`` row. ``include_identifiers`` is the single opt-in: it adds
-the per-client and per-ticket sections and shows raw model strings.
+the per-client and per-ticket sections and shows otherwise-safe raw model
+strings.
 
 Unavailable is never zero: a session whose usage is unavailable or unknown is
 counted in :class:`SessionCounts` and adds nothing to any total.
@@ -221,8 +222,11 @@ def sum_token_totals(items: Iterable[TokenTotals]) -> TokenTotals:
 
 
 def model_label(raw: str, *, include_identifiers: bool) -> str:
-    """The label shown for a model string: raw only if safe or opted in."""
-    if include_identifiers or _MODEL_LABEL_RE.fullmatch(raw):
+    """The label shown for a model string, with unsafe strings redacted."""
+    # Keep the public parameter for callers; identifier opt-in never permits
+    # path-like or otherwise disallowed model labels.
+    del include_identifiers
+    if _MODEL_LABEL_RE.fullmatch(raw):
         return raw
     return OTHER_MODEL_LABEL
 

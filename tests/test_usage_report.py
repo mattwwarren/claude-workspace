@@ -504,9 +504,9 @@ class TestModelLabel:
         for raw in ("/home/x/m.gguf", "acme/model", "-lead", "has space", ""):
             assert model_label(raw, include_identifiers=False) == "other"
 
-    def test_include_identifiers_keeps_raw(self) -> None:
+    def test_include_identifiers_still_redacts_path_like_model(self) -> None:
         raw = "/home/x/m.gguf"
-        assert model_label(raw, include_identifiers=True) == raw
+        assert model_label(raw, include_identifiers=True) == "other"
 
     def test_other_bucket_merges_rows_and_cost_state(self) -> None:
         sessions = [
