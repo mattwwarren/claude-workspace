@@ -11,7 +11,8 @@ from typing import Any
 import pytest
 
 import cw.binding_probe as probe_mod
-from cw.binding_probe import ProbeCause, Reach, _plugin_enabled, probe_binding
+from cw.binding_probe import ProbeCause, Reach, probe_binding
+from cw.claude_mcp_sources import plugin_enabled
 from cw.models import ClientConfig
 from cw.models.bindings import Bindings
 from cw.models.orchestrator_config.constants import (
@@ -85,7 +86,7 @@ def test_probe_reach_matches_the_settings_fixture(
 ) -> None:
     """The probe's verdict on a committed ``enabledPlugins`` value (#3744).
 
-    ``_plugin_enabled`` now lives in the probe, so comparing the two would be a
+    ``plugin_enabled`` is the probe's own classifier, so comparing the two would be a
     tautology; the expected reach is the hand-written oracle instead.
     """
     repo = branch_with_settings(
@@ -114,7 +115,7 @@ def test_probe_reach_matches_the_settings_fixture(
 def test_plugin_enabled_classifies_every_shape(
     raw: object, verdict: bool | None
 ) -> None:
-    assert _plugin_enabled(raw, _PLUGIN) is verdict
+    assert plugin_enabled(raw, _PLUGIN) is verdict
 
 
 def test_enabled_plugins_key_missing_is_unknown_naming_key(make_git_repo: Any) -> None:

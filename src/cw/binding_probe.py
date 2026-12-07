@@ -15,7 +15,9 @@ No observability emissions: no ``log_event``, ``record_event``, ``logging`` or
 ``warnings`` call, and no lock. The caller owns any logging: each result carries
 a closed :class:`ProbeCause`, so a caller tells a missing branch (debug) from an
 unreadable read (warn) without parsing ``reason`` (RFC 0019 H2b, #3744). The
-pure ``enabledPlugins`` classifier :func:`_plugin_enabled` lives here (#3309).
+pure ``enabledPlugins`` classifier is
+:func:`cw.claude_mcp_sources.plugin_enabled`, shared with the claude-native MCP
+reader (#3309, #4106).
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from cw.backend_mcp_config import McpState, read_backend_mcp
+from cw.claude_mcp_sources import plugin_enabled
 from cw.executor._capabilities import declared_capabilities
 from cw.models.capabilities import BindingProbeKind
 from cw.worktree import _git_dir, _ref_exists, _run_git
@@ -96,32 +99,6 @@ def _unreadable(reason: str, source: str | None) -> BindingProbe:
         source=source,
         cause=ProbeCause.UNREADABLE,
     )
-
-
-def _plugin_enabled(enabled_plugins_raw: object, plugin_id: str) -> bool | None:
-    """Exact-match *plugin_id* against an ``enabledPlugins`` value.
-
-    An object (Claude Code's documented ``"<plugin>@<marketplace>": bool``
-    shape) resolves to ``False`` when the key is absent, and to its value when
-    that value is a boolean; a list of plugin-id strings resolves by
-    membership. The complete container must match those shapes. Anything else
-    -- including a non-string key, a non-boolean value, or a non-string list
-    item -- returns ``None``: unrecognized, so the caller fails open.
-    """
-    if isinstance(enabled_plugins_raw, dict):
-        if not all(
-            isinstance(key, str) and isinstance(value, bool)
-            for key, value in enabled_plugins_raw.items()
-        ):
-            return None
-        if plugin_id not in enabled_plugins_raw:
-            return False
-        return bool(enabled_plugins_raw[plugin_id])
-    if isinstance(enabled_plugins_raw, list):
-        if not all(isinstance(plugin, str) for plugin in enabled_plugins_raw):
-            return None
-        return plugin_id in enabled_plugins_raw
-    return None
 
 
 class _NoBranch(str):
@@ -195,7 +172,7 @@ def _plugin_verdict(
     """Classify a parsed settings object's ``enabledPlugins`` for *plugin_id*."""
     if _ENABLED_PLUGINS_KEY not in settings:
         return _unreadable(f"{_ENABLED_PLUGINS_KEY} key missing from {relpath}", source)
-    verdict = _plugin_enabled(settings[_ENABLED_PLUGINS_KEY], plugin_id)
+    verdict = plugin_enabled(settings[_ENABLED_PLUGINS_KEY], plugin_id)
     if verdict is None:
         return _unreadable(f"{_ENABLED_PLUGINS_KEY} shape not recognized", source)
     reach = Reach.ENABLED if verdict else Reach.ABSENT
