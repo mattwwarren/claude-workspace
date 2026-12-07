@@ -361,7 +361,7 @@ Bash call. Both are covered by rule 3 below.
 6. Never improvise a Bash command that can stop on a permission prompt. A
    headless session has nobody to answer the prompt, so it sits there until
    the orchestrator closes it: the lane slot stays held and the only way out
-   is to spend another attempt (#4059). Two improvised shapes caused it: a
+   is to spend another attempt. Two improvised shapes caused it: a
    worker's own scratch setup,
    `D=.cw/tmp/review-4049 && mkdir -p $D && rm -f $D/* && ...`, and an extra
    check piped through `jq` with a filter, such as

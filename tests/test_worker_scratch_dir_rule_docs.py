@@ -47,7 +47,6 @@ def test_rule_6_carries_the_scratch_recipe() -> None:
     for literal in (
         "nobody to answer",
         "lane slot stays held",
-        "(#4059)",
         ".cw/tmp/",
         "fresh, uniquely named path",
         "the stage's `attempt` number from `.claude/cw-context.json`",
@@ -116,7 +115,7 @@ def test_review_orchestrator_orientation_points_at_rule_6() -> None:
     content = _norm(_cmd("auto-dev-review.md"))
 
     orientation = content.index("**Orientation:**")
-    pointer = content.index("**Unattended Bash (#4059).**")
+    pointer = content.index("**Unattended Bash.**")
     headless = content.index(
         "In standalone headless invocation: emit `AUTO_DEV_RESULT`"
     )

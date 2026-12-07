@@ -290,14 +290,6 @@ this stage's implementation mandate on top of it. The incident and the reasoning
 `.claude/commands/auto-dev-impl-appendix.md`, section "Read-only helper spawns: capability,
 not instruction (#2211)".
 
-**A subagent's turn-end is a *return*, not a pause: the impl agent must finish
-its build/test commands inside its own turn rather than backgrounding them and
-returning.** The fuller reasoning (why headless turn-ending of the *parent* is
-safe, and why a busy-wait poll defeats the liveness sweep) lives in
-`.claude/commands/auto-dev-impl-appendix.md`, section "Async dispatch: why never
-to busy-wait on the impl agent (verified 2026-08-19)". Read it now if you want
-that fuller framing.
-
 <!-- el-begin: impl.worktree-isolation-guard -->
 <!-- el: impl.worktree-isolation-guard -->
 ### Worktree Isolation Guard (headless) — #402
@@ -524,7 +516,7 @@ Stage 2 agent spawn:
 - Instruction to use Read/Write tools for file operations, not Bash cp/mv/cat
 - Instruction never to run a bare `git stash`, `git stash pop` or `git stash clear` (the stash stack is shared by every worktree and session): set work aside with a temporary WIP commit; if a stash is unavoidable, use `git stash push -u -m "<unique-tag>"`, record the SHA from `git stash list --format='%H %gs'`, restore with `git stash apply <sha>`, never `pop`
 - Instruction never to wait in a `while` or `until` loop on `pgrep` or `pidof` (they match every process on the host, including other worktrees' identical test runs, so the loop may never exit): run the command in the foreground with `timeout <N>`; to wait on something you started, wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside a loop is fine
-- Instruction never to improvise a Bash command that can stop on a permission prompt (a headless session has nobody to answer it, so it hangs until closed and holds the lane slot): get scratch space as a fresh, uniquely named path under `.cw/tmp/`, created by writing its first file with the Write tool, never `mkdir` it and never reset it with `rm`, `rm -f` or `rm -rf` over a variable or a glob (pick a new name instead); run one simple command per Bash call, with no improvised pipe through `jq` with a filter and no destructive command whose target comes from a `$VAR` or a glob, and read a command's own output instead of reshaping it. Commands a stage doc prescribes run as written
+- Instruction never to improvise a Bash command that can stop on a permission prompt (nobody answers it headless, so it hangs): scratch space is a fresh, uniquely named path under `.cw/tmp/`, made by writing its first file with the Write tool (never `mkdir`, never `rm` over a variable or a glob); no improvised pipe through `jq` with a filter; commands a stage doc prescribes run as written
 <!-- el: impl.pre-mutation-guard -->
 - **Pre-mutation guard (hard, not prose) — #766:** Before any `git add`, `git commit`,
   or `git push`, resolve the script per "Guard-script path resolution and staleness
