@@ -4,9 +4,11 @@ One pure function, :func:`resolve_worker_profile`. It reads only the
 :class:`~cw.models.client.ClientConfig` it is handed: no lock, no I/O, no
 logging and no harness capability knowledge.
 
-The result is a ceiling, never a grant. Nothing consumes it yet; in
-particular the codex and opencode argv builders do not import this module, so
-codex turns keep their MCP disablement whatever the profile lists.
+The result is a ceiling, never a grant. Its consumer is
+:mod:`cw.worker_profile_launch` (RFC 0022 P3, #4106), which narrows a
+claude-native worker spawn's MCP servers to it. The codex and opencode argv
+builders do not import this module, so codex turns keep their MCP disablement
+whatever the profile lists.
 
 Rules, in order:
 

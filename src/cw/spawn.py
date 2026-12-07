@@ -63,6 +63,7 @@ from cw.session_retention import find_session_by_id
 from cw.stage_verification.impl_operator_directions import with_operator_directions
 from cw.stage_verification.impl_regress_findings import with_regress_findings
 from cw.worker_effort import resolve_worker_effort_args
+from cw.worker_profile_launch import worker_profile_args
 from cw.worktree import is_genuinely_live_home_reason, live_home_reason
 
 if TYPE_CHECKING:
@@ -936,6 +937,11 @@ def spawn_create_impl(
         resolve_worker_effort_args(client.worker_model, client.worker_effort)
     )
     final_extra.extend(worker_disallowed_tools_arg(orchestrator=orchestrator))
+    final_extra.extend(
+        worker_profile_args(
+            client, lane=lane, cwd=worktree, purpose=purpose, orchestrator=orchestrator
+        )
+    )
     if extra_args:
         final_extra.extend(extra_args)
 
