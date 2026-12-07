@@ -243,6 +243,30 @@ def test_operator_stricter_value_is_kept(
     assert overrides["my-helper"] == expected
 
 
+@pytest.mark.parametrize(
+    ("operator", "expected"),
+    [
+        ("on", SkillOverride.NAME_ONLY),
+        ("name-only", SkillOverride.NAME_ONLY),
+        ("user-invocable-only", SkillOverride.USER_INVOCABLE_ONLY),
+        ("off", SkillOverride.OFF),
+    ],
+)
+def test_operator_value_is_raised_to_floor_never_lowered(
+    linked: tuple[Path, Path], operator: str, expected: SkillOverride
+) -> None:
+    """A looser operator value rises to the floor; a stricter one is kept."""
+    main, worktree = linked
+    write_skill(_home_claude(), "prep-pr", "prep")
+    _write_json(
+        _home_claude() / "settings.json", {"skillOverrides": {"prep-pr": operator}}
+    )
+
+    overrides = _overrides(_narrow(_client(main), worktree))
+
+    assert overrides["prep-pr"] == expected
+
+
 def test_operator_override_for_unenumerated_name_is_carried(
     linked: tuple[Path, Path],
 ) -> None:
@@ -310,6 +334,7 @@ def test_bound_and_extra_plugins_are_not_written(linked: tuple[Path, Path]) -> N
     client = _client(main, extra_plugins=("kept@m",), plugin_id=_PLUGIN)
 
     enabled = _narrow(client, worktree)["enabledPlugins"]
+    assert isinstance(enabled, dict)
 
     assert _PLUGIN not in enabled
     assert "kept@m" not in enabled
