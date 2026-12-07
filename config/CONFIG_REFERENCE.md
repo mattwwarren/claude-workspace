@@ -943,6 +943,9 @@ opencode and local (aider) sessions record the `unavailable` state with reason
 `backend_output_unpinned` (no pinned output shape for the backend; see #3552),
 so a price map has nothing to price there.
 
+`cw usage-report` sums that usage into a per-model and per-stage report; a model
+with no `model_prices` entry shows tokens only (`no price`), never `$0.00`.
+
 ### Codex Sandbox Mode
 
 Two fields on the `review` stage config of a `backend: codex` stage pick the
