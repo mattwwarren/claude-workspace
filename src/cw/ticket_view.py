@@ -72,12 +72,12 @@ from cw.pr_hydrate import _parse_pr_url
 from cw.reconcile._shared import (
     resolve_attempt_ceiling,
     resolve_session_for_task,
-    session_daemon_liveness,
     ticket_id_for_session,
 )
 from cw.tick_snapshot import with_snapshot_ticks
 from cw.ticket_view_fix import build_fix_dispatch_view, fix_dispatch_text
 from cw.ticket_view_scope import build_scope_decision
+from cw.ticket_view_session import build_session_view
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -405,22 +405,11 @@ def _session_view(
     if session is None:
         if task.session_id is None:
             return None
-        return SessionView(
-            id=task.session_id,
-            status=None,
-            liveness_bucket=None,
-            in_roster=None,
-            attention_state=None,
-        )
-    roster = sources.roster_ids
-    in_roster = (
-        None if roster is None else session_daemon_liveness(session, roster).in_roster
-    )
-    return SessionView(
-        id=session.id,
-        status=session.status.value,
-        liveness_bucket=session.liveness_bucket.value,
-        in_roster=in_roster,
+        return build_session_view(task.session_id, None, sources, attention_state=None)
+    return build_session_view(
+        session.id,
+        session,
+        sources,
         attention_state=session_attention_state(task, session),
     )
 

@@ -263,3 +263,25 @@ class TestFixDispatchText:
         assert fix_dispatch_text(view, lambda _s: "UNUSED") == (
             f"handoff pending dispatch (cycle 2, since {_REQUESTED_TEXT})"
         )
+
+
+class TestSharedSessionBuilder:
+    """The row's own session view and the fix session view share one builder (#4034)."""
+
+    def test_row_and_fix_paths_yield_same_view_for_same_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from cw import ticket_view as tv
+
+        monkeypatch.setattr(tv, "session_attention_state", lambda _task, _sess: None)
+        patch_roster(monkeypatch, {_SURFACE})
+        session = _fix_session()
+        task = _running_row(session_id=_FIX_ID)
+        state = CwState(sessions=[session])
+        sources = ViewSources()
+
+        fix_view = build_fix_dispatch_view(task, state, sources)
+
+        assert fix_view is not None
+        assert fix_view.session is not None
+        assert tv._session_view(task, session, sources) == fix_view.session

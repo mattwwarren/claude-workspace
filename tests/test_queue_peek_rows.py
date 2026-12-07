@@ -2020,13 +2020,25 @@ class TestFixSessionGuards:
 
         rows = _peek_tasks([_fix_task(fix_id=None)])
 
-        row = rows[0]
-        assert "fix_session" not in row
-        assert row["session"] == _REVIEW_SID
-        assert row["status"] == "blocked"
-        assert row["pr"] == 7
-        assert row["recommend"] == "STOP"
-        assert "outstanding" not in row["reason"]
+        assert rows[0] == {
+            "age_min": 120.0,
+            "attempts": 0,
+            "client": "test",
+            "idle_min": 100.0,
+            "jsonl_idle_min": None,
+            "pipeline_stage": Stage.REVIEW,
+            "pr": 7,
+            "pr_state": "MERGED",
+            "reason": "PR merged + worker idle 100min — stuck in post-create wait",
+            "recommend": "STOP",
+            "session": _REVIEW_SID,
+            "signal_source": "transcript",
+            "stage": "stage2_impl",
+            "stage_high_water": None,
+            "status": "blocked",
+            "ticket": "T-1",
+            "unproductive_attempts": 0,
+        }
 
     def test_blocked_on_user_row_with_fix_id_keeps_awaiting_operator(self) -> None:
         task = _fix_task(status=QueueItemStatus.BLOCKED_ON_USER)

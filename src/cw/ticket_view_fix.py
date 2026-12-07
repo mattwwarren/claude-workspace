@@ -13,14 +13,15 @@ from __future__ import annotations
 from datetime import UTC
 from typing import TYPE_CHECKING
 
-from cw.models.ticket_view import FixDispatchView, SessionView
-from cw.reconcile._shared import session_daemon_liveness
+from cw.models.ticket_view import FixDispatchView
+from cw.ticket_view_session import build_session_view
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from cw.models import CwState, Session
     from cw.models.tasks.ticket_task import TicketTask
+    from cw.models.ticket_view import SessionView
     from cw.ticket_view import ViewSources
 
 _ABSENT = "-"
@@ -38,30 +39,6 @@ def _fix_session(task: TicketTask, state: CwState) -> Session | None:
     )
 
 
-def _session_view(
-    session_id: str, session: Session | None, sources: ViewSources
-) -> SessionView:
-    if session is None:
-        return SessionView(
-            id=session_id,
-            status=None,
-            liveness_bucket=None,
-            in_roster=None,
-            attention_state=None,
-        )
-    roster = sources.roster_ids
-    in_roster = (
-        None if roster is None else session_daemon_liveness(session, roster).in_roster
-    )
-    return SessionView(
-        id=session.id,
-        status=session.status.value,
-        liveness_bucket=session.liveness_bucket.value,
-        in_roster=in_roster,
-        attention_state=None,
-    )
-
-
 def build_fix_dispatch_view(
     task: TicketTask, state: CwState, sources: ViewSources
 ) -> FixDispatchView | None:
@@ -75,7 +52,12 @@ def build_fix_dispatch_view(
         session=(
             None
             if session_id is None
-            else _session_view(session_id, _fix_session(task, state), sources)
+            else build_session_view(
+                session_id,
+                _fix_session(task, state),
+                sources,
+                attention_state=None,
+            )
         ),
         pending_cycle=None if pending is None else pending.cycle,
         pending_requested_at=None if pending is None else pending.requested_at,
