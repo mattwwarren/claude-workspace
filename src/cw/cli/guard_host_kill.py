@@ -38,9 +38,12 @@ Known gaps, allowed and documented as residual risk: ``kill $(pgrep ...)``,
 or ``-P 0``, backticks and ``$(...)`` inside double quotes, ``$VAR`` as the
 command, ``find -exec``, ``env -S``, ``su -c``, ``uv run pkill``, ``flock``,
 ``watch``, ``parallel``, ``timeout 60 >log pkill x`` (the redirect drops the
-duration, so ``pkill`` is read as it), ``ssh host pkill``, ``docker exec``, a
-third level of nesting, and any script that kills internally. A command the
-shared scanner cannot parse is allowed (shared with the sibling guards, #4149).
+duration, so ``pkill`` is read as it), ``true;>log pkill x`` and
+``true &&>log pkill x`` (a separator glued to a redirect is not a segment
+boundary), ``ssh host pkill``, ``docker exec``, a third level of nesting, and
+any script that kills internally. A command the shared scanner cannot parse is
+allowed (shared with the sibling guards, #4149). The list is not exhaustive: the
+guard is best-effort and allows any shell shape or runner it does not model.
 """
 
 from __future__ import annotations

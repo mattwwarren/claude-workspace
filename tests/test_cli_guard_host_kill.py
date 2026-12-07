@@ -236,6 +236,8 @@ _PINNED_GAPS = [
     "watch pkill x",
     "parallel pkill ::: x",
     "timeout 60 >log pkill x",
+    "true;>log pkill x",
+    "true &&>log pkill x",
     "$K -f x",
     'bash -c "bash -c \\"bash -c \'pkill x\'\\""',
 ]

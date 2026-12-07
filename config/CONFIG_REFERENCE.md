@@ -2077,10 +2077,13 @@ backticks and `$(...)` inside double quotes; `$VAR` as the command; `find
 -exec`; `env -S`; `su -c`; `uv run pkill`, `flock`, `watch` and `parallel`
 (runners the guard does not walk); `timeout 60 >log pkill x` (a redirect right
 after a numeric wrapper operand drops the operand, so `pkill` is read as the
-duration); `ssh host pkill` and `docker exec` (a remote process table); a third
-level of nesting; and scripts that kill internally.
+duration); `true;>log pkill x` and `true &&>log pkill x` (a separator glued to a
+redirect is not a segment boundary); `ssh host pkill` and `docker exec` (a remote
+process table); a third level of nesting; and scripts that kill internally.
 A command the shared scanner cannot parse is allowed too, as for the sibling
-guards (#4149). Codex and opencode workers are covered by prompt text only.
+guards (#4149). The list is not exhaustive: the guard is best-effort and allows
+any shell shape or runner it does not model. Codex and opencode workers are
+covered by prompt text only.
 
 The guard reads `cw guard-host-kill` from each spawn's settings, so a worker
 spawned after this change picks it up; a running worker keeps its own hook set.
