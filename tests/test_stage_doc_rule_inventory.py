@@ -32,7 +32,8 @@ def _seg(text: str, stage: str = "plan") -> Any:
 
 
 def _real_text(stage: str) -> str:
-    return (_REPO_ROOT / _mod.STAGE_FILES[stage]).read_bytes().decode("utf-8")
+    text: str = (_REPO_ROOT / _mod.STAGE_FILES[stage]).read_bytes().decode("utf-8")
+    return text
 
 
 def _texts() -> dict[str, str]:
@@ -43,7 +44,8 @@ def _texts() -> dict[str, str]:
 
 
 def _snap() -> dict[str, Any]:
-    return _mod.build_snapshot(_texts(), _REF)
+    snap: dict[str, Any] = _mod.build_snapshot(_texts(), _REF)
+    return snap
 
 
 def _rows(snap: dict[str, Any], stage: str = "plan") -> list[dict[str, Any]]:
