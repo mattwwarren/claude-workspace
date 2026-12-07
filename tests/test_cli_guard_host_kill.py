@@ -61,6 +61,11 @@ _REFUSED = [
     "killall -9 node",
     "killall -u me python",
     "killall -0 x",
+    # A parent flag that is another option's value scopes nothing.
+    "pkill -F -P1 x",
+    "pkill --signal -P1 x",
+    "pkill --cgroup --parent=1 x",
+    "pkill --sig -P1 x",
     # --inverse negates the parent scope too, on either side of it.
     "pkill -P 1234 --inverse x",
     "pkill --inverse -P 1234 x",
@@ -195,6 +200,10 @@ _ALLOWED = [
     "pkill --parent 1234",
     "pkill --parent=1234",
     "pkill -TERM -P 1234",
+    # Signal names that end in P are not `-P` waiting for a value.
+    "pkill -TSTP -P 1234",
+    "pkill -TRAP -P 1234",
+    "pkill -F s.pid -P 1234",
     "pkill -P $(cat s.pid)",
     "pkill -P 1234 >/dev/null 2>&1",
     # After `--` it is a pattern, and other --i options do not invert.

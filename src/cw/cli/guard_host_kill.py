@@ -24,7 +24,8 @@ skipping keywords, ``NAME=value`` assignments and wrapper commands (``sudo``,
 ``env``, ``timeout``, ``xargs`` and the rest of :data:`_WRAPPERS`, with their
 options and option values). Its basename is then tested: ``killall`` in every
 form except the info flags, and ``pkill`` except its info flags and the
-parent-scoped ``-P``/``--parent`` forms without ``--inverse``. A word that only
+parent-scoped ``-P``/``--parent`` forms (in option position, not as another
+option's value) without ``--inverse``. A word that only
 *mentions* the name (``which pkill``, ``grep -r pkill src``,
 ``echo "pkill -f x"``) is not the command word, so it is allowed.
 
@@ -51,7 +52,7 @@ does not model.
 from __future__ import annotations
 
 import re
-from typing import Final, NamedTuple
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from cw.cli._base import main
 from cw.cli._hook_io import (
@@ -61,6 +62,9 @@ from cw.cli._hook_io import (
 )
 from cw.cli._lazy import GUARD_HOST_KILL_NAME
 from cw.cli._shell_scan import basename, without_redirects
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 # Anchored in the worktree, not $TMPDIR: workers can share a TMPDIR (#4154), so a
 # pid file there could name another worker's process.
@@ -98,6 +102,50 @@ _KEYWORDS: Final = frozenset(
 )
 _ASSIGNMENT: Final = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 _PARENT_DIGIT_OR_DOLLAR: Final = re.compile(r"^-P[0-9$]")
+# Every `pkill` option that takes a value: procps-ng, plus `-d` from its man
+# page. The macOS value letters (-F -G -P -U -g -t -u) are among them.
+_PKILL_VALUE_OPTIONS: Final = frozenset(
+    {
+        "-F",
+        "-G",
+        "-O",
+        "-P",
+        "-U",
+        "-d",
+        "-g",
+        "-p",
+        "-q",
+        "-r",
+        "-s",
+        "-t",
+        "-u",
+        "--cgroup",
+        "--delimiter",
+        "--env",
+        "--euid",
+        "--group",
+        "--ns",
+        "--nslist",
+        "--older",
+        "--parent",
+        "--pgroup",
+        "--pid",
+        "--pidfile",
+        "--queue",
+        "--runstates",
+        "--session",
+        "--signal",
+        "--terminal",
+        "--uid",
+    }
+)
+# A signal flag is one token even when its name holds a value letter: `-TSTP`
+# and `-TRAP` would otherwise read as ending in `-P`.
+_SIGNAL_FLAG: Final = re.compile(
+    r"^-(?:SIG)?(?:HUP|INT|QUIT|ILL|TRAP|ABRT|IOT|BUS|EMT|FPE|KILL|USR1|SEGV|USR2"
+    r"|PIPE|ALRM|TERM|STKFLT|CHLD|CLD|CONT|STOP|TSTP|TTIN|TTOU|URG|XCPU|XFSZ"
+    r"|VTALRM|PROF|WINCH|IO|POLL|PWR|SYS|INFO|RT(?:MIN|MAX)(?:[+-][0-9]+)?)$"
+)
 
 
 class _Wrapper(NamedTuple):
@@ -202,7 +250,7 @@ _WRAPPERS: Final[dict[str, _Wrapper]] = {
 
 
 def _option_width(option: str, value_options: frozenset[str]) -> int:
-    """How many argv tokens the wrapper option *option* occupies (1 or 2).
+    """How many argv tokens the option *option* occupies (1 or 2).
 
     A long option is two tokens only when it takes a separate value. In a short
     cluster (``-Eu bob``) the first letter that takes a value decides: two tokens
@@ -256,20 +304,46 @@ def _command_words(segment: list[str]) -> list[str]:
     return []
 
 
+def _pkill_option_width(option: str) -> int:
+    """How many argv tokens the ``pkill`` option *option* occupies (1 or 2).
+
+    getopt takes any unique prefix of a long option, so ``--sig`` takes a value
+    as ``--signal`` does.
+    """
+    if _SIGNAL_FLAG.match(option):
+        return 1
+    if option.startswith("--"):
+        return 2 if any(n.startswith(option) for n in _PKILL_VALUE_OPTIONS) else 1
+    return _option_width(option, _PKILL_VALUE_OPTIONS)
+
+
+def _pkill_options(args: list[str]) -> Iterator[str]:
+    """The *args* ``pkill`` reads as options: before any ``--``, never a value."""
+    position = 0
+    while position < len(args):
+        arg = args[position]
+        if arg == _END_OF_OPTIONS:
+            return
+        if not arg.startswith("-"):
+            position += 1
+            continue
+        yield arg
+        position += _pkill_option_width(arg)
+
+
 def _parent_scoped(args: list[str]) -> bool:
-    """Whether *args* carry a ``-P``/``--parent`` scope before any ``--``.
+    """Whether *args* carry a ``-P``/``--parent`` scope in option position.
 
     Only the exact spellings count: ``-HUP`` and ``-PIPE`` are signals, and a
-    cluster such as ``-fP 1`` is refused (an accepted false positive).
+    cluster such as ``-fP 1`` is refused (an accepted false positive). The value
+    of another option (``-F -P1``) is not a scope.
     """
-    for arg in args:
-        if arg == _END_OF_OPTIONS:
-            return False
-        if arg == _PARENT_SHORT or _PARENT_DIGIT_OR_DOLLAR.match(arg):
-            return True
-        if arg == _PARENT_LONG or arg.startswith(f"{_PARENT_LONG}="):
-            return True
-    return False
+    return any(
+        option in (_PARENT_SHORT, _PARENT_LONG)
+        or option.startswith(f"{_PARENT_LONG}=")
+        or _PARENT_DIGIT_OR_DOLLAR.match(option) is not None
+        for option in _pkill_options(args)
+    )
 
 
 def _inverted(args: list[str]) -> bool:
