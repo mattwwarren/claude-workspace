@@ -4472,6 +4472,16 @@ def test_freeze_row_secret_straddling_the_head_cap_leaves_no_fragment() -> None:
     assert "<redacted>" in out
 
 
+def test_freeze_row_spaced_assignment_is_withheld() -> None:
+    # `redact` alone misses the spaced form, and a freeze refusal goes straight
+    # to `ArmResult.gh_stderr`, so only the row's withholding removes it.
+    out = _mod._refusal_text(_freeze_stdout("password = synthetic-pw"), "main")
+    assert out is not None
+    assert "synthetic-pw" not in out
+    assert _mod.WITHHELD_LINE in out
+    assert out.startswith(_mod.MERGE_FREEZE_PREFIX)
+
+
 def test_cap_gh_stderr_withholds_a_next_line_value_before_the_cut() -> None:
     out = _mod._cap_gh_stderr("token:\nalpha beta gamma")
     assert "beta" not in out
