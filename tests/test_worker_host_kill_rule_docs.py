@@ -61,7 +61,7 @@ def test_auto_dev_discipline_rule_6_follows_rule_5_and_carries_the_recipe() -> N
         "`pgrep` or",
         "`pidof`",
         "match processes across the whole host",
-        "Record `$!` in a file under `$TMPDIR`",
+        "Record `$!` in a file under `$(git rev-parse --show-toplevel)/.cw/`",
         "`cw guard-host-kill`",
     ):
         assert literal in rule, literal

@@ -715,8 +715,9 @@ host, not this worktree. A `pkill -f pytest` from one worker kills another
 worktree's test run, and nothing in that worker's session reports it.
 
 - Stop a process you started by its own pid: record `$!` in a file under
-  `$TMPDIR` and `kill` that pid. `pkill -P <pid>` signals that process's
-  children.
+  `$(git rev-parse --show-toplevel)/.cw/` (`mkdir -p` it first) and `kill` that
+  pid. Do not keep that file under `$TMPDIR`, which workers can share (#4154).
+  `pkill -P <pid>` signals that process's children.
 - `cw guard-host-kill` enforces this for Claude-hosted headless workers by
   refusing `killall` and unscoped `pkill` in their Bash calls. Codex and
   opencode workers write no `settings.local.json`, so for them the rule is

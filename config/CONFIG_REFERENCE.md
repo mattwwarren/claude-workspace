@@ -2062,7 +2062,7 @@ Refusal text (exit 2 on stderr) starts `BLOCKED (#4062): ` and ends with the
 safe form, shown here on one line:
 
 ```text
-To stop a process you started, signal its own pid: record it when you start it (`<command> & echo $! > "$TMPDIR/<name>.pid"`), then run `kill "$(cat "$TMPDIR/<name>.pid")"`; `pkill -P <pid>` signals that process's children. To bound a command, run it under `timeout <N>`.
+To stop a process you started, signal its own pid: record it in this worktree when you start it (`mkdir -p "$(git rev-parse --show-toplevel)/.cw"; <command> & echo $! > "$(git rev-parse --show-toplevel)/.cw/<name>.pid"`), then run `kill "$(cat "$(git rev-parse --show-toplevel)/.cw/<name>.pid")"`; `pkill -P <pid>` signals that process's children. To bound a command, run it under `timeout <N>`.
 ```
 
 Help line: `Refuse pkill and killall by name or pattern from a headless worker's Bash call.`

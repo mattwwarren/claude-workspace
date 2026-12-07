@@ -16,6 +16,9 @@ None of these tests launch a process; they classify command strings.
 
 from __future__ import annotations
 
+import signal
+import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,12 +27,14 @@ from click.testing import CliRunner
 
 from cw.cli import main
 from cw.cli._lazy import GUARD_HOST_KILL_NAME
+from cw.cli._shell_scan import line_segments
 from cw.cli.guard_host_kill import (
     _WRAPPERS,
     REFUSAL_REASON,
     SAFE_FORM,
     classify_host_kill,
 )
+from tests._shared.git_repos import _clean_git_env
 from tests._shared.stop_hook_context import (
     _headless_worktree,
     _invoke_hook_command,
@@ -169,11 +174,16 @@ _PINNED_GAPS = [
 ]
 
 # Typed out rather than imported, so drift in the module constant is caught.
+_ADVISED_START = (
+    'mkdir -p "$(git rev-parse --show-toplevel)/.cw"; <command> & '
+    'echo $! > "$(git rev-parse --show-toplevel)/.cw/<name>.pid"'
+)
+_ADVISED_KILL = 'kill "$(cat "$(git rev-parse --show-toplevel)/.cw/<name>.pid")"'
 _SAFE_FORM_SENTENCE = (
-    "To stop a process you started, signal its own pid: record it when you start "
-    'it (`<command> & echo $! > "$TMPDIR/<name>.pid"`), then run `kill '
-    '"$(cat "$TMPDIR/<name>.pid")"`; `pkill -P <pid>` signals that process\'s '
-    "children. To bound a command, run it under `timeout <N>`."
+    "To stop a process you started, signal its own pid: record it in this "
+    f"worktree when you start it (`{_ADVISED_START}`), then run "
+    f"`{_ADVISED_KILL}`; `pkill -P <pid>` signals that process's children. "
+    "To bound a command, run it under `timeout <N>`."
 )
 
 
@@ -219,6 +229,45 @@ def test_refusal_text_names_the_safe_alternative(tmp_path: Path) -> None:
     assert SAFE_FORM in REFUSAL_REASON
     assert SAFE_FORM == _SAFE_FORM_SENTENCE
     assert "Write tool" in REFUSAL_REASON
+
+
+@pytest.mark.parametrize("command", [_ADVISED_START, _ADVISED_KILL])
+def test_the_advised_form_is_allowed(tmp_path: Path, command: str) -> None:
+    # line_segments first: an unparseable command would be allowed by fail-open.
+    assert line_segments(command)
+
+    result = _invoke(_headless_worktree(tmp_path), command)
+
+    assert result.exit_code == 0
+    assert result.stderr == ""
+
+
+def test_the_advised_form_runs_before_the_pid_directory_exists(
+    make_git_repo: Callable[..., Path],
+) -> None:
+    """The advised commands, run in bash from a subdirectory of a fresh worktree.
+
+    The only process signalled is the ``sleep`` the script itself started.
+    """
+    repo = make_git_repo("advised-form")
+    subdir = repo / "sub"
+    subdir.mkdir()
+    start = _ADVISED_START.replace("<command>", "sleep 30 >/dev/null 2>&1")
+    script = "\n".join([start, _ADVISED_KILL, 'wait "$!"; echo $?'])
+
+    done = subprocess.run(
+        ["bash", "-c", script.replace("<name>", "server")],
+        cwd=subdir,
+        env=_clean_git_env(),
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+
+    assert done.stderr == ""
+    assert done.stdout.strip() == str(128 + signal.SIGTERM)
+    assert (repo / ".cw" / "server.pid").is_file()
 
 
 # ---------------------------------------------------------------------------

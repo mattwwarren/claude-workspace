@@ -53,11 +53,16 @@ from cw.cli._hook_io import (
 from cw.cli._lazy import GUARD_HOST_KILL_NAME
 from cw.cli._shell_scan import basename, without_redirects
 
+# Anchored in the worktree, not $TMPDIR: workers can share a TMPDIR (#4154), so a
+# pid file there could name another worker's process.
+_PID_DIR: Final = '"$(git rev-parse --show-toplevel)/.cw"'
+_PID_FILE: Final = '"$(git rev-parse --show-toplevel)/.cw/<name>.pid"'
 SAFE_FORM: Final = (
-    "To stop a process you started, signal its own pid: record it when you start "
-    'it (`<command> & echo $! > "$TMPDIR/<name>.pid"`), then run `kill '
-    '"$(cat "$TMPDIR/<name>.pid")"`; `pkill -P <pid>` signals that process\'s '
-    "children. To bound a command, run it under `timeout <N>`."
+    "To stop a process you started, signal its own pid: record it in this "
+    f"worktree when you start it (`mkdir -p {_PID_DIR}; <command> & echo $! > "
+    f'{_PID_FILE}`), then run `kill "$(cat {_PID_FILE})"`; `pkill -P <pid>` '
+    "signals that process's children. To bound a command, run it under "
+    "`timeout <N>`."
 )
 REFUSAL_REASON: Final = (
     "BLOCKED (#4062): `pkill` and `killall` match processes by name or pattern "
