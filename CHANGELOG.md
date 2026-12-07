@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Step 2.5's gate worktree, `TMPDIR` and owner claim now persist until an explicit Gate teardown step (#4143).** The setup fence removed all three through its `EXIT` trap when its own Bash call ended, so a headless worker's gate 2, gate 3 and deferred gate rows (each a separate call) found no worktree. The setup fence now disarms its traps as its last line on success, and a new teardown fence claims, removes and releases once the gates are done or a gate blocks the run. A failed setup still cleans up in the same call. A session killed before teardown leaves the paths until the next gate setup for that branch takes over the dead owner and removes them. No `gate_key.py` behaviour changes.
 - **`cw queue peek` no longer attributes an unrelated PR to a session (#3988).** A PR link in any tool output (a file, issue or log read) was treated as the session's PR, and a merged one could recommend STOP on a healthy worker. A PR now counts only from the sentinel, the row's own `pr_url`, or `gh pr create` output verified on the ticket's branch in the client's repo.
 ### Added
 

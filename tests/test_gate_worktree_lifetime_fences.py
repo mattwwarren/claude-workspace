@@ -25,6 +25,7 @@ from tests._shared.step25_gates import (
     GATE_BASE,
     GATE_BRANCH,
     GateBed,
+    assert_gate_key_helper_missing,
     fill_gate_fence,
     gate2_fence,
     gate2_section,
@@ -249,6 +250,17 @@ def test_teardown_is_skipped_while_another_live_run_owns_the_path(
     assert owner.read_text(encoding="utf-8") == before
 
 
+def test_teardown_with_no_helper_stops_at_the_missing_helper_line(
+    tmp_path: Path, make_git_repo_with_origin: Callable[..., tuple[Path, Path]]
+) -> None:
+    bed = GateBed(tmp_path, install=False)
+    repo, _ = make_git_repo_with_origin("clone")
+    result = bed.run(_teardown_body(), repo)
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert_gate_key_helper_missing(result.stdout)
+    assert "GATE_TEARDOWN_FAILED" not in result.stdout
+
+
 def test_a_failed_worktree_add_still_cleans_up_in_the_setup_call(
     tmp_path: Path, make_git_repo_with_origin: Callable[..., tuple[Path, Path]]
 ) -> None:
@@ -326,6 +338,8 @@ def test_doc_runs_teardown_on_every_check_failure_and_the_pass_path() -> None:
     failure = _paragraph(content, "**On gate failure (gate setup itself")
     passed = _paragraph(content, "**On all gates pass:**")
     assert "Gate teardown" in failure
+    assert "do not run Gate teardown" in failure
+    assert "stay for later rows until Gate teardown" in content
     assert "Gate teardown" in passed
     assert "Checkpoint 2" in passed
 
