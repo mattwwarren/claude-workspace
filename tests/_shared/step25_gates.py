@@ -100,6 +100,25 @@ def install_gate_key(home: Path) -> Path:
     return target
 
 
+GATE_SLOT_SCRIPT = _REPO_ROOT / ".claude" / "scripts" / "gate_slot.py"
+
+
+def install_gate_slot(home: Path, body: str | None = None) -> Path:
+    """Install gate_slot.py (and its sibling gate_key.py) under *home*.
+
+    Copies the real scripts to ``<home>/.claude/scripts``, or writes *body* as
+    ``gate_slot.py`` (a stub slot). Returns the installed ``gate_slot.py``.
+    """
+    scripts = home / ".claude" / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    target = scripts / GATE_SLOT_SCRIPT.name
+    if body is None:
+        install_gate_key(home)
+        body = GATE_SLOT_SCRIPT.read_text(encoding="utf-8")
+    target.write_text(body, encoding="utf-8")
+    return target
+
+
 @pytest.fixture
 def clean_gate_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Clear the ambient gate variables a dispatched worker exports (R12).
@@ -304,13 +323,17 @@ class GateBed:
         )
 
 
-def fill_gate_fence(fence: str, test_command: str = "true") -> str:
-    """Fill a gate fence's ``<base>``, ``<branch-name>`` and ``<test_command>``."""
+def fill_gate_fence(
+    fence: str, test_command: str = "true", *, command: str = "true"
+) -> str:
+    """Fill a gate fence's ``<base>``, ``<branch-name>``, ``<test_command>`` and
+    ``<command>``."""
     return substitute_fence_placeholders(
         fence,
         {
             "base": GATE_BASE,
             "branch-name": GATE_BRANCH,
             "test_command": test_command,
+            "command": command,
         },
     )

@@ -2180,3 +2180,103 @@ class TestHookRewriteOptOutSiblingMap:
     def test_config_reference_documents_the_opt_out_key(self) -> None:
         text = _CONFIG_REFERENCE.read_text(encoding="utf-8")
         assert "## Quality Gate Hook Rewrite" in text
+
+
+# ---------------------------------------------------------------------------
+# Host gate slot: the `host_slot` key and the `gate-run` subcommand
+# ---------------------------------------------------------------------------
+
+
+class TestHostSlotKey:
+    def test_only_the_unit_suite_gate_is_slotted_on_the_real_claude_md(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gates = _real_repo_gates(monkeypatch)["gates"]
+        slotted = [g["name"] for g in gates if g.get("host_slot")]
+        assert slotted == ["pytest-not-integration"]
+        assert all(g["host_slot"] is True for g in gates if "host_slot" in g), (
+            "host_slot is emitted only as true"
+        )
+
+    def test_a_serial_gate_carries_no_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        claude_md = _gates_section("- serial: pytest tests/ -n 4")
+        gates = _detect_gates(tmp_path, monkeypatch, claude_md)["gates"]
+        assert gates == [{"name": "serial", "command": "pytest tests/ -n 4"}]
+
+
+class TestGateRun:
+    _MARKER = "ran.marker"
+
+    def _repo(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n')
+        marker = tmp_path / self._MARKER
+        (tmp_path / "CLAUDE.md").write_text(
+            _gates_section(
+                f"- slotted: echo ran >>{marker} # pytest -n auto",
+                f"- plain: echo ran >>{marker}; exit 3",
+            )
+        )
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / "project-config.yaml").write_text(
+            "quality_gates:\n  timeouts:\n    slotted: 30\n"
+        )
+        monkeypatch.chdir(tmp_path)
+        return marker
+
+    def _main(self, monkeypatch: pytest.MonkeyPatch, *argv: str) -> int:
+        monkeypatch.setattr(sys, "argv", ["prep_pr_state.py", *argv])
+        with pytest.raises(SystemExit) as raised:
+            _mod.main()
+        return cast("int", raised.value.code)
+
+    def test_unknown_gate_exits_2(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        marker = self._repo(tmp_path, monkeypatch)
+        assert self._main(monkeypatch, "gate-run", "nope") == 2
+        assert not marker.exists()
+
+    def test_a_non_slot_gate_never_touches_the_lock(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        marker = self._repo(tmp_path, monkeypatch)
+        assert self._main(monkeypatch, "gate-run", "plain") == 3
+        assert len(marker.read_text().splitlines()) == 1
+        assert not (Path.home() / ".cw" / "gate-slot.lock").exists()
+
+    def test_a_slot_gate_runs_and_returns_its_status(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        marker = self._repo(tmp_path, monkeypatch)
+        assert self._main(monkeypatch, "gate-run", "slotted") == 0
+        assert len(marker.read_text().splitlines()) == 1
+        assert (Path.home() / ".cw" / "gate-slot.lock").exists()
+
+    def test_a_held_slot_gives_75_after_160s_whatever_the_ceiling(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capfd: pytest.CaptureFixture[str],
+    ) -> None:
+        import fcntl
+
+        marker = self._repo(tmp_path, monkeypatch)
+        slept: list[float] = []
+        now = [1000.0]
+
+        def _sleep(seconds: float) -> None:
+            slept.append(seconds)
+            now[0] += seconds
+
+        monkeypatch.setattr(_mod.gate_slot, "_sleep", _sleep)
+        monkeypatch.setattr(_mod.gate_slot, "_monotonic", lambda: now[0])
+        lock = Path.home() / ".cw" / "gate-slot.lock"
+        lock.parent.mkdir(parents=True)
+        with lock.open("w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            assert self._main(monkeypatch, "gate-run", "slotted") == 75
+        assert not marker.exists()
+        assert sum(slept) == 160
+        assert "CW_GATE_SLOT_BUSY gate=slotted" in capfd.readouterr().err
