@@ -361,10 +361,9 @@ Bash call. Both are covered by rule 3 below.
 6. Never improvise a Bash command that can stop on a permission prompt. A
    headless session has nobody to answer the prompt, so it sits there until
    the orchestrator closes it: the lane slot stays held and the only way out
-   is to spend another attempt. Two improvised shapes caused it: a
-   worker's own scratch setup,
-   `D=.cw/tmp/review-4049 && mkdir -p $D && rm -f $D/* && ...`, and an extra
-   check piped through `jq` with a filter, such as
+   is to spend another attempt. Two shapes to avoid: improvised scratch setup,
+   `D=.cw/tmp/<name> && mkdir -p $D && rm -f $D/* && ...`, and an extra check
+   piped through `jq` with a filter, such as
    `cw review converge status | jq -c '{status,next_action}'`. For scratch
    space, use a fresh, uniquely named path under `.cw/tmp/` for every run, for
    example `.cw/tmp/<purpose>-<ticket>-<stage>-<suffix>/`, where `<suffix>` is
