@@ -314,3 +314,27 @@ def fill_gate_fence(fence: str, test_command: str = "true") -> str:
             "test_command": test_command,
         },
     )
+
+
+def gate_cleanup_text(fence: str) -> str:
+    """The ``gate_wt_cleanup() { ... }`` function text inside a gate *fence*."""
+    lines = fence.splitlines()
+    start = next(i for i, line in enumerate(lines) if "gate_wt_cleanup() {" in line)
+    end = next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
+    return "\n".join(lines[start : end + 1])
+
+
+def gate_setup_body(echo_paths: bool = True) -> str:
+    """A filled setup fence, optionally echoing ``PATHS=$TMPWT|$TMPDIR`` after it."""
+    body = fill_gate_fence(impl_gate_setup_fence())
+    return body + ('\necho "PATHS=$TMPWT|$TMPDIR"\n' if echo_paths else "\n")
+
+
+def plant_gate_sentinel(
+    directory: Path, name: str = "sentinel", text: str = "keep\n"
+) -> Path:
+    """Create *directory* (if needed) holding a sentinel file; return its path."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    path.write_text(text, encoding="utf-8")
+    return path

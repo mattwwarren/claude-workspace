@@ -41,11 +41,14 @@ from tests._shared.step25_gates import (
     assert_gate_key_helper_missing,
     fill_gate_fence,
     gate2_fence,
+    gate_cleanup_text,
     gate_key_for,
+    gate_setup_body,
     impl_gate3_fence,
     impl_gate_setup_fence,
     make_claimant,
     monolith_gate_fence,
+    plant_gate_sentinel,
 )
 from tests._shared.workflow_text import _bash_fences, _cmd
 from tests._tool_fakes import write_bin_stub
@@ -148,7 +151,7 @@ def test_claim_precedes_the_destructive_commands(name: str) -> None:
     assert claim < fence.index("git worktree remove --force")
     assert claim < fence.index("rm -rf")
     assert claim < fence.index(_EXIT_TRAP)
-    cleanup = _cleanup_text(fence)
+    cleanup = gate_cleanup_text(fence)
     assert _RELEASE_CALL in cleanup
 
 
@@ -173,13 +176,6 @@ def test_impl_doc_states_the_per_call_gate_contract() -> None:
     assert "re-derive" in sentence
     assert "gate 1" not in sentence.lower()
     assert "gate 5" not in sentence.lower()
-
-
-def _cleanup_text(fence: str) -> str:
-    lines = fence.splitlines()
-    start = next(i for i, line in enumerate(lines) if "gate_wt_cleanup() {" in line)
-    end = next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
-    return "\n".join(lines[start : end + 1])
 
 
 def _assert_armed_after_claim(fence: str) -> None:
@@ -223,7 +219,7 @@ def test_cleanup_arming_check_bites_on_a_synthetic_fence() -> None:
 
 def test_flag_init_precedes_function_check_bites_on_a_synthetic_fence() -> None:
     fence = impl_gate_setup_fence()
-    cleanup = _cleanup_text(fence)
+    cleanup = gate_cleanup_text(fence)
     disarm = "trap - EXIT INT TERM\n"
     moved = fence.replace(cleanup + "\n", "", 1).replace(
         disarm, f"{cleanup}\n{disarm}", 1
@@ -236,7 +232,7 @@ def test_flag_init_precedes_function_check_bites_on_a_synthetic_fence() -> None:
 @pytest.mark.parametrize("name", _CLAIMING)
 def test_gate_wt_cleanup_is_guarded_run_once(name: str) -> None:
     fence = _FENCES[name]()
-    cleanup = _cleanup_text(fence)
+    cleanup = gate_cleanup_text(fence)
     body = cleanup[cleanup.index("{") + 1 : cleanup.rindex("}")].strip()
     assert body.startswith(_CLEANUP_IGNORE)
     guarded = body[len(_CLEANUP_IGNORE) :].lstrip()
@@ -308,11 +304,6 @@ def test_exactly_the_four_fences_name_gate_paths() -> None:
 
 
 # --- Executed ------------------------------------------------------------------
-
-
-def _setup_body(echo_paths: bool = True) -> str:
-    body = fill_gate_fence(impl_gate_setup_fence())
-    return body + ('\necho "PATHS=$TMPWT|$TMPDIR"\n' if echo_paths else "\n")
 
 
 def _monolith_preamble() -> str:
@@ -388,21 +379,14 @@ def _publish_owner(
     return Path(_mod.owner_path(bed.gate_root, key))
 
 
-def _plant(directory: Path, name: str = "sentinel", text: str = "keep\n") -> Path:
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / name
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
 def test_two_clones_same_cw_session_get_distinct_gate_paths(
     tmp_path: Path, make_git_repo_with_origin: Callable[..., tuple[Path, Path]]
 ) -> None:
     bed = GateBed(tmp_path)
     clone_a, _ = make_git_repo_with_origin("clone-a")
     clone_b, _ = make_git_repo_with_origin("clone-b")
-    result_a = bed.run(_setup_body(), clone_a)
-    result_b = bed.run(_setup_body(), clone_b)
+    result_a = bed.run(gate_setup_body(), clone_a)
+    result_b = bed.run(gate_setup_body(), clone_b)
     assert result_a.returncode == 0, result_a.stdout + result_a.stderr
     assert result_b.returncode == 0, result_b.stdout + result_b.stderr
     paths_a, paths_b = _echoed_paths(result_a), _echoed_paths(result_b)
@@ -417,8 +401,8 @@ def test_other_clones_gate_worktree_survives_self_heal(
     bed = GateBed(tmp_path)
     clone_a, _ = make_git_repo_with_origin("clone-a")
     clone_b, _ = make_git_repo_with_origin("clone-b")
-    sentinel = _plant(bed.paths(clone_a)[0])
-    result = bed.run(_setup_body(), clone_b)
+    sentinel = plant_gate_sentinel(bed.paths(clone_a)[0])
+    result = bed.run(gate_setup_body(), clone_b)
     assert result.returncode == 0, result.stdout + result.stderr
     assert sentinel.read_text(encoding="utf-8") == "keep\n"
 
@@ -433,9 +417,9 @@ def test_live_foreign_owner_refuses_and_leaves_the_path(
     child = sleeper()
     owner = _publish_owner(bed, repo, child, alive=True)
     tmpwt = bed.paths(repo)[0]
-    sentinel = _plant(tmpwt)
+    sentinel = plant_gate_sentinel(tmpwt)
     before = sorted(path.name for path in bed.gate_root.iterdir())
-    result = bed.run(_setup_body(), repo)
+    result = bed.run(gate_setup_body(), repo)
     assert result.returncode != 0
     live = result.stderr.index(f"gate path in use by a live run, pid {child.pid}")
     assert result.stderr.index("If no run owns the path, remove", live) > live
@@ -454,8 +438,8 @@ def test_dead_owner_allows_and_self_heal_runs(
     repo, _ = make_git_repo_with_origin("clone")
     _publish_owner(bed, repo, sleeper(), alive=False)
     tmpwt, _, owner = bed.paths(repo)
-    sentinel = _plant(tmpwt)
-    result = bed.run(_setup_body(), repo)
+    sentinel = plant_gate_sentinel(tmpwt)
+    result = bed.run(gate_setup_body(), repo)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "previous owner is gone" in result.stderr
     assert not sentinel.exists()
@@ -468,7 +452,7 @@ def test_absent_owner_file_allows_and_a_normal_exit_releases(
     bed = GateBed(tmp_path)
     repo, _ = make_git_repo_with_origin("clone")
     tmpwt, tmpdir, owner = bed.paths(repo)
-    result = bed.run(_setup_body() + f'cat "{owner}"\n', repo)
+    result = bed.run(gate_setup_body() + f'cat "{owner}"\n', repo)
     assert result.returncode == 0, result.stdout + result.stderr
     assert '"shell_pid"' in result.stdout
     assert not owner.exists()
@@ -484,7 +468,7 @@ def test_sigkilled_run_leaves_the_record_and_the_next_run_takes_over(
     owner = bed.paths(repo)[2]
     stub_dir = _stub_git(tmp_path / "stub")
     killed = bed.run(
-        _setup_body(),
+        gate_setup_body(),
         repo,
         {
             "PATH": f"{stub_dir}:{bed.bin_dir}:{_clean_git_env()['PATH']}",
@@ -493,7 +477,7 @@ def test_sigkilled_run_leaves_the_record_and_the_next_run_takes_over(
     )
     assert killed.returncode == -9
     assert owner.exists()
-    result = bed.run(_setup_body(), repo)
+    result = bed.run(gate_setup_body(), repo)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "previous owner is gone" in result.stderr
     assert not owner.exists()
@@ -520,7 +504,7 @@ def test_same_worker_retry_after_a_killed_gate_shell_takes_over(
     repo, _ = make_git_repo_with_origin("clone")
     tmpwt, _, owner = bed.paths(repo)
     stub_dir = _stub_git(tmp_path / "stub")
-    env = {"FENCE": _setup_body(echo_paths=False), "STUB_DIR": str(stub_dir)}
+    env = {"FENCE": gate_setup_body(echo_paths=False), "STUB_DIR": str(stub_dir)}
     result = bed.run(_driver(repo, owner, tmpwt), tmp_path, env)
     assert "FIRST=137" in result.stdout, result.stdout + result.stderr
     assert "RECORD_LEFT" in result.stdout
@@ -551,7 +535,7 @@ def test_same_worker_overlap_with_a_live_gate_shell_refuses(
         'wait "$HELD"\n'
     )
     env = {
-        "FENCE": _setup_body(echo_paths=False),
+        "FENCE": gate_setup_body(echo_paths=False),
         "STUB_DIR": str(stub_dir),
         "GATE_STUB_MARKER": str(marker),
         "GATE_STUB_RELEASE": str(release),
@@ -572,8 +556,8 @@ def test_setup_fence_twice_in_one_shell_is_a_takeover_not_a_refusal(
     repo, _ = make_git_repo_with_origin("clone")
     owner = bed.paths(repo)[2]
     show = 'cat "$CW_GATE_ROOT/cw-gate-owner-$GATE_KEY.json"; echo\n'
-    body = _setup_body(echo_paths=False) + 'echo "SHELL=$$"\n' + show
-    body += _setup_body(echo_paths=False) + show
+    body = gate_setup_body(echo_paths=False) + 'echo "SHELL=$$"\n' + show
+    body += gate_setup_body(echo_paths=False) + show
     result = bed.run(body, repo)
     assert result.returncode == 0, result.stdout + result.stderr
     shell = next(
@@ -598,7 +582,7 @@ def test_claim_generation_is_captured_and_handed_to_release(name: str) -> None:
     fence = _FENCES[name]()
     assert _GENERATION_CAPTURE in fence
     assert fence.index(_GENERATION_CAPTURE) < fence.index(_EXIT_TRAP)
-    cleanup = _cleanup_text(fence)
+    cleanup = gate_cleanup_text(fence)
     assert any(
         _RELEASE_CALL in line and _GENERATION_HANDBACK in line
         for line in cleanup.splitlines()
@@ -611,8 +595,8 @@ def test_stale_generation_release_after_a_same_shell_reentry_keeps_the_newer_rec
     bed = GateBed(tmp_path)
     repo, _ = make_git_repo_with_origin("clone")
     owner = bed.paths(repo)[2]
-    body = _setup_body(echo_paths=False) + 'OLD="$GATE_GEN"\n'
-    body += _setup_body(echo_paths=False)
+    body = gate_setup_body(echo_paths=False) + 'OLD="$GATE_GEN"\n'
+    body += gate_setup_body(echo_paths=False)
     body += (
         'python3 "$KEY_SCRIPT" --release --key "$GATE_KEY" '
         '--generation "$OLD" --gate-root "$CW_GATE_ROOT"\n'
@@ -648,7 +632,7 @@ def test_setup_fence_runs_without_cw_session_env(
 ) -> None:
     bed = GateBed(tmp_path)
     repo, _ = make_git_repo_with_origin("clone")
-    result = bed.run("unset CW_SESSION\n" + _setup_body(), repo)
+    result = bed.run("unset CW_SESSION\n" + gate_setup_body(), repo)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -698,7 +682,10 @@ def test_refused_or_failed_claim_in_a_shell_that_ran_an_earlier_fence_deletes_no
     clone_b, _ = make_git_repo_with_origin("clone-b")
     wt_a, _, owner_a = bed.paths(clone_a)
     wt_b, tmp_b, _ = bed.paths(clone_b)
-    sentinels = [_plant(wt_b, text="wt-b\n"), _plant(tmp_b, text="tmp-b\n")]
+    sentinels = [
+        plant_gate_sentinel(wt_b, text="wt-b\n"),
+        plant_gate_sentinel(tmp_b, text="tmp-b\n"),
+    ]
     held = None
     child = sleeper()
     if claim_outcome == "refused":
@@ -752,7 +739,7 @@ def test_term_during_the_gate_runs_the_removal_once(
         "GATE_STUB_MODE": "term",
         "GATE_STUB_LOG": str(log),
     }
-    result = bed.run(_setup_body(echo_paths=False), repo, env)
+    result = bed.run(gate_setup_body(echo_paths=False), repo, env)
     assert result.returncode == 143, result.stdout + result.stderr
     entries = log.read_text(encoding="utf-8").splitlines()
     add = next(i for i, entry in enumerate(entries) if entry.startswith("worktree add"))
@@ -768,7 +755,7 @@ def test_term_during_the_gate_runs_the_removal_once(
 def _claiming_body(name: str) -> str:
     """A runnable body for a claiming fence (setup, or the monolith preamble)."""
     if name == "setup":
-        return _setup_body(echo_paths=False)
+        return gate_setup_body(echo_paths=False)
     return fill_gate_fence(_monolith_preamble()) + "\n"
 
 
@@ -825,7 +812,7 @@ def test_fences_agree_on_gate_paths(
     repo, _ = make_git_repo_with_origin("clone")
     tmpwt, tmpdir, _ = bed.paths(repo)
     expected = f"{tmpwt}|{tmpdir}"
-    setup = bed.run(_setup_body(), repo)
+    setup = bed.run(gate_setup_body(), repo)
     assert setup.returncode == 0, setup.stdout + setup.stderr
     assert _echoed_paths(setup) == expected
     monolith = bed.run(
@@ -882,7 +869,9 @@ def test_setup_fence_from_a_non_git_cwd_exits_non_zero(tmp_path: Path) -> None:
     bed = GateBed(tmp_path)
     plain = tmp_path / "plain"
     plain.mkdir()
-    result = bed.run(_setup_body(), plain, {"GIT_CEILING_DIRECTORIES": str(tmp_path)})
+    result = bed.run(
+        gate_setup_body(), plain, {"GIT_CEILING_DIRECTORIES": str(tmp_path)}
+    )
     assert result.returncode != 0
     assert not [path for path in bed.gate_root.iterdir() if "cw-gate-" in path.name]
 
