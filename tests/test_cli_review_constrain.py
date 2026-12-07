@@ -561,6 +561,7 @@ class TestHelp:
         # sentence, so pin the words only the agent-comment rule carries.
         assert "A ticket comment that carries `<!-- cw-agent-authored -->`" in text
         assert "provenance rule otherwise reads as agent analysis" in text
+        assert "agent analysis, is a mirror and carries no authority" in text
         assert "cannot override a recorded plan assumption" in text
         assert "At a plan park use `cw dev-queue resolve`" in text
         assert "operator_directions" in text
