@@ -88,6 +88,7 @@ from tests._shared.operator_direction_builders import (
 from tests._shared.outbox_builders import enqueue
 from tests._shared.review_builders import _make_finding, write_review_verdict_envelope
 from tests._shared.scope_grant_builders import GRANT_SLUG, make_grant
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._shared.ticket_context import make_comment, make_snapshot, make_snapshot_from
 from tests._ticket_view_helpers import events_of
 from tests._tool_fakes import (
@@ -869,6 +870,24 @@ def test_codex_error_on_nonzero_exit(harness: Callable[..., Harness]) -> None:
     assert result.blocker.retry_eligible is False
 
 
+@pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+def test_codex_error_redacts_a_secret_straddling_the_stderr_cut(
+    harness: Callable[..., Harness], secret: str, marker: str
+) -> None:
+    # A fake runner supplies stderr, so ``codex_runner``'s own redaction is not on
+    # the path: only the ``turn_failure`` ``redacted_tail`` swap turns this green.
+    h = harness()
+    h.runner.add(
+        stdin_contains(IMPL_TURN),
+        CodexRunResult(returncode=2, stdout="", stderr=secret),
+    )
+    result = h.run()
+    _assert_block(result, "codex_error")
+    assert result.blocker is not None
+    assert CUT_LEAK_MARKER not in result.blocker.details
+    assert marker in result.blocker.details
+
+
 @pytest.mark.parametrize(
     ("content", "reason"),
     [
@@ -1123,6 +1142,22 @@ def test_push_failure_parks_impl_not_pushed_with_git_stderr(
     assert result.blocker is not None
     assert "rejected-by-test" in result.blocker.details
     assert h.commit_count() == 1
+
+
+@pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+def test_push_failure_redacts_a_secret_straddling_the_stderr_cut(
+    harness: Callable[..., Harness], secret: str, marker: str
+) -> None:
+    h = harness()
+    hook = h.origin / "hooks" / "pre-receive"
+    hook.write_text(f"#!/bin/sh\necho '{secret}' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    h.turn()
+    result = h.run()
+    _assert_block(result, "impl_not_pushed")
+    assert result.blocker is not None
+    assert CUT_LEAK_MARKER not in result.blocker.details
+    assert marker in result.blocker.details
 
 
 def test_tip_mismatch_after_push_parks_impl_not_pushed(

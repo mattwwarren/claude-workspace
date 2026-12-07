@@ -346,6 +346,40 @@ class TestMergeDefaultOnConflict:
         assert isinstance(outcome, ImplBlock)
         assert outcome.details.startswith("git merge origin/main failed")
 
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_failed_merge_redacts_a_secret_straddling_the_cut(
+        self, repo: Path, secret: str, marker: str
+    ) -> None:
+        # stderr is fed to ``run_git`` directly, so ``merge_probe`` is not on the path.
+        measured = MergeTreeResult("conflict", "a" * 40, (), "")
+        failed = subprocess.CompletedProcess([], 128, "", secret)
+        with (
+            patch(
+                "cw.stage_verification.impl_feedback.merge_tree", return_value=measured
+            ),
+            patch("cw.stage_verification.impl_feedback.run_git", return_value=failed),
+        ):
+            outcome = merge_default_on_conflict(repo, base_branch="main")
+        assert isinstance(outcome, ImplBlock)
+        assert CUT_LEAK_MARKER not in outcome.details
+        assert marker in outcome.details
+
+    def test_a_failed_merge_tail_cap_is_500_characters(self, repo: Path) -> None:
+        # Four 100-character lines: 403 characters, over the old 300 cap, under 500
+        # and under the 120-character per-line cap.
+        stderr = "\n".join("e" * 100 for _ in range(4))
+        measured = MergeTreeResult("conflict", "a" * 40, (), "")
+        failed = subprocess.CompletedProcess([], 128, "", stderr)
+        with (
+            patch(
+                "cw.stage_verification.impl_feedback.merge_tree", return_value=measured
+            ),
+            patch("cw.stage_verification.impl_feedback.run_git", return_value=failed),
+        ):
+            outcome = merge_default_on_conflict(repo, base_branch="main")
+        assert isinstance(outcome, ImplBlock)
+        assert outcome.details.endswith(f"failed: {stderr}")
+
     def test_a_failed_merge_is_an_impl_block(self, repo: Path) -> None:
         outcome = merge_default_on_conflict(repo, base_branch="no-such-branch")
         assert isinstance(outcome, ImplBlock)

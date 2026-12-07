@@ -68,6 +68,7 @@ from tests._codex_review_helpers import (
     install_home_scope_script,
 )
 from tests._shared.git_repos import commit_tracked_file, git_in
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -293,6 +294,27 @@ class TestGate2:
         assert block is not None
         assert block.reason == IMPL_FAILED
         assert "traceback" in block.details
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_exit1_tooling_failure_redacts_a_secret_straddling_the_cut(
+        self, repo: Path, tmp_path: Path, secret: str, marker: str
+    ) -> None:
+        # Stub supplies stderr only: just the ``redacted_tail`` swap turns it green.
+        install_home_scope_script(1, "not json", secret)
+        block, _ = _scope(repo, tmp_path)
+        assert block is not None
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_unlisted_exit_redacts_a_secret_straddling_the_cut(
+        self, repo: Path, tmp_path: Path, secret: str, marker: str
+    ) -> None:
+        install_home_scope_script(7, "", secret)
+        block, _ = _scope(repo, tmp_path)
+        assert block is not None
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
 
     def test_exit1_json_without_triggered_key_is_a_tooling_failure(
         self, repo: Path, tmp_path: Path
@@ -681,6 +703,16 @@ class TestCommitFailure:
         block = commit_failure_block(exc)
         assert block.reason == CODEX_ERROR
         assert "fatal: boom" in block.details
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_plain_git_failure_redacts_a_secret_straddling_the_cut(
+        self, secret: str, marker: str
+    ) -> None:
+        exc = subprocess.CalledProcessError(128, "commit", output="", stderr=secret)
+        block = commit_failure_block(exc)
+        assert block.reason == CODEX_ERROR
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
 
 
 # --- hook rewrite (#3684, #3686): IMPL opts in to the RECHECK policy -----------

@@ -18,6 +18,7 @@ from cw.stage_verification.posted_text import (
     redacted_tail,
     withhold_secret_lines,
 )
+from tests._shared.secret_cut_cases import NEXT_LINE_SECRET_CASES, NEXT_LINE_VALUE
 
 _TOKEN = "ghp_" + "a" * 36
 
@@ -158,11 +159,9 @@ class TestRedactAndCapIsTheOnlyPostedPath:
 
 # Next-line withholding (#4043): a secret ending at its operator has its value on
 # the next line, which the per-line check alone cannot see.
-_NEXT_LINE_VALUE = "synthetic-pw"
+_NEXT_LINE_VALUE = NEXT_LINE_VALUE
 _NEXT_LINE_SHAPES = [
-    pytest.param("token:\n" + _NEXT_LINE_VALUE, id="colon-marker"),
-    pytest.param("error token =\n  " + _NEXT_LINE_VALUE, id="spaced-marker"),
-    pytest.param("x_token: Bearer\n" + _NEXT_LINE_VALUE, id="bearer-scheme"),
+    *NEXT_LINE_SECRET_CASES,
     pytest.param("token:\n\n" + _NEXT_LINE_VALUE, id="blank-between"),
 ]
 _JSON_ESCAPED_SHAPE = '{\\"token\\":\n' + _NEXT_LINE_VALUE

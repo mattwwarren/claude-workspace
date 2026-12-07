@@ -114,6 +114,20 @@ class TestRender:
         assert "(evidence truncated)" in item.text
         assert len(item.text) < ROLLUP_BODY_MAX_CHARS // 4
 
+    def test_a_token_straddling_the_evidence_cut_leaves_no_fragment(self) -> None:
+        token = "ghp_" + "a" * 36
+        evidence = "e" * (ROLLUP_EVIDENCE_MAX_CHARS - 20) + token
+        item = render_item(_debt_entry(evidence=evidence), _debt_ctx())
+        assert "aaaa" not in item.text
+        assert "ghp_" not in item.text
+        assert "<redacted>" in item.text
+        # Over-long evidence still gets the truncation line.
+        long_item = render_item(
+            _debt_entry(evidence=evidence + " " + "e" * 200), _debt_ctx()
+        )
+        assert "aaaa" not in long_item.text
+        assert "(evidence truncated)" in long_item.text
+
     def test_item_text_is_redacted_but_the_marker_is_not(self) -> None:
         entry = _debt_entry(rationale="see /home/alice/secret")
         item = render_item(entry, _debt_ctx())

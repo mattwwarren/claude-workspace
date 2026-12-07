@@ -43,6 +43,7 @@ from cw.models.bindings import Bindings
 from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
+from cw.stage_verification.posted_text import WITHHELD
 from cw.tracker import TRACKER_GITHUB_ISSUES, TRACKER_LINEAR
 from tests._backend_mcp_helpers import (
     McpStage,
@@ -56,6 +57,7 @@ from tests._shared.cli_preflight import (
     _write_tracker_config,
 )
 from tests._shared.outbox_builders import entries_for
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._tool_fakes import (
     FakeGhCli,
     ScriptedCodexRunner,
@@ -946,6 +948,31 @@ def test_a_nonzero_turn_is_codex_error(harness: Callable[..., Harness]) -> None:
     assert result.blocker.retry_eligible is False
     first = stage_events()[0]
     assert (first[0], first[1]["stage"]) == ("stage.errored", "s1_plan_generated")
+
+
+@pytest.mark.parametrize(
+    ("secret", "marker"),
+    [
+        pytest.param("password = synthetic-pw", WITHHELD, id="spaced-assignment"),
+        *CUT_SECRET_CASES,
+    ],
+)
+def test_a_nonzero_turn_redacts_secrets_in_the_blocker_details(
+    harness: Callable[..., Harness], secret: str, marker: str
+) -> None:
+    # A fake runner supplies stderr, so ``codex_runner``'s own redaction is not on
+    # the path: only the ``redacted_tail`` swap turns this green.
+    h = harness()
+    h.runner.add(
+        stdin_contains(PLAN_TURN),
+        CodexRunResult(returncode=2, stdout="", stderr=secret),
+    )
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert "synthetic-pw" not in result.blocker.details
+    assert CUT_LEAK_MARKER not in result.blocker.details
+    assert marker in result.blocker.details
 
 
 # --- tracker paths -----------------------------------------------------------
