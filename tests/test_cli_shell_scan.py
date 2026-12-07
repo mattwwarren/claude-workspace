@@ -242,6 +242,21 @@ class TestCommandMatches:
         with pytest.raises(ValueError, match=r"."):
             command_matches('needle "oops', _starts_with("needle"))
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "printf '%s' bash -o pipefail -c \"O'Reilly\"; needle",
+            'zsh -coerrexit needle "O\'Reilly"',
+        ],
+    )
+    def test_unparseable_nested_script_does_not_stop_the_scan(
+        self, command: str
+    ) -> None:
+        assert command_matches(command, _starts_with("needle"))
+
+    def test_unparseable_nested_script_alone_does_not_match(self) -> None:
+        assert not command_matches('bash -c "O\'Reilly"', _starts_with("needle"))
+
     def test_trailing_comment_does_not_hide_the_next_line(self) -> None:
         assert command_matches("git stash # note\necho x", _starts_with("echo"))
         assert command_matches("git stash # note\necho x", _starts_with("git"))

@@ -112,6 +112,9 @@ _REFUSED = [
     "bash -c 'git stash # c\necho x'",
     "eval 'git stash # c\necho x'",
     "git stash -u # note\ngit stash apply abc",
+    # #4062: an unparseable nested candidate does not stop the rest of the scan.
+    "printf '%s' bash -o pipefail -c \"O'Reilly\"; git stash",
+    "zsh -coerrexit 'git stash' \"O'Reilly\"",
 ]
 
 _ALLOWED = [

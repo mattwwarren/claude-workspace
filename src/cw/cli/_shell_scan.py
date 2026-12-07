@@ -205,9 +205,17 @@ def command_matches(
     """Whether *segment_predicate* holds for a segment of *command* or of a script
     it nests (``bash -c``, ``eval``, up to :data:`MAX_NESTING` levels).
 
-    Raises ``ValueError`` on an unterminated quote or escape.
+    Raises ``ValueError`` on an unterminated quote or escape in *command*
+    itself. A nested script that cannot be parsed is skipped on its own: the
+    other candidate scripts and the later segments are still checked.
     """
-    for segment in line_segments(command):
+    try:
+        segments = line_segments(command)
+    except ValueError:
+        if depth == 0:
+            raise
+        return False
+    for segment in segments:
         if segment_predicate(segment):
             return True
         if depth < MAX_NESTING and any(

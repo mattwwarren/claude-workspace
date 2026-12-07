@@ -177,6 +177,9 @@ _REFUSED = [
     "pkill \\\n-f x",
     "bash <<EOF\npkill x\nEOF",
     "cat > f <<EOF\npkill -f x\nEOF",
+    # An unparseable nested candidate does not stop the rest of the scan.
+    "printf '%s' bash -o pipefail -c \"O'Reilly\"; pkill x",
+    "zsh -coerrexit 'pkill x' \"O'Reilly\"",
 ]
 
 _ALLOWED = [
