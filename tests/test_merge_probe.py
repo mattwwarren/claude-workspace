@@ -594,3 +594,38 @@ class TestFailureDetailRedactsBeforeCut:
         assert "ghp_" not in detail
         assert "aaaa" not in detail
         assert "<redacted>" in detail
+
+    def test_probe_default_merge_seam_leaves_no_fragment(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The same straddling line through ``probe_default_merge`` (the seam)."""
+        repo = _diverged(
+            make_git_repo,
+            base={"a.txt": "a\n"},
+            branch={"b.txt": "b\n"},
+            main={"c.txt": "c\n"},
+        )
+        token = "ghp_" + "a" * 36
+        prefix = "git merge-tree exited 129: "
+        line = "x" * (merge_probe._DETAIL_LIMIT - len(prefix) - 20) + token
+        real = merge_probe.run_git
+
+        def _fake(
+            argv: list[str],
+            *,
+            cwd: Path | None = None,
+            timeout: float | None = None,
+            **_rest: object,
+        ) -> subprocess.CompletedProcess[str]:
+            if argv[0] == "merge-tree":
+                return subprocess.CompletedProcess(["git", *argv], 129, "", line + "\n")
+            return real(argv, cwd=cwd, capture_output=True, timeout=timeout)
+
+        monkeypatch.setattr(merge_probe, "run_git", _fake)
+
+        probe = probe_default_merge(repo, "main")
+
+        assert probe.state == "unavailable"
+        assert "ghp_" not in probe.detail
+        assert "aaaa" not in probe.detail
+        assert "<redacted>" in probe.detail

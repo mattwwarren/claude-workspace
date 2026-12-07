@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from cw import changelog_sync
+from cw import changelog_sync, merge_probe
 from cw.changelog_sync import DISPOSITION_DIRTY_WORKTREE, sync_changelog
 from cw.merge_probe import GitFailedError, MergeTreeResult, probe_default_merge
 from tests import _changelog_cut_helpers, _git_sandbox
@@ -359,6 +359,37 @@ def test_a_failed_commit_aborts_the_merge(
     assert "git commit exited 1: hook said no" in result.detail
     assert not _merge_head(straddle.clone)
     assert _state(straddle.clone) == before
+
+
+def test_a_failed_commit_redacts_a_token_straddling_the_merge_probe_cut(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ``merge_probe.failure_detail`` seam: its 200-character cut applies first.
+
+    This is not the ``_answer`` pin (``TestAnswerRedactsBeforeCut``): only the
+    ``failure_detail`` fix turns it green, because the cut lands before ``_answer``.
+    """
+    token = "ghp_" + "a" * 36
+    prefix = "git commit exited 1: "
+    line = "x" * (merge_probe._DETAIL_LIMIT - len(prefix) - 20) + token
+    real = changelog_sync.git_bounded
+
+    def _failing_commit(
+        worktree: Path, argv: list[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        if argv[0] == "commit":
+            return subprocess.CompletedProcess(argv, 1, "", line + "\n")
+        return real(worktree, argv, timeout)
+
+    monkeypatch.setattr(changelog_sync, "git_bounded", _failing_commit)
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert "git commit exited 1: " in result.detail
+    assert "ghp_" not in result.detail
+    assert "aaaa" not in result.detail
+    assert "<redacted>" in result.detail
 
 
 def test_a_failed_abort_is_named_in_the_detail(

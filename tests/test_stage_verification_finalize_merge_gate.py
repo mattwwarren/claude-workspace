@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import pytest
 
+from cw import merge_probe
 from cw.merge_probe import MergeTreeResult
 from cw.stage_verification.finalize_merge_gate import (
     ABSENT_FRICTION,
@@ -558,6 +559,30 @@ class TestRealMergeTree:
             (clause,) = h.run().conflicts
         assert "merge-tree probe failed" in clause
         assert "unavailable: git too old" in clause
+        assert "failing closed" in clause
+
+    def test_a_merge_tree_error_is_redacted_at_the_merge_probe_source(
+        self, h: Harness, real_script: Path
+    ) -> None:
+        """No patch of ``finalize_merge_gate.merge_tree``: only the
+        ``merge_probe.failure_detail`` redaction keeps the token out of the clause."""
+        h.mine((9, "dev/other")).diff(9, "src/a.py")
+        self._other_pr_ref(h, 9, "x = 2\n")
+        real = merge_probe.run_git
+
+        def _wrapper(
+            argv: list[str], **kwargs: Any
+        ) -> subprocess.CompletedProcess[str]:
+            if argv[0] == "merge-tree":
+                return subprocess.CompletedProcess(
+                    ["git", *argv], 129, "", "error: " + _TOKEN + "\n"
+                )
+            return real(argv, **kwargs)
+
+        with patch("cw.merge_probe.run_git", _wrapper):
+            (clause,) = h.run().conflicts
+        assert _TOKEN not in clause
+        assert "unavailable: git merge-tree exited 129: error: <redacted>" in clause
         assert "failing closed" in clause
 
 
