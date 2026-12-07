@@ -1,0 +1,580 @@
+"""Pure per-model, per-stage spend report over recorded session usage (#3551).
+
+``cw usage-report`` reads ``Session.usage`` and ``Session.cost_breakdown`` from
+the hot ``sessions.json`` and nothing else: not the dev queue (its totals are
+per-ticket accumulations that double-count against sessions), not the codex
+rollouts, not the archives. This module is pure: no click, no I/O. It takes the
+sessions already selected for a window and returns frozen dataclasses, plus the
+two renderers (text and JSON) that take only the finished :class:`UsageReport`.
+
+Privacy (#2842): the default report carries no client, ticket id, session name
+or id, branch, lane or path. Model strings are free text that could embed a
+path, so only strings matching ``_MODEL_LABEL_RE`` are shown; the rest merge
+into one ``other`` row. ``include_identifiers`` is the single opt-in: it adds
+the per-client and per-ticket sections and shows raw model strings.
+
+Unavailable is never zero: a session whose usage is unavailable or unknown is
+counted in :class:`SessionCounts` and adds nothing to any total.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from typing import TYPE_CHECKING, Final
+
+from cw.exceptions import CwError
+from cw.models.usage import (
+    SessionUsage,
+    TokenTotals,
+    UsageStage,
+    UsageState,
+)
+from cw.reconcile import ticket_id_for_session
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Mapping, Sequence
+
+    from cw.models import Session
+
+SCHEMA_VERSION: Final = 1
+
+#: Window length when neither ``--days`` nor ``--since`` is given.
+DEFAULT_WINDOW_DAYS: Final = 7
+
+#: Label of the merged row for model strings that fail the allowlist.
+OTHER_MODEL_LABEL: Final = "other"
+
+#: Model strings shown by default. Anything else (``/home/x/m.gguf``,
+#: ``acme/model``) could embed a path or an account name, so it merges into
+#: ``other`` unless identifiers are requested.
+_MODEL_LABEL_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+
+#: Text rendering of an unattributed ticket bucket.
+_NO_TICKET_TEXT: Final = "(none)"
+
+#: Text rendering of an unpriced model row; never ``$0.00``.
+_NO_PRICE_TEXT: Final = "no price"
+
+#: Key used for an UNAVAILABLE session that carries no reason.
+_UNKNOWN_REASON: Final = "unknown"
+
+_TOKEN_HEADERS: Final = (
+    "input (incl. cached)",
+    "cached",
+    "cache write",
+    "output",
+    "reasoning",
+    "total",
+    "turns",
+)
+
+
+class CostState(StrEnum):
+    """How completely a model row's sessions carry a dollar figure."""
+
+    PRICED = "priced"
+    PARTIAL = "partial"
+    UNPRICED = "unpriced"
+
+
+@dataclass(frozen=True)
+class UsageWindow:
+    """Half-open ``[start, end)`` window, both bounds UTC."""
+
+    start: datetime
+    end: datetime
+
+
+@dataclass(frozen=True)
+class SessionCounts:
+    """How the in-window sessions partition on their recorded usage."""
+
+    in_window: int
+    recorded: int
+    partial: int
+    unavailable: int
+    no_usage: int
+    counted: int
+    unavailable_by_reason: Mapping[str, int]
+    partial_unavailable_turns: int
+
+
+@dataclass(frozen=True)
+class ModelRow:
+    """Tokens and dollars for one model label."""
+
+    model: str
+    sessions: int
+    totals: TokenTotals
+    priced_sessions: int
+    cost_usd: float | None
+
+    @property
+    def cost_state(self) -> CostState:
+        if self.priced_sessions == self.sessions:
+            return CostState.PRICED
+        if self.priced_sessions == 0:
+            return CostState.UNPRICED
+        return CostState.PARTIAL
+
+
+@dataclass(frozen=True)
+class StageRow:
+    """Tokens for one usage stage. Dollars are per model only."""
+
+    stage: UsageStage
+    sessions: int
+    totals: TokenTotals
+
+
+@dataclass(frozen=True)
+class GroupRow:
+    """Tokens for one client or one ticket (identifiers only)."""
+
+    key: str | None
+    sessions: int
+    totals: TokenTotals
+
+
+@dataclass(frozen=True)
+class UsageReport:
+    """The finished report both renderers consume."""
+
+    window: UsageWindow
+    counts: SessionCounts
+    grand: TokenTotals | None
+    models: tuple[ModelRow, ...]
+    stages: tuple[StageRow, ...]
+    clients: tuple[GroupRow, ...] | None
+    tickets: tuple[GroupRow, ...] | None
+    archived_files_not_shown: int
+    identifiers_included: bool
+
+
+def _to_utc(value: datetime) -> datetime:
+    """UTC form of *value*; a naive value is read as UTC, not local time."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def resolve_window(
+    *,
+    now: datetime,
+    days: int | None,
+    since: datetime | None,
+    until: datetime | None,
+) -> UsageWindow:
+    """Resolve the flags to a UTC window; ``until`` defaults to *now*.
+
+    Without *since* the window is the last *days* (default
+    :data:`DEFAULT_WINDOW_DAYS`) ending at ``until``. Raises :class:`CwError`
+    when the window would be empty or inverted.
+    """
+    end = _to_utc(until if until is not None else now)
+    if since is not None:
+        start = _to_utc(since)
+    else:
+        start = end - timedelta(days=DEFAULT_WINDOW_DAYS if days is None else days)
+    if end <= start:
+        msg = (
+            f"--until ({end.isoformat()}) must be after the window start"
+            f" ({start.isoformat()})."
+        )
+        raise CwError(msg)
+    return UsageWindow(start=start, end=end)
+
+
+def window_anchor(session: Session) -> datetime:
+    """The instant a session is placed in a window: ``completed_at or started_at``."""
+    return _to_utc(session.completed_at or session.started_at)
+
+
+def select_sessions(sessions: Iterable[Session], window: UsageWindow) -> list[Session]:
+    """Sessions whose anchor falls in ``[window.start, window.end)``."""
+    return [s for s in sessions if window.start <= window_anchor(s) < window.end]
+
+
+def sum_token_totals(items: Iterable[TokenTotals]) -> TokenTotals:
+    """Field-wise sum; subsets (cached, reasoning) stay subsets."""
+    inp = cached = write = out = reasoning = turns = 0
+    for item in items:
+        inp += item.input_tokens
+        cached += item.cached_input_tokens
+        write += item.cache_write_input_tokens
+        out += item.output_tokens
+        reasoning += item.reasoning_tokens
+        turns += item.turns
+    return TokenTotals(
+        input_tokens=inp,
+        cached_input_tokens=cached,
+        cache_write_input_tokens=write,
+        output_tokens=out,
+        reasoning_tokens=reasoning,
+        turns=turns,
+    )
+
+
+def model_label(raw: str, *, include_identifiers: bool) -> str:
+    """The label shown for a model string: raw only if safe or opted in."""
+    if include_identifiers or _MODEL_LABEL_RE.fullmatch(raw):
+        return raw
+    return OTHER_MODEL_LABEL
+
+
+def _total(totals: TokenTotals) -> int:
+    return totals.input_tokens + totals.output_tokens
+
+
+def _counted(sessions: Iterable[Session]) -> list[SessionUsage]:
+    """Usage records that contributed tokens (non-empty ``by_model``)."""
+    return [s.usage for s in sessions if s.usage is not None and s.usage.by_model]
+
+
+def _count_sessions(sessions: Sequence[Session]) -> SessionCounts:
+    states: dict[UsageState | None, int] = defaultdict(int)
+    reasons: dict[str, int] = defaultdict(int)
+    partial_turns = 0
+    for session in sessions:
+        usage = session.usage
+        states[usage.state if usage is not None else None] += 1
+        if usage is None:
+            continue
+        if usage.state is UsageState.PARTIAL:
+            partial_turns += usage.unavailable_turns
+        elif usage.state is UsageState.UNAVAILABLE:
+            reason = usage.unavailable_reason
+            reasons[reason.value if reason is not None else _UNKNOWN_REASON] += 1
+    return SessionCounts(
+        in_window=len(sessions),
+        recorded=states[UsageState.RECORDED],
+        partial=states[UsageState.PARTIAL],
+        unavailable=states[UsageState.UNAVAILABLE],
+        no_usage=states[None],
+        counted=len(_counted(sessions)),
+        unavailable_by_reason=dict(sorted(reasons.items())),
+        partial_unavailable_turns=partial_turns,
+    )
+
+
+@dataclass
+class _ModelAcc:
+    totals: list[TokenTotals]
+    sessions: int = 0
+    priced_sessions: int = 0
+    cost: float = 0.0
+
+
+def _session_model_groups(
+    usage: SessionUsage, *, include_identifiers: bool
+) -> dict[str, list[str]]:
+    """Raw model strings of one session grouped under their shown label."""
+    groups: dict[str, list[str]] = defaultdict(list)
+    for raw in usage.by_model:
+        groups[model_label(raw, include_identifiers=include_identifiers)].append(raw)
+    return groups
+
+
+def _fold_models(
+    sessions: Sequence[Session], *, include_identifiers: bool
+) -> tuple[ModelRow, ...]:
+    accs: dict[str, _ModelAcc] = {}
+    for session in sessions:
+        usage = session.usage
+        if usage is None or not usage.by_model:
+            continue
+        costs = session.cost_breakdown or {}
+        groups = _session_model_groups(usage, include_identifiers=include_identifiers)
+        for label, raws in groups.items():
+            acc = accs.setdefault(label, _ModelAcc(totals=[]))
+            acc.sessions += 1
+            acc.totals.extend(usage.by_model[raw] for raw in raws)
+            if all(raw in costs for raw in raws):
+                acc.priced_sessions += 1
+                acc.cost += sum(costs[raw] for raw in raws)
+    rows = [
+        ModelRow(
+            model=label,
+            sessions=acc.sessions,
+            totals=sum_token_totals(acc.totals),
+            priced_sessions=acc.priced_sessions,
+            cost_usd=acc.cost if acc.priced_sessions else None,
+        )
+        for label, acc in accs.items()
+    ]
+    rows.sort(key=lambda r: (-_total(r.totals), r.model))
+    return tuple(rows)
+
+
+def _fold_stages(sessions: Sequence[Session]) -> tuple[StageRow, ...]:
+    parts: dict[UsageStage, list[TokenTotals]] = defaultdict(list)
+    for usage in _counted(sessions):
+        for stage, totals in usage.by_stage.items():
+            parts[stage].append(totals)
+    return tuple(
+        StageRow(
+            stage=stage,
+            sessions=len(parts[stage]),
+            totals=sum_token_totals(parts[stage]),
+        )
+        for stage in UsageStage
+        if stage in parts
+    )
+
+
+def _fold_groups(
+    sessions: Sequence[Session], key_of: Callable[[Session], str | None]
+) -> tuple[GroupRow, ...]:
+    parts: dict[str | None, list[TokenTotals]] = defaultdict(list)
+    for session in sessions:
+        if session.usage is None or not session.usage.by_model:
+            continue
+        parts[key_of(session)].append(sum_token_totals(session.usage.by_model.values()))
+    rows = [
+        GroupRow(key=key, sessions=len(items), totals=sum_token_totals(items))
+        for key, items in parts.items()
+    ]
+    rows.sort(key=lambda r: (-_total(r.totals), r.key is None, r.key or ""))
+    return tuple(rows)
+
+
+def _ticket_of(session: Session) -> str | None:
+    return ticket_id_for_session(session.name)
+
+
+def _client_of(session: Session) -> str | None:
+    return session.client
+
+
+def build_usage_report(
+    sessions: Iterable[Session],
+    window: UsageWindow,
+    *,
+    include_identifiers: bool = False,
+    archived_files_not_shown: int = 0,
+) -> UsageReport:
+    """Fold the already-selected *sessions* into a :class:`UsageReport`.
+
+    The caller selects sessions with :func:`select_sessions`; *window* only
+    labels the report. The grand total is the sum of ``by_model`` over every
+    session with a non-empty ``by_model``, so it equals
+    ``SessionUsage.total_tokens`` summed whatever the model labels are.
+    """
+    selected = list(sessions)
+    counted = _counted(selected)
+    grand = (
+        sum_token_totals(t for usage in counted for t in usage.by_model.values())
+        if counted
+        else None
+    )
+    return UsageReport(
+        window=window,
+        counts=_count_sessions(selected),
+        grand=grand,
+        models=_fold_models(selected, include_identifiers=include_identifiers),
+        stages=_fold_stages(selected),
+        clients=_fold_groups(selected, _client_of) if include_identifiers else None,
+        tickets=_fold_groups(selected, _ticket_of) if include_identifiers else None,
+        archived_files_not_shown=archived_files_not_shown,
+        identifiers_included=include_identifiers,
+    )
+
+
+def _token_cells(totals: TokenTotals) -> list[str]:
+    return [
+        f"{value:,}"
+        for value in (
+            totals.input_tokens,
+            totals.cached_input_tokens,
+            totals.cache_write_input_tokens,
+            totals.output_tokens,
+            totals.reasoning_tokens,
+            _total(totals),
+            totals.turns,
+        )
+    ]
+
+
+def _cost_cell(row: ModelRow) -> str:
+    if row.cost_usd is None:
+        return _NO_PRICE_TEXT
+    cost = f"${row.cost_usd:,.2f}"
+    if row.cost_state is CostState.PARTIAL:
+        return f"{cost} (priced {row.priced_sessions} of {row.sessions} sessions)"
+    return cost
+
+
+def _table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
+    """Aligned columns: first column left, the rest right, no markdown."""
+    widths = [
+        max([len(headers[i]), *(len(r[i]) for r in rows)]) for i in range(len(headers))
+    ]
+
+    def render(cells: Sequence[str]) -> str:
+        head = f"{cells[0]:<{widths[0]}}"
+        rest = "  ".join(
+            f"{c:>{w}}" for c, w in zip(cells[1:], widths[1:], strict=True)
+        )
+        return f"  {head}  {rest}".rstrip()
+
+    return [render(headers), *(render(r) for r in rows)]
+
+
+def _count_lines(report: UsageReport) -> list[str]:
+    counts = report.counts
+    lines = [
+        f"sessions in window: {counts.in_window}",
+        f"  with recorded tokens: {counts.counted}"
+        f" (recorded {counts.recorded}, partial {counts.partial})",
+    ]
+    if counts.partial:
+        lines.append(
+            f"  partial: {counts.partial} sessions (tokens counted;"
+            f" {counts.partial_unavailable_turns} turns reported no usage)"
+        )
+    if counts.unavailable:
+        reasons = ", ".join(
+            f"{reason}: {n}" for reason, n in counts.unavailable_by_reason.items()
+        )
+        lines.append(
+            f"  unavailable: {counts.unavailable} sessions ({reasons};"
+            " not counted as zero)"
+        )
+    if counts.no_usage:
+        lines.append(
+            f"  no usage recorded: {counts.no_usage} sessions (unknown, not zero)"
+        )
+    return lines
+
+
+def _model_lines(report: UsageReport) -> list[str]:
+    rows = [
+        [row.model, f"{row.sessions:,}", *_token_cells(row.totals), _cost_cell(row)]
+        for row in report.models
+    ]
+    table = _table(["model", "sessions", *_TOKEN_HEADERS, "cost"], rows)
+    return ["", "By model (sessions per row are distinct, not additive):", *table]
+
+
+def _stage_lines(report: UsageReport) -> list[str]:
+    rows = [
+        [row.stage.value, f"{row.sessions:,}", *_token_cells(row.totals)]
+        for row in report.stages
+    ]
+    table = _table(["stage", "sessions", *_TOKEN_HEADERS], rows)
+    return ["", "By stage (tokens only):", *table]
+
+
+def _group_lines(title: str, rows: Sequence[GroupRow]) -> list[str]:
+    cells = [
+        [
+            row.key if row.key is not None else _NO_TICKET_TEXT,
+            f"{row.sessions:,}",
+            *_token_cells(row.totals),
+        ]
+        for row in rows
+    ]
+    return [
+        "",
+        f"By {title} (tokens only):",
+        *_table([title, "sessions", *_TOKEN_HEADERS], cells),
+    ]
+
+
+def format_report(report: UsageReport) -> str:
+    """Render the report as plain aligned text (no markdown tables)."""
+    window = report.window
+    lines = [
+        "usage report:"
+        f" {window.start.isoformat(timespec='minutes')} to"
+        f" {window.end.isoformat(timespec='minutes')} (UTC, end exclusive)"
+    ]
+    if report.counts.in_window == 0:
+        lines.append("no sessions in window")
+        return "\n".join(lines)
+    lines.extend(_count_lines(report))
+    if report.grand is None:
+        lines.append("no recorded usage in window")
+        return "\n".join(lines)
+    lines.extend(_model_lines(report))
+    if report.stages:
+        lines.extend(_stage_lines(report))
+    if report.clients is not None:
+        lines.extend(_group_lines("client", report.clients))
+    if report.tickets is not None:
+        lines.extend(_group_lines("ticket", report.tickets))
+    lines.extend(
+        ["", "note: dollars are per model only; subagent spend is not included"]
+    )
+    return "\n".join(lines)
+
+
+def _token_fields(totals: TokenTotals) -> dict[str, object]:
+    return {
+        "input_tokens": totals.input_tokens,
+        "cached_input_tokens": totals.cached_input_tokens,
+        "cache_write_input_tokens": totals.cache_write_input_tokens,
+        "output_tokens": totals.output_tokens,
+        "reasoning_tokens": totals.reasoning_tokens,
+        "total_tokens": _total(totals),
+        "turns": totals.turns,
+    }
+
+
+def _model_json(row: ModelRow) -> dict[str, object]:
+    return {
+        "model": row.model,
+        "sessions": row.sessions,
+        **_token_fields(row.totals),
+        "cost_usd": row.cost_usd,
+        "cost_state": row.cost_state.value,
+        "priced_sessions": row.priced_sessions,
+    }
+
+
+def _group_json(name: str, row: GroupRow) -> dict[str, object]:
+    return {name: row.key, "sessions": row.sessions, **_token_fields(row.totals)}
+
+
+def report_to_json(report: UsageReport) -> dict[str, object]:
+    """Serialise the report with a stable, versioned key set (every key, always)."""
+    counts = report.counts
+    payload: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "window": {
+            "start": report.window.start.isoformat(),
+            "end": report.window.end.isoformat(),
+        },
+        "sessions": {
+            "in_window": counts.in_window,
+            "recorded": counts.recorded,
+            "partial": counts.partial,
+            "unavailable": counts.unavailable,
+            "no_usage": counts.no_usage,
+            "counted": counts.counted,
+            "unavailable_by_reason": dict(counts.unavailable_by_reason),
+            "partial_unavailable_turns": counts.partial_unavailable_turns,
+        },
+        "totals": _token_fields(report.grand) if report.grand is not None else None,
+        "includes_subagents": False,
+        "identifiers_included": report.identifiers_included,
+        "by_model": [_model_json(row) for row in report.models],
+        "by_stage": [
+            {
+                "stage": row.stage.value,
+                "sessions": row.sessions,
+                **_token_fields(row.totals),
+            }
+            for row in report.stages
+        ],
+        "archived_files_not_shown": report.archived_files_not_shown,
+    }
+    if report.clients is not None:
+        payload["by_client"] = [_group_json("client", r) for r in report.clients]
+    if report.tickets is not None:
+        payload["by_ticket"] = [_group_json("ticket", r) for r in report.tickets]
+    return payload
