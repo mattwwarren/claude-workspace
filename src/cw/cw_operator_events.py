@@ -4,8 +4,8 @@ cw-operator SSE topic on the existing queue-events server (RFC 0008 W3, #1002).
 
 Bridges two previously-separate event streams: the orchestrator inbox
 (``cw.events``, ``~/.local/share/cw/events/inbox.jsonl``) and the queue-events
-SSE channel (``cw_queue_events_server``, its own durable-replay files). This
-module's append/subscribe/broadcast/cursor machinery is shared via
+SSE channel (``cw_queue_events_server``, its own event-log files). This
+module's append/subscribe/broadcast machinery is shared via
 ``EventBus`` (``cw.event_bus``, #1303), mirroring ``cw_queue_events_server``'s
 and ``cw_pr_events_server``'s own migration onto the same core -- it still
 owns its own subscriber registry and MCP route builder (``build_operator_routes``),
@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from cw.dev_queue.dispositions import HOLD_DISPOSITIONS
-from cw.event_bus import AckRequest, EventBus
+from cw.event_bus import EventBus
 from cw.models import (
     LivenessBucket,
     OperatorChannelForward,
@@ -33,8 +33,6 @@ from cw.models import (
 if TYPE_CHECKING:
     import queue
 
-    from starlette.requests import Request
-    from starlette.responses import Response
     from starlette.routing import BaseRoute
 
     from cw.models import DevQueueStore, TicketTask
@@ -44,7 +42,6 @@ logger = logging.getLogger(__name__)
 _NOTIFICATION_TYPE = "cw-operator-event"
 _OPERATOR_BRIDGE_CONSUMER = "operator-channel-bridge"
 _OPERATOR_EVENTS_FILE = "operator-channel-events.jsonl"
-_OPERATOR_CURSORS_FILE = "operator-channel-cursors.json"
 
 # LivenessBucket has no built-in ordering (closed StrEnum) -- this ladder lets
 # _admits compare a session.liveness_changed event's new_bucket against the
@@ -57,22 +54,20 @@ _LIVENESS_BUCKET_ORDER: list[LivenessBucket] = [
 ]
 
 
-# The generic append/subscribe/broadcast/cursor machinery now lives in
-# EventBus (src/cw/event_bus.py, #1303). We bind the historic underscored
-# module-level names to the bus's PUBLIC attributes/methods so every existing
-# import site and every test that pokes _lock / _cursors / _event_offset in
-# place keeps working unchanged. These are plain public-attribute reads (the
-# bus side is not underscore-prefixed), so they do not trip ruff's SLF001.
+# The generic append/subscribe/broadcast machinery lives in EventBus
+# (src/cw/event_bus.py, #1303). We bind the historic underscored module-level
+# names to the bus's PUBLIC attributes/methods so every existing import site
+# and every test that pokes _lock / _event_offset in place keeps working. These
+# are plain public-attribute reads (the bus side is not underscore-prefixed),
+# so they do not trip ruff's SLF001. Live-only delivery (#3972): no cursors.
 _bus = EventBus(
     events_file=_OPERATOR_EVENTS_FILE,
-    cursors_file=_OPERATOR_CURSORS_FILE,
     log_label="operator-events",
 )
 
 _lock = _bus.lock
 _subscribers = _bus.subscribers
 _file_lock = _bus.file_lock
-_cursors = _bus.cursors
 _event_offset = _bus.event_offset
 
 subscribe = _bus.subscribe
@@ -80,8 +75,6 @@ unsubscribe = _bus.unsubscribe
 broadcast = _bus.broadcast
 _append_event = _bus.append_event
 _read_events_from_offset = _bus.read_events_from_offset
-ack_offset = _bus.ack_offset
-_load_cursors = _bus.load_cursors
 _load_offset_from_file = _bus.load_offset_from_file
 
 
@@ -359,29 +352,6 @@ def poll_and_forward_operator_channel(config: OrchestratorConfig) -> None:
         advance_cursor(_OPERATOR_BRIDGE_CONSUMER, events[-1].id)
 
 
-async def handle_post_operator_ack(request: Request) -> Response:
-    """Handle POST /operator/ack: record the operator-channel declared prefix.
-
-    The cursor no longer affects delivery: this channel is live only (#3972).
-
-    Same cursor contract as the PR channel (#3172): 200 with the effective
-    cursor for valid, duplicate and stale acks; 400 for invalid input or an
-    offset beyond the next-offset frontier, state unchanged.
-    """
-    from starlette.responses import JSONResponse
-
-    try:
-        body = await request.json()
-        req = AckRequest.model_validate(body)
-        cursor = ack_offset(req.client_id, req.offset)
-    except (ValueError, TypeError) as exc:
-        msg = str(exc)
-        logger.warning("operator ack rejected: %s", msg)
-        return JSONResponse({"error": msg}, status_code=400)
-    return JSONResponse({"status": "ok", "cursor": cursor})
-
-
-_cursors.update(_load_cursors())
 _event_offset[0] = _load_offset_from_file()
 
 
@@ -399,7 +369,7 @@ def build_operator_routes() -> list[BaseRoute]:
     """
     from mcp.server import Server
     from mcp.server.sse import SseServerTransport
-    from starlette.routing import Mount, Route
+    from starlette.routing import Mount
 
     from cw._sse_util import serve_sse_session
 
@@ -427,5 +397,4 @@ def build_operator_routes() -> list[BaseRoute]:
     return [
         Mount("/sse/operator", app=_sse_asgi),
         Mount("/messages/operator", app=sse.handle_post_message),
-        Route("/operator/ack", handle_post_operator_ack, methods=["POST"]),
     ]

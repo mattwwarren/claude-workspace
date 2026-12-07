@@ -5,6 +5,7 @@ release_stale_gated_tasks (GitHub #1713).
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -22,7 +23,7 @@ from cw.dev_queue import (
     load_dev_queue,
     save_dev_queue,
 )
-from cw.events import read_events, record_event
+from cw.events import advance_cursor, load_cursor, read_events, record_event
 from cw.models import (
     CwState,
     DevQueueStore,
@@ -45,6 +46,7 @@ from cw.reconcile import (
 )
 from cw.reconcile.stale_dispatch_watch import register_stale_dispatch_watched_prs
 from cw.reconcile.tasks import (
+    _STALE_GATE_CONSUMER,
     _closed_pr_numbers_by_client,
     _is_variant_a_gate_task,
     _is_variant_b_gate_task,
@@ -56,6 +58,7 @@ from tests._reconcile_helpers import (
     gate_blocked_last_result,
     park_via_routing,
 )
+from tests._shared.dispatch_fixtures import assert_cursor_miss_count
 from tests._shared.session_seeding import _make_ticket_task
 
 # ---------------------------------------------------------------------------
@@ -1791,3 +1794,25 @@ def test_closed_unmerged_hold_never_stamps_its_prerequisite(
 
     assert released == []
     assert row.merge_prerequisites[0].satisfied_at is None
+
+
+def test_lost_cursor_replays_once_then_stays_quiet(
+    tmp_config_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#4039: a lost stale-gate cursor with no PR_MERGED match is re-pointed once."""
+    record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    last = record_event(OrchestratorEventType.PR_REGISTERED, {"n": 2})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor(_STALE_GATE_CONSUMER, dead)
+    save_dev_queue(DevQueueStore(tasks=[]))
+    save_state(CwState(sessions=[]))
+
+    with caplog.at_level(logging.WARNING, logger="cw.events"):
+        assert release_stale_gated_tasks() == []
+        assert release_stale_gated_tasks() == []
+
+    cursor = load_cursor(_STALE_GATE_CONSUMER)
+    assert cursor != dead
+    assert cursor == last.id
+    assert_cursor_miss_count(caplog, 1)
+    assert load_dev_queue().tasks == []

@@ -53,13 +53,13 @@ def _sse_app(channel: str, monkeypatch: pytest.MonkeyPatch) -> Any:
     raise AssertionError(message)
 
 
-def _scope(path: str, query_string: bytes = b"") -> dict[str, Any]:
+def _scope(path: str) -> dict[str, Any]:
     return {
         "type": "http",
         "method": "GET",
         "path": path,
         "root_path": "",
-        "query_string": query_string,
+        "query_string": b"",
         "headers": [],
     }
 
@@ -140,40 +140,4 @@ class TestSessionEndsOnExitSignal:
                     AppStatus.should_exit = True
 
         anyio.run(_run)
-        assert len(mod._subscribers) == 0
-
-
-class TestClientIdCursor:
-    @pytest.mark.parametrize("channel", ["pr", "queue"])
-    def test_client_id_query_subscribes_with_cursor(
-        self, channel: str, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        app = _sse_app(channel, monkeypatch)
-        mod = _MODULES[channel]
-        subscribed = anyio.Event()
-        seen: list[str] = []
-        real_subscribe = mod._bus.subscribe
-
-        def _cursor(client_id: str) -> queue.SimpleQueue[dict[str, Any]]:
-            seen.append(client_id)
-            q = real_subscribe()
-            subscribed.set()
-            return q
-
-        monkeypatch.setattr(mod, "subscribe_with_cursor", _cursor)
-
-        async def _receive() -> dict[str, Any]:
-            await subscribed.wait()
-            return {"type": "http.disconnect"}
-
-        async def _run() -> None:
-            with anyio.fail_after(5):
-                await app(
-                    _scope(f"/{channel}", query_string=b"client_id=acme"),
-                    _receive,
-                    _discard,
-                )
-
-        anyio.run(_run)
-        assert seen == ["acme"]
         assert len(mod._subscribers) == 0

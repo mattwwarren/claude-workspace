@@ -26,6 +26,7 @@ from cw.models import (
 )
 from cw.models.bindings import Bindings
 from cw.models.client import ReviewConfig, TrackerMcpGateConfig
+from cw.models.worker_profile import WorkerProfile
 from cw.native_daemon import FakeNativeDaemonClient
 
 if TYPE_CHECKING:
@@ -147,6 +148,7 @@ def make_client(
     tracker_mcp_gate: TrackerMcpGateConfig | None = None,
     workspace_path: Path | None = None,
     bindings: Bindings | None = None,
+    profile: WorkerProfile | None = None,
 ) -> ClientConfig:
     """A client whose client-level REVIEW stage runs on *backend*.
 
@@ -155,8 +157,11 @@ def make_client(
     defaults to ``/tmp/x`` (doctor tests pass ``tmp_path`` so the tracker and
     the layer probe are real). *bindings* is forwarded only when set, so the
     legacy *tracker_mcp_gate* keeps migrating into an empty block (#3702).
+    *profile* is forwarded as ``worker_profile`` only when set (#4104).
     """
-    extra: dict[str, Bindings] = {} if bindings is None else {"bindings": bindings}
+    extra: dict[str, object] = {} if bindings is None else {"bindings": bindings}
+    if profile is not None:
+        extra["worker_profile"] = profile
     return ClientConfig(
         name=name,
         workspace_path=workspace_path if workspace_path is not None else Path("/tmp/x"),

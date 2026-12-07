@@ -8,6 +8,7 @@ from click.testing import CliRunner
 
 from cw.cli import main
 from cw.models import TicketTask
+from cw.models.ticket_view import TICKET_VIEW_SCHEMA_VERSION
 from cw.schema import REGISTRY
 from tests._review_history_helpers import (
     ROUND_STAGE_SECONDS,
@@ -214,6 +215,35 @@ class TestSchemaShowTicketView:
         assert "schema_version" in parsed["properties"]
         assert "next" in parsed["properties"]
         assert "NextCommand" in parsed["$defs"]
+
+    def test_json_fix_agent_is_an_additive_optional_field(self) -> None:
+        """#3963: ``fix_agent`` is optional, pinned, and needs no version bump."""
+        runner = CliRunner()
+        result = runner.invoke(main, ["schema", "show", "ticket-view", "--format=json"])
+        assert result.exit_code == 0
+        parsed = json.loads(result.output)
+        assert "fix_agent" in parsed["properties"]
+        assert "fix_agent" not in parsed.get("required", [])
+        assert (
+            parsed["properties"]["fix_agent"]["description"]
+            == "The fix agent a row mid fix-loop handoff is waiting on; null unless"
+            " pending_fix_dispatch or fix_dispatch_session_id is set."
+        )
+        fix_agent_def = parsed["$defs"]["FixAgentView"]
+        assert fix_agent_def["additionalProperties"] is False
+        assert (
+            fix_agent_def["properties"]["pending_dispatch"]["description"]
+            == "True while the fix handoff is recorded and no fix session has been"
+            " dispatched yet."
+        )
+        assert (
+            fix_agent_def["properties"]["session"]["description"]
+            == "The fix session named by fix_dispatch_session_id, in the same shape as"
+            " session; null while the dispatch is pending. A null status means the"
+            " session is no longer in state."
+        )
+        # Additive: the contract version does not move.
+        assert TICKET_VIEW_SCHEMA_VERSION == 1
 
     def test_tldr_renders(self) -> None:
         runner = CliRunner()

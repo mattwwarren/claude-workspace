@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import threading
-import urllib.parse
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
@@ -14,7 +13,7 @@ from pydantic import BaseModel, Field
 from cw._util import MCP_EXTRA_MSG
 from cw.atomic import atomic_write_text
 from cw.config import state_dir
-from cw.event_bus import AckRequest, EventBus
+from cw.event_bus import EventBus
 from cw.models import OrchestratorConfig, QueueItemStatus, SessionStatus
 
 if TYPE_CHECKING:
@@ -22,8 +21,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from starlette.applications import Starlette
-    from starlette.requests import Request
-    from starlette.responses import Response
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +29,6 @@ DEFAULT_HOST = "127.0.0.1"
 _NOTIFICATION_TYPE = "cw-queue-event"
 POLL_INTERVAL_SECONDS = 2.0
 _EVENTS_FILE = "queue-channel-events.jsonl"
-_CURSORS_FILE = "queue-channel-cursors.json"
 _SNAPSHOT_FILE = "channels/queue-events.snapshot.json"
 
 
@@ -45,22 +41,20 @@ class QueueSnapshot(BaseModel):
     session_reap_reasons: dict[str, str] = Field(default_factory=dict)
 
 
-# The generic append/subscribe/broadcast/cursor machinery now lives in
-# EventBus (src/cw/event_bus.py, #1303). We bind the historic underscored
-# module-level names to the bus's PUBLIC attributes/methods so every existing
-# import site and every test that pokes _lock / _cursors / _event_offset in
-# place keeps working unchanged. These are plain public-attribute reads (the
-# bus side is not underscore-prefixed), so they do not trip ruff's SLF001.
+# The generic append/subscribe/broadcast machinery lives in EventBus
+# (src/cw/event_bus.py, #1303). We bind the historic underscored module-level
+# names to the bus's PUBLIC attributes/methods so every existing import site
+# and every test that pokes _lock / _event_offset in place keeps working. These
+# are plain public-attribute reads (the bus side is not underscore-prefixed),
+# so they do not trip ruff's SLF001. Live-only delivery (#3972): no cursors.
 _bus = EventBus(
     events_file=_EVENTS_FILE,
-    cursors_file=_CURSORS_FILE,
     log_label="queue-events",
 )
 
 _lock = _bus.lock
 _subscribers = _bus.subscribers
 _file_lock = _bus.file_lock
-_cursors = _bus.cursors
 _event_offset = _bus.event_offset
 
 subscribe = _bus.subscribe
@@ -69,9 +63,6 @@ broadcast = _bus.broadcast
 _append_event = _bus.append_event
 _read_events_from_offset = _bus.read_events_from_offset
 _read_events_from_offset_locked = _bus.read_events_from_offset_locked
-subscribe_with_cursor = _bus.subscribe_with_cursor
-ack_offset = _bus.ack_offset
-_load_cursors = _bus.load_cursors
 _load_offset_from_file = _bus.load_offset_from_file
 
 
@@ -396,27 +387,6 @@ def _start_poller() -> None:
     t.start()
 
 
-async def handle_post_ack(request: Request) -> Response:
-    """Handle POST /ack: record the subscriber's declared durable prefix.
-
-    Same cursor contract as the PR channel (#3172): 200 with the effective
-    cursor for valid, duplicate and stale acks; 400 for invalid input or an
-    offset beyond the next-offset frontier, state unchanged.
-    """
-    from starlette.responses import JSONResponse
-
-    try:
-        body = await request.json()
-        req = AckRequest.model_validate(body)
-        cursor = ack_offset(req.client_id, req.offset)
-    except (ValueError, TypeError) as exc:
-        msg = str(exc)
-        logger.warning("ack rejected: %s", msg)
-        return JSONResponse({"error": msg}, status_code=400)
-    return JSONResponse({"status": "ok", "cursor": cursor})
-
-
-_cursors.update(_load_cursors())
 _event_offset[0] = _load_offset_from_file()
 
 
@@ -447,11 +417,11 @@ class _SSESlashMiddleware:
 
 
 def make_app() -> Starlette:
-    """Build and return the Starlette ASGI app with MCP SSE + /ack route."""
+    """Build and return the Starlette ASGI app with the MCP SSE routes."""
     try:
         from starlette.applications import Starlette
         from starlette.middleware import Middleware
-        from starlette.routing import Mount, Route
+        from starlette.routing import Mount
     except ImportError as exc:
         raise ImportError(MCP_EXTRA_MSG) from exc
     from mcp.server import Server
@@ -469,10 +439,7 @@ def make_app() -> Starlette:
 
     async def _sse_asgi(scope: Any, receive: Any, send: Any) -> None:
         def _open_queue() -> queue.SimpleQueue[dict[str, Any]]:
-            query = urllib.parse.parse_qs(scope.get("query_string", b"").decode())
-            client_id_list = query.get("client_id", [])
-            if client_id_list:
-                return subscribe_with_cursor(client_id_list[0])
+            # Live only (#3972): no replay, whatever client_id the URL carries.
             return subscribe()
 
         await serve_sse_session(
@@ -494,7 +461,6 @@ def make_app() -> Starlette:
             *operator_routes,
             Mount("/sse", app=_sse_asgi),
             Mount("/messages", app=sse.handle_post_message),
-            Route("/ack", handle_post_ack, methods=["POST"]),
         ],
         middleware=[Middleware(_SSESlashMiddleware)],
     )
