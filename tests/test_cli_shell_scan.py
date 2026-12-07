@@ -138,6 +138,14 @@ class TestDashCScript:
             (["-lc", "echo hi"], "echo hi"),
             (["--norc", "-c", "echo hi"], "echo hi"),
             (["-e", "-c", "x"], "x"),
+            (["-o", "pipefail", "-c", "x"], "x"),
+            (["+o", "posix", "-c", "x"], "x"),
+            (["-O", "extglob", "-c", "x"], "x"),
+            (["+O", "extglob", "-c", "x"], "x"),
+            (["-euo", "pipefail", "-c", "x"], "x"),
+            (["-co", "pipefail", "x"], "x"),
+            (["-c", "-o", "pipefail", "x"], "x"),
+            (["-c", "--", "x"], "x"),
         ],
     )
     def test_finds_the_script(self, args: list[str], expected: str) -> None:
@@ -152,6 +160,9 @@ class TestDashCScript:
             ["-e"],
             ["--command", "x"],
             ["script.sh", "-c", "x"],
+            ["-o", "pipefail", "script.sh"],
+            ["-c", "-o", "pipefail"],
+            ["-o"],
         ],
     )
     def test_no_script(self, args: list[str]) -> None:

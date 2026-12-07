@@ -105,6 +105,8 @@ _REFUSED = [
     "sudo bash -c 'pkill x'",
     "eval pkill x",
     "bash -c \"bash -c 'pkill x'\"",
+    "bash -o pipefail -c 'pkill x'",
+    "bash -euo pipefail -c 'pkill x'",
     # Comments, continuations, heredocs.
     "echo hi # n\npkill x",
     "pkill x # n\necho y",

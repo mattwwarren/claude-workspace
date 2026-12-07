@@ -29,6 +29,9 @@ if TYPE_CHECKING:
 
 _SHELLS: Final = frozenset({"bash", "sh", "zsh", "dash"})
 _EVAL: Final = "eval"
+# A shell option cluster ending in one of these (``-o``, ``+O``, ``-euo``) takes
+# the next argument as its value.
+_SHELL_VALUE_OPTIONS: Final = ("o", "O")
 # ``bash -c "bash -c '...'"`` is followed this many levels, then given up on.
 MAX_NESTING: Final = 2
 # Newline is punctuation rather than whitespace so each line is its own segment.
@@ -132,13 +135,22 @@ def without_redirects(tokens: list[str]) -> list[str]:
 
 
 def dash_c_script(args: list[str]) -> str | None:
-    """The script a shell's ``-c`` (alone or in a cluster like ``-lc``) runs."""
-    for index, arg in enumerate(args):
-        if not arg.startswith("-"):
-            return None
-        if not arg.startswith("--") and "c" in arg[1:]:
-            return args[index + 1] if index + 1 < len(args) else None
-    return None
+    """The script a shell's ``-c`` (alone or in a cluster like ``-lc``) runs.
+
+    The script is the first operand after the options, so an option's value
+    (``-o pipefail``) is skipped rather than read as the end of the options.
+    """
+    runs_script = False
+    index = 0
+    while index < len(args) and args[index].startswith(("-", "+")):
+        arg = args[index]
+        index += 1
+        if arg.startswith("--"):
+            continue
+        runs_script = runs_script or (arg.startswith("-") and "c" in arg[1:])
+        if arg.endswith(_SHELL_VALUE_OPTIONS):
+            index += 1
+    return args[index] if runs_script and index < len(args) else None
 
 
 def nested_scripts(segment: list[str]) -> list[str]:
