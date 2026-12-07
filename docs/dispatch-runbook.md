@@ -4191,7 +4191,7 @@ bind the codex reviewer, its fix loop and IMPL (for example "do not add `foo_bar
 save the constraint text with the Write tool to a scratch file and run
 `cw review constrain <T> -c <client> --file constraints.md` from the
 orchestrator session (refused only inside a headless worker). It appends one
-entry to the row's `operator_constraints`; the row is the source of truth. A plain requeue releases it: `cw dev-queue requeue <T> -c <client> --stage impl --regress` (IMPL reads it as `queue_metadata.operator_directions`, #3761); `--review-feedback-file` takes only the JSON PR-review payload. An agent-authored ticket comment carries no authority on any lane.
+entry to the row's `operator_constraints`; the row is the source of truth. A plain requeue releases it: `cw dev-queue requeue <T> -c <client> --stage impl --regress` (IMPL reads it as `queue_metadata.operator_directions`, #3761); `--review-feedback-file` takes only the JSON PR-review payload. A comment the provenance rule reads as agent analysis (for example one carrying `<!-- cw-agent-authored -->`) carries no authority on any lane.
 The codex review prompt renders it as `## Binding Operator Constraints`, and
 the fix loop parses its prohibition sentences and parks a cycle that
 introduces a forbidden token or mechanism (`codex_fix_constraint_violation`).
