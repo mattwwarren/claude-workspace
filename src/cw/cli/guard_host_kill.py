@@ -95,7 +95,8 @@ _PARENT_DIGIT_OR_DOLLAR: Final = re.compile(r"^-P[0-9$]")
 class _Wrapper(NamedTuple):
     """How a wrapper command consumes its own arguments before the real command.
 
-    ``value_options`` are options that take a separate value; ``operands`` are
+    ``value_options`` are options that take a separate value, never ones whose
+    value is optional or attach-only (``xargs --replace``); ``operands`` are
     positional arguments the wrapper consumes (``timeout``'s duration);
     ``lookup_options`` make the wrapper a lookup that runs nothing
     (``command -v``); ``lone_dash`` marks a bare ``-`` as an option (``env -``
@@ -122,18 +123,46 @@ _WRAPPERS: Final[dict[str, _Wrapper]] = {
                 "-t",
                 "-T",
                 "-U",
+                "-R",
                 "--user",
                 "--group",
+                "--host",
+                "--prompt",
+                "--close-from",
+                "--chdir",
+                "--chroot",
+                "--role",
+                "--type",
+                "--command-timeout",
+                "--other-user",
             }
         )
     ),
     "doas": _Wrapper(frozenset({"-u", "-C", "-a"})),
-    "env": _Wrapper(frozenset({"-u", "-C", "--unset", "--chdir"}), lone_dash=True),
+    "env": _Wrapper(
+        frozenset({"-u", "-C", "-a", "--unset", "--chdir", "--argv0", "--env0-from"}),
+        lone_dash=True,
+    ),
     "timeout": _Wrapper(
         frozenset({"-s", "-k", "--signal", "--kill-after"}), operands=1
     ),
     "nice": _Wrapper(frozenset({"-n", "--adjustment"})),
-    "ionice": _Wrapper(frozenset({"-c", "-n", "--class", "--classdata"})),
+    "ionice": _Wrapper(
+        frozenset(
+            {
+                "-c",
+                "-n",
+                "-p",
+                "-P",
+                "-u",
+                "--class",
+                "--classdata",
+                "--pid",
+                "--pgid",
+                "--uid",
+            }
+        )
+    ),
     "stdbuf": _Wrapper(frozenset({"-i", "-o", "-e", "--input", "--output", "--error"})),
     "xargs": _Wrapper(
         frozenset(
@@ -150,6 +179,8 @@ _WRAPPERS: Final[dict[str, _Wrapper]] = {
                 "--delimiter",
                 "--max-args",
                 "--max-procs",
+                "--max-chars",
+                "--process-slot-var",
             }
         )
     ),
