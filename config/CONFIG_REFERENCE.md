@@ -1755,12 +1755,25 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
 (comment-safe, so a trailing `# note` does not hide the next line) and follows
 `bash -c` and `eval` scripts two levels deep.
 
-- Missed (allowed): a heredoc body with an unbalanced quote (`don't`) anywhere
-  in the command, because tokenising raises and the whole command fails open;
-  a loop inside a quoted command substitution, `out="$(while pgrep a; do ...;
-  done)"`; `while ps ... | grep` loops; a function that wraps `pgrep` and is
-  called from the loop; `for`-bounded polls; script files; scripts nested
-  deeper than two levels.
+- Missed (allowed): a loop inside a quoted command substitution,
+  `out="$(while pgrep a; do ...; done)"`; `while ps ... | grep` loops; a
+  function that wraps `pgrep` and is called from the loop; `for`-bounded polls;
+  script files; scripts nested deeper than two levels. Heredocs have three
+  residual gaps. A heredoc opened inside a double-quoted command substitution
+  (`"$(cat <<EOF ... )"`) is not recognised, so the `"` characters in its body
+  are read as shell quotes: an odd number of them mispairs the quoting that
+  follows, so the command is either unparseable, or, when a later `"` (for
+  example from a second such block) closes the pair, parses with the commands
+  in between read as quoted text. In both cases a loop after the block can be
+  allowed. A `<<` that is not a heredoc (`$[1<<2 ]`, `${x%<<}`, an array
+  subscript) can be read as one; if a later quote then re-pairs the quoting,
+  the commands in between are not checked. In a heredoc with an unquoted
+  delimiter, two stray quotes in one body can pair around a `$(...)`
+  (`don't $(pgrep x) can't`); the body then tokenises, so the substitution bash
+  runs is not checked.
+- Heredoc bodies are read on their own, so a stray quote in one (`don't`) does
+  not hide the commands after it. A body that does not tokenise is read again
+  with its quote and backslash characters blanked.
 - Refused although harmless: a heredoc body that contains the loop; a heredoc
   body line starting with `while` or `until` (for example embedded Python),
   which opens a loop frame no `done` closes, so a later one-off `pgrep` in the
@@ -1980,6 +1993,21 @@ reading the worker's context file are all allowed. The handler catches only
 internally and direct writes into `.git/hooks` are not caught, and command
 substitution is not reliably caught.
 
+A heredoc body is scanned like a command, each body on its own, so a stray
+quote in one (`don't`) does not hide the commands after it. An unterminated
+quote outside a heredoc body still gives no verdict. Three heredoc gaps remain.
+A heredoc opened inside a double-quoted command substitution
+(`"$(cat <<EOF ... )"`) is not recognised, so the `"` characters in its body are
+read as shell quotes: an odd number of them mispairs the quoting that follows,
+so the command is either unparseable, or, when a later `"` closes the pair,
+parses with the commands in between read as quoted text. In both cases a
+refused command after the block can be allowed. A `<<` that is not a heredoc
+(`$[1<<2 ]`, `${x%<<}`, an array subscript) can be read as one; if a later
+quote then re-pairs the quoting, the commands in between are not checked. In a
+heredoc with an unquoted delimiter, two stray quotes in one body can pair
+around a `$(...)` (`don't $(pre-commit install) can't`); the body then
+tokenises, so the substitution bash runs is not checked.
+
 **Coverage gap:** the guard lives in the Claude worker's
 `settings.local.json`, which codex and opencode runners do not write, so a
 worker on those backends is not guarded. `cw doctor`'s
@@ -2034,6 +2062,26 @@ reading the worker's context file are all allowed. The handler catches only
 internally. An unquoted `echo git stash pop` is a deliberate false positive; a
 command that only mentions these words should put the text in a file
 (`git commit -F <file>`).
+
+A number before a redirection is judged as it is without the redirection:
+`git stash drop 1 >/dev/null` is allowed like `git stash drop 1`, and
+`git stash 2 >&1` is allowed like `git stash 2`. A number that touches its
+operator (`2>&1`, `1>f`) is the redirection's file descriptor, not an argument.
+
+A heredoc body is scanned like a command, each body on its own, so a stray
+quote in one (`don't`) does not hide the commands after it. An unterminated
+quote outside a heredoc body still gives no verdict. Three heredoc gaps remain.
+A heredoc opened inside a double-quoted command substitution
+(`"$(cat <<EOF ... )"`) is not recognised, so the `"` characters in its body are
+read as shell quotes: an odd number of them mispairs the quoting that follows,
+so the command is either unparseable, or, when a later `"` closes the pair,
+parses with the commands in between read as quoted text. In both cases a
+refused command after the block can be allowed. A `<<` that is not a heredoc
+(`$[1<<2 ]`, `${x%<<}`, an array subscript) can be read as one; if a later
+quote then re-pairs the quoting, the commands in between are not checked. In a
+heredoc with an unquoted delimiter, two stray quotes in one body can pair
+around a `$(...)` (`don't $(git stash) can't`); the body then tokenises, so
+the substitution bash runs is not checked.
 
 **Coverage gap:** the guard lives in the Claude worker's
 `settings.local.json`, which codex and opencode runners do not write, so a

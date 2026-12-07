@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The worker Bash guards are no longer disabled by a quote in a heredoc body, and a number before a spaced redirect is an argument again (#4149).** `cw guard-git-stash`, `cw guard-hook-install` and `cw guard-busy-wait` read each heredoc body on its own, so the commands after it are still checked; `git stash drop 1 >/dev/null` is now allowed like `git stash drop 1`.
+- **`cw queue peek` no longer attributes an unrelated PR to a session (#3988).** A PR link in any tool output (a file, issue or log read) was treated as the session's PR, and a merged one could recommend STOP on a healthy worker. A PR now counts only from the sentinel, the row's own `pr_url`, or `gh pr create` output verified on the ticket's branch in the client's repo.
 ### Added
 
 - **Start context in `cw session show` and an advisory `cw doctor` check (#4102, RFC 0022 M2).** `cw session show` adds `start_context_tokens:`, one `usage_model <name>:` and `usage_subagent <name>:` line per model and subagent, and `usage_subagent_transcripts:` when non-zero; the `usage:` line is unchanged, and `--json` already carried these fields. `cw doctor` adds one `start-context/<client>/<lane>/<stage>` line per group, the median start-context tokens over the last 7 days from the hot state file; it is informational only (`ok`, never a warning or failure). New claude-native sessions now record `Session.stage` from the staged pipeline; older sessions and fix-agent sessions show `unknown` (and `stage: None`).
