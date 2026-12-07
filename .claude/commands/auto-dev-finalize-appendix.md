@@ -419,6 +419,11 @@ when `prep_pr_finalize.py verify --require-automerge` reported the
 }
 ```
 
+**Base-refusal variant.** When the arm's JSON `gh_stderr` begins with `pr_base_mismatch:` or `pr_base_unreadable:` (attempts 0), `blocker.reason` stays `automerge_not_armed` and `blocker.details` carries the stderr verbatim. `recovery_hint` and `retry_eligible` override the template's, whose re-arm or direct-merge hint applies only to non-base refusals:
+
+- `pr_base_mismatch:` → `retry_eligible: false`; `recovery_hint`: "Orchestrator: the PR's base is not the row's base. Retarget the PR to the row's base, then requeue finalize. Do not run `arm-automerge` without `--expect-base` and do not merge the PR directly".
+- `pr_base_unreadable:` → `retry_eligible: true`; `recovery_hint`: "Orchestrator: the PR's base could not be read. Re-check `gh pr view <pr-number> --json baseRefName`, then requeue finalize. Do not arm or merge the PR by hand".
+
 **Variants** — the template above is written for the retries-exhausted path. Fill `blocker.details` and `blocker.message` per the path that emitted the sentinel; every other field is unchanged:
 
 - (a) Retries exhausted (`arm-automerge` exit 1): the template above as written.
@@ -490,7 +495,7 @@ next section's sentinel. A passing run never reads this section.
 
 **Field sources (fill each placeholder from its source, one per field):**
 
-- `pr_info.number` and `pr_info.url`: the Pre-Stage Detector Guard's `gh pr view <branch-name> --json number,state,url` call.
+- `pr_info.number` and `pr_info.url`: the Pre-Stage Detector Guard's `gh pr view <branch-name> --json number,state,url,baseRefName` call.
 - `pr_info.base`: a read-only call in this failure path: `gh pr view <pr_number> --json baseRefName --jq .baseRefName`. Never the literal `"main"`; the reuse path does not otherwise read the base.
 - `<head_sha>` (in `details` only): the `HEAD_SHA` captured at the top of Step 4c.6. No `commits` key is added.
 - `scope`, `plan_source`, `branch`, `worktree_path`: the "Resolve carried-through context" step in the core doc.

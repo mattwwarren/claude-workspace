@@ -8,7 +8,10 @@ as one unit, and this is the only submodule that imports ``sessions_lock`` or
 ``load_state``. It also hosts the lockless pre-lock step
 (:func:`_prepare_sentinel_before_lock`, #2566): a session snapshot read with
 no lock held, then the transcript parse and scope git, so the locked section
-never runs a subprocess (ADR-0019). Imports ``headless`` and ``sentinel``.
+never runs a subprocess (ADR-0019). A sibling step
+(:func:`_prepare_usage_before_lock`, #4101) reads the claude-native transcript
+usage the same way, so ``headless`` can record it in the COMPLETED
+``save_state``. Imports ``headless``, ``sentinel`` and ``usage_prepare``.
 Split out of the flat ``cli/stop_hook.py`` (#2496).
 """
 
@@ -24,6 +27,7 @@ from cw.cli.stop_hook.sentinel import (
     _prepare_headless_sentinel,
     _reconstruct_emitted_sentinel,
 )
+from cw.cli.stop_hook.usage_prepare import _prepare_claude_usage
 from cw.config import (
     load_state,
     save_state,
@@ -37,6 +41,7 @@ if TYPE_CHECKING:
     from cw.cli.stop_hook.headless import _HeadlessResolution
     from cw.cli.stop_hook.sentinel import _PreparedSentinel
     from cw.models import CwState, Session
+    from cw.models.usage import SessionUsage
 
 logger = logging.getLogger(_LOGGER_NAME)
 
@@ -132,6 +137,72 @@ def _prepare_sentinel_before_lock(
     )
 
 
+def _defers_without_sentinel(prepared: _PreparedSentinel | None) -> bool:
+    """True when the headless Stop was parsed and holds no sentinel.
+
+    Such a Stop defers and completes nothing, so reading its transcript for
+    usage would be wasted work on a hook that fires every turn. ``None`` means
+    "not prepared" and never defers here.
+    """
+    return prepared is not None and prepared.sentinel is None
+
+
+def _prepare_usage_before_lock(
+    *,
+    cwd_value: str,
+    cw_session_id: str,
+    claude_session_id: object,
+    ticket_id_value: object,
+    will_complete: bool,
+) -> SessionUsage | None:
+    """Read the claude-native transcript usage with no lock held (#4101).
+
+    Advisory and fail-open (ADR-0003: the Stop hook is the canonical completion
+    signal, so this step must never abort ``signal_stop`` before the session is
+    marked COMPLETED). Mirrors :func:`_prepare_sentinel_before_lock`: a lockless
+    session snapshot, then the transcript read. Not headless-gated, so
+    non-headless DAEMON sessions are covered too.
+
+    Returns ``None`` ("not prepared") when the Stop will not complete the
+    session, the snapshot cannot be read, the session is missing, non-DAEMON or
+    already settled, or the read fails. The failure warnings carry the
+    exception class name only: no ``exc_info`` and no ``str(exc)`` on the read,
+    because a decode error could quote transcript text.
+    """
+    if not will_complete:
+        return None
+    try:
+        snapshot = next(
+            (s for s in load_state().sessions if s.id == cw_session_id), None
+        )
+    except (OSError, ValueError, CwError):
+        logger.warning(
+            "session=%s pre-lock usage snapshot failed; claude usage not "
+            "recorded for this Stop",
+            cw_session_id,
+            exc_info=True,
+        )
+        return None
+    if (
+        snapshot is None
+        or snapshot.origin is not SessionOrigin.DAEMON
+        or snapshot.status in _SETTLED_STATUSES
+    ):
+        return None
+    try:
+        return _prepare_claude_usage(
+            snapshot, cwd_value, claude_session_id, ticket_id_value
+        )
+    except (OSError, ValueError, CwError, RuntimeError, TypeError) as exc:
+        logger.warning(
+            "session=%s pre-lock usage read failed (%s); claude usage not "
+            "recorded for this Stop",
+            cw_session_id,
+            type(exc).__name__,
+        )
+        return None
+
+
 def _resolve_stop_under_lock(
     hook_payload: dict[str, object],
     context: dict[str, object],
@@ -149,7 +220,9 @@ def _resolve_stop_under_lock(
 
     #2566: the headless transcript sentinel is parsed and scope-verified by
     :func:`_prepare_sentinel_before_lock` before the lock is taken; nothing in
-    the locked section runs git.
+    the locked section runs git. #4101: the claude-native transcript usage is
+    read by :func:`_prepare_usage_before_lock` before the lock too, and is
+    recorded in the same ``save_state`` that marks the session COMPLETED.
     """
     claude_session_id = hook_payload.get("session_id")
     ticket_id_value = context.get("ticket_id")
@@ -159,6 +232,15 @@ def _resolve_stop_under_lock(
         cw_session_id=cw_session_id,
         claude_session_id=claude_session_id,
         ticket_id_value=ticket_id_value,
+    )
+    # #4101: read the claude-native usage with no lock held, like the sentinel
+    # above. Skipped on a headless Stop that will defer for want of a sentinel.
+    prepared_usage = _prepare_usage_before_lock(
+        cwd_value=cwd_value,
+        cw_session_id=cw_session_id,
+        claude_session_id=claude_session_id,
+        ticket_id_value=ticket_id_value,
+        will_complete=complete_session and not _defers_without_sentinel(prepared),
     )
     # Why not mutate_state: dual-lock (dev_queue_lock nested at the TIMED_OUT path).
     # The daemon.stop() network call runs in signal_stop after this lock releases.
@@ -242,5 +324,6 @@ def _resolve_stop_under_lock(
             now=now,
             complete_session=complete_session,
             prepared=prepared,
+            prepared_usage=prepared_usage,
         )
     return _LockedStop(session, claude_session_id, resolution)
