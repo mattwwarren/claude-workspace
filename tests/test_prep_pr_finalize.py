@@ -4401,3 +4401,83 @@ class TestGhStderrRedactedAtEveryCallSite:
 
         assert refusal is not None
         self._assert_redacted(refusal.gh_stderr)
+
+
+# --- next-line withholding and redact-before-cut (#4043 review) -------------
+
+_LEAK_TOKEN = "ghp_" + "a" * 36
+
+
+def _freeze_stdout(tag: str) -> str:
+    return json.dumps(
+        {"ok": False, "violations": [{"tag": tag, "kind": "k", "detail": ""}]}
+    )
+
+
+def test_freeze_row_secret_straddling_the_head_cap_leaves_no_fragment() -> None:
+    # The row's token starts 20 characters before the head cap. The rows are
+    # redacted before the slice, so the cut lands after the placeholder, not in it.
+    empty = _mod._refusal_text(_freeze_stdout(""), "main")
+    assert empty is not None
+    fixed = len(empty) - len(" ()")
+    available = _mod.GH_STDERR_LIMIT - fixed
+    tag = "x" * (available - 20) + _LEAK_TOKEN + "y" * 300
+    out = _mod._refusal_text(_freeze_stdout(tag), "main")
+    assert out is not None
+    assert len(out) <= _mod.GH_STDERR_LIMIT
+    assert "aaaa" not in out
+    assert "ghp" not in out
+    assert "<redacted>" in out
+
+
+def test_cap_gh_stderr_withholds_a_next_line_value_before_the_cut() -> None:
+    out = _mod._cap_gh_stderr("token:\nalpha beta gamma")
+    assert "beta" not in out
+    assert "gamma" not in out
+    assert _mod.WITHHELD_LINE in out
+
+
+def test_cap_gh_stderr_withholds_a_spaced_assignment() -> None:
+    out = _mod._cap_gh_stderr("password = synthetic-pw")
+    assert "synthetic" not in out
+    assert out == _mod.WITHHELD_LINE
+
+
+def test_cap_gh_stderr_straddling_token_leaves_no_fragment() -> None:
+    text = "x" * (_mod.GH_STDERR_LIMIT - 20) + _LEAK_TOKEN
+    out = _mod._cap_gh_stderr(text)
+    assert "aaaa" not in out
+    assert "<redacted>" in out
+    assert len(out) <= _mod.GH_STDERR_LIMIT
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token:\nalpha beta gamma",
+        "password = synthetic-pw",
+        "run: password=abc\nnext line",
+        "Error:\nvalue",
+        "token = abc\nnext line",
+        "token=QUJD==\nnext diagnostic line",
+        "x_token: str = abc\nnext",
+        "token =\n\n  val\nnext",
+        "ok line\nno secret here",
+        "AKIA" + "ABCDEFGHIJKLMNOP",
+    ],
+)
+def test_script_withholding_matches_cw_text_scanner(text: str) -> None:
+    """Pins the local copy of cw._text's scanner against the shared one (#4043)."""
+    from cw._text import WITHHELD, withhold_secret_lines
+
+    assert _mod.WITHHELD_LINE == WITHHELD
+    assert _mod._withhold_secret_lines(text) == withhold_secret_lines(text)
+
+
+def test_script_withholding_scan_is_linear_on_adversarial_input() -> None:
+    import time
+
+    line = "my_secret_token_" * 3000 + " no operator"
+    started = time.perf_counter()
+    _mod._withhold_secret_lines(line)
+    assert time.perf_counter() - started < 0.5

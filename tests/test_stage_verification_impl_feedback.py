@@ -365,9 +365,12 @@ class TestMergeDefaultOnConflict:
         assert marker in outcome.details
 
     def test_a_failed_merge_tail_cap_is_500_characters(self, repo: Path) -> None:
-        # Four 100-character lines: 403 characters, over the old 300 cap, under 500
-        # and under the 120-character per-line cap.
-        stderr = "\n".join("e" * 100 for _ in range(4))
+        # Six 100-character lines: 605 characters, over the 500 cap and under the
+        # 120-character per-line cap. The posted tail is exactly the last 500
+        # characters: the old 300 cap would keep 300, so the assertion fails on it.
+        stderr = "\n".join("e" * 100 for _ in range(6))
+        expected_tail = stderr[-500:]
+        assert len(expected_tail) == 500
         measured = MergeTreeResult("conflict", "a" * 40, (), "")
         failed = subprocess.CompletedProcess([], 128, "", stderr)
         with (
@@ -378,7 +381,7 @@ class TestMergeDefaultOnConflict:
         ):
             outcome = merge_default_on_conflict(repo, base_branch="main")
         assert isinstance(outcome, ImplBlock)
-        assert outcome.details.endswith(f"failed: {stderr}")
+        assert outcome.details.endswith(f"failed: {expected_tail}")
 
     def test_a_failed_merge_is_an_impl_block(self, repo: Path) -> None:
         outcome = merge_default_on_conflict(repo, base_branch="no-such-branch")

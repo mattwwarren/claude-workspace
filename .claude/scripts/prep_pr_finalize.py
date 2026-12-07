@@ -163,11 +163,10 @@ MONITOR_DROPPED_REASON = "dropped"
 # arm-automerge (#2576): 4 attempts with linear 3s/6s/9s backoff (18s worst case).
 ARM_MAX_ATTEMPTS = 4
 ARM_BACKOFF_SECONDS = 3.0
-# Why: the caps at 782, 855, 1646, 1658, 2007 and 2013 redact before the cut
-# (_cap_gh_stderr), so a head cut cannot leave a partial secret prefix. The
-# recorded exceptions are the changelog_merge_freeze details (1406-1408),
-# cw-built from CHANGELOG section names with no subprocess output, and the
-# gh_stderr[:room] slice (1458), which takes input already redacted by the helper.
+# Why: every cap of gh stderr and of cw-built refusal text redacts before the
+# cut (_cap_gh_stderr), so a head cut cannot leave a partial secret prefix. The
+# one recorded exception is gh_stderr[:room] in _conflict_refusal_text: its input
+# already went through _cap_gh_stderr, so a further head cut exposes nothing.
 GH_STDERR_LIMIT = 1000
 # Local copy of cw._text._SECRET_PATTERNS: this script is installed standalone
 # and cannot import cw. tests/test_prep_pr_finalize.py pins it against cw._text.
@@ -180,6 +179,63 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 _REDACTION_PLACEHOLDER = "<redacted>"
 
+# Local copy of cw._text's secret-line withholding (#4043). A line that assigns a
+# secret-named identifier, or the next non-blank line after a bare marker
+# (`token:` then the value), is replaced before redaction and the cap. The
+# assignment scan is linear. tests/test_prep_pr_finalize.py pins it against
+# cw._text.withhold_secret_lines on the same inputs.
+WITHHELD_LINE = "<source text withheld: looks like a secret assignment>"
+_ASSIGNMENT_RE = re.compile(
+    r"(?i)(?<![\w.\-])[\"']?([\w.\-]*[\w.])[\"']?\s*(?::\s*\w+\s*)?[:=]"
+)
+_SECRET_WORD_RE = re.compile(
+    r"(?i)secret|passw(?:or)?d|token|api[_-]?key|private[_-]?key|credential"
+)
+_AWS_KEY_ID_RE = re.compile(r"\bA(?:KIA|SIA)[0-9A-Z]{16}\b")
+_BEARER_RE = re.compile(r"(?i)bearer")
+
+
+def _secret_assignments(line: str) -> list[re.Match[str]]:
+    """Assignment matches on *line* whose identifier names a secret (cw._text copy)."""
+    found: list[re.Match[str]] = []
+    pos = 0
+    while (match := _ASSIGNMENT_RE.search(line, pos)) is not None:
+        if _SECRET_WORD_RE.search(match.group(1)):
+            found.append(match)
+            pos = match.end()
+        else:
+            pos = match.end(1)
+    return found
+
+
+def _looks_like_secret(line: str) -> bool:
+    return bool(_secret_assignments(line) or _AWS_KEY_ID_RE.search(line))
+
+
+def _awaits_value(line: str) -> bool:
+    matches = _secret_assignments(line)
+    if not matches:
+        return False
+    rest = line[matches[-1].end() :].strip()
+    return rest == "" or _BEARER_RE.fullmatch(rest) is not None
+
+
+def _withhold_secret_lines(text: str) -> str:
+    """Withhold secret lines of *text*, and the value after a bare marker."""
+    out: list[str] = []
+    owed = False
+    for line in text.splitlines():
+        if not line.strip():
+            out.append(line)
+            continue
+        secret = _looks_like_secret(line)
+        if owed or secret:
+            out.append(WITHHELD_LINE)
+            owed = secret and _awaits_value(line)
+        else:
+            out.append(line)
+    return "\n".join(out)
+
 
 def _redact_secrets(text: str) -> str:
     """Replace known secret shapes in *text* (local copy of ``cw._text.redact``)."""
@@ -189,8 +245,8 @@ def _redact_secrets(text: str) -> str:
 
 
 def _cap_gh_stderr(text: str) -> str:
-    """Redact *text*, then cut it to ``GH_STDERR_LIMIT``: redact before the cut."""
-    return _redact_secrets(text)[:GH_STDERR_LIMIT]
+    """Withhold, redact, then cut to ``GH_STDERR_LIMIT``: every step before the cut."""
+    return _redact_secrets(_withhold_secret_lines(text))[:GH_STDERR_LIMIT]
 
 
 EXIT_ARM_DISALLOWED = 3
@@ -1418,8 +1474,10 @@ def _refusal_text(stdout: str, base: str) -> str | None:
     if not isinstance(data, dict) or data.get("ok") is not False:
         return None
     violations = data.get("violations")
+    # Each row is withheld and redacted before the head cap below: a heading label
+    # is raw CHANGELOG text, so a straddling secret must not reach the slice (#4043).
     rows = [
-        f"{v.get('tag')} ({v.get('detail')})"
+        _redact_secrets(_withhold_secret_lines(f"{v.get('tag')} ({v.get('detail')})"))
         for v in (violations if isinstance(violations, list) else [])
         if isinstance(v, dict)
     ]
