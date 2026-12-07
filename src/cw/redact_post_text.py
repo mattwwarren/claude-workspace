@@ -178,7 +178,12 @@ _EXTRA_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"|" + _CLIPPED_KEY_PREAMBLE + r".*?(?=\r?\n[ \t]*\r?\n|\Z))",
         re.DOTALL,
     ),
-    re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+    # The lookbehind starts the match only where a URL-safe run starts. Without
+    # it, every `eyJ` inside a long dotless run rescanned the rest of the run:
+    # O(N^2) on uninterrupted text (#4043 review).
+    re.compile(
+        r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+    ),
     # Anthropic / OpenAI keys with "-" or "_" inside (sk-ant-api03-..., sk-proj-...).
     re.compile(r"sk-[A-Za-z0-9_-]{20,}"),
     # Stripe secret (sk_) and restricted (rk_) keys, and webhook signing secrets.
