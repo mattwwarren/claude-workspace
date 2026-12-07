@@ -34,6 +34,7 @@ from tests._shared.stop_hook_context import (
     _write_hook_context_file,
 )
 from tests.test_cli_guard_busy_wait import _BASH_PRE_PAYLOAD
+from tests.test_cli_guard_hook_install import _payload
 from tests.test_cli_subagent_policy import _spawn_payload
 
 
@@ -349,23 +350,13 @@ class TestFindLaneConfig:
 class TestClassifyHeadlessBash:
     """#4062: the shared headless Bash verdict body (`classify_headless_bash`)."""
 
-    @staticmethod
-    def _payload(
-        cwd: str, command: object, tool_name: str = "Bash"
-    ) -> dict[str, object]:
-        return {
-            "tool_name": tool_name,
-            "cwd": cwd,
-            "tool_input": {"command": command, "run_in_background": False},
-        }
-
     def test_returns_reason_on_match_in_headless_worker(self, tmp_path: Path) -> None:
         from cw.cli._hook_io import classify_headless_bash
         from tests._shared.stop_hook_context import _headless_worktree
 
         cwd = str(_headless_worktree(tmp_path))
         verdict = classify_headless_bash(
-            self._payload(cwd, "rm -rf x"),
+            _payload(cwd, "rm -rf x"),
             lambda segment: segment[:1] == ["rm"],
             "REASON",
         )
@@ -378,7 +369,7 @@ class TestClassifyHeadlessBash:
         cwd = str(_headless_worktree(tmp_path))
         assert (
             classify_headless_bash(
-                self._payload(cwd, "ls"), lambda segment: segment[:1] == ["rm"], "R"
+                _payload(cwd, "ls"), lambda segment: segment[:1] == ["rm"], "R"
             )
             is None
         )
@@ -400,12 +391,12 @@ class TestClassifyHeadlessBash:
         _write_hook_context_file(plain)  # context present but not headless
         assert classify_headless_bash(None, _always, "R") is None
         assert (
-            classify_headless_bash(self._payload(headless, "x", "Read"), _always, "R")
+            classify_headless_bash(
+                _payload(headless, "x", tool_name="Read"), _always, "R"
+            )
             is None
         )
-        assert (
-            classify_headless_bash(self._payload(str(plain), "x"), _always, "R") is None
-        )
+        assert classify_headless_bash(_payload(str(plain), "x"), _always, "R") is None
 
     def test_none_for_missing_command_and_for_scan_error(self, tmp_path: Path) -> None:
         from cw.cli._hook_io import classify_headless_bash
@@ -416,10 +407,8 @@ class TestClassifyHeadlessBash:
         def _always(_segment: list[str]) -> bool:
             return True
 
-        assert classify_headless_bash(self._payload(cwd, 5), _always, "R") is None
+        assert classify_headless_bash(_payload(cwd, 5), _always, "R") is None
         assert (
-            classify_headless_bash(
-                self._payload(cwd, "echo 'unterminated"), _always, "R"
-            )
+            classify_headless_bash(_payload(cwd, "echo 'unterminated"), _always, "R")
             is None
         )
