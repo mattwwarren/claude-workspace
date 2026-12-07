@@ -223,6 +223,62 @@ def test_every_reviewer_role_records_clean_frame_and_finishes(tmp_path: Path) ->
     assert finish.exit_code == 0, finish.output
 
 
+_READ_ONLY_DETAIL = "read-only: tests not run (dependencies missing); checked the diff"
+
+
+def _finish_completed(worktree: Path) -> tuple[int, str]:
+    result = invoke(
+        "review",
+        "workspace",
+        "finish",
+        "--status",
+        "completed",
+        "--worktree",
+        str(worktree),
+    )
+    return result.exit_code, result.output
+
+
+def _record_all_roles_with_test_reviewer(
+    tmp_path: Path, test_reviewer_status: str
+) -> Path:
+    roles = list(_REVIEWER_ROLE_AGENT_FILES)
+    worktree = _init_round(tmp_path / "wt", roles)
+    for role in roles:
+        detail = (
+            _READ_ONLY_DETAIL
+            if role == "Test Reviewer"
+            else "checked the assigned scope; no issues found"
+        )
+        status = test_reviewer_status if role == "Test Reviewer" else "ok"
+        payload = json.dumps(
+            _doc_payload(reviewer_role=role, status=status, detail=detail)
+        )
+        exit_code, output = _record(worktree, role, payload)
+        assert exit_code == 0, (role, output)
+    return worktree
+
+
+def test_read_only_ok_reviewer_finishes_completed(tmp_path: Path) -> None:
+    worktree = _record_all_roles_with_test_reviewer(tmp_path, "ok")
+
+    exit_code, output = _finish_completed(worktree)
+
+    assert exit_code == 0, output
+
+
+def test_degraded_reviewer_with_read_only_prefix_still_blocks_completion(
+    tmp_path: Path,
+) -> None:
+    worktree = _record_all_roles_with_test_reviewer(tmp_path, "degraded")
+
+    exit_code, output = _finish_completed(worktree)
+
+    assert exit_code != 0
+    assert "degraded reviewers" in output
+    assert "Test Reviewer" in output
+
+
 def _seed_park(worktree: Path) -> Path:
     assert write_park_findings(
         worktree, ticket_id="T-1", reviewed_sha="c" * 40, text="parked finding"
