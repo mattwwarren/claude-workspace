@@ -1,11 +1,14 @@
 """Doc and executed tests for the Step 2.5 gate fences' use of gate_key.py (#2436).
 
-Four fences name the gate paths: the impl setup fence, gate 2, gate 3 and the
-``auto-dev.md`` monolith. Each must resolve ``gate_key.py``, stop with the
-install remedy when it is absent, and build ``cw-gate-wt-``/``cw-gate-tmp-``
-from the key it prints, never from ``$CW_SESSION``. The setup and monolith
-fences must also claim the path before their destructive self-heal and arm
-their cleanup only after the claim succeeds.
+Five fences name the gate paths: the impl setup fence, gate 2, gate 3, the
+impl Gate teardown fence (#4143) and the ``auto-dev.md`` monolith. Each must
+resolve ``gate_key.py``, stop with the install remedy when it is absent, and
+build ``cw-gate-wt-``/``cw-gate-tmp-`` from the key it prints, never from
+``$CW_SESSION``. The setup and monolith fences must also claim the path before
+their destructive self-heal and arm their cleanup only after the claim
+succeeds. The teardown fence claims before it removes, without arming an
+``EXIT`` trap. Its executed behaviour lives in
+``tests/test_gate_worktree_lifetime_fences.py``.
 
 The fence comments are worded so that none of the forbidden tokens appears in
 them, and the token assertions below stay strict over the whole fence text,
@@ -46,6 +49,7 @@ from tests._shared.step25_gates import (
     gate_setup_body,
     impl_gate3_fence,
     impl_gate_setup_fence,
+    impl_gate_teardown_fence,
     make_claimant,
     monolith_gate_fence,
     plant_gate_sentinel,
@@ -69,6 +73,7 @@ _FENCES: dict[str, Callable[[], str]] = {
     "setup": impl_gate_setup_fence,
     "gate2": gate2_fence,
     "gate3": impl_gate3_fence,
+    "teardown": impl_gate_teardown_fence,
     "monolith": monolith_gate_fence,
 }
 _CLAIMING = ("setup", "monolith")
@@ -108,7 +113,7 @@ def _forbidden_tokens(fence: str, extra: tuple[str, ...] = ()) -> list[str]:
     return [token for token in (*_FORBIDDEN, *extra) if token in fence]
 
 
-# --- Text, over the four fences ----------------------------------------------
+# --- Text, over the five fences ----------------------------------------------
 
 
 @pytest.mark.parametrize("name", list(_FENCES))
@@ -287,7 +292,7 @@ def test_cw_session_tmp_path_regex_flags_only_keyed_paths(
     assert (_CW_SESSION_TMP_PATH.search(line) is not None) is flagged
 
 
-def test_exactly_the_four_fences_name_gate_paths() -> None:
+def test_exactly_the_five_fences_name_gate_paths() -> None:
     claude = _REPO_ROOT / ".claude"
     docs = [*claude.glob("commands/*.md"), *claude.glob("skills/**/SKILL.md")]
     naming = [
@@ -443,10 +448,10 @@ def test_dead_owner_allows_and_self_heal_runs(
     assert result.returncode == 0, result.stdout + result.stderr
     assert "previous owner is gone" in result.stderr
     assert not sentinel.exists()
-    assert not owner.exists()
+    assert owner.exists()
 
 
-def test_absent_owner_file_allows_and_a_normal_exit_releases(
+def test_absent_owner_file_allows_and_the_record_persists_after_setup(
     tmp_path: Path, make_git_repo_with_origin: Callable[..., tuple[Path, Path]]
 ) -> None:
     bed = GateBed(tmp_path)
@@ -455,9 +460,9 @@ def test_absent_owner_file_allows_and_a_normal_exit_releases(
     result = bed.run(gate_setup_body() + f'cat "{owner}"\n', repo)
     assert result.returncode == 0, result.stdout + result.stderr
     assert '"shell_pid"' in result.stdout
-    assert not owner.exists()
-    assert not tmpwt.exists()
-    assert not tmpdir.exists()
+    assert owner.exists()
+    assert tmpwt.exists()
+    assert tmpdir.exists()
 
 
 def test_sigkilled_run_leaves_the_record_and_the_next_run_takes_over(
@@ -480,7 +485,7 @@ def test_sigkilled_run_leaves_the_record_and_the_next_run_takes_over(
     result = bed.run(gate_setup_body(), repo)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "previous owner is gone" in result.stderr
-    assert not owner.exists()
+    assert owner.exists()
 
 
 def _driver(repo: Path, owner: Path, tmpwt: Path) -> str:
@@ -510,7 +515,7 @@ def test_same_worker_retry_after_a_killed_gate_shell_takes_over(
     assert "RECORD_LEFT" in result.stdout
     assert "SECOND=0" in result.stdout, result.stdout + result.stderr
     assert "previous gate shell" in result.stderr
-    assert not owner.exists()
+    assert owner.exists()
 
 
 def test_same_worker_overlap_with_a_live_gate_shell_refuses(
@@ -574,7 +579,7 @@ def test_setup_fence_twice_in_one_shell_is_a_takeover_not_a_refusal(
     assert generations[0] != generations[1]
     assert all(_mod.KEY_RE.match(str(gen)) for gen in generations)
     assert result.stderr.count("re-entry from the same shell") == 1
-    assert not owner.exists()
+    assert owner.exists()
 
 
 @pytest.mark.parametrize("name", _CLAIMING)
@@ -605,7 +610,7 @@ def test_stale_generation_release_after_a_same_shell_reentry_keeps_the_newer_rec
     result = bed.run(body, repo)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "RECORD_KEPT" in result.stdout, result.stdout + result.stderr
-    assert not owner.exists()
+    assert owner.exists()
 
 
 def test_absent_owner_record_decision_is_recorded_in_all_three_places() -> None:
@@ -768,8 +773,14 @@ def test_ambient_exported_cleaned_flag_does_not_silence_cleanup(
     bed = GateBed(tmp_path)
     repo, _ = make_git_repo_with_origin("clone")
     tmpwt, tmpdir, owner = bed.paths(repo)
+    expected_code = 0
+    if name == "setup":
+        # The setup fence cleans up only on failure now, so force the failed
+        # `git worktree add` that the EXIT trap still covers.
+        git_in(repo, "update-ref", "-d", f"refs/remotes/origin/{GATE_BRANCH}")
+        expected_code = 1
     result = bed.run(_claiming_body(name), repo, {"GATE_WT_CLEANED": "1"})
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == expected_code, result.stdout + result.stderr
     assert not owner.exists()
     assert not tmpwt.exists()
     assert not tmpdir.exists()
@@ -812,15 +823,17 @@ def test_fences_agree_on_gate_paths(
     repo, _ = make_git_repo_with_origin("clone")
     tmpwt, tmpdir, _ = bed.paths(repo)
     expected = f"{tmpwt}|{tmpdir}"
-    setup = bed.run(gate_setup_body(), repo)
-    assert setup.returncode == 0, setup.stdout + setup.stderr
-    assert _echoed_paths(setup) == expected
+    # The monolith fence removes its worktree when its call ends, so it runs
+    # first; the setup fence then leaves the worktree for gate 3, which this
+    # test never creates itself.
     monolith = bed.run(
         fill_gate_fence(_monolith_preamble()) + '\necho "PATHS=$TMPWT|$TMPDIR"\n', repo
     )
     assert monolith.returncode == 0, monolith.stdout + monolith.stderr
     assert _echoed_paths(monolith) == expected
-    tmpwt.mkdir()
+    setup = bed.run(gate_setup_body(), repo)
+    assert setup.returncode == 0, setup.stdout + setup.stderr
+    assert _echoed_paths(setup) == expected
     gate3 = bed.run(
         fill_gate_fence(
             impl_gate3_fence(),
@@ -833,7 +846,8 @@ def test_fences_agree_on_gate_paths(
 
 
 @pytest.mark.parametrize(
-    ("name", "code"), [("setup", 1), ("gate3", 3), ("monolith", 1)]
+    ("name", "code"),
+    [("setup", 1), ("gate3", 3), ("teardown", 3), ("monolith", 1)],
 )
 def test_missing_helper_stops_without_creating_any_gate_path(
     tmp_path: Path,
@@ -849,7 +863,7 @@ def test_missing_helper_stops_without_creating_any_gate_path(
     assert not [path for path in bed.gate_root.iterdir() if "cw-gate-" in path.name]
 
 
-@pytest.mark.parametrize("name", ["setup", "gate3", "monolith"])
+@pytest.mark.parametrize("name", ["setup", "gate3", "teardown", "monolith"])
 def test_a_non_hex_key_is_rejected_with_the_interpreter_version(
     tmp_path: Path,
     make_git_repo_with_origin: Callable[..., tuple[Path, Path]],
@@ -890,7 +904,8 @@ def test_fence_resolves_helper_through_cw_before_the_key_call(name: str) -> None
 
 
 @pytest.mark.parametrize(
-    ("name", "code"), [("setup", 1), ("gate3", 3), ("monolith", 1)]
+    ("name", "code"),
+    [("setup", 1), ("gate3", 3), ("teardown", 3), ("monolith", 1)],
 )
 def test_dangling_helper_is_a_miss_with_the_target_on_stderr(
     tmp_path: Path,
@@ -915,7 +930,7 @@ def test_dangling_helper_is_a_miss_with_the_target_on_stderr(
     assert not [path for path in bed.gate_root.iterdir() if "cw-gate-" in path.name]
 
 
-@pytest.mark.parametrize("name", ["setup", "gate3", "monolith"])
+@pytest.mark.parametrize("name", ["setup", "gate3", "teardown", "monolith"])
 def test_zero_length_helper_is_treated_as_a_miss(
     tmp_path: Path,
     make_git_repo_with_origin: Callable[..., tuple[Path, Path]],

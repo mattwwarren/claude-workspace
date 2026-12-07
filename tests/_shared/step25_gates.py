@@ -200,6 +200,11 @@ def impl_gate_setup_fence() -> str:
     return _fence_containing("auto-dev-impl.md", "trap gate_wt_cleanup EXIT")
 
 
+def impl_gate_teardown_fence() -> str:
+    """Step 2.5's Gate teardown fence: the closing step that removes the paths."""
+    return _fence_containing("auto-dev-impl.md", "GATE_TEARDOWN_SKIPPED")
+
+
 def monolith_gate_fence() -> str:
     """``auto-dev.md``'s Mitigation 1 fence: the one that arms the cleanup trap."""
     return _fence_containing("auto-dev.md", "trap gate_wt_cleanup EXIT")
