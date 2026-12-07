@@ -31,6 +31,8 @@ _SHELLS: Final = frozenset({"bash", "sh", "zsh", "dash"})
 _EVAL: Final = "eval"
 # Shell option letters that take a value (``-o pipefail``, ``+O extglob``).
 _SHELL_VALUE_OPTIONS: Final = ("o", "O")
+# Long shell options that take a separate value (bash, then zsh).
+_SHELL_VALUE_LONG_OPTIONS: Final = frozenset({"--rcfile", "--init-file", "--emulate"})
 # ``bash -c "bash -c '...'"`` is followed this many levels, then given up on.
 MAX_NESTING: Final = 2
 # Newline is punctuation rather than whitespace so each line is its own segment.
@@ -153,6 +155,7 @@ def _script_after_options(
         arg = args[index]
         index += 1
         if arg.startswith("--"):
+            index += int(arg in _SHELL_VALUE_LONG_OPTIONS)
             continue
         runs_script = runs_script or (arg.startswith("-") and "c" in arg[1:])
         index += values_taken(arg)

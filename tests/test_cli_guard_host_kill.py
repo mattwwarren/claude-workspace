@@ -98,6 +98,10 @@ _REFUSED = [
     "bash -eox pipefail -c 'pkill x'",
     "zsh -oerrexit -c 'pkill x'",
     "zsh -coerrexit 'pkill x' arg0",
+    # Long shell options taking a separate value.
+    "bash --rcfile /dev/null -c 'pkill x'",
+    "bash --init-file /dev/null -c 'pkill x'",
+    "zsh --emulate sh -c 'pkill x'",
     # Structure.
     "a; pkill x",
     "a || pkill x",
