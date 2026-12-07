@@ -289,6 +289,26 @@ def test_scanner_forgets_row_leaving_pending(monkeypatch: pytest.MonkeyPatch) ->
     assert scanner.scan([_pending()], at=90.0, now=_NOW) == []
 
 
+def test_scanner_forgets_departed_row_while_others_stay_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row that left a non-empty queue pages again when it returns."""
+    both = [_probe("T-1"), _probe("T-2")]
+    _fake_scan(monkeypatch, [both, both, [_probe("T-2")], both, both])
+    scanner = PendingStuckScanner(threshold_seconds=60.0)
+    rows = [_pending("T-1"), _pending("T-2")]
+
+    def fired_ids(tasks: list[TicketTask], at: float) -> list[str]:
+        pushes = scanner.scan(tasks, at=at, now=_NOW)
+        return [json.loads(push["message"])["ticket_id"] for push in pushes]
+
+    assert fired_ids(rows, 0.0) == []
+    assert fired_ids(rows, 60.0) == ["T-1", "T-2"]
+    assert fired_ids([_pending("T-2")], 90.0) == []
+    assert fired_ids(rows, 120.0) == []
+    assert fired_ids(rows, 180.0) == ["T-1"]
+
+
 def test_scanner_none_block_never_fires(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_scan(monkeypatch, [[_probe("T-1", block=None)]] * 2)
     scanner = PendingStuckScanner(threshold_seconds=60.0)
