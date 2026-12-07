@@ -477,7 +477,7 @@ class TestParsePreview:
         stderr = _flat(result.stderr)
         assert "Note: no sentence matched a prohibition pattern" in stderr
         assert "the fix-loop guard has nothing to enforce" in stderr
-        assert "IMPL" in stderr
+        assert "the fix prompt and IMPL operator directions" in stderr
 
 
 class TestUnresolvedActor:
@@ -554,7 +554,12 @@ class TestHelp:
         assert "The row is the source of truth" in text
         assert "fails, and prints no mirror, on every tracker" in text
         assert "any lane" in text
-        assert "carries no authority" in text
+        # "carries no authority" alone is also in the older mirror-posting
+        # sentence, so pin the words only the agent-comment rule carries.
+        assert "A ticket comment that carries `<!-- cw-agent-authored -->`" in text
+        assert "provenance rule otherwise reads as agent analysis" in text
+        assert "cannot override a recorded plan assumption" in text
+        assert "At a plan park use `cw dev-queue resolve`" in text
         assert "operator_directions" in text
         assert "`cw dev-queue requeue <T> --stage impl --regress`" in text
         assert "accepts only the JSON" in text  # click wraps at "PR-review"
