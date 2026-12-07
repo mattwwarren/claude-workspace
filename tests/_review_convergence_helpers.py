@@ -27,6 +27,7 @@ from cw.codex_review import CODEX_REVIEW_UNPARSEABLE, _prepare_review_pass
 from cw.codex_runner import FakeCodexRunner
 from cw.models import ClientConfig
 from cw.models.client import ReviewConfig
+from cw.models.engine_round import EngineRoundBasis
 from cw.review_convergence import (
     LEDGER_RELATIVE_PATH,
     CleanShaRemap,
@@ -243,10 +244,12 @@ def record(
     backend: str | None = None,
     unread: UnreadFindings | None = None,
     engine: bool = False,
+    basis: EngineRoundBasis | None = None,
 ) -> tuple[ConvergenceLedger, RoundReport]:
     """Record one round through the real engine, defaulting the backend by kind.
 
-    *engine* (#3042) is forwarded to ``record_round`` as the round's engine flag.
+    *engine* (#3042) is forwarded to ``record_round`` as the round's engine flag;
+    *basis* (#4112) is the built-in basis the round echoes.
     """
     chosen = backend or (ledger.confirm_backend if kind == "confirm" else LOOP_BACKEND)
     return record_round(
@@ -259,6 +262,7 @@ def record(
         now=NOW,
         unread=unread,
         engine=engine,
+        basis=basis,
     )
 
 
