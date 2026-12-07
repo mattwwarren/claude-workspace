@@ -11,20 +11,24 @@ from tests._shared.workflow_text import _bash_fences, _cmd, _norm
 _HEADING = "### Regress that ends with no code change (#4052)"
 _REVIEW_TAG = "<!-- el: impl.regress-review-findings -->"
 _NEXT_TAG = "<!-- el-begin: impl.dispatch-detection -->"
-_FENCE = r"""# Arrival: first action of the stage, before the branch-freshness merge.
+_FENCE = r"""
+# MODE=arrival: first action of the stage, before the branch-freshness merge.
+# MODE=completion: after the final commit and push; only this mode prints a verdict.
+MODE=arrival
 SID=$(jq -r '.session_id // empty' .claude/cw-context.json)
 OLD=$(cut -d' ' -f1 .cw/arrival-head 2>/dev/null)
-if [ -z "$OLD" ] || [ "$OLD" != "$SID" ]; then
-  printf '%s %s\n' "$SID" "$(git rev-parse HEAD)" > .cw/arrival-head
-fi
-# Completion: exit 0 means the tree is unchanged since arrival.
-# A marker-only commit counts as no code change.
-if [ -s .cw/arrival-head ]; then
+if [ "$MODE" = arrival ]; then
+  if [ -n "$SID" ] && [ "$OLD" != "$SID" ]; then
+    printf '%s %s\n' "$SID" "$(git rev-parse HEAD)" > .cw/arrival-head
+  fi
+elif [ -n "$SID" ] && [ "$OLD" = "$SID" ]; then
   ARRIVAL=$(cut -d' ' -f2 .cw/arrival-head)
+  # Exit 0 means the tree is unchanged since arrival. A marker-only commit
+  # counts as no code change.
   git diff --quiet "$ARRIVAL" HEAD && echo "no code change" || echo "code changed"
 else
   echo "regress_no_code_change: unknown (arrival head not recorded)"
-fi"""
+fi""".removeprefix("\n")
 
 
 def _raw_content() -> str:
@@ -39,6 +43,11 @@ def _raw_section() -> str:
 
 def _section() -> str:
     return _norm(_raw_section())
+
+
+def _prose() -> str:
+    """The section without its fence, so a fence comment cannot satisfy a pin."""
+    return _norm(_raw_section().replace(_FENCE, ""))
 
 
 def test_section_sits_inside_the_regress_review_findings_element() -> None:
@@ -70,7 +79,7 @@ def test_section_names_the_comparison_and_the_marker_rule() -> None:
 
     assert "git diff --quiet" in section
     assert "marker-only" in section
-    assert "no code change" in section
+    assert "counts as no code change" in _prose()
 
 
 def test_section_names_the_friction_line_and_its_unknown_form() -> None:
@@ -80,6 +89,26 @@ def test_section_names_the_friction_line_and_its_unknown_form() -> None:
     assert "regress_no_code_change: unknown (arrival head not recorded)" in section
     assert "friction_highlights" in section
     assert "report only" in section
+
+
+def test_prose_orders_the_two_runs_of_the_fence() -> None:
+    prose = _prose()
+
+    assert "MODE=arrival" in prose
+    assert "right after the operator-directions command" in prose
+    assert "its first field differs from the current" in prose
+    assert "MODE=completion" in prose
+    assert "after the final commit and push" in prose
+    assert "Only this run prints a verdict" in prose
+    assert "With no arrival record, or one recorded by another" in prose
+
+
+def test_prose_says_what_to_record_for_each_verdict() -> None:
+    prose = _prose()
+
+    assert "completion run printed `no code change`" in prose
+    assert "write no such line" in prose
+    assert "copy that line into" in prose
 
 
 def test_section_names_the_reason_vocabulary() -> None:

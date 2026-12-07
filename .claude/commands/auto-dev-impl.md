@@ -207,26 +207,36 @@ findings, and the agent reports the withheld reason in friction, never guesses i
 
 ### Regress that ends with no code change (#4052)
 
-When `queue_metadata.regressed_into_stage` is non-empty, this IMPL run was sent back by a regress. Record whether it changed code. Shell state does not survive between Bash calls or a resumed run, so the arrival HEAD lives in an untracked file, `.cw/arrival-head` (`.cw/` is excluded via `.git/info/exclude`, so it cannot leak into a commit). The worktree and `.cw/` persist across regresses, so the file stores `<session_id> <sha>`, where `session_id` comes from `.claude/cw-context.json`. Run the one fence below as the first action of the stage, before the branch-freshness merge and before any edit: it overwrites the file when it is absent or its first field differs from the current `session_id` (a new arrival overwrites; a resume of the same session keeps the original). Run the same fence again at completion; there it prints the verdict. Exit 0 from `git diff --quiet` means the tree is unchanged since arrival, and a marker-only `Auto-Dev-Stage: impl-complete` commit counts as no code change.
+When `queue_metadata.regressed_into_stage` is non-empty, this IMPL run was sent back by a regress. Record whether it changed code. Shell state does not survive between Bash calls or a resumed run, so the arrival HEAD lives in an untracked file, `.cw/arrival-head` (`.cw/` is excluded via `.git/info/exclude`, so it cannot leak into a commit). The worktree and `.cw/` persist across regresses, so the file stores `<session_id> <sha>`, where `session_id` comes from `.claude/cw-context.json`.
+
+Run the one fence below twice, setting `MODE` for each run:
+
+- `MODE=arrival`: the first action of the stage, right after the operator-directions command, before the branch-freshness merge and before any edit. It records `git rev-parse HEAD` and prints nothing. It writes the file only when it is absent or its first field differs from the current `session_id` (a new arrival overwrites; a resume of the same session keeps the original).
+- `MODE=completion`: after the final commit and push. Only this run prints a verdict. With no arrival record, or one recorded by another `session_id`, it prints `regress_no_code_change: unknown (arrival head not recorded)`.
+
+Exit 0 from `git diff --quiet` means the tree is unchanged since arrival, and a marker-only `Auto-Dev-Stage: impl-complete` commit counts as no code change.
 
 ```bash
-# Arrival: first action of the stage, before the branch-freshness merge.
+# MODE=arrival: first action of the stage, before the branch-freshness merge.
+# MODE=completion: after the final commit and push; only this mode prints a verdict.
+MODE=arrival
 SID=$(jq -r '.session_id // empty' .claude/cw-context.json)
 OLD=$(cut -d' ' -f1 .cw/arrival-head 2>/dev/null)
-if [ -z "$OLD" ] || [ "$OLD" != "$SID" ]; then
-  printf '%s %s\n' "$SID" "$(git rev-parse HEAD)" > .cw/arrival-head
-fi
-# Completion: exit 0 means the tree is unchanged since arrival.
-# A marker-only commit counts as no code change.
-if [ -s .cw/arrival-head ]; then
+if [ "$MODE" = arrival ]; then
+  if [ -n "$SID" ] && [ "$OLD" != "$SID" ]; then
+    printf '%s %s\n' "$SID" "$(git rev-parse HEAD)" > .cw/arrival-head
+  fi
+elif [ -n "$SID" ] && [ "$OLD" = "$SID" ]; then
   ARRIVAL=$(cut -d' ' -f2 .cw/arrival-head)
+  # Exit 0 means the tree is unchanged since arrival. A marker-only commit
+  # counts as no code change.
   git diff --quiet "$ARRIVAL" HEAD && echo "no code change" || echo "code changed"
 else
   echo "regress_no_code_change: unknown (arrival head not recorded)"
 fi
 ```
 
-At completion, when the fence printed `no code change`, record one line in `friction_highlights`: `regress_no_code_change: <reason>`. The reason names what asked for the change (`operator_directions`, `regress_review_findings`, `review_feedback` or a ticket comment) and why nothing was edited: `already_satisfied`, `not_binding` (only a comment the provenance rule reads as agent analysis asked), `conflicts_with_plan`, or `nothing_delivered`. When the fence printed `code changed`, write no such line. When it printed `regress_no_code_change: unknown (arrival head not recorded)`, copy that line into `friction_highlights` as printed. A ticket comment the provenance rule in `auto-dev.md` reads as agent-authored analysis carries no authority: it is never direction, and `cw review constrain` or `cw dev-queue resolve` is how an operator makes a send-back binding. The line is report only: it changes no gate and parks nothing. This section covers the claude-native IMPL path only.
+When the completion run printed `no code change`, record one line in `friction_highlights`: `regress_no_code_change: <reason>`. The reason names what asked for the change (`operator_directions`, `regress_review_findings`, `review_feedback` or a ticket comment) and why nothing was edited: `already_satisfied`, `not_binding` (only a comment the provenance rule reads as agent analysis asked), `conflicts_with_plan`, or `nothing_delivered`. When the fence printed `code changed`, write no such line. When it printed `regress_no_code_change: unknown (arrival head not recorded)`, copy that line into `friction_highlights` as printed. A ticket comment the provenance rule in `auto-dev.md` reads as agent-authored analysis carries no authority: it is never direction, and `cw review constrain` or `cw dev-queue resolve` is how an operator makes a send-back binding. The line is report only: it changes no gate and parks nothing. This section covers the claude-native IMPL path only.
 
 <!-- el-begin: impl.dispatch-detection -->
 <!-- el: impl.dispatch-detection -->
