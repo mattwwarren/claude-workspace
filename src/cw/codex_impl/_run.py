@@ -136,7 +136,7 @@ from cw.stage_verification.impl_merge_adopt import (
 )
 from cw.stage_verification.impl_resume import Disposition, plan_reentry
 from cw.stage_verification.impl_type_gate import PreparePin, pin_prepare
-from cw.stage_verification.posted_text import redact_and_cap
+from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
 from cw.stage_verification.push import push_and_verify_head
 from cw.ticket_snapshot import context_for_client, snapshot_for_stage
 from cw.ticket_snapshot._plan import (
@@ -165,7 +165,6 @@ STAGE_PLAN_REVIEWED: Final = StageIdentifier.S1_PLAN_REVIEWED.value
 _SCHEMA_NAME: Final = "impl-schema.json"
 _OUTPUT_NAME: Final = "impl-output.json"
 _CYCLE: Final = 0
-_STDERR_TAIL_CHARS: Final = 500
 _PLAN_RELATIVE: Final = ".cw/plan.md"
 _NO_CHANGE_DETAILS: Final = (
     "repair_turn_made_no_change: the repair turn left the tree unchanged, so "
@@ -412,7 +411,7 @@ class _Run:
                 "the IMPL turn hit a model capacity limit",
                 retry_eligible=True,
             )
-        tail = redact_and_cap(run.stderr.strip()[-_STDERR_TAIL_CHARS:])
+        tail = redacted_tail(run.stderr)
         return ImplBlock(CODEX_ERROR, f"the IMPL turn exited {run.returncode}: {tail}")
 
 
@@ -788,9 +787,7 @@ def _push(run: _Run) -> ImplBlock | None:
     try:
         push_and_verify_head(run.worktree, sha)
     except subprocess.CalledProcessError as exc:
-        tail = redact_and_cap(
-            (exc.stderr or exc.stdout or "").strip()[-_STDERR_TAIL_CHARS:]
-        )
+        tail = redacted_tail(exc.stderr or exc.stdout or "")
         return ImplBlock(
             IMPL_NOT_PUSHED,
             f"the IMPL commit {sha[:12]} was made locally but not pushed "

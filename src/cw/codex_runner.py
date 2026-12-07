@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from cw._text import redact
 from cw.executor_launch import _launch_logged_subprocess
 from cw.worktree import apply_worker_tmpdir
 
@@ -238,8 +239,9 @@ class RealCodexRunner:
         return CodexRunResult(
             returncode=proc.returncode,
             stdout=stdout,
+            # Redact before the cut: a cut inside a secret leaves a value fragment.
             # Cap in-memory allocation; caller applies a tighter cap before persisting.
-            stderr=stderr[-4000:],
+            stderr=redact(stderr)[-4000:],
             timed_out=False,
             output_file_content=_read_output_file(argv),
         )

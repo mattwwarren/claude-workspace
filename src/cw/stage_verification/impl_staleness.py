@@ -32,7 +32,7 @@ from cw.branch_ahead import current_head_sha
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
 from cw.stage_verification.impl_gates import resolve_guard_script
-from cw.stage_verification.posted_text import redact_and_cap
+from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -59,7 +59,6 @@ _REASON_STALE_COMMENT: Final = "stale_comment_after_head"
 _COMMENTS_FILE: Final = "impl-comments.json"
 _EXIT_OK: Final = 0
 _EXIT_USAGE: Final = 2
-_STDERR_TAIL_CHARS: Final = 500
 
 
 @dataclass(frozen=True)
@@ -264,7 +263,7 @@ def _execute(
         return _friction_only(CHECK_FAILED_FRICTION, signal)
     verdict = _verdict(done.stdout) if done.returncode == _EXIT_OK else None
     if verdict is None:
-        tail = redact_and_cap(done.stderr.strip()[-_STDERR_TAIL_CHARS:])
+        tail = redacted_tail(done.stderr)
         return _failed(f"exit {done.returncode} without a valid verdict: {tail}")
     return _judge(verdict, comments, _parse_time(head_at))
 

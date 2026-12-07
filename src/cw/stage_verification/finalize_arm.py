@@ -35,7 +35,12 @@ from cw.stage_verification.finalize_result import (
     OPERATOR_UNAVAILABLE,
     FinalizeBlock,
 )
-from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
+from cw.stage_verification.posted_text import (
+    POSTED_TEXT_MAX_CHARS,
+    redact_and_cap,
+    redacted_tail,
+    withhold_secret_lines,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -113,7 +118,9 @@ class ArmResult:
     """What the arm did: whether auto-merge is armed, or the block.
 
     ``gh_stderr`` is the script's JSON ``gh_stderr`` field, set only on an
-    exit-1 refusal, so a caller can match the refusal prefix (#3939).
+    exit-1 refusal, so a caller can match the refusal prefix (#3939). It is raw
+    and used for classification only; it is never posted (the posted copy is
+    withheld and redacted in ``_refusal``).
     """
 
     armed: bool = False
@@ -123,9 +130,16 @@ class ArmResult:
 
 
 def _refusal(gh_stderr: str, tail: str, pr_info: dict[str, object]) -> FinalizeBlock:
-    """Arm exit 1: gh refused (verbatim ``gh_stderr``), retryable."""
+    """Arm exit 1: gh refused, retryable.
+
+    Classification reads the raw text. The posted copy has secret lines withheld
+    and is redacted before the cap; a secret-free refusal posts byte-identically.
+    """
     text = gh_stderr or tail
-    details = f"arm-automerge failed; gh_stderr: {text}"
+    posted = redact_and_cap(
+        withhold_secret_lines(text), max_line_chars=POSTED_TEXT_MAX_CHARS
+    )
+    details = f"arm-automerge failed; gh_stderr: {posted}"
     if gh_stderr.startswith(FREEZE_PREFIX) or FREEZE_PREFIX in text:
         details += (
             "\nThe CHANGELOG merge freeze refused the arm: run `cw worktree "

@@ -126,6 +126,7 @@ from cw.stage_verification.plan_gates import (
     GateFailure,
     check_large_tier_approval,
 )
+from cw.stage_verification.posted_text import redacted_tail
 from cw.ticket_snapshot import context_for_client, record_snapshot_from_github
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 from cw.tracker_io import TrackerIoConfigError
@@ -384,7 +385,7 @@ class _Run:
                 "the PLAN turn hit a model capacity limit",
                 retry_eligible=True,
             )
-        tail = run.stderr.strip()[-500:]
+        tail = redacted_tail(run.stderr)
         return self.blocked(
             STAGE_PLAN_GENERATED,
             CODEX_ERROR,

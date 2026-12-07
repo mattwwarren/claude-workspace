@@ -42,7 +42,6 @@ _PR_FIELDS: Final = "number,headRefOid,headRefName,url"
 _GH_TIMEOUT_SECONDS: Final = 30
 _MERGE_CONFLICT_RC: Final = 1
 _MERGE_CLEAN_RC: Final = 0
-_ERROR_TAIL_CHARS: Final = 300
 
 
 def _stale(why: str) -> ImplBlock:
@@ -225,9 +224,7 @@ def merge_default_on_conflict(
         ["merge", "--no-commit", "--no-ff", ref], cwd=worktree, capture_output=True
     )
     if merged.returncode not in {_MERGE_CLEAN_RC, _MERGE_CONFLICT_RC}:
-        tail = redact_and_cap(
-            (merged.stderr or merged.stdout or "").strip()[-_ERROR_TAIL_CHARS:]
-        )
+        tail = redacted_tail(merged.stderr or merged.stdout or "")
         return ImplBlock(IMPL_FAILED, f"git merge {ref} failed: {tail}")
     names = git_output(
         ["diff", "--name-only", "--no-renames", f"HEAD...{ref}"], cwd=worktree

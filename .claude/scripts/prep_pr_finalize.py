@@ -163,7 +163,36 @@ MONITOR_DROPPED_REASON = "dropped"
 # arm-automerge (#2576): 4 attempts with linear 3s/6s/9s backoff (18s worst case).
 ARM_MAX_ATTEMPTS = 4
 ARM_BACKOFF_SECONDS = 3.0
+# Why: the caps at 782, 855, 1646, 1658, 2007 and 2013 redact before the cut
+# (_cap_gh_stderr), so a head cut cannot leave a partial secret prefix. The
+# recorded exceptions are the changelog_merge_freeze details (1406-1408),
+# cw-built from CHANGELOG section names with no subprocess output, and the
+# gh_stderr[:room] slice (1458), which takes input already redacted by the helper.
 GH_STDERR_LIMIT = 1000
+# Local copy of cw._text._SECRET_PATTERNS: this script is installed standalone
+# and cannot import cw. tests/test_prep_pr_finalize.py pins it against cw._text.
+_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"sk-[A-Za-z0-9]{20,}"),
+    re.compile(r"ghp_[A-Za-z0-9]{36}"),
+    re.compile(r"Bearer\s+[A-Za-z0-9._-]+"),
+    re.compile(r"(?<=[=:])[A-Za-z0-9_-]{32,}"),
+    re.compile(r"(?i)\b(?:Authorization|token)\s*[:=]\s*\S+"),
+)
+_REDACTION_PLACEHOLDER = "<redacted>"
+
+
+def _redact_secrets(text: str) -> str:
+    """Replace known secret shapes in *text* (local copy of ``cw._text.redact``)."""
+    for pattern in _SECRET_PATTERNS:
+        text = pattern.sub(_REDACTION_PLACEHOLDER, text)
+    return text
+
+
+def _cap_gh_stderr(text: str) -> str:
+    """Redact *text*, then cut it to ``GH_STDERR_LIMIT``: redact before the cut."""
+    return _redact_secrets(text)[:GH_STDERR_LIMIT]
+
+
 EXIT_ARM_DISALLOWED = 3
 ARM_STATUS_ARMED = "armed"
 ARM_STATUS_MERGED = "merged"
@@ -779,7 +808,7 @@ def _finish_failed(result: ArmResult, read_error: str) -> ArmResult:
     result.status = ARM_STATUS_FAILED
     if result.gh_exit_code == 0:
         if read_error:
-            result.gh_stderr = read_error[:GH_STDERR_LIMIT]
+            result.gh_stderr = _cap_gh_stderr(read_error)
             result.detail = (
                 "gh pr merge exited 0 but the autoMergeRequest read-back failed"
             )
@@ -852,7 +881,7 @@ def arm_automerge(
         merge = run(merge_cmd, cwd=cwd)
         result.attempts += 1
         result.gh_exit_code = merge.returncode
-        result.gh_stderr = merge.stderr.strip()[:GH_STDERR_LIMIT]
+        result.gh_stderr = _cap_gh_stderr(merge.stderr.strip())
         done, read_error = _poll_armed(result, cwd=cwd)
         if done:
             return result
@@ -1643,7 +1672,7 @@ def _ui_evidence_refusal(args: argparse.Namespace, repo_path: Path) -> ArmResult
         max_attempts=args.attempts,
         status=ARM_STATUS_FAILED,
         attempts=0,
-        gh_stderr=reason[:GH_STDERR_LIMIT],
+        gh_stderr=_cap_gh_stderr(reason),
         detail=f"{prefix}: arm refused before any gh pr merge call",
     )
 
@@ -1655,7 +1684,7 @@ def _base_refusal_result(args: argparse.Namespace, prefix: str, text: str) -> Ar
         max_attempts=args.attempts,
         status=ARM_STATUS_FAILED,
         attempts=0,
-        gh_stderr=text[:GH_STDERR_LIMIT],
+        gh_stderr=_cap_gh_stderr(text),
         detail=f"{prefix}: arm refused before any gh pr merge call",
     )
 
@@ -2004,13 +2033,13 @@ def mark_ready(pr_number: int, *, cwd: Path | None = None) -> ReadyResult:
         result.detail = "isDraft read back false -- no gh pr ready call"
         return result
     if is_draft is None:
-        result.gh_stderr = error[:GH_STDERR_LIMIT]
+        result.gh_stderr = _cap_gh_stderr(error)
         result.detail = f"could not read isDraft before flipping: {error}"
         return result
     flip = run(["gh", "pr", "ready", str(pr_number)], cwd=cwd)
     result.flipped = True
     result.gh_exit_code = flip.returncode
-    result.gh_stderr = flip.stderr.strip()[:GH_STDERR_LIMIT]
+    result.gh_stderr = _cap_gh_stderr(flip.stderr.strip())
     if flip.returncode != 0:
         result.detail = (
             f"gh pr ready exited {flip.returncode}; refusing to trust the read-back"

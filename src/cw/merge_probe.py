@@ -34,7 +34,8 @@ so every caller fetches first. Every git call is bounded by
 the working tree, so a bare repository would report a union-merged file as a
 conflict.
 
-The module is a leaf: it imports only :mod:`cw._git`. :func:`resolve_base`,
+The module is a leaf: it imports only :mod:`cw._git` and
+:mod:`cw._text`. :func:`resolve_base`,
 :func:`already_merged`, :func:`failure_detail`, :func:`git_bounded` and
 :class:`GitFailedError` are public for ``cw.changelog_sync``.
 """
@@ -46,6 +47,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal
 
 from cw._git import FULL_COMMIT_ID_RE, run_git
+from cw._text import redact
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -122,7 +124,7 @@ def failure_detail(argv0: str, result: subprocess.CompletedProcess[str]) -> str:
     """``git <argv0> exited <rc>: <first stderr line>``, capped."""
     lines = (result.stderr or "").strip().splitlines()
     reason = lines[0] if lines else "no output"
-    return f"git {argv0} exited {result.returncode}: {reason}"[:_DETAIL_LIMIT]
+    return redact(f"git {argv0} exited {result.returncode}: {reason}")[:_DETAIL_LIMIT]
 
 
 def _unavailable_tree(detail: str) -> MergeTreeResult:

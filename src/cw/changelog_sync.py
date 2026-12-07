@@ -31,7 +31,7 @@ keeps main's line endings and a mixed-ending file is refused.
 
 Never spawns ``git merge-tree`` itself: :func:`cw.merge_probe.merge_tree` is
 the one spawner (ADR-0022 invariant 1). Imports only :mod:`cw._git`,
-:mod:`cw.merge_probe`, :mod:`cw.changelog_rebuild` and
+:mod:`cw._text`, :mod:`cw.merge_probe`, :mod:`cw.changelog_rebuild` and
 :mod:`cw.repair_disposition`.
 """
 
@@ -43,6 +43,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Final, cast
 
 from cw._git import run_git
+from cw._text import redact
 from cw.changelog_rebuild import (
     ChangelogRebuildError,
     rebuild_changelog,
@@ -164,7 +165,7 @@ def _answer(
         disposition,
         conflicted_files,
         inserted,
-        detail[:_DETAIL_LIMIT],
+        redact(detail)[:_DETAIL_LIMIT],
     )
 
 

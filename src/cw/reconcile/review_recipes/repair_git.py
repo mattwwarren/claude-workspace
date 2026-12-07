@@ -43,9 +43,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
 from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_clean_env, run_git
+from cw._text import redact
 from cw.exceptions import CwError
 from cw.merge_probe import GitFailedError, resolve_base
 from cw.repair_disposition import RepairDisposition
+from cw.stage_verification.posted_text import withhold_secret_lines
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -119,8 +121,14 @@ class ArmOutcome(NamedTuple):
 
 
 def _tail(text: str) -> str:
-    """The last characters of *text*, whitespace-collapsed (``converge_tip._tail``)."""
-    return " ".join(text.split())[-_TAIL_CHARS:]
+    """The last characters of *text*: secret lines withheld, redacted, collapsed, cut.
+
+    Withholding runs on the raw lines before the whitespace collapse, so a value
+    on the line after a bare marker is still caught. Order matches
+    ``posted_text.redacted_tail``: withhold, redact, cut.
+    """
+    safe = withhold_secret_lines(text)
+    return " ".join(redact(safe).split())[-_TAIL_CHARS:]
 
 
 def _git(

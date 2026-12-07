@@ -79,11 +79,47 @@ def redact_and_cap_bytes(text: str, *, cap_bytes: int) -> str:
     return raw[:budget].decode("utf-8", errors="ignore") + TRUNCATION_MARKER
 
 
+_BEARER = re.compile(r"(?i)bearer")
+
+
+def _awaits_value(line: str) -> bool:
+    """Whether a secret *line* ends at its operator, so the value is on the next line.
+
+    Uses the last assignment match, so ``a_token=1 b_token=`` awaits a value.
+    A trailing ``Bearer`` scheme word still awaits the token.
+    """
+    matches = list(_SECRET_ASSIGNMENT.finditer(line))
+    if not matches:
+        return False
+    rest = line[matches[-1].end() :].strip()
+    return rest == "" or _BEARER.fullmatch(rest) is not None
+
+
+def _withhold_lines(lines: list[str], *, unescape: bool) -> list[str]:
+    """Withhold secret lines, and the next non-blank line after a bare operator.
+
+    A blank line is kept and does not clear the pending state. A plain value line
+    clears it, so withholding is bounded to one non-blank line per marker.
+    """
+    out: list[str] = []
+    owed = False
+    for line in lines:
+        if not line.strip():
+            out.append(line)
+            continue
+        probe = line.replace('\\"', '"') if unescape else line
+        secret = looks_like_secret(probe)
+        if owed or secret:
+            out.append(WITHHELD)
+            owed = secret and _awaits_value(probe)
+        else:
+            out.append(line)
+    return out
+
+
 def withhold_secret_lines(text: str) -> str:
-    """Replace each line of *text* that :func:`looks_like_secret` with WITHHELD."""
-    return "\n".join(
-        WITHHELD if looks_like_secret(line) else line for line in text.splitlines()
-    )
+    """Replace secret lines of *text* with WITHHELD, and a value after a bare marker."""
+    return "\n".join(_withhold_lines(text.splitlines(), unescape=False))
 
 
 def redacted_tail(text: str) -> str:
@@ -91,12 +127,10 @@ def redacted_tail(text: str) -> str:
 
     A cut first could drop the ``password =`` or token prefix that marks a
     secret and keep its value. JSON output escapes the quotes of a quoted source
-    line, so each line is also checked unescaped.
+    line, so each line is also checked unescaped. A value on the line after a
+    bare marker (``token:`` then the value) is withheld too.
     """
-    safe = "\n".join(
-        WITHHELD if looks_like_secret(line.replace('\\"', '"')) else line
-        for line in text.strip().splitlines()
-    )
+    safe = "\n".join(_withhold_lines(text.strip().splitlines(), unescape=True))
     return redact_and_cap(redact(safe)[-OUTPUT_TAIL_CHARS:])
 
 
