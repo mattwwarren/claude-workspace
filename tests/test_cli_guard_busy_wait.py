@@ -767,6 +767,16 @@ _PROCESS_SCAN_REFUSED = [
     pytest.param(
         "until \\\npgrep x; do sleep 1; done", id="backslash-newline-before-pgrep"
     ),
+    # #4149: a stray quote in a heredoc body must not hide the loop after it.
+    pytest.param(
+        "cat <<EOF\ndon't\nEOF\nwhile pgrep x; do sleep 5; done",
+        id="after-heredoc-with-apostrophe",
+    ),
+    # Ordering: the body stays inside the loop it was written in.
+    pytest.param(
+        "while true; do bash <<EOF\npgrep x\nEOF\nsleep 1; done",
+        id="heredoc-script-inside-loop",
+    ),
 ]
 
 _PROCESS_SCAN_ALLOWED = [

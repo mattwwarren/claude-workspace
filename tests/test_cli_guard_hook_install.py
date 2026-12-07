@@ -74,6 +74,9 @@ _REFUSED = [
     "echo $#\npre-commit install",
     "echo ${#x}\npre-commit install",
     'bash -c "pre-commit install # c\necho x"',
+    # #4149: a stray quote in a heredoc body must not hide the commands after it.
+    "cat > f <<EOF\ndon't\nEOF\npre-commit install",
+    "bash <<EOF\npre-commit install\nEOF",
 ]
 
 _ALLOWED = [

@@ -112,6 +112,29 @@ _REFUSED = [
     "bash -c 'git stash # c\necho x'",
     "eval 'git stash # c\necho x'",
     "git stash -u # note\ngit stash apply abc",
+    # #4149: an adjacent fd number is part of the redirection, not an argument.
+    "git stash drop 1>/dev/null",
+    "git stash 1>/dev/null",
+    "git stash >&1>/dev/null",
+    "git stash >&2>/dev/null",
+    "eval git stash apply 2>&1",
+    # #4149: a stray quote in a heredoc body must not hide the commands after it.
+    "cat > f <<EOF\ndon't\nEOF\ngit stash",
+    "cat <<-'EOF'\n\tdon't\n\tEOF\ngit stash pop",
+    "cat <<A\ndon't\nA\ngit stash\ncat <<B\ncan't\nB",
+    'cat <<EOF\n"\nEOF\ngit stash\necho "x"',
+    "bash <<EOF\ngit stash\nEOF",
+    "sh <<'EOF'\ngit stash pop\nEOF",
+    "cat <<EOF\n$(git stash)\nEOF",
+    "bash <<EOF\ngit stash\necho 'oops\nEOF",
+    "cat <<EOF\ndon't $(git stash)\nEOF",
+    "x=$(cat <<EOF\ndon't\nEOF)\ngit stash",
+    "git commit -m \"$(cat <<'EOF'\ndon't\nEOF\n)\"\ngit stash",
+    "cat <<EOF\nx\nEOF\n# don't\ngit stash",
+    # ``<<`` that is not a heredoc: the scanner retries without heredocs.
+    "echo $[1<<2 ]\necho 'a\n2\n'; git stash; echo 'b'",
+    "x=a; y=${x%<<}\necho 'a\n}\n'; git stash; echo 'b'",
+    "a[1<<2 ]=1\necho 'a\n2\n'; git stash; echo 'b'",
 ]
 
 _ALLOWED = [
@@ -163,6 +186,16 @@ _ALLOWED = [
     "git stash list # note\necho x",
     "git stash apply abc # note\necho x",
     "echo hi # git stash\necho ok",
+    # #4149: a number before a spaced redirect is an argument, as without it.
+    "git stash drop 1 >/dev/null",
+    "git stash apply 0 > out",
+    "git stash drop 1 > out 2>&1",
+    'git stash drop "1">f',
+    "git stash drop \\1>f",
+    "git stash drop 1&>f",
+    "bash -c 'git stash drop 1 >f'",
+    "git stash drop 1 2>&1",
+    "cat > f <<EOF\ndon't\nEOF\ngit status",
 ]
 
 

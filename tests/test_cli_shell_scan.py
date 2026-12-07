@@ -115,6 +115,113 @@ class TestLineSegments:
             line_segments(command)
 
 
+class TestHeredocs:
+    """#4149: each heredoc body is tokenised on its own, in place, so a stray
+    quote inside one never decides the verdict on the commands around it."""
+
+    def test_body_is_scanned_in_textual_order(self) -> None:
+        assert line_segments("a <<EOF\nb c\nEOF\nd") == [
+            ["a", "<<", "EOF"],
+            ["b", "c"],
+            ["d"],
+        ]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "a <<EOF\ndon't\nEOF\nnext",
+            "a <<'EOF'\ndon't\nEOF\nnext",
+            'a <<"EOF"\ndon\'t\nEOF\nnext',
+            "a <<\\EOF\ndon't\nEOF\nnext",
+            "a << EOF\ndon't\nEOF\nnext",
+            "a <<-EOF\n\tdon't\n\tEOF\nnext",
+            "a <<A <<B\n'\nA\n\"\nB\nnext",
+        ],
+    )
+    def test_unbalanced_body_does_not_hide_the_next_line(self, command: str) -> None:
+        assert line_segments(command)[-1] == ["next"]
+
+    def test_unbalanced_body_is_still_scanned(self) -> None:
+        assert "next" in line_segments("a <<EOF\ndon't next\nEOF")[-1]
+
+    def test_unterminated_heredoc_takes_the_rest_as_body(self) -> None:
+        assert line_segments("a <<EOF\ndon't\nnext")[-1] == ["next"]
+
+    def test_backslash_newline_in_an_unquoted_body_does_not_terminate_it(
+        self,
+    ) -> None:
+        assert line_segments("a <<EOF\nx\\\nEOF\ndon't\nEOF\nnext")[-1] == ["next"]
+
+    def test_quoted_delimiter_body_ends_despite_a_trailing_backslash(self) -> None:
+        assert line_segments("a <<'EOF'\nx\\\nEOF\nnext")[-1] == ["next"]
+
+    def test_here_string_is_not_a_heredoc(self) -> None:
+        assert line_segments("a <<<EOF\nb\nEOF\nc") == [
+            ["a", "<<<", "EOF"],
+            ["b"],
+            ["EOF"],
+            ["c"],
+        ]
+
+    def test_arithmetic_shift_is_not_a_heredoc(self) -> None:
+        # No quotes here: a misread opener would then drop the terminator line
+        # without raising, whereas with quotes the retry would repair it.
+        assert line_segments("(( x << y ))\nb\ny\nc") == [
+            ["x", "<<", "y"],
+            ["b"],
+            ["y"],
+            ["c"],
+        ]
+
+    def test_comment_right_after_a_terminator_is_a_comment(self) -> None:
+        assert line_segments("a <<EOF\nx\nEOF\n# note\nnext") == [
+            ["a", "<<", "EOF"],
+            ["x"],
+            ["next"],
+        ]
+
+    def test_unterminated_quote_outside_a_body_still_raises(self) -> None:
+        with pytest.raises(ValueError, match=r"."):
+            line_segments("a <<EOF\nx\nEOF\necho 'oops")
+
+    def test_many_unterminated_openers_do_not_recurse_without_bound(self) -> None:
+        command = "\n".join(f"x <<d{i}" for i in range(3000))
+
+        assert len(line_segments(command)) == 3000
+
+
+class TestFdNumbers:
+    """#4149: a digit word touching ``<``/``>`` is that redirection's fd."""
+
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            ("tool 1>f 2>&1", [["tool", ">", "f", ">&", "1"]]),
+            ("a;2>f b", [["a"], [">", "f", "b"]]),
+        ],
+    )
+    def test_adjacent_fd_number_is_not_a_token(
+        self, command: str, expected: list[list[str]]
+    ) -> None:
+        assert line_segments(command) == expected
+
+    @pytest.mark.parametrize(
+        ("command", "kept"),
+        [
+            ("tool 1 >f", "1"),
+            ('tool "1">f', "1"),
+            ("tool \\1>f", "1"),
+            ("tool 1&>f", "1"),
+            ("tool 1<(x)", "1"),
+            ("tool a1>f", "a1"),
+        ],
+    )
+    def test_other_digits_before_a_redirect_stay_arguments(
+        self, command: str, kept: str
+    ) -> None:
+        assert line_segments(command)[0][1] == kept
+
+
 class TestBasename:
     @pytest.mark.parametrize(
         ("token", "expected"),
