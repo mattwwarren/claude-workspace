@@ -141,6 +141,20 @@ class TestHeredocs:
     def test_unbalanced_body_does_not_hide_the_next_line(self, command: str) -> None:
         assert line_segments(command)[-1] == ["next"]
 
+    def test_dash_heredoc_terminator_may_be_tab_indented(self) -> None:
+        assert line_segments("a <<-EOF\n\tx\n\tEOF\nnext") == [
+            ["a", "<<", "-EOF"],
+            ["x"],
+            ["next"],
+        ]
+
+    def test_plain_heredoc_terminator_must_not_be_indented(self) -> None:
+        assert line_segments("a <<EOF\n\tEOF\nEOF\nnext") == [
+            ["a", "<<", "EOF"],
+            ["EOF"],
+            ["next"],
+        ]
+
     def test_unbalanced_body_is_still_scanned(self) -> None:
         assert "next" in line_segments("a <<EOF\ndon't next\nEOF")[-1]
 
