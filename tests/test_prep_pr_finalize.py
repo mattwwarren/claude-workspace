@@ -29,6 +29,7 @@ from tests._changelog_cut_helpers import (
 )
 from tests._shared.cli_preflight import _write_project_config_yaml
 from tests._shared.git_repos import git_in
+from tests._shared.secret_cut_cases import NEXT_LINE_SECRET_CASES, NEXT_LINE_VALUE
 from tests._tool_fakes import (
     ARM_VIEW_ARMED,
     ARM_VIEW_OPEN,
@@ -4503,9 +4504,23 @@ def test_cap_gh_stderr_straddling_token_leaves_no_fragment() -> None:
     assert len(out) <= _mod.GH_STDERR_LIMIT
 
 
+# A marker whose value is itself a marker: the withholding has to carry on.
+_CHAINED_MARKER_CASE = pytest.param(
+    "token:\npassword =\n" + NEXT_LINE_VALUE, id="chained-markers"
+)
+
+
+@pytest.mark.parametrize("text", [*NEXT_LINE_SECRET_CASES, _CHAINED_MARKER_CASE])
+def test_cap_gh_stderr_drops_every_next_line_value(text: str) -> None:
+    # Absence, not parity: parity passes if both copies regress together.
+    assert NEXT_LINE_VALUE not in _mod._cap_gh_stderr(text)
+
+
 @pytest.mark.parametrize(
     "text",
     [
+        *NEXT_LINE_SECRET_CASES,
+        _CHAINED_MARKER_CASE,
         "token:\nalpha beta gamma",
         "password = synthetic-pw",
         "run: password=abc\nnext line",
