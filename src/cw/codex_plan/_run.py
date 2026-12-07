@@ -126,7 +126,7 @@ from cw.stage_verification.plan_gates import (
     GateFailure,
     check_large_tier_approval,
 )
-from cw.stage_verification.posted_text import redacted_tail
+from cw.stage_verification.posted_text import OUTPUT_TAIL_CHARS, redacted_tail
 from cw.ticket_snapshot import context_for_client, record_snapshot_from_github
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 from cw.tracker_io import TrackerIoConfigError
@@ -385,7 +385,9 @@ class _Run:
                 "the PLAN turn hit a model capacity limit",
                 retry_eligible=True,
             )
-        tail = redacted_tail(run.stderr)
+        # The PLAN blocker keeps its 500-character allowance: the default 120-character
+        # per-line cap would cut a long single-line cause (#4043 review, SHOULD_FIX).
+        tail = redacted_tail(run.stderr, max_line_chars=OUTPUT_TAIL_CHARS)
         return self.blocked(
             STAGE_PLAN_GENERATED,
             CODEX_ERROR,

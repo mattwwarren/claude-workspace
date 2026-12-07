@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal
 
 from cw._git import FULL_COMMIT_ID_RE, run_git
-from cw._text import redact
+from cw._text import redact, withhold_secret_lines
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -124,7 +124,10 @@ def failure_detail(argv0: str, result: subprocess.CompletedProcess[str]) -> str:
     """``git <argv0> exited <rc>: <first stderr line>``, capped."""
     lines = (result.stderr or "").strip().splitlines()
     reason = lines[0] if lines else "no output"
-    return redact(f"git {argv0} exited {result.returncode}: {reason}")[:_DETAIL_LIMIT]
+    # Withhold, then redact, both before the cut (#4043): a spaced `password = x`
+    # is missed by redact alone, and the cut would leave a fragment of its value.
+    safe = withhold_secret_lines(f"git {argv0} exited {result.returncode}: {reason}")
+    return redact(safe)[:_DETAIL_LIMIT]
 
 
 def _unavailable_tree(detail: str) -> MergeTreeResult:

@@ -1310,3 +1310,20 @@ def test_a_turn_without_usage_is_unavailable_with_a_friction_token(
     assert session.usage.unavailable_reason is UsageUnavailableReason.NO_OUTPUT
     assert [m for m in caplog.messages if "role=plan " in m]
     assert any(f.startswith("usage_unavailable: ") for f in result.friction_highlights)
+
+
+def test_a_nonzero_turn_keeps_a_long_single_line_cause(
+    harness: Callable[..., Harness],
+) -> None:
+    # The PLAN blocker keeps the 500-character tail; the 120-character posted-text
+    # line cap used to cut this cause to its first 120 characters (#4043).
+    cause = "cause-" + "q" * 300 + "-end"
+    h = harness()
+    h.runner.add(
+        stdin_contains(PLAN_TURN),
+        CodexRunResult(returncode=2, stdout="", stderr=cause),
+    )
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert cause in result.blocker.details

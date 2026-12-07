@@ -629,3 +629,28 @@ class TestFailureDetailRedactsBeforeCut:
         assert "ghp_" not in probe.detail
         assert "aaaa" not in probe.detail
         assert "<redacted>" in probe.detail
+
+
+class TestFailureDetailWithholdsSpacedAssignments:
+    """A spaced `password = value` that crosses the cap leaves no fragment (#4043)."""
+
+    def test_spaced_assignment_crossing_the_cap_is_withheld(self) -> None:
+        prefix = "git merge-tree exited 129: "
+        line = (
+            "x" * (merge_probe._DETAIL_LIMIT - len(prefix) - 20)
+            + "password = synthetic-pw-value"
+        )
+        detail = merge_probe.failure_detail(
+            "merge-tree",
+            subprocess.CompletedProcess(["merge-tree"], 129, "", line + "\n"),
+        )
+        assert "synthetic-pw" not in detail
+        assert "pw-value" not in detail
+        assert len(detail) <= merge_probe._DETAIL_LIMIT
+
+    def test_clean_reason_keeps_its_text(self) -> None:
+        detail = merge_probe.failure_detail(
+            "merge-tree",
+            subprocess.CompletedProcess(["merge-tree"], 129, "", "unknown option\n"),
+        )
+        assert detail == "git merge-tree exited 129: unknown option"
