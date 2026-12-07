@@ -272,7 +272,8 @@ Handle the exit code per the *Exit-code to friction mapping* in the *Tracker pos
 ## Unavailability classifier: signature table, sentinel, and push sites
 
 Reached from Step 4c.2 of the core doc, and only when the `/prep-pr` subagent
-returned text that looks like an unavailability failure. A healthy run never
+returned text that looks like an unavailability failure. Step 4c.1b also
+reaches it, when one of its own pushes fails. A healthy run never
 matches, so this whole block is rare-path. Match any signature below verbatim;
 do not add or remove one from memory.
 
@@ -343,8 +344,8 @@ If any signature matches, emit the structured `blocked` sentinel below and stop 
 **cw-side classification (RFC 0011 A1, #1155):** `push_auth_failed` is retro-classified under `OPERATOR_UNAVAILABLE_BLOCKER_REASONS`, so cw tags its park `paused_status: "awaiting_operator_availability"` rather than generic `"blocked"` — a cw-side (`dispatch/routing/stage_failure.py`) routing change only, no producer change required.
 
 <!-- el: finalize.push-sites-covered -->
-**Push sites covered.** Three, in the order a single run hits them: (1) Step 4c.2's post-merge push (#1414),
-(2) `/prep-pr`'s own Step 1 sync-with-base push (#1414), and (3) the delegated
+**Push sites covered.** Four, in the order a single run hits them: (1) Step 4c.1b's own pushes (the git-refresh ahead push, the post-merge push and the autofix-retry push), run by the main session and all named `Step 4c.1b push`; (2) Step 4c.2's post-merge push,
+(3) `/prep-pr`'s own Step 1 sync-with-base push, and (4) the delegated
 project's `ship-it.md` initial `git push -u origin "$BRANCH"` (#1049).
 
 The signature list above is a PROSE MIRROR of
@@ -659,6 +660,8 @@ the main session's `git rev-parse HEAD`, captured by the classifier;
 with the name the project ship-it gives it; the `Evidence:` text is your own
 one-line statement of what showed the cut-off, never gate output text. Emit
 and frame it as above.
+
+**From Step 4c.1b.** The same template, emitted when the pre-spawn run is cut off. `details` read `Step 4c create path: Step 4c.1b pre-spawn gate run: gate <name> was cut off by the executor's foreground timeout (foreground ceiling <N>s) at head <head_sha>; not backgrounded (headless); not a gate failure; no PR exists (/prep-pr was not spawned). Gates not run: <names or none>. Last captured output: <tail>`.
 
 **Why no `pr_url`: never released by cw, operator-gated.** With no `pr_info`
 the row gets no `pr_url` stamp, so PR hydration never picks it up and no merge

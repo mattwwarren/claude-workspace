@@ -56,9 +56,12 @@ class ResolvedWorkerProfile(BaseModel):
     skill_sources: tuple[SkillSource, ...] = (SkillSource.REPO_CLAUDE,)
 
 
-def _effective_profile(client: ClientConfig, lane: str | None) -> WorkerProfile | None:
+def effective_worker_profile(
+    client: ClientConfig, lane: str | None
+) -> WorkerProfile | None:
     """The lane's block when present, otherwise the client's, otherwise None.
 
+    The shared block selector for the resolver and for ``cw doctor`` (RFC 0022 P2).
     The synthetic ``default`` lane of ``client.effective_lanes`` is not in
     ``client.lanes``, so it matches nothing and falls back to the client block.
     """
@@ -82,7 +85,7 @@ def resolve_worker_profile(
     *lane* ``None`` or an undeclared name uses the client block. See the
     module docstring for the derivation rules.
     """
-    profile = _effective_profile(client, lane)
+    profile = effective_worker_profile(client, lane)
     if profile is None:
         return None
     try:

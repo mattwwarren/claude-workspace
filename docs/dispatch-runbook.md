@@ -4517,7 +4517,14 @@ merges on its own cw releases the row. On the create path (#3380), finalize's Cr
 parks the same way when a `/prep-pr` Step 7 quality gate or a Step 8 ship-it
 pre-PR gate cut off at the ceiling is what stopped the run before a PR existed
 (#4049), however `/prep-pr` reported it, no gate ran to completion and failed,
-and the worktree is clean. That
+and the worktree is clean. Finalize
+Step 4c.1b (#4064) emits the create-path park when its pre-spawn run is cut off.
+A requeue re-runs from the main session the `detect-gates` gates that CI does
+not carry, so a stampable gate of that set that was cut only by the 180s
+subagent limit needs no hand run. That does not cover a cut project ship-it gate
+(Step 4c.1b does not run it), or a CI-deferred gate the child ran itself because
+`ci-hold set` failed there (Step 4c.1b skips deferred gates on every requeue).
+That
 sentinel carries `pr: null`, no `pr_info` and `blocker.stage:
 "stage4b_pr_create"`, so the row has no PR and no `pr_url`: no Variant A
 auto-release applies, and only the requeue below releases it. Release it (Who:

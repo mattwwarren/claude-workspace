@@ -13,10 +13,10 @@ or ``eval`` are followed :data:`MAX_NESTING` levels deep. Scripts that call the
 scanned binary internally, and shell constructs ``shlex`` does not model
 (backtick substitution), are not seen.
 
-:func:`segments` leaves comments to ``shlex``, which consumes the newline that
-ends a trailing comment (#3029); :func:`line_segments` is the comment-safe
-variant for scanners that need line boundaries (``guard-busy-wait``). The two
-share one tokenising loop so they cannot drift.
+Comments are stripped before tokenising (:func:`_strip_comments`), so a comment
+never swallows the newline after it: ``shlex`` consumes the newline that ends a
+trailing comment, which would merge the next line into the current simple
+command (#3029, #4050). Every consumer therefore gets :func:`line_segments`.
 """
 
 from __future__ import annotations
@@ -31,37 +31,13 @@ _SHELLS: Final = frozenset({"bash", "sh", "zsh", "dash"})
 _EVAL: Final = "eval"
 # ``bash -c "bash -c '...'"`` is followed this many levels, then given up on.
 MAX_NESTING: Final = 2
-# Newline is punctuation rather than whitespace so each line is its own
-# segment. In :func:`segments` only a whole-line ``#`` comment consumes only
-# itself: ``shlex`` swallows the newline after a trailing comment, so the next
-# line merges into the current segment (see :func:`line_segments`).
+# Newline is punctuation rather than whitespace so each line is its own segment.
+# Comments are removed by :func:`_strip_comments` before this lexer runs, so
+# ``#`` is an ordinary character here and never swallows a newline.
 _PUNCTUATION: Final = "();<>|&\n"
 _SEPARATOR_CHARS: Final = frozenset("();|&\n")
 # A ``#`` starts a comment only at the start of a word.
 _WORD_START_CHARS: Final = frozenset(" \t\r\n;&|()<>")
-
-
-def _tokenise(command: str, *, comments: bool) -> list[list[str]]:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=_PUNCTUATION)
-    lexer.whitespace = lexer.whitespace.replace("\n", "")
-    lexer.whitespace_split = True
-    if not comments:
-        lexer.commenters = ""
-    result: list[list[str]] = [[]]
-    for token in lexer:
-        if token and set(token) <= _SEPARATOR_CHARS:
-            result.append([])
-        else:
-            result[-1].append(token)
-    return [segment for segment in result if segment]
-
-
-def segments(command: str) -> list[list[str]]:
-    """*command* as simple commands: token lists split on shell separators.
-
-    Raises ``ValueError`` on an unterminated quote or escape.
-    """
-    return _tokenise(command, comments=True)
 
 
 def _strip_comments(command: str) -> str:
@@ -105,13 +81,25 @@ def _strip_comments(command: str) -> str:
 
 
 def line_segments(command: str) -> list[list[str]]:
-    """Like :func:`segments`, but a comment never swallows the next line.
+    """*command* as simple commands: token lists split on shell separators.
 
     Comments are stripped first (see :func:`_strip_comments`) and the tokeniser
     then treats ``#`` as an ordinary character, so every newline stays a
     segment boundary. Raises ``ValueError`` on an unterminated quote or escape.
     """
-    return _tokenise(_strip_comments(command), comments=False)
+    lexer = shlex.shlex(
+        _strip_comments(command), posix=True, punctuation_chars=_PUNCTUATION
+    )
+    lexer.whitespace = lexer.whitespace.replace("\n", "")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    result: list[list[str]] = [[]]
+    for token in lexer:
+        if token and set(token) <= _SEPARATOR_CHARS:
+            result.append([])
+        else:
+            result[-1].append(token)
+    return [segment for segment in result if segment]
 
 
 def basename(token: str) -> str:
@@ -151,7 +139,7 @@ def command_matches(
 
     Raises ``ValueError`` on an unterminated quote or escape.
     """
-    for segment in segments(command):
+    for segment in line_segments(command):
         if segment_predicate(segment):
             return True
         if depth < MAX_NESTING and any(
