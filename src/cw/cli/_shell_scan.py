@@ -13,16 +13,27 @@ or ``eval`` are followed :data:`MAX_NESTING` levels deep. Scripts that call the
 scanned binary internally, and shell constructs ``shlex`` does not model
 (backtick substitution), are not seen.
 
-Comments are stripped before tokenising (:func:`_strip_comments`), so a comment
-never swallows the newline after it: ``shlex`` consumes the newline that ends a
-trailing comment, which would merge the next line into the current simple
-command (#3029, #4050). Every consumer therefore gets :func:`line_segments`.
+A character pass (:class:`_CommandScanner`) runs before :mod:`shlex`. It strips
+comments, so a comment never swallows the newline after it: ``shlex`` consumes
+the newline that ends a trailing comment, which would merge the next line into
+the current simple command (#3029, #4050). It splits heredoc bodies out of the
+text, so each body is tokenised on its own and in place (#4149): a stray quote
+in a body (``don't``) never pairs with a quote outside it, and the commands
+after the body are still seen. It blanks an fd number that touches a
+redirection operator (``2>f``), so the number is not an argument. Every
+consumer therefore gets :func:`line_segments`.
+
+Known gaps: a heredoc opened inside a double-quoted ``$(...)`` is not
+recognised, and a ``<<`` outside ``((`` that is not a heredoc (``$[1<<2 ]``) is
+read as one. Both can mispair the quoting that follows; see
+``config/CONFIG_REFERENCE.md``.
 """
 
 from __future__ import annotations
 
+import re
 import shlex
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -30,66 +41,193 @@ if TYPE_CHECKING:
 _SHELLS: Final = frozenset({"bash", "sh", "zsh", "dash"})
 _EVAL: Final = "eval"
 # ``bash -c "bash -c '...'"`` is followed this many levels, then given up on.
+# Heredoc bodies reuse the bound: a body is read as a script of its own, and
+# one nested this deep is read without heredoc detection.
 MAX_NESTING: Final = 2
 # Newline is punctuation rather than whitespace so each line is its own segment.
-# Comments are removed by :func:`_strip_comments` before this lexer runs, so
+# Comments are removed by :class:`_CommandScanner` before this lexer runs, so
 # ``#`` is an ordinary character here and never swallows a newline.
 _PUNCTUATION: Final = "();<>|&\n"
 _SEPARATOR_CHARS: Final = frozenset("();|&\n")
 # A ``#`` starts a comment only at the start of a word.
 _WORD_START_CHARS: Final = frozenset(" \t\r\n;&|()<>")
+# A digit word touching ``<``/``>`` is that redirection's fd (``2>f``); ``2 >f``
+# passes ``2`` as an argument, and ``1<(cmd)`` is a word, not a redirection.
+_FD_NUMBER_RE: Final = re.compile(r"[0-9]+(?=[<>](?!\())")
+_HEREDOC_RE: Final = re.compile(
+    r"""<<(-?)[ \t]*((?:'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\\.|[^ \t\r\n;&|()<>'"\\])+)"""
+)
+_QUOTING_RE: Final = re.compile(r"""["'\\]""")
+_HERE_STRING: Final = "<<<"
+_HEREDOC_OPERATOR: Final = "<<"
+_ARITHMETIC_OPEN: Final = "(("
 
 
-def _strip_comments(command: str) -> str:
-    """*command* with unquoted ``#`` comments and line continuations removed.
+class _Heredoc(NamedTuple):
+    """A heredoc opened on the current line, whose body is read at its end."""
+
+    delimiter: str  # after quote removal
+    strip_tabs: bool  # ``<<-``: leading tabs are ignored on the terminator
+    expands: bool  # unquoted delimiter: backslash-newline joins body lines
+
+
+def _ends_in_continuation(line: str) -> bool:
+    """Whether *line* ends in an odd number of backslashes."""
+    return (len(line) - len(line.rstrip("\\"))) % 2 == 1
+
+
+def _read_heredoc(command: str, start: int, heredoc: _Heredoc) -> tuple[str, int]:
+    """The body of *heredoc* starting at *start*, and the index past its terminator.
+
+    The terminator is a whole line equal to the delimiter (after leading tabs
+    when ``<<-``). In an expanding body a line that follows one ending in a
+    backslash is joined to it, so it cannot terminate. With no terminator the
+    body is the rest of *command*, as in bash.
+    """
+    position = start
+    size = len(command)
+    continued = False
+    while position < size:
+        newline = command.find("\n", position)
+        line_end = size if newline == -1 else newline
+        line = command[position:line_end]
+        candidate = line.lstrip("\t") if heredoc.strip_tabs else line
+        following = size if newline == -1 else newline + 1
+        if candidate == heredoc.delimiter and not continued:
+            return command[start:position], following
+        continued = heredoc.expands and _ends_in_continuation(line)
+        position = following
+    return command[start:], size
+
+
+class _CommandScanner:
+    """One pass over a command: comments, line continuations, heredoc bodies and
+    fd numbers.
 
     A ``#`` starts a comment only when it is unquoted, unescaped and at the
     start of a word, so ``$#``, ``${#arr[@]}`` and ``a#b`` survive. A comment is
     dropped up to, but not including, its newline. Outside single quotes a
     backslash escapes one character, and a backslash-newline is a line
     continuation and is removed without changing the word-start state.
+
+    With *find_heredocs*, the text is split at each newline that ends a line
+    carrying heredoc openers: :meth:`scan` returns ``(text, bodies)`` parts, the
+    stripped text up to and including that newline and the bodies that follow
+    it, with the terminator lines dropped. Splitting happens only at an
+    unquoted, unescaped newline, so every part starts and ends with clean quote
+    state.
     """
-    out: list[str] = []
-    quote = ""
-    word_start = True
-    index = 0
-    size = len(command)
-    while index < size:
+
+    def __init__(self, command: str, *, find_heredocs: bool) -> None:
+        self._command = command
+        self._find_heredocs = find_heredocs
+        self._out: list[str] = []
+        self._parts: list[tuple[str, list[str]]] = []
+        self._pending: list[_Heredoc] = []
+        self._quote = ""
+        self._word_start = True
+        self._arithmetic = 0
+
+    def scan(self) -> list[tuple[str, list[str]]]:
+        """The ``(stripped text, heredoc bodies after it)`` parts of the command."""
+        index = 0
+        size = len(self._command)
+        while index < size:
+            index = self._step(index)
+        self._parts.append(("".join(self._out), []))
+        return self._parts
+
+    def _keep(self, index: int, width: int) -> int:
+        """Append ``command[index:index + width]`` and return the index after it."""
+        self._out.append(self._command[index : index + width])
+        return index + width
+
+    def _step(self, index: int) -> int:
+        char = self._command[index]
+        if char == "\\" and self._quote != "'":
+            return self._escape(index)
+        if self._quote:
+            self._quote = "" if char == self._quote else self._quote
+            return self._keep(index, 1)
+        return self._unquoted(index)
+
+    def _escape(self, index: int) -> int:
+        if self._command[index + 1 : index + 2] == "\n":
+            return index + 2
+        self._word_start = False
+        return self._keep(index, 2)
+
+    def _unquoted(self, index: int) -> int:
+        command = self._command
         char = command[index]
-        if char == "\\" and quote != "'":
-            if command[index + 1 : index + 2] == "\n":
-                index += 2
-                continue
-            out.append(command[index : index + 2])
-            word_start = False
-            index += 2
-            continue
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "'\"":
-            quote = char
-            word_start = False
-        elif char == "#" and word_start:
-            while index < size and command[index] != "\n":
-                index += 1
-            continue
+        if char == "#" and self._word_start:
+            newline = command.find("\n", index)
+            return len(command) if newline == -1 else newline
+        if self._word_start:
+            fd_number = _FD_NUMBER_RE.match(command, index)
+            if fd_number:
+                # A space, not nothing: removing the digits would glue ``a;2>f``
+                # into one ``;>`` token and merge two segments.
+                self._out.append(" ")
+                return fd_number.end()
+        if char == "<":
+            return self._less_than(index)
+        if char == "\n" and self._pending:
+            return self._end_line(index)
+        if char in "'\"":
+            self._quote = char
+            self._word_start = False
         else:
-            word_start = char in _WORD_START_CHARS
-        out.append(char)
-        index += 1
-    return "".join(out)
+            self._word_start = char in _WORD_START_CHARS
+            self._count_arithmetic(index)
+        return self._keep(index, 1)
+
+    def _less_than(self, index: int) -> int:
+        command = self._command
+        self._word_start = True
+        if command.startswith(_HERE_STRING, index):
+            return self._keep(index, len(_HERE_STRING))
+        if (
+            self._find_heredocs
+            and not self._arithmetic
+            and command.startswith(_HEREDOC_OPERATOR, index)
+        ):
+            opener = _HEREDOC_RE.match(command, index)
+            if opener:
+                word = opener.group(2)
+                delimiter = shlex.split(word)[0]
+                self._pending.append(
+                    _Heredoc(delimiter, opener.group(1) == "-", delimiter == word)
+                )
+                # The delimiter word is left for the main loop to read.
+                return self._keep(index, len(_HEREDOC_OPERATOR))
+        return self._keep(index, 1)
+
+    def _end_line(self, index: int) -> int:
+        position = self._keep(index, 1)
+        bodies: list[str] = []
+        for heredoc in self._pending:
+            body, position = _read_heredoc(self._command, position, heredoc)
+            bodies.append(body)
+        self._parts.append(("".join(self._out), bodies))
+        self._out = []
+        self._pending = []
+        # This newline never reaches the word-start update in ``_unquoted``, so
+        # a ``#`` that opens the line after a terminator needs it set here.
+        self._word_start = True
+        return position
+
+    def _count_arithmetic(self, index: int) -> None:
+        char = self._command[index]
+        if char == "(":
+            if self._arithmetic or self._command.startswith(_ARITHMETIC_OPEN, index):
+                self._arithmetic += 1
+        elif char == ")" and self._arithmetic:
+            self._arithmetic -= 1
 
 
-def line_segments(command: str) -> list[list[str]]:
-    """*command* as simple commands: token lists split on shell separators.
-
-    Comments are stripped first (see :func:`_strip_comments`) and the tokeniser
-    then treats ``#`` as an ordinary character, so every newline stays a
-    segment boundary. Raises ``ValueError`` on an unterminated quote or escape.
-    """
-    lexer = shlex.shlex(
-        _strip_comments(command), posix=True, punctuation_chars=_PUNCTUATION
-    )
+def _tokenise(text: str) -> list[list[str]]:
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=_PUNCTUATION)
     lexer.whitespace = lexer.whitespace.replace("\n", "")
     lexer.whitespace_split = True
     lexer.commenters = ""
@@ -100,6 +238,46 @@ def line_segments(command: str) -> list[list[str]]:
         else:
             result[-1].append(token)
     return [segment for segment in result if segment]
+
+
+def _segments(command: str, depth: int) -> list[list[str]]:
+    result: list[list[str]] = []
+    scanner = _CommandScanner(command, find_heredocs=depth < MAX_NESTING)
+    for text, bodies in scanner.scan():
+        result.extend(_tokenise(text))
+        for body in bodies:
+            result.extend(_body_segments(body, depth + 1))
+    return result
+
+
+def _body_segments(body: str, depth: int) -> list[list[str]]:
+    try:
+        return _segments(body, depth)
+    except ValueError:
+        # A body is data or a script of its own: its stray quote must not
+        # decide the verdict on the command around it.
+        return _segments(_QUOTING_RE.sub(" ", body), depth)
+
+
+def line_segments(command: str) -> list[list[str]]:
+    """*command* as simple commands: token lists split on shell separators.
+
+    Comments are stripped first and the tokeniser then treats ``#`` as an
+    ordinary character, so every newline stays a segment boundary. Each heredoc
+    body is tokenised on its own and its segments follow the line that opened
+    it, so a stray quote in a body never raises and the commands after it are
+    still seen. A digit word touching a redirection operator (``2>f``) is that
+    redirection's fd and is not a token. Raises ``ValueError`` on an
+    unterminated quote or escape outside the heredoc bodies, after reading the
+    command again without heredoc detection.
+    """
+    try:
+        return _segments(command, 0)
+    except ValueError:
+        # A ``<<`` that is not a heredoc (``$[1<<2 ]``, ``${x%<<}``) can start
+        # a "body" inside a quoted string. Read the command again without
+        # heredocs; depth MAX_NESTING does that and recurses no further.
+        return _segments(command, MAX_NESTING)
 
 
 def basename(token: str) -> str:
