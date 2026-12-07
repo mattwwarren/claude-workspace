@@ -556,7 +556,7 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
    - **Recommendation**: PROCEED | EXIT_FOR_HUMAN_REVIEW
    ```
 
-   The prompt must ALSO include the same **Completion Artifacts** block as Stage 2 (test command, test output tail, `git diff --stat`, `git log --oneline`, and the per-gate quality gate results table — one row per configured `quality_gate_commands` entry, `pass` | `<errors>` | `not_run`, per `auto-dev-impl.md`) — the orchestrator gates fix completion on facts, as it does impl completion. Incremental commits same as Stage 2: one commit per MUST_FIX item resolved.
+   The prompt must ALSO include the same **Completion Artifacts** block as Stage 2 (test command, test output tail, `git diff --stat`, `git log --oneline`, and the per-gate quality gate results table — one row per configured `quality_gate_commands` entry, `pass` | `<errors>` | `not_run`, per `auto-dev-impl.md`). Incremental commits same as Stage 2: one commit per MUST_FIX item resolved.
 
    The fix-loop agent's prompt must ALSO instruct: "If your fix touches any file outside the original Stage 1 approved plan's file list, OR if your changes touch a forbidden area (Large tier) or make the diff `large_diff` (threshold in `auto-dev.md`), report this in the friction report under a new bullet `**Scope growth**: [list affected files / explain tier change]`. The main session uses this to decide escalation."
 
@@ -564,7 +564,7 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
 
    The fix-loop agent's prompt must ALSO instruct: "Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match every process on the host, including other worktrees' identical test runs, so the loop may never exit. Run the command in the foreground with `timeout <N>`; to wait on something you started, wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside a loop is fine."
 
-   The fix-loop agent's prompt must ALSO instruct: "Never improvise a Bash command that can stop on a permission prompt: nobody answers it headless, so it hangs. Scratch space is a fresh, uniquely named path under `.cw/tmp/`, made by writing its first file with the Write tool; never `mkdir` it, and never `rm` over a variable or a glob (pick a new name). One simple command per Bash call, with no improvised pipe through `jq` with a filter. Commands the stage docs prescribe run as written."
+   The fix-loop agent's prompt must ALSO instruct: "Never improvise a Bash command that can stop on a permission prompt: nobody answers it headless, so it hangs. Scratch space is a fresh, uniquely named path under `.cw/tmp/`, made by writing its first file with the Write tool; never `mkdir` it, and never `rm` over a variable or a glob (pick a new name). One simple command per Bash call, with no improvised pipe through `jq` with a filter, and read the command's own output instead of reshaping it. Commands the stage docs prescribe run as written."
 
 3b. **Orchestrator fix gate** (Subagent Reliability Mitigation 1, fix-loop variant). At the top of the resumed REVIEW session, before re-running review (or before the sparse-feedback gate in step 4):
    - Re-run the test command in the impl worktree. Non-zero exit → fix is false; treat as cycle failure (counts against the 5-cycle hard cap).

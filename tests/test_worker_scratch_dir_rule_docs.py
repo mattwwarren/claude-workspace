@@ -93,6 +93,7 @@ def test_impl_prompt_list_carries_the_scratch_bullet() -> None:
         assert literal in window, literal
     assert "one simple command per Bash call" in window
     assert "destructive command over a variable or a glob" in window
+    assert "own output instead of reshaping it" in window
     assert "run as written" in window
 
 
@@ -111,6 +112,7 @@ def test_review_fix_loop_prompt_carries_the_scratch_instruction() -> None:
     for literal in _RULE_LITERALS:
         assert literal in window, literal
     assert "one simple command per bash call" in window.lower()
+    assert "own output instead of reshaping it" in window
     assert "run as written" in window
 
 
