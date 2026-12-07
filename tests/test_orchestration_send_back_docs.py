@@ -12,7 +12,7 @@ import pytest
 
 from tests._shared.workflow_text import _REPO_ROOT, _norm, _section_between, _skill
 
-_ANY_LANE = "any lane"
+_NO_DIRECTIONS_LANES = "opencode and local"
 _NO_AUTHORITY = "carries no authority"
 _RELEASE = "--stage impl --regress"
 _PAYLOAD = "JSON PR-review payload"
@@ -60,9 +60,30 @@ _SECTIONS = {
 }
 
 
+# (start marker, body phrase): each section slice begins with its own heading,
+# which already names the lanes, so the phrase is asserted on what follows it.
+_LANE_BODY = {
+    "cw-orchestration": (_CO_START, "for any lane"),
+    "orchestrate-sprint": (_OS_START, "every lane and every tracker"),
+    "cw-followup": (_FU_START, "every tracker and lane"),
+    "dispatch-runbook": (_RB_START, "on any lane"),
+}
+
+
 @pytest.mark.parametrize("surface", sorted(_SECTIONS))
-def test_send_back_section_says_any_lane(surface: str) -> None:
-    assert _ANY_LANE in _SECTIONS[surface]()
+def test_send_back_section_body_covers_every_lane(surface: str) -> None:
+    start, phrase = _LANE_BODY[surface]
+    section = _SECTIONS[surface]()
+
+    assert section.startswith(start)
+    assert phrase in section.removeprefix(start)
+
+
+@pytest.mark.parametrize("surface", sorted(_SECTIONS))
+def test_send_back_section_names_the_lanes_that_get_no_directions(
+    surface: str,
+) -> None:
+    assert _NO_DIRECTIONS_LANES in _SECTIONS[surface]()
 
 
 @pytest.mark.parametrize("surface", sorted(_SECTIONS))

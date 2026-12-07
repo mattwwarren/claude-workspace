@@ -558,6 +558,7 @@ class TestHelp:
         assert "operator_directions" in text
         assert "`cw dev-queue requeue <T> --stage impl --regress`" in text
         assert "accepts only the JSON" in text  # click wraps at "PR-review"
+        assert "opencode and local IMPL runs receive no operator directions" in text
 
     def test_review_group_lists_constrain(self, runner: CliRunner) -> None:
         result = runner.invoke(main, ["review", "--help"])
