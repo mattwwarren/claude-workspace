@@ -142,9 +142,9 @@ class TestRecord:
             " `cw review constrain`)\n\n"
             f"{_TEXT}\n\n"
             f"_Recorded on the cw dev-queue row by {_OPERATOR} at {_NOW_ISO}."
-            " The row is what the codex review, its fix loop and the impl stage"
-            " read, not this comment; this comment is a human-readable mirror"
-            " and carries no authority._\n\n"
+            " The row is what the codex review, its fix loop and impl (on the"
+            " claude and codex lanes) read, not this comment; this comment is a"
+            " human-readable mirror and carries no authority._\n\n"
             f"{AGENT_COMMENT_MARKER}\n"
         )
         assert result.stdout.rstrip().endswith(AGENT_COMMENT_MARKER)
@@ -477,7 +477,10 @@ class TestParsePreview:
         stderr = _flat(result.stderr)
         assert "Note: no sentence matched a prohibition pattern" in stderr
         assert "the fix-loop guard has nothing to enforce" in stderr
-        assert "the fix prompt and IMPL operator directions" in stderr
+        assert (
+            "the fix prompt and IMPL operator directions (impl on the claude and"
+            " codex lanes)."
+        ) in stderr
 
 
 class TestUnresolvedActor:

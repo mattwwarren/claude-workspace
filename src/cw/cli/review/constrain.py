@@ -87,7 +87,7 @@ _NO_PROHIBITION_NOTE = (
     "`don't introduce`, `must not create`, `never add`, `no new`, ...), so the "
     "fix-loop guard has nothing to enforce for this constraint; the text is "
     "still delivered verbatim to the codex review prompt, the fix prompt and "
-    "IMPL operator directions."
+    "IMPL operator directions (impl on the claude and codex lanes)."
 )
 _SENTENCE_RULE_HINT = (
     "Only backticked names after a prohibition phrase and before the next ';',"
@@ -184,8 +184,9 @@ def _mirror_body(record: OperatorConstraintRecord) -> str:
         f"{entry.text}\n\n"
         f"_Recorded on the cw dev-queue row by {entry.actor} at"
         f" {iso_z(entry.recorded_at)}. The row is what the codex review,"
-        " its fix loop and the impl stage read, not this comment; this"
-        " comment is a human-readable mirror and carries no authority._\n\n"
+        " its fix loop and impl (on the claude and codex lanes) read, not"
+        " this comment; this comment is a human-readable mirror and carries"
+        " no authority._\n\n"
         f"{AGENT_COMMENT_MARKER}"
     )
 
