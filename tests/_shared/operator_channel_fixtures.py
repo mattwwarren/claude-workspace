@@ -30,7 +30,6 @@ def _clear_operator_bus() -> None:
     with operator_mod._lock:
         operator_mod._subscribers.clear()
     with operator_mod._file_lock:
-        operator_mod._cursors.clear()
         operator_mod._event_offset[0] = 0
 
 
