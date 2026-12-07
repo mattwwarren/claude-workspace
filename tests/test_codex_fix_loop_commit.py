@@ -1051,3 +1051,37 @@ class TestScopeViolationsConfigSource:
 
         assert breach.reason == CODEX_FIX_SCOPE_VIOLATION
         assert "while the review configuration is unavailable" in breach.details
+
+
+_HOST_KILL_BULLET = (
+    "- Never stop a process by name or pattern (`killall`, `pkill` other than "
+    "`pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or "
+    "`pidof`): these match processes across the whole host, so they can kill "
+    "another worktree's test run. Signal the pid of what you started instead.\n"
+)
+
+
+class TestFixPromptHostKillRule:
+    """#4062: the host-kill rule rides the fix prompt and the repair prompt."""
+
+    def test_the_rule_sits_before_the_process_wait_bullet(self) -> None:
+        assert f"{_HOST_KILL_BULLET}{_PROCESS_WAIT_BULLET}" in _FIX_SCOPE_RULES
+
+    def test_fix_prompt_carries_it(self) -> None:
+        prompt = _build_fix_prompt(
+            [_make_finding(file="new.py", summary="MFA")],
+            plan_text=None,
+            ticket_text=None,
+            cycle=1,
+        )
+
+        assert _HOST_KILL_BULLET in prompt
+
+    def test_repair_prompt_carries_it(self) -> None:
+        prompt = _build_repair_prompt(
+            "hook said no",
+            cycle=1,
+            standing_sections=_repair_standing_sections(None, None),
+        )
+
+        assert _HOST_KILL_BULLET in prompt

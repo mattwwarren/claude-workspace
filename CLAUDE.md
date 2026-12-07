@@ -708,6 +708,22 @@ stash you never recover silently loses yours.
   shared stage preamble and the codex fix-prompt scope rules). See
   [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md#shared-stash-guard-1418).
 
+### Host-wide kills reach other worktrees (#4062)
+
+`pkill` and `killall` match processes by name or pattern across the whole
+host, not this worktree. A `pkill -f pytest` from one worker kills another
+worktree's test run, and nothing in that worker's session reports it.
+
+- Stop a process you started by its own pid: record `$!` in a file under
+  `$TMPDIR` and `kill` that pid. `pkill -P <pid>` signals that process's
+  children.
+- `cw guard-host-kill` enforces this for Claude-hosted headless workers by
+  refusing `killall` and unscoped `pkill` in their Bash calls. Codex and
+  opencode workers write no `settings.local.json`, so for them the rule is
+  prompt-only (the shared stage preamble and the codex fix-prompt scope
+  rules). See
+  [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md#host-wide-kill-guard-4062).
+
 ---
 
 # Context Management

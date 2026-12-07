@@ -318,6 +318,15 @@ PROCESS_WAIT_RULE: Final = (
     "exit. Run the command in the foreground instead."
 )
 
+# #4062: `pkill`/`killall` match processes across the whole host, so they can
+# kill another worktree's test run. Rides the preamble like PROCESS_WAIT_RULE.
+HOST_KILL_RULE: Final = (
+    "Never stop a process by name or pattern (`killall`, `pkill` other than "
+    "`pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or "
+    "`pidof`): these match processes across the whole host, so they can kill "
+    "another worktree's test run. Signal the pid of what you started instead."
+)
+
 
 def _stage_preamble(stage_value: str, ticket_id: str) -> str:
     return (
@@ -328,6 +337,7 @@ def _stage_preamble(stage_value: str, ticket_id: str) -> str:
         "against any other checkout. "
         f"{GIT_STASH_RULE} "
         f"{PROCESS_WAIT_RULE} "
+        f"{HOST_KILL_RULE} "
         "If a required input or tool is missing, "
         "stop and emit an honest blocked sentinel instead of improvising "
         "around it.\n\n"

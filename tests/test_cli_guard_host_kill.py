@@ -84,6 +84,7 @@ _REFUSED = [
     "exec killall x",
     "time -p pkill x",
     "sudo timeout 5 pkill x",
+    "sudo -- pkill x",
     # Structure.
     "a; pkill x",
     "a || pkill x",

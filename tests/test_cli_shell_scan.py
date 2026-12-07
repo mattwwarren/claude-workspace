@@ -232,3 +232,23 @@ class TestCommandMatches:
             return " ".join(segment) == "git stash"
 
         assert command_matches("git \\\nstash", git_stash)
+
+
+class TestWithoutRedirects:
+    """#4062: the redirect stripper is the shared scanner's `without_redirects`."""
+
+    def test_drops_file_and_fd_redirects_with_their_operands(self) -> None:
+        from cw.cli._shell_scan import line_segments, without_redirects
+
+        assert without_redirects(["pkill", "x", ">", "/dev/null"]) == ["pkill", "x"]
+        assert without_redirects(line_segments("pkill x 2>&1")[0]) == ["pkill", "x"]
+
+    def test_pops_a_bare_fd_number_before_the_operator(self) -> None:
+        from cw.cli._shell_scan import without_redirects
+
+        assert without_redirects(["pkill", "2", ">&", "1"]) == ["pkill"]
+
+    def test_keeps_plain_tokens(self) -> None:
+        from cw.cli._shell_scan import without_redirects
+
+        assert without_redirects(["cat", "plain", "token"]) == ["cat", "plain", "token"]

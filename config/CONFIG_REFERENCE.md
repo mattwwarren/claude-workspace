@@ -2040,6 +2040,40 @@ command that only mentions these words should put the text in a file
 worker on those backends is covered by prompt text only (the shared stage
 preamble and the codex fix-prompt scope rules), not by a hard check.
 
+#### Host-Wide Kill Guard (#4062)
+
+`cw guard-host-kill` is the sixth command on the `"Bash"` PreToolUse matcher
+in a Claude-hosted headless worker's `settings.local.json`, after
+`cw guard-git-stash`. It refuses `killall` in every form except its info
+flags, and `pkill` except its info flags and the parent-scoped forms
+(`-P <pid>`, `-P<digit or $>`, `--parent`, `--parent=...`) before any `--`.
+It finds the command word past keywords, `NAME=value` assignments and the
+wrapper commands (`sudo`, `env`, `timeout`, `xargs` and the rest), and it
+follows `bash -c`, `sh -c` and `eval` two levels deep. Operator and
+interactive sessions are never refused. There is no toggle and no event.
+
+Refusal text (exit 2 on stderr) starts `BLOCKED (#4062): ` and ends with the
+safe form, shown here on one line:
+
+```text
+To stop a process you started, signal its own pid: record it when you start it (`<command> & echo $! > "$TMPDIR/<name>.pid"`), then run `kill "$(cat "$TMPDIR/<name>.pid")"`; `pkill -P <pid>` signals that process's children. To bound a command, run it under `timeout <N>`.
+```
+
+Help line: `Refuse pkill and killall by name or pattern from a headless worker's Bash call.`
+
+Residual gaps, allowed on purpose and documented here: `kill $(pgrep ...)`,
+`pgrep ... | xargs kill` and a pid captured from `pgrep`, `pidof` or `ps`
+(dataflow a token guard cannot follow); `fuser -k` (matches by file or port);
+`kill -1`; `pkill -P 1` or `-P 0` (the parent value is not validated);
+backticks and `$(...)` inside double quotes; `$VAR` as the command; `find
+-exec`; `env -S`; `su -c`; `ssh host pkill` and `docker exec` (a remote
+process table); a third level of nesting; and scripts that kill internally.
+A command the shared scanner cannot parse is allowed too, as for the sibling
+guards (#4149). Codex and opencode workers are covered by prompt text only.
+
+The guard reads `cw guard-host-kill` from each spawn's settings, so a worker
+spawned after this change picks it up; a running worker keeps its own hook set.
+
 ## Orchestrator Configuration (`~/.claude-workspace/orchestrator.yaml`)
 
 Controls the autonomous dispatch loop. Created with defaults on first run.

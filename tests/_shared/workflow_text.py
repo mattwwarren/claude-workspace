@@ -308,3 +308,15 @@ def _bash_fences(content: str) -> list[str]:
             fences.append("\n".join(body))
         index += 1
     return fences
+
+
+# Prose roots scanned by the worker-bash-fence lints (#3029, #4062): every
+# skill, command and agent markdown file a dispatched worker may copy from.
+_PROSE_ROOTS = ("commands", "skills", "agents")
+
+
+def _prose_files() -> list[Path]:
+    claude = _REPO_ROOT / ".claude"
+    return sorted(
+        path for root in _PROSE_ROOTS for path in (claude / root).rglob("*.md")
+    )

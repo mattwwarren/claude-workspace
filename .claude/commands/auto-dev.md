@@ -358,6 +358,13 @@ Bash call. Both are covered by rule 3 below.
    wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside
    a loop is fine. `cw guard-busy-wait` refuses these loops in a Claude-hosted
    worker's Bash call (#3029).
+6. Never stop a process by name or pattern: `killall`, `pkill` other than
+   `pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or
+   `pidof`. These match processes across the whole host, so another
+   worktree's test run dies with yours. Record `$!` in a file under `$TMPDIR`
+   when you start a process, and `kill` that pid. `cw guard-host-kill`
+   refuses `killall` and unscoped `pkill` in a Claude-hosted headless
+   worker's Bash call.
 
 `auto-dev-review.md`'s Step 3a dispatch-shape section carries a sibling
 instance of this rule's principle for reviewer dispatch: a teammate/agent-team

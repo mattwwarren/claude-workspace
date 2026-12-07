@@ -15,14 +15,13 @@ assertion runs on ``_norm``-collapsed text.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from cw.cli.guard_busy_wait import _waits_on_process_scan
 from tests._shared.workflow_text import (
     _REPO_ROOT,
     _bash_fences,
     _cmd,
     _norm,
+    _prose_files,
     _section_between,
 )
 
@@ -31,7 +30,6 @@ _INCIDENT = (
     'until ! pgrep -f "pytest tests/ -m not integration" >/dev/null; '
     "do sleep 5; done; echo done"
 )
-_PROSE_ROOTS = ("commands", "skills", "agents")
 
 
 def test_auto_dev_discipline_rule_5_follows_rule_4_and_carries_the_recipe() -> None:
@@ -89,13 +87,6 @@ def test_review_fix_loop_prompt_carries_the_process_wait_instruction() -> None:
     assert "`timeout <N>`" in window
     assert "its own pid or exit-code file" in window
     assert _ONE_OFF in window
-
-
-def _prose_files() -> list[Path]:
-    claude = _REPO_ROOT / ".claude"
-    return sorted(
-        path for root in _PROSE_ROOTS for path in (claude / root).rglob("*.md")
-    )
 
 
 def test_no_skill_or_command_bash_fence_waits_on_a_process_scan() -> None:
