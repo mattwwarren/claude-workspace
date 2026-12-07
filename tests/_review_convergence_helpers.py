@@ -1566,9 +1566,12 @@ def engine_confirm_verdict(
     finding's file (``consolidated_verdict`` anchors them in ``src/cw/foo.py``,
     which review-debt filing refuses as a fixture path).
     """
-    pairs = [("MUST_FIX", *_entry(e)) for e in must_fix] + [
-        ("SHOULD_FIX", *_entry(e)) for e in should_fix
+    pairs: list[tuple[Severity, str, str | None]] = [
+        ("MUST_FIX", summary, rule) for summary, rule in map(_entry, must_fix)
     ]
+    pairs.extend(
+        ("SHOULD_FIX", summary, rule) for summary, rule in map(_entry, should_fix)
+    )
     verdict = consolidated_verdict(
         accepted=[(severity, summary) for severity, summary, _ in pairs], sha=sha
     )

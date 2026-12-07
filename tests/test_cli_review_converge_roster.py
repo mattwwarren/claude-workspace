@@ -425,10 +425,11 @@ class TestInstructionsAndEndToEnd:
         report = _json(_run_roster(basis_path))
         [still_open] = _open(report)
         assert still_open["file"] == _ANCHOR_FILE
-        severity, summary = still_open["severity"], still_open["summary"]
+        assert still_open["severity"] == "MUST_FIX"
+        assert still_open["summary"] == _SUMMARY
 
         verdict = consolidated_verdict(
-            accepted=[(severity, summary)], reviewer_role=_ARCH, sha=second
+            accepted=[("MUST_FIX", _SUMMARY)], reviewer_role=_ARCH, sha=second
         )
         payload = round_payload("loop", LOOP_BACKEND, second, verdict=verdict)
         payload["basis"] = json.loads(basis_path.read_text(encoding="utf-8"))
@@ -448,5 +449,5 @@ class TestInstructionsAndEndToEnd:
         assert stored.status == "stopped"
         assert stored.stop_reason == "oscillation"
         assert stored.stop_identities == [
-            finding_identity("MUST_FIX", _ANCHOR_FILE, summary)
+            finding_identity("MUST_FIX", _ANCHOR_FILE, _SUMMARY)
         ]
