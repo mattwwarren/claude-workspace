@@ -4072,6 +4072,15 @@ the last bullets below.
   the stage result's `friction_highlights`. That token reflects only the turns
   before the completion door; a tracker-IO turn that runs after it reaches
   `Session.usage` and the warning only.
+- `cw session show <id>` (#4102) adds `start_context_tokens:`, one
+  `usage_model <name>:` and `usage_subagent <name>:` line per model and subagent,
+  and `usage_subagent_transcripts:` when non-zero. The `usage:` line is unchanged.
+- `cw doctor` (#4102) adds one advisory `start-context/<client>/<lane>/<stage>`
+  line per group: the median start-context tokens and the session count over the
+  last 7 days, read from the hot `sessions.json` only. Sessions with no
+  `start_context_tokens` do not count. `unknown` is the stage of sessions spawned
+  before the stage stamp (and of fix-agent sessions); no backfill. Informational
+  only: never WARN or FAIL.
 - opencode and local (aider) sessions record the `unavailable` state with reason
   `backend_output_unpinned` at harvest completion (`no pinned output shape for
   this backend; see #3552`); the friction token is added only to a result the

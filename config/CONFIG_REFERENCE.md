@@ -896,7 +896,10 @@ and `--json` carries the whole record. `TicketTask.total_tokens` sums input plus
 output tokens across the ticket's sessions. A turn that exits 0 but reports no
 usage is not silently zero: the session records state `unavailable`, logs one
 `usage_unavailable:` warning and appends a `usage_unavailable:` token to the
-stage result's `friction_highlights`.
+stage result's `friction_highlights`. Claude-native sessions also show
+`start_context_tokens` and per-model and subagent lines in `cw session show`
+(#4102), and `cw doctor` prints an advisory 7-day median per
+`start-context/<client>/<lane>/<stage>` group.
 
 `model_prices` is an optional, operator-supplied map on a stage config, keyed by
 the exact `model` string, that turns those tokens into a dollar estimate. No
