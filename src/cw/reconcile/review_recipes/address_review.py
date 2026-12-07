@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from cw.dev_queue import dev_queue_lock, load_dev_queue, save_dev_queue
 from cw.exceptions import CwError, WorkerLaunchedError
 from cw.models import resolve_base_branch
+from cw.opencode_runner import HOST_KILL_RULE
 from cw.pr_hydrate import _parse_pr_url
 from cw.reconcile.review_recipes._shared import (
     _ATTENTION_CHANGES_REQUESTED,
@@ -280,7 +281,9 @@ def _dispatch_address_review(job: _DispatchJob) -> str | None:
         spawn_create_impl(
             client=job.client_cfg,
             worktree=job.worktree,
-            prompt=f"/address-review {job.pr_number}",
+            # The PR number stays the command argument. The rule follows because
+            # headless=False leaves cw guard-host-kill off this session (#4062).
+            prompt=f"/address-review {job.pr_number}\n\n{HOST_KILL_RULE}",
             label=f"address-review-{job.pr_number}",
             # Why: /address-review emits no AUTO_DEV_RESULT and owns no dev-queue
             # row. Since ADR-0014 a headless session without a sentinel defers

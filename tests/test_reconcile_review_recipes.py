@@ -123,6 +123,8 @@ from tests._changelog_repair_helpers import config as _config
 from tests._changelog_repair_helpers import enabling_clients_for
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._reconcile_helpers import (
+    ADDRESS_REVIEW_PROMPT_42,
+    HOST_KILL_SENTENCE,
     act_then_dispatch,
     capture_repo_slugs,
     interrupting_spawn,
@@ -393,7 +395,7 @@ def test_run_review_recipes_loads_from_dev_queue(
 
     # P2 now acts: run_review_recipes returns the acted ticket_ids.
     assert acted == [task.ticket_id]
-    assert stub_spawn.calls[0]["prompt"] == "/address-review 42"
+    assert stub_spawn.calls[0]["prompt"] == ADDRESS_REVIEW_PROMPT_42
     taken = read_events(event_types=[OrchestratorEventType.PR_ACTION_TAKEN])
     assert any(e.correlation_id == task.ticket_id for e in taken)
     # GitHub #1206 / #2507: the row's address_review_fired_at latch is
@@ -463,7 +465,7 @@ def test_act_phases_return_jobs_and_dispatch_nothing(
 
     # Executing the jobs is what spawns, in address_review -> auto_fix_ci order.
     assert dispatch_deferred_review_jobs(deferred) == ["GEN-1", "GEN-2"]
-    assert [c["prompt"] for c in stub_spawn.calls] == ["/address-review 42"]
+    assert [c["prompt"] for c in stub_spawn.calls] == [ADDRESS_REVIEW_PROMPT_42]
     assert ticks == []
     tasks = {t.ticket_id: t for t in load_dev_queue().tasks}
     assert tasks["GEN-1"].address_review_fired_at is not None
@@ -577,7 +579,7 @@ def test_dispatch_deferred_review_jobs_isolates_a_failing_job(
     )
 
     def _fail_first(**kwargs: Any) -> None:
-        if kwargs["prompt"].endswith(" 41"):
+        if kwargs["prompt"].splitlines()[0].endswith(" 41"):
             msg = "spawn refused"
             raise CwError(msg)
 
@@ -864,6 +866,29 @@ def _candidate_for(task: TicketTask) -> ReviewRecipeCandidate:
     )
 
 
+def test_address_review_prompt_carries_the_host_kill_rule(
+    tmp_config_dir: Path,
+    make_git_repo: Any,
+    stub_spawn: _SpawnRecorder,
+) -> None:
+    """#4062: the worker is headless=False, so the prompt is its only guard.
+
+    The command stays the first line, so the PR number is still its argument.
+    """
+    write_clients_yaml(ClientSpec("acme", tmp_config_dir, default_branch="main"))
+    task = _cr_task(
+        review_recipes={RECIPE_ADDRESS_REVIEW: True},
+        worktree_path=make_git_repo("address-review-host-kill"),
+    )
+    save_dev_queue(DevQueueStore(tasks=[task]))
+
+    _run_review_recipes_and_dispatch(config=_config())
+
+    prompt = stub_spawn.calls[0]["prompt"]
+    assert prompt.splitlines()[:2] == ["/address-review 42", ""]
+    assert HOST_KILL_SENTENCE in prompt
+
+
 def test_pr_action_taken_emitted_before_mutation(
     tmp_config_dir: Path,
     make_git_repo: Any,
@@ -904,7 +929,7 @@ def test_pr_action_taken_emitted_before_mutation(
     assert acted == [task.ticket_id]
     assert len(stub_spawn.calls) == 1
     call = stub_spawn.calls[0]
-    assert call["prompt"] == "/address-review 42"
+    assert call["prompt"] == ADDRESS_REVIEW_PROMPT_42
     # Why: /address-review emits no AUTO_DEV_RESULT sentinel, and since ADR-0014 a
     # headless session without one defers forever in the Stop hook (never
     # COMPLETED, worktree pinned SKIP_LIVE). Mirrors fix_agent.dispatch_fix_agent
@@ -4951,7 +4976,38 @@ def _expected_fix_prompt(
         "`EnterWorktree` is denied for cw workers; do not call it or create another "
         "worktree."
     )
-    return f"{preamble}\n\n{rest}"
+    return f"{preamble}\n\n{HOST_KILL_SENTENCE}\n\n{rest}"
+
+
+def test_fix_agent_prompt_carries_the_host_kill_rule(
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    stub_spawn: _SpawnRecorder,
+) -> None:
+    """#4062: the fix agent is headless=False, so the prompt is its only guard.
+
+    The rule rides the outermost preamble, so the caller's prompt (which ends
+    with the Health Check block) still ends the built prompt.
+    """
+    from cw.reconcile.review_recipes.fix_agent import dispatch_fix_agent
+
+    client = _make_fix_client(make_git_repo, tmp_path)
+    _seed_origin(client, "dev/2017")
+    _seed_fix_parent_session(client, "parent-session")
+
+    dispatch_fix_agent(
+        client=client,
+        branch="dev/2017",
+        prompt=_FIX_PROMPT_TEXT,
+        label="fix-2017",
+        ticket_id="2017",
+        lane="default",
+        parent="parent-session",
+    )
+
+    prompt = stub_spawn.calls[0]["prompt"]
+    assert HOST_KILL_SENTENCE in prompt
+    assert prompt.endswith(_FIX_PROMPT_TEXT)
 
 
 def _seed_fix_parent_session(client: ClientConfig, session_id: str) -> None:

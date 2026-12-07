@@ -107,6 +107,17 @@ _SLUG_GUARDED_ACTS: tuple[Callable[..., object], ...] = (
 )
 
 
+# Typed out rather than imported, so a built prompt is pinned on the sentence
+# text itself (#4062).
+HOST_KILL_SENTENCE = (
+    "Never stop a process by name or pattern (`killall`, `pkill` other than "
+    "`pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or "
+    "`pidof`): these match processes across the whole host, so they can kill "
+    "another worktree's test run. Signal the pid of what you started instead."
+)
+ADDRESS_REVIEW_PROMPT_42 = f"/address-review 42\n\n{HOST_KILL_SENTENCE}"
+
+
 def ms_of(dt: datetime) -> int:
     """Return *dt* as epoch milliseconds, the unit of a roster ``startedAt`` (#2670)."""
     return int(dt.timestamp() * 1000)

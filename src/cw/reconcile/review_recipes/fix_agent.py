@@ -37,6 +37,7 @@ from cw.models import (
     resolve_base_branch,
 )
 from cw.native_daemon import get_native_daemon_client
+from cw.opencode_runner import HOST_KILL_RULE
 from cw.session_retention import find_session_by_id
 from cw.worktree import (
     ReuseRefreshOptions,
@@ -151,9 +152,10 @@ def _fix_worktree_preamble(worktree: Path) -> str:
 
     Answers the background-session system instruction directly, because the
     instruction's own exemption (``.claude/worktrees/``) does not cover cw's
-    ``~/.cw/wt/`` worktrees.
+    ``~/.cw/wt/`` worktrees. It also carries the host-kill rule (#4062): the
+    session is ``headless=False``, so ``cw guard-host-kill`` does not cover it.
     """
-    return _FIX_WORKTREE_PREAMBLE.format(worktree=worktree)
+    return f"{_FIX_WORKTREE_PREAMBLE.format(worktree=worktree)}\n\n{HOST_KILL_RULE}"
 
 
 def dispatch_fix_agent(
