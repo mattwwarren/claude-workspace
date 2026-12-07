@@ -906,9 +906,16 @@ def test_a_merged_pr_on_another_base_parks_instead_of_shipping(
         stdout=_view(headRefOid=h.head, baseRefName="epic/9", state="MERGED"),
     )
     result = h.run()
-    assert result.status == "blocked"
     _assert_block(result, "external_state_block", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    assert "merged into 'epic/9'" in result.blocker.details
+    assert "requeueing finalize cannot clear this" in result.blocker.details
+    assert "Retarget" not in result.blocker.details
+    assert h.gates.calls() == []
     assert h.arm.calls() == []
+    assert not [a for a in h.gh.argvs() if a[1:3] in (["pr", "merge"], ["pr", "edit"])]
+    assert result.status != "shipped"
 
 
 def test_a_row_base_run_reusing_a_default_base_pr_parks(
