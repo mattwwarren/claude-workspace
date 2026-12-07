@@ -42,19 +42,21 @@ owner record is treated as unowned: `--claim` publishes a record and the
 fence's self-heal then removes the path. Operator resolution R3 on #2436 set
 this rule and #2676 confirms it; R3 is the basis for the keep. A path with no
 record arises from external removal of the record (an operator, a /var/tmp
-age cleaner) and also whenever a later Step 2.5 gate fence (gates 2-4) uses
-the paths after the setup claim has been released, because those fences
-re-derive the paths and do not claim. Rejected alternatives: refusing when the
-path exists but the record does not would block ordinary re-runs and gives the
-operator no record to remove; an operator recovery subcommand is unplanned
-mechanism; mtime and cwd-in-path heuristics need /proc scans that the `ps`
-fallback cannot provide. Residual risk, accepted: a live run whose record is
-absent can have its gate path deleted by a concurrent claim for the same
-branch, and the destructive step's blast radius is the one deterministic
-cw-gate-wt-<key> and cw-gate-tmp-<key> pair. Follow-up: claim coverage for
-gates 2-4, or positive evidence before the self-heal, is filed as debt in #3210. The
-generation binds `--release` to the record only; it does not protect the gate
-paths, which the cleanup removes before it releases.
+age cleaner). Rejected alternatives: refusing when the path exists but the
+record does not would block ordinary re-runs and gives the operator no record
+to remove; an operator recovery subcommand is unplanned mechanism; mtime and
+cwd-in-path heuristics need /proc scans that the `ps` fallback cannot provide.
+Residual risk, accepted: a live run whose record is absent can have its gate
+path deleted by a concurrent claim for the same branch, and the destructive
+step's blast radius is the one deterministic cw-gate-wt-<key> and
+cw-gate-tmp-<key> pair. While the claimant is the worker process, the later
+Step 2.5 gate fences (gates 2-4) run under the setup claim, which outlives the
+setup call until the Gate teardown fence; a shell-pid claimant's record can be
+taken over once its call ends. Gate teardown re-claims before it releases,
+because `--release` is bound to the claiming shell. Follow-up: claim coverage
+for gates 2-4, or positive evidence before the self-heal, is filed as debt in
+#3210. The generation binds `--release` to the record only; it does not protect
+the gate paths, which the cleanup removes before it releases.
 
 Stdlib-only by design and written to a Python 3.9 floor: it runs under a
 client host's stock `python3`, not the repo's interpreter, and nothing in

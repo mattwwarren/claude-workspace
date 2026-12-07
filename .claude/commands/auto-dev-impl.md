@@ -308,7 +308,7 @@ recorded as `worktree_path` in `.claude/cw-context.json` (injected by `cw` at
 spawn — see `spawn.py:_write_hook_context`); the impl agent additionally runs
 inside its own `isolation: "worktree"` sandbox. Every `git`, `git -C <path>`,
 or `cd`-then-git invocation in this stage MUST target that worktree (or the
-trap-cleaned temp worktree created below), **never** the client's
+temporary gate worktree created below), **never** the client's
 `workspace_path` (the operator's live checkout).
 
 **Being tempted by any direct-git fallback onto another checkout** is rare — the
@@ -621,7 +621,7 @@ git rev-parse --verify origin/<branch-name> || { echo "IMPL_NOT_PUSHED"; exit 1;
 
 Fetching `<base>` alongside `<branch-name>` ensures `origin/<base>` is current before the `merge-base` call below. If the impl branch ref is absent → EXIT `blocked` with `blocker.reason: "impl_not_pushed"`. The agent claimed done but nothing was pushed; the empty-diff vacuous pass would fire on every subsequent gate.
 
-**Gate setup: create one trap-cleaned temp worktree at `origin/<branch-name>`**
+**Gate setup: create one temp worktree at `origin/<branch-name>`**
 
 ```bash
 # Disarm first: a trap or flag left armed by an earlier fence in this shell must not
@@ -688,16 +688,18 @@ rm -rf "$TMPDIR" 2>/dev/null
 mkdir -p "$TMPDIR" || { echo "IMPL_FAILED: unable to create TMPDIR: $TMPDIR"; exit 1; }
 git worktree prune
 git worktree add --detach "$TMPWT" origin/<branch-name> || { echo "IMPL_FAILED: git worktree add exited $?"; exit 1; }
+# Setup succeeded: the paths and the claim outlive this call. Gate teardown removes them.
+trap - EXIT INT TERM
 ```
 
-All gates below run their diff/test/lint data operations inside `$TMPWT`. Do NOT run those against the cw session worktree with origin-qualified refs — that cwd confusion is the bug this step fixes. The gate paths are keyed by `gate_key.py` (clone identity plus branch), never by `$CW_SESSION`. Shell state does not persist between fenced Bash calls, so the setup fence's ownership claim, its `EXIT` trap and the `$GATE_KEY`, `$TMPWT`, `$TMPDIR` and `$FORK_POINT` it computes cover the setup call only. Gate 2's fence, gate 3's fence and gate 4's re-runs re-derive the gate key and the paths themselves from `gate_key.py` (gate 2 also re-derives `$FORK_POINT`). FORK_POINT is recomputed from `origin` refs; do not trust the impl agent's reported value. **Exception:** gate 2's guard-script resolver and its `--plan` argument target the cw session worktree, not `$TMPWT` (the detached checkout has no `.claude/cw-context.json` and no uncommitted `.cw/` state). Gate 2 derives that worktree **inside its own fence** from `git worktree list`, keyed on the branch, because shell variables do not persist between fenced Bash calls.
+All gates below run their diff/test/lint data operations inside `$TMPWT`. Do NOT run those against the cw session worktree with origin-qualified refs — that cwd confusion is the bug this step fixes. The gate paths are keyed by `gate_key.py` (clone identity plus branch), never by `$CW_SESSION`. Shell state does not persist between fenced Bash calls, so the setup fence's `EXIT` trap and the `$GATE_KEY`, `$TMPWT`, `$TMPDIR` and `$FORK_POINT` it computes cover the setup call only. The worktree, `$TMPDIR` and ownership claim it creates are not tied to the call: they persist until Gate teardown (end of Step 2.5). Gate 2's fence, gate 3's fence and gate 4's re-runs re-derive the gate key and the paths themselves from `gate_key.py` (gate 2 also re-derives `$FORK_POINT`). FORK_POINT is recomputed from `origin` refs; do not trust the impl agent's reported value. **Exception:** gate 2's guard-script resolver and its `--plan` argument target the cw session worktree, not `$TMPWT` (the detached checkout has no `.claude/cw-context.json` and no uncommitted `.cw/` state). Gate 2 derives that worktree **inside its own fence** from `git worktree list`, keyed on the branch, because shell variables do not persist between fenced Bash calls.
 
 <!-- el: impl.gate-helper-missing -->
 **Gate helper missing (#2436).** A fence that cannot resolve `gate_key.py` (after the `cw resolve-installed` poll; its stderr names each candidate's state) prints one line ending `run scripts/install-skills.sh` and exits non-zero before touching any gate path; it never falls back to a `$CW_SESSION`- or `$$`-keyed path. In headless mode EXIT `blocked` with `blocker.reason: "impl_failed"` and `blocker.details: "Step 2.5 gate setup: gate_key.py not found — run scripts/install-skills.sh"`, so the orchestrator can self-resolve (ADR-0020) instead of reading a generic implementation failure.
 
 <!-- el-begin: impl.absent-owner-record -->
 <!-- el: impl.absent-owner-record -->
-**Absent owner record (#2676).** A gate path that exists while `cw-gate-owner-$GATE_KEY.json` does not is treated as unowned: `--claim` publishes a record and the self-heal then removes the path. This keeps operator resolution R3 on #2436 (a dead or absent owner allows the self-heal), which is the basis for the keep. A record-less path arises from external removal of the record (an operator, a `/var/tmp` age cleaner) and also whenever gates 2-4 use the paths after the setup claim is released, because those fences re-derive the paths and do not claim. Refusing instead would block ordinary re-runs and leave the operator no record to remove, and a recovery subcommand or an mtime/cwd heuristic is mechanism this gate does not carry. Residual risk, accepted: a live run with no record can lose its gate path to a concurrent claim for the same branch; claim coverage for gates 2-4 is filed as follow-up debt (#3210). `--claim` also prints a per-claim generation that the cleanup hands back to `--release`, so a cleanup from an older claim never removes a newer claim's record; the generation protects the record, not the gate paths.
+**Absent owner record (#2676).** A gate path that exists while `cw-gate-owner-$GATE_KEY.json` does not is treated as unowned: `--claim` publishes a record and the self-heal then removes the path. This keeps operator resolution R3 on #2436 (a dead or absent owner allows the self-heal), which is the basis for the keep. A record-less path arises from external removal of the record (an operator, a `/var/tmp` age cleaner). Refusing instead would block ordinary re-runs and leave the operator no record to remove, and a recovery subcommand or an mtime/cwd heuristic is mechanism this gate does not carry. Residual risk, accepted: a live run with no record can lose its gate path to a concurrent claim for the same branch. While the claimant is the worker process, gates 2-4 run under the setup claim; a shell-pid claimant's record can be taken over once its call ends (#3210). `--claim` also prints a per-claim generation that the cleanup hands back to `--release`, so a cleanup from an older claim never removes a newer claim's record; the generation protects the record, not the gate paths.
 
 **Gate checks (all run in `$TMPWT`):**
 
@@ -824,6 +826,8 @@ All gates below run their diff/test/lint data operations inside `$TMPWT`. Do NOT
 
    **Script absent from both locations** (no repo-local copy, no global install): log `"check_plan_scope_conformance: script absent, skipped"` in `friction_highlights` and continue to gate 3 — non-blocking. This is the honest label for a condition that previously fell through to the appendix's generic exit-2 "parse error" branch by accident (a missing file also exits 2). It is NOT the tooling-failure disposition (`impl_scope_conformance_unparsed` / `impl_failed`), which stays unchanged and applies only to a script that actually ran.
 
+   **Teardown before stopping.** For every `blocked` exit from this gate, below and in the appendix dispositions, run Gate teardown (end of Step 2.5) before emitting the sentinel and stopping.
+
    **Candidate found but its marker is missing or below minimum:** do NOT run it, and do NOT take the skip-and-continue path above — EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate 2: HEADLESS BLOCK — check_plan_scope_conformance.py at <resolved-path> — missing/stale cw-script-version marker (need >= 3)"`, and STOP.
 
    **Session worktree not locatable** (or, once a current script has resolved, `$SESSION_WT/.cw/plan.md` is missing, unless `queue_metadata.review_feedback` and `queue_metadata.branch` are both non-null, the repair entry below): EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate 2: HEADLESS BLOCK — cannot locate cw session worktree for <branch-name>"`, and STOP.
@@ -876,18 +880,60 @@ All gates below run their diff/test/lint data operations inside `$TMPWT`. Do NOT
    ```
    `tests.prepare` is optional and absent by default; with no key the gate runs exactly as before. A repo with no `.claude/project-config.yaml` runs no new code at all. A YAML syntax error reads as absent, the shared loader's established behaviour for every consumer; an unreadable file (not merely missing) and a non-string `tests.prepare` are blockers. Exit 3 (value unreadable or malformed, a config file that exists but cannot be read or is not a regular file, gate worktree missing, or installed `cw` lacks `tests-prepare`) and exit 4 (prepare command failed) are both `impl_failed`, with `blocker.details: "Step 2.5 gate 3 failed: <verbatim fence line>"`. Exit 3 on a repo that declares the key with an older `cw` is environment skew, not an implementation defect: set `blocker.retry_eligible: null`, as for the `gate_key.py`-missing case. Never report a prepare failure as "claim did not reproduce". Prepare runs in the foreground under the same shell, exported `TMPDIR` and tool-call timeout as the test command; the gate declares no further sandbox. A non-zero exit of the test command itself → `impl_failed`. The agent's pasted tail was either fabricated or stale.
 
-   **Deferred gate rows.** After `<test_command>`, run each gate reported `not_run (subagent ceiling)` from this session in `$TMPWT`, using the repo's own command for that gate (`CLAUDE.md` Quality Gates), not a substitute, in the repo's declared gate order so a producer runs before its consumer. One foreground call each, wrapped as `timeout 600 bash -c "<command>"` (so an `&&` chain is bounded as one) with tool `timeout: 600000`, re-deriving `GATE_KEY`, `TMPWT` and `TMPDIR` as above. Non-zero or cut off: `impl_failed`. The shell wrapper stays here, as Worker Execution Discipline rule 1 requires: its exit 124 and a tool cut-off both give `impl_failed`, so the Step 4c.1b exception is not needed. Record no stamp here: `$TMPWT` is temporary.
+   **Deferred gate rows.** After `<test_command>`, run each gate reported `not_run (subagent ceiling)` from this session in `$TMPWT`, using the repo's own command for that gate (`CLAUDE.md` Quality Gates), not a substitute, in the repo's declared gate order so a producer runs before its consumer. One foreground call each, wrapped as `timeout 600 bash -c "<command>"` (so an `&&` chain is bounded as one) with tool `timeout: 600000`, re-deriving `GATE_KEY`, `TMPWT` and `TMPDIR` as above. Files a row writes in `$TMPWT` (`coverage.xml`) stay for later rows until Gate teardown. Non-zero or cut off: `impl_failed`. The shell wrapper stays here, as Worker Execution Discipline rule 1 requires: its exit 124 and a tool cut-off both give `impl_failed`, so the Step 4c.1b exception is not needed. Record no stamp here: `$TMPWT` is temporary.
 4. **Mypy/ruff clean on touched files** (if Python): Re-derive `GATE_KEY`, `TMPWT` and `TMPDIR` ahead of both re-runs below exactly as gate 3's fence does (same `gate_key.py` call; shell state does not persist between fenced Bash calls), so ruff/mypy/uv caches also stay off tmpfs. Re-run ruff in `$TMPWT`; non-zero exit → `impl_failed`. Re-run mypy under the Stage 2 type-check gate rule, re-verifying (never trusting) the agent's baseline claim: no baseline, or a strict override applies → plain mypy on touched files, non-zero → `impl_failed`; a baseline applies → independently re-run the appendix's Detection steps against `$FORK_POINT` to derive your own `MYPY_BASELINE_FILE` / `MYPY_BASELINE_CMD` (never copy them from the friction report; a mismatch with the agent's reported values → `impl_failed`), then run that command and the no-growth check per `.claude/commands/auto-dev-impl-appendix.md`, section "Type check gate: mypy baseline detection and comparison" — any blocking error, or a baseline file that gained entries since `$FORK_POINT`, → `impl_failed`. Record baselined pre-existing errors in touched files to `.cw/deferred-findings.md` as that section specifies; they do not fail this gate.
 
    **Gate 4 failure text (interactive and headless).** When the no-baseline or strict-override branch fails, the failure text — the AskUserQuestion body, or `blocker.details` after `Step 2.5 gate 4 failed:` — is the verbatim mypy output, followed by the rule this gate enforces, quoted exactly as the Stage 2 Type check gate states it: "fix every mypy error in touched files, pre-existing ones included — treat those as active bugs, not noise to inherit." It also names the scope: the touched files the re-run covered (list them), because the rule applies to the errors in those files, not only to errors this diff introduced. Never reason from fork-point error-count deltas ("N errors now vs M at the fork point") on this branch, never describe pre-existing errors in a touched file as tolerated, and never tell the worker that fixing pre-existing errors inside a touched file is optional or out of scope: a no-baseline repo's standard is zero mypy errors in every touched file. `$FORK_POINT` is used only for baseline detection and the baseline no-growth check. When a baseline applies instead, the failure text states that rule: the blocking set is what `MYPY_BASELINE_CMD` reports in touched files, and the baseline file may not gain entries since `$FORK_POINT`.
 
 5. **Incremental commit discipline** (Mitigation 3): `git -C "$TMPWT" log --oneline "$FORK_POINT"..HEAD | wc -l` MUST be > 1 for any non-trivial change (>50 lines OR >3 files touched). A single commit on a large change → flag as discipline failure in friction (does NOT block, but compromises OOM recovery for any follow-up fix loop; record `"impl_no_incremental_commits"` in `friction_highlights`).
 
-**On gate failure (gate setup itself — e.g. `git worktree add` erroring or the gate path being held by a live run — or any of checks 1, 3, 4):**
-- **Interactive:** AskUserQuestion with the failed-check output: "Implementation agent's completion claim failed gate <N>: <details>. Retry impl, abort ticket, or override?"
-- **Headless:** EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate <N> failed: <verbatim check output>"`. Do NOT spawn reviewers — the impl is not done. When the failure is a refused gate claim (the gate path is held by a live run) or a missing `gate_key.py`, set `blocker.retry_eligible: null` and read `impl_failed` here as "gate path held by a live run" (or "run scripts/install-skills.sh"), not as an implementation defect: leave the live run's path untouched and let the orchestrator triage it (ADR-0020).
+<!-- el: impl.gate-teardown -->
+**Gate teardown (every exit from Step 2.5 after a successful Gate setup).** Run this fence only if this run's Gate setup fence exited 0. If it did not (a refused claim and a missing `gate_key.py` included), do not run it: a refused claim or missing helper creates nothing, a failed `mkdir` or `git worktree add` is cleaned by the setup call's own trap, and a teardown could take over another run's record and delete its worktree mid-gate. After a successful setup, run it in its own call once no further gate command will run: before Checkpoint 2, and before any question-driven abort or `blocked` sentinel from a gate, including the appendix's gate 2 dispositions. Every line and exit status from this fence is friction-only and never changes the gate verdict or the blocker, including `IMPL_FAILED: gate cleanup failed` and `GATE_KEY_HELPER_MISSING:` (the "Gate helper missing" rule above does not apply to this fence); record `impl_gate_teardown_incomplete: <line or exit status>` in `friction_highlights`. If the session dies first, the paths stay until the next gate setup for this branch takes over the dead owner.
 
-**On all gates pass:** Proceed to Checkpoint 2 (existing logic).
+```bash
+# Self-contained. Run only after this run's setup fence exited 0 (see above).
+trap - EXIT INT TERM
+GUARD_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")
+CTX_WORKTREE=$(jq -r '.worktree_path // empty' \
+  "$GUARD_ROOT/.claude/cw-context.json" 2>/dev/null)
+[ -n "$CTX_WORKTREE" ] && GUARD_ROOT="$CTX_WORKTREE"
+# The cwd may be the gate worktree: never run the helper from the tree removed below.
+case "$GUARD_ROOT" in */cw-gate-wt-*) GUARD_ROOT="" ;; esac
+KEY_SCRIPT=$(cw resolve-installed ${GUARD_ROOT:+"$GUARD_ROOT/.claude/scripts/gate_key.py"} "$HOME/.claude/scripts/gate_key.py") || KEY_SCRIPT=""
+[ -n "$KEY_SCRIPT" ] || { echo "GATE_KEY_HELPER_MISSING: Step 2.5 teardown: gate_key.py not found (\$GUARD_ROOT/.claude/scripts, ~/.claude/scripts); run scripts/install-skills.sh"; exit 3; }
+GATE_KEY=$(python3 "$KEY_SCRIPT" --branch '<branch-name>') && [[ "$GATE_KEY" =~ ^[0-9a-f]{16}$ ]] || { echo "GATE_TEARDOWN_FAILED: gate_key.py could not compute the gate key ($KEY_SCRIPT; $(python3 --version 2>&1))"; exit 3; }
+TMPWT="${CW_GATE_ROOT:-/var/tmp}/cw-gate-wt-$GATE_KEY"
+export TMPDIR="${CW_GATE_ROOT:-/var/tmp}/cw-gate-tmp-$GATE_KEY"
+# --release only removes a record naming the releasing shell, so claim first: this
+# takes over this worker's setup record and refuses another live run's path.
+GATE_GEN=$(exec python3 "$KEY_SCRIPT" --branch '<branch-name>' --claim --key "$GATE_KEY" --gate-root "${CW_GATE_ROOT:-/var/tmp}") \
+  || { echo "GATE_TEARDOWN_SKIPPED: gate path $TMPWT not claimed (see above); left untouched"; exit 3; }
+gate_wt_cleanup() {
+  trap '' INT TERM
+  cleanup_failed=0
+  git worktree remove --force "$TMPWT" 2>/dev/null || :
+  rm -rf "$TMPWT" 2>/dev/null || :
+  rm -rf "$TMPDIR" 2>/dev/null || :
+  [ ! -e "$TMPWT" ] && [ ! -L "$TMPWT" ] || cleanup_failed=1
+  [ ! -e "$TMPDIR" ] && [ ! -L "$TMPDIR" ] || cleanup_failed=1
+  if [ "$cleanup_failed" -ne 0 ]; then
+    echo "IMPL_FAILED: gate cleanup failed; owner record retained for operator recovery (gate path $TMPWT, TMPDIR $TMPDIR)" >&2
+    return 1
+  fi
+  python3 "$KEY_SCRIPT" --release --key "$GATE_KEY" --generation "$GATE_GEN" --gate-root "${CW_GATE_ROOT:-/var/tmp}" 2>/dev/null
+}
+trap 'gate_wt_cleanup; exit 143' INT TERM
+gate_wt_cleanup
+```
+
+The explicit final call, rather than an `EXIT` trap, lets a cleanup failure set the exit status.
+
+**On gate failure (gate setup itself — e.g. `git worktree add` erroring or the gate path being held by a live run — or any of checks 1, 3, 4):**
+- **Gate setup itself failed** (the setup fence did not exit 0): do not run Gate teardown; ask or EXIT `blocked` as below.
+- **Interactive:** AskUserQuestion with the failed-check output: "Implementation agent's completion claim failed gate <N>: <details>. Retry impl, abort ticket, or override?" After a failed check 1, 3 or 4, run Gate teardown once the operator answers; on "override", run it after the remaining gates.
+- **Headless:** EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate <N> failed: <verbatim check output>"`. After a failed check 1, 3 or 4, run Gate teardown first, then EXIT `blocked`. Do NOT spawn reviewers — the impl is not done. When the failure is a refused gate claim (the gate path is held by a live run) or a missing `gate_key.py`, set `blocker.retry_eligible: null` and read `impl_failed` here as "gate path held by a live run" (or "run scripts/install-skills.sh"), not as an implementation defect: leave the live run's path untouched and let the orchestrator triage it (ADR-0020).
+
+**On all gates pass:** Run Gate teardown, then proceed to Checkpoint 2 (existing logic).
 
 **Headless only — on all gates pass, emit `stage.entered` (`s2_impl_complete`):**
 ```bash
