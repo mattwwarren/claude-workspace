@@ -416,3 +416,52 @@ class TestEventFailure:
         assert session.status is SessionStatus.COMPLETED
         assert is_surface_stop_queued(deferred, _SHORT)
         assert any(r.levelno == logging.WARNING for r in caplog.records)
+
+
+class TestMustFixRegressions:
+    """#4034 review MUST_FIX: stop queued on any exception; audit before persist."""
+
+    def test_non_oserror_still_queues_surface_stop(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        save_calls: list[CwState],
+    ) -> None:
+        def _boom(*_a: object, **_k: object) -> None:
+            message = "bad payload"
+            raise ValueError(message)
+
+        monkeypatch.setattr(ffs, "record_event", _boom)
+        _stamp(tmp_path)
+        session = _fix_session(tmp_path)
+        deferred = DeferredReconcileJobs()
+
+        with pytest.raises(ValueError, match="bad payload"):
+            _sweep(CwState(sessions=[session]), deferred=deferred)
+
+        assert is_surface_stop_queued(deferred, _SHORT)
+
+    def test_event_recorded_before_state_saved(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        order: list[str] = []
+        monkeypatch.setattr(
+            ffs, "record_event", lambda *_a, **_k: order.append("event")
+        )
+        monkeypatch.setattr(ffs, "save_state", lambda _s: order.append("save"))
+        _stamp(tmp_path)
+        session = _fix_session(tmp_path)
+
+        assert _sweep(CwState(sessions=[session])) == ["fix-sess"]
+
+        assert order == ["event", "save"]
+
+    def test_first_matching_row_wins_in_index(self) -> None:
+        first = _row(ticket_id="FIRST", fix_dispatch_session_id="fix-sess")
+        second = _row(ticket_id="SECOND", fix_dispatch_session_id="fix-sess")
+
+        index = ffs._fix_rows_by_session([first, second])
+
+        assert index[("client-a", "fix-sess")] is first
