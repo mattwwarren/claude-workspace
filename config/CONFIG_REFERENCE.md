@@ -2081,8 +2081,10 @@ backticks and `$(...)` inside double quotes; `$VAR` as the command; `find
 (runners the guard does not walk); `timeout 60 >log pkill x` (a redirect right
 after a numeric wrapper operand drops the operand, so `pkill` is read as the
 duration); `true;>log pkill x` and `true &&>log pkill x` (a separator glued to a
-redirect is not a segment boundary); `ssh host pkill` and `docker exec` (a remote
-process table); a third level of nesting; and scripts that kill internally.
+redirect is not a segment boundary); `pkill -P $(cat a.pid) --inverse` (the
+unquoted substitution splits the command, so an inverse flag after it, `-v`
+included, is not seen); `ssh host pkill` and `docker exec` (a remote process
+table); a third level of nesting; and scripts that kill internally.
 A command the shared scanner cannot parse at the top level is allowed too, as
 for the sibling guards (#4149); a nested script it cannot parse is skipped and
 the rest of the command is still checked. The list is not exhaustive: the guard

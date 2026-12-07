@@ -263,6 +263,7 @@ _PINNED_GAPS = [
     "timeout 60 >log pkill x",
     "true;>log pkill x",
     "true &&>log pkill x",
+    "pkill -P $(cat a.pid) --inverse",
     "$K -f x",
     'bash -c "bash -c \\"bash -c \'pkill x\'\\""',
 ]
