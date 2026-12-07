@@ -203,7 +203,7 @@ Dispatch shape depends on mode (see issues #175 / #176 in claude-workspace for t
   ```
   ## Shared Worktree — read-only
 
-  The checkout you can see is the orchestrating session's own worktree, shared live with every sibling reviewer in this round. Treat it as READ-ONLY: no `git checkout`/`stash`/`revert`/`reset`/`apply`, no edits, no generated or scratch files, no dependency installs. Running the existing test suite read-only is fine.
+  The checkout you can see is the orchestrating session's own worktree, shared live with every sibling reviewer in this round. Treat it as READ-ONLY: no `git checkout`/`stash`/`revert`/`reset`/`apply`, no edits, no generated or scratch files, no dependency installs. Running existing tests read-only is fine: only the files your check needs, never the full suite. A subagent command is moved to the background after 180s; do not wait for it, and say in `detail` what you could not check.
 
   Empirical revert-and-rerun verification ("revert the fix, confirm the regression test goes red, restore") is a legitimate technique but NOT yours to run here: even self-restored, the transient mutation races your siblings, who will observe it as a real defect. Request it instead — in the finding's `suggested_fix`, name the exact line to revert (or argument to empty, or logger to no-op) and the test that must go red. The orchestrating session decides whether to run that kill-check itself before bucketing.
 
