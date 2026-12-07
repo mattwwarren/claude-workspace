@@ -138,6 +138,8 @@ _REFUSED = [
     "bash -c -- 'pkill x'",
     "bash -c -- '-x; pkill x'",
     "bash -c -- '+x; pkill x'",
+    # A lone `-` ends them too.
+    "bash -c - '-x; pkill x'",
     # Structure.
     "a; pkill x",
     "a || pkill x",
@@ -179,6 +181,7 @@ _REFUSED = [
 _ALLOWED = [
     # After `--` the script is `-x`; the later argument is only `$0`.
     "bash -c -- -x 'pkill x'",
+    "bash -c - -x 'pkill x'",
     # Parent-scoped pkill.
     "pkill -P $$",
     "pkill -P $! -f server",
