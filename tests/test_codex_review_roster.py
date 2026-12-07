@@ -13,8 +13,8 @@ import itertools
 from typing import TYPE_CHECKING
 
 import pytest
-from cw.cli.review.converge_roster import FLOOR_ROLE, delta_category_roles
 
+from cw.cli.review.converge_roster import FLOOR_ROLE, delta_category_roles
 from cw.codex_review import _prepare_review_pass
 from cw.codex_review._context import EngineRoster
 from cw.codex_review._context._agent_spec import (
