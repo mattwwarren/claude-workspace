@@ -28,6 +28,7 @@ from cw.tracker_io._argv import build_tracker_io_argv
 from cw.worker_profile import (
     ResolvedWorkerProfile,
     SkillSource,
+    effective_worker_profile,
     resolve_worker_profile,
 )
 from tests._doctor_helpers import make_client
@@ -256,6 +257,46 @@ class TestLaneOverride:
         assert [ln.name for ln in client.effective_lanes] == ["default"]
         resolved = resolve_worker_profile(client, "default", "codex")
         assert resolved == ResolvedWorkerProfile(mcp_servers=("A",), plugins=("a@m",))
+
+
+class TestEffectiveWorkerProfile:
+    """RFC 0022 P2 (#4105): the public block selector doctor shares with P1."""
+
+    _CLIENT_BLOCK = WorkerProfile(extra_mcp_servers=["A"])
+    _LANE_BLOCK = WorkerProfile(extra_mcp_servers=["B"])
+
+    def test_no_block_anywhere_is_none(self) -> None:
+        client = make_client(LaneConfig(name="fast"))
+        assert effective_worker_profile(client, "fast") is None
+        assert effective_worker_profile(client, None) is None
+
+    def test_lane_block_replaces_client_block(self) -> None:
+        client = make_client(
+            LaneConfig(name="fast", worker_profile=self._LANE_BLOCK),
+            profile=self._CLIENT_BLOCK,
+        )
+        assert effective_worker_profile(client, "fast") == self._LANE_BLOCK
+
+    def test_lane_without_block_falls_back_to_client_block(self) -> None:
+        client = make_client(
+            LaneConfig(name="plain"),
+            LaneConfig(name="fast", worker_profile=self._LANE_BLOCK),
+            profile=self._CLIENT_BLOCK,
+        )
+        assert effective_worker_profile(client, "plain") == self._CLIENT_BLOCK
+
+    def test_lane_block_under_profile_less_client_opts_the_lane_in(self) -> None:
+        client = make_client(LaneConfig(name="fast", worker_profile=self._LANE_BLOCK))
+        assert effective_worker_profile(client, "fast") == self._LANE_BLOCK
+        assert effective_worker_profile(client, None) is None
+
+    @pytest.mark.parametrize("lane", [None, "undeclared", "default"])
+    def test_undeclared_lane_uses_client_block(self, lane: str | None) -> None:
+        client = make_client(
+            LaneConfig(name="fast", worker_profile=self._LANE_BLOCK),
+            profile=self._CLIENT_BLOCK,
+        )
+        assert effective_worker_profile(client, lane) == self._CLIENT_BLOCK
 
 
 _RESOLVER = "cw.worker_profile"
