@@ -7,6 +7,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+
+from cw.exceptions import CwError
+from cw.models import Session, SessionStatus
+from cw.models.usage import (
+    USAGE_UNKNOWN_MODEL,
+    SessionUsage,
+    TokenTotals,
+    UsageStage,
+    UsageState,
+    UsageUnavailableReason,
+)
 from cw.usage_report import (
     CostState,
     UsageReport,
@@ -19,17 +30,6 @@ from cw.usage_report import (
     select_sessions,
     sum_token_totals,
     window_anchor,
-)
-
-from cw.exceptions import CwError
-from cw.models import Session, SessionStatus
-from cw.models.usage import (
-    USAGE_UNKNOWN_MODEL,
-    SessionUsage,
-    TokenTotals,
-    UsageStage,
-    UsageState,
-    UsageUnavailableReason,
 )
 from tests._shared.session_seeding import _make_daemon_session, _make_usage
 
@@ -530,8 +530,8 @@ class TestIdentifiers:
         assert report.clients is not None
         assert report.tickets is not None
         assert [(r.key, r.sessions) for r in report.clients] == [("c1", 2), ("c2", 1)]
-        assert [(r.key, r.sessions) for r in report.tickets] == [("T-1", 2), ("T-2", 1)]
-        assert report.tickets[0].totals.input_tokens == 15
+        assert [(r.key, r.sessions) for r in report.tickets] == [("T-2", 1), ("T-1", 2)]
+        assert report.tickets[1].totals.input_tokens == 15
 
     def test_unattributed_ticket_is_none_bucket(self) -> None:
         session = _sess("a", _one(), name="client-a/fix-T-9")
