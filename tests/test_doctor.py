@@ -40,6 +40,7 @@ from tests._shared.session_seeding import (
     _make_tick_summary,
     _make_ticket_task,
     _seed_sessions,
+    _usage,
 )
 
 if TYPE_CHECKING:
@@ -9440,6 +9441,50 @@ def test_sessions_auto_prune_in_json_report_ok_true(
     payload = json.loads(result.output)
     entry = next(c for c in payload["checks"] if c["name"] == "sessions-auto-prune")
     assert entry["ok"] is True
+
+
+def test_start_context_check_registered_in_run_doctor(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4102: run_doctor() includes the advisory start-context check."""
+    _stub_claude_version_ok(monkeypatch)
+    report = run_doctor()
+    by_name = {c.name: c for c in report.checks}
+    assert "start-context" in by_name
+    assert by_name["start-context"].ok is True
+    assert by_name["start-context"].warn is False
+
+
+def test_start_context_in_json_report_ok_true_exit_zero(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4102: start-context lines are ok=true, warn=false and never change exit."""
+    from cw.models import SessionStatus, Stage
+
+    _stub_claude_version_ok(monkeypatch)
+    now = datetime.now(UTC)
+    _seed_sessions(
+        _make_daemon_session(
+            id="sc-1",
+            client="acme",
+            lane="fast",
+            stage=Stage.IMPL,
+            status=SessionStatus.COMPLETED,
+            usage=_usage(1, 1).model_copy(update={"start_context_tokens": 41_200}),
+            started_at=now - timedelta(hours=2),
+            completed_at=now - timedelta(hours=1),
+        ),
+    )
+
+    result = CliRunner().invoke(main, ["doctor", "--json"])
+
+    payload = json.loads(result.output)
+    entry = next(
+        c for c in payload["checks"] if c["name"] == "start-context/acme/fast/impl"
+    )
+    assert entry["ok"] is True
+    assert entry["warn"] is False
+    assert "41,200" in entry["detail"]
 
 
 def test_event_archives_check_registered_in_run_doctor(
