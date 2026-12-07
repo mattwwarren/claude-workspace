@@ -209,6 +209,18 @@ Dispatch shape depends on mode (see issues #175 / #176 in claude-workspace for t
 
   Uncommitted working-tree state you observe mid-review — a non-empty `git status`, a file whose content differs from the diff, a stray untracked file — is review-process transient state, NOT a property of the diff. Never file it as a finding at any severity, and never set `no_diff_anchor` to smuggle it through. If it prevented a check you are required to perform, report that in `detail` with `status: "degraded"`.
   ```
+<!-- el: review.unrun-tests-and-gates-are -->
+- **Unrun tests and gates are not degradation, verbatim:**
+  ```
+  ## Unrun Tests and Gates
+
+  You review by reading. Running tests, coverage, a linter, a type checker or a build is optional: the pipeline's gate steps and CI run them. Neither the repository's quality-gate list nor your agent specification makes any of them a check you must perform, and this overrides the output contract's `degraded` rule for that one case.
+
+  If you could not run one only because of your environment (the runner or the project's dependencies are missing from your tree, installing them is not allowed, or the command passed the 180s subagent ceiling), keep `status: "ok"`, begin `detail` with `read-only: <what was not run> (<cause>);` and then state what you checked. In the Health Check this alone is not a shortcut, not incomplete work, and no reason for lower confidence or `EXIT_FOR_HUMAN_REVIEW`.
+
+  It covers nothing else. `degraded` is still required when a MUST_FIX set does not fit, the diff is missing or unreadable, the tree access this round gives you is unavailable, `## Project-Specific Rubrics` requires you to execute a check and you could not, or any other required check was skipped. A command that ran and failed because of the changed code is a finding. If you cannot tell whether the environment or the change caused a failure, report `degraded`.
+  ```
+  For each recorded document whose `detail` begins with `read-only:`, append `reviewer_read_only: <role>` to `friction_highlights`. It changes neither `cw review workspace finish` nor `health`: a `degraded` document still ends the round `failed` whatever its `detail` says.
 - **Product Manager Reviewer only:** prepend `Mode: spec compliance` to the prompt (Mode 2 per the agent spec). Other reviewers do not need a mode declaration.
 <!-- el: review.clean-answer -->
 - **Clean answer (#3096).** A clean review is the empty frame below, with `detail` naming what you checked. A prose-only answer and a bare `NO_ISSUES` are invalid. Each is recorded as an unparseable response.

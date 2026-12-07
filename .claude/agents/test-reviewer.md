@@ -125,13 +125,9 @@ grep -A 20 "def test_" test_file.py
 
 ### 2. Analyze Coverage
 
-```bash
-# Run with coverage report
-pytest --cov=app --cov-report=term-missing
+Judge coverage by reading the changed code against its tests. Running a coverage command is optional: do it only when the checkout already has the runner and its dependencies, and never install them. A review that ran nothing is complete when you say what you checked.
 
-# Check for untested critical paths
-# Look for auth, payment, validation logic without tests
-```
+Check for untested critical paths. Look for auth, payment, validation logic without tests.
 
 ### 3. Review Test Independence
 
