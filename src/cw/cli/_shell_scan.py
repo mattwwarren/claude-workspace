@@ -192,7 +192,8 @@ def nested_scripts(segment: list[str]) -> list[str]:
         if name == _EVAL:
             scripts.append(" ".join(segment[index + 1 :]))
         elif name in _SHELLS:
-            scripts.extend(dash_c_scripts(segment[index + 1 :]))
+            # A redirection may sit between `-c` and its script.
+            scripts.extend(dash_c_scripts(without_redirects(segment[index + 1 :])))
     return scripts
 
 

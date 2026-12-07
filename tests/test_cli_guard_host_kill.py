@@ -159,6 +159,10 @@ _REFUSED = [
     "bash -c \"bash -c 'pkill x'\"",
     "bash -o pipefail -c 'pkill x'",
     "bash -euo pipefail -c 'pkill x'",
+    # A redirection around a shell's -c script is not the script.
+    "bash -c >/dev/null 'pkill x'",
+    "bash >/dev/null -c 'pkill x'",
+    "bash -c 2>/dev/null 'pkill x'",
     # Comments, continuations, heredocs.
     "echo hi # n\npkill x",
     "pkill x # n\necho y",
