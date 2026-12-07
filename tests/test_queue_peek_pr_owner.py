@@ -7,10 +7,10 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
-from cw.queue_peek.pr_owner import OwnedPr, resolve_owned_pr
 
 from cw import queue_peek
 from cw.exceptions import UnknownClientError
+from cw.queue_peek.pr_owner import OwnedPr, resolve_owned_pr
 from tests._queue_peek_helpers import (
     NOW,
     bash_create_use,
