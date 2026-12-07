@@ -2047,6 +2047,8 @@ in a Claude-hosted headless worker's `settings.local.json`, after
 `cw guard-git-stash`. It refuses `killall` in every form except its info
 flags, and `pkill` except its info flags and the parent-scoped forms
 (`-P <pid>`, `-P<digit or $>`, `--parent`, `--parent=...`) before any `--`.
+A parent-scoped `pkill` that also carries `--inverse` (or an abbreviation such
+as `--inv`) is refused, since that negates the parent scope too.
 It finds the command word past keywords, `NAME=value` assignments and the
 wrapper commands (`sudo`, `env`, `timeout`, `xargs` and the rest), and it
 follows `bash -c`, `sh -c` and `eval` two levels deep. Operator and

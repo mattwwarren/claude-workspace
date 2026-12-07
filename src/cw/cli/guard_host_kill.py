@@ -24,9 +24,9 @@ skipping keywords, ``NAME=value`` assignments and wrapper commands (``sudo``,
 ``env``, ``timeout``, ``xargs`` and the rest of :data:`_WRAPPERS`, with their
 options and option values). Its basename is then tested: ``killall`` in every
 form except the info flags, and ``pkill`` except its info flags and the
-parent-scoped ``-P``/``--parent`` forms. A word that only *mentions* the name
-(``which pkill``, ``grep -r pkill src``, ``echo "pkill -f x"``) is not the
-command word, so it is allowed.
+parent-scoped ``-P``/``--parent`` forms without ``--inverse``. A word that only
+*mentions* the name (``which pkill``, ``grep -r pkill src``,
+``echo "pkill -f x"``) is not the command word, so it is allowed.
 
 Covered: quoted or backslashed names, ``/usr/bin/pkill``, stacked wrappers,
 ``;``, ``&&``, ``||``, ``|``, ``&``, newlines, subshells, ``{ }``, ``bash -c``,
@@ -85,6 +85,9 @@ _INFO_FLAGS_KILLALL: Final = frozenset({"--help", "-l", "--list", "-V", "--versi
 _END_OF_OPTIONS: Final = "--"
 _PARENT_LONG: Final = "--parent"
 _PARENT_SHORT: Final = "-P"
+_INVERSE_LONG: Final = "--inverse"
+# getopt takes any unique prefix; `--i` also starts `--ignore-case`.
+_INVERSE_SHORTEST: Final = "--in"
 _KEYWORDS: Final = frozenset(
     {"!", "{", "do", "then", "else", "elif", "if", "while", "until"}
 )
@@ -263,11 +266,25 @@ def _parent_scoped(args: list[str]) -> bool:
     return False
 
 
+def _inverted(args: list[str]) -> bool:
+    """Whether *args* carry ``--inverse``, or an abbreviation, before any ``--``.
+
+    It negates the whole match, parent scope included, so ``pkill -P <pid>
+    --inverse`` signals processes outside that parent.
+    """
+    for arg in args:
+        if arg == _END_OF_OPTIONS:
+            return False
+        if arg.startswith(_INVERSE_SHORTEST) and _INVERSE_LONG.startswith(arg):
+            return True
+    return False
+
+
 def _pkill_refused(args: list[str]) -> bool:
     """Whether ``pkill`` with *args* signals by name or pattern (not info, not -P)."""
     if args and args[0] in _INFO_FLAGS_PKILL:
         return False
-    return not _parent_scoped(args)
+    return _inverted(args) or not _parent_scoped(args)
 
 
 def _killall_refused(args: list[str]) -> bool:

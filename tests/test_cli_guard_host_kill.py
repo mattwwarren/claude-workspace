@@ -61,6 +61,11 @@ _REFUSED = [
     "killall -9 node",
     "killall -u me python",
     "killall -0 x",
+    # --inverse negates the parent scope too, on either side of it.
+    "pkill -P 1234 --inverse x",
+    "pkill --inverse -P 1234 x",
+    "pkill --parent=1234 --inv x",
+    "pkill --in --parent 1234 x",
     # Spelling.
     "/usr/bin/pkill x",
     "\\pkill x",
@@ -185,6 +190,9 @@ _ALLOWED = [
     "pkill -TERM -P 1234",
     "pkill -P $(cat s.pid)",
     "pkill -P 1234 >/dev/null 2>&1",
+    # After `--` it is a pattern, and other --i options do not invert.
+    "pkill -P 1234 -- --inverse",
+    "pkill -P 1234 --ignore-case x",
     # Info flags.
     "pkill --help",
     "pkill -V",
