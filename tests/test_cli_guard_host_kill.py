@@ -170,6 +170,11 @@ _PINNED_GAPS = [
     "find . -exec pkill y \\;",
     "ssh h pkill x",
     "docker exec c pkill x",
+    "uv run pkill x",
+    "flock /tmp/lock pkill x",
+    "watch pkill x",
+    "parallel pkill ::: x",
+    "timeout 60 >log pkill x",
     'bash -c "bash -c \\"bash -c \'pkill x\'\\""',
 ]
 

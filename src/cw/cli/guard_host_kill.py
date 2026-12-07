@@ -32,9 +32,13 @@ Covered: quoted or backslashed names, ``/usr/bin/pkill``, stacked wrappers,
 ``;``, ``&&``, ``||``, ``|``, ``&``, newlines, subshells, ``{ }``, ``bash -c``,
 ``sh -c`` and ``eval`` (two levels), and heredoc bodies fed to a shell.
 
-Known gaps, allowed and documented as residual risk: ``kill $(pgrep ...)`` and
-``pgrep ... | xargs kill`` (dataflow a token guard cannot follow), ``fuser -k``,
-``kill -1``, backticks, ``find -exec``, ``ssh host pkill``, ``docker exec``, a
+Known gaps, allowed and documented as residual risk: ``kill $(pgrep ...)``,
+``pgrep ... | xargs kill`` and a pid captured from ``pgrep``, ``pidof`` or ``ps``
+(dataflow a token guard cannot follow), ``fuser -k``, ``kill -1``, ``pkill -P 1``
+or ``-P 0``, backticks and ``$(...)`` inside double quotes, ``$VAR`` as the
+command, ``find -exec``, ``env -S``, ``su -c``, ``uv run pkill``, ``flock``,
+``watch``, ``parallel``, ``timeout 60 >log pkill x`` (the redirect drops the
+duration, so ``pkill`` is read as it), ``ssh host pkill``, ``docker exec``, a
 third level of nesting, and any script that kills internally. A command the
 shared scanner cannot parse is allowed (shared with the sibling guards, #4149).
 """

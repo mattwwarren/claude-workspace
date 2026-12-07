@@ -2072,8 +2072,11 @@ Residual gaps, allowed on purpose and documented here: `kill $(pgrep ...)`,
 (dataflow a token guard cannot follow); `fuser -k` (matches by file or port);
 `kill -1`; `pkill -P 1` or `-P 0` (the parent value is not validated);
 backticks and `$(...)` inside double quotes; `$VAR` as the command; `find
--exec`; `env -S`; `su -c`; `ssh host pkill` and `docker exec` (a remote
-process table); a third level of nesting; and scripts that kill internally.
+-exec`; `env -S`; `su -c`; `uv run pkill`, `flock`, `watch` and `parallel`
+(runners the guard does not walk); `timeout 60 >log pkill x` (a redirect right
+after a numeric wrapper operand drops the operand, so `pkill` is read as the
+duration); `ssh host pkill` and `docker exec` (a remote process table); a third
+level of nesting; and scripts that kill internally.
 A command the shared scanner cannot parse is allowed too, as for the sibling
 guards (#4149). Codex and opencode workers are covered by prompt text only.
 
