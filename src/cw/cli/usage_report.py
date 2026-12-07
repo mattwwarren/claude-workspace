@@ -48,8 +48,9 @@ _ARCHIVE_NOTICE = (
     "--include-identifiers",
     is_flag=True,
     help=(
-        "Add per-client and per-ticket sections and show raw model strings."
-        " Never adds paths, branches or session names."
+        "Add per-client and per-ticket sections and show raw model strings"
+        " (path-like ones, containing / or \\ or starting with ~ or ., stay"
+        " merged into other). Never adds paths, branches or session names."
     ),
 )
 @click.option("--json", "as_json", is_flag=True, help="Emit JSON instead of text.")

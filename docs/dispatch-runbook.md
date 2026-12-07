@@ -4139,7 +4139,9 @@ reconciles nothing and writes nothing. It reads `Session.usage` and
   branch, lane or path, and a model string that is not a plain name
   (`[A-Za-z0-9][A-Za-z0-9._:-]*`) merges into one `other` row.
   `--include-identifiers` adds `by_client` and `by_ticket` sections and shows
-  raw model strings; it never adds paths, branches or session names.
+  raw model strings, except path-like ones (containing `/` or `\`, or starting
+  with `~` or `.`), which stay merged into `other`; it never adds paths,
+  branches or session names.
 - **Output.** `--json` emits `schema_version: 1` with every key present.
 
 ### Legacy codex session recovery (`cw codex migrate-legacy`, RFC 0014 B1)

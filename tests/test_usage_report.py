@@ -24,6 +24,7 @@ from cw.usage_report import (
     CostState,
     UsageReport,
     UsageWindow,
+    _is_path_like,
     build_usage_report,
     format_report,
     model_label,
@@ -507,6 +508,35 @@ class TestModelLabel:
     def test_include_identifiers_still_redacts_path_like_model(self) -> None:
         raw = "/home/x/m.gguf"
         assert model_label(raw, include_identifiers=True) == "other"
+
+    def test_flag_off_non_allowlisted_non_path_merges_to_other(self) -> None:
+        assert model_label("has space", include_identifiers=False) == "other"
+
+    def test_flag_on_non_allowlisted_non_path_shows_raw(self) -> None:
+        assert model_label("has space", include_identifiers=True) == "has space"
+
+    def test_flag_on_allowlisted_shows_itself(self) -> None:
+        assert model_label("gpt-5.1-codex", include_identifiers=True) == "gpt-5.1-codex"
+
+    @pytest.mark.parametrize("raw", ["/", "a\\b", "~/x", "./x", "acme/model"])
+    def test_is_path_like_true(self, raw: str) -> None:
+        assert _is_path_like(raw) is True
+
+    @pytest.mark.parametrize("raw", ["has space", "gpt-5.1-codex", "m_1", "unknown"])
+    def test_is_path_like_false(self, raw: str) -> None:
+        assert _is_path_like(raw) is False
+
+    def test_reconciles_with_flag_on_and_path_like_model_present(self) -> None:
+        sessions = [
+            _sess("a", _make_usage(by_model={"/p/one.gguf": _tot(10, 1)})),
+            _sess("b", _make_usage(by_model={"m": _tot(5, 1)})),
+        ]
+        report = _build(sessions, identifiers=True)
+        assert {r.model: r.totals.input_tokens for r in report.models} == {
+            "other": 10,
+            "m": 5,
+        }
+        assert sum(r.totals.input_tokens for r in report.models) == 15
 
     def test_other_bucket_merges_rows_and_cost_state(self) -> None:
         sessions = [

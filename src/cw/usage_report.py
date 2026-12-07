@@ -11,8 +11,8 @@ Privacy (#2842): the default report carries no client, ticket id, session name
 or id, branch, lane or path. Model strings are free text that could embed a
 path, so only strings matching ``_MODEL_LABEL_RE`` are shown; the rest merge
 into one ``other`` row. ``include_identifiers`` is the single opt-in: it adds
-the per-client and per-ticket sections and shows otherwise-safe raw model
-strings.
+the per-client and per-ticket sections and shows raw model strings, except
+path-like ones (:func:`_is_path_like`), which always merge into ``other``.
 
 Unavailable is never zero: a session whose usage is unavailable or unknown is
 counted in :class:`SessionCounts` and adds nothing to any total.
@@ -221,12 +221,25 @@ def sum_token_totals(items: Iterable[TokenTotals]) -> TokenTotals:
     )
 
 
+def _is_path_like(raw: str) -> bool:
+    """True when a model string could embed a filesystem path.
+
+    A string containing ``/`` or ``\\``, or starting with ``~`` or ``.``, is
+    path-like. Path-like strings never show, even with identifiers requested.
+    """
+    return "/" in raw or "\\" in raw or raw.startswith(("~", "."))
+
+
 def model_label(raw: str, *, include_identifiers: bool) -> str:
-    """The label shown for a model string, with unsafe strings redacted."""
-    # Keep the public parameter for callers; identifier opt-in never permits
-    # path-like or otherwise disallowed model labels.
-    del include_identifiers
+    """The label shown for a model string, with unsafe strings redacted.
+
+    A string matching ``_MODEL_LABEL_RE`` shows as itself. Any other string
+    merges into ``other``, unless ``include_identifiers`` is set and the string
+    is not path-like (:func:`_is_path_like`): then the raw string shows.
+    """
     if _MODEL_LABEL_RE.fullmatch(raw):
+        return raw
+    if include_identifiers and not _is_path_like(raw):
         return raw
     return OTHER_MODEL_LABEL
 
