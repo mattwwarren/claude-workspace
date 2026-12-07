@@ -618,7 +618,7 @@ class TestFailureDetailRedactsBeforeCut:
             **_rest: object,
         ) -> subprocess.CompletedProcess[str]:
             if argv[0] == "merge-tree":
-                return subprocess.CompletedProcess(["git", *argv], 129, "", line + "\n")
+                return subprocess.CompletedProcess(argv, 129, "", line + "\n")
             return real(argv, cwd=cwd, capture_output=True, timeout=timeout)
 
         monkeypatch.setattr(merge_probe, "run_git", _fake)

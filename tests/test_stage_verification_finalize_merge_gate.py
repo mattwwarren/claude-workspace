@@ -575,7 +575,7 @@ class TestRealMergeTree:
         ) -> subprocess.CompletedProcess[str]:
             if argv[0] == "merge-tree":
                 return subprocess.CompletedProcess(
-                    ["git", *argv], 129, "", "error: " + _TOKEN + "\n"
+                    argv, 129, "", "error: " + _TOKEN + "\n"
                 )
             return real(argv, **kwargs)
 
