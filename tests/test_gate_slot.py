@@ -44,6 +44,7 @@ _mod = load_guard_script_module(GATE_SLOT_SCRIPT, "gate_slot")
 
 GATE = "pytest-not-integration"
 BUSY_WAIT = 160
+CONFIRM = 2  # the confirm sleep ages the fake clock before the report
 MAX_AGE = 2700
 _NOW = 100_000.0
 _SINCE = "2026-12-07T10:00:00Z"
@@ -322,7 +323,7 @@ def test_stale_holder_is_bypassed_with_one_line(
     (line,) = _lines(err, "CW_GATE_SLOT_BYPASSED")
     assert line == (
         f"CW_GATE_SLOT_BYPASSED gate={GATE} holder_pid=4242 holder_since={_SINCE} "
-        f"holder_age_s={MAX_AGE + 1} -- running WITHOUT the slot"
+        f"holder_age_s={MAX_AGE + 1 + CONFIRM} -- running WITHOUT the slot"
     )
 
 

@@ -2198,12 +2198,11 @@ class TestHostSlotKey:
             "host_slot is emitted only as true"
         )
 
-    def test_a_serial_gate_carries_no_key(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        claude_md = _gates_section("- serial: pytest tests/ -n 4")
-        gates = _detect_gates(tmp_path, monkeypatch, claude_md)["gates"]
-        assert gates == [{"name": "serial", "command": "pytest tests/ -n 4"}]
+    def test_a_serial_gate_carries_no_key(self) -> None:
+        serial = _mod.Gate(name="serial", command="pytest tests/ -n 4")
+        assert serial.to_dict() == {"name": "serial", "command": "pytest tests/ -n 4"}
+        wide = _mod.Gate(name="wide", command="pytest tests/ -n auto")
+        assert wide.to_dict()["host_slot"] is True
 
 
 class TestGateRun:
@@ -2232,11 +2231,15 @@ class TestGateRun:
         return cast("int", raised.value.code)
 
     def test_unknown_gate_exits_2(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         marker = self._repo(tmp_path, monkeypatch)
         assert self._main(monkeypatch, "gate-run", "nope") == 2
         assert not marker.exists()
+        assert "unknown gate 'nope'" in caplog.text
 
     def test_a_non_slot_gate_never_touches_the_lock(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -20,6 +20,7 @@ GROUPS: list[tuple[str, list[str]]] = [
             "check_ticket_quotes",
             "classify_merge_conflict",
             "gate_key",
+            "gate_slot",
             "landing_citations",
             "post_review",
             "prep_pr_finalize",
