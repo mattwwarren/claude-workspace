@@ -56,6 +56,7 @@ from tests._shared.step25_gates import (
 )
 from tests._shared.workflow_text import _bash_fences, _cmd
 from tests._tool_fakes import write_bin_stub
+from tests.test_shipped_doc_ticket_refs_guard import count_ticket_refs
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -614,17 +615,16 @@ def test_stale_generation_release_after_a_same_shell_reentry_keeps_the_newer_rec
 
 
 def test_absent_owner_record_decision_is_recorded_in_all_three_places() -> None:
-    marker = "Absent owner record (#2676)"
     module_doc = _mod.__doc__ or ""
-    assert marker in module_doc
+    assert "Absent owner record (#2676)" in module_doc
     paragraphs = []
     for name in ("auto-dev-impl.md", "auto-dev.md"):
         text = (_COMMANDS_DIR / name).read_text(encoding="utf-8")
-        start = text.index(marker)
+        start = text.index("**Absent owner record.**")
         paragraph = text[start : text.index("\n\n", start)]
         assert "treated as unowned" in paragraph
         assert "gates 2-4" in paragraph
-        assert "#3210" in paragraph
+        assert count_ticket_refs(paragraph) == 0
         paragraphs.append(paragraph)
     assert paragraphs[0] == paragraphs[1]
     assert "treated as unowned" in module_doc

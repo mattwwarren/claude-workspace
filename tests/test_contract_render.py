@@ -466,7 +466,7 @@ def test_impl_golden_drops_the_cw_run_blocks() -> None:
     for dropped in (
         "### Dispatch Detection",
         "### Worktree Isolation Guard",
-        "**Absent owner record (#2676).**",
+        "**Absent owner record.**",
         "### Implementation Failure Escalation",
     ):
         assert dropped not in text, dropped
