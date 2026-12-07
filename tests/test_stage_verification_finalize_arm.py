@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
-from cw.reconcile.review_recipes.repair_git import ArmOutcome
+from cw.reconcile.review_recipes.repair_git import ArmOutcome, _tail
 from cw.stage_verification.finalize_arm import (
     _VERIFIED_STATES,
     DRAFT_FLIPPED_FRICTION,
@@ -572,3 +572,17 @@ class TestArmGhStderr:
         assert result.gh_stderr == ""
         assert result.block is not None
         assert "changelog-sync" in result.block.details
+
+
+@pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+def test_refusal_posts_withheld_or_redacted_text(secret: str, marker: str) -> None:
+    block = _refusal(secret, "", {})
+    assert CUT_LEAK_MARKER not in block.details
+    assert marker in block.details
+
+
+def test_tail_withholds_assignment_without_a_cut_leak() -> None:
+    for text in ("password = synthetic-pw", "token:\nsynthetic-pw"):
+        out = _tail(text)
+        assert "synthetic-pw" not in out
+        assert len(out) <= 300

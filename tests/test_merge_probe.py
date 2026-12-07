@@ -436,7 +436,10 @@ class TestPublicHelpers:
     def test_docstring_keeps_the_leaf_rule_and_names_the_script(self) -> None:
         doc = " ".join((merge_probe.__doc__ or "").split())
 
-        assert "The module is a leaf: it imports only :mod:`cw._git`." in doc
+        assert (
+            "The module is a leaf: it imports only :mod:`cw._git` and :mod:`cw._text`."
+            in doc
+        )
         assert "``.claude/scripts/check_changelog_frozen.py``" in doc
         assert "public for ``cw.changelog_sync``" in doc
 
@@ -575,3 +578,19 @@ class TestHeadKeyword:
 
         assert _snapshot(repo) == before
         assert git_in(repo, "rev-parse", "HEAD") == head_before
+
+
+class TestFailureDetailRedactsBeforeCut:
+    """A token straddling the 200-character cut leaves no fragment (#4043)."""
+
+    def test_token_straddling_the_cut_leaves_no_fragment(self) -> None:
+        token = "ghp_" + "a" * 36
+        prefix = "git merge-tree exited 129: "
+        line = "x" * (merge_probe._DETAIL_LIMIT - len(prefix) - 20) + token
+        detail = merge_probe.failure_detail(
+            "merge-tree",
+            subprocess.CompletedProcess(["merge-tree"], 129, "", line + "\n"),
+        )
+        assert "ghp_" not in detail
+        assert "aaaa" not in detail
+        assert "<redacted>" in detail

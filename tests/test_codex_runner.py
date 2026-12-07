@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -244,3 +245,12 @@ def test_real_runner_no_stdin_is_backward_compatible(tmp_path: Path) -> None:
     result = runner.run(tmp_path, ["cat"], None)
     assert result.returncode == 0
     assert result.stdout == ""
+
+
+def test_real_runner_redacts_stderr_before_the_4000_cut(tmp_path: Path) -> None:
+    """A token straddling the 4000-character cut leaves no value fragment (#4043)."""
+    token = "ghp_" + "a" * 36
+    script = "import sys; sys.stderr.write(" + repr(token + "x" * 3980) + ")"
+    result = RealCodexRunner().run(tmp_path, [sys.executable, "-c", script], 30)
+    assert "aaaa" not in result.stderr
+    assert "<redacted>" in result.stderr

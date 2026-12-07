@@ -4267,3 +4267,21 @@ def test_verify_reads_a_drop_through_the_real_review_monitor_status(
     check, _summary = _check_monitor(required=True)
 
     assert (check.name, check.passed) == ("monitor_dropped", True)
+
+
+def test_local_secret_patterns_match_cw_text() -> None:
+    """The standalone script's redactor copy is pinned to ``cw._text`` (#4043)."""
+    from cw._text import _SECRET_PATTERNS as CW_PATTERNS
+
+    mod = _load_module()
+    assert [p.pattern for p in mod._SECRET_PATTERNS] == [p.pattern for p in CW_PATTERNS]
+    assert [p.flags for p in mod._SECRET_PATTERNS] == [p.flags for p in CW_PATTERNS]
+
+
+def test_cap_gh_stderr_redacts_before_the_cut() -> None:
+    """A token straddling ``GH_STDERR_LIMIT`` leaves no fragment (#4043)."""
+    mod = _load_module()
+    token = "ghp_" + "a" * 36
+    out = mod._cap_gh_stderr("x" * (mod.GH_STDERR_LIMIT - 20) + token)
+    assert "aaaa" not in out
+    assert "<redacted>" in out

@@ -879,3 +879,28 @@ class TestUnionConflict:
         assert "simulated merge failure" in result.detail
         assert _state(clone) == before
         assert not _merge_head(clone)
+
+
+class TestAnswerRedactsBeforeCut:
+    """``_answer`` redacts the detail before its head cut (#4043)."""
+
+    def test_detail_straddling_the_cut_leaves_no_fragment(self) -> None:
+        token = "ghp_" + "a" * 36
+        detail = "x" * (changelog_sync._DETAIL_LIMIT - 20) + token
+        result = changelog_sync._answer(
+            changelog_sync.SyncState.UNAVAILABLE, None, None, detail=detail
+        )
+        assert "ghp_" not in result.detail
+        assert "aaaa" not in result.detail
+        assert "<redacted>" in result.detail
+
+    def test_token_before_the_cut_is_redacted(self) -> None:
+        token = "ghp_" + "a" * 36
+        result = changelog_sync._answer(
+            changelog_sync.SyncState.UNAVAILABLE,
+            None,
+            None,
+            detail="error: " + token,
+        )
+        assert "ghp_" not in result.detail
+        assert "<redacted>" in result.detail

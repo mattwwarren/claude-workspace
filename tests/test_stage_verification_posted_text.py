@@ -154,3 +154,61 @@ class TestRedactAndCapIsTheOnlyPostedPath:
 
         assert "posted_text" in source
         assert "cw._text" not in source
+
+
+# Next-line withholding (#4043): a secret ending at its operator has its value on
+# the next line, which the per-line check alone cannot see.
+_NEXT_LINE_VALUE = "synthetic-pw"
+_NEXT_LINE_SHAPES = [
+    pytest.param("token:\n" + _NEXT_LINE_VALUE, id="colon-marker"),
+    pytest.param("error token =\n  " + _NEXT_LINE_VALUE, id="spaced-marker"),
+    pytest.param("x_token: Bearer\n" + _NEXT_LINE_VALUE, id="bearer-scheme"),
+    pytest.param("token:\n\n" + _NEXT_LINE_VALUE, id="blank-between"),
+]
+_JSON_ESCAPED_SHAPE = '{\\"token\\":\n' + _NEXT_LINE_VALUE
+
+
+class TestNextLineWithholding:
+    @pytest.mark.parametrize("text", _NEXT_LINE_SHAPES)
+    def test_redacted_tail_withholds_the_value_line(self, text: str) -> None:
+        out = redacted_tail(text)
+        assert _NEXT_LINE_VALUE not in out
+        assert WITHHELD in out
+
+    @pytest.mark.parametrize("text", _NEXT_LINE_SHAPES)
+    def test_withhold_secret_lines_withholds_the_value_line(self, text: str) -> None:
+        out = withhold_secret_lines(text)
+        assert _NEXT_LINE_VALUE not in out
+
+    def test_redacted_tail_withholds_json_escaped_marker_value(self) -> None:
+        # withhold_secret_lines checks raw lines only; the JSON unescape is tail-only.
+        assert _NEXT_LINE_VALUE not in redacted_tail(_JSON_ESCAPED_SHAPE)
+
+    def test_chain_withholds_each_marker_value(self) -> None:
+        text = "token:\npassword =\nsynthetic-pw"
+        out = redacted_tail(text)
+        assert "synthetic-pw" not in out
+
+    def test_no_over_withholding_after_an_inline_value(self) -> None:
+        assert withhold_secret_lines("token = abc\nnext line") == (
+            f"{WITHHELD}\nnext line"
+        )
+
+    def test_error_marker_keeps_the_following_line(self) -> None:
+        assert withhold_secret_lines("Error:\nvalue") == "Error:\nvalue"
+
+    def test_marker_as_last_line_withholds_only_itself(self) -> None:
+        assert withhold_secret_lines("ok\ntoken:") == f"ok\n{WITHHELD}"
+
+    def test_withholding_stops_after_one_non_secret_value_line(self) -> None:
+        out = withhold_secret_lines("token:\nvalue\nnext")
+        assert out == f"{WITHHELD}\n{WITHHELD}\nnext"
+
+    def test_describe_added_line_still_withholds_without_a_next_line(self) -> None:
+        assert describe_added_line("token =") == WITHHELD
+
+
+def test_aws_key_id_line_does_not_withhold_the_next_line() -> None:
+    # An AWS key id has no operator to await a value after, so nothing is owed.
+    key_id = "AKIA" + "A" * 16
+    assert withhold_secret_lines(f"{key_id}\nnext line") == f"{WITHHELD}\nnext line"
