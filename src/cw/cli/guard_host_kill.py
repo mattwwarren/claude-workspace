@@ -104,14 +104,15 @@ class _Wrapper(NamedTuple):
     ``value_options`` are options that take a separate value, never ones whose
     value is optional or attach-only (``xargs --replace``); ``operands`` are
     positional arguments the wrapper consumes (``timeout``'s duration);
-    ``lookup_options`` make the wrapper a lookup that runs nothing
-    (``command -v``); ``lone_dash`` marks a bare ``-`` as an option (``env -``
-    means ``env -i``) rather than the next word.
+    ``lookup_letters`` are short-option letters, alone or in a cluster, that make
+    the wrapper a lookup that runs nothing (``command -v``, ``command -pV``);
+    ``lone_dash`` marks a bare ``-`` as an option (``env -`` means ``env -i``)
+    rather than the next word.
     """
 
     value_options: frozenset[str]
     operands: int = 0
-    lookup_options: frozenset[str] = frozenset()
+    lookup_letters: frozenset[str] = frozenset()
     lone_dash: bool = False
 
 
@@ -194,7 +195,7 @@ _WRAPPERS: Final[dict[str, _Wrapper]] = {
     "time": _Wrapper(frozenset({"-o", "-f", "--output", "--format"})),
     "nohup": _Wrapper(frozenset()),
     "setsid": _Wrapper(frozenset()),
-    "command": _Wrapper(frozenset(), lookup_options=frozenset({"-v", "-V"})),
+    "command": _Wrapper(frozenset(), lookup_letters=frozenset({"v", "V"})),
 }
 
 
@@ -227,7 +228,7 @@ def _after_wrapper(segment: list[str], index: int, wrapper: _Wrapper) -> int:
             break
         if not arg.startswith("-") or (arg == "-" and not wrapper.lone_dash):
             break
-        if arg in wrapper.lookup_options:
+        if not arg.startswith("--") and wrapper.lookup_letters.intersection(arg[1:]):
             return len(segment)
         position += _option_width(arg, wrapper.value_options)
     return min(position + wrapper.operands, len(segment))

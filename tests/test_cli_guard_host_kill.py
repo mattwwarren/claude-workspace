@@ -93,6 +93,7 @@ _REFUSED = [
     "ionice -c 3 pkill x",
     "stdbuf -oL pkill x",
     "command pkill x",
+    "command -p pkill x",
     "exec killall x",
     "time -p pkill x",
     "sudo timeout 5 pkill x",
@@ -211,6 +212,8 @@ _ALLOWED = [
     # Mentions only.
     "which pkill",
     "command -v killall",
+    "command -pv pkill",
+    "command -pV killall",
     "man pkill",
     "echo pkill",
     "grep -rn pkill src/",
