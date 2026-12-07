@@ -14,9 +14,10 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
+from pydantic import BaseModel, ValidationError
 
 from cw.events import read_events
 from cw.models import (
@@ -37,6 +38,9 @@ from cw.reconcile.dirty_checks import normalize_roster
 from tests._reconcile_helpers import _stamp_transcript_age, _write_agent_spawn_stamp
 from tests._shared.roster_entries import agent_entry
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _SHORT = "abcdef12"
 _NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
@@ -101,6 +105,20 @@ def _sweep(
         deferred=DeferredReconcileJobs() if deferred is None else deferred,
         roster_captured_at=roster_captured_at,
     )
+
+
+class _Strict(BaseModel):
+    count: int
+
+
+def _validation_error() -> BaseException:
+    """A real pydantic ``ValidationError``, raised by the model it validates."""
+    try:
+        _Strict.model_validate({"count": "not-an-int"})
+    except ValidationError as exc:
+        return exc
+    message = "pydantic accepted an invalid int"
+    raise AssertionError(message)
 
 
 def _completions() -> list[Any]:
@@ -421,25 +439,59 @@ class TestEventFailure:
 class TestMustFixRegressions:
     """#4034 review MUST_FIX: stop queued on any exception; audit before persist."""
 
-    def test_non_oserror_still_queues_surface_stop(
+    @pytest.mark.parametrize(
+        "make_error",
+        [
+            pytest.param(lambda: OSError("inbox full"), id="OSError"),
+            pytest.param(lambda: TimeoutError("lock held"), id="TimeoutError"),
+            pytest.param(lambda: ValueError("bad payload"), id="ValueError"),
+            pytest.param(_validation_error, id="ValidationError"),
+        ],
+    )
+    def test_named_emit_failure_persists_completed_and_queues_stop(
         self,
+        make_error: Callable[[], BaseException],
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         save_calls: list[CwState],
     ) -> None:
         def _boom(*_a: object, **_k: object) -> None:
-            message = "bad payload"
-            raise ValueError(message)
+            raise make_error()
 
         monkeypatch.setattr(ffs, "record_event", _boom)
         _stamp(tmp_path)
         session = _fix_session(tmp_path)
         deferred = DeferredReconcileJobs()
 
-        with pytest.raises(ValueError, match="bad payload"):
+        assert _sweep(CwState(sessions=[session]), deferred=deferred) == ["fix-sess"]
+
+        assert len(save_calls) == 1
+        persisted = save_calls[0].sessions[0]
+        assert persisted.status is SessionStatus.COMPLETED
+        assert persisted.completed_reason is CompletionReason.NORMAL
+        assert is_surface_stop_queued(deferred, _SHORT)
+
+    def test_unnamed_emit_failure_propagates_before_any_mutation(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        save_calls: list[CwState],
+    ) -> None:
+        def _boom(*_a: object, **_k: object) -> None:
+            message = "unexpected"
+            raise RuntimeError(message)
+
+        monkeypatch.setattr(ffs, "record_event", _boom)
+        _stamp(tmp_path)
+        session = _fix_session(tmp_path)
+        deferred = DeferredReconcileJobs()
+
+        with pytest.raises(RuntimeError, match="unexpected"):
             _sweep(CwState(sessions=[session]), deferred=deferred)
 
-        assert is_surface_stop_queued(deferred, _SHORT)
+        assert session.status is SessionStatus.ACTIVE
+        assert save_calls == []
+        assert not is_surface_stop_queued(deferred, _SHORT)
 
     def test_event_recorded_before_state_saved(
         self,
