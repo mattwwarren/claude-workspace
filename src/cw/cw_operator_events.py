@@ -290,44 +290,6 @@ def _build_operator_digest_notification(
     }
 
 
-def _is_client_less(event: OrchestratorEvent) -> bool:
-    """True iff *event*'s payload names no client (blank, null or missing)."""
-    client = event.payload.get("client")
-    return not (isinstance(client, str) and client.strip())
-
-
-def _names(payload: dict[str, Any], key: str) -> bool:
-    """True iff *payload*[*key*] is a non-empty string.
-
-    Same blank test as the watch's ``_text``, so "names a ticket or lane"
-    agrees with the slot ``Latch`` keys the page under.
-    """
-    value = payload.get(key)
-    return isinstance(value, str) and bool(value)
-
-
-def _never_clears(event: OrchestratorEvent) -> bool:
-    """True iff no clear event can ever resolve *event*'s latch key (#3976).
-
-    Two shapes: a page that names no client, and a page that names neither a
-    ticket nor a lane (the watch keys it under the ``*`` slot). ``Latch.clear``
-    drops keys only by ticket, by lane, and the one client-wide
-    ``session.needs_attention`` ``dispatch_loop_stale`` key (cleared by a
-    ``dispatch.tick``), so that page alone keeps latching.
-    """
-    from cw.attention_watch import DISPATCH_LOOP_STALE_STATUS
-
-    if _is_client_less(event):
-        return True
-    payload = event.payload
-    if _names(payload, "ticket_id") or _names(payload, "lane"):
-        return False
-    return not (
-        event.type == OrchestratorEventType.SESSION_NEEDS_ATTENTION
-        and payload.get("paused_status") == DISPATCH_LOOP_STALE_STATUS
-    )
-
-
 def _passes_latch(
     event: OrchestratorEvent, forward: OperatorChannelForward, latch: Latch
 ) -> bool:
@@ -337,7 +299,8 @@ def _passes_latch(
     non-surfaced liveness bucket, resolves keys). ``_admits`` stays the
     forward gate (R2). Only a watched type that is not itself a clear is
     repeat-suppressed by ``latch.admit``, as the watch does -- and only when a
-    clear event could resolve its key (``_never_clears``).
+    clear event could resolve its key
+    (:func:`cw.attention_watch.can_be_cleared`).
 
     Why: R2 says nothing the channel forwarded before #3976 may be lost. A
     page no clear event can resolve (the client-less gh-availability outage
@@ -346,13 +309,15 @@ def _passes_latch(
     session's liveness page) would be latched once and then hide every later
     episode, so the latch never applies to it.
     """
+    from cw.attention_watch import can_be_cleared
+
     cleared = latch.clear(event)
     if not _admits(event, forward):
         return False
     return (
         event.type not in WATCHED_TYPES
         or cleared
-        or _never_clears(event)
+        or not can_be_cleared(event)
         or latch.admit(event)
     )
 
