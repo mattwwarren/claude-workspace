@@ -214,7 +214,8 @@ class TestRosterSelection:
     def test_always_on_roles_join_only_through_open_findings(
         self, repo: Path, tmp_path: Path, role: str
     ) -> None:
-        _round_one(repo, tmp_path, stamps={_SUMMARY: ("deferred", "later")})
+        # A fixed finding keeps the loop open, so round two can be recorded.
+        _round_one(repo, tmp_path, reviewer_role=_FLOOR)
         commit_file(repo, "src/cw/bar.py", "y = 2\n")
         absent = _roster(tmp_path, "--has-ticket-context")
         assert role not in _roles(absent)
@@ -311,6 +312,11 @@ class TestRejectedInputs:
     def test_non_hex_prior_head(self, repo: Path, tmp_path: Path) -> None:
         head = head_sha(repo)
         body = {"mode": "delta", "prior_head": "abc", "prior_round": 1, "head": head}
+        self._assert_refused(_run_roster(_write(tmp_path, "b.json", body)))
+
+    def test_prior_round_zero(self, repo: Path, tmp_path: Path) -> None:
+        head = head_sha(repo)
+        body = {"mode": "delta", "prior_head": head, "prior_round": 0, "head": head}
         self._assert_refused(_run_roster(_write(tmp_path, "b.json", body)))
 
     def test_unresolvable_sha(self, repo: Path, tmp_path: Path) -> None:
