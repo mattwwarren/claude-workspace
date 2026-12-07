@@ -37,9 +37,9 @@ closed by resolution rather than by registration — its six role names
 (``Bug Hunter``, ``CLAUDE.md Auditor``, ...) were never agent types at all,
 just prompt-defined roles already running as implicitly-general-purpose
 agents, so stating ``general-purpose`` explicitly changed no behavior.
-Whether any of them should become real agent definitions is #2253. With every
-``.claude/commands/*.md`` spawn site typed, the refusal is actionable and
-ships.
+#2253 settled that they stay prompt-defined roles; no agent definitions were
+minted for them. With every ``.claude/commands/*.md`` spawn site typed, the
+refusal is actionable and ships.
 
 The deferred half of #2211 — refusing a *git mutation* from a non-writer
 subagent, and the durable ``guard.subagent_action`` event that would record

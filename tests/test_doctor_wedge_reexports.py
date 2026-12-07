@@ -378,7 +378,9 @@ class TestLoggerNamePinned:
         queue = DevQueueStore(tasks=[task])
 
         with caplog.at_level(logging.DEBUG, logger=PINNED_LOGGER_NAME):
-            changed = wedge._collapse_blocked_on_user_tasks(queue, {"T-pin-gated"})
+            changed = wedge._collapse_blocked_on_user_tasks(
+                queue, {("test-client", "T-pin-gated")}
+            )
 
         assert changed is False
         assert task.status == QueueItemStatus.BLOCKED_ON_USER
@@ -396,7 +398,9 @@ class TestLoggerNamePinned:
         queue = DevQueueStore(tasks=[task])
 
         with caplog.at_level(logging.DEBUG, logger=PINNED_LOGGER_NAME):
-            changed = wedge._collapse_blocked_on_user_tasks(queue, {"T-pin-pr"})
+            changed = wedge._collapse_blocked_on_user_tasks(
+                queue, {("test-client", "T-pin-pr")}
+            )
 
         assert changed is False
         assert task.status == QueueItemStatus.BLOCKED_ON_USER

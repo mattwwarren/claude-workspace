@@ -13,7 +13,14 @@ def pr_channel() -> None:
 
 
 @pr_channel.command(name="proxy")
-@click.option("--client-id", default=None, help="Unique client ID for cursor tracking.")
+@click.option(
+    "--client-id",
+    default=None,
+    help=(
+        "Client to scope to: forward only PR events for that client's repo. "
+        "CW_PR_EVENTS_CLIENT_ID is equivalent."
+    ),
+)
 @click.option(
     "--all-repos",
     is_flag=True,
@@ -66,7 +73,14 @@ def queue_channel() -> None:
 
 
 @queue_channel.command(name="proxy")
-@click.option("--client-id", default=None, help="Unique client ID for cursor tracking.")
+@click.option(
+    "--client-id",
+    default=None,
+    help=(
+        "Client to scope to: forward only events for that client. "
+        "CW_QUEUE_EVENTS_CLIENT_ID is equivalent."
+    ),
+)
 def queue_channel_proxy(client_id: str | None) -> None:
     """Start the MCP stdio proxy for cw-queue-events (add to .mcp.json)."""
     from cw.cw_queue_events_channel import run_proxy
@@ -95,7 +109,14 @@ def operator_channel() -> None:
 
 
 @operator_channel.command(name="proxy")
-@click.option("--client-id", default=None, help="Unique client ID for cursor tracking.")
+@click.option(
+    "--client-id",
+    default=None,
+    help=(
+        "Client to scope to: forward only events for that client, plus "
+        "pr.registered. CW_OPERATOR_EVENTS_CLIENT_ID is equivalent."
+    ),
+)
 def operator_channel_proxy(client_id: str | None) -> None:
     """Start the MCP stdio proxy for cw-operator (add to .mcp.json)."""
     from cw.cw_operator_events_channel import run_proxy

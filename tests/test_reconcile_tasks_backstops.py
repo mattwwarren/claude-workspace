@@ -1484,3 +1484,29 @@ def test_a_pending_event_does_not_shield_a_session_reconcile_already_disposition
     task = load_dev_queue().tasks[0]
     assert task.status == QueueItemStatus.BLOCKED_ON_USER
     assert task.disposition == "codex_harvest_orphaned"
+
+
+@pytest.mark.parametrize(
+    ("in_pending_set", "recovery_disposition", "expected"),
+    [
+        (False, None, False),
+        (False, "codex_harvest_orphaned", False),
+        (True, None, True),
+        (True, "codex_harvest_orphaned", False),
+    ],
+)
+def test_completion_pending_matches_the_old_inline_predicate(
+    in_pending_set: bool, recovery_disposition: str | None, expected: bool
+) -> None:
+    """``_completion_pending`` is the negation of the pre-#3842 inline exclusion."""
+    from cw.reconcile.tasks.backstops import _completion_pending
+
+    session = _mk_daemon_completed_session("pending-sess")
+    session.recovery_disposition = recovery_disposition
+    pending = frozenset({session.id} if in_pending_set else {"other-sess"})
+
+    assert _completion_pending(session, pending) is expected
+    old_exclusion = (
+        session.id not in pending or session.recovery_disposition is not None
+    )
+    assert _completion_pending(session, pending) is (not old_exclusion)

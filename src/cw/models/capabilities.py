@@ -46,7 +46,8 @@ class ToolNarrowing(StrEnum):
 class UsageSource(StrEnum):
     """Where a harness's usage figures come from.
 
-    ``SIGNAL_STOP`` means a cost figure only, with no token totals.
+    ``SIGNAL_STOP`` means usage is read from the session transcript at the Stop
+    hook: token totals and a start-context figure, no dollar cost.
     """
 
     SIGNAL_STOP = "signal_stop"

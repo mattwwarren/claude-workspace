@@ -471,10 +471,8 @@ def _dispatch_status_command(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
-def main() -> None:
-    """CLI entry point."""
-    parser = _build_argument_parser()
-    args = parser.parse_args()
+def _dispatch(args: argparse.Namespace) -> None:
+    """Run the parsed subcommand."""
     command: str | None = args.command
 
     if command in _MUTATION_COMMANDS:
@@ -489,3 +487,20 @@ def main() -> None:
         handler = _QUERY_COMMANDS.get(command or "")
         if handler is not None:
             print(json.dumps(handler(args), indent=2))
+
+
+def main() -> None:
+    """CLI entry point.
+
+    Any ``OSError`` a subcommand does not already report (a state write
+    failure, a lock timeout, a corrupt state file) becomes one ``Error:`` line
+    on stderr and exit 1, never a traceback. The per-command handlers above
+    run first and keep their own wording.
+    """
+    parser = _build_argument_parser()
+    args = parser.parse_args()
+    try:
+        _dispatch(args)
+    except OSError as exc:
+        print(f"Error: {args.command} failed: {exc}", file=sys.stderr)
+        sys.exit(1)
