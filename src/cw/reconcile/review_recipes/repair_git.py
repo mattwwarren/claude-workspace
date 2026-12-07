@@ -118,6 +118,10 @@ class ArmOutcome(NamedTuple):
     status: str
     stderr_tail: str
     gh_stderr: str = ""
+    # The script's raw stderr, for refusal classification only; never posted. The
+    # posted tail withholds a line that carries a secret assignment, which can be
+    # the same line as a freeze marker, so classification reads this instead (#4043).
+    stderr_raw: str = ""
 
 
 def _tail(text: str) -> str:
@@ -859,4 +863,5 @@ def _run_arm(script: Path, pr_number: int, scratch: Path, new_sha: str) -> ArmOu
         status=status if isinstance(status, str) else "",
         stderr_tail=_tail(armed.stderr),
         gh_stderr=gh_stderr if isinstance(gh_stderr, str) else "",
+        stderr_raw=armed.stderr or "",
     )

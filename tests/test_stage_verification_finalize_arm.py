@@ -618,13 +618,28 @@ class TestArmRefusalRedaction:
     def test_classification_keeps_its_hint_while_gh_stderr_stays_raw(
         self, repo: Path, prefix: str, hint: str
     ) -> None:
-        text = f"{prefix} refused\npassword = synthetic-pw"
+        # The marker shares its line with a secret assignment, so the posted copy
+        # withholds that line: the hint can only come from the raw classification.
+        text = f"{prefix} refused: password = synthetic-pw\nsecond line"
         _stub(arm_exit=1, arm_stdout=json.dumps({"gh_stderr": text}))
         result = _arm(repo)
         assert result.block is not None
         assert hint in result.block.details
         assert "synthetic-pw" not in result.block.details
         assert result.gh_stderr == text
+
+    def test_fallback_stderr_keeps_the_freeze_hint_when_its_line_holds_a_secret(
+        self, repo: Path
+    ) -> None:
+        # Exit 1 with no JSON: the posted tail withholds the whole line, which holds
+        # the freeze marker. The hint must still come from the raw stderr (#4043).
+        line = f"{FREEZE_PREFIX} refused: password = synthetic-pw"
+        _stub(arm_exit=1, arm_stdout="not json", arm_stderr=line)
+        block = _arm(repo).block
+        assert block is not None
+        assert "cw worktree changelog-sync" in block.details
+        assert "synthetic-pw" not in block.details
+        assert WITHHELD in block.details
 
     def test_a_tail_fallback_secret_is_withheld(self) -> None:
         block = _refusal("", "token:\nsynthetic-pw", {})
