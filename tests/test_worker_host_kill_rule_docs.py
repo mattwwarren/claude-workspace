@@ -99,6 +99,19 @@ def test_config_reference_quotes_the_safe_form_and_help_line() -> None:
     assert "BLOCKED (#4062): " in reference
 
 
+def test_config_reference_names_the_unguarded_session_kinds() -> None:
+    reference = _norm(
+        (_REPO_ROOT / "config" / "CONFIG_REFERENCE.md").read_text(encoding="utf-8")
+    )
+
+    assert (
+        "the review fix agent and the address-review worker run with "
+        "`headless=False`, so `guard-host-kill`, `guard-git-stash` and "
+        "`guard-hook-install` do not refuse anything they run. For host-wide "
+        "kills, the rule in their prompt is their only protection."
+    ) in reference
+
+
 def test_no_skill_or_command_bash_fence_kills_by_name() -> None:
     """A worker copying a prose ``bash`` fence verbatim must not be refused by the
     hook that guards it."""

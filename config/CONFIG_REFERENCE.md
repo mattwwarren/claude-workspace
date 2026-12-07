@@ -2052,6 +2052,12 @@ wrapper commands (`sudo`, `env`, `timeout`, `xargs` and the rest), and it
 follows `bash -c`, `sh -c` and `eval` two levels deep. Operator and
 interactive sessions are never refused. There is no toggle and no event.
 
+**Unguarded session kinds:** the review fix agent and the address-review worker
+run with `headless=False`, so `guard-host-kill`, `guard-git-stash` and
+`guard-hook-install` do not refuse anything they run. For host-wide kills, the
+rule in their prompt is their only protection. Extending the guard to those
+sessions is tracked in #4155.
+
 Refusal text (exit 2 on stderr) starts `BLOCKED (#4062): ` and ends with the
 safe form, shown here on one line:
 
