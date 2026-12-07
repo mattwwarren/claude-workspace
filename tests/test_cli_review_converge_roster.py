@@ -314,6 +314,20 @@ class TestRejectedInputs:
         body = {"mode": "delta", "prior_head": "abc", "prior_round": 1, "head": head}
         self._assert_refused(_run_roster(_write(tmp_path, "b.json", body)))
 
+    def test_full_mode_with_delta_fields(self, repo: Path, tmp_path: Path) -> None:
+        head = head_sha(repo)
+        body = {"mode": "full", "prior_head": head, "prior_round": 1, "head": head}
+        self._assert_refused(_run_roster(_write(tmp_path, "b.json", body)))
+
+    def test_symbolic_head(self, repo: Path, tmp_path: Path) -> None:
+        body = {
+            "mode": "delta",
+            "prior_head": head_sha(repo),
+            "prior_round": 1,
+            "head": "HEAD",
+        }
+        self._assert_refused(_run_roster(_write(tmp_path, "b.json", body)))
+
     def test_prior_round_zero(self, repo: Path, tmp_path: Path) -> None:
         head = head_sha(repo)
         body = {"mode": "delta", "prior_head": head, "prior_round": 0, "head": head}
