@@ -7,6 +7,7 @@ retired ``tracker-mcp`` check, is in ``tests/test_doctor_capabilities_reach.py``
 from __future__ import annotations
 
 import ast
+import errno
 import inspect
 import logging
 from pathlib import Path
@@ -408,7 +409,7 @@ def test_non_narrowable_rows_read_no_claude_config(
 def test_profile_evaluation_error_is_reported_and_logged_at_debug(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    boom = RuntimeError("detail")
+    boom = PermissionError(errno.EACCES, "detail")
 
     def _raise(*_args: object, **_kwargs: object) -> None:
         raise boom
@@ -417,7 +418,8 @@ def test_profile_evaluation_error_is_reported_and_logged_at_debug(
     caplog.set_level(logging.DEBUG, logger="cw.doctor.capabilities")
     result = _profiled(CLAUDE_NATIVE_BACKEND, WorkerProfile())
     assert result.detail.endswith(
-        f"; profile not applied: unexpected RuntimeError; {_CHECKED}; {_ABILITY}"
+        "; profile not applied: could not read profile sources (detail)"
+        f"; {_CHECKED}; {_ABILITY}"
     )
     records = [r for r in caplog.records if r.name == "cw.doctor.capabilities"]
     assert [r.levelno for r in records] == [logging.DEBUG]

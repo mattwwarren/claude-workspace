@@ -16,8 +16,9 @@ scope, replaced in place.
 
 No spawn ever fails or parks because of the profile (D-P4). An unresolved name
 is omitted and reported; an unresolved tickets route, a managed MCP config,
-``CLAUDE_CONFIG_DIR``, a write failure or any unexpected error leaves the argv
-exactly as it is without a profile. Each call emits at most one WARNING (the
+``CLAUDE_CONFIG_DIR``, or a read or write failure (``OSError``) leaves the argv
+exactly as it is without a profile. Any other exception is a cw bug and
+propagates. Each call emits at most one WARNING (the
 single report); a successful narrowing logs the server names at DEBUG.
 ``cw doctor`` calls :func:`evaluate_worker_profile` read-only and prints the
 same report body.
@@ -100,7 +101,11 @@ class ProfileEvaluation:
 def worker_profile_scope(client: ClientConfig, lane: str | None) -> ProfileScope:
     """The scope of the effective block: the lane's own, else the client's."""
     for declared in client.lanes:
-        if declared.name == lane and declared.worker_profile is not None:
+        if (
+            lane is not None
+            and declared.name == lane
+            and declared.worker_profile is not None
+        ):
             name = _LANE_FILE.format(lane=quote(lane, safe=""))
             return ProfileScope(f"{client.name}/{lane}", Path(client.name) / name)
     return ProfileScope(client.name, Path(client.name) / _CLIENT_FILE)
@@ -181,17 +186,23 @@ def evaluate_worker_profile(
 ) -> ProfileEvaluation | None:
     """Evaluate *lane*'s profile read-only; ``None`` when there is no profile.
 
-    Writes nothing and logs nothing. Never raises: an unexpected error gives
-    ``servers=None``, the ``unexpected <ExceptionType>`` body and ``error``.
+    Writes nothing and logs nothing. An ``OSError`` while reading the profile's
+    sources gives ``servers=None``, the ``could not read profile sources``
+    body and ``error``; any other exception is a bug and propagates.
     """
     if effective_worker_profile(client, lane) is None:
         return None
     scope = worker_profile_scope(client, lane)
     try:
         return _evaluate(client, lane, scope, cwd)
-    except Exception as exc:  # noqa: BLE001 — a spawn must never fail on the profile; the caller logs exc with exc_info (paired test: test_unexpected_error_is_reported_and_does_not_raise)
-        body = _report_body(f"unexpected {type(exc).__name__}", ())
-        return ProfileEvaluation(scope, None, body, error=exc)
+    except OSError as exc:
+        cause = f"could not read profile sources ({_failure_reason(exc)})"
+        return ProfileEvaluation(scope, None, _report_body(cause, ()), error=exc)
+
+
+def _failure_reason(exc: OSError) -> str:
+    """The OS reason for *exc*, or its type name when the OS gave none."""
+    return exc.strerror or type(exc).__name__
 
 
 def _write_config(path: Path, servers: dict[str, object]) -> None:
@@ -204,24 +215,20 @@ def _write_config(path: Path, servers: dict[str, object]) -> None:
 
 def _narrow(
     evaluation: ProfileEvaluation, servers: dict[str, object]
-) -> tuple[list[str], str | None, Exception | None]:
-    """Write the scope file: ``(args, report, error)``; never raises."""
+) -> tuple[list[str], str | None]:
+    """Write the scope file: ``(args, report)``. An ``OSError`` degrades to no args."""
     path = state_dir() / _PROFILE_DIRNAME / evaluation.scope.relpath
     try:
         _write_config(path, servers)
     except OSError as exc:
-        reason = exc.strerror or type(exc).__name__
-        cause = f"could not write {path} ({reason})"
-        return [], _report_body(cause, evaluation.unresolved), None
-    except Exception as exc:  # noqa: BLE001 — a spawn must never fail on the profile; logged with exc_info on the single report (paired test: test_unexpected_error_is_reported_and_does_not_raise)
-        cause = f"unexpected {type(exc).__name__}"
-        return [], _report_body(cause, evaluation.unresolved), exc
+        cause = f"could not write {path} ({_failure_reason(exc)})"
+        return [], _report_body(cause, evaluation.unresolved)
     args = [
         f"--mcp-config={path}",
         _STRICT_FLAG,
         f"--settings={json.dumps(WORKER_SETTINGS)}",
     ]
-    return args, evaluation.report, None
+    return args, evaluation.report
 
 
 def worker_profile_args(
@@ -245,7 +252,7 @@ def worker_profile_args(
     args: list[str] = []
     report, error = evaluation.report, evaluation.error
     if evaluation.servers is not None:
-        args, report, error = _narrow(evaluation, evaluation.servers)
+        args, report = _narrow(evaluation, evaluation.servers)
     label = evaluation.scope.label
     if report is not None:
         _log.warning("worker profile %s: %s", label, report, exc_info=error)

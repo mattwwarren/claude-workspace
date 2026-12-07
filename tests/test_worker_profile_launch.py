@@ -6,6 +6,7 @@ chokepoints that call it (``spawn_create_impl`` and ``_resume_spawn_args``).
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import stat
@@ -458,38 +459,70 @@ def test_managed_config_or_claude_config_dir_is_not_applied(
     )
 
 
-@pytest.mark.parametrize("stage", ["evaluation", "write"])
-def test_unexpected_error_is_reported_and_does_not_raise(
+def test_os_error_in_evaluation_is_reported_and_does_not_raise(
     workspace: Path,
     cwd: Path,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
-    stage: str,
 ) -> None:
-    boom = RuntimeError("secret detail")
+    boom = PermissionError(errno.EACCES, "permission denied")
 
     def _raise(*_args: object, **_kwargs: object) -> None:
         raise boom
 
-    target = (
-        "select_claude_mcp_servers" if stage == "evaluation" else "atomic_write_text"
-    )
-    monkeypatch.setattr(launch, target, _raise)
+    monkeypatch.setattr(launch, "select_claude_mcp_servers", _raise)
     client = _profiled(workspace)
-    if stage == "evaluation":
-        evaluation = evaluate_worker_profile(client, None, cwd=cwd)
-        assert evaluation is not None
-        assert evaluation.error is boom
-        assert evaluation.servers is None
-        assert [r for r in caplog.records if r.name == _LOGGER] == []
+    evaluation = evaluate_worker_profile(client, None, cwd=cwd)
+    assert evaluation is not None
+    assert evaluation.error is boom
+    assert evaluation.servers is None
+    assert [r for r in caplog.records if r.name == _LOGGER] == []
     assert _args(client, cwd) == []
     records = _warnings(caplog)
     assert len(records) == 1
     assert records[0].getMessage() == (
-        "worker profile client-a: profile not applied: unexpected RuntimeError"
+        "worker profile client-a: profile not applied: "
+        "could not read profile sources (permission denied)"
     )
     assert records[0].exc_info is not None
     assert records[0].exc_info[1] is boom
+
+
+def test_os_error_in_write_is_reported_and_does_not_raise(
+    workspace: Path,
+    cwd: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _raise(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(errno.EACCES, "permission denied")
+
+    monkeypatch.setattr(launch, "atomic_write_text", _raise)
+    client = _profiled(workspace)
+    assert _args(client, cwd) == []
+    scope_file = launch.state_dir() / "worker-profile" / "client-a" / "client.mcp.json"
+    records = _warnings(caplog)
+    assert len(records) == 1
+    assert records[0].getMessage() == (
+        "worker profile client-a: profile not applied: "
+        f"could not write {scope_file} (permission denied)"
+    )
+
+
+def test_unexpected_error_propagates(
+    workspace: Path, cwd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bug = RuntimeError("cw bug")
+
+    def _raise(*_args: object, **_kwargs: object) -> None:
+        raise bug
+
+    monkeypatch.setattr(launch, "select_claude_mcp_servers", _raise)
+    client = _profiled(workspace)
+    with pytest.raises(RuntimeError, match="cw bug"):
+        evaluate_worker_profile(client, None, cwd=cwd)
+    with pytest.raises(RuntimeError, match="cw bug"):
+        _args(client, cwd)
 
 
 def test_successful_narrowing_logs_names_at_debug_only(
