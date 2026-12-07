@@ -86,6 +86,34 @@ def _usage_line(usage: SessionUsage | None) -> str:
     )
 
 
+def _totals_line(label: str, totals: TokenTotals) -> str:
+    return (
+        f"{label}: input={totals.input_tokens} "
+        f"cached={totals.cached_input_tokens} "
+        f"cache_write={totals.cache_write_input_tokens} "
+        f"output={totals.output_tokens} reasoning={totals.reasoning_tokens} "
+        f"turns={totals.turns}"
+    )
+
+
+def _usage_breakdown_lines(usage: SessionUsage | None) -> list[str]:
+    """Start-context and per-model/subagent lines beside the usage line (#4102)."""
+    if usage is None:
+        return ["start_context_tokens: None"]
+    lines = [f"start_context_tokens: {usage.start_context_tokens}"]
+    lines.extend(
+        _totals_line(f"usage_model {name}", totals)
+        for name, totals in usage.by_model.items()
+    )
+    lines.extend(
+        _totals_line(f"usage_subagent {name}", totals)
+        for name, totals in usage.subagents.items()
+    )
+    if usage.subagent_transcripts:
+        lines.append(f"usage_subagent_transcripts: {usage.subagent_transcripts}")
+    return lines
+
+
 def _print_session_human(session: Session) -> None:
     click.echo(f"id: {session.id}")
     click.echo(f"name: {session.name}")
@@ -106,6 +134,8 @@ def _print_session_human(session: Session) -> None:
     click.echo(f"last_result: {session.last_result}")
     click.echo(f"cost_usd: {session.cost_usd}")
     click.echo(_usage_line(session.usage))
+    for line in _usage_breakdown_lines(session.usage):
+        click.echo(line)
     stage = session.stage.value if session.stage else None
     click.echo(f"stage: {stage}")
     last_result_source = (
