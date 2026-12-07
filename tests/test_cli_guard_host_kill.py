@@ -74,6 +74,8 @@ _REFUSED = [
     "sudo -uroot pkill x",
     "doas pkill x",
     "env -i FOO=1 pkill x",
+    "env - pkill -f pytest",
+    "env - FOO=1 pkill x",
     "timeout 60 pkill x",
     "timeout -k 5 60 pkill x",
     "timeout -s KILL 10s killall x",

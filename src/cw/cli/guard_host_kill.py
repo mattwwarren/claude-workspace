@@ -98,12 +98,14 @@ class _Wrapper(NamedTuple):
     ``value_options`` are options that take a separate value; ``operands`` are
     positional arguments the wrapper consumes (``timeout``'s duration);
     ``lookup_options`` make the wrapper a lookup that runs nothing
-    (``command -v``).
+    (``command -v``); ``lone_dash`` marks a bare ``-`` as an option (``env -``
+    means ``env -i``) rather than the next word.
     """
 
     value_options: frozenset[str]
     operands: int = 0
     lookup_options: frozenset[str] = frozenset()
+    lone_dash: bool = False
 
 
 _WRAPPERS: Final[dict[str, _Wrapper]] = {
@@ -126,7 +128,7 @@ _WRAPPERS: Final[dict[str, _Wrapper]] = {
         )
     ),
     "doas": _Wrapper(frozenset({"-u", "-C", "-a"})),
-    "env": _Wrapper(frozenset({"-u", "-C", "--unset", "--chdir"})),
+    "env": _Wrapper(frozenset({"-u", "-C", "--unset", "--chdir"}), lone_dash=True),
     "timeout": _Wrapper(
         frozenset({"-s", "-k", "--signal", "--kill-after"}), operands=1
     ),
@@ -186,7 +188,7 @@ def _after_wrapper(segment: list[str], index: int, wrapper: _Wrapper) -> int:
         if arg == _END_OF_OPTIONS:
             position += 1
             break
-        if not arg.startswith("-") or arg == "-":
+        if not arg.startswith("-") or (arg == "-" and not wrapper.lone_dash):
             break
         if arg in wrapper.lookup_options:
             return len(segment)
