@@ -386,9 +386,7 @@ Like `cw-queue-events`, the `cw-operator` proxy accepts an optional
 against each admitted event's `client` payload field). The
 `CW_OPERATOR_EVENTS_CLIENT_ID` env var is an equivalent alternative
 (`--client-id` wins when both are set). Omitting both relays every admitted
-event across all clients. The proxy also sends the value (or the hostname) as
-its `client_id` on its first connect; the operator server does not use it for
-delivery.
+event across all clients.
 
 **Known gap:** `pr.registered`'s payload has no `client` key (a pre-existing
 producer gap; fixing the producer is out of scope for this channel — see
@@ -428,6 +426,11 @@ replayed and may not have been sent: after `upstream_reconnected`, read
 `cw dev-queue tasks`. The proxy exits when the client closes its stdin.
 Sessions started before this change need one restart to get the reconnecting
 proxy (#3975).
+
+The channel is live only (#3972): a session that connects after a broadcast is
+never sent it, and it is not pushed later. A bridge or poller that catches up
+after a restart can broadcast events from the gap as ordinary live pushes to the
+sessions connected at that moment, so a pushed item may be old.
 
 ## Protocol era (#3968)
 

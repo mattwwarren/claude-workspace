@@ -5,6 +5,7 @@ Dev-queue revert backstops and timed-out-merged completion.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,7 +19,7 @@ from cw.config import (
     sessions_lock,
 )
 from cw.dev_queue import load_dev_queue, save_dev_queue
-from cw.events import advance_cursor, read_events, record_event
+from cw.events import advance_cursor, load_cursor, read_events, record_event
 from cw.models import (
     ClientConfig,
     CompletionReason,
@@ -43,6 +44,7 @@ from cw.reconcile import (
     revert_timed_out_tasks,
 )
 from cw.reconcile.tasks import backstop_targets
+from cw.reconcile.tasks.backstops import _DISPATCH_CONSUMER
 from cw.worktree import OnBranch
 from tests._dirty_check_helpers import (
     revert_completed_silent_prefetched,
@@ -56,6 +58,7 @@ from tests._reconcile_helpers import (
     _mk_timed_out_daemon_session,
     stub_worktree_probe,
 )
+from tests._shared.dispatch_fixtures import assert_cursor_miss_count
 
 # ---------------------------------------------------------------------------
 # revert_completed_silent_tasks tests
@@ -1384,6 +1387,39 @@ def test_a_consumed_completion_event_no_longer_shields_the_row(
     assert reverted == ["consumed-sess"]
 
 
+def test_the_backstop_read_repoints_a_lost_dispatch_cursor_once(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#4039: a lost dispatch cursor with no pending completion is re-pointed once.
+
+    ``backstop_targets`` is the read-only capture path: it moves no queue row.
+    """
+    _seed_completed_review_row(tmp_path, monkeypatch, "lost-cursor")
+    record_event(OrchestratorEventType.TICKET_ENQUEUED, {"ticket_id": "T-1"})
+    last = record_event(OrchestratorEventType.TICKET_ENQUEUED, {"ticket_id": "T-2"})
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor(_DISPATCH_CONSUMER, dead)
+    state = load_state()
+    tasks = load_dev_queue().tasks
+    now = _PAST_GRACE + timedelta(seconds=600)
+
+    with caplog.at_level(logging.WARNING, logger="cw.events"):
+        first, _ = backstop_targets(state, tasks, SessionStatus.COMPLETED, now=now)
+        second, _ = backstop_targets(state, tasks, SessionStatus.COMPLETED, now=now)
+
+    assert [s.id for s in first] == ["lost-cursor"] == [s.id for s in second]
+    cursor = load_cursor(_DISPATCH_CONSUMER)
+    assert cursor != dead
+    assert cursor == last.id
+    assert_cursor_miss_count(caplog, 1)
+    row = load_dev_queue().tasks[0]
+    assert row.status == QueueItemStatus.RUNNING
+    assert row.session_id == "lost-cursor"
+
+
 def test_the_mirrored_dispatch_consumer_name_matches_the_dispatch_constant() -> None:
     from cw.dispatch import _DISPATCH_CONSUMER
     from cw.reconcile.tasks import backstops
@@ -1448,3 +1484,29 @@ def test_a_pending_event_does_not_shield_a_session_reconcile_already_disposition
     task = load_dev_queue().tasks[0]
     assert task.status == QueueItemStatus.BLOCKED_ON_USER
     assert task.disposition == "codex_harvest_orphaned"
+
+
+@pytest.mark.parametrize(
+    ("in_pending_set", "recovery_disposition", "expected"),
+    [
+        (False, None, False),
+        (False, "codex_harvest_orphaned", False),
+        (True, None, True),
+        (True, "codex_harvest_orphaned", False),
+    ],
+)
+def test_completion_pending_matches_the_old_inline_predicate(
+    in_pending_set: bool, recovery_disposition: str | None, expected: bool
+) -> None:
+    """``_completion_pending`` is the negation of the pre-#3842 inline exclusion."""
+    from cw.reconcile.tasks.backstops import _completion_pending
+
+    session = _mk_daemon_completed_session("pending-sess")
+    session.recovery_disposition = recovery_disposition
+    pending = frozenset({session.id} if in_pending_set else {"other-sess"})
+
+    assert _completion_pending(session, pending) is expected
+    old_exclusion = (
+        session.id not in pending or session.recovery_disposition is not None
+    )
+    assert _completion_pending(session, pending) is (not old_exclusion)

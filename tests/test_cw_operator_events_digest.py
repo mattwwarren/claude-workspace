@@ -84,13 +84,11 @@ def _reset_operator_subscribers() -> Generator[None]:
 
 @pytest.fixture(autouse=True)
 def _reset_operator_channel_state() -> Generator[None]:
-    """Reset durable-replay in-memory state between tests (see above)."""
+    """Reset the in-memory offset counter between tests (see above)."""
     with _operator_mod._file_lock:
-        _operator_mod._cursors.clear()
         _operator_mod._event_offset[0] = 0
     yield
     with _operator_mod._file_lock:
-        _operator_mod._cursors.clear()
         _operator_mod._event_offset[0] = 0
 
 

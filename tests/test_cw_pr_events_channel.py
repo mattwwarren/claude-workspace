@@ -5,7 +5,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-import socket
 import urllib.parse
 from pathlib import Path
 from typing import Any, cast
@@ -595,33 +594,30 @@ class TestRunProxyEnvVars:
         assert parsed.netloc == "example.com:9999"
         assert parsed.path == "/sse/"
 
-    def test_custom_client_id_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("CW_PR_EVENTS_BASE_URL", raising=False)
-        monkeypatch.setenv("CW_PR_EVENTS_CLIENT_ID", "my-custom-id")
-        url = self._invoke_proxy_capture_url(monkeypatch)
-        parsed = urllib.parse.urlparse(url)
-        params = urllib.parse.parse_qs(parsed.query)
-        assert params.get("client_id") == ["my-custom-id"]
-
-    def test_client_id_param_overrides_env(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("arg_client_id", "env_client_id"),
+        [
+            pytest.param("explicit-id", "env-id", id="argument-beats-env"),
+            pytest.param(None, "my-custom-id", id="env-var"),
+            pytest.param("acme", None, id="argument"),
+            pytest.param(None, None, id="nothing"),
+        ],
+    )
+    def test_sse_url_is_base_plus_path_whatever_the_client_id(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        arg_client_id: str | None,
+        env_client_id: str | None,
     ) -> None:
+        """No client id or hostname reaches the SSE URL, so no query (#3972)."""
         monkeypatch.delenv("CW_PR_EVENTS_BASE_URL", raising=False)
-        monkeypatch.setenv("CW_PR_EVENTS_CLIENT_ID", "env-id")
-        url = self._invoke_proxy_capture_url(monkeypatch, client_id="explicit-id")
-        parsed = urllib.parse.urlparse(url)
-        params = urllib.parse.parse_qs(parsed.query)
-        assert params.get("client_id") == ["explicit-id"]
-
-    def test_default_client_id_is_hostname(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("CW_PR_EVENTS_BASE_URL", raising=False)
-        monkeypatch.delenv("CW_PR_EVENTS_CLIENT_ID", raising=False)
-        url = self._invoke_proxy_capture_url(monkeypatch)
-        parsed = urllib.parse.urlparse(url)
-        params = urllib.parse.parse_qs(parsed.query)
-        assert params.get("client_id") == [socket.gethostname()]
+        if env_client_id is None:
+            monkeypatch.delenv("CW_PR_EVENTS_CLIENT_ID", raising=False)
+        else:
+            monkeypatch.setenv("CW_PR_EVENTS_CLIENT_ID", env_client_id)
+        url = self._invoke_proxy_capture_url(monkeypatch, client_id=arg_client_id)
+        assert url == _DEFAULT_BASE_URL + "/sse/"
+        assert urllib.parse.urlparse(url).query == ""
 
     def test_sse_url_uses_trailing_slash(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """SSE URL must use /sse/ to connect directly, not /sse which redirects."""

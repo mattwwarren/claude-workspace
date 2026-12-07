@@ -102,6 +102,16 @@ _REFUSED = [
     "eval git stash pop",
     "eval 'git stash'",
     "bash -c \"bash -c 'git stash pop'\"",
+    # #4050: a trailing or mid-word ``#`` must not swallow the next line.
+    "git stash # note\necho x",
+    "git stash push a#b\necho -m tag",
+    "git stash push $#\necho -m tag",
+    "git stash push ${#x}\necho -m tag",
+    "git stash \\\npop",
+    'bash -c "git stash # c\necho x"',
+    "bash -c 'git stash # c\necho x'",
+    "eval 'git stash # c\necho x'",
+    "git stash -u # note\ngit stash apply abc",
 ]
 
 _ALLOWED = [
@@ -148,6 +158,11 @@ _ALLOWED = [
     "bash -c",
     "bash -e",
     'bash -c "bash -c \\"bash -c \'git stash pop\'\\""',
+    # #4050: a comment ends at its newline; safe forms stay allowed.
+    "git stash list # note",
+    "git stash list # note\necho x",
+    "git stash apply abc # note\necho x",
+    "echo hi # git stash\necho ok",
 ]
 
 

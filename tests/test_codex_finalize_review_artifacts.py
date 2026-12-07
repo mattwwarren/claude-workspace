@@ -20,7 +20,7 @@ from cw.stage_verification.finalize_result import with_review_monitor_exclusion
 from cw.stage_verification.finalize_review_artifacts import adjudication_section
 from tests._review_debt_helpers import write_deferred_findings
 from tests._shared.outbox_builders import entries_for
-from tests._tool_fakes import GhReply, finalize_document
+from tests._tool_fakes import GhReply, finalize_document, stub_prep_pr_finalize
 from tests.test_codex_finalize_conflicts import _branch_commit
 from tests.test_codex_finalize_run import (
     BODY,
@@ -54,6 +54,7 @@ _FINDING = "add alt text to `<img>`"
 _BODY_FIELDS = "body,headRefOid"
 _HOLD_ACTIONS = ["wait_for_ci", "attach_ui_evidence_and_enable_automerge"]
 _ARMED_HOLD_ACTIONS = ["wait_for_ci", "attach_ui_evidence"]
+_DISALLOWED_HOLD_ACTIONS = ["wait_for_ci", "attach_ui_evidence"]
 _CLIS = ("review debt file", "review signoff render", "review debt link-pr")
 
 
@@ -325,7 +326,7 @@ def test_a_ui_hold_on_a_create_run_ships_unarmed(
     assert result.pr.auto_merge is False
     assert result.next_actions == _HOLD_ACTIONS
     assert "ui_evidence_missing" in result.friction_highlights
-    assert h.arm.calls() == []
+    assert _arm_names(h) == ["check-automerge-allowed"]
     assert payload["status"] == "shipped"
     (produced,) = entries_for("test", ticket=TICKET, producer="codex-pr-link")
     assert PR_URL in "".join(produced.parts)
@@ -360,7 +361,7 @@ def test_finding_text_is_not_evidence_on_a_create_run(
     result = h.run()
     assert result.status == "shipped"
     assert result.next_actions == _HOLD_ACTIONS
-    assert h.arm.calls() == []
+    assert _arm_names(h) == ["check-automerge-allowed"]
     assert "ui_evidence_missing" in result.friction_highlights
 
 
@@ -375,7 +376,7 @@ def test_finding_text_is_not_evidence_on_a_reused_unarmed_pr(
     _view_body(h, body)
     result = h.run()
     assert result.next_actions == _HOLD_ACTIONS
-    assert _arm_names(h) == ["ci-hold"]
+    assert _arm_names(h) == ["ci-hold", "check-automerge-allowed"]
 
 
 def test_real_media_in_the_description_clears_the_gate(
@@ -410,7 +411,7 @@ def test_a_failed_body_read_with_a_ui_diff_holds_the_arm(
         "friction: review_signoff: skipped_pr_head_unreadable"
         in result.friction_highlights
     )
-    assert h.arm.calls() == []
+    assert _arm_names(h) == ["check-automerge-allowed"]
     assert _edits(h) == []
 
 
@@ -483,7 +484,60 @@ def test_an_unresolved_fork_point_holds_the_arm(
     assert result.pr.auto_merge is False
     assert "ui_evidence_unreadable" in result.friction_highlights
     assert result.next_actions == _HOLD_ACTIONS
-    assert h.arm.calls() == []
+    assert _arm_names(h) == ["check-automerge-allowed"]
+
+
+def test_a_ui_hold_on_a_repo_that_disables_auto_merge_advises_no_arm(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn(finalize_document(pr_body=BODY))
+    h.arm = stub_prep_pr_finalize(Path.home(), check_exit=1)
+    _ui_unarmed(h)
+    result, payload = _run_handing(h)
+    assert result.status == "shipped"
+    assert result.pr is not None
+    assert result.pr.auto_merge is False
+    assert result.next_actions == _DISALLOWED_HOLD_ACTIONS
+    assert "attach_ui_evidence_and_enable_automerge" not in result.next_actions
+    assert "ui_evidence_missing" in result.friction_highlights
+    assert "ui_evidence_missing_on_armed_pr" not in result.friction_highlights
+    assert _arm_names(h) == ["check-automerge-allowed"]
+    assert not any(a[1:3] == ["pr", "merge"] for a in h.gh.argvs())
+    assert payload["status"] == "shipped"
+
+
+def test_a_ui_hold_on_a_reused_pr_of_a_repo_that_disables_auto_merge_advises_no_arm(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    _reuse(h)
+    h.arm = stub_prep_pr_finalize(Path.home(), check_exit=1)
+    _ui_unarmed(h)
+    result = h.run()
+    assert result.status == "shipped"
+    assert result.pr is not None
+    assert result.pr.auto_merge is False
+    assert result.next_actions == _DISALLOWED_HOLD_ACTIONS
+    assert "attach_ui_evidence_and_enable_automerge" not in result.next_actions
+    assert "ui_evidence_missing" in result.friction_highlights
+    assert "ui_evidence_missing_on_armed_pr" not in result.friction_highlights
+    assert _arm_names(h) == ["ci-hold", "check-automerge-allowed"]
+    assert not any(a[1:3] == ["pr", "merge"] for a in h.gh.argvs())
+
+
+def test_a_check_invocation_error_in_a_ui_hold_blocks_automerge_not_armed(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn(finalize_document(pr_body=BODY))
+    h.arm = stub_prep_pr_finalize(Path.home(), check_exit=2)
+    _ui_unarmed(h)
+    result = h.run()
+    _assert_block(result, "automerge_not_armed", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    assert _arm_names(h) == ["check-automerge-allowed"]
 
 
 def test_the_stage_events_stay_one_errored_event_on_a_debt_block(

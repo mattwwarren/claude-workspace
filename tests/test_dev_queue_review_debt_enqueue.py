@@ -6,6 +6,7 @@ Hermetic: the autouse launch guard fails any gh or git call, and the autouse
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
@@ -17,10 +18,11 @@ from cw import _lock_guard
 from cw.dev_queue.crud import StrictAddResult, add_ticket_if_absent
 from cw.dev_queue.review_debt_enqueue import (
     DEBT_AUTOENQUEUE_PRIORITY,
+    REVIEW_DEBT_ENQUEUE_CONSUMER,
     enqueue_review_debt_for_merged_prs,
 )
 from cw.dev_queue.storage import load_dev_queue, save_dev_queue
-from cw.events import read_events, record_event
+from cw.events import advance_cursor, load_cursor, read_events, record_event
 from cw.exceptions import (
     DEV_QUEUE_LOCK_NAME,
     LaneNotFoundError,
@@ -37,6 +39,7 @@ from cw.models import (
 )
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._review_debt_helpers import _debt_record
+from tests._shared.dispatch_fixtures import assert_cursor_miss_count
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -674,4 +677,23 @@ def test_original_retryable_error_wins_over_a_failed_partial_emit(
     ):
         enqueue_review_debt_for_merged_prs()
     # The cursor stayed put, so the event is still pending for the next run.
+    assert _debt_rows() == []
+
+
+def test_lost_cursor_replays_once_then_stays_quiet(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#4039: a lost review-debt cursor warns once, then is re-pointed to the head."""
+    _write_config()
+    _seed(_parent_row(debt=[_debt_record(ticket_id="101")]))
+    _prime()
+    dead = "deadbeef-0000-1111-2222-333333333333"
+    advance_cursor(REVIEW_DEBT_ENQUEUE_CONSUMER, dead)
+
+    with caplog.at_level(logging.WARNING, logger="cw.events"):
+        assert enqueue_review_debt_for_merged_prs() == []
+        assert enqueue_review_debt_for_merged_prs() == []
+
+    assert load_cursor(REVIEW_DEBT_ENQUEUE_CONSUMER) != dead
+    assert_cursor_miss_count(caplog, 1)
     assert _debt_rows() == []

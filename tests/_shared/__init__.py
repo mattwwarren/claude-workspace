@@ -51,5 +51,6 @@ Concern -> module:
   ``operator_channel_fixtures`` (plugin)
 - channel-proxy builders, stdio client harness, scripted and local SSE servers
   (``_make_test_config``, ``run_with_client``, ``capture_sse_url``,
-  ``LocalSseServer``): ``channel_proxy`` (plain helpers, not fixtures)
+  ``LocalSseServer``), live-only SSE route driver (``find_mount_app``,
+  ``drive_sse_route``): ``channel_proxy`` (plain helpers, not fixtures)
 """
