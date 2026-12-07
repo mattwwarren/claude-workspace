@@ -4403,6 +4403,48 @@ class TestGhStderrRedactedAtEveryCallSite:
         self._assert_redacted(refusal.gh_stderr)
 
 
+class TestRefusalPrefixSurvivesWithholding:
+    """A secret-shaped cause never takes the routing prefix with it (#4043)."""
+
+    _CAUSE = "error validating token: synthetic-pw"
+
+    @pytest.mark.parametrize(
+        "prefix",
+        [_mod.BASE_UNREADABLE_PREFIX, _mod.BASE_MISMATCH_PREFIX],
+    )
+    def test_base_refusal_result(self, prefix: str) -> None:
+        args = argparse.Namespace(pr_number=7, attempts=1)
+
+        refusal = _mod._base_refusal_result(
+            args, prefix, f"{prefix}: PR #7 ({self._CAUSE}); not arming"
+        )
+
+        assert refusal.gh_stderr.startswith(f"{prefix}: ")
+        assert "synthetic-pw" not in refusal.gh_stderr
+        assert _mod.WITHHELD_LINE in refusal.gh_stderr
+
+    @pytest.mark.parametrize(
+        "prefix", [_mod.ui_evidence.UNREADABLE, _mod.ui_evidence.MISSING]
+    )
+    def test_ui_evidence_refusal(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prefix: str
+    ) -> None:
+        monkeypatch.setattr(_mod, "_git_toplevel", lambda _p: tmp_path)
+        monkeypatch.setattr(
+            _mod.ui_evidence,
+            "hold_reason",
+            lambda *_a, **_k: f"{prefix}: PR #7: {self._CAUSE}; not arming",
+        )
+        args = argparse.Namespace(pr_number=7, attempts=1, require_ui_evidence=tmp_path)
+
+        refusal = _mod._ui_evidence_refusal(args, tmp_path)
+
+        assert refusal is not None
+        assert refusal.gh_stderr.startswith(f"{prefix}: ")
+        assert "synthetic-pw" not in refusal.gh_stderr
+        assert _mod.WITHHELD_LINE in refusal.gh_stderr
+
+
 # --- next-line withholding and redact-before-cut (#4043 review) -------------
 
 _LEAK_TOKEN = "ghp_" + "a" * 36

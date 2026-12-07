@@ -249,6 +249,16 @@ def _cap_gh_stderr(text: str) -> str:
     return _redact_secrets(_withhold_secret_lines(text))[:GH_STDERR_LIMIT]
 
 
+def _cap_refusal(prefix: str, text: str) -> str:
+    """:func:`_cap_gh_stderr` for a refusal line that starts ``<prefix>: ``.
+
+    Callers route on the prefix, and the scanner withholds whole lines, so only
+    the text after the prefix, which carries the external cause, goes through it.
+    """
+    head = f"{prefix}: "
+    return (head + _cap_gh_stderr(text.removeprefix(head)))[:GH_STDERR_LIMIT]
+
+
 EXIT_ARM_DISALLOWED = 3
 ARM_STATUS_ARMED = "armed"
 ARM_STATUS_MERGED = "merged"
@@ -1730,7 +1740,7 @@ def _ui_evidence_refusal(args: argparse.Namespace, repo_path: Path) -> ArmResult
         max_attempts=args.attempts,
         status=ARM_STATUS_FAILED,
         attempts=0,
-        gh_stderr=_cap_gh_stderr(reason),
+        gh_stderr=_cap_refusal(prefix, reason),
         detail=f"{prefix}: arm refused before any gh pr merge call",
     )
 
@@ -1742,7 +1752,7 @@ def _base_refusal_result(args: argparse.Namespace, prefix: str, text: str) -> Ar
         max_attempts=args.attempts,
         status=ARM_STATUS_FAILED,
         attempts=0,
-        gh_stderr=_cap_gh_stderr(text),
+        gh_stderr=_cap_refusal(prefix, text),
         detail=f"{prefix}: arm refused before any gh pr merge call",
     )
 
