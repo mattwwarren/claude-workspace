@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`cw review converge basis` derives the built-in roster's review basis (#4112, RFC 0022 R1).** The read-only command prints `full` with a `full_reason` (a closed `BasisFullReason` set) or `delta` against the prior round's `prior_head`/`prior_round`, with `diff_base`, `next_action` and `head`. An optional `basis` field on the `record-round` payload echoes that output; cw re-derives it before anything is written and refuses a mismatch with `basis no longer matches the convergence ledger; rerun review`. `RoundRecord` gains `basis` and `unread` (both dropped from dumps while unset), and the new `derive_round_basis`, `verify_round_basis`, `round_read_mode` and `round_prior_head` accessors give one place to ask whether a round was a delta. Engine behavior, `RoundKind`, `schema_version` and the engine's `review_input` are unchanged.
 - **An opt-in worker profile block on clients and lanes, with a resolver (#4104).** `clients.yaml` accepts `worker_profile` on a client and on a lane, with two keys, `extra_mcp_servers` and `extra_plugins`; `{}` opts in with no extras, and an absent key keeps today's behavior. A lane's block replaces the client's wholesale. Config load checks structure only (unknown key, blank or duplicate entry). The pure resolver `cw.worker_profile.resolve_worker_profile` derives the servers, plugins and skill sources from `bindings` plus the extras. Nothing consumes it yet, and an older cw rejects the key.
 
 ### Changed
