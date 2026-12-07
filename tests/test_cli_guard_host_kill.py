@@ -11,7 +11,7 @@ Pinned gaps (``kill $(pgrep ...)``, ``fuser -k``, backticks, ``ssh host pkill``)
 are allowed on purpose and documented in the module; they are listed in
 ``_PINNED_GAPS`` so a future detector flips them deliberately.
 
-None of these tests launch a process; they classify command strings.
+These tests classify command strings; only the advised-form test runs one.
 """
 
 from __future__ import annotations
@@ -317,6 +317,7 @@ def test_the_advised_form_is_allowed(tmp_path: Path, command: str) -> None:
     assert result.stderr == ""
 
 
+@pytest.mark.platform_sensitive
 def test_the_advised_form_runs_before_the_pid_directory_exists(
     make_git_repo: Callable[..., Path],
 ) -> None:
