@@ -59,9 +59,9 @@ _PINS: Final[dict[str, int]] = {
     ".claude/commands/ship-it.md": 6,
     ".claude/skills/adopt-pr/SKILL.md": 4,
     ".claude/skills/cw-fanout/SKILL.md": 17,
-    ".claude/skills/cw-followup/SKILL.md": 28,
+    ".claude/skills/cw-followup/SKILL.md": 26,
     ".claude/skills/cw-followup/references/no-sentinel-patterns.md": 5,
-    ".claude/skills/cw-orchestration/SKILL.md": 25,
+    ".claude/skills/cw-orchestration/SKILL.md": 24,
     ".claude/skills/cw-queue-peek/SKILL.md": 11,
     ".claude/skills/cw-session-watch/SKILL.md": 6,
     ".claude/skills/cw-smoke-test/SKILL.md": 17,
@@ -70,7 +70,7 @@ _PINS: Final[dict[str, int]] = {
     ".claude/skills/harden-ticket/SKILL.md": 20,
     ".claude/skills/harden-ticket/references/multi-task-plan-hardening.md": 4,
     ".claude/skills/harden-ticket/references/sweep-checklist-cases.md": 16,
-    ".claude/skills/orchestrate-sprint/SKILL.md": 9,
+    ".claude/skills/orchestrate-sprint/SKILL.md": 8,
     ".claude/skills/sprint-buildout/SKILL.md": 8,
 }
 

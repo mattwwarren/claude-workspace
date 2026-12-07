@@ -205,7 +205,7 @@ releases that with `cw dev-queue approve <ticket> --scope-drift <paths>`. The
 rule is decided by cw, not by this stage: a null key means cw withheld the
 findings, and the agent reports the withheld reason in friction, never guesses it.
 
-### Regress that ends with no code change (#4052)
+### Regress that ends with no code change
 
 When `queue_metadata.regressed_into_stage` is non-empty, this IMPL run was sent back by a regress. Record whether it changed code. Shell state does not survive between Bash calls or a resumed run, so the arrival HEAD lives in an untracked file, `.cw/arrival-head` (`.cw/` is excluded via `.git/info/exclude`, so it cannot leak into a commit). The worktree and `.cw/` persist across regresses, so the file stores `<session_id> <sha>`, where `session_id` comes from `.claude/cw-context.json`.
 

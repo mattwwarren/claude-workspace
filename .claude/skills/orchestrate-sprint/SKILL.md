@@ -181,11 +181,11 @@ gates listed under *The human decides* stay excluded.
   mirror its stdout to the ticket with your own tool. The row carries the
   authority on every lane and every tracker (IMPL reads it as operator
   directions on the claude and codex lanes; opencode and local IMPL receive no
-  operator directions, #3059, #3260); the mirror carries no authority. Release
+  operator directions); the mirror carries no authority. Release
   the row with a plain
   `cw dev-queue requeue <ID> -c <CLIENT> --stage impl --regress`;
   `--review-feedback-file` takes only the JSON PR-review payload. Constraints
-  are append-only (retraction is tracked in #2968); verify with
+  are append-only, with no retraction yet; verify with
   `cw dev-queue tasks --json -c <CLIENT>`.
 
 **The human decides (product/scope forks and opted-in gates only):**

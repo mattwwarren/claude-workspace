@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from tests._shared.workflow_text import _bash_fences, _cmd, _norm
 
-_HEADING = "### Regress that ends with no code change (#4052)"
+_HEADING = "### Regress that ends with no code change"
 _REVIEW_TAG = "<!-- el: impl.regress-review-findings -->"
 _NEXT_TAG = "<!-- el-begin: impl.dispatch-detection -->"
 _FENCE = r"""
