@@ -180,6 +180,10 @@ def dash_c_scripts(args: list[str]) -> list[str]:
     return list(dict.fromkeys(script for script in found if script is not None))
 
 
+# Why: a shell or `eval` is looked for at any position, not only the command
+# word, so that a shell behind a runner the guard does not know is still
+# inspected. The accepted cost: a printed example such as
+# `printf '%s' bash -c '...'` is treated as a script.
 def nested_scripts(segment: list[str]) -> list[str]:
     """Scripts *segment* hands to ``bash -c`` (or another shell) or ``eval``."""
     scripts: list[str] = []
