@@ -71,6 +71,10 @@ _REFUSED = [
     "pkill --inverse -P 1234 x",
     "pkill --parent=1234 --inv x",
     "pkill --in --parent 1234 x",
+    # So does `-v`, which macOS reads as inverse.
+    "pkill -v -P 1 x",
+    "pkill -fv -P 1 x",
+    "pkill -P 1 -v x",
     # Spelling.
     "/usr/bin/pkill x",
     "\\pkill x",
@@ -204,6 +208,9 @@ _ALLOWED = [
     "pkill -TSTP -P 1234",
     "pkill -TRAP -P 1234",
     "pkill -F s.pid -P 1234",
+    # A `v` that is another option's value, or part of a signal name.
+    "pkill -P 1234 -uvera x",
+    "pkill -SEGV -P 1234",
     "pkill -P $(cat s.pid)",
     "pkill -P 1234 >/dev/null 2>&1",
     # After `--` it is a pattern, and other --i options do not invert.

@@ -2050,7 +2050,8 @@ flags, and `pkill` except its info flags and the parent-scoped forms
 The parent flag must be in option position: in `pkill -F -P1 x` the `-P1` is the
 value of `-F`, so the call is refused.
 A parent-scoped `pkill` that also carries `--inverse` (or an abbreviation such
-as `--inv`) is refused, since that negates the parent scope too.
+as `--inv`), or a lowercase `v` in a short option (`-v`, `-fv`), is refused,
+since that negates the parent scope too.
 It finds the command word past keywords, `NAME=value` assignments and the
 wrapper commands (`sudo`, `env`, `timeout`, `xargs` and the rest), and it
 follows `bash -c`, `sh -c` and `eval` two levels deep. Operator and

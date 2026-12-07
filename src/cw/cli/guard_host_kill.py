@@ -25,7 +25,7 @@ skipping keywords, ``NAME=value`` assignments and wrapper commands (``sudo``,
 options and option values). Its basename is then tested: ``killall`` in every
 form except the info flags, and ``pkill`` except its info flags and the
 parent-scoped ``-P``/``--parent`` forms (in option position, not as another
-option's value) without ``--inverse``. A word that only
+option's value) without ``--inverse`` or ``-v``. A word that only
 *mentions* the name (``which pkill``, ``grep -r pkill src``,
 ``echo "pkill -f x"``) is not the command word, so it is allowed.
 
@@ -97,6 +97,7 @@ _PARENT_SHORT: Final = "-P"
 _INVERSE_LONG: Final = "--inverse"
 # getopt takes any unique prefix; `--i` also starts `--ignore-case`.
 _INVERSE_SHORTEST: Final = "--in"
+_INVERSE_LETTER: Final = "v"
 _KEYWORDS: Final = frozenset(
     {"!", "{", "do", "then", "else", "elif", "if", "while", "until"}
 )
@@ -346,18 +347,33 @@ def _parent_scoped(args: list[str]) -> bool:
     )
 
 
+def _has_inverse_letter(option: str) -> bool:
+    """Whether the short option or cluster *option* sets the ``v`` flag.
+
+    Case-sensitive, and the letters after a value option are its value.
+    """
+    if option.startswith("--") or _SIGNAL_FLAG.match(option):
+        return False
+    for letter in option[1:]:
+        if letter == _INVERSE_LETTER:
+            return True
+        if f"-{letter}" in _PKILL_VALUE_OPTIONS:
+            return False
+    return False
+
+
 def _inverted(args: list[str]) -> bool:
-    """Whether *args* carry ``--inverse``, or an abbreviation, before any ``--``.
+    """Whether *args* carry ``-v``, ``--inverse`` or its abbreviation before ``--``.
 
     It negates the whole match, parent scope included, so ``pkill -P <pid>
-    --inverse`` signals processes outside that parent.
+    --inverse`` signals processes outside that parent. ``-v`` does so on macOS.
     """
     for arg in args:
         if arg == _END_OF_OPTIONS:
-            return False
+            break
         if arg.startswith(_INVERSE_SHORTEST) and _INVERSE_LONG.startswith(arg):
             return True
-    return False
+    return any(_has_inverse_letter(option) for option in _pkill_options(args))
 
 
 def _pkill_refused(args: list[str]) -> bool:
