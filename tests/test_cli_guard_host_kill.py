@@ -101,6 +101,10 @@ _REFUSED = [
     "if pkill x; then :; fi",
     "while pkill x; do :; done",
     "until pkill x; do :; done",
+    "if true; then pkill x; fi",
+    "if true; then :; else pkill x; fi",
+    "if false; then :; elif pkill x; then :; fi",
+    "for i in 1; do pkill x; done",
     "true && pkill x",
     ">log pkill x",
     "2>/dev/null pkill x",
@@ -175,6 +179,7 @@ _PINNED_GAPS = [
     "watch pkill x",
     "parallel pkill ::: x",
     "timeout 60 >log pkill x",
+    "$K -f x",
     'bash -c "bash -c \\"bash -c \'pkill x\'\\""',
 ]
 
