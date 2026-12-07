@@ -1347,3 +1347,35 @@ class TestJwtScanIsLinear:
         )
         assert jwt not in out
         assert "<redacted>" in out
+
+    @pytest.mark.parametrize(
+        "glued",
+        ["\\n", "id-", "session_", "cookie%3D", "\x1b[32m"],
+        ids=["escaped-newline", "dash", "underscore", "url-encoded", "ansi"],
+    )
+    def test_a_jwt_glued_to_preceding_run_characters_is_redacted(
+        self, glued: str
+    ) -> None:
+        parts = [
+            "eyJ" + "hbGciOiJIUzI1",
+            "eyJ" + "zdWIiOiIxMjM0",
+            "sig" + "nature12345",
+        ]
+        out = _mod.redact_secrets(f"seen {glued}{'.'.join(parts)} end")
+        for part in parts:
+            assert part not in out
+        assert "<redacted>" in out
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "eyJ" * 32000 + ".abcdefgh.x",
+            "-eyJ" * 24000 + ".abcdefgh",
+            ("eyJ" * 20 + ".") * 1600,
+        ],
+        ids=["short-third-segment", "short-second-dot", "many-dotted-runs"],
+    )
+    def test_many_jwt_prefixes_with_dots_are_scanned_in_budget(self, text: str) -> None:
+        run_within_cpu_budget(
+            lambda: _mod.redact_secrets(text), ceiling_s=LONG_RUN_MAX_CPU_SECONDS
+        )
