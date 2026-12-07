@@ -124,7 +124,19 @@ def test_only_the_allow_listed_files_pass_expect_base_to_arm_automerge() -> None
 def test_the_base_refusal_is_a_generic_arm_failure_not_retried() -> None:
     finalize = _cmd("auto-dev-finalize.md")
     assert "`pr_base_mismatch:` or `pr_base_unreadable:`" in finalize
-    assert "never retry by re-arming" in finalize
+    # Both the Step 4c self-heal arm and the Step 4d arm say it.
+    assert finalize.count("never retry by re-arming") == 2
+    assert (
+        "takes this generic branch with the stderr verbatim; "
+        "never retry by re-arming, never repair." in finalize
+    )
+    assert (
+        "An exit 1 whose `gh_stderr` begins with `pr_base_mismatch:` or "
+        "`pr_base_unreadable:` takes this branch with the stderr verbatim; never "
+        "retry by re-arming, never repair: option 1 (Retry) does not apply, and "
+        "the headless sentinel takes the appendix's Base-refusal variant for "
+        "`recovery_hint` and `retry_eligible`." in finalize
+    )
 
 
 def test_the_appendix_detector_guard_reads_the_base() -> None:
@@ -142,7 +154,7 @@ def test_the_appendix_sentinel_overrides_the_recovery_hint_for_a_base_refusal() 
     variant = section[start : section.index("**Variants** —", start)]
     assert "`pr_base_mismatch:` or `pr_base_unreadable:`" in variant
     assert "`blocker.reason` stays `automerge_not_armed`" in variant
-    assert "overrides the template's `recovery_hint` and `retry_eligible`" in variant
+    assert "`recovery_hint` and `retry_eligible` override the template's" in variant
     mismatch = next(ln for ln in variant.splitlines() if "`pr_base_mismatch:` →" in ln)
     assert "`retry_eligible: false`" in mismatch
     assert "Retarget the PR to the row's base, then requeue finalize" in mismatch
