@@ -41,6 +41,15 @@ may only debounce or delay signals and re-checks") as scoped to the thing the
 first sentence governs. That is an interpretation, recorded here because the ADR
 carries no clarification for this case.
 
+Busy classification. A `CW_GATE_SLOT_BUSY` line is written only on the busy path,
+which never starts the command, so this script's own output cannot carry one
+from a run. The exit status decides: a caller classifies a call as busy only on
+exit 75 together with the marker. A command that prints the marker and exits 0
+is therefore a pass, and only a command that both exits 75 and prints the exact
+marker can be mistaken for busy. That residual is the repo's own test command,
+already trusted to pass the gate, and the mistake re-issues the call; it cannot
+run the command twice in one call.
+
 Stdlib only, no `cw` import, Python 3.9 floor: it runs under a client host's
 bare `python3`. The one sibling import is `gate_key`, for launcher liveness.
 """
@@ -82,7 +91,6 @@ TEST_COMMAND_GATE = "test-command"
 UNKNOWN = "unknown"
 _SIGNAL_EXIT_BASE = 128
 _READ_BYTES = 4096
-_MAX_FIELD = 64
 
 _SPLIT_RE = re.compile(r"&&|\|\||[;|\n]")
 _PYTEST_RE = re.compile(r"(?<![\w-])pytest(?![\w-])")
@@ -167,8 +175,14 @@ def _monotonic() -> float:
 # --- Holder record --------------------------------------------------------------------
 
 
+class _ShortWriteError(OSError):
+    """The holder record was written only partly: not a usable acquisition."""
+
+
 def _errno_name(exc: OSError) -> str:
     """The errno's symbolic name, never `str(exc)`, which carries the path."""
+    if isinstance(exc, _ShortWriteError):
+        return "short_write"
     return errno.errorcode.get(exc.errno or 0, UNKNOWN)
 
 
@@ -218,8 +232,13 @@ def _write_record(fd: int, gate: str) -> None:
         "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "since_monotonic": _monotonic(),
     }
+    data = (json.dumps(record) + "\n").encode("utf-8")
     os.ftruncate(fd, 0)
-    os.pwrite(fd, (json.dumps(record) + "\n").encode("utf-8"), 0)
+    os.lseek(fd, 0, os.SEEK_SET)
+    # One write, checked: a short count leaves a record that cannot be trusted, so
+    # the caller releases the lock and runs unslotted instead of taking it.
+    if os.write(fd, data) != len(data):
+        raise _ShortWriteError(errno.EIO, "short holder-record write")
 
 
 def _clear_record(fd: int) -> None:
@@ -389,21 +408,39 @@ def _spawn(command: str, pass_fds: Sequence[int]) -> int:
     return result.returncode
 
 
-def _release(fd: int, gate: str) -> None:
-    """Clear the record, unlock and close, each under its own handler, so a
-    failed truncate still unlocks. One post-run line for the first failure."""
-    first: OSError | None = None
-    for step in (_clear_record, _unlock):
-        try:
-            step(fd)
-        except _SLOT_IO_ERRORS as exc:
-            first = first or exc
-    with contextlib.suppress(*_SLOT_IO_ERRORS):
+def _drop(fd: int) -> list[OSError]:
+    """Unlock, then close. Both are always attempted; each failure is returned.
+
+    Closing the descriptor drops its flock too, so a failed unlock still frees
+    the lock once the close succeeds.
+    """
+    faults: list[OSError] = []
+    try:
+        _unlock(fd)
+    except _SLOT_IO_ERRORS as exc:
+        faults.append(exc)
+    try:
         os.close(fd)
-    if first is not None:
+    except _SLOT_IO_ERRORS as exc:
+        faults.append(exc)
+    return faults
+
+
+def _release(fd: int, gate: str) -> None:
+    """Clear the record, then drop the lock. The drop runs in `finally`, so a
+    failed record clear cannot strand a held lock. Every fault prints one
+    post-run line for the first one; the command's exit status is never touched."""
+    faults: list[OSError] = []
+    try:
+        _clear_record(fd)
+    except _SLOT_IO_ERRORS as exc:
+        faults.append(exc)
+    finally:
+        faults.extend(_drop(fd))
+    if faults:
         _say(
             f"CW_GATE_SLOT_BYPASSED gate={_field(gate, _GATE_NAME_RE)} "
-            f"reason={_errno_name(first)} -- slot release failed after the "
+            f"reason={_errno_name(faults[0])} -- slot release failed after the "
             "command ran; not run again"
         )
 

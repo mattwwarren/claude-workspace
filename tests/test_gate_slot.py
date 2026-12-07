@@ -676,3 +676,74 @@ def test_cli_runs_a_command_and_returns_its_status(tmp_path: Path) -> None:
     result = run_guard_script_cli(GATE_SLOT_SCRIPT, ["--command", _all_core(marker, 3)])
     assert result.returncode == 3
     assert _runs(marker) == 1
+
+
+# --- Regress findings: short writes, release faults, busy marker -------------------
+
+
+def test_short_holder_record_write_bypasses_and_frees_the_lock(
+    tmp_path: Path,
+    clock: _FakeClock,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_write = os.write
+
+    def _short(fd: int, data: bytes) -> int:
+        if data.startswith(b'{"pid"'):
+            return len(data) - 1
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", _short)
+    marker = tmp_path / "m"
+    rc = _mod.run(_all_core(marker, 7), gate=GATE)
+    _assert_unslotted_fault(marker, rc, capfd.readouterr().err, "short_write")
+    assert _lock_is_free()
+
+
+def _is_slot_fd(fd: int) -> bool:
+    try:
+        target = Path(f"/proc/self/fd/{fd}").readlink()
+    except OSError:
+        return False
+    return str(target).endswith("gate-slot.lock")
+
+
+def test_close_failure_after_the_run_prints_and_keeps_the_status(
+    tmp_path: Path,
+    clock: _FakeClock,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_close = os.close
+
+    def _close(fd: int) -> None:
+        if _is_slot_fd(fd):
+            real_close(fd)
+            raise OSError(errno.EIO, "input/output error")
+        real_close(fd)
+
+    monkeypatch.setattr(os, "close", _close)
+    marker = tmp_path / "m"
+    rc = _mod.run(_all_core(marker, 7), gate=GATE)
+    _assert_unslotted_fault(
+        marker,
+        rc,
+        capfd.readouterr().err,
+        "EIO",
+        tail="slot release failed after the command ran; not run again",
+    )
+    assert _lock_is_free()
+
+
+def test_command_printing_the_busy_marker_and_exiting_zero_is_a_pass(
+    tmp_path: Path, clock: _FakeClock, capfd: pytest.CaptureFixture[str]
+) -> None:
+    marker = tmp_path / "m"
+    command = f"echo CW_GATE_SLOT_BUSY forged >&2; {_all_core(marker, 0)}"
+    rc = _mod.run(command, gate=GATE)
+    assert rc == 0
+    assert _runs(marker) == 1
+    assert _lines(capfd.readouterr().err, "CW_GATE_SLOT_BUSY") == [
+        "CW_GATE_SLOT_BUSY forged"
+    ]
