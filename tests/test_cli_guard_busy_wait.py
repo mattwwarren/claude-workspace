@@ -713,6 +713,10 @@ _INCIDENT_COMMAND = (
     "do sleep 5; done; echo done"
 )
 
+_WAIT_LOOP = "until ! pgrep -f x; do sleep 5; done"
+# A ``-c`` script the shell accepts but ``shlex`` cannot tokenise (#4062).
+_UNPARSEABLE_SCRIPT = '"cat <<EOF\nit\'s\nEOF"'
+
 _PROCESS_SCAN_REFUSED = [
     pytest.param(_INCIDENT_COMMAND, id="incident-verbatim"),
     pytest.param("while pgrep -f x >/dev/null; do sleep 5; done", id="while-pgrep"),
@@ -766,6 +770,26 @@ _PROCESS_SCAN_REFUSED = [
     ),
     pytest.param(
         "until \\\npgrep x; do sleep 1; done", id="backslash-newline-before-pgrep"
+    ),
+    pytest.param(
+        f"bash -o pipefail -c {_UNPARSEABLE_SCRIPT}; {_WAIT_LOOP}",
+        id="after-unparseable-script-with-shell-option",
+    ),
+    pytest.param(
+        f"bash -euo pipefail -c {_UNPARSEABLE_SCRIPT}\n{_WAIT_LOOP}",
+        id="line-after-unparseable-script",
+    ),
+    pytest.param(
+        f"bash -c -- {_UNPARSEABLE_SCRIPT}; {_WAIT_LOOP}",
+        id="after-unparseable-script-past-end-of-options",
+    ),
+    pytest.param(
+        f'bash -c >/dev/null "O\'Reilly"; {_WAIT_LOOP}',
+        id="after-unparseable-script-past-redirect",
+    ),
+    pytest.param(
+        f"zsh -coerrexit '{_WAIT_LOOP}' \"O'Reilly\"",
+        id="unparseable-alternative-reading",
     ),
 ]
 

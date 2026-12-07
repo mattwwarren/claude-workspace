@@ -182,12 +182,26 @@ def dash_c_scripts(args: list[str]) -> list[str]:
     return list(dict.fromkeys(script for script in found if script is not None))
 
 
+def _is_parseable(script: str) -> bool:
+    """Whether :func:`line_segments` can tokenise *script*."""
+    try:
+        line_segments(script)
+    except ValueError:
+        return False
+    return True
+
+
 # Why: a shell or `eval` is looked for at any position, not only the command
 # word, so that a shell behind a runner the guard does not know is still
 # inspected. The accepted cost: a printed example such as
 # `printf '%s' bash -c '...'` is treated as a script.
 def nested_scripts(segment: list[str]) -> list[str]:
-    """Scripts *segment* hands to ``bash -c`` (or another shell) or ``eval``."""
+    """Scripts *segment* hands to ``bash -c`` (or another shell) or ``eval``.
+
+    A candidate that :func:`line_segments` raises ``ValueError`` on is dropped on
+    its own, so one unparseable reading never stops a caller from checking the
+    other candidates and the later segments.
+    """
     scripts: list[str] = []
     for index, token in enumerate(segment):
         name = basename(token)
@@ -196,7 +210,7 @@ def nested_scripts(segment: list[str]) -> list[str]:
         elif name in _SHELLS:
             # A redirection may sit between `-c` and its script.
             scripts.extend(dash_c_scripts(without_redirects(segment[index + 1 :])))
-    return scripts
+    return [script for script in scripts if _is_parseable(script)]
 
 
 def command_matches(
@@ -206,16 +220,9 @@ def command_matches(
     it nests (``bash -c``, ``eval``, up to :data:`MAX_NESTING` levels).
 
     Raises ``ValueError`` on an unterminated quote or escape in *command*
-    itself. A nested script that cannot be parsed is skipped on its own: the
-    other candidate scripts and the later segments are still checked.
+    itself. :func:`nested_scripts` never returns a script that cannot be parsed.
     """
-    try:
-        segments = line_segments(command)
-    except ValueError:
-        if depth == 0:
-            raise
-        return False
-    for segment in segments:
+    for segment in line_segments(command):
         if segment_predicate(segment):
             return True
         if depth < MAX_NESTING and any(
