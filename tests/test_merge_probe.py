@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw import merge_probe
+from cw._text import WITHHELD
 from cw.merge_probe import (
     PROBE_TIMEOUT_SECONDS,
     merge_tree,
@@ -635,17 +636,20 @@ class TestFailureDetailWithholdsSpacedAssignments:
     """A spaced `password = value` that crosses the cap leaves no fragment (#4043)."""
 
     def test_spaced_assignment_crossing_the_cap_is_withheld(self) -> None:
+        # The value starts 20 characters before the cut, so the unfixed head cut
+        # would keep the first 20 characters of the value. `redact` alone misses
+        # the spaced `password = value` form, so only withholding removes it.
         prefix = "git merge-tree exited 129: "
-        line = (
-            "x" * (merge_probe._DETAIL_LIMIT - len(prefix) - 20)
-            + "password = synthetic-pw-value"
-        )
+        assignment = "password = "
+        head = "x" * (merge_probe._DETAIL_LIMIT - len(prefix) - 20 - len(assignment))
+        line = head + assignment + "synthetic-pw-value"
         detail = merge_probe.failure_detail(
             "merge-tree",
             subprocess.CompletedProcess(["merge-tree"], 129, "", line + "\n"),
         )
-        assert "synthetic-pw" not in detail
+        assert "synthetic" not in detail
         assert "pw-value" not in detail
+        assert WITHHELD in detail
         assert len(detail) <= merge_probe._DETAIL_LIMIT
 
     def test_clean_reason_keeps_its_text(self) -> None:
