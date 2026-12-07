@@ -642,13 +642,15 @@ class TestFailureDetailWithholdsSpacedAssignments:
         prefix = "git merge-tree exited 129: "
         assignment = "password = "
         head = "x" * (merge_probe._DETAIL_LIMIT - len(prefix) - 20 - len(assignment))
-        line = head + assignment + "synthetic-pw-value"
+        line = head + assignment + "synthetic-pw-value" + "-tail" * 8
+        assert len(prefix + line) > merge_probe._DETAIL_LIMIT
         detail = merge_probe.failure_detail(
             "merge-tree",
             subprocess.CompletedProcess(["merge-tree"], 129, "", line + "\n"),
         )
         assert "synthetic" not in detail
         assert "pw-value" not in detail
+        assert detail.startswith(prefix)
         assert WITHHELD in detail
         assert len(detail) <= merge_probe._DETAIL_LIMIT
 

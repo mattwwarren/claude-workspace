@@ -126,8 +126,10 @@ def failure_detail(argv0: str, result: subprocess.CompletedProcess[str]) -> str:
     reason = lines[0] if lines else "no output"
     # Withhold, then redact, both before the cut (#4043): a spaced `password = x`
     # is missed by redact alone, and the cut would leave a fragment of its value.
-    safe = withhold_secret_lines(f"git {argv0} exited {result.returncode}: {reason}")
-    return redact(safe)[:_DETAIL_LIMIT]
+    # Only git's reason is withheld: a whole-line withhold would also drop the
+    # command and exit code built here.
+    safe = withhold_secret_lines(reason)
+    return redact(f"git {argv0} exited {result.returncode}: {safe}")[:_DETAIL_LIMIT]
 
 
 def _unavailable_tree(detail: str) -> MergeTreeResult:
