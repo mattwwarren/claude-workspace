@@ -48,6 +48,7 @@ from cw.models import (
     SessionStatus,
     TicketTask,
 )
+from cw.tick_snapshot import record_client_tick
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._commit_hook_helpers import install_templated_hook, write_commit_hook_config
 from tests._dispatch_tick_helpers import (
@@ -786,6 +787,49 @@ class TestStatusReadsClientWideTicks:
         assert "pending=2" in tick_line
         assert "running=0/3" in tick_line
         assert data["acme"]["skip_reason"] == "no_pending"
+
+
+class TestIdleTickSnapshot:
+    """An idle client's suppressed ticks keep its tick line fresh (#4026)."""
+
+    def _idle_ticks(self, *, last_at: datetime) -> None:
+        idle: dict[str, object] = {
+            "client": "acme",
+            "claimed": 0,
+            "pending": 0,
+            "running": 0,
+            "cap": 3,
+            "skip_reason": "no_pending",
+            "occupied": 0,
+        }
+        with freeze_time(_NOW - timedelta(minutes=30)):
+            assert record_client_tick(idle) is True
+        with freeze_time(last_at):
+            assert record_client_tick(idle) is False
+
+    def test_fresh_snapshot_is_not_stale(self) -> None:
+        add_ticket(TicketTask(ticket_id="ACM-1", client="acme"))
+        self._idle_ticks(last_at=_NOW - timedelta(seconds=10))
+
+        (tick_line,) = [
+            ln
+            for ln in _status().output.splitlines()
+            if ln.startswith("  acme: claimed=")
+        ]
+
+        assert "STALE" not in tick_line
+
+    def test_old_snapshot_is_still_stale(self) -> None:
+        add_ticket(TicketTask(ticket_id="ACM-1", client="acme"))
+        self._idle_ticks(last_at=_NOW - timedelta(minutes=10))
+
+        (tick_line,) = [
+            ln
+            for ln in _status().output.splitlines()
+            if ln.startswith("  acme: claimed=")
+        ]
+
+        assert "[STALE — no tick in 600s]" in tick_line
 
 
 def _count_load_clients(monkeypatch: pytest.MonkeyPatch) -> list[int]:

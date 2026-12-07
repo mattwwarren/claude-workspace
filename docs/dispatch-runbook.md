@@ -720,6 +720,12 @@ Fields worth knowing:
 - `session:` shows the bound session's status, latched liveness bucket and
   whether its daemon worker is in the live roster (`in_roster=unknown;
   roster: unreadable` when the roster file cannot be read).
+- `fix_agent:` (only on a RUNNING row mid fix-loop handoff, #3963) names the
+  fix session the row is waiting on, in the same form as `session:` (status,
+  liveness bucket, `in_roster`), or `dispatch pending (no fix session yet)`
+  while the handoff is recorded but no fix session exists; `-` otherwise. The
+  row keeps naming the completed review session in `session:` until the fix
+  session ends.
 - `pr:` is the last hydrated PR state; nothing is fetched live, and
   `hydrated: no` means the PR was never hydrated.
 - `skip_reason:` (PENDING rows only) says why the row is not dispatching and
@@ -761,7 +767,9 @@ null when none, #2321), `blocked_on_repo` (the `owner/repo` of a cross-repo
 `blocked_on_pr`, null for a same-repo one, #3634; `cw dev-queue tasks --json`
 carries the same int `blocked_on_pr` and `blocked_on_repo`), `scope_decision`
 (a `plan_scope_drift` park only: `owner`, `carried_paths`, `new_paths`,
-`next_action`; null otherwise, #3772), `blocker_details`, `advisory_note`,
+`next_action`; null otherwise, #3772), `fix_agent` (null unless the row is mid fix-loop
+handoff: `pending_dispatch`, and `session` with the same shape as `session`;
+#3963), `blocker_details`, `advisory_note`,
 `lane`, `priority`,
 `scope_hint`, `attempts`, `unproductive_attempts`, `attempt_ceiling` (null =
 no ceiling), `session` (null, or `id`/`status`/`liveness_bucket`/
@@ -1303,8 +1311,9 @@ common wedge conditions:
   Reconcile itself parks a row whose claiming process is provably gone
   (`unowned_running_row`, described with the other dispositions under
   "Circuit-breaker pause and held slots") and pages one it cannot tie
-  (`unowned_running_unconfirmed`).
-- `wedge/task-running-completed-session` — reverts task to PENDING.
+  (`unowned_running_unconfirmed`). It is skipped for a row mid fix-loop handoff
+  (#3963).
+- `wedge/task-running-completed-session` — reverts task to PENDING; skipped for a row mid fix-loop handoff (#3963) or whose completion event is still unconsumed (#3842).
 - `wedge/terminal-sibling-park` — a `BLOCKED_ON_USER` row with
   `disposition=terminal_sibling` (see below) that was never claimed
   (`attempts == 0`, no `session_id`) — cancels the row. Never a PENDING
@@ -1528,6 +1537,9 @@ parked:
 ```bash
 cw queue peek --client <client>
 ```
+
+A RUNNING row mid fix-loop handoff prints `WAIT`, with the fix session in its
+`session` column and as `fix_agent_session` in `--json` (#3963).
 
 An `AWAITING_OPERATOR` row is waiting on the orchestrator to triage it, not wedged — it carries no
 age/idle score and is never listed under "Suggested stops." A `STOP-OR-PEEK`
@@ -2092,8 +2104,9 @@ Read those, judge each pair same-defect versus distinct-defect, and arm a lane
 only after ~20 clean events on it with no distinct-defect pair among them. One
 distinct-defect pair is a reason to tighten the thresholds, not to arm.
 `cw event tail` reads only the live inbox; auto-prune **archives** older events
-to `events/inbox.<YYYY-MM-DD>.jsonl` rather than deleting them, so read those
-files for older ones (or raise `event_inbox_retention_count`). Known accepted
+to `events/inbox.<YYYY-MM-DD>.jsonl`, and those files are deleted after
+`event_archive_retention_days` (default 30), so read them while they last or
+raise `event_inbox_retention_count` before counting. Known accepted
 trade-offs — the ledger is severity-blind — are recorded in ADR-0016. Before
 arming, also read [Rolling back a settle, and spotting
 drift](#rolling-back-a-settle-and-spotting-drift-2232) below: being able to
@@ -3406,11 +3419,16 @@ PENDING, has not run, and is not flagged `adopted_repin_due`. A descendant
 head is absorbed by `settle_adopted_pins` after a session exit. A COMPLETED
 row with armed auto-merge is not re-checked; the only backstops are
 finalize's `pr-sha-matches` and `arm-automerge --match-head-commit`, both at
-arm time only. Base drift has the same residual: a PR retargeted after intake
-keeps its head SHA, so the pinned-head park never fires, and nothing re-reads
-`baseRefName` at arm-automerge or finalize time (`--match-head-commit` pins
-the head only). Accepted in RFC 0020 B2 with no mechanism added; an arm-time
-base check is left to S3/D1.
+arm time only. Base drift is checked where a PR is reused (#3985): a PR
+retargeted after intake keeps its head SHA, so the pinned-head park never
+fires, but the codex bind and the Claude Detector Guard now compare the PR's
+`baseRefName` with the row's base before anything is armed or merged. A
+mismatch parks `external_state_block` (`retry_eligible: false`) and an
+unreadable base parks `operator_unavailable`. Claude arms pass
+`--expect-base`, so `arm-automerge` refuses `pr_base_mismatch:` or
+`pr_base_unreadable:` before any `gh pr merge` call. cw never retargets a PR.
+A retarget after the arm is still unchecked: `--match-head-commit` pins the
+head only, and `verify_pr_state` reads the base back but does not compare it.
 
 **Landing PR (RFC 0020 D-4, D-8, D-10).** An epic lands as one PR from the
 epic branch to the default branch, adopted under the epic's parent ticket with
@@ -4031,9 +4049,11 @@ for the CHANGELOG recipe.
   `arm_script_missing`, `disarm_failed`, `rearm_failed`, `post_push_failed`
   — as for the CHANGELOG recipe above.
 
-### Usage accounting for non-claude stage turns (#3063)
+### Usage accounting for non-claude stage turns (#3063, #4101)
 
-RFC 0018 C4. Every codex stage turn records its token usage into the session:
+RFC 0018 C4. Every codex stage turn records its token usage into the session.
+RFC 0022 M1 (#4101) adds claude-native sessions completed by the Stop hook; see
+the last bullets below.
 
 - `Session.usage` holds per-stage and per-model token totals and a state
   (`recorded`, `partial` or `unavailable`). `cw session show <id>` prints one
@@ -4052,12 +4072,43 @@ RFC 0018 C4. Every codex stage turn records its token usage into the session:
   the stage result's `friction_highlights`. That token reflects only the turns
   before the completion door; a tracker-IO turn that runs after it reaches
   `Session.usage` and the warning only.
+- `cw session show <id>` (#4102) adds `start_context_tokens:`, one
+  `usage_model <name>:` and `usage_subagent <name>:` line per model and subagent,
+  and `usage_subagent_transcripts:` when non-zero. The `usage:` line is unchanged.
+- `cw doctor` (#4102) adds one advisory `start-context/<client>/<lane>/<stage>`
+  line per group: the median start-context tokens and the session count over the
+  last 7 days, read from the hot `sessions.json` only. Sessions with no
+  `start_context_tokens` do not count. `unknown` is the stage of sessions spawned
+  before the stage stamp (and of fix-agent sessions); no backfill. Informational
+  only: never WARN or FAIL.
 - opencode and local (aider) sessions record the `unavailable` state with reason
   `backend_output_unpinned` at harvest completion (`no pinned output shape for
   this backend; see #3552`); the friction token is added only to a result the
-  harvest itself synthesizes, never to a worker-emitted one. Other `COMPLETED`
-  writers (`cw spawn close`, the stop hook, stalled and idle reconcile) leave a
-  session at `usage: none`.
+  harvest itself synthesizes, never to a worker-emitted one.
+- A claude-native session completed by the Stop hook records usage read from its
+  transcript, before the lock is taken and in the same write that marks it
+  `completed`: the same token record, plus `start_context_tokens` (the first
+  model turn's prompt size) and a separate `subagents` figure by model with a
+  `subagent_transcripts` count. Streamed duplicates are deduped on `message.id`.
+  No transcript is `unavailable (reason=transcript_missing)`, one that cannot be
+  read is `transcript_unreadable`, one with no usable usage is `no_usage_block`,
+  and some turns without usage make the record `partial`. Never zero. Dollar
+  cost is not recorded (`cost_usd` stays unset). A resumed session is recomputed
+  from the whole transcript, and an unavailable recompute never replaces a
+  record that was recorded or partial; the warning is still logged.
+- For claude-native, `input_tokens` includes cache reads and cache writes, so
+  `total_tokens` is dominated by cache reads and is not a billing proxy.
+  `TicketTask.total_tokens` includes these sessions (subagents excluded): the
+  hook adds a headless session's tokens once, when it routes the row, and the
+  `session.completed` consumer adds a non-headless one. A resumed session can
+  add its cumulative total twice. A headless Stop that still has background
+  tasks routes the row without tokens, so those tokens never reach the row,
+  though `Session.usage` is recorded on the completing Stop. `cost_usd` and
+  `total_cost_usd` are still not accumulated on the hook-routed path.
+- Other `COMPLETED` writers (`cw spawn close`, the reconcile salvage, idle,
+  phantom and stalled sweeps, `emitted_result`, `shipped_release`, the doctor
+  completers) leave a session at `usage: none`, which means unknown, not zero.
+  So does a Stop whose pre-lock read failed.
 - The codex fix and tracker-IO turns now run with `--json` so their usage is
   readable; the fix turn still runs without `--ephemeral`.
 
@@ -4466,7 +4517,14 @@ merges on its own cw releases the row. On the create path (#3380), finalize's Cr
 parks the same way when a `/prep-pr` Step 7 quality gate or a Step 8 ship-it
 pre-PR gate cut off at the ceiling is what stopped the run before a PR existed
 (#4049), however `/prep-pr` reported it, no gate ran to completion and failed,
-and the worktree is clean. That
+and the worktree is clean. Finalize
+Step 4c.1b (#4064) emits the create-path park when its pre-spawn run is cut off.
+A requeue re-runs from the main session the `detect-gates` gates that CI does
+not carry, so a stampable gate of that set that was cut only by the 180s
+subagent limit needs no hand run. That does not cover a cut project ship-it gate
+(Step 4c.1b does not run it), or a CI-deferred gate the child ran itself because
+`ci-hold set` failed there (Step 4c.1b skips deferred gates on every requeue).
+That
 sentinel carries `pr: null`, no `pr_info` and `blocker.stage:
 "stage4b_pr_create"`, so the row has no PR and no `pr_url`: no Variant A
 auto-release applies, and only the requeue below releases it. Release it (Who:
@@ -5008,8 +5066,11 @@ cw does every mechanical or ordering-critical step in Python:
 - **Guards, in order.** The MUST_FIX override check, the tier resolution
   (`scope_tier_unresolvable` when it cannot be resolved), the checked-out
   branch against the feature branch (`external_state_block`), then the
-  Detector Guard: an OPEN PR takes the reuse path, a CLOSED PR blocks
-  `pr_already_terminal` (`retry_eligible: false`), no PR takes the create path.
+  Detector Guard: an OPEN PR takes the reuse path after a base check (its
+  `baseRefName` must equal the row's base, else `external_state_block`, #3985),
+  a MERGED PR on another base also parks rather than shipping, a CLOSED PR
+  blocks `pr_already_terminal` (`retry_eligible: false`), no PR takes the
+  create path.
 - **Approval fence.** Steps 4.0 and 4.0b park `review_pending_approval` (a
   Large tier, or an unconverged clean-mode review) and are re-run immediately
   before the arm.
@@ -5047,8 +5108,9 @@ cw does every mechanical or ordering-critical step in Python:
     off). With UI files and no media marker (`<img`, `![..](..)`,
     `user-attachments`, `.webm`, `.mp4`) the gate holds the arm: the run still
     ships `shipped` with friction `ui_evidence_missing` and `next_actions`
-    `wait_for_ci` plus `attach_ui_evidence_and_enable_automerge`. An unresolved
-    fork point, a failing diff, or UI files with an unreadable PR body hold the
+    `wait_for_ci` plus `attach_ui_evidence_and_enable_automerge` when the repo
+    allows auto-merge (`check-automerge-allowed`), otherwise `attach_ui_evidence`
+    alone (#3997). An unresolved fork point, a failing diff, or UI files with an unreadable PR body hold the
     same way with `ui_evidence_unreadable`. The media check ignores cw's own
     three sections (adjudication, operator override, sign-off block), so finding
     text such as "add alt text to `<img>`" is never evidence: put screenshots in
@@ -5060,11 +5122,16 @@ cw does every mechanical or ordering-critical step in Python:
     override (`auto-dev-finalize.md`) and later ejected from auto-merge by a bot
     is not re-armed by review-monitor's auto-fix until evidence is attached to
     its description: the re-arm carries `--require-ui-evidence` (#3940).
-  - *Hold on an armed PR.* A hold skips the seam check and the arm and reads the
-    PR's armed state instead. When the PR is already armed (a reuse run) cw does
-    not disarm: the result keeps `pr.auto_merge: true`, adds friction
-    `ui_evidence_missing_on_armed_pr` and `next_actions` `wait_for_ci` plus
-    `attach_ui_evidence`. An unreadable read-back blocks `operator_unavailable`.
+  - *Hold never arms.* A hold reads the PR's armed state and never changes it.
+    An already-armed PR (a reuse run) stays armed: the result keeps
+    `pr.auto_merge: true`, adds friction `ui_evidence_missing_on_armed_pr` and
+    `next_actions` `wait_for_ci` plus `attach_ui_evidence`. An unarmed PR runs
+    `check-automerge-allowed` (#3997): allowed keeps the
+    `attach_ui_evidence_and_enable_automerge` advice; disallowed (`pr.auto_merge:
+    false`, or an enforced CI-evidence hold) gives `attach_ui_evidence` only, with
+    no new friction. A check invocation error blocks `automerge_not_armed` (not
+    retryable); a check timeout blocks retryable `operator_unavailable`. An
+    unreadable read-back blocks `operator_unavailable`.
   - *Failed body read.* It blocks only when something depends on it: UI files
     hold the arm (above); a pending adjudication or override write blocks
     `operator_unavailable` (retry-eligible, nothing written); when only the
@@ -5205,6 +5272,11 @@ Everything below is cw-run Python; no codex turn gets write access.
   HEAD when it differs) and the `git -C <worktree> reset --hard <pre-merge>`
   to run by hand once the row's branch is confirmed checked out, and is not
   retry-eligible.
+  Before the reset, tracked staged and unstaged edits are pinned under
+  `refs/cw/finalize-preserved/<sha>` (`stash create` plus `update-ref`, so the
+  shared stash reflog is untouched); the park names that ref and the
+  `git stash apply <sha>` recovery. When the pin fails the reset is refused,
+  the park says `NOT reverted` and the merge stays local.
   A failed push keeps its reason, is prefixed `Step 4c.5 semantic-resolve
   push:` (or `Step 4c.5 merge push:`) and names the merge commit that exists
   only locally.
@@ -6044,6 +6116,28 @@ device are skipped. A run is capped at 5000 removals.
 - Disable with `worker_tmp_fallback_retention_enabled: false`. Retention is not
   gated by `reap_policy`.
 
+### Event archive retention (#4026)
+
+The inbox auto-prune moves trimmed events into `events/inbox.<UTC date>.jsonl`
+under the events dir, and no code reads those files back. The dispatch loop
+sweeps them after a tick, at most once an hour, gated by the
+`event_archive_retention.json` sidecar in the state dir. A file whose filename
+date is more than `event_archive_retention_days` (default 30) before today (UTC)
+is deleted; `0` keeps archives forever.
+
+- *Scope:* only regular files named `inbox.<YYYY-MM-DD>.jsonl` with a valid
+  date. The live `inbox.jsonl`, `.inbox.lock`, `cursors/`, symlinks and the
+  session-store archives (`sessions.*.json` in the state dir, which
+  `find_session_by_id` reads) are never touched.
+- *Locking:* none. The archive writer only appends to today's file, and the
+  cutoff is always at least a day before today.
+- *Failure:* a file that cannot be removed is counted and the sweep continues.
+  A sweep that cannot list the events dir is logged, recorded as failed in the
+  sidecar and retried next hour. No event is emitted.
+- *Doctor:* `cw doctor` check `event-archives` reports the archive count, total
+  size, oldest date, the retention setting and the last sweep. It is advisory
+  (`ok` stays true) and warns only when the last sweep failed.
+
 **Tie-in to the watchdog.** A `cw dev-queue serve` wedged on `.sessions.lock`
 stops emitting `dispatch.tick`. The mainstream watchdog's dead-man's switch
 pages on exactly that (see §11.3), and so does `dispatch_loop_stale` above,
@@ -6528,7 +6622,8 @@ clients:
   file survives but the inbox is replaced by an older copy (a restored backup or a rotated
   inbox) that lacks the cursor's event: `read_events` logs `cursor <id> not found in inbox;
   replaying from start` and re-reads every retained `pr.merged`, and `row_exists` no longer
-  protects a pruned row. Pruning alone does not do this: it keeps the newest contiguous suffix
+  protects a pruned row. When that replay delivers nothing, `read_events` now re-points the
+  lost named cursor to the inbox head (#4039), so the warning fires once, not on every tick. Pruning alone does not do this: it keeps the newest contiguous suffix
   of the inbox, so a pruned cursor event leaves only merges newer than the cursor, none already
   consumed. A deleted cursor file does not replay either: it is forward-only, because
   `init_cursor_at_end` re-seeds the cursor at the inbox end, so merges recorded between the
@@ -7243,46 +7338,30 @@ has nothing to compare against) is push-only; if the relay is down when a
 `COMMENTED` review lands, that specific notification is missed, though the
 review itself remains visible via `gh pr view`.
 
-### 10.5 Replay cursor and /ack contract (#3172)
+### 10.5 Live-only delivery; no replay cursor or /ack (#3972, supersedes #3172)
 
-A subscriber's replay cursor is the **next offset to read**: every record with
-an offset below the cursor has been handled by that subscriber, and
-`subscribe_with_cursor` replays records with `offset >= cursor`.
+All three channels (`cw-pr-events`, `cw-queue-events`, `cw-operator`) are live
+only. A subscriber receives the records broadcast after its connection opens,
+and nothing before. There is no `subscribe_with_cursor` replay, no per-subscriber
+cursor, and no `POST /ack` or `POST /operator/ack` endpoint. The SSE URL carries
+no `client_id`, and the servers ignore one if an older proxy still sends it.
 
-`POST /ack` records the subscriber's *declared durable prefix*. The server
-cannot prove downstream processing and does not enforce per-subscription
-delivery. It only keeps the cursor between its current value and the
-next-offset frontier (the offset the next appended event will get). The same
-semantics apply to the queue channel's `/ack` and the operator channel's
-`/operator/ack`, which share the same bus. The operator channel is the
-exception on replay: it is live only (#3972), so its cursor does not affect
-what a subscriber receives.
-
-- **Request:** `{"client_id": <non-blank string>, "offset": <non-negative
-  integer>}`. Types are strict: a bool, string or float offset is rejected, as
-  is a blank or whitespace-only `client_id`. The id is stored verbatim.
-- **200** `{"status": "ok", "cursor": <effective cursor>}` for a valid advance,
-  a duplicate, or a stale (regressing) ACK. A duplicate or regressing ACK is a
-  silent no-op: nothing is written and the response carries the higher,
-  effective cursor. An ACK equal to the frontier ("caught up") is accepted.
-- **400** `{"error": "<message>"}` for invalid input or an ACK beyond the
-  frontier, with persisted and in-memory state unchanged. The future-ACK message
-  reads `ack offset <N> is beyond the next-offset frontier <F> for client
-  '<id>'`.
-- **Behavior change:** an ACK beyond the persisted next-offset frontier is now a
-  hard 400. There is no deprecation window; earlier builds accepted and stored
-  any integer.
-- **No rewind, no repair:** `/ack` cannot rewind or repair a persisted cursor
-  that is too high (poisoned or rewound). A regressing ACK is a silent no-op.
-  Today the recovery is to edit the channel's cursors file in the state
-  directory and restart the server. An operator rewind/repair command is
-  tracked in #3209.
-- **Frontier note:** besides the in-memory counter, the frontier consults the
-  events file with `_last_offset_from_reverse_scan`, which takes the max over
-  only the first non-empty read group. Under cross-process interleaving it can
-  undercount; a false "future" 400 would also need the in-memory counter to be
-  stale, so exposure is narrow.
-- Out of scope: the events-log retention floor (#1991).
+- **Why:** replay on subscribe re-sent the whole log to any new subscriber, and
+  the cursors never advanced (#3993). The ack and cursor surface had no consumer
+  inside cw (#3973).
+- **Gap events:** a session that connects after a broadcast is never sent it. A
+  bridge or poller that catches up after a restart can still broadcast gap events
+  as live pushes, so a pushed item may be old. Read current state at its source
+  (`cw dev-queue`, the PR, the ticket).
+- **Legacy files:** `channel-cursors.json`, `queue-channel-cursors.json` and
+  `operator-channel-cursors.json` under the state directory are ignored. They may
+  be deleted. Nothing needs to be repaired or rewound, so the #3209 recovery
+  (edit the cursors file) no longer applies.
+- **Restart:** after this change, restart `cw pr-channel serve`,
+  `cw queue-channel serve` and the sessions that use them, so the proxies stop
+  sending `client_id`.
+- Out of scope: the events-log retention floor (#1991). The log is still written,
+  and each record carries its `offset`.
 
 ---
 

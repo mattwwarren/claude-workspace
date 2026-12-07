@@ -16,11 +16,9 @@ from cw.dev_queue import (
     load_dev_queue,
 )
 from cw.dispatch.gating.context_json import _LOGGER_NAME
-from cw.events import record_event
 from cw.exceptions import SessionsLockTimeoutError
 from cw.models import (
     DispatchSkipReason,
-    OrchestratorEventType,
     QueueItemStatus,
     counts_toward_client_ceiling,
 )
@@ -28,6 +26,7 @@ from cw.models.session import session_statuses_by_id
 from cw.reconcile import (
     reconcile,
 )
+from cw.tick_snapshot import record_client_tick
 
 if TYPE_CHECKING:
     from cw.models import (
@@ -73,8 +72,7 @@ def _emit_usage_limit_skip_events(
         backoff_lane_stats = _lane_stats_for_client(
             client, queue_snapshot, occupants=backoff_lane_occupants
         )
-        record_event(
-            OrchestratorEventType.DISPATCH_TICK,
+        record_client_tick(
             {
                 "client": client.name,
                 "claimed": 0,

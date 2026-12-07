@@ -820,6 +820,28 @@
      },
      "title": "StagePipelineConfig",
      "type": "object"
+    },
+    "WorkerProfile": {
+     "additionalProperties": false,
+     "description": "Opt-in ceiling on what a worker session loads (RFC 0022 P1, #4104).\n\nThe bound roles' MCP servers and claude-native plugins are always in the\nset; ``extra_mcp_servers`` and ``extra_plugins`` name more. Entries are\nstripped, non-blank and not duplicated. A lane's block replaces the\nclient's wholesale.",
+     "properties": {
+      "extra_mcp_servers": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Extra Mcp Servers",
+       "type": "array"
+      },
+      "extra_plugins": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Extra Plugins",
+       "type": "array"
+      }
+     },
+     "title": "WorkerProfile",
+     "type": "object"
     }
    },
    "additionalProperties": false,
@@ -938,6 +960,17 @@
      "anyOf": [
       {
        "$ref": "#/$defs/StagePipelineConfig"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "worker_profile": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WorkerProfile"
       },
       {
        "type": "null"
@@ -1625,6 +1658,12 @@
      "title": "Event Inbox Retention Count",
      "type": "integer"
     },
+    "event_archive_retention_days": {
+     "default": 30,
+     "minimum": 0,
+     "title": "Event Archive Retention Days",
+     "type": "integer"
+    },
     "reap_policy": {
      "$ref": "#/$defs/ReapPolicy",
      "default": "signal_only"
@@ -2189,6 +2228,17 @@
        "anyOf": [
         {
          "$ref": "#/$defs/StagePipelineConfig"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "worker_profile": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/WorkerProfile"
         },
         {
          "type": "null"
@@ -2974,6 +3024,28 @@
      ],
      "title": "WorkerEffort",
      "type": "string"
+    },
+    "WorkerProfile": {
+     "additionalProperties": false,
+     "description": "Opt-in ceiling on what a worker session loads (RFC 0022 P1, #4104).\n\nThe bound roles' MCP servers and claude-native plugins are always in the\nset; ``extra_mcp_servers`` and ``extra_plugins`` name more. Entries are\nstripped, non-blank and not duplicated. A lane's block replaces the\nclient's wholesale.",
+     "properties": {
+      "extra_mcp_servers": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Extra Mcp Servers",
+       "type": "array"
+      },
+      "extra_plugins": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Extra Plugins",
+       "type": "array"
+      }
+     },
+     "title": "WorkerProfile",
+     "type": "object"
     }
    },
    "additionalProperties": false,
@@ -3139,6 +3211,17 @@
     },
     "bindings": {
      "$ref": "#/$defs/Bindings"
+    },
+    "worker_profile": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WorkerProfile"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
     },
     "outbox": {
      "$ref": "#/$defs/OutboxConfig"
@@ -3554,6 +3637,12 @@
     "event_inbox_retention_count": {
      "default": 2000,
      "title": "Event Inbox Retention Count",
+     "type": "integer"
+    },
+    "event_archive_retention_days": {
+     "default": 30,
+     "minimum": 0,
+     "title": "Event Archive Retention Days",
      "type": "integer"
     },
     "reap_policy": {
@@ -4009,6 +4098,28 @@
      },
      "title": "StagePipelineConfig",
      "type": "object"
+    },
+    "WorkerProfile": {
+     "additionalProperties": false,
+     "description": "Opt-in ceiling on what a worker session loads (RFC 0022 P1, #4104).\n\nThe bound roles' MCP servers and claude-native plugins are always in the\nset; ``extra_mcp_servers`` and ``extra_plugins`` name more. Entries are\nstripped, non-blank and not duplicated. A lane's block replaces the\nclient's wholesale.",
+     "properties": {
+      "extra_mcp_servers": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Extra Mcp Servers",
+       "type": "array"
+      },
+      "extra_plugins": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Extra Plugins",
+       "type": "array"
+      }
+     },
+     "title": "WorkerProfile",
+     "type": "object"
     }
    },
    "additionalProperties": false,
@@ -4127,6 +4238,17 @@
      "anyOf": [
       {
        "$ref": "#/$defs/StagePipelineConfig"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "worker_profile": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WorkerProfile"
       },
       {
        "type": "null"
@@ -4313,6 +4435,7 @@
    "event_inbox_auto_prune_enabled": true,
    "event_inbox_retention_bytes": 5000000,
    "event_inbox_retention_count": 2000,
+   "event_archive_retention_days": 30,
    "reap_policy": "signal_only",
    "busy_wait_guard_enabled": true,
    "busy_wait_guard_repeat_threshold": 3,
@@ -4415,6 +4538,7 @@
    "subagent_spawn_guard_enabled": null,
    "background_tool_guard_enabled": null,
    "pipeline": null,
+   "worker_profile": null,
    "signoff": null,
    "finalize_gate": null,
    "codex_fix_loop_enabled": null,

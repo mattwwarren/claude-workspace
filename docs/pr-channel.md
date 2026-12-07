@@ -7,9 +7,9 @@ per accepted post and fans it out over SSE to subscribed sessions.
 
 This page covers three ticket surfaces. Each has its own section below.
 
-- **#3171**: the cross-channel envelope and durable replay. See
+- **#3171**: the cross-channel envelope and the durable log. See
   [`event-channel-wire-contract.md`](event-channel-wire-contract.md).
-- **#3172**: the ack and cursor semantics. See
+- **#3972**: the channel is live only. There is no replay, cursor or ack. See
   [`event-channel-wire-contract.md`](event-channel-wire-contract.md) and
   [`dispatch-runbook.md`](dispatch-runbook.md) §10.5.
 - **#3173**: the normalized `message` (schema v1), event identity and the
@@ -19,8 +19,9 @@ This page covers three ticket surfaces. Each has its own section below.
 
 - The supported transport is SSE `notifications/message`, with `params.data` set to
   the durable record `{notification_type, message, title, offset}`.
-- The subscription contract is `GET /sse?client_id=<id>`, replay of records with
-  `offset >= cursor`, and `POST /ack`.
+- The subscription contract is `GET /sse`. A connection receives the records
+  broadcast after it opens, and nothing before. There is no replay, cursor or
+  `POST /ack`; `client_id` on the URL is ignored (#3972).
 - This is a cw-specific use of `notifications/message`. It is not the MCP
   `events/list` or `events/subscribe` API, and nothing here claims to be.
 
@@ -139,7 +140,7 @@ restart, (d) repo-slug case change. "N/A in v1" means the workflow sends null.
   (d). Not part of `event_id`.
 - `event_time`: null in v1 from the workflow. When supplied, normalized to UTC.
 - `received_at`: not stable on (a) or (b), because each acceptance stamps the
-  clock. Stable on (c), because replay returns the stored line.
+  clock. Stable on (c), because the stored line is what every subscriber gets.
 - `offset`: not stable on (a) or (b). Stable on (c). Transport position only.
 - `title`: derived from `event_type` and `pr_number`. Not an identity.
 
@@ -228,17 +229,16 @@ Two notes the matrix depends on:
   R, or where discovery is incomplete. An empty queue or channel never proves
   complete coverage.
 
-## Section: #3171 (envelope and replay)
+## Section: #3171 (envelope and durable log)
 
 See [`event-channel-wire-contract.md`](event-channel-wire-contract.md) for the
-cross-channel envelope, the durable file and the replay rules. The PR channel
+cross-channel envelope, the durable file and the delivery rules. The PR channel
 uses them unchanged.
 
-## Section: #3172 (ack and cursor)
+## Section: #3972 (live only)
 
-Acks are validated and monotonic. An ack beyond the next-offset frontier is a
-`400` with state unchanged. A duplicate or regressing ack is a `200` no-op that
-returns the effective cursor. See `dispatch-runbook.md` §10.5.
+The PR channel is live only, like the other two. A new subscriber is not sent
+the log, and there is no `/ack` route. See `dispatch-runbook.md` §10.5.
 
 ## Section: #3173 (this page)
 

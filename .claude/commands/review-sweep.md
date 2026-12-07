@@ -124,9 +124,9 @@ Run all 3 Light Review agents, PLUS spawn additional agents:
 
 | Agent | Subagent Type | When to Spawn |
 |-------|---------------|---------------|
-| **silent-failure-hunter** | `subagent_type: "general-purpose"` | Always for deep reviews |
-| **pr-test-analyzer** | `subagent_type: "general-purpose"` | Always for deep reviews |
-| **type-design-analyzer** | `subagent_type: "general-purpose"` | Only if new types/models added (check diff for `class`, `TypedDict`, `BaseModel`, `dataclass`) |
+| **Silent Failure Hunter** | `subagent_type: "general-purpose"` | Always for deep reviews |
+| **PR Test Analyzer** | `subagent_type: "general-purpose"` | Always for deep reviews |
+| **Type Design Analyzer** | `subagent_type: "general-purpose"` | Only if new types/models added (check diff for `class`, `TypedDict`, `BaseModel`, `dataclass`) |
 
 **Do NOT** spawn `code-simplifier` or `comment-analyzer` — those aren't actionable review feedback.
 
@@ -139,8 +139,12 @@ every one of them already ran as an implicitly-general-purpose agent. Naming
 makes this file's spawn sites legible to `cw agent-spawn-pre`, which refuses an
 unnamed spawn in a headless worker. The **Focus**/**When to Spawn** cell stays
 the spawn prompt; the role name goes in the prompt too, not in `subagent_type`.
-Whether any of these six should become real, distinct agent definitions is a
-separate question, tracked in #2253 — do not mint agent files for them here.
+#2253 decided that all six stay prompt-defined roles on `general-purpose`. Do not
+mint agent files for them, and do not write a role in kebab-case, which reads as
+a registered type. `Silent Failure Hunter`, `PR Test Analyzer` and `Type Design
+Analyzer` echo agent names from the `pr-review-toolkit` plugin, which this repo
+does not enable. The repo kept its own `Test Reviewer` in place of that plugin's
+`pr-test-analyzer` (see `retained_vs` in `.claude/agents/test-reviewer.md`).
 
 ### Confidence Filtering
 

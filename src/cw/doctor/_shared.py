@@ -115,6 +115,11 @@ class WedgeFinding:
     # roster entry, which may have no matching cw ``session_id`` at all (a
     # leaked worker that was never tracked, or whose record is gone).
     daemon_short_id: str | None = None
+    # Owning queue client (#2928). The unscoped reap keys every queue mutation on
+    # ``(client, ticket_id)``, so a detector that sets ``ticket_id`` sets this too;
+    # ``tests/test_doctor_wedge_client.py`` enforces that at every construction
+    # site. A finding without a client mutates no keyed row (fail closed).
+    client: str | None = None
 
 
 @dataclass(frozen=True)

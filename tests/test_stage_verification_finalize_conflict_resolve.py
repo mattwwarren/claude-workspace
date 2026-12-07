@@ -10,12 +10,14 @@ Real git with a bare origin (``fresh_finalize_repo``), the real
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from cw.codex_review import CODEX_FIX_DIRTY_START
 from cw.merge_probe import MergeTreeResult
 from cw.stage_verification import finalize_conflict_resolve as resolve
 from cw.stage_verification.finalize_ci_evidence import CiContext
@@ -768,6 +770,218 @@ def test_a_branch_switch_is_not_reverted(repo: Repo) -> None:
     assert outcome.block.retry_eligible is False
     assert f"the merge commit {merged[0]} is left" in outcome.block.details
     assert f"(HEAD is now {repo.head()})" in outcome.block.details
+
+
+_PRESERVED = re.compile(r"refs/cw/finalize-preserved/([0-9a-f]{40})")
+_FINAL = {"unstaged": "a = 2\n", "staged": "a = 2\n", "both": "a = 3\n"}
+_DIRTY_START_DETAILS = (
+    "the worktree was not clean before the FINALIZE quality gates (uncommitted or "
+    "unfinished work); nothing was pushed or created"
+)
+
+
+def _with_tracked(repo: Repo) -> None:
+    """Track ``mine.py`` on the branch before the merge; the merge leaves it alone."""
+    commit_tracked_file(repo.worktree, "mine.py", "a = 1\n")
+
+
+def _dirtying_gate(
+    repo: Repo, mode: str, *, dirty_start: bool = False
+) -> Callable[[], FinalizeGateRun]:
+    """A gate that dirties tracked ``mine.py`` without moving HEAD, then goes red."""
+
+    def _gate() -> FinalizeGateRun:
+        target = repo.worktree / "mine.py"
+        target.write_text("a = 2\n", encoding="utf-8")
+        if mode in {"staged", "both"}:
+            git_in(repo.worktree, "add", "mine.py")
+        if mode == "both":
+            target.write_text("a = 3\n", encoding="utf-8")
+        if dirty_start:
+            return FinalizeGateRun(
+                FinalizeBlock(CODEX_FIX_DIRTY_START, _DIRTY_START_DETAILS)
+            )
+        return _red()
+
+    return _gate
+
+
+def _preserved_sha(details: str) -> str:
+    match = _PRESERVED.search(details)
+    assert match is not None, details
+    return match.group(1)
+
+
+def _assert_recoverable(repo: Repo, sha: str, final: str) -> None:
+    """The pinned ref holds the edit, its diff shows it, the named apply restores it."""
+    ref = f"refs/cw/finalize-preserved/{sha}"
+    assert git_in(repo.worktree, "rev-parse", ref) == sha
+    assert git_in(repo.worktree, "show", f"{ref}:mine.py").strip() == final.strip()
+    assert f"+{final.strip()}" in git_in(repo.worktree, "diff", f"{sha}^1", sha)
+    assert git_in(repo.worktree, "stash", "list") == ""
+    git_in(repo.worktree, "stash", "apply", sha)
+    assert (repo.worktree / "mine.py").read_text(encoding="utf-8") == final
+
+
+@pytest.mark.parametrize("mode", ["unstaged", "staged", "both"])
+@pytest.mark.parametrize("dirty_start", [False, True], ids=["red", "dirty-start"])
+def test_a_dirty_tree_park_preserves_the_edit_before_the_revert(
+    repo: Repo, mode: str, dirty_start: bool
+) -> None:
+    install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
+    _with_tracked(repo)
+    repo.ours_and_theirs(_DOC, "ours\n", "theirs\n")
+    pre, tip = repo.head(), repo.origin_tip()
+    gate = _dirtying_gate(repo, mode, dirty_start=dirty_start)
+    outcome = _resolve(repo, run_gates=gate)
+    block = outcome.block
+    assert block is not None
+    assert block.reason == MERGE_CONFLICT_POST_PUSH
+    assert block.retry_eligible is True
+    assert outcome.head is None
+    _assert_untouched(repo, pre, tip)
+    sha = _preserved_sha(block.details)
+    assert (
+        f"; reverted; uncommitted tracked edits preserved at "
+        f"refs/cw/finalize-preserved/{sha}; recover with" in block.details
+    )
+    assert f"; conflicted files: {_DOC}" in block.details
+    _assert_recoverable(repo, sha, _FINAL[mode])
+
+
+def test_a_clean_revert_pins_no_ref(repo: Repo) -> None:
+    install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
+    repo.ours_and_theirs(_DOC, "ours\n", "theirs\n")
+    outcome = _resolve(repo, run_gates=_red)
+    assert outcome.block is not None
+    assert "; reverted; conflicted files:" in outcome.block.details
+    assert "refs/cw/finalize-preserved" not in outcome.block.details
+    assert git_in(repo.worktree, "for-each-ref", "refs/cw/") == ""
+
+
+def test_an_untracked_only_dirty_start_pins_no_ref(repo: Repo) -> None:
+    install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
+    repo.ours_and_theirs(_DOC, "ours\n", "theirs\n")
+    (repo.worktree / "scratch.txt").write_text("untracked\n", encoding="utf-8")
+    outcome = _resolve(repo, run_gates=_red)
+    assert outcome.block is not None
+    assert "; reverted; conflicted files:" in outcome.block.details
+    assert "refs/cw/finalize-preserved" not in outcome.block.details
+    assert git_in(repo.worktree, "for-each-ref", "refs/cw/") == ""
+    assert (repo.worktree / "scratch.txt").read_text(encoding="utf-8") == "untracked\n"
+
+
+def _failing_preserve(
+    real_git: Callable[[Path, list[str]], subprocess.CompletedProcess[str]], kind: str
+) -> Callable[[Path, list[str]], subprocess.CompletedProcess[str]]:
+    def _git_fake(worktree: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        if kind == "stash-rc" and args[:2] == ["stash", "create"]:
+            return subprocess.CompletedProcess(args, 1, "", "stash-refused")
+        if kind == "ref-rc" and args[:1] == ["update-ref"]:
+            return subprocess.CompletedProcess(args, 1, "", "ref-refused")
+        if kind == "stash-raises" and args[:2] == ["stash", "create"]:
+            msg = "stash-boom"
+            raise OSError(msg)
+        return real_git(worktree, args)
+
+    return _git_fake
+
+
+@pytest.mark.parametrize(
+    ("kind", "token"),
+    [
+        ("stash-rc", "stash-refused"),
+        ("ref-rc", "ref-refused"),
+        ("stash-raises", "stash-boom"),
+    ],
+)
+def test_a_failed_preservation_is_not_reset(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, kind: str, token: str
+) -> None:
+    install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
+    _with_tracked(repo)
+    repo.ours_and_theirs(_DOC, "ours\n", "theirs\n")
+    pre = repo.head()
+    monkeypatch.setattr(resolve, "_git", _failing_preserve(resolve._git, kind))
+    outcome = _resolve(repo, run_gates=_dirtying_gate(repo, "unstaged"))
+    block = outcome.block
+    assert block is not None
+    assert block.retry_eligible is False
+    assert "NOT reverted (" in block.details
+    assert token in block.details
+    assert "; reverted" not in block.details
+    assert "refs/cw/finalize-preserved" not in block.details
+    assert repo.head() != pre
+    assert (repo.worktree / "mine.py").read_text(encoding="utf-8") == "a = 2\n"
+    status = git_in(repo.worktree, "status", "--porcelain", "--untracked-files=no")
+    assert "mine.py" in status
+    assert git_in(repo.worktree, "for-each-ref", "refs/cw/") == ""
+
+
+@pytest.mark.parametrize("kind", ["rc", "raise"])
+def test_a_reset_failure_after_a_pin_names_the_ref(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
+    _with_tracked(repo)
+    repo.ours_and_theirs(_DOC, "ours\n", "theirs\n")
+    pre = repo.head()
+    real_git = resolve._git
+
+    def _no_reset(worktree: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["reset", "--hard"]:
+            if kind == "raise":
+                msg = "reset-boom"
+                raise OSError(msg)
+            return subprocess.CompletedProcess(args, 1, "", "reset-refused")
+        return real_git(worktree, args)
+
+    monkeypatch.setattr(resolve, "_git", _no_reset)
+    outcome = _resolve(repo, run_gates=_dirtying_gate(repo, "unstaged"))
+    block = outcome.block
+    assert block is not None
+    assert block.retry_eligible is False
+    assert "NOT reverted (" in block.details
+    sha = _preserved_sha(block.details)
+    ref = f"refs/cw/finalize-preserved/{sha}"
+    assert f"uncommitted tracked edits preserved at {ref}" in block.details
+    assert "; reverted" not in block.details
+    assert repo.head() != pre
+    assert git_in(repo.worktree, "rev-parse", ref) == sha
+
+
+def test_a_dirty_start_from_the_real_gates_preserves_the_edit(repo: Repo) -> None:
+    install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
+    _with_tracked(repo)
+    repo.ours_and_theirs(_DOC, "ours\n", "theirs\n")
+    pre, tip = repo.head(), repo.origin_tip()
+    captured: list[FinalizeGateRun] = []
+
+    def _real_gates() -> FinalizeGateRun:
+        (repo.worktree / "mine.py").write_text("a = 2\n", encoding="utf-8")
+        run = run_finalize_quality_gates(
+            repo.worktree,
+            scope=gate_scope("T-9", "acme", "s-1"),
+            path="resolve",
+            ci=CiContext(base="main", head=pre),
+        )
+        captured.append(run)
+        return run
+
+    outcome = _resolve(repo, run_gates=_real_gates)
+    assert captured[0].block is not None
+    assert captured[0].block.reason == CODEX_FIX_DIRTY_START
+    assert captured[0].failed_gate == ""
+    block = outcome.block
+    assert block is not None
+    assert _DIRTY_START_DETAILS in block.details
+    sha = _preserved_sha(block.details)
+    assert (
+        f"; reverted; uncommitted tracked edits preserved at "
+        f"refs/cw/finalize-preserved/{sha}" in block.details
+    )
+    _assert_untouched(repo, pre, tip)
+    _assert_recoverable(repo, sha, _FINAL["unstaged"])
 
 
 # -- push and re-check -----------------------------------------------------------

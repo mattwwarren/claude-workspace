@@ -2490,6 +2490,70 @@ def test_stamp_advisory_flags_unresolvable_session_id(tmp_config_dir: Path) -> N
     assert notes["T-ghost"] == _SESSION_ID_MISMATCH_ADVISORY_NOTE
 
 
+def test_stamp_advisory_skips_a_row_mid_fix_loop_handoff(tmp_config_dir: Path) -> None:
+    """#3963: a held row names its completed review session, so it is not flagged.
+
+    The unheld twin, with the same unresolvable ``session_id``, is still flagged.
+    """
+    from cw.reconcile._shared import _SESSION_ID_MISMATCH_ADVISORY_NOTE
+
+    state = CwState(sessions=[_mk_session("live-1", surface_ref="aaaaaaaa")])
+    save_state(state)
+    save_dev_queue(
+        DevQueueStore(
+            tasks=[
+                TicketTask(
+                    ticket_id="T-held",
+                    client="client-a",
+                    status=QueueItemStatus.RUNNING,
+                    session_id="a2fe4bd5",
+                    fix_dispatch_session_id="fix-1",
+                ),
+                TicketTask(
+                    ticket_id="T-plain",
+                    client="client-a",
+                    status=QueueItemStatus.RUNNING,
+                    session_id="b3fe4bd5",
+                ),
+            ]
+        )
+    )
+
+    notes = _advisory_sweep(state, {"aaaaaaaa"})
+    assert notes["T-held"] is None
+    assert notes["T-plain"] == _SESSION_ID_MISMATCH_ADVISORY_NOTE
+
+
+def test_stamp_advisory_clears_a_stale_note_on_a_held_row(tmp_config_dir: Path) -> None:
+    """#3982: a held row with a stored ``?session_mismatch`` note has it cleared.
+
+    The note was stamped before the row entered the fix-loop handoff; a held row
+    is no longer mismatched (its ``session_id`` names the completed review
+    session), so the sweep clears the note instead of leaving it to mislead.
+    """
+    from cw.reconcile._shared import _SESSION_ID_MISMATCH_ADVISORY_NOTE
+
+    state = CwState(sessions=[_mk_session("live-1", surface_ref="aaaaaaaa")])
+    save_state(state)
+    save_dev_queue(
+        DevQueueStore(
+            tasks=[
+                TicketTask(
+                    ticket_id="T-held-stale",
+                    client="client-a",
+                    status=QueueItemStatus.RUNNING,
+                    session_id="a2fe4bd5",
+                    fix_dispatch_session_id="fix-1",
+                    advisory_note=_SESSION_ID_MISMATCH_ADVISORY_NOTE,
+                )
+            ]
+        )
+    )
+
+    notes = _advisory_sweep(state, {"aaaaaaaa"})
+    assert notes["T-held-stale"] is None
+
+
 def test_stamp_advisory_leaves_a_live_running_row_alone(tmp_config_dir: Path) -> None:
     """#1762: a resolvable, roster-live RUNNING row is never flagged."""
     sess = _mk_session("live-2", surface_ref="bbbbbbbb")

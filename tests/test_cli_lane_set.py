@@ -211,6 +211,33 @@ class TestHappyPath:
         assert "ruamel.yaml's default style" in text
         assert "KEY=null" in text
 
+    def test_lane_set_leaves_a_profile_block_alone(
+        self, clients_yaml: Path, events: list[CapturedEvent]
+    ) -> None:
+        """A ``worker_profile`` block survives ``cw lane set`` byte for byte (#4104)."""
+        block = (
+            "      worker_profile:\n"
+            "        extra_mcp_servers:\n"
+            "        - notion  # keep me too\n"
+            "        extra_plugins: []\n"
+        )
+        text = _CLIENTS_YAML.replace(
+            "      priority: 5\n", f"      priority: 5\n{block}"
+        )
+        clients_yaml.write_text(text)
+
+        result = _invoke("lane", "set", "acme", "fast", "max_parallel=2")
+
+        assert result.exit_code == 0, result.output
+        assert clients_yaml.read_text() == text.replace(
+            "max_parallel: 1  # keep me", "max_parallel: 2  # keep me"
+        )
+        assert events == [_changed({"max_parallel": [1, 2]})]
+        assert _lane("acme", "fast")["worker_profile"] == {
+            "extra_mcp_servers": ["notion"],
+            "extra_plugins": [],
+        }
+
 
 class TestValueParsing:
     @pytest.mark.parametrize("token", ["false", "False", "FALSE"])
@@ -425,6 +452,7 @@ class TestRefusals:
             "requires_runtime_capabilities=x",
             "review=x",
             "gate_recipes=x",
+            "worker_profile=x",
             "bogus=1",
         ],
     )

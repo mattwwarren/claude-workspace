@@ -77,6 +77,7 @@ Output is a table with one row per RUNNING task, plus one row per parked task an
 Rows recommended non-WAIT print a reason on the next line. A "Suggested
 stops" footer prints the exact `cw spawn close` invocation for STOP rows.
 A `RED_SHIPPED_PR` row is not a stop candidate and has no transcript to peek: the session finished. Its reason line names the PR, the failing required checks and `cw dev-queue recover-red-pr <T> -c <C>`; run that command, never `cw spawn close`.
+A `WAIT` row that carries `fix_agent_session` is a row held by the fix loop: its `session` column names the fix agent and its reason line is printed. To stop a stalled fix agent, use `cw spawn close <that id>`.
 
 ### JSON output
 

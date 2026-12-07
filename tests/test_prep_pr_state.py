@@ -1427,6 +1427,20 @@ class TestGatePass:
             assert head in checked["message"]
             assert name in checked["message"]
 
+    def test_stamp_survives_a_later_snapshot(
+        self, gate_repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """#4064: Step 4c.1b stamps in finalize; Step 3's snapshot must keep them."""
+        name = _gate_names()[0]
+        _gate_pass(capsys, "record", name)
+        _mod.cmd_snapshot(
+            argparse.Namespace(base="HEAD", max_cycles=3, fork_point=None)
+        )
+        capsys.readouterr()
+        checked = _gate_pass(capsys, "check", name)
+        assert checked["skip"] is True
+        assert checked["reason"] == "matched"
+
     def test_new_commit_is_sha_changed(
         self, gate_repo: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

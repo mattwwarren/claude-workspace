@@ -23,6 +23,7 @@ from cw.models import (
     DispatchSkipReason,
     OrchestratorEventType,
 )
+from cw.tick_snapshot import record_client_tick
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -190,8 +191,7 @@ def _emit_availability_skip(
     lane_occupants = _lane_occupants_for_client(
         client, queue_snapshot, session_statuses=session_statuses
     )
-    record_event(
-        OrchestratorEventType.DISPATCH_TICK,
+    record_client_tick(
         {
             "client": client.name,
             "claimed": 0,
