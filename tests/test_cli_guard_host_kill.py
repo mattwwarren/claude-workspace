@@ -102,6 +102,8 @@ _REFUSED = [
     "bash --rcfile /dev/null -c 'pkill x'",
     "bash --init-file /dev/null -c 'pkill x'",
     "zsh --emulate sh -c 'pkill x'",
+    # `ksh` is not a scanned shell, so only the --emulate skip finds this one.
+    "zsh --emulate ksh -c 'pkill x'",
     # Structure.
     "a; pkill x",
     "a || pkill x",
