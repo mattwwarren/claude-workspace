@@ -5,10 +5,10 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from cw.doctor.start_context import _check_start_context
 from freezegun import freeze_time
 
 from cw.doctor._shared import CheckResult
+from cw.doctor.start_context import _check_start_context
 from cw.models import CwState, Session, SessionStatus, Stage
 from cw.models.usage import SessionUsage, UsageState
 from tests._shared.session_seeding import _make_daemon_session, _usage
