@@ -389,6 +389,9 @@ class TestClassifyHeadlessBash:
         from cw.cli._hook_io import classify_headless_bash
         from tests._shared.stop_hook_context import _write_hook_context_file
 
+        # Headless, so only the tool name can make the wrong-tool verdict None.
+        headless = str(_headless_worktree(tmp_path))
+
         def _always(_segment: list[str]) -> bool:
             return True
 
@@ -397,7 +400,7 @@ class TestClassifyHeadlessBash:
         _write_hook_context_file(plain)  # context present but not headless
         assert classify_headless_bash(None, _always, "R") is None
         assert (
-            classify_headless_bash(self._payload(str(plain), "x", "Read"), _always, "R")
+            classify_headless_bash(self._payload(headless, "x", "Read"), _always, "R")
             is None
         )
         assert (
