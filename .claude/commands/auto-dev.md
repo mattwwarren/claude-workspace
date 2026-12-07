@@ -358,9 +358,29 @@ Bash call. Both are covered by rule 3 below.
    wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside
    a loop is fine. `cw guard-busy-wait` refuses these loops in a Claude-hosted
    worker's Bash call (#3029).
+6. **Gate-slot busy exit.** `prep_pr_state.py gate-run <name>` and
+   `gate_slot.py --command` let one all-core test run use the host at a time.
+   Exit 75 **with** a `CW_GATE_SLOT_BUSY` line means the command did NOT run. It
+   is not a pass, a failure or a timeout, whatever a site says about non-zero
+   exits: revert nothing, fix nothing and emit no blocker. This also overrides
+   rule 3's Step 4c.5 sentence, for a busy exit only: a busy exit at Step 4c.5
+   reverts nothing and parks nothing, while any other way a gate there does not
+   pass, a cut-off included, still does what rule 3 says. Re-issue the identical
+   foreground call (the whole fence when it came from one), with no sleep and no
+   retry limit. The call itself waits 160s, so give it a tool `timeout` of at
+   least 200000ms even when the gate's ceiling is lower, and give any shell
+   `timeout <N>` wrapper under rule 1 an `<N>` of at least 200, so a busy call
+   cannot end in exit 124. Add `gate_slot_wait: <name>` to `friction_highlights`
+   once per gate (`test-command` for `--command`; a delegated child puts it in
+   its friction report; interactive: tell the user). A `CW_GATE_SLOT_ORPHANED`
+   line beside it is diagnostic only. A `CW_GATE_SLOT_BYPASSED` line means the
+   slot gave way (a holder too old, or a fault in the slot's own files, named by
+   `reason=`): the command still ran and its own exit code is read as usual; add
+   `gate_slot_bypassed: <name>` the same way. Exit 75 without the busy line is
+   the command's own failure.
 
 `auto-dev-review.md`'s Step 3a dispatch-shape section carries a sibling
-instance of this rule's principle for reviewer dispatch: a teammate/agent-team
+instance of rule 3's principle for reviewer dispatch: a teammate/agent-team
 message has the same no-completion-notification shape as a backgrounded raw
 Bash call, so review stations must use the Agent tool's subagent spawn only,
 never a teammate (#2156).
@@ -1237,9 +1257,15 @@ echo "<files from plan>" | sort > "$TMPDIR/planned_files-$$"
 comm -23 "$TMPDIR/touched_files-$$" "$TMPDIR/planned_files-$$" | wc -l
 # (output must be 0 — no unexpected file touches)
 
-# 3. If the plan lists a test command, run it.
+# 3. If the plan lists a test command, run it. Column 0, heredoc terminator included.
 export TMPDIR="${CW_GATE_ROOT:-/var/tmp}/cw-gate-tmp-$GATE_KEY"
-cd "$TMPWT" && timeout 600 <test_command> --tb=short > "$TMPDIR/test.log-$$" 2>&1
+SLOT=$(cw resolve-installed "$GUARD_ROOT/.claude/scripts/gate_slot.py" "$HOME/.claude/scripts/gate_slot.py") || SLOT=""
+RUN=(bash -c); [ -n "$SLOT" ] && RUN=(python3 "$SLOT" --command)
+{
+IFS= read -r -d '' TEST_CMD <<'CW_TEST_CMD' || :
+<test_command> --tb=short
+CW_TEST_CMD
+cd "$TMPWT" && timeout 600 "${RUN[@]}" "$TEST_CMD" > "$TMPDIR/test.log-$$" 2>&1
 # Foreground, sized timeout — never accept a background continuation for
 # this call: a timeout here is IMPL_FAILED, not something to resume later
 # (Worker Execution Discipline).
@@ -1249,7 +1275,12 @@ cd "$TMPWT" && timeout 600 <test_command> --tb=short > "$TMPDIR/test.log-$$" 2>&
 # wrapper and would time out the call at the harness level first. Mirror
 # /prep-pr: "Run the gate command via the `Bash` tool with `timeout` set to
 # `foreground_ceiling_s * 1000` (ms; the Bash tool accepts up to 600000ms)."
+}
 exit_code=$?
+grep '^CW_GATE_SLOT_' "$TMPDIR/test.log-$$"
+if [ $exit_code -eq 75 ] && grep -q '^CW_GATE_SLOT_BUSY ' "$TMPDIR/test.log-$$"; then
+  exit 75
+fi
 if [ $exit_code -ne 0 ]; then
   echo "IMPL_FAILED: test exited $exit_code"
   exit 1
@@ -1270,6 +1301,8 @@ commit_count=$(git -C "$TMPWT" log --oneline "$FORK_POINT"..HEAD | wc -l)
 **Absent owner record (#2676).** A gate path that exists while `cw-gate-owner-$GATE_KEY.json` does not is treated as unowned: `--claim` publishes a record and the self-heal then removes the path. This keeps operator resolution R3 on #2436 (a dead or absent owner allows the self-heal), which is the basis for the keep. A record-less path arises from external removal of the record (an operator, a `/var/tmp` age cleaner) and also whenever gates 2-4 use the paths after the setup claim is released, because those fences re-derive the paths and do not claim. Refusing instead would block ordinary re-runs and leave the operator no record to remove, and a recovery subcommand or an mtime/cwd heuristic is mechanism this gate does not carry. Residual risk, accepted: a live run with no record can lose its gate path to a concurrent claim for the same branch; claim coverage for gates 2-4 is filed as follow-up debt (#3210). `--claim` also prints a per-claim generation that the cleanup hands back to `--release`, so a cleanup from an older claim never removes a newer claim's record; the generation protects the record, not the gate paths.
 
 **Headless behavior:** If any check fails (including `IMPL_NOT_PUSHED`, or gate setup itself — e.g. `git worktree add` erroring, the gate path being held by a live run, or `gate_key.py` missing (run scripts/install-skills.sh)), set `status: "blocked"`, use the matching `blocker.reason` (`"impl_not_pushed"` or `"impl_failed"`), and do NOT spawn reviewers. Interactive: AskUserQuestion with the failed check output.
+
+**Busy slot.** A fence exit 75 after a `CW_GATE_SLOT_BUSY` line is the **Gate-slot busy exit** (Worker Execution Discipline rule 6): re-run the whole fence, never `impl_failed`. The fence's EXIT trap has already removed `$TMPWT`, and the re-run creates it again. A bash syntax error naming `CW_TEST_CMD` means the fence was copied indented and no test ran: copy it again at column 0.
 
 **Why this works:**
 - Gates run in a checkout of the pushed branch — not the inaccessible impl worktree

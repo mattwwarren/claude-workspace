@@ -4524,6 +4524,16 @@ not carry, so a stampable gate of that set that was cut only by the 180s
 subagent limit needs no hand run. That does not cover a cut project ship-it gate
 (Step 4c.1b does not run it), or a CI-deferred gate the child ran itself because
 `ci-hold set` failed there (Step 4c.1b skips deferred gates on every requeue).
+A finalize or `/prep-pr` full-suite gate takes the host gate slot (`config/CONFIG_REFERENCE.md`,
+"Host gate slot"), and a busy slot is not this park: the call exits 75 with a
+`CW_GATE_SLOT_BUSY` line, the command did not run, and the worker re-issues it
+(Worker Execution Discipline rule 6). If one worker keeps reporting busy, look at
+`~/.cw/gate-slot.lock`. A `CW_GATE_SLOT_ORPHANED` line means the launcher died and
+a child still holds the lock: find the holders with `lsof ~/.cw/gate-slot.lock`
+and stop them. A holder older than 2700 s stops blocking on its own (one
+`CW_GATE_SLOT_BYPASSED` line, then the gate runs unslotted), and so does a fault
+in the slot's own files (`reason=<errno name>`; check the permissions of `~/.cw`).
+Create `~/.cw/gate-slot.off` to turn the slot off for every worker.
 That
 sentinel carries `pr: null`, no `pr_info` and `blocker.stage:
 "stage4b_pr_create"`, so the row has no PR and no `pr_url`: no Variant A

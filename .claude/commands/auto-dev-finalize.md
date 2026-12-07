@@ -598,6 +598,7 @@ Run every command from the session worktree root. Shell state does not persist b
    - `gate-pass check <name>`; `skip: true` means go to the next gate.
    - `gate-timeout <name>`.
    - Run `<command>` verbatim in one foreground Bash call with the tool `timeout` = `foreground_ceiling_s * 1000` and no shell `timeout` wrapper: a deliberate exception to Worker Execution Discipline rule 1 (`auto-dev.md`), because the wrapper bounds only the first command of a `&&` chain and its exit 124 cannot be told from the gate's own. A cut-off is the harness reporting that the call hit its timeout (Step 4c.6 "Timeout classification"). A command that completed with a non-zero exit, 124 included, is a failed gate (item 6). Never background.
+   - **`host_slot: true` gate:** the command to run is `"$PREP_PR_STATE" gate-run <name>`, with the tool `timeout` never under 200000ms. Exit 75 with a `CW_GATE_SLOT_BUSY` line is neither item 5's cut-off nor item 6's failure: **Gate-slot busy exit** (`auto-dev.md` Worker Execution Discipline rule 6).
    - Note `git rev-parse HEAD` before the gate. After it, compare `HEAD` and the filtered status `git status --porcelain -- . ':(exclude).claude/prep-pr-state.json'` with their values before.
    - On exit 0 with `HEAD` and the tree unchanged, `gate-pass record <name> --base <base>`. Proceed only if it exits 0 with JSON that has `recorded: true` and a `sha` equal to the noted `HEAD`, or `recorded: false` with `environment-mutating` (expected). Anything else is no valid stamp: a non-zero exit, output that is not JSON or lacks `recorded`, a different `sha`, a changed `HEAD`, or any other `recorded: false` reason (`dirty-worktree`, `head-unresolved`, `unknown-gate`). Do not spawn; take item 6's dirty-tree disposition with `details: "Step 4c.1b: HEADLESS BLOCK — gate <name> not recorded: <reason>"`, where `<reason>` is the JSON reason, or the output tail when there is no JSON.
 5. **Cut off at the ceiling.** The harness reported the call timed out. Classify per Step 4c.6 "Timeout classification" (dirty tree wins). Clean tree: stop, run no later gate, do not spawn, and emit the create-path `gate_timeout` sentinel (appendix, "Create path variant").
@@ -827,6 +828,8 @@ A failing verify is rare — the exact sentinel template, and why the reason mus
 - `state` is `none` or `stale`: continue to Step 4c.5.
 
 `pr_number` and `head_sha` come from the verify JSON above. The sentinel template, the four flavors' verbatim `details` and the recovery hints live in `.claude/commands/auto-dev-finalize-appendix.md`, section "Step 4c / 4c.6 CI-evidence park: the `awaiting_ci_evidence` sentinel (#3618)". Read it now when this check parks; do not improvise the sentinel from this summary alone.
+
+**Gate slot in Step 4c.5 and Step 4c.6.** In both steps below, headless and interactive, a gate `detect-gates` marks `host_slot: true` runs as `"$PREP_PR_STATE" gate-run <name>`, not as its `command`, with the tool `timeout` never under 200000ms and any shell `timeout <N>` wrapper at `<N>` 200 or more. Exit 75 with a `CW_GATE_SLOT_BUSY` line is the **Gate-slot busy exit** (`auto-dev.md` Worker Execution Discipline rule 6). In Step 4c.5 it does not count as a gate failing: no `git reset --hard`, no park. In Step 4c.6 it is neither a failed gate nor a timeout, although the call exited non-zero on its own.
 
 <!-- el-begin: finalize.post-push-mergeability-verification -->
 <!-- el: finalize.post-push-mergeability-verification -->
@@ -1066,6 +1069,8 @@ Nothing else is inherited: no autofix, no fix loop, no commit, no push, no backg
 Read it now if a gate times out in a headless run: the appendix section "Step 4c.6 reuse-path gate timeout", which holds the sentinel. `gate_timeout` is not in `FINALIZE_REGRESS_BLOCKER_REASONS`, so the row parks `BLOCKED_ON_USER` at FINALIZE, is never regressed to IMPL and is not charged an attempt. On the create path, a cut-off `/prep-pr` Step 7 quality gate or Step 8 project ship-it pre-PR gate that stopped the run before a PR existed, however it was reported, is promoted to the same top-level `gate_timeout` park by the Create-path gate-timeout classifier (#3380) in Step 4c, on a clean worktree with no failed gate; a dirty one falls back to `agent_block`.
 
 **Bound: each gate only (no aggregate bound, ADR-0014).** Each gate is bounded only by its own `gate-timeout` ceiling. There is no aggregate gate-time rule. An elapsed-time comparison that emits a blocked sentinel is a timer-driven disposition ADR-0014 Invariant 1 forbids, and no FINALIZE budget is exposed to compare against.
+
+**Gate slot.** The paragraph **Gate slot in Step 4c.5 and Step 4c.6** applies here: take a busy exit by **Gate-slot busy exit** before the Timeout classification and the Failure paragraphs.
 
 <!-- el-begin: finalize.failure-headless -->
 <!-- el: finalize.failure-headless -->

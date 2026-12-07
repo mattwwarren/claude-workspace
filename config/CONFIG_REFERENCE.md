@@ -3177,6 +3177,49 @@ This key is unrelated to the `quality_gates:` key removed by #1616 (that one was
 never read). `claude-workspace` sets `pre-commit: 600`: its full hook suite runs
 the test suite and outgrew the 480 s default.
 
+### Host gate slot
+
+Concurrent all-core test runs (`pytest -n auto`, `-n logical`) oversubscribe the
+host, and one of them then crosses the 600 s foreground ceiling. A host-wide
+slot lets one such run use the host at a time. It is a `flock` on
+`~/.cw/gate-slot.lock`, held by `.claude/scripts/gate_slot.py` for the length of
+the run, shared by every client and repo of one user. No config key sets it: a
+gate is slotted when `detect-gates` marks it `host_slot: true`, which it does for
+a command that runs pytest with an all-core flag (on this repo,
+`pytest-not-integration`). Serial gates are never slotted.
+
+- **What is slotted.** `/prep-pr` Step 7, finalize Steps 4c.1b, 4c.5 and 4c.6
+  (each runs `prep_pr_state.py gate-run <name>` for a `host_slot` gate), and the
+  monolith Mitigation 1 fence in `auto-dev.md` (`gate_slot.py --command`).
+- **Busy exit.** When the slot is held, the call waits 160 s, never starts the
+  command, and exits 75 with a `CW_GATE_SLOT_BUSY gate=... holder_pid=... --
+  did NOT run; re-issue the identical call` line on stderr. The caller re-issues
+  the same call (Worker Execution Discipline rule 6, **Gate-slot busy exit**, in
+  `auto-dev.md`). It is not a pass, a failure or a timeout, and nothing parks.
+  160 s is above the busy-wait guard's repeat window for identical calls and
+  below the 180 s a subagent's foreground call may last. A caller gives a slotted
+  call a tool `timeout` of at least 200000 ms.
+- **Orphan.** If the launcher died while a child still holds the lock, the busy
+  exit carries one `CW_GATE_SLOT_ORPHANED` line. It is diagnostic only. Find the
+  holders with `lsof ~/.cw/gate-slot.lock` and stop them.
+- **Bypass.** A holder older than 2700 s (monotonic clock) no longer blocks: the
+  caller's command runs unslotted after one `CW_GATE_SLOT_BYPASSED` line, and the
+  old holder is left alone. A fault in the slot's own files (an unwritable
+  `~/.cw`, no lock support) also runs the command unslotted, with
+  `CW_GATE_SLOT_BYPASSED ... reason=<errno name>`. Only the command's own exit
+  status can fail a gate.
+- **Off switch.** Create `~/.cw/gate-slot.off` and every run goes direct. A file
+  reaches running workers, which an env var does not.
+- **Limits.** Waiters have no ordering. A freed slot can sit idle for about 160 s.
+  Past 2700 s every waiter bypasses and they run together, as before. Worktrees
+  cut before this change, other toolchains' suites, cw-run codex gates, a fix
+  agent's own gate runs, wrapper commands such as `make test`, and `-n auto` set
+  only in `addopts` run unslotted. Review step 3b's re-run of the test command is
+  not slotted.
+- **Known limitation:** impl-stage gate 3 and the deferred gate rows are not
+  serialized by the slot until #4143 lands; #4143 is the follow-up that slots
+  them. Until then they run unslotted and can push a slotted run past 600 s.
+
 ## Quality Gate CI Evidence (`quality_gates.ci_evidence`)
 
 Opt-in. Finalize runs the repo's quality gates locally: `/prep-pr` Step 7 on the

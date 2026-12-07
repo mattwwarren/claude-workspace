@@ -86,6 +86,9 @@ packages = ["src/cw"]
 # older tags are accepted history (#2304).
 since_tag = "v1.51.0"
 
+[tool.coverage.run]
+core = "sysmon"  # as CI measures (COVERAGE_CORE: sysmon); shortens a local run
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
