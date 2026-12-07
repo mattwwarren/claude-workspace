@@ -107,6 +107,30 @@ def basename(token: str) -> str:
     return token.rsplit("/", 1)[-1]
 
 
+_REDIRECT_CHARS: Final = frozenset("<>&")
+
+
+def without_redirects(tokens: list[str]) -> list[str]:
+    """*tokens* minus redirections (``> file``, ``2>&1``) and their operands.
+
+    A redirection is not an argument to the command, so ``git stash > /dev/null``
+    is still a bare stash. A bare-number token before the operator is its file
+    descriptor (``2 >& 1``), not an argument, and is dropped with it.
+    """
+    kept: list[str] = []
+    skip_operand = False
+    for token in tokens:
+        if skip_operand:
+            skip_operand = False
+        elif token and set(token) <= _REDIRECT_CHARS:
+            skip_operand = True
+            if kept and kept[-1].isdigit():
+                kept.pop()
+        else:
+            kept.append(token)
+    return kept
+
+
 def dash_c_script(args: list[str]) -> str | None:
     """The script a shell's ``-c`` (alone or in a cluster like ``-lc``) runs."""
     for index, arg in enumerate(args):

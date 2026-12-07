@@ -42,14 +42,12 @@ from typing import Final
 
 from cw.cli._base import main
 from cw.cli._hook_io import (
-    _extract_bash_command,
     _read_hook_stdin_json,
-    active_headless_context,
+    classify_headless_bash,
     enforce,
 )
 from cw.cli._lazy import GUARD_GIT_STASH_NAME
-from cw.cli._shell_scan import basename, command_matches
-from cw.models import BASH_TOOL_NAME
+from cw.cli._shell_scan import basename, without_redirects
 
 SAFE_FORM: Final = (
     'If you must stash, run `git stash push -u -m "<unique-tag>"`, capture the '
@@ -98,28 +96,6 @@ _BRANCH: Final = "branch"
 _BRANCH_POSITIONALS: Final = 2
 _SHORT_MESSAGE_FLAG: Final = "m"
 _LONG_MESSAGE_FLAG: Final = "--message"
-_REDIRECT_CHARS: Final = frozenset("<>&")
-
-
-def _without_redirects(tokens: list[str]) -> list[str]:
-    """*tokens* minus redirections (``> file``, ``2>&1``) and their operands.
-
-    A redirection is not an argument to git, so ``git stash > /dev/null`` is
-    still a bare stash. A bare-number token before the operator is its file
-    descriptor (``2 >& 1``), not an argument.
-    """
-    kept: list[str] = []
-    skip_operand = False
-    for token in tokens:
-        if skip_operand:
-            skip_operand = False
-        elif token and set(token) <= _REDIRECT_CHARS:
-            skip_operand = True
-            if kept and kept[-1].isdigit():
-                kept.pop()
-        else:
-            kept.append(token)
-    return kept
 
 
 def _skip_git_options(args: list[str]) -> list[str]:
@@ -190,7 +166,7 @@ def _stash_refused(args: list[str]) -> bool:
 
 def _invokes_unsafe_stash(segment: list[str]) -> bool:
     """Whether *segment* runs a refused ``git stash`` form."""
-    tokens = _without_redirects(segment)
+    tokens = without_redirects(segment)
     for index, token in enumerate(tokens):
         if basename(token) != _GIT:
             continue
@@ -200,30 +176,13 @@ def _invokes_unsafe_stash(segment: list[str]) -> bool:
     return False
 
 
-def _ignore_warning(_detail: str) -> None:
-    """A malformed Bash payload is simply not refused; nothing to report."""
-
-
 def classify_git_stash(payload: dict[str, object] | None) -> str | None:
     """:data:`REFUSAL_REASON` for a headless worker's unsafe stash, else None.
 
-    Total over the payload's shape: a missing payload, another tool, a
-    non-dict ``tool_input``, a non-string or missing ``command`` and an
-    unparseable command (unterminated quote) all give no verdict. It does not
-    guard the context-file read inside :func:`active_headless_context`.
+    Total over the payload's shape; the verdict body is
+    :func:`cw.cli._hook_io.classify_headless_bash` (#4062).
     """
-    if payload is None or payload.get("tool_name") != BASH_TOOL_NAME:
-        return None
-    if active_headless_context(payload) is None:
-        return None
-    command, _run_in_background = _extract_bash_command(payload, _ignore_warning)
-    if command is None:
-        return None
-    try:
-        refused = command_matches(command, _invokes_unsafe_stash)
-    except ValueError:
-        return None
-    return REFUSAL_REASON if refused else None
+    return classify_headless_bash(payload, _invokes_unsafe_stash, REFUSAL_REASON)
 
 
 @main.command(name=GUARD_GIT_STASH_NAME)

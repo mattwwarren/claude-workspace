@@ -32,14 +32,12 @@ from typing import Final
 
 from cw.cli._base import main
 from cw.cli._hook_io import (
-    _extract_bash_command,
     _read_hook_stdin_json,
-    active_headless_context,
+    classify_headless_bash,
     enforce,
 )
 from cw.cli._lazy import GUARD_HOOK_INSTALL_NAME
-from cw.cli._shell_scan import basename, command_matches
-from cw.models import BASH_TOOL_NAME
+from cw.cli._shell_scan import basename
 
 OPERATOR_COMMAND: Final = "uv run pre-commit install --hook-type pre-commit"
 OPERATOR_ACTION: Final = (
@@ -87,30 +85,13 @@ def _invokes_hook_install(segment: list[str]) -> bool:
     )
 
 
-def _ignore_warning(_detail: str) -> None:
-    """A malformed Bash payload is simply not refused; nothing to report."""
-
-
 def classify_hook_install(payload: dict[str, object] | None) -> str | None:
     """:data:`REFUSAL_REASON` for a headless worker's hook install, else None.
 
-    Total over the payload's shape: a missing payload, another tool, a
-    non-dict ``tool_input``, a non-string or missing ``command`` and an
-    unparseable command (unterminated quote) all give no verdict. It does not
-    guard the context-file read inside :func:`active_headless_context`.
+    Total over the payload's shape; the verdict body is
+    :func:`cw.cli._hook_io.classify_headless_bash` (#4062).
     """
-    if payload is None or payload.get("tool_name") != BASH_TOOL_NAME:
-        return None
-    if active_headless_context(payload) is None:
-        return None
-    command, _run_in_background = _extract_bash_command(payload, _ignore_warning)
-    if command is None:
-        return None
-    try:
-        refused = command_matches(command, _invokes_hook_install)
-    except ValueError:
-        return None
-    return REFUSAL_REASON if refused else None
+    return classify_headless_bash(payload, _invokes_hook_install, REFUSAL_REASON)
 
 
 @main.command(name=GUARD_HOOK_INSTALL_NAME)
