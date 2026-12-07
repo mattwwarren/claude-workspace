@@ -918,6 +918,80 @@ def test_a_merged_pr_on_another_base_parks_instead_of_shipping(
     assert result.status != "shipped"
 
 
+def test_a_null_base_row_reusing_a_non_default_base_pr_parks(
+    harness: Callable[..., Harness],
+) -> None:
+    # A row with no base_branch resolves to the client default ("main").
+    h = harness()
+    h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("OPEN"))
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        BIND_FIELDS,
+        stdout=_view(headRefOid=h.head, baseRefName="epic/9"),
+    )
+    result = h.run()
+    _assert_block(result, "external_state_block", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    assert "'epic/9'" in result.blocker.details
+    assert "'main'" in result.blocker.details
+    assert "nothing was armed or merged" in result.blocker.details
+    assert h.gates.calls() == []
+    assert h.arm.calls() == []
+
+
+def test_a_null_base_adopted_row_binds_to_a_non_main_client_default(
+    harness: Callable[..., Harness],
+) -> None:
+    """An adopted row (recorded branch, null base) resolves to the client default.
+
+    No landing-PR row builder exists in this suite, so the adopted-row shape
+    stands in for it: the recorded ``branch`` marks the row adopted and the
+    null ``base_branch`` falls back to ``client.default_branch``.
+    """
+    default = "trunk"
+    h = harness(branch="dev/custom")
+    push_epic_base(h.worktree, default)
+    h.client = ClientConfig(
+        name="test", workspace_path=h.worktree, default_branch=default
+    )
+    h.gh.reply("pr", "list", "--head", "dev/custom", stdout=_pr_list("OPEN"))
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        BIND_FIELDS,
+        stdout=_view(headRefName="dev/custom", headRefOid=h.head, baseRefName=default),
+    )
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        "headRefName,headRefOid,baseRefName,state,autoMergeRequest",
+        stdout=json.dumps(
+            {
+                "headRefName": "dev/custom",
+                "headRefOid": h.head,
+                "baseRefName": default,
+                "state": "OPEN",
+                "autoMergeRequest": {"mergeMethod": "SQUASH"},
+            }
+        ),
+    )
+    result = h.run()
+    assert result.blocker is None, result.blocker
+    assert result.status == "shipped"
+    assert result.pr is not None
+    assert result.pr.base == default
+    arms = [c for c in h.arm.calls() if c[0] == "arm-automerge"]
+    assert len(arms) == 1
+
+
 def test_a_row_base_run_reusing_a_default_base_pr_parks(
     harness: Callable[..., Harness],
 ) -> None:
