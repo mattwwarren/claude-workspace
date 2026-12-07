@@ -192,3 +192,57 @@ prints counts, chars and bucket names only.
   count so drift is visible.
 - Demand covers only the repo and the user home; bundled and plugin entries
   appear only in the delivered view.
+
+## Decision: narrow the listing through worker settings (#4107, closes #3410)
+
+RFC 0022 P4 narrows a profiled claude-native worker's skill listing with
+`settings.local.json` keys, not with `skillListingBudgetFraction`. The fraction
+truncates the listing and does not remove entries; a partial narrowing refilled
+to about 30,000 chars in observation. The keys written are:
+
+- `disableBundledSkills: true`; `syncClaudeAiSkills: false`;
+  `syncClaudeAiPlugins: false`.
+- `skillOverrides`: `off` for every user-level skill or command the repo does
+  not also own; `user-invocable-only` for the prompt-invoked names
+  (`auto-dev-plan`, `auto-dev-impl`, `auto-dev-review`, `auto-dev-finalize`,
+  `address-review`); `name-only` for the Skill-tool names (`prep-pr`, `review`,
+  `auto-dev-intake`). A repo-owned name is never overridden. An operator value
+  stricter than cw's floor is kept; cw never loosens it.
+- `enabledPlugins`: `false` for each installed or settings-listed plugin that
+  the resolved profile does not keep. Plugins the profile keeps are not
+  written. Hook-bearing plugins are disabled too.
+
+Measured with Claude Code 2.1.337 (`claude -p`, haiku), real operator home,
+`scripts/measure_skill_catalog.py` delivered view. Counts and chars only.
+
+- Target (a): client-shaped repo, one repo skill (`demo-skill`), one repo
+  command (`demo-cmd`), linked worktree. Settings from the real
+  `worker_skill_settings`, not by hand.
+  - Before: 153 entries, 29,989 chars.
+  - After: 5 entries, 234 chars (`prep-pr`, `review`, `auto-dev-intake` name-only,
+    plus the two repo entries).
+  - After, with `frontend-design@claude-plugins-official` in `extra_plugins`:
+    6 entries, 474 chars; `frontend-design` stays listed.
+- Target (b): `git clone --local` of this worktree, linked worktree from the
+  clone. Its repo-owned skills and commands are never overridden.
+  - Before: 152 entries, 29,973 chars.
+  - After: 37 entries, 9,840 chars (12 repo skills, 25 repo commands; no
+    user-level entries delivered).
+
+Invocability (live, Claude Code 2.1.337):
+
+- Prompt-invoked names as `/name` in target (a) (`user-invocable-only`, hidden
+  from the listing): `auto-dev-plan`, `auto-dev-impl`, `auto-dev-review`,
+  `auto-dev-finalize`, `address-review`. Each expanded: the first tool call was
+  the command's own `Bash` step, refused only by the disallowed-tools flag.
+- Skill-tool names (`name-only`) in target (a): `prep-pr`, `review`,
+  `auto-dev-intake`. Each returned `Launching skill: <name>`.
+- Skill-tool names in target (b): `ship-it` and `address-review` launched.
+
+Not measured live, so not claimed: a `general-purpose` subagent with
+`disableBundledSkills` (V4); that a synced claude.ai directory is unchanged
+(V3); a list-shaped `enabledPlugins` in the project file (V5; unit-tested
+only); the nested-command key form `dir:stem` (unit-tested only). The live
+probes wrote the fragment directly into a scratch `settings.local.json`; no
+`cw spawn` or dispatched worker ran, so the spawn wiring is covered by the
+unit tests only.

@@ -319,6 +319,64 @@ def test_profile_clause_mapping_table(
     assert clause == f"; {level}; {_ABILITY}"
 
 
+_BAD_JSON = "{not json"
+
+
+def _profiled_at(backend: str, workspace: Path) -> CheckResult:
+    """As :func:`_profiled`, with the client checkout rooted at *workspace*."""
+    stage = _PROFILE_STAGE[backend]
+    lane = make_lane("default", executors={stage: backend}, stages=[stage])
+    client = make_client(
+        lane, name="client-a", profile=WorkerProfile(), workspace_path=workspace
+    )
+    (result,) = _check_harness_capabilities({"client-a": client})
+    return result
+
+
+def test_unreadable_user_settings_replaces_profile_applied(tmp_path: Path) -> None:
+    user_settings = Path.home() / ".claude" / "settings.json"
+    user_settings.parent.mkdir(parents=True, exist_ok=True)
+    user_settings.write_text(_BAD_JSON, encoding="utf-8")
+
+    result = _profiled_at(CLAUDE_NATIVE_BACKEND, tmp_path)
+
+    assert f"; {_PARTLY}; settings read failed: {user_settings}: malformed JSON" in (
+        result.detail
+    )
+    assert _APPLIED not in result.detail
+
+
+def test_broken_checkout_settings_is_named(tmp_path: Path) -> None:
+    checkout_settings = tmp_path / ".claude" / "settings.json"
+    checkout_settings.parent.mkdir(parents=True, exist_ok=True)
+    checkout_settings.write_text(_BAD_JSON, encoding="utf-8")
+
+    result = _profiled_at(CLAUDE_NATIVE_BACKEND, tmp_path)
+
+    assert f"settings read failed: {checkout_settings}: malformed JSON" in result.detail
+
+
+def test_read_failure_keeps_ok_and_warn(tmp_path: Path) -> None:
+    user_settings = Path.home() / ".claude" / "settings.json"
+    user_settings.parent.mkdir(parents=True, exist_ok=True)
+    user_settings.write_text(_BAD_JSON, encoding="utf-8")
+
+    result = _profiled_at(CLAUDE_NATIVE_BACKEND, tmp_path)
+
+    assert result.ok is True
+    assert result.warn is False
+
+
+def test_codex_row_ignores_a_read_failure(tmp_path: Path) -> None:
+    user_settings = Path.home() / ".claude" / "settings.json"
+    user_settings.parent.mkdir(parents=True, exist_ok=True)
+    user_settings.write_text(_BAD_JSON, encoding="utf-8")
+
+    result = _profiled_at(CODEX_BACKEND, tmp_path)
+
+    assert "settings read failed" not in result.detail
+
+
 def test_profile_detail_is_deterministic() -> None:
     profile = WorkerProfile(extra_mcp_servers=["c", "b"])
     assert (
