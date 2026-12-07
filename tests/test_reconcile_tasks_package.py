@@ -42,6 +42,7 @@ _UNEXPORTED_PRIVATE_NAMES = frozenset(
     {
         "_DISPATCH_CONSUMER",
         "_PROPOSED_ACTION_DEPENDENCY_PR_CLOSED_UNMERGED",
+        "_completion_pending",
         "_pending_completion_session_ids",
         "_scan_variant_b",
     }

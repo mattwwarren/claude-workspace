@@ -85,11 +85,19 @@ one.
 
 from __future__ import annotations
 
+from cw.models.engine_round import BasisFullReason
 from cw.review_convergence._backend import (
     ResolvedBackend,
     clean_mode_supported,
     engine_supported,
     resolve_confirm_backend,
+)
+from cw.review_convergence._basis import (
+    derive_round_basis,
+    read_ledger_for_basis,
+    round_prior_head,
+    round_read_mode,
+    verify_round_basis,
 )
 from cw.review_convergence._confirm_route import (
     CONFIRM_ENGINE_DEFER_RATIONALE,
@@ -288,6 +296,7 @@ __all__ = [
     "STOP_OPERATOR_ACTION",
     "STOP_OSCILLATION",
     "TIP_CHECK_FETCH_FAILED",
+    "BasisFullReason",
     "CleanShaRemap",
     "ConfirmAction",
     "ConfirmBackend",
@@ -343,6 +352,7 @@ __all__ = [
     "default_merge_only",
     "default_merge_rejection",
     "demote_for_rereview",
+    "derive_round_basis",
     "detect_no_progress",
     "detect_oscillation",
     "engine_pass_precedes",
@@ -371,6 +381,7 @@ __all__ = [
     "operator_settle_event_payload",
     "outstanding_held",
     "override_confirm_round",
+    "read_ledger_for_basis",
     "reconcile_for_init",
     "reconcile_ledger_for_init",
     "record_confirm_failure",
@@ -387,6 +398,8 @@ __all__ = [
     "rev_parse_or_none",
     "review_move_tolerance",
     "round_input_findings",
+    "round_prior_head",
+    "round_read_mode",
     "round_verdict_path",
     "route_engine_confirm",
     "save_ledger",
@@ -405,5 +418,6 @@ __all__ = [
     "unread_from_verdict",
     "verdict_ran_engine",
     "verify_diff_base",
+    "verify_round_basis",
     "worktree_state",
 ]
