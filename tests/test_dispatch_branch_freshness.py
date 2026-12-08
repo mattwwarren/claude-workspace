@@ -37,7 +37,16 @@ from tests._shared.dispatch_fixtures import sweep_clients as _clients
 from tests._shared.dispatch_fixtures import sweep_event as _event
 from tests._shared.dispatch_fixtures import sweep_resolve as _sweep
 from tests._shared.dispatch_fixtures import sweep_row as _row
-from tests._shared.git_repos import git_in
+from tests._shared.git_repos import (
+    DEFAULT_REPO_BRANCH,
+    DEFAULT_REPO_BRANCH_ONLY_FILE,
+    DEFAULT_REPO_SHARED_FILE,
+    behind_default_repo,
+    commit_tracked_file,
+    conflicting_default_repo,
+    git_in,
+    seed_default_repo,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -45,62 +54,12 @@ if TYPE_CHECKING:
 
     from cw.models import TicketTask
 
-_BRANCH = "dev/1823"
-_SHARED_FILE = "shared.txt"
-_BRANCH_ONLY_FILE = "branch_only.txt"
-
-
-def _write_commit(repo: Path, name: str, body: str, message: str) -> None:
-    """Write *body* to *name* under *repo* and commit it."""
-    (repo / name).write_text(body, encoding="utf-8")
-    git_in(repo, "add", "-A")
-    git_in(repo, "commit", "-m", message)
-
-
-def _seed_repo(make_git_repo: Callable[..., Path], name: str) -> Path:
-    """Self-origin repo carrying both fixture files on ``main``/``origin/main``."""
-    repo = make_git_repo(name)
-    git_in(repo, "remote", "add", "origin", str(repo))
-    _write_commit(repo, _SHARED_FILE, "one\ntwo\nthree\nfour\nfive\n", "seed shared")
-    _write_commit(repo, _BRANCH_ONLY_FILE, "base\n", "seed branch-only")
-    git_in(repo, "fetch", "origin", "main")
-    return repo
-
-
-def _behind_repo(
-    make_git_repo: Callable[..., Path],
-    name: str,
-    *,
-    branch_file: str,
-    branch_body: str,
-    main_body: str,
-) -> Path:
-    """Repo whose ``dev/1823`` is behind an ``origin/main`` that moved."""
-    repo = _seed_repo(make_git_repo, name)
-    git_in(repo, "checkout", "-b", _BRANCH)
-    _write_commit(repo, branch_file, branch_body, "branch work")
-    git_in(repo, "checkout", "main")
-    _write_commit(repo, _SHARED_FILE, main_body, "main churn")
-    git_in(repo, "fetch", "origin", "main")
-    git_in(repo, "checkout", _BRANCH)
-    return repo
-
-
-def _conflicting(make_git_repo: Callable[..., Path], name: str = "bf") -> Path:
-    return _behind_repo(
-        make_git_repo,
-        name,
-        branch_file=_SHARED_FILE,
-        branch_body="BRANCH\ntwo\nthree\nfour\nfive\n",
-        main_body="MAIN\ntwo\nthree\nfour\nfive\n",
-    )
-
 
 class TestResolveConflictingBranches:
     def test_a_conflicting_branch_is_reported(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
 
         assert _sweep(tmp_path, _row(repo)) == {(_CLIENT, _TICKET)}
 
@@ -108,10 +67,10 @@ class TestResolveConflictingBranches:
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
         """The inversion of #1823's overlap rule: same file, textually clean."""
-        repo = _behind_repo(
+        repo = behind_default_repo(
             make_git_repo,
             "bf-clean-overlap",
-            branch_file=_SHARED_FILE,
+            branch_file=DEFAULT_REPO_SHARED_FILE,
             branch_body="ONE\ntwo\nthree\nfour\nfive\n",
             main_body="one\ntwo\nthree\nfour\nFIVE\n",
         )
@@ -121,10 +80,10 @@ class TestResolveConflictingBranches:
     def test_a_behind_branch_with_disjoint_churn_is_not(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        repo = _behind_repo(
+        repo = behind_default_repo(
             make_git_repo,
             "bf-disjoint",
-            branch_file=_BRANCH_ONLY_FILE,
+            branch_file=DEFAULT_REPO_BRANCH_ONLY_FILE,
             branch_body="branch work\n",
             main_body="main churn\n",
         )
@@ -134,7 +93,7 @@ class TestResolveConflictingBranches:
     def test_an_up_to_date_branch_is_not(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
         git_in(repo, "reset", "--hard", "origin/main")
 
         assert _sweep(tmp_path, _row(repo)) == frozenset()
@@ -142,9 +101,9 @@ class TestResolveConflictingBranches:
     def test_a_branch_ahead_only_is_not(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        repo = _seed_repo(make_git_repo, "bf-ahead")
-        git_in(repo, "checkout", "-b", _BRANCH)
-        _write_commit(repo, _BRANCH_ONLY_FILE, "ahead\n", "ahead")
+        repo = seed_default_repo(make_git_repo, "bf-ahead")
+        git_in(repo, "checkout", "-b", DEFAULT_REPO_BRANCH)
+        commit_tracked_file(repo, DEFAULT_REPO_BRANCH_ONLY_FILE, "ahead\n")
 
         assert _sweep(tmp_path, _row(repo)) == frozenset()
 
@@ -153,9 +112,9 @@ class TestDispatchDrivenRows:
     """A ``None`` ``worktree_path`` resolves to the branch-derived worktree (#2990).
 
     The derived path is ``worktree_base / slugify_branch("dev/1823")``, which is
-    ``tmp_path / "dev-1823"``; ``_conflicting(make_git_repo, "dev-1823")`` builds a
-    real repo there with ``dev/1823`` checked out, so the checkout verification
-    passes with no monkeypatching.
+    ``tmp_path / "dev-1823"``; ``conflicting_default_repo(make_git_repo,
+    "dev-1823")`` builds a real repo there with ``dev/1823`` checked out, so
+    the checkout verification passes with no monkeypatching.
     """
 
     _DERIVED = "dev-1823"
@@ -163,7 +122,7 @@ class TestDispatchDrivenRows:
     def test_a_dispatch_row_with_a_probe_reported_conflict_is_reported(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        _conflicting(make_git_repo, self._DERIVED)
+        conflicting_default_repo(make_git_repo, self._DERIVED)
 
         found = _sweep(tmp_path, _row(None), worktree_base=tmp_path)
 
@@ -172,10 +131,10 @@ class TestDispatchDrivenRows:
     def test_a_dispatch_row_that_is_merely_behind_is_not_reported(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        _behind_repo(
+        behind_default_repo(
             make_git_repo,
             self._DERIVED,
-            branch_file=_SHARED_FILE,
+            branch_file=DEFAULT_REPO_SHARED_FILE,
             branch_body="ONE\ntwo\nthree\nfour\nfive\n",
             main_body="one\ntwo\nthree\nfour\nFIVE\n",
         )
@@ -190,7 +149,7 @@ class TestDispatchDrivenRows:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _conflicting(make_git_repo, self._DERIVED)
+        conflicting_default_repo(make_git_repo, self._DERIVED)
 
         def _raise(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
             msg = "git vanished"
@@ -208,7 +167,7 @@ class TestDispatchDrivenRows:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        repo = _conflicting(make_git_repo, self._DERIVED)
+        repo = conflicting_default_repo(make_git_repo, self._DERIVED)
         git_in(repo, "checkout", "main")
         calls: list[object] = []
         monkeypatch.setattr(
@@ -250,7 +209,7 @@ class TestDispatchDrivenRows:
         stage: Stage,
         ticket_id: str,
     ) -> None:
-        _conflicting(make_git_repo, self._DERIVED)
+        conflicting_default_repo(make_git_repo, self._DERIVED)
 
         def _must_not_run(*_a: object, **_k: object) -> str | None:
             msg = "checkout probed for a row the filters exclude"
@@ -310,7 +269,7 @@ class TestFailOpen:
         monkeypatch: pytest.MonkeyPatch,
         failure: BaseException,
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
 
         def _raise(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
             raise failure
@@ -325,7 +284,7 @@ class TestFailOpen:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
         real = probe_mod.run_git
 
         def _rc2(
@@ -350,7 +309,7 @@ class TestFailOpen:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
         unavailable = MergeProbe("unavailable", None, (), "git is too old")
         monkeypatch.setattr(
             branch_freshness, "probe_default_merge", lambda *_a: unavailable
@@ -369,7 +328,7 @@ class TestFailOpen:
     def test_an_unknown_client_is_skipped(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
 
         found = resolve_conflicting_branches(
             [_event()], DevQueueStore(tasks=[_row(repo)]), {}
@@ -395,7 +354,7 @@ class TestCandidates:
         stage: Stage,
         ticket_id: str,
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
 
         found = _sweep(
             tmp_path, _row(repo, ticket_id=ticket_id, status=status, stage=stage)
@@ -406,7 +365,7 @@ class TestCandidates:
     def test_an_event_without_a_ticket_id_names_nothing(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
         blank = OrchestratorEvent(
             type=OrchestratorEventType.SESSION_COMPLETED, payload={}
         )

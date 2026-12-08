@@ -30,4 +30,5 @@ Submodules:
 - ``plan_gates``: PLAN gate set B and the PLAN status vocabulary.
 - ``posted_text``: redaction and capping of text posted to the tracker.
 - ``push``: push-and-verify-head.
+- ``spawn_queue_metadata``: the composer of a spawn's ``queue_metadata`` block.
 """

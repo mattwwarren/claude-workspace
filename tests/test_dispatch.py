@@ -1602,9 +1602,9 @@ class TestConsumeBranchConflictPrecompute:
         import cw.dispatch.loop as loop_mod
         import cw.merge_probe as probe_mod
         from cw.dispatch.branch_freshness import has_conflicting_branch
-        from tests.test_dispatch_branch_freshness import _conflicting
+        from tests._shared.git_repos import conflicting_default_repo
 
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
         self._seed(sample_client_config, repo)
         order: list[str] = []
         locked = False
@@ -1717,9 +1717,9 @@ class TestConsumeBranchConflictPrecompute:
             resolve_conflicting_branches,
         )
         from cw.models import OrchestratorEvent as Event
-        from tests.test_dispatch_branch_freshness import _behind_repo
+        from tests._shared.git_repos import behind_default_repo
 
-        repo = _behind_repo(
+        repo = behind_default_repo(
             make_git_repo,
             "consume",
             branch_file="shared.txt",
