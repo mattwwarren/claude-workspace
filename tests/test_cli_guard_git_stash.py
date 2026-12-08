@@ -137,6 +137,10 @@ _REFUSED = [
     "cat <<EOF\nx\nEOF\n# don't\ngit stash",
     # A line continuation between ``<<`` and its delimiter is joined away.
     "cat <<\\\nEOF\ndon't\nEOF\ngit stash",
+    # Bash joins a split delimiter word, terminator or operator.
+    "cat <<E\\\nOF\nE\ndon't\nEOF\ngit stash\n# '",
+    "cat <<EOF\ndon't\nE\\\nOF\ngit stash\n# '",
+    "cat <\\\n<EOF\ndon't\nEOF\ngit stash",
     # Inside double quotes ``\\$`` is ``$``, so this body ends at ``$END``.
     "cat <<\"\\$END\"\ndon't\n$END\ngit stash\n# '",
     # ``<<`` that is not a heredoc: the scanner retries without heredocs.
@@ -204,6 +208,8 @@ _ALLOWED = [
     "bash -c 'git stash drop 1 >f'",
     "git stash drop 1 2>&1",
     "cat > f <<EOF\ndon't\nEOF\ngit status",
+    # The split terminator ends the body, so the words after it stay quoted.
+    "cat <<EOF\ndon't\nE\\\nOF\necho 'git stash'",
 ]
 
 

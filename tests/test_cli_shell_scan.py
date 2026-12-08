@@ -197,6 +197,45 @@ class TestHeredocs:
 
         assert line_segments(command)[-1] == ["next"]
 
+    # A missed or wrong terminator leaves a stray quote in the body, and the
+    # last segment is then the blanked ``#`` line instead of ``next``.
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "a <\\\n<EOF\ndon't\nEOF\nnext\n# '",
+            "a <<\\\n-EOF\n\tdon't\n\tEOF\nnext\n# '",
+            "a <<-\\\n EOF\n\tdon't\n\tEOF\nnext\n# '",
+            "a <<E\\\nOF\nE\ndon't\nEOF\nnext\n# '",
+            "a <<\"E\\\nOF\"\ndon't\nEOF\nnext\n# '",
+            "a <<$\\\n'EOF'\ndon't\nEOF\nnext\n# '",
+            "a <<EOF\ndon't\nE\\\nOF\nnext\n# '",
+            "a <<EOF\ndon't\nE\\\nO\\\nF\nnext\n# '",
+            "a <<-EOF\ndon't\n\tE\\\nOF\nnext\n# '",
+            "a <<-EOF\ndon't\n\t\\\n\tEOF\nnext\n# '",
+        ],
+    )
+    def test_line_continuations_are_joined_around_a_heredoc(self, command: str) -> None:
+        assert line_segments(command)[-1] == ["next"]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # The joined line has extra text.
+            "a <<EOF\nE\\\nOFx\ndon't\nEOF\nnext\n# '",
+            # ``<<-`` strips tabs from the start of the joined line only.
+            "a <<-EOF\nE\\\n\tOF\ndon't\nEOF\nnext\n# '",
+            # A quoted delimiter keeps physical lines.
+            "a <<'EOF'\nE\\\nOF\ndon't\nEOF\nnext\n# '",
+            # A continuation is not quoting, so this body still expands.
+            "a <<E\\\nOF\nx\\\nEOF\ndon't\nEOF\nnext\n# '",
+        ],
+    )
+    def test_joined_lines_that_do_not_terminate_a_heredoc(self, command: str) -> None:
+        assert line_segments(command)[-1] == ["next"]
+
+    def test_split_here_string_is_not_a_heredoc(self) -> None:
+        assert line_segments("a <<\\\n<EOF\nb") == [["a", "<<<", "EOF"], ["b"]]
+
     def test_here_string_is_not_a_heredoc(self) -> None:
         assert line_segments("a <<<EOF\nb\nEOF\nc") == [
             ["a", "<<<", "EOF"],

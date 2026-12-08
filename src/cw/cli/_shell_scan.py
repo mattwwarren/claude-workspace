@@ -70,8 +70,8 @@ _WORD_START_CHARS: Final = frozenset(" \t\r\n;&|()<>")
 # Line continuations inside the digits and before the operator are skipped, as
 # bash joins them away (``1\<newline>2>f`` is ``12>f``).
 _FD_NUMBER_RE: Final = re.compile(r"[0-9](?:(?:\\\n)*[0-9])*(?=(?:\\\n)*[<>](?!\())")
-# Blanks and line continuations may separate ``<<`` from the delimiter word.
-_HEREDOC_RE: Final = re.compile(r"<<(-?)(?:[ \t]|\\\n)*")
+_CONTINUATION: Final = "\\\n"
+_BLANKS: Final = frozenset(" \t")
 _QUOTES: Final = frozenset("'\"")
 # Inside double quotes a backslash escapes only these (and a newline).
 _DOUBLE_QUOTE_ESCAPABLE: Final = frozenset('$`"\\')
@@ -94,6 +94,17 @@ def _ends_in_continuation(line: str) -> bool:
     return (len(line) - len(line.rstrip("\\"))) % 2 == 1
 
 
+def _skip_continuations(command: str, index: int) -> int:
+    """The index of the first character at or after *index* that bash reads.
+
+    Bash removes backslash-newline before it reads an operator or an unquoted
+    or double-quoted word. Not for use inside single quotes.
+    """
+    while command.startswith(_CONTINUATION, index):
+        index += len(_CONTINUATION)
+    return index
+
+
 def _single_quoted(command: str, start: int) -> tuple[str, int] | None:
     """The text from *start* to the closing ``'`` and the index past it, or None
     when the line ends first."""
@@ -107,7 +118,7 @@ def _double_quoted(command: str, start: int) -> tuple[str, int] | None:
     """The text from *start* to the closing ``"``, escapes removed, and the index
     past it, or None when the line ends first."""
     pieces: list[str] = []
-    index = start
+    index = _skip_continuations(command, start)
     while index < len(command):
         char = command[index]
         if char == '"':
@@ -118,7 +129,7 @@ def _double_quoted(command: str, start: int) -> tuple[str, int] | None:
             index += 1
             char = command[index]
         pieces.append(char)
-        index += 1
+        index = _skip_continuations(command, index + 1)
     return None
 
 
@@ -130,50 +141,79 @@ def _read_delimiter(command: str, start: int) -> tuple[str, bool] | None:
     """
     pieces: list[str] = []
     quoted = False
-    index = start
+    index = _skip_continuations(command, start)
     while index < len(command) and command[index] not in _WORD_START_CHARS:
         char = command[index]
-        if char == "$" and command[index + 1 : index + 2] in _QUOTES:
-            index += 1  # ``$'EOF'`` and ``$"EOF"``: the ``$`` is quoting too
+        after = _skip_continuations(command, index + 1)
+        if char == "$" and command[after : after + 1] in _QUOTES:
+            index = after  # ``$'EOF'`` and ``$"EOF"``: the ``$`` is quoting too
         elif char in _QUOTES:
             read = _single_quoted if char == "'" else _double_quoted
             part = read(command, index + 1)
             if part is None:
                 return None
             pieces.append(part[0])
-            index = part[1]
+            index = _skip_continuations(command, part[1])
             quoted = True
         else:
             if char == "\\":
                 quoted = True
                 index += 1
             pieces.append(command[index : index + 1])
-            index += 1
+            index = _skip_continuations(command, index + 1)
     return ("".join(pieces), quoted) if pieces else None
+
+
+def _read_opener(command: str, start: int) -> _Heredoc | None:
+    """The heredoc whose ``<<`` ends just before *start*, or None when no
+    delimiter word follows."""
+    index = _skip_continuations(command, start)
+    strip_tabs = command.startswith("-", index)
+    index = _skip_continuations(command, index + 1 if strip_tabs else index)
+    while command[index : index + 1] in _BLANKS:
+        index = _skip_continuations(command, index + 1)
+    word = _read_delimiter(command, index)
+    if word is None:
+        return None
+    delimiter, quoted = word
+    return _Heredoc(delimiter, strip_tabs, expands=not quoted)
+
+
+def _read_line(command: str, start: int, *, join: bool) -> tuple[str, int]:
+    """The line at *start* and the index past it; with *join*, the logical line
+    that its line continuations make."""
+    pieces: list[str] = []
+    position = start
+    while True:
+        newline = command.find("\n", position)
+        if newline == -1:
+            pieces.append(command[position:])
+            return "".join(pieces), len(command)
+        line = command[position:newline]
+        position = newline + 1
+        if not (join and _ends_in_continuation(line)):
+            pieces.append(line)
+            return "".join(pieces), position
+        pieces.append(line[:-1])
 
 
 def _read_heredoc(command: str, start: int, heredoc: _Heredoc) -> tuple[str, int]:
     """The body of *heredoc* starting at *start*, and the index past its terminator.
 
     The terminator is a whole line equal to the delimiter (after leading tabs
-    when ``<<-``). In an expanding body a line that follows one ending in a
-    backslash is joined to it, so it cannot terminate. With no terminator the
-    body is the rest of *command*, as in bash.
+    when ``<<-``). In an expanding body the line compared is the logical one, so
+    a terminator split by a line continuation counts and a line joined to the
+    one before it cannot terminate. With no terminator the body is the rest of
+    *command*, as in bash.
     """
     position = start
-    size = len(command)
-    continued = False
-    while position < size:
-        newline = command.find("\n", position)
-        line_end = size if newline == -1 else newline
-        line = command[position:line_end]
+    while position < len(command):
+        line, following = _read_line(command, position, join=heredoc.expands)
         candidate = line.lstrip("\t") if heredoc.strip_tabs else line
-        following = size if newline == -1 else newline + 1
-        if candidate == heredoc.delimiter and not continued:
+        if candidate == heredoc.delimiter:
             return command[start:position], following
-        continued = heredoc.expands and _ends_in_continuation(line)
         position = following
-    return command[start:], size
+    return command[start:], len(command)
 
 
 class _CommandScanner:
@@ -261,22 +301,20 @@ class _CommandScanner:
     def _less_than(self, index: int) -> int:
         command = self._command
         self._word_start = True
-        if command.startswith(_HERE_STRING, index):
-            return self._keep(index, len(_HERE_STRING))
-        if (
-            self._find_heredocs
-            and not self._arithmetic
-            and command.startswith(_HEREDOC_OPERATOR, index)
-        ):
-            opener = _HEREDOC_RE.match(command, index)
-            word = _read_delimiter(command, opener.end()) if opener else None
-            if opener and word:
-                delimiter, quoted = word
-                self._pending.append(
-                    _Heredoc(delimiter, opener.group(1) == "-", not quoted)
-                )
+        second = _skip_continuations(command, index + 1)
+        if command[second : second + 1] != "<":
+            return self._keep(index, 1)
+        third = _skip_continuations(command, second + 1)
+        if command[third : third + 1] == "<":
+            self._out.append(_HERE_STRING)
+            return third + 1
+        if self._find_heredocs and not self._arithmetic:
+            heredoc = _read_opener(command, second + 1)
+            if heredoc:
+                self._pending.append(heredoc)
                 # The delimiter word is left for the main loop to read.
-                return self._keep(index, len(_HEREDOC_OPERATOR))
+                self._out.append(_HEREDOC_OPERATOR)
+                return second + 1
         return self._keep(index, 1)
 
     def _end_line(self, index: int) -> int:
