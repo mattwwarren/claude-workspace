@@ -27,7 +27,7 @@ _PREP_PR_WINDOW_END = "**Interactive (no `--headless`)"
 _PUSH_SITE_LABEL = "Step 4c.1b push"
 _TABLE_ROW_START = "| S4c.1b pre-spawn quality gate"
 _IMPL_CEILING_BULLET_START = "**Subagent ceiling:**"
-_IMPL_CEILING_BULLET_END = "**Pre-completion merge guard (#2421):**"
+_IMPL_CEILING_BULLET_END = "**Pre-completion merge guard:**"
 
 
 def _repo_text(relpath: str) -> str:
