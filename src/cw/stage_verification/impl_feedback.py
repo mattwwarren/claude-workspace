@@ -20,8 +20,10 @@ it.
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final
 
 from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_output, run_git
@@ -30,6 +32,7 @@ from cw.gh import fetch_pr_view, fetch_repo_name_with_owner, github_pr_url
 from cw.merge_probe import merge_tree, probe_default_merge
 from cw.stage_verification.baseline import unmerged_paths
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
+from cw.stage_verification.impl_merge_conflict import named_paths
 from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
 
 if TYPE_CHECKING:
@@ -193,6 +196,35 @@ def probe_default_branch(worktree: Path, *, base_branch: str) -> ProbeOutcome:
     return ProbeOutcome(needs_merge=True, conflicted_files=probe.conflicted_files)
 
 
+def _overwritten_paths(worktree: Path, merged_tree: str) -> list[str]:
+    """Worktree entries ``HEAD`` does not track that *merged_tree* would replace.
+
+    Git refuses a merge over an untracked file but not over an ignored one, and
+    ``--no-overwrite-ignore`` only covers fast-forwards. Compares the paths
+    *merged_tree* adds to ``HEAD`` (a rename counts as an add) with what is on
+    disk: the path itself, or a file where it needs a directory.
+    """
+
+    def listed(*argv: str) -> list[str]:
+        out = git_output([*argv, "-z"], cwd=worktree, errors="surrogateescape")
+        return [path for path in out.split("\0") if path]
+
+    added = listed(
+        "diff", "--name-only", "--no-renames", "--diff-filter=A", "HEAD", merged_tree
+    )
+    tracked = set(listed("ls-tree", "-r", "--name-only", "HEAD"))
+    found: set[str] = set()
+    for path in added:
+        if os.path.lexists(worktree / path):
+            found.add(path)
+        for parent in PurePosixPath(path).parents:
+            entry = worktree / parent
+            is_file = entry.is_symlink() or entry.is_file()
+            if is_file and str(parent) not in tracked:
+                found.add(str(parent))
+    return sorted(found)
+
+
 def merge_default_on_conflict(
     worktree: Path, *, base_branch: str
 ) -> MergeOutcome | ImplBlock:
@@ -202,7 +234,8 @@ def merge_default_on_conflict(
     :func:`probe_default_branch` set ``needs_merge``. Returns the merge-side
     file set (``git diff --name-only HEAD...origin/<base_branch>``) and the
     conflicted merge-tree oid, or an ``impl_failed`` block when git cannot
-    start the merge.
+    start the merge or the merge would overwrite an untracked worktree file
+    (nothing is merged).
     """
     ref = f"origin/{base_branch}"
     tree = merge_tree(worktree, "HEAD", ref)
@@ -211,6 +244,14 @@ def merge_default_on_conflict(
             IMPL_FAILED,
             "cannot measure the default-branch merge: "
             + redact_and_cap(tree.detail or tree.status),
+        )
+    overwritten = _overwritten_paths(worktree, tree.tree)
+    if overwritten:
+        return ImplBlock(
+            IMPL_FAILED,
+            f"git merge {ref} was not started: it would overwrite untracked "
+            f"worktree file(s): {named_paths(overwritten)}. Move or remove them, "
+            "then re-run IMPL.",
         )
     merged = run_git(
         ["merge", "--no-commit", "--no-ff", ref], cwd=worktree, capture_output=True

@@ -4946,7 +4946,10 @@ pushes. cw does everything else:
   codex lane. Every conflicting row's own default-branch merge (repair or not,
   #4145) also gets the two
   pre-staging guards (conflict markers, an untouched unmerged path), because
-  its merge outcome now records the conflicted paths.
+  its merge outcome now records the conflicted paths. cw does not start that
+  merge when it would overwrite a worktree file `HEAD` does not track (git
+  silently replaces an ignored one): the row parks `impl_failed` naming the
+  paths, to be moved or removed before a re-run.
 - **Gates, in order.** Gate 1 parks `empty_diff_blocked`
   (`empty_diff_no_commits`) on an empty net diff against the fork point; the
   plan fence parks `codex_fix_scope_drift`; on repair rows the growth guard

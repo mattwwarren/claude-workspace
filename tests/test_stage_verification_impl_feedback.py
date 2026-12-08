@@ -31,6 +31,7 @@ from tests._shared.git_repos import (
     commit_tracked_file,
     git_in,
     push_commit_to_origin,
+    seed_shared_base,
 )
 from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._tool_fakes import FakeGhCli
@@ -42,6 +43,7 @@ _BRANCH = "dev/T-1"
 _REPO = "o/r"
 _PR = 7
 _URL = "https://github.com/o/r/pull/7"
+_LOCAL_BYTES = b"SECRET=local\n"
 
 
 @pytest.fixture
@@ -316,12 +318,63 @@ class TestMergeDefaultOnConflict:
     def test_a_merge_git_refuses_to_start_is_an_impl_block(
         self, repo: Path, tmp_path: Path
     ) -> None:
+        seed_shared_base(repo, _BRANCH, "clash.py", "base\n")
         _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
         git_in(repo, "fetch", "origin", "main")
-        (repo / "clash.py").write_text("untracked local\n", encoding="utf-8")
+        (repo / "clash.py").write_text("uncommitted local\n", encoding="utf-8")
         outcome = merge_default_on_conflict(repo, base_branch="main")
         assert isinstance(outcome, ImplBlock)
         assert outcome.details.startswith("git merge origin/main failed")
+
+    @pytest.mark.parametrize(
+        ("ignored", "incoming"),
+        [
+            (".env", ".env"),
+            ("cache", "cache/settings.ini"),
+            ("local/.env", "local/.env"),
+        ],
+    )
+    def test_an_ignored_file_the_base_starts_tracking_is_not_overwritten(
+        self, repo: Path, tmp_path: Path, ignored: str, incoming: str
+    ) -> None:
+        """#4145: git replaces an ignored file in a three-way merge, silently."""
+        self._ignore_and_write(repo, ignored)
+        commit_tracked_file(repo, "clash.py", "mine\n")
+        _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
+        side = tmp_path / "side"
+        (side / incoming).parent.mkdir(parents=True, exist_ok=True)
+        commit_tracked_file(side, incoming, "theirs\n")
+        git_in(side, "push", "origin", "main")
+        assert probe_default_branch(repo, base_branch="main").needs_merge
+        outcome = merge_default_on_conflict(repo, base_branch="main")
+        assert isinstance(outcome, ImplBlock)
+        assert outcome.reason == IMPL_FAILED
+        assert f"untracked worktree file(s): {ignored}." in outcome.details
+        assert (repo / ignored).read_bytes() == _LOCAL_BYTES
+        assert not (repo / ".git" / "MERGE_HEAD").exists()
+
+    def test_a_base_rename_onto_an_ignored_path_is_not_overwritten(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        self._ignore_and_write(repo, ".env")
+        seed_shared_base(repo, _BRANCH, "env.example", "KEY=\n")
+        commit_tracked_file(repo, "clash.py", "mine\n")
+        _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
+        side = tmp_path / "side"
+        git_in(side, "mv", "env.example", ".env")
+        git_in(side, "commit", "-m", "rename")
+        git_in(side, "push", "origin", "main")
+        assert probe_default_branch(repo, base_branch="main").needs_merge
+        outcome = merge_default_on_conflict(repo, base_branch="main")
+        assert isinstance(outcome, ImplBlock)
+        assert (repo / ".env").read_bytes() == _LOCAL_BYTES
+        assert not (repo / ".git" / "MERGE_HEAD").exists()
+
+    def _ignore_and_write(self, repo: Path, name: str) -> None:
+        with (repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as f:
+            f.write(f"{name}\n")
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_bytes(_LOCAL_BYTES)
 
     def test_a_failed_merge_is_an_impl_block(self, repo: Path) -> None:
         outcome = merge_default_on_conflict(repo, base_branch="no-such-branch")
