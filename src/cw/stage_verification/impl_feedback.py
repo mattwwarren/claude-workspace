@@ -19,11 +19,13 @@ it.
 
 from __future__ import annotations
 
+import logging
 import subprocess
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_output, run_git
+from cw.branch_ahead import merge_in_progress
 from cw.gh import fetch_pr_view, fetch_repo_name_with_owner, github_pr_url
 from cw.merge_probe import merge_tree, probe_default_merge
 from cw.stage_verification.baseline import unmerged_paths
@@ -35,6 +37,8 @@ if TYPE_CHECKING:
 
     from cw.models import TicketTask
     from cw.models.review_feedback import ReviewFeedback
+
+_log = logging.getLogger(__name__)
 
 STALE_PREFIX: Final = "review_feedback_stale"
 PROBE_UNAVAILABLE: Final = "merge_probe_unavailable"
@@ -224,3 +228,30 @@ def merge_default_on_conflict(
         growth_tree=tree.tree,
         conflicted=frozenset(unmerged_paths(worktree)),
     )
+
+
+def abort_leftover_merge(worktree: Path) -> None:
+    """Abort a merge a refused turn left after a restore that saw no change.
+
+    A modify/delete conflict can leave HEAD's side in the tree: staging it
+    changes nothing against HEAD, so there is nothing to reset while
+    ``MERGE_HEAD`` stays set, and a later run would adopt it with no conflicted
+    path left to check. Call only when ``preserve_and_reset`` returned ``None``.
+    Never raises; a failed abort is logged.
+    """
+    if merge_in_progress(worktree) is not True:
+        return
+    try:
+        aborted = run_git(
+            ["merge", "--abort"],
+            cwd=worktree,
+            capture_output=True,
+            timeout=LOCAL_GIT_TIMEOUT_SECONDS,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        why = redact_and_cap(str(exc))
+    else:
+        if aborted.returncode == 0:
+            return
+        why = redacted_tail(aborted.stderr or "")
+    _log.warning("codex impl: could not abort the leftover merge: %s", why)

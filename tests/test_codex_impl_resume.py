@@ -26,7 +26,7 @@ from cw.dispatch.impl_gates import _should_gate_for_unconcluded_finalize_regress
 from cw.local_runner import GitFacts
 from cw.models import Stage, TicketTask
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
-from cw.stage_verification.impl_feedback import MergeOutcome
+from cw.stage_verification.impl_feedback import MergeOutcome, abort_leftover_merge
 from cw.stage_verification.impl_gates import run_scope_conformance
 from cw.stage_verification.impl_merge_adopt import AdoptedMerge
 from cw.stage_verification.impl_resume import Disposition, ReentryPlan
@@ -701,6 +701,57 @@ def test_a_failed_fetch_on_a_resumed_row_is_friction(
         result = h.run()
     assert result.status == "stage_complete", result.blocker and result.blocker.details
     assert "merge_probe_unavailable: no network" in result.friction_highlights
+
+
+def _diverge_modify_delete(h: Harness, side: Path, name: str = "doomed.py") -> None:
+    """The branch modifies *name* and ``origin/main`` deletes it."""
+    commit_tracked_file(h.worktree, name, "base\n")
+    git_in(h.worktree, "push", "origin", "HEAD:main")
+    commit_tracked_file(h.worktree, name, "mine\n")
+    git_in(h.worktree, "push", "origin", BRANCH)
+    git_in(side.parent, "clone", str(h.origin), str(side))
+    git_in(side, "rm", name)
+    git_in(side, "commit", "-m", f"delete {name}")
+    git_in(side, "push", "origin", "main")
+
+
+def test_a_refused_modify_delete_conflict_leaves_no_merge_behind(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    """#4145: HEAD's side stays in the tree, so staging it changes nothing and
+    the restore has nothing to reset; the merge cw started must still go."""
+    h = harness()
+    _diverge_modify_delete(h, tmp_path / "side")
+    start = h.head()
+    h.turn(files={})
+    result = h.run()
+    _assert_block(result, IMPL_FAILED)
+    assert result.blocker is not None
+    assert "doomed.py is still unmerged" in result.blocker.details
+    assert merge_in_progress(h.worktree) is False
+    assert h.head() == start
+    assert git_in(h.worktree, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize(
+    ("failure", "why"),
+    [
+        (subprocess.CompletedProcess([], 128, "", "fatal: refused"), "fatal: refused"),
+        (OSError("git is gone"), "git is gone"),
+    ],
+)
+def test_a_failed_merge_abort_is_logged_and_does_not_raise(
+    harness: Callable[..., Harness],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    failure: subprocess.CompletedProcess[str] | OSError,
+    why: str,
+) -> None:
+    h = harness()
+    _arrive_mid_merge(h, tmp_path)
+    with patch("cw.stage_verification.impl_feedback.run_git", side_effect=[failure]):
+        abort_leftover_merge(h.worktree)
+    assert f"could not abort the leftover merge: {why}" in caplog.text
 
 
 # --- the resume note and the advance sentinel --------------------------------

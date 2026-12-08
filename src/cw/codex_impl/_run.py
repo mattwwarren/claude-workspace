@@ -110,6 +110,7 @@ from cw.stage_verification.impl_block import (
 from cw.stage_verification.impl_feedback import (
     MergeOutcome,
     ProbeOutcome,
+    abort_leftover_merge,
     merge_default_on_conflict,
     probe_default_branch,
     verify_review_feedback,
@@ -326,7 +327,7 @@ class _Run:
             _log.warning(
                 "codex impl: could not measure the refused turn", exc_info=True
             )
-        preserve_and_reset(
+        restored = preserve_and_reset(
             self.worktree,
             review_artifacts=baseline.review_artifacts,
             ticket=self.task.ticket_id,
@@ -334,6 +335,8 @@ class _Run:
             cycle=_CYCLE,
             reason=reason,
         )
+        if restored is None:
+            abort_leftover_merge(self.worktree)
         return measured
 
     # -- steps --------------------------------------------------------------
