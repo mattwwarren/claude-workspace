@@ -90,15 +90,17 @@ def test_codex_plan_prompt_carries_the_context_bytes(tmp_path: Path) -> None:
 def test_codex_impl_and_finalize_prompts_carry_the_block(tmp_path: Path) -> None:
     from cw.codex_finalize._prompt import render_finalize_prompt
     from cw.codex_impl._prompt import render_impl_prompt
+    from cw.codex_plan._prompt import TICKET_SECTION, render_ticket_text
 
     block = bindings_block_for(
         _client(tmp_path), Harness.CODEX, _TICKET, ticket_injected=True
     )
+    ticket = render_ticket_text("BODY", [])
     impl = render_impl_prompt(
         task=TicketTask(ticket_id=_TICKET, client="test"),
         worktree=tmp_path,
         docs_root=_COMMANDS_ROOT,
-        ticket=None,
+        ticket=ticket,
         plan_text="PLAN",
         allowed_files=None,
         resume_note=None,
@@ -109,7 +111,7 @@ def test_codex_impl_and_finalize_prompts_carry_the_block(tmp_path: Path) -> None
         ticket_id=_TICKET,
         docs_root=_COMMANDS_ROOT,
         worktree=tmp_path,
-        ticket=None,
+        ticket=ticket,
         branch_facts="facts",
         override_json=None,
         bindings_block=block,
@@ -117,6 +119,7 @@ def test_codex_impl_and_finalize_prompts_carry_the_block(tmp_path: Path) -> None
 
     for prompt in (impl, finalize):
         assert prompt.endswith(block)
+        assert f"=== BEGIN CW-INJECTED: {TICKET_SECTION} ===\n## Ticket body" in prompt
         _assert_one_injected_block(prompt)
 
 
