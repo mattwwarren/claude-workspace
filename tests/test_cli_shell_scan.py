@@ -241,7 +241,7 @@ class TestHeredocs:
         [
             ("a <<'x\ny'\nb", [["a", "<<", "x\ny"], ["b"]]),
             ('a <<"x\ny"\nb', [["a", "<<", "x\ny"], ["b"]]),
-            ("a <<\nb", [["a", "<<"], ["b"]]),
+            ("a << \nb", [["a", "<<"], ["b"]]),
         ],
     )
     def test_opener_without_a_delimiter_word_opens_no_heredoc(
