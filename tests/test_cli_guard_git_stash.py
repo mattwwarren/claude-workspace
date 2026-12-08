@@ -114,6 +114,8 @@ _REFUSED = [
     "git stash -u # note\ngit stash apply abc",
     # #4149: an adjacent fd number is part of the redirection, not an argument.
     "git stash drop 1>/dev/null",
+    # A line continuation between the fd number and its operator joins to ``1>``.
+    "git stash apply 1\\\n>/dev/null",
     "git stash 1>/dev/null",
     "git stash >&1>/dev/null",
     "git stash >&2>/dev/null",

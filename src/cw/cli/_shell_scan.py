@@ -53,7 +53,8 @@ _SEPARATOR_CHARS: Final = frozenset("();|&\n")
 _WORD_START_CHARS: Final = frozenset(" \t\r\n;&|()<>")
 # A digit word touching ``<``/``>`` is that redirection's fd (``2>f``); ``2 >f``
 # passes ``2`` as an argument, and ``1<(cmd)`` is a word, not a redirection.
-_FD_NUMBER_RE: Final = re.compile(r"[0-9]+(?=[<>](?!\())")
+# Line continuations between the two are skipped, as bash joins them away.
+_FD_NUMBER_RE: Final = re.compile(r"[0-9]+(?=(?:\\\n)*[<>](?!\())")
 _HEREDOC_RE: Final = re.compile(
     r"""<<(-?)[ \t]*((?:'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\\.|[^ \t\r\n;&|()<>'"\\])+)"""
 )
