@@ -62,8 +62,10 @@ pytestmark = pytest.mark.platform_sensitive
 
 # Test teardown guard for a fresh interpreter and repository on loaded CI.
 _CHILD_WAIT_SECONDS = 60
+# Names the reviewer role the child hook reports as failed.
+_FAILED_ROLE_ENV = "CW_TEST_FAILED_ROLE"
 
-_CHILD_HOOK = """\
+_CHILD_HOOK = f"""\
 import os
 import sys
 from pathlib import Path
@@ -89,7 +91,7 @@ def review(*, worktree, task, **kwargs):
         raise click.exceptions.Exit(code)
     result = make_codex_blocked(ticket_id=task.ticket_id, worktree=worktree,
         reason='codex_must_fix_findings', retry_eligible=False, details='test')
-    failed = os.environ.get('CW_TEST_FAILED_ROLE')
+    failed = os.environ.get({_FAILED_ROLE_ENV!r})
     return confirm.RoundOutcome(result, consolidated_verdict(
         sha=os.environ.get('CW_TEST_REVIEW_SHA') or rev_parse_or_none(worktree, 'HEAD'),
         failed_role=failed,
@@ -213,7 +215,7 @@ def test_partial_must_fix_refused_by_record_round_is_reviewed_again_by_a_new_ses
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     role = "Security Reviewer"
-    monkeypatch.setenv("CW_TEST_FAILED_ROLE", role)
+    monkeypatch.setenv(_FAILED_ROLE_ENV, role)
     job_id = _start(harness)
     _release(harness, detached_children[0])
     collected = _invoke(harness, job_id)
