@@ -11,6 +11,7 @@ queue mutations reconcile applies. Imports ``_constants``; defers its
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, NamedTuple
 
 from cw.auto_dev_result import (
@@ -51,6 +52,7 @@ from cw.result import EmitOutcome, _record_result_emitted_audit, emit_result_on_
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from contextlib import AbstractContextManager
 
     from cw.models import Session
     from cw.models.usage import SessionUsage
@@ -295,6 +297,45 @@ def find_running_task_for_session(
     if lookup.target is None or lookup.target_status is not QueueItemStatus.RUNNING:
         return None
     return lookup.target
+
+
+def impl_branch_verdicts_for_session(
+    ticket_id: str, cw_session_id: str
+) -> AbstractContextManager[None]:
+    """The IMPL ``branch_behind_main`` verdict for a Stop, computed lock-free (#4145).
+
+    The Stop hook routes a claude-native completion under ``sessions_lock`` and
+    ``dev_queue_lock``, where no git may run (ADR-0019), so the conflict probe
+    for the session's RUNNING IMPL row runs here, before either lock, and the
+    returned context manager installs its verdict
+    (:func:`cw.dispatch.branch_freshness.precomputed_branch_conflicts`) around
+    the locked section. A row that is absent or not at IMPL gets a no-op
+    without importing ``cw.dispatch``; REVIEW rows are not gated on this path.
+
+    Fails open: an unreadable queue or client config, or a git failure, logs a
+    warning and returns a no-op, so the gate does not park on this Stop.
+    """
+    try:
+        row = find_running_task_for_session(ticket_id, cw_session_id)
+        if row is None or row.stage != Stage.IMPL:
+            return nullcontext()
+        # Function-level for the same cycle and hot-path reasons as the
+        # cw.dispatch import in _apply_sentinel_to_task below (#698).
+        from cw.dispatch.branch_freshness import (
+            precomputed_branch_conflicts,
+            row_branch_conflicts,
+        )
+
+        verdicts = row_branch_conflicts(row, _deps.load_effective_clients())
+    except (OSError, ValueError, CwError):
+        _log.warning(
+            "session=%s pre-lock branch-conflict probe failed; the IMPL "
+            "branch_behind_main gate will not park on this Stop",
+            cw_session_id,
+            exc_info=True,
+        )
+        return nullcontext()
+    return precomputed_branch_conflicts(verdicts)
 
 
 def _route_stopped_without_sentinel(ticket_id: str, session: Session) -> None:

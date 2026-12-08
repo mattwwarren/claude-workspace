@@ -88,6 +88,7 @@ from cw.cli.stop_hook.headless import (
 )
 from cw.cli.stop_hook.locked import (
     _handle_user_origin_stop,
+    _impl_branch_verdicts_before_lock,
     _LockedStop,
     _prepare_sentinel_before_lock,
     _prepare_usage_before_lock,
@@ -145,6 +146,7 @@ __all__ = [
     "_handle_unrouted_stop",
     "_handle_user_origin_stop",
     "_harvest_last_result_through_door",
+    "_impl_branch_verdicts_before_lock",
     "_maybe_clear_staged_emit_result",
     "_maybe_stamp_sentinel_unroutable_paged",
     "_page_sentinel_unroutable",
