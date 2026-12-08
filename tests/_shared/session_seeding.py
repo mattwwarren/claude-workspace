@@ -346,12 +346,14 @@ def _make_usage(
     unavailable_turns: int = 0,
     unavailable_reason: UsageUnavailableReason | None = None,
     subagents: Mapping[str, TokenTotals] | None = None,
+    start_context_tokens: int | None = None,
+    subagent_transcripts: int = 0,
 ) -> SessionUsage:
     """Rich ``SessionUsage`` builder for the usage report (#3551).
 
     The sibling ``_usage`` builds one model ``"m"``; this one expresses
     multi-model, per-stage, PARTIAL (with ``unavailable_turns`` / a reason),
-    UNAVAILABLE (empty ``by_model``) and subagent shapes.
+    UNAVAILABLE (empty ``by_model``), subagent and start-context shapes.
     """
     return SessionUsage(
         state=state,
@@ -360,6 +362,18 @@ def _make_usage(
         unavailable_turns=unavailable_turns,
         unavailable_reason=unavailable_reason,
         subagents=dict(subagents or {}),
+        start_context_tokens=start_context_tokens,
+        subagent_transcripts=subagent_transcripts,
+    )
+
+
+def _make_claude_usage(totals: TokenTotals, **kwargs: Any) -> SessionUsage:
+    """A Claude transcript record shape (#4103): one model ``"m"`` and the
+    ``UsageStage.SESSION`` key only ``cw.claude_usage`` writes. *kwargs* go to
+    :func:`_make_usage` (``state``, ``subagents``, ``start_context_tokens``...).
+    """
+    return _make_usage(
+        by_model={"m": totals}, by_stage={UsageStage.SESSION: totals}, **kwargs
     )
 
 
