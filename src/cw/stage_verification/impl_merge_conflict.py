@@ -143,8 +143,10 @@ def codex_completion_conflict(
     if conflicted is None:
         return None
     return (
-        f"{_conflict_summary(base, conflicted)}. The commits are pushed; re-run "
-        "IMPL to merge and resolve them."
+        f"{_conflict_summary(base, conflicted)}. The commits are pushed. A re-run "
+        "of IMPL merges and resolves them; a row with review feedback is released "
+        "by hand instead (merge, push, then `cw dev-queue requeue` with "
+        "`--stage review`, or `--stage finalize` on a lane with no review stage)."
     )
 
 

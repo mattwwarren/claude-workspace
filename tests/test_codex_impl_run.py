@@ -1346,6 +1346,7 @@ def test_a_base_that_conflicts_during_the_turn_blocks_instead_of_completing(
     _assert_block(result, "impl_failed")
     assert result.blocker is not None
     assert "conflicts in 1 file(s): prior.py" in result.blocker.details
+    assert "review feedback is released by hand" in result.blocker.details
     assert h.origin_tip() == h.head()
     assert not [e for e in stage_events() if e[1].get("stage") == "s2_impl_complete"]
 
