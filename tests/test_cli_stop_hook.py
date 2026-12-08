@@ -26,7 +26,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
@@ -43,6 +43,8 @@ from cw.models import (
     AGENT_SPAWN_STAMP_KEY,
     AGENT_SPAWN_UNRESOLVED_COUNT_KEY,
     HOOK_CONTEXT_RELATIVE_PATH,
+    STAGED_EMIT_RESULT_KEY,
+    CompletionReason,
     CwState,
     DevQueueStore,
     LastResultSource,
@@ -52,7 +54,8 @@ from cw.models import (
     SessionStatus,
     Stage,
 )
-from cw.reconcile._shared import SentinelRouteOutcome
+from cw.reconcile import reconcile
+from cw.reconcile._shared import SPAWN_GRACE_SECONDS, SentinelRouteOutcome
 from tests._clients_yaml import staged_client, write_clients_yaml
 from tests._reconcile_helpers import LockProbeDaemon, _stage_complete_payload
 from tests._shared.git_repos import conflicting_default_repo, seed_default_repo
@@ -1481,3 +1484,83 @@ def test_a_queue_read_failure_fails_open_and_warns(
         "branch_behind_main gate will not park on this Stop"
         for r in caplog.records
     )
+
+
+def _strand_partial_routed_session(worktree: Path) -> None:
+    """Stamp the staged-emit flag; name the session and give it a surface.
+
+    Reconcile reads the ticket from an ``auto-dev/<ticket>`` session name.
+    """
+    context_path = worktree / HOOK_CONTEXT_RELATIVE_PATH
+    context = json.loads(context_path.read_text(encoding="utf-8"))
+    context[STAGED_EMIT_RESULT_KEY] = True
+    context_path.write_text(json.dumps(context), encoding="utf-8")
+    state = load_state()
+    (session,) = state.sessions
+    session.name = f"client-a/auto-dev/{_TICKET_2566}"
+    session.surface_ref = _CSID_2566[:8]
+    save_state(state)
+
+
+def test_a_reconcile_replay_leaves_the_impl_conflict_park(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+) -> None:
+    """A partial-route park holds when the session leaves the daemon roster."""
+    worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo)
+    _strand_partial_routed_session(worktree)
+
+    result = _invoke_hook_command(
+        "signal-stop",
+        _stop_payload(
+            worktree, session_id=_CSID_2566, background_tasks=[{"id": "task-1"}]
+        ),
+    )
+    assert result.exit_code == 0, result.output
+    parked = _only_row()
+    assert (parked.status, parked.disposition) == (
+        QueueItemStatus.BLOCKED_ON_USER,
+        _BRANCH_GATE,
+    )
+    (session,) = load_state().sessions
+    assert session.status == SessionStatus.ACTIVE
+
+    # A non-empty roster without this session's surface keeps the outage guard
+    # quiet and makes the session a phantom.
+    monkeypatch.setattr(
+        "cw.reconcile.core._claude_agents_json",
+        lambda: [{"sessionId": "live-ref"}],
+    )
+    state = load_state()
+    state.sessions.append(
+        _make_daemon_session(
+            id="alive",
+            name="client-a/alive",
+            client="client-a",
+            workspace_path=session.workspace_path,
+            worktree_path=tmp_path / "alive-worktree",
+            surface_ref="live-ref",
+            started_at=datetime.now(UTC),
+        )
+    )
+    save_state(state)
+    with freeze_time(datetime.now(UTC) + timedelta(seconds=SPAWN_GRACE_SECONDS + 60)):
+        reconcile()
+
+    row = _only_row()
+    assert (row.status, row.stage, row.disposition, row.session_id) == (
+        QueueItemStatus.BLOCKED_ON_USER,
+        Stage.IMPL,
+        _BRANCH_GATE,
+        session.id,
+    )
+    reloaded = _reload(session.id)
+    assert reloaded.status == SessionStatus.COMPLETED
+    assert reloaded.completed_reason == CompletionReason.NORMAL
+    pages = read_events(
+        consumer="test-4145-replay",
+        event_types=[OrchestratorEventType.SENTINEL_STAGE_MISMATCH],
+    )
+    assert pages == []

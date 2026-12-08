@@ -275,6 +275,11 @@ unavailable or missing probe advances. The #2421 unconcluded-merge gate keeps
 precedence at the IMPL rung. Merges stay merges: the re-run IMPL resolves the
 conflict with one merge of `origin/<base>`, never a rebase or force-push.
 
+A park already made is held. Sentinel routing never rescues a non-RUNNING
+`branch_behind_main` row on a replay from the session that owns it: the row is
+not written and the session still completes. This adds no probe and no gate to
+any reconcile route.
+
 On codex, cw starts that merge for any conflicting IMPL row, repair or not, and
 the turn resolves it; the `merge_conflict_with_default_branch` block is removed.
 An entry that would advance past S2 with no turn resumes instead when its base
