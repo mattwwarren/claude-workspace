@@ -37,6 +37,7 @@ from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.dispatch import apply_staged_decision
 from cw.exceptions import CwError
 from cw.local_runner import UNEXPECTED_ERROR
+from cw.merge_probe import MergeProbe
 from cw.models import (
     ClientConfig,
     DevQueueStore,
@@ -1317,6 +1318,54 @@ def test_a_merge_that_cannot_start_blocks_before_the_turn(
         result = h.run()
     _assert_block(result, "impl_failed")
     assert h.runner.calls == []
+
+
+def test_a_base_that_conflicts_during_the_turn_blocks_instead_of_completing(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    """#4145: the pre-turn probe was clean, so only the completion boundary can
+    see a base that moved into conflict while the turn ran."""
+    h = harness()
+    commit_tracked_file(h.worktree, "prior.py")
+    reply = editing_reply(
+        h.worktree,
+        {WIDGET: "WIDGET = 1\n"},
+        impl_turn_result(impl_sentinel(ticket_id=TICKET)),
+    )
+
+    def _base_moves(argv: list[str], stdin: str | None) -> CodexRunResult:
+        push_commit_to_origin(
+            h.origin, "main", tmp_path / "side", "prior.py", "theirs\n"
+        )
+        # A sibling worktree's fetch updates the shared tracking ref.
+        git_in(h.worktree, "fetch", "origin", "main")
+        return reply(argv, stdin)
+
+    h.runner.add(stdin_contains(IMPL_TURN), _base_moves)
+    result = h.run()
+    _assert_block(result, "impl_failed")
+    assert result.blocker is not None
+    assert "conflicts in 1 file(s): prior.py" in result.blocker.details
+    assert h.origin_tip() == h.head()
+    assert not [e for e in stage_events() if e[1].get("stage") == "s2_impl_complete"]
+
+
+def test_an_unavailable_completion_probe_warns_and_completes(
+    harness: Callable[..., Harness], caplog: pytest.LogCaptureFixture
+) -> None:
+    h = harness()
+    h.turn()
+    unavailable = MergeProbe("unavailable", None, (), "origin/main does not resolve")
+    with patch(
+        "cw.stage_verification.impl_merge_conflict.probe_default_merge",
+        return_value=unavailable,
+    ):
+        result = h.run()
+    assert result.status == "stage_complete", result.blocker and result.blocker.details
+    assert (
+        f"impl_completion_merge_check_skipped: ticket={TICKET} "
+        "reason=origin/main does not resolve" in caplog.text
+    )
 
 
 def test_repair_conflict_with_a_planned_file_edit_still_trips_gate2(

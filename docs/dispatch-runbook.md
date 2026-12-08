@@ -4925,7 +4925,10 @@ pushes. cw does everything else:
   (`impl_advanced_past_s2` friction, pessimistic health); stale resumes. An
   advance whose base conflicts resumes instead (#4145), so a parked-then-requeued
   row resolves the conflict in one turn; a failed fetch keeps the advance with
-  `merge_probe_unavailable` friction. A
+  `merge_probe_unavailable` friction. Before any `stage_complete`, cw probes
+  HEAD against `origin/<base>` again without fetching, because the base can move
+  during the turn or its gates: a conflict parks `impl_failed` naming the files,
+  and an unavailable probe is logged and completes. A
   resumed turn that changes nothing parks `impl_failed`
   (`resume_turn_made_no_change`). Repair rows and REVIEW-regressed rows whose
   findings are delivered keep their own work order. A failed push leaves a

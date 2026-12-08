@@ -26,6 +26,7 @@ from cw.models import OrchestratorEventType
 from cw.models.enums import StageIdentifier
 from cw.plan_files import resolve_review_scope_tier
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
+from cw.stage_verification.impl_merge_conflict import codex_completion_conflict
 from cw.stage_verification.posted_text import redact_and_cap
 
 if TYPE_CHECKING:
@@ -66,7 +67,11 @@ def early_stamp(
 def _stamp_final(
     run: _Run, pre: _Pre, tokens: list[str], payload: dict[str, Any]
 ) -> AutoDevResult:
-    """The final stamp with the real post-push git facts, then the complete event."""
+    """The final stamp with the real post-push git facts, then the complete event.
+
+    A HEAD that conflicts with the row's base (it can move during the turn or
+    its gates) is blocked instead (#4145).
+    """
     facts = git_facts(run.worktree, run.base_branch)
     plan_source, note = resolve_plan_source(run.task, run.worktree)
     friction = [*pre.friction, *tokens, *([note] if note else [])]
@@ -79,6 +84,9 @@ def _stamp_final(
         plan_source=plan_source,
         extra_friction=friction,
     )
+    conflict = codex_completion_conflict(result, run.worktree, run.base_branch)
+    if conflict is not None:
+        return run.blocked(ImplBlock(IMPL_FAILED, conflict))
     run.emit(
         OrchestratorEventType.STAGE_ENTERED,
         STAGE_IMPL_COMPLETE,

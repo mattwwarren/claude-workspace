@@ -16,9 +16,11 @@ fetches:
 - :func:`impl_completion_refusal` is the text ``cw result emit`` refuses a
   ``stage_complete`` at ``stage2_impl`` with while the session worktree's HEAD
   conflicts.
+- :func:`codex_completion_conflict` is the blocker details for the codex IMPL
+  completion, which records its result without ``cw result emit``.
 
-Both fail open: a probe that cannot answer logs a warning and neither sets the
-key nor refuses. Conflicted paths are repository data, so each is passed
+All fail open: a probe that cannot answer logs a warning, and none of them
+sets the key, refuses or blocks. Conflicted paths are repository data, so each is passed
 through :func:`cw._text.redact` and the lists are capped.
 """
 
@@ -34,6 +36,7 @@ from cw.merge_probe import probe_default_merge
 from cw.models import Stage
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from cw.auto_dev_result import AutoDevResult
@@ -104,16 +107,52 @@ def _skipped(result: AutoDevResult, reason: str) -> None:
     )
 
 
-def _refusal_text(base: str, conflicted: tuple[str, ...]) -> str:
-    files = [redact(path) for path in conflicted]
-    named = ", ".join(files[:MAX_REFUSAL_FILES])
-    extra = len(files) - MAX_REFUSAL_FILES
-    if extra > 0:
-        named += f" (+{extra} more)"
+def named_paths(paths: Sequence[str]) -> str:
+    """The first :data:`MAX_REFUSAL_FILES` *paths*, redacted, then ``(+N more)``."""
+    named = ", ".join(redact(path) for path in paths[:MAX_REFUSAL_FILES])
+    extra = len(paths) - MAX_REFUSAL_FILES
+    return f"{named} (+{extra} more)" if extra > 0 else named
+
+
+def _conflict_summary(base: str, conflicted: tuple[str, ...]) -> str:
     return (
-        "cw result emit refused stage_complete at stage2_impl: merging "
-        f"origin/{base} into this branch conflicts in {len(files)} file(s): "
-        f"{named}. Run `git fetch origin {base}`, merge origin/{base} (or finish "
+        f"merging origin/{base} into this branch conflicts in "
+        f"{len(conflicted)} file(s): {named_paths(conflicted)}"
+    )
+
+
+def _completion_conflicts(
+    result: AutoDevResult, worktree: Path, base: str
+) -> tuple[str, ...] | None:
+    """HEAD's conflicts with ``origin/<base>``; ``None`` when there are none.
+
+    Never fetches. A probe that cannot answer logs a warning and is ``None``.
+    """
+    probe = probe_default_merge(worktree, base)
+    if probe.state == "unavailable":
+        _skipped(result, probe.detail)
+        return None
+    return probe.conflicted_files if probe.state == "conflict" else None
+
+
+def codex_completion_conflict(
+    result: AutoDevResult, worktree: Path, base: str
+) -> str | None:
+    """Why the codex IMPL *result* cannot complete, or ``None`` when it can."""
+    conflicted = _completion_conflicts(result, worktree, base)
+    if conflicted is None:
+        return None
+    return (
+        f"{_conflict_summary(base, conflicted)}. The commits are pushed; re-run "
+        "IMPL to merge and resolve them."
+    )
+
+
+def _refusal_text(base: str, conflicted: tuple[str, ...]) -> str:
+    return (
+        "cw result emit refused stage_complete at stage2_impl: "
+        f"{_conflict_summary(base, conflicted)}. Run `git fetch origin {base}`, "
+        f"merge origin/{base} (or finish "
         "the merge already in progress), resolve every conflict, commit, push and "
         "emit again. If it cannot be resolved, emit status blocked with "
         "blocker.reason impl_failed naming the files."
@@ -137,10 +176,5 @@ def impl_completion_refusal(result: AutoDevResult, worktree: Path | None) -> str
     if base is None:
         _skipped(result, _NO_BASE)
         return None
-    probe = probe_default_merge(worktree, base)
-    if probe.state == "unavailable":
-        _skipped(result, probe.detail)
-        return None
-    if probe.state != "conflict":
-        return None
-    return _refusal_text(base, probe.conflicted_files)
+    conflicted = _completion_conflicts(result, worktree, base)
+    return None if conflicted is None else _refusal_text(base, conflicted)
