@@ -15,7 +15,7 @@ import pytest
 
 from cw.cli import main
 from cw.cli.review import confirm, converge_delta
-from cw.codex_review import make_codex_blocked
+from cw.codex_review import CODEX_MUST_FIX_FINDINGS, make_codex_blocked
 from cw.confirmation_jobs import (
     ACTIVE_FILE,
     JOB_DIR,
@@ -76,7 +76,7 @@ import click
 sys.path.insert(0, os.environ["CW_TEST_PROJECT_ROOT"])
 
 from cw.cli.review import confirm, converge_delta
-from cw.codex_review import make_codex_blocked
+from cw.codex_review import CODEX_MUST_FIX_FINDINGS, make_codex_blocked
 from cw.review_convergence import rev_parse_or_none
 from tests._review_convergence_helpers import consolidated_verdict
 
@@ -90,7 +90,7 @@ def review(*, worktree, task, **kwargs):
         click.echo('backend result', err=True)
         raise click.exceptions.Exit(code)
     result = make_codex_blocked(ticket_id=task.ticket_id, worktree=worktree,
-        reason='codex_must_fix_findings', retry_eligible=False, details='test')
+        reason=CODEX_MUST_FIX_FINDINGS, retry_eligible=False, details='test')
     failed = os.environ.get({_FAILED_ROLE_ENV!r})
     return confirm.RoundOutcome(result, consolidated_verdict(
         sha=os.environ.get('CW_TEST_REVIEW_SHA') or rev_parse_or_none(worktree, 'HEAD'),
@@ -221,7 +221,7 @@ def test_partial_must_fix_refused_by_record_round_is_reviewed_again_by_a_new_ses
     collected = _invoke(harness, job_id)
     assert collected.exit_code == 0, collected.output
     payload = json.loads(collected.stdout)
-    assert payload["result_blocker_reason"] == "codex_must_fix_findings"
+    assert payload["result_blocker_reason"] == CODEX_MUST_FIX_FINDINGS
     verdict = ReviewVerdict.model_validate(payload["verdict"])
     assert any(
         record.reviewer_role == role and record.status == "failed"
@@ -461,7 +461,7 @@ def _run_worker_for(
     blocker = make_codex_blocked(
         ticket_id=harness.ticket,
         worktree=harness.repo,
-        reason="codex_must_fix_findings",
+        reason=CODEX_MUST_FIX_FINDINGS,
         retry_eligible=False,
         details="test",
     )
