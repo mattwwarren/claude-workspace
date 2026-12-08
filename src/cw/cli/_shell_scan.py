@@ -286,7 +286,8 @@ class _CommandScanner:
     a comment and hide the rest of its line.
 
     With *mask_quoted*, quoted and escaped punctuation is replaced by its
-    stand-in, which :func:`_tokenise` turns back after splitting.
+    stand-in, which :func:`_tokenise` turns back after splitting, and a ``${...}``
+    whose end this pass cannot tell raises ``ValueError``.
     """
 
     def __init__(
@@ -312,6 +313,7 @@ class _CommandScanner:
         # operand (the ``1`` in ``>&1>f``), not the next redirection's fd.
         self._operand_due = False
         self._arithmetic = 0
+        self._expansions = 0  # open ``${``, counted only with *mask_quoted*
 
     def scan(self) -> list[tuple[str, list[str]]]:
         """The ``(stripped text, heredoc bodies after it)`` parts of the command."""
@@ -334,8 +336,29 @@ class _CommandScanner:
             self._out[-1] = self._out[-1].translate(_MASK)
         return end
 
+    def _track_expansion(self, index: int) -> None:
+        """Count ``${`` and ``}``, and refuse an expansion that holds a quote, or
+        an unquoted blank or operator. Bash reads those as part of the word, or
+        nests the quotes, and this pass does neither."""
+        char = self._command[index]
+        if self._quote == "'":
+            return
+        if char == "$" and self._command.startswith(
+            "{", _skip_continuations(self._command, index + 1)
+        ):
+            self._expansions += 1
+        elif not self._expansions:
+            return
+        elif char == "}":
+            self._expansions -= 1
+        elif char in _QUOTES or (not self._quote and char in _WORD_START_CHARS):
+            msg = "parameter expansion whose end is unclear"
+            raise ValueError(msg)
+
     def _step(self, index: int) -> int:
         char = self._command[index]
+        if self._mask_quoted:
+            self._track_expansion(index)
         # Not from a continuation: the lookahead would skip all that follow, at
         # each one. ``_escape`` drops the pair and the operand stays due.
         if (
@@ -573,7 +596,8 @@ def line_segments(
 
     With *operators_only* True (#4151) only unquoted, unescaped punctuation is an
     operator, so ``echo ';' x`` is one segment, and an array assignment or a
-    function definition raises ``ValueError``.
+    function definition raises ``ValueError``. So does a ``${...}`` that holds a
+    quote, or an unquoted blank or operator.
     """
     try:
         return _segments(

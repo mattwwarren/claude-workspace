@@ -670,3 +670,25 @@ class TestOperatorsOnly:
     )
     def test_substitutions_and_subshells_are_not_refused(self, command: str) -> None:
         assert command_matches(command, _starts_with("needle"), operators_only=True)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "a ${x:-b; needle}",
+            "a ${x:-b needle}",
+            "a ${x:-$(needle)}",
+            "a ${x:-'}'; needle}",
+            'a "${x:-"; needle; "}"',
+        ],
+    )
+    def test_unclear_parameter_expansion_is_refused(self, command: str) -> None:
+        with pytest.raises(ValueError, match="parameter expansion"):
+            line_segments(command, operators_only=True)
+        assert line_segments(command)
+
+    @pytest.mark.parametrize(
+        "command",
+        ["a ${x}; needle", 'a "${x:?b; c}"; needle', "a '${' ; needle"],
+    )
+    def test_clear_parameter_expansion_is_not_refused(self, command: str) -> None:
+        assert command_matches(command, _starts_with("needle"), operators_only=True)

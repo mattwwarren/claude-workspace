@@ -987,6 +987,17 @@ class TestPrCreateEvidence:
             "bash -c 'cmd=(gh pr create)'",
             "ship() { gh pr create; }",
             "ship ()\n{\n  gh pr create\n}",
+            # Punctuation inside a parameter expansion is text, not an operator.
+            f"echo ${{NOTE:-cached; gh pr create {_PR_URL}}}",
+            f"echo ${{NOTE:-;gh pr create {_PR_URL}}}",
+            f"echo ${{NOTE:-x && gh pr create {_PR_URL}}}",
+            f"echo ${{NOTE:-x | gh pr create {_PR_URL}}}",
+            f"echo ${{NOTE:-x\ngh pr create {_PR_URL}\n}}",
+            f"echo $\\\n{{NOTE:-;gh pr create {_PR_URL}}}",
+            f"echo ${{a:-${{b:-c}}; gh pr create {_PR_URL}}}",
+            f"echo ${{NOTE:-'}}'; gh pr create {_PR_URL}}}",
+            f'echo ${{NOTE:-"}}"; gh pr create {_PR_URL}}}',
+            f'echo "${{NOTE:-"; gh pr create {_PR_URL}; "}}"',
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1036,6 +1047,12 @@ class TestPrCreateEvidence:
             "x=1; (gh pr create)",
             "bash -c 'cd x; gh pr create'",
             "eval echo \\; gh pr create",
+            # A closed or double-quoted expansion does not hide what follows it.
+            "echo ${X}; gh pr create",
+            "gh pr create --head ${BRANCH:-main} --fill",
+            'echo "${X:-a; b}" && gh pr create',
+            "echo '${' && gh pr create",
+            "echo \\${ x; gh pr create",
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:
