@@ -29,6 +29,7 @@ from cw.dev_queue.gates import (
     MERGE_GATE_BLOCKED_STATUS,
     PREMISES_PENDING_VERIFICATION_STATUS,
 )
+from cw.models import Stage
 from cw.models.enums import DEPENDENCY_HOLD_DISPOSITION
 
 if TYPE_CHECKING:
@@ -166,8 +167,31 @@ BLOCKER_GUIDANCE: dict[str, str] = {
 }
 
 
+# An IMPL ``branch_behind_main`` park (#4145) is released differently from a
+# REVIEW one: a plain re-run hands IMPL the conflicted files to resolve, while a
+# hand merge is released forward, because a codex IMPL re-run over a hand-made
+# merge commit (no impl-complete trailer) makes no change and blocks.
+IMPL_BRANCH_STALENESS_GUIDANCE = (
+    "The branch conflicts with the default branch. For a row with no review"
+    " feedback, re-run IMPL: it is given the conflicted files, then merges and"
+    " resolves them. If you merge by hand instead (a merge, never a rebase or"
+    " force-push), or the row carries review feedback (its re-run blocks"
+    " `review_feedback_stale`), push the merged branch and release it with"
+    " `cw dev-queue requeue <ticket> --stage review` (`--stage finalize` on a"
+    " lane with no review stage); do not re-run IMPL."
+)
+
+
 def guidance_for(task: TicketTask) -> str | None:
-    """The guidance a refusal prepends: the disposition's entry, else the blocker's."""
+    """The guidance a refusal prepends: the disposition's entry, else the blocker's.
+
+    An IMPL ``branch_behind_main`` park gets :data:`IMPL_BRANCH_STALENESS_GUIDANCE`.
+    """
+    if (
+        task.disposition == BRANCH_STALENESS_GATE_DISPOSITION
+        and task.stage == Stage.IMPL
+    ):
+        return IMPL_BRANCH_STALENESS_GUIDANCE
     return PARK_GUIDANCE.get(task.disposition or "") or BLOCKER_GUIDANCE.get(
         task.blocked_reason or ""
     )

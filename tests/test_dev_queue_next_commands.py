@@ -704,6 +704,15 @@ class TestRefusalSuffix:
         suffix = refusal_suffix(task, session=None)
         assert f"(disposition '{disposition}'). {_GUIDED[disposition]}" in suffix
 
+    def test_impl_branch_park_guidance_names_the_review_release(self) -> None:
+        """#4145: an IMPL ``branch_behind_main`` park has its own release text."""
+        task = make_blocked(stage=Stage.IMPL, disposition="branch_behind_main")
+        suffix = refusal_suffix(task, session=None)
+        assert "re-run IMPL: it is given the conflicted files" in suffix
+        assert "`cw dev-queue requeue <ticket> --stage review`" in suffix
+        assert "`--stage finalize` on a lane with no review stage" in suffix
+        assert "then re-run the stage" not in suffix
+
     def test_gate_timeout_guidance_names_ci_gate_pass_and_requeue(self) -> None:
         """#3372: the finalize gate-timeout park names its release steps."""
         task = make_blocked(stage=Stage.FINALIZE, disposition=GATE_TIMEOUT_DISPOSITION)

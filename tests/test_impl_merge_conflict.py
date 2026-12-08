@@ -16,8 +16,15 @@ import pytest
 
 from cw.auto_dev_result import AutoDevResult
 from cw.context_queue_metadata import MERGE_CONFLICT_KEY
+from cw.dev_queue import BRANCH_STALENESS_GATE_DISPOSITION, requeue_ticket
+from cw.dispatch import apply_staged_decision
+from cw.dispatch.branch_freshness import (
+    precomputed_branch_conflicts,
+    row_branch_conflicts,
+)
 from cw.merge_probe import MergeProbe
-from cw.models import Stage, TicketTask
+from cw.models import ClientConfig, QueueItemStatus, Stage, TicketTask
+from cw.native_daemon import FakeNativeDaemonClient
 from cw.stage_verification import impl_merge_conflict
 from cw.stage_verification.impl_merge_conflict import (
     impl_completion_refusal,
@@ -33,6 +40,16 @@ from tests._shared.git_repos import (
     conflicting_default_repo,
     git_in,
     seed_default_repo,
+)
+from tests._ticket_view_helpers import (
+    ACME,
+    ACME_TICKET,
+    bound_session_for,
+    make_task,
+    patch_roster,
+    queue_row,
+    seed_queue,
+    write_lane_client,
 )
 
 if TYPE_CHECKING:
@@ -295,3 +312,64 @@ class TestImplCompletionRefusal:
             f"impl_completion_merge_check_skipped: ticket=T-4145 reason={reason}; "
             "stage_complete accepted unchecked"
         ]
+
+
+class TestParkedRowRedispatch:
+    """An IMPL park's ordinary re-dispatch receives the cause (#4145)."""
+
+    @pytest.fixture(autouse=True)
+    def _client(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        write_lane_client(ACME, tmp_path / "ws")
+        patch_roster(monkeypatch, set())
+
+    def _park(self, repo: Path, tmp_path: Path) -> TicketTask:
+        task = make_task(
+            status=QueueItemStatus.RUNNING,
+            stage=Stage.IMPL,
+            session_id="sess-1",
+            worktree_path=repo,
+        )
+        seed_queue([task], [bound_session_for(task)])
+        clients = {
+            ACME: ClientConfig(
+                name=ACME, workspace_path=tmp_path / "ws", default_branch=_BASE
+            )
+        }
+        last_result = {**_stage_complete_payload(), "ticket_id": ACME_TICKET}
+        with precomputed_branch_conflicts(row_branch_conflicts(task, clients)):
+            apply_staged_decision(task, "stage_complete", last_result, clients)
+        seed_queue([task], [bound_session_for(task)])
+        return task
+
+    def test_a_plain_requeue_spawns_with_the_files(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        repo = conflicting_default_repo(make_git_repo)
+        parked = self._park(repo, tmp_path)
+        assert (parked.status, parked.stage, parked.disposition) == (
+            QueueItemStatus.BLOCKED_ON_USER,
+            Stage.IMPL,
+            BRANCH_STALENESS_GATE_DISPOSITION,
+        )
+
+        requeue_ticket(ACME_TICKET, ACME, native_daemon=FakeNativeDaemonClient())
+
+        row = queue_row()
+        assert (row.status, row.stage) == (QueueItemStatus.PENDING, Stage.IMPL)
+        metadata = queue_metadata_for_spawn(row, worktree=repo, base_branch=_BASE)
+        value = metadata[MERGE_CONFLICT_KEY]
+        assert isinstance(value, dict)
+        assert value["conflicted_files"] == [DEFAULT_REPO_SHARED_FILE]
+
+    def test_a_hand_merge_is_released_to_review(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        repo = conflicting_default_repo(make_git_repo)
+        self._park(repo, tmp_path)
+
+        requeue_ticket(
+            ACME_TICKET, ACME, "review", native_daemon=FakeNativeDaemonClient()
+        )
+
+        row = queue_row()
+        assert (row.status, row.stage) == (QueueItemStatus.PENDING, Stage.REVIEW)
