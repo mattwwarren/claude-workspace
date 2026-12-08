@@ -62,7 +62,7 @@ from tests._shared.cli_preflight import _write_tracker_config
 from tests._shared.git_repos import git_in
 from tests._shared.outbox_builders import entries_for
 from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
-from tests._shared.ticket_context import make_snapshot
+from tests._shared.ticket_context import make_snapshot, make_snapshot_from
 from tests._tool_fakes import (
     FakeCwCli,
     FakeGhCli,
@@ -555,7 +555,12 @@ def _bindings_block_of(stdin: str) -> str:
 def test_the_prompt_carries_the_addendum_and_never_the_appendix_or_auto_dev(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
-    h = harness()
+    # No comments: the captured ones quote `gh issue view`, and the assertions
+    # below cover the whole turn stdin.
+    digest = write_snapshot(
+        make_snapshot_from([], ticket_id=normalize_ticket_id(TICKET), client="test")
+    )
+    h = harness(task_updates={"snapshot_digest": digest})
     client = codex_tracker_client(tmp_path, None)
     _write_tracker_config(client.workspace_path, "github-issues")
     h.client = client.model_copy(update={"name": "test"})
@@ -565,10 +570,9 @@ def test_the_prompt_carries_the_addendum_and_never_the_appendix_or_auto_dev(
     stdin = str(call["stdin"])
     assert FINALIZE_TURN in stdin
     assert "Companion appendix to /auto-dev-finalize" not in stdin
-    block = _bindings_block_of(stdin)
-    assert "gh issue view" not in block
-    assert "plan_missing_context" not in block
-    assert "This sandbox has no network" in block
+    assert "gh issue view" not in stdin
+    assert "plan_missing_context" not in stdin
+    assert "This sandbox has no network" in stdin
     assert (
         'description: "Automated Linear→plan→implement→review→ship pipeline'
         not in stdin
