@@ -125,7 +125,7 @@ _UNMASK: Final = str.maketrans(
 )
 _FUNCTION_KEYWORD: Final = "function"
 # Words after which the next word is still in command position.
-_OPENING_KEYWORDS: Final = frozenset(
+OPENING_KEYWORDS: Final = frozenset(
     {"!", "{", "if", "then", "elif", "else", "while", "until", "do"}
 )
 _BLANKS: Final = frozenset(" \t")
@@ -492,7 +492,7 @@ def _refuse_non_commands(tokens: list[str]) -> None:
         definition = "()" in token or (previous.endswith("(") and token.startswith(")"))
         # ``function`` is a keyword only in command position.
         keyword = token == _FUNCTION_KEYWORD and (
-            previous in _OPENING_KEYWORDS or set(previous) <= _SEPARATOR_CHARS
+            previous in OPENING_KEYWORDS or set(previous) <= _SEPARATOR_CHARS
         )
         if array or definition or keyword:
             msg = "array assignment or function definition, not a command"

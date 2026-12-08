@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from cw._transcript import subagent_transcript_paths
 from cw._util import _iter_tool_result_text
 from cw.auto_dev_result import AutoDevResult, parse_last_block
-from cw.cli._shell_scan import basename, command_matches
+from cw.cli._shell_scan import OPENING_KEYWORDS, basename, command_matches
 from cw.exceptions import USAGE_LIMIT_RE
 from cw.opencode_runner import parse_last_sentinel
 from cw.pr_hydrate import _PR_URL_RE
@@ -99,10 +99,6 @@ _LONG_VALUE_OPTIONS: Final = frozenset(
     }
 )
 _SHORT_VALUE_OPTIONS: Final = frozenset("aBbFHlmpRrTt")
-# Shell keywords that may stand before the command word.
-_KEYWORD_PREFIXES: Final = frozenset(
-    {"!", "{", "if", "then", "elif", "else", "while", "until", "do"}
-)
 _ASSIGNMENT_RE: Final = re.compile(r"[A-Za-z_]\w*=.*", re.DOTALL)
 
 
@@ -187,7 +183,7 @@ def _command_words(segment: list[str]) -> list[str]:
     index = 0
     while index < len(segment):
         word = segment[index]
-        if word in _KEYWORD_PREFIXES or _ASSIGNMENT_RE.fullmatch(word):
+        if word in OPENING_KEYWORDS or _ASSIGNMENT_RE.fullmatch(word):
             index += 1
         elif word in _WRAPPERS:
             index = _skip_options(segment, index + 1, _WRAPPERS[word])
