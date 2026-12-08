@@ -41,6 +41,7 @@ from tests._shared.git_repos import (
     git_in,
     seed_default_repo,
 )
+from tests._shared.workflow_text import _REPO_ROOT
 from tests._ticket_view_helpers import (
     ACME,
     ACME_TICKET,
@@ -373,3 +374,14 @@ class TestParkedRowRedispatch:
 
         row = queue_row()
         assert (row.status, row.stage) == (QueueItemStatus.PENDING, Stage.REVIEW)
+
+
+def test_the_impl_stage_doc_names_the_key() -> None:
+    doc = (_REPO_ROOT / ".claude" / "commands" / "auto-dev-impl.md").read_text(
+        encoding="utf-8"
+    )
+    start = doc.index("<!-- el: impl.merge-conflict -->")
+    section = doc[start : doc.index("<!-- el", start + 1)]
+
+    assert "queue_metadata.merge_conflict" in section
+    assert "cw worktree merge-probe --base <base>" in doc
