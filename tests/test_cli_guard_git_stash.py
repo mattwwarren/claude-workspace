@@ -156,6 +156,7 @@ _REFUSED = [
     "true <<EOF\nx <<'$(git stash)'\n$(git stash)\nEOF",
     "git >'|' stash",
     "git >';' stash",
+    "cat <<EOF\ndon't\n'#' $(git stash drop)\nEOF",
 ]
 
 _ALLOWED = [

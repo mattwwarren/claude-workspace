@@ -163,6 +163,13 @@ class TestHeredocs:
     def test_unbalanced_body_is_still_scanned(self) -> None:
         assert "next" in line_segments("a <<EOF\ndon't next\nEOF")[-1]
 
+    def test_blanked_retry_does_not_read_a_literal_hash_as_a_comment(self) -> None:
+        # Blanking the quotes of ``'#'`` leaves the ``#`` at a word start.
+        segments = line_segments("a <<EOF\ndon't\n'#' $(b c)\nEOF\nnext")
+
+        assert ["b", "c"] in segments
+        assert segments[-1] == ["next"]
+
     def test_unterminated_heredoc_takes_the_rest_as_body(self) -> None:
         assert line_segments("a <<EOF\ndon't\nnext")[-1] == ["next"]
 

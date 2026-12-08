@@ -253,12 +253,22 @@ class _CommandScanner:
     With *keep_terminators* each terminator line is returned as a body of its
     own. That is for text that is itself a heredoc body: bash expands the whole
     of the outer body, so a nested "terminator" such as ``$(cmd)`` still runs.
+
+    Without *strip_comments* a ``#`` is always an ordinary character. That is for
+    a body whose quotes were blanked, where a quoted ``#`` would otherwise start
+    a comment and hide the rest of its line.
     """
 
     def __init__(
-        self, command: str, *, find_heredocs: bool, keep_terminators: bool
+        self,
+        command: str,
+        *,
+        find_heredocs: bool,
+        keep_terminators: bool,
+        strip_comments: bool,
     ) -> None:
         self._command = command
+        self._strip_comments = strip_comments
         self._find_heredocs = find_heredocs
         self._keep_terminators = keep_terminators
         self._out: list[str] = []
@@ -314,7 +324,7 @@ class _CommandScanner:
     def _unquoted(self, index: int) -> int:
         command = self._command
         char = command[index]
-        if char == "#" and self._word_start:
+        if char == "#" and self._word_start and self._strip_comments:
             newline = command.find("\n", index)
             return len(command) if newline == -1 else newline
         if self._word_start and not self._operand_due:
@@ -399,25 +409,33 @@ def _tokenise(text: str) -> list[list[str]]:
     return [segment for segment in result if segment]
 
 
-def _segments(command: str, depth: int) -> list[list[str]]:
+def _segments(
+    command: str, depth: int, *, strip_comments: bool = True
+) -> list[list[str]]:
     result: list[list[str]] = []
     scanner = _CommandScanner(
-        command, find_heredocs=depth < MAX_NESTING, keep_terminators=depth > 0
+        command,
+        find_heredocs=depth < MAX_NESTING,
+        keep_terminators=depth > 0,
+        strip_comments=strip_comments,
     )
     for text, bodies in scanner.scan():
         result.extend(_tokenise(text))
         for body in bodies:
-            result.extend(_body_segments(body, depth + 1))
+            result.extend(
+                _body_segments(body, depth + 1, strip_comments=strip_comments)
+            )
     return result
 
 
-def _body_segments(body: str, depth: int) -> list[list[str]]:
+def _body_segments(body: str, depth: int, *, strip_comments: bool) -> list[list[str]]:
     try:
-        return _segments(body, depth)
+        return _segments(body, depth, strip_comments=strip_comments)
     except ValueError:
         # A body is data or a script of its own: its stray quote must not
-        # decide the verdict on the command around it.
-        return _segments(_QUOTING_RE.sub(" ", body), depth)
+        # decide the verdict on the command around it. Comments stay: a ``#``
+        # that was quoted must not hide a ``$(...)`` after it.
+        return _segments(_QUOTING_RE.sub(" ", body), depth, strip_comments=False)
 
 
 def line_segments(command: str) -> list[list[str]]:
