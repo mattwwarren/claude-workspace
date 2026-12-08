@@ -58,7 +58,7 @@ import shlex
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 _SHELLS: Final = frozenset({"bash", "sh", "zsh", "dash"})
 _EVAL: Final = "eval"
@@ -475,18 +475,20 @@ def dash_c_script(args: list[str]) -> str | None:
     return None
 
 
-def nested_scripts(segment: list[str]) -> list[str]:
-    """Scripts *segment* hands to ``bash -c`` (or another shell) or ``eval``."""
-    scripts: list[str] = []
+def nested_scripts(segment: list[str]) -> Iterator[str]:
+    """Scripts *segment* hands to ``bash -c`` (or another shell) or ``eval``.
+
+    One at a time: each ``eval`` word yields the whole suffix after it, so
+    building them all first takes memory quadratic in the number of words.
+    """
     for index, token in enumerate(segment):
         name = basename(token)
         if name == _EVAL:
-            scripts.append(" ".join(segment[index + 1 :]))
+            yield " ".join(segment[index + 1 :])
         elif name in _SHELLS:
             script = dash_c_script(segment[index + 1 :])
             if script is not None:
-                scripts.append(script)
-    return scripts
+                yield script
 
 
 def any_nested_script(segment: list[str], matches: Callable[[str], bool]) -> bool:
@@ -494,8 +496,8 @@ def any_nested_script(segment: list[str], matches: Callable[[str], bool]) -> boo
 
     A script that raises ``ValueError`` ends the nested scan of this segment
     only (False), so its stray quote does not end the scan of the segments after
-    it. The segment's later scripts are not tried: each ``eval`` word yields a
-    suffix that fails the same way, which would be quadratic.
+    it. The segment's later scripts are not built or tried: each ``eval`` word
+    yields a suffix that fails the same way, which would be quadratic.
     """
     try:
         return any(matches(script) for script in nested_scripts(segment))

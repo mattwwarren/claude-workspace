@@ -14,6 +14,7 @@ import pytest
 
 from cw.cli._shell_scan import (
     MAX_NESTING,
+    any_nested_script,
     basename,
     command_matches,
     dash_c_script,
@@ -395,21 +396,21 @@ class TestDashCScript:
 
 class TestNestedScripts:
     def test_eval_joins_its_arguments(self) -> None:
-        assert nested_scripts(["eval", "tool", "status"]) == ["tool status"]
+        assert list(nested_scripts(["eval", "tool", "status"])) == ["tool status"]
 
     @pytest.mark.parametrize("shell", ["bash", "sh", "zsh", "dash", "/bin/bash"])
     def test_shell_dash_c(self, shell: str) -> None:
-        assert nested_scripts([shell, "-c", "git status"]) == ["git status"]
+        assert list(nested_scripts([shell, "-c", "git status"])) == ["git status"]
 
     def test_shell_without_dash_c_has_no_script(self) -> None:
-        assert nested_scripts(["bash", "-e"]) == []
-        assert nested_scripts(["bash", "script.sh"]) == []
+        assert list(nested_scripts(["bash", "-e"])) == []
+        assert list(nested_scripts(["bash", "script.sh"])) == []
 
     def test_other_commands_have_no_scripts(self) -> None:
-        assert nested_scripts(["tool", "status"]) == []
+        assert list(nested_scripts(["tool", "status"])) == []
 
     def test_wrapper_prefix_is_scanned(self) -> None:
-        assert nested_scripts(["env", "FOO=1", "bash", "-c", "x"]) == ["x"]
+        assert list(nested_scripts(["env", "FOO=1", "bash", "-c", "x"])) == ["x"]
 
 
 class TestCommandMatches:
@@ -465,6 +466,25 @@ class TestCommandMatches:
         command = "echo " + "eval " * 50 + '"don\'t"\nneedle'
         assert command_matches(command, _starts_with("needle"))
         assert len(parsed) == 2  # the command, then one nested attempt
+
+    def test_candidates_after_a_parse_error_are_never_built(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # ``basename`` is read once per token a candidate is built from, so the
+        # tokens after the first ``eval`` are read only if more are built.
+        inspected: list[str] = []
+
+        def recording(token: str) -> str:
+            inspected.append(token)
+            return basename(token)
+
+        monkeypatch.setattr("cw.cli._shell_scan.basename", recording)
+        segment = ["eval"] * 50 + ["don't"]
+
+        assert not any_nested_script(
+            segment, lambda script: bool(line_segments(script))
+        )
+        assert inspected == ["eval"]
 
     def test_trailing_comment_does_not_hide_the_next_line(self) -> None:
         assert command_matches("git stash # note\necho x", _starts_with("echo"))
