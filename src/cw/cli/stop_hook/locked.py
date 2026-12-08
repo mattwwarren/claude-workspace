@@ -86,6 +86,11 @@ class _LockedStop(NamedTuple):
     resolution: _HeadlessResolution
 
 
+def _headless_context(context: dict[str, object]) -> bool:
+    """True when the hook context marks a headless dispatch session."""
+    return bool(context.get(_HEADLESS_CONTEXT_KEY))
+
+
 def _prepare_sentinel_before_lock(
     context: dict[str, object],
     *,
@@ -110,7 +115,7 @@ def _prepare_sentinel_before_lock(
     cannot be read -- logged, never raised, so the locked section still
     harvests the sentinel, without scope verification.
     """
-    if not context.get(_HEADLESS_CONTEXT_KEY):
+    if not _headless_context(context):
         return None
     try:
         snapshot = next(
@@ -166,7 +171,7 @@ def _impl_branch_verdicts_before_lock(
     defers for want of a sentinel, gets a no-op and runs no git. The returned
     manager is built here, so no git runs when the ``with`` enters it.
     """
-    if not context.get(_HEADLESS_CONTEXT_KEY) or _defers_without_sentinel(prepared):
+    if not _headless_context(context) or _defers_without_sentinel(prepared):
         return nullcontext()
     return impl_branch_verdicts_for_session(
         str(context.get("ticket_id")), cw_session_id
