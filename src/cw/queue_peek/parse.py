@@ -254,6 +254,11 @@ def _pr_create_ref(
     return ref
 
 
+def _evidence_ts(ts: object) -> str | None:
+    """A record timestamp used to date PR evidence; a non-string is undated."""
+    return ts if isinstance(ts, str) else None
+
+
 def parse_transcript(path: Path) -> dict[str, Any]:
     """Walk the jsonl, return first/last activity timestamps + last sentinel status.
 
@@ -284,7 +289,7 @@ def parse_transcript(path: Path) -> dict[str, Any]:
                         first_user_ts = ts
                     ref = _pr_create_ref(d, create_ids)
                     if ref is not None:
-                        pr_create_ref, pr_create_ts = ref, ts
+                        pr_create_ref, pr_create_ts = ref, _evidence_ts(ts)
                 if entry_type == "assistant" and ts:
                     last_asst_ts = ts
                     msg = d.get("message", {})
@@ -296,7 +301,7 @@ def parse_transcript(path: Path) -> dict[str, Any]:
                     usage_limit_detected = usage_limit_detected or hit_limit
                     if sentinel is not None:
                         last_sentinel = sentinel
-                        last_sentinel_ts = ts
+                        last_sentinel_ts = _evidence_ts(ts)
     except OSError:
         pass
 

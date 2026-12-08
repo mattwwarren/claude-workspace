@@ -429,6 +429,26 @@ class TestEvidenceIsOwnedAndFresh:
         assert row["pr"] == 456
         assert row["recommend"] == "STOP"
 
+    def test_non_string_create_result_timestamp_is_undated_not_raised(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        _claim_at("2026-06-20T11:50:00Z")
+        result = tool_result_record(_URL_456, "tu1")
+        result["timestamp"] = 1781956320
+        transcript = _transcript(
+            tmp_path,
+            [
+                bash_create_use(
+                    "tu1", "gh pr create --fill", ts="2026-06-20T11:52:00Z"
+                ),
+                result,
+            ],
+        )
+        row, gh_state = _rows(make_ticket_task(client=_CLIENT), transcript)
+        assert row["pr"] is None
+        assert row["recommend"] != "STOP"
+        gh_state.assert_not_called()
+
     def test_sentinel_older_than_claim_is_dropped(
         self, peek_env: None, fakes: Any, tmp_path: Path
     ) -> None:

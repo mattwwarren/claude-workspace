@@ -1115,6 +1115,21 @@ class TestPrCreateEvidence:
             queue_peek.parse_transcript(p)["last_sentinel_ts"] == "2026-06-01T11:54:00Z"
         )
 
+    def test_non_string_evidence_timestamps_are_none(self, tmp_path: Path) -> None:
+        result = tool_result_record(_CREATE_OUTPUT, "tu1")
+        result["timestamp"] = 1781956320
+        sentinel = _assistant_record("", sentinel_text(_pr_payload(42)))
+        sentinel["timestamp"] = 1781956320
+        p = tmp_path / "t.jsonl"
+        make_transcript(
+            p, [bash_create_use("tu1", "gh pr create --fill"), result, sentinel]
+        )
+        parsed = queue_peek.parse_transcript(p)
+        assert parsed["pr_create_ref"] == ("org/repo", 456)
+        assert parsed["pr_create_ts"] is None
+        assert parsed["last_pr_number"] == 42
+        assert parsed["last_sentinel_ts"] is None
+
     def test_no_create_or_sentinel_gives_none_timestamps(self, tmp_path: Path) -> None:
         p = tmp_path / "t.jsonl"
         make_transcript(p, [_assistant_record("2026-06-01T11:54:00Z", "hi")])
