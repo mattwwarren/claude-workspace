@@ -401,7 +401,10 @@ class _CommandScanner:
             self._arithmetic -= 1
 
 
-def _tokenise(text: str) -> list[list[str]]:
+def _tokenise(text: str, *, split_at_hash: bool) -> list[list[str]]:
+    """*text* split into simple commands. With *split_at_hash* a token starting
+    with ``#`` also starts one, so a comment that was kept as text is not read as
+    arguments of the command before it, while its words are still scanned."""
     lexer = shlex.shlex(text, posix=True, punctuation_chars=_PUNCTUATION)
     lexer.whitespace = lexer.whitespace.replace("\n", "")
     lexer.whitespace_split = True
@@ -410,6 +413,8 @@ def _tokenise(text: str) -> list[list[str]]:
     for token in lexer:
         if token and set(token) <= _SEPARATOR_CHARS:
             result.append([])
+        elif split_at_hash and token.startswith("#"):
+            result.append([token])
         else:
             result[-1].append(token)
     return [segment for segment in result if segment]
@@ -426,7 +431,7 @@ def _segments(
         strip_comments=strip_comments,
     )
     for text, bodies in scanner.scan():
-        result.extend(_tokenise(text))
+        result.extend(_tokenise(text, split_at_hash=not strip_comments))
         for body in bodies:
             result.extend(
                 _body_segments(body, depth + 1, strip_comments=strip_comments)
@@ -440,7 +445,8 @@ def _body_segments(body: str, depth: int, *, strip_comments: bool) -> list[list[
     except ValueError:
         # A body is data or a script of its own: its stray quote must not
         # decide the verdict on the command around it. Comments stay: a ``#``
-        # that was quoted must not hide a ``$(...)`` after it.
+        # that was quoted must not hide a ``$(...)`` after it. ``_tokenise``
+        # ends the command before each one.
         return _segments(_QUOTING_RE.sub(" ", body), depth, strip_comments=False)
 
 

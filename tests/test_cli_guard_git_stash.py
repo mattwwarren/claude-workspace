@@ -157,6 +157,13 @@ _REFUSED = [
     "git >'|' stash",
     "git >';' stash",
     "cat <<EOF\ndon't\n'#' $(git stash drop)\nEOF",
+    # A trailing comment in a blanked body is not an argument of the command.
+    "bash <<A\ngit stash drop # newest\necho don't\nA\ncat <<B\ncan't\nB",
+    "bash <<A\ngit stash drop # newest\necho don't\nA\necho \\'",
+    "cat <<EOF\ndon't\n$(git stash drop # tidy\n)\nEOF",
+    "bash <<'EOF'\nIFS=$'\\''\ngit stash drop # newest\nEOF",
+    "bash <<EOF\ngit stash # wip\necho don't\nEOF",
+    "bash <<EOF\ngit stash push -u # no -m tag\necho don't\nEOF",
 ]
 
 _ALLOWED = [
