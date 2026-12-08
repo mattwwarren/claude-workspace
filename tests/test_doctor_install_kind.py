@@ -87,6 +87,24 @@ def test_percent_encoded_space_stays_encoded(monkeypatch: pytest.MonkeyPatch) ->
     assert install.source_path == Path("/tmp/my%20repo")
 
 
+def test_file_url_wheel_archive_is_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``uv tool install dist/*.whl`` records a ``file://`` archive URL.
+
+    PEP 610 marks it with ``archive_info``; the wheel is not a checkout, so it
+    must not route to the local-checkout git checks. The shape is pinned
+    against a real install by tests/test_skills_wheel_integration.py.
+    """
+    _patch_cw_dist(
+        monkeypatch,
+        direct_url_text='{"url":"file:///tmp/x.whl","archive_info":{}}',
+    )
+
+    install = _classify_cw_install()
+
+    assert install.kind is _InstallKind.REGISTRY
+    assert install.source_path is None
+
+
 def test_https_archive_without_vcs_info_is_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

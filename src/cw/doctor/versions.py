@@ -278,7 +278,7 @@ def _install_from_payload(direct_url: dict[str, object]) -> CwInstall:
     url = direct_url.get("url")
     if not isinstance(url, str):
         return _REGISTRY_INSTALL
-    if url.startswith("file://"):
+    if url.startswith("file://") and "archive_info" not in direct_url:
         return CwInstall(
             kind=_InstallKind.LOCAL,
             source_path=Path(urllib.parse.urlparse(url).path),
@@ -295,9 +295,12 @@ def _install_from_payload(direct_url: dict[str, object]) -> CwInstall:
 def _classify_cw_install() -> CwInstall:
     """Classify the installed cw as local, git, registry or malformed.
 
-    ``file://`` URLs are checked first (LOCAL). Otherwise a ``vcs_info`` dict
-    marks a GIT install. Missing metadata, a missing ``url``, a non-str
-    ``url`` or a non-VCS URL is REGISTRY. Unparseable JSON or a non-object
+    ``file://`` URLs are checked first (LOCAL), except a PEP 610
+    ``archive_info`` payload: ``uv tool install dist/*.whl`` records the
+    wheel file's ``file://`` URL, which is not a checkout. Otherwise a
+    ``vcs_info`` dict marks a GIT install. Missing metadata, a missing
+    ``url``, a non-str ``url``, a non-VCS URL or a ``file://`` archive is
+    REGISTRY. Unparseable JSON or a non-object
     payload is MALFORMED.
     """
     try:
