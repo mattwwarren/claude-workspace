@@ -1058,6 +1058,26 @@ class TestPrCreateEvidence:
             'gh pr create --fill $"--dry-run"',
             "gh pr create --fill $\\\n'--dry-run'",
             "bash -c \"gh pr create $'--dry-run'\"",
+            # Words after a substitution still belong to the command around it.
+            f"echo $(printf %s cached) gh pr create {_PR_URL}",
+            f"echo $((1)) gh pr create {_PR_URL}",
+            f"echo $(printf %s $(date)) gh pr create {_PR_URL}",
+            f"echo $(date)$(date) gh pr create {_PR_URL}",
+            f"echo $(date)-x gh pr create {_PR_URL}",
+            f"echo $(date) >pr.log gh pr create {_PR_URL}",
+            f"echo $(cat <<EOF\nx\nEOF\n) gh pr create {_PR_URL}",
+            "bash -c 'echo $(date) gh pr create'",
+            (
+                "gh pr create --head $(git branch --show-current) --fill "
+                '--body "$BODY" --dry-run'
+            ),
+            "gh pr create --fill $(date) 2>&1 --dry-run",
+            "gh pr create --fill $(date)>pr.log --dry-run",
+            "gh pr create --fill >$(mktemp) --dry-run",
+            "gh pr create --fill > $(mktemp) --dry-run",
+            "gh pr create --head `git branch | head -1` --dry-run",
+            "gh pr create --head `cd x; git branch` --fill --dry-run",
+            "gh pr create --fill >`cd x; mktemp` --dry-run",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1115,6 +1135,19 @@ class TestPrCreateEvidence:
             "echo \\${ x; gh pr create",
             # ``function`` as an argument is not the keyword.
             "echo function; gh pr create",
+            # A substitution that ends its command hides nothing.
+            "x=$(date); gh pr create",
+            "cd $(git rev-parse --show-toplevel) && gh pr create",
+            "echo $((1 + 1))\ngh pr create",
+            "(cd $(pwd)) && gh pr create",
+            "echo $(echo $(date)) >pr.log; gh pr create",
+            "gh pr create --head $(git branch --show-current)",
+            "time (gh pr create)",
+            "! (gh pr create)",
+            "x=`date`; gh pr create",
+            "x=`date | head -1`; gh pr create",
+            "gh pr create --head `git branch --show-current` --fill",
+            "echo '`' && gh pr create --body 'a ` b'",
             "echo time function; gh pr create",
             "mkdir -p function && gh pr create",
             "printf '%s' '' function; gh pr create",

@@ -117,11 +117,14 @@ _OPERAND_PLACEHOLDER: Final = "_"
 # ``operators_only``: private-use stand-ins for punctuation that is part of a
 # word, so ``';'`` does not split a command the way ``;`` does.
 _FIRST_STAND_IN: Final = 0xE000
+# A quoted backtick is masked too, so only an unquoted one marks a substitution.
+_BACKTICK: Final = "`"
+_MASKED_CHARS: Final = _PUNCTUATION + _BACKTICK
 _MASK: Final = str.maketrans(
-    {char: chr(_FIRST_STAND_IN + i) for i, char in enumerate(_PUNCTUATION)}
+    {char: chr(_FIRST_STAND_IN + i) for i, char in enumerate(_MASKED_CHARS)}
 )
 _UNMASK: Final = str.maketrans(
-    {chr(_FIRST_STAND_IN + i): char for i, char in enumerate(_PUNCTUATION)}
+    {chr(_FIRST_STAND_IN + i): char for i, char in enumerate(_MASKED_CHARS)}
 )
 _FUNCTION_KEYWORD: Final = "function"
 # Words after which the next word is still in command position.
@@ -539,6 +542,60 @@ def _without_redirections(tokens: list[str]) -> list[str]:
     return kept
 
 
+def _is_operator(token: str) -> bool:
+    return bool(token) and set(token) <= _PUNCTUATION_CHARS
+
+
+def _refuse_split_commands(tokens: list[str]) -> None:
+    """Raise ``ValueError`` when words follow a ``)`` that does not end a
+    subshell, because they would be read as a command of their own.
+
+    A ``)`` ends a subshell only when its ``(`` was in command position. Any
+    other is taken to close a substitution, an unmatched one included: a heredoc
+    inside ``$(...)`` splits the two into separate texts.
+    """
+    subshells: list[bool] = []  # per open ``(``: whether it was in command position
+    command_position = True
+    split = False
+    for token in tokens:
+        if not _is_operator(token):
+            if split:
+                msg = "words after a substitution are split from their command"
+                raise ValueError(msg)
+            command_position = command_position and token in _BEFORE_COMMAND
+            continue
+        for char in token:
+            if char == "(":
+                subshells.append(command_position)
+            elif char == ")":
+                split = not (subshells and subshells.pop())
+            else:
+                split = False
+            command_position = True
+
+
+def _refuse_split_backticks(tokens: list[str]) -> None:
+    """:func:`_refuse_split_commands` for backticks: raise ``ValueError`` when
+    words follow a backtick substitution that holds an operator, or when one
+    does not close."""
+    inside = operator_inside = split = False
+    for token in tokens:
+        if _is_operator(token):
+            operator_inside = operator_inside or inside
+            split = False
+        elif split:
+            break
+        elif token.count(_BACKTICK) % 2:
+            split = inside and operator_inside
+            inside = not inside
+            operator_inside = False
+    else:
+        if not inside:
+            return
+    msg = "words after a substitution are split from their command"
+    raise ValueError(msg)
+
+
 def _tokenise(
     text: str, *, split_at_hash: bool, operators_only: bool
 ) -> list[list[str]]:
@@ -553,6 +610,8 @@ def _tokenise(
     if operators_only:
         _refuse_non_commands(tokens)
         tokens = _without_redirections(tokens)
+        _refuse_split_commands(tokens)
+        _refuse_split_backticks(tokens)
     result: list[list[str]] = [[]]
     for token in tokens:
         if _is_separator(token):
@@ -665,6 +724,8 @@ def line_segments(
     its operand, and an array assignment or a function definition (either form)
     raises ``ValueError``. So do a process substitution, an unquoted ``$'`` or
     ``$"``, and a ``${...}`` that holds a quote, or an unquoted blank or operator.
+    So does a command with more words after a ``$(...)``, or after a backtick
+    substitution that holds an operator.
     """
     try:
         return _segments(

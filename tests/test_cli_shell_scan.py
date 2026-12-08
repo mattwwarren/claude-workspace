@@ -765,3 +765,39 @@ class TestOperatorsOnly:
     )
     def test_quoted_or_spaced_dollar_is_not_refused(self, command: str) -> None:
         assert command_matches(command, _starts_with("needle"), operators_only=True)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "a $(b) c",
+            "a $((1)) c",
+            "a $(b)c",
+            "a $(b) >f c",
+            "a >$(b) c",
+            "a $(b <<EOF\nx\nEOF\n) c",
+            "a `b; c` d",
+            "a >`b; c` d",
+        ],
+    )
+    def test_words_after_a_substitution_are_refused(self, command: str) -> None:
+        with pytest.raises(ValueError, match="split from their command"):
+            line_segments(command, operators_only=True)
+        assert line_segments(command)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "a $(b); needle",
+            "a $(b)\nneedle",
+            "a $(b) >f && needle",
+            "(a) && needle",
+            "x=$(needle)",
+            "a `b` c; needle",
+            "a `b; c`; needle",
+            "a '`' b; needle",
+        ],
+    )
+    def test_substitution_that_ends_its_command_is_not_refused(
+        self, command: str
+    ) -> None:
+        assert command_matches(command, _starts_with("needle"), operators_only=True)
