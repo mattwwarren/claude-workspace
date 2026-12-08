@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -33,13 +33,17 @@ from cw.confirmation_jobs import (
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.exceptions import CwError
 from cw.review_convergence import LEDGER_RELATIVE_PATH, load_ledger
+from cw.review_findings import ReviewVerdict
 from tests._review_confirm_harness import Harness, make_harness
 from tests._review_convergence_helpers import (
+    ROSTER,
     TICKET_ID,
     branch_with_resolution_and_unrelated_hunks,
     consolidated_verdict,
     ledger_with_rounds,
     resolution_ledger,
+    stamp_dispositions,
+    verdict_round,
     write_ledger,
 )
 from tests._shared.git_repos import commit_tracked_file, git_in
@@ -82,8 +86,11 @@ def review(*, worktree, task, **kwargs):
         raise click.exceptions.Exit(code)
     result = make_codex_blocked(ticket_id=task.ticket_id, worktree=worktree,
         reason='codex_must_fix_findings', retry_eligible=False, details='test')
+    failed = os.environ.get('CW_TEST_FAILED_ROLE')
     return confirm.RoundOutcome(result, consolidated_verdict(
-        sha=os.environ.get('CW_TEST_REVIEW_SHA') or rev_parse_or_none(worktree, 'HEAD')
+        sha=os.environ.get('CW_TEST_REVIEW_SHA') or rev_parse_or_none(worktree, 'HEAD'),
+        failed_role=failed,
+        accepted=(('MUST_FIX', 'Bug here'),) if failed else (),
     ), None)
 
 confirm.require_backend_binary = lambda backend: None
@@ -195,6 +202,60 @@ def test_another_worker_attaches_then_replays_the_same_completed_verdict(
     assert json.loads(collected.stdout)["reviewed_sha"] == harness.head()
     assert _invoke(harness).stdout == collected.stdout
     assert (harness.repo / ".cw/role-starts").read_text() == "role started\n"
+
+
+def test_partial_must_fix_refused_by_record_round_is_reviewed_again_by_a_new_session(
+    harness: Harness,
+    detached_children: list[subprocess.Popen[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    role = "Security Reviewer"
+    monkeypatch.setenv("CW_TEST_FAILED_ROLE", role)
+    job_id = _start(harness)
+    _release(harness, detached_children[0])
+    collected = _invoke(harness, job_id)
+    assert collected.exit_code == 0, collected.output
+    payload = json.loads(collected.stdout)
+    assert payload["result_blocker_reason"] == "codex_must_fix_findings"
+    verdict = ReviewVerdict.model_validate(payload["verdict"])
+    assert any(
+        record.reviewer_role == role and record.status == "failed"
+        for record in verdict.agents_run
+    )
+
+    # The orchestrator rejects the MUST_FIX, leaving a would-be-clean round that
+    # still lost a reviewer: record-round refuses it and the ledger stays put.
+    rejected = stamp_dispositions(
+        verdict, {"Bug here": ("rejected", "not reproducible")}
+    )
+    ledger_path = harness.repo / LEDGER_RELATIVE_PATH
+    before = ledger_path.read_bytes()
+    monkeypatch.chdir(harness.repo)
+    recorded = harness.cli.invoke(
+        main,
+        ["review", "converge", "record-round", "-"],
+        input=json.dumps(
+            verdict_round(
+                "confirm",
+                "codex",
+                harness.head(),
+                rejected,
+                roster=[*ROSTER, role],
+            )
+        ),
+    )
+    assert recorded.exit_code == 1, recorded.output
+    assert "failed_role:" in recorded.stderr
+    assert ledger_path.read_bytes() == before
+
+    # The same session keeps the stored partial result; a new one re-reviews.
+    assert _invoke(harness).stdout == collected.stdout
+    assert len(detached_children) == 1
+    _resume_worker()
+    second = _start(harness)
+    assert second != job_id
+    assert len(detached_children) == 2
+    _release(harness, detached_children[1])
 
 
 def test_a_reviewer_process_interrupted_before_completion_has_no_verdict(
@@ -309,7 +370,9 @@ def test_delta_result_replays_against_its_own_ledger_update(
     collected = _invoke(harness, job_id)
     assert collected.exit_code == 0, collected.output
     assert json.loads(collected.stdout)["decision"] == "clean"
+    _resume_worker()
     assert _invoke(harness).stdout == collected.stdout
+    assert len(detached_children) == 1
     ledger = load_ledger(harness.repo / LEDGER_RELATIVE_PATH)
     assert ledger is not None
     assert ledger.last_clean_sha == harness.head()
@@ -381,15 +444,13 @@ def test_worker_refuses_to_start_without_its_persisted_job(harness: Harness) -> 
         _worker([str(path), str(os.dup(lock.fileno()))])
 
 
-@pytest.mark.parametrize("kind", ["full", "delta"])
-def test_worker_persists_a_terminal_result_from_the_real_command(
-    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: ConfirmKind
-) -> None:
-    if kind == "delta":
-        shape = branch_with_resolution_and_unrelated_hunks(
-            harness.repo, tmp_path / "main"
-        )
-        write_ledger(harness.repo, resolution_ledger(clean=shape.clean))
+def _run_worker_for(
+    harness: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: ConfirmKind,
+    verdict: ReviewVerdict,
+) -> JobResult:
+    """Run the real worker in-process against a backend that returns *verdict*."""
     path = _seed_worker_job(harness, kind)
     command = converge_delta if kind == "delta" else confirm
     blocker = make_codex_blocked(
@@ -399,9 +460,7 @@ def test_worker_persists_a_terminal_result_from_the_real_command(
         retry_eligible=False,
         details="test",
     )
-    outcome = confirm.RoundOutcome(
-        blocker, consolidated_verdict(sha=harness.head()), None
-    )
+    outcome = confirm.RoundOutcome(blocker, verdict, None)
     monkeypatch.setattr(command, "require_backend_binary", lambda _backend: None)
     monkeypatch.setattr(command, "run_backend_round", lambda **_kwargs: outcome)
     monkeypatch.chdir(harness.repo)
@@ -411,5 +470,59 @@ def test_worker_persists_a_terminal_result_from_the_real_command(
 
     result = job_result(path)
     assert result is not None
+    return result
+
+
+@pytest.mark.parametrize("kind", ["full", "delta"])
+def test_worker_persists_a_terminal_result_from_the_real_command(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: ConfirmKind
+) -> None:
+    if kind == "delta":
+        shape = branch_with_resolution_and_unrelated_hunks(
+            harness.repo, tmp_path / "main"
+        )
+        write_ledger(harness.repo, resolution_ledger(clean=shape.clean))
+    result = _run_worker_for(
+        harness, monkeypatch, kind, consolidated_verdict(sha=harness.head())
+    )
+
     assert result.exit_code == 0
     assert (result.ledger is not None) == (kind == "delta")
+    assert result.fully_read is (kind == "full")
+    assert result.reusable
+
+
+@pytest.mark.parametrize(
+    "unread",
+    [
+        {"failed_role": "Security Reviewer"},
+        {"rejected_must_fix": True},
+        {"discarded": {"SHOULD_FIX": 1}},
+    ],
+    ids=["failed_role", "rejected_must_fix", "discarded_should_fix"],
+)
+def test_worker_does_not_receipt_a_verdict_that_lost_reviewer_output(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, unread: dict[str, Any]
+) -> None:
+    result = _run_worker_for(
+        harness,
+        monkeypatch,
+        "full",
+        consolidated_verdict(sha=harness.head(), **unread),
+    )
+
+    assert result.exit_code == 0
+    assert result.fully_read is False
+    assert not result.reusable
+
+
+def test_a_new_session_re_reviews_a_result_with_no_fully_read_receipt(
+    harness: Harness, detached_children: list[subprocess.Popen[bytes]]
+) -> None:
+    path = _seed_worker_job(harness, "full")
+    (path / RESULT_FILE).write_text('{"exit_code":0,"ledger":null}')
+
+    second = _start(harness)
+    assert second != path.name
+    assert len(detached_children) == 1
+    _release(harness, detached_children[0])
