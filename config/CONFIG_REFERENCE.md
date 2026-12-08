@@ -1760,7 +1760,7 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
   `pgrep` and is called from the loop; `for`-bounded polls; script files;
   scripts nested deeper than two levels. Heredocs have nine known residual
   gaps. A heredoc opened inside a double-quoted command substitution (`"$(cat
-  <<EOF ... )"`) is not recognised, so the `"` characters in its body are read
+  <<EOF ... )"`, or the same in backticks) is not recognised, so the `"` characters in its body are read
   as shell quotes: an odd number of them mispairs the quoting that follows, so
   the command is either unparseable, or, when a later `"` (for example from a
   second such block) closes the pair, parses with the commands in between read
@@ -1770,7 +1770,8 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
   between are not checked. In a heredoc with an unquoted delimiter, two stray
   quotes in one body can pair around a `$(...)` (`don't $(while pgrep x; do
   sleep 1; done) can't`); the body then tokenises, so the substitution bash
-  runs is not checked. A heredoc closed by `EOF)` inside an unquoted `$(...)` has no terminator the
+  runs is not checked. A heredoc closed by `EOF)` inside an unquoted `$(...)`, or by
+  `` EOF` `` inside backticks, has no terminator the
   guard sees, so the rest of the command is read as its body: two stray quotes
   there (one in each of two such blocks) can pair around a loop. A `((` that bash reads as two nested subshells
   (`((true); cat <<EOF ... )`) is counted as arithmetic, so a heredoc inside
@@ -2024,7 +2025,7 @@ so a command named in a comment there is refused. There is no verdict
 when the command still does not tokenise after being re-read without heredoc
 detection. Nine known heredoc gaps remain. A heredoc opened inside a
 double-quoted command substitution (`"$(cat
-<<EOF ... )"`) is not recognised, so the `"` characters in its body are read
+<<EOF ... )"`, or the same in backticks) is not recognised, so the `"` characters in its body are read
 as shell quotes: an odd number of them mispairs the quoting that follows, so
 the command is either unparseable, or, when a later `"` closes the pair,
 parses with the commands in between read as quoted text. In both cases a
@@ -2034,7 +2035,8 @@ quote then re-pairs the quoting, the commands in between are not checked. In a
 heredoc with an unquoted delimiter, two stray quotes in one body can pair
 around a `$(...)` (`don't $(pre-commit install) can't`); the body then
 tokenises, so the substitution bash runs is not checked. A heredoc closed by
-`EOF)` inside an unquoted `$(...)` has no terminator the guard sees, so the
+`EOF)` inside an unquoted `$(...)`, or by `` EOF` `` inside backticks, has no
+terminator the guard sees, so the
 rest of the command is read as its body: two stray quotes there (one in each
 of two such blocks) can pair around a refused command. A `((` that bash reads as two nested subshells (`((true);
 cat <<EOF ... )`) is counted as arithmetic, so a heredoc inside it is not
@@ -2126,7 +2128,7 @@ so a command named in a comment there is refused. There is no verdict
 when the command still does not tokenise after being re-read without heredoc
 detection. Nine known heredoc gaps remain. A heredoc opened inside a
 double-quoted command substitution (`"$(cat
-<<EOF ... )"`) is not recognised, so the `"` characters in its body are read
+<<EOF ... )"`, or the same in backticks) is not recognised, so the `"` characters in its body are read
 as shell quotes: an odd number of them mispairs the quoting that follows, so
 the command is either unparseable, or, when a later `"` closes the pair,
 parses with the commands in between read as quoted text. In both cases a
@@ -2136,7 +2138,8 @@ quote then re-pairs the quoting, the commands in between are not checked. In a
 heredoc with an unquoted delimiter, two stray quotes in one body can pair
 around a `$(...)` (`don't $(git stash) can't`); the body then tokenises, so
 the substitution bash runs is not checked. A heredoc closed by `EOF)` inside
-an unquoted `$(...)` has no terminator the guard sees, so the rest of the
+an unquoted `$(...)`, or by `` EOF` `` inside backticks, has no terminator the
+guard sees, so the rest of the
 command is read as its body: two stray quotes there (one in each of two such
 blocks) can pair around a refused command. A `((` that bash reads as two nested subshells (`((true); cat
 <<EOF ... )`) is counted as arithmetic, so a heredoc inside it is not

@@ -30,12 +30,14 @@ so the filename does not read as a separator. Every consumer therefore gets
 Known heredoc gaps, each of which can leave a command unseen (see
 ``config/CONFIG_REFERENCE.md``):
 
-- A heredoc opened inside a double-quoted ``$(...)`` is not recognised.
+- A heredoc opened inside a double-quoted ``$(...)`` or backtick substitution is
+  not recognised.
 - A ``<<`` outside ``((`` that is not a heredoc (``$[1<<2 ]``) is read as one.
 - In a body with an unquoted delimiter, two stray quotes can pair around a
   ``$(...)``.
-- A terminator written ``EOF)``, closing an unquoted ``$(...)``, is not seen,
-  so the rest of the command is read as the body.
+- A terminator written ``EOF)``, closing an unquoted ``$(...)``, or with the
+  closing backtick on the same line, is not seen, so the rest of the command is
+  read as the body.
 - A ``((`` that bash reads as two nested subshells is counted as arithmetic, so
   a heredoc inside it is not recognised.
 - An unbalanced ``((`` inside a parameter expansion (``${x#((}``) is counted as
