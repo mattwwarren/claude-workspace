@@ -1025,6 +1025,11 @@ class TestPrCreateEvidence:
             "gh pr create --dry-run >| --dry-run=false",
             # A quoted operator is an argument and takes no operand.
             "gh pr create --title '>' --dry-run",
+            # A process substitution would split the words after it away.
+            "gh pr create --body-file <(cat .cw/pr-body.md) --dry-run",
+            "gh pr create --body-file <\\\n(cat .cw/pr-body.md) --dry-run",
+            "gh pr create --fill 2>(tee err.log) --dry-run",
+            "gh pr create --fill > >(tee pr.log) --dry-run",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1095,6 +1100,7 @@ class TestPrCreateEvidence:
             "gh pr create --fill >--dry-run",
             "(cd x; gh pr create)>pr.log",
             "bash -c >pr.log 'gh pr create'",
+            "gh pr create --title 'a <(b)' --fill",
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:

@@ -481,8 +481,12 @@ class _CommandScanner:
 def _refuse_non_commands(tokens: list[str]) -> None:
     """Raise ``ValueError`` on an array assignment (``x=(...)``) or a function
     definition (``f() ...`` or ``function f ...``): their words read as a command
-    but do not run."""
+    but do not run. Also on a process substitution (``<(...)``), whose ``)``
+    would split the words after it from their command."""
     for previous, token in pairwise(["", *tokens]):
+        if "<(" in token or ">(" in token:
+            msg = "process substitution splits the command around it"
+            raise ValueError(msg)
         array = previous.endswith("=") and token.startswith("(")
         definition = "()" in token or (previous.endswith("(") and token.startswith(")"))
         # ``function`` is a keyword only in command position.
@@ -640,8 +644,8 @@ def line_segments(
     With *operators_only* True (#4151) only unquoted, unescaped punctuation is an
     operator, so ``echo ';' x`` is one segment, each redirection is dropped with
     its operand, and an array assignment or a function definition (either form)
-    raises ``ValueError``. So does a ``${...}`` that holds a quote, or an unquoted
-    blank or operator.
+    raises ``ValueError``. So do a process substitution and a ``${...}`` that
+    holds a quote, or an unquoted blank or operator.
     """
     try:
         return _segments(

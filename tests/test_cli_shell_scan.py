@@ -742,3 +742,9 @@ class TestOperatorsOnly:
 
     def test_default_keeps_redirections(self) -> None:
         assert line_segments("a >f b") == [["a", ">", "f", "b"]]
+
+    @pytest.mark.parametrize("command", ["a <(b) c", "a >(b) c", "a > >(b) c"])
+    def test_process_substitution_is_refused(self, command: str) -> None:
+        with pytest.raises(ValueError, match="process substitution"):
+            line_segments(command, operators_only=True)
+        assert line_segments(command)
