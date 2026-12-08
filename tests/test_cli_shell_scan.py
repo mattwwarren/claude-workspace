@@ -434,6 +434,22 @@ class TestCommandMatches:
     ) -> None:
         assert command_matches(command, _starts_with("needle"))
 
+    def test_unparseable_nested_script_ends_only_its_segments_nested_scan(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Every ``eval`` word yields a suffix script that fails the same way, so
+        # trying each in turn is quadratic.
+        parsed: list[str] = []
+
+        def counting(command: str) -> list[list[str]]:
+            parsed.append(command)
+            return line_segments(command)
+
+        monkeypatch.setattr("cw.cli._shell_scan.line_segments", counting)
+        command = "echo " + "eval " * 50 + '"don\'t"\nneedle'
+        assert command_matches(command, _starts_with("needle"))
+        assert len(parsed) == 2  # the command, then one nested attempt
+
     def test_trailing_comment_does_not_hide_the_next_line(self) -> None:
         assert command_matches("git stash # note\necho x", _starts_with("echo"))
         assert command_matches("git stash # note\necho x", _starts_with("git"))

@@ -321,7 +321,8 @@ def _scan_script(command: str, *, inside_loop: bool, depth: int) -> bool:
     is updated *before* a segment is scanned so the ``pgrep`` inside an
     ``until`` header counts. A script handed to ``bash -c``/``eval`` inherits the
     waiting state of the segment that carries it. Raises ``ValueError`` on an
-    unparseable *command*; an unparseable nested script is skipped.
+    unparseable *command*; an unparseable nested script ends the nested scan of
+    its segment.
     """
     stack: list[bool] = []
     for segment in line_segments(command):

@@ -1786,7 +1786,8 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
   is not a shell parser, so this list of known gaps is not exhaustive: another
   form that misleads heredoc detection can leave the commands after it
   unchecked. A `bash -c` or `eval` script with an unterminated quote is
-  skipped whole, including any line bash would run before the error; the
+  skipped whole, including any line bash would run before the error, and so
+  are any later `bash -c` or `eval` scripts in the same simple command; the
   commands around it are still checked.
 - Heredoc bodies are read on their own, so a stray quote in one (`don't`) does
   not hide the commands after it. A body that does not tokenise is read again
@@ -2040,7 +2041,8 @@ read as the body, with the same effect as `EOF)`. The scanner is not a shell
 parser, so this list of known gaps is not exhaustive: another form that
 misleads heredoc detection can leave the commands after it unchecked. A `bash
 -c` or `eval` script with an unterminated quote is skipped whole, including
-any line bash would run before the error; the commands around it are still
+any line bash would run before the error, and so are any later `bash -c` or
+`eval` scripts in the same simple command; the commands around it are still
 checked.
 
 **Coverage gap:** the guard lives in the Claude worker's
@@ -2133,7 +2135,8 @@ read as the body, with the same effect as `EOF)`. The scanner is not a shell
 parser, so this list of known gaps is not exhaustive: another form that
 misleads heredoc detection can leave the commands after it unchecked. A `bash
 -c` or `eval` script with an unterminated quote is skipped whole, including
-any line bash would run before the error; the commands around it are still
+any line bash would run before the error, and so are any later `bash -c` or
+`eval` scripts in the same simple command; the commands around it are still
 checked.
 
 **Coverage gap:** the guard lives in the Claude worker's

@@ -454,16 +454,15 @@ def nested_scripts(segment: list[str]) -> list[str]:
 def any_nested_script(segment: list[str], matches: Callable[[str], bool]) -> bool:
     """Whether *matches* holds for a script *segment* hands to a shell or ``eval``.
 
-    A script that raises ``ValueError`` gives no verdict of its own and is
-    skipped, so its stray quote does not end the scan of the segments after it.
+    A script that raises ``ValueError`` ends the nested scan of this segment
+    only (False), so its stray quote does not end the scan of the segments after
+    it. The segment's later scripts are not tried: each ``eval`` word yields a
+    suffix that fails the same way, which would be quadratic.
     """
-    for script in nested_scripts(segment):
-        try:
-            if matches(script):
-                return True
-        except ValueError:
-            continue
-    return False
+    try:
+        return any(matches(script) for script in nested_scripts(segment))
+    except ValueError:
+        return False
 
 
 def command_matches(
@@ -473,7 +472,7 @@ def command_matches(
     it nests (``bash -c``, ``eval``, up to :data:`MAX_NESTING` levels).
 
     Raises ``ValueError`` on an unterminated quote or escape in *command*
-    itself; a nested script with one is skipped.
+    itself; a nested script with one ends the nested scan of its segment.
     """
     for segment in line_segments(command):
         if segment_predicate(segment):
