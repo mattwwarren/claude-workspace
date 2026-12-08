@@ -38,12 +38,14 @@ from cw.cli.stop_hook import headless, locked, sentinel
 from cw.config import load_state, save_state, state_file
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.events import read_events
+from cw.exceptions import CwError
 from cw.models import (
     AGENT_SPAWN_LAST_STAMPED_AT_KEY,
     AGENT_SPAWN_STAMP_KEY,
     AGENT_SPAWN_UNRESOLVED_COUNT_KEY,
     HOOK_CONTEXT_RELATIVE_PATH,
     STAGED_EMIT_RESULT_KEY,
+    ClientConfig,
     CompletionReason,
     CwState,
     DevQueueStore,
@@ -1452,7 +1454,48 @@ def test_a_deferred_stop_or_a_review_row_is_not_probed(
     assert _only_row().disposition != _BRANCH_GATE
 
 
+_PRE_LOCK_PROBE_FAILED = (
+    "session=sess940g pre-lock branch-conflict probe failed; the IMPL "
+    "branch_behind_main gate will not park on this Stop"
+)
+
+
 def test_a_queue_read_failure_fails_open_and_warns(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The pre-lock read fails inside the queue loader; the routing read that
+    follows succeeds, so the conflicting branch advances."""
+    from cw.reconcile._shared import _routing
+
+    worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo)
+    real = _routing.load_dev_queue
+    reads: list[None] = []
+
+    def _unreadable_once() -> DevQueueStore:
+        reads.append(None)
+        if len(reads) == 1:
+            msg = "queue unreadable"
+            raise OSError(msg)
+        return real()
+
+    monkeypatch.setattr(_routing, "load_dev_queue", _unreadable_once)
+
+    with caplog.at_level(logging.WARNING):
+        _stop_4145(worktree)
+
+    assert len(reads) > 1
+    assert _only_row().stage == Stage.REVIEW
+    assert (
+        f"find_running_task_for_session skipped for ticket {_only_row().ticket_id}: "
+        "dev queue unreadable (OSError)"
+    ) in [r.getMessage() for r in caplog.records]
+
+
+def test_a_client_config_failure_fails_open_and_warns(
     tmp_config_dir: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1462,28 +1505,23 @@ def test_a_queue_read_failure_fails_open_and_warns(
     from cw.reconcile._shared import _routing
 
     worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo)
-    real = _routing.find_running_task_for_session
-    calls: list[str] = []
+    real = _routing._deps.load_effective_clients
+    loads: list[None] = []
 
-    def _unreadable_once(ticket_id: str, cw_session_id: str) -> TicketTask | None:
-        calls.append(ticket_id)
-        if len(calls) == 1:
-            msg = "queue unreadable"
-            raise ValueError(msg)
-        return real(ticket_id, cw_session_id)
+    def _unloadable_once() -> dict[str, ClientConfig]:
+        loads.append(None)
+        if len(loads) == 1:
+            msg = "clients.yaml unreadable"
+            raise CwError(msg)
+        return real()
 
-    monkeypatch.setattr(_routing, "find_running_task_for_session", _unreadable_once)
+    monkeypatch.setattr(_routing._deps, "load_effective_clients", _unloadable_once)
 
     with caplog.at_level(logging.WARNING):
         _stop_4145(worktree)
 
     assert _only_row().stage == Stage.REVIEW
-    assert any(
-        r.getMessage()
-        == "session=sess940g pre-lock branch-conflict probe failed; the IMPL "
-        "branch_behind_main gate will not park on this Stop"
-        for r in caplog.records
-    )
+    assert _PRE_LOCK_PROBE_FAILED in [r.getMessage() for r in caplog.records]
 
 
 def _strand_partial_routed_session(worktree: Path) -> None:
