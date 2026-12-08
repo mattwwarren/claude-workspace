@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Self
@@ -19,6 +20,7 @@ from cw.models import CwState, DevQueueStore, QueueItemStatus, Session, SessionS
 from cw.session_retention import (
     _SESSION_RETENTION_DAYS,
     _append_to_archive,
+    archive_file_count_since,
     find_session_by_id,
     prune_sessions,
 )
@@ -937,3 +939,76 @@ class TestCliSessionPrune:
         result = runner.invoke(main, ["session", "prune", "--before", "not-a-date"])
         assert result.exit_code != 0
         assert "Cannot parse --before" in result.output
+
+
+def _touch_archive(date: str) -> None:
+    """Create an empty ``sessions.<date>.json`` (the helper never opens it)."""
+    state_dir().mkdir(parents=True, exist_ok=True)
+    (state_dir() / f"sessions.{date}.json").write_text("")
+
+
+class TestArchiveFileCountSince:
+    def test_zero_when_no_archives(self, tmp_config_dir: Path) -> None:
+        assert archive_file_count_since(_NOW) == 0
+
+    def test_ignores_archives_dated_before_since(self, tmp_config_dir: Path) -> None:
+        _touch_archive("2026-05-31")
+        assert archive_file_count_since(_NOW) == 0
+        assert len(_archive_files()) == 1
+
+    def test_counts_archive_dated_same_day_as_since(self, tmp_config_dir: Path) -> None:
+        _touch_archive("2026-06-01")
+        assert archive_file_count_since(_NOW) == 1
+
+    def test_counts_later_archives(self, tmp_config_dir: Path) -> None:
+        _touch_archive("2026-05-31")
+        _touch_archive("2026-06-02")
+        _touch_archive("2026-07-15")
+        assert archive_file_count_since(_NOW) == 2
+
+    def test_ignores_hot_file(self, tmp_config_dir: Path) -> None:
+        state_dir().mkdir(parents=True, exist_ok=True)
+        state_file().write_text("{}")
+        assert archive_file_count_since(_NOW) == 0
+
+    def test_ignores_unparseable_archive_names(self, tmp_config_dir: Path) -> None:
+        state_dir().mkdir(parents=True, exist_ok=True)
+        (state_dir() / "sessions.backup.json").write_text("")
+        (state_dir() / "sessions.2026-13-45.json").write_text("")
+        _touch_archive("2026-06-02")
+        assert archive_file_count_since(_NOW) == 1
+
+    def test_aware_non_utc_since_uses_utc_date(self, tmp_config_dir: Path) -> None:
+        _touch_archive("2026-11-30")
+        since = datetime.fromisoformat("2026-12-01T00:00:00+14:00")
+        assert archive_file_count_since(since) == 1
+
+    def test_aware_negative_offset_since_uses_utc_date(
+        self, tmp_config_dir: Path
+    ) -> None:
+        _touch_archive("2026-12-01")
+        since = datetime.fromisoformat("2026-12-01T23:00:00-05:00")
+        assert archive_file_count_since(since) == 0
+
+    def test_naive_since_treated_as_utc(self, tmp_config_dir: Path) -> None:
+        _touch_archive("2026-06-01")
+        _touch_archive("2026-05-31")
+        assert (
+            archive_file_count_since(datetime.fromisoformat("2026-06-01T00:30:00")) == 1
+        )
+
+    def test_naive_since_is_not_read_as_host_local_time(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _touch_archive("2026-05-31")
+        _touch_archive("2026-06-01")
+        monkeypatch.setenv("TZ", "Pacific/Kiritimati")
+        time.tzset()
+        try:
+            # 2026-06-01T00:30 read as +14:00 would be 2026-05-31 in UTC.
+            naive = datetime.fromisoformat("2026-06-01T00:30:00")
+            count = archive_file_count_since(naive)
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+        assert count == 1
