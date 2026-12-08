@@ -1078,6 +1078,13 @@ class TestPrCreateEvidence:
             "gh pr create --head `git branch | head -1` --dry-run",
             "gh pr create --head `cd x; git branch` --fill --dry-run",
             "gh pr create --fill >`cd x; mktemp` --dry-run",
+            # The words inside an extended glob are a pattern, not commands.
+            f"printf '%s\\n' @(foo|gh pr create {_PR_URL})",
+            f"ls ?(foo|gh pr create {_PR_URL})",
+            f"ls *(foo|gh pr create {_PR_URL})",
+            f"ls +(foo|gh pr create {_PR_URL})",
+            f"ls !(foo|gh pr create {_PR_URL})",
+            f"ls a@\\\n(foo|gh pr create {_PR_URL})",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1144,6 +1151,7 @@ class TestPrCreateEvidence:
             "gh pr create --head $(git branch --show-current)",
             "time (gh pr create)",
             "! (gh pr create)",
+            "echo '@(' \"*(\" \\+( && gh pr create",
             "x=`date`; gh pr create",
             "x=`date | head -1`; gh pr create",
             "gh pr create --head `git branch --show-current` --fill",

@@ -801,3 +801,18 @@ class TestOperatorsOnly:
         self, command: str
     ) -> None:
         assert command_matches(command, _starts_with("needle"), operators_only=True)
+
+    @pytest.mark.parametrize(
+        "command",
+        ["a @(b|c)", "a ?(b)", "a *(b)", "a +(b)", "a !(b)", "a @\\\n(b)"],
+    )
+    def test_extended_glob_is_refused(self, command: str) -> None:
+        with pytest.raises(ValueError, match="extended glob"):
+            line_segments(command, operators_only=True)
+        assert line_segments(command)
+
+    @pytest.mark.parametrize(
+        "command", ["! (needle)", "a '@(' ; needle", "a *.py; needle"]
+    )
+    def test_non_glob_punctuation_is_not_refused(self, command: str) -> None:
+        assert command_matches(command, _starts_with("needle"), operators_only=True)

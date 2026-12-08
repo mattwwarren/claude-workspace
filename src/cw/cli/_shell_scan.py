@@ -138,6 +138,9 @@ _QUOTES: Final = frozenset("'\"")
 # ``operators_only``: ``$'...'`` decodes escapes and ``$"..."`` is translated,
 # and neither :mod:`shlex` nor the quote tracking here does that.
 _DOLLAR_QUOTES: Final = frozenset({"$'", '$"'})
+# ``operators_only``: the words inside these are a pattern, but ``shlex`` splits
+# them on ``(`` and ``|`` as it would commands.
+_EXTENDED_GLOBS: Final = frozenset({"@(", "?(", "*(", "+(", "!("})
 # Inside double quotes a backslash escapes only these (and a newline).
 _DOUBLE_QUOTE_ESCAPABLE: Final = frozenset('$`"\\')
 _QUOTING_RE: Final = re.compile(r"""["'\\]""")
@@ -312,7 +315,7 @@ class _CommandScanner:
     With *mask_quoted*, quoted and escaped punctuation is replaced by its
     stand-in, which :func:`_tokenise` turns back after splitting, and a ``${...}``
     whose end this pass cannot tell raises ``ValueError``, as does an unquoted
-    ``$'`` or ``$"``.
+    ``$'``, ``$"`` or extended glob opener.
     """
 
     def __init__(
@@ -381,11 +384,14 @@ class _CommandScanner:
             raise ValueError(msg)
 
     def _refuse_unreadable(self, index: int) -> None:
-        """Refuse an unquoted ``$'`` or ``$"``."""
+        """Refuse an unquoted ``$'``, ``$"`` or extended glob opener."""
         following = _skip_continuations(self._command, index + 1)
         pair = self._command[index] + self._command[following : following + 1]
         if pair in _DOLLAR_QUOTES:
             msg = "dollar quoting, whose words are unclear"
+            raise ValueError(msg)
+        if pair in _EXTENDED_GLOBS:
+            msg = "extended glob, whose words are a pattern"
             raise ValueError(msg)
 
     def _step(self, index: int) -> int:
@@ -722,8 +728,9 @@ def line_segments(
     With *operators_only* True (#4151) only unquoted, unescaped punctuation is an
     operator, so ``echo ';' x`` is one segment, each redirection is dropped with
     its operand, and an array assignment or a function definition (either form)
-    raises ``ValueError``. So do a process substitution, an unquoted ``$'`` or
-    ``$"``, and a ``${...}`` that holds a quote, or an unquoted blank or operator.
+    raises ``ValueError``. So do a process substitution, an unquoted ``$'``,
+    ``$"`` or extended glob opener (``@(``), and a ``${...}`` that holds a quote,
+    or an unquoted blank or operator.
     So does a command with more words after a ``$(...)``, or after a backtick
     substitution that holds an operator.
     """
