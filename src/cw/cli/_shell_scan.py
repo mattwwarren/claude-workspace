@@ -287,15 +287,15 @@ class _CommandScanner:
 
     def _step(self, index: int) -> int:
         char = self._command[index]
+        if self._operand_due and not self._quote:
+            word = _read_word(self._command, index)
+            if word and set(word[0]) <= _PUNCTUATION_CHARS:
+                return self._placeholder(word[2])
         if char == "\\" and self._quote != "'":
             return self._escape(index)
         if self._quote:
             self._quote = "" if char == self._quote else self._quote
             return self._keep(index, 1)
-        if self._operand_due:
-            word = _read_word(self._command, index)
-            if word and set(word[0]) <= _PUNCTUATION_CHARS:
-                return self._placeholder(word[2])
         return self._unquoted(index)
 
     def _placeholder(self, end: int) -> int:
