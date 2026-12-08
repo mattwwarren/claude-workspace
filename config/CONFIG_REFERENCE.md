@@ -1760,7 +1760,8 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
   `pgrep` and is called from the loop; `for`-bounded polls; script files;
   scripts nested deeper than two levels. Heredocs have nine known residual
   gaps. A heredoc opened inside a double-quoted command substitution (`"$(cat
-  <<EOF ... )"`, or the same in backticks) is not recognised, so the `"` characters in its body are read
+  <<EOF ... )"`, or the same in backticks) is not recognised, so the `"`
+  characters in its body are read
   as shell quotes: an odd number of them mispairs the quoting that follows, so
   the command is either unparseable, or, when a later `"` (for example from a
   second such block) closes the pair, parses with the commands in between read
@@ -2025,7 +2026,8 @@ so a command named in a comment there is refused. There is no verdict
 when the command still does not tokenise after being re-read without heredoc
 detection. Nine known heredoc gaps remain. A heredoc opened inside a
 double-quoted command substitution (`"$(cat
-<<EOF ... )"`, or the same in backticks) is not recognised, so the `"` characters in its body are read
+<<EOF ... )"`, or the same in backticks) is not recognised, so the `"`
+characters in its body are read
 as shell quotes: an odd number of them mispairs the quoting that follows, so
 the command is either unparseable, or, when a later `"` closes the pair,
 parses with the commands in between read as quoted text. In both cases a
@@ -2128,7 +2130,8 @@ so a command named in a comment there is refused. There is no verdict
 when the command still does not tokenise after being re-read without heredoc
 detection. Nine known heredoc gaps remain. A heredoc opened inside a
 double-quoted command substitution (`"$(cat
-<<EOF ... )"`, or the same in backticks) is not recognised, so the `"` characters in its body are read
+<<EOF ... )"`, or the same in backticks) is not recognised, so the `"`
+characters in its body are read
 as shell quotes: an odd number of them mispairs the quoting that follows, so
 the command is either unparseable, or, when a later `"` closes the pair,
 parses with the commands in between read as quoted text. In both cases a
