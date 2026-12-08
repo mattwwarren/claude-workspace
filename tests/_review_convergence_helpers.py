@@ -208,6 +208,24 @@ def round_payload(
     }
 
 
+def verdict_round(
+    kind: RoundKind,
+    backend: str,
+    sha: str,
+    verdict: ReviewVerdict,
+    *,
+    roster: Sequence[str] | None = None,
+) -> dict[str, object]:
+    """A ``record-round`` verdict-form payload (``roster`` defaults to ``ROSTER``)."""
+    return {
+        "kind": kind,
+        "backend": backend,
+        "reviewed_sha": sha,
+        "roster": list(ROSTER if roster is None else roster),
+        "verdict": json.loads(verdict.model_dump_json()),
+    }
+
+
 def fresh_ledger(
     *,
     confirm: ConfirmBackend | None = "none",
