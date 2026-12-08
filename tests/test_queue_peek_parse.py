@@ -1004,6 +1004,12 @@ class TestPrCreateEvidence:
             f"cd x && function ship {{\ngh pr create\n}}\necho {_PR_URL}",
             f"if true; then function ship {{\ngh pr create\n}}\nfi; echo {_PR_URL}",
             f"{{ function ship {{\ngh pr create\n}}\n}}; echo {_PR_URL}",
+            f"time -p function ship {{\ngh pr create\n}}\necho {_PR_URL}",
+            f"time function ship {{\ngh pr create\n}}\necho {_PR_URL}",
+            f"time -- function ship {{\ngh pr create\n}}\necho {_PR_URL}",
+            f"! function ship {{\ngh pr create\n}}\necho {_PR_URL}",
+            f"! time -p function ship {{\ngh pr create\n}}\necho {_PR_URL}",
+            f"coproc function ship {{\ngh pr create\n}}\necho {_PR_URL}",
             # A shell that only checks, dumps or describes runs no script.
             f"bash --noprofile --norc -nv -c 'gh pr create --body {_PR_URL}'",
             "bash -n -c 'gh pr create'",
@@ -1109,6 +1115,9 @@ class TestPrCreateEvidence:
             "echo \\${ x; gh pr create",
             # ``function`` as an argument is not the keyword.
             "echo function; gh pr create",
+            "echo time function; gh pr create",
+            "mkdir -p function && gh pr create",
+            "printf '%s' '' function; gh pr create",
             "bash -lc 'gh pr create'",
             "bash --noprofile --norc -euxc 'gh pr create'",
             # A redirection may stand before or inside the command.

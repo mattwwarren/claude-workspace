@@ -660,6 +660,9 @@ class TestOperatorsOnly:
             "f ( )\n{\nneedle\n}",
             "function f {\nneedle\n}",
             "a; then function f {\nneedle\n}",
+            "time function f {\nneedle\n}",
+            "time -p function f {\nneedle\n}",
+            "! function f {\nneedle\n}",
         ],
     )
     def test_array_and_function_syntax_is_refused(self, command: str) -> None:
@@ -675,6 +678,8 @@ class TestOperatorsOnly:
             "(needle)",
             "a && (needle)",
             "a function; needle",
+            "a time function; needle",
+            "a -p function; needle",
         ],
     )
     def test_substitutions_and_subshells_are_not_refused(self, command: str) -> None:

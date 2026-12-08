@@ -128,6 +128,8 @@ _FUNCTION_KEYWORD: Final = "function"
 OPENING_KEYWORDS: Final = frozenset(
     {"!", "{", "if", "then", "elif", "else", "while", "until", "do"}
 )
+# ``operators_only``: the words after which ``function`` is still a keyword.
+_BEFORE_COMMAND: Final = OPENING_KEYWORDS | {"time", "-p", "--", "coproc"}
 _BLANKS: Final = frozenset(" \t")
 _QUOTES: Final = frozenset("'\"")
 # ``operators_only``: ``$'...'`` decodes escapes and ``$"..."`` is translated,
@@ -493,11 +495,16 @@ class _CommandScanner:
             self._arithmetic -= 1
 
 
+def _is_separator(token: str) -> bool:
+    return bool(token) and set(token) <= _SEPARATOR_CHARS
+
+
 def _refuse_non_commands(tokens: list[str]) -> None:
     """Raise ``ValueError`` on an array assignment (``x=(...)``) or a function
     definition (``f() ...`` or ``function f ...``): their words read as a command
     but do not run. Also on a process substitution (``<(...)``), whose ``)``
     would split the words after it from their command."""
+    command_position = True
     for previous, token in pairwise(["", *tokens]):
         if "<(" in token or ">(" in token:
             msg = "process substitution splits the command around it"
@@ -505,16 +512,13 @@ def _refuse_non_commands(tokens: list[str]) -> None:
         array = previous.endswith("=") and token.startswith("(")
         definition = "()" in token or (previous.endswith("(") and token.startswith(")"))
         # ``function`` is a keyword only in command position.
-        keyword = token == _FUNCTION_KEYWORD and (
-            previous in OPENING_KEYWORDS or set(previous) <= _SEPARATOR_CHARS
+        keyword = command_position and token == _FUNCTION_KEYWORD
+        command_position = _is_separator(token) or (
+            command_position and token in _BEFORE_COMMAND
         )
         if array or definition or keyword:
             msg = "array assignment or function definition, not a command"
             raise ValueError(msg)
-
-
-def _is_separator(token: str) -> bool:
-    return bool(token) and set(token) <= _SEPARATOR_CHARS
 
 
 def _without_redirections(tokens: list[str]) -> list[str]:
