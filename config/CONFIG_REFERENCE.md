@@ -1768,8 +1768,8 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
   that is not a heredoc (`$[1<<2 ]`, `${x%<<}`, an array subscript) can be
   read as one; if a later quote then re-pairs the quoting, the commands in
   between are not checked. In a heredoc with an unquoted delimiter, two stray
-  quotes in one body can pair around a `$(...)` (`don't $(pgrep x) can't`);
-  the body then tokenises, so the substitution bash runs is not checked. A
+  quotes in one body can pair around a `$(...)` (`don't $(while pgrep x; do
+  sleep 1; done) can't`); the body then tokenises, so the substitution bash runs is not checked. A
   heredoc closed by `EOF)` inside an unquoted `$(...)` has no terminator the
   guard sees, so the rest of the command is read as its body: two stray quotes
   there (one in each of two such blocks) can pair around a loop, and when the
@@ -2015,9 +2015,9 @@ internally and direct writes into `.git/hooks` are not caught, and command
 substitution is not reliably caught.
 
 A heredoc body is scanned like a command, each body on its own, so a stray
-quote in one (`don't`) does not hide the commands after it. An unterminated
-quote outside a heredoc body still gives no verdict. Eight known heredoc gaps
-remain. A heredoc opened inside a double-quoted command substitution (`"$(cat
+quote in one (`don't`) does not hide the commands after it. There is no verdict
+when the command still does not tokenise after being re-read without heredoc
+detection. Eight known heredoc gaps remain. A heredoc opened inside a double-quoted command substitution (`"$(cat
 <<EOF ... )"`) is not recognised, so the `"` characters in its body are read
 as shell quotes: an odd number of them mispairs the quoting that follows, so
 the command is either unparseable, or, when a later `"` closes the pair,
@@ -2112,9 +2112,9 @@ A number before a redirection is judged as it is without the redirection:
 operator (`2>&1`, `1>f`) is the redirection's file descriptor, not an argument.
 
 A heredoc body is scanned like a command, each body on its own, so a stray
-quote in one (`don't`) does not hide the commands after it. An unterminated
-quote outside a heredoc body still gives no verdict. Eight known heredoc gaps
-remain. A heredoc opened inside a double-quoted command substitution (`"$(cat
+quote in one (`don't`) does not hide the commands after it. There is no verdict
+when the command still does not tokenise after being re-read without heredoc
+detection. Eight known heredoc gaps remain. A heredoc opened inside a double-quoted command substitution (`"$(cat
 <<EOF ... )"`) is not recognised, so the `"` characters in its body are read
 as shell quotes: an odd number of them mispairs the quoting that follows, so
 the command is either unparseable, or, when a later `"` closes the pair,

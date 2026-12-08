@@ -34,9 +34,9 @@ scripts that call git internally, and a heredoc opened inside a double-quoted
 substitution (``"$(cat <<EOF ... )"``), whose body's quotes then mispair the
 quoting that follows (see :mod:`cw.cli._shell_scan`). An unquoted
 ``echo git stash pop`` is a deliberate false positive, the same shape the #3076
-guard accepts. An unparseable command (an unterminated quote outside a heredoc
-body) gives no verdict. No toggle and no event: the guard can only refuse a
-worker something it must not do.
+guard accepts. There is no verdict when the command still does not tokenise
+after being re-read without heredoc detection. No toggle and no event: the guard
+can only refuse a worker something it must not do.
 """
 
 from __future__ import annotations
