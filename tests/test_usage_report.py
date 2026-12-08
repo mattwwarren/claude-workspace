@@ -34,7 +34,7 @@ from cw.usage_report import (
     sum_token_totals,
     window_anchor,
 )
-from tests._shared.session_seeding import _make_daemon_session, _make_usage
+from tests._shared.session_seeding import _make_usage, _sess, _tot
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -53,46 +53,6 @@ _TOKEN_KEYS = {
     "total_tokens",
     "turns",
 }
-
-
-def _tot(
-    inp: int = 0,
-    out: int = 0,
-    *,
-    cached: int = 0,
-    write: int = 0,
-    reasoning: int = 0,
-    turns: int = 1,
-) -> TokenTotals:
-    return TokenTotals(
-        input_tokens=inp,
-        cached_input_tokens=cached,
-        cache_write_input_tokens=write,
-        output_tokens=out,
-        reasoning_tokens=reasoning,
-        turns=turns,
-    )
-
-
-def _sess(
-    sid: str,
-    usage: SessionUsage | None,
-    *,
-    anchor: datetime = _MID,
-    cost: dict[str, float] | None = None,
-    **overrides: object,
-) -> Session:
-    kwargs: dict[str, object] = {
-        "id": sid,
-        "name": f"client-a/auto-dev/T-{sid}",
-        "status": SessionStatus.COMPLETED,
-        "started_at": anchor,
-        "completed_at": anchor,
-        "usage": usage,
-        "cost_breakdown": cost,
-    }
-    kwargs.update(overrides)
-    return _make_daemon_session(**kwargs)
 
 
 def _one(model: str = "m", inp: int = 100, out: int = 50) -> SessionUsage:

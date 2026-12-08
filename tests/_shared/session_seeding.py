@@ -363,6 +363,49 @@ def _make_usage(
     )
 
 
+_USAGE_ANCHOR = datetime(2026, 12, 4, 12, tzinfo=UTC)
+
+
+def _tot(
+    inp: int = 0,
+    out: int = 0,
+    *,
+    cached: int = 0,
+    write: int = 0,
+    reasoning: int = 0,
+    turns: int = 1,
+) -> TokenTotals:
+    return TokenTotals(
+        input_tokens=inp,
+        cached_input_tokens=cached,
+        cache_write_input_tokens=write,
+        output_tokens=out,
+        reasoning_tokens=reasoning,
+        turns=turns,
+    )
+
+
+def _sess(
+    sid: str,
+    usage: SessionUsage | None,
+    *,
+    anchor: datetime = _USAGE_ANCHOR,
+    cost: dict[str, float] | None = None,
+    **overrides: object,
+) -> Session:
+    kwargs: dict[str, object] = {
+        "id": sid,
+        "name": f"client-a/auto-dev/T-{sid}",
+        "status": SessionStatus.COMPLETED,
+        "started_at": anchor,
+        "completed_at": anchor,
+        "usage": usage,
+        "cost_breakdown": cost,
+    }
+    kwargs.update(overrides)
+    return _make_daemon_session(**kwargs)
+
+
 def _route_blocked(task: TicketTask, last: dict[str, object]) -> TicketTask:
     """Route *task* through ``apply_staged_decision`` with a ``blocked`` *last*.
 

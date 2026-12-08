@@ -13,18 +13,16 @@ from freezegun import freeze_time
 
 from cw.cli import main
 from cw.config import state_dir, state_file
-from cw.models import Session, SessionStatus
 from cw.models.usage import (
-    SessionUsage,
-    TokenTotals,
     UsageStage,
     UsageState,
     UsageUnavailableReason,
 )
 from tests._shared.session_seeding import (
-    _make_daemon_session,
     _make_usage,
     _seed_sessions,
+    _sess,
+    _tot,
 )
 
 if TYPE_CHECKING:
@@ -32,31 +30,7 @@ if TYPE_CHECKING:
 
 _NOW = datetime(2026, 12, 6, 12, tzinfo=UTC)
 _FROZEN = "2026-12-06T12:00:00Z"
-_RECENT = _NOW - timedelta(days=2)
 _OLD = _NOW - timedelta(days=20)
-
-
-def _tot(inp: int, out: int, turns: int = 1) -> TokenTotals:
-    return TokenTotals(input_tokens=inp, output_tokens=out, turns=turns)
-
-
-def _sess(
-    sid: str,
-    usage: SessionUsage | None,
-    *,
-    anchor: datetime = _RECENT,
-    **overrides: object,
-) -> Session:
-    kwargs: dict[str, object] = {
-        "id": sid,
-        "name": f"client-a/auto-dev/T-{sid}",
-        "status": SessionStatus.COMPLETED,
-        "started_at": anchor,
-        "completed_at": anchor,
-        "usage": usage,
-    }
-    kwargs.update(overrides)
-    return _make_daemon_session(**kwargs)
 
 
 def _run(*args: str) -> Result:
