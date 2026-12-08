@@ -236,6 +236,24 @@ class TestHeredocs:
     def test_split_here_string_is_not_a_heredoc(self) -> None:
         assert line_segments("a <<\\\n<EOF\nb") == [["a", "<<<", "EOF"], ["b"]]
 
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            ("a <<'x\ny'\nb", [["a", "<<", "x\ny"], ["b"]]),
+            ('a <<"x\ny"\nb', [["a", "<<", "x\ny"], ["b"]]),
+            ("a <<\nb", [["a", "<<"], ["b"]]),
+        ],
+    )
+    def test_opener_without_a_delimiter_word_opens_no_heredoc(
+        self, command: str, expected: list[list[str]]
+    ) -> None:
+        assert line_segments(command) == expected
+
+    @pytest.mark.parametrize("command", ["a <<'x", 'a <<"x'])
+    def test_delimiter_quote_that_never_closes_raises(self, command: str) -> None:
+        with pytest.raises(ValueError, match=r"."):
+            line_segments(command)
+
     def test_here_string_is_not_a_heredoc(self) -> None:
         assert line_segments("a <<<EOF\nb\nEOF\nc") == [
             ["a", "<<<", "EOF"],
