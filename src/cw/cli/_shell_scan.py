@@ -45,6 +45,10 @@ Known heredoc gaps, each of which can leave a command unseen (see
 - An unquoted delimiter that contains ``$(...)`` is cut at the ``(``, so its
   terminator is not seen and the rest of the command is read as the body: two
   such heredocs with stray quotes can hide the command between them.
+- Heredocs opened in different shell scopes share one queue: in
+  ``cat <<OUT $(cat <<IN``, bash reads the ``IN`` body first, but the bodies are
+  read here in the order their openers appear, so a stray quote in each can pair
+  around a command between them.
 
 This scanner is not a shell parser, so the list of known gaps is not
 exhaustive: another form that misleads heredoc detection can leave the commands
