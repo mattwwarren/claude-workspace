@@ -130,6 +130,9 @@ OPENING_KEYWORDS: Final = frozenset(
 )
 _BLANKS: Final = frozenset(" \t")
 _QUOTES: Final = frozenset("'\"")
+# ``operators_only``: ``$'...'`` decodes escapes and ``$"..."`` is translated,
+# and neither :mod:`shlex` nor the quote tracking here does that.
+_DOLLAR_QUOTES: Final = frozenset({"$'", '$"'})
 # Inside double quotes a backslash escapes only these (and a newline).
 _DOUBLE_QUOTE_ESCAPABLE: Final = frozenset('$`"\\')
 _QUOTING_RE: Final = re.compile(r"""["'\\]""")
@@ -303,7 +306,8 @@ class _CommandScanner:
 
     With *mask_quoted*, quoted and escaped punctuation is replaced by its
     stand-in, which :func:`_tokenise` turns back after splitting, and a ``${...}``
-    whose end this pass cannot tell raises ``ValueError``.
+    whose end this pass cannot tell raises ``ValueError``, as does an unquoted
+    ``$'`` or ``$"``.
     """
 
     def __init__(
@@ -371,6 +375,14 @@ class _CommandScanner:
             msg = "parameter expansion whose end is unclear"
             raise ValueError(msg)
 
+    def _refuse_unreadable(self, index: int) -> None:
+        """Refuse an unquoted ``$'`` or ``$"``."""
+        following = _skip_continuations(self._command, index + 1)
+        pair = self._command[index] + self._command[following : following + 1]
+        if pair in _DOLLAR_QUOTES:
+            msg = "dollar quoting, whose words are unclear"
+            raise ValueError(msg)
+
     def _step(self, index: int) -> int:
         char = self._command[index]
         if self._mask_quoted:
@@ -411,6 +423,8 @@ class _CommandScanner:
         if char == "#" and self._word_start and self._strip_comments:
             newline = command.find("\n", index)
             return len(command) if newline == -1 else newline
+        if self._mask_quoted:
+            self._refuse_unreadable(index)
         if self._word_start and not self._operand_due:
             fd_number = _FD_NUMBER_RE.match(command, index)
             if fd_number:
@@ -645,8 +659,8 @@ def line_segments(
     With *operators_only* True (#4151) only unquoted, unescaped punctuation is an
     operator, so ``echo ';' x`` is one segment, each redirection is dropped with
     its operand, and an array assignment or a function definition (either form)
-    raises ``ValueError``. So do a process substitution and a ``${...}`` that
-    holds a quote, or an unquoted blank or operator.
+    raises ``ValueError``. So do a process substitution, an unquoted ``$'`` or
+    ``$"``, and a ``${...}`` that holds a quote, or an unquoted blank or operator.
     """
     try:
         return _segments(

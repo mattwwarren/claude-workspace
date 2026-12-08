@@ -748,3 +748,15 @@ class TestOperatorsOnly:
         with pytest.raises(ValueError, match="process substitution"):
             line_segments(command, operators_only=True)
         assert line_segments(command)
+
+    @pytest.mark.parametrize("command", ["a $'b' c", 'a $"b" c', "a $\\\n'b' c"])
+    def test_dollar_quoting_is_refused(self, command: str) -> None:
+        with pytest.raises(ValueError, match="dollar quoting"):
+            line_segments(command, operators_only=True)
+        assert line_segments(command)
+
+    @pytest.mark.parametrize(
+        "command", ["needle '$'", 'needle "a$"', "needle \\$'b'", "needle $ 'b'"]
+    )
+    def test_quoted_or_spaced_dollar_is_not_refused(self, command: str) -> None:
+        assert command_matches(command, _starts_with("needle"), operators_only=True)

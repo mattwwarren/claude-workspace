@@ -1046,6 +1046,12 @@ class TestPrCreateEvidence:
             "timeout 10 A=1 gh pr create",
             "5 gh pr create",
             "-x gh pr create",
+            # ``$'...'`` and ``$"..."`` quote differently from plain quotes.
+            f"echo $'a\\'; gh pr create {_PR_URL} #'",
+            "gh pr create --fill $'--dry-run'",
+            'gh pr create --fill $"--dry-run"',
+            "gh pr create --fill $\\\n'--dry-run'",
+            "bash -c \"gh pr create $'--dry-run'\"",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1126,6 +1132,11 @@ class TestPrCreateEvidence:
             "timeout -k10 --preserve-status -v 1.5m gh pr create",
             "time -p gh pr create",
             "env A=1 timeout 60 gh pr create",
+            # A ``$`` inside quotes, escaped or before a space is ordinary text.
+            'gh pr create --title "cost in $" --body \'a $"b\'',
+            "gh pr create --title '$' --fill",
+            "echo \\$'x' && gh pr create",
+            "echo $ 'x' && gh pr create",
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:
