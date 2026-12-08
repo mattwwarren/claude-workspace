@@ -154,6 +154,8 @@ _REFUSED = [
     "a[1<<2 ]=1\necho 'a\n2\n'; git stash; echo 'b'",
     # Bash expands the outer body, so a nested "terminator" line still runs.
     "true <<EOF\nx <<'$(git stash)'\n$(git stash)\nEOF",
+    "git >'|' stash",
+    "git >';' stash",
 ]
 
 _ALLOWED = [
@@ -219,6 +221,8 @@ _ALLOWED = [
     "cat > f <<EOF\ndon't\nEOF\ngit status",
     # The split terminator ends the body, so the words after it stay quoted.
     "cat <<EOF\ndon't\nE\\\nOF\necho 'git stash'",
+    "git stash branch 1 >'|' 0",
+    "git stash branch 1 >';' 0",
 ]
 
 

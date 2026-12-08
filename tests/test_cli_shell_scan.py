@@ -333,6 +333,15 @@ class TestFdNumbers:
     ) -> None:
         assert line_segments(command)[0][1] == kept
 
+    @pytest.mark.parametrize(
+        "operand", ["'|'", "';'", '"&&"', "\\|", "\\;", "'('", "$';'", "\\\n'|'"]
+    )
+    def test_quoted_punctuation_operand_stays_in_its_segment(
+        self, operand: str
+    ) -> None:
+        # ``shlex`` drops the quotes, so the filename would read as a separator.
+        assert line_segments(f"a >{operand} b") == [["a", ">", "_", "b"]]
+
 
 class TestBasename:
     @pytest.mark.parametrize(

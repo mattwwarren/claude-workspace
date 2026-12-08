@@ -114,9 +114,8 @@ def _without_redirects(tokens: list[str]) -> list[str]:
     is an argument (``git stash drop 1 >f``). In bash ``2 >& 1`` is likewise an
     argument followed by a redirection to fd 1.
 
-    The operand check comes first: ``shlex`` gives the quoted filename ``'>'``
-    the same token as the operator, and the token after an operator is always
-    its operand.
+    The operand check comes first: the token after an operator is always its
+    operand, even one that reads like an operator.
     """
     kept: list[str] = []
     skip_operand = False

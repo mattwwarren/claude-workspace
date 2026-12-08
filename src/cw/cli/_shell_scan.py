@@ -22,8 +22,10 @@ in a body (``don't``) never pairs with a quote outside it, and the commands
 after the body are still seen. Line continuations are joined, as bash joins
 them, in the ``<<`` operator, the delimiter word and the terminator of a body
 with an unquoted delimiter. It blanks an fd number that touches a
-redirection operator (``2>f``), so the number is not an argument. Every
-consumer therefore gets :func:`line_segments`.
+redirection operator (``2>f``), so the number is not an argument. It replaces a
+redirect operand that is quoted punctuation (``>'|'``) with a placeholder word,
+so the filename does not read as a separator. Every consumer therefore gets
+:func:`line_segments`.
 
 Known heredoc gaps, each of which can leave a command unseen (see
 ``config/CONFIG_REFERENCE.md``):
@@ -80,6 +82,10 @@ _FD_NUMBER_RE: Final = re.compile(r"[0-9](?:(?:\\\n)*[0-9])*(?=(?:\\\n)*[<>](?!\
 # What may stand between a redirection operator and its operand (``>& 1``).
 _OPERATOR_GAP_CHARS: Final = frozenset(" \t&")
 _CONTINUATION: Final = "\\\n"
+# Stands for a redirect operand made only of punctuation: ``shlex`` drops the
+# quotes of ``>'|'``, and the filename would then split the command.
+_PUNCTUATION_CHARS: Final = frozenset(_PUNCTUATION)
+_OPERAND_PLACEHOLDER: Final = "_"
 _BLANKS: Final = frozenset(" \t")
 _QUOTES: Final = frozenset("'\"")
 # Inside double quotes a backslash escapes only these (and a newline).
@@ -142,9 +148,10 @@ def _double_quoted(command: str, start: int) -> tuple[str, int] | None:
     return None
 
 
-def _read_delimiter(command: str, start: int) -> tuple[str, bool] | None:
-    """The delimiter word at *start* after bash quote removal, and whether any of
-    it was quoted. None when there is no word or a quote in it does not close.
+def _read_word(command: str, start: int) -> tuple[str, bool, int] | None:
+    """The word at *start* after bash quote removal, whether any of it was
+    quoted, and the index past it. None when there is no word or a quote in it
+    does not close.
 
     One pass, so linear in the word length.
     """
@@ -170,7 +177,7 @@ def _read_delimiter(command: str, start: int) -> tuple[str, bool] | None:
                 index += 1
             pieces.append(command[index : index + 1])
             index = _skip_continuations(command, index + 1)
-    return ("".join(pieces), quoted) if pieces else None
+    return ("".join(pieces), quoted, index) if pieces else None
 
 
 def _read_opener(command: str, start: int) -> _Heredoc | None:
@@ -181,10 +188,10 @@ def _read_opener(command: str, start: int) -> _Heredoc | None:
     index = _skip_continuations(command, index + 1 if strip_tabs else index)
     while command[index : index + 1] in _BLANKS:
         index = _skip_continuations(command, index + 1)
-    word = _read_delimiter(command, index)
+    word = _read_word(command, index)
     if word is None:
         return None
-    delimiter, quoted = word
+    delimiter, quoted, _ = word
     return _Heredoc(delimiter, strip_tabs, expands=not quoted)
 
 
@@ -227,8 +234,8 @@ def _read_heredoc(command: str, start: int, heredoc: _Heredoc) -> tuple[str, str
 
 
 class _CommandScanner:
-    """One pass over a command: comments, line continuations, heredoc bodies and
-    fd numbers.
+    """One pass over a command: comments, line continuations, heredoc bodies, fd
+    numbers and punctuation redirect operands.
 
     A ``#`` starts a comment only when it is unquoted, unescaped and at the
     start of a word, so ``$#``, ``${#arr[@]}`` and ``a#b`` survive. A comment is
@@ -285,7 +292,17 @@ class _CommandScanner:
         if self._quote:
             self._quote = "" if char == self._quote else self._quote
             return self._keep(index, 1)
+        if self._operand_due:
+            word = _read_word(self._command, index)
+            if word and set(word[0]) <= _PUNCTUATION_CHARS:
+                return self._placeholder(word[2])
         return self._unquoted(index)
+
+    def _placeholder(self, end: int) -> int:
+        self._out.append(_OPERAND_PLACEHOLDER)
+        self._word_start = False
+        self._operand_due = False
+        return end
 
     def _escape(self, index: int) -> int:
         if self._command[index + 1 : index + 2] == "\n":
