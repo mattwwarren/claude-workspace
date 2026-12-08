@@ -12,6 +12,7 @@ from collections.abc import Callable
 
 import pytest
 
+from cw.cli import _shell_scan
 from cw.cli._shell_scan import (
     MAX_NESTING,
     any_nested_script,
@@ -369,6 +370,29 @@ class TestFdNumbers:
     ) -> None:
         # ``shlex`` drops the quotes, so the filename would read as a separator.
         assert line_segments(f"a >{operand} b") == [["a", ">", "_", "b"]]
+
+    def test_continued_operand_is_still_replaced(self) -> None:
+        assert line_segments("tool >\\\n\\\n'|' x") == [["tool", ">", "_", "x"]]
+
+    def test_continuations_before_an_operand_are_not_each_looked_past(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A lookahead at every continuation skips all the rest: quadratic.
+        real = _shell_scan._read_word
+        calls: list[int] = []
+
+        def counting(command: str, start: int) -> tuple[str, bool, int] | None:
+            calls.append(start)
+            return real(command, start)
+
+        monkeypatch.setattr(_shell_scan, "_read_word", counting)
+        counts: list[int] = []
+        for continuations in (5, 50):
+            calls.clear()
+            line_segments("echo >" + "\\\n" * continuations + "f")
+            counts.append(len(calls))
+
+        assert counts[0] == counts[1]
 
 
 class TestBasename:

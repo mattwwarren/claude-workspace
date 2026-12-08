@@ -305,7 +305,13 @@ class _CommandScanner:
 
     def _step(self, index: int) -> int:
         char = self._command[index]
-        if self._operand_due and not self._quote:
+        # Not from a continuation: the lookahead would skip all that follow, at
+        # each one. ``_escape`` drops the pair and the operand stays due.
+        if (
+            self._operand_due
+            and not self._quote
+            and not self._command.startswith(_CONTINUATION, index)
+        ):
             word = _read_word(self._command, index)
             if word and set(word[0]) <= _PUNCTUATION_CHARS:
                 return self._placeholder(word[2])
