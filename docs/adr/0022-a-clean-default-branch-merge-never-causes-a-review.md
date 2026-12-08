@@ -263,6 +263,18 @@ every queue writer for minutes.
 
 GitHub's conflict check ignores the `CHANGELOG.md merge=union` driver, so two sibling epic children that each append a bullet to the same `### Fixed` hunk show `DIRTY` on GitHub while `cw worktree merge-probe` is `clean`. `cw worktree changelog-sync --union-conflict` is a second trigger for the same one merge: it fires only when HEAD and `origin/<base>` both changed `CHANGELOG.md` since the merge-base, only for a non-default base, and makes one plain `git merge --no-ff` (git's union output; a released section that would change still takes the rebuild path). There is still at most one merge, merges only (no rebase, no force-push), and the tip rule tolerates the plain merge. The recipe route (`repair_changelog_conflict`) is not used: it requires a completed row and a force-push, and this row is parked at finalize.
 
+## Amendment: the `branch_behind_main` gate also covers IMPL (#4145)
+
+The gate also parks an IMPL completion whose branch conflicts with its base.
+Invariant 3 applies unchanged to IMPL: the consume-path sweep probes RUNNING
+IMPL and REVIEW rows a pending event names, under the same cap and budget, and
+the Stop hook probes the session's RUNNING IMPL row before it takes
+`sessions_lock` and installs the verdict around the locked section, so no probe
+git runs under either lock. Invariant 4 applies to IMPL too: a skipped,
+unavailable or missing probe advances. The #2421 unconcluded-merge gate keeps
+precedence at the IMPL rung. Merges stay merges: the re-run IMPL resolves the
+conflict with one merge of `origin/<base>`, never a rebase or force-push.
+
 ## Alternatives considered
 
 - **Review only the conflict resolution.** Deferred from #2979 and adopted in

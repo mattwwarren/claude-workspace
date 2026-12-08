@@ -1591,6 +1591,10 @@ _C2_CODE_CELLS = {
         "src/cw/stage_verification/impl_operator_directions.py",
         "operator_directions",
     ),
+    "impl.merge-conflict": (
+        "src/cw/stage_verification/impl_feedback.py",
+        "probe_default_branch",
+    ),
     "impl.stage-2-completion": ("src/cw/codex_impl/_result.py", "stamp_impl_result"),
     "impl.marker-s2-completion": (
         "src/cw/codex_impl/_result.py",

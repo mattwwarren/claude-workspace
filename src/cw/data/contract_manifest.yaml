@@ -776,6 +776,12 @@ elements:
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_operator_directions.py, symbol: operator_directions}, note: "the rendered prompt carries the row's resolutions and operator constraints as untrusted data"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "receives nothing, RFC 0018 D-4: the operator directions are not delivered to opencode IMPL runs"}
       local: {disposition: deferred, ref: {kind: ticket, number: 3260}, note: "receives nothing: the operator directions are not delivered to local IMPL runs"}
+  impl.merge-conflict:
+    cells:
+      claude-native: {disposition: implemented, note: "queue_metadata.merge_conflict, derived at spawn from a live probe; cw result emit refuses a conflicting stage_complete and dispatch parks a conflicting IMPL completion branch_behind_main"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_feedback.py, symbol: probe_default_branch}, note: "cw fetches and probes; on any conflict it starts the merge and the turn resolves it, and a past_s2 advance over a conflicting base resumes instead"}
+      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "receives nothing: the conflict cause is not delivered to opencode IMPL runs; the cw result emit refusal still applies on the push path"}
+      local: {disposition: deferred, ref: {kind: ticket, number: 3260}, note: "receives nothing: the conflict cause is not delivered to local IMPL runs"}
   impl.dispatch-detection:
     cells:
       claude-native: {disposition: implemented}
@@ -833,7 +839,7 @@ elements:
   impl.branch-freshness:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_feedback.py, symbol: probe_default_branch}, note: "S3b fetches, probes read-only and merges only on conflict; a conflict on a non-repair or resumed row blocks merge_conflict_with_default_branch, matching the contract's BLOCK"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_feedback.py, symbol: probe_default_branch}, note: "S3b fetches, probes read-only and merges only on conflict; every conflicting row merges and the turn resolves it, matching the contract's IMPL-conflict exception"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the IMPL prompt always merges the default branch and records the fork point; the merge-only-on-conflict probe is not carried"}
       local: {disposition: deferred, ref: {kind: ticket, number: 3260}, note: "an IMPL obligation aider could meet that LocalExecutor does not drive"}
   impl.gate-type-check:
