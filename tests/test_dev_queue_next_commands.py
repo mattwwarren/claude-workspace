@@ -713,6 +713,19 @@ class TestRefusalSuffix:
         assert "`--stage finalize` on a lane with no review stage" in suffix
         assert "then re-run the stage" not in suffix
 
+    def test_review_branch_park_keeps_the_merge_then_rerun_text(self) -> None:
+        """#4145: only the IMPL park takes the IMPL text."""
+        task = make_blocked(stage=Stage.REVIEW, disposition="branch_behind_main")
+        suffix = refusal_suffix(task, session=None)
+        assert "then re-run the stage" in suffix
+        assert "re-run IMPL" not in suffix
+
+    def test_another_impl_park_keeps_its_own_guidance(self) -> None:
+        task = make_blocked(stage=Stage.IMPL, disposition="awaiting_operator")
+        suffix = refusal_suffix(task, session=None)
+        assert _GUIDED["awaiting_operator"] in suffix
+        assert "re-run IMPL" not in suffix
+
     def test_gate_timeout_guidance_names_ci_gate_pass_and_requeue(self) -> None:
         """#3372: the finalize gate-timeout park names its release steps."""
         task = make_blocked(stage=Stage.FINALIZE, disposition=GATE_TIMEOUT_DISPOSITION)
