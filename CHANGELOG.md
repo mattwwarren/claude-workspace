@@ -10,6 +10,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`cw usage-report` reports token spend by model and by stage over recorded usage (#3551, RFC 0018 C4 follow-up).** The read-only command sums `Session.usage` in a window (`--days`, `--since`, `--until`; default the last 7 days, placed by `completed_at` else `started_at`) and shows tokens per model and per stage, with dollars per model only where `model_prices` priced the model (`no price`, never `$0.00`; a partly priced model shows `$X.XX (priced N of M sessions)`). Unavailable and unknown usage is counted, never summed as zero, and subagent spend is not included (`includes_subagents: false`). The default output carries no client, ticket, session, branch or path, and model strings that are not plain names merge into an `other` row; `--include-identifiers` adds `by_client` and `by_ticket` and raw model strings, except path-like ones (containing `/` or `\`, or starting with `~` or `.`), which stay in `other`. `--json` carries `schema_version: 1`. Only the hot state file is read: a stderr notice and `archived_files_not_shown` count archive files that may hold in-window sessions. `Bash(cw usage-report:*)` joins the orchestrator permission allowlist.
 
+### Fixed
+
+- **`cw queue peek` takes `gh pr create` evidence only from a real, successful, current create (#4151).** A command that only mentions `gh pr create` (a log search, an `echo`, a commit message, a heredoc body) no longer counts as a create, a failed create result is not evidence, a malformed `tool_use_id` is skipped instead of aborting the peek, and a sentinel PR or create result older than the session's claim is ignored on a reused worktree.
+
 ## [1.119.0] - 2026-12-08
 
 ### Added
