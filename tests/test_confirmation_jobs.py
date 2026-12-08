@@ -24,7 +24,10 @@ from cw.confirmation_jobs import (
     RESULT_FILE,
     RUNNING_EXIT,
     ConfirmationJob,
+    ConfirmationPin,
+    ConfirmationRun,
     JobResult,
+    _run_cli,
     _worker,
     job_result,
     pin_confirmation,
@@ -526,3 +529,27 @@ def test_a_new_session_re_reviews_a_result_with_no_fully_read_receipt(
     assert second != path.name
     assert len(detached_children) == 1
     _release(harness, detached_children[0])
+
+
+def test_run_cli_returns_normally_without_exit_and_keeps_fully_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Click's standalone mode always exits; this stubs a normal return to cover
+    # the fall-through result, which must still carry the receipt.
+    monkeypatch.setattr(main, "main", lambda *_args, **_kwargs: None)
+    pin = ConfirmationPin(
+        kind="full",
+        client="client",
+        ticket_id="4153",
+        backend="codex",
+        base_branch="main",
+        head="a" * 40,
+        diff_base="b" * 40,
+        ledger="c" * 64,
+    )
+    run = ConfirmationRun(pin=pin, fully_read=True)
+
+    result = _run_cli(pin, run)
+
+    assert result == JobResult(exit_code=0, ledger=None, fully_read=True)
+    assert result.reusable
