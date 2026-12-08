@@ -492,8 +492,6 @@ def _prune_skill_dir(run: _Run, entry: str) -> None:
 
 def _prune_entry(run: _Run, entry: str) -> None:
     target = run.home / entry
-    if _linked_parent(run.home, entry) or not os.path.lexists(target):
-        return
     if not target.is_symlink() and target.is_dir() and entry.startswith(_SKILLS_PREFIX):
         _prune_skill_dir(run, entry)
         return

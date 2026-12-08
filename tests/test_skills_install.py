@@ -579,6 +579,29 @@ class TestPrune:
         assert (elsewhere / "run.sh").exists()
         assert _paths(report, ActionKind.REFUSED) == ["skills/cw-fanout"]
 
+    def test_removed_skill_file_below_a_linked_subdirectory_survives(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        _install(home, bundle)
+        elsewhere = tmp_path / "elsewhere-scripts"
+        elsewhere.mkdir()
+        (elsewhere / "run.sh").write_text("#!/bin/sh\necho\n")
+        scripts = home / "skills/cw-fanout/scripts"
+        (scripts / "run.sh").unlink()
+        scripts.rmdir()
+        scripts.symlink_to(elsewhere)
+        smaller = _bundle(
+            tmp_path / "data2", skills={"cw-fanout": {"SKILL.md": "# fanout\n"}}
+        )
+
+        report = _install(home, smaller)
+
+        assert (elsewhere / "run.sh").exists()
+        assert report.count(ActionKind.PRUNED) == 0
+        receipt = read_receipt(home)
+        assert receipt is not None
+        assert "skills/cw-fanout/scripts/run.sh" not in receipt.files
+
     def test_orphan_below_a_linked_directory_is_dropped(
         self, home: Path, bundle: SkillsBundle, tmp_path: Path
     ) -> None:
@@ -687,6 +710,8 @@ class TestStateFiles:
 
         assert "corrupt" in caplog.text
         assert _paths(report, ActionKind.REFUSED) == ["commands/auto-dev.md"]
+        # Refused but already owned: it stays on record with no receipt hash.
+        assert "commands/auto-dev.md" in _manifest(home)
 
     def test_read_receipt_absent_and_unreadable(
         self, home: Path, caplog: pytest.LogCaptureFixture
