@@ -963,9 +963,16 @@ class TestPrCreateEvidence:
     @pytest.mark.parametrize(
         "command",
         [
+            # The /ship-it Step 3 block, verbatim.
             (
-                'BASE=$(cat .cw/base); : "${BASE:?missing}"\n'
-                'gh pr create \\\n  --base "$BASE" \\\n  --fill'
+                "BASE=$(cat .cw/ship-it-base 2>/dev/null); "
+                ': "${BASE:?BLOCK: no base branch recorded in .cw/ship-it-base}"\n'
+                "gh pr create \\\n"
+                '  --base "$BASE" \\\n'
+                '  --head "$BRANCH" \\\n'
+                '  --title "$TITLE" \\\n'
+                "  ${EXTRA_LABEL_ARGS} \\\n"
+                "  --body-file .cw/pr-body.md"
             ),
             "cd x && gh pr create",
             "GH_TOKEN=abc gh pr create",
