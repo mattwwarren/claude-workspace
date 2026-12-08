@@ -74,8 +74,32 @@ def _scan_assistant_content(contents: list[Any]) -> tuple[AutoDevResult | None, 
 
 
 _PR_CREATE_ARGS: Final = ["pr", "create"]
-# Spellings that make ``gh pr create`` print the details and open nothing.
-_DRY_RUN_FLAGS: Final = frozenset({"--dry-run", "--dry-run=true"})
+# Makes ``gh pr create`` print the details and open nothing.
+_DRY_RUN_FLAG: Final = "--dry-run"
+# Go's ``strconv.ParseBool`` spellings of false. Any other ``=value`` is a dry
+# run or an error, and neither opens a PR.
+_GO_FALSE: Final = frozenset({"0", "f", "F", "FALSE", "false", "False"})
+# The ``gh pr create`` options that take a value (``gh pr create --help``), so a
+# value spelled ``--dry-run`` is not read as the flag.
+_LONG_VALUE_OPTIONS: Final = frozenset(
+    {
+        "--assignee",
+        "--attach",
+        "--base",
+        "--body",
+        "--body-file",
+        "--head",
+        "--label",
+        "--milestone",
+        "--project",
+        "--recover",
+        "--repo",
+        "--reviewer",
+        "--template",
+        "--title",
+    }
+)
+_SHORT_VALUE_OPTIONS: Final = frozenset("aBbFHlmpRrTt")
 # Words that may stand before the command word (shell keywords and wrappers).
 _COMMAND_PREFIXES: Final = frozenset(
     {
@@ -99,12 +123,41 @@ _PREFIX_ARGUMENT_RE: Final = re.compile(
 )
 
 
+def _takes_next_word(arg: str) -> bool:
+    """Whether the ``gh pr create`` word *arg* consumes the one after it.
+
+    In a short cluster (``-dt``) the first value option takes the rest of the
+    word, or the next word when it is the last letter.
+    """
+    if arg.startswith("--"):
+        return arg in _LONG_VALUE_OPTIONS
+    if not arg.startswith("-"):
+        return False
+    letters = arg[1:]
+    first = next((i for i, c in enumerate(letters) if c in _SHORT_VALUE_OPTIONS), None)
+    return first == len(letters) - 1
+
+
+def _is_dry_run(args: list[str]) -> bool:
+    """The effective ``--dry-run`` value of ``gh pr create`` *args* (last wins)."""
+    dry_run = False
+    words = iter(args)
+    for arg in words:
+        if _takes_next_word(arg):
+            next(words, None)
+            continue
+        flag, separator, value = arg.partition("=")
+        if flag == _DRY_RUN_FLAG:
+            dry_run = not separator or value not in _GO_FALSE
+    return dry_run
+
+
 def _is_pr_create_segment(segment: list[str]) -> bool:
     """Whether *segment* runs ``gh pr create`` with ``gh`` in command position.
 
     The predicate is anchored at the command word on purpose: ``echo gh pr
     create`` and ``git commit -m "gh pr create"`` must not match (#4151). A dry
-    run (see ``_DRY_RUN_FLAGS``) creates nothing, so it does not match. The
+    run (see ``_is_dry_run``) creates nothing, so it does not match. The
     residual this accepts, a shell name or ``eval`` nesting the words at a
     position other than the first, is contrived and still needs the repo and
     head-branch check in ``pr_owner``.
@@ -120,7 +173,7 @@ def _is_pr_create_segment(segment: list[str]) -> bool:
         bool(words)
         and basename(words[0]) == "gh"
         and words[1:3] == _PR_CREATE_ARGS
-        and _DRY_RUN_FLAGS.isdisjoint(words[3:])
+        and not _is_dry_run(words[3:])
     )
 
 
