@@ -28,6 +28,12 @@ It replaces a redirect operand that is quoted punctuation (``>'|'``) with a
 placeholder word, so the filename does not read as a separator. Every consumer
 therefore gets :func:`line_segments`.
 
+Two consumers use it: the Bash PreToolUse guards, which read heredoc bodies as
+commands because a body can be a script they run, and ``cw queue peek``
+(#4151), which passes ``heredoc_bodies=False`` so a body is data and only a
+real ``gh pr create`` invocation counts as a PR create. The default keeps the
+guards byte-identical.
+
 Known heredoc gaps, each of which can leave a command unseen (see
 ``config/CONFIG_REFERENCE.md``):
 
@@ -429,7 +435,11 @@ def _tokenise(text: str, *, split_at_hash: bool) -> list[list[str]]:
 
 
 def _segments(
-    command: str, depth: int, *, strip_comments: bool = True
+    command: str,
+    depth: int,
+    *,
+    strip_comments: bool = True,
+    heredoc_bodies: bool = True,
 ) -> list[list[str]]:
     result: list[list[str]] = []
     scanner = _CommandScanner(
@@ -440,6 +450,9 @@ def _segments(
     )
     for text, bodies in scanner.scan():
         result.extend(_tokenise(text, split_at_hash=not strip_comments))
+        if not heredoc_bodies:
+            # The body was split out of *text* and is data, not commands (#4151).
+            continue
         for body in bodies:
             result.extend(
                 _body_segments(body, depth + 1, strip_comments=strip_comments)
@@ -472,7 +485,7 @@ def _body_segments(body: str, depth: int, *, strip_comments: bool) -> list[list[
         return _segments(blanked, depth, strip_comments=False)
 
 
-def line_segments(command: str) -> list[list[str]]:
+def line_segments(command: str, *, heredoc_bodies: bool = True) -> list[list[str]]:
     """*command* as simple commands: token lists split on shell separators.
 
     Comments are stripped first and the tokeniser then treats ``#`` as an
@@ -484,10 +497,18 @@ def line_segments(command: str) -> list[list[str]]:
     operator before it (``>&1>f``). Raises ``ValueError`` on an
     unterminated quote or escape outside the heredoc bodies, after reading the
     command again without heredoc detection.
+
+    With *heredoc_bodies* False (#4151) a heredoc body is still recognised and
+    split out of the command, but it yields no segments: its words are data, not
+    commands. A consumer that must not take a body for a command (``queue_peek``)
+    asks for this. The fallback pass is skipped and ``ValueError`` propagates,
+    because the fallback reads bodies as commands.
     """
     try:
-        return _segments(command, 0)
+        return _segments(command, 0, heredoc_bodies=heredoc_bodies)
     except ValueError:
+        if not heredoc_bodies:
+            raise
         # A ``<<`` that is not a heredoc (``$[1<<2 ]``, ``${x%<<}``) can start
         # a "body" inside a quoted string. Read the command again without
         # heredocs; depth MAX_NESTING does that and recurses no further.
@@ -540,20 +561,31 @@ def any_nested_script(segment: list[str], matches: Callable[[str], bool]) -> boo
 
 
 def command_matches(
-    command: str, segment_predicate: Callable[[list[str]], bool], depth: int = 0
+    command: str,
+    segment_predicate: Callable[[list[str]], bool],
+    depth: int = 0,
+    *,
+    heredoc_bodies: bool = True,
 ) -> bool:
     """Whether *segment_predicate* holds for a segment of *command* or of a script
     it nests (``bash -c``, ``eval``, up to :data:`MAX_NESTING` levels).
 
     Raises ``ValueError`` on an unterminated quote or escape in *command*
     itself; a nested script with one ends the nested scan of its segment.
+    *heredoc_bodies* is passed to every level, so a nested script's heredoc
+    bodies are excluded too (see :func:`line_segments`).
     """
-    for segment in line_segments(command):
+    for segment in line_segments(command, heredoc_bodies=heredoc_bodies):
         if segment_predicate(segment):
             return True
         if depth < MAX_NESTING and any_nested_script(
             segment,
-            lambda script: command_matches(script, segment_predicate, depth + 1),
+            lambda script: command_matches(
+                script,
+                segment_predicate,
+                depth + 1,
+                heredoc_bodies=heredoc_bodies,
+            ),
         ):
             return True
     return False

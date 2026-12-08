@@ -30,6 +30,7 @@ from cw.queue_peek.locate import (
     _is_known_idless_session,
     _load_session_refs,
     _load_session_refs_index,
+    _parse_started_at,
     find_transcript_for_ticket,
 )
 from cw.queue_peek.parse import (
@@ -356,15 +357,35 @@ def format_row(t: TicketTask, info: dict[str, Any], now: dt.datetime) -> dict[st
     }
 
 
+def _predates_claim(evidence_ts: str | None, claim_started_at: str | None) -> bool:
+    """Whether transcript evidence is older than the session's claim (#4151).
+
+    An unknown claim time dates nothing; with a known one, undated evidence
+    counts as older, the same way the idle clamp treats a missing claim.
+    """
+    return _parse_started_at(evidence_ts) < _parse_started_at(claim_started_at)
+
+
 def _attribute_pr(t: TicketTask, info: dict[str, Any]) -> None:
     """Fill ``last_pr_number`` (and a verified ``last_pr_state``) from evidence.
 
-    Does nothing when the sentinel already named a PR. Otherwise asks
-    ``resolve_owned_pr``; no ownership evidence leaves the row without a PR.
+    Each evidence item is dated against ``claim_started_at`` (#4151): a sentinel
+    PR, and a ``gh pr create`` result, that predate the claim belong to an
+    earlier attempt on a reused worktree and are dropped. Does nothing when the
+    sentinel already named a live PR. Otherwise asks ``resolve_owned_pr``; no
+    ownership evidence leaves the row without a PR.
     """
+    claim = info.get("claim_started_at")
+    if info.get("last_pr_number") and _predates_claim(
+        info.get("last_sentinel_ts"), claim
+    ):
+        info["last_pr_number"] = None
     if info.get("last_pr_number"):
         return
-    owned = resolve_owned_pr(t, info.get("pr_create_ref"))
+    create_ref = info.get("pr_create_ref")
+    if _predates_claim(info.get("pr_create_ts"), claim):
+        create_ref = None
+    owned = resolve_owned_pr(t, create_ref)
     if owned is None:
         return
     info["last_pr_number"] = owned.number

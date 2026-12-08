@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from typing import TYPE_CHECKING, Any
+import re
+from itertools import dropwhile
+from typing import TYPE_CHECKING, Any, Final
 
 from cw._transcript import subagent_transcript_paths
 from cw._util import _iter_tool_result_text
 from cw.auto_dev_result import AutoDevResult, parse_last_block
+from cw.cli._shell_scan import basename, command_matches
 from cw.exceptions import USAGE_LIMIT_RE
 from cw.opencode_runner import parse_last_sentinel
 from cw.pr_hydrate import _PR_URL_RE
@@ -70,16 +73,70 @@ def _scan_assistant_content(contents: list[Any]) -> tuple[AutoDevResult | None, 
     return sentinel, usage_limit_detected
 
 
-_PR_CREATE_COMMAND = "gh pr create"
+_PR_CREATE_ARGS: Final = ["pr", "create"]
+# Words that may stand before the command word (shell keywords and wrappers).
+_COMMAND_PREFIXES: Final = frozenset(
+    {
+        "!",
+        "{",
+        "if",
+        "then",
+        "elif",
+        "else",
+        "while",
+        "until",
+        "do",
+        "time",
+        "env",
+        "timeout",
+    }
+)
+# What a prefix word may take after it: an assignment, an option, a duration.
+_PREFIX_ARGUMENT_RE: Final = re.compile(
+    r"[A-Za-z_]\w*=.*|-.*|\d+(?:\.\d+)?[smhd]?", re.DOTALL
+)
+
+
+def _is_pr_create_segment(segment: list[str]) -> bool:
+    """Whether *segment* runs ``gh pr create`` with ``gh`` in command position.
+
+    The predicate is anchored at the command word on purpose: ``echo gh pr
+    create`` and ``git commit -m "gh pr create"`` must not match (#4151). The
+    residual this accepts, a shell name or ``eval`` nesting the words at a
+    position other than the first, is contrived and still needs the repo and
+    head-branch check in ``pr_owner``.
+    """
+    words = list(
+        dropwhile(
+            lambda w: w in _COMMAND_PREFIXES or _PREFIX_ARGUMENT_RE.fullmatch(w),
+            segment,
+        )
+    )
+    # Slicing, so no length check or magic number is needed.
+    return bool(words) and basename(words[0]) == "gh" and words[1:3] == _PR_CREATE_ARGS
+
+
+def _runs_pr_create(command: str) -> bool:
+    """Whether the Bash *command* runs ``gh pr create`` as a real invocation.
+
+    A command that does not parse is not treated as a create (fail closed).
+    """
+    if "create" not in command:  # cheap prefilter; every Bash call passes here
+        return False
+    try:
+        return command_matches(command, _is_pr_create_segment, heredoc_bodies=False)
+    except ValueError:
+        return False
 
 
 def _collect_pr_create_ids(contents: list[Any], create_ids: set[str]) -> None:
     """Add the id of every Bash ``tool_use`` running ``gh pr create`` (#3988).
 
     Only a ``tool_use`` block naming the Bash tool, with a dict ``input`` whose
-    ``command`` is a string containing ``gh pr create`` and a string ``id``,
-    registers. Anything else is skipped, so a tool_result can only be
-    correlated to a create the session itself ran.
+    ``command`` is a string that runs ``gh pr create`` (see ``_runs_pr_create``)
+    and a string ``id``, registers. A mention in an ``echo``, a log search or a
+    heredoc body does not (#4151). Anything else is skipped, so a tool_result
+    can only be correlated to a create the session itself ran.
     """
     for block in contents:
         if not isinstance(block, dict) or block.get("type") != "tool_use":
@@ -91,8 +148,8 @@ def _collect_pr_create_ids(contents: list[Any], create_ids: set[str]) -> None:
         command = tool_input.get("command")
         if (
             isinstance(command, str)
-            and _PR_CREATE_COMMAND in command
             and isinstance(tool_use_id, str)
+            and _runs_pr_create(command)
         ):
             create_ids.add(tool_use_id)
 
@@ -103,11 +160,12 @@ def _pr_create_ref(
     """Return the last ``(owner/repo, number)`` a ``gh pr create`` printed (#3988).
 
     Candidate evidence only: a ``tool_result`` block counts when its
-    ``tool_use_id`` is one of *create_ids*, the Bash uses that ran
-    ``gh pr create``. A PR URL in any other tool's output (a file, issue or
-    log the session merely read) or in assistant prose is not evidence this
-    session opened it. The result is unverified; ``pr_owner`` checks it
-    against the ticket's branch and repo.
+    ``tool_use_id`` is a string in *create_ids*, the Bash uses that ran
+    ``gh pr create``, and the result is not an error (#4151: a failed create
+    opened nothing). A malformed id is skipped, not raised on. A PR URL in any
+    other tool's output (a file, issue or log the session merely read) or in
+    assistant prose is not evidence this session opened it. The result is
+    unverified; ``pr_owner`` checks it against the ticket's branch and repo.
     """
     message = record.get("message")
     if not isinstance(message, dict):
@@ -119,7 +177,10 @@ def _pr_create_ref(
     for block in contents:
         if not isinstance(block, dict) or block.get("type") != "tool_result":
             continue
-        if block.get("tool_use_id") not in create_ids:
+        tool_use_id = block.get("tool_use_id")
+        if not isinstance(tool_use_id, str) or tool_use_id not in create_ids:
+            continue
+        if block.get("is_error") is True:
             continue
         for text in _iter_tool_result_text(block):
             for match in _PR_URL_RE.finditer(text):
@@ -138,6 +199,8 @@ def parse_transcript(path: Path) -> dict[str, Any]:
     last_asst_ts: str | None = None
     last_sentinel: AutoDevResult | None = None
     pr_create_ref: tuple[str, int] | None = None
+    pr_create_ts: str | None = None
+    last_sentinel_ts: str | None = None
     create_ids: set[str] = set()
     usage_limit_detected = False
 
@@ -153,7 +216,9 @@ def parse_transcript(path: Path) -> dict[str, Any]:
                 if entry_type == "user":
                     if not first_user_ts and ts:
                         first_user_ts = ts
-                    pr_create_ref = _pr_create_ref(d, create_ids) or pr_create_ref
+                    ref = _pr_create_ref(d, create_ids)
+                    if ref is not None:
+                        pr_create_ref, pr_create_ts = ref, ts
                 if entry_type == "assistant" and ts:
                     last_asst_ts = ts
                     msg = d.get("message", {})
@@ -165,6 +230,7 @@ def parse_transcript(path: Path) -> dict[str, Any]:
                     usage_limit_detected = usage_limit_detected or hit_limit
                     if sentinel is not None:
                         last_sentinel = sentinel
+                        last_sentinel_ts = ts
     except OSError:
         pass
 
@@ -177,6 +243,8 @@ def parse_transcript(path: Path) -> dict[str, Any]:
             last_sentinel.pr.number if last_sentinel and last_sentinel.pr else None
         ),
         "pr_create_ref": pr_create_ref,
+        "pr_create_ts": pr_create_ts,
+        "last_sentinel_ts": last_sentinel_ts,
         "usage_limit_detected": usage_limit_detected,
     }
 
@@ -206,6 +274,8 @@ def parse_opencode_transcript(path: Path, ticket_id: str) -> dict[str, Any]:
             "last_sentinel_stage": None,
             "last_pr_number": None,
             "pr_create_ref": None,
+            "pr_create_ts": None,
+            "last_sentinel_ts": None,
             "usage_limit_detected": False,
         }
 
@@ -230,5 +300,7 @@ def parse_opencode_transcript(path: Path, ticket_id: str) -> dict[str, Any]:
             last_sentinel.pr.number if last_sentinel and last_sentinel.pr else None
         ),
         "pr_create_ref": None,
+        "pr_create_ts": None,
+        "last_sentinel_ts": last_asst_ts,
         "usage_limit_detected": False,
     }
