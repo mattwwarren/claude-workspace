@@ -64,6 +64,8 @@ pytestmark = pytest.mark.platform_sensitive
 _CHILD_WAIT_SECONDS = 60
 # Names the reviewer role the child hook reports as failed.
 _FAILED_ROLE_ENV = "CW_TEST_FAILED_ROLE"
+# The MUST_FIX summary the stubbed reviewer and the rejection stamp both use.
+BUG_HERE_SUMMARY = "Bug here"
 
 _CHILD_HOOK = f"""\
 import os
@@ -95,7 +97,7 @@ def review(*, worktree, task, **kwargs):
     return confirm.RoundOutcome(result, consolidated_verdict(
         sha=os.environ.get('CW_TEST_REVIEW_SHA') or rev_parse_or_none(worktree, 'HEAD'),
         failed_role=failed,
-        accepted=(('MUST_FIX', 'Bug here'),) if failed else (),
+        accepted=(('MUST_FIX', {BUG_HERE_SUMMARY!r}),) if failed else (),
     ), None)
 
 confirm.require_backend_binary = lambda backend: None
@@ -231,7 +233,7 @@ def test_partial_must_fix_refused_by_record_round_is_reviewed_again_by_a_new_ses
     # The orchestrator rejects the MUST_FIX, leaving a would-be-clean round that
     # still lost a reviewer: record-round refuses it and the ledger stays put.
     rejected = stamp_dispositions(
-        verdict, {"Bug here": ("rejected", "not reproducible")}
+        verdict, {BUG_HERE_SUMMARY: ("rejected", "not reproducible")}
     )
     ledger_path = harness.repo / LEDGER_RELATIVE_PATH
     before = ledger_path.read_bytes()
