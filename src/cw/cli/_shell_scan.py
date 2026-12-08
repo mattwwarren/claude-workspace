@@ -70,6 +70,8 @@ _WORD_START_CHARS: Final = frozenset(" \t\r\n;&|()<>")
 # Line continuations inside the digits and before the operator are skipped, as
 # bash joins them away (``1\<newline>2>f`` is ``12>f``).
 _FD_NUMBER_RE: Final = re.compile(r"[0-9](?:(?:\\\n)*[0-9])*(?=(?:\\\n)*[<>](?!\())")
+# What may stand between a redirection operator and its operand (``>& 1``).
+_OPERATOR_GAP_CHARS: Final = frozenset(" \t&")
 _CONTINUATION: Final = "\\\n"
 _BLANKS: Final = frozenset(" \t")
 _QUOTES: Final = frozenset("'\"")
@@ -242,6 +244,9 @@ class _CommandScanner:
         self._pending: list[_Heredoc] = []
         self._quote = ""
         self._word_start = True
+        # True after ``<``/``>`` until the operand: a digit word there is that
+        # operand (the ``1`` in ``>&1>f``), not the next redirection's fd.
+        self._operand_due = False
         self._arithmetic = 0
 
     def scan(self) -> list[tuple[str, list[str]]]:
@@ -271,6 +276,7 @@ class _CommandScanner:
         if self._command[index + 1 : index + 2] == "\n":
             return index + 2
         self._word_start = False
+        self._operand_due = False
         return self._keep(index, 2)
 
     def _unquoted(self, index: int) -> int:
@@ -279,7 +285,7 @@ class _CommandScanner:
         if char == "#" and self._word_start:
             newline = command.find("\n", index)
             return len(command) if newline == -1 else newline
-        if self._word_start:
+        if self._word_start and not self._operand_due:
             fd_number = _FD_NUMBER_RE.match(command, index)
             if fd_number:
                 # A space, not nothing: removing the digits would glue ``a;2>f``
@@ -290,6 +296,9 @@ class _CommandScanner:
             return self._less_than(index)
         if char == "\n" and self._pending:
             return self._end_line(index)
+        self._operand_due = char == ">" or (
+            self._operand_due and char in _OPERATOR_GAP_CHARS
+        )
         if char in "'\"":
             self._quote = char
             self._word_start = False
@@ -301,6 +310,7 @@ class _CommandScanner:
     def _less_than(self, index: int) -> int:
         command = self._command
         self._word_start = True
+        self._operand_due = True
         second = _skip_continuations(command, index + 1)
         if command[second : second + 1] != "<":
             return self._keep(index, 1)
@@ -329,6 +339,7 @@ class _CommandScanner:
         # This newline never reaches the word-start update in ``_unquoted``, so
         # a ``#`` that opens the line after a terminator needs it set here.
         self._word_start = True
+        self._operand_due = False
         return position
 
     def _count_arithmetic(self, index: int) -> None:

@@ -279,6 +279,14 @@ class TestFdNumbers:
         [
             ("tool 1>f 2>&1", [["tool", ">", "f", ">&", "1"]]),
             ("a;2>f b", [["a"], [">", "f", "b"]]),
+            # A number that is itself an operator's operand stays.
+            ("tool >&1>f", [["tool", ">&", "1", ">", "f"]]),
+            ("tool >& \\\n1>f", [["tool", ">&", "1", ">", "f"]]),
+            ("tool <&0<f", [["tool", "<&", "0", "<", "f"]]),
+            # The operand ends the redirection; a later fd number is dropped.
+            ("tool >f 2>g", [["tool", ">", "f", ">", "g"]]),
+            ("tool >'f' & 2>g", [["tool", ">", "f"], [">", "g"]]),
+            ("tool >\\f\n2>g", [["tool", ">", "f"], [">", "g"]]),
         ],
     )
     def test_adjacent_fd_number_is_not_a_token(

@@ -114,17 +114,17 @@ def _without_redirects(tokens: list[str]) -> list[str]:
     is an argument (``git stash drop 1 >f``). In bash ``2 >& 1`` is likewise an
     argument followed by a redirection to fd 1.
 
-    The operator check comes first: ``>&1>f`` reaches here as ``>& >f`` and the
-    second ``>`` must start a redirection, not be taken as the first one's
-    operand.
+    The operand check comes first: ``shlex`` gives the quoted filename ``'>'``
+    the same token as the operator, and the token after an operator is always
+    its operand.
     """
     kept: list[str] = []
     skip_operand = False
     for token in tokens:
-        if token and set(token) <= _REDIRECT_CHARS:
-            skip_operand = True
-        elif skip_operand:
+        if skip_operand:
             skip_operand = False
+        elif token and set(token) <= _REDIRECT_CHARS:
+            skip_operand = True
         else:
             kept.append(token)
     return kept

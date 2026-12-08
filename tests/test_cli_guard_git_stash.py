@@ -121,6 +121,9 @@ _REFUSED = [
     "git stash 1>/dev/null",
     "git stash >&1>/dev/null",
     "git stash >&2>/dev/null",
+    # A quoted ``>`` after an operator is its filename, not a second operator.
+    ">'>' git stash clear",
+    "> '>' git stash clear",
     "eval git stash apply 2>&1",
     # #4149: a stray quote in a heredoc body must not hide the commands after it.
     "cat > f <<EOF\ndon't\nEOF\ngit stash",
@@ -202,6 +205,8 @@ _ALLOWED = [
     "echo hi # git stash\necho ok",
     # #4149: a number before a spaced redirect is an argument, as without it.
     "git stash drop 1 >/dev/null",
+    "git stash drop > '>' 1",
+    "git stash branch 1 >'>' 0",
     "git stash apply 0 > out",
     "git stash drop 1 > out 2>&1",
     'git stash drop "1">f',
