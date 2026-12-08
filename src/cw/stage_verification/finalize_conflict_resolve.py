@@ -28,16 +28,13 @@ Imports no ``cw.codex_*`` module (the stage-verification ratchet).
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import subprocess
 import sys
 from dataclasses import dataclass, field, replace
-from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final
 
 from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_clean_env, git_output, run_git
-from cw.merge_probe import merge_tree
 from cw.stage_verification.baseline import unmerged_paths
 from cw.stage_verification.finalize_gates import check_branch, has_tracked_changes
 from cw.stage_verification.finalize_pr import (
@@ -51,7 +48,11 @@ from cw.stage_verification.finalize_result import (
     MERGE_CONFLICT_POST_PUSH,
     FinalizeBlock,
 )
-from cw.stage_verification.impl_feedback import fetch_default_branch
+from cw.stage_verification.impl_feedback import (
+    fetch_default_branch,
+    printable,
+    untracked_clobbers,
+)
 from cw.stage_verification.impl_gates import resolve_guard_script
 from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
 
@@ -171,76 +172,16 @@ def _precondition(worktree: Path, head_sha: str) -> str | None:
     return None
 
 
-def _z_paths(worktree: Path, args: list[str]) -> list[str]:
-    """The paths a ``-z`` git read lists, unquoted; non-UTF-8 bytes survive."""
-    out = git_output(args, cwd=worktree, errors="surrogateescape")
-    return [p for p in out.split("\0") if p]
-
-
-def _clobbered(worktree: Path, path: str, tracked: frozenset[str]) -> str | None:
-    """The untracked entry writing *path* would destroy: itself or a parent."""
-    for parent in reversed(PurePosixPath(path).parents[:-1]):
-        name = str(parent)
-        entry = worktree / name
-        blocks = entry.is_symlink() or not entry.is_dir()
-        if name not in tracked and os.path.lexists(entry) and blocks:
-            return name
-    if path not in tracked and os.path.lexists(worktree / path):
-        return path
-    return None
-
-
-def _merge_writes(worktree: Path, base_branch: str) -> list[str] | None:
-    """Every path a merge of ``origin/<base>`` may write; ``None`` if unknown.
-
-    The base side's changes since the merge base, plus every path that differs
-    between HEAD and the tree ``git merge-tree`` says the merge writes. Only the
-    second names a path a directory rename moves a branch-side file to.
-    """
-    base = f"origin/{base_branch}"
-    diff = ["diff", "-z", "--name-only", "--no-renames"]
-    merged = merge_tree(worktree, "HEAD", base)
-    if merged.tree is None:
-        return None
-    changed = _z_paths(worktree, [*diff, f"HEAD...{base}"])
-    written = _z_paths(worktree, [*diff, "HEAD", merged.tree])
-    return list(dict.fromkeys([*changed, *written]))
-
-
-def _untracked_clobbers(worktree: Path, base_branch: str) -> list[str] | None:
-    """Untracked (or ignored) entries a merge of ``origin/<base>`` would write over.
-
-    Covers every path :func:`_merge_writes` names, and every parent of it that
-    is not a directory. ``git merge`` silently overwrites an ignored file, and
-    ``merge --abort`` or a later revert would delete it. ``None`` when git could
-    not answer (fail closed).
-    """
-    try:
-        writes = _merge_writes(worktree, base_branch)
-        tracked = frozenset(_z_paths(worktree, ["ls-files", "-z"]))
-    except (subprocess.CalledProcessError, OSError):
-        return None
-    if writes is None:
-        return None
-    found = (_clobbered(worktree, path, tracked) for path in writes)
-    return list(dict.fromkeys(name for name in found if name is not None))
-
-
-def _printable(text: str) -> str:
-    """*text* with the lone surrogates of non-UTF-8 path bytes escaped."""
-    return text.encode("utf-8", "backslashreplace").decode("utf-8")
-
-
 def _fetch_and_check(attempt: _Attempt) -> str | None:
     """Fetch the base and refuse an untracked-file clobber; ``None`` when clear."""
     failed = fetch_default_branch(attempt.worktree, attempt.base_branch)
     if failed is not None:
         return failed
-    clobbers = _untracked_clobbers(attempt.worktree, attempt.base_branch)
+    clobbers = untracked_clobbers(attempt.worktree, attempt.base_branch)
     if clobbers is None:
         return f"the paths origin/{attempt.base_branch} changes could not be listed"
     if clobbers:
-        names = _capped(_printable(", ".join(clobbers)))
+        names = _capped(printable(", ".join(clobbers)))
         return (
             f"merging origin/{attempt.base_branch} would write over {names}, "
             "untracked or ignored in the worktree"

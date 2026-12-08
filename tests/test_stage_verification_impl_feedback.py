@@ -376,6 +376,21 @@ class TestMergeDefaultOnConflict:
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_bytes(_LOCAL_BYTES)
 
+    def test_unlistable_merge_writes_block_before_the_merge(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        commit_tracked_file(repo, "clash.py", "mine\n")
+        _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
+        assert probe_default_branch(repo, base_branch="main").needs_merge
+        with patch(
+            "cw.stage_verification.impl_feedback.untracked_clobbers",
+            return_value=None,
+        ):
+            outcome = merge_default_on_conflict(repo, base_branch="main")
+        assert isinstance(outcome, ImplBlock)
+        assert outcome.details.endswith("could not be listed")
+        assert not (repo / ".git" / "MERGE_HEAD").exists()
+
     def test_a_failed_merge_is_an_impl_block(self, repo: Path) -> None:
         outcome = merge_default_on_conflict(repo, base_branch="no-such-branch")
         assert isinstance(outcome, ImplBlock)

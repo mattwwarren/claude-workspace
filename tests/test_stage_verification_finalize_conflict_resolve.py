@@ -20,6 +20,7 @@ import pytest
 from cw.codex_review import CODEX_FIX_DIRTY_START
 from cw.merge_probe import MergeTreeResult
 from cw.stage_verification import finalize_conflict_resolve as resolve
+from cw.stage_verification import impl_feedback
 from cw.stage_verification.finalize_ci_evidence import CiContext
 from cw.stage_verification.finalize_gates import (
     FinalizeGateRun,
@@ -506,7 +507,7 @@ def test_an_untracked_path_the_merge_would_overwrite_is_not_aborted(
     repo: Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The file appears after the guard looked, so git itself refuses the merge.
-    monkeypatch.setattr(resolve, "_untracked_clobbers", lambda *_a: [])
+    monkeypatch.setattr(resolve, "untracked_clobbers", lambda *_a: [])
     repo.base_adds("unrelated.py")
     (repo.side / "pkg").mkdir()
     repo.base_adds("pkg/mod.py")
@@ -1088,14 +1089,14 @@ def test_an_unlistable_base_diff_is_not_attempted(
     repo: Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo.base_adds("other.py")
-    real = resolve.git_output
+    real = impl_feedback.git_output
 
     def _no_diff(args: list[str], **kwargs: Any) -> str:
         if args[0] == "diff":
             raise subprocess.CalledProcessError(128, "git diff")
         return real(args, **kwargs)
 
-    monkeypatch.setattr(resolve, "git_output", _no_diff)
+    monkeypatch.setattr(impl_feedback, "git_output", _no_diff)
     outcome = _resolve(repo, run_gates=_never_gates)
     assert outcome.block is not None
     assert "not attempted: the paths origin/main changes could not be listed" in (
@@ -1321,7 +1322,7 @@ def test_an_unpredictable_merge_result_is_not_attempted(
 ) -> None:
     repo.base_adds("other.py")
     monkeypatch.setattr(
-        resolve,
+        impl_feedback,
         "merge_tree",
         lambda *_a, **_k: MergeTreeResult("unavailable", None, (), "git vanished"),
     )

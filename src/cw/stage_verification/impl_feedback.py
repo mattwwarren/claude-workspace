@@ -196,33 +196,64 @@ def probe_default_branch(worktree: Path, *, base_branch: str) -> ProbeOutcome:
     return ProbeOutcome(needs_merge=True, conflicted_files=probe.conflicted_files)
 
 
-def _overwritten_paths(worktree: Path, merged_tree: str) -> list[str]:
-    """Worktree entries ``HEAD`` does not track that *merged_tree* would replace.
+def _z_paths(worktree: Path, args: list[str]) -> list[str]:
+    """The paths a ``-z`` git read lists, unquoted; non-UTF-8 bytes survive."""
+    out = git_output(args, cwd=worktree, errors="surrogateescape")
+    return [p for p in out.split("\0") if p]
 
-    Git refuses a merge over an untracked file but not over an ignored one, and
-    ``--no-overwrite-ignore`` only covers fast-forwards. Compares the paths
-    *merged_tree* adds to ``HEAD`` (a rename counts as an add) with what is on
-    disk: the path itself, or a file where it needs a directory.
+
+def _clobbered(worktree: Path, path: str, tracked: frozenset[str]) -> str | None:
+    """The untracked entry writing *path* would destroy: itself or a parent."""
+    for parent in reversed(PurePosixPath(path).parents[:-1]):
+        name = str(parent)
+        entry = worktree / name
+        blocks = entry.is_symlink() or not entry.is_dir()
+        if name not in tracked and os.path.lexists(entry) and blocks:
+            return name
+    if path not in tracked and os.path.lexists(worktree / path):
+        return path
+    return None
+
+
+def _merge_writes(worktree: Path, base_branch: str) -> list[str] | None:
+    """Every path a merge of ``origin/<base>`` may write; ``None`` if unknown.
+
+    The base side's changes since the merge base, plus every path that differs
+    between HEAD and the tree ``git merge-tree`` says the merge writes. Only the
+    second names a path a directory rename moves a branch-side file to.
     """
+    base = f"origin/{base_branch}"
+    diff = ["diff", "-z", "--name-only", "--no-renames"]
+    merged = merge_tree(worktree, "HEAD", base)
+    if merged.tree is None:
+        return None
+    changed = _z_paths(worktree, [*diff, f"HEAD...{base}"])
+    written = _z_paths(worktree, [*diff, "HEAD", merged.tree])
+    return list(dict.fromkeys([*changed, *written]))
 
-    def listed(*argv: str) -> list[str]:
-        out = git_output([*argv, "-z"], cwd=worktree, errors="surrogateescape")
-        return [path for path in out.split("\0") if path]
 
-    added = listed(
-        "diff", "--name-only", "--no-renames", "--diff-filter=A", "HEAD", merged_tree
-    )
-    tracked = set(listed("ls-tree", "-r", "--name-only", "HEAD"))
-    found: set[str] = set()
-    for path in added:
-        if os.path.lexists(worktree / path):
-            found.add(path)
-        for parent in PurePosixPath(path).parents:
-            entry = worktree / parent
-            is_file = entry.is_symlink() or entry.is_file()
-            if is_file and str(parent) not in tracked:
-                found.add(str(parent))
-    return sorted(found)
+def untracked_clobbers(worktree: Path, base_branch: str) -> list[str] | None:
+    """Untracked (or ignored) entries a merge of ``origin/<base>`` would write over.
+
+    Covers every path :func:`_merge_writes` names, and every parent of it that
+    is not a directory. ``git merge`` silently overwrites an ignored file, and
+    ``merge --abort`` or a later revert would delete it. ``None`` when git could
+    not answer (fail closed).
+    """
+    try:
+        writes = _merge_writes(worktree, base_branch)
+        tracked = frozenset(_z_paths(worktree, ["ls-files", "-z"]))
+    except (subprocess.CalledProcessError, OSError):
+        return None
+    if writes is None:
+        return None
+    found = (_clobbered(worktree, path, tracked) for path in writes)
+    return list(dict.fromkeys(name for name in found if name is not None))
+
+
+def printable(text: str) -> str:
+    """*text* with the lone surrogates of non-UTF-8 path bytes escaped."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def merge_default_on_conflict(
@@ -245,13 +276,19 @@ def merge_default_on_conflict(
             "cannot measure the default-branch merge: "
             + redact_and_cap(tree.detail or tree.status),
         )
-    overwritten = _overwritten_paths(worktree, tree.tree)
-    if overwritten:
+    clobbers = untracked_clobbers(worktree, base_branch)
+    if clobbers is None:
+        return ImplBlock(
+            IMPL_FAILED,
+            f"git merge {ref} was not started: the paths it would write could "
+            "not be listed",
+        )
+    if clobbers:
+        names = named_paths([printable(path) for path in clobbers])
         return ImplBlock(
             IMPL_FAILED,
             f"git merge {ref} was not started: it would overwrite untracked "
-            f"worktree file(s): {named_paths(overwritten)}. Move or remove them, "
-            "then re-run IMPL.",
+            f"worktree file(s): {names}. Move or remove them, then re-run IMPL.",
         )
     merged = run_git(
         ["merge", "--no-commit", "--no-ff", ref], cwd=worktree, capture_output=True
