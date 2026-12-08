@@ -375,7 +375,10 @@ class _Run:
                 resume_note=resume_note,
                 merge_note=merge_note,
                 bindings_block=bindings_block_for(
-                    self.client, Harness.CODEX, self.task.ticket_id
+                    self.client,
+                    Harness.CODEX,
+                    self.task.ticket_id,
+                    ticket_injected=True,
                 ),
             )
         except RenderError as exc:

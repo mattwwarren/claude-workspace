@@ -742,7 +742,7 @@ elements:
   impl.comments-are-live-not-cached:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_impl/_run.py, symbol: _Run.prompt}, note: "reads the refreshed snapshot on every run"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_impl/_run.py, symbol: _Run.prompt}, note: "reads the refreshed snapshot on every run; the ticket is injected and the Bindings block says not to fetch it (#4118)"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
       local: {disposition: not-applicable, reason: "aider has no agent turn; result synthesized from git"}
   impl.review-feedback-guard:

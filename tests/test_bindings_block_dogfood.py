@@ -42,6 +42,13 @@ def _assert_one_gh_block(block: str) -> None:
     assert "code_host (github): cli gh." in block
 
 
+def _assert_one_injected_block(block: str) -> None:
+    assert block.count(BINDINGS_BEGIN) == 1
+    assert "code_host (github): cli gh." in block
+    assert "gh issue view" not in block
+    assert "This sandbox has no network" in block
+
+
 def test_claude_native_stamps_the_block_into_the_context(tmp_path: Path) -> None:
     block = bindings_block_for(_client(tmp_path), Harness.CLAUDE_NATIVE, _TICKET)
     worktree = tmp_path / "wt"
@@ -84,7 +91,9 @@ def test_codex_impl_and_finalize_prompts_carry_the_block(tmp_path: Path) -> None
     from cw.codex_finalize._prompt import render_finalize_prompt
     from cw.codex_impl._prompt import render_impl_prompt
 
-    block = bindings_block_for(_client(tmp_path), Harness.CODEX, _TICKET)
+    block = bindings_block_for(
+        _client(tmp_path), Harness.CODEX, _TICKET, ticket_injected=True
+    )
     impl = render_impl_prompt(
         task=TicketTask(ticket_id=_TICKET, client="test"),
         worktree=tmp_path,
@@ -108,7 +117,7 @@ def test_codex_impl_and_finalize_prompts_carry_the_block(tmp_path: Path) -> None
 
     for prompt in (impl, finalize):
         assert prompt.endswith(block)
-        _assert_one_gh_block(prompt)
+        _assert_one_injected_block(prompt)
 
 
 def test_opencode_plan_and_impl_prompts_carry_the_context_bytes(tmp_path: Path) -> None:

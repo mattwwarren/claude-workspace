@@ -290,6 +290,45 @@ def test_codex_executor_session_and_context_carry_stage_purpose(
     assert context["purpose"] == purpose.value
 
 
+@pytest.mark.parametrize(
+    ("stage", "injected"),
+    [
+        (Stage.PLAN, False),
+        (Stage.IMPL, True),
+        (Stage.FINALIZE, True),
+        (Stage.REVIEW, False),
+    ],
+)
+def test_codex_context_block_matches_what_the_stage_injects(
+    tmp_config_dir: Path,
+    make_git_repo: Callable[[str], Path],
+    fake_runner: FakeFireAndForgetRunner,
+    stage: Stage,
+    injected: bool,
+) -> None:
+    """#4118: the stamped block drops the gh read only where the ticket is injected."""
+    from tests._shared.bindings_builders import bindings_github_cli
+
+    worktree = make_git_repo(f"wt-codex-block-{stage.value}")
+    executor = _codex_executor(runner=fake_runner)
+    client = ClientConfig(
+        name="test",
+        workspace_path=worktree,
+        default_branch="main",
+        bindings=bindings_github_cli(),
+    )
+    task = TicketTask(ticket_id="T-1", client="test", stage=stage)
+
+    with patch(_WHICH, return_value=_CODEX_PATH):
+        executor.spawn(stage=stage, task=task, worktree=worktree, client=client)
+
+    context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
+    block = context["bindings_block"]
+    assert block.count("=== BEGIN CW-INJECTED: Bindings ===") == 1
+    assert ("gh issue view" not in block) is injected
+    assert ("This sandbox has no network" in block) is injected
+
+
 def test_codex_executor_plan_codex_not_found_carries_plan_labels(
     tmp_config_dir: Path,
     make_git_repo: Callable[[str], Path],

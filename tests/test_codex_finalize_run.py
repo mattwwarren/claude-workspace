@@ -546,6 +546,12 @@ def test_the_ahead_push_lands_before_the_pr_is_created(
     assert h.origin_tip() == h.local_head()
 
 
+def _bindings_block_of(stdin: str) -> str:
+    begin = stdin.index("=== BEGIN CW-INJECTED: Bindings ===")
+    end = stdin.index("=== END CW-INJECTED: Bindings ===", begin)
+    return stdin[begin:end]
+
+
 def test_the_prompt_carries_the_addendum_and_never_the_appendix_or_auto_dev(
     harness: Callable[..., Harness],
 ) -> None:
@@ -556,6 +562,10 @@ def test_the_prompt_carries_the_addendum_and_never_the_appendix_or_auto_dev(
     stdin = str(call["stdin"])
     assert FINALIZE_TURN in stdin
     assert "Companion appendix to /auto-dev-finalize" not in stdin
+    block = _bindings_block_of(stdin)
+    assert "gh issue view" not in block
+    assert "plan_missing_context" not in block
+    assert "This sandbox has no network" in block
     assert (
         'description: "Automated Linear→plan→implement→review→ship pipeline'
         not in stdin
@@ -1911,6 +1921,7 @@ def test_no_usable_snapshot_continues_with_no_ticket_text_and_never_blocks(
     assert result.status == "shipped"
     assert _ticket_kwarg(spy) is None
     assert _SNAPSHOT_BODY not in str(h.turns[0]["stdin"])
+    assert "This sandbox has no network" not in str(h.turns[0]["stdin"])
     degraded = _events([OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED])
     assert [e[1]["kind"] for e in degraded] == ["read_untrusted"]
     assert degraded[0][1]["stage"] == "finalize"

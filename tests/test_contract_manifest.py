@@ -1529,6 +1529,7 @@ def test_codex_impl_orientation_and_comments_cells_run_on_the_snapshot() -> None
     assert comments.ref.symbol == "_Run.prompt"
     assert comments.note is not None
     assert "refreshed snapshot" in comments.note
+    assert "injected" in comments.note
 
 
 def test_codex_cells_follow_the_stage_ticket_map() -> None:

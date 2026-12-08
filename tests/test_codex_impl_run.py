@@ -1962,3 +1962,28 @@ def test_plan_missing_names_identity_unresolved_with_no_operator_ids(
     assert result.blocker is not None
     assert result.blocker.details.startswith(".cw/plan.md is absent")
     assert "identity_unresolved:" in result.blocker.details
+
+
+def _bindings_block_of(stdin: str) -> str:
+    begin = stdin.index("=== BEGIN CW-INJECTED: Bindings ===")
+    end = stdin.index("=== END CW-INJECTED: Bindings ===", begin)
+    return stdin[begin:end]
+
+
+@pytest.mark.parametrize("system", ["github-issues", TRACKER_LINEAR])
+def test_the_impl_turn_is_never_told_to_read_the_ticket(
+    harness: Callable[..., Harness], tmp_path: Path, system: str
+) -> None:
+    """#4118: the ticket is in the prompt and the sandbox has no network."""
+    h = harness()
+    h.turn()
+    h.client = _tracked_client(tmp_path, system)
+    result = h.run()
+    assert result.status == "stage_complete"
+    (call,) = h.impl_calls
+    stdin = str(call["stdin"])
+    block = _bindings_block_of(stdin)
+    assert "gh issue view" not in block
+    assert "plan_missing_context" not in block
+    assert "This sandbox has no network" in block
+    assert "Authored test ticket body." in stdin

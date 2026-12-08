@@ -99,7 +99,14 @@ def _codex_preflight(
         merge_gate_ignore_paths=client.merge_gate_ignore_paths,
         merge_gate_enabled=client.merge_gate_enabled,
         review_config=client.review,
-        bindings_block=bindings_block_for(client, Harness.CODEX, task.ticket_id),
+        # IMPL and FINALIZE get the ticket in their prompt and have no network,
+        # so the stamped block must not tell them to fetch it (#4118).
+        bindings_block=bindings_block_for(
+            client,
+            Harness.CODEX,
+            task.ticket_id,
+            ticket_injected=stage in (Stage.IMPL, Stage.FINALIZE),
+        ),
         write_stop_hook=False,
         daemon=daemon,
     )

@@ -366,7 +366,10 @@ def _document(
             branch_facts=_branch_facts(state),
             override_json=state.override_json,
             bindings_block=bindings_block_for(
-                run.client, Harness.CODEX, run.task.ticket_id
+                run.client,
+                Harness.CODEX,
+                run.task.ticket_id,
+                ticket_injected=ticket is not None,
             ),
         )
     except RenderError as exc:
