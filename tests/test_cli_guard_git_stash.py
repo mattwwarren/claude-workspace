@@ -152,6 +152,8 @@ _REFUSED = [
     "echo $[1<<2 ]\necho 'a\n2\n'; git stash; echo 'b'",
     "x=a; y=${x%<<}\necho 'a\n}\n'; git stash; echo 'b'",
     "a[1<<2 ]=1\necho 'a\n2\n'; git stash; echo 'b'",
+    # Bash expands the outer body, so a nested "terminator" line still runs.
+    "true <<EOF\nx <<'$(git stash)'\n$(git stash)\nEOF",
 ]
 
 _ALLOWED = [

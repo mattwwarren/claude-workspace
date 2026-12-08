@@ -203,23 +203,24 @@ def _read_line(command: str, start: int, *, join: bool) -> tuple[str, int]:
         pieces.append(line[:-1])
 
 
-def _read_heredoc(command: str, start: int, heredoc: _Heredoc) -> tuple[str, int]:
-    """The body of *heredoc* starting at *start*, and the index past its terminator.
+def _read_heredoc(command: str, start: int, heredoc: _Heredoc) -> tuple[str, str, int]:
+    """The body of *heredoc* starting at *start*, its terminator line, and the
+    index past that line.
 
     The terminator is a whole line equal to the delimiter (after leading tabs
     when ``<<-``). In an expanding body the line compared is the logical one, so
     a terminator split by a line continuation counts and a line joined to the
     one before it cannot terminate. With no terminator the body is the rest of
-    *command*, as in bash.
+    *command*, as in bash, and the terminator line is empty.
     """
     position = start
     while position < len(command):
         line, following = _read_line(command, position, join=heredoc.expands)
         candidate = line.lstrip("\t") if heredoc.strip_tabs else line
         if candidate == heredoc.delimiter:
-            return command[start:position], following
+            return command[start:position], line, following
         position = following
-    return command[start:], len(command)
+    return command[start:], "", len(command)
 
 
 class _CommandScanner:
@@ -238,11 +239,18 @@ class _CommandScanner:
     it, with the terminator lines dropped. Splitting happens only at an
     unquoted, unescaped newline, so every part starts and ends with clean quote
     state.
+
+    With *keep_terminators* each terminator line is returned as a body of its
+    own. That is for text that is itself a heredoc body: bash expands the whole
+    of the outer body, so a nested "terminator" such as ``$(cmd)`` still runs.
     """
 
-    def __init__(self, command: str, *, find_heredocs: bool) -> None:
+    def __init__(
+        self, command: str, *, find_heredocs: bool, keep_terminators: bool
+    ) -> None:
         self._command = command
         self._find_heredocs = find_heredocs
+        self._keep_terminators = keep_terminators
         self._out: list[str] = []
         self._parts: list[tuple[str, list[str]]] = []
         self._pending: list[_Heredoc] = []
@@ -335,8 +343,10 @@ class _CommandScanner:
         position = self._keep(index, 1)
         bodies: list[str] = []
         for heredoc in self._pending:
-            body, position = _read_heredoc(self._command, position, heredoc)
+            body, terminator, position = _read_heredoc(self._command, position, heredoc)
             bodies.append(body)
+            if self._keep_terminators:
+                bodies.append(terminator)
         self._parts.append(("".join(self._out), bodies))
         self._out = []
         self._pending = []
@@ -371,7 +381,9 @@ def _tokenise(text: str) -> list[list[str]]:
 
 def _segments(command: str, depth: int) -> list[list[str]]:
     result: list[list[str]] = []
-    scanner = _CommandScanner(command, find_heredocs=depth < MAX_NESTING)
+    scanner = _CommandScanner(
+        command, find_heredocs=depth < MAX_NESTING, keep_terminators=depth > 0
+    )
     for text, bodies in scanner.scan():
         result.extend(_tokenise(text))
         for body in bodies:

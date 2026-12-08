@@ -126,6 +126,11 @@ class TestHeredocs:
             ["d"],
         ]
 
+    def test_nested_terminator_inside_a_body_is_scanned(self) -> None:
+        segments = line_segments("a <<EOF\nx <<'$(b c)'\n$(b c)\nEOF\nnext")
+        assert ["b", "c"] in segments
+        assert segments[-1] == ["next"]
+
     @pytest.mark.parametrize(
         "command",
         [
