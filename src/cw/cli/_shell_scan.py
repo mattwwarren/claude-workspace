@@ -79,6 +79,12 @@ if TYPE_CHECKING:
 
 _SHELLS: Final = frozenset({"bash", "sh", "zsh", "dash"})
 _EVAL: Final = "eval"
+# Shell options known to leave a ``-c`` script running. ``-n``, ``-D``, ``-o``,
+# ``--version`` and the rest can stop it, so ``operators_only`` follows no script
+# behind an option that is not listed.
+_RUNNING_SHELL_OPTION_RE: Final = re.compile(
+    r"-[abcefhilmuvxBCEHPT]+|--(?:login|noprofile|norc|posix)"
+)
 # ``bash -c "bash -c '...'"`` is followed this many levels, then given up on.
 # Heredoc bodies reuse the bound: a body is read as a script of its own, and
 # one nested this deep is read without heredoc detection.
@@ -630,33 +636,45 @@ def basename(token: str) -> str:
     return token.rsplit("/", 1)[-1]
 
 
-def dash_c_script(args: list[str]) -> str | None:
-    """The script a shell's ``-c`` (alone or in a cluster like ``-lc``) runs."""
+def dash_c_script(args: list[str], *, running_only: bool = False) -> str | None:
+    """The script a shell's ``-c`` (alone or in a cluster like ``-lc``) runs.
+
+    With *running_only*, None unless every option up to ``-c`` is known to leave
+    the script running.
+    """
     for index, arg in enumerate(args):
         if not arg.startswith("-"):
+            return None
+        if running_only and not _RUNNING_SHELL_OPTION_RE.fullmatch(arg):
             return None
         if not arg.startswith("--") and "c" in arg[1:]:
             return args[index + 1] if index + 1 < len(args) else None
     return None
 
 
-def nested_scripts(segment: list[str]) -> Iterator[str]:
+def nested_scripts(segment: list[str], *, running_only: bool = False) -> Iterator[str]:
     """Scripts *segment* hands to ``bash -c`` (or another shell) or ``eval``.
 
-    One at a time: each ``eval`` word yields the whole suffix after it, so
-    building them all first takes memory quadratic in the number of words.
+    *running_only* is :func:`dash_c_script`'s. One at a time: each ``eval`` word
+    yields the whole suffix after it, so building them all first takes memory
+    quadratic in the number of words.
     """
     for index, token in enumerate(segment):
         name = basename(token)
         if name == _EVAL:
             yield " ".join(segment[index + 1 :])
         elif name in _SHELLS:
-            script = dash_c_script(segment[index + 1 :])
+            script = dash_c_script(segment[index + 1 :], running_only=running_only)
             if script is not None:
                 yield script
 
 
-def any_nested_script(segment: list[str], matches: Callable[[str], bool]) -> bool:
+def any_nested_script(
+    segment: list[str],
+    matches: Callable[[str], bool],
+    *,
+    running_only: bool = False,
+) -> bool:
     """Whether *matches* holds for a script *segment* hands to a shell or ``eval``.
 
     A script that raises ``ValueError`` ends the nested scan of this segment
@@ -665,7 +683,8 @@ def any_nested_script(segment: list[str], matches: Callable[[str], bool]) -> boo
     yields a suffix that fails the same way, which would be quadratic.
     """
     try:
-        return any(matches(script) for script in nested_scripts(segment))
+        scripts = nested_scripts(segment, running_only=running_only)
+        return any(matches(script) for script in scripts)
     except ValueError:
         return False
 
@@ -684,7 +703,8 @@ def command_matches(
     Raises ``ValueError`` on an unterminated quote or escape in *command*
     itself; a nested script with one ends the nested scan of its segment.
     *heredoc_bodies* and *operators_only* are passed to every level, so a nested
-    script is read the same way (see :func:`line_segments`).
+    script is read the same way (see :func:`line_segments`). *operators_only*
+    also skips the script of a shell that may not run it (``bash -n -c``).
     """
     for segment in line_segments(
         command, heredoc_bodies=heredoc_bodies, operators_only=operators_only
@@ -700,6 +720,7 @@ def command_matches(
                 heredoc_bodies=heredoc_bodies,
                 operators_only=operators_only,
             ),
+            running_only=operators_only,
         ):
             return True
     return False

@@ -701,3 +701,22 @@ class TestOperatorsOnly:
     )
     def test_clear_parameter_expansion_is_not_refused(self, command: str) -> None:
         assert command_matches(command, _starts_with("needle"), operators_only=True)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "bash -n -c needle",
+            "bash -nvc needle",
+            "sh -D -c needle",
+            "bash --version -c needle",
+        ],
+    )
+    def test_script_of_a_non_running_shell_is_not_followed(self, command: str) -> None:
+        assert command_matches(command, _starts_with("needle"))
+        assert not command_matches(command, _starts_with("needle"), operators_only=True)
+
+    @pytest.mark.parametrize(
+        "command", ["bash -lc needle", "bash --norc --noprofile -ec needle"]
+    )
+    def test_script_of_a_running_shell_is_followed(self, command: str) -> None:
+        assert command_matches(command, _starts_with("needle"), operators_only=True)

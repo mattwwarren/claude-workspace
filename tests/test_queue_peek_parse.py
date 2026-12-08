@@ -1004,6 +1004,16 @@ class TestPrCreateEvidence:
             f"cd x && function ship {{\ngh pr create\n}}\necho {_PR_URL}",
             f"if true; then function ship {{\ngh pr create\n}}\nfi; echo {_PR_URL}",
             f"{{ function ship {{\ngh pr create\n}}\n}}; echo {_PR_URL}",
+            # A shell that only checks, dumps or describes runs no script.
+            f"bash --noprofile --norc -nv -c 'gh pr create --body {_PR_URL}'",
+            "bash -n -c 'gh pr create'",
+            "bash -nc 'gh pr create'",
+            "sh -n -c 'gh pr create'",
+            "zsh -evn -c 'gh pr create'",
+            "bash -o noexec -c 'gh pr create'",
+            "bash -D -c 'gh pr create'",
+            "bash --dump-strings -c 'gh pr create'",
+            "bash --version -c 'gh pr create'",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1061,6 +1071,8 @@ class TestPrCreateEvidence:
             "echo \\${ x; gh pr create",
             # ``function`` as an argument is not the keyword.
             "echo function; gh pr create",
+            "bash -lc 'gh pr create'",
+            "bash --noprofile --norc -euxc 'gh pr create'",
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:
