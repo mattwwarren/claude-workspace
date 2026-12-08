@@ -11,6 +11,8 @@ tests patch them as ``cw.queue_peek.rows.<name>``.
 A row names a PR only on ownership evidence (#3988): the sentinel's PR, the
 row's own ``pr_url``, or a ``gh pr create`` PR verified on the ticket's branch
 (``pr_owner``). A PR link the session merely read is never attributed.
+A sentinel PR or ``gh pr create`` result older than the session's claim is
+ignored (#4151); the row's own ``pr_url`` is not dated.
 """
 
 from __future__ import annotations
@@ -360,8 +362,8 @@ def format_row(t: TicketTask, info: dict[str, Any], now: dt.datetime) -> dict[st
 def _predates_claim(evidence_ts: str | None, claim_started_at: str | None) -> bool:
     """Whether transcript evidence is older than the session's claim (#4151).
 
-    An unknown claim time dates nothing; with a known one, undated evidence
-    counts as older, the same way the idle clamp treats a missing claim.
+    An unknown claim time dates nothing, the same way the idle clamp treats a
+    missing claim; with a known one, undated evidence counts as older.
     """
     return _parse_started_at(evidence_ts) < _parse_started_at(claim_started_at)
 
