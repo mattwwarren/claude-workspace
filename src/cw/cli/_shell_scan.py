@@ -33,9 +33,10 @@ guards over-detect on purpose: a heredoc body can be a script they run.
 ``cw queue peek`` (#4151) must take only a real ``gh pr create`` invocation for
 a PR create, so it passes ``heredoc_bodies=False``, which makes a body data, and
 ``operators_only=True``, which keeps quoted or escaped punctuation (``';'``,
-``\\|``) inside its word and refuses array assignments and function
-definitions, whose words are not run where they stand. Both defaults keep the
-guards byte-identical.
+``\\|``) inside its word, drops redirections with their operands, follows only a
+``bash -c`` script that is known to run, and refuses what this scanner cannot
+read for certain: array assignments, function definitions, process substitutions
+and an unclear ``${...}``. Both defaults keep the guards byte-identical.
 
 Known heredoc gaps, each of which can leave a command unseen (see
 ``config/CONFIG_REFERENCE.md``):

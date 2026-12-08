@@ -12,7 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **`cw queue peek` takes `gh pr create` evidence only from a real, successful, current create (#4151).** A command that only mentions `gh pr create` (a log search, an `echo`, a commit message, a heredoc body) no longer counts as a create, a failed create result is not evidence, a malformed `tool_use_id` is skipped instead of aborting the peek, and a sentinel PR or create result older than the session's claim is ignored on a reused worktree.
+- **`cw queue peek` takes `gh pr create` evidence only from a real, successful, current create (#4151).** A command that only mentions `gh pr create` (a log search, an `echo`, a commit message, a heredoc body) no longer counts as a create, a failed create result is not evidence, a malformed `tool_use_id` is skipped instead of aborting the peek, and a sentinel PR or create result older than the session's claim is ignored on a reused worktree. Where the command cannot be read for certain (a function definition, a process substitution, an unclear `${...}`, a wrapper or shell option that may stop the command from running) it is not counted as a create; redirections are not read as `gh` arguments, so one written before `gh` no longer hides a real create.
 
 ## [1.119.0] - 2026-12-08
 
