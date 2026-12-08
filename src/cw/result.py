@@ -38,6 +38,7 @@ from cw.plan_fingerprint import (
     bind_claimed_fingerprint,
     sanitize_persisted_fingerprint,
 )
+from cw.stage_verification.impl_merge_conflict import impl_completion_refusal
 
 if TYPE_CHECKING:
     from cw.models import Session
@@ -674,6 +675,12 @@ def result_emit(path: str, session_id: str | None, plan_draft: Path | None) -> N
     never copied from the payload. A claim with no draft file exits 1 with no
     state modified.
 
+    A ``stage_complete`` payload at ``stage_reached`` ``stage2_impl`` is refused
+    while the session worktree's HEAD conflicts with ``origin/<base>`` (the base
+    read from that worktree's ``cw-context.json``): exit 1, the conflicted files
+    on stderr, no state modified. The check never fetches. A missing worktree or
+    base, or a probe that cannot answer, logs a warning and records the result.
+
     On success: exits 0, prints
     'Recorded result for session <short_id>: status=<status>'.
     On validation failure: exits 1, prints 'field.path: message' lines plus a
@@ -703,7 +710,11 @@ def result_emit(path: str, session_id: str | None, plan_draft: Path | None) -> N
         # harvest write), but `cw result emit`'s CLI contract must not change
         # alongside it -- strictly re-validate against AutoDevResult only,
         # byte-compatible with the pre-#1457 behavior, before mutating state.
-        _validate_or_exit(payload, extra_stderr_line=_NO_STATE_MODIFIED)
+        validated = _validate_or_exit(payload, extra_stderr_line=_NO_STATE_MODIFIED)
+        # #4145: outside any lock; the probe runs git and never fetches.
+        refusal = impl_completion_refusal(validated, session.worktree_path)
+        if refusal is not None:
+            raise _fail_no_mutation(refusal)
         outcome = emit_result(payload, resolved_id, source=LastResultSource.EMIT_CLI)
     except PlanDraftBindingError as exc:
         raise _fail_no_mutation(str(exc)) from exc
