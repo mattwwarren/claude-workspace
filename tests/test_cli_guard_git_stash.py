@@ -128,6 +128,8 @@ _REFUSED = [
     # #4149: a stray quote in a heredoc body must not hide the commands after it.
     "cat > f <<EOF\ndon't\nEOF\ngit stash",
     "cat <<-'EOF'\n\tdon't\n\tEOF\ngit stash pop",
+    # A ``<<-`` delimiter that starts with a tab matches its line as written.
+    "cat <<-'\tEOF'\ndon't\n\tEOF\ngit stash\necho \\'",
     "cat <<A\ndon't\nA\ngit stash\ncat <<B\ncan't\nB",
     'cat <<EOF\n"\nEOF\ngit stash\necho "x"',
     "bash <<EOF\ngit stash\nEOF",

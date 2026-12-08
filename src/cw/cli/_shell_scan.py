@@ -224,17 +224,18 @@ def _read_heredoc(command: str, start: int, heredoc: _Heredoc) -> tuple[str, str
     """The body of *heredoc* starting at *start*, its terminator line, and the
     index past that line.
 
-    The terminator is a whole line equal to the delimiter (after leading tabs
-    when ``<<-``). In an expanding body the line compared is the logical one, so
-    a terminator split by a line continuation counts and a line joined to the
-    one before it cannot terminate. With no terminator the body is the rest of
-    *command*, as in bash, and the terminator line is empty.
+    The terminator is a whole line equal to the delimiter, either as written or,
+    when ``<<-``, after its leading tabs are removed. In an expanding body the
+    line compared is the logical one, so a terminator split by a line
+    continuation counts and a line joined to the one before it cannot terminate.
+    With no terminator the body is the rest of *command*, as in bash, and the
+    terminator line is empty.
     """
     position = start
     while position < len(command):
         line, following = _read_line(command, position, join=heredoc.expands)
-        candidate = line.lstrip("\t") if heredoc.strip_tabs else line
-        if candidate == heredoc.delimiter:
+        stripped = line.lstrip("\t") if heredoc.strip_tabs else line
+        if heredoc.delimiter in (line, stripped):
             return command[start:position], line, following
         position = following
     return command[start:], "", len(command)

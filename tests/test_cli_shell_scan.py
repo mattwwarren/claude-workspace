@@ -154,6 +154,11 @@ class TestHeredocs:
             ["next"],
         ]
 
+    def test_dash_heredoc_terminator_may_equal_the_delimiter_unstripped(self) -> None:
+        segments = line_segments("a <<-'\tEOF'\ndon't\n\tEOF\nnext\necho \\'")
+
+        assert ["next"] in segments
+
     def test_plain_heredoc_terminator_must_not_be_indented(self) -> None:
         assert line_segments("a <<EOF\n\tEOF\nEOF\nnext") == [
             ["a", "<<", "EOF"],
