@@ -62,7 +62,8 @@ MAX_NESTING: Final = 2
 # ``#`` is an ordinary character here and never swallows a newline.
 _PUNCTUATION: Final = "();<>|&\n"
 _SEPARATOR_CHARS: Final = frozenset("();|&\n")
-# A ``#`` starts a comment only at the start of a word.
+# A ``#`` starts a comment only at the start of a word. The same characters end
+# an unquoted heredoc delimiter word.
 _WORD_START_CHARS: Final = frozenset(" \t\r\n;&|()<>")
 # A digit word touching ``<``/``>`` is that redirection's fd (``2>f``); ``2 >f``
 # passes ``2`` as an argument, and ``1<(cmd)`` is a word, not a redirection.
@@ -70,10 +71,10 @@ _WORD_START_CHARS: Final = frozenset(" \t\r\n;&|()<>")
 # bash joins them away (``1\<newline>2>f`` is ``12>f``).
 _FD_NUMBER_RE: Final = re.compile(r"[0-9](?:(?:\\\n)*[0-9])*(?=(?:\\\n)*[<>](?!\())")
 # Blanks and line continuations may separate ``<<`` from the delimiter word.
-_HEREDOC_RE: Final = re.compile(
-    r"""<<(-?)(?:[ \t]|\\\n)*"""
-    r"""((?:'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\\.|[^ \t\r\n;&|()<>'"\\])+)"""
-)
+_HEREDOC_RE: Final = re.compile(r"<<(-?)(?:[ \t]|\\\n)*")
+_QUOTES: Final = frozenset("'\"")
+# Inside double quotes a backslash escapes only these (and a newline).
+_DOUBLE_QUOTE_ESCAPABLE: Final = frozenset('$`"\\')
 _QUOTING_RE: Final = re.compile(r"""["'\\]""")
 _HERE_STRING: Final = "<<<"
 _HEREDOC_OPERATOR: Final = "<<"
@@ -91,6 +92,64 @@ class _Heredoc(NamedTuple):
 def _ends_in_continuation(line: str) -> bool:
     """Whether *line* ends in an odd number of backslashes."""
     return (len(line) - len(line.rstrip("\\"))) % 2 == 1
+
+
+def _single_quoted(command: str, start: int) -> tuple[str, int] | None:
+    """The text from *start* to the closing ``'`` and the index past it, or None
+    when the line ends first."""
+    end = command.find("'", start)
+    if end == -1 or command.find("\n", start, end) != -1:
+        return None
+    return command[start:end], end + 1
+
+
+def _double_quoted(command: str, start: int) -> tuple[str, int] | None:
+    """The text from *start* to the closing ``"``, escapes removed, and the index
+    past it, or None when the line ends first."""
+    pieces: list[str] = []
+    index = start
+    while index < len(command):
+        char = command[index]
+        if char == '"':
+            return "".join(pieces), index + 1
+        if char == "\n":
+            break
+        if char == "\\" and command[index + 1 : index + 2] in _DOUBLE_QUOTE_ESCAPABLE:
+            index += 1
+            char = command[index]
+        pieces.append(char)
+        index += 1
+    return None
+
+
+def _read_delimiter(command: str, start: int) -> tuple[str, bool] | None:
+    """The delimiter word at *start* after bash quote removal, and whether any of
+    it was quoted. None when there is no word or a quote in it does not close.
+
+    One pass, so linear in the word length.
+    """
+    pieces: list[str] = []
+    quoted = False
+    index = start
+    while index < len(command) and command[index] not in _WORD_START_CHARS:
+        char = command[index]
+        if char == "$" and command[index + 1 : index + 2] in _QUOTES:
+            index += 1  # ``$'EOF'`` and ``$"EOF"``: the ``$`` is quoting too
+        elif char in _QUOTES:
+            read = _single_quoted if char == "'" else _double_quoted
+            part = read(command, index + 1)
+            if part is None:
+                return None
+            pieces.append(part[0])
+            index = part[1]
+            quoted = True
+        else:
+            if char == "\\":
+                quoted = True
+                index += 1
+            pieces.append(command[index : index + 1])
+            index += 1
+    return ("".join(pieces), quoted) if pieces else None
 
 
 def _read_heredoc(command: str, start: int, heredoc: _Heredoc) -> tuple[str, int]:
@@ -210,11 +269,11 @@ class _CommandScanner:
             and command.startswith(_HEREDOC_OPERATOR, index)
         ):
             opener = _HEREDOC_RE.match(command, index)
-            if opener:
-                word = opener.group(2)
-                delimiter = shlex.split(word)[0]
+            word = _read_delimiter(command, opener.end()) if opener else None
+            if opener and word:
+                delimiter, quoted = word
                 self._pending.append(
-                    _Heredoc(delimiter, opener.group(1) == "-", delimiter == word)
+                    _Heredoc(delimiter, opener.group(1) == "-", not quoted)
                 )
                 # The delimiter word is left for the main loop to read.
                 return self._keep(index, len(_HEREDOC_OPERATOR))

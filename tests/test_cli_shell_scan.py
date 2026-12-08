@@ -173,6 +173,30 @@ class TestHeredocs:
             ["next"],
         ]
 
+    @pytest.mark.parametrize(
+        ("word", "terminator"),
+        [
+            ('"\\$END"', "$END"),
+            ('"\\`END"', "`END"),
+            ('"a\\"b"', 'a"b'),
+            ('"a\\\\b"', "a\\b"),
+            ('"a\\b"', "a\\b"),
+            ("'a\\$b'", "a\\$b"),
+            ("a\\ b", "a b"),
+            ("E'O'\"F\"", "EOF"),
+            ("$'EOF'", "EOF"),
+            ('$"EOF"', "EOF"),
+        ],
+    )
+    def test_delimiter_quote_removal_matches_bash(
+        self, word: str, terminator: str
+    ) -> None:
+        # A missed terminator takes the rest as body, and the last segment is
+        # then the blanked ``#`` line instead of ``next``.
+        command = f"a <<{word}\ndon't\n{terminator}\nnext\n# '"
+
+        assert line_segments(command)[-1] == ["next"]
+
     def test_here_string_is_not_a_heredoc(self) -> None:
         assert line_segments("a <<<EOF\nb\nEOF\nc") == [
             ["a", "<<<", "EOF"],

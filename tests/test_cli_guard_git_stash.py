@@ -137,6 +137,8 @@ _REFUSED = [
     "cat <<EOF\nx\nEOF\n# don't\ngit stash",
     # A line continuation between ``<<`` and its delimiter is joined away.
     "cat <<\\\nEOF\ndon't\nEOF\ngit stash",
+    # Inside double quotes ``\\$`` is ``$``, so this body ends at ``$END``.
+    "cat <<\"\\$END\"\ndon't\n$END\ngit stash\n# '",
     # ``<<`` that is not a heredoc: the scanner retries without heredocs.
     "echo $[1<<2 ]\necho 'a\n2\n'; git stash; echo 'b'",
     "x=a; y=${x%<<}\necho 'a\n}\n'; git stash; echo 'b'",
