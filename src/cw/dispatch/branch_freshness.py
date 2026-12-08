@@ -222,14 +222,18 @@ def row_branch_conflicts(
     worktree to probe, and an ``unavailable`` probe, each log one WARNING (the
     CLI's default level) and do not park. Never raises.
     """
+    if (
+        task.status != QueueItemStatus.RUNNING
+        or task.stage not in BRANCH_CONFLICT_GATED_STAGES
+    ):
+        return frozenset()
     candidate = _candidate(task, clients)
     if candidate is None:
-        if task.stage in BRANCH_CONFLICT_GATED_STAGES:
-            _log.warning(
-                "branch_freshness: no worktree to probe for %s/%s; it does not park",
-                task.client,
-                task.ticket_id,
-            )
+        _log.warning(
+            "branch_freshness: no worktree to probe for %s/%s; it does not park",
+            task.client,
+            task.ticket_id,
+        )
         return frozenset()
     key, worktree, base = candidate
     probe = probe_default_merge(worktree, base)

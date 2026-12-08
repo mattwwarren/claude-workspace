@@ -502,26 +502,28 @@ class TestRowBranchConflicts:
             pytest.param(Stage.IMPL, QueueItemStatus.PENDING, id="pending"),
         ],
     )
-    def test_an_ungated_row_is_not_probed(
+    def test_an_ungated_row_is_not_probed_or_logged(
         self,
-        make_git_repo: Callable[..., Path],
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
         stage: Stage,
         status: QueueItemStatus,
     ) -> None:
-        repo = conflicting_default_repo(make_git_repo)
         calls: list[object] = []
         monkeypatch.setattr(
             branch_freshness, "probe_default_merge", lambda *a: calls.append(a)
         )
 
-        found = row_branch_conflicts(
-            _row(repo, stage=stage, status=status), _clients(tmp_path)
-        )
+        with caplog.at_level("WARNING", logger="cw.dispatch"):
+            found = row_branch_conflicts(
+                _row(tmp_path / "absent", stage=stage, status=status),
+                _clients(tmp_path),
+            )
 
         assert found == frozenset()
         assert calls == []
+        assert caplog.records == []
 
     def test_no_worktree_is_logged_and_does_not_park(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
