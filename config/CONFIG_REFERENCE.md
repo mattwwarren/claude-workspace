@@ -1772,9 +1772,7 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
   sleep 1; done) can't`); the body then tokenises, so the substitution bash
   runs is not checked. A heredoc closed by `EOF)` inside an unquoted `$(...)` has no terminator the
   guard sees, so the rest of the command is read as its body: two stray quotes
-  there (one in each of two such blocks) can pair around a loop, and when the
-  body does not tokenise, a quoted `#` after the block becomes a comment that
-  hides the rest of its line. A `((` that bash reads as two nested subshells
+  there (one in each of two such blocks) can pair around a loop. A `((` that bash reads as two nested subshells
   (`((true); cat <<EOF ... )`) is counted as arithmetic, so a heredoc inside
   it is not recognised and a stray quote in its body can leave a loop after it
   unchecked. An unbalanced `((` inside a parameter expansion (`${x#((}`) is
@@ -1794,7 +1792,8 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
   commands around it are still checked.
 - Heredoc bodies are read on their own, so a stray quote in one (`don't`) does
   not hide the commands after it. A body that does not tokenise is read again
-  with its quote and backslash characters blanked.
+  with its quote and backslash characters blanked and its `#` comments kept as
+  text, so a loop written in a comment there is refused.
 - Refused although harmless: a heredoc body that contains the loop; a heredoc
   body line starting with `while` or `until` (for example embedded Python),
   which opens a loop frame no `done` closes, so a later one-off `pgrep` in the
@@ -2015,7 +2014,9 @@ internally and direct writes into `.git/hooks` are not caught, and command
 substitution is not reliably caught.
 
 A heredoc body is scanned like a command, each body on its own, so a stray
-quote in one (`don't`) does not hide the commands after it. There is no verdict
+quote in one (`don't`) does not hide the commands after it. A body that does
+not tokenise is read with its quotes blanked and its `#` comments kept as text,
+so a command named in a comment there is refused. There is no verdict
 when the command still does not tokenise after being re-read without heredoc
 detection. Eight known heredoc gaps remain. A heredoc opened inside a
 double-quoted command substitution (`"$(cat
@@ -2031,9 +2032,7 @@ around a `$(...)` (`don't $(pre-commit install) can't`); the body then
 tokenises, so the substitution bash runs is not checked. A heredoc closed by
 `EOF)` inside an unquoted `$(...)` has no terminator the guard sees, so the
 rest of the command is read as its body: two stray quotes there (one in each
-of two such blocks) can pair around a refused command, and when the body does
-not tokenise, a quoted `#` after the block becomes a comment that hides the
-rest of its line. A `((` that bash reads as two nested subshells (`((true);
+of two such blocks) can pair around a refused command. A `((` that bash reads as two nested subshells (`((true);
 cat <<EOF ... )`) is counted as arithmetic, so a heredoc inside it is not
 recognised and a stray quote in its body can leave a refused command after it
 unchecked. An unbalanced `((` inside a parameter expansion (`${x#((}`) is
@@ -2113,7 +2112,9 @@ A number before a redirection is judged as it is without the redirection:
 operator (`2>&1`, `1>f`) is the redirection's file descriptor, not an argument.
 
 A heredoc body is scanned like a command, each body on its own, so a stray
-quote in one (`don't`) does not hide the commands after it. There is no verdict
+quote in one (`don't`) does not hide the commands after it. A body that does
+not tokenise is read with its quotes blanked and its `#` comments kept as text,
+so a command named in a comment there is refused. There is no verdict
 when the command still does not tokenise after being re-read without heredoc
 detection. Eight known heredoc gaps remain. A heredoc opened inside a
 double-quoted command substitution (`"$(cat
@@ -2129,9 +2130,7 @@ around a `$(...)` (`don't $(git stash) can't`); the body then tokenises, so
 the substitution bash runs is not checked. A heredoc closed by `EOF)` inside
 an unquoted `$(...)` has no terminator the guard sees, so the rest of the
 command is read as its body: two stray quotes there (one in each of two such
-blocks) can pair around a refused command, and when the body does not
-tokenise, a quoted `#` after the block becomes a comment that hides the rest
-of its line. A `((` that bash reads as two nested subshells (`((true); cat
+blocks) can pair around a refused command. A `((` that bash reads as two nested subshells (`((true); cat
 <<EOF ... )`) is counted as arithmetic, so a heredoc inside it is not
 recognised and a stray quote in its body can leave a refused command after it
 unchecked. An unbalanced `((` inside a parameter expansion (`${x#((}`) is
