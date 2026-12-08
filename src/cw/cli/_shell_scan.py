@@ -34,6 +34,12 @@ Known heredoc gaps, each of which can leave a command unseen (see
   so the rest of the command is read as the body.
 - A ``((`` that bash reads as two nested subshells is counted as arithmetic, so
   a heredoc inside it is not recognised.
+- An unbalanced ``((`` inside a parameter expansion (``${x#((}``) is counted as
+  arithmetic and never closes, so no later heredoc is recognised.
+
+This scanner is not a shell parser, so the list of known gaps is not
+exhaustive: another form that misleads heredoc detection can leave the commands
+after it unchecked.
 """
 
 from __future__ import annotations
