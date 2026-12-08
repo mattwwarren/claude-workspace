@@ -167,7 +167,11 @@ class TestHeredocs:
         assert line_segments("a <<EOF\nx\\\nEOF\ndon't\nEOF\nnext")[-1] == ["next"]
 
     def test_quoted_delimiter_body_ends_despite_a_trailing_backslash(self) -> None:
-        assert line_segments("a <<'EOF'\nx\\\nEOF\nnext")[-1] == ["next"]
+        assert line_segments("a <<'EOF'\nx\\\nEOF\nnext") == [
+            ["a", "<<", "EOF"],
+            ["x"],
+            ["next"],
+        ]
 
     def test_here_string_is_not_a_heredoc(self) -> None:
         assert line_segments("a <<<EOF\nb\nEOF\nc") == [
