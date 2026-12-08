@@ -1164,11 +1164,17 @@ every refusal names the right one for the row (`Run: ...`), and
   `drain --held` for every such park of the client. `approve` never releases
   them.
 - `branch_behind_main`: the branch conflicts with the default branch (a branch
-  that is merely behind never parks here, #2979). Merge the default branch into
-  it once and resolve the conflict (a merge, never a rebase or force-push),
-  then `requeue`. Not drained, not approved. An IMPL park (#4145) has a second
-  path: a plain `requeue` re-runs IMPL, which reads
-  `queue_metadata.merge_conflict` and resolves the conflict itself.
+  that is merely behind never parks here, #2979). For a REVIEW park, merge the
+  default branch into it once and resolve the conflict (a merge,
+  never a rebase or force-push), then `requeue`. Not drained, not approved.
+  For an IMPL park (#4145) with no review feedback and no hand merge, a plain
+  `cw dev-queue requeue <T> -c <C>` re-runs IMPL, which reads
+  `queue_metadata.merge_conflict` and resolves the conflict itself. For an IMPL
+  park you merged by hand (a merge, never a rebase or force-push), or whose row
+  carries review feedback (its plain re-run blocks `review_feedback_stale`),
+  push the merged branch and run
+  `cw dev-queue requeue <T> -c <C> --stage review` (`--stage finalize` on a
+  lane with no review stage); do not re-run IMPL.
 - `ambiguities_pending_resolution` / `premises_pending_verification`:
   at the plan stage, `resolve --file <decisions.md>` (records the answers on
   the row and requeues); otherwise answer or verify on the ticket, then
@@ -2307,7 +2313,7 @@ Three rules govern how a ticket branch meets `origin/<default-branch>` (ADR-0022
 
 It applies to dispatch-driven rows too (#2990): the checkout check is one local `git branch --show-current` per candidate, before the cap.
 
-**The `branch_behind_main` IMPL gate (#4145).** The same predicate and the same pre-lock probe also park an IMPL completion whose branch conflicts with its base, so an IMPL run cannot hand a conflicting branch to REVIEW. The #2421 unconcluded-merge gate keeps precedence at the IMPL rung. A probe that is skipped, unavailable or has no worktree to read advances (fail open, logged as a WARNING). Release paths: merge the base into the branch and resolve it by hand, then `requeue`; or a plain `requeue`, which re-runs IMPL with `queue_metadata.merge_conflict` set so the run resolves the conflict. `cw result emit` also refuses a `stage_complete` at `stage2_impl` while HEAD conflicts with the base, naming the files; a skipped probe there is logged and the emit proceeds.
+**The `branch_behind_main` IMPL gate (#4145).** The same predicate and the same pre-lock probe also park an IMPL completion whose branch conflicts with its base, so an IMPL run cannot hand a conflicting branch to REVIEW. The #2421 unconcluded-merge gate keeps precedence at the IMPL rung. A probe that is skipped, unavailable or has no worktree to read advances (fail open, logged as a WARNING). Release paths: for a row with no review feedback and no hand merge, a plain `cw dev-queue requeue <T> -c <C>` re-runs IMPL, which reads `queue_metadata.merge_conflict` and resolves the conflict. After a hand merge (a merge, never a rebase or force-push), or when the row carries review feedback (its plain re-run blocks `review_feedback_stale`), push the merged branch and run `cw dev-queue requeue <T> -c <C> --stage review` (`--stage finalize` on a lane with no review stage); do not re-run IMPL. `cw result emit` also refuses a `stage_complete` at `stage2_impl` while HEAD conflicts with the base, naming the files; a skipped probe there is logged and the emit proceeds.
 
 **The retired delta confirm round (#2918).** Its only eligible shape, a textually clean merge that overlaps the branch's files, is now always tolerated, so `next_action: delta_confirm`, `overlapping_files` and `delta_confirm_pending` are gone. A `clients.yaml` that still sets `review.default_merge_delta_confirm` keeps loading: the key is stripped with a one-time warning; delete it.
 
