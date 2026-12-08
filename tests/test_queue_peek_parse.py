@@ -1066,7 +1066,7 @@ class TestParseOpencodeEvidenceTimestamps:
     def test_opencode_sentinel_ts_is_mtime_and_no_create_ts(
         self, tmp_path: Path
     ) -> None:
-        result_obj = AutoDevResult.model_validate(_example_payload())
+        result_obj = AutoDevResult.model_validate(sentinel_payload())
         log = write_opencode_log(tmp_path, [text_event(framed(result_obj))])
         result = queue_peek.parse_opencode_transcript(log, "PROJ-1234")
         assert result["last_sentinel_ts"] == result["last_asst_ts"]
