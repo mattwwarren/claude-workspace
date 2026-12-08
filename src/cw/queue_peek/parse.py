@@ -330,6 +330,15 @@ def parse_opencode_transcript(path: Path, ticket_id: str) -> dict[str, Any]:
     ``format_row`` falls through to ``claim_started_at`` for age computation.
     """
     last_sentinel: AutoDevResult | None = None
+    # Stat before the read: a launch that truncates the log mid-peek must not
+    # date the earlier claim's sentinel with the new mtime (#4151).
+    last_asst_ts: str | None = None
+    try:
+        mtime = path.stat().st_mtime
+        last_asst_ts = dt.datetime.fromtimestamp(mtime, tz=dt.UTC).isoformat()
+    except OSError:
+        pass
+
     try:
         log_content = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -349,13 +358,6 @@ def parse_opencode_transcript(path: Path, ticket_id: str) -> dict[str, Any]:
         result = parse_last_sentinel(log_content, ticket_id=ticket_id)
         if isinstance(result, AutoDevResult):
             last_sentinel = result
-
-    last_asst_ts: str | None = None
-    try:
-        mtime = path.stat().st_mtime
-        last_asst_ts = dt.datetime.fromtimestamp(mtime, tz=dt.UTC).isoformat()
-    except OSError:
-        pass
 
     return {
         "first_user_ts": None,

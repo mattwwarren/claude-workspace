@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -1131,6 +1133,24 @@ class TestParseOpencodeEvidenceTimestamps:
         assert result["last_sentinel_ts"] == result["last_asst_ts"]
         assert result["last_sentinel_ts"] is not None
         assert result["pr_create_ts"] is None
+
+    def test_mtime_is_never_newer_than_the_content_read(self, tmp_path: Path) -> None:
+        """A launch that rewrites the log mid-peek must not re-date the sentinel."""
+        result_obj = AutoDevResult.model_validate(sentinel_payload())
+        log = write_opencode_log(tmp_path, [text_event(framed(result_obj))])
+        older = dt.datetime(2026, 6, 1, 11, 0, tzinfo=dt.UTC)
+        newer = older + dt.timedelta(hours=1)
+        os.utime(log, (older.timestamp(), older.timestamp()))
+        real_read_text = Path.read_text
+
+        def touched_then_read(path: Path, **kwargs: Any) -> str:
+            os.utime(path, (newer.timestamp(), newer.timestamp()))
+            return real_read_text(path, **kwargs)
+
+        with patch.object(Path, "read_text", touched_then_read):
+            result = queue_peek.parse_opencode_transcript(log, "T-999")
+        assert result["last_sentinel_status"] == result_obj.status
+        assert result["last_sentinel_ts"] == older.isoformat()
 
     def test_opencode_missing_file_has_no_timestamps(self, tmp_path: Path) -> None:
         result = queue_peek.parse_opencode_transcript(tmp_path / "gone.jsonl", "T-1")
