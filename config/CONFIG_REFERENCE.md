@@ -338,6 +338,12 @@ the codex PLAN/IMPL/FINALIZE prompts and the opencode PLAN/IMPL prompts, so
 the context key and the prompt carry the same bytes. The local harness
 prepends it to its task-context file. REVIEW stages carry no block.
 
+Codex IMPL, and codex FINALIZE when a ticket snapshot is usable, get a variant:
+the tickets lines say the body and comments are already in the prompt, that the
+sandbox has no network, and that the turn neither reads nor posts. The context
+key follows the stage, so on a FINALIZE with no usable snapshot the prompt keeps
+the ordinary lines while the key carries the variant.
+
 A client with no `bindings` is read from the project tracker: `github-issues`
 gets the `gh` lines, any other system gets the generic MCP line with no tool
 names, and no tracker at all gets "Tracker unknown".
@@ -361,6 +367,8 @@ after a change to the renderer:
 3. In each worktree, read `.claude/cw-context.json`'s `bindings_block`
    (claude-native, codex, opencode); for local, read the `.cw` task-context
    file. Confirm exactly one block naming `gh` for `tickets` and `code_host`.
+   For codex IMPL and FINALIZE, `gh` appears on the `code_host` line only: the
+   tickets lines carry no `gh` read (#4118).
 4. For codex and opencode, the in-prompt block is byte-identical to the context
    key. The prompt is not persisted unredacted, so the context key is the
    observable.
