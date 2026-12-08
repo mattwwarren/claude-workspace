@@ -57,9 +57,6 @@ _CW_REINSTALL_CMD = "uv tool install --reinstall claude-workspace"
 # Package name used for importlib.metadata lookups.
 _CW_PACKAGE_NAME = "claude-workspace"
 
-# Public clone URL for cw; remediation text falls back to it (#3579).
-_CW_REPO_URL = "https://github.com/mattwwarren/claude-workspace.git"
-
 # Separator characters that terminate a PEP 508 dependency name (extras
 # bracket, version specifiers, environment markers, whitespace) — mirrors
 # _parse_version's lightweight, no-`packaging`-dependency parsing style.
