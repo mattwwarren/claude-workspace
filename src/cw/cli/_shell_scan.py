@@ -23,10 +23,17 @@ after the body are still seen. It blanks an fd number that touches a
 redirection operator (``2>f``), so the number is not an argument. Every
 consumer therefore gets :func:`line_segments`.
 
-Known gaps: a heredoc opened inside a double-quoted ``$(...)`` is not
-recognised, and a ``<<`` outside ``((`` that is not a heredoc (``$[1<<2 ]``) is
-read as one. Both can mispair the quoting that follows; see
-``config/CONFIG_REFERENCE.md``.
+Known heredoc gaps, each of which can leave a command unseen (see
+``config/CONFIG_REFERENCE.md``):
+
+- A heredoc opened inside a double-quoted ``$(...)`` is not recognised.
+- A ``<<`` outside ``((`` that is not a heredoc (``$[1<<2 ]``) is read as one.
+- In a body with an unquoted delimiter, two stray quotes can pair around a
+  ``$(...)``.
+- A terminator written ``EOF)``, closing an unquoted ``$(...)``, is not seen,
+  so the rest of the command is read as the body.
+- A ``((`` that bash reads as two nested subshells is counted as arithmetic, so
+  a heredoc inside it is not recognised.
 """
 
 from __future__ import annotations

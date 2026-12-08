@@ -1758,7 +1758,7 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
 - Missed (allowed): a loop inside a quoted command substitution,
   `out="$(while pgrep a; do ...; done)"`; `while ps ... | grep` loops; a
   function that wraps `pgrep` and is called from the loop; `for`-bounded polls;
-  script files; scripts nested deeper than two levels. Heredocs have three
+  script files; scripts nested deeper than two levels. Heredocs have five
   residual gaps. A heredoc opened inside a double-quoted command substitution
   (`"$(cat <<EOF ... )"`) is not recognised, so the `"` characters in its body
   are read as shell quotes: an odd number of them mispairs the quoting that
@@ -1770,7 +1770,14 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
   the commands in between are not checked. In a heredoc with an unquoted
   delimiter, two stray quotes in one body can pair around a `$(...)`
   (`don't $(pgrep x) can't`); the body then tokenises, so the substitution bash
-  runs is not checked.
+  runs is not checked. A heredoc closed by `EOF)` inside an unquoted `$(...)`
+  has no terminator the guard sees, so the rest of the command is read as its
+  body: two stray quotes there (one in each of two such blocks) can pair around
+  a loop, and when the body does not tokenise, a quoted `#` after the block
+  becomes a comment that hides the rest of its line. A `((` that bash reads as
+  two nested subshells (`((true); cat <<EOF ... )`) is counted as arithmetic,
+  so a heredoc inside it is not recognised and a stray quote in its body can
+  leave a loop after it unchecked.
 - Heredoc bodies are read on their own, so a stray quote in one (`don't`) does
   not hide the commands after it. A body that does not tokenise is read again
   with its quote and backslash characters blanked.
@@ -1995,7 +2002,7 @@ substitution is not reliably caught.
 
 A heredoc body is scanned like a command, each body on its own, so a stray
 quote in one (`don't`) does not hide the commands after it. An unterminated
-quote outside a heredoc body still gives no verdict. Three heredoc gaps remain.
+quote outside a heredoc body still gives no verdict. Five heredoc gaps remain.
 A heredoc opened inside a double-quoted command substitution
 (`"$(cat <<EOF ... )"`) is not recognised, so the `"` characters in its body are
 read as shell quotes: an odd number of them mispairs the quoting that follows,
@@ -2006,7 +2013,15 @@ refused command after the block can be allowed. A `<<` that is not a heredoc
 quote then re-pairs the quoting, the commands in between are not checked. In a
 heredoc with an unquoted delimiter, two stray quotes in one body can pair
 around a `$(...)` (`don't $(pre-commit install) can't`); the body then
-tokenises, so the substitution bash runs is not checked.
+tokenises, so the substitution bash runs is not checked. A heredoc closed by
+`EOF)` inside an unquoted `$(...)` has no terminator the guard sees, so the
+rest of the command is read as its body: two stray quotes there (one in each of
+two such blocks) can pair around a refused command, and when the body does not
+tokenise, a quoted `#` after the block becomes a comment that hides the rest of
+its line. A `((` that bash reads as two nested subshells
+(`((true); cat <<EOF ... )`) is counted as arithmetic, so a heredoc inside it
+is not recognised and a stray quote in its body can leave a refused command
+after it unchecked.
 
 **Coverage gap:** the guard lives in the Claude worker's
 `settings.local.json`, which codex and opencode runners do not write, so a
@@ -2070,7 +2085,7 @@ operator (`2>&1`, `1>f`) is the redirection's file descriptor, not an argument.
 
 A heredoc body is scanned like a command, each body on its own, so a stray
 quote in one (`don't`) does not hide the commands after it. An unterminated
-quote outside a heredoc body still gives no verdict. Three heredoc gaps remain.
+quote outside a heredoc body still gives no verdict. Five heredoc gaps remain.
 A heredoc opened inside a double-quoted command substitution
 (`"$(cat <<EOF ... )"`) is not recognised, so the `"` characters in its body are
 read as shell quotes: an odd number of them mispairs the quoting that follows,
@@ -2081,7 +2096,15 @@ refused command after the block can be allowed. A `<<` that is not a heredoc
 quote then re-pairs the quoting, the commands in between are not checked. In a
 heredoc with an unquoted delimiter, two stray quotes in one body can pair
 around a `$(...)` (`don't $(git stash) can't`); the body then tokenises, so
-the substitution bash runs is not checked.
+the substitution bash runs is not checked. A heredoc closed by
+`EOF)` inside an unquoted `$(...)` has no terminator the guard sees, so the
+rest of the command is read as its body: two stray quotes there (one in each of
+two such blocks) can pair around a refused command, and when the body does not
+tokenise, a quoted `#` after the block becomes a comment that hides the rest of
+its line. A `((` that bash reads as two nested subshells
+(`((true); cat <<EOF ... )`) is counted as arithmetic, so a heredoc inside it
+is not recognised and a stray quote in its body can leave a refused command
+after it unchecked.
 
 **Coverage gap:** the guard lives in the Claude worker's
 `settings.local.json`, which codex and opencode runners do not write, so a
