@@ -502,9 +502,9 @@ class TestCommandMatches:
         # trying each in turn is quadratic.
         parsed: list[str] = []
 
-        def counting(command: str) -> list[list[str]]:
+        def counting(command: str, *, heredoc_bodies: bool = True) -> list[list[str]]:
             parsed.append(command)
-            return line_segments(command)
+            return line_segments(command, heredoc_bodies=heredoc_bodies)
 
         monkeypatch.setattr("cw.cli._shell_scan.line_segments", counting)
         command = "echo " + "eval " * 50 + '"don\'t"\nneedle'
@@ -561,3 +561,29 @@ class TestCommandMatches:
             return " ".join(segment) == "git stash"
 
         assert command_matches("git \\\nstash", git_stash)
+
+
+class TestHeredocBodiesOptOut:
+    """``heredoc_bodies=False`` (#4151): a heredoc body is data, never a command."""
+
+    def test_body_is_excluded_and_following_line_kept(self) -> None:
+        assert line_segments("cat <<EOF\nneedle\nEOF\nafter", heredoc_bodies=False) == [
+            ["cat", "<<", "EOF"],
+            ["after"],
+        ]
+
+    def test_default_still_includes_the_body(self) -> None:
+        assert ["needle"] in line_segments("cat <<EOF\nneedle\nEOF\nafter")
+
+    def test_flag_reaches_a_bash_c_script(self) -> None:
+        command = "bash -c 'cat <<EOF\nneedle\nEOF'"
+        assert command_matches(command, _starts_with("needle"))
+        assert not command_matches(
+            command, _starts_with("needle"), heredoc_bodies=False
+        )
+
+    def test_stray_quote_raises_without_bodies_and_parses_by_default(self) -> None:
+        command = 'a $[1<<2 ]\necho "x\n2\n"'
+        assert line_segments(command)
+        with pytest.raises(ValueError, match="No closing quotation"):
+            line_segments(command, heredoc_bodies=False)

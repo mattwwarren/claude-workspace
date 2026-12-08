@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from cw import queue_peek
+from cw.auto_dev_result import AutoDevResult
 from tests._opencode_helpers import (
     earlier_stage_then_final_log,
     framed,
@@ -918,3 +919,161 @@ def test_parse_opencode_transcript_stat_oserror(tmp_path: Path) -> None:
         result = queue_peek.parse_opencode_transcript(log_path, "T-1")
     assert result["last_sentinel_status"] is None
     assert result["last_asst_ts"] is None
+
+
+_PR_URL = "https://github.com/org/repo/pull/456"
+_CREATE_OUTPUT = f"Creating pull request\n{_PR_URL}\n"
+
+
+def _create_transcript(
+    tmp_path: Path, command: str, output: str = _CREATE_OUTPUT
+) -> Path:
+    p = tmp_path / "t.jsonl"
+    make_transcript(
+        p,
+        [
+            bash_create_use("tu1", command),
+            tool_result_record(output, "tu1"),
+        ],
+    )
+    return p
+
+
+class TestPrCreateEvidence:
+    """Which Bash calls supply the ``pr_create_ref`` candidate (#4151)."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "rg -n 'gh pr create' shipping.log",
+            'grep -rn "gh pr create" .claude',
+            "echo gh pr create",
+            'git commit -m "docs: gh pr create"',
+            "# gh pr create",
+            "jq -n '{note: \"ran gh pr create\"}'",
+            "cat > ship.md <<'EOF'\ngh pr create --fill\nEOF",
+        ],
+    )
+    def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
+        p = _create_transcript(tmp_path, command)
+        assert queue_peek.parse_transcript(p)["pr_create_ref"] is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            (
+                'BASE=$(cat .cw/base); : "${BASE:?missing}"\n'
+                'gh pr create \\\n  --base "$BASE" \\\n  --fill'
+            ),
+            "cd x && gh pr create",
+            "GH_TOKEN=abc gh pr create",
+            "env A=1 gh pr create",
+            "timeout 120 gh pr create",
+            "timeout -k 10 120s gh pr create",
+            "url=$(gh pr create --fill)",
+            "if ! gh pr create; then exit 1; fi",
+            'bash -c "gh pr create"',
+            "/usr/bin/gh pr create 2>&1 | tail -3",
+            "gh pr create --body-file - <<EOF\nbody\nEOF",
+        ],
+    )
+    def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:
+        p = _create_transcript(tmp_path, command)
+        assert queue_peek.parse_transcript(p)["pr_create_ref"] == ("org/repo", 456)
+
+    def test_unterminated_quote_gives_none_without_raising(
+        self, tmp_path: Path
+    ) -> None:
+        p = _create_transcript(tmp_path, 'gh pr create --title "oops')
+        assert queue_peek.parse_transcript(p)["pr_create_ref"] is None
+
+    def test_failed_create_result_is_not_evidence(self, tmp_path: Path) -> None:
+        p = tmp_path / "t.jsonl"
+        make_transcript(
+            p,
+            [
+                bash_create_use("tu1", "gh pr create --fill"),
+                tool_result_record(f"Exit code 1\n{_PR_URL}", "tu1", is_error=True),
+            ],
+        )
+        assert queue_peek.parse_transcript(p)["pr_create_ref"] is None
+
+    def test_failed_create_after_successful_keeps_the_first(
+        self, tmp_path: Path
+    ) -> None:
+        other = "https://github.com/org/repo/pull/789"
+        p = tmp_path / "t.jsonl"
+        make_transcript(
+            p,
+            [
+                bash_create_use("tu1", "gh pr create --fill"),
+                tool_result_record(_CREATE_OUTPUT, "tu1"),
+                bash_create_use("tu2", "gh pr create --fill"),
+                tool_result_record(f"Exit code 1\n{other}", "tu2", is_error=True),
+            ],
+        )
+        assert queue_peek.parse_transcript(p)["pr_create_ref"] == ("org/repo", 456)
+
+    def test_non_string_tool_use_id_is_skipped_not_raised(self, tmp_path: Path) -> None:
+        p = tmp_path / "t.jsonl"
+        make_transcript(
+            p,
+            [
+                bash_create_use("tu1", "gh pr create --fill"),
+                tool_result_record(_CREATE_OUTPUT, ["tu1"]),
+                tool_result_record(_CREATE_OUTPUT, {"id": "tu1"}),
+                tool_result_record(_CREATE_OUTPUT, "tu1"),
+            ],
+        )
+        assert queue_peek.parse_transcript(p)["pr_create_ref"] == ("org/repo", 456)
+
+    def test_pr_create_ts_is_the_result_record_timestamp(self, tmp_path: Path) -> None:
+        p = tmp_path / "t.jsonl"
+        make_transcript(
+            p,
+            [
+                bash_create_use("tu1", "gh pr create --fill"),
+                tool_result_record(_CREATE_OUTPUT, "tu1", ts="2026-06-01T11:52:00Z"),
+            ],
+        )
+        assert queue_peek.parse_transcript(p)["pr_create_ts"] == "2026-06-01T11:52:00Z"
+
+    def test_last_sentinel_ts_is_the_sentinel_record_timestamp(
+        self, tmp_path: Path
+    ) -> None:
+        p = tmp_path / "t.jsonl"
+        make_transcript(
+            p,
+            [
+                _assistant_record(
+                    "2026-06-01T11:54:00Z", sentinel_text(_pr_payload(42))
+                ),
+            ],
+        )
+        assert (
+            queue_peek.parse_transcript(p)["last_sentinel_ts"] == "2026-06-01T11:54:00Z"
+        )
+
+    def test_no_create_or_sentinel_gives_none_timestamps(self, tmp_path: Path) -> None:
+        p = tmp_path / "t.jsonl"
+        make_transcript(p, [_assistant_record("2026-06-01T11:54:00Z", "hi")])
+        result = queue_peek.parse_transcript(p)
+        assert result["pr_create_ts"] is None
+        assert result["last_sentinel_ts"] is None
+
+
+class TestParseOpencodeEvidenceTimestamps:
+    def test_opencode_sentinel_ts_is_mtime_and_no_create_ts(
+        self, tmp_path: Path
+    ) -> None:
+        result_obj = AutoDevResult.model_validate(_example_payload())
+        log = write_opencode_log(tmp_path, [text_event(framed(result_obj))])
+        result = queue_peek.parse_opencode_transcript(log, "PROJ-1234")
+        assert result["last_sentinel_ts"] == result["last_asst_ts"]
+        assert result["last_sentinel_ts"] is not None
+        assert result["pr_create_ts"] is None
+
+    def test_opencode_missing_file_has_no_timestamps(self, tmp_path: Path) -> None:
+        result = queue_peek.parse_opencode_transcript(tmp_path / "gone.jsonl", "T-1")
+        assert result["last_sentinel_ts"] is None
+        assert result["pr_create_ts"] is None

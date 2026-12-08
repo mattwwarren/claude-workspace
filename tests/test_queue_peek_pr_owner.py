@@ -10,6 +10,7 @@ import pytest
 
 from cw import queue_peek
 from cw.exceptions import UnknownClientError
+from cw.queue_peek import locate
 from cw.queue_peek.pr_owner import OwnedPr, resolve_owned_pr
 from tests._queue_peek_helpers import (
     NOW,
@@ -20,6 +21,7 @@ from tests._queue_peek_helpers import (
     sentinel_payload,
     sentinel_text,
     tool_result_record,
+    write_sessions,
 )
 from tests._reconcile_helpers import make_client_cfg
 
@@ -279,3 +281,145 @@ class TestBuildPeekRowsAttribution:
         assert row["pr"] == 77
         assert row["pr_state"] == "OPEN"
         gh_state.assert_called_once_with(77)
+
+
+def _sentinel_record(ts: str, number: int = 77) -> dict[str, Any]:
+    """An assistant record whose text is a shipped sentinel naming PR *number*."""
+    pr = {
+        "number": number,
+        "url": f"https://github.com/org/repo/pull/{number}",
+        "auto_merge": False,
+        "base": "main",
+    }
+    text = sentinel_text(
+        sentinel_payload(status="shipped", stage="stage5_post_create", pr=pr)
+    )
+    return {
+        "type": "assistant",
+        "timestamp": ts,
+        "message": {"content": [{"type": "text", "text": text}]},
+    }
+
+
+def _claim_at(started_at: str) -> None:
+    """Record this worker's claim (session abc12345) as starting at *started_at*."""
+    write_sessions(locate.CW_STATE, [{"id": "abc12345", "started_at": started_at}])
+
+
+class TestEvidenceIsOwnedAndFresh:
+    """Regression and fail-closed cases for #4151 (see the plan's test list)."""
+
+    def test_idle_session_log_search_printing_merged_pr_is_wait(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        """Required regression: a log search is not a create, so no PR attributes."""
+        transcript = _transcript(
+            tmp_path,
+            [
+                bash_create_use(
+                    "tu1",
+                    "rg -n 'gh pr create' shipping.log",
+                    ts="2026-06-20T11:52:00Z",
+                ),
+                tool_result_record(_URL_456, "tu1", ts="2026-06-20T11:52:00Z"),
+            ],
+        )
+        row, gh_state = _rows(make_ticket_task(client=_CLIENT), transcript)
+        assert row["pr"] is None
+        assert row["pr_state"] is None
+        assert row["recommend"] == "WAIT"
+        gh_state.assert_not_called()
+        fakes.view.assert_not_called()
+
+    def test_failed_create_naming_merged_pr_is_not_attributed(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        transcript = _transcript(
+            tmp_path,
+            [
+                bash_create_use(
+                    "tu1", "gh pr create --fill", ts="2026-06-20T11:52:00Z"
+                ),
+                tool_result_record(
+                    f"Exit code 1\nalready exists:\n{_URL_456}",
+                    "tu1",
+                    ts="2026-06-20T11:52:00Z",
+                    is_error=True,
+                ),
+            ],
+        )
+        row, gh_state = _rows(make_ticket_task(client=_CLIENT), transcript)
+        assert row["pr"] is None
+        assert row["recommend"] != "STOP"
+        gh_state.assert_not_called()
+
+    def test_malformed_tool_use_id_still_yields_one_row(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        transcript = _transcript(
+            tmp_path,
+            [
+                bash_create_use(
+                    "tu1", "gh pr create --fill", ts="2026-06-20T11:52:00Z"
+                ),
+                tool_result_record(["tu1"], ["tu1"], ts="2026-06-20T11:52:00Z"),
+                tool_result_record(_URL_456, "tu1", ts="2026-06-20T11:52:00Z"),
+            ],
+        )
+        row, _gh_state = _rows(make_ticket_task(client=_CLIENT), transcript)
+        assert row["pr"] == 456
+
+    def test_create_result_older_than_claim_is_ignored(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        """Defect 4: the transcript is newer than the claim, the evidence is not."""
+        _claim_at("2026-06-20T11:53:00Z")
+        transcript = _transcript(
+            tmp_path,
+            [
+                bash_create_use(
+                    "tu1", "gh pr create --fill", ts="2026-06-20T11:52:00Z"
+                ),
+                tool_result_record(_URL_456, "tu1", ts="2026-06-20T11:52:00Z"),
+            ],
+        )
+        row, gh_state = _rows(make_ticket_task(client=_CLIENT), transcript)
+        assert row["pr"] is None
+        assert row["recommend"] != "STOP"
+        gh_state.assert_not_called()
+
+    def test_create_result_after_claim_still_attributes(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        """Control for defect 4: same records, claim before them."""
+        _claim_at("2026-06-20T11:50:00Z")
+        transcript = _transcript(
+            tmp_path,
+            [
+                bash_create_use(
+                    "tu1", "gh pr create --fill", ts="2026-06-20T11:52:00Z"
+                ),
+                tool_result_record(_URL_456, "tu1", ts="2026-06-20T11:52:00Z"),
+            ],
+        )
+        row, _gh_state = _rows(make_ticket_task(client=_CLIENT), transcript)
+        assert row["pr"] == 456
+        assert row["recommend"] == "STOP"
+
+    def test_sentinel_older_than_claim_is_dropped(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        _claim_at("2026-06-20T11:53:00Z")
+        transcript = _transcript(tmp_path, [_sentinel_record("2026-06-20T11:52:00Z")])
+        row, gh_state = _rows(make_ticket_task(client=_CLIENT), transcript)
+        assert row["pr"] is None
+        gh_state.assert_not_called()
+
+    def test_older_sentinel_does_not_drop_row_pr_url(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        _claim_at("2026-06-20T11:53:00Z")
+        transcript = _transcript(tmp_path, [_sentinel_record("2026-06-20T11:52:00Z")])
+        task = make_ticket_task(client=_CLIENT, pr_url=_URL_920)
+        row, _gh_state = _rows(task, transcript)
+        assert row["pr"] == 920

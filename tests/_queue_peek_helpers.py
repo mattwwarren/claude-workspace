@@ -119,14 +119,28 @@ def make_ticket_task(
     )
 
 
-def tool_result_record(content: object, tool_use_id: str = "tu1") -> dict[str, Any]:
-    """A user record holding one ``tool_result`` block for *tool_use_id*."""
+def tool_result_record(
+    content: object,
+    tool_use_id: object = "tu1",
+    *,
+    ts: str = "2026-06-01T10:03:00Z",
+    is_error: bool = False,
+) -> dict[str, Any]:
+    """A user record holding one ``tool_result`` block for *tool_use_id*.
+
+    ``is_error`` is always emitted, as real Claude Code records carry it.
+    """
     return {
         "type": "user",
-        "timestamp": "2026-06-01T10:03:00Z",
+        "timestamp": ts,
         "message": {
             "content": [
-                {"type": "tool_result", "tool_use_id": tool_use_id, "content": content}
+                {
+                    "type": "tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": content,
+                    "is_error": is_error,
+                }
             ]
         },
     }
