@@ -63,8 +63,10 @@ _WORD_START_CHARS: Final = frozenset(" \t\r\n;&|()<>")
 # Line continuations inside the digits and before the operator are skipped, as
 # bash joins them away (``1\<newline>2>f`` is ``12>f``).
 _FD_NUMBER_RE: Final = re.compile(r"[0-9](?:(?:\\\n)*[0-9])*(?=(?:\\\n)*[<>](?!\())")
+# Blanks and line continuations may separate ``<<`` from the delimiter word.
 _HEREDOC_RE: Final = re.compile(
-    r"""<<(-?)[ \t]*((?:'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\\.|[^ \t\r\n;&|()<>'"\\])+)"""
+    r"""<<(-?)(?:[ \t]|\\\n)*"""
+    r"""((?:'[^'\n]*'|"(?:\\.|[^"\\\n])*"|\\.|[^ \t\r\n;&|()<>'"\\])+)"""
 )
 _QUOTING_RE: Final = re.compile(r"""["'\\]""")
 _HERE_STRING: Final = "<<<"

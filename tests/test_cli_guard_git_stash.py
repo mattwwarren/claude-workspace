@@ -135,6 +135,8 @@ _REFUSED = [
     "x=$(cat <<EOF\ndon't\nEOF)\ngit stash",
     "git commit -m \"$(cat <<'EOF'\ndon't\nEOF\n)\"\ngit stash",
     "cat <<EOF\nx\nEOF\n# don't\ngit stash",
+    # A line continuation between ``<<`` and its delimiter is joined away.
+    "cat <<\\\nEOF\ndon't\nEOF\ngit stash",
     # ``<<`` that is not a heredoc: the scanner retries without heredocs.
     "echo $[1<<2 ]\necho 'a\n2\n'; git stash; echo 'b'",
     "x=a; y=${x%<<}\necho 'a\n}\n'; git stash; echo 'b'",
