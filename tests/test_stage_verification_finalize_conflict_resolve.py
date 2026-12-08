@@ -513,14 +513,14 @@ def test_an_untracked_path_the_merge_would_overwrite_is_not_aborted(
     repo.base_adds("pkg/mod.py")
     (repo.worktree / "pkg").write_text("a local file where base has a dir\n")
     pre = repo.head()
-    real_git = resolve._git
+    real_run_git = impl_feedback.run_git
     calls: list[list[str]] = []
 
-    def _spy(worktree: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-        calls.append(args)
-        return real_git(worktree, args)
+    def _spy(argv: list[str], **kwargs: Any) -> Any:
+        calls.append(argv)
+        return real_run_git(argv, **kwargs)
 
-    monkeypatch.setattr(resolve, "_git", _spy)
+    monkeypatch.setattr(impl_feedback, "run_git", _spy)
     outcome = _resolve(repo, run_gates=_never_gates)
     assert outcome.block is not None
     assert "git merge failed with no conflicted files" in outcome.block.details
@@ -534,14 +534,14 @@ def test_an_untracked_path_the_merge_would_overwrite_is_not_aborted(
 def test_a_failed_abort_is_named(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
     repo.base_adds("other.py")
     repo.hook("pre-merge-commit")
-    real_git = resolve._git
+    real_run_git = impl_feedback.run_git
 
-    def _no_abort(worktree: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-        if args == ["merge", "--abort"]:
-            return subprocess.CompletedProcess(args, 128, "", "fatal: cannot abort")
-        return real_git(worktree, args)
+    def _no_abort(argv: list[str], **kwargs: Any) -> Any:
+        if argv == ["merge", "--abort"]:
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: cannot abort")
+        return real_run_git(argv, **kwargs)
 
-    monkeypatch.setattr(resolve, "_git", _no_abort)
+    monkeypatch.setattr(impl_feedback, "run_git", _no_abort)
     outcome = _resolve(repo, run_gates=_never_gates)
     assert outcome.block is not None
     assert outcome.block.details.endswith(
@@ -1228,6 +1228,7 @@ def test_a_git_call_that_raises_is_parked_not_raised(
         return real_run_git(argv, **kwargs)
 
     monkeypatch.setattr(resolve, "run_git", _broken)
+    monkeypatch.setattr(impl_feedback, "run_git", _broken)
     outcome = _resolve(repo, run_gates=_red)
     assert outcome.block is not None
     assert outcome.block.reason == MERGE_CONFLICT_POST_PUSH

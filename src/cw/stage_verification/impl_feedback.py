@@ -27,7 +27,6 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final
 
 from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_output, run_git
-from cw.branch_ahead import merge_in_progress
 from cw.gh import fetch_pr_view, fetch_repo_name_with_owner, github_pr_url
 from cw.merge_probe import merge_tree, probe_default_merge
 from cw.stage_verification.baseline import unmerged_paths
@@ -308,6 +307,33 @@ def merge_default_on_conflict(
     )
 
 
+def abort_merge(worktree: Path) -> str | None:
+    """``git merge --abort`` when ``MERGE_HEAD`` is set; why it failed, else ``None``.
+
+    Never raises. The detail is redacted; the caller words its own report.
+    """
+    try:
+        probe = run_git(
+            ["rev-parse", "-q", "--verify", "MERGE_HEAD"],
+            cwd=worktree,
+            capture_output=True,
+            timeout=LOCAL_GIT_TIMEOUT_SECONDS,
+        )
+        if probe.returncode != 0:
+            return None
+        done = run_git(
+            ["merge", "--abort"],
+            cwd=worktree,
+            capture_output=True,
+            timeout=LOCAL_GIT_TIMEOUT_SECONDS,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        return redacted_tail(str(exc))
+    if done.returncode == 0:
+        return None
+    return redacted_tail(f"{done.stdout or ''}\n{done.stderr or ''}")
+
+
 def abort_leftover_merge(worktree: Path) -> None:
     """Abort a merge a refused turn left after a restore that saw no change.
 
@@ -317,19 +343,6 @@ def abort_leftover_merge(worktree: Path) -> None:
     path left to check. Call only when ``preserve_and_reset`` returned ``None``.
     Never raises; a failed abort is logged.
     """
-    if merge_in_progress(worktree) is not True:
-        return
-    try:
-        aborted = run_git(
-            ["merge", "--abort"],
-            cwd=worktree,
-            capture_output=True,
-            timeout=LOCAL_GIT_TIMEOUT_SECONDS,
-        )
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        why = redact_and_cap(str(exc))
-    else:
-        if aborted.returncode == 0:
-            return
-        why = redacted_tail(aborted.stderr or "")
-    _log.warning("codex impl: could not abort the leftover merge: %s", why)
+    why = abort_merge(worktree)
+    if why is not None:
+        _log.warning("codex impl: could not abort the leftover merge: %s", why)

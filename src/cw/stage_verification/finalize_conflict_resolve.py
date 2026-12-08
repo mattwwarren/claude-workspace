@@ -49,6 +49,7 @@ from cw.stage_verification.finalize_result import (
     FinalizeBlock,
 )
 from cw.stage_verification.impl_feedback import (
+    abort_merge,
     fetch_default_branch,
     printable,
     untracked_clobbers,
@@ -194,17 +195,9 @@ def _fetch_and_check(attempt: _Attempt) -> str | None:
 
 def _abort_note(worktree: Path) -> str:
     """``git merge --abort`` when a merge is in progress; a note if it failed."""
-    try:
-        probe = _git(worktree, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])
-        if probe.returncode != 0:
-            return ""
-        done = _git(worktree, ["merge", "--abort"])
-    except _GIT_ERRORS as exc:
-        why = redacted_tail(str(exc))
-    else:
-        if done.returncode == 0:
-            return ""
-        why = _output(done)
+    why = abort_merge(worktree)
+    if why is None:
+        return ""
     return (
         f"; git merge --abort failed ({why}): the worktree is mid-merge,"
         ' run "git merge --abort" by hand'

@@ -749,7 +749,11 @@ def test_a_failed_merge_abort_is_logged_and_does_not_raise(
 ) -> None:
     h = harness()
     _arrive_mid_merge(h, tmp_path)
-    with patch("cw.stage_verification.impl_feedback.run_git", side_effect=[failure]):
+    mid_merge = subprocess.CompletedProcess([], 0, "", "")
+    with patch(
+        "cw.stage_verification.impl_feedback.run_git",
+        side_effect=[mid_merge, failure],
+    ):
         abort_leftover_merge(h.worktree)
     assert f"could not abort the leftover merge: {why}" in caplog.text
 
