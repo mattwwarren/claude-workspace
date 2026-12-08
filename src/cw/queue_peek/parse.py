@@ -138,11 +138,12 @@ def _takes_next_word(arg: str) -> bool:
     """Whether the ``gh pr create`` word *arg* consumes the one after it.
 
     In a short cluster (``-dt``) the first value option takes the rest of the
-    word, or the next word when it is the last letter.
+    word, or the next word when it is the last letter. An ``=`` attaches the
+    value (``-f=t``), so nothing after it is an option letter.
     """
     if arg.startswith("--"):
         return arg in _LONG_VALUE_OPTIONS
-    if not arg.startswith("-"):
+    if not arg.startswith("-") or "=" in arg:
         return False
     letters = arg[1:]
     first = next((i for i, c in enumerate(letters) if c in _SHORT_VALUE_OPTIONS), None)

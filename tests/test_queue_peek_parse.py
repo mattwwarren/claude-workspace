@@ -967,6 +967,11 @@ class TestPrCreateEvidence:
             "gh pr create -df --dry-run",
             "gh pr create --title=t --dry-run",
             "gh pr create -tfoo --dry-run",
+            # ``=`` attaches the value, so no letter after it is an option.
+            "gh pr create -f=t --dry-run",
+            "gh pr create -d=true -t=a --dry-run",
+            "gh pr create -dt=x --dry-run",
+            "gh pr create -t= --dry-run",
             # Quoted or escaped punctuation is an argument, not an operator.
             f"echo ';' gh pr create {_PR_URL}",
             f"echo '|' gh pr create {_PR_URL}",
@@ -1127,6 +1132,8 @@ class TestPrCreateEvidence:
             "gh pr create --title '--dry-run' --body b",
             "gh pr create -t '--dry-run' -b b",
             "gh pr create -dt '--dry-run' -b b",
+            "gh pr create -f=t --body '--dry-run'",
+            "gh pr create -t=--dry-run -b b",
             "gh pr create -R org/repo --label '--dry-run'",
             "gh pr create --title 'a; b' --body '(c) | d'",
             "echo ';' && gh pr create",
