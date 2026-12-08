@@ -720,3 +720,25 @@ class TestOperatorsOnly:
     )
     def test_script_of_a_running_shell_is_followed(self, command: str) -> None:
         assert command_matches(command, _starts_with("needle"), operators_only=True)
+
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            ("a >f b", [["a", "b"]]),
+            (">f a b", [["a", "b"]]),
+            ("a 2>&1 b", [["a", "b"]]),
+            ("a <<<'x y' b", [["a", "b"]]),
+            ("a >'' b", [["a", "b"]]),
+            ("(a)>f; b", [["a"], ["b"]]),
+            ("a >f\nb", [["a"], ["b"]]),
+            ("a '>' f", [["a", ">", "f"]]),
+            ("a \\> f", [["a", ">", "f"]]),
+        ],
+    )
+    def test_redirections_are_not_words(
+        self, command: str, expected: list[list[str]]
+    ) -> None:
+        assert line_segments(command, operators_only=True) == expected
+
+    def test_default_keeps_redirections(self) -> None:
+        assert line_segments("a >f b") == [["a", ">", "f", "b"]]

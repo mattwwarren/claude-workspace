@@ -1014,6 +1014,17 @@ class TestPrCreateEvidence:
             "bash -D -c 'gh pr create'",
             "bash --dump-strings -c 'gh pr create'",
             "bash --version -c 'gh pr create'",
+            # A redirection and its operand are not words of the command.
+            f"gh pr create --dry-run --body {_PR_URL} <<< '--dry-run=false'",
+            "gh pr create --dry-run --fill 2>--dry-run=false",
+            "gh pr create --dry-run >--dry-run=false",
+            "gh pr create --dry-run >> --dry-run=false",
+            "gh pr create --dry-run < --dry-run=false",
+            "gh pr create --dry-run &>--dry-run=false",
+            "gh pr create --dry-run >& --dry-run=false",
+            "gh pr create --dry-run >| --dry-run=false",
+            # A quoted operator is an argument and takes no operand.
+            "gh pr create --title '>' --dry-run",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1073,6 +1084,17 @@ class TestPrCreateEvidence:
             "echo function; gh pr create",
             "bash -lc 'gh pr create'",
             "bash --noprofile --norc -euxc 'gh pr create'",
+            # A redirection may stand before or inside the command.
+            "2>/dev/null gh pr create --fill",
+            ">pr.log gh pr create",
+            "</dev/null gh pr create",
+            "&>pr.log gh pr create",
+            "2>&1 gh pr create",
+            "GH_TOKEN=abc 2>err.log gh pr create",
+            "gh >pr.log pr create",
+            "gh pr create --fill >--dry-run",
+            "(cd x; gh pr create)>pr.log",
+            "bash -c >pr.log 'gh pr create'",
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:

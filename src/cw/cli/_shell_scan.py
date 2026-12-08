@@ -94,6 +94,10 @@ MAX_NESTING: Final = 2
 # ``#`` is an ordinary character here and never swallows a newline.
 _PUNCTUATION: Final = "();<>|&\n"
 _SEPARATOR_CHARS: Final = frozenset("();|&\n")
+# A redirection operator, with the separator glued to it, if any (``)>``).
+_REDIRECTION_RE: Final = re.compile(
+    r"(?P<separator>[();|&\n]*?)(?:&>>?|<<<|<<|<>|<&|>&|>>|>\||[<>])"
+)
 # A ``#`` starts a comment only at the start of a word. The same characters end
 # an unquoted heredoc delimiter word.
 _WORD_START_CHARS: Final = frozenset(" \t\r\n;&|()<>")
@@ -490,6 +494,28 @@ def _refuse_non_commands(tokens: list[str]) -> None:
             raise ValueError(msg)
 
 
+def _is_separator(token: str) -> bool:
+    return bool(token) and set(token) <= _SEPARATOR_CHARS
+
+
+def _without_redirections(tokens: list[str]) -> list[str]:
+    """*tokens* without each redirection operator and its operand: neither is a
+    word of the command. For masked tokens only, where a quoted ``>`` does not
+    look like the operator."""
+    kept: list[str] = []
+    operand_due = False
+    for token in tokens:
+        redirection = _REDIRECTION_RE.fullmatch(token)
+        is_operand = operand_due and not _is_separator(token)
+        operand_due = redirection is not None
+        if redirection:
+            if redirection["separator"]:
+                kept.append(redirection["separator"])
+        elif not is_operand:
+            kept.append(token)
+    return kept
+
+
 def _tokenise(
     text: str, *, split_at_hash: bool, operators_only: bool
 ) -> list[list[str]]:
@@ -503,9 +529,10 @@ def _tokenise(
     tokens = list(lexer)
     if operators_only:
         _refuse_non_commands(tokens)
+        tokens = _without_redirections(tokens)
     result: list[list[str]] = [[]]
     for token in tokens:
-        if token and set(token) <= _SEPARATOR_CHARS:
+        if _is_separator(token):
             result.append([])
             continue
         word = token.translate(_UNMASK) if operators_only else token
@@ -611,9 +638,10 @@ def line_segments(
     because the fallback reads bodies as commands.
 
     With *operators_only* True (#4151) only unquoted, unescaped punctuation is an
-    operator, so ``echo ';' x`` is one segment, and an array assignment or a
-    function definition (either form) raises ``ValueError``. So does a ``${...}``
-    that holds a quote, or an unquoted blank or operator.
+    operator, so ``echo ';' x`` is one segment, each redirection is dropped with
+    its operand, and an array assignment or a function definition (either form)
+    raises ``ValueError``. So does a ``${...}`` that holds a quote, or an unquoted
+    blank or operator.
     """
     try:
         return _segments(
