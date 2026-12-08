@@ -64,6 +64,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`[Unreleased]` fails a repeated `###` subsection in a test (#4123).** A `union` merge driver can leave a second `### Fixed` or `### Changed` under `## [Unreleased]`, and `repair_changelog_conflict` then refused every conflicting PR as `changelog_ambiguous`. `tests/test_changelog_unreleased_structure.py` now fails on that state under the normal pytest gate. The duplicate headings on main are merged into one each, and the #3997 and #4039 bullets moved from Removed to Fixed. Released `## [X.Y.Z]` sections are unchanged.
 
+- **The worker Bash guards are no longer disabled by a quote in a heredoc body, and a number before a spaced redirect is an argument again (#4149).** `cw guard-git-stash`, `cw guard-hook-install` and `cw guard-busy-wait` read each heredoc body on its own, so the commands after it are still checked; `git stash drop 1 >/dev/null` is now allowed like `git stash drop 1`.
+
 ### Removed
 
 - **The ack and cursor surface (#3973).** `POST /ack` (PR and queue channels),
