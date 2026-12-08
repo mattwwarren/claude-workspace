@@ -1758,7 +1758,7 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
 - Missed (allowed): a loop inside a quoted command substitution, `out="$(while
   pgrep a; do ...; done)"`; `while ps ... | grep` loops; a function that wraps
   `pgrep` and is called from the loop; `for`-bounded polls; script files;
-  scripts nested deeper than two levels. Heredocs have seven known residual
+  scripts nested deeper than two levels. Heredocs have eight known residual
   gaps. A heredoc opened inside a double-quoted command substitution (`"$(cat
   <<EOF ... )"`) is not recognised, so the `"` characters in its body are read
   as shell quotes: an odd number of them mispairs the quoting that follows, so
@@ -1782,7 +1782,10 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
   recognised and a stray quote in a later body can leave a loop after it
   unchecked. A `$'...'` delimiter that contains backslash escapes
   (`$'E\x4fF'`) is not decoded, so its terminator is not seen and the rest of
-  the command is read as the body, with the same effect as `EOF)`. The scanner
+  the command is read as the body, with the same effect as `EOF)`. An unquoted
+  delimiter that contains `$(...)` (`<<$(x)`) is cut at the `(`, so its
+  terminator is not seen and the rest of the command is read as the body: two
+  such heredocs with stray quotes can hide a loop between them. The scanner
   is not a shell parser, so this list of known gaps is not exhaustive: another
   form that misleads heredoc detection can leave the commands after it
   unchecked. A `bash -c` or `eval` script with an unterminated quote is
@@ -2013,7 +2016,7 @@ substitution is not reliably caught.
 
 A heredoc body is scanned like a command, each body on its own, so a stray
 quote in one (`don't`) does not hide the commands after it. An unterminated
-quote outside a heredoc body still gives no verdict. Seven known heredoc gaps
+quote outside a heredoc body still gives no verdict. Eight known heredoc gaps
 remain. A heredoc opened inside a double-quoted command substitution (`"$(cat
 <<EOF ... )"`) is not recognised, so the `"` characters in its body are read
 as shell quotes: an odd number of them mispairs the quoting that follows, so
@@ -2037,7 +2040,10 @@ counted as arithmetic too and never closes, so no later heredoc is recognised
 and a stray quote in a later body can leave a refused command after it
 unchecked. A `$'...'` delimiter that contains backslash escapes (`$'E\x4fF'`)
 is not decoded, so its terminator is not seen and the rest of the command is
-read as the body, with the same effect as `EOF)`. The scanner is not a shell
+read as the body, with the same effect as `EOF)`. An unquoted delimiter that
+contains `$(...)` (`<<$(x)`) is cut at the `(`, so its terminator is not seen
+and the rest of the command is read as the body: two such heredocs with stray
+quotes can hide a refused command between them. The scanner is not a shell
 parser, so this list of known gaps is not exhaustive: another form that
 misleads heredoc detection can leave the commands after it unchecked. A `bash
 -c` or `eval` script with an unterminated quote is skipped whole, including
@@ -2107,7 +2113,7 @@ operator (`2>&1`, `1>f`) is the redirection's file descriptor, not an argument.
 
 A heredoc body is scanned like a command, each body on its own, so a stray
 quote in one (`don't`) does not hide the commands after it. An unterminated
-quote outside a heredoc body still gives no verdict. Seven known heredoc gaps
+quote outside a heredoc body still gives no verdict. Eight known heredoc gaps
 remain. A heredoc opened inside a double-quoted command substitution (`"$(cat
 <<EOF ... )"`) is not recognised, so the `"` characters in its body are read
 as shell quotes: an odd number of them mispairs the quoting that follows, so
@@ -2131,7 +2137,10 @@ counted as arithmetic too and never closes, so no later heredoc is recognised
 and a stray quote in a later body can leave a refused command after it
 unchecked. A `$'...'` delimiter that contains backslash escapes (`$'E\x4fF'`)
 is not decoded, so its terminator is not seen and the rest of the command is
-read as the body, with the same effect as `EOF)`. The scanner is not a shell
+read as the body, with the same effect as `EOF)`. An unquoted delimiter that
+contains `$(...)` (`<<$(x)`) is cut at the `(`, so its terminator is not seen
+and the rest of the command is read as the body: two such heredocs with stray
+quotes can hide a refused command between them. The scanner is not a shell
 parser, so this list of known gaps is not exhaustive: another form that
 misleads heredoc detection can leave the commands after it unchecked. A `bash
 -c` or `eval` script with an unterminated quote is skipped whole, including

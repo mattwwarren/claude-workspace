@@ -40,6 +40,9 @@ Known heredoc gaps, each of which can leave a command unseen (see
   arithmetic and never closes, so no later heredoc is recognised.
 - Backslash escapes in a ``$'...'`` delimiter are not decoded, so its
   terminator is not seen.
+- An unquoted delimiter that contains ``$(...)`` is cut at the ``(``, so its
+  terminator is not seen and the rest of the command is read as the body: two
+  such heredocs with stray quotes can hide the command between them.
 
 This scanner is not a shell parser, so the list of known gaps is not
 exhaustive: another form that misleads heredoc detection can leave the commands
