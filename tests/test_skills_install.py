@@ -562,6 +562,23 @@ class TestPrune:
 
         assert (checkout_skill / "scripts/run.sh").exists()
 
+    def test_orphan_skill_never_deletes_through_a_linked_subdirectory(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        _install(home, bundle)
+        elsewhere = tmp_path / "elsewhere-scripts"
+        elsewhere.mkdir()
+        (elsewhere / "run.sh").write_text("#!/bin/sh\necho\n")
+        scripts = home / "skills/cw-fanout/scripts"
+        (scripts / "run.sh").unlink()
+        scripts.rmdir()
+        scripts.symlink_to(elsewhere)
+
+        report = _install(home, _bundle(tmp_path / "data2", skills={}))
+
+        assert (elsewhere / "run.sh").exists()
+        assert _paths(report, ActionKind.REFUSED) == ["skills/cw-fanout"]
+
     def test_orphan_below_a_linked_directory_is_dropped(
         self, home: Path, bundle: SkillsBundle, tmp_path: Path
     ) -> None:
