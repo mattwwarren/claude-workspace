@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`cw skills install`: skills ship in the release (#4111, RFC 0022 K4).** The wheel now carries cw's skills, commands (except project-scoped ones), subagents and helper scripts under `cw/data/`, and `cw skills install [--force]` copies them into `~/.claude/`, so a `uv tool install` user no longer needs a clone. It shares `~/.claude/.cw-skills-manifest` and the agent baseline with `scripts/install-skills.sh` and adds `~/.claude/.cw-skills-receipt.json` (version and per-file sha256). Files cw wrote are upgraded in place; edited or foreign files are refused (exit 1) and `--force` saves each one under `~/.claude/.cw-skills-backups/` first. Owned checkout links become copies, unmodified orphans are pruned, and foreign files are never touched. The release notes' install snippet now runs it. Closes #1536 (see docs/INSTALL.md for the decision).
+
+### Changed
+
+- **Project scope comes from frontmatter (#1089).** A command or agent marked `project-scope: true` in its frontmatter is never installed globally; `scripts/excluded-commands.txt` and the hardcoded agent list are gone. `ship-it.md` and the `spike-isolated` agent carry the key, so what installs is unchanged.
+- **`cw doctor`'s `skills-commands-drift` checks every shipped file on a release install (#4111).** On a git or registry install it compares every file packaged in the installed cw with `~/.claude/`, names links into a checkout of another version and files cw no longer ships, and ends `Run: cw skills install` instead of a clone command.
+- **`scripts/install-skills.sh` keeps real copies it replaces or prunes (#4111).** A command or skill directory that differs from the checkout's, and any non-link command, skill or script it prunes, is saved under `~/.claude/.cw-skills-backups/` with a `WARNING: kept a copy of ...` line first. A completed run removes the release receipt.
+
+### Fixed
+
+- **A wheel-file install is no longer treated as a checkout (#4111).** `uv tool install dist/*.whl` records the wheel's `file://` URL with PEP 610 `archive_info`; `cw doctor` now classifies it as a release install instead of running git against the wheel path and warning that it could not list tracked files.
+
 ## [1.119.0] - 2026-12-08
 
 ### Added

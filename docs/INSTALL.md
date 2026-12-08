@@ -58,7 +58,7 @@ Expected output for a healthy setup:
 - `[WARN] bypass-disclaimer — ...` — disclaimer not yet accepted; a human must run `claude --dangerously-skip-permissions` interactively (physical-human exception: needs a TTY).
 - `[OK] claude-version` — `claude` binary found and responsive.
 - `[WARN] daemon-reachable` — the Claude native daemon has not been started yet; this resolves automatically when `cw` first spawns a worker session.
-- `[OK/WARN] skills-commands-drift` — on a local checkout, repo-tracked `.claude/skills`/`.claude/commands`/`.claude/scripts` files compared against `~/.claude`; `[WARN]` means at least one tracked file is missing, content differs, or its `~/.claude` counterpart is a symlink pointing somewhere other than this checkout. A `differ` on `.claude/scripts/prep_pr_state.py` is the #2090 shape: a stale copy of a cw-owned script at `~/.claude/scripts/` — re-run `scripts/install-skills.sh`. On a git or registry install there is no checkout, so the check is partial: it compares the four command docs shipped in the wheel (`auto-dev-plan`, `auto-dev-impl`, `auto-dev-finalize`, `prep-pr`) byte for byte with `~/.claude/commands/`, checks whether `~/.claude/skills` exists, and checks the version of any checkout a command link points into. `[WARN]` names what differs and the command to fix it (a clone at the matching tag plus `./scripts/install-skills.sh`). Skills and scripts are not verified on these installs.
+- `[OK/WARN] skills-commands-drift` — on a local checkout, repo-tracked `.claude/skills`/`.claude/commands`/`.claude/scripts` files compared against `~/.claude`; `[WARN]` means at least one tracked file is missing, content differs, or its `~/.claude` counterpart is a symlink pointing somewhere other than this checkout. A `differ` on `.claude/scripts/prep_pr_state.py` is the #2090 shape: a stale copy of a cw-owned script at `~/.claude/scripts/` — re-run `scripts/install-skills.sh`. On a git or registry install there is no checkout, so the check compares every file packaged in the installed cw (commands, agents, skills and scripts) byte for byte with `~/.claude/`, names links into a checkout whose version differs from the installed cw, and names files from an earlier `cw skills install` that cw no longer ships. `[WARN]` names what differs and ends `Run: cw skills install`; `[OK]` reads `<N> of <N> shipped files match installed cw <version>`.
 - `[OK/WARN] cw-deps-drift` — for an editable install, compares the installed version of each package declared in `[project.optional-dependencies]` (`mcp`, `starlette`, `uvicorn`) against the pin in the source tree's `uv.lock`. `[WARN]` names each package that differs (`mcp 1.27.1 installed != 2.1.1 locked (extra mcp)`) and the fix, `uv tool install --reinstall -e '<source path>[mcp]'` (the command lists every extra still in use, since the reinstall replaces the tool environment). An extra whose packages are not installed is skipped, as is a registry install or an unreadable `pyproject.toml`/`uv.lock`; only drift warns.
 - `[OK/WARN] agent-spec-drift/<client>` — per-client reviewer agent-spec resolution (repo-local / global fallback / absent); `[WARN]` names any reviewer role with no usable spec.
 - `[OK/WARN] dispatch-loop-code` — compares the code identity (package version and checkout commit) that the running `cw dev-queue serve` loop recorded at start with the current checkout; `[WARN]` means the loop predates the checkout, so restart `cw dev-queue serve` (a `serve --supervised` loop is restarted by its supervisor at the next idle tick once the new code passes its import check; if the warning persists, read the supervisor's stderr). No lock holder recorded, or a loop that started before this check existed (identity unknown), is `[OK]`. The check compares the checkout HEAD only, does not see a `serve --force` loop (it records nothing), and silence is not proof the loop is current.
@@ -84,15 +84,36 @@ cw's Stop hook is **worktree-scoped**: `cw` injects it into `<worktree>/.claude/
 
 ```bash
 uv tool install "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git"
+cw skills install
 ```
 
-This path installs the CLI only. It does **not** install cw's skills, commands, or helper scripts. To install those, clone the repo at the matching tag and run `./scripts/install-skills.sh` from that clone; the installed links point into the clone, so keep it. Replace `<version>` with the release you installed: `git clone https://github.com/mattwwarren/claude-workspace.git && cd claude-workspace && git checkout v<version> && ./scripts/install-skills.sh`.
+The wheel carries cw's skills, commands, subagents and helper scripts as package data. `uv tool install` installs only the CLI; `cw skills install` copies the rest into `~/.claude/`. No clone is needed.
 
 Pin to a specific release:
 
 ```bash
 uv tool install "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@v1.20.0"
+cw skills install
 ```
+
+### Release path: `cw skills install`
+
+`cw skills install` copies the files packaged in the installed cw into `~/.claude/`: `commands/<name>.md`, `agents/<name>.md`, every file of `skills/<name>/`, and `scripts/` (including `utils/`). Commands and agents whose frontmatter carries `project-scope: true` (`ship-it.md`, the `spike-isolated` agent) and the scripts in `scripts/excluded-scripts.txt` are never installed. It never writes `~/.claude/settings.json` or `settings.local.json`, and it always targets `~/.claude` (`CLAUDE_CONFIG_DIR` is not read).
+
+It prints one line per action (`wrote`, `pruned`, `replaced link ... (was <old target>)`, `backed up ... -> ...`) and a summary: `cw <version> -> <dir>: <W> written, <U> unchanged, <P> pruned, <R> refused`. Re-running it is safe; files already identical are left alone.
+
+Ownership is the same record `scripts/install-skills.sh` keeps, `~/.claude/.cw-skills-manifest`, plus a receipt, `~/.claude/.cw-skills-receipt.json`, with the cw version and a sha256 for every file cw wrote. Then:
+
+- A file cw wrote and nobody changed is upgraded in place. A file that differs from what cw last wrote (a hand edit), or a file, directory or symlink cw did not create, is **refused**: it is left untouched, the rest still installs, the refusal is printed on stderr, and the command exits 1.
+- `--force` overwrites or removes refused paths, and first saves each current copy under `~/.claude/.cw-skills-backups/<UTC stamp>/<path>`. The one refusal `--force` does not override is a path below a symlinked directory (for example `~/.claude/scripts/utils` linked elsewhere): remove the link and re-run. A symlinked top-level root (`~/.claude/commands` into `global-claude`) is followed.
+- Files cw no longer ships are pruned only when the manifest owns them and they are unmodified. An edited orphan is refused and kept on record. Foreign files (`peon-ping-*`, `wiki-*`, `superpowers/*`, your own agents and scripts) are never touched.
+- Links left by a checkout install (below) are replaced with copies; the report names each link and its old target. The checkout itself is never written.
+
+**Switching between the paths.** Running `scripts/install-skills.sh` after a release install turns the copies back into links. Any command or skill copy that differs from the checkout's, and any non-link orphan it prunes, is first saved under `~/.claude/.cw-skills-backups/` with a `WARNING: kept a copy of ...` line on stderr; a completed run removes the release receipt. Running `cw skills install` after a checkout install turns the links into copies. `uv tool uninstall claude-workspace` leaves the files in `~/.claude/` in place.
+
+**Why package data.** The release path ships the skills inside the wheel rather than as a Claude Code plugin marketplace or a required clone. The wheel already exists and is versioned with the CLI, so the skills match the installed cw exactly and `cw doctor` can verify every file against it. A marketplace would be a second distribution channel and release process to keep in step with the CLI. A required clone leaves the CLI and the skills free to drift apart and makes every user keep a checkout they never edit. Live edits to the skills remain the contributor path (a checkout plus `install-skills.sh`).
+
+**Known limitations.** The orchestrator sentinel helpers under `skills/cw-followup/scripts/` (`parse_sentinel.py`, `validate_sentinel.py`) locate cw's source by walking up to a `pyproject.toml`, so they run only from a cw checkout, as their documented `uv run python .claude/skills/...` invocation already assumes. Nothing is installed automatically on `uv tool install`, `cw init`, `cw doctor` or dispatch; run `cw skills install` after each install or upgrade.
 
 ### From Local Clone
 
@@ -104,19 +125,19 @@ cd claude-workspace
 
 The install script runs `uv tool install --force --reinstall --no-cache "claude-workspace[mcp] @ file://$PROJECT_DIR"`, making `cw` globally available, and then syncs cw's bundled skills, commands, and helper scripts into `~/.claude/` via `scripts/install-skills.sh`. It percent-encodes `$PROJECT_DIR` first, since a space (and `%`, `#`, `?`) is URL-significant inside a PEP 508 requirement; the older `--from "$PROJECT_DIR"` form is not used because uv >= 0.11 removed that flag (#2186).
 
-### How skills/commands/scripts stay in sync
+### Contributor path: how skills/commands/scripts stay in sync
 
-`~/.claude/skills/<name>`, `~/.claude/commands/<name>`, and `~/.claude/scripts/<name>` are **symlinks** into this checkout's `.claude/` tree, not copies — one copy of each file exists on disk, so drift between the two trees is structurally impossible.
+This section covers a checkout install (`scripts/install.sh` or `scripts/install-skills.sh`). `~/.claude/skills/<name>`, `~/.claude/commands/<name>`, and `~/.claude/scripts/<name>` are **symlinks** into this checkout's `.claude/` tree, not copies — one copy of each file exists on disk, so drift between the two trees is structurally impossible.
 
 Relinks are atomic (#3662): the installer builds each new link under a hidden `.<name>.cw-tmp.<pid>` name beside the destination and renames it over the old one, so the path is never absent mid-install. A link that already points at the right target is left untouched. A real directory at a skill destination (the migration case) is still removed first. Skill-directory repoints need a rename that does not follow a symlink (`mv -T` on GNU, `mv -h` on BSD); the installer probes for one, and on a host with neither it falls back to the older `rm -rf` plus `ln -s`.
 
 The fences that resolve `gate_key.py` call `cw resolve-installed`, which polls for up to 10 s (override with `--wait-s` or `CW_RESOLVE_INSTALLED_WAIT_S`) and accepts only a non-empty regular file. Its stderr names each candidate's state (absent, dangling with its target, empty, git in flight). The cause of the 2026-11-14 transient gaps is not established; these changes narrow the window and make the next occurrence self-explaining, and do not claim to fix the root cause. After upgrading cw, run `cw resolve-installed` once; `No such command` means reinstall cw.
 
-Scripts are linked **per file** (including `utils/` and the `review_monitor_lib/` package behind `review_monitor.py`), never per directory: `~/.claude/scripts/` is typically the `global-claude` checkout's own `scripts/` directory, which also holds scripts that exist only there (`generate_handoff.py`, `session_complete.py`, ...), and those must keep working. Only the scripts this repo tracks under `.claude/scripts/` are cw's to install — the ones its commands invoke (`prep_pr_state.py`, `prep_pr_finalize.py`, `review_monitor.py`, `post_review.py`, ...). `check_imports.py` is this repo's CI gate and is skipped via `scripts/excluded-scripts.txt`, the same mechanism as `excluded-commands.txt`.
+Scripts are linked **per file** (including `utils/` and the `review_monitor_lib/` package behind `review_monitor.py`), never per directory: `~/.claude/scripts/` is typically the `global-claude` checkout's own `scripts/` directory, which also holds scripts that exist only there (`generate_handoff.py`, `session_complete.py`, ...), and those must keep working. Only the scripts this repo tracks under `.claude/scripts/` are cw's to install — the ones its commands invoke (`prep_pr_state.py`, `prep_pr_finalize.py`, `review_monitor.py`, `post_review.py`, ...). `check_imports.py` is this repo's CI gate and is skipped via `scripts/excluded-scripts.txt`. Commands and agents are skipped by their own frontmatter instead: a file whose first line is `---` and which carries a `project-scope: true` line before the closing `---` is never installed globally (`ship-it.md`, the `spike-isolated` agent). Both installers and `cw doctor` read the key the same way.
 
 **If `global-claude` still tracks a copy of a cw-owned script** (the #2090 incident: its `prep_pr_state.py` was three versions behind this repo's and silently lacked `/prep-pr`'s `gate-timeout` subcommands), the installer replaces that regular file with the symlink and lists it under `scripts replaced` in its summary. Finish the hand-over in `global-claude` so the symlink stops reading as a modified tracked file: `git rm --cached scripts/<name>` and add `scripts/<name>` to the cw block of its `.gitignore`, exactly as was done for the commands cw owns.
 
-Re-running `scripts/install-skills.sh` (directly, or via `./scripts/install.sh`) migrates an existing copy-based install automatically: a stale regular file or directory at the destination is replaced with a symlink, and a symlink already pointing at the wrong target is repointed. No manual `rm` is required. For commands and skills, uncommitted hand-edits to such a copy are lost in that replacement — commit them (or fold them into this repo) first. For scripts, a replaced copy whose bytes differ from cw's source is kept beside the link as `<name>.pre-symlink.bak` and named in the summary; a byte-identical copy is simply replaced.
+Re-running `scripts/install-skills.sh` (directly, or via `./scripts/install.sh`) migrates an existing copy-based install automatically: a stale regular file or directory at the destination is replaced with a symlink, and a symlink already pointing at the wrong target is repointed. No manual `rm` is required. For commands and skills, a copy that differs from the checkout's (for example a hand-edited copy from `cw skills install`) is first saved under `~/.claude/.cw-skills-backups/<UTC stamp>/` with a `WARNING: kept a copy of ...` line on stderr, and so is any real command, skill or script the run prunes; an identical copy is simply replaced. For scripts, a replaced copy whose bytes differ from cw's source is kept beside the link as `<name>.pre-symlink.bak` and named in the summary; a byte-identical copy is simply replaced.
 
 The installer also prints an immediate `WARNING:` to stderr, at the moment it makes that backup, naming the replaced file and the backup path — not just at the end-of-run summary — so machine-local edits don't go unnoticed. Machine-local `review_monitor.py` config (its `CANONICAL_REPO_PATHS` dict) can be restored after such a replacement via the `CW_CANONICAL_REPO_PATHS` JSON env var (e.g. `CW_CANONICAL_REPO_PATHS='{"owner/repo": "/path/to/canonical/clone"}'`) instead of hand-editing this repo's tracked copy.
 
@@ -144,6 +165,7 @@ If you opt into the pre-push `diff-cover` hook, the push can lose its ssh connec
 ```bash
 # From GitHub (latest)
 uv tool install --force "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git"
+cw skills install
 
 # From local clone
 cd claude-workspace
@@ -151,7 +173,7 @@ git pull
 ./scripts/install.sh
 ```
 
-`uv tool install --force` and `uv tool upgrade` update only the CLI. They do not refresh the skill, command and script links in `~/.claude/`. After a GitHub upgrade, clone the repo at the new tag and run `./scripts/install-skills.sh` from that clone.
+`uv tool install --force` and `uv tool upgrade` update only the CLI. After a GitHub upgrade, run `cw skills install` to refresh `~/.claude/` from the new release.
 
 ## Post-Install Setup
 

@@ -24,7 +24,7 @@ cd claude-workspace
 uv tool install --editable ".[mcp]"
 ```
 
-This path installs the CLI only. It does **not** install cw's skills, commands, or helper scripts. To install those, clone the repo at the matching tag and run `./scripts/install-skills.sh` from that clone; the installed links point into the clone, so keep it. Replace `<version>` with the release you installed: `git clone https://github.com/mattwwarren/claude-workspace.git && cd claude-workspace && git checkout v<version> && ./scripts/install-skills.sh`.
+`uv tool install` installs the CLI only. Then run `cw skills install`: it copies the skills, commands, subagents and helper scripts packaged in that release into `~/.claude/` (no clone needed; see [docs/INSTALL.md](docs/INSTALL.md#release-path-cw-skills-install)). From a clone, `./scripts/install-skills.sh` links them into the checkout instead.
 
 > **Stale binary warning:** `uv tool install --force` caches by version string. After pulling new code,
 > use `--reinstall --no-cache` and verify with a subcommand `--help`, not `cw --version`.
@@ -142,6 +142,7 @@ Use the `/cw-session-watch` skill to read a session's exit status without hand-g
 | `cw status` | Show session health dashboard (read-only; never reconciles) |
 | `cw watch` | Live TUI work board (sessions + dev-queue tickets) |
 | `cw guide` | Print the operator guide (`cw/data/GUIDE.md`) |
+| `cw skills install [--force]` | Copy the skills, commands, agents and scripts packaged in this release into `~/.claude` |
 
 Pure reads safe for external pollers (`cw list`, `cw status`, `cw session show|list|result|wait`, `cw dev-queue status --json|tasks|show`, `cw orchestrate status`, `cw board --once`) are listed with their caveats in `cw guide` under "Pure reads".
 
