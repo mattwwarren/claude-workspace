@@ -1,0 +1,4 @@
+=== BEGIN CW-INJECTED: Bindings ===
+Tracker: github-issues. cw has already read the ticket: its body and comments are in the "Ticket" section of this prompt. This sandbox has no network: do not call `gh` or any tracker tool for reads. Do not post to the tracker: cw makes every tracker post itself.
+code_host (github): cli gh.
+=== END CW-INJECTED: Bindings ===

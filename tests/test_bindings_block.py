@@ -425,3 +425,72 @@ def test_hostile_operator_id_is_quoted_and_keeps_one_block() -> None:
         BINDINGS_END
     ]
     assert json.dumps(evil) in text
+
+
+# -- injected ticket (#4118) -------------------------------------------------
+
+_NO_NETWORK = "This sandbox has no network"
+_NO_READ = "do not call `gh` or any tracker tool for reads"
+
+
+def test_codex_impl_block_with_an_injected_ticket_has_no_read_instruction(
+    tmp_path: Path,
+) -> None:
+    from cw.codex_plan._prompt import TICKET_SECTION
+
+    client = make_client(workspace_path=tmp_path, bindings=bindings_github_cli())
+    text = bindings_block_for(client, Harness.CODEX, _TID, ticket_injected=True)
+    for banned in (
+        "gh issue view",
+        "gh issue comment",
+        "plan_missing_context",
+        "tracker_tool_unavailable",
+    ):
+        assert banned not in text
+    assert f'"{TICKET_SECTION}" section' in text
+    assert _NO_NETWORK in text
+    assert _NO_READ in text
+    assert text.count(BINDINGS_BEGIN) == 1
+    assert "code_host (github): cli gh." in text
+
+
+def test_injected_ticket_golden() -> None:
+    text = render_bindings_block(
+        bindings_github_cli(), Harness.CODEX, ticket_id=_TID, ticket_injected=True
+    )
+    _golden("github_cli_ticket_injected.txt", text)
+
+
+@pytest.mark.parametrize(
+    ("bindings", "tracker_system"),
+    [
+        (bindings_linear_mcp(), None),
+        (Bindings(), "linear"),
+        (Bindings(), None),
+    ],
+)
+def test_injected_ticket_replaces_every_tracker_form(
+    bindings: Bindings, tracker_system: str | None
+) -> None:
+    text = render_bindings_block(
+        bindings,
+        Harness.CODEX,
+        ticket_id=_TID,
+        tracker_system=tracker_system,
+        ticket_injected=True,
+    )
+    assert "MCP tools" not in text
+    assert "Tracker unknown" not in text
+    assert _FAILURE_TAIL not in text
+    assert _NO_NETWORK in text
+    assert _NO_READ in text
+    if tracker_system is None and bindings.tickets is None:
+        assert "Tracker:" not in text
+
+
+def test_injected_ticket_keeps_the_operator_ids_line() -> None:
+    bindings = bindings_linear_mcp(operator_ids=("u-1",))
+    text = render_bindings_block(
+        bindings, Harness.CODEX, ticket_id=_TID, ticket_injected=True
+    )
+    assert f"{_IDS_LINE_PREFIX}`u-1`.\n" in text

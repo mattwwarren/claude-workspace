@@ -1,10 +1,13 @@
 """The one bindings-block renderer (RFC 0019 R2, #3703).
 
-Every harness gets the same text: a delimited ``Bindings`` block that tells the
-agent how to read and post on the client's tracker and which system plays each
-other role. The block is written into ``cw-context.json`` (``bindings_block``)
-at spawn and inlined into the codex and opencode stage prompts, so the context
-key and the prompt carry the same bytes.
+Every harness gets the same text, with one variant: a delimited ``Bindings``
+block that tells the agent how to read and post on the client's tracker and
+which system plays each other role. The ``ticket_injected`` variant (codex IMPL
+and FINALIZE, #4118) replaces the tickets lines for a turn that already holds
+the ticket and has no network. The block is written into
+``cw-context.json`` (``bindings_block``) at spawn and inlined into the codex
+and opencode stage prompts, so the context key and the prompt carry the same
+bytes.
 
 Output is deterministic: roles render in :class:`Role` order, operations in
 :class:`TicketOp` order, and there are no timestamps. The BEGIN/END lines make
@@ -61,6 +64,16 @@ _FAILURE_PARAGRAPH: Final = (
 
 _UNSET_LINE: Final = (
     f"Tracker unknown: emit blocked `{TRACKER_TOOL_UNAVAILABLE_BLOCKER_REASON}`."
+)
+
+#: The tickets text for a turn cw hands the ticket to and that has no network
+#: (codex IMPL and FINALIZE, #4118). It names no read or post command and no
+#: failure clause, so nothing in it leads to a blocked result.
+_INJECTED_TICKET_TEXT: Final = (
+    "cw has already read the ticket: its body and comments are in the "
+    '"Ticket" section of this prompt. This sandbox has no network: do not call '
+    "`gh` or any tracker tool for reads. Do not post to the tracker: cw makes "
+    "every tracker post itself."
 )
 
 _OP_PHRASES: Final[dict[TicketOp, str]] = {
@@ -221,6 +234,16 @@ def _operator_ids_lines(
     return [f"Operator ids (a comment binds only when its author id is listed): {ids}."]
 
 
+def _injected_ticket_lines(
+    tickets: TicketsBinding | None, tracker_system: str | None
+) -> list[str]:
+    """The tickets lines when the ticket is already in the prompt."""
+    label = _label(tickets, tracker_system)
+    prefix = "" if label is None else f"Tracker: {label}. "
+    ids = [] if tickets is None else _operator_ids_lines(tickets, tracker_system)
+    return [f"{prefix}{_INJECTED_TICKET_TEXT}", *ids]
+
+
 def _role_line(role: Role, binding: RoleBinding | None, harness: Harness) -> str | None:
     if binding is None:
         return None
@@ -241,6 +264,7 @@ def render_bindings_block(
     *,
     ticket_id: str | None = None,
     tracker_system: str | None = None,
+    ticket_injected: bool = False,
 ) -> str:
     """The delimited bindings block for *harness*, ending in a newline.
 
@@ -248,12 +272,17 @@ def render_bindings_block(
     *tracker_system* is the project tracker (``tracking.primary.system``): the
     label fallback, and the derived tickets line when ``bindings.tickets`` is
     unset (the back-compat path for clients with no bindings).
+    *ticket_injected* is set only by the codex IMPL and FINALIZE callers, whose
+    prompt already carries the ticket and whose sandbox has no network: the
+    tickets lines then say so and carry no read or post instruction (#4118).
     """
     tid = ticket_id or _PLACEHOLDER_ID
-    lines = [
-        BINDINGS_BEGIN,
-        *_tickets_lines(bindings.tickets, harness, tid, tracker_system),
-    ]
+    tickets_lines = (
+        _injected_ticket_lines(bindings.tickets, tracker_system)
+        if ticket_injected
+        else _tickets_lines(bindings.tickets, harness, tid, tracker_system)
+    )
+    lines = [BINDINGS_BEGIN, *tickets_lines]
     others: tuple[tuple[Role, RoleBinding | None], ...] = (
         (Role.KNOWLEDGE, bindings.knowledge),
         (Role.CODE_HOST, bindings.code_host),
@@ -268,12 +297,16 @@ def render_bindings_block(
 
 
 def bindings_block_for(
-    client: ClientConfig, harness: Harness, ticket_id: str | None
+    client: ClientConfig,
+    harness: Harness,
+    ticket_id: str | None,
+    *,
+    ticket_injected: bool = False,
 ) -> str:
     """The block for *client* on *harness*, with the project tracker resolved.
 
     The one place that reads ``resolve_tracker``, so the renderer itself stays
-    config-driven.
+    config-driven. *ticket_injected* is forwarded to :func:`render_bindings_block`.
     """
     tracker_system = (
         None
@@ -285,4 +318,5 @@ def bindings_block_for(
         harness,
         ticket_id=ticket_id,
         tracker_system=tracker_system,
+        ticket_injected=ticket_injected,
     )
