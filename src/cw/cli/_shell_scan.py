@@ -35,8 +35,9 @@ a PR create, so it passes ``heredoc_bodies=False``, which makes a body data, and
 ``operators_only=True``, which keeps quoted or escaped punctuation (``';'``,
 ``\\|``) inside its word, drops redirections with their operands, follows only a
 ``bash -c`` script that is known to run, and refuses what this scanner cannot
-read for certain: array assignments, function definitions, process substitutions
-and an unclear ``${...}``. Both defaults keep the guards byte-identical.
+read for certain: array assignments, function definitions, process substitutions,
+dollar quoting, extended globs, words after a substitution and an unclear
+``${...}``. Both defaults keep the guards byte-identical.
 
 Known heredoc gaps, each of which can leave a command unseen (see
 ``config/CONFIG_REFERENCE.md``):

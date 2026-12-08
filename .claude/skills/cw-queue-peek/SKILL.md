@@ -106,7 +106,10 @@ The command's recommendation is computed from this ladder. Higher rules win:
    compute is wasted. A PR link the session merely read (a file, issue or log)
    is never attributed, so it cannot trigger this rule. Only a `gh pr create`
    the session ran with a non-error result counts, and evidence older than the
-   session's claim is ignored. A PR created by a child
+   session's claim is ignored. A command whose shell syntax cannot be read for
+   certain (for example `$'...'` quoting, or more words after a `$(...)`) is not
+   counted, so a real create written that way also shows no PR. A PR created by a
+   child
    or wrapper (`/prep-pr` then `/ship-it`'s `gh pr create`, which may not appear
    in the parent worker's transcript) shows `pr: null` until the sentinel
    carries it; do not read the resulting "idle Nmin, no PR" reasons as worker
