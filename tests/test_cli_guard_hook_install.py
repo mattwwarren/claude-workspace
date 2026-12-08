@@ -77,6 +77,7 @@ _REFUSED = [
     # #4149: a stray quote in a heredoc body must not hide the commands after it.
     "cat > f <<EOF\ndon't\nEOF\npre-commit install",
     "bash <<EOF\npre-commit install\nEOF",
+    "bash <<A\npre-commit \\\ninstall\necho don't\nA\necho \\'",
 ]
 
 _ALLOWED = [

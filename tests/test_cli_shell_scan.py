@@ -178,6 +178,14 @@ class TestHeredocs:
         assert ["#", "d", "e"] in segments
         assert segments[-1] == ["next"]
 
+    def test_blanked_retry_joins_continuations_except_on_a_hash_line(self) -> None:
+        segments = line_segments("a <<EOF\nb \\\nc\n# d \\\ne\ndon't\nEOF\nnext")
+
+        assert ["b", "c"] in segments
+        assert ["#", "d"] in segments
+        assert ["e"] in segments
+        assert segments[-1] == ["next"]
+
     def test_unterminated_heredoc_takes_the_rest_as_body(self) -> None:
         assert line_segments("a <<EOF\ndon't\nnext")[-1] == ["next"]
 

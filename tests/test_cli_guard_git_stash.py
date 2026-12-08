@@ -164,6 +164,13 @@ _REFUSED = [
     "bash <<'EOF'\nIFS=$'\\''\ngit stash drop # newest\nEOF",
     "bash <<EOF\ngit stash # wip\necho don't\nEOF",
     "bash <<EOF\ngit stash push -u # no -m tag\necho don't\nEOF",
+    # A line continuation in a blanked body still joins one command.
+    "bash <<A\ngit \\\nstash\necho don't\nA\necho \\'",
+    "bash <<A\ngit \\\nstash\necho don't\nA",
+    # A comment does not continue, and an even run of backslashes is escapes.
+    "bash <<A\n# note\\\ngit stash\necho don't\nA",
+    "bash <<A\n# run this \\\ngit stash\necho don't\nA",
+    "bash <<A\necho a\\\\\\\\\ngit stash\necho don't\nA",
 ]
 
 _ALLOWED = [
@@ -231,6 +238,8 @@ _ALLOWED = [
     "cat <<EOF\ndon't\nE\\\nOF\necho 'git stash'",
     "git stash branch 1 >'|' 0",
     "git stash branch 1 >';' 0",
+    # The tag on a continued line belongs to the push above it.
+    "cat > n.md <<'EOF'\ndon't forget\ngit stash push -u \\\n  -m mytag\nEOF",
 ]
 
 

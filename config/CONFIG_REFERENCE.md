@@ -1799,11 +1799,12 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
 - Heredoc bodies are read on their own, so a stray quote in one (`don't`) does
   not hide the commands after it. A body that does not tokenise is read again
   with its quote and backslash characters blanked and its `#` comments kept as
-  text. A comment there ends the command before it and its words are still
-  scanned, so a `pgrep` named in a comment inside a loop is refused, as is a
-  loop that follows a `;` inside a comment; a `while` or `until` straight after
-  the `#` opens no loop. A quoted word starting with `#` reads as a comment
-  there too.
+  text. Continued lines are joined first, except a line holding any `#`, so a
+  command continued from such a line is read as two. A comment there ends the
+  command before it and its words are still scanned, so a `pgrep` named in a
+  comment inside a loop is refused, as is a loop that follows a `;` inside a
+  comment; a `while` or `until` straight after the `#` opens no loop. A quoted
+  word starting with `#` reads as a comment there too.
 - Refused although harmless: a heredoc body that contains the loop; a heredoc
   body line starting with `while` or `until` (for example embedded Python),
   which opens a loop frame no `done` closes, so a later one-off `pgrep` in the
@@ -2026,6 +2027,8 @@ substitution is not reliably caught.
 A heredoc body is scanned like a command, each body on its own, so a stray
 quote in one (`don't`) does not hide the commands after it. A body that does
 not tokenise is read with its quotes blanked and its `#` comments kept as text.
+Continued lines are joined first, except a line holding any `#`, so a command
+continued from such a line is read as two.
 A comment there ends the command before it and its words are still scanned, so
 a command named in a comment is refused unless its first word touches the `#`.
 A quoted word starting with `#` reads as a comment there too, so it can cut a
@@ -2133,6 +2136,8 @@ operator (`2>&1`, `1>f`) is the redirection's file descriptor, not an argument.
 A heredoc body is scanned like a command, each body on its own, so a stray
 quote in one (`don't`) does not hide the commands after it. A body that does
 not tokenise is read with its quotes blanked and its `#` comments kept as text.
+Continued lines are joined first, except a line holding any `#`, so a command
+continued from such a line is read as two.
 A comment there ends the command before it and its words are still scanned, so
 a command named in a comment is refused unless its first word touches the `#`.
 A quoted word starting with `#` reads as a comment there too, so it can cut a

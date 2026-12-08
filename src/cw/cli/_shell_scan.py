@@ -21,11 +21,12 @@ text, so each body is tokenised on its own and in place (#4149): a stray quote
 in a body (``don't``) never pairs with a quote outside it, and the commands
 after the body are still seen. Line continuations are joined, as bash joins
 them, in the ``<<`` operator, the delimiter word and the terminator of a body
-with an unquoted delimiter. It blanks an fd number that touches a
-redirection operator (``2>f``), so the number is not an argument. It replaces a
-redirect operand that is quoted punctuation (``>'|'``) with a placeholder word,
-so the filename does not read as a separator. Every consumer therefore gets
-:func:`line_segments`.
+with an unquoted delimiter. A body that does not tokenise has them joined before
+its quotes are blanked, except on a line holding a ``#``. It blanks an fd number
+that touches a redirection operator (``2>f``), so the number is not an argument.
+It replaces a redirect operand that is quoted punctuation (``>'|'``) with a
+placeholder word, so the filename does not read as a separator. Every consumer
+therefore gets :func:`line_segments`.
 
 Known heredoc gaps, each of which can leave a command unseen (see
 ``config/CONFIG_REFERENCE.md``):
@@ -439,6 +440,18 @@ def _segments(
     return result
 
 
+def _join_continuations(text: str) -> str:
+    """*text* with continued lines joined, except a line that holds a ``#``: a
+    comment does not continue, and joining one would glue the next line's first
+    word onto it."""
+    *lines, last = text.split("\n")
+    pieces = [
+        line[:-1] if _ends_in_continuation(line) and "#" not in line else f"{line}\n"
+        for line in lines
+    ]
+    return "".join([*pieces, last])
+
+
 def _body_segments(body: str, depth: int, *, strip_comments: bool) -> list[list[str]]:
     try:
         return _segments(body, depth, strip_comments=strip_comments)
@@ -446,8 +459,10 @@ def _body_segments(body: str, depth: int, *, strip_comments: bool) -> list[list[
         # A body is data or a script of its own: its stray quote must not
         # decide the verdict on the command around it. Comments stay: a ``#``
         # that was quoted must not hide a ``$(...)`` after it. ``_tokenise``
-        # ends the command before each one.
-        return _segments(_QUOTING_RE.sub(" ", body), depth, strip_comments=False)
+        # ends the command before each one. Continuations are joined first,
+        # while their backslashes are still there to see.
+        blanked = _QUOTING_RE.sub(" ", _join_continuations(body))
+        return _segments(blanked, depth, strip_comments=False)
 
 
 def line_segments(command: str) -> list[list[str]]:
