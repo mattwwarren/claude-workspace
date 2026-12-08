@@ -1144,7 +1144,8 @@ class TestParseOpencodeEvidenceTimestamps:
     ) -> None:
         result_obj = AutoDevResult.model_validate(sentinel_payload())
         log = write_opencode_log(tmp_path, [text_event(framed(result_obj))])
-        result = queue_peek.parse_opencode_transcript(log, "PROJ-1234")
+        result = queue_peek.parse_opencode_transcript(log, result_obj.ticket_id)
+        assert result["last_sentinel_status"] == result_obj.status
         assert result["last_sentinel_ts"] == result["last_asst_ts"]
         assert result["last_sentinel_ts"] is not None
         assert result["pr_create_ts"] is None
