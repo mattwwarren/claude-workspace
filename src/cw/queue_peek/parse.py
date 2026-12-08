@@ -11,8 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-from itertools import dropwhile
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from cw._transcript import subagent_transcript_paths
 from cw._util import _iter_tool_result_text
@@ -100,27 +99,43 @@ _LONG_VALUE_OPTIONS: Final = frozenset(
     }
 )
 _SHORT_VALUE_OPTIONS: Final = frozenset("aBbFHlmpRrTt")
-# Words that may stand before the command word (shell keywords and wrappers).
-_COMMAND_PREFIXES: Final = frozenset(
-    {
-        "!",
-        "{",
-        "if",
-        "then",
-        "elif",
-        "else",
-        "while",
-        "until",
-        "do",
-        "time",
-        "env",
-        "timeout",
-    }
+# Shell keywords that may stand before the command word.
+_KEYWORD_PREFIXES: Final = frozenset(
+    {"!", "{", "if", "then", "elif", "else", "while", "until", "do"}
 )
-# What a prefix word may take after it: an assignment, an option, a duration.
-_PREFIX_ARGUMENT_RE: Final = re.compile(
-    r"[A-Za-z_]\w*=.*|-.*|\d+(?:\.\d+)?[smhd]?", re.DOTALL
-)
+_ASSIGNMENT_RE: Final = re.compile(r"[A-Za-z_]\w*=.*", re.DOTALL)
+
+
+class _Wrapper(NamedTuple):
+    """The options of a command wrapper that leave the next command running.
+
+    Any other option can change what runs (``env -S``, ``timeout --help``), so
+    it is not skipped and the segment does not match.
+    """
+
+    option: re.Pattern[str]  # one whole word
+    value_options: frozenset[str]  # options whose value is the next word
+
+
+_TIMEOUT: Final = "timeout"
+_DURATION_RE: Final = re.compile(r"\d+(?:\.\d+)?[smhd]?")
+_WRAPPERS: Final = {
+    "time": _Wrapper(re.compile(r"-p"), frozenset()),
+    "env": _Wrapper(
+        re.compile(
+            r"-[iv]?|--ignore-environment|--debug|-[uC].+|--(?:unset|chdir)=.+",
+            re.DOTALL,
+        ),
+        frozenset({"-u", "-C", "--unset", "--chdir"}),
+    ),
+    _TIMEOUT: _Wrapper(
+        re.compile(
+            r"-v|--verbose|--foreground|--preserve-status"
+            r"|-[ks].+|--(?:kill-after|signal)=.+"
+        ),
+        frozenset({"-k", "-s", "--kill-after", "--signal"}),
+    ),
+}
 
 
 def _takes_next_word(arg: str) -> bool:
@@ -152,8 +167,46 @@ def _is_dry_run(args: list[str]) -> bool:
     return dry_run
 
 
+def _skip_options(segment: list[str], index: int, wrapper: _Wrapper) -> int:
+    """The index of the first word at or after *index* that is not an option of
+    *wrapper* known to be safe, nor such an option's value."""
+    while index < len(segment):
+        if segment[index] in wrapper.value_options:
+            index += 2
+        elif wrapper.option.fullmatch(segment[index]):
+            index += 1
+        else:
+            break
+    return index
+
+
+def _command_words(segment: list[str]) -> list[str]:
+    """*segment* from its command word on, past keywords, assignments and
+    wrappers. A ``timeout`` with no duration, or with an assignment where its
+    command should be, yields nothing."""
+    index = 0
+    while index < len(segment):
+        word = segment[index]
+        if word in _KEYWORD_PREFIXES or _ASSIGNMENT_RE.fullmatch(word):
+            index += 1
+        elif word in _WRAPPERS:
+            index = _skip_options(segment, index + 1, _WRAPPERS[word])
+            if word != _TIMEOUT:
+                continue
+            duration, *command = segment[index : index + 2] or [""]
+            if not _DURATION_RE.fullmatch(duration):
+                return []
+            if command and _ASSIGNMENT_RE.fullmatch(command[0]):
+                return []
+            index += 1
+        else:
+            break
+    return segment[index:]
+
+
 def _is_pr_create_segment(segment: list[str]) -> bool:
-    """Whether *segment* runs ``gh pr create`` with ``gh`` in command position.
+    """Whether *segment* runs ``gh pr create`` with ``gh`` in command position
+    (see ``_command_words``).
 
     The predicate is anchored at the command word on purpose: ``echo gh pr
     create`` and ``git commit -m "gh pr create"`` must not match (#4151). A dry
@@ -162,12 +215,7 @@ def _is_pr_create_segment(segment: list[str]) -> bool:
     position other than the first, is contrived and still needs the repo and
     head-branch check in ``pr_owner``.
     """
-    words = list(
-        dropwhile(
-            lambda w: w in _COMMAND_PREFIXES or _PREFIX_ARGUMENT_RE.fullmatch(w),
-            segment,
-        )
-    )
+    words = _command_words(segment)
     # Slicing, so no length check or magic number is needed.
     return (
         bool(words)

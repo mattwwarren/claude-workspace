@@ -1030,6 +1030,22 @@ class TestPrCreateEvidence:
             "gh pr create --body-file <\\\n(cat .cw/pr-body.md) --dry-run",
             "gh pr create --fill 2>(tee err.log) --dry-run",
             "gh pr create --fill > >(tee pr.log) --dry-run",
+            # A wrapper option that is not known can change what runs.
+            f"env --split-string=echo gh pr create {_PR_URL}",
+            f"env -S echo gh pr create {_PR_URL}",
+            f"env -Secho gh pr create {_PR_URL}",
+            f"env -i -S echo gh pr create {_PR_URL}",
+            "env --help gh pr create",
+            "env --version gh pr create",
+            "timeout --help gh pr create",
+            "timeout --version 10 gh pr create",
+            "timeout 10 --help gh pr create",
+            "time --help gh pr create",
+            # Without its duration or in the wrong place, gh is not the command.
+            "timeout gh pr create",
+            "timeout 10 A=1 gh pr create",
+            "5 gh pr create",
+            "-x gh pr create",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1101,6 +1117,15 @@ class TestPrCreateEvidence:
             "(cd x; gh pr create)>pr.log",
             "bash -c >pr.log 'gh pr create'",
             "gh pr create --title 'a <(b)' --fill",
+            # The wrapper options that leave the next command running.
+            "env -i PATH=/usr/bin gh pr create",
+            "env -u GH_TOKEN gh pr create",
+            "env --unset=GH_TOKEN -C /repo gh pr create",
+            "timeout -s KILL 120 gh pr create",
+            "timeout --signal=KILL --kill-after 5 --foreground 2m gh pr create",
+            "timeout -k10 --preserve-status -v 1.5m gh pr create",
+            "time -p gh pr create",
+            "env A=1 timeout 60 gh pr create",
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:
