@@ -64,7 +64,7 @@ State is stored at `~/.local/share/cw/` (or `$XDG_DATA_HOME/cw/`).
 | `merge_gate_ignore_paths` | list[string] | `[]` | Per-client paths excluded from Stage 4a's merge-gate file-overlap check before it escalates to a `git merge-tree` conflict probe (#2431) — e.g. a checked-in `mypy-baseline.txt` or lock file nearly every PR touches. Exact repo-relative string match, no globs. Does not excuse a genuine textual conflict in a listed path. The codex FINALIZE semantic auto-resolve (#3542) never resolves a conflict in a listed path: it aborts its merge and parks `merge_conflict_post_push`. Delivered to headless workers via `.claude/cw-context.json` (schema v11), not read from `clients.yaml` directly by the worker. The clean-mode tip rule does not read this list (#2979): it tolerates only a merge git itself would write, so a conflict resolution in a listed path is reviewed like any other. |
 | `merge_gate_enabled` | bool | `true` | Per-client switch for the whole Stage 4a merge gate (#2851). `false` makes `auto-dev-finalize.md` skip the open-PR inventory, the overlap filter and the `git merge-tree` probe, so a ticket never parks as `merge_gate_blocked` / `prior_pipeline_pr_open`; the worker proceeds to Step 4b and records `merge gate disabled by client config` in `friction_highlights`. A strict bool: any other value (`"no"`, `0`) fails loud at config load. Delivered to headless workers via `.claude/cw-context.json` (schema v16); a context without the key behaves as `true`. Operator-only (ADR-0020): edit `clients.yaml` by hand. `cw lane set` / `cw config lane set` refuse it and a dispatch worker never writes it. `cw doctor` lists every client with it off (`merge-gate/<client>`). It does not turn off `merge_gate_ignore_paths` guidance: the "regenerate, don't hand-resolve" rule still applies after a rebase. **Risk:** with the gate off, a PR that conflicts with an open sibling PR is created anyway, and whichever merges second needs a manual rebase. There is no fleet-wide switch; set it on each client. |
 | `bindings` | Bindings | `{}` | Per-role tool bindings (RFC 0019 R1, #3702): which system plays each of `tickets`, `knowledge`, `code_host` and `chat`, and how each harness reaches it (an MCP realization per harness, or `cli: gh`). `bindings.tickets` replaces `tracker_mcp_gate`; its `preflight` opts the client into the tick-side binding reachability preflight (RFC 0019 H2b, #3744; formerly the pre-dispatch tracker-MCP gate). See [Role bindings](#role-bindings). Schema: `cw schema show bindings` |
-| `worker_profile` | WorkerProfile \| null | `null` | The opt-in worker profile (RFC 0022 P1, #4104): a ceiling on the MCP servers, plugins and skills a worker may load, derived from `bindings` plus `extra_mcp_servers` and `extra_plugins`. Absent or `null` keeps today's behavior; `{}` opts in with no extras. A lane's own block replaces this one wholesale. Nothing reads it yet in this release. See [Worker profile](#worker-profile). |
+| `worker_profile` | WorkerProfile \| null | `null` | The opt-in worker profile (RFC 0022 P1, #4104): a ceiling on the MCP servers, plugins and skills a worker may load, derived from `bindings` plus `extra_mcp_servers` and `extra_plugins`. Absent or `null` keeps today's behavior; `{}` opts in with no extras. A lane's own block replaces this one wholesale. Only `cw doctor` reads it, to report the profile's reach on each lane (RFC 0022 P2, #4105); no spawn path reads it yet. See [Worker profile](#worker-profile). |
 | `outbox` | OutboxConfig | `{enabled: true, max_entries_per_run: 20}` | The outbox drain (RFC 0019 O2, #3706): `enabled` (bool, default `true`) lets the dispatch tick launch a `cw outbox drain` for this client; `max_entries_per_run` (1 to 100, default 20) caps the entries one drain run claims. See [Outbox drain](#outbox-drain). |
 | `epic` | EpicConfig | `{max_diff_lines: null}` | The epic size ceiling (RFC 0020 B1, #3783): `max_diff_lines` (int, at least 1, default unset) caps the changed lines of a `cw dev-queue add --base` epic base. Enqueue refuses over it; `cw doctor` reports it as advisory only (`epic-base/<client>/<branch>`); unset means no refusal and no over-ceiling warning (a merge-probe conflict or a suspected branch-protection misconfiguration still warns). See [Epic size ceiling](#epic-size-ceiling). |
 | `tracker_mcp_gate` | TrackerMcpGateConfig \| null | `null` | **Deprecated (RFC 0019 R1, #3702): use `bindings.tickets`.** Still accepted: on load it is validated as before, migrated into `bindings.tickets` (`plugin_id` to `mcp.claude-native.plugin_id`, `servers.<backend>` to `mcp.<backend>.server`, `enabled`/`settings_path` to `preflight`) with a once-per-client warning, and setting it beside `bindings.tickets` is an error. Per-client opt-in for the #2442 pre-dispatch tracker-MCP gate. `null` (the default) means the gate never runs for this client and never reads any branch's settings file; there is no fleet-wide `orchestrator.yaml` switch. Sub-fields: `enabled: bool = false` (must be `true` for the gate to run), `plugin_id: str \| null = null` (the exact `enabledPlugins` key your tracker's MCP plugin registers under, e.g. `"linear@acme-marketplace"`; matched verbatim, no `@`-suffix stripping, case-sensitive; applies to **claude-native** rows only since #3055), `settings_path: str = ".claude/settings.json"` (repo-relative file read from the ticket branch via `git show`; claude-native rows only), `servers: dict[str, str] \| null = null` (#3055; keys `codex` / `opencode`, value the MCP server name that backend's config declares for the tracker, e.g. `{opencode: linear}`; applies to that backend's rows only: opencode PLAN/IMPL rows and, since #3060, codex PLAN rows are gated; codex REVIEW is doctor-reported only. On a non-GitHub tracker a codex PLAN row with no usable `servers.codex` parks before spawn, and the PLAN run itself blocks `tracker_mcp_unavailable_pre_dispatch` when the gate is unset). At least one of `plugin_id` or a non-empty `servers` is required. For an opencode row on a non-GitHub tracker, dispatch reads the user-layer `~/.config/opencode/opencode.json` in process and parks the row when `mcp.<server>` is absent or `enabled: false`; a GitHub tracker is never read, an unset tracker fails open with one warning, and any project or system config layer, an `OPENCODE_CONFIG*` env var, a JSONC file or an unreadable file fails open (the reading is UNKNOWN). The check is declaration-only: `cw doctor` (`harness-capabilities/<client>/<lane>/<backend>` since RFC 0019 H2b #3744; the retired `tracker-mcp/<client>/<lane>/<backend>` before it) says "declared in <path>; auth, env and headless load unverified". Before a PLAN/IMPL-stage claude-native ticket is claimed, a branch whose settings file parses but whose `enabledPlugins` (an object of `"<plugin>@<marketplace>": bool`, or a list of plugin ids) lacks `plugin_id` or sets it `false` is parked `BLOCKED_ON_USER` (disposition `binding_unreachable` since #3744, `tracker_mcp_gate` before; a codex row with no usable `servers.codex` parks `binding_unbound`) instead of spawned. Fails open — spawn proceeds, reason logged once — when the branch does not exist yet, the file is missing, the JSON is malformed, or `enabledPlugins` is absent or an unrecognized shape. |
@@ -273,7 +273,7 @@ differs from the project's `tracking.primary.system`, and a warning when
 either is unset. A client migrated from `tracker_mcp_gate` has no `system` and
 warns until you set it.
 
-`cw doctor` also reports `harness-capabilities/<client>/<lane>/<backend>`, one per lane and backend: the stages the lane routes to that backend beside what the backend declares (RFC 0019 H1, #3708), and the tickets binding's reach for that backend: `reachable`, `unreachable`, `unbound`, `unknown` (a skipped or unreadable read, or the claude-native branch read doctor cannot make) or `not needed`, plus the tool-name check where tools are declared. Since RFC 0019 H2b (#3744) it absorbs the retired `tracker-mcp/<client>/<lane>/<backend>` check. It never warns. It fails when a routed stage is undeclared (the executor stage pre-flight parks such a spawn as `stage_unsupported` before any agent runs, RFC 0019 H2, #3709) or when the client opted into `bindings.tickets.preflight` and the dispatch tick would park the row (`binding_unreachable`, `binding_unbound`, `binding_tool_missing`). Inspect the declaration shape with `cw schema show harness-capabilities`. An empty `sandbox_modes` set means the harness manages its own sandbox, not that it cannot write.
+`cw doctor` also reports `harness-capabilities/<client>/<lane>/<backend>`, one per lane and backend: the stages the lane routes to that backend beside what the backend declares (RFC 0019 H1, #3708), and the tickets binding's reach for that backend: `reachable`, `unreachable`, `unbound`, `unknown` (a skipped or unreadable read, or the claude-native branch read doctor cannot make) or `not needed`, plus the tool-name check where tools are declared. Since RFC 0019 H2b (#3744) it absorbs the retired `tracker-mcp/<client>/<lane>/<backend>` check. It never warns. It fails when a routed stage is undeclared (the executor stage pre-flight parks such a spawn as `stage_unsupported` before any agent runs, RFC 0019 H2, #3709) or when the client opted into `bindings.tickets.preflight` and the dispatch tick would park the row (`binding_unreachable`, `binding_unbound`, `binding_tool_missing`). Inspect the declaration shape with `cw schema show harness-capabilities`. An empty `sandbox_modes` set means the harness manages its own sandbox, not that it cannot write. When a worker profile resolves for the lane, the row adds a profile clause (RFC 0022 P2, #4105): `profile applied`, `profile partly applied (not narrowed: <categories>)` or `profile not supported`, plus any extras the backend cannot honour. The clause reports the declared ability to narrow, not a record of what a spawn narrows, and it never changes the row's OK or FAIL.
 
 GitHub Issues through the GitHub client:
 
@@ -369,9 +369,11 @@ after a change to the renderer:
 
 `worker_profile` (RFC 0022 P1, #4104) is an opt-in block on a client and on a
 lane. It names a ceiling on what a worker session may load: the MCP servers,
-the claude-native plugins and the skill sources. This release adds the config
-and a pure resolver (`cw.worker_profile.resolve_worker_profile`) only; nothing
-reads the resolver yet, so no spawn, doctor or dispatch path changes.
+the claude-native plugins and the skill sources. The config and a pure resolver
+(`cw.worker_profile.resolve_worker_profile`) came first (#4104). RFC 0022 P2
+(#4105) adds one reader: `cw doctor` reports the profile's reach on each lane
+(see [Context narrowing](#context-narrowing)). The resolver itself is unchanged:
+nothing reads the resolver yet, and no spawn, dispatch or argv path changes.
 
 ```yaml
 clients:
@@ -440,6 +442,24 @@ alone.
 A "worker profile" is unrelated to the
 [Codex Lean Reviewer Profile](#codex-lean-reviewer-profile) and to codex
 `--profile`.
+
+### Context narrowing
+
+Each harness declares two fields on its capability declaration (`cw schema show
+harness-capabilities`), and both are closed `ContextNarrowing` values:
+
+| Harness | `mcp_context_narrowing` | `skill_context_narrowing` |
+|---|---|---|
+| claude-native | `narrowable` | `narrowable` |
+| codex | `inherent` | `none` |
+| opencode | `none` | `none` |
+| local | `none` | `none` |
+
+`narrowable` means the harness can restrict what a session loads. `inherent`
+means it already loads less than any profile could allow (codex disables every
+non-target MCP server on each argv). `none` means it cannot restrict it. These
+fields declare ability only. P3 (#4106) and P4 (#4107) add the spawn-time
+enforcement, and until then no gate reads them.
 
 ### Outbox drain
 
@@ -896,7 +916,10 @@ and `--json` carries the whole record. `TicketTask.total_tokens` sums input plus
 output tokens across the ticket's sessions. A turn that exits 0 but reports no
 usage is not silently zero: the session records state `unavailable`, logs one
 `usage_unavailable:` warning and appends a `usage_unavailable:` token to the
-stage result's `friction_highlights`.
+stage result's `friction_highlights`. Claude-native sessions also show
+`start_context_tokens` and per-model and subagent lines in `cw session show`
+(#4102), and `cw doctor` prints an advisory 7-day median per
+`start-context/<client>/<lane>/<stage>` group.
 
 `model_prices` is an optional, operator-supplied map on a stage config, keyed by
 the exact `model` string, that turns those tokens into a dollar estimate. No
@@ -1735,12 +1758,56 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
 (comment-safe, so a trailing `# note` does not hide the next line) and follows
 `bash -c` and `eval` scripts two levels deep.
 
-- Missed (allowed): a heredoc body with an unbalanced quote (`don't`) anywhere
-  in the command, because tokenising raises and the whole command fails open;
-  a loop inside a quoted command substitution, `out="$(while pgrep a; do ...;
-  done)"`; `while ps ... | grep` loops; a function that wraps `pgrep` and is
-  called from the loop; `for`-bounded polls; script files; scripts nested
-  deeper than two levels.
+- Missed (allowed): a loop inside a quoted command substitution, `out="$(while
+  pgrep a; do ...; done)"`; `while ps ... | grep` loops; a function that wraps
+  `pgrep` and is called from the loop; `for`-bounded polls; script files;
+  scripts nested deeper than two levels. Heredocs have nine known residual
+  gaps. A heredoc opened inside a double-quoted command substitution (`"$(cat
+  <<EOF ... )"`, or the same in backticks) is not recognised, so the `"`
+  characters in its body are read
+  as shell quotes: an odd number of them mispairs the quoting that follows, so
+  the command is either unparseable, or, when a later `"` (for example from a
+  second such block) closes the pair, parses with the commands in between read
+  as quoted text. In both cases a loop after the block can be allowed. A `<<`
+  that is not a heredoc (`$[1<<2 ]`, `${x%<<}`, an array subscript) can be
+  read as one; if a later quote then re-pairs the quoting, the commands in
+  between are not checked. In a heredoc with an unquoted delimiter, two stray
+  quotes in one body can pair around a `$(...)` (`don't $(while pgrep x; do
+  sleep 1; done) can't`); the body then tokenises, so the substitution bash
+  runs is not checked. A heredoc closed by `EOF)` inside an unquoted `$(...)`, or by
+  `` EOF` `` inside backticks, has no terminator the
+  guard sees, so the rest of the command is read as its body: two stray quotes
+  there (one in each of two such blocks) can pair around a loop. A `((` that bash reads as two nested subshells
+  (`((true); cat <<EOF ... )`) is counted as arithmetic, so a heredoc inside
+  it is not recognised and a stray quote in its body can leave a loop after it
+  unchecked. An unbalanced `((` inside a parameter expansion (`${x#((}`) is
+  counted as arithmetic too and never closes, so no later heredoc is
+  recognised and a stray quote in a later body can leave a loop after it
+  unchecked. A `$'...'` delimiter that contains backslash escapes
+  (`$'E\x4fF'`) is not decoded, so its terminator is not seen and the rest of
+  the command is read as the body, with the same effect as `EOF)`. An unquoted
+  delimiter that contains `$(...)` (`<<$(x)`) is cut at the `(`, so its
+  terminator is not seen and the rest of the command is read as the body: two
+  such heredocs with stray quotes can hide a loop between them. Heredocs
+  opened in different shell scopes share one queue: in `cat <<OUT $(cat <<IN`,
+  bash reads the `IN` body first, but the scanner reads the bodies in the order
+  their openers appear, so a stray quote in each can pair around a loop between
+  them. The scanner
+  is not a shell parser, so this list of known gaps is not exhaustive: another
+  form that misleads heredoc detection can leave the commands after it
+  unchecked. A `bash -c` or `eval` script with an unterminated quote is
+  skipped whole, including any line bash would run before the error, and so
+  are any later `bash -c` or `eval` scripts in the same simple command; the
+  commands around it are still checked.
+- Heredoc bodies are read on their own, so a stray quote in one (`don't`) does
+  not hide the commands after it. A body that does not tokenise is read again
+  with its quote and backslash characters blanked and its `#` comments kept as
+  text. Continued lines are joined first, except a line holding any `#`, so a
+  command continued from such a line is read as two. A comment there ends the
+  command before it and its words are still scanned, so a `pgrep` named in a
+  comment inside a loop is refused, as is a loop that follows a `;` inside a
+  comment; a `while` or `until` straight after the `#` opens no loop. A quoted
+  word starting with `#` reads as a comment there too.
 - Refused although harmless: a heredoc body that contains the loop; a heredoc
   body line starting with `while` or `until` (for example embedded Python),
   which opens a loop frame no `done` closes, so a later one-off `pgrep` in the
@@ -1960,6 +2027,55 @@ reading the worker's context file are all allowed. The handler catches only
 internally and direct writes into `.git/hooks` are not caught, and command
 substitution is not reliably caught.
 
+A heredoc body is scanned like a command, each body on its own, so a stray
+quote in one (`don't`) does not hide the commands after it. A body that does
+not tokenise is read with its quotes blanked and its `#` comments kept as text.
+Continued lines are joined first, except a line holding any `#`, so a command
+continued from such a line is read as two.
+A comment there ends the command before it and its words are still scanned, so
+a command named in a comment is refused unless its first word touches the `#`.
+A quoted word starting with `#` reads as a comment there too, so it can cut a
+command short. There is no verdict
+when the command still does not tokenise after being re-read without heredoc
+detection. Nine known heredoc gaps remain. A heredoc opened inside a
+double-quoted command substitution (`"$(cat
+<<EOF ... )"`, or the same in backticks) is not recognised, so the `"`
+characters in its body are read
+as shell quotes: an odd number of them mispairs the quoting that follows, so
+the command is either unparseable, or, when a later `"` closes the pair,
+parses with the commands in between read as quoted text. In both cases a
+refused command after the block can be allowed. A `<<` that is not a heredoc
+(`$[1<<2 ]`, `${x%<<}`, an array subscript) can be read as one; if a later
+quote then re-pairs the quoting, the commands in between are not checked. In a
+heredoc with an unquoted delimiter, two stray quotes in one body can pair
+around a `$(...)` (`don't $(pre-commit install) can't`); the body then
+tokenises, so the substitution bash runs is not checked. A heredoc closed by
+`EOF)` inside an unquoted `$(...)`, or by `` EOF` `` inside backticks, has no
+terminator the guard sees, so the
+rest of the command is read as its body: two stray quotes there (one in each
+of two such blocks) can pair around a refused command. A `((` that bash reads as two nested subshells (`((true);
+cat <<EOF ... )`) is counted as arithmetic, so a heredoc inside it is not
+recognised and a stray quote in its body can leave a refused command after it
+unchecked. An unbalanced `((` inside a parameter expansion (`${x#((}`) is
+counted as arithmetic too and never closes, so no later heredoc is recognised
+and a stray quote in a later body can leave a refused command after it
+unchecked. A `$'...'` delimiter that contains backslash escapes (`$'E\x4fF'`)
+is not decoded, so its terminator is not seen and the rest of the command is
+read as the body, with the same effect as `EOF)`. An unquoted delimiter that
+contains `$(...)` (`<<$(x)`) is cut at the `(`, so its terminator is not seen
+and the rest of the command is read as the body: two such heredocs with stray
+quotes can hide a refused command between them. Heredocs opened in different
+shell scopes share one queue: in `cat <<OUT $(cat <<IN`, bash reads the `IN`
+body first, but the scanner reads the bodies in the order their openers appear,
+so a stray quote in each can pair around a refused command between them. The
+scanner is not a shell
+parser, so this list of known gaps is not exhaustive: another form that
+misleads heredoc detection can leave the commands after it unchecked. A `bash
+-c` or `eval` script with an unterminated quote is skipped whole, including
+any line bash would run before the error, and so are any later `bash -c` or
+`eval` scripts in the same simple command; the commands around it are still
+checked.
+
 **Coverage gap:** the guard lives in the Claude worker's
 `settings.local.json`, which codex and opencode runners do not write, so a
 worker on those backends is not guarded. `cw doctor`'s
@@ -2014,6 +2130,60 @@ reading the worker's context file are all allowed. The handler catches only
 internally. An unquoted `echo git stash pop` is a deliberate false positive; a
 command that only mentions these words should put the text in a file
 (`git commit -F <file>`).
+
+A number before a redirection is judged as it is without the redirection:
+`git stash drop 1 >/dev/null` is allowed like `git stash drop 1`, and
+`git stash 2 >&1` is allowed like `git stash 2`. A number that touches its
+operator (`2>&1`, `1>f`) is the redirection's file descriptor, not an argument.
+
+A heredoc body is scanned like a command, each body on its own, so a stray
+quote in one (`don't`) does not hide the commands after it. A body that does
+not tokenise is read with its quotes blanked and its `#` comments kept as text.
+Continued lines are joined first, except a line holding any `#`, so a command
+continued from such a line is read as two.
+A comment there ends the command before it and its words are still scanned, so
+a command named in a comment is refused unless its first word touches the `#`.
+A quoted word starting with `#` reads as a comment there too, so it can cut a
+command short. There is no verdict
+when the command still does not tokenise after being re-read without heredoc
+detection. Nine known heredoc gaps remain. A heredoc opened inside a
+double-quoted command substitution (`"$(cat
+<<EOF ... )"`, or the same in backticks) is not recognised, so the `"`
+characters in its body are read
+as shell quotes: an odd number of them mispairs the quoting that follows, so
+the command is either unparseable, or, when a later `"` closes the pair,
+parses with the commands in between read as quoted text. In both cases a
+refused command after the block can be allowed. A `<<` that is not a heredoc
+(`$[1<<2 ]`, `${x%<<}`, an array subscript) can be read as one; if a later
+quote then re-pairs the quoting, the commands in between are not checked. In a
+heredoc with an unquoted delimiter, two stray quotes in one body can pair
+around a `$(...)` (`don't $(git stash) can't`); the body then tokenises, so
+the substitution bash runs is not checked. A heredoc closed by `EOF)` inside
+an unquoted `$(...)`, or by `` EOF` `` inside backticks, has no terminator the
+guard sees, so the rest of the
+command is read as its body: two stray quotes there (one in each of two such
+blocks) can pair around a refused command. A `((` that bash reads as two nested subshells (`((true); cat
+<<EOF ... )`) is counted as arithmetic, so a heredoc inside it is not
+recognised and a stray quote in its body can leave a refused command after it
+unchecked. An unbalanced `((` inside a parameter expansion (`${x#((}`) is
+counted as arithmetic too and never closes, so no later heredoc is recognised
+and a stray quote in a later body can leave a refused command after it
+unchecked. A `$'...'` delimiter that contains backslash escapes (`$'E\x4fF'`)
+is not decoded, so its terminator is not seen and the rest of the command is
+read as the body, with the same effect as `EOF)`. An unquoted delimiter that
+contains `$(...)` (`<<$(x)`) is cut at the `(`, so its terminator is not seen
+and the rest of the command is read as the body: two such heredocs with stray
+quotes can hide a refused command between them. Heredocs opened in different
+shell scopes share one queue: in `cat <<OUT $(cat <<IN`, bash reads the `IN`
+body first, but the scanner reads the bodies in the order their openers appear,
+so a stray quote in each can pair around a refused command between them. The
+scanner is not a shell
+parser, so this list of known gaps is not exhaustive: another form that
+misleads heredoc detection can leave the commands after it unchecked. A `bash
+-c` or `eval` script with an unterminated quote is skipped whole, including
+any line bash would run before the error, and so are any later `bash -c` or
+`eval` scripts in the same simple command; the commands around it are still
+checked.
 
 **Coverage gap:** the guard lives in the Claude worker's
 `settings.local.json`, which codex and opencode runners do not write, so a
@@ -3136,6 +3306,7 @@ quality_gates:
   `clamped: true`, the requested value in `configured_s`, and a `note`
   explaining the clamp. Every response also carries `source`
   (`project-config` or `default`).
+  Inside a subagent the effective limit is 180s whatever this value (`auto-dev.md` Worker Execution Discipline, *Subagent ceiling*), so headless finalize runs the gates itself before spawning `/prep-pr` (#4064). A one-hour subagent prompt-cache TTL also lifts it; cw does not set it.
 - **Invalid values.** Each value must be a positive integer of seconds
   (booleans, floats, strings, `0` and negatives are rejected). A bad entry is
   skipped with a warning on stderr and does not affect its siblings. A

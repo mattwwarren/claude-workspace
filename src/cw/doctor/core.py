@@ -75,6 +75,7 @@ from cw.doctor.session_outcomes import _check_session_outcomes
 from cw.doctor.sessions_auto_prune import _check_sessions_auto_prune
 from cw.doctor.skills_drift import _check_skills_commands_drift
 from cw.doctor.spared_workers import _check_spared_unrecorded_workers
+from cw.doctor.start_context import _check_start_context
 from cw.doctor.usage_limit import _check_usage_limit_windows
 from cw.doctor.user_level_hooks import _check_user_level_stop_hook
 from cw.doctor.versions import (
@@ -486,7 +487,9 @@ def run_doctor(
     report.checks.extend(
         [_check_sessions_size(), _check_lock_holds(), _check_sessions_auto_prune()]
     )
-    report.checks.append(_check_session_outcomes(link_state))
+    report.checks.extend(
+        [_check_session_outcomes(link_state), *_check_start_context(link_state)]
+    )
     report.checks.extend(_check_worker_tmp_pressure(_clients))
     report.checks.append(_check_worker_tmpdir_scope())
     report.checks.append(_check_worker_tmp_fallback())

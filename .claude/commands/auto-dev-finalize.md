@@ -577,9 +577,40 @@ fi
 `true`. `isolation: "worktree"` is reserved for a human hand-running `/auto-dev-finalize`
 from a normal checkout.
 
+<!-- el: finalize.pre-spawn-gate-run -->
+#### Step 4c.1b — run the quality gates here before spawning (headless only)
+
+**When.** Headless (`--headless` in "$ARGUMENTS") and `IN_DISPATCH_WORKTREE=true`. Otherwise go to Step 4c.2: an isolated child has its own worktree, so a pass recorded here would not carry over. Why: *Subagent ceiling* in `auto-dev.md` Worker Execution Discipline. A foreground call in the child is cut at 180s, so this session runs and records the gates, and `/prep-pr` Step 7 then skips the ones that passed.
+
+Run every command from the session worktree root. Shell state does not persist between Bash calls (Step 4c.6), so resolve `PREP_PR_STATE` and `$BASE` again in each call, and settle `HEAD` before anything else.
+
+1. **Settle `HEAD` first.** A pass holds only at the same commit on a clean tree.
+   - Commit pending work the way `/prep-pr` Step 0 does headless (AUTO-COMMIT).
+   - Run the git-refresh fence from "Agent prompt must include" in Step 4c.2, and after a merge the push block there. Cite them; do not copy them (`test_auto_dev_finalize_early_push` matches the recipe there).
+   - Their BLOCK rules apply to this session. A failed push or a verify mismatch means do not spawn: an Unavailability-classifier signature gives `push_auth_failed`, else `agent_block`; `stage_reached` and `blocker.stage` are `stage4b_pr_create`; name the site `Step 4c.1b push` in `blocker.details` (for example `Step 4c.1b push: Permission denied (publickey)`). The signature table and sentinel template are in the appendix, "Unavailability classifier: signature table, sentinel, and push sites".
+   - A conflicting merge from the git-refresh fence follows that fence's own BLOCK rule: do not spawn; `agent_block` at `stage4b_pr_create` with `details: "Step 4c.1b: HEADLESS BLOCK — merge conflict: <files>"`.
+   - Once `HEAD` is settled, `git status --porcelain -- . ':(exclude).claude/prep-pr-state.json'` must be empty. Non-empty is a dirty tree: take item 6's dirty-tree disposition (do not spawn; Base-branch-state classifier first, else `agent_block` at `stage4b_pr_create`, `details: "Step 4c.1b: HEADLESS BLOCK — dirty worktree before gates: <status>"`).
+2. **Detect the gates.** Use the resolver fence and `detect-gates` from the shared quality-gate runner contract (Step 4c.5 item 5).
+   - Script absent or stale, or `detect-gates` fails: EXIT `blocked`, `agent_block`, `details: "Step 4c.1b: HEADLESS BLOCK — prep_pr_state.py <cause>"`.
+   - Zero gates: go to Step 4c.2.
+3. **Defer what CI carries.** Run `"$PREP_PR_STATE" ci-deferral --base <base>`. Skip the gates in `deferred`; `/prep-pr` Step 7 owns the CI-evidence hold, so set none here. Non-zero exit, non-JSON, or no `deferred` key: run every gate.
+4. **Run every other gate**, in `detect-gates` order, not only the slow ones. Two reasons: a short gate left to the child could autofix and commit, which voids every stamp; and an environment-mutating gate (`uv-sync`) is run but never stamped, so the child re-runs it, which is cheap. One foreground Bash call per gate. For each gate:
+   - `gate-pass check <name>`; `skip: true` means go to the next gate.
+   - `gate-timeout <name>`.
+   - Run `<command>` verbatim in one foreground Bash call with the tool `timeout` = `foreground_ceiling_s * 1000` and no shell `timeout` wrapper: a deliberate exception to Worker Execution Discipline rule 1 (`auto-dev.md`), because the wrapper bounds only the first command of a `&&` chain and its exit 124 cannot be told from the gate's own. A cut-off is the harness reporting that the call hit its timeout (Step 4c.6 "Timeout classification"). A command that completed with a non-zero exit, 124 included, is a failed gate (item 6). Never background.
+   - Note `git rev-parse HEAD` before the gate. After it, compare `HEAD` and the filtered status `git status --porcelain -- . ':(exclude).claude/prep-pr-state.json'` with their values before.
+   - On exit 0 with `HEAD` and the tree unchanged, `gate-pass record <name> --base <base>`. Proceed only if it exits 0 with JSON that has `recorded: true` and a `sha` equal to the noted `HEAD`, or `recorded: false` with `environment-mutating` (expected). Anything else is no valid stamp: a non-zero exit, output that is not JSON or lacks `recorded`, a different `sha`, a changed `HEAD`, or any other `recorded: false` reason (`dirty-worktree`, `head-unresolved`, `unknown-gate`). Do not spawn; take item 6's dirty-tree disposition with `details: "Step 4c.1b: HEADLESS BLOCK — gate <name> not recorded: <reason>"`, where `<reason>` is the JSON reason, or the output tail when there is no JSON.
+5. **Cut off at the ceiling.** The harness reported the call timed out. Classify per Step 4c.6 "Timeout classification" (dirty tree wins). Clean tree: stop, run no later gate, do not spawn, and emit the create-path `gate_timeout` sentinel (appendix, "Create path variant").
+6. **Failure.** Non-zero exit, and the `detect-gates` output prints an `autofix` for that gate: run it once and re-run the gate. Use only that field; do not fall back to `.claude/project-config.yaml` `quality_gates.autofix`, which is scoped to the codex fix loop. If the gate passes, commit, push and verify with the same push block as item 1, and restart at item 4. Item 1's BLOCK rules and the `Step 4c.1b push` label apply to this push too. If the gate has no `autofix`, if it still fails after the retry, or if a gate dirtied the tree:
+   - Do not spawn and do not fix.
+   - Run the Base-branch-state classifier first.
+   - Else EXIT `blocked`, `blocker.reason: "agent_block"`, `stage_reached` and `blocker.stage` `stage4b_pr_create`, `pr: null`, `details: "Step 4c.1b: HEADLESS BLOCK — gate <name> failed: <output tail>"`.
+   - No new `blocker.reason`.
+7. **All passed.** Add `pre_spawn_gates: passed at <HEAD sha>` to `friction_highlights`; go to Step 4c.2.
+
 #### Step 4c.2 — spawn the agent, `isolation` flag SET BY the gate
 
-Only now, with `IN_DISPATCH_WORKTREE` decided by Step 4c.1, spawn the agent.
+Only now, with `IN_DISPATCH_WORKTREE` decided by Step 4c.1, and, headless, Step 4c.1b done, spawn the agent.
 Spawn a **general-purpose** agent (`model: "sonnet"`) scoped to run `/prep-pr` — pass
 `subagent_type: "general-purpose"` (#2211) — and set its `isolation` flag from the gate
 result per the two cases below:
@@ -609,6 +640,7 @@ result per the two cases below:
 5. Before spawning, render the resulting `PR_TITLE` to its concrete, shell-quoted literal value. Put that literal in the child prompt and every `/prep-pr` invocation below; the child must not read `.cw/plan.md`/`.cw/context.json`, assign its own title, or receive an unresolved title-variable placeholder.
 
 **Agent prompt must include:**
+- **Subagent ceiling, only when Step 4c.1b ran (headless and `IN_DISPATCH_WORKTREE=true`):** tell the child that a foreground command is cut at 180s. Step 4c.1b recorded the gate passes for `HEAD`, and `/prep-pr` Step 7's `gate-pass check` skips them: run no detected quality gate outside Step 7, and do not run `prep_pr_state.py clean` before Step 10. Step 8's project ship-it gate still runs under Step 8's own rules. If `HEAD` moved and a gate re-runs, follow Step 7's headless timeout branch. A project ship-it gate cut that way cannot pass: return `HEADLESS BLOCK` with `gate: "Step 8 ship-it: <gate name>"`. Otherwise (interactive, or an isolated child) leave this bullet out: nothing was pre-run and the child's own `/prep-pr` Step 7 applies.
 - Branch name, fork point SHA (from Checkpoint 2), and ticket ID
 - Instruction to re-checkout the branch from origin AND merge `<base>` only if it conflicts:
   ```bash

@@ -890,6 +890,8 @@ def spawn_create_impl(
         workspace_path=client.workspace_path,
         worktree_path=worktree,
         lane=lane,
+        # Staged-pipeline spawns carry their stage; task-less ones stay None.
+        stage=task.stage if task is not None else None,
         is_orchestrator=orchestrator,
     )
     if session_id is not None:
