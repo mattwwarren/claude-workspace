@@ -4072,6 +4072,15 @@ the last bullets below.
   the stage result's `friction_highlights`. That token reflects only the turns
   before the completion door; a tracker-IO turn that runs after it reaches
   `Session.usage` and the warning only.
+- `cw session show <id>` (#4102) adds `start_context_tokens:`, one
+  `usage_model <name>:` and `usage_subagent <name>:` line per model and subagent,
+  and `usage_subagent_transcripts:` when non-zero. The `usage:` line is unchanged.
+- `cw doctor` (#4102) adds one advisory `start-context/<client>/<lane>/<stage>`
+  line per group: the median start-context tokens and the session count over the
+  last 7 days, read from the hot `sessions.json` only. Sessions with no
+  `start_context_tokens` do not count. `unknown` is the stage of sessions spawned
+  before the stage stamp (and of fix-agent sessions); no backfill. Informational
+  only: never WARN or FAIL.
 - opencode and local (aider) sessions record the `unavailable` state with reason
   `backend_output_unpinned` at harvest completion (`no pinned output shape for
   this backend; see #3552`); the friction token is added only to a result the
@@ -4508,7 +4517,14 @@ merges on its own cw releases the row. On the create path (#3380), finalize's Cr
 parks the same way when a `/prep-pr` Step 7 quality gate or a Step 8 ship-it
 pre-PR gate cut off at the ceiling is what stopped the run before a PR existed
 (#4049), however `/prep-pr` reported it, no gate ran to completion and failed,
-and the worktree is clean. That
+and the worktree is clean. Finalize
+Step 4c.1b (#4064) emits the create-path park when its pre-spawn run is cut off.
+A requeue re-runs from the main session the `detect-gates` gates that CI does
+not carry, so a stampable gate of that set that was cut only by the 180s
+subagent limit needs no hand run. That does not cover a cut project ship-it gate
+(Step 4c.1b does not run it), or a CI-deferred gate the child ran itself because
+`ci-hold set` failed there (Step 4c.1b skips deferred gates on every requeue).
+That
 sentinel carries `pr: null`, no `pr_info` and `blocker.stage:
 "stage4b_pr_create"`, so the row has no PR and no `pr_url`: no Variant A
 auto-release applies, and only the requeue below releases it. Release it (Who:
