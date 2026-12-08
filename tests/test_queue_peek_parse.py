@@ -998,6 +998,12 @@ class TestPrCreateEvidence:
             f"echo ${{NOTE:-'}}'; gh pr create {_PR_URL}}}",
             f'echo ${{NOTE:-"}}"; gh pr create {_PR_URL}}}',
             f'echo "${{NOTE:-"; gh pr create {_PR_URL}; "}}"',
+            # A keyword-form function definition runs nothing.
+            f"function ship {{\ngh pr create\n}}\necho {_PR_URL}",
+            f"function ship\n{{\ngh pr create\n}}\necho {_PR_URL}",
+            f"cd x && function ship {{\ngh pr create\n}}\necho {_PR_URL}",
+            f"if true; then function ship {{\ngh pr create\n}}\nfi; echo {_PR_URL}",
+            f"{{ function ship {{\ngh pr create\n}}\n}}; echo {_PR_URL}",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1053,6 +1059,8 @@ class TestPrCreateEvidence:
             'echo "${X:-a; b}" && gh pr create',
             "echo '${' && gh pr create",
             "echo \\${ x; gh pr create",
+            # ``function`` as an argument is not the keyword.
+            "echo function; gh pr create",
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:

@@ -112,6 +112,11 @@ _MASK: Final = str.maketrans(
 _UNMASK: Final = str.maketrans(
     {chr(_FIRST_STAND_IN + i): char for i, char in enumerate(_PUNCTUATION)}
 )
+_FUNCTION_KEYWORD: Final = "function"
+# Words after which the next word is still in command position.
+_OPENING_KEYWORDS: Final = frozenset(
+    {"!", "{", "if", "then", "elif", "else", "while", "until", "do"}
+)
 _BLANKS: Final = frozenset(" \t")
 _QUOTES: Final = frozenset("'\"")
 # Inside double quotes a backslash escapes only these (and a newline).
@@ -465,11 +470,16 @@ class _CommandScanner:
 
 def _refuse_non_commands(tokens: list[str]) -> None:
     """Raise ``ValueError`` on an array assignment (``x=(...)``) or a function
-    definition (``f() ...``): their words read as a command but do not run."""
+    definition (``f() ...`` or ``function f ...``): their words read as a command
+    but do not run."""
     for previous, token in pairwise(["", *tokens]):
         array = previous.endswith("=") and token.startswith("(")
         definition = "()" in token or (previous.endswith("(") and token.startswith(")"))
-        if array or definition:
+        # ``function`` is a keyword only in command position.
+        keyword = token == _FUNCTION_KEYWORD and (
+            previous in _OPENING_KEYWORDS or set(previous) <= _SEPARATOR_CHARS
+        )
+        if array or definition or keyword:
             msg = "array assignment or function definition, not a command"
             raise ValueError(msg)
 
@@ -596,8 +606,8 @@ def line_segments(
 
     With *operators_only* True (#4151) only unquoted, unescaped punctuation is an
     operator, so ``echo ';' x`` is one segment, and an array assignment or a
-    function definition raises ``ValueError``. So does a ``${...}`` that holds a
-    quote, or an unquoted blank or operator.
+    function definition (either form) raises ``ValueError``. So does a ``${...}``
+    that holds a quote, or an unquoted blank or operator.
     """
     try:
         return _segments(

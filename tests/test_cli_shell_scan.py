@@ -658,6 +658,8 @@ class TestOperatorsOnly:
             "x+=(\nneedle\n)",
             "f() { needle; }",
             "f ( )\n{\nneedle\n}",
+            "function f {\nneedle\n}",
+            "a; then function f {\nneedle\n}",
         ],
     )
     def test_array_and_function_syntax_is_refused(self, command: str) -> None:
@@ -666,7 +668,14 @@ class TestOperatorsOnly:
         assert line_segments(command)
 
     @pytest.mark.parametrize(
-        "command", ["x=$(needle)", "x=1\n(needle)", "(needle)", "a && (needle)"]
+        "command",
+        [
+            "x=$(needle)",
+            "x=1\n(needle)",
+            "(needle)",
+            "a && (needle)",
+            "a function; needle",
+        ],
     )
     def test_substitutions_and_subshells_are_not_refused(self, command: str) -> None:
         assert command_matches(command, _starts_with("needle"), operators_only=True)
