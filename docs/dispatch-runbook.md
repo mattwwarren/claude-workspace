@@ -2574,6 +2574,9 @@ agent's own loop round.
   reviewer has no deadline. The job ID, logs and terminal result live
   under `.cw/review-confirm-job/` and survive a polling interruption or
   worker resume. An interrupted or stale job cannot be used as a verdict.
+  A new session's start re-reviews instead of collecting a finished full job
+  whose round lost reviewer output (a failed role, or an unread or unreviewed
+  finding); `--job-id` still collects it, and a recorded delta job replays.
   For manual synchronous `cw review confirm` or `delta-confirm` calls, wait
   until the managed job for that worktree has finished.
 - **Requeue and resume.** A requeued session re-runs `converge init` and obeys
