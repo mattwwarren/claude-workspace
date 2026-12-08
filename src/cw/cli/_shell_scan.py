@@ -19,7 +19,9 @@ the newline that ends a trailing comment, which would merge the next line into
 the current simple command (#3029, #4050). It splits heredoc bodies out of the
 text, so each body is tokenised on its own and in place (#4149): a stray quote
 in a body (``don't``) never pairs with a quote outside it, and the commands
-after the body are still seen. It blanks an fd number that touches a
+after the body are still seen. Line continuations are joined, as bash joins
+them, in the ``<<`` operator, the delimiter word and the terminator of a body
+with an unquoted delimiter. It blanks an fd number that touches a
 redirection operator (``2>f``), so the number is not an argument. Every
 consumer therefore gets :func:`line_segments`.
 
@@ -36,6 +38,8 @@ Known heredoc gaps, each of which can leave a command unseen (see
   a heredoc inside it is not recognised.
 - An unbalanced ``((`` inside a parameter expansion (``${x#((}``) is counted as
   arithmetic and never closes, so no later heredoc is recognised.
+- Backslash escapes in a ``$'...'`` delimiter are not decoded, so its
+  terminator is not seen.
 
 This scanner is not a shell parser, so the list of known gaps is not
 exhaustive: another form that misleads heredoc detection can leave the commands
@@ -392,7 +396,8 @@ def line_segments(command: str) -> list[list[str]]:
     body is tokenised on its own and its segments follow the line that opened
     it, so a stray quote in a body never raises and the commands after it are
     still seen. A digit word touching a redirection operator (``2>f``) is that
-    redirection's fd and is not a token. Raises ``ValueError`` on an
+    redirection's fd and is not a token, unless it is itself the operand of the
+    operator before it (``>&1>f``). Raises ``ValueError`` on an
     unterminated quote or escape outside the heredoc bodies, after reading the
     command again without heredoc detection.
     """
