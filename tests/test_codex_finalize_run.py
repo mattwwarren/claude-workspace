@@ -553,9 +553,12 @@ def _bindings_block_of(stdin: str) -> str:
 
 
 def test_the_prompt_carries_the_addendum_and_never_the_appendix_or_auto_dev(
-    harness: Callable[..., Harness],
+    harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
     h = harness()
+    client = codex_tracker_client(tmp_path, None)
+    _write_tracker_config(client.workspace_path, "github-issues")
+    h.client = client.model_copy(update={"name": "test"})
     h.turn()
     h.run()
     (call,) = h.turns
@@ -1909,9 +1912,12 @@ def _ticket_kwarg(spy: Mock) -> object:
 
 @pytest.mark.parametrize("digest", [None, "0" * 64], ids=["no-digest", "untrusted"])
 def test_no_usable_snapshot_continues_with_no_ticket_text_and_never_blocks(
-    harness: Callable[..., Harness], digest: str | None
+    harness: Callable[..., Harness], digest: str | None, tmp_path: Path
 ) -> None:
     h = harness(seed_snapshot=False, task_updates={"snapshot_digest": digest})
+    client = codex_tracker_client(tmp_path, None)
+    _write_tracker_config(client.workspace_path, "github-issues")
+    h.client = client.model_copy(update={"name": "test"})
     h.turn()
     with patch(
         "cw.codex_finalize._run.render_finalize_prompt",
@@ -1922,6 +1928,7 @@ def test_no_usable_snapshot_continues_with_no_ticket_text_and_never_blocks(
     assert _ticket_kwarg(spy) is None
     assert _SNAPSHOT_BODY not in str(h.turns[0]["stdin"])
     assert "This sandbox has no network" not in str(h.turns[0]["stdin"])
+    assert "gh issue view" in _bindings_block_of(str(h.turns[0]["stdin"]))
     degraded = _events([OrchestratorEventType.TICKET_SNAPSHOT_DEGRADED])
     assert [e[1]["kind"] for e in degraded] == ["read_untrusted"]
     assert degraded[0][1]["stage"] == "finalize"
