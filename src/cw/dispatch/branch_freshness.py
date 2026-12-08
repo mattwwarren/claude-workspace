@@ -1,4 +1,4 @@
-"""Would a REVIEW branch conflict with ``origin/<default>``? (#1823, #2979)
+"""Would an IMPL or REVIEW branch conflict with ``origin/<default>``? (#1823, #4145)
 
 The pre-existing freshness gate (``dispatch/gating/freshness.py``) checks only
 the shared *client checkout* at dispatch-tick preflight time -- never the
@@ -13,6 +13,13 @@ merge once and resolve, so only that parks the ticket (``branch_behind_main``,
 whose name is kept for the persisted rows and events). #1823's original
 predicate parked on "behind with overlapping files", which on a fast-moving
 default branch fired constantly for textually clean merges.
+
+#4145 widens the gate to IMPL (:data:`BRANCH_CONFLICT_GATED_STAGES`): an IMPL
+completion over a conflicting branch would otherwise advance to REVIEW, which
+is how a FINALIZE merge-conflict regress came back unresolved. IMPL is gated
+on the consume path through :func:`resolve_conflicting_branches` and, for
+claude-native rows whose completion the Stop hook routes, through
+:func:`row_branch_conflicts` computed before the Stop hook's locks.
 
 Three hard contracts:
 
@@ -30,8 +37,9 @@ Three hard contracts:
   bounded by :data:`cw.merge_probe.PROBE_TIMEOUT_SECONDS`), not the budget
   alone. Resolving a dispatch-driven row's worktree costs one local
   ``git branch --show-current`` per candidate, before the cap: bounded by the
-  RUNNING REVIEW rows a pending event names, not by the cap. A worktree that
-  does not resolve or does not verify is a no-probe (fail open).
+  RUNNING IMPL and REVIEW rows a pending event names, not by the cap. A worktree that
+  does not resolve or does not verify is a no-probe (fail open). IMPL and
+  REVIEW rows share the one cap and budget.
 * **Fail open, never raise.** Anything but a probe-reported ``conflict``
   (``up_to_date``, ``clean``, ``unavailable``, not probed, the cap reached, no
   verdict installed) does not park. A false positive parks a healthy ticket and
@@ -65,6 +73,9 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger("cw.dispatch")
 
+#: The stages whose completion the ``branch_behind_main`` gate checks (#4145).
+BRANCH_CONFLICT_GATED_STAGES: Final = frozenset({Stage.IMPL, Stage.REVIEW})
+
 #: Cap on probes per sweep, the figure ``dispatch/pr_gate`` uses for ``gh``.
 _MAX_PROBES_PER_TICK: Final = 20
 #: Wall-clock budget, in seconds, checked only before each probe: a probe that
@@ -87,7 +98,7 @@ def _gate_worktree(task: TicketTask, client: ClientConfig | None) -> Path | None
     dispatch-driven row, which carries no stamped path, the branch-derived
     worktree is used only once ``git branch --show-current`` there names the
     row's branch; a stale or foreign checkout is skipped (fail open). The gate
-    probes every REVIEW row whose worktree resolves, not only stamped ones: RFC
+    probes every IMPL and REVIEW row whose worktree resolves, not only stamped ones: RFC
     0020 runs every epic child as a dispatch row, and D-8 relies on ADR-0022
     applying to each ticket against its own base, so an inert gate for dispatch
     rows would leave that unenforced. The ``.exists()`` check stays because the
@@ -109,31 +120,43 @@ def _completed_ticket_ids(events: Sequence[OrchestratorEvent]) -> set[str]:
     return ids
 
 
+def _candidate(
+    task: TicketTask, clients: Mapping[str, ClientConfig]
+) -> tuple[BranchKey, Path, str] | None:
+    """``(key, worktree, base)`` when *task* is a RUNNING gated-stage row, else None.
+
+    ``base`` is the row's merge target (``resolve_base_branch``, #3780),
+    resolved only after the client guard. ``None`` too for an unknown client or
+    a worktree that does not resolve.
+    """
+    if (
+        task.status != QueueItemStatus.RUNNING
+        or task.stage not in BRANCH_CONFLICT_GATED_STAGES
+    ):
+        return None
+    client = clients.get(task.client)
+    worktree = _gate_worktree(task, client)
+    if client is None or worktree is None:
+        return None
+    return (task.client, task.ticket_id), worktree, resolve_base_branch(client, task)
+
+
 def _candidates(
     events: Sequence[OrchestratorEvent],
     store: DevQueueStore,
     clients: Mapping[str, ClientConfig],
 ) -> list[tuple[BranchKey, Path, str]]:
-    """``(key, worktree, base)`` per RUNNING REVIEW row an event names.
-
-    ``base`` is the row's merge target (``resolve_base_branch``, #3780),
-    resolved only after the client guard.
-    """
+    """``(key, worktree, base)`` per RUNNING IMPL or REVIEW row an event names."""
     pending = _completed_ticket_ids(events)
     found: dict[BranchKey, tuple[Path, str]] = {}
     for task in store.tasks:
         if task.ticket_id not in pending:
             continue
-        if task.status != QueueItemStatus.RUNNING or task.stage != Stage.REVIEW:
+        candidate = _candidate(task, clients)
+        if candidate is None:
             continue
-        client = clients.get(task.client)
-        worktree = _gate_worktree(task, client)
-        if client is None or worktree is None:
-            continue
-        found.setdefault(
-            (task.client, task.ticket_id),
-            (worktree, resolve_base_branch(client, task)),
-        )
+        key, worktree, base = candidate
+        found.setdefault(key, (worktree, base))
     return [(key, path, base) for key, (path, base) in found.items()]
 
 
@@ -148,7 +171,7 @@ def resolve_conflicting_branches(
 
     Runs OUTSIDE ``dev_queue_lock``: *store* is a lock-free snapshot (a stale
     read is acceptable for this read-only caller, ADR-0005). Candidates are the
-    RUNNING, REVIEW-stage rows whose ticket id a pending SESSION_COMPLETED
+    RUNNING, IMPL- or REVIEW-stage rows whose ticket id a pending SESSION_COMPLETED
     event names, whose client resolves and whose worktree resolves (stamped, or
     derived and verified, ``resolve_task_worktree``) and exists.
     Probes past :data:`_MAX_PROBES_PER_TICK` or :data:`_SWEEP_BUDGET_SECONDS`
@@ -179,13 +202,47 @@ def resolve_conflicting_branches(
     skipped = len(candidates) - probed
     if skipped:
         _log.info(
-            "branch_freshness: %d REVIEW branch probe(s) skipped this tick "
+            "branch_freshness: %d IMPL/REVIEW branch probe(s) skipped this tick "
             "(cap %d, budget %.0fs); they do not park",
             skipped,
             _MAX_PROBES_PER_TICK,
             _SWEEP_BUDGET_SECONDS,
         )
     return frozenset(conflicts)
+
+
+def row_branch_conflicts(
+    task: TicketTask, clients: Mapping[str, ClientConfig]
+) -> frozenset[BranchKey]:
+    """The one-row form of :func:`resolve_conflicting_branches` (#4145).
+
+    For a caller that routes one known row, the Stop hook: ``{(client,
+    ticket)}`` when *task* is a RUNNING IMPL or REVIEW row whose branch would
+    conflict, else empty. Runs git, so call it with no lock held. A row with no
+    worktree to probe, and an ``unavailable`` probe, each log one WARNING (the
+    CLI's default level) and do not park. Never raises.
+    """
+    candidate = _candidate(task, clients)
+    if candidate is None:
+        if task.stage in BRANCH_CONFLICT_GATED_STAGES:
+            _log.warning(
+                "branch_freshness: no worktree to probe for %s/%s; it does not park",
+                task.client,
+                task.ticket_id,
+            )
+        return frozenset()
+    key, worktree, base = candidate
+    probe = probe_default_merge(worktree, base)
+    if probe.state == "unavailable":
+        _log.warning(
+            "branch_freshness: probe unavailable for %s/%s (%s); it does not park",
+            key[0],
+            key[1],
+            probe.detail,
+        )
+    if probe.state != "conflict":
+        return frozenset()
+    return frozenset({key})
 
 
 @contextmanager

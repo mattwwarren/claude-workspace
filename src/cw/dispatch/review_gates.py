@@ -589,10 +589,12 @@ def _should_gate_for_branch_staleness(
     reads its verdict through ``branch_freshness.has_conflicting_branch``, so it
     does no I/O and fails open wherever no verdict was installed.
 
-    Callers MUST scope this to ``task.stage == Stage.REVIEW``, mirroring all
-    four sibling gates: staleness only invalidates a *review* verdict, and
-    gating earlier stages would park every ticket whose branch drifted mid-IMPL
-    rather than letting it finish and be re-reviewed.
+    Callers MUST scope this to ``task.stage in BRANCH_CONFLICT_GATED_STAGES``
+    (IMPL and REVIEW). #1823 scoped it to REVIEW so a branch that merely
+    drifted mid-IMPL could finish and be re-reviewed; since #2979 the predicate
+    fires only on a conflict, which IMPL must resolve before it reports
+    complete, so #4145 gates the IMPL completion too (ADR-0022 amendment). The
+    other REVIEW gates stay REVIEW-scoped.
 
     Fails open on an unresolvable client -- without a ``ClientConfig`` there is
     no authoritative ``default_branch``, and guessing ``"main"`` would park
@@ -818,9 +820,11 @@ def _park_review_health_gate(task: TicketTask) -> None:
 
 
 def _park_branch_staleness_gate(task: TicketTask) -> None:
-    """Park *task* BLOCKED_ON_USER for a stale ticket branch (#1823).
+    """Park *task* BLOCKED_ON_USER for a conflicting ticket branch (#1823).
 
-    Shared by all three REVIEW-scoped park-decision sites in ``routing.py``.
+    Shared by the three park-decision sites in ``routing.py``; two of them
+    (the staged advance and the stage walk) also park an IMPL row (#4145), at
+    stage IMPL, whose release is IMPL-specific (``park_guidance``).
     Field-for-field mirror of ``_park_review_health_gate`` above, including its
     emit-before-transition ordering.
 

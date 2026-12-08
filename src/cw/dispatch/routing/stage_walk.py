@@ -32,6 +32,7 @@ from cw.auto_dev_result import (
     STAGE_SUCCESS_STATUSES,
 )
 from cw.dev_queue import _advance_task_pointer
+from cw.dispatch.branch_freshness import BRANCH_CONFLICT_GATED_STAGES
 from cw.dispatch.regress_repeat import (
     _consume_finalize_regress_repeat,
     _maybe_emit_finalize_regress_repeat_signal,
@@ -294,14 +295,16 @@ def _walk_stage_pointer_forward(
             _record_scope_routing_decision(task, last_result, _RULE_STAGE_WALK)
             _maybe_emit_finalize_regress_repeat_signal(task, is_repeat)
             return "parked"
-        if task.stage == Stage.REVIEW and _should_gate_for_branch_staleness(
-            task, clients
+        if task.stage in BRANCH_CONFLICT_GATED_STAGES and (
+            _should_gate_for_branch_staleness(task, clients)
         ):
             # Why first: every gate below reasons about a sentinel produced
             # against this branch's tree. If the tree conflicts with
             # origin/<default>, that sentinel's verdict -- scope, health,
             # everything -- describes a tree that is not what would ship
-            # (#1823; a conflict, not mere lag, since #2979).
+            # (#1823; a conflict, not mere lag, since #2979). The IMPL rung
+            # parks too (#4145): a walk must not carry a conflicting IMPL
+            # branch past REVIEW.
             _park_branch_staleness_gate(task)
             _record_scope_routing_decision(task, last_result, _RULE_STAGE_WALK)
             _maybe_emit_finalize_regress_repeat_signal(task, is_repeat)

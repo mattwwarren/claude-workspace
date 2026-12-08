@@ -22,6 +22,7 @@ from cw.dispatch.branch_freshness import (
     has_conflicting_branch,
     precomputed_branch_conflicts,
     resolve_conflicting_branches,
+    row_branch_conflicts,
 )
 from cw.merge_probe import MergeProbe
 from cw.models import (
@@ -196,7 +197,7 @@ class TestDispatchDrivenRows:
         ("status", "stage", "ticket_id"),
         [
             pytest.param(QueueItemStatus.PENDING, Stage.REVIEW, _TICKET, id="pending"),
-            pytest.param(QueueItemStatus.RUNNING, Stage.IMPL, _TICKET, id="impl-stage"),
+            pytest.param(QueueItemStatus.RUNNING, Stage.PLAN, _TICKET, id="plan-stage"),
             pytest.param(QueueItemStatus.RUNNING, Stage.REVIEW, "999", id="no-event"),
         ],
     )
@@ -342,11 +343,11 @@ class TestCandidates:
         ("status", "stage", "ticket_id"),
         [
             pytest.param(QueueItemStatus.PENDING, Stage.REVIEW, _TICKET, id="pending"),
-            pytest.param(QueueItemStatus.RUNNING, Stage.IMPL, _TICKET, id="impl-stage"),
+            pytest.param(QueueItemStatus.RUNNING, Stage.PLAN, _TICKET, id="plan-stage"),
             pytest.param(QueueItemStatus.RUNNING, Stage.REVIEW, "999", id="no-event"),
         ],
     )
-    def test_only_running_review_rows_named_by_an_event_are_probed(
+    def test_only_running_impl_and_review_rows_named_by_an_event_are_probed(
         self,
         make_git_repo: Callable[..., Path],
         tmp_path: Path,
@@ -361,6 +362,15 @@ class TestCandidates:
         )
 
         assert found == frozenset()
+
+    def test_a_running_impl_row_is_probed(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        repo = conflicting_default_repo(make_git_repo)
+
+        found = _sweep(tmp_path, _row(repo, stage=Stage.IMPL))
+
+        assert found == {(_CLIENT, _TICKET)}
 
     def test_an_event_without_a_ticket_id_names_nothing(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
@@ -405,7 +415,7 @@ class TestBounds:
         assert len(probed) == _MAX_PROBES_PER_TICK
         assert len(found) == _MAX_PROBES_PER_TICK
         assert any(
-            "5 REVIEW branch probe(s) skipped" in r.message for r in caplog.records
+            "5 IMPL/REVIEW branch probe(s) skipped" in r.message for r in caplog.records
         )
 
     def test_the_wall_clock_budget_skips_the_rest(
@@ -461,3 +471,92 @@ class TestPrecomputedVerdicts:
                 assert has_conflicting_branch(_CLIENT, "inner") is True
                 assert has_conflicting_branch(_CLIENT, "outer") is False
             assert has_conflicting_branch(_CLIENT, "outer") is True
+
+
+class TestRowBranchConflicts:
+    """The single-row probe the Stop hook installs for an IMPL row (#4145)."""
+
+    @pytest.mark.parametrize("stage", [Stage.IMPL, Stage.REVIEW])
+    def test_a_conflicting_row_is_reported(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path, stage: Stage
+    ) -> None:
+        repo = conflicting_default_repo(make_git_repo)
+
+        found = row_branch_conflicts(_row(repo, stage=stage), _clients(tmp_path))
+
+        assert found == {(_CLIENT, _TICKET)}
+
+    def test_a_clean_row_is_not(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        repo = seed_default_repo(make_git_repo, "rbc-clean")
+
+        found = row_branch_conflicts(_row(repo, stage=Stage.IMPL), _clients(tmp_path))
+
+        assert found == frozenset()
+
+    @pytest.mark.parametrize(
+        ("stage", "status"),
+        [
+            pytest.param(Stage.PLAN, QueueItemStatus.RUNNING, id="plan"),
+            pytest.param(Stage.IMPL, QueueItemStatus.PENDING, id="pending"),
+        ],
+    )
+    def test_an_ungated_row_is_not_probed(
+        self,
+        make_git_repo: Callable[..., Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        stage: Stage,
+        status: QueueItemStatus,
+    ) -> None:
+        repo = conflicting_default_repo(make_git_repo)
+        calls: list[object] = []
+        monkeypatch.setattr(
+            branch_freshness, "probe_default_merge", lambda *a: calls.append(a)
+        )
+
+        found = row_branch_conflicts(
+            _row(repo, stage=stage, status=status), _clients(tmp_path)
+        )
+
+        assert found == frozenset()
+        assert calls == []
+
+    def test_no_worktree_is_logged_and_does_not_park(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("WARNING", logger="cw.dispatch"):
+            found = row_branch_conflicts(
+                _row(tmp_path / "absent", stage=Stage.IMPL), _clients(tmp_path)
+            )
+
+        assert found == frozenset()
+        assert [r.getMessage() for r in caplog.records] == [
+            f"branch_freshness: no worktree to probe for {_CLIENT}/{_TICKET}; "
+            "it does not park"
+        ]
+
+    def test_an_unavailable_probe_is_logged_and_does_not_park(
+        self,
+        make_git_repo: Callable[..., Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        repo = conflicting_default_repo(make_git_repo)
+        unavailable = MergeProbe("unavailable", None, (), "git is too old")
+        monkeypatch.setattr(
+            branch_freshness, "probe_default_merge", lambda *_a: unavailable
+        )
+
+        with caplog.at_level("WARNING", logger="cw.dispatch"):
+            found = row_branch_conflicts(
+                _row(repo, stage=Stage.IMPL), _clients(tmp_path)
+            )
+
+        assert found == frozenset()
+        assert [r.getMessage() for r in caplog.records] == [
+            f"branch_freshness: probe unavailable for {_CLIENT}/{_TICKET} "
+            "(git is too old); it does not park"
+        ]

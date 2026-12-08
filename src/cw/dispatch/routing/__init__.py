@@ -73,6 +73,7 @@ from cw.dev_queue.gate_backoff import (
 )
 from cw.dev_queue.gates import is_finalize_park
 from cw.dev_queue.review_attestation import attest_review_exit
+from cw.dispatch.branch_freshness import BRANCH_CONFLICT_GATED_STAGES
 from cw.dispatch.impl_gates import (
     _park_unconcluded_finalize_regress_merge_gate,
     _should_gate_for_unconcluded_finalize_regress_merge,
@@ -637,14 +638,17 @@ def _route_stage_success(
         # enough to need approval. A branch with zero commits ahead of
         # origin/<default> answers all three vacuously (#1870).
         _park_empty_diff_gate(task)
-    elif task.stage == Stage.REVIEW and _should_gate_for_branch_staleness(
-        task, clients
+    elif task.stage in BRANCH_CONFLICT_GATED_STAGES and (
+        _should_gate_for_branch_staleness(task, clients)
     ):
         # Why here: the gates below ask "may this ship?" and "is there
         # anything shippable here?" -- both about a sentinel produced against
         # this branch's tree. A tree that conflicts with origin/<default> makes
         # those answers describe something other than what would actually ship,
         # so it is answered first (#1823; a conflict, not mere lag, #2979).
+        # IMPL is gated too (#4145): an IMPL completion over a conflicting
+        # branch must not advance to REVIEW. It reaches this rung only after
+        # the #2421 rung above, which keeps precedence.
         _park_branch_staleness_gate(task)
     elif task.stage == Stage.REVIEW and _should_gate_for_review_staleness(
         task, last_result, clients
