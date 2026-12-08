@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw.exceptions import CwError
-from cw.models import Session, SessionStatus
+from cw.models import Session, SessionStatus, Stage
 from cw.models.usage import (
     USAGE_UNKNOWN_MODEL,
     SessionUsage,
@@ -34,7 +34,12 @@ from cw.usage_report import (
     sum_token_totals,
     window_anchor,
 )
-from tests._shared.session_seeding import _make_usage, _sess, _tot
+from tests._shared.session_seeding import (
+    _make_claude_usage,
+    _make_usage,
+    _sess,
+    _tot,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -53,6 +58,73 @@ _TOKEN_KEYS = {
     "total_tokens",
     "turns",
 }
+
+_COST_UNIT_KEYS = {
+    "name",
+    "uncached_input",
+    "cache_write",
+    "cache_read",
+    "output",
+    "applies_to",
+}
+
+_ATTRIBUTION_ROW_KEYS = {
+    "stage",
+    "sessions",
+    "costed_sessions",
+    "unweighted_sessions",
+    "no_usage_sessions",
+    "cost_units",
+    "main_cost_units",
+    "subagent_cost_units",
+    "cost_share",
+    "carry_cost_units",
+    "carry_sessions",
+    "carry_share",
+    "subagent_share",
+    "subagent_transcripts",
+    "subagents_per_session",
+    "tickets",
+    "ticket_sessions",
+    "sessions_per_ticket",
+}
+
+_UNIT_SUM_KEYS = (
+    "cost_units",
+    "main_cost_units",
+    "subagent_cost_units",
+    "carry_cost_units",
+)
+
+_ATTRIBUTION_TITLE = "Pipeline stage cost (input-token equivalents, not dollars):"
+
+
+def _attribution_notes(carry: int, costed: int) -> list[str]:
+    return [
+        "  Weights: uncached input 1x, cache write 2x, cache read 0.1x, output 5x."
+        " Every cache write is weighted at the one-hour 2x because the record"
+        " does not split tiers.",
+        '  Only Claude transcript records are weighted. "no ratios" and'
+        ' "no usage" sessions are left out of cost and share figures, never'
+        " counted as zero; n/a means nothing to compute from.",
+        "  Cost includes subagent spend. Carry = start context x (2 + 0.1 x"
+        f" (turns - 1)), estimated for {carry} of {costed} costed sessions;"
+        " carry share is carry over their main-session cost.",
+        "  Carry share is an upper-leaning estimate that can exceed 100% for a"
+        " short session that starts on a warm cache. It is not clamped.",
+        "  sessions/ticket counts every session with a ticket id, whatever its"
+        " usage state; fix-agent and other unticketed sessions are left out.",
+    ]
+
+
+def _attribution_section(text: str) -> list[str]:
+    """Lines from the attribution title up to the next blank line."""
+    lines = text.splitlines()
+    start = lines.index(_ATTRIBUTION_TITLE)
+    end = next(
+        (i for i in range(start, len(lines)) if not lines[i].strip()), len(lines)
+    )
+    return lines[start:end]
 
 
 def _one(model: str = "m", inp: int = 100, out: int = 50) -> SessionUsage:
@@ -700,8 +772,15 @@ class TestReportToJson:
             "by_model",
             "by_stage",
             "archived_files_not_shown",
+            "attribution",
         }
         assert payload["schema_version"] == 1
+        attribution = _obj(payload["attribution"])
+        assert set(attribution) == {"cost_unit", "by_pipeline_stage", "total"}
+        assert set(_obj(attribution["cost_unit"])) == _COST_UNIT_KEYS
+        (stage_cost_row,) = _rows(attribution, "by_pipeline_stage")
+        assert set(stage_cost_row) == _ATTRIBUTION_ROW_KEYS
+        assert set(_obj(attribution["total"])) == _ATTRIBUTION_ROW_KEYS
         assert set(_obj(payload["sessions"])) == {
             "in_window",
             "recorded",
@@ -774,6 +853,109 @@ class TestReportToJson:
         assert report_to_json(report)["archived_files_not_shown"] == 3
 
 
+def _review_mix() -> list[Session]:
+    """A costed review session and an unavailable-only plan stage."""
+    return [
+        _sess(
+            "c",
+            _make_claude_usage(
+                _tot(1000, 10, turns=2),
+                start_context_tokens=100,
+                subagents={"m": _tot(500, 0)},
+                subagent_transcripts=2,
+            ),
+            stage=Stage.REVIEW,
+        ),
+        _sess(
+            "u",
+            _make_usage(state=UsageState.UNAVAILABLE, subagents={"m": _tot(9, 9)}),
+            stage=Stage.PLAN,
+        ),
+    ]
+
+
+class TestAttribution:
+    def test_attribution_cost_unit_values(self) -> None:
+        payload = report_to_json(_build([_sess("a", _one())]))
+        cost_unit = _obj(_obj(payload["attribution"])["cost_unit"])
+        assert cost_unit == {
+            "name": "input_token_equivalent",
+            "uncached_input": 1.0,
+            "cache_write": 2.0,
+            "cache_read": 0.1,
+            "output": 5.0,
+            "applies_to": "claude_transcript_records",
+        }
+
+    def test_attribution_title_and_notes_verbatim(self) -> None:
+        text = format_report(_build(_review_mix()))
+        section = _attribution_section(text)
+        assert section[:6] == [_ATTRIBUTION_TITLE, *_attribution_notes(1, 1)]
+        assert "By stage" not in "\n".join(section)
+        header = section[6].split()
+        assert header[:2] == ["stage", "sessions"]
+        assert header[-1] == "sessions/ticket"
+        assert [line.split()[0] for line in section[7:]] == ["plan", "review", "all"]
+
+    def test_attribution_json_values(self) -> None:
+        attribution = _obj(report_to_json(_build(_review_mix()))["attribution"])
+        review = _rows(attribution, "by_pipeline_stage")[1]
+        # main 1000 + 50, subagent 500; carry 100 * (2 + 0.1 * 1) = 210.
+        assert review["stage"] == "review"
+        assert review["main_cost_units"] == pytest.approx(1050)
+        assert review["subagent_cost_units"] == pytest.approx(500)
+        assert review["cost_units"] == pytest.approx(1550)
+        assert review["carry_cost_units"] == pytest.approx(210)
+        assert review["carry_share"] == pytest.approx(0.2)
+        assert review["cost_share"] == pytest.approx(1.0)
+        assert review["subagents_per_session"] == pytest.approx(2.0)
+        total = _obj(attribution["total"])
+        assert total["stage"] == "all"
+        assert total["sessions"] == 2
+        assert total["tickets"] == 2
+        assert total["sessions_per_ticket"] == pytest.approx(1.0)
+
+    def test_unavailable_only_stage_emits_json_null_unit_sums(self) -> None:
+        payload = json.loads(json.dumps(report_to_json(_build(_review_mix()))))
+        plan = payload["attribution"]["by_pipeline_stage"][0]
+        assert plan["stage"] == "plan"
+        for key in _UNIT_SUM_KEYS:
+            assert plan[key] is None
+        assert plan["cost_share"] is None
+        assert plan["no_usage_sessions"] == 1
+        assert plan["costed_sessions"] == 0
+
+    def test_unavailable_only_stage_renders_na(self) -> None:
+        section = _attribution_section(format_report(_build(_review_mix())))
+        plan = section[7].split()
+        assert plan[0] == "plan"
+        # stage, sessions, costed, no ratios, no usage, then cost and the shares.
+        assert plan[1:5] == ["1", "0", "0", "1"]
+        assert plan[5:10] == ["n/a"] * 5
+        for cell in plan[5:10]:
+            assert cell not in {"0", "0.0%", "0.0"}
+
+    def test_attribution_prints_without_recorded_usage(self) -> None:
+        report = _build([_sess("n", None, stage=Stage.REVIEW)])
+        assert report.grand is None
+        text = format_report(report)
+        assert "no recorded usage in window" in text
+        section = _attribution_section(text)
+        assert section[1:6] == _attribution_notes(0, 0)
+        assert [line.split()[0] for line in section[7:]] == ["review", "all"]
+
+    def test_empty_window_has_no_attribution_section(self) -> None:
+        text = format_report(_build([]))
+        assert _ATTRIBUTION_TITLE not in text
+
+    def test_footer_names_the_token_tables(self) -> None:
+        text = format_report(_build([_sess("a", _one())]))
+        assert text.endswith(
+            "note: dollars are per model only; subagent spend is not included"
+            " in the token tables"
+        )
+
+
 class TestPrivacy:
     def test_default_text_and_json_contain_no_seeded_identifier_strings(self) -> None:
         session = _sess(
@@ -788,6 +970,7 @@ class TestPrivacy:
             workspace_path=Path("/home/secret/workspace"),
             worktree_path=Path("/home/secret/worktree"),
             lane="secret-lane",
+            stage=Stage.REVIEW,
         )
         report = _build([session])
         blob = format_report(report) + json.dumps(report_to_json(report))
@@ -812,8 +995,12 @@ class TestPrivacy:
             branch="feature/secret-branch",
             workspace_path=Path("/home/secret/workspace"),
             worktree_path=Path("/home/secret/worktree"),
+            stage=Stage.REVIEW,
         )
         report = _build([session], identifiers=True)
+        section = "\n".join(_attribution_section(format_report(report)))
+        assert "secretclient" not in section
+        assert "SECRET-77" not in section
         blob = format_report(report) + json.dumps(report_to_json(report))
         assert "secretclient" in blob
         assert "SECRET-77" in blob
