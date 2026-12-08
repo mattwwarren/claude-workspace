@@ -77,23 +77,30 @@ _read_exclusions() {
     done < "$1"
 }
 
-# Project-scoped commands that must NEVER be installed into ~/.claude/commands.
+# Project-scoped commands and agents that must NEVER be installed globally are
+# marked in their own frontmatter with `project-scope: true`.
 #
 # Why: /prep-pr resolves /ship-it against the *current project's*
 # .claude/commands/ship-it.md and treats its absence as a BLOCK (see
 # .claude/commands/auto-dev-finalize.md).  A global copy would make every other
 # repo look like it has one, then ship it with claude-workspace's conventions —
-# origin/main base, this repo's test plan, its finalize scripts.
+# origin/main base, this repo's test plan, its finalize scripts.  A throwaway
+# experiment agent (spike-isolated) would otherwise sit in every repo's agent
+# picker forever.
 #
-# scripts/excluded-commands.txt is the single source of truth for this list —
-# both this script and cw doctor's skills-commands-drift check (which must
-# not flag an excluded command as "missing" on the global side) read it. See
-# src/cw/doctor/skills_drift.py's _EXCLUSION_FILES (#1535).
-EXCLUDED_COMMANDS_FILE="$SCRIPT_DIR/excluded-commands.txt"
-EXCLUDED_COMMANDS=()
-while IFS= read -r excluded_name; do
-    EXCLUDED_COMMANDS+=("$excluded_name")
-done < <(_read_exclusions "$EXCLUDED_COMMANDS_FILE")
+# The same rule is read by cw doctor's skills-commands-drift check and by
+# `cw skills install` (src/cw/skills_bundle.py, is_project_scoped): the first
+# line is exactly `---`, and a line before the closing `---` is
+# `project-scope: true`.  Line-based on purpose: command frontmatter is not
+# always valid YAML.
+#
+# _is_project_scoped <file> — exit 0 when the file is project-scoped.
+_is_project_scoped() {
+    awk 'NR == 1 { if ($0 != "---") exit; next }
+         $0 == "---" { exit }
+         /^project-scope:[ \t]*true[ \t]*$/ { found = 1; exit }
+         END { exit !found }' "$1"
+}
 
 # Repo-scoped scripts that must NEVER be installed into ~/.claude/scripts.
 #
@@ -101,21 +108,14 @@ done < <(_read_exclusions "$EXCLUDED_COMMANDS_FILE")
 # repo-relative PYTHONPATH groups and means nothing outside this checkout.
 # Entries are paths relative to .claude/scripts/ (e.g. `utils/foo.py`).
 #
-# scripts/excluded-scripts.txt is the single source of truth, read by both
-# this script and cw doctor's skills-commands-drift check, exactly like
-# excluded-commands.txt above.
+# scripts/excluded-scripts.txt is the single source of truth, read by this
+# script, by cw doctor's skills-commands-drift check, and (packaged into the
+# wheel) by `cw skills install`.
 EXCLUDED_SCRIPTS_FILE="$SCRIPT_DIR/excluded-scripts.txt"
 EXCLUDED_SCRIPTS=()
 while IFS= read -r excluded_name; do
     EXCLUDED_SCRIPTS+=("$excluded_name")
 done < <(_read_exclusions "$EXCLUDED_SCRIPTS_FILE")
-
-# Throwaway / experiment-scoped agents that must NEVER be installed globally.
-#
-# Why: spike-isolated is a one-off probe tied to a single spike (#107).  A global
-# copy advertises it to every repo's agent picker forever, long after the spike
-# it was cut for is gone.
-EXCLUDED_AGENTS=("spike-isolated.md")
 
 # _is_excluded <candidate> [excluded...] — bash 3.2 safe (no namerefs).
 # Call as: _is_excluded "$name" "${LIST[@]+"${LIST[@]}"}"
@@ -348,7 +348,7 @@ excluded_count=0
 for src_file in "$COMMANDS_SRC"/*.md; do
     [ -f "$src_file" ] || continue
     name="$(basename "$src_file")"
-    if _is_excluded "$name" "${EXCLUDED_COMMANDS[@]+"${EXCLUDED_COMMANDS[@]}"}"; then
+    if _is_project_scoped "$src_file"; then
         excluded_count=$((excluded_count + 1))
         continue
     fi
@@ -364,7 +364,7 @@ if [ -d "$AGENTS_SRC" ]; then
     for src_file in "$AGENTS_SRC"/*.md; do
         [ -f "$src_file" ] || continue
         name="$(basename "$src_file")"
-        if _is_excluded "$name" "${EXCLUDED_AGENTS[@]+"${EXCLUDED_AGENTS[@]}"}"; then
+        if _is_project_scoped "$src_file"; then
             excluded_agent_count=$((excluded_agent_count + 1))
             continue
         fi

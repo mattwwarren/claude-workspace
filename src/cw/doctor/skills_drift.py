@@ -36,6 +36,7 @@ from cw.doctor.versions import (
     _InstallKind,
     _resolve_cw_source_path,
 )
+from cw.skills_bundle import is_project_scoped, read_exclusions
 
 
 class _DriftCategory(StrEnum):
@@ -81,31 +82,20 @@ _RELEASE_NOTICE = (
 )
 
 # Tracked root -> repo-relative path of the installer's exclusion list for it.
-# Entries name paths relative to the root (a bare ``ship-it.md`` for the flat
-# commands dir; ``check_imports.py`` or ``utils/foo.py`` for scripts). Both
-# scripts/install-skills.sh and this check read the same files — see #1535 —
-# so a never-installed-globally entry is not reported as missing here.
+# Entries name paths relative to the root (``check_imports.py`` or
+# ``utils/foo.py``). Both scripts/install-skills.sh and this check read the
+# same file — see #1535 — so a never-installed-globally entry is not reported
+# as missing here. Commands are excluded by frontmatter instead
+# (``project-scope: true``, see ``cw.skills_bundle.is_project_scoped``).
 _EXCLUSION_FILES = {
-    ".claude/commands": "scripts/excluded-commands.txt",
     ".claude/scripts": "scripts/excluded-scripts.txt",
 }
 
-
-def _load_exclusions(source_path: Path, relpath: str) -> set[str]:
-    """Read one installer exclusion file; fail open to empty set.
-
-    Only a missing file fails open — the expected case when the file hasn't
-    been created yet. Other OSError subtypes (permissions, I/O errors)
-    propagate rather than silently disabling the ship-it.md-style exclusion.
-    """
-    try:
-        lines = (source_path / relpath).read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        return set()
-    return {line for line in lines if line}
+# Tracked root whose project-scoped docs are never installed globally.
+_SCOPED_ROOT = ".claude/commands/"
 
 
-def _is_excluded(repo_relpath: str, exclusions: dict[str, set[str]]) -> bool:
+def _is_excluded(repo_relpath: str, exclusions: dict[str, frozenset[str]]) -> bool:
     """True when *repo_relpath* is listed in its root's installer exclusion set."""
     for root, names in exclusions.items():
         prefix = f"{root}/"
@@ -195,10 +185,10 @@ def _check_skills_commands_drift() -> CheckResult:
     (ok=True, warn=False) when _CLAUDE_HOME/skills doesn't exist at all.
     Warns (ok=True, warn=True) when git ls-files fails, or when one or more
     tracked files are missing, content-differs, or is a symlink
-    pointing somewhere other than the tracked repo path. Commands and scripts
-    listed in the installer's exclusion files (_EXCLUSION_FILES) are never
-    installed globally, so they are excluded from tracking before
-    classification.
+    pointing somewhere other than the tracked repo path. Project-scoped
+    commands (frontmatter ``project-scope: true``) and scripts listed in the
+    installer's exclusion file (_EXCLUSION_FILES) are never installed
+    globally, so they are excluded from tracking before classification.
     """
     source_path = _resolve_cw_source_path()
     if isinstance(source_path, CheckResult):
@@ -223,10 +213,18 @@ def _check_skills_commands_drift() -> CheckResult:
         )
 
     exclusions = {
-        root: _load_exclusions(source_path, relpath)
+        root: read_exclusions(source_path / relpath)
         for root, relpath in _EXCLUSION_FILES.items()
     }
-    tracked = [relpath for relpath in tracked if not _is_excluded(relpath, exclusions)]
+    tracked = [
+        relpath
+        for relpath in tracked
+        if not _is_excluded(relpath, exclusions)
+        and not (
+            relpath.startswith(_SCOPED_ROOT)
+            and is_project_scoped(source_path / relpath)
+        )
+    ]
 
     missing: list[str] = []
     differs: list[str] = []

@@ -321,84 +321,54 @@ def test_examples_bounded_not_all_39(
 
 
 class TestExcludedCommands:
-    """Installer-excluded commands (e.g. ship-it.md) must not be reported
-    drifting — they are deliberately never installed globally, so a git-tracked
-    but absent-on-the-global-side entry for one of them is not drift.
+    """Project-scoped commands (frontmatter ``project-scope: true``) must not be
+    reported drifting: they are never installed globally, so a git-tracked but
+    absent-on-the-global-side entry for one of them is not drift.
     """
 
-    def test_excluded_command_not_reported_missing(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    @staticmethod
+    def _wire(
+        monkeypatch: pytest.MonkeyPatch, repo: Path, claude_home: Path, tracked: str
     ) -> None:
-        repo = tmp_path / "repo"
-        claude_home = tmp_path / ".claude"
-
-        _write(repo / ".claude/commands/ship-it.md", "# ship-it\n")
-        _write(repo / "scripts/excluded-commands.txt", "ship-it.md\n")
-        (claude_home / "skills").mkdir(parents=True)
-
+        (claude_home / "skills").mkdir(parents=True, exist_ok=True)
         monkeypatch.setattr("cw.doctor.skills_drift._CLAUDE_HOME", claude_home)
         monkeypatch.setattr(
             "cw.doctor.skills_drift._resolve_cw_source_path", lambda: repo
         )
-        tracked = ".claude/commands/ship-it.md\n"
         monkeypatch.setattr(
             "cw.doctor.skills_drift.run_git", lambda *_a, **_kw: _mk_proc(tracked)
         )
+
+    def test_scoped_command_not_reported_missing(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "repo"
+        claude_home = tmp_path / ".claude"
+        _write(
+            repo / ".claude/commands/ship-it.md",
+            "---\nproject-scope: true\n---\n# ship-it\n",
+        )
+        self._wire(monkeypatch, repo, claude_home, ".claude/commands/ship-it.md\n")
 
         result = _check_skills_commands_drift()
         assert result.ok is True
         assert result.warn is False
         assert "ship-it.md" not in result.detail
 
-    def test_excluded_commands_file_missing_fails_open(
+    def test_unscoped_command_reported_missing(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """No scripts/excluded-commands.txt at all -> degrades to 'nothing
-        excluded' (ship-it.md-style entries report MISSING), not a crash.
-        """
+        """No frontmatter key: ship-it.md is not special and reports MISSING."""
         repo = tmp_path / "repo"
         claude_home = tmp_path / ".claude"
-
         _write(repo / ".claude/commands/ship-it.md", "# ship-it\n")
-        (claude_home / "skills").mkdir(parents=True)
-
-        monkeypatch.setattr("cw.doctor.skills_drift._CLAUDE_HOME", claude_home)
-        monkeypatch.setattr(
-            "cw.doctor.skills_drift._resolve_cw_source_path", lambda: repo
-        )
-        tracked = ".claude/commands/ship-it.md\n"
-        monkeypatch.setattr(
-            "cw.doctor.skills_drift.run_git", lambda *_a, **_kw: _mk_proc(tracked)
-        )
+        self._wire(monkeypatch, repo, claude_home, ".claude/commands/ship-it.md\n")
 
         result = _check_skills_commands_drift()
         assert result.ok is True
         assert result.warn is True
-        assert "missing" in result.detail
-
-    def test_excluded_commands_file_blank_lines_skipped(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        repo = tmp_path / "repo"
-        claude_home = tmp_path / ".claude"
-
-        _write(repo / ".claude/commands/ship-it.md", "# ship-it\n")
-        _write(repo / "scripts/excluded-commands.txt", "ship-it.md\n\n\n")
-        (claude_home / "skills").mkdir(parents=True)
-
-        monkeypatch.setattr("cw.doctor.skills_drift._CLAUDE_HOME", claude_home)
-        monkeypatch.setattr(
-            "cw.doctor.skills_drift._resolve_cw_source_path", lambda: repo
-        )
-        tracked = ".claude/commands/ship-it.md\n"
-        monkeypatch.setattr(
-            "cw.doctor.skills_drift.run_git", lambda *_a, **_kw: _mk_proc(tracked)
-        )
-
-        result = _check_skills_commands_drift()
-        assert result.ok is True
-        assert result.warn is False
-        assert "ship-it.md" not in result.detail
+        assert "1 missing" in result.detail
+        assert ".claude/commands/ship-it.md" in result.detail
 
 
 class TestScriptsTracked:
