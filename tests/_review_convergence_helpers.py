@@ -1569,13 +1569,9 @@ def engine_confirm_payload(
     verdict: ReviewVerdict, *, backend: str = "codex"
 ) -> dict[str, object]:
     """The ``record-round --kind confirm`` verdict payload for *verdict*."""
-    return {
-        "kind": "confirm",
-        "backend": backend,
-        "reviewed_sha": verdict.reviewed_sha,
-        "roster": ["codex"],
-        "verdict": json.loads(verdict.model_dump_json()),
-    }
+    return verdict_round(
+        "confirm", backend, verdict.reviewed_sha, verdict, roster=["codex"]
+    )
 
 
 def parked_confirm_ledger(
