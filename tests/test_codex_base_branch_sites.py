@@ -25,7 +25,6 @@ from cw.models.client import ReviewConfig, ReviewEngineConfig
 from cw.review_convergence import resolve_loop_diff_base
 from cw.stage_verification.impl_block import ImplBlock
 from cw.stage_verification.impl_feedback import (
-    CONFLICT_PREFIX,
     MergeOutcome,
     merge_default_on_conflict,
     probe_default_branch,
@@ -163,34 +162,26 @@ def _conflict_on(wt: Path, tmp_path: Path, branch: str) -> None:
     push_commit_to_origin(origin, branch, tmp_path / f"conflict-{branch}", "feature.py")
 
 
-def test_a_fresh_row_probe_blocks_on_the_rows_base_and_names_it(
-    epic: Path, tmp_path: Path
+@pytest.mark.parametrize("target", [ROW_BASE, "main"])
+def test_a_probe_merges_only_on_the_rows_own_base(
+    epic: Path, tmp_path: Path, target: str
 ) -> None:
-    _conflict_on(epic, tmp_path, ROW_BASE)
-    probe = probe_default_branch(epic, base_branch=ROW_BASE, repair=False)
-    assert probe.block is not None
-    assert probe.block.details.startswith(
-        f"{CONFLICT_PREFIX}: merging origin/{ROW_BASE} into this branch conflicts in "
-    )
-    assert "feature.py" in probe.block.details
-    # The conflict is on the epic branch only: main is not what the row merges.
-    assert probe_default_branch(epic, base_branch="main", repair=False).block is None
-
-
-def test_a_null_row_probe_names_origin_main(epic: Path, tmp_path: Path) -> None:
-    _conflict_on(epic, tmp_path, "main")
-    probe = probe_default_branch(epic, base_branch="main", repair=False)
-    assert probe.block is not None
-    assert "merging origin/main into this branch conflicts in" in probe.block.details
-    assert probe_default_branch(epic, base_branch=ROW_BASE, repair=False).block is None
+    """#4145: a conflict sets ``needs_merge`` and names the files, for the base
+    the row merges into only."""
+    other = "main" if target == ROW_BASE else ROW_BASE
+    _conflict_on(epic, tmp_path, target)
+    probe = probe_default_branch(epic, base_branch=target)
+    assert probe.needs_merge
+    assert probe.conflicted_files == ("feature.py",)
+    assert not probe_default_branch(epic, base_branch=other).needs_merge
 
 
 @pytest.mark.parametrize("target", [ROW_BASE, "main"])
-def test_a_repair_row_merges_the_target_and_reports_its_files(
+def test_a_conflicting_row_merges_the_target_and_reports_its_files(
     epic: Path, tmp_path: Path, target: str
 ) -> None:
     _conflict_on(epic, tmp_path, target)
-    probe = probe_default_branch(epic, base_branch=target, repair=True)
+    probe = probe_default_branch(epic, base_branch=target)
     assert probe.needs_merge
     assert probe.conflicted_files == ("feature.py",)
     merged = merge_default_on_conflict(epic, base_branch=target)

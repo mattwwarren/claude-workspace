@@ -37,7 +37,6 @@ from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.dispatch import apply_staged_decision
 from cw.exceptions import CwError
 from cw.local_runner import UNEXPECTED_ERROR
-from cw.merge_probe import MergeProbe
 from cw.models import (
     ClientConfig,
     DevQueueStore,
@@ -809,21 +808,6 @@ def test_a_tolerated_path_does_not_excuse_an_unlisted_dirty_path_at_start(
     assert result.blocker is not None
     assert "stray.txt" in result.blocker.details
     assert "tol.txt" not in result.blocker.details
-    assert h.runner.calls == []
-
-
-def test_merge_conflict_with_default_branch_on_fresh_row_blocks(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    conflict = MergeProbe("conflict", "a" * 40, ("clash.py",), "")
-    with patch(
-        "cw.stage_verification.impl_feedback.probe_default_merge", return_value=conflict
-    ):
-        result = h.run()
-    _assert_block(result, "impl_failed")
-    assert result.blocker is not None
-    assert result.blocker.details.startswith("merge_conflict_with_default_branch")
     assert h.runner.calls == []
 
 

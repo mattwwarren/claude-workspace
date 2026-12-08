@@ -320,6 +320,33 @@ class TestPlanReentry:
             "trailer; no turn ran"
         ) in plan.friction
 
+    def test_past_s2_with_a_conflicting_base_resumes(
+        self,
+        repo_origin: tuple[Path, Path],
+        tmp_path: Path,
+        staleness_script: Path,
+    ) -> None:
+        """#4145: an advance over a conflicting base runs a turn to resolve it."""
+        repo, origin = repo_origin
+        diverge_origin_default(repo, origin, _BRANCH, tmp_path / "side")
+        _commit(repo, "a.py", trailer=_TRAILER)
+        plan = _reentry(_plan(repo, tmp_path))
+        assert plan.disposition is Disposition.RESUME
+        head = git_in(repo, "rev-parse", "HEAD")
+        assert f"impl_resumed_from: {head}" in plan.friction
+
+    def test_past_s2_with_a_failed_fetch_still_advances_with_friction(
+        self, repo: Path, tmp_path: Path, staleness_script: Path
+    ) -> None:
+        _commit(repo, "a.py", trailer=_TRAILER)
+        with patch(
+            "cw.stage_verification.impl_feedback.fetch_default_branch",
+            return_value="no network",
+        ):
+            plan = _reentry(_plan(repo, tmp_path))
+        assert plan.disposition is Disposition.ADVANCE
+        assert "merge_probe_unavailable: no network" in plan.friction
+
     def test_past_s2_with_the_durable_regress_head_resumes(
         self, repo: Path, tmp_path: Path, staleness_script: Path
     ) -> None:

@@ -196,8 +196,7 @@ class TestProbeDefaultBranch:
         self, repo: Path, tmp_path: Path
     ) -> None:
         git_in(repo, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
-        outcome = probe_default_branch(repo, base_branch="main", repair=True)
-        assert outcome.block is None
+        outcome = probe_default_branch(repo, base_branch="main")
         assert outcome.needs_merge is False
         assert len(outcome.friction) == 1
         assert outcome.friction[0].startswith("merge_probe_unavailable")
@@ -205,7 +204,7 @@ class TestProbeDefaultBranch:
     def test_a_fetch_that_cannot_run_is_friction_and_no_merge(self, repo: Path) -> None:
         timeout = subprocess.TimeoutExpired(cmd="fetch", timeout=1)
         with patch("cw.stage_verification.impl_feedback.run_git", side_effect=timeout):
-            outcome = probe_default_branch(repo, base_branch="main", repair=True)
+            outcome = probe_default_branch(repo, base_branch="main")
         assert outcome.needs_merge is False
         assert outcome.friction[0].startswith("merge_probe_unavailable")
         assert "did not run" in outcome.friction[0]
@@ -216,58 +215,38 @@ class TestProbeDefaultBranch:
     ) -> None:
         failed = subprocess.CompletedProcess([], 128, "", secret)
         with patch("cw.stage_verification.impl_feedback.run_git", return_value=failed):
-            outcome = probe_default_branch(repo, base_branch="main", repair=True)
+            outcome = probe_default_branch(repo, base_branch="main")
         assert CUT_LEAK_MARKER not in outcome.friction[0]
         assert marker in outcome.friction[0]
 
-    @pytest.mark.parametrize("repair", [False, True])
-    def test_up_to_date_does_not_merge(self, repo: Path, repair: bool) -> None:
-        outcome = probe_default_branch(repo, base_branch="main", repair=repair)
-        assert (outcome.block, outcome.friction, outcome.needs_merge) == (
-            None,
-            (),
-            False,
-        )
+    def test_up_to_date_does_not_merge(self, repo: Path) -> None:
+        outcome = probe_default_branch(repo, base_branch="main")
+        assert (outcome.friction, outcome.needs_merge) == ((), False)
 
-    @pytest.mark.parametrize("repair", [False, True])
-    def test_clean_probe_does_not_merge(
-        self, repo: Path, tmp_path: Path, repair: bool
-    ) -> None:
+    def test_clean_probe_does_not_merge(self, repo: Path, tmp_path: Path) -> None:
         commit_tracked_file(repo, "mine.py", "mine\n")
         git_in(repo, "push", "origin", _BRANCH)
         _origin_default_moves(repo, tmp_path, "theirs.py")
-        outcome = probe_default_branch(repo, base_branch="main", repair=repair)
-        assert (outcome.block, outcome.friction, outcome.needs_merge) == (
-            None,
-            (),
-            False,
-        )
+        outcome = probe_default_branch(repo, base_branch="main")
+        assert (outcome.friction, outcome.needs_merge) == ((), False)
 
     def _conflict(self, repo: Path, tmp_path: Path) -> None:
         commit_tracked_file(repo, "clash.py", "mine\n")
         _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
 
-    def test_conflict_on_fresh_row_blocks(self, repo: Path, tmp_path: Path) -> None:
-        self._conflict(repo, tmp_path)
-        outcome = probe_default_branch(repo, base_branch="main", repair=False)
-        assert outcome.block is not None
-        assert outcome.block.reason == IMPL_FAILED
-        assert outcome.block.details.startswith("merge_conflict_with_default_branch")
-        assert "clash.py" in outcome.block.details
-        assert "a non-repair IMPL row does not resolve" in outcome.block.details
-        assert outcome.needs_merge is False
-
-    def test_conflict_on_repair_row_asks_for_the_merge(
+    def test_a_conflict_asks_for_the_merge_and_names_the_files(
         self, repo: Path, tmp_path: Path
     ) -> None:
+        """#4145: every conflicting row merges; none blocks before the turn."""
         self._conflict(repo, tmp_path)
-        outcome = probe_default_branch(repo, base_branch="main", repair=True)
-        assert outcome.block is None
+        outcome = probe_default_branch(repo, base_branch="main")
         assert outcome.needs_merge is True
+        assert outcome.conflicted_files == ("clash.py",)
+        assert outcome.friction == ()
 
     def test_probe_is_read_only(self, repo: Path, tmp_path: Path) -> None:
         self._conflict(repo, tmp_path)
-        probe_default_branch(repo, base_branch="main", repair=True)
+        probe_default_branch(repo, base_branch="main")
         assert git_in(repo, "status", "--porcelain") == ""
 
     def test_probe_unavailable_after_a_good_fetch_is_friction_and_continues(
@@ -278,8 +257,7 @@ class TestProbeDefaultBranch:
             "cw.stage_verification.impl_feedback.probe_default_merge",
             return_value=unavailable,
         ):
-            outcome = probe_default_branch(repo, base_branch="main", repair=True)
-        assert outcome.block is None
+            outcome = probe_default_branch(repo, base_branch="main")
         assert outcome.needs_merge is False
         assert outcome.friction == ("merge_probe_unavailable: merge-tree too old",)
 
@@ -288,8 +266,7 @@ class TestProbeDefaultBranch:
     ) -> None:
         git_in(repo, "update-ref", "-d", "refs/remotes/origin/main")
         git_in(repo, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
-        outcome = probe_default_branch(repo, base_branch="main", repair=True)
-        assert outcome.block is None
+        outcome = probe_default_branch(repo, base_branch="main")
         assert outcome.needs_merge is False
         assert outcome.friction
         assert all(f.startswith("merge_probe_unavailable") for f in outcome.friction)
@@ -302,7 +279,7 @@ class TestMergeDefaultOnConflict:
         commit_tracked_file(repo, "clash.py", "mine\n")
         _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
         _origin_default_moves(repo, tmp_path, "other.py", "other\n")
-        probe = probe_default_branch(repo, base_branch="main", repair=True)
+        probe = probe_default_branch(repo, base_branch="main")
         assert probe.needs_merge
         outcome = merge_default_on_conflict(repo, base_branch="main")
         assert not isinstance(outcome, ImplBlock)
@@ -319,7 +296,7 @@ class TestMergeDefaultOnConflict:
         commit_tracked_file(repo, "clash.py", "mine\n")
         _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
         _origin_default_moves(repo, tmp_path, "café.txt", "accent\n")
-        assert probe_default_branch(repo, base_branch="main", repair=True).needs_merge
+        assert probe_default_branch(repo, base_branch="main").needs_merge
         outcome = merge_default_on_conflict(repo, base_branch="main")
         assert not isinstance(outcome, ImplBlock)
         assert outcome.merge_files == frozenset({"clash.py", '"caf\\303\\251.txt"'})

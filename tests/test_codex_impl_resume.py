@@ -24,7 +24,6 @@ from cw.codex_impl._resume import (
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.dispatch.impl_gates import _should_gate_for_unconcluded_finalize_regress_merge
 from cw.local_runner import GitFacts
-from cw.merge_probe import MergeProbe
 from cw.models import Stage, TicketTask
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
 from cw.stage_verification.impl_feedback import MergeOutcome
@@ -652,20 +651,41 @@ def test_a_resumed_row_with_a_clean_base_that_moved_makes_no_merge(
     assert not any(line.startswith("merge_") for line in result.friction_highlights)
 
 
-def test_a_resumed_row_whose_base_conflicts_blocks(
-    harness: Callable[..., Harness],
+def test_a_resumed_row_whose_base_conflicts_is_merged_and_resolved(
+    harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
+    """#4145: a never-regressed resumed row with a conflicting base gets the
+    merge from cw, the files in its prompt and a two-parent commit."""
     h = harness()
-    commit_tracked_file(h.worktree, "prior.py")
-    conflict = MergeProbe("conflict", "a" * 40, ("clash.py",), "")
-    with patch(
-        "cw.stage_verification.impl_feedback.probe_default_merge", return_value=conflict
-    ):
-        result = h.run()
-    _assert_block(result, IMPL_FAILED)
-    assert result.blocker is not None
-    assert result.blocker.details.startswith("merge_conflict_with_default_branch")
-    assert h.runner.calls == []
+    diverge_origin_default(h.worktree, h.origin, BRANCH, tmp_path / "side")
+    h.turn(files={"clash.py": "resolved\n"})
+    result = h.run()
+    assert result.status == "stage_complete", result.blocker and result.blocker.details
+    assert len(_parents(h)) == 2
+    assert merge_in_progress(h.worktree) is False
+    assert h.origin_tip() == h.head()
+    (call,) = h.impl_calls
+    assert "clash.py" in str(call["stdin"]).split("Default-branch merge")[1]
+
+
+def test_a_past_s2_row_whose_base_conflicts_runs_a_turn_instead_of_advancing(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    """#4145: a parked-then-requeued row whose HEAD carries the impl-complete
+    trailer resolves the conflict in one turn; it does not advance."""
+    h = harness()
+    _staleness_script()
+    diverge_origin_default(h.worktree, h.origin, BRANCH, tmp_path / "side")
+    _commit(h, "done.py", trailer=_TRAILER)
+    git_in(h.worktree, "push", "origin", BRANCH)
+    h.turn(files={"clash.py": "resolved\n"})
+    result = h.run()
+    assert result.status == "stage_complete", result.blocker and result.blocker.details
+    assert len(h.impl_calls) == 1
+    assert len(_parents(h)) == 2
+    assert not any(
+        line.startswith("impl_advanced_past_s2") for line in result.friction_highlights
+    )
 
 
 def test_a_failed_fetch_on_a_resumed_row_is_friction(

@@ -11,8 +11,10 @@ The default-branch merge is two steps, split because
 :func:`cw.stage_verification.baseline.capture_cycle_baseline` refuses a worktree
 with ``MERGE_HEAD`` or unmerged paths: :func:`probe_default_branch` is read-only
 and runs before the baseline; :func:`merge_default_on_conflict` runs after it,
-only when the probe saw a conflict on a repair row, and leaves the conflicts
-in the tree for the turn to resolve.
+only when the probe saw a conflict, and leaves the conflicts in the tree for
+the turn to resolve. Every conflicting IMPL row merges and resolves, repair or
+not (#4145): a row parked for a conflicting branch is re-dispatched to resolve
+it.
 """
 
 from __future__ import annotations
@@ -35,7 +37,6 @@ if TYPE_CHECKING:
     from cw.models.review_feedback import ReviewFeedback
 
 STALE_PREFIX: Final = "review_feedback_stale"
-CONFLICT_PREFIX: Final = "merge_conflict_with_default_branch"
 PROBE_UNAVAILABLE: Final = "merge_probe_unavailable"
 
 _PR_FIELDS: Final = "number,headRefOid,headRefName,url"
@@ -131,7 +132,6 @@ def verify_review_feedback(task: TicketTask, worktree: Path) -> ImplBlock | None
 class ProbeOutcome:
     """What the read-only default-branch probe found."""
 
-    block: ImplBlock | None = None
     friction: tuple[str, ...] = ()
     needs_merge: bool = False
     conflicted_files: tuple[str, ...] = ()
@@ -169,15 +169,12 @@ def fetch_default_branch(worktree: Path, base_branch: str) -> str | None:
     return None
 
 
-def probe_default_branch(
-    worktree: Path, *, base_branch: str, repair: bool
-) -> ProbeOutcome:
+def probe_default_branch(worktree: Path, *, base_branch: str) -> ProbeOutcome:
     """Would merging ``origin/<base_branch>`` conflict? Read-only; fetches first.
 
     A failed fetch or an unavailable probe is friction
-    (``merge_probe_unavailable: ...``) and no merge. A conflict on a fresh row
-    blocks ``impl_failed`` (``merge_conflict_with_default_branch``); on a repair
-    row it sets ``needs_merge``. It never mutates the tree.
+    (``merge_probe_unavailable: ...``) and no merge. A conflict sets
+    ``needs_merge`` with the conflicted files. It never mutates the tree.
     """
     failed = fetch_default_branch(worktree, base_branch)
     if failed is not None:
@@ -189,17 +186,7 @@ def probe_default_branch(
         )
     if probe.state != "conflict":
         return ProbeOutcome()
-    if repair:
-        return ProbeOutcome(needs_merge=True, conflicted_files=probe.conflicted_files)
-    files = redact_and_cap(", ".join(probe.conflicted_files))
-    return ProbeOutcome(
-        block=ImplBlock(
-            IMPL_FAILED,
-            f"{CONFLICT_PREFIX}: merging origin/{base_branch} into this branch "
-            f"conflicts in {files}; a non-repair IMPL row does not resolve default-"
-            "branch conflicts. Rebase or merge the branch, then requeue.",
-        )
-    )
+    return ProbeOutcome(needs_merge=True, conflicted_files=probe.conflicted_files)
 
 
 def merge_default_on_conflict(

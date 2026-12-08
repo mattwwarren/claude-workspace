@@ -8,7 +8,7 @@ so a stage fault completes the session as ``unexpected_error`` at
 1. Pre-turn: the snapshot refresh, the plan (recovered when absent), the
    rendered prompt, the live-PR bind of any review feedback, the branch guards
    and the read-only default-branch probe. Any failure blocks before a turn.
-2. The clean-start baseline, the conflict merge (repair rows only), and the
+2. The clean-start baseline, the conflict merge (any conflicting row), and the
    pinned quality gates.
 3. One write-capable ``codex exec`` turn with no timeout (ADR-0014). The turn
    never stages, commits or pushes.
@@ -502,12 +502,8 @@ def _assemble(
     probe = (
         ProbeOutcome()
         if adopted
-        else probe_default_branch(
-            run.worktree, base_branch=run.base_branch, repair=run.repair
-        )
+        else probe_default_branch(run.worktree, base_branch=run.base_branch)
     )
-    if probe.block is not None:
-        return probe.block
     # #3772: the detached driver re-loads the stored row, whose transport the
     # spawn-success stamp cleared, so re-derive it from the verified ledger here
     # (before the gate reads it). No-op outside IMPL or with an empty ledger.
@@ -586,7 +582,7 @@ def _prepare(run: _Run, scratch: Path) -> _Pre | ImplBlock:
 
 
 def _begin_merge(run: _Run, pre: _Pre) -> MergeOutcome | ImplBlock | None:
-    """The adopted merge, else the conflict merge cw starts (repair rows only)."""
+    """The adopted merge, else the conflict merge cw starts (a conflicting base)."""
     if pre.resume is not None and pre.resume.merge is not None:
         return pre.resume.merge.outcome
     if not pre.needs_merge:
