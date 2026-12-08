@@ -331,6 +331,29 @@ class TestEvidenceIsOwnedAndFresh:
         gh_state.assert_not_called()
         fakes.view.assert_not_called()
 
+    def test_quoted_separator_printing_merged_pr_is_wait(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        """A quoted ``;`` is an argument of ``echo``, so nothing was created."""
+        transcript = _transcript(
+            tmp_path,
+            [
+                bash_create_use(
+                    "tu1",
+                    f"echo ';' gh pr create {_URL_456}",
+                    ts="2026-06-20T11:52:00Z",
+                ),
+                tool_result_record(
+                    f"; gh pr create {_URL_456}", "tu1", ts="2026-06-20T11:52:00Z"
+                ),
+            ],
+        )
+        row, gh_state = _rows(make_ticket_task(client=_CLIENT), transcript)
+        assert row["pr"] is None
+        assert row["recommend"] == "WAIT"
+        gh_state.assert_not_called()
+        fakes.view.assert_not_called()
+
     def test_failed_create_naming_merged_pr_is_not_attributed(
         self, peek_env: None, fakes: Any, tmp_path: Path
     ) -> None:

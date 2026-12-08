@@ -954,6 +954,26 @@ class TestPrCreateEvidence:
             "cat > ship.md <<'EOF'\ngh pr create --fill\nEOF",
             "gh pr create --dry-run --fill",
             "gh pr create --dry-run=true",
+            # Quoted or escaped punctuation is an argument, not an operator.
+            f"echo ';' gh pr create {_PR_URL}",
+            f"echo '|' gh pr create {_PR_URL}",
+            f"printf '%s\\n' ';' gh pr  create {_PR_URL}",
+            f"echo \\; gh pr create {_PR_URL}",
+            'echo "&&" gh pr create',
+            "echo '&' gh pr create",
+            "echo '(' gh pr create",
+            "echo ')' gh pr create",
+            "echo \\| gh pr create",
+            "echo '\n' gh pr create",
+            # Nested scripts are read the same way.
+            "bash -c \"echo ';' gh pr create\"",
+            "eval \"echo ';' gh pr create\"",
+            # Array assignments and function definitions run nothing.
+            "cmd=(gh pr create)",
+            "cmd+=(\n  gh pr create\n)",
+            "bash -c 'cmd=(gh pr create)'",
+            "ship() { gh pr create; }",
+            "ship ()\n{\n  gh pr create\n}",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -985,6 +1005,12 @@ class TestPrCreateEvidence:
             "/usr/bin/gh pr create 2>&1 | tail -3",
             "gh pr create --body-file - <<EOF\nbody\nEOF",
             "gh pr create --dry-run=false --fill",
+            "gh pr create --title 'a; b' --body '(c) | d'",
+            "echo ';' && gh pr create",
+            "(cd x && gh pr create)",
+            "x=1; (gh pr create)",
+            "bash -c 'cd x; gh pr create'",
+            "eval echo \\; gh pr create",
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:

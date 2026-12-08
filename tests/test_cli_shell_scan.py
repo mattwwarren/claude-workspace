@@ -502,9 +502,18 @@ class TestCommandMatches:
         # trying each in turn is quadratic.
         parsed: list[str] = []
 
-        def counting(command: str, *, heredoc_bodies: bool = True) -> list[list[str]]:
+        def counting(
+            command: str,
+            *,
+            heredoc_bodies: bool = True,
+            operators_only: bool = False,
+        ) -> list[list[str]]:
             parsed.append(command)
-            return line_segments(command, heredoc_bodies=heredoc_bodies)
+            return line_segments(
+                command,
+                heredoc_bodies=heredoc_bodies,
+                operators_only=operators_only,
+            )
 
         monkeypatch.setattr("cw.cli._shell_scan.line_segments", counting)
         command = "echo " + "eval " * 50 + '"don\'t"\nneedle'
@@ -587,3 +596,77 @@ class TestHeredocBodiesOptOut:
         assert line_segments(command)
         with pytest.raises(ValueError, match="No closing quotation"):
             line_segments(command, heredoc_bodies=False)
+
+
+class TestOperatorsOnly:
+    """``operators_only=True``: quoted punctuation is a word, never an operator."""
+
+    @pytest.mark.parametrize(
+        ("command", "literal"),
+        [
+            ("a ';' b", ";"),
+            ("a '|' b", "|"),
+            ("a '&&' b", "&&"),
+            ("a '(' b", "("),
+            ("a ')' b", ")"),
+            ("a '<' b", "<"),
+            ("a '>' b", ">"),
+            ("a '\n' b", "\n"),
+            ('a ";" b', ";"),
+            ('a "\\;" b', "\\;"),
+            ("a \\; b", ";"),
+            ("a \\| b", "|"),
+            ("a \\& b", "&"),
+        ],
+    )
+    def test_quoted_or_escaped_punctuation_stays_an_argument(
+        self, command: str, literal: str
+    ) -> None:
+        assert line_segments(command, operators_only=True) == [["a", literal, "b"]]
+
+    @pytest.mark.parametrize("command", ["a ';' b", "a '|' b", "a \\; b"])
+    def test_default_still_splits_on_it(self, command: str) -> None:
+        assert line_segments(command) == [["a"], ["b"]]
+
+    def test_unquoted_operators_still_split(self) -> None:
+        assert line_segments("a; b | c && (d)\ne", operators_only=True) == [
+            ["a"],
+            ["b"],
+            ["c"],
+            ["d"],
+            ["e"],
+        ]
+
+    def test_quoted_script_keeps_its_text_for_the_nested_scan(self) -> None:
+        command = "bash -c 'x; needle'"
+        assert command_matches(command, _starts_with("needle"), operators_only=True)
+
+    def test_flag_reaches_a_nested_script(self) -> None:
+        command = "bash -c \"x ';' needle\""
+        assert command_matches(command, _starts_with("needle"))
+        assert not command_matches(command, _starts_with("needle"), operators_only=True)
+
+    def test_flag_reaches_a_heredoc_body(self) -> None:
+        command = "cat <<EOF\nx ';' needle\nEOF"
+        assert ["needle"] in line_segments(command)
+        assert ["needle"] not in line_segments(command, operators_only=True)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "x=(needle)",
+            "x+=(\nneedle\n)",
+            "f() { needle; }",
+            "f ( )\n{\nneedle\n}",
+        ],
+    )
+    def test_array_and_function_syntax_is_refused(self, command: str) -> None:
+        with pytest.raises(ValueError, match="not a command"):
+            line_segments(command, operators_only=True)
+        assert line_segments(command)
+
+    @pytest.mark.parametrize(
+        "command", ["x=$(needle)", "x=1\n(needle)", "(needle)", "a && (needle)"]
+    )
+    def test_substitutions_and_subshells_are_not_refused(self, command: str) -> None:
+        assert command_matches(command, _starts_with("needle"), operators_only=True)

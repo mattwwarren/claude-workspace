@@ -132,7 +132,12 @@ def _runs_pr_create(command: str) -> bool:
     if "create" not in command:  # cheap prefilter; every Bash call passes here
         return False
     try:
-        return command_matches(command, _is_pr_create_segment, heredoc_bodies=False)
+        return command_matches(
+            command,
+            _is_pr_create_segment,
+            heredoc_bodies=False,
+            operators_only=True,
+        )
     except ValueError:
         return False
 

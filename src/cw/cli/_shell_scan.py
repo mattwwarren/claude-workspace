@@ -28,10 +28,13 @@ It replaces a redirect operand that is quoted punctuation (``>'|'``) with a
 placeholder word, so the filename does not read as a separator. Every consumer
 therefore gets :func:`line_segments`.
 
-Two consumers use it: the Bash PreToolUse guards, which read heredoc bodies as
-commands because a body can be a script they run, and ``cw queue peek``
-(#4151), which passes ``heredoc_bodies=False`` so a body is data and only a
-real ``gh pr create`` invocation counts as a PR create. The default keeps the
+Two consumers use it, and they err in opposite directions. The Bash PreToolUse
+guards over-detect on purpose: a heredoc body can be a script they run.
+``cw queue peek`` (#4151) must take only a real ``gh pr create`` invocation for
+a PR create, so it passes ``heredoc_bodies=False``, which makes a body data, and
+``operators_only=True``, which keeps quoted or escaped punctuation (``';'``,
+``\\|``) inside its word and refuses array assignments and function
+definitions, whose words are not run where they stand. Both defaults keep the
 guards byte-identical.
 
 Known heredoc gaps, each of which can leave a command unseen (see
@@ -68,6 +71,7 @@ from __future__ import annotations
 
 import re
 import shlex
+from itertools import pairwise
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 if TYPE_CHECKING:
@@ -99,6 +103,15 @@ _CONTINUATION: Final = "\\\n"
 # quotes of ``>'|'``, and the filename would then split the command.
 _PUNCTUATION_CHARS: Final = frozenset(_PUNCTUATION)
 _OPERAND_PLACEHOLDER: Final = "_"
+# ``operators_only``: private-use stand-ins for punctuation that is part of a
+# word, so ``';'`` does not split a command the way ``;`` does.
+_FIRST_STAND_IN: Final = 0xE000
+_MASK: Final = str.maketrans(
+    {char: chr(_FIRST_STAND_IN + i) for i, char in enumerate(_PUNCTUATION)}
+)
+_UNMASK: Final = str.maketrans(
+    {chr(_FIRST_STAND_IN + i): char for i, char in enumerate(_PUNCTUATION)}
+)
 _BLANKS: Final = frozenset(" \t")
 _QUOTES: Final = frozenset("'\"")
 # Inside double quotes a backslash escapes only these (and a newline).
@@ -271,6 +284,9 @@ class _CommandScanner:
     Without *strip_comments* a ``#`` is always an ordinary character. That is for
     a body whose quotes were blanked, where a quoted ``#`` would otherwise start
     a comment and hide the rest of its line.
+
+    With *mask_quoted*, quoted and escaped punctuation is replaced by its
+    stand-in, which :func:`_tokenise` turns back after splitting.
     """
 
     def __init__(
@@ -280,8 +296,10 @@ class _CommandScanner:
         find_heredocs: bool,
         keep_terminators: bool,
         strip_comments: bool,
+        mask_quoted: bool,
     ) -> None:
         self._command = command
+        self._mask_quoted = mask_quoted
         self._strip_comments = strip_comments
         self._find_heredocs = find_heredocs
         self._keep_terminators = keep_terminators
@@ -309,6 +327,13 @@ class _CommandScanner:
         self._out.append(self._command[index : index + width])
         return index + width
 
+    def _keep_literal(self, index: int, width: int) -> int:
+        """:meth:`_keep` for text that is quoted or escaped."""
+        end = self._keep(index, width)
+        if self._mask_quoted:
+            self._out[-1] = self._out[-1].translate(_MASK)
+        return end
+
     def _step(self, index: int) -> int:
         char = self._command[index]
         # Not from a continuation: the lookahead would skip all that follow, at
@@ -325,7 +350,7 @@ class _CommandScanner:
             return self._escape(index)
         if self._quote:
             self._quote = "" if char == self._quote else self._quote
-            return self._keep(index, 1)
+            return self._keep_literal(index, 1)
         return self._unquoted(index)
 
     def _placeholder(self, end: int) -> int:
@@ -339,7 +364,7 @@ class _CommandScanner:
             return index + 2
         self._word_start = False
         self._operand_due = False
-        return self._keep(index, 2)
+        return self._keep_literal(index, 2)
 
     def _unquoted(self, index: int) -> int:
         command = self._command
@@ -415,7 +440,20 @@ class _CommandScanner:
             self._arithmetic -= 1
 
 
-def _tokenise(text: str, *, split_at_hash: bool) -> list[list[str]]:
+def _refuse_non_commands(tokens: list[str]) -> None:
+    """Raise ``ValueError`` on an array assignment (``x=(...)``) or a function
+    definition (``f() ...``): their words read as a command but do not run."""
+    for previous, token in pairwise(["", *tokens]):
+        array = previous.endswith("=") and token.startswith("(")
+        definition = "()" in token or (previous.endswith("(") and token.startswith(")"))
+        if array or definition:
+            msg = "array assignment or function definition, not a command"
+            raise ValueError(msg)
+
+
+def _tokenise(
+    text: str, *, split_at_hash: bool, operators_only: bool
+) -> list[list[str]]:
     """*text* split into simple commands. With *split_at_hash* a token starting
     with ``#`` also starts one, so a comment that was kept as text is not read as
     arguments of the command before it, while its words are still scanned."""
@@ -423,14 +461,19 @@ def _tokenise(text: str, *, split_at_hash: bool) -> list[list[str]]:
     lexer.whitespace = lexer.whitespace.replace("\n", "")
     lexer.whitespace_split = True
     lexer.commenters = ""
+    tokens = list(lexer)
+    if operators_only:
+        _refuse_non_commands(tokens)
     result: list[list[str]] = [[]]
-    for token in lexer:
+    for token in tokens:
         if token and set(token) <= _SEPARATOR_CHARS:
             result.append([])
-        elif split_at_hash and token.startswith("#"):
-            result.append([token])
+            continue
+        word = token.translate(_UNMASK) if operators_only else token
+        if split_at_hash and word.startswith("#"):
+            result.append([word])
         else:
-            result[-1].append(token)
+            result[-1].append(word)
     return [segment for segment in result if segment]
 
 
@@ -440,6 +483,7 @@ def _segments(
     *,
     strip_comments: bool = True,
     heredoc_bodies: bool = True,
+    operators_only: bool = False,
 ) -> list[list[str]]:
     result: list[list[str]] = []
     scanner = _CommandScanner(
@@ -447,15 +491,27 @@ def _segments(
         find_heredocs=depth < MAX_NESTING,
         keep_terminators=depth > 0,
         strip_comments=strip_comments,
+        mask_quoted=operators_only,
     )
     for text, bodies in scanner.scan():
-        result.extend(_tokenise(text, split_at_hash=not strip_comments))
+        result.extend(
+            _tokenise(
+                text,
+                split_at_hash=not strip_comments,
+                operators_only=operators_only,
+            )
+        )
         if not heredoc_bodies:
             # The body was split out of *text* and is data, not commands (#4151).
             continue
         for body in bodies:
             result.extend(
-                _body_segments(body, depth + 1, strip_comments=strip_comments)
+                _body_segments(
+                    body,
+                    depth + 1,
+                    strip_comments=strip_comments,
+                    operators_only=operators_only,
+                )
             )
     return result
 
@@ -472,9 +528,16 @@ def _join_continuations(text: str) -> str:
     return "".join([*pieces, last])
 
 
-def _body_segments(body: str, depth: int, *, strip_comments: bool) -> list[list[str]]:
+def _body_segments(
+    body: str, depth: int, *, strip_comments: bool, operators_only: bool
+) -> list[list[str]]:
     try:
-        return _segments(body, depth, strip_comments=strip_comments)
+        return _segments(
+            body,
+            depth,
+            strip_comments=strip_comments,
+            operators_only=operators_only,
+        )
     except ValueError:
         # A body is data or a script of its own: its stray quote must not
         # decide the verdict on the command around it. Comments stay: a ``#``
@@ -482,10 +545,14 @@ def _body_segments(body: str, depth: int, *, strip_comments: bool) -> list[list[
         # ends the command before each one. Continuations are joined first,
         # while their backslashes are still there to see.
         blanked = _QUOTING_RE.sub(" ", _join_continuations(body))
-        return _segments(blanked, depth, strip_comments=False)
+        return _segments(
+            blanked, depth, strip_comments=False, operators_only=operators_only
+        )
 
 
-def line_segments(command: str, *, heredoc_bodies: bool = True) -> list[list[str]]:
+def line_segments(
+    command: str, *, heredoc_bodies: bool = True, operators_only: bool = False
+) -> list[list[str]]:
     """*command* as simple commands: token lists split on shell separators.
 
     Comments are stripped first and the tokeniser then treats ``#`` as an
@@ -503,16 +570,25 @@ def line_segments(command: str, *, heredoc_bodies: bool = True) -> list[list[str
     commands. A consumer that must not take a body for a command (``queue_peek``)
     asks for this. The fallback pass is skipped and ``ValueError`` propagates,
     because the fallback reads bodies as commands.
+
+    With *operators_only* True (#4151) only unquoted, unescaped punctuation is an
+    operator, so ``echo ';' x`` is one segment, and an array assignment or a
+    function definition raises ``ValueError``.
     """
     try:
-        return _segments(command, 0, heredoc_bodies=heredoc_bodies)
+        return _segments(
+            command,
+            0,
+            heredoc_bodies=heredoc_bodies,
+            operators_only=operators_only,
+        )
     except ValueError:
         if not heredoc_bodies:
             raise
         # A ``<<`` that is not a heredoc (``$[1<<2 ]``, ``${x%<<}``) can start
         # a "body" inside a quoted string. Read the command again without
         # heredocs; depth MAX_NESTING does that and recurses no further.
-        return _segments(command, MAX_NESTING)
+        return _segments(command, MAX_NESTING, operators_only=operators_only)
 
 
 def basename(token: str) -> str:
@@ -566,16 +642,19 @@ def command_matches(
     depth: int = 0,
     *,
     heredoc_bodies: bool = True,
+    operators_only: bool = False,
 ) -> bool:
     """Whether *segment_predicate* holds for a segment of *command* or of a script
     it nests (``bash -c``, ``eval``, up to :data:`MAX_NESTING` levels).
 
     Raises ``ValueError`` on an unterminated quote or escape in *command*
     itself; a nested script with one ends the nested scan of its segment.
-    *heredoc_bodies* is passed to every level, so a nested script's heredoc
-    bodies are excluded too (see :func:`line_segments`).
+    *heredoc_bodies* and *operators_only* are passed to every level, so a nested
+    script is read the same way (see :func:`line_segments`).
     """
-    for segment in line_segments(command, heredoc_bodies=heredoc_bodies):
+    for segment in line_segments(
+        command, heredoc_bodies=heredoc_bodies, operators_only=operators_only
+    ):
         if segment_predicate(segment):
             return True
         if depth < MAX_NESTING and any_nested_script(
@@ -585,6 +664,7 @@ def command_matches(
                 segment_predicate,
                 depth + 1,
                 heredoc_bodies=heredoc_bodies,
+                operators_only=operators_only,
             ),
         ):
             return True
