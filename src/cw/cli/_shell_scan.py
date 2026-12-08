@@ -423,20 +423,36 @@ def nested_scripts(segment: list[str]) -> list[str]:
     return scripts
 
 
+def any_nested_script(segment: list[str], matches: Callable[[str], bool]) -> bool:
+    """Whether *matches* holds for a script *segment* hands to a shell or ``eval``.
+
+    A script that raises ``ValueError`` gives no verdict of its own and is
+    skipped, so its stray quote does not end the scan of the segments after it.
+    """
+    for script in nested_scripts(segment):
+        try:
+            if matches(script):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def command_matches(
     command: str, segment_predicate: Callable[[list[str]], bool], depth: int = 0
 ) -> bool:
     """Whether *segment_predicate* holds for a segment of *command* or of a script
     it nests (``bash -c``, ``eval``, up to :data:`MAX_NESTING` levels).
 
-    Raises ``ValueError`` on an unterminated quote or escape.
+    Raises ``ValueError`` on an unterminated quote or escape in *command*
+    itself; a nested script with one is skipped.
     """
     for segment in line_segments(command):
         if segment_predicate(segment):
             return True
-        if depth < MAX_NESTING and any(
-            command_matches(script, segment_predicate, depth + 1)
-            for script in nested_scripts(segment)
+        if depth < MAX_NESTING and any_nested_script(
+            segment,
+            lambda script: command_matches(script, segment_predicate, depth + 1),
         ):
             return True
     return False

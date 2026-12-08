@@ -777,6 +777,11 @@ _PROCESS_SCAN_REFUSED = [
         "while true; do bash <<EOF\npgrep x\nEOF\nsleep 1; done",
         id="heredoc-script-inside-loop",
     ),
+    # An unparseable nested script must not end the scan of what follows it.
+    pytest.param(
+        'cat <<EOF\nbash -c "don\'t"\nEOF\nwhile pgrep x; do sleep 5; done',
+        id="after-unparseable-nested-script",
+    ),
 ]
 
 _PROCESS_SCAN_ALLOWED = [

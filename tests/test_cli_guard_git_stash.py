@@ -141,6 +141,8 @@ _REFUSED = [
     "cat <<E\\\nOF\nE\ndon't\nEOF\ngit stash\n# '",
     "cat <<EOF\ndon't\nE\\\nOF\ngit stash\n# '",
     "cat <\\\n<EOF\ndon't\nEOF\ngit stash",
+    # An unparseable nested script must not end the scan of what follows it.
+    'cat <<EOF\nbash -c "don\'t"\nEOF\ngit stash',
     # Inside double quotes ``\\$`` is ``$``, so this body ends at ``$END``.
     "cat <<\"\\$END\"\ndon't\n$END\ngit stash\n# '",
     # ``<<`` that is not a heredoc: the scanner retries without heredocs.
