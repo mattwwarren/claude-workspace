@@ -107,7 +107,7 @@ The command's recommendation is computed from this ladder. Higher rules win:
    is never attributed, so it cannot trigger this rule. Only a `gh pr create`
    the session ran with a non-error result counts, and evidence older than the
    session's claim is ignored. A command whose shell syntax cannot be read for
-   certain (for example `$'...'` quoting, or more words after a `$(...)`) is not
+   certain (for example ANSI-C quoting, or more words after a command substitution) is not
    counted, so a real create written that way also shows no PR. A PR created by a
    child
    or wrapper (`/prep-pr` then `/ship-it`'s `gh pr create`, which may not appear
