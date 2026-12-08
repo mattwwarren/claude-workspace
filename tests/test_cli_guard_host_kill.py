@@ -394,6 +394,7 @@ def test_allows_in_non_headless_context(tmp_path: Path) -> None:
 
 def test_allows_when_cwd_has_no_context(ancestor_free_dir: Path) -> None:
     result = _invoke(ancestor_free_dir / "bare", "pkill -f pytest")
+    assert result.exit_code == 0
     assert result.stderr == ""
 
 
@@ -410,6 +411,7 @@ def test_allows_a_non_bash_tool(tmp_path: Path) -> None:
 def test_allows_a_non_string_command(tmp_path: Path, command: object) -> None:
     result = _invoke(_headless_worktree(tmp_path), command)
     assert result.exit_code == 0
+    assert result.stderr == ""
 
 
 def test_allows_a_missing_command(tmp_path: Path) -> None:
@@ -417,6 +419,7 @@ def test_allows_a_missing_command(tmp_path: Path) -> None:
     payload["tool_input"] = {"run_in_background": False}
     result = _invoke_hook_command(_COMMAND, payload)
     assert result.exit_code == 0
+    assert result.stderr == ""
 
 
 # ---------------------------------------------------------------------------
