@@ -8,7 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from cw.atomic import _BACKUP_SUFFIX, atomic_write_text, rotate_backup
+from cw.atomic import (
+    _BACKUP_SUFFIX,
+    atomic_write_bytes,
+    atomic_write_text,
+    rotate_backup,
+)
 
 
 def test_atomic_write_text_writes_payload(tmp_path: Path) -> None:
@@ -47,6 +52,34 @@ def test_atomic_write_text_cleans_temp_on_rename_failure(
     for name in leaked:
         assert not Path(name).exists(), f"temp file {name} should have been removed"
     assert not target.exists()
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o644])
+def test_atomic_write_bytes_writes_payload_with_mode(tmp_path: Path, mode: int) -> None:
+    target = tmp_path / "tool.py"
+    atomic_write_bytes(target, b"#!/bin/sh\n", mode=mode)
+    assert target.read_bytes() == b"#!/bin/sh\n"
+    assert target.stat().st_mode & 0o777 == mode
+
+
+def test_atomic_write_bytes_cleans_temp_on_rename_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    target = out / "tool.py"
+
+    def failing_replace(self: Path, target_path: Path) -> Path:
+        msg = "simulated rename failure"
+        raise OSError(msg)
+
+    monkeypatch.setattr(Path, "replace", failing_replace)
+
+    with pytest.raises(OSError, match="simulated rename failure"):
+        atomic_write_bytes(target, b"payload", mode=0o644)
+
+    assert list(out.iterdir()) == []
 
 
 def _backup_files(path: Path) -> list[Path]:

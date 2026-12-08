@@ -287,6 +287,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "signal_stop",
         "Emit SESSION_COMPLETED on a Stop hook fire.",
     ),
+    "skills": LazyCommand(
+        "cw.cli.skills",
+        "skills_group",
+        "Install cw's bundled skills into ~/.claude.",
+    ),
     "spawn": LazyCommand(
         "cw.cli.spawn",
         "spawn",

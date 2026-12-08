@@ -20,6 +20,13 @@ pytestmark = pytest.mark.platform_sensitive
 
 _SCOPED = "---\nproject-scope: true\n---\n"
 
+
+def _backed_up(fake_home: Path, relpath: str) -> list[bytes]:
+    """Bytes of every saved copy of *relpath* under ``.cw-skills-backups``."""
+    root = fake_home / ".claude" / ".cw-skills-backups"
+    return [path.read_bytes() for path in sorted(root.glob(f"*/{relpath}"))]
+
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -200,6 +207,10 @@ class TestInstallSkillsSymlinkMigration:
         src = script.parent.parent / ".claude" / "commands" / "auto-dev.md"
         assert installed.readlink() == src.resolve()
         assert installed.read_text() == "# auto-dev\n"
+        assert _backed_up(fake_home, "commands/auto-dev.md") == [
+            b"# stale copy content\n"
+        ]
+        assert "WARNING: kept a copy of commands/auto-dev.md" in result.stderr
 
     def test_skill_dir_migrated_from_copy_to_symlink(
         self, script: Path, fake_home: Path
@@ -218,6 +229,26 @@ class TestInstallSkillsSymlinkMigration:
         src = script.parent.parent / ".claude" / "skills" / "cw-fanout"
         assert installed.readlink() == src.resolve()
         assert (installed / "SKILL.md").read_text() == "# cw-fanout skill\n"
+        assert _backed_up(fake_home, "skills/cw-fanout/SKILL.md") == [
+            b"# stale skill content\n"
+        ]
+
+    def test_identical_copies_replaced_without_backup(
+        self, script: Path, fake_home: Path
+    ) -> None:
+        claude = fake_home / ".claude"
+        (claude / "commands").mkdir(parents=True, exist_ok=True)
+        (claude / "commands" / "auto-dev.md").write_text("# auto-dev\n")
+        (claude / "skills" / "cw-fanout").mkdir(parents=True)
+        (claude / "skills" / "cw-fanout" / "SKILL.md").write_text("# cw-fanout skill\n")
+
+        result = _run(script, fake_home)
+
+        assert result.returncode == 0, result.stderr
+        assert (claude / "commands" / "auto-dev.md").is_symlink()
+        assert (claude / "skills" / "cw-fanout").is_symlink()
+        assert not (claude / ".cw-skills-backups").exists()
+        assert "kept a copy" not in result.stderr
 
     def test_skill_dir_in_symlinked_skills_root_handed_over(
         self, script: Path, fake_home: Path, tmp_path: Path
@@ -815,6 +846,57 @@ class TestProjectScopedCommandsExcluded:
         # refactor would silently lose the foreign-file safety invariant).
         assert "orphans pruned  : 1" in result.stdout
         assert "commands/ship-it.md" not in manifest.read_text().splitlines()
+        assert _backed_up(fake_home, "commands/ship-it.md") == [
+            b"# stale global ship-it\n"
+        ]
+
+    def test_pruned_symlink_is_not_backed_up(
+        self, script: Path, fake_home: Path, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "old-ship-it.md"
+        target.write_text("# old\n")
+        commands_dst = fake_home / ".claude" / "commands"
+        commands_dst.mkdir(parents=True, exist_ok=True)
+        (commands_dst / "ship-it.md").symlink_to(target)
+        (fake_home / ".claude" / ".cw-skills-manifest").write_text(
+            "commands/ship-it.md\n"
+        )
+
+        result = _run(script, fake_home)
+
+        assert result.returncode == 0, result.stderr
+        assert not (commands_dst / "ship-it.md").is_symlink()
+        assert target.exists()
+        assert not (fake_home / ".claude" / ".cw-skills-backups").exists()
+
+
+class TestReleaseReceipt:
+    """Links supersede a `cw skills install` receipt once a run completes."""
+
+    def test_successful_run_removes_receipt(
+        self, script: Path, fake_home: Path
+    ) -> None:
+        receipt = fake_home / ".claude" / ".cw-skills-receipt.json"
+        receipt.write_text("{}\n")
+
+        result = _run(script, fake_home)
+
+        assert result.returncode == 0, result.stderr
+        assert not receipt.exists()
+
+    def test_agent_conflict_abort_leaves_receipt(
+        self, script: Path, fake_repo_with_agents: Path, fake_home: Path
+    ) -> None:
+        receipt = fake_home / ".claude" / ".cw-skills-receipt.json"
+        receipt.write_text("{}\n")
+        agents_dst = fake_home / ".claude" / "agents"
+        agents_dst.mkdir(parents=True)
+        (agents_dst / "code-quality-reviewer.md").write_text("# hand edit\n")
+
+        result = _run(script, fake_home)
+
+        assert result.returncode == 1
+        assert receipt.exists()
 
 
 class TestProjectScopeFromFrontmatter:
