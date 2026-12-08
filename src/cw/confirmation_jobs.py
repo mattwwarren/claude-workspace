@@ -106,6 +106,13 @@ class JobResult(BaseModel):
 
     exit_code: Literal[0, 1, 2, 3, 4]
     ledger: str | None = None
+    # Fail-closed default: a result with no receipt is not proven reusable.
+    fully_read: bool = False
+
+    @property
+    def reusable(self) -> bool:
+        """Whether a later session may collect this result instead of re-reviewing."""
+        return self.exit_code == 0 and (self.fully_read or self.ledger is not None)
 
 
 @dataclass
@@ -114,6 +121,7 @@ class ConfirmationRun:
 
     pin: ConfirmationPin
     recorded_ledger: str | None = None
+    fully_read: bool = False
 
 
 def ledger_digest(ledger: ConvergenceLedger) -> str:
@@ -269,10 +277,14 @@ def _run_cli(pin: ConfirmationPin, run: ConfirmationRun) -> JobResult:
     except SystemExit as exc:
         match exc.code:
             case 0 | 1 | 2 | 3 | 4 as code:
-                return JobResult(exit_code=code, ledger=run.recorded_ledger)
+                return JobResult(
+                    exit_code=code,
+                    ledger=run.recorded_ledger,
+                    fully_read=run.fully_read,
+                )
             case _:
                 raise
-    return JobResult(exit_code=0, ledger=run.recorded_ledger)
+    return JobResult(exit_code=0, ledger=run.recorded_ledger, fully_read=run.fully_read)
 
 
 def _worker(argv: Sequence[str]) -> None:
