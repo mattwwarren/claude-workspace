@@ -74,6 +74,8 @@ def _scan_assistant_content(contents: list[Any]) -> tuple[AutoDevResult | None, 
 
 
 _PR_CREATE_ARGS: Final = ["pr", "create"]
+# Spellings that make ``gh pr create`` print the details and open nothing.
+_DRY_RUN_FLAGS: Final = frozenset({"--dry-run", "--dry-run=true"})
 # Words that may stand before the command word (shell keywords and wrappers).
 _COMMAND_PREFIXES: Final = frozenset(
     {
@@ -101,7 +103,8 @@ def _is_pr_create_segment(segment: list[str]) -> bool:
     """Whether *segment* runs ``gh pr create`` with ``gh`` in command position.
 
     The predicate is anchored at the command word on purpose: ``echo gh pr
-    create`` and ``git commit -m "gh pr create"`` must not match (#4151). The
+    create`` and ``git commit -m "gh pr create"`` must not match (#4151). A dry
+    run (see ``_DRY_RUN_FLAGS``) creates nothing, so it does not match. The
     residual this accepts, a shell name or ``eval`` nesting the words at a
     position other than the first, is contrived and still needs the repo and
     head-branch check in ``pr_owner``.
@@ -113,7 +116,12 @@ def _is_pr_create_segment(segment: list[str]) -> bool:
         )
     )
     # Slicing, so no length check or magic number is needed.
-    return bool(words) and basename(words[0]) == "gh" and words[1:3] == _PR_CREATE_ARGS
+    return (
+        bool(words)
+        and basename(words[0]) == "gh"
+        and words[1:3] == _PR_CREATE_ARGS
+        and _DRY_RUN_FLAGS.isdisjoint(words[3:])
+    )
 
 
 def _runs_pr_create(command: str) -> bool:

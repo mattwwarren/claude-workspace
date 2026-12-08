@@ -952,6 +952,8 @@ class TestPrCreateEvidence:
             "# gh pr create",
             "jq -n '{note: \"ran gh pr create\"}'",
             "cat > ship.md <<'EOF'\ngh pr create --fill\nEOF",
+            "gh pr create --dry-run --fill",
+            "gh pr create --dry-run=true",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -975,6 +977,7 @@ class TestPrCreateEvidence:
             'bash -c "gh pr create"',
             "/usr/bin/gh pr create 2>&1 | tail -3",
             "gh pr create --body-file - <<EOF\nbody\nEOF",
+            "gh pr create --dry-run=false --fill",
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:
