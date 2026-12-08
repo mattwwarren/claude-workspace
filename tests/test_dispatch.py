@@ -1877,6 +1877,79 @@ class TestImplBranchConflictGate:
         assert task.stage == Stage.REVIEW
         assert task.status == QueueItemStatus.PENDING
 
+    @pytest.mark.parametrize(
+        ("conflicting", "expected"),
+        [
+            pytest.param(
+                True,
+                (QueueItemStatus.BLOCKED_ON_USER, Stage.IMPL, "branch_behind_main"),
+                id="conflict",
+            ),
+            pytest.param(
+                False, (QueueItemStatus.PENDING, Stage.REVIEW, None), id="clean"
+            ),
+        ],
+    )
+    def test_the_consume_path_probes_and_routes_a_stored_completion(
+        self,
+        make_git_repo: Callable[..., Path],
+        tmp_path: Path,
+        conflicting: bool,
+        expected: tuple[QueueItemStatus, Stage, str | None],
+    ) -> None:
+        """No verdict is installed here: ``consume_completed_sessions`` computes
+        its own from the stored row and session."""
+        from tests._shared.git_repos import (
+            behind_default_repo,
+            conflicting_default_repo,
+        )
+        from tests._shared.session_seeding import _seed_sessions
+
+        repo = (
+            conflicting_default_repo(make_git_repo)
+            if conflicting
+            else behind_default_repo(
+                make_git_repo,
+                "impl-consume-clean",
+                branch_file="branch_only.txt",
+                branch_body="branch work\n",
+                main_body="main churn\n",
+            )
+        )
+        write_clients_yaml(self._clients(tmp_path)["test-client"])
+        task = _make_ticket_task(
+            ticket_id=self._TICKET,
+            client="test-client",
+            status=QueueItemStatus.RUNNING,
+            stage=Stage.IMPL,
+            worktree_path=repo,
+            session_id="sess-4145",
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        _seed_sessions(
+            _make_daemon_session(
+                id="sess-4145",
+                name=f"test-client/auto-dev/{self._TICKET}",
+                client="test-client",
+                status=SessionStatus.COMPLETED,
+                worktree_path=repo,
+                last_result=self._IMPL_COMPLETE,
+            )
+        )
+        record_event(
+            OrchestratorEventType.SESSION_COMPLETED,
+            {
+                "ticket_id": self._TICKET,
+                "session_id": "sess-4145",
+                "client": "test-client",
+            },
+        )
+
+        consume_completed_sessions()
+
+        (row,) = load_dev_queue().tasks
+        assert (row.status, row.stage, row.disposition) == expected
+
     def test_the_stage_walk_parks_at_the_impl_rung(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
