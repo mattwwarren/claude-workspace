@@ -116,6 +116,8 @@ _REFUSED = [
     "git stash drop 1>/dev/null",
     # A line continuation between the fd number and its operator joins to ``1>``.
     "git stash apply 1\\\n>/dev/null",
+    # A line continuation inside a multi-digit fd number joins to ``12>``.
+    "git stash apply 1\\\n2>/dev/null",
     "git stash 1>/dev/null",
     "git stash >&1>/dev/null",
     "git stash >&2>/dev/null",
