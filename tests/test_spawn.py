@@ -4525,6 +4525,44 @@ class TestWriteHookContextTaskFields:
             "text": "parked blocking finding",
         }
 
+    def test_finalize_regress_merge_conflict_reaches_impl(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        make_git_repo: Callable[..., Path],
+    ) -> None:
+        """#4145: the incident shape. FINALIZE regressed the row to IMPL after
+        its merge aborted, so the tree is clean and the regress flag is False;
+        the spawn still lists the conflicted files."""
+        from cw.models import Stage
+        from cw.spawn import spawn_create_impl
+        from tests._shared.git_repos import conflicting_default_repo
+
+        client = _make_client(tmp_path)
+        worktree = conflicting_default_repo(make_git_repo, "wt-4145")
+        task = _make_pending_task()
+        task.stage = Stage.IMPL
+        task.stage_high_water = Stage.FINALIZE
+        task.regressed_into_stage = Stage.IMPL
+        assert task.finalize_regress_merge_conflict_detected is False
+
+        spawn_create_impl(
+            client=client,
+            worktree=worktree,
+            prompt="/auto-dev-impl GEN-4145 --headless",
+            label="auto-dev/GEN-4145",
+            native_daemon=FakeNativeDaemonClient(),
+            ticket_id=task.ticket_id,
+            headless=True,
+            task=task,
+        )
+
+        context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
+        merge_conflict = context["queue_metadata"]["merge_conflict"]
+        assert merge_conflict["base"] == "main"
+        assert merge_conflict["conflicted_files"] == ["shared.txt"]
+        assert merge_conflict["omitted"] == 0
+
     def test_pending_operator_comment_threaded_into_queue_metadata(
         self,
         tmp_config_dir: Path,
@@ -5338,17 +5376,17 @@ class TestCwContextWorkspacePath:
         assert "workspace_path" in context
         assert context["workspace_path"] is None
 
-    def test_schema_version_is_24(
+    def test_schema_version_is_25(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         make_git_repo: Callable[[str], Path],
     ) -> None:
-        """cw-context.json schema_version is current (24 after the derived
-        ``queue_metadata.operator_directions`` key, #3761)."""
+        """cw-context.json schema_version is current (25 after the derived
+        ``queue_metadata.merge_conflict`` key, #4145)."""
         from cw.spawn import CW_CONTEXT_SCHEMA_VERSION, spawn_create_impl
 
-        assert CW_CONTEXT_SCHEMA_VERSION == 24
+        assert CW_CONTEXT_SCHEMA_VERSION == 25
 
         client = _make_client(tmp_path, name="schema-v2-client")
         daemon = FakeNativeDaemonClient()
@@ -5363,7 +5401,7 @@ class TestCwContextWorkspacePath:
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
-        assert context["schema_version"] == 24
+        assert context["schema_version"] == 25
         assert context["bindings_block"].count(BINDINGS_BEGIN) == 1
 
 

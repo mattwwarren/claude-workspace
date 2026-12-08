@@ -50,6 +50,12 @@ REGRESS_REVIEW_FINDINGS_KEY = "regress_review_findings"
 # serializer never sets it; cw.stage_verification.impl_operator_directions owns
 # the value.
 OPERATOR_DIRECTIONS_KEY = "operator_directions"
+# Derived at spawn (#4145), not by build_queue_metadata: for an IMPL row whose
+# branch conflicts with origin/<base>, the base, its probed sha and the
+# conflicted files, or null. It runs a live merge probe against the worktree,
+# so the pure serializer never sets it;
+# cw.stage_verification.impl_merge_conflict owns the value.
+MERGE_CONFLICT_KEY = "merge_conflict"
 # Top-level (not queue_metadata) key the worker reads for the branch its work
 # merges into (RFC 0020 A1, #3781). Always a non-empty string; see
 # context_base_branch. It stays out of build_queue_metadata for that reason.

@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cw.context_queue_metadata import build_queue_metadata
+from cw.stage_verification.impl_merge_conflict import with_merge_conflict
 from cw.stage_verification.impl_operator_directions import with_operator_directions
 from cw.stage_verification.impl_regress_findings import with_regress_findings
 
@@ -21,12 +22,18 @@ if TYPE_CHECKING:
     from cw.models import TicketTask
 
 
-def queue_metadata_for_spawn(task: TicketTask, *, worktree: Path) -> dict[str, object]:
+def queue_metadata_for_spawn(
+    task: TicketTask, *, worktree: Path, base_branch: str
+) -> dict[str, object]:
     """The full ``queue_metadata`` dict a spawn writes for *task*.
 
     The row's serialized fields plus every spawn-derived key, each always
-    present (null when withheld).
+    present (null when withheld). *base_branch* is the context's top-level
+    ``base_branch``, which the merge-conflict probe measures against.
     """
     metadata = build_queue_metadata(task)
     metadata = with_regress_findings(metadata, task, worktree)
-    return with_operator_directions(metadata, task)
+    metadata = with_operator_directions(metadata, task)
+    return with_merge_conflict(
+        metadata, task, worktree=worktree, base_branch=base_branch
+    )

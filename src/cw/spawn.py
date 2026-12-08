@@ -786,7 +786,11 @@ def _write_hook_context(
                     "model": "AutoDevResult",
                     "version": AUTO_DEV_RESULT_CURRENT_SCHEMA_VERSION,
                 },
-                "queue_metadata": queue_metadata_for_spawn(task, worktree=worktree),
+                "queue_metadata": queue_metadata_for_spawn(
+                    task,
+                    worktree=worktree,
+                    base_branch=context_base_branch(base_branch, default_branch),
+                ),
                 "world_state_snapshot": {
                     "origin_main_sha_at_spawn": origin_sha,
                     "origin_main_branch": default_branch,

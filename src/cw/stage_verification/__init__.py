@@ -20,6 +20,8 @@ Submodules:
   every consumer.
 - ``impl_regress_ledger``: the clean-mode ledger verdict reader the regress rule
   falls back to (#3862).
+- ``impl_merge_conflict``: the IMPL merge-conflict cause delivered at spawn and
+  the ``stage_complete`` emit refusal while the branch conflicts (#4145).
 - ``impl_merge_adopt``: adopting an unconcluded regress merge and the guards
   that conclude it (#3529).
 - ``impl_resume``: the IMPL re-entry classification and the four dispositions

@@ -56,6 +56,7 @@ _EXPECTED_MODULES = frozenset(
         "impl_feedback",
         "impl_gates",
         "impl_merge_adopt",
+        "impl_merge_conflict",
         "impl_operator_directions",
         "impl_regress_findings",
         "impl_regress_ledger",
@@ -219,7 +220,7 @@ def _package_modules() -> list[Path]:
 def test_module_set_is_pinned() -> None:
     names = {_short_name(p, _PACKAGE) for p in _package_modules()}
     assert names == _EXPECTED_MODULES
-    assert len(names) == 30
+    assert len(names) == 31
 
 
 @pytest.mark.parametrize("path", _package_modules(), ids=lambda p: p.stem)
