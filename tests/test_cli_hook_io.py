@@ -407,6 +407,10 @@ class TestClassifyHeadlessBash:
         def _always(_segment: list[str]) -> bool:
             return True
 
+        no_command = _payload(cwd, "x")
+        no_command["tool_input"] = {"run_in_background": False}
+
+        assert classify_headless_bash(no_command, _always, "R") is None
         assert classify_headless_bash(_payload(cwd, 5), _always, "R") is None
         assert (
             classify_headless_bash(_payload(cwd, "echo 'unterminated"), _always, "R")
