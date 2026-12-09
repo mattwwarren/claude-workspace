@@ -39,6 +39,8 @@ grown to 951 lines, into focused submodules:
   cw-recorded ``delta`` round over only the conflict resolution of a
   default-branch merge. ``converge_basis`` (#4112) holds ``basis``, the
   read-only built-in round basis that ``record-round`` re-derives.
+  ``converge_roster`` (#4113) holds ``roster``, the read-only delta round
+  roster, open findings and instructions.
   ``converge_confirm`` (#3042) holds the engine-confirm
   seam ``record-round`` calls: the ``-c``/``--ticket`` options, the
   findings-form refusal, the confirm verdict's decisions, the debt filing of
@@ -91,6 +93,7 @@ from cw.cli.review import (  # noqa: F401  (command registration side effects)
     converge_basis,
     converge_confirm,
     converge_delta,
+    converge_roster,
     converge_tip,
     debt,
     decided,

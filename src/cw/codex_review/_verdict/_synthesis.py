@@ -24,6 +24,7 @@ from cw.auto_dev_result import (
     Scope,
 )
 from cw.auto_dev_result.schema._vocab import EMPTY_DIFF_STATUS
+from cw.blocked_result import BLOCKED_RESULT_SCHEMA_VERSION, make_blocked, resolve_tier
 from cw.codex_review._const import (
     _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS,
     _CODEX_IMPL_BLOCKED_NEXT_ACTIONS,
@@ -51,7 +52,6 @@ from cw.codex_review._verdict._health import (
     _has_transient_failure,
 )
 from cw.codex_review._verdict._render import render_verdict_comment
-from cw.local_runner import _SCHEMA_VERSION, make_blocked, resolve_tier
 from cw.plan_files import (
     parse_plan_files_modified,
     parse_plan_scope_tier,
@@ -174,7 +174,7 @@ def make_codex_blocked(
 ) -> AutoDevResult:
     """Codex-subsystem-owned blocked-result constructor (#1842).
 
-    Thin wrapper around ``local_runner.make_blocked()`` that permanently
+    Thin wrapper around ``cw.blocked_result.make_blocked()`` that permanently
     bakes in ``next_actions=_CODEX_REVIEW_BLOCKED_NEXT_ACTIONS`` — every
     Codex-subsystem call site uses this instead of raw ``make_blocked()``
     so a new Codex-subsystem call site inherits the correct label by
@@ -293,12 +293,12 @@ def _empty_diff_result(
 ) -> AutoDevResult:
     """The ``empty_diff_blocked`` result for a clean pass over a 0/0 diff (#1870).
 
-    ``Scope.tier`` keeps the hint-only :func:`~cw.local_runner.resolve_tier`:
+    ``Scope.tier`` keeps the hint-only :func:`~cw.blocked_result.resolve_tier`:
     the result blocks whatever the tier is, so nothing ships on it (#2767
     classifies this call site non-ship-path).
     """
     return AutoDevResult(
-        schema_version=_SCHEMA_VERSION,
+        schema_version=BLOCKED_RESULT_SCHEMA_VERSION,
         ticket_id=task.ticket_id,
         status=EMPTY_DIFF_STATUS,
         stage_reached=STAGE3_REVIEW,
@@ -714,7 +714,7 @@ def synthesize_codex_review_result(
         )
         return unresolvable, verdict
     result = AutoDevResult(
-        schema_version=_SCHEMA_VERSION,
+        schema_version=BLOCKED_RESULT_SCHEMA_VERSION,
         ticket_id=task.ticket_id,
         status=(
             "review_pending_approval" if tier == SCOPE_TIER_LARGE else "stage_complete"

@@ -20,7 +20,6 @@ from cw.doctor._shared import CheckResult
 from cw.models import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
     Stage,
 )
@@ -37,7 +36,6 @@ _LANES = {
     "claude": (CLAUDE_NATIVE_BACKEND, _ALL),
     "codex": (CODEX_BACKEND, _ALL),
     "opencode": (OPENCODE_BACKEND, [Stage.PLAN, Stage.IMPL, Stage.REVIEW]),
-    "local": (LOCAL_BACKEND, [Stage.IMPL]),
 }
 
 

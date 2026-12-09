@@ -13,10 +13,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from cw.blocked_result import make_blocked
 from cw.codex_background import _run_codex_review_and_complete
 from cw.codex_runner import FakeCodexRunner
 from cw.config import save_state
-from cw.local_runner import make_blocked
 from cw.models import ClientConfig, CwState, Stage, TicketTask
 from tests._shared.base_branch_builders import ROW_BASE, TRUST_ROOT
 from tests._shared.session_seeding import _make_daemon_session

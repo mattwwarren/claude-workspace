@@ -34,7 +34,7 @@ _SECTION_NEEDLES = (
     "Codex Lean Reviewer Profile",
     "`--profile`",
     "`cw lane ls` iterates `client.effective_lanes`, which synthesizes",
-    "nothing reads the resolver yet",
+    "adds the first spawn-path reader",
 )
 
 

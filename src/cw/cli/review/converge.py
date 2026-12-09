@@ -4,10 +4,11 @@ The prose command files cannot own round state (the fix loop hands off across
 sessions), so the converge-to-clean state machine is deterministic Python in
 :mod:`cw.review_convergence`, persisted as a ledger at
 ``<worktree>/.cw/review-convergence.json``. This module defines the
-``converge`` group and its nine ledger subcommands: ``config``, ``init``,
+``converge`` group and its ten ledger subcommands: ``config``, ``init``,
 ``suppress``, ``record-round``, ``confirm-failed``, ``status``,
-``history-comment``, ``diff-base`` and ``basis`` (#4112, read-only, in
-:mod:`cw.cli.review.converge_basis`). Seven touch only the ledger and its
+``history-comment``, ``diff-base``, ``basis`` (#4112, read-only, in
+:mod:`cw.cli.review.converge_basis`) and ``roster`` (#4113, read-only, in
+:mod:`cw.cli.review.converge_roster`). Seven touch only the ledger and its
 payloads; ``diff-base`` also fetches the default branch and runs ``git
 merge-base`` to pin the review diff base (#2800). The tip commands
 (``verify-tip``, ``finalize``) live in :mod:`cw.cli.review.converge_tip` and the
@@ -391,7 +392,7 @@ def converge_config(context_path: Path, loop_backend: str) -> None:
     fault.
 
     `dispatch_refusal` is non-null only for a clean client whose context has no
-    usable ticket id (an interactive `cw start` session, or `cw spawn
+    usable ticket id (an interactive session, or `cw spawn
     --headless`): clean-mode review needs a ticket dispatched through
     `cw dev-queue`. The run-start guards read it; this command never refuses.
     """

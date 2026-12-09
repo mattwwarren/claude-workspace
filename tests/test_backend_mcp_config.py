@@ -189,7 +189,7 @@ class TestReadBackendMcp:
         assert "unreadable" in reading.reason
 
     def test_unsupported_backend_is_unknown(self, tmp_path: Path) -> None:
-        reading = read_backend_mcp("local", "linear", tmp_path)
+        reading = read_backend_mcp("some-future-backend", "linear", tmp_path)
 
         assert reading.state is McpState.UNKNOWN
         assert "no MCP config reader" in reading.reason
