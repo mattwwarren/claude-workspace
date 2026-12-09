@@ -14,6 +14,7 @@ from __future__ import annotations
 from cw.models.bindings import Harness
 from cw.models.capabilities import (
     BindingProbeKind,
+    ContextNarrowing,
     HarnessCapabilities,
     RepairEntry,
     ToolNarrowing,
@@ -38,6 +39,10 @@ CLAUDE_NATIVE_CAPABILITIES = HarnessCapabilities(
     review_engine=True,
     repair_entry=RepairEntry.SUPPORTED,
     tool_narrowing=ToolNarrowing.PER_TOOL,
+    # RFC 0022 P2 (#4105): ability, not enforcement (P3 #4106, P4 #4107). MCP
+    # per server and skill sources can both be restricted.
+    mcp_context_narrowing=ContextNarrowing.NARROWABLE,
+    skill_context_narrowing=ContextNarrowing.NARROWABLE,
     usage_source=UsageSource.SIGNAL_STOP,
 )
 
@@ -61,6 +66,11 @@ CODEX_CAPABILITIES = HarnessCapabilities(
     review_engine=True,
     repair_entry=RepairEntry.SUPPORTED,
     tool_narrowing=ToolNarrowing.PER_TOOL,
+    # RFC 0022 P2 (#4105): MCP is INHERENT, since `_disable_others`
+    # (tracker_io/_argv.py:120) already disables every non-target server on each
+    # codex argv. Skills are NONE: codex has no skill loader to restrict.
+    mcp_context_narrowing=ContextNarrowing.INHERENT,
+    skill_context_narrowing=ContextNarrowing.NONE,
     usage_source=UsageSource.CODEX_JSON_EVENTS,
 )
 
@@ -82,6 +92,9 @@ OPENCODE_CAPABILITIES = HarnessCapabilities(
     review_engine=False,
     repair_entry=RepairEntry.BLOCKS_ANY_FEEDBACK,
     tool_narrowing=ToolNarrowing.NONE,
+    # RFC 0022 P2 (#4105): no per-session MCP or skill restriction is declared.
+    mcp_context_narrowing=ContextNarrowing.NONE,
+    skill_context_narrowing=ContextNarrowing.NONE,
     usage_source=UsageSource.UNAVAILABLE,
 )
 
@@ -101,6 +114,9 @@ LOCAL_CAPABILITIES = HarnessCapabilities(
     review_engine=False,
     repair_entry=RepairEntry.BLOCKS_ADOPTED,
     tool_narrowing=ToolNarrowing.NONE,
+    # RFC 0022 P2 (#4105): local has no MCP and no skill loader.
+    mcp_context_narrowing=ContextNarrowing.NONE,
+    skill_context_narrowing=ContextNarrowing.NONE,
     usage_source=UsageSource.UNAVAILABLE,
 )
 

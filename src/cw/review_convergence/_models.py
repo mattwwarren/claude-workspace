@@ -371,7 +371,8 @@ class RoundRecord(BaseModel):
 
     ``basis`` (#4112, RFC 0022 R1) is the review basis a built-in roster
     ``loop`` round echoed back from ``cw review converge basis``: full, or delta
-    over the prior round. Engine rounds keep ``engine_review.basis`` instead and
+    over the prior round. The codex lane derives and stores it in-process
+    instead (#4114). Engine rounds keep ``engine_review.basis`` instead and
     leave this None. ``unread`` is true when the round lost findings unread (a
     failed reviewer role, an unreviewed shard, a rejected MUST_FIX); the next
     basis reads it to refuse a delta over an incomplete prior round. Both are

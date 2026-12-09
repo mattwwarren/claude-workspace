@@ -38,6 +38,7 @@ RELEASE_CUT_FILES: tuple[str, ...] = (
     "tests/test_changelog_slice_guard.py",
     "tests/test_changelog_sync.py",
     "tests/test_changelog_text.py",
+    "tests/test_changelog_unreleased_structure.py",
     "tests/test_check_changelog_frozen.py",
     "tests/test_classify_merge_conflict.py",
     "tests/test_reconcile_changelog_repair.py",
