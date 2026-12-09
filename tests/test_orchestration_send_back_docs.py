@@ -12,7 +12,7 @@ import pytest
 
 from tests._shared.workflow_text import _REPO_ROOT, _norm, _section_between, _skill
 
-_NO_DIRECTIONS_LANES = "opencode and local"
+_NO_DIRECTIONS_LANES = "opencode IMPL receives"
 # The any-agent-comment rule, per surface. The constrain mirror sentence also
 # says "carries no authority", so the bare phrase would not pin this rule.
 _ANY_AGENT_COMMENT = (

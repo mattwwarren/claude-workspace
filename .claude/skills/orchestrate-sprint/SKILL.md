@@ -180,7 +180,7 @@ gates listed under *The human decides* stay excluded.
   `cw review constrain <ID> -c <CLIENT> --file constraints.md` first, then
   mirror its stdout to the ticket with your own tool. The row carries the
   authority on every lane and every tracker (IMPL reads it as operator
-  directions on the claude and codex lanes; opencode and local IMPL receive no
+  directions on the claude and codex lanes; opencode IMPL receives no
   operator directions); the mirror carries no authority. Release
   the row with a plain
   `cw dev-queue requeue <ID> -c <CLIENT> --stage impl --regress`;

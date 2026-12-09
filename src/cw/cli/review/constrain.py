@@ -221,8 +221,8 @@ def review_constrain(ticket: str, constraint_file: str, client: str | None) -> N
 
     Use this to send a change back to a row on any lane. IMPL (claude and codex
     lanes) reads it as operator directions (``queue_metadata.operator_directions``,
-    #3761); the codex review prompt and fix loop read it too. The opencode and local
-    IMPL runs receive no operator directions yet (#3059, #3260). Release the row
+    #3761); the codex review prompt and fix loop read it too. Note that opencode
+    IMPL receives no operator directions yet (#3059). Release the row
     with a plain `cw dev-queue requeue <T> --stage impl --regress`;
     `--review-feedback-file` accepts only the JSON PR-review payload. At a plan
     park use `cw dev-queue resolve`. A ticket comment that carries
