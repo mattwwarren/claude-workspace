@@ -83,6 +83,27 @@ def _toplevel_classify_merge_conflict(repo: Path) -> str:
     return result.stdout.strip()
 
 
+def _toplevel_check_must_fix_override(repo: Path) -> str:
+    """``_is_ancestor`` returns a bool, so make the answer repo-specific.
+
+    Only the real repo has a commit; the decoy is commit-less. Unstripped, ``HEAD``
+    resolves against the decoy, git exits 128 and the answer is ``"decoy"``.
+    """
+    _git_sandbox.run(
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "x",
+        cwd=repo,
+    )
+    module = _script("check_must_fix_override")
+    return str(repo.resolve()) if module._is_ancestor(repo, "HEAD", "HEAD") else "decoy"
+
+
 def _toplevel_review_monitor_shell(repo: Path) -> str:
     result: str = _shell()._run_git(["rev-parse", "--show-toplevel"], cwd=str(repo))
     return result
@@ -95,6 +116,7 @@ _PROBES: list[tuple[str, Callable[[Path], str]]] = [
     ("check_changelog_frozen._repo_root", _toplevel_changelog_frozen),
     ("check_not_main_checkout._git_toplevel", _toplevel_not_main_checkout),
     ("classify_merge_conflict._git", _toplevel_classify_merge_conflict),
+    ("check_must_fix_override._is_ancestor", _toplevel_check_must_fix_override),
     ("review_monitor_lib.shell._run_git", _toplevel_review_monitor_shell),
 ]
 
@@ -117,6 +139,7 @@ def test_script_git_answers_for_the_real_repo(
         "check_changelog_frozen",
         "check_not_main_checkout",
         "classify_merge_conflict",
+        "check_must_fix_override",
     ],
 )
 def test_script_strip_helper_drops_every_git_variable(

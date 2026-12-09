@@ -6,15 +6,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Codex loop rounds record their review basis (#4114, RFC 0022 R3).** Every built-in codex loop round on the ledger, the dirty fix-loop passes and the final clean pass, now carries a `basis`: `delta` with `prior_head` and `prior_round` when the pass's baseline is the ledger's prior head and the shared trust rules hold, otherwise `full` with a reason. `BasisFullReason` gains two values the codex lane records in-process, `loop_reentry` (cycle 0 over a non-empty epoch) and `loop_baseline_mismatch` (the pass's baseline is not the ledger's prior head). On this lane `full` with a trust reason means "not a trusted delta", not "read the whole branch". Recording only: what each codex pass reads is unchanged, the confirm round and engine rounds keep no basis, and there is no version bump.
+
+### Removed
+
+- The interactive session commands `cw start`, `cw bg`, `cw resume`, `cw done`,
+  `cw watch` and `cw daemon` are removed from the CLI, with no stub or
+  deprecation shim (RFC 0013 A1). `cw list`, `cw status`, `cw peek`, `cw guide`
+  and `cw completion` are unchanged. The `cw.tui`, `cw.session` and
+  `cw.prompts` modules are deleted with them; `cw.history` is kept as the live
+  audit trail. For the replacement, close a finished session with
+  `cw spawn close <name>`. `cw worktree gc --apply` removes worktrees of merged
+  PRs (add `--include-closed` for closed ones), and any other worktree is
+  removed with `git worktree remove <path>`.
+
 ### Added
 
 - **Stop-hook early returns, fix dispatches and fix sessions are visible (#4034).** Every early return of `cw signal-stop` now logs its reason on the `cw.cli.stop_hook` logger, and records the new non-paging `session.stop_hook_early_return` event for a DAEMON session (reasons such as `background_tasks_pending`, `session_settled`, `no_sentinel_deferred`; see `docs/events.md`). A finished fix session is also completed by a reconcile backstop (below), so its row is released without an operator.
 
+- **Later claude-native clean-mode loop rounds can be delta rounds, and `cw review converge roster` picks their reviewers (#4113, RFC 0022 R2).** A delta round reviews the change since the prior round's head and verifies each open finding. A still-open finding is re-reported with the same identity, so the first fix verified incomplete makes `record-round` answer `stop_not_converging` and the ticket parks `review_not_converging` (the existing oscillation stop, unchanged). An in-flight ticket's first round after this change is `full/base_changed` and heals after one round that echoes its basis.
 - **`cw usage-report` reports token spend by model and by stage over recorded usage (#3551, RFC 0018 C4 follow-up).** The read-only command sums `Session.usage` in a window (`--days`, `--since`, `--until`; default the last 7 days, placed by `completed_at` else `started_at`) and shows tokens per model and per stage, with dollars per model only where `model_prices` priced the model (`no price`, never `$0.00`; a partly priced model shows `$X.XX (priced N of M sessions)`). Unavailable and unknown usage is counted, never summed as zero, and subagent spend is not included (`includes_subagents: false`). The default output carries no client, ticket, session, branch or path, and model strings that are not plain names merge into an `other` row; `--include-identifiers` adds `by_client` and `by_ticket` and raw model strings, except path-like ones (containing `/` or `\`, or starting with `~` or `.`), which stay in `other`. `--json` carries `schema_version: 1`. Only the hot state file is read: a stderr notice and `archived_files_not_shown` count archive files that may hold in-window sessions. `Bash(cw usage-report:*)` joins the orchestrator permission allowlist.
 
 ### Fixed
 
 - **A fix session whose turn ended releases its row without an operator (#4034).** Reconcile now completes a FIX-purpose daemon session when the harness roster reports its `state` as `done`, a RUNNING row still names it as the fix dispatch, no background work is draining and its transcript has been quiet for `sentinel_unrouted_check_seconds`. It records `session.completed` with `reason: "fix_turn_ended"`, queues the worker stop, and the row returns to PENDING on the same tick for a fresh review round. The roster `status` is not read. Recorded as ADR-0014 `Clarification (#4034)` and an ADR-0006 amendment. When the Stop hook deferred on `background_tasks`, expect the release about 31 minutes after its last deferring Stop.
+- **Finalize's MUST_FIX override check no longer blocks on a stale codex verdict that a converged clean-mode review has superseded (#4187).** `check_must_fix_override.py` now reports `clean` for a blocking `.claude/review-verdict.json` when this ticket's converged non-codex ledger (`.cw/review-convergence.json`) reviewed a strict descendant of the verdict's `reviewed_sha` and HEAD equals the ledger's `last_clean_sha`. Any other state (no ledger, a foreign, unconverged or codex-looped one, HEAD moved, git unavailable) blocks exactly as before, and `approve --override-must-fix` is unchanged.
 
 ## [1.119.0] - 2026-12-08
 
