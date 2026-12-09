@@ -539,6 +539,19 @@ def test_unwritable_cw_dir_through_the_cli(tmp_path: Path) -> None:
     _assert_unslotted_fault(marker, result.returncode, result.stderr, "EACCES")
 
 
+def test_symlinked_lock_path_is_not_followed_and_runs_unslotted(
+    tmp_path: Path, clock: _FakeClock, capfd: pytest.CaptureFixture[str]
+) -> None:
+    target = tmp_path / "target"
+    target.write_text("keep me\n", encoding="utf-8")
+    _mod.slot_path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _mod.slot_path().symlink_to(target)
+    marker = tmp_path / "m"
+    rc = _mod.run(_all_core(marker, 7), gate=GATE)
+    _assert_unslotted_fault(marker, rc, capfd.readouterr().err, "ELOOP")
+    assert target.read_text(encoding="utf-8") == "keep me\n"
+
+
 def test_enolck_runs_unslotted(
     tmp_path: Path,
     clock: _FakeClock,

@@ -322,7 +322,9 @@ def _acquire(gate: str) -> _Slot:
     """
     path = slot_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    # O_NOFOLLOW: the record write truncates, so a symlink planted here must be a
+    # slot fault (ELOOP), never a way into its target.
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         slot = _take(fd, gate) if _try_lock(fd) else _contended(fd, gate)
     except _SLOT_IO_ERRORS:
