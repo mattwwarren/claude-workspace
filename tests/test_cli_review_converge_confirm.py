@@ -46,6 +46,7 @@ from tests._cli_review_helpers import (
 from tests._review_attestation_helpers import engine_round_finding
 from tests._review_convergence_helpers import (
     DEFAULT_SHA,
+    LOOP_BACKEND,
     TICKET_ID,
     attestation_digest,
     consolidated_verdict,
@@ -172,7 +173,7 @@ class TestEngineFlag:
             tmp_path,
             verdict_round(
                 "loop",
-                "claude-native",
+                LOOP_BACKEND,
                 DEFAULT_SHA,
                 engine_loop_verdict(DEFAULT_SHA),
                 roster=["anything"],
@@ -188,7 +189,7 @@ class TestEngineFlag:
         result = _record(
             tmp_path,
             verdict_round(
-                "loop", "claude-native", DEFAULT_SHA, verdict, roster=[ENGINE_ROLE]
+                "loop", LOOP_BACKEND, DEFAULT_SHA, verdict, roster=[ENGINE_ROLE]
             ),
         )
         assert result.exit_code == 0, result.output
