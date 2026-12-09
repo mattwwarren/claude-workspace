@@ -52,7 +52,10 @@ from cw.reconcile._shared import (
     _LIVE_STATUSES,
     _transcript_age_seconds,
 )
-from cw.reconcile._shared._roster import session_may_postdate_roster
+from cw.reconcile._shared._roster import (
+    fix_dispatch_row_for_session,
+    session_may_postdate_roster,
+)
 from cw.reconcile.deferred import defer_surface_stop
 from cw.reconcile.idle._detect import _background_work_still_draining
 
@@ -72,23 +75,9 @@ _HARNESS_DONE_STATE = "done"
 _EMIT_FAILURES = (OSError, ValueError, ValidationError)
 
 
-def _fix_rows_by_session(tasks: list[TicketTask]) -> dict[tuple[str, str], TicketTask]:
-    """Index the queue rows that carry a fix dispatch, once per sweep.
-
-    Keyed ``(client, fix_dispatch_session_id)`` with the first row winning, which
-    is the join ``fix_dispatch_row_for_session`` performs per session (#4034
-    MUST_FIX: a per-session scan of every task made the sweep O(sessions times tasks)).
-    """
-    index: dict[tuple[str, str], TicketTask] = {}
-    for task in tasks:
-        if task.fix_dispatch_session_id:
-            index.setdefault((task.client, task.fix_dispatch_session_id), task)
-    return index
-
-
 def _candidate_row(
     session: Session,
-    rows_by_session: dict[tuple[str, str], TicketTask],
+    tasks: list[TicketTask],
     roster_captured_at: datetime | None,
 ) -> TicketTask | None:
     """The RUNNING row this live FIX DAEMON worker session is the fix dispatch of."""
@@ -100,7 +89,9 @@ def _candidate_row(
         and not session_may_postdate_roster(session, roster_captured_at)
     ):
         return None
-    row = rows_by_session.get((session.client, session.id))
+    # The eligibility predicate above runs first, so this task scan happens only
+    # for the few live DAEMON fix sessions, never once per session in state.
+    row = fix_dispatch_row_for_session(session, tasks)
     if row is None or row.status is not QueueItemStatus.RUNNING:
         return None
     return row
@@ -181,13 +172,12 @@ def sweep_finished_fix_sessions(
     by_session_id = {
         sid: a for a in agents if isinstance(sid := a.get("sessionId"), str)
     }
-    rows_by_session = _fix_rows_by_session(tasks)
     completed: list[tuple[Session, TicketTask, str]] = []
     for session in state.sessions:
         surface_ref = session.surface_ref
         if not surface_ref:
             continue
-        row = _candidate_row(session, rows_by_session, roster_captured_at)
+        row = _candidate_row(session, tasks, roster_captured_at)
         if row is None:
             continue
         entry = by_session_id.get(surface_to_full.get(surface_ref, ""))

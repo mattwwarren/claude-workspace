@@ -510,10 +510,15 @@ class TestMustFixRegressions:
 
         assert order == ["event", "save"]
 
-    def test_first_matching_row_wins_in_index(self) -> None:
+    def test_first_matching_row_names_the_completed_ticket(
+        self, tmp_path: Path, save_calls: list[CwState]
+    ) -> None:
+        _stamp(tmp_path)
+        state = CwState(sessions=[_fix_session(tmp_path)])
         first = _row(ticket_id="FIRST", fix_dispatch_session_id="fix-sess")
         second = _row(ticket_id="SECOND", fix_dispatch_session_id="fix-sess")
 
-        index = ffs._fix_rows_by_session([first, second])
+        assert _sweep(state, tasks=[first, second]) == ["fix-sess"]
 
-        assert index[("client-a", "fix-sess")] is first
+        [event] = _completions()
+        assert event.payload["ticket_id"] == "FIRST"
