@@ -374,16 +374,6 @@ spawn-path reader: a claude-native worker spawn into a linked git worktree narro
 its skill listing and plugins from the resolved profile (see [Skill listing](#skill-listing)).
 Codex, opencode and local spawns and every argv builder are unchanged.
 
-#### Skill listing
-
-**Plugins.** Opting in turns off each installed or settings-listed plugin that no bound role names as its `plugin_id` and that `extra_plugins` does not list. The plugin's hooks, MCP servers, agents and LSP servers go off with its skills. To keep a plugin, add its full `name@marketplace` id to `extra_plugins`; that never enables a plugin you disabled yourself. Listing an MCP server (a `server:` binding or `extra_mcp_servers`) does not keep the plugin that supplies it: the server is switched off with the plugin unless the plugin id is listed too. Plugins synced from claude.ai are blocked as a group and cannot be kept. cw's own worker hooks live in the worker's `settings.local.json` and stay.
-
-Each narrowed spawn logs the plugin ids it turns off at INFO (visible with `cw -v`), marking `(hooks)` those whose installed directory has `hooks/hooks.json` or a `hooks` key in `.claude-plugin/plugin.json`. A `cw dev-queue serve --supervised` loop does not forward `-v`, so its spawns do not log this line; read the `false` entries under `enabledPlugins` in the worker's `.claude/settings.local.json` instead.
-
-**Skills.** The spawn sets `disableBundledSkills` to true and `syncClaudeAiSkills` and `syncClaudeAiPlugins` to false, and writes a `skillOverrides` map and an `enabledPlugins` map of `false` entries. Each user-level skill or command (under `~/.claude/skills` or `~/.claude/commands`) is set `off`, except the names the pipeline invokes: `user-invocable-only` for the prompt-invoked stage and address-review skills (`/name` still works), and `name-only` for `prep-pr`, `review` and `auto-dev-intake` (listed bare, so the Skill tool still reaches them). A repo-owned skill or command is never overridden; the repo copy wins. Your own `skillOverrides` entries are carried. cw never loosens a value you set: where you set a stricter value, that value stays. The effect: a user-level skill named in your own instructions or in a `cw spawn create` prompt no longer resolves unless it is one of the names above or lives in the repo.
-
-The spawn stays fail-open. If an operator settings file or the plugin registry cannot be read or has an unrecognized shape, the spawn proceeds without narrowing and logs a WARNING naming the file and the reason. `cw doctor` reports the same failed read in the `harness-capabilities` row. Narrowing applies only to a claude-native worker in a linked git worktree; the main checkout, orchestrator sessions and the planner are not narrowed. The change takes effect on the next spawn; a respawn after you opt out removes the keys.
-
 ```yaml
 clients:
   acme:
@@ -450,6 +440,16 @@ alone.
 A "worker profile" is unrelated to the
 [Codex Lean Reviewer Profile](#codex-lean-reviewer-profile) and to codex
 `--profile`.
+
+#### Skill listing
+
+**Plugins.** Opting in turns off each installed or settings-listed plugin that no bound role names as its `plugin_id` and that `extra_plugins` does not list. The plugin's hooks, MCP servers, agents and LSP servers go off with its skills. To keep a plugin, add its full `name@marketplace` id to `extra_plugins`; that never enables a plugin you disabled yourself. Listing an MCP server (a `server:` binding or `extra_mcp_servers`) does not keep the plugin that supplies it: the server is switched off with the plugin unless the plugin id is listed too. Plugins synced from claude.ai are blocked as a group and cannot be kept. cw's own worker hooks live in the worker's `settings.local.json` and stay.
+
+Each narrowed spawn logs the plugin ids it turns off at INFO (visible with `cw -v`), marking `(hooks)` those whose installed directory has `hooks/hooks.json` or a `hooks` key in `.claude-plugin/plugin.json`. A `cw dev-queue serve --supervised` loop does not forward `-v`, so its spawns do not log this line; read the `false` entries under `enabledPlugins` in the worker's `.claude/settings.local.json` instead.
+
+**Skills.** The spawn sets `disableBundledSkills` to true and `syncClaudeAiSkills` and `syncClaudeAiPlugins` to false, and writes a `skillOverrides` map and an `enabledPlugins` map of `false` entries. Each user-level skill or command (under `~/.claude/skills` or `~/.claude/commands`) is set `off`, except the names the pipeline invokes: `user-invocable-only` for the prompt-invoked stage and address-review skills (`/name` still works), and `name-only` for `prep-pr`, `review` and `auto-dev-intake` (listed bare, so the Skill tool still reaches them). A repo-owned skill or command is never overridden; the repo copy wins. Your own `skillOverrides` entries are carried. cw never loosens a value you set: where you set a stricter value, that value stays. The effect: a user-level skill named in your own instructions or in a `cw spawn create` prompt no longer resolves unless it is one of the names above or lives in the repo.
+
+The spawn stays fail-open. If an operator settings file or the plugin registry cannot be read or has an unrecognized shape, the spawn proceeds without narrowing and logs a WARNING naming the file and the reason. `cw doctor` reports the same failed read in the `harness-capabilities` row. Narrowing applies only to a claude-native worker in a linked git worktree; the main checkout, orchestrator sessions and the planner are not narrowed. The change takes effect on the next spawn; a respawn after you opt out removes the keys.
 
 ### Context narrowing
 
