@@ -202,6 +202,27 @@ def write_lane_override(
     path.write_text(overrides.model_dump_json())
 
 
+def write_stuck_lane() -> None:
+    """Pause ``acme``'s default lane by circuit breaker with no auto-resume.
+
+    A PENDING row in that lane is stuck (``lane_circuit_paused``) with the
+    remedy ``cw lane resume acme default``. Moved from the identical private
+    ``_stuck_lane`` copies in ``test_attention_stream.py`` and
+    ``test_cli_dev_queue_wait_handoff.py`` (#3976).
+    """
+    write_lane_override(
+        ACME,
+        DEFAULT_LANE,
+        override=LaneConcurrencyOverride(
+            paused=True,
+            pause_source="circuit_breaker",
+            pause_trigger="spawn_errors",
+            consecutive_spawn_errors=3,
+            circuit_auto_resume_at=None,
+        ),
+    )
+
+
 def make_task(**overrides: object) -> TicketTask:
     """An ``acme`` ``ACM-1`` row with *overrides* applied."""
     kwargs: dict[str, object] = {"ticket_id": ACME_TICKET, "client": ACME}
