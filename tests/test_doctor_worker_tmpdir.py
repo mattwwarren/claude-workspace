@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from cw.doctor._shared import CheckResult
     from cw.native_daemon import FakeNativeDaemonClient
 
-_COUNTS_LABEL = "configured via settings.local.json (effective value not observable"
+_COUNTS_LABEL = "configured via --settings (effective value not observable"
 
 # A real ``/proc/self/stat`` line captured on Linux (``cat``, pid 726439),
 # with pid, comm and starttime (field 22) swapped for placeholders. Every other
@@ -97,14 +97,17 @@ def _seed_proc_worker(
     cwd: Path,
     pid: int,
     environ: bytes,
+    settings_tmpdir: str | None = None,
 ) -> str:
     _seed_proc(proc_root, pid, environ=environ, stat=_stat_line(pid, "claude", _START))
-    return daemon.seed_live_worker(cwd, pid=pid, proc_start=_START)
+    return daemon.seed_live_worker(
+        cwd, pid=pid, proc_start=_START, settings_tmpdir=settings_tmpdir
+    )
 
 
 def _counts(configured: int, verified: int, unverifiable: int) -> str:
     return (
-        f"{configured} configured via settings.local.json (effective value not "
+        f"{configured} configured via --settings (effective value not "
         f"observable via /proc), {verified} verified via /proc, "
         f"{unverifiable} unverifiable"
     )
@@ -143,15 +146,23 @@ class TestNoWorkersAndRoster:
         )
 
 
-class TestSettingsEnv:
+class TestRosterSettings:
+    """#4154: the roster's recorded ``--settings`` TMPDIR is the "configured" evidence.
+
+    A ``settings.local.json`` ``env`` block is ignored by Claude Code for
+    TMPDIR, so the check no longer trusts it.
+    """
+
     def test_settings_tmpdir_under_cwd_is_configured_not_verified(
         self, tmp_path: Path, daemon: FakeNativeDaemonClient
     ) -> None:
-        cwd = tmp_path / "wt-a"
-        _make_worker_dir(
-            tmp_path, "wt-a", settings_env={"TMPDIR": str(cwd / ".cw" / "tmp")}
+        cwd = _make_worker_dir(tmp_path, "wt-a")
+        daemon.seed_live_worker(
+            cwd,
+            pid=1,
+            proc_start=_START,
+            settings_tmpdir=str(cwd / ".cw" / "tmp"),
         )
-        daemon.seed_live_worker(cwd, pid=1, proc_start=_START)
         absent_proc = tmp_path / "no-such-proc"
 
         result = _check(absent_proc)
@@ -169,8 +180,8 @@ class TestSettingsEnv:
         self, tmp_path: Path, daemon: FakeNativeDaemonClient
     ) -> None:
         sibling = str(tmp_path / "wt-b" / ".cw" / "tmp")
-        cwd = _make_worker_dir(tmp_path, "wt-a", settings_env={"TMPDIR": sibling})
-        short_id = daemon.seed_live_worker(cwd)
+        cwd = _make_worker_dir(tmp_path, "wt-a")
+        short_id = daemon.seed_live_worker(cwd, settings_tmpdir=sibling)
 
         result = _check(tmp_path / "proc")
 
@@ -180,29 +191,52 @@ class TestSettingsEnv:
             "1 of 1 live cw worker(s) have a TMPDIR outside their own worktree: "
         )
 
-    @pytest.mark.parametrize(
-        "raw",
-        [
-            pytest.param(b"{not json", id="invalid-json"),
-            pytest.param(b'["env"]', id="not-an-object"),
-            pytest.param(b'{"env": ["TMPDIR"]}', id="env-not-a-dict"),
-            pytest.param(b'{"env": {"TMPDIR": 7}}', id="tmpdir-not-a-str"),
-            pytest.param(b"\xff\xfe\x00 not utf-8", id="invalid-utf8"),
-        ],
-    )
-    def test_malformed_settings_fall_through_to_proc(
-        self, tmp_path: Path, daemon: FakeNativeDaemonClient, raw: bytes
+    def test_ignored_settings_file_env_does_not_hide_a_shared_tmpdir(
+        self, tmp_path: Path, daemon: FakeNativeDaemonClient
     ) -> None:
-        cwd = _make_worker_dir(tmp_path, "wt-a")
-        (cwd / ".claude" / "settings.local.json").write_bytes(raw)
+        """The #4154 regression: a #2672 settings file is not evidence.
+
+        ``settings.local.json`` names the worker's own dir, the roster has no
+        ``--settings``, and ``/proc`` shows the shared dir: an offender.
+        """
+        own = tmp_path / "wt-a" / ".cw" / "tmp"
+        cwd = _make_worker_dir(tmp_path, "wt-a", settings_env={"TMPDIR": str(own)})
         proc_root = tmp_path / "proc"
-        sibling = str(tmp_path / "wt-b" / ".cw" / "tmp")
-        _seed_proc_worker(daemon, proc_root, cwd, 101, _environ(TMPDIR=sibling))
+        shared = str(tmp_path / "home" / ".cw" / "tmp")
+        short_id = _seed_proc_worker(
+            daemon, proc_root, cwd, 101, _environ(TMPDIR=shared)
+        )
 
         result = _check(proc_root)
 
         assert result.warn is True
-        assert f"TMPDIR {sibling}" in result.detail
+        assert f"{short_id} (cwd {cwd}): TMPDIR {shared}" in result.detail
+        assert _counts(0, 0, 0) in result.detail
+
+    def test_roster_settings_beat_the_shared_exec_time_value(
+        self, tmp_path: Path, daemon: FakeNativeDaemonClient
+    ) -> None:
+        """Post-fix shape: ``--settings`` names the own dir, ``/proc`` the shared.
+
+        The ``--settings`` value is applied in-process, so the exec-time
+        environ still shows the supervisor's neutral dir.
+        """
+        cwd = _make_worker_dir(tmp_path, "wt-a")
+        proc_root = tmp_path / "proc"
+        shared = str(tmp_path / "home" / ".cw" / "tmp")
+        _seed_proc_worker(
+            daemon,
+            proc_root,
+            cwd,
+            101,
+            _environ(TMPDIR=shared),
+            settings_tmpdir=str(cwd / ".cw" / "tmp"),
+        )
+
+        result = _check(proc_root)
+
+        assert result.warn is False
+        assert _counts(1, 0, 0) in result.detail
 
 
 class TestProcEnviron:
@@ -393,7 +427,7 @@ class TestRendering:
         sibling = str(tmp_path / "elsewhere" / ".cw" / "tmp")
         return [
             daemon.seed_live_worker(
-                _make_worker_dir(tmp_path, f"wt-{i}", settings_env={"TMPDIR": sibling})
+                _make_worker_dir(tmp_path, f"wt-{i}"), settings_tmpdir=sibling
             )
             for i in range(count)
         ]
@@ -431,10 +465,9 @@ class TestRendering:
         result = _check(tmp_path / "proc")
 
         assert result.detail.endswith(
-            f". {_counts(0, 0, 0)}. Fix: re-spawn the session through cw so spawn "
-            "rewrites <cwd>/.claude/settings.local.json before the worker starts; "
-            "a worker only picks up its own <cwd>/.cw/tmp from an env block "
-            "written before session start."
+            f". {_counts(0, 0, 0)}. Fix: re-spawn the session through cw so the "
+            "worker starts with a --settings env block naming its own "
+            "<cwd>/.cw/tmp; a running worker cannot pick the value up."
         )
         assert "upgrade-workers" not in result.detail
 
@@ -442,13 +475,10 @@ class TestRendering:
         self, tmp_path: Path, daemon: FakeNativeDaemonClient
     ) -> None:
         proc_root = tmp_path / "proc"
-        configured = tmp_path / "wt-conf"
-        _make_worker_dir(
-            tmp_path,
-            "wt-conf",
-            settings_env={"TMPDIR": str(configured / ".cw" / "tmp")},
+        configured = _make_worker_dir(tmp_path, "wt-conf")
+        daemon.seed_live_worker(
+            configured, settings_tmpdir=str(configured / ".cw" / "tmp")
         )
-        daemon.seed_live_worker(configured)
         verified = _make_worker_dir(tmp_path, "wt-ver")
         _seed_proc_worker(
             daemon, proc_root, verified, 101, _environ(TMPDIR=str(verified / "x"))
@@ -461,7 +491,7 @@ class TestRendering:
         assert result.warn is False
         assert result.detail == (
             "3 live cw worker(s), none outside their own worktree TMPDIR scope: "
-            "1 configured via settings.local.json (effective value not observable "
+            "1 configured via --settings (effective value not observable "
             "via /proc), 1 verified via /proc, 1 unverifiable"
         )
 

@@ -1687,33 +1687,35 @@ class TestWriteHookContext:
         assert without_param == with_param
 
     @staticmethod
-    def _expected_tmpdir_env(worktree: Path) -> dict[str, str]:
-        value = str(worktree.resolve() / ".cw" / "tmp")
-        return {"TMPDIR": value, "TMP": value, "TEMP": value}
+    def _assert_settings_are_hooks_only(worktree: Path) -> None:
+        """#4154: settings.local.json carries exactly ``_build_hook_settings``.
 
-    def test_daemon_origin_writes_worker_tmpdir_env_block(
+        Claude Code ignores TMPDIR/TMP/TEMP in a project settings ``env``
+        block, so the worker's TMPDIR travels as ``--settings`` on the spawn
+        instead and the file carries no ``env`` key.
+        """
+        from cw.spawn import _build_hook_settings
+
+        settings = json.loads(
+            (worktree / ".claude" / "settings.local.json").read_text()
+        )
+        context_path = (worktree / HOOK_CONTEXT_RELATIVE_PATH).resolve()
+        assert settings == _build_hook_settings(context_path)
+
+    def test_daemon_origin_settings_are_hooks_only(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """#2672: the worker's own TMPDIR rides in settings.local.json's env.
-
-        ``claude --bg`` does not forward the caller env, so the per-worker value
-        must come from the settings file the worker loads at session start.
-        """
         worktree = tmp_path / "worktree"
         worktree.mkdir(parents=True)
 
         self._call(worktree, origin=SessionOrigin.DAEMON)
 
-        settings = json.loads(
-            (worktree / ".claude" / "settings.local.json").read_text()
-        )
-        assert settings["env"] == self._expected_tmpdir_env(worktree)
-        assert (worktree.resolve() / ".cw" / "tmp").is_dir()
+        self._assert_settings_are_hooks_only(worktree)
 
-    def test_daemon_origin_overwrites_a_sibling_worktree_tmpdir(
+    def test_daemon_origin_overwrite_drops_a_stale_env_block(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """#2672 self-heal: a stale env block naming another worktree is replaced."""
+        """#4154: a #2672-era ``env`` block is removed on a DAEMON overwrite."""
         worktree = tmp_path / "worktree"
         claude_dir = worktree / ".claude"
         claude_dir.mkdir(parents=True)
@@ -1724,10 +1726,9 @@ class TestWriteHookContext:
 
         self._call(worktree, origin=SessionOrigin.DAEMON)
 
-        settings = json.loads((claude_dir / "settings.local.json").read_text())
-        assert settings["env"] == self._expected_tmpdir_env(worktree)
+        self._assert_settings_are_hooks_only(worktree)
 
-    def test_user_origin_without_prior_settings_gets_env_block(
+    def test_user_origin_without_prior_settings_are_hooks_only(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
         worktree = tmp_path / "worktree"
@@ -1735,10 +1736,7 @@ class TestWriteHookContext:
 
         self._call(worktree, origin=SessionOrigin.USER)
 
-        settings = json.loads(
-            (worktree / ".claude" / "settings.local.json").read_text()
-        )
-        assert settings["env"] == self._expected_tmpdir_env(worktree)
+        self._assert_settings_are_hooks_only(worktree)
 
     def test_write_stop_hook_false_writes_no_env_and_no_scratch_dir(
         self, tmp_config_dir: Path, tmp_path: Path
@@ -1762,24 +1760,6 @@ class TestWriteHookContext:
 
         assert not (worktree / ".claude" / "settings.local.json").exists()
         assert not (worktree / ".cw" / "tmp").exists()
-
-    def test_hooks_payload_is_unchanged_by_the_env_block(
-        self, tmp_config_dir: Path, tmp_path: Path
-    ) -> None:
-        """The ``hooks`` key is exactly ``_build_hook_settings``'s output."""
-        from cw.spawn import _build_hook_settings
-
-        worktree = tmp_path / "worktree"
-        worktree.mkdir(parents=True)
-
-        self._call(worktree, origin=SessionOrigin.DAEMON)
-
-        settings = json.loads(
-            (worktree / ".claude" / "settings.local.json").read_text()
-        )
-        context_path = (worktree / HOOK_CONTEXT_RELATIVE_PATH).resolve()
-        assert set(settings) == {"hooks", "env"}
-        assert {"hooks": settings["hooks"]} == _build_hook_settings(context_path)
 
     def test_write_hook_context_prior_attempts_summary_with_write_stop_hook_false(
         self,

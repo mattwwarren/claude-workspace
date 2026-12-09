@@ -26,10 +26,17 @@ from cw.native_daemon import (
 )
 from cw.worktree import resolve_worker_tmpdir
 from tests._shared.claude_home_files import write_job_state
-from tests._tool_fakes import path_with_stub
+from tests._tool_fakes import (
+    GhReply,
+    fake_claude_cli,
+    path_with_stub,
+    prepend_to_path,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from tests._tool_fakes import RecordingShim
 
 # Fixed-offset aware clock the ``_local_now`` seam is pinned to (#1409).
 # Deliberately NOT ``freeze_time``: under freezegun
@@ -275,10 +282,10 @@ class TestRealNativeDaemonClientSpawnGitEnv:
     def test_worker_scratch_dir_is_still_created_at_spawn(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """``<cwd>/.cw/tmp`` exists after every spawn (#2672).
+        """``<cwd>/.cw/tmp`` exists after every spawn (#2672, #4154).
 
-        Resume paths do not rewrite ``settings.local.json``, so the dir its
-        ``env`` block names must be created by the spawn itself.
+        The ``--settings`` env block every ``spawn_bg`` passes names this dir,
+        so building that argument creates it, resume spawns included.
         """
 
         def fake_run(args: object, **kwargs: object) -> _FakeCompleted:
@@ -312,6 +319,116 @@ class TestDaemonWorkerTmpdirEnv:
         second = daemon_worker_tmpdir_env(tmp_path)
         assert first == second
         assert resolve_worker_tmpdir(tmp_path).is_dir()
+
+
+def _claude_bg_shim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RecordingShim:
+    """The shared ``claude`` shim, answering ``--bg`` with a short id, on PATH."""
+    shim = fake_claude_cli(
+        tmp_path, default=GhReply(stdout="backgrounded · a1b2c3d4\n")
+    )
+    prepend_to_path(monkeypatch, shim.bin_dir)
+    return shim
+
+
+def _settings_env(argv: list[str]) -> dict[str, object]:
+    """The ``env`` object of the ``--settings`` JSON in a recorded argv."""
+    index = argv.index("--settings")
+    settings: object = json.loads(argv[index + 1])
+    assert isinstance(settings, dict)
+    env: object = settings["env"]
+    assert isinstance(env, dict)
+    return env
+
+
+class TestSpawnBgWorkerSettings:
+    """#4154: every ``claude --bg`` carries the worker's TMPDIR as ``--settings``.
+
+    Claude Code ignores TMPDIR/TMP/TEMP in a project settings file's ``env``
+    block, so the value travels as an inline ``--settings`` JSON argument.
+    """
+
+    def test_settings_env_names_the_cwd_scratch_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shim = _claude_bg_shim(tmp_path, monkeypatch)
+        worktree = tmp_path / "wt"
+        worktree.mkdir()
+
+        assert RealNativeDaemonClient().spawn_bg(cwd=worktree, prompt="go") == (
+            "a1b2c3d4"
+        )
+
+        (argv,) = shim.calls
+        value = str(resolve_worker_tmpdir(worktree.resolve()))
+        assert _settings_env(argv) == {"TMPDIR": value, "TMP": value, "TEMP": value}
+        assert Path(value).is_dir()
+
+    def test_two_cwds_get_two_values(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shim = _claude_bg_shim(tmp_path, monkeypatch)
+        wt_a = tmp_path / "wt-a"
+        wt_b = tmp_path / "wt-b"
+        wt_a.mkdir()
+        wt_b.mkdir()
+        client = RealNativeDaemonClient()
+
+        client.spawn_bg(cwd=wt_a, prompt="a")
+        client.spawn_bg(cwd=wt_b, prompt="b")
+
+        first, second = shim.calls
+        assert _settings_env(first)["TMPDIR"] == str(wt_a.resolve() / ".cw" / "tmp")
+        assert _settings_env(second)["TMPDIR"] == str(wt_b.resolve() / ".cw" / "tmp")
+
+    def test_symlinked_cwd_is_resolved(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shim = _claude_bg_shim(tmp_path, monkeypatch)
+        real = tmp_path / "wt-real"
+        real.mkdir()
+        link = tmp_path / "wt-link"
+        link.symlink_to(real, target_is_directory=True)
+
+        RealNativeDaemonClient().spawn_bg(cwd=link, prompt="go")
+
+        (argv,) = shim.calls
+        assert _settings_env(argv)["TMPDIR"] == str(real.resolve() / ".cw" / "tmp")
+
+    def test_extra_args_follow_the_settings_pair_and_prompt_stays_last(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shim = _claude_bg_shim(tmp_path, monkeypatch)
+        worktree = tmp_path / "wt"
+        worktree.mkdir()
+
+        RealNativeDaemonClient().spawn_bg(
+            cwd=worktree,
+            prompt="the prompt",
+            extra_args=["--disallowed-tools", "Bash(git push:*)", "WebFetch"],
+        )
+
+        (argv,) = shim.calls
+        assert argv[:4] == ["--bg", "--permission-mode", "auto", "--settings"]
+        assert "TMPDIR" in _settings_env(argv)
+        assert argv[5:] == [
+            "--disallowed-tools",
+            "Bash(git push:*)",
+            "WebFetch",
+            "the prompt",
+        ]
+
+    def test_empty_prompt_leaves_settings_json_last(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shim = _claude_bg_shim(tmp_path, monkeypatch)
+        worktree = tmp_path / "wt"
+        worktree.mkdir()
+
+        RealNativeDaemonClient().spawn_bg(cwd=worktree, prompt="")
+
+        (argv,) = shim.calls
+        assert argv[-2] == "--settings"
+        assert _settings_env(argv)["TMPDIR"] == str(worktree.resolve() / ".cw" / "tmp")
 
 
 @pytest.fixture
@@ -349,13 +466,9 @@ class TestRealNativeDaemonClientSpawn:
         assert short_id == "a1b2c3d4"
         args = captured["args"]
         assert isinstance(args, list)
-        assert args[:5] == [
-            "claude",
-            "--bg",
-            "--permission-mode",
-            "auto",
-            "do it",
-        ]
+        assert args[:4] == ["claude", "--bg", "--permission-mode", "auto"]
+        assert args[4] == "--settings"
+        assert args[6] == "do it"
         assert captured["cwd"] == worktree
 
     def test_parses_short_id_from_ansi_coded_stdout(
@@ -696,13 +809,9 @@ class TestRealNativeDaemonClientSpawn:
 
         args = captured["args"]
         assert isinstance(args, list)
-        assert args[:5] == [
-            "claude",
-            "--bg",
-            "--permission-mode",
-            "bypassPermissions",
-            "do it",
-        ]
+        assert args[:4] == ["claude", "--bg", "--permission-mode", "bypassPermissions"]
+        assert args[4] == "--settings"
+        assert args[6] == "do it"
 
     # --- #1409: the raised UsageLimitError carries the parsed reset instant ---
     #
@@ -1255,7 +1364,22 @@ def _observed_worker() -> dict[str, object]:
     from claude 2.1.296's roster, not authored; ``rvAuth``/``ptyAuth`` are
     dummy values, ids/paths/sockets are placeholders. ``procStart`` is field
     22 (starttime) of ``/proc/<pid>/stat``, hence a string of digits (#2672).
+
+    The ``"--settings"`` flag followed by its inline JSON string in
+    ``dispatch.respawnFlags`` was observed on claude 2.1.340 (the rest of the
+    entry is from 2.1.296), with values redacted (#4154). Its position within
+    the list is not asserted.
     """
+    settings_tmpdir = "/wt/dev-0000/.cw/tmp"
+    settings_json = json.dumps(
+        {
+            "env": {
+                "TMPDIR": settings_tmpdir,
+                "TMP": settings_tmpdir,
+                "TEMP": settings_tmpdir,
+            }
+        }
+    )
     return {
         "pid": 3894201,
         "procStart": "77143177",
@@ -1281,7 +1405,12 @@ def _observed_worker() -> dict[str, object]:
             },
             "env": {},
             "isolation": "none",
-            "respawnFlags": ["--permission-mode", "auto"],
+            "respawnFlags": [
+                "--permission-mode",
+                "auto",
+                "--settings",
+                settings_json,
+            ],
             "seed": {"intent": "/auto-dev-impl 0000 --headless"},
         },
         "decModes": [2004, 2031, 1004, 1000, 1002, 1003, 1006],
@@ -1325,7 +1454,12 @@ class TestRealNativeDaemonClientWorkerHomes:
         assert client.list_live_worker_homes() == frozenset(
             {
                 WorkerHome(
-                    "44ab3d1b", Path("/wt/dev-0000"), 3894201, "77143177", 1760000000000
+                    "44ab3d1b",
+                    Path("/wt/dev-0000"),
+                    3894201,
+                    "77143177",
+                    1760000000000,
+                    "/wt/dev-0000/.cw/tmp",
                 )
             }
         )
@@ -1359,7 +1493,16 @@ class TestRealNativeDaemonClientWorkerHomes:
         roster.write_text(json.dumps({"workers": {"44ab3d1b": entry}}))
         client = RealNativeDaemonClient(roster_path=roster)
         assert client.list_live_worker_homes() == frozenset(
-            {WorkerHome("44ab3d1b", Path("/wt/dev-0000"), None, None, 1760000000000)}
+            {
+                WorkerHome(
+                    "44ab3d1b",
+                    Path("/wt/dev-0000"),
+                    None,
+                    None,
+                    1760000000000,
+                    "/wt/dev-0000/.cw/tmp",
+                )
+            }
         )
 
     def test_started_at_ms_none_when_absent(self, tmp_path: Path) -> None:
@@ -1396,6 +1539,69 @@ class TestRealNativeDaemonClientWorkerHomes:
     def test_absent_roster_returns_empty_set(self, tmp_path: Path) -> None:
         client = RealNativeDaemonClient(roster_path=tmp_path / "nope.json")
         assert client.list_live_worker_homes() == frozenset()
+
+    def test_settings_tmpdir_read_from_observed_respawn_flags(
+        self, tmp_path: Path
+    ) -> None:
+        """#4154: the ``--settings`` env TMPDIR rides along for the doctor check."""
+        roster = tmp_path / "roster.json"
+        roster.write_text(json.dumps({"workers": {"44ab3d1b": _observed_worker()}}))
+        (home,) = RealNativeDaemonClient(roster_path=roster).list_live_worker_homes()
+        assert home.settings_tmpdir == "/wt/dev-0000/.cw/tmp"
+
+    @staticmethod
+    def _settings_tmpdirs(tmp_path: Path, entry: dict[str, object]) -> list[str | None]:
+        """Parse a one-entry roster; the read must not fail closed."""
+        roster = tmp_path / "roster.json"
+        roster.write_text(json.dumps({"workers": {"44ab3d1b": entry}}))
+        homes = RealNativeDaemonClient(roster_path=roster).list_live_worker_homes()
+        assert homes is not None
+        assert [h.cwd for h in homes] == [Path("/wt/dev-0000")]
+        return [h.settings_tmpdir for h in homes]
+
+    @pytest.mark.parametrize(
+        "dispatch",
+        [
+            pytest.param(None, id="no-dispatch"),
+            pytest.param(["--settings", "{}"], id="dispatch-not-object"),
+        ],
+    )
+    def test_unusable_dispatch_yields_none(
+        self, tmp_path: Path, dispatch: object
+    ) -> None:
+        entry = _observed_worker()
+        if dispatch is None:
+            del entry["dispatch"]
+        else:
+            entry["dispatch"] = dispatch
+        assert self._settings_tmpdirs(tmp_path, entry) == [None]
+
+    @pytest.mark.parametrize(
+        "flags",
+        [
+            pytest.param("--settings {}", id="flags-not-list"),
+            pytest.param(["--permission-mode", "auto"], id="no-settings"),
+            pytest.param(["--permission-mode", "--settings"], id="trailing-settings"),
+            pytest.param(["--settings", {"env": {"TMPDIR": "/x"}}], id="non-string"),
+            pytest.param(["--settings", "{not json"], id="invalid-json"),
+            pytest.param(["--settings", json.dumps(["env"])], id="non-object"),
+            pytest.param(
+                ["--settings", json.dumps({"env": ["TMPDIR"]})], id="env-not-object"
+            ),
+            pytest.param(
+                ["--settings", json.dumps({"env": {"TMPDIR": 7}})],
+                id="tmpdir-not-string",
+            ),
+        ],
+    )
+    def test_unusable_respawn_flags_yield_none(
+        self, tmp_path: Path, flags: object
+    ) -> None:
+        entry = _observed_worker()
+        dispatch = entry["dispatch"]
+        assert isinstance(dispatch, dict)
+        dispatch["respawnFlags"] = flags
+        assert self._settings_tmpdirs(tmp_path, entry) == [None]
 
     def test_malformed_entry_returns_none(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -1595,6 +1801,15 @@ class TestFakeNativeDaemonClient:
                 WorkerHome(bare, tmp_path / "two", None, None),
             }
         )
+
+    def test_seed_live_worker_surfaces_settings_tmpdir(self, tmp_path: Path) -> None:
+        """#4154: a seeded ``--settings`` TMPDIR reaches the worker's home."""
+        client = FakeNativeDaemonClient()
+        seeded = client.seed_live_worker(tmp_path / "one", settings_tmpdir="/own/tmp")
+        bare = client.seed_live_worker(tmp_path / "two")
+        by_id = {home.short_id: home for home in client.list_live_worker_homes() or ()}
+        assert by_id[seeded].settings_tmpdir == "/own/tmp"
+        assert by_id[bare].settings_tmpdir is None
 
     def test_short_ids_fail_closed_none_when_roster_unreadable(
         self, tmp_path: Path

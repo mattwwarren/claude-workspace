@@ -583,7 +583,9 @@ def fake_claude_cli(
 
     ``agents --json`` prints *agents_json*; ``--version`` prints *version*;
     ``stop``, ``attach`` and ``respawn`` exit 0. The long-running ``claude --bg``
-    daemon is faked in-process by ``FakeNativeDaemonClient`` instead.
+    daemon is faked in-process by ``FakeNativeDaemonClient`` instead; a test of
+    ``RealNativeDaemonClient.spawn_bg`` itself answers ``--bg`` through
+    *default* (e.g. ``GhReply(stdout="backgrounded · a1b2c3d4\\n")``).
     """
     return RecordingShim(
         tmp_path,
