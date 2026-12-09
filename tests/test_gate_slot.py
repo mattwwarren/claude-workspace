@@ -716,10 +716,11 @@ def test_short_holder_record_write_bypasses_and_frees_the_lock(
 
 def _is_slot_fd(fd: int) -> bool:
     try:
-        target = Path(f"/proc/self/fd/{fd}").readlink()
+        held = os.fstat(fd)
+        slot = _mod.slot_path().stat()
     except OSError:
         return False
-    return str(target).endswith("gate-slot.lock")
+    return (held.st_dev, held.st_ino) == (slot.st_dev, slot.st_ino)
 
 
 def test_close_failure_after_the_run_prints_and_keeps_the_status(
