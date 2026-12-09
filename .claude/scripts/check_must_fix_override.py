@@ -23,6 +23,16 @@ The override counts only while it is bound to exactly this verdict: its
 finding identities equal the verdict's MUST_FIX fingerprints. A later review
 round or a new commit voids it.
 
+A blocking verdict can also be superseded (#4187): the codex lane wrote it at a
+commit the worktree's convergence ledger (``.cw/review-convergence.json``) has
+since reviewed again through a non-codex clean-mode loop and converged. The
+verdict is then ``clean`` with no override, but only when every one of these
+holds, and any failure falls through to the unchanged logic below: the ledger
+is this ticket's, ``converged``, with a hex ``last_clean_sha`` and a loop
+backend other than ``codex``; the verdict's ``reviewed_sha`` is a strict
+ancestor of ``last_clean_sha``; and HEAD equals ``last_clean_sha`` exactly. The
+superseded verdict's findings are not re-checked here.
+
 A ``review_confirm_must_fix`` park (#3042, RFC 0017 I3) is released by the
 same ``--override-must-fix``, but this script does not evaluate that override.
 The park comes from the independent confirm round after a repo review engine
@@ -35,7 +45,8 @@ verify-tip`` over the converged ledger, not by this script; the fail-closed
 checks below (the unanchored-finding block included) are unchanged.
 
 Statuses:
-    clean      — no verdict file, a foreign verdict, or a non-blocking verdict
+    clean      — no verdict file, a foreign verdict, a non-blocking verdict, or
+                 a verdict superseded by a converged non-codex ledger (#4187)
     overridden — a blocking verdict fully covered by a matching override
     blocked    — a blocking verdict with no matching override, or a verdict
                  file that cannot be read (fails closed)
@@ -62,7 +73,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -81,6 +94,19 @@ _REMEDIATION = (
     ' "..."` then `cw dev-queue requeue <ticket> --stage finalize`; for a'
     " real defect, `cw dev-queue requeue <ticket> --stage impl --regress`"
 )
+
+# Inline copies of cw constants (this script must not import cw) -- keep in sync;
+# tests/test_check_must_fix_override.py pins them.
+# cw.models.orchestrator_config.constants.CODEX_BACKEND: only the codex background
+# lane writes .claude/review-verdict.json, so a verdict's backend is this constant.
+_VERDICT_WRITER_BACKEND = "codex"
+# cw.review_convergence.LEDGER_RELATIVE_PATH
+_LEDGER_RELATIVE_PATH = Path(".cw") / "review-convergence.json"
+# cw.review_convergence.LEDGER_STATUS_CONVERGED
+_LEDGER_CONVERGED = "converged"
+# Hex-only also rules out option injection into the git argv below.
+_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+_GIT_TIMEOUT = 30
 
 Fingerprint = tuple[str, str]
 
@@ -201,6 +227,84 @@ def _parse_override(raw: object) -> tuple[str, set[Fingerprint]] | None:
     return reviewed_sha, ids
 
 
+def _git_env() -> dict[str, str]:
+    """``os.environ`` without ``GIT_*``, for every git launch here (#3078).
+
+    Run inside a git hook, the inherited ``GIT_DIR``/``GIT_WORK_TREE``/
+    ``GIT_INDEX_FILE`` would point git at the hook's repository instead of the
+    one this script was aimed at. Same rule as ``cw._git.git_clean_env``; a
+    local copy because this script must not import ``cw``.
+    """
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def _is_ancestor(git_dir: Path, ancestor: str, descendant: str) -> bool:
+    """True when ``ancestor`` is an ancestor of ``descendant``; fail closed.
+
+    ``git merge-base --is-ancestor`` exits 0 for an ancestor and 1 for a
+    non-ancestor; any other exit, a missing git, or a timeout is "not proven".
+    """
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(git_dir),
+                "merge-base",
+                "--is-ancestor",
+                ancestor,
+                descendant,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_GIT_TIMEOUT,
+            env=_git_env(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
+def _load_ledger(path: Path) -> dict[str, object] | None:
+    """Return the ledger as a JSON object, or None when absent/unusable."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _superseding_ledger(
+    verdict_path: Path, ticket: str, reviewed_sha: str, head: str
+) -> tuple[str, str] | None:
+    """``(last_clean_sha, loop_backend)`` when a converged ledger supersedes.
+
+    The verdict was written by the codex lane at ``reviewed_sha``; it is
+    superseded only when this ticket's converged ledger reviewed a strict
+    descendant through a non-codex loop and HEAD is exactly that commit. None
+    for every other case, so the caller falls through to the unchanged logic.
+    """
+    ledger = _load_ledger(verdict_path.parent.parent / _LEDGER_RELATIVE_PATH)
+    if ledger is None or ledger.get("ticket_id") != ticket:
+        return None
+    last_clean = ledger.get("last_clean_sha")
+    backend = ledger.get("loop_backend")
+    if (
+        ledger.get("status") != _LEDGER_CONVERGED
+        or not isinstance(last_clean, str)
+        or not _SHA_RE.match(last_clean)
+        or not isinstance(backend, str)
+        or backend == _VERDICT_WRITER_BACKEND
+    ):
+        return None
+    if head.lower() != last_clean.lower() or reviewed_sha.lower() == last_clean.lower():
+        return None
+    if not _is_ancestor(verdict_path.parent, reviewed_sha, last_clean):
+        return None
+    return last_clean, backend
+
+
 def _result(
     status: str,
     detail: str,
@@ -313,6 +417,21 @@ def check_must_fix_override(
         return _result(
             "clean",
             "review verdict is not blocking",
+            reviewed_sha=reviewed_sha,
+            findings=findings,
+            override=raw_override,
+        )
+    superseded = _superseding_ledger(verdict_path, ticket, reviewed_sha, head)
+    if superseded is not None:
+        last_clean, backend = superseded
+        return _result(
+            "clean",
+            (
+                f"saved codex verdict at {reviewed_sha} superseded by converged"
+                f" clean-mode ledger head {last_clean} (loop backend {backend!r},"
+                f" not {_VERDICT_WRITER_BACKEND!r}); its findings were not"
+                " re-checked here"
+            ),
             reviewed_sha=reviewed_sha,
             findings=findings,
             override=raw_override,
