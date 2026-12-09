@@ -26,6 +26,7 @@ import pytest
 
 from cw import codex_background
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR, make_blocked
 from cw.claude_review import CLAUDE_REVIEWER_LABEL, ClaudeRunResult
 from cw.codex_background import (
     _DEFAULT_CODEX_REVIEW_TIER_ENABLED,
@@ -70,7 +71,6 @@ from cw.config import load_state, save_state
 from cw.dev_queue import add_ticket, load_dev_queue, save_dev_queue
 from cw.dispatch_state import load_executor_blocked_markers
 from cw.events import read_events
-from cw.local_runner import UNEXPECTED_ERROR, make_blocked
 from cw.models import (
     ClientConfig,
     CwState,

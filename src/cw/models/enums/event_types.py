@@ -587,3 +587,20 @@ class OrchestratorEventType(StrEnum):
     # ``session_not_found``. A non-paging audit record, deliberately NOT added
     # to _DEFAULT_OPERATOR_EVENT_TYPES (orchestrator_config/operator_forward.py).
     SESSION_STOP_HOOK_EARLY_RETURN = "session.stop_hook_early_return"
+
+
+# The event types `cw orchestrate watch` pages on (#2693). One classifier for
+# the watch (cw.attention_watch / cw.attention_stream) and the cw-operator
+# channel, whose default forward set includes every member (#3976). Kept in the
+# models layer so the forward-set model can import it without a cycle.
+WATCHED_TYPES: frozenset[OrchestratorEventType] = frozenset(
+    {
+        OrchestratorEventType.SESSION_NEEDS_ATTENTION,
+        OrchestratorEventType.OPERATOR_ESCALATION,
+        OrchestratorEventType.SESSION_TIMED_OUT,
+        OrchestratorEventType.SESSION_REAP_PROPOSED,
+        OrchestratorEventType.SESSION_STAGE_TIMED_OUT_RETRIED,
+        OrchestratorEventType.SESSION_PHANTOM_REVERTED,
+        OrchestratorEventType.SESSION_LIVENESS_CHANGED,
+    }
+)

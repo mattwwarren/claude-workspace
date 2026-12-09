@@ -1402,7 +1402,7 @@ open enum; consumers MUST tolerate unknown values. Known values:
   after `daemon.spawn_bg` returned (it then raises `WorkerLaunchedError`), and
   the dispatch claim path, when its dev-queue stamp, `session.spawned` event or
   console line fails after `executor.spawn` returned. A third emitter,
-  `_spawn_fire_and_forget` in `cw.executor.core` (codex, opencode and aider,
+  `_spawn_fire_and_forget` in `cw.executor.core` (codex and opencode,
   #2592), uses the same shape when reading the launched process's start time
   or storing its liveness handle fails after launch (it then raises
   `WorkerLaunchedError` with `surface_ref` `None`).
@@ -1459,7 +1459,7 @@ open enum; consumers MUST tolerate unknown values. Known values:
   stays ACTIVE (no `surface_ref`, no liveness handle) and bound to the RUNNING
   row, so no second worker is spawned. The handle store is retried once
   immediately.
-  **aider and opencode recovery is two steps.** First stop the process named
+  **opencode recovery is two steps.** First stop the process named
   in the breadcrumb (`<backend> pid <pid>`; it leads its own process group, so
   `kill -- -<pid>` also stops its children; check the pid still names the
   worker before killing). Then run `cw spawn close <session-id>`.
@@ -1467,9 +1467,9 @@ open enum; consumers MUST tolerate unknown values. Known values:
   stops a worker that has a `surface_ref`, and otherwise cancels the dev-queue
   row and marks the session COMPLETED. Requeueing before the process is
   stopped starts a second worker on the same worktree.
-  **Known limitation:** aider and opencode runs without a handle are not
+  **Known limitation:** opencode runs without a handle are not
   auto-harvested. They hold their lane slot until the operator acts, and
-  doctor wedge class 9 lists them as advisory only. Its recipe for an aider or
+  doctor wedge class 9 lists them as advisory only. Its recipe for an
   opencode session names the same two steps: stop the process, then run
   `cw spawn close <session-id>` (#2663).
   **codex is different.** The detached `cw codex run` job completes its own
@@ -1706,7 +1706,7 @@ open enum; consumers MUST tolerate unknown values. Known values:
   naming the mount that gated.
 - `"sentinel_stage_mismatch_dead_session"` — the local dead-process harvest
   (`cw.reconcile.local`, #2490) synthesized a result for a session whose
-  PID is gone (an opencode or aider worker) and the shared staged-advance
+  PID is gone (an opencode worker, or a legacy aider one) and the shared staged-advance
   guard refused it with `sentinel.stage_mismatch`. The process is dead, so no
   matching-stage result will ever follow: the worker's real outcome (e.g. a
   `blocked` finalize sentinel) was **not** applied and the row is unchanged,
@@ -1782,9 +1782,9 @@ open enum; consumers MUST tolerate unknown values. Known values:
   did not vouch for its own coverage (e.g. a reviewer document with
   `status="degraded"`). The task is BLOCKED_ON_USER with
   `disposition="review_health_gate"`, at its unchanged REVIEW stage.
-  Deliberately REVIEW-scoped: `local_runner.synthesize_git_result` hardcodes
-  the same recommendation on its IMPL success path as an honest "I am not a
-  reviewer" default (#1580), which is not a degraded-review signal and must
+  Deliberately REVIEW-scoped: the removed local executor's git-synthesis
+  (#3995) hardcoded the same recommendation on its IMPL success path as an
+  honest "I am not a reviewer" default (#1580), which is not a degraded-review signal and must
   keep auto-advancing. `breadcrumbs` empty — the per-reviewer rationale
   instead reaches the orchestrator via the sentinel's `friction_highlights` and
   `health.agent_health_summary` (#2094), plus the on-disk diagnostics bundle
@@ -4825,8 +4825,20 @@ with cursor name `"operator-channel-bridge"`. `concierge.recovered`,
 (audit-only), as is `worktree.fast_forwarded`. The outbox drain's
 `outbox.entry_unverified`, `outbox.entry_skipped` and `outbox.entry_pending`
 (#3706) are forwarded by default; `outbox.entry_delivered` is audit-only.
+
+Since #3976 the default set also holds every type `cw orchestrate watch`
+pages on (`WATCHED_TYPES` in `cw.models.enums`), so `session.timed_out`,
+`session.reap_proposed`, `session.stage_timed_out_retried` and
+`session.phantom_reverted` forward too. A repeat of a watched page is
+suppressed by the watch's latch until a resolving event (`task.transition`,
+`ticket.requeued`, `task.deleted`, `lane.resumed`, a client-wide
+`dispatch.tick`) clears it, and each watched push carries the row's
+`next_command`. Every 30 s the bridge also runs the watch's stuck-pending scan
+and pushes an ephemeral `task.pending_stuck`, which is not a registered event
+type and is never written to this inbox.
 See [`docs/operator-channel.md`](operator-channel.md) for the filter
-reference, subscription instructions, and degradation contract.
+reference, the parity rules, subscription instructions, and degradation
+contract.
 
 ## CLI
 

@@ -71,6 +71,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, NamedTuple
 
+from cw.blocked_result import resolve_tier
 from cw.codex_fix_loop.commit import _run_fix_and_commit
 from cw.codex_fix_loop.constraints import (
     constraint_rules,
@@ -118,7 +119,6 @@ from cw.codex_review import (
 from cw.codex_review._const import FIX_CYCLE_FLOOR_SECONDS
 from cw.codex_review_signals import constraints_source
 from cw.codex_runner import relabeled
-from cw.local_runner import resolve_tier
 from cw.models.enums import (
     DEFAULT_FIX_SANDBOX_MODE,
     DEFAULT_REVIEWER_SANDBOX_MODE,

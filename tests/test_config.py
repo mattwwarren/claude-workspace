@@ -550,6 +550,91 @@ class TestLoadClients:
         assert isinstance(ei.value.__cause__, UnicodeDecodeError)
 
 
+class TestRemovedLocalBackendConfig:
+    """#3995: a clients.yaml naming the removed ``local`` backend fails loudly."""
+
+    @staticmethod
+    def _write(tmp_config_dir: Path, tmp_path: Path, body: str) -> Path:
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir(exist_ok=True)
+        path = tmp_config_dir / ".config" / "cw" / "clients.yaml"
+        path.write_text(
+            "clients:\n"
+            "  acme:\n"
+            f"    workspace_path: {ws_dir}\n" + body + "  other:\n"
+            f"    workspace_path: {ws_dir}\n"
+        )
+        return path
+
+    def test_client_pipeline_local_raises_with_the_removal_text(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.exceptions import ConfigValidationError
+
+        path = self._write(
+            tmp_config_dir,
+            tmp_path,
+            "    pipeline:\n"
+            "      executors:\n"
+            "        impl:\n"
+            "          backend: local\n",
+        )
+        with pytest.raises(ConfigValidationError) as ei:
+            load_clients()
+        text = str(ei.value)
+        assert str(path) in text
+        assert "invalid config for client 'acme'" in text
+        assert "pipeline.executors.impl.backend" in text
+        assert "the 'local' (aider) executor backend was removed (#3995" in text
+        assert "'opencode', 'codex' or 'claude-native'" in text
+
+    def test_lane_pipeline_local_raises_naming_the_lane(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.exceptions import ConfigValidationError
+
+        self._write(
+            tmp_config_dir,
+            tmp_path,
+            "    lanes:\n"
+            "      - name: fast\n"
+            "        pipeline:\n"
+            "          executors:\n"
+            "            impl:\n"
+            "              backend: local\n",
+        )
+        with pytest.raises(ConfigValidationError) as ei:
+            load_clients()
+        text = str(ei.value)
+        assert "lanes.0.pipeline.executors.impl.backend" in text
+        assert "was removed (#3995" in text
+
+    def test_stray_endpoint_loads_with_one_warning(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setattr(
+            "cw.models.orchestrator_config.stage._WARNED_RETIRED_STAGE_KEYS", set()
+        )
+        self._write(
+            tmp_config_dir,
+            tmp_path,
+            "    pipeline:\n"
+            "      executors:\n"
+            "        impl:\n"
+            "          backend: opencode\n"
+            "          endpoint: http://localhost:1234/v1\n",
+        )
+        with caplog.at_level(logging.WARNING, logger="cw.models.orchestrator_config"):
+            clients = load_clients()
+        assert set(clients) == {"acme", "other"}
+        warned = [r for r in caplog.records if "retired setting" in r.getMessage()]
+        assert len(warned) == 1
+
+
 class TestLoadWorktreeClients:
     def test_worktree_client_from_yaml(
         self,

@@ -183,3 +183,4 @@ def test_clean_status_names_a_superseded_verdict() -> None:
     assert "superseded by a converged ledger" in status_line
     assert "strict ancestor" in section
     assert "equals the current HEAD" in section
+    assert all(s in section for s in ("origin/<default-branch>", "tolerates"))

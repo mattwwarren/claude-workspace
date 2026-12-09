@@ -47,7 +47,7 @@ _FIELDS = {
 
 def _valid(**overrides: object) -> dict[str, object]:
     data: dict[str, object] = {
-        "harness": Harness.LOCAL,
+        "harness": Harness.OPENCODE,
         "stages": frozenset({Stage.IMPL}),
         "skills": False,
         "subagents": False,

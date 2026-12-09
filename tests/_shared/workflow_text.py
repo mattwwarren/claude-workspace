@@ -7,6 +7,7 @@ Moved from ``tests/conftest.py`` (#2668).
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -308,3 +309,21 @@ def _bash_fences(content: str) -> list[str]:
             fences.append("\n".join(body))
         index += 1
     return fences
+
+
+def yaml_fence_containing(content: str, needle: str) -> dict[str, Any]:
+    """Parse the one ```yaml fenced block in *content* that contains *needle*.
+
+    Hoisted from ``tests/test_models.py``'s CONFIG_REFERENCE pin (#3976) once
+    ``tests/test_orchestrator_channel_docs.py`` needed the same parse for
+    ``docs/operator-channel.md``. Fails unless exactly one block matches.
+    """
+    fences = re.findall(r"```yaml\n(.*?)\n```", content, re.DOTALL)
+    matching = [fence for fence in fences if needle in fence]
+    assert len(matching) == 1, (
+        f"expected exactly one fenced yaml block containing {needle!r},"
+        f" found {len(matching)}"
+    )
+    parsed = yaml.safe_load(matching[0])
+    assert isinstance(parsed, dict)
+    return parsed

@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import queue
+import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -30,10 +31,14 @@ from cw.models import (
     OrchestratorEvent,
     OrchestratorEventType,
 )
+from cw.models.enums import WATCHED_TYPES
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from starlette.routing import BaseRoute
 
+    from cw.attention_watch import Latch
     from cw.models import DevQueueStore, TicketTask
 
 logger = logging.getLogger(__name__)
@@ -104,13 +109,20 @@ def _admits(event: OrchestratorEvent, forward: OperatorChannelForward) -> bool:
     return True
 
 
-def _build_operator_notification(event: OrchestratorEvent) -> dict[str, Any]:
-    """Build the SSE notification envelope for an admitted operator event."""
+def _build_operator_notification(
+    event: OrchestratorEvent, extra: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Build the SSE notification envelope for an admitted operator event.
+
+    *extra* keys (``next_command`` on a watched type, #3976) go before the
+    payload, so a payload key of the same name keeps its own value.
+    """
     message = {
         "event": str(event.type),
         "id": event.id,
         "correlation_id": event.correlation_id,
         "created_at": event.created_at.isoformat(),
+        **(extra or {}),
         **event.payload,
     }
     title = f"Operator: {str(event.type).replace('.', ' ')}"
@@ -278,7 +290,80 @@ def _build_operator_digest_notification(
     }
 
 
-def poll_and_forward_operator_channel(config: OrchestratorConfig) -> None:
+def _passes_latch(
+    event: OrchestratorEvent, forward: OperatorChannelForward, latch: Latch
+) -> bool:
+    """Apply *event* to *latch*, then decide whether it may forward (#3976).
+
+    Every read event runs ``latch.clear`` first (a clear type, or a
+    non-surfaced liveness bucket, resolves keys). ``_admits`` stays the
+    forward gate (R2). Only a watched type that is not itself a clear is
+    repeat-suppressed by ``latch.admit``, as the watch does -- and only when a
+    clear event could resolve its key
+    (:func:`cw.attention_watch.can_be_cleared`).
+
+    Why: R2 says nothing the channel forwarded before #3976 may be lost. A
+    page no clear event can resolve (the client-less gh-availability outage
+    page, or a client-bearing page with neither ticket nor lane such as
+    ``host_tmp_exhausted``, ``freshness_gate_blocked`` or an unprefixed
+    session's liveness page) would be latched once and then hide every later
+    episode, so the latch never applies to it.
+    """
+    from cw.attention_watch import can_be_cleared
+
+    cleared = latch.clear(event)
+    if not _admits(event, forward):
+        return False
+    return (
+        event.type not in WATCHED_TYPES
+        or cleared
+        or not can_be_cleared(event)
+        or latch.admit(event)
+    )
+
+
+def _select_forwardable(
+    events: list[OrchestratorEvent],
+    forward: OperatorChannelForward,
+    latch: Latch,
+    task_by_ticket: dict[tuple[str, str], TicketTask],
+    now: datetime,
+) -> tuple[list[OrchestratorEvent], bool]:
+    """``(events to forward now, store changed)`` for one read batch.
+
+    Events are applied in inbox order: latch, forward filter, then the digest
+    classify step, so a held repeat is dropped before it reaches the digest.
+    """
+    to_forward: list[OrchestratorEvent] = []
+    changed = False
+    for event in events:
+        if not _passes_latch(event, forward, latch):
+            continue
+        classified = _classify_event(event, task_by_ticket, now)
+        if classified is None:
+            to_forward.append(event)
+        elif classified:
+            changed = True
+    return to_forward, changed
+
+
+def _start_stuck_scan(clock: Callable[[], float]) -> None:
+    """Hand the stuck-pending scan to its worker thread if due; never raises.
+
+    The scan itself (and the ``task.pending_stuck`` broadcast) runs off this
+    thread, so the poller tick never waits on it (#3976).
+    """
+    from cw.operator_attention import request_stuck_scan
+
+    try:
+        request_stuck_scan(clock())
+    except Exception:
+        logger.exception("operator stuck-scan error")
+
+
+def poll_and_forward_operator_channel(
+    config: OrchestratorConfig, *, clock: Callable[[], float] = time.monotonic
+) -> None:
     """Read new orchestrator-bus events, filter, and forward to the operator channel.
 
     Called once per queue-events poller tick (``cw_queue_events_server._poller_tick``),
@@ -287,6 +372,16 @@ def poll_and_forward_operator_channel(config: OrchestratorConfig) -> None:
     of whether each individually passed ``_admits`` -- the established
     orchestrator-bus consumer idiom (``dispatch.py``/``orchestrate.py``): a
     dropped event must never be re-scanned on the next tick.
+
+    Parity with ``cw orchestrate watch`` (#3976, :mod:`cw.operator_attention`):
+    the read set adds the watch's latch inputs, a watched type is
+    repeat-suppressed by the watch's latch (saved in the cursor record, and
+    dropped when the saved cursor event left the inbox), a forwarded watched
+    event carries the row's ``next_command``, and a stuck-pending scan (at
+    most every 30 s, clock = *clock*) pushes ``task.pending_stuck``. The scan
+    takes seconds on a large queue, so it runs on its own worker thread and
+    this call never waits for it. It is handed over last, after the cursor
+    save, in its own try/except, so it can never cause re-forwarding.
 
     RFC 0011 A6 (#1162): an admitted ``session.needs_attention`` event whose
     ticket is currently held (``HOLD_DISPOSITIONS``) is buffered onto that
@@ -311,35 +406,44 @@ def poll_and_forward_operator_channel(config: OrchestratorConfig) -> None:
     cursor is only advanced when there were events to advance past.
     """
     from cw.dev_queue.storage import dev_queue_lock, load_dev_queue, save_dev_queue
-    from cw.events import advance_cursor, read_events
+    from cw.events import read_events
+    from cw.events_follow import save_cursor_record
+    from cw.operator_attention import (
+        EventCommands,
+        bridge_read_types,
+        latch_extra,
+        load_latch,
+    )
 
     forward = config.operator_channel_forward
     events = read_events(
         consumer=_OPERATOR_BRIDGE_CONSUMER,
-        event_types=list(forward.event_types),
+        event_types=list(bridge_read_types(forward)),
     )
+    latch = load_latch(_OPERATOR_BRIDGE_CONSUMER) if events else None
     now = datetime.now(UTC)
     to_forward: list[OrchestratorEvent] = []
     with dev_queue_lock():
         store = load_dev_queue()
         changed = False
-        if events:
+        if latch is not None:
             task_by_ticket = {
                 (task.ticket_id, task.client): task for task in store.tasks
             }
-            for event in events:
-                if not _admits(event, forward):
-                    continue
-                classified = _classify_event(event, task_by_ticket, now)
-                if classified is None:
-                    to_forward.append(event)
-                elif classified:
-                    changed = True
+            to_forward, changed = _select_forwardable(
+                events, forward, latch, task_by_ticket, now
+            )
         if changed:
             save_dev_queue(store)
         digest_entries = _peek_flushable_digest(store, config, now)
+    commands = EventCommands(store)
     for event in to_forward:
-        broadcast(_build_operator_notification(event))
+        extra = (
+            {"next_command": commands.command(event)}
+            if event.type in WATCHED_TYPES
+            else None
+        )
+        broadcast(_build_operator_notification(event, extra))
     if digest_entries is not None:
         broadcast(_build_operator_digest_notification(digest_entries, now))
         ticket_keys = {(e["ticket_id"], e["client"]) for e in digest_entries}
@@ -347,8 +451,9 @@ def poll_and_forward_operator_channel(config: OrchestratorConfig) -> None:
             fresh_store = load_dev_queue()
             _clear_digest_buffer(fresh_store, ticket_keys)
             save_dev_queue(fresh_store)
-    if events:
-        advance_cursor(_OPERATOR_BRIDGE_CONSUMER, events[-1].id)
+    if latch is not None:
+        save_cursor_record(_OPERATOR_BRIDGE_CONSUMER, events[-1].id, latch_extra(latch))
+    _start_stuck_scan(clock)
 
 
 _event_offset[0] = _load_offset_from_file()

@@ -594,7 +594,7 @@ class WorkerLaunchedError(CwError):
     transcript, the parent lookup, or the ``sessions.json`` write.
     :class:`SpawnUnregisteredError` is the one exception: it stays a backend
     failure. Also raised by the fire-and-forget spawn skeleton
-    (``cw.executor.core``, codex, opencode and aider) when reading the
+    (``cw.executor.core``, codex and opencode; formerly aider too) when reading the
     launched process's start time or storing its liveness handle fails
     (#2592). The worker is live when this is raised, so it is the opposite of
     that error and of :class:`DisclaimerNotAcceptedError`, which both mean no

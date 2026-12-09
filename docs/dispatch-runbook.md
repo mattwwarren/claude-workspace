@@ -233,7 +233,7 @@ entry (a finalize self-heal regress, or `requeue --stage impl --regress` after
 a review MUST_FIX) therefore starts with no feedback. The one exception is a
 REVIEW regress into IMPL (#3694): the blocking REVIEW verdict's MUST_FIX findings
 are delivered from the worktree's `.claude/review-verdict.json`, with or without a
-PR, for claude-native and codex IMPL runs only; opencode and local receive nothing
+PR, for claude-native and codex IMPL runs only; opencode receives nothing
 (RFC 0018 D-4). Held evidence-gap findings (#3862) are delivered too. On the
 claude-native clean-mode lane the findings come from the newest ledger round
 (`.cw/review-convergence/round-<n>-verdict.json`) whose verdict holds a held
@@ -355,7 +355,12 @@ replayed and may not have been sent, so read state again after
 `upstream_reconnected`. Sessions started before the upgrade need one restart
 (#3975). A `cancelled` transition also forwards through the channel but
 always carries `disposition: null`; handle it as its own case ("cancelled, no
-disposition to report"), not an error.
+disposition to report"), not an error. The channel also pushes everything
+the `cw orchestrate watch` attention view pages on (timeouts, reap proposals,
+stage retries, phantom reverts, stale liveness), with the watch's repeat
+suppression and a `next_command` key, plus a `task.pending_stuck` push for a
+PENDING row stuck 15 minutes (#3976); see the operator channel doc's "Parity
+with `cw orchestrate watch`" section.
 
 An orchestrator started with `cw orchestrator-start` gets this wiring per
 session and registers as an orchestrator (`Session.is_orchestrator`, #3789),
@@ -1338,7 +1343,7 @@ common wedge conditions:
   spawn grace, holding a ceiling slot no other detector can see — advisory
   only (ADR-0014: no roster/PID/terminal-result evidence backs it). `cw doctor`
   reports it with the exact recovery command; nothing is reaped automatically.
-  For an aider or opencode session the recovery is two steps (#2663): stop the
+  For an opencode session the recovery is two steps (#2663): stop the
   process named in the `spawn_post_launch_failed` breadcrumb
   (`<backend> pid <pid>`), then run `cw spawn close <id>`; `cw spawn close`
   alone does not stop it. If no page names a pid (the page is best-effort),
@@ -2393,8 +2398,7 @@ A codex REVIEW lane on a `review.convergence: clean` client keeps its own codex
 fix loop, then the detached `cw codex run` driver records that loop in the
 convergence ledger (`.cw/review-convergence.json`) and runs the confirmation
 round itself, so finalize's `verify-tip` finds a converged ledger. The
-opencode lane drives the ledger from its own prompt (#2806) and the `local`
-lane is blocked (both below).
+opencode lane drives the ledger from its own prompt (#2806) (below).
 
 - **Which backend runs.** With `review.confirm_backend` unset the confirm round
   is Claude: one `claude -p` call per reviewer role, `cwd` at the task worktree,
@@ -2638,22 +2642,21 @@ Two opencode pre-flight refusals fire before any agent runs (RFC 0018 B1; since 
   IMPL prompt reads it alongside the claude-native `<!-- plan-spec-reviewed`
   marker. PLAN never writes a review sign-off marker.
 
-#### Local REVIEW lanes under clean mode (#2797)
+#### Parked `stage_unsupported` and `clean_review_unsupported_backend` rows (#2797)
 
-The `local` (aider) backend declares IMPL only (RFC 0019 H2, #3709, #3219). A
-spawn of any other stage routed to it (PLAN, REVIEW, FINALIZE, HARDEN), in
-blocking or clean mode, is blocked before any agent runs with
-`stage_unsupported`. On a clean client `cw doctor` reports a lane whose REVIEW
-executor is `local` ahead of time as `[FAIL] review-convergence/<client>/<lane>`.
-Rows parked before H2 on a clean local REVIEW lane carry
+A harness that does not declare a stage is blocked before any agent runs with
+`stage_unsupported` (RFC 0019 H2, #3709); opencode, for example, declares no
+FINALIZE. The aider-based `local` backend that used to declare IMPL only was
+removed (#3995): a `clients.yaml` naming it now fails to load, and a row
+parked on it earlier is requeued after the config is fixed. Rows parked before
+H2 on a clean REVIEW lane whose backend wrote no ledger carry
 `clean_review_unsupported_backend` and take the same procedure.
 
 - **Requeue procedure for `stage_unsupported` (and
   `clean_review_unsupported_backend`).** A bare `cw dev-queue requeue`
   re-dispatches into the same block. Change the config first: route the stage
   to a harness that declares it (for REVIEW, a `claude-native`, `codex` or
-  `opencode` REVIEW executor in `clients.yaml`; under clean mode setting
-  `review.convergence: blocking` no longer helps on `local`). Confirm with
+  `opencode` REVIEW executor in `clients.yaml`). Confirm with
   `cw doctor` that the lane is no longer `[FAIL]`, then `cw dev-queue requeue
   <T> -c <C> --stage review`.
 
@@ -3012,7 +3015,7 @@ cw dev-queue recover-red-pr <T> -c <CLIENT>
 
 It refuses unless the row is `COMPLETED` with `disposition: shipped`, the PR is
 OPEN with a live failing required check, the lane pipeline has impl and
-review, the impl executor is claude-native or codex (opencode and local ignore
+review, the impl executor is claude-native or codex (opencode ignores
 the feedback; #2983) and no daemon session is live for the ticket. Then it:
 
 1. synthesizes head-pinned CI-failure feedback with the shared synthesizer
@@ -4093,7 +4096,7 @@ the last bullets below.
   `start_context_tokens` do not count. `unknown` is the stage of sessions spawned
   before the stage stamp (and of fix-agent sessions); no backfill. Informational
   only: never WARN or FAIL.
-- opencode and local (aider) sessions record the `unavailable` state with reason
+- opencode sessions record the `unavailable` state with reason
   `backend_output_unpinned` at harvest completion (`no pinned output shape for
   this backend; see #3552`); the friction token is added only to a result the
   harvest itself synthesizes, never to a worker-emitted one.
@@ -4318,7 +4321,7 @@ The `impl` stage also receives the row's resolutions and operator constraints
 (#3761): on claude-native as `queue_metadata.operator_directions`, on codex as
 a prompt section. They arrive as one oldest-first stream under a rule that the
 later-recorded entry governs on the same point; the 64 KiB bound drops the
-oldest whole entries first. opencode and local runs receive nothing.
+oldest whole entries first. opencode runs receive nothing.
 
 **Plan decisions for the review lane (#2984).** The plan stage records the
 approved plan's own choices on the same `operator_constraints` list: its
@@ -4500,7 +4503,7 @@ after a codex engine pass is Claude; set `review.confirm_backend: none` or
 `review.engine`, but the REVIEW lane cannot run it. `blocker.details` names the
 backend and the cause:
 
-- `backend_unsupported`: an opencode or local REVIEW lane, refused in
+- `backend_unsupported`: an opencode REVIEW lane, refused in
   pre-flight before any agent runs. Move the lane's REVIEW executor to
   claude-native or codex, or remove `review.engine`.
 - `no_codex_manifest`: a codex lane whose default-branch skill has no
@@ -4943,7 +4946,7 @@ pushes. cw does everything else:
   - A failed refresh never parks. It records `ticket.snapshot_degraded`
     (`courier_unreachable` for an unbound or disabled server) and runs on the last snapshot.
   - On a non-GitHub tracker the plan author must be in `bindings.tickets.operator_ids`. When that list is empty, or a plan-marked comment has no author id, `plan_missing` details carry `identity_unresolved:`.
-- **Merge target (RFC 0020 A1, #3781).** The worker's context carries the row's base as top-level `base_branch` (the row's `base_branch`, else the client's `default_branch`), always a non-empty string. claude-native and codex deliver it (codex from RFC 0020 S3b, #3840); opencode and local refuse a row with a non-null base before any agent runs (`base_unsupported_backend`).
+- **Merge target (RFC 0020 A1, #3781).** The worker's context carries the row's base as top-level `base_branch` (the row's `base_branch`, else the client's `default_branch`), always a non-empty string. claude-native and codex deliver it (codex from RFC 0020 S3b, #3840); opencode refuses a row with a non-null base before any agent runs (`base_unsupported_backend`).
 - **Pre-turn guards.** The worktree must be on the row's branch
   (`queue_metadata.branch`, else `<prefix>/<ticket>`). A dirty start parks
   `codex_fix_dirty_start` with no turn.
@@ -5218,7 +5221,7 @@ cw does every mechanical or ordering-critical step in Python:
     PR (UI-evidence hold, `pr.auto_merge: false`) is never paged.
   - Recovery needs IMPL and REVIEW in the lane pipeline and a claude-native or
     codex IMPL backend (`red_pr_refusal`). A lane with codex FINALIZE and an
-    opencode or local IMPL backend can be paged but not recovered that way.
+    opencode IMPL backend can be paged but not recovered that way.
   - Paging is off when `shipped_red_signal_enabled` is false in
     `orchestrator.yaml`. That switch is global, not per lane.
   - cw does not register codex FINALIZE PRs with review-monitor, and the codex
@@ -5242,7 +5245,7 @@ cw does every mechanical or ordering-critical step in Python:
 
 **review-monitor and non-Claude lanes (#3940).**
 
-- *What is excluded.* A PR that a cw FINALIZE stage ran on a non-`claude-native` backend created or reused. Today only codex declares FINALIZE besides claude-native (opencode and local park `stage_unsupported`), so codex FINALIZE is the only writer; a drift test fails when a new FINALIZE backend appears. A lane that runs only IMPL or REVIEW on codex is not affected: claude-native ships, arms and registers those PRs, so they stay eligible. The signal is the backend, never the model string, and it is recorded on the PR when cw ships it, so a later config change does not rewrite it.
+- *What is excluded.* A PR that a cw FINALIZE stage ran on a non-`claude-native` backend created or reused. Today only codex declares FINALIZE besides claude-native (opencode parks `stage_unsupported`), so codex FINALIZE is the only writer; a drift test fails when a new FINALIZE backend appears. A lane that runs only IMPL or REVIEW on codex is not affected: claude-native ships, arms and registers those PRs, so they stay eligible. The signal is the backend, never the model string, and it is recorded on the PR when cw ships it, so a later config change does not rewrite it.
 - *The marker.* cw leads the PR body with the whole line `<!-- cw-review-monitor: exclude -->` (right after `Closes #<n>` when there is one). review-monitor's two automatic paths skip such a PR: `discover` (it lists the PR under `excluded`; a missing or non-string body goes under `unreadable` and is retried) and the Step 0.6 fast-path (its own `gh pr list --jq` filter). Plain `register` does not read the marker: an explicit `register` of a marked, undropped PR registers it, which is the per-PR opt-in.
 - *Reuse-run limit.* A reuse run adds the marker at its Step 4d PR-body write, so a reuse run that stops earlier leaves the PR unmarked: the approval fence, quality gates, default-branch probe or conflict, override turn, CI-hold release, mergeability check or debt re-file. Discovery and Step 0.6 can then enrol it, and a conflicting PR is exactly what Step 0.6 picks up. A reuse run whose body read fails also leaves it unmarked (friction `review_monitor_exclusion_unverified` when nothing else forces the write). The remedy is `drop`. Creation-path PRs are not affected: the marker is in the body `gh pr create` receives.
 - *Opting a lane in.* Set `review_monitor_opt_in: true` on the finalize executor. `backend` defaults to `claude-native`, which rejects the key, so set it explicitly:
@@ -5450,7 +5453,7 @@ and file a ticket for each deviation.
    `harness-capabilities/<client>/<lane>/<backend>` row listing its declared
    stages, its tickets binding state and, where tools are declared, the tool
    check. No `tracker-mcp/` or `all-codex-lane/` rows remain.
-2. For each installed harness (claude-native, codex, opencode, local),
+2. For each installed harness (claude-native, codex, opencode),
    dispatch one ticket on a scratch client and record whether it reaches its
    first stage or parks.
 3. For a park, check that the disposition names the capability
@@ -6886,8 +6889,8 @@ exit, no or invalid output), `refused` or `no_binding`. The stage runs on the
 last snapshot. It never parks and files no gate record. Nothing is retried.
 
 Paths that keep today's behavior (`no_binding` on a non-GitHub tracker): the CLI
-`cw review confirm` and `cw review converge delta-confirm` claude round, the
-local executor, claude IMPL and claude FINALIZE.
+`cw review confirm` and `cw review converge delta-confirm` claude round,
+claude IMPL and claude FINALIZE.
 
 Reversal: there is no config switch. For REVIEW, remove `refresh=True` from the
 `context_for_client(...)` call in `cw.codex_background`. For IMPL and FINALIZE,

@@ -9,7 +9,8 @@ the ~1000-line ceiling (pinned by ``tests/test_shared_layer.py``).
 Concern -> module:
 
 - repo paths, ``src/`` walk, workflow/command prose and fence readers
-  (``_REPO_ROOT``, ``_cmd``, ``_bash_fences``), and the whole-CHANGELOG reader
+  (``_REPO_ROOT``, ``_cmd``, ``_bash_fences``), the single-yaml-fence parser
+  (``yaml_fence_containing``), and the whole-CHANGELOG reader
   (``changelog_text``, ``changelog_entry``): ``workflow_text``
 - guard-script fences and ``cw-script-version`` marker cases
   (``run_guard_fence``, ``GUARD_MARKER_*``): ``guard_fences``
@@ -48,6 +49,8 @@ Concern -> module:
   (``run_within_cpu_budget``, ``cpu_seconds``): ``cpu_bounds``
 - roster-entry builders over captured ``claude agents --json`` fixtures
   (``agent_entry``, ``waiting_agent``): ``roster_entries``
+- operator-channel bridge reset (non-autouse ``operator_channel_state``):
+  ``operator_channel_fixtures`` (plugin)
 - channel-proxy builders, stdio client harness, scripted and local SSE servers
   (``_make_test_config``, ``run_with_client``, ``capture_sse_url``,
   ``LocalSseServer``), live-only SSE route driver (``find_mount_app``,
