@@ -99,6 +99,9 @@ def make_ticket_task(
     worktree_path: Path | None = None,
     stage_high_water: Stage | None = None,
     stage: Stage = DEFAULT_STAGE,
+    pr_url: str | None = None,
+    adopted_pr_url: str | None = None,
+    branch: str | None = None,
 ) -> TicketTask:
     return _cw_make_ticket_task(
         ticket_id=ticket_id,
@@ -110,7 +113,43 @@ def make_ticket_task(
         worktree_path=worktree_path,
         stage_high_water=stage_high_water,
         stage=stage,
+        pr_url=pr_url,
+        adopted_pr_url=adopted_pr_url,
+        branch=branch,
     )
+
+
+def tool_result_record(content: object, tool_use_id: str = "tu1") -> dict[str, Any]:
+    """A user record holding one ``tool_result`` block for *tool_use_id*."""
+    return {
+        "type": "user",
+        "timestamp": "2026-06-01T10:03:00Z",
+        "message": {
+            "content": [
+                {"type": "tool_result", "tool_use_id": tool_use_id, "content": content}
+            ]
+        },
+    }
+
+
+def bash_create_use(
+    tool_use_id: str, command: str, ts: str = "2026-06-01T10:02:00Z"
+) -> dict[str, Any]:
+    """An assistant record holding one Bash ``tool_use`` block running *command*."""
+    return {
+        "type": "assistant",
+        "timestamp": ts,
+        "message": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": tool_use_id,
+                    "name": "Bash",
+                    "input": {"command": command},
+                }
+            ]
+        },
+    }
 
 
 def make_transcript(path: Path, records: list[dict[str, Any]]) -> None:

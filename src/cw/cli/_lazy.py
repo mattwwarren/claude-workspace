@@ -305,6 +305,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "upgrade_workers",
         "Restart all daemon-managed background sessions via ``claude respawn --all``.",
     ),
+    "usage-report": LazyCommand(
+        "cw.cli.usage_report",
+        "usage_report",
+        "Report token spend by model and by stage over recorded usage.",
+    ),
     "watchdog": LazyCommand(
         "cw.cli.watchdog",
         "watchdog",

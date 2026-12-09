@@ -13,20 +13,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cw.config import load_state
+from cw.queue_rows import _add_usage_tokens
 
 if TYPE_CHECKING:
     from cw.models import Session, TicketTask
-
-
-def _add_optional(current: int | None, added: int | None) -> int | None:
-    """Add two optional counts; ``None`` only when both are ``None``.
-
-    Mirrors ``codex_review._shard_run._sum_or_none`` for two operands. Not
-    imported from there: dispatch must not depend on the codex_review package.
-    """
-    if added is None:
-        return current
-    return added if current is None else current + added
 
 
 def _reported_cost(session: Session) -> float | None:
@@ -73,5 +63,4 @@ def _accumulate_task_cost(task: TicketTask, session_id: str | None) -> None:
         task.total_cost_usd = (task.total_cost_usd or 0.0) + sum(
             session.cost_breakdown.values()
         )
-    if session.usage is not None:
-        task.total_tokens = _add_optional(task.total_tokens, session.usage.total_tokens)
+    _add_usage_tokens(task, session.usage)

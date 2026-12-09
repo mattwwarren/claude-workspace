@@ -1,9 +1,9 @@
 """Before/after fixture round-trip lock for the pr/operator channel file formats.
 
 GitHub #1304: ``cw_pr_events_server`` and ``cw_operator_events`` migrate their
-append/subscribe/broadcast/cursor machinery onto the shared ``EventBus`` core
+append/subscribe/broadcast machinery onto the shared ``EventBus`` core
 (``cw.event_bus``, #1303). This test hand-writes the pre-migration on-disk
-JSONL/cursor-JSON shape directly, using HARDCODED LITERAL path strings (not the
+JSONL shape directly, using HARDCODED LITERAL path strings (not the
 modules' constants) -- so a regression is caught even if a module constant's
 value ever drifts -- then exercises the migrated modules' public functions
 against that fixture and asserts the on-disk shape is unchanged.
@@ -55,19 +55,14 @@ def _write_cursors_fixture(path: Path) -> None:
 class TestPrChannelStateFileFormatRoundtrip:
     """Pre/post-migration on-disk shape for the ``channel-*`` (PR) files."""
 
-    def test_events_and_cursors_files_readable_after_migration(
-        self, tmp_config_dir: Path
-    ) -> None:
+    def test_events_file_readable_after_migration(self, tmp_config_dir: Path) -> None:
         from cw.config import state_dir
-        from cw.cw_pr_events_server import _load_cursors, _read_events_from_offset
+        from cw.cw_pr_events_server import _read_events_from_offset
 
         events_path = state_dir() / "channel-events.jsonl"
-        cursors_path = state_dir() / "channel-cursors.json"
         _write_events_fixture(events_path)
-        _write_cursors_fixture(cursors_path)
 
         assert events_path.exists()
-        assert cursors_path.exists()
 
         records = _read_events_from_offset(0)
         assert len(records) == 2
@@ -79,25 +74,26 @@ class TestPrChannelStateFileFormatRoundtrip:
         }
         assert records[1]["offset"] == 1
 
-        cursors = _load_cursors()
-        assert cursors == {"client-id": 1}
-
-    def test_ack_offset_writes_pre_migration_cursor_shape(
-        self, tmp_config_dir: Path
-    ) -> None:
+    def test_leftover_cursors_file_is_ignored(self, tmp_config_dir: Path) -> None:
+        """A cursors file from before #3972 changes nothing and is never rewritten."""
         from cw.config import state_dir
-        from cw.cw_pr_events_server import ack_offset
 
-        # Frontier is derived from the on-disk log (the in-memory counter is 0).
-        _write_events_fixture(state_dir() / "channel-events.jsonl")
         cursors_path = state_dir() / "channel-cursors.json"
         _write_cursors_fixture(cursors_path)
+        before = cursors_path.read_bytes()
+        _pr_mod._event_offset[0] = 0
 
-        ack_offset("client-id", 2)
+        q = _pr_mod.subscribe()
+        try:
+            assert q.empty()
+            _pr_mod.broadcast(
+                {"notification_type": "cw-pr-event", "message": "m", "title": "t"}
+            )
+            assert q.get_nowait()["offset"] == 0
+        finally:
+            _pr_mod.unsubscribe(q)
 
-        data = json.loads(cursors_path.read_text())
-        assert data == {"client-id": 2}
-        assert set(data.keys()) == {"client-id"}
+        assert cursors_path.read_bytes() == before
 
     def test_append_event_produces_fixture_shaped_line(
         self, tmp_config_dir: Path
@@ -131,19 +127,14 @@ class TestPrChannelStateFileFormatRoundtrip:
 class TestOperatorChannelStateFileFormatRoundtrip:
     """Pre/post-migration on-disk shape for the ``operator-channel-*`` files."""
 
-    def test_events_and_cursors_files_readable_after_migration(
-        self, tmp_config_dir: Path
-    ) -> None:
+    def test_events_file_readable_after_migration(self, tmp_config_dir: Path) -> None:
         from cw.config import state_dir
-        from cw.cw_operator_events import _load_cursors, _read_events_from_offset
+        from cw.cw_operator_events import _read_events_from_offset
 
         events_path = state_dir() / "operator-channel-events.jsonl"
-        cursors_path = state_dir() / "operator-channel-cursors.json"
         _write_events_fixture(events_path)
-        _write_cursors_fixture(cursors_path)
 
         assert events_path.exists()
-        assert cursors_path.exists()
 
         records = _read_events_from_offset(0)
         assert len(records) == 2
@@ -155,25 +146,26 @@ class TestOperatorChannelStateFileFormatRoundtrip:
         }
         assert records[1]["offset"] == 1
 
-        cursors = _load_cursors()
-        assert cursors == {"client-id": 1}
-
-    def test_ack_offset_writes_pre_migration_cursor_shape(
-        self, tmp_config_dir: Path
-    ) -> None:
+    def test_leftover_cursors_file_is_ignored(self, tmp_config_dir: Path) -> None:
+        """A cursors file from before #3972 changes nothing and is never rewritten."""
         from cw.config import state_dir
-        from cw.cw_operator_events import ack_offset
 
-        # Frontier is derived from the on-disk log (the in-memory counter is 0).
-        _write_events_fixture(state_dir() / "operator-channel-events.jsonl")
         cursors_path = state_dir() / "operator-channel-cursors.json"
         _write_cursors_fixture(cursors_path)
+        before = cursors_path.read_bytes()
+        _operator_mod._event_offset[0] = 0
 
-        ack_offset("client-id", 2)
+        q = _operator_mod.subscribe()
+        try:
+            assert q.empty()
+            _operator_mod.broadcast(
+                {"notification_type": "cw-pr-event", "message": "m", "title": "t"}
+            )
+            assert q.get_nowait()["offset"] == 0
+        finally:
+            _operator_mod.unsubscribe(q)
 
-        data = json.loads(cursors_path.read_text())
-        assert data == {"client-id": 2}
-        assert set(data.keys()) == {"client-id"}
+        assert cursors_path.read_bytes() == before
 
     def test_append_event_produces_fixture_shaped_line(
         self, tmp_config_dir: Path

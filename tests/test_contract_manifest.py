@@ -1417,7 +1417,7 @@ def test_local_ticket_citations_follow_the_stage_split() -> None:
 #: #3219 (local stage routing) landed with RFC 0019 H2: no cell defers to it.
 _H2_STAGE_TICKET = 3219
 #: The local cells #3219 used to defer; each now fails closed on the pre-flight.
-_LOCAL_STAGE_PARK_CELLS = 172
+_LOCAL_STAGE_PARK_CELLS = 173
 
 
 def test_local_non_impl_cells_fail_closed_on_the_stage_preflight() -> None:
@@ -1435,6 +1435,15 @@ def test_local_non_impl_cells_fail_closed_on_the_stage_preflight() -> None:
         assert scope_stage(element_id, LOCAL_BACKEND) != "impl", element_id
         flipped += 1
     assert flipped == _LOCAL_STAGE_PARK_CELLS
+
+
+def test_subagent_ceiling_elements_are_codex_not_applicable() -> None:
+    """#4064: the pre-spawn gate run and the impl gate ceiling have no codex
+    subagent; cw runs the gates itself, so the codex cell is not-applicable."""
+    for element_id in ("finalize.pre-spawn-gate-run", "impl.subagent-gate-ceiling"):
+        assert _real_cell(element_id, "claude-native").disposition == "implemented"
+        cell = _real_cell(element_id, CODEX_BACKEND)
+        assert isinstance(cell, NotApplicableDisposition), element_id
 
 
 def test_binding_reasons_are_covered_by_the_blocker_reason_table() -> None:
@@ -2060,7 +2069,7 @@ def test_codex_finalize_cell_counts() -> None:
             counts[cell.disposition] = counts.get(cell.disposition, 0) + 1
     assert counts == {
         "implemented": 48,
-        "not-applicable": 43,
+        "not-applicable": 44,
     }
 
 

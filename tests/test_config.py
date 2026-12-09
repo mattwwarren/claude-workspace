@@ -2523,9 +2523,9 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     # worker in the foreground; no unattended loop reaches it.
     ("cw/cli/dev_queue/fix_handoff.py", "record_fix_handoff_command"): 1,
     ("cw/cli/dev_queue/plan_decisions.py", "record_plan_decisions_command"): 1,
-    # `cw doctor --reap`: the unscoped call and the scoped `--ticket` call
-    # (#2716), two literal calls so the unscoped kwargs stay pinned.
-    ("cw/doctor/wedge/reap.py", "_reap_daemon_sessions"): 2,
+    # `cw doctor --reap`: one call shape for the unscoped and the scoped
+    # `--ticket` reap alike (#2928 made the selector's collapse client-precise).
+    ("cw/doctor/wedge/reap.py", "_reap_daemon_sessions"): 1,
     # `cw doctor --reap`, stranded routed-result close (#2524)
     ("cw/doctor/routed_result_wedge.py", "reap_routed_result_findings"): 1,
     ("cw/orchestrate.py", "retire_merged_prs"): 1,  # `cw orchestrate retire`

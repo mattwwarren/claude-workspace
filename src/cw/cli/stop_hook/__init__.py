@@ -31,10 +31,13 @@ on ``main``. Submodules, in dependency order:
   headless turn: the qualifying gates, the capped dev-queue counter and the
   ``block`` decision on stdout. Imports ``_constants`` and ``transcripts``
   only (plus ``cw.dev_queue``, ``cw.reconcile``, ``cw.events``).
+- ``usage_prepare`` -- the claude-native transcript usage read (#4101): finds
+  the main and subagent transcripts, calls ``cw.claude_usage`` and logs the
+  unavailable warning. Imports ``_constants`` and ``transcripts``.
 - ``locked`` -- the ``sessions_lock`` window and the lockless pre-lock
-  sentinel step that precedes it (#2566); the only submodule that imports
-  ``sessions_lock`` or ``load_state``. Imports ``_constants``, ``headless``
-  and ``sentinel``.
+  sentinel and usage steps that precede it (#2566, #4101); the only submodule
+  that imports ``sessions_lock`` or ``load_state``. Imports ``_constants``,
+  ``headless``, ``sentinel`` and ``usage_prepare``.
 - ``command`` -- the ``signal-stop`` click command and its post-lock actions.
   Imports ``_constants``, ``payload``, ``agent_stamp``, ``staged_emit``,
   ``locked`` and ``continuation``.
@@ -87,6 +90,7 @@ from cw.cli.stop_hook.locked import (
     _handle_user_origin_stop,
     _LockedStop,
     _prepare_sentinel_before_lock,
+    _prepare_usage_before_lock,
     _resolve_stop_under_lock,
 )
 from cw.cli.stop_hook.park import (
@@ -117,6 +121,7 @@ from cw.cli.stop_hook.staged_emit import (
     _sentinel_unroutable_already_paged,
     _stamp_staged_route_outcome,
 )
+from cw.cli.stop_hook.usage_prepare import _prepare_claude_usage
 
 logger = logging.getLogger(_LOGGER_NAME)
 
@@ -146,8 +151,10 @@ __all__ = [
     "_park_if_abandoned",
     "_parse_headless_sentinel",
     "_peek_staged_emit_result",
+    "_prepare_claude_usage",
     "_prepare_headless_sentinel",
     "_prepare_sentinel_before_lock",
+    "_prepare_usage_before_lock",
     "_read_stop_hook_payload",
     "_reconstruct_emitted_sentinel",
     "_resolve_and_complete_headless_session",

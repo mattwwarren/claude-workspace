@@ -7,14 +7,13 @@ import json
 import logging
 import os
 import queue
-import urllib.parse
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from cw._util import MCP_EXTRA_MSG
-from cw.event_bus import AckRequest, EventBus
+from cw.event_bus import EventBus
 from cw.gh import github_pr_url
 from cw.models.pr_channel_event import (
     PREventKind,
@@ -45,7 +44,6 @@ DEFAULT_HOST = "127.0.0.1"
 _ACCEPTED_EVENT_TYPES = sorted(e.value for e in PREventType)
 _NOTIFICATION_TYPE = "cw-pr-event"
 _EVENTS_FILE = "channel-events.jsonl"
-_CURSORS_FILE = "channel-cursors.json"
 
 
 class PREventRequest(BaseModel):
@@ -67,22 +65,20 @@ class PREventRequest(BaseModel):
     event_time: Any = None
 
 
-# The generic append/subscribe/broadcast/cursor machinery now lives in
-# EventBus (src/cw/event_bus.py, #1303). We bind the historic underscored
-# module-level names to the bus's PUBLIC attributes/methods so every existing
-# import site and every test that pokes _lock / _cursors / _event_offset in
-# place keeps working unchanged. These are plain public-attribute reads (the
-# bus side is not underscore-prefixed), so they do not trip ruff's SLF001.
+# The generic append/subscribe/broadcast machinery lives in EventBus
+# (src/cw/event_bus.py, #1303). We bind the historic underscored module-level
+# names to the bus's PUBLIC attributes/methods so every existing import site
+# and every test that pokes _lock / _event_offset in place keeps working. These
+# are plain public-attribute reads (the bus side is not underscore-prefixed),
+# so they do not trip ruff's SLF001. Live-only delivery (#3972): no cursors.
 _bus = EventBus(
     events_file=_EVENTS_FILE,
-    cursors_file=_CURSORS_FILE,
     log_label="pr-events",
 )
 
 _lock = _bus.lock
 _subscribers = _bus.subscribers
 _file_lock = _bus.file_lock
-_cursors = _bus.cursors
 _event_offset = _bus.event_offset
 
 subscribe = _bus.subscribe
@@ -90,9 +86,6 @@ unsubscribe = _bus.unsubscribe
 broadcast = _bus.broadcast
 _append_event = _bus.append_event
 _read_events_from_offset = _bus.read_events_from_offset
-subscribe_with_cursor = _bus.subscribe_with_cursor
-ack_offset = _bus.ack_offset
-_load_cursors = _bus.load_cursors
 _load_offset_from_file = _bus.load_offset_from_file
 
 
@@ -352,27 +345,6 @@ async def handle_post_pr_event(request: Request) -> Response:
     return JSONResponse({"status": "ok"})
 
 
-async def handle_post_ack(request: Request) -> Response:
-    """Handle POST /ack: record the subscriber's declared durable prefix.
-
-    The cursor is the next offset to read. A duplicate or regressing ack is a
-    200 no-op returning the effective cursor; an invalid request or an offset
-    beyond the next-offset frontier is a 400 with state unchanged (#3172).
-    """
-    from starlette.responses import JSONResponse
-
-    try:
-        body = await request.json()
-        req = AckRequest.model_validate(body)
-        cursor = ack_offset(req.client_id, req.offset)
-    except (ValueError, TypeError) as exc:
-        msg = str(exc)
-        logger.warning("ack rejected: %s", msg)
-        return JSONResponse({"error": msg}, status_code=400)
-    return JSONResponse({"status": "ok", "cursor": cursor})
-
-
-_cursors.update(_load_cursors())
 _event_offset[0] = _load_offset_from_file()
 
 
@@ -419,17 +391,11 @@ def make_app(*, allow_unsigned: bool = False) -> Starlette:
     mcp_server: Server[None] = Server("cw-pr-events")
     sse = SseServerTransport("/messages")
 
-    async def _sse_asgi(  # pragma: no cover
-        scope: Any, receive: Any, send: Any
-    ) -> None:
+    async def _sse_asgi(scope: Any, receive: Any, send: Any) -> None:
         async with sse.connect_sse(scope, receive, send) as streams:
             read_stream, write_stream = streams
-            query = urllib.parse.parse_qs(scope.get("query_string", b"").decode())
-            client_id_list = query.get("client_id", [])
-            if client_id_list:
-                q = subscribe_with_cursor(client_id_list[0])
-            else:
-                q = subscribe()
+            # Live only (#3972): no replay, whatever client_id the URL carries.
+            q = subscribe()
             try:
                 async with anyio.create_task_group() as tg:
                     tg.start_soon(
@@ -439,7 +405,7 @@ def make_app(*, allow_unsigned: bool = False) -> Starlette:
                         mcp_server.create_initialization_options(),
                     )
 
-                    async def _drain() -> None:  # pragma: no cover
+                    async def _drain() -> None:
                         while True:
                             try:
                                 notification = q.get_nowait()
@@ -462,7 +428,6 @@ def make_app(*, allow_unsigned: bool = False) -> Starlette:
             Mount("/sse", app=_sse_asgi),
             Mount("/messages", app=sse.handle_post_message),
             Route("/pr-event", handle_post_pr_event, methods=["POST"]),
-            Route("/ack", handle_post_ack, methods=["POST"]),
         ],
         middleware=[Middleware(_SSESlashMiddleware)],
     )

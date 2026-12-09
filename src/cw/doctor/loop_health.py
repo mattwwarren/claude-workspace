@@ -56,6 +56,7 @@ from cw.models import (
 )
 from cw.native_daemon import get_native_daemon_client
 from cw.orchestrate import latest_tick_summary_by_client
+from cw.queue_rows import _is_backstop_exempt
 from cw.reconcile import ticket_id_for_session
 from cw.reconcile.tasks import _client_cwd
 
@@ -280,7 +281,6 @@ def _reap_session_by_selector(
     proposed_action: str | None = None,
     correlation_id: str | None = None,
     bounded: bool = False,
-    collapse_client: str | None = None,
 ) -> bool:
     """Reap a single session by exact short id or exact session name.
 
@@ -297,11 +297,8 @@ def _reap_session_by_selector(
     a contended lock raise ``SessionsLockTimeoutError`` after the configured
     wait instead of blocking indefinitely. Default ``False`` (wait as before).
 
-    *collapse_client* is passed to the BLOCKED_ON_USER collapse that runs when
-    the session owns no RUNNING row. ``None`` keeps the ticket-id-only collapse
-    across clients (every existing caller, unchanged until #2928); the scoped
-    ``cw doctor --reap --ticket`` path passes its named client (#2716). It is
-    not recorded in the audit event.
+    The BLOCKED_ON_USER collapse that runs when the session owns no RUNNING row
+    is client-precise (#2928): it matches the session's own ``(client, ticket)``.
     """
     # Why (#2491): *bounded* is the caller's choice. The operator entry points
     # (`cw doctor --reap <SESSION>` in cli/maintenance.py and
@@ -350,14 +347,20 @@ def _reap_session_by_selector(
             stored_task = _find_running_row(
                 store, ticket_id, target.client, session_id=target.id
             )
-            if stored_task is not None:
+            if stored_task is not None and _is_backstop_exempt(stored_task):
+                # #3963: a row mid fix-loop handoff names this review session
+                # on purpose; the fix agent may be live, so reverting it would
+                # drop the handoff and let a second REVIEW claim start. Leave
+                # the row to its owner and skip the BLOCKED_ON_USER collapse.
+                mutations.append("task_revert_skipped_held")
+            elif stored_task is not None:
                 transition_task_status(stored_task, QueueItemStatus.PENDING)
                 stored_task.session_id = None
                 running_reverted = True
             if running_reverted:
                 mutations.append("task_reverted_to_pending")
                 save_dev_queue(store)
-            else:
+            elif stored_task is None:
                 # No RUNNING task — try to collapse dead-session BLOCKED_ON_USER rows.
                 # Why: liveness is not re-checked here because _reap_session_by_selector
                 # targets a specific session; BLOCKED_ON_USER tasks for the same ticket
@@ -371,7 +374,7 @@ def _reap_session_by_selector(
                 from cw.doctor.wedge import _collapse_blocked_on_user_tasks
 
                 blocked_changed = _collapse_blocked_on_user_tasks(
-                    store, {ticket_id}, client=collapse_client
+                    store, {(target.client, ticket_id)}
                 )
                 if blocked_changed:
                     mutations.append("blocked_task_reverted_to_pending")

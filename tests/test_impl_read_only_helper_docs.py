@@ -20,7 +20,8 @@ resolution is that they never were types — they are prompt-defined roles that
 already ran as implicitly-general-purpose agents, so naming ``general-purpose``
 is behavior-preserving. That closed the inventory, which is what let
 ``classify_spawn`` flip from record-only to deny on an omitted type. Registering
-any of the six as real agents is #2253's question, not this file's.
+any of the six as real agents was #2253's question, and #2253 decided they stay
+prompt-defined roles; ``TestReviewSweepSitesAreTyped`` pins that decision.
 """
 
 from __future__ import annotations
@@ -115,6 +116,12 @@ class TestImplDocSpawnRules:
         assert "Why the omitted case was gated behind an inventory" in content
         assert "#2253" in content
 
+    def test_appendix_drops_the_open_2253_phrasing(self) -> None:
+        content = _appendix("impl")
+
+        assert "ordered behind this ticket" not in content
+        assert "gets its own answer rather than a" not in content
+
     def test_appendix_documents_the_config_kill_switch(self) -> None:
         assert "subagent_spawn_guard_enabled" in _appendix("impl")
 
@@ -200,6 +207,10 @@ class TestAgentSpawnRule:
         assert "Never fork" in rule
         assert "refuses an explicit fork" in rule
 
+    def test_spawn_rule_does_not_leave_2253_open(self) -> None:
+        """#2253 is settled; the rule must not still say it is tracking."""
+        assert "tracks whether" not in self._rule()
+
     def test_spawn_rule_states_deny_on_omission(self) -> None:
         """Round 1 could only promise a WARN here; the rule now promises a
         refusal, and must not be left describing the weaker behavior."""
@@ -260,12 +271,20 @@ class TestBareSpawnSitesAreTyped:
         assert site in _cmd("review-monitor.md")
 
 
-#: The six ``review-sweep.md`` reviewer roles, each of which resolved to
-#: ``general-purpose`` rather than to a new agent definition (#2253).
+#: The six ``review-sweep.md`` reviewer roles. #2253 settled them as ad-hoc,
+#: prompt-defined roles on ``general-purpose``, not registered agents. The last
+#: three were written in registered-agent kebab-case and are Title Case now.
 _REVIEW_SWEEP_ROLES = (
     "Bug Hunter",
     "CLAUDE.md Auditor",
     "Context Checker",
+    "Silent Failure Hunter",
+    "PR Test Analyzer",
+    "Type Design Analyzer",
+)
+
+#: The three roles that used to carry registered-agent kebab-case names.
+_RENAMED_REVIEW_SWEEP_ROLES = (
     "silent-failure-hunter",
     "pr-test-analyzer",
     "type-design-analyzer",
@@ -291,20 +310,38 @@ class TestReviewSweepSitesAreTyped:
 
         assert f'(`{_GENERAL_PURPOSE}`, `model: "haiku"`)' in content
 
+    def test_no_role_is_written_in_registered_agent_kebab_case(self) -> None:
+        """Kebab-case names read as registered types; the three that carried
+        them are re-styled and must not regress to that shape."""
+        content = _cmd("review-sweep.md")
+
+        for role in _RENAMED_REVIEW_SWEEP_ROLES:
+            assert f"| **{role}** |" not in content
+
     def test_roles_are_documented_as_roles_not_registered_types(self) -> None:
         """Without this note the six names read as types someone forgot to
         register, which is exactly the misreading that stalled round 1."""
         content = _cmd("review-sweep.md")
 
         assert "The Agent column is a role, not a registered type (#2211)" in content
-        assert "#2253" in content
+        assert "#2253 decided" in content
+        assert "pr-review-toolkit" in content
+        assert "test-reviewer.md" in content
+        assert "do not mint agent files for them here" not in content
 
     def test_no_agent_file_was_minted_for_any_role(self) -> None:
-        """#2253 owns that decision — creating them here would pre-empt it."""
-        registered = {path.stem for path in _AGENTS_ROOT.glob("*.md")}
+        """#2253 decided these stay ad-hoc roles. An agent file would reintroduce
+        the ambiguity, by stem or by the ``name:`` it declares."""
+        registered_stems = {path.stem for path in _AGENTS_ROOT.glob("*.md")}
+        registered_names = {
+            str(_agent_frontmatter(path.name)["name"]).lower()
+            for path in _AGENTS_ROOT.glob("*.md")
+        }
 
         for role in _REVIEW_SWEEP_ROLES:
-            assert role.lower().replace(" ", "-").replace(".", "") not in registered
+            kebab = role.lower().replace(" ", "-").replace(".", "")
+            assert kebab not in registered_stems
+            assert role.lower() not in registered_names
 
 
 class TestReviewMdWasAlreadyClean:
