@@ -413,11 +413,17 @@ class AttestationVerdict(NamedTuple):
     reviewer_backend: str | None = None
     ticket_id: str | None = None
     client: str | None = None
+    rounds: dict[str, object] | None = None
 
     @property
     def valid(self) -> bool:
         """True only for the ``valid`` token."""
         return self.token == ATTESTATION_VALID
+
+
+def _rounds_wire(att: ReviewAttestation) -> dict[str, object] | None:
+    """The claim's ``rounds`` as its JSON object, or None when not reported."""
+    return None if att.rounds is None else att.rounds.model_dump(mode="json")
 
 
 def _load_attestation(raw: object) -> ReviewAttestation | AttestationVerdict:
@@ -511,6 +517,8 @@ def evaluate_review_attestation(
     ticket, client, verdict, HEAD (``None`` is unreadable), equal to HEAD,
     ancestry, then ``merge_tolerance_for(attested head)`` (called at most once,
     only here) and :func:`first_untolerated_commit`. Fails closed; never raises.
+    The claim's ``rounds`` rides on every verdict after the load and is never an
+    input to the verdict.
     """
     loaded = _load_attestation(raw)
     if isinstance(loaded, AttestationVerdict):
@@ -523,6 +531,7 @@ def evaluate_review_attestation(
         reviewer_backend=loaded.reviewer_backend,
         ticket_id=loaded.ticket_id,
         client=loaded.client,
+        rounds=_rounds_wire(loaded),
     )
     mismatch = _identity_mismatch(loaded, expected_ticket, expected_client)
     if mismatch is not None:
