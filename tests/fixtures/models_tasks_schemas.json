@@ -311,6 +311,39 @@
      "title": "AttestationOverride",
      "type": "object"
     },
+    "AttestationRounds": {
+     "description": "Full and delta round counts of the converged epoch, plus the confirm read.",
+     "properties": {
+      "full": {
+       "title": "Full",
+       "type": "integer"
+      },
+      "delta": {
+       "title": "Delta",
+       "type": "integer"
+      },
+      "confirm": {
+       "$ref": "#/$defs/AttestedConfirmMode"
+      }
+     },
+     "required": [
+      "full",
+      "delta",
+      "confirm"
+     ],
+     "title": "AttestationRounds",
+     "type": "object"
+    },
+    "AttestedConfirmMode": {
+     "description": "How the converged epoch's final confirm round read the diff (RFC 0022 R4).\n\n``none`` means the epoch has no confirm round (``confirm_backend: none``).",
+     "enum": [
+      "full",
+      "delta",
+      "none"
+     ],
+     "title": "AttestedConfirmMode",
+     "type": "string"
+    },
     "FindingDisposition": {
      "description": "One operator decision about one finding, remembered across rounds.\n\nKeyed (by every holder of this model) on a stringified\n:func:`cw.review_debt.fingerprint_v1` \u2014 see :func:`_disposition_key`.\n\n``rationale`` is the operator's own words for why, carried so a later\nround's reviewer and a later reader of the posted comment both see the\nreasoning rather than a bare verdict. ``recorded_at`` is an ISO-8601\nstring rather than a ``datetime`` for the same reason\n:attr:`cw.review_adjudication.VoidedFinding.voided_at` is: it arrives from\nhand-authored marker JSON and may be blank when the producer had no clock\nhandy. It is never part of identity \u2014 only :func:`merge_finding_dispositions`\nreads it, to resolve a duplicate key newest-wins.\n\n``actor``, ``reviewed_sha`` and ``summary`` are #2210's **provenance**\nfields, and they exist because this record is a durable, blocking\nSUPPRESSION: an entry that cannot answer \"who silenced this finding, when,\nand against what code\" is not an audit record. ``cw review settle`` always\nfills all three (and always stamps ``recorded_at`` from its own UTC clock \u2014\naudit data is never operator-supplied); every one of them stays OPTIONAL\nand defaulted so a marker or a persisted queue row written before #2210\nstill loads unchanged. Round 2 withdrew the other half of that reasoning:\na hand-authored marker is no longer *legal* to act on \u2014 it still parses,\nbut the reader refuses to apply it. See\n:func:`partition_enforceable_dispositions`.\n\n``summary`` is the VERBATIM finding summary, and it is BOUND to the key: the\nkey ends in a SHA-256 digest of exactly this text (see\n:func:`_disposition_key`), and :func:`_provenance_gaps` recomputes the key\nfrom it and refuses a record whose key was not minted from it. So a record\ncan only ever be applied to the finding whose verbatim summary it carries,\nand the same text lets a future per-record rollback target exactly one\nentry. (Round 2 said the opposite \u2014 that ``summary`` was \"deliberately not\npart of identity\" \u2014 and the key then carried only the LOSSY normalized\nhalf, shared by every rewording that normalises alike, so a finding could\ndrift onto a different finding's record.)\n\nEvery field stays optional at the MODEL layer so a pre-#2210 marker or\nqueue row still *loads*. Loading is not applying: whether a record may be\nacted on is decided by :func:`partition_enforceable_dispositions`, at the\nreader, on every consumption path.",
      "properties": {
@@ -943,6 +976,17 @@
        ],
        "default": null,
        "title": "Findings"
+      },
+      "rounds": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/AttestationRounds"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
       }
      },
      "required": [
@@ -2774,6 +2818,39 @@
      "title": "AttestationOverride",
      "type": "object"
     },
+    "AttestationRounds": {
+     "description": "Full and delta round counts of the converged epoch, plus the confirm read.",
+     "properties": {
+      "full": {
+       "title": "Full",
+       "type": "integer"
+      },
+      "delta": {
+       "title": "Delta",
+       "type": "integer"
+      },
+      "confirm": {
+       "$ref": "#/$defs/AttestedConfirmMode"
+      }
+     },
+     "required": [
+      "full",
+      "delta",
+      "confirm"
+     ],
+     "title": "AttestationRounds",
+     "type": "object"
+    },
+    "AttestedConfirmMode": {
+     "description": "How the converged epoch's final confirm round read the diff (RFC 0022 R4).\n\n``none`` means the epoch has no confirm round (``confirm_backend: none``).",
+     "enum": [
+      "full",
+      "delta",
+      "none"
+     ],
+     "title": "AttestedConfirmMode",
+     "type": "string"
+    },
     "FindingDisposition": {
      "description": "One operator decision about one finding, remembered across rounds.\n\nKeyed (by every holder of this model) on a stringified\n:func:`cw.review_debt.fingerprint_v1` \u2014 see :func:`_disposition_key`.\n\n``rationale`` is the operator's own words for why, carried so a later\nround's reviewer and a later reader of the posted comment both see the\nreasoning rather than a bare verdict. ``recorded_at`` is an ISO-8601\nstring rather than a ``datetime`` for the same reason\n:attr:`cw.review_adjudication.VoidedFinding.voided_at` is: it arrives from\nhand-authored marker JSON and may be blank when the producer had no clock\nhandy. It is never part of identity \u2014 only :func:`merge_finding_dispositions`\nreads it, to resolve a duplicate key newest-wins.\n\n``actor``, ``reviewed_sha`` and ``summary`` are #2210's **provenance**\nfields, and they exist because this record is a durable, blocking\nSUPPRESSION: an entry that cannot answer \"who silenced this finding, when,\nand against what code\" is not an audit record. ``cw review settle`` always\nfills all three (and always stamps ``recorded_at`` from its own UTC clock \u2014\naudit data is never operator-supplied); every one of them stays OPTIONAL\nand defaulted so a marker or a persisted queue row written before #2210\nstill loads unchanged. Round 2 withdrew the other half of that reasoning:\na hand-authored marker is no longer *legal* to act on \u2014 it still parses,\nbut the reader refuses to apply it. See\n:func:`partition_enforceable_dispositions`.\n\n``summary`` is the VERBATIM finding summary, and it is BOUND to the key: the\nkey ends in a SHA-256 digest of exactly this text (see\n:func:`_disposition_key`), and :func:`_provenance_gaps` recomputes the key\nfrom it and refuses a record whose key was not minted from it. So a record\ncan only ever be applied to the finding whose verbatim summary it carries,\nand the same text lets a future per-record rollback target exactly one\nentry. (Round 2 said the opposite \u2014 that ``summary`` was \"deliberately not\npart of identity\" \u2014 and the key then carried only the LOSSY normalized\nhalf, shared by every rewording that normalises alike, so a finding could\ndrift onto a different finding's record.)\n\nEvery field stays optional at the MODEL layer so a pre-#2210 marker or\nqueue row still *loads*. Loading is not applying: whether a record may be\nacted on is decided by :func:`partition_enforceable_dispositions`, at the\nreader, on every consumption path.",
      "properties": {
@@ -3406,6 +3483,17 @@
        ],
        "default": null,
        "title": "Findings"
+      },
+      "rounds": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/AttestationRounds"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
       }
      },
      "required": [
@@ -5258,6 +5346,39 @@
      "title": "AttestationOverride",
      "type": "object"
     },
+    "AttestationRounds": {
+     "description": "Full and delta round counts of the converged epoch, plus the confirm read.",
+     "properties": {
+      "full": {
+       "title": "Full",
+       "type": "integer"
+      },
+      "delta": {
+       "title": "Delta",
+       "type": "integer"
+      },
+      "confirm": {
+       "$ref": "#/$defs/AttestedConfirmMode"
+      }
+     },
+     "required": [
+      "full",
+      "delta",
+      "confirm"
+     ],
+     "title": "AttestationRounds",
+     "type": "object"
+    },
+    "AttestedConfirmMode": {
+     "description": "How the converged epoch's final confirm round read the diff (RFC 0022 R4).\n\n``none`` means the epoch has no confirm round (``confirm_backend: none``).",
+     "enum": [
+      "full",
+      "delta",
+      "none"
+     ],
+     "title": "AttestedConfirmMode",
+     "type": "string"
+    },
     "FindingDisposition": {
      "description": "One operator decision about one finding, remembered across rounds.\n\nKeyed (by every holder of this model) on a stringified\n:func:`cw.review_debt.fingerprint_v1` \u2014 see :func:`_disposition_key`.\n\n``rationale`` is the operator's own words for why, carried so a later\nround's reviewer and a later reader of the posted comment both see the\nreasoning rather than a bare verdict. ``recorded_at`` is an ISO-8601\nstring rather than a ``datetime`` for the same reason\n:attr:`cw.review_adjudication.VoidedFinding.voided_at` is: it arrives from\nhand-authored marker JSON and may be blank when the producer had no clock\nhandy. It is never part of identity \u2014 only :func:`merge_finding_dispositions`\nreads it, to resolve a duplicate key newest-wins.\n\n``actor``, ``reviewed_sha`` and ``summary`` are #2210's **provenance**\nfields, and they exist because this record is a durable, blocking\nSUPPRESSION: an entry that cannot answer \"who silenced this finding, when,\nand against what code\" is not an audit record. ``cw review settle`` always\nfills all three (and always stamps ``recorded_at`` from its own UTC clock \u2014\naudit data is never operator-supplied); every one of them stays OPTIONAL\nand defaulted so a marker or a persisted queue row written before #2210\nstill loads unchanged. Round 2 withdrew the other half of that reasoning:\na hand-authored marker is no longer *legal* to act on \u2014 it still parses,\nbut the reader refuses to apply it. See\n:func:`partition_enforceable_dispositions`.\n\n``summary`` is the VERBATIM finding summary, and it is BOUND to the key: the\nkey ends in a SHA-256 digest of exactly this text (see\n:func:`_disposition_key`), and :func:`_provenance_gaps` recomputes the key\nfrom it and refuses a record whose key was not minted from it. So a record\ncan only ever be applied to the finding whose verbatim summary it carries,\nand the same text lets a future per-record rollback target exactly one\nentry. (Round 2 said the opposite \u2014 that ``summary`` was \"deliberately not\npart of identity\" \u2014 and the key then carried only the LOSSY normalized\nhalf, shared by every rewording that normalises alike, so a finding could\ndrift onto a different finding's record.)\n\nEvery field stays optional at the MODEL layer so a pre-#2210 marker or\nqueue row still *loads*. Loading is not applying: whether a record may be\nacted on is decided by :func:`partition_enforceable_dispositions`, at the\nreader, on every consumption path.",
      "properties": {
@@ -5890,6 +6011,17 @@
        ],
        "default": null,
        "title": "Findings"
+      },
+      "rounds": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/AttestationRounds"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
       }
      },
      "required": [
@@ -8028,6 +8160,39 @@
      "title": "AttestationOverride",
      "type": "object"
     },
+    "AttestationRounds": {
+     "description": "Full and delta round counts of the converged epoch, plus the confirm read.",
+     "properties": {
+      "full": {
+       "title": "Full",
+       "type": "integer"
+      },
+      "delta": {
+       "title": "Delta",
+       "type": "integer"
+      },
+      "confirm": {
+       "$ref": "#/$defs/AttestedConfirmMode"
+      }
+     },
+     "required": [
+      "full",
+      "delta",
+      "confirm"
+     ],
+     "title": "AttestationRounds",
+     "type": "object"
+    },
+    "AttestedConfirmMode": {
+     "description": "How the converged epoch's final confirm round read the diff (RFC 0022 R4).\n\n``none`` means the epoch has no confirm round (``confirm_backend: none``).",
+     "enum": [
+      "full",
+      "delta",
+      "none"
+     ],
+     "title": "AttestedConfirmMode",
+     "type": "string"
+    },
     "FindingDisposition": {
      "description": "One operator decision about one finding, remembered across rounds.\n\nKeyed (by every holder of this model) on a stringified\n:func:`cw.review_debt.fingerprint_v1` \u2014 see :func:`_disposition_key`.\n\n``rationale`` is the operator's own words for why, carried so a later\nround's reviewer and a later reader of the posted comment both see the\nreasoning rather than a bare verdict. ``recorded_at`` is an ISO-8601\nstring rather than a ``datetime`` for the same reason\n:attr:`cw.review_adjudication.VoidedFinding.voided_at` is: it arrives from\nhand-authored marker JSON and may be blank when the producer had no clock\nhandy. It is never part of identity \u2014 only :func:`merge_finding_dispositions`\nreads it, to resolve a duplicate key newest-wins.\n\n``actor``, ``reviewed_sha`` and ``summary`` are #2210's **provenance**\nfields, and they exist because this record is a durable, blocking\nSUPPRESSION: an entry that cannot answer \"who silenced this finding, when,\nand against what code\" is not an audit record. ``cw review settle`` always\nfills all three (and always stamps ``recorded_at`` from its own UTC clock \u2014\naudit data is never operator-supplied); every one of them stays OPTIONAL\nand defaulted so a marker or a persisted queue row written before #2210\nstill loads unchanged. Round 2 withdrew the other half of that reasoning:\na hand-authored marker is no longer *legal* to act on \u2014 it still parses,\nbut the reader refuses to apply it. See\n:func:`partition_enforceable_dispositions`.\n\n``summary`` is the VERBATIM finding summary, and it is BOUND to the key: the\nkey ends in a SHA-256 digest of exactly this text (see\n:func:`_disposition_key`), and :func:`_provenance_gaps` recomputes the key\nfrom it and refuses a record whose key was not minted from it. So a record\ncan only ever be applied to the finding whose verbatim summary it carries,\nand the same text lets a future per-record rollback target exactly one\nentry. (Round 2 said the opposite \u2014 that ``summary`` was \"deliberately not\npart of identity\" \u2014 and the key then carried only the LOSSY normalized\nhalf, shared by every rewording that normalises alike, so a finding could\ndrift onto a different finding's record.)\n\nEvery field stays optional at the MODEL layer so a pre-#2210 marker or\nqueue row still *loads*. Loading is not applying: whether a record may be\nacted on is decided by :func:`partition_enforceable_dispositions`, at the\nreader, on every consumption path.",
      "properties": {
@@ -8660,6 +8825,17 @@
        ],
        "default": null,
        "title": "Findings"
+      },
+      "rounds": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/AttestationRounds"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
       }
      },
      "required": [
@@ -10490,6 +10666,39 @@
      "title": "AttestationOverride",
      "type": "object"
     },
+    "AttestationRounds": {
+     "description": "Full and delta round counts of the converged epoch, plus the confirm read.",
+     "properties": {
+      "full": {
+       "title": "Full",
+       "type": "integer"
+      },
+      "delta": {
+       "title": "Delta",
+       "type": "integer"
+      },
+      "confirm": {
+       "$ref": "#/$defs/AttestedConfirmMode"
+      }
+     },
+     "required": [
+      "full",
+      "delta",
+      "confirm"
+     ],
+     "title": "AttestationRounds",
+     "type": "object"
+    },
+    "AttestedConfirmMode": {
+     "description": "How the converged epoch's final confirm round read the diff (RFC 0022 R4).\n\n``none`` means the epoch has no confirm round (``confirm_backend: none``).",
+     "enum": [
+      "full",
+      "delta",
+      "none"
+     ],
+     "title": "AttestedConfirmMode",
+     "type": "string"
+    },
     "FindingDisposition": {
      "description": "One operator decision about one finding, remembered across rounds.\n\nKeyed (by every holder of this model) on a stringified\n:func:`cw.review_debt.fingerprint_v1` \u2014 see :func:`_disposition_key`.\n\n``rationale`` is the operator's own words for why, carried so a later\nround's reviewer and a later reader of the posted comment both see the\nreasoning rather than a bare verdict. ``recorded_at`` is an ISO-8601\nstring rather than a ``datetime`` for the same reason\n:attr:`cw.review_adjudication.VoidedFinding.voided_at` is: it arrives from\nhand-authored marker JSON and may be blank when the producer had no clock\nhandy. It is never part of identity \u2014 only :func:`merge_finding_dispositions`\nreads it, to resolve a duplicate key newest-wins.\n\n``actor``, ``reviewed_sha`` and ``summary`` are #2210's **provenance**\nfields, and they exist because this record is a durable, blocking\nSUPPRESSION: an entry that cannot answer \"who silenced this finding, when,\nand against what code\" is not an audit record. ``cw review settle`` always\nfills all three (and always stamps ``recorded_at`` from its own UTC clock \u2014\naudit data is never operator-supplied); every one of them stays OPTIONAL\nand defaulted so a marker or a persisted queue row written before #2210\nstill loads unchanged. Round 2 withdrew the other half of that reasoning:\na hand-authored marker is no longer *legal* to act on \u2014 it still parses,\nbut the reader refuses to apply it. See\n:func:`partition_enforceable_dispositions`.\n\n``summary`` is the VERBATIM finding summary, and it is BOUND to the key: the\nkey ends in a SHA-256 digest of exactly this text (see\n:func:`_disposition_key`), and :func:`_provenance_gaps` recomputes the key\nfrom it and refuses a record whose key was not minted from it. So a record\ncan only ever be applied to the finding whose verbatim summary it carries,\nand the same text lets a future per-record rollback target exactly one\nentry. (Round 2 said the opposite \u2014 that ``summary`` was \"deliberately not\npart of identity\" \u2014 and the key then carried only the LOSSY normalized\nhalf, shared by every rewording that normalises alike, so a finding could\ndrift onto a different finding's record.)\n\nEvery field stays optional at the MODEL layer so a pre-#2210 marker or\nqueue row still *loads*. Loading is not applying: whether a record may be\nacted on is decided by :func:`partition_enforceable_dispositions`, at the\nreader, on every consumption path.",
      "properties": {
@@ -11122,6 +11331,17 @@
        ],
        "default": null,
        "title": "Findings"
+      },
+      "rounds": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/AttestationRounds"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
       }
      },
      "required": [
