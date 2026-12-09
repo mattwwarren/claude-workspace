@@ -305,17 +305,51 @@ def test_operator_override_for_unenumerated_name_is_carried(
     assert overrides["not-on-disk"] == SkillOverride.NAME_ONLY
 
 
-def test_project_settings_override_is_honoured(linked: tuple[Path, Path]) -> None:
+@pytest.mark.parametrize("value", ["user-invocable-only", "off"])
+def test_project_settings_override_is_honoured(
+    linked: tuple[Path, Path], value: str
+) -> None:
+    """``prep-pr`` floors at name-only, so only the project file can raise it."""
     main, worktree = linked
-    write_skill(_home_claude(), "my-helper", "helper")
+    write_skill(_home_claude(), "prep-pr", "prep")
     _write_json(
-        worktree / ".claude" / "settings.json",
-        {"skillOverrides": {"my-helper": "on"}},
+        worktree / ".claude" / "settings.json", {"skillOverrides": {"prep-pr": value}}
     )
 
     overrides = _overrides(_narrow(_client(main), worktree))
 
-    assert overrides["my-helper"] == SkillOverride.OFF
+    assert overrides["prep-pr"] == SkillOverride(value)
+
+
+def test_user_local_settings_override_is_honoured(linked: tuple[Path, Path]) -> None:
+    """``~/.claude/settings.local.json`` is the third file the loader reads."""
+    main, worktree = linked
+    write_skill(_home_claude(), "prep-pr", "prep")
+    _write_json(
+        _home_claude() / "settings.local.json",
+        {"skillOverrides": {"prep-pr": "user-invocable-only"}},
+    )
+
+    overrides = _overrides(_narrow(_client(main), worktree))
+
+    assert overrides["prep-pr"] == SkillOverride.USER_INVOCABLE_ONLY
+
+
+def test_stricter_value_wins_across_settings_files(linked: tuple[Path, Path]) -> None:
+    """A looser project value never lowers a stricter user-level one."""
+    main, worktree = linked
+    write_skill(_home_claude(), "prep-pr", "prep")
+    _write_json(
+        _home_claude() / "settings.json", {"skillOverrides": {"prep-pr": "off"}}
+    )
+    _write_json(
+        worktree / ".claude" / "settings.json",
+        {"skillOverrides": {"prep-pr": "name-only"}},
+    )
+
+    overrides = _overrides(_narrow(_client(main), worktree))
+
+    assert overrides["prep-pr"] == SkillOverride.OFF
 
 
 # --- plugins ---------------------------------------------------------------
