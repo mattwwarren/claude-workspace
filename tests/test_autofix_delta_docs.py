@@ -85,7 +85,13 @@ def _text(relpath: str) -> str:
 
 
 def _help(*command: str) -> str:
-    result = CliRunner().invoke(main, ["review", "converge", *command, "--help"])
+    # A wide terminal keeps click from hyphen-wrapping words like "autofix-only".
+    result = CliRunner().invoke(
+        main,
+        ["review", "converge", *command, "--help"],
+        terminal_width=10_000,
+        max_content_width=10_000,
+    )
     assert result.exit_code == 0, result.output
     return _norm(result.output)
 

@@ -60,17 +60,26 @@ REFUSE_MARKERS_LEFT: Final = "markers_left"
 #: the end of the line.
 _CONFLICT_MARKER_RE: Final = re.compile(r"^(<{7}|={7}|>{7})( |$)")
 
+#: :attr:`ResolutionSpec.kind` values: a merge's conflict resolution (#2980),
+#: or an autofix-only move proved by :mod:`cw.autofix_only` (#3729).
+RESOLUTION_KIND: Final = "resolution"
+AUTOFIX_KIND: Final = "autofix"
+
 
 @dataclass(frozen=True)
 class ResolutionSpec:
-    """What a conflict-resolution round reviews (#2980).
+    """What a ``delta-confirm`` round reviews: tree A to tree B (#2980, #3729).
 
-    The diff runs from *conflicted_tree* (the tree ``git merge-tree`` wrote
-    for *merge*'s two parents, conflict markers left in) to *resolved_tree*
-    (the merge commit's own tree). *paths* is the sorted list of repo-relative
-    paths that diff changes. The branch context is ``branch_base..branch_tip``
-    (the merge-base of the two parents to the merge's first parent) in those
-    paths. *reviewed_sha* is HEAD, the sha the round records.
+    For a conflict resolution (*kind* ``resolution``) the diff runs from
+    *conflicted_tree* (the tree ``git merge-tree`` wrote for *merge*'s two
+    parents, conflict markers left in) to *resolved_tree* (the merge commit's
+    own tree), and the branch context is ``branch_base..branch_tip`` (the
+    merge-base of the two parents to the merge's first parent) in the changed
+    paths. For an autofix-only move (*kind* ``autofix``) *conflicted_tree* is
+    the last clean round's tree and *resolved_tree* HEAD's; *merge*,
+    *branch_base* and *branch_tip* are empty and there is no branch context.
+    *paths* is the sorted list of repo-relative paths the diff changes, and
+    *reviewed_sha* is HEAD, the sha the round records.
     """
 
     merge: str
@@ -80,6 +89,7 @@ class ResolutionSpec:
     branch_base: str
     branch_tip: str
     paths: tuple[str, ...]
+    kind: str = RESOLUTION_KIND
 
 
 @dataclass(frozen=True)

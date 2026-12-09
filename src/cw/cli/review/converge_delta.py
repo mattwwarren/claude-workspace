@@ -1,4 +1,5 @@
-"""``cw review converge delta-confirm`` -- the cw-recorded resolution round (#2980).
+"""``cw review converge delta-confirm`` -- the cw-recorded resolution or autofix
+round (#2980, #3729).
 
 A clean-mode ledger converges at ``last_clean_sha``. When HEAD then moves by a
 merge of ``origin/<default>`` that git itself would write, the move is
@@ -19,6 +20,16 @@ never from the worker-writable cw-context: a context that claims the
 tolerance while the client does not is refused (``tolerance_off``). Any
 refusal is a one-line ``CwError`` (exit 1) before the reviewer runs, and
 nothing is written.
+
+When the resolution assessment refuses, the move may instead be plain commits
+that are exactly the repo's own autofix output on the clean sha (#3729).
+:func:`cw.autofix_only.assess_autofix_round` proves that in scratch
+worktrees, reading the commands, script and tool config from the client's
+``default_branch`` (ADR-0024 invariant 1), before any ledger lock
+(ADR-0019). It plans the same kind of round over the clean-to-HEAD tree diff,
+with no branch context. A proof-stage refusal is appended to the resolution
+refusal as ``; autofix: <reason>``; a shape refusal (the move is not plain
+commits) is not.
 
 The failure contract is ``cw review confirm``'s, through the shared
 :func:`~cw.cli.review.confirm.verified_verdict`: exit 3 the backend is down,
@@ -43,6 +54,7 @@ from typing import TYPE_CHECKING
 
 import click
 
+from cw.autofix_only import SHAPE_REFUSALS, assess_autofix_round
 from cw.cli._base import handle_errors
 from cw.cli.review.commands import _utc_now_iso
 from cw.cli.review.confirm import (
@@ -61,8 +73,11 @@ from cw.config import get_client
 from cw.confirmation_jobs import ledger_digest, validate_managed_round
 from cw.exceptions import CwError
 from cw.review_convergence import (
+    AUTOFIX_FILES_KEY,
+    AUTOFIX_KIND,
     REJECT_GIT_UNREADABLE,
     RESOLUTION_FILES_KEY,
+    RESOLUTION_KIND,
     assess_resolution_round,
     decide_verdict,
     from_verdict,
@@ -81,7 +96,7 @@ from cw.tolerated_paths import tolerated_paths
 if TYPE_CHECKING:
     from cw.cli.review.confirm import RoundOutcome
     from cw.confirmation_jobs import ConfirmationRun
-    from cw.models import TicketTask
+    from cw.models import ClientConfig, TicketTask
     from cw.review_convergence import (
         ConvergenceLedger,
         ResolutionPlan,
@@ -92,8 +107,10 @@ if TYPE_CHECKING:
 _REFUSED = "delta-confirm refused"
 
 
-def delta_defer_rationale(backend: str) -> str:
-    """The rationale a resolution round's deferred SHOULD_FIX findings carry."""
+def delta_defer_rationale(backend: str, kind: str = RESOLUTION_KIND) -> str:
+    """The rationale a delta round's deferred SHOULD_FIX findings carry."""
+    if kind == AUTOFIX_KIND:
+        return f"SHOULD_FIX from the {backend} autofix-only round; non-gating (#3729)"
     return (
         f"SHOULD_FIX from the {backend} conflict-resolution round; non-gating (#2980)"
     )
@@ -116,8 +133,13 @@ def _resolve_plan(
     ledger_path: Path,
     task: TicketTask,
 ) -> tuple[ConvergenceLedger, str, ResolutionPlan]:
-    """The ledger, HEAD and the resolution plan, or a one-line refusal ``CwError``."""
-    tolerance = tolerance_for_client(get_client(client), task)
+    """The ledger, HEAD and the round's plan, or a one-line refusal ``CwError``.
+
+    The resolution assessment goes first; when it refuses, the autofix-only
+    proof is tried (#3729).
+    """
+    client_config = get_client(client)
+    tolerance = tolerance_for_client(client_config, task)
     head = rev_parse_or_none(worktree, "HEAD")
     if head is None:
         raise DeltaRefusedError(REJECT_GIT_UNREADABLE)
@@ -131,9 +153,49 @@ def _resolve_plan(
     assessment = assess_resolution_round(
         ledger, worktree, head_sha=head, tolerance=tolerance
     )
-    if assessment.plan is None:
-        raise DeltaRefusedError(assessment.refusal or "ineligible")
-    return ledger, head, assessment.plan
+    if assessment.plan is not None:
+        return ledger, head, assessment.plan
+    plan = _autofix_fallback(
+        client_config,
+        ledger,
+        worktree,
+        head=head,
+        refusal=assessment.refusal or "ineligible",
+    )
+    return ledger, head, plan
+
+
+def _autofix_fallback(
+    client_config: ClientConfig,
+    ledger: ConvergenceLedger,
+    worktree: Path,
+    *,
+    head: str,
+    refusal: str,
+) -> ResolutionPlan:
+    """The autofix-only plan, or the resolution *refusal* (``DeltaRefusedError``).
+
+    A proof-stage autofix refusal is appended as ``; autofix: <reason>``; a
+    shape refusal is not, so a move that is not plain commits keeps the
+    resolution refusal text unchanged.
+    """
+    # stays on client.default_branch: the autofix-only proof's commands, script
+    # and tool config are review judgment (ADR-0024 invariant 1)
+    default_branch = client_config.default_branch
+    assessment = assess_autofix_round(
+        ledger,
+        worktree,
+        head_sha=head,
+        default_branch=default_branch,
+        ticket_id=ledger.ticket_id,
+        client=client_config.name,
+    )
+    if assessment.plan is not None:
+        return assessment.plan
+    reason = assessment.refusal
+    if reason is not None and reason not in SHAPE_REFUSALS:
+        refusal = f"{refusal}; autofix: {reason}"
+    raise DeltaRefusedError(refusal)
 
 
 def _validated(
@@ -178,6 +240,7 @@ def _record(
     backend: str,
     head: str,
     managed: ConfirmationRun | None,
+    kind: str = RESOLUTION_KIND,
 ) -> RoundReport:
     """Record the ``delta`` round; the verdict file first, the ledger last.
 
@@ -187,10 +250,11 @@ def _record(
     converge command during the review (``settle``, ``finalize``, ``init``)
     would otherwise be silently lost, and ``report.round`` would be keyed to a
     stale round number, letting the verdict file overwrite another round's.
-    Any difference refuses with nothing recorded.
+    Any difference refuses with nothing recorded. *kind* is the plan's
+    (resolution or autofix), and picks the deferral rationale.
     """
     settled, _ = suppress_settled(ledger, verdict)
-    decided = decide_verdict(settled, delta_defer_rationale(backend))
+    decided = decide_verdict(settled, delta_defer_rationale(backend, kind))
     findings, unread = from_verdict(decided)
     shard_count, shards_reviewed = shard_tally_from_verdict(decided)
     updated, report = record_delta_round(
@@ -249,7 +313,8 @@ def converge_delta_confirm(
     model: str | None,
     reasoning_effort: str | None,
 ) -> None:
-    """Review only the conflict resolution of a default-branch merge (#2980).
+    """Review only the conflict resolution of a default-branch merge, or an
+    autofix-only commit (#2980, #3729).
 
     Use it when `verify-tip` prints `delta_confirm_eligible: true`. Runs one
     review pass, with no fix loop, on the ledger's independent confirm backend
@@ -263,10 +328,19 @@ def converge_delta_confirm(
     Re-run `verify-tip` afterwards: it, not this command, decides whether the
     tip is accepted. Fetches nothing and sets no deadline on the review.
 
+    An autofix-only move (plain commits after the clean round whose tree equals
+    what the repo's own ruff autofix commands produce from the clean sha) is
+    reviewed the same way over just that diff, as a `delta` round. The commands,
+    the `detect-gates` script and the tool config are read from the client's
+    default branch in git, never from the branch, and ruff is installed from the
+    default branch's `uv.lock`; the proof runs in a scratch worktree at the clean
+    sha.
+
     Exit codes:
 
     0: a round was recorded. Prints the round report JSON plus
-    `resolution_files` (read `decision`; 0 does not mean clean).
+    `resolution_files` (or `autofix_files` for an autofix-only move) (read
+    `decision`; 0 does not mean clean).
 
     1: refused, or a cw error. Prints one line on stderr and writes nothing:
     `delta-confirm refused: <reason>`, where <reason> is one of tolerance_off
@@ -279,7 +353,12 @@ def converge_delta_confirm(
     sha is one git would write itself), multiple_resolutions, markers_left (an
     added line of the resolution is a conflict marker), empty_resolution
     (the resolution was committed with its conflict markers unchanged) or
-    git_unreadable. Also exit 1: the ledger belongs to another ticket, HEAD
+    git_unreadable. When the move is plain commits and the autofix proof ran
+    and refused, `; autofix: <reason>` is appended to that line, where <reason>
+    is one of trust_unavailable, no_autofix_commands,
+    unsupported_autofix_command, tool_env_unavailable, autofix_unavailable,
+    empty_autofix or autofix_mismatch (any other autofix reason is not
+    appended). Also exit 1: the ledger belongs to another ticket, HEAD
     moved during the review, the ledger changed during the review, or the
     verdict reviewed a sha other than HEAD.
 
@@ -333,8 +412,17 @@ def converge_delta_confirm(
     if managed is not None:
         managed.pin.check(worktree)
     report = _record(
-        ledger_path, ledger, verdict, backend=backend, head=head, managed=managed
+        ledger_path,
+        ledger,
+        verdict,
+        backend=backend,
+        head=head,
+        managed=managed,
+        kind=plan.spec.kind,
     )
     body = report.model_dump(mode="json")
-    body[RESOLUTION_FILES_KEY] = list(plan.spec.paths)
+    files_key = (
+        AUTOFIX_FILES_KEY if plan.spec.kind == AUTOFIX_KIND else RESOLUTION_FILES_KEY
+    )
+    body[files_key] = list(plan.spec.paths)
     emit_json(body)

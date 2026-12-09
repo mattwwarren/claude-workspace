@@ -63,6 +63,23 @@ in-process, and a repair turn would cost a full ``codex exec`` and change how
 non-format failures park. A config problem means no config-declared autofix,
 never an unavailable plan. The autofix is signal-only like a gate (ADR-0014).
 
+**How an autofix runs and is vetted.** It runs exactly as a gate does:
+signal-only ceiling, its own private scratch dir, no lock, no kill (ADR-0014,
+ADR-0019). One that deletes (or renames) a path is ``reverted_scope`` like one
+that leaves ``touched`` (#3427). A revert keeps the ignored files on disk
+before the autofix ran, and raises ``CalledProcessError`` only when it cannot
+restore the tree. A rejected hook rewrite's re-run must be clean (not red,
+dirtied or unavailable) against the rewritten tree.
+
+**Autofix before the gate (#3729).** With ``autofix_first`` (opted in by
+``codex_fix_loop.commit``, so every committed fix cycle is lint and format
+clean) each gate's declared autofix also runs BEFORE the gate, under the same
+vetting: an in-scope, non-deleting change is kept (``applied``, the
+``codex_fix_gate_autofixed`` token) and anything else is reverted or never
+made. A gate that is red after an applied pre-pass returns its red failure with
+nothing reverted; the park path pins and resets the cycle as for any red gate
+that rewrote files. IMPL and FINALIZE keep the default ``False``.
+
 This module imports nothing from :mod:`cw.codex_fix_loop.gates`.
 """
 

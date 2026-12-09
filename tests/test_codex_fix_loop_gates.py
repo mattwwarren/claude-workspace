@@ -2158,7 +2158,10 @@ class TestWiring:
         assert result.blocker is not None
         assert result.blocker.reason == CODEX_FIX_GATE_FAILED
         ref = assert_clean_after_refusal(loop_repo, start)
-        assert git_in(loop_repo, "show", f"{ref}:fix_cycle_1.py") == "cycle = 1"
+        # #3729: the fix loop runs the autofix before the gate too, and a gate
+        # still red after that applied pre-pass parks with the autofixed tree
+        # pinned (nothing reverted), as for any red gate that rewrote files.
+        assert git_in(loop_repo, "show", f"{ref}:fix_cycle_1.py") == "cycle=1"
         assert _origin_tip(loop_repo) == origin
         assert fake.calls == 0
 

@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+
+from cw import _git, autofix_only
 from cw.autofix_only import (
     AUTOFIX_KIND,
     REFUSE_AUTOFIX_MISMATCH,
@@ -35,8 +37,6 @@ from cw.autofix_only import (
     autofix_files,
     uv_locked_ruff,
 )
-
-from cw import _git, autofix_only
 from tests._codex_review_helpers import PrepPrStateStub
 from tests._package_split_helpers import _run_cold
 from tests._review_convergence_helpers import (
@@ -458,17 +458,16 @@ class TestTrust:
 class TestToolEnv:
     def test_no_tool_env_is_tool_env_unavailable(self, fixture: AutofixRepo) -> None:
         head = commit_autofix_output(fixture.repo)
-        seen: list[tuple[Path, Path]] = []
+        seen: list[tuple[str, Path]] = []
 
         def _none(trust: Path, worktree: Path) -> None:
-            seen.append((trust, worktree))
+            config = (trust / "pyproject.toml").read_text(encoding="utf-8")
+            seen.append((config, worktree))
 
         refusal = _refusal(fixture, head, build_tool_env=_none)
 
         assert refusal == REFUSE_TOOL_ENV_UNAVAILABLE
-        ((trust, worktree),) = seen
-        assert worktree == fixture.repo
-        assert (trust / "pyproject.toml").read_text(encoding="utf-8") == RUFF_PYPROJECT
+        assert seen == [(RUFF_PYPROJECT, fixture.repo)]
 
     def test_a_worker_planted_ruff_never_runs(
         self, fixture: AutofixRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -509,6 +508,7 @@ def _uv_stub(tmp_path: Path, *, code: int = 0, make_ruff: bool = True) -> Path:
         "echo 'some output' >&2\n"
         f"exit {code}\n"
     )
+    (tmp_path / "uv-stub").mkdir(exist_ok=True)
     return write_bin_stub(tmp_path / "uv-stub", "uv", body)
 
 
@@ -539,7 +539,9 @@ class TestUvLockedRuff:
         self, monkeypatch: pytest.MonkeyPatch, worktree: Path, stub: Path
     ) -> None:
         planted = worktree / ".venv" / "bin"
-        monkeypatch.setenv("PATH", f"{planted}{os.pathsep}{stub}")
+        # The stub's own mkdir/chmod need the system dirs after it.
+        system = os.pathsep.join(("/usr/bin", "/bin"))
+        monkeypatch.setenv("PATH", os.pathsep.join((str(planted), str(stub), system)))
 
     def test_a_locked_sync_in_the_trust_tree(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trees: tuple[Path, Path]
