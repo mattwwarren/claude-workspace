@@ -21,10 +21,13 @@ age, or a session newer than the roster capture.
 The act: a ``session.completed`` (``reason: "fix_turn_ended"``) recorded first,
 then COMPLETED/NORMAL and one ``save_state``, with the surface stop queued on
 *deferred* (it runs after ``sessions_lock`` releases, #1232). A named emit
-failure is logged by type and the session still completes; any other emit
-exception propagates with the session untouched. The sweep writes no queue
-row; the existing ``_act_on_fix_dispatch_completions`` unparks the row on the
-same tick. The
+failure is logged by type and the session still completes. Any other emit
+exception propagates before any session's status is changed or saved, so the
+in-memory state is untouched; each session's stop is queued inside the emit,
+so stops already queued for earlier sessions still run (``reconcile()`` drains
+the deferred jobs from a ``finally``), and the affected session stays ACTIVE
+for the next tick to re-find. The sweep writes no queue row; the existing
+``_act_on_fix_dispatch_completions`` unparks the row on the same tick. The
 event completes no row in the dispatch consumer, which matches rows by
 ``session_id`` (the review session's id). Not gated by ``reap_policy``
 (ADR-0006 amendment #4034); never stops a surface inline, never touches a
@@ -128,7 +131,8 @@ def _emit_completion(
 
     The named failures (``_EMIT_FAILURES``) are logged by type name only and the
     session still completes: the completion is recorded as lost, not the
-    session. Any other exception propagates before the stop is queued.
+    session. Any other exception propagates before *this* session's stop is
+    queued; stops queued by earlier sessions in the same sweep stay queued.
     """
     try:
         record_event(
@@ -193,7 +197,11 @@ def sweep_finished_fix_sessions(
     # the session live, and the next tick re-finds and re-audits it. Status is
     # set only after every emit, so an unnamed emit failure propagates with the
     # in-memory state untouched and no later save can persist an unaudited
-    # COMPLETED.
+    # COMPLETED. Each stop is queued inside its emit, ahead of the status loop
+    # and save_state: stops already queued for earlier sessions still run if a
+    # later emit raises (reconcile() drains the deferred jobs from a finally),
+    # and every queued stop runs if save_state raises. The affected session
+    # stays ACTIVE in sessions.json; the next tick re-finds it.
     for session, row, surface_ref in completed:
         _emit_completion(session, row, surface_ref, deferred=deferred)
     for session, _row, _ref in completed:
