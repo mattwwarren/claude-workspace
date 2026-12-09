@@ -4,16 +4,20 @@
 is a pre-warmed process of the supervisor, whose environment was seeded by
 whichever spawn started it. Before #2672 that seeded value was the first
 spawning worktree's ``.cw/tmp``, so every live worker shared one sibling
-worktree's scratch dir. cw now writes each worker's own ``<cwd>/.cw/tmp`` into
-the ``env`` block of ``<cwd>/.claude/settings.local.json``; this check flags
-live cw workers whose effective TMPDIR is not under their own cwd.
+worktree's scratch dir. cw now passes each worker's own ``<cwd>/.cw/tmp`` as
+the ``env`` of an inline ``--settings`` JSON argument on every ``claude --bg``
+(#4154; the #2672 ``settings.local.json`` ``env`` block was ignored by Claude
+Code, so that file is not evidence); this check flags live cw workers whose
+effective TMPDIR is not under their own cwd.
 
 How the effective value is read, per live cw worker (a roster worker whose cwd
 holds ``.claude/cw-context.json``; other workers are ignored):
 
-1. The settings ``env.TMPDIR`` wins when present. It is applied in-process at
-   session start, so it is NOT observable in ``/proc``: a worker passing this
-   way is reported as "configured", never as "verified".
+1. The ``--settings`` ``env.TMPDIR`` the roster recorded in
+   ``dispatch.respawnFlags`` (:attr:`cw.native_daemon.WorkerHome.settings_tmpdir`)
+   wins when present. It is applied in-process at session start, so it is NOT
+   observable in ``/proc``: a worker passing this way is reported as
+   "configured", never as "verified".
 2. Otherwise ``/proc/<pid>/environ``, the exec-time environment, read only when
    ``/proc/<pid>/stat`` field 22 (counted after the LAST ``)``) still equals the
    roster's ``procStart``, so a reused pid is never misread. The environ is
@@ -32,7 +36,7 @@ from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from cw.doctor._shared import CheckResult, SettingsReadFailure, _read_settings
+from cw.doctor._shared import CheckResult
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH
 from cw.native_daemon import get_native_daemon_client
 
@@ -50,7 +54,6 @@ _STAT_STARTTIME_FIELD = 22
 _STAT_FIRST_FIELD_AFTER_COMM = 3
 
 _DEFAULT_PROC_ROOT = Path("/proc")
-_SETTINGS_FILENAME = "settings.local.json"
 _TMPDIR_ENTRY_PREFIX = b"TMPDIR="
 
 _CONFIGURED = "configured"
@@ -62,10 +65,9 @@ _ROSTER_UNREADABLE_DETAIL = (
     "could not read daemon roster; worker TMPDIR scope not checked"
 )
 _REMEDIATION = (
-    "Fix: re-spawn the session through cw so spawn rewrites "
-    "<cwd>/.claude/settings.local.json before the worker starts; a worker only "
-    "picks up its own <cwd>/.cw/tmp from an env block written before session "
-    "start."
+    "Fix: re-spawn the session through cw so the worker starts with a --settings "
+    "env block naming its own <cwd>/.cw/tmp; a running worker cannot pick the "
+    "value up."
 )
 
 
@@ -88,18 +90,6 @@ class _Offender(NamedTuple):
 def _in_scope(value: str, cwd: Path) -> bool:
     """True when *value* resolves (realpath) under *cwd*'s realpath."""
     return Path(value).resolve().is_relative_to(cwd.resolve())
-
-
-def _settings_tmpdir(cwd: Path) -> str | None:
-    """``env.TMPDIR`` from ``<cwd>/.claude/settings.local.json``, if usable."""
-    data = _read_settings(cwd / HOOK_CONTEXT_RELATIVE_PATH.parent / _SETTINGS_FILENAME)
-    if isinstance(data, SettingsReadFailure):
-        return None
-    env = data.get("env")
-    if not isinstance(env, dict):
-        return None
-    value: object = env.get("TMPDIR")
-    return value if isinstance(value, str) else None
 
 
 def _proc_start_matches(proc_root: Path, pid: int, proc_start: str) -> bool:
@@ -144,7 +134,7 @@ def _exec_time_tmpdir(proc_root: Path, home: WorkerHome) -> _ExecTimeRead:
 
 def _classify_worker(home: WorkerHome, proc_root: Path) -> tuple[str, str | None]:
     """Return ``(kind, tmpdir)`` for one live cw worker."""
-    configured = _settings_tmpdir(home.cwd)
+    configured = home.settings_tmpdir
     if configured is not None:
         kind = _CONFIGURED if _in_scope(configured, home.cwd) else _OFFENDER
         return kind, configured
@@ -169,7 +159,7 @@ def _render(counts: Counter[str], offenders: list[_Offender]) -> CheckResult:
             _CHECK_NAME, ok=True, warn=False, detail="no live cw workers"
         )
     summary = (
-        f"{counts[_CONFIGURED]} configured via settings.local.json (effective "
+        f"{counts[_CONFIGURED]} configured via --settings (effective "
         f"value not observable via /proc), {counts[_VERIFIED]} verified via "
         f"/proc, {counts[_UNVERIFIABLE]} unverifiable"
     )
@@ -196,8 +186,9 @@ def _check_worker_tmpdir_scope(*, proc_root: Path = _DEFAULT_PROC_ROOT) -> Check
     Returns one advisory :class:`CheckResult` (never ``ok=False``): a stale
     TMPDIR is a hygiene/disk-placement problem, and every pre-#2672 worker
     still running at upgrade time would otherwise fail ``cw doctor``. See the
-    module docstring for how the effective value is read and why settings is
-    consulted before ``/proc``. *proc_root* is a parameter so tests can point
+    module docstring for how the effective value is read and why the roster's
+    recorded ``--settings`` value is consulted before ``/proc``. *proc_root*
+    is a parameter so tests can point
     it at a fake tree.
     """
     homes = get_native_daemon_client().list_live_worker_homes()

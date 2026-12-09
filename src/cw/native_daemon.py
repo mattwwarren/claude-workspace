@@ -262,15 +262,15 @@ def _spawn_clean_env(cwd: Path) -> dict[str, str]:
     frozen value every later worker inherits. A worktree-scoped value here
     became every worker's TMPDIR, and removing that worktree pulled it out
     from under the fleet (#2672). The worker's own ``<cwd>/.cw/tmp`` reaches
-    it through ``settings.local.json`` instead (see
-    :func:`daemon_worker_tmpdir_env`); it is still created here so it exists
-    on resume paths, which do not rewrite settings. ``Path.home()`` is read
-    at call time. The import is function-local on purpose: ``cw.worktree``'s
-    package ``__init__`` imports ``_lifecycle``, which imports
-    ``get_native_daemon_client`` from this module at module scope, so a
-    module-level import here would be circular.
+    it through the inline ``--settings`` argument every
+    :meth:`RealNativeDaemonClient.spawn_bg` passes instead (see
+    :func:`_worker_settings_args`, #4154), which also creates that dir.
+    ``Path.home()`` is read at call time. The import is
+    function-local on purpose: ``cw.worktree``'s package ``__init__`` imports
+    ``_lifecycle``, which imports ``get_native_daemon_client`` from this
+    module at module scope, so a module-level import here would be circular.
     """
-    from cw.worktree import apply_worker_tmpdir, resolve_worker_tmpdir
+    from cw.worktree import apply_worker_tmpdir
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["PWD"] = str(cwd)
@@ -280,7 +280,6 @@ def _spawn_clean_env(cwd: Path) -> dict[str, str]:
     env["GH_PAGER"] = "cat"
     env["GH_NO_UPDATE_NOTIFIER"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
-    resolve_worker_tmpdir(cwd).mkdir(parents=True, exist_ok=True)
     apply_worker_tmpdir(env, Path.home())
     return env
 
@@ -288,13 +287,15 @@ def _spawn_clean_env(cwd: Path) -> dict[str, str]:
 def daemon_worker_tmpdir_env(worktree: Path) -> dict[str, str]:
     """Return TMPDIR/TMP/TEMP pointing at *worktree*'s own ``.cw/tmp`` (#2672).
 
-    The value ``spawn._write_hook_context`` writes as the top-level ``env``
-    block of ``<worktree>/.claude/settings.local.json``, which the worker loads
-    at session start. It cannot travel through the spawn env: ``claude --bg``
-    has no env-forwarding flag and does not populate the dispatch envelope's
-    env slot (RFC 0001 Row 10, ADR-0003, #133; ``dispatch.env`` is ``{}`` in
-    the live roster), and every worker is a pre-warmed process of the
-    supervisor, whose env was seeded by whichever spawn started it. Resolves,
+    The ``env`` object of the inline ``--settings`` JSON every ``claude --bg``
+    spawn carries (:func:`_worker_settings_args`, #4154). It cannot travel
+    through the spawn env: ``claude --bg`` has no env-forwarding flag and does
+    not populate the dispatch envelope's env slot (RFC 0001 Row 10, ADR-0003,
+    #133; ``dispatch.env`` is ``{}`` in the live roster), and every worker is a
+    pre-warmed process of the supervisor, whose env was seeded by whichever
+    spawn started it. Nor can it travel through a project settings file:
+    Claude Code ignores TMPDIR/TMP/TEMP in a project-level ``env`` block, which
+    made #2672's ``settings.local.json`` block dead configuration. Resolves,
     creates and sets the dir through :func:`cw.worktree.apply_worker_tmpdir`,
     so there is one resolve/mkdir implementation. Function-local import for
     the same circularity reason as :func:`_spawn_clean_env`.
@@ -304,6 +305,49 @@ def daemon_worker_tmpdir_env(worktree: Path) -> dict[str, str]:
     env: dict[str, str] = {}
     apply_worker_tmpdir(env, worktree)
     return env
+
+
+# The ``claude`` flag that carries the per-worker settings JSON, both on the
+# spawn argv and in the roster's ``dispatch.respawnFlags`` (#4154).
+_SETTINGS_FLAG = "--settings"
+
+
+def _worker_settings_args(cwd: Path) -> list[str]:
+    """The ``--settings`` argv pair pinning the worker's TMPDIR to *cwd* (#4154).
+
+    Inline JSON, not a file path: the probe on #4154 (claude 2.1.340) showed
+    an inline ``--settings`` ``env`` beats the supervisor's inherited TMPDIR in
+    both the main session and subagents, and the roster keeps the JSON string
+    verbatim in ``dispatch.respawnFlags``. *cwd* is resolved so a symlinked
+    worktree names its real path.
+    """
+    settings = {"env": daemon_worker_tmpdir_env(cwd.resolve())}
+    return [_SETTINGS_FLAG, json.dumps(settings)]
+
+
+def _roster_settings_tmpdir(fields: dict[str, object]) -> str | None:
+    """``env.TMPDIR`` of the ``--settings`` JSON in ``dispatch.respawnFlags``.
+
+    ``None`` for any missing or malformed piece (no ``dispatch``, flags not a
+    list, no ``--settings`` or nothing after it, a value that is not a JSON
+    object string, ``env`` not an object, ``TMPDIR`` not a string). Only the
+    TMPDIR string is kept; the rest of the settings value is discarded.
+    """
+    dispatch = fields.get("dispatch")
+    flags = dispatch.get("respawnFlags") if isinstance(dispatch, dict) else None
+    if not isinstance(flags, list) or _SETTINGS_FLAG not in flags:
+        return None
+    index = flags.index(_SETTINGS_FLAG) + 1
+    raw: object = flags[index] if index < len(flags) else None
+    if not isinstance(raw, str):
+        return None
+    try:
+        settings: object = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    env = settings.get("env") if isinstance(settings, dict) else None
+    tmpdir = env.get("TMPDIR") if isinstance(env, dict) else None
+    return tmpdir if isinstance(tmpdir, str) else None
 
 
 class WorkerHome(NamedTuple):
@@ -324,7 +368,10 @@ class WorkerHome(NamedTuple):
     milliseconds (#2670), the age evidence the leaked-worker sweep needs before
     it stops an unrecorded worker; ``None`` when absent, wrong-typed or not
     positive, which the sweep reads as "cannot be evidenced" (fail closed).
-    NamedTuple equality includes every field.
+    ``settings_tmpdir`` carries the ``env.TMPDIR`` of the ``--settings`` JSON
+    recorded in the roster's ``dispatch.respawnFlags`` (#4154), the
+    "configured" evidence for the doctor check; ``None`` when absent or
+    malformed. NamedTuple equality includes every field.
     """
 
     short_id: str
@@ -332,6 +379,7 @@ class WorkerHome(NamedTuple):
     pid: int | None = None
     proc_start: str | None = None
     started_at_ms: int | None = None
+    settings_tmpdir: str | None = None
 
 
 @runtime_checkable
@@ -496,9 +544,11 @@ class RealNativeDaemonClient:
     ) -> str:
         """Invoke ``claude --bg --permission-mode <mode>`` and parse short id.
 
-        *extra_args* are inserted after ``--permission-mode <mode>`` and
-        before *prompt*. An empty *prompt* is omitted so the session starts
-        idle (tempo=blocked), ready for the user's first message.
+        Every spawn carries ``--settings <json>`` naming the worker's own
+        ``<cwd>/.cw/tmp`` as TMPDIR/TMP/TEMP (:func:`_worker_settings_args`,
+        #4154), right after ``--permission-mode <mode>``. *extra_args* follow
+        it, before *prompt*. An empty *prompt* is omitted so the session
+        starts idle (tempo=blocked), ready for the user's first message.
 
         *permission_mode* overrides the default (``"auto"``). Pass ``None``
         to use the default.
@@ -509,7 +559,11 @@ class RealNativeDaemonClient:
         (#2722).
         """
         mode = _DEFAULT_PERMISSION_MODE if permission_mode is None else permission_mode
-        cmd = _build_spawn_argv(mode=mode, extra_args=extra_args, prompt=prompt)
+        cmd = _build_spawn_argv(
+            mode=mode,
+            extra_args=[*_worker_settings_args(cwd), *(extra_args or [])],
+            prompt=prompt,
+        )
         try:
             proc = subprocess.run(
                 cmd,
@@ -612,8 +666,9 @@ class RealNativeDaemonClient:
         worker entry with no usable non-empty string ``cwd``, is ``None``
         (logged at WARNING). ``pid``/``procStart``/``startedAt`` do NOT fail
         closed: a missing or wrong-typed value is just ``None`` (#2672,
-        #2670). ``startedAt`` is accepted only as a positive ``int`` (not a
-        ``bool``) of epoch milliseconds.
+        #2670), and neither does the ``--settings`` TMPDIR (#4154, see
+        :func:`_roster_settings_tmpdir`). ``startedAt`` is accepted only as a
+        positive ``int`` (not a ``bool``) of epoch milliseconds.
         """
         workers = _read_roster_workers(self._roster_path)
         if workers is None:
@@ -643,6 +698,7 @@ class RealNativeDaemonClient:
                     and not isinstance(started, bool)
                     and started > 0
                     else None,
+                    _roster_settings_tmpdir(fields),
                 )
             )
         return frozenset(homes)
@@ -681,6 +737,8 @@ class FakeNativeDaemonClient:
         self._pid_by_id: dict[str, int] = {}
         self._proc_start_by_id: dict[str, str] = {}
         self._started_at_ms_by_id: dict[str, int] = {}
+        # Roster ``--settings`` TMPDIR per seeded worker (#4154).
+        self._settings_tmpdir_by_id: dict[str, str] = {}
         self.raise_usage_limit: bool = False
         self.usage_limit_reset_at: datetime | None = None
         self.raise_unregistered: bool = False
@@ -736,6 +794,7 @@ class FakeNativeDaemonClient:
         pid: int | None = None,
         proc_start: str | None = None,
         started_at_ms: int | None = None,
+        settings_tmpdir: str | None = None,
     ) -> str:
         """Register a live worker homed at *cwd* without a real spawn (#2213).
 
@@ -748,6 +807,8 @@ class FakeNativeDaemonClient:
         worker's :class:`WorkerHome` (#2672). *started_at_ms* surfaces as the
         roster ``startedAt`` (#2670); the default ``None`` models a worker whose
         age cannot be evidenced, which the leaked-worker sweep spares.
+        *settings_tmpdir* surfaces as the roster's ``--settings`` TMPDIR
+        (#4154); ``None`` models a worker spawned without it.
         """
         self._counter += 1
         short_id = f"{self._counter:08x}"
@@ -759,6 +820,8 @@ class FakeNativeDaemonClient:
             self._proc_start_by_id[short_id] = proc_start
         if started_at_ms is not None:
             self._started_at_ms_by_id[short_id] = started_at_ms
+        if settings_tmpdir is not None:
+            self._settings_tmpdir_by_id[short_id] = settings_tmpdir
         return short_id
 
     def list_live_session_short_ids(self) -> set[str]:
@@ -801,6 +864,7 @@ class FakeNativeDaemonClient:
                     self._pid_by_id.get(short_id),
                     self._proc_start_by_id.get(short_id),
                     self._started_at_ms_by_id.get(short_id),
+                    self._settings_tmpdir_by_id.get(short_id),
                 )
             )
         return frozenset(homes)

@@ -53,7 +53,6 @@ from cw.models import (
 from cw.models.bindings import Harness
 from cw.models.client import CLIENT_CONTEXT_KEY, ReviewConfig
 from cw.native_daemon import (
-    daemon_worker_tmpdir_env,
     get_native_daemon_client,
     resolve_permission_mode,
     wait_for_roster_presence,
@@ -609,10 +608,10 @@ def _write_hook_context(
 
     - ``settings.local.json`` — a Stop hook running ``cw signal-stop`` each
       turn behind an identity-free POSIX-sh guard on the **absolute** path of
-      the ``cw-context.json`` below (#2226, see :func:`_stop_hook_command`),
-      plus an ``env`` block pinning TMPDIR/TMP/TEMP to the worker's own
-      ``.cw/tmp`` (#2672; ``claude --bg`` forwards no caller env, see
-      :func:`cw.native_daemon.daemon_worker_tmpdir_env`).
+      the ``cw-context.json`` below (#2226, see :func:`_stop_hook_command`).
+      It carries no ``env`` block: Claude Code ignores TMPDIR/TMP/TEMP there,
+      so the worker's own ``.cw/tmp`` travels as ``--settings`` on the spawn
+      (#4154, see :func:`cw.native_daemon.daemon_worker_tmpdir_env`).
     - ``cw-context.json`` — correlation metadata the hook reads to emit a
       ``SESSION_COMPLETED`` event keyed back to the cw session + dev_queue
       task. Bypasses the env-var injection limitation on ``claude --bg``
@@ -716,10 +715,7 @@ def _write_hook_context(
                 )
 
     if write_stop_hook:
-        settings = {
-            **_build_hook_settings(context_path.resolve()),
-            "env": daemon_worker_tmpdir_env(worktree.resolve()),
-        }
+        settings = _build_hook_settings(context_path.resolve())
         atomic_write_text(settings_path, json.dumps(settings, indent=2) + "\n")
     context: dict[str, object] = {
         "schema_version": CW_CONTEXT_SCHEMA_VERSION,
