@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **Codex loop rounds record their review basis (#4114, RFC 0022 R3).** Every built-in codex loop round on the ledger, the dirty fix-loop passes and the final clean pass, now carries a `basis`: `delta` with `prior_head` and `prior_round` when the pass's baseline is the ledger's prior head and the shared trust rules hold, otherwise `full` with a reason. `BasisFullReason` gains two values the codex lane records in-process, `loop_reentry` (cycle 0 over a non-empty epoch) and `loop_baseline_mismatch` (the pass's baseline is not the ledger's prior head). On this lane `full` with a trust reason means "not a trusted delta", not "read the whole branch". Recording only: what each codex pass reads is unchanged, the confirm round and engine rounds keep no basis, and there is no version bump.
+- **A `clients.yaml` that sets `backend: local` now fails to load (#3995).** The error says the backend was removed and names `opencode`, `codex` and `claude-native`; `cw doctor` reports it as a `clients.yaml` parse failure and `cw config show` exits 1 with the same text. A stray `endpoint:` key is ignored with one warning per process.
+- **A persisted `aider` liveness handle still loads (#3995).** A dead one parks `unexpected_error` at its stage entry instead of synthesizing a result from git; a recorded `aider` whose worktree holds only an opencode launch log is still harvested as opencode.
 
 ### Removed
 
@@ -21,6 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `cw spawn close <name>`. `cw worktree gc --apply` removes worktrees of merged
   PRs (add `--include-closed` for closed ones), and any other worktree is
   removed with `git worktree remove <path>`.
+- **The aider-based `local` executor is removed (#3995).** `cw.executor.local`, `cw.local_runner`, the git-synthesis harvest path for aider, the `local` doctor and capability surface, the `Harness.LOCAL` binding key and the `StageExecutorConfig.endpoint` field are gone; OpenCode and Codex are unchanged. The `pathspec` dev dependency, which only the aider ignore-file test used, is dropped. `docs/spikes/local-executor-findings.md` and `scripts/probe_executor.py` are deleted.
 
 ### Added
 

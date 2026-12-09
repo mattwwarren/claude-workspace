@@ -3,10 +3,11 @@
 Two contracts live here:
 
 - #1794: each comment is ``{author, created_at, body}``, not a bare body string.
-- #2700: the ticket text is keyed ``ticket_title``/``ticket_body``. The two
-  Python readers (``_load_ticket_context``, ``build_task_message``) read those
-  keys; the tests below render the context from the real renderer and drive
-  both real readers with it, so a key rename on either side fails here.
+- #2700: the ticket text is keyed ``ticket_title``/``ticket_body``. The one
+  Python reader (the codex_review context loader ``_load_ticket_context`` in
+  ``src/cw/codex_review/_context/core.py``) reads those keys; the tests below
+  render the context from the real renderer and drive the real reader with it,
+  so a key rename on either side fails here.
 """
 
 from __future__ import annotations
@@ -18,7 +19,6 @@ from typing import TYPE_CHECKING
 from cw.codex_review import _load_ticket_context
 from cw.codex_review._context import _prepare_review_pass
 from cw.codex_runner import FakeCodexRunner
-from cw.local_runner import TASK_CONTEXT_RELATIVE_PATH, build_task_message
 from cw.ticket_snapshot import render_context
 from tests._codex_review_helpers import _task
 from tests._shared.git_repos import git_in
@@ -110,21 +110,6 @@ def test_codex_review_reader_loads_intake_example(tmp_path: Path) -> None:
     assert ticket_text is not None
     assert title in ticket_text
     assert body in ticket_text
-
-
-def test_local_runner_reader_loads_intake_example(tmp_path: Path) -> None:
-    example = _example_context()
-    title = _example_text(example, "ticket_title")
-    body = _example_text(example, "ticket_body")
-    write_context_json(tmp_path, example)
-    (tmp_path / ".cw" / "plan.md").write_text("plan content", encoding="utf-8")
-
-    build_task_message(tmp_path)
-
-    context = (tmp_path / TASK_CONTEXT_RELATIVE_PATH).read_text(encoding="utf-8")
-    assert "## Ticket:" in context
-    assert title in context
-    assert body in context
 
 
 def test_example_comment_entry_shape() -> None:

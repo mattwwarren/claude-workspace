@@ -829,7 +829,7 @@ def _config(*extra: str) -> dict[str, Any]:
     return body
 
 
-@pytest.mark.parametrize("backend", ["opencode", "local"])
+@pytest.mark.parametrize("backend", ["opencode", "some-future-backend"])
 def test_other_lanes_print_no_engine(repo: EngineRepo, backend: str) -> None:
     body = _config("--loop-backend", backend)
 

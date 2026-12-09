@@ -221,7 +221,7 @@ def fire_and_forget_breadcrumb(sid: str, backend: str, pid: int, cause: str) -> 
     *cause* is the full cause text (``"OSError: disk full"``); nothing is
     truncated, so callers pass short causes.
     """
-    if backend in ("aider", "opencode"):
+    if backend == "opencode":
         return (
             f"worker live (session {sid}): {backend} pid {pid} is still running"
             " and its liveness handle was not recorded. Recovery: stop that"
