@@ -63,10 +63,16 @@ def _norm(text: str) -> str:
 
 def test_every_stage_command_doc_is_prompt_invoked() -> None:
     """A stage whose ``auto-dev-<stage>.md`` exists is started by a ``/`` prompt."""
-    for stage in (Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE):
+    checked: set[Stage] = set()
+    for stage in Stage:
         name = f"auto-dev-{stage.value}"
-        assert (_COMMANDS / f"{name}.md").exists(), name
+        if not (_COMMANDS / f"{name}.md").exists():
+            continue  # HARDEN has no command doc: nothing to prompt-invoke
+        checked.add(stage)
         assert name in PROMPT_INVOKED_SKILLS, name
+    assert {Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE} <= checked
+    assert Stage.HARDEN not in checked
+    assert not (_COMMANDS / "auto-dev-harden.md").exists()
 
 
 def test_spawn_prompt_literals_are_covered() -> None:
