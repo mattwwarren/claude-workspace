@@ -30,6 +30,7 @@ from cw.codex_runner import CodexRunResult
 from cw.merge_probe import merge_tree
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH
 from cw.review_convergence import (
+    AUTOFIX_KIND,
     LEDGER_RELATIVE_PATH,
     ResolutionSpec,
     load_ledger,
@@ -60,6 +61,17 @@ from tests._review_convergence_helpers import (
     resolution_ledger,
     round_finding,
     write_ledger,
+)
+from tests._shared.autofix_repo import (
+    AUTOFIXED_SOURCE,
+    RUFF_ARGV,
+    RUFF_PYPROJECT,
+    SOURCE_PATH,
+    UNSORTED_SOURCE,
+    commit_autofix_output,
+    commit_edit,
+    remove_on_default,
+    seed_default_branch,
 )
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.review_builders import _EVIDENCE_GAP
@@ -914,3 +926,217 @@ def test_the_delta_round_diffs_the_rows_base(
     assert isinstance(result.exception, _RoundStartedError), result.output
     assert seen["base_branch"] == expected
     assert seen["base_ref"] == expected
+
+
+# ---------------------------------------------------------------------------
+# The autofix-only round (#3729)
+# ---------------------------------------------------------------------------
+
+_AUTOFIX_SCRIPT = ".claude/scripts/prep_pr_state.py"
+
+
+def _autofixed(
+    harness: Harness,
+    tmp_path: Path,
+    *,
+    head_content: str | None = None,
+    **ledger: Any,
+) -> tuple[str, str]:
+    """``main`` gets the ruff config and detector; the branch an autofix move.
+
+    The clean sha adds :data:`UNSORTED_SOURCE`; HEAD is the ruff autofix
+    output, or *head_content* in its place. Returns ``(clean, head)``.
+    """
+    root = tmp_path / "gate-root"
+    root.mkdir(exist_ok=True)
+    harness.monkeypatch.setenv("CW_GATE_ROOT", str(root))
+    harness.monkeypatch.setattr(
+        "cw.autofix_only.uv_locked_ruff", lambda _trust, _worktree: RUFF_ARGV
+    )
+    seed_default_branch(harness.repo)
+    commit_edit(harness.repo, "pyproject.toml", RUFF_PYPROJECT)
+    clean = commit_edit(harness.repo, SOURCE_PATH, UNSORTED_SOURCE)
+    head = (
+        commit_autofix_output(harness.repo)
+        if head_content is None
+        else commit_edit(harness.repo, SOURCE_PATH, head_content)
+    )
+    git_in(harness.repo, "push", "origin", "feature")
+    shape = ledger or _CODEX_CONFIRM
+    write_ledger(harness.repo, resolution_ledger(clean=clean, **shape))
+    return clean, head
+
+
+def _autofix_finding(severity: str) -> dict[str, object]:
+    return _finding_payload(
+        severity=severity,
+        file=SOURCE_PATH,
+        line_start=1,
+        line_end=1,
+        summary="The import order changed",
+        evidence="import os",
+    )
+
+
+@needs_codex
+class TestAutofixRound:
+    def test_an_autofix_only_head_records_a_delta_round(
+        self, harness: Harness, tmp_path: Path
+    ) -> None:
+        _clean, head = _autofixed(harness, tmp_path)
+        calls = harness.spy_run_review()
+
+        result, _ = harness.invoke(harness.all_roles(_ok_result()))
+
+        assert result.exit_code == 0, result.output
+        out = _out(result)
+        assert out["decision"] == "clean"
+        assert out["autofix_files"] == [SOURCE_PATH]
+        assert "resolution_files" not in out
+        ledger = _stored(harness)
+        assert ledger.last_clean_sha == head == harness.head()
+        assert ledger.rounds[-1].kind == "delta"
+        spec = calls[0]["resolution"]
+        assert isinstance(spec, ResolutionSpec)
+        assert spec.kind == AUTOFIX_KIND
+
+    def test_findings_reopen_the_loop(self, harness: Harness, tmp_path: Path) -> None:
+        clean, _head = _autofixed(harness, tmp_path)
+
+        result, _ = harness.invoke(
+            harness.results(
+                _ok_result(findings=[_autofix_finding("MUST_FIX")]), rest=_ok_result()
+            )
+        )
+
+        assert result.exit_code == 0, result.output
+        assert _out(result)["decision"] == "continue"
+        ledger = _stored(harness)
+        assert ledger.last_clean_sha == clean
+        assert ledger.rounds[-1].kind == "delta"
+
+    def test_a_should_fix_carries_the_autofix_rationale(
+        self, harness: Harness, tmp_path: Path
+    ) -> None:
+        _autofixed(harness, tmp_path)
+
+        result, _ = harness.invoke(
+            harness.results(
+                _ok_result(findings=[_autofix_finding("SHOULD_FIX")]), rest=_ok_result()
+            )
+        )
+
+        assert result.exit_code == 0, result.output
+        ledger = _stored(harness)
+        verdict = json.loads(
+            round_verdict_path(
+                harness.repo / LEDGER_RELATIVE_PATH, ledger.rounds[-1].round
+            ).read_text(encoding="utf-8")
+        )
+        (accepted,) = verdict["accepted"]
+        assert accepted["disposition_detail"] == delta_defer_rationale(
+            "codex", AUTOFIX_KIND
+        )
+
+    def test_a_mismatching_head_is_refused_with_the_autofix_reason(
+        self, harness: Harness, tmp_path: Path
+    ) -> None:
+        _autofixed(harness, tmp_path, head_content=AUTOFIXED_SOURCE + "\n")
+
+        _assert_refused(
+            harness, "no_merge; autofix: autofix_mismatch", _ledger_bytes(harness)
+        )
+
+    def test_a_trust_refusal_is_appended(
+        self, harness: Harness, tmp_path: Path
+    ) -> None:
+        _autofixed(harness, tmp_path)
+        remove_on_default(harness.repo, _AUTOFIX_SCRIPT)
+
+        _assert_refused(
+            harness, "no_merge; autofix: trust_unavailable", _ledger_bytes(harness)
+        )
+
+    def test_a_strict_client_still_gets_the_autofix_round(
+        self,
+        tmp_path: Path,
+        make_git_repo_with_origin: Callable[..., tuple[Path, Path]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        strict = {"convergence": "clean", "default_merge_tolerance": False}
+        harness = _harness(tmp_path, make_git_repo_with_origin, monkeypatch, strict)
+        _autofixed(harness, tmp_path)
+
+        result, _ = harness.invoke(harness.all_roles(_ok_result()))
+
+        assert result.exit_code == 0, result.output
+        assert _out(result)["autofix_files"] == [SOURCE_PATH]
+
+    def test_a_strict_client_mismatch_keeps_the_resolution_reason_first(
+        self,
+        tmp_path: Path,
+        make_git_repo_with_origin: Callable[..., tuple[Path, Path]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        strict = {"convergence": "clean", "default_merge_tolerance": False}
+        harness = _harness(tmp_path, make_git_repo_with_origin, monkeypatch, strict)
+        _autofixed(harness, tmp_path, head_content=AUTOFIXED_SOURCE + "\n")
+
+        _assert_refused(
+            harness, "tolerance_off; autofix: autofix_mismatch", _ledger_bytes(harness)
+        )
+
+    def test_head_moving_during_the_review_is_refused(
+        self, harness: Harness, tmp_path: Path
+    ) -> None:
+        _autofixed(harness, tmp_path)
+        before = _ledger_bytes(harness)
+        harness.spy_run_review(after=lambda repo: commit_tracked_file(repo, "late.py"))
+
+        result, _ = harness.invoke(harness.all_roles(_ok_result()))
+
+        assert result.exit_code == 1, result.output
+        assert "delta-confirm refused: HEAD moved" in result.output
+        assert _ledger_bytes(harness) == before
+
+    def test_the_resolution_path_is_unchanged(
+        self, harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        found = _resolved(harness, tmp_path)
+        proofs: list[object] = []
+        monkeypatch.setattr(
+            "cw.cli.review.converge_delta.assess_autofix_round",
+            lambda *a, **_k: proofs.append(a),
+        )
+
+        result, _ = harness.invoke(harness.all_roles(_ok_result()))
+
+        assert result.exit_code == 0, result.output
+        assert _out(result)["resolution_files"] == [RESOLUTION_FILE]
+        assert "autofix_files" not in _out(result)
+        assert _stored(harness).last_clean_sha == found.head
+        assert proofs == []
+
+
+class TestAutofixClaudeRound:
+    def test_a_clean_round_converges_at_head(
+        self, harness: Harness, tmp_path: Path
+    ) -> None:
+        _clean, head = _autofixed(harness, tmp_path, **_CLAUDE_CONFIRM)
+
+        result = _invoke_claude(harness, [_claude_ok() for _ in harness.roles])
+
+        assert result.exit_code == 0, result.output
+        assert _out(result)["autofix_files"] == [SOURCE_PATH]
+        ledger = _stored(harness)
+        assert ledger.last_clean_sha == head
+        assert ledger.rounds[-1].backend == "claude"
+
+
+def test_the_delta_rationale_per_kind() -> None:
+    assert delta_defer_rationale("codex") == (
+        "SHOULD_FIX from the codex conflict-resolution round; non-gating (#2980)"
+    )
+    assert delta_defer_rationale("codex", AUTOFIX_KIND) == (
+        "SHOULD_FIX from the codex autofix-only round; non-gating (#3729)"
+    )

@@ -13,8 +13,11 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw.review_convergence import (
+    AUTOFIX_KIND,
+    RESOLUTION_KIND,
     MergeTolerance,
     ResolutionAssessment,
+    ResolutionSpec,
     assess_resolution_round,
     tolerance_for_client,
 )
@@ -557,3 +560,44 @@ class TestMarkers:
     )
     def test_only_an_added_marker_counts(self, line: str, found: bool) -> None:
         assert has_left_in_marker(f"--- a/x\n+++ b/x\n@@ -1 +1 @@\n{line}\n") is found
+
+
+class TestSpecKind:
+    """The same spec describes an autofix delta (#3729); the default is unchanged."""
+
+    def test_the_kind_constants(self) -> None:
+        assert (RESOLUTION_KIND, AUTOFIX_KIND) == ("resolution", "autofix")
+
+    def test_a_spec_defaults_to_the_resolution_kind(self) -> None:
+        spec = ResolutionSpec(
+            merge="m",
+            conflicted_tree="a",
+            resolved_tree="b",
+            reviewed_sha="h",
+            branch_base="base",
+            branch_tip="tip",
+            paths=("x.py",),
+        )
+
+        assert spec.kind == RESOLUTION_KIND
+
+    def test_an_assessed_resolution_is_byte_identical(
+        self,
+        make_git_repo_with_origin: RepoFactory,
+        tmp_path: Path,
+    ) -> None:
+        repo, clean, head, merge = _resolved_repo(make_git_repo_with_origin, tmp_path)
+
+        plan = _assess(repo, resolution_ledger(clean=clean), head).plan
+
+        assert plan is not None
+        assert plan.spec.kind == RESOLUTION_KIND
+        assert plan.spec == ResolutionSpec(
+            merge=merge,
+            conflicted_tree=plan.spec.conflicted_tree,
+            resolved_tree=plan.spec.resolved_tree,
+            reviewed_sha=head,
+            branch_base=plan.spec.branch_base,
+            branch_tip=plan.spec.branch_tip,
+            paths=(RESOLUTION_FILE,),
+        )

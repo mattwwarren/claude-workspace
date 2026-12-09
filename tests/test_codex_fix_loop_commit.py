@@ -6,19 +6,22 @@ the cycle before codex runs, and the commit carries only the measured paths.
 
 from __future__ import annotations
 
+import shlex
 import subprocess
+import sys
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
 from cw._git import git_output as _real_git_output
-from cw.codex_fix_loop import _build_fix_prompt, _commit_fix_cycle, commit
+from cw.codex_fix_loop import _build_fix_prompt, _commit_fix_cycle, commit, gates
 from cw.codex_fix_loop.commit import (
     _FIX_SCOPE_RULES,
     _build_repair_prompt,
     _repair_standing_sections,
 )
+from cw.codex_fix_loop.gates import GatePlan, PlannedGate
 from cw.codex_review import (
     CODEX_FIX_DIRTY_START,
     CODEX_FIX_HOOK_FAILED,
@@ -43,6 +46,12 @@ from tests._codex_review_helpers import (
     _stage_merge_from_other_branch,
     _write,
     assert_clean_after_refusal,
+)
+from tests._shared.autofix_repo import (
+    AUTOFIXED_SOURCE,
+    RUFF_PYPROJECT,
+    UNSORTED_SOURCE,
+    ruff_is_clean,
 )
 from tests._shared.git_repos import git_in
 from tests._shared.review_builders import _make_finding
@@ -1051,3 +1060,75 @@ class TestScopeViolationsConfigSource:
 
         assert breach.reason == CODEX_FIX_SCOPE_VIOLATION
         assert "while the review configuration is unavailable" in breach.details
+
+
+def _ruff_gate_plan(*, autofix: bool) -> GatePlan:
+    """One gate whose check always passes; its declared autofix is real ruff."""
+    py = shlex.quote(sys.executable)
+    command = (
+        f"{py} -m ruff check --fix . && {py} -m ruff format ." if autofix else None
+    )
+    return GatePlan(
+        script=None,
+        gates=(PlannedGate("ruff", "true", 30.0, command),),
+        why_unavailable=None,
+    )
+
+
+class TestFixCommitsAreAutofixed:
+    """Acceptance (a), codex lane: a fix commit is lint and format clean (#3729)."""
+
+    def _run(
+        self,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+        *,
+        autofix: bool,
+    ) -> tuple[Path, list[dict[str, object]]]:
+        worktree = _worktree(
+            make_git_repo,
+            name,
+            feature_files={"new.py": _CONTENT, "pyproject.toml": RUFF_PYPROJECT},
+        )
+        monkeypatch.setattr(
+            commit,
+            "plan_cycle_gates",
+            lambda *_a, **_k: _ruff_gate_plan(autofix=autofix),
+        )
+        seen: list[dict[str, object]] = []
+
+        def _spy(*args: Any, **kwargs: Any) -> Any:
+            seen.append(dict(kwargs))
+            return gates.run_cycle_gates(*args, **kwargs)
+
+        monkeypatch.setattr(commit, "run_cycle_gates", _spy)
+        runner = _FixLoopRunner(
+            [_MF_DOC, _CLEAN_DOC], fix_behaviors=[_editor("fix.py", UNSORTED_SOURCE)]
+        )
+
+        out, _ = _run_loop(runner, worktree, session_id=f"s-{name}")
+
+        assert out.status != "blocked", out
+        return worktree, seen
+
+    def test_the_fix_commit_is_ruff_clean(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        worktree, seen = self._run(
+            make_git_repo, monkeypatch, "wt-autofix-first", autofix=True
+        )
+
+        assert [call["autofix_first"] for call in seen] == [True]
+        assert git_in(worktree, "show", "HEAD:fix.py") + "\n" == AUTOFIXED_SOURCE
+        assert ruff_is_clean(worktree)
+
+    def test_without_a_declared_autofix_the_commit_is_unchanged(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        worktree, _ = self._run(
+            make_git_repo, monkeypatch, "wt-autofix-none", autofix=False
+        )
+
+        assert git_in(worktree, "show", "HEAD:fix.py") + "\n" == UNSORTED_SOURCE
+        assert not ruff_is_clean(worktree)

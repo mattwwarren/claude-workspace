@@ -44,6 +44,7 @@ from cw.models import (
 from cw.models.client import ReviewConfig
 from cw.models.enums import OrchestratorEventType
 from cw.review_convergence import (
+    AUTOFIX_FILES_KEY,
     DELTA_CONFIRM_ELIGIBLE_KEY,
     LEDGER_RELATIVE_PATH,
     RESOLUTION_FILES_KEY,
@@ -65,6 +66,7 @@ from tests._cli_review_helpers import (
     _settle_payload,
     _write_session_context,
 )
+from tests._codex_review_helpers import PrepPrStateStub
 from tests._review_convergence_helpers import (
     FORK_POINT,
     GAP_RATIONALE,
@@ -2958,6 +2960,7 @@ def _assert_parks(
     if sub == "verify-tip":
         out.pop(DELTA_CONFIRM_ELIGIBLE_KEY, None)
         out.pop(RESOLUTION_FILES_KEY, None)
+        out.pop(AUTOFIX_FILES_KEY, None)
     assert out == _PARKED
     if detail is not None:
         assert str(detail).startswith(_REJECTION_PREFIX), detail
@@ -5330,3 +5333,132 @@ class TestOverrideConvergedTip:
         assert demoted.last_clean_sha == clean
         assert demoted.confirm_overrides == overridden.confirm_overrides
         assert demoted.settled == overridden.settled
+
+
+def _autofix_keys(out: dict[str, Any]) -> tuple[object, object, object]:
+    return (
+        out.get(DELTA_CONFIRM_ELIGIBLE_KEY),
+        out.get(AUTOFIX_FILES_KEY),
+        out.get(RESOLUTION_FILES_KEY),
+    )
+
+
+def _plain_commits_after_clean(wt: Path, *names: str) -> bytes:
+    """Converge at HEAD, then commit and push *names* as plain commits."""
+    before = _pushed_and_converged(wt)
+    for name in names:
+        commit_tracked_file(wt, name, f"{name} = 1\n")
+    git_in(wt, "push", "origin", "feature")
+    return before
+
+
+class TestAutofixEligibility:
+    """``verify-tip`` flags plain commits for ``delta-confirm``'s proof (#3729)."""
+
+    def test_plain_commits_are_eligible_with_their_sorted_paths(
+        self, runner: CliRunner, wt: Path
+    ) -> None:
+        _tip_context(wt)
+        before = _plain_commits_after_clean(wt, "b_late.py", "a_late.py")
+
+        result = _converge(runner, wt, "verify-tip")
+
+        assert result.exit_code == 1, result.stdout + result.stderr
+        out = _out(result)
+        assert out["reason"] == "commits_after_clean_round"
+        assert _autofix_keys(out) == (True, ["a_late.py", "b_late.py"], None)
+        assert out["detail"].startswith(_REJECTION_PREFIX)
+        assert _ledger_path(wt).read_bytes() == before
+
+    def test_the_detail_is_unchanged(
+        self, runner: CliRunner, wt: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _tip_context(wt)
+        _plain_commits_after_clean(wt, "late.py")
+        eligible = _out(_converge(runner, wt, "verify-tip"))
+        monkeypatch.setattr(
+            "cw.cli.review.converge_tip.autofix_files", lambda *_a, **_k: None
+        )
+
+        ineligible = _out(_converge(runner, wt, "verify-tip"))
+
+        assert eligible["detail"] == ineligible["detail"]
+        assert _autofix_keys(ineligible) == (None, None, None)
+
+    def test_a_merge_in_the_span_is_not_eligible(
+        self, runner: CliRunner, wt_origin: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        wt, origin = wt_origin
+        _tip_context(wt)
+        _pushed_and_converged(wt)
+        _sync_merge(wt, origin, tmp_path, "main-moved.py")
+        commit_tracked_file(wt, "late.py")
+        git_in(wt, "push", "origin", "feature")
+
+        out = _out(_converge(runner, wt, "verify-tip"))
+
+        assert _autofix_keys(out) == (None, None, None)
+
+    def test_a_head_tree_equal_to_the_clean_tree_is_not_eligible(
+        self, runner: CliRunner, wt: Path
+    ) -> None:
+        _tip_context(wt)
+        _plain_commits_after_clean(wt, "late.py")
+        git_in(wt, "rm", "-q", "late.py")
+        git_in(wt, "commit", "-m", "drop late.py")
+        git_in(wt, "push", "origin", "feature")
+
+        out = _out(_converge(runner, wt, "verify-tip"))
+
+        assert _autofix_keys(out) == (None, None, None)
+
+    def test_a_strict_context_still_reports_eligibility(
+        self, runner: CliRunner, wt: Path
+    ) -> None:
+        _tip_context(wt, tolerance=False)
+        _plain_commits_after_clean(wt, "late.py")
+
+        out = _out(_converge(runner, wt, "verify-tip"))
+
+        assert "detail" not in out
+        assert _autofix_keys(out) == (True, ["late.py"], None)
+
+    def test_finalize_never_adds_the_keys(self, runner: CliRunner, wt: Path) -> None:
+        _tip_context(wt)
+        _plain_commits_after_clean(wt, "late.py")
+
+        result = _converge(runner, wt, "finalize")
+
+        assert result.exit_code == 1, result.stdout + result.stderr
+        assert _autofix_keys(_out(result)) == (None, None, None)
+
+    def test_verify_tip_runs_no_command_and_adds_no_worktree(
+        self,
+        runner: CliRunner,
+        wt: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        root = tmp_path / "gate-root"
+        root.mkdir()
+        monkeypatch.setenv("CW_GATE_ROOT", str(root))
+        state = tmp_path / "stub-state"
+        state.mkdir()
+        stub = PrepPrStateStub(wt / ".claude" / "scripts", state)
+        stub.set(
+            gates=[{"name": "fmt", "command": "true", "autofix": "ruff format ."}],
+            ceilings={"fmt": 10},
+        )
+        git_in(wt, "add", ".claude/scripts/prep_pr_state.py")
+        git_in(wt, "commit", "-m", "detector")
+        git_in(wt, "push", "origin", "feature")
+        _tip_context(wt)
+        _plain_commits_after_clean(wt, "late.py")
+        worktrees = git_in(wt, "worktree", "list", "--porcelain")
+
+        out = _out(_converge(runner, wt, "verify-tip"))
+
+        assert _autofix_keys(out) == (True, ["late.py"], None)
+        assert stub.calls() == []
+        assert list(root.iterdir()) == []
+        assert git_in(wt, "worktree", "list", "--porcelain") == worktrees
