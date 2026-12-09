@@ -484,10 +484,9 @@ class TestSnapshot:
         ("extra", "reason"),
         [
             (executor_backend_extra("plan", "opencode"), "backend_unsupported"),
-            (executor_backend_extra("plan", "local"), "backend_unsupported"),
             ({"pipeline": {"stages": ["impl", "review"]}}, "stage_unavailable"),
         ],
-        ids=["opencode", "local", "no-plan-stage"],
+        ids=["opencode", "no-plan-stage"],
     )
     def test_replan_needs_a_lane_that_reviews_plans(
         self,
@@ -654,10 +653,9 @@ class TestRetryEligibility:
         ("extra", "reason"),
         [
             (executor_backend_extra("impl", "opencode"), "backend_unsupported"),
-            (executor_backend_extra("impl", "local"), "backend_unsupported"),
             ({"pipeline": {"stages": ["plan", "review"]}}, "stage_unavailable"),
         ],
-        ids=["opencode", "local", "no-impl-stage"],
+        ids=["opencode", "no-impl-stage"],
     )
     def test_the_impl_lane_must_check_the_retry_boundary(
         self,
@@ -850,7 +848,7 @@ class TestReplan:
 
         assert recover(park).outcome == "applied"
 
-    @pytest.mark.parametrize("backend", ["opencode", "local"])
+    @pytest.mark.parametrize("backend", ["opencode"])
     def test_an_unsupported_plan_lane_writes_nothing(
         self,
         make_park: Callable[..., RecoveryPark],
@@ -1268,7 +1266,7 @@ class TestRetry:
         def _flaky(task: TicketTask) -> RecoveryFacts:
             facts = read_recovery_facts(task)
             seen.append(task.ticket_id)
-            return facts if len(seen) > 1 else facts._replace(impl_backend="local")
+            return facts if len(seen) > 1 else facts._replace(impl_backend="opencode")
 
         reason = _unchanged(
             park, lambda: recover(park, request=request, read_facts=_flaky)
@@ -2334,7 +2332,7 @@ class TestShowCliClaim:
         assert (claimed.stage, claimed.scope_grants) == (Stage.IMPL, [])
         assert open_retry(claimed) is not None
 
-    @pytest.mark.parametrize("backend", ["opencode", "local"])
+    @pytest.mark.parametrize("backend", ["opencode"])
     def test_a_lane_without_review_stations_is_unlisted_and_refused(
         self, make_park: Callable[..., RecoveryPark], backend: str
     ) -> None:

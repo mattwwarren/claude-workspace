@@ -30,7 +30,7 @@ from cw.reconcile.review_recipes.repair_git import (
     _probe_arm_script,
 )
 from cw.stage_verification.finalize_result import AWAITING_CI_EVIDENCE, FinalizeBlock
-from cw.stage_verification.posted_text import redact_and_cap
+from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -52,7 +52,6 @@ CONSULT_TIMEOUT: Final = 300
 _HOLD_MARKER: Final = CI_HOLD_COMMAND
 _PARK_FLAVORS: Final = ("pending", "red")
 _HOLD_STATES: Final = ("none", "active", "stale", "corrupt")
-_TAIL: Final = 500
 _NOT_ARMED: Final = "cw did not arm auto-merge"
 _NOT_RUN: Final = "did not run the gate locally"
 
@@ -138,7 +137,7 @@ def _launch(
 
 
 def _exit_cause(done: subprocess.CompletedProcess[str]) -> str:
-    tail = redact_and_cap(done.stderr.strip()[-_TAIL:])
+    tail = redacted_tail(done.stderr)
     return f"exit {done.returncode}: {tail}" if tail else f"exit {done.returncode}"
 
 

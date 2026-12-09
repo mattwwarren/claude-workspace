@@ -12,41 +12,486 @@ message, an ``echo``) never form a command, and scripts handed to ``bash -c``
 or ``eval`` are followed :data:`MAX_NESTING` levels deep. Scripts that call the
 scanned binary internally, and shell constructs ``shlex`` does not model
 (backtick substitution), are not seen.
+
+A character pass (:class:`_CommandScanner`) runs before :mod:`shlex`. It strips
+comments, so a comment never swallows the newline after it: ``shlex`` consumes
+the newline that ends a trailing comment, which would merge the next line into
+the current simple command (#3029, #4050). It splits heredoc bodies out of the
+text, so each body is tokenised on its own and in place (#4149): a stray quote
+in a body (``don't``) never pairs with a quote outside it, and the commands
+after the body are still seen. Line continuations are joined, as bash joins
+them, in the ``<<`` operator, the delimiter word and the terminator of a body
+with an unquoted delimiter. A body that does not tokenise has them joined before
+its quotes are blanked, except on a line holding a ``#``. It blanks an fd number
+that touches a redirection operator (``2>f``), so the number is not an argument.
+It replaces a redirect operand that is quoted punctuation (``>'|'``) with a
+placeholder word, so the filename does not read as a separator. Every consumer
+therefore gets :func:`line_segments`.
+
+Known heredoc gaps, each of which can leave a command unseen (see
+``config/CONFIG_REFERENCE.md``):
+
+- A heredoc opened inside a double-quoted ``$(...)`` or backtick substitution is
+  not recognised.
+- A ``<<`` outside ``((`` that is not a heredoc (``$[1<<2 ]``) is read as one.
+- In a body with an unquoted delimiter, two stray quotes can pair around a
+  ``$(...)``.
+- A terminator written ``EOF)``, closing an unquoted ``$(...)``, or with the
+  closing backtick on the same line, is not seen, so the rest of the command is
+  read as the body.
+- A ``((`` that bash reads as two nested subshells is counted as arithmetic, so
+  a heredoc inside it is not recognised.
+- An unbalanced ``((`` inside a parameter expansion (``${x#((}``) is counted as
+  arithmetic and never closes, so no later heredoc is recognised.
+- Backslash escapes in a ``$'...'`` delimiter are not decoded, so its
+  terminator is not seen.
+- An unquoted delimiter that contains ``$(...)`` is cut at the ``(``, so its
+  terminator is not seen and the rest of the command is read as the body: two
+  such heredocs with stray quotes can hide the command between them.
+- Heredocs opened in different shell scopes share one queue: in
+  ``cat <<OUT $(cat <<IN``, bash reads the ``IN`` body first, but the bodies are
+  read here in the order their openers appear, so a stray quote in each can pair
+  around a command between them.
+
+This scanner is not a shell parser, so the list of known gaps is not
+exhaustive: another form that misleads heredoc detection can leave the commands
+after it unchecked.
 """
 
 from __future__ import annotations
 
+import re
 import shlex
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 _SHELLS: Final = frozenset({"bash", "sh", "zsh", "dash"})
 _EVAL: Final = "eval"
 # ``bash -c "bash -c '...'"`` is followed this many levels, then given up on.
+# Heredoc bodies reuse the bound: a body is read as a script of its own, and
+# one nested this deep is read without heredoc detection.
 MAX_NESTING: Final = 2
-# Newline is punctuation rather than whitespace so each line is its own
-# segment, and a ``#`` comment line consumes only itself.
+# Newline is punctuation rather than whitespace so each line is its own segment.
+# Comments are removed by :class:`_CommandScanner` before this lexer runs, so
+# ``#`` is an ordinary character here and never swallows a newline.
 _PUNCTUATION: Final = "();<>|&\n"
 _SEPARATOR_CHARS: Final = frozenset("();|&\n")
+# A ``#`` starts a comment only at the start of a word. The same characters end
+# an unquoted heredoc delimiter word.
+_WORD_START_CHARS: Final = frozenset(" \t\r\n;&|()<>")
+# A digit word touching ``<``/``>`` is that redirection's fd (``2>f``); ``2 >f``
+# passes ``2`` as an argument, and ``1<(cmd)`` is a word, not a redirection.
+# Line continuations inside the digits and before the operator are skipped, as
+# bash joins them away (``1\<newline>2>f`` is ``12>f``).
+_FD_NUMBER_RE: Final = re.compile(r"[0-9](?:(?:\\\n)*[0-9])*(?=(?:\\\n)*[<>](?!\())")
+# What may stand between a redirection operator and its operand (``>& 1``).
+_OPERATOR_GAP_CHARS: Final = frozenset(" \t&")
+_CONTINUATION: Final = "\\\n"
+# Stands for a redirect operand made only of punctuation: ``shlex`` drops the
+# quotes of ``>'|'``, and the filename would then split the command.
+_PUNCTUATION_CHARS: Final = frozenset(_PUNCTUATION)
+_OPERAND_PLACEHOLDER: Final = "_"
+_BLANKS: Final = frozenset(" \t")
+_QUOTES: Final = frozenset("'\"")
+# Inside double quotes a backslash escapes only these (and a newline).
+_DOUBLE_QUOTE_ESCAPABLE: Final = frozenset('$`"\\')
+_QUOTING_RE: Final = re.compile(r"""["'\\]""")
+_HERE_STRING: Final = "<<<"
+_HEREDOC_OPERATOR: Final = "<<"
+_ARITHMETIC_OPEN: Final = "(("
 
 
-def segments(command: str) -> list[list[str]]:
-    """*command* as simple commands: token lists split on shell separators.
+class _Heredoc(NamedTuple):
+    """A heredoc opened on the current line, whose body is read at its end."""
 
-    Raises ``ValueError`` on an unterminated quote or escape.
+    delimiter: str  # after quote removal
+    strip_tabs: bool  # ``<<-``: leading tabs are ignored on the terminator
+    expands: bool  # unquoted delimiter: backslash-newline joins body lines
+
+
+def _ends_in_continuation(line: str) -> bool:
+    """Whether *line* ends in an odd number of backslashes."""
+    return (len(line) - len(line.rstrip("\\"))) % 2 == 1
+
+
+def _skip_continuations(command: str, index: int) -> int:
+    """The index of the first character at or after *index* that bash reads.
+
+    Bash removes backslash-newline before it reads an operator or an unquoted
+    or double-quoted word. Not for use inside single quotes.
     """
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=_PUNCTUATION)
+    while command.startswith(_CONTINUATION, index):
+        index += len(_CONTINUATION)
+    return index
+
+
+def _single_quoted(command: str, start: int) -> tuple[str, int] | None:
+    """The text from *start* to the closing ``'`` and the index past it, or None
+    when the line ends first."""
+    end = command.find("'", start)
+    if end == -1 or command.find("\n", start, end) != -1:
+        return None
+    return command[start:end], end + 1
+
+
+def _double_quoted(command: str, start: int) -> tuple[str, int] | None:
+    """The text from *start* to the closing ``"``, escapes removed, and the index
+    past it, or None when the line ends first."""
+    pieces: list[str] = []
+    index = _skip_continuations(command, start)
+    while index < len(command):
+        char = command[index]
+        if char == '"':
+            return "".join(pieces), index + 1
+        if char == "\n":
+            break
+        if char == "\\" and command[index + 1 : index + 2] in _DOUBLE_QUOTE_ESCAPABLE:
+            index += 1
+            char = command[index]
+        pieces.append(char)
+        index = _skip_continuations(command, index + 1)
+    return None
+
+
+def _read_word(command: str, start: int) -> tuple[str, bool, int] | None:
+    """The word at *start* after bash quote removal, whether any of it was
+    quoted, and the index past it. None when there is no word or a quote in it
+    does not close.
+
+    One pass, so linear in the word length.
+    """
+    pieces: list[str] = []
+    quoted = False
+    index = _skip_continuations(command, start)
+    while index < len(command) and command[index] not in _WORD_START_CHARS:
+        char = command[index]
+        after = _skip_continuations(command, index + 1)
+        if char == "$" and command[after : after + 1] in _QUOTES:
+            index = after  # ``$'EOF'`` and ``$"EOF"``: the ``$`` is quoting too
+        elif char in _QUOTES:
+            read = _single_quoted if char == "'" else _double_quoted
+            part = read(command, index + 1)
+            if part is None:
+                return None
+            pieces.append(part[0])
+            index = _skip_continuations(command, part[1])
+            quoted = True
+        else:
+            if char == "\\":
+                quoted = True
+                index += 1
+            pieces.append(command[index : index + 1])
+            index = _skip_continuations(command, index + 1)
+    return ("".join(pieces), quoted, index) if pieces else None
+
+
+def _read_opener(command: str, start: int) -> _Heredoc | None:
+    """The heredoc whose ``<<`` ends just before *start*, or None when no
+    delimiter word follows."""
+    index = _skip_continuations(command, start)
+    strip_tabs = command.startswith("-", index)
+    index = _skip_continuations(command, index + 1 if strip_tabs else index)
+    while command[index : index + 1] in _BLANKS:
+        index = _skip_continuations(command, index + 1)
+    word = _read_word(command, index)
+    if word is None:
+        return None
+    delimiter, quoted, _ = word
+    return _Heredoc(delimiter, strip_tabs, expands=not quoted)
+
+
+def _read_line(command: str, start: int, *, join: bool) -> tuple[str, int]:
+    """The line at *start* and the index past it; with *join*, the logical line
+    that its line continuations make."""
+    pieces: list[str] = []
+    position = start
+    while True:
+        newline = command.find("\n", position)
+        if newline == -1:
+            pieces.append(command[position:])
+            return "".join(pieces), len(command)
+        line = command[position:newline]
+        position = newline + 1
+        if not (join and _ends_in_continuation(line)):
+            pieces.append(line)
+            return "".join(pieces), position
+        pieces.append(line[:-1])
+
+
+def _read_heredoc(command: str, start: int, heredoc: _Heredoc) -> tuple[str, str, int]:
+    """The body of *heredoc* starting at *start*, its terminator line, and the
+    index past that line.
+
+    The terminator is a whole line equal to the delimiter, either as written or,
+    when ``<<-``, after its leading tabs are removed. In an expanding body the
+    line compared is the logical one, so a terminator split by a line
+    continuation counts and a line joined to the one before it cannot terminate.
+    With no terminator the body is the rest of *command*, as in bash, and the
+    terminator line is empty.
+    """
+    position = start
+    while position < len(command):
+        line, following = _read_line(command, position, join=heredoc.expands)
+        stripped = line.lstrip("\t") if heredoc.strip_tabs else line
+        if heredoc.delimiter in (line, stripped):
+            return command[start:position], line, following
+        position = following
+    return command[start:], "", len(command)
+
+
+class _CommandScanner:
+    """One pass over a command: comments, line continuations, heredoc bodies, fd
+    numbers and punctuation redirect operands.
+
+    A ``#`` starts a comment only when it is unquoted, unescaped and at the
+    start of a word, so ``$#``, ``${#arr[@]}`` and ``a#b`` survive. A comment is
+    dropped up to, but not including, its newline. Outside single quotes a
+    backslash escapes one character, and a backslash-newline is a line
+    continuation and is removed without changing the word-start state.
+
+    With *find_heredocs*, the text is split at each newline that ends a line
+    carrying heredoc openers: :meth:`scan` returns ``(text, bodies)`` parts, the
+    stripped text up to and including that newline and the bodies that follow
+    it, with the terminator lines dropped. Splitting happens only at an
+    unquoted, unescaped newline, so every part starts and ends with clean quote
+    state.
+
+    With *keep_terminators* each terminator line is returned as a body of its
+    own. That is for text that is itself a heredoc body: bash expands the whole
+    of the outer body, so a nested "terminator" such as ``$(cmd)`` still runs.
+
+    Without *strip_comments* a ``#`` is always an ordinary character. That is for
+    a body whose quotes were blanked, where a quoted ``#`` would otherwise start
+    a comment and hide the rest of its line.
+    """
+
+    def __init__(
+        self,
+        command: str,
+        *,
+        find_heredocs: bool,
+        keep_terminators: bool,
+        strip_comments: bool,
+    ) -> None:
+        self._command = command
+        self._strip_comments = strip_comments
+        self._find_heredocs = find_heredocs
+        self._keep_terminators = keep_terminators
+        self._out: list[str] = []
+        self._parts: list[tuple[str, list[str]]] = []
+        self._pending: list[_Heredoc] = []
+        self._quote = ""
+        self._word_start = True
+        # True after ``<``/``>`` until the operand: a digit word there is that
+        # operand (the ``1`` in ``>&1>f``), not the next redirection's fd.
+        self._operand_due = False
+        self._arithmetic = 0
+
+    def scan(self) -> list[tuple[str, list[str]]]:
+        """The ``(stripped text, heredoc bodies after it)`` parts of the command."""
+        index = 0
+        size = len(self._command)
+        while index < size:
+            index = self._step(index)
+        self._parts.append(("".join(self._out), []))
+        return self._parts
+
+    def _keep(self, index: int, width: int) -> int:
+        """Append ``command[index:index + width]`` and return the index after it."""
+        self._out.append(self._command[index : index + width])
+        return index + width
+
+    def _step(self, index: int) -> int:
+        char = self._command[index]
+        # Not from a continuation: the lookahead would skip all that follow, at
+        # each one. ``_escape`` drops the pair and the operand stays due.
+        if (
+            self._operand_due
+            and not self._quote
+            and not self._command.startswith(_CONTINUATION, index)
+        ):
+            word = _read_word(self._command, index)
+            if word and set(word[0]) <= _PUNCTUATION_CHARS:
+                return self._placeholder(word[2])
+        if char == "\\" and self._quote != "'":
+            return self._escape(index)
+        if self._quote:
+            self._quote = "" if char == self._quote else self._quote
+            return self._keep(index, 1)
+        return self._unquoted(index)
+
+    def _placeholder(self, end: int) -> int:
+        self._out.append(_OPERAND_PLACEHOLDER)
+        self._word_start = False
+        self._operand_due = False
+        return end
+
+    def _escape(self, index: int) -> int:
+        if self._command[index + 1 : index + 2] == "\n":
+            return index + 2
+        self._word_start = False
+        self._operand_due = False
+        return self._keep(index, 2)
+
+    def _unquoted(self, index: int) -> int:
+        command = self._command
+        char = command[index]
+        if char == "#" and self._word_start and self._strip_comments:
+            newline = command.find("\n", index)
+            return len(command) if newline == -1 else newline
+        if self._word_start and not self._operand_due:
+            fd_number = _FD_NUMBER_RE.match(command, index)
+            if fd_number:
+                # A space, not nothing: removing the digits would glue ``a;2>f``
+                # into one ``;>`` token and merge two segments.
+                self._out.append(" ")
+                return fd_number.end()
+        if char == "<":
+            return self._less_than(index)
+        if char == "\n" and self._pending:
+            return self._end_line(index)
+        self._operand_due = char == ">" or (
+            self._operand_due and char in _OPERATOR_GAP_CHARS
+        )
+        if char in "'\"":
+            self._quote = char
+            self._word_start = False
+        else:
+            self._word_start = char in _WORD_START_CHARS
+            self._count_arithmetic(index)
+        return self._keep(index, 1)
+
+    def _less_than(self, index: int) -> int:
+        command = self._command
+        self._word_start = True
+        self._operand_due = True
+        second = _skip_continuations(command, index + 1)
+        if command[second : second + 1] != "<":
+            return self._keep(index, 1)
+        third = _skip_continuations(command, second + 1)
+        if command[third : third + 1] == "<":
+            self._out.append(_HERE_STRING)
+            return third + 1
+        if self._find_heredocs and not self._arithmetic:
+            heredoc = _read_opener(command, second + 1)
+            if heredoc:
+                self._pending.append(heredoc)
+                # The delimiter word is left for the main loop to read.
+                self._out.append(_HEREDOC_OPERATOR)
+                return second + 1
+        return self._keep(index, 1)
+
+    def _end_line(self, index: int) -> int:
+        position = self._keep(index, 1)
+        bodies: list[str] = []
+        for heredoc in self._pending:
+            body, terminator, position = _read_heredoc(self._command, position, heredoc)
+            bodies.append(body)
+            if self._keep_terminators:
+                bodies.append(terminator)
+        self._parts.append(("".join(self._out), bodies))
+        self._out = []
+        self._pending = []
+        # This newline never reaches the word-start update in ``_unquoted``, so
+        # a ``#`` that opens the line after a terminator needs it set here.
+        self._word_start = True
+        self._operand_due = False
+        return position
+
+    def _count_arithmetic(self, index: int) -> None:
+        char = self._command[index]
+        if char == "(":
+            if self._arithmetic or self._command.startswith(_ARITHMETIC_OPEN, index):
+                self._arithmetic += 1
+        elif char == ")" and self._arithmetic:
+            self._arithmetic -= 1
+
+
+def _tokenise(text: str, *, split_at_hash: bool) -> list[list[str]]:
+    """*text* split into simple commands. With *split_at_hash* a token starting
+    with ``#`` also starts one, so a comment that was kept as text is not read as
+    arguments of the command before it, while its words are still scanned."""
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=_PUNCTUATION)
     lexer.whitespace = lexer.whitespace.replace("\n", "")
     lexer.whitespace_split = True
+    lexer.commenters = ""
     result: list[list[str]] = [[]]
     for token in lexer:
         if token and set(token) <= _SEPARATOR_CHARS:
             result.append([])
+        elif split_at_hash and token.startswith("#"):
+            result.append([token])
         else:
             result[-1].append(token)
     return [segment for segment in result if segment]
+
+
+def _segments(
+    command: str, depth: int, *, strip_comments: bool = True
+) -> list[list[str]]:
+    result: list[list[str]] = []
+    scanner = _CommandScanner(
+        command,
+        find_heredocs=depth < MAX_NESTING,
+        keep_terminators=depth > 0,
+        strip_comments=strip_comments,
+    )
+    for text, bodies in scanner.scan():
+        result.extend(_tokenise(text, split_at_hash=not strip_comments))
+        for body in bodies:
+            result.extend(
+                _body_segments(body, depth + 1, strip_comments=strip_comments)
+            )
+    return result
+
+
+def _join_continuations(text: str) -> str:
+    """*text* with continued lines joined, except a line that holds a ``#``: a
+    comment does not continue, and joining one would glue the next line's first
+    word onto it."""
+    *lines, last = text.split("\n")
+    pieces = [
+        line[:-1] if _ends_in_continuation(line) and "#" not in line else f"{line}\n"
+        for line in lines
+    ]
+    return "".join([*pieces, last])
+
+
+def _body_segments(body: str, depth: int, *, strip_comments: bool) -> list[list[str]]:
+    try:
+        return _segments(body, depth, strip_comments=strip_comments)
+    except ValueError:
+        # A body is data or a script of its own: its stray quote must not
+        # decide the verdict on the command around it. Comments stay: a ``#``
+        # that was quoted must not hide a ``$(...)`` after it. ``_tokenise``
+        # ends the command before each one. Continuations are joined first,
+        # while their backslashes are still there to see.
+        blanked = _QUOTING_RE.sub(" ", _join_continuations(body))
+        return _segments(blanked, depth, strip_comments=False)
+
+
+def line_segments(command: str) -> list[list[str]]:
+    """*command* as simple commands: token lists split on shell separators.
+
+    Comments are stripped first and the tokeniser then treats ``#`` as an
+    ordinary character, so every newline stays a segment boundary. Each heredoc
+    body is tokenised on its own and its segments follow the line that opened
+    it, so a stray quote in a body never raises and the commands after it are
+    still seen. A digit word touching a redirection operator (``2>f``) is that
+    redirection's fd and is not a token, unless it is itself the operand of the
+    operator before it (``>&1>f``). Raises ``ValueError`` on an
+    unterminated quote or escape outside the heredoc bodies, after reading the
+    command again without heredoc detection.
+    """
+    try:
+        return _segments(command, 0)
+    except ValueError:
+        # A ``<<`` that is not a heredoc (``$[1<<2 ]``, ``${x%<<}``) can start
+        # a "body" inside a quoted string. Read the command again without
+        # heredocs; depth MAX_NESTING does that and recurses no further.
+        return _segments(command, MAX_NESTING)
 
 
 def basename(token: str) -> str:
@@ -64,18 +509,34 @@ def dash_c_script(args: list[str]) -> str | None:
     return None
 
 
-def nested_scripts(segment: list[str]) -> list[str]:
-    """Scripts *segment* hands to ``bash -c`` (or another shell) or ``eval``."""
-    scripts: list[str] = []
+def nested_scripts(segment: list[str]) -> Iterator[str]:
+    """Scripts *segment* hands to ``bash -c`` (or another shell) or ``eval``.
+
+    One at a time: each ``eval`` word yields the whole suffix after it, so
+    building them all first takes memory quadratic in the number of words.
+    """
     for index, token in enumerate(segment):
         name = basename(token)
         if name == _EVAL:
-            scripts.append(" ".join(segment[index + 1 :]))
+            yield " ".join(segment[index + 1 :])
         elif name in _SHELLS:
             script = dash_c_script(segment[index + 1 :])
             if script is not None:
-                scripts.append(script)
-    return scripts
+                yield script
+
+
+def any_nested_script(segment: list[str], matches: Callable[[str], bool]) -> bool:
+    """Whether *matches* holds for a script *segment* hands to a shell or ``eval``.
+
+    A script that raises ``ValueError`` ends the nested scan of this segment
+    only (False), so its stray quote does not end the scan of the segments after
+    it. The segment's later scripts are not built or tried: each ``eval`` word
+    yields a suffix that fails the same way, which would be quadratic.
+    """
+    try:
+        return any(matches(script) for script in nested_scripts(segment))
+    except ValueError:
+        return False
 
 
 def command_matches(
@@ -84,14 +545,15 @@ def command_matches(
     """Whether *segment_predicate* holds for a segment of *command* or of a script
     it nests (``bash -c``, ``eval``, up to :data:`MAX_NESTING` levels).
 
-    Raises ``ValueError`` on an unterminated quote or escape.
+    Raises ``ValueError`` on an unterminated quote or escape in *command*
+    itself; a nested script with one ends the nested scan of its segment.
     """
-    for segment in segments(command):
+    for segment in line_segments(command):
         if segment_predicate(segment):
             return True
-        if depth < MAX_NESTING and any(
-            command_matches(script, segment_predicate, depth + 1)
-            for script in nested_scripts(segment)
+        if depth < MAX_NESTING and any_nested_script(
+            segment,
+            lambda script: command_matches(script, segment_predicate, depth + 1),
         ):
             return True
     return False

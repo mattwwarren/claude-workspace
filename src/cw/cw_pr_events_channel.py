@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_BASE_URL = "http://127.0.0.1:8788"
 # Intentionally not imported from cw_pr_events_server to avoid triggering
-# module-level I/O (_cursors.update/_event_offset init) at import time.
+# module-level I/O (_event_offset init) at import time.
 _NOTIFICATION_TYPE = "cw-pr-event"
 
 
@@ -66,6 +66,26 @@ def _resolve_client_repo(client_id: str) -> str | None:
     return slug
 
 
+_CHANNEL_INSTRUCTIONS = (
+    "PR events posted to `cw pr-channel serve`, normally by the repo's GitHub "
+    "Actions workflow. Event types:\n"
+    "- ci_failed: a workflow named CI finished without success on a branch with "
+    "an open PR\n"
+    "- review_received: a review was submitted\n"
+    "- review_requested: a review was requested\n"
+    "- merged: a PR was merged\n"
+    "- mergeable: accepted by the server, but the shipped workflow never posts "
+    "it\n"
+    "Not pushed: new commits, PR open or reopen, close without merge, comments, "
+    "labels, CI success or recovery, and anything posted while the server or the "
+    "relay to it was down.\n"
+    "Live only: events from a gap may not have been sent. "
+    "Read current state with "
+    f"`gh pr view` at start, again after {_events_channel_base.UPSTREAM_RECONNECTED}, "
+    "and before acting. An event may be old: check received_at in the event "
+    "body.\n"
+)
+
 _CONFIG = _events_channel_base.ChannelProxyConfig(
     server_name="cw-pr-events",
     default_base_url=_DEFAULT_BASE_URL,
@@ -74,6 +94,7 @@ _CONFIG = _events_channel_base.ChannelProxyConfig(
     sse_path="/sse/",
     notification_type=_NOTIFICATION_TYPE,
     build_meta=_build_meta,
+    instructions=_CHANNEL_INSTRUCTIONS,
     # Two independent axes. pr's proxy has never filtered on the ``client``
     # payload field -- preserve that. It DOES scope by the client's resolved
     # repo (#2146), and a resolve_repo failure is fail-closed by base-layer

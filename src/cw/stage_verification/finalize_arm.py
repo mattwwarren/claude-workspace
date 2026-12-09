@@ -54,7 +54,6 @@ DRAFT_FLIPPED_FRICTION: Final = "draft_flipped_ready"
 
 _CHECK_TIMEOUT: Final = 60
 _VERIFIED_STATES: Final = frozenset({PR_OPEN, PR_MERGED})
-_TAIL: Final = 500
 
 
 def _invocation_block(
@@ -105,7 +104,7 @@ def check_automerge_allowed(
         return True
     if done.returncode == DISALLOWED:
         return False
-    tail = redact_and_cap(done.stderr.strip()[-_TAIL:])
+    tail = redacted_tail(done.stderr)
     return _invocation_block(done.returncode, tail, pr_info)
 
 

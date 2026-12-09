@@ -37,7 +37,12 @@ from cw.stage_verification.finalize_result import (
 from tests._codex_review_helpers import install_home_prep_pr_state, merge_view
 from tests._git_sandbox import run as git_run
 from tests._shared.base_branch_builders import ROW_BASE, push_epic_base
-from tests._shared.git_repos import commit_tracked_file, git_in, push_commit_to_origin
+from tests._shared.git_repos import (
+    commit_tracked_file,
+    git_in,
+    push_commit_to_origin,
+    seed_shared_base,
+)
 from tests._shared.scope_grant_builders import install_real_guard_script
 from tests._tool_fakes import (
     GhReply,
@@ -56,6 +61,7 @@ from tests.test_codex_finalize_run import (
     PR_URL,
     Harness,
     _arm_names,
+    _based,
     _pr_list,
     _run_handing,
     _view,
@@ -77,15 +83,22 @@ _DOC = "CHANGELOG-notes.md"
 _GATE_LOG = "gate-runs.log"
 _MERGE_FIELDS = "mergeable,mergeStateStatus"
 _READ_BACK = "headRefName,headRefOid,baseRefName,state,autoMergeRequest"
-_BIND = "number,url,headRefName,headRefOid"
+_BIND = "number,url,headRefName,headRefOid,baseRefName,state"
 _PR_INFO = {"number": PR_NUMBER, "url": PR_URL, "auto_merge": False, "base": "main"}
 _UNARMED_PR_INFO = {"number": PR_NUMBER, "url": PR_URL, "auto_merge": False}
 
 
-def _script_head(h: Harness, head: str) -> None:
-    """Re-script every gh read that names the PR head."""
+def _script_head(h: Harness, head: str, base: str = "main") -> None:
+    """Re-script every gh read that names the PR head and its base."""
     h.head = head
-    h.gh.reply("pr", "view", PR_URL, "--json", _BIND, stdout=_view(headRefOid=head))
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        _BIND,
+        stdout=_view(headRefOid=head, baseRefName=base),
+    )
     h.gh.reply(
         "pr",
         "view",
@@ -106,7 +119,7 @@ def _script_head(h: Harness, head: str) -> None:
             {
                 "headRefName": BRANCH,
                 "headRefOid": head,
-                "baseRefName": "main",
+                "baseRefName": base,
                 "state": "OPEN",
                 "autoMergeRequest": {"mergeMethod": "SQUASH"},
             }
@@ -184,9 +197,10 @@ def test_a_conflicting_default_branch_merge_is_resolved_pushed_and_shipped(
     install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
     h = harness().trace()
     log = _logging_gates(tmp_path)
-    _branch_commit(h, _DOC, "ours\n")
+    seed_shared_base(h.worktree, BRANCH, _DOC, "base\n")
+    _branch_commit(h, _DOC, "base\nours\n")
     pre_merge = h.local_head()
-    _racing_turn(h, tmp_path, _DOC, "theirs\n")
+    _racing_turn(h, tmp_path, _DOC, "base\ntheirs\n")
     _merge_view(h, "CONFLICTING", "DIRTY")
     _publish_rescripts(h)
 
@@ -240,10 +254,11 @@ def test_a_gate_red_only_after_the_merge_is_reverted(
 ) -> None:
     install_real_guard_script(resolve.CLASSIFIER_SCRIPT_NAME)
     h = harness()
-    _logging_gates(tmp_path, f'test "$(wc -l < {_DOC})" -le 1')
-    _branch_commit(h, _DOC, "ours\n")
+    _logging_gates(tmp_path, f'test "$(wc -l < {_DOC})" -le 2')
+    seed_shared_base(h.worktree, BRANCH, _DOC, "base\n")
+    _branch_commit(h, _DOC, "base\nours\n")
     head, tip = h.local_head(), h.origin_tip()
-    _racing_turn(h, tmp_path, _DOC, "theirs\n")
+    _racing_turn(h, tmp_path, _DOC, "base\ntheirs\n")
     _merge_view(h, "CONFLICTING", "DIRTY")
 
     result = h.run()
@@ -293,7 +308,7 @@ def test_a_union_repair_that_moved_head_is_never_resolved_again(
 def test_a_refused_changelog_repair_is_never_followed_by_a_merge(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
-    h = harness(task_updates={"base_branch": ROW_BASE})
+    h, _ = _based(harness, ROW_BASE)
     push_epic_base(h.worktree)
     log = _logging_gates(tmp_path)
     head, tip = h.local_head(), h.origin_tip()
@@ -637,7 +652,7 @@ def test_a_second_freeze_refusal_blocks_after_one_sync(
 def test_a_conflicting_arm_refusal_is_union_synced_and_re_armed(
     harness: Callable[..., Harness],
 ) -> None:
-    h = harness(task_updates={"base_branch": ROW_BASE}).turn()
+    h = _based(harness, ROW_BASE)[0].turn()
     push_epic_base(h.worktree)
     h.arm = stub_prep_pr_finalize(Path.home(), arm_refusals=(_UNION_REFUSAL,))
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -656,7 +671,7 @@ def test_a_conflicting_arm_refusal_is_union_synced_and_re_armed(
 def test_a_failed_union_sync_blocks_with_the_hint(
     harness: Callable[..., Harness],
 ) -> None:
-    h = harness(task_updates={"base_branch": ROW_BASE}).turn()
+    h = _based(harness, ROW_BASE)[0].turn()
     push_epic_base(h.worktree)
     h.arm = stub_prep_pr_finalize(Path.home(), arm_refusals=(_UNION_REFUSAL,))
     conflict = ChangelogSync(SyncState.CONFLICT, None, None, None, ("A.md",), (), "")
@@ -699,7 +714,7 @@ def test_a_run_that_already_merged_for_a_conflict_does_not_union_sync_again(
     harness: Callable[..., Harness],
 ) -> None:
     # A non-default base: on the default base this would pass without the guard.
-    h = harness(task_updates={"base_branch": ROW_BASE}).turn()
+    h = _based(harness, ROW_BASE)[0].turn()
     push_epic_base(h.worktree)
     h.arm = stub_prep_pr_finalize(Path.home(), arm_refusals=(_UNION_REFUSAL,))
     h.monkeypatch.setattr(
@@ -721,7 +736,7 @@ def test_a_run_that_already_merged_for_a_conflict_does_not_union_sync_again(
 def test_each_repair_runs_once_in_one_run(
     harness: Callable[..., Harness],
 ) -> None:
-    h = harness(task_updates={"base_branch": ROW_BASE}).turn()
+    h = _based(harness, ROW_BASE)[0].turn()
     push_epic_base(h.worktree)
     h.arm = stub_prep_pr_finalize(
         Path.home(), arm_refusals=(_FREEZE_REFUSAL, _UNION_REFUSAL)

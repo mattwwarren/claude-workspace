@@ -84,13 +84,11 @@ def _reset_operator_subscribers() -> Generator[None]:
 
 @pytest.fixture(autouse=True)
 def _reset_operator_channel_state() -> Generator[None]:
-    """Reset durable-replay in-memory state between tests (see above)."""
+    """Reset the in-memory offset counter between tests (see above)."""
     with _operator_mod._file_lock:
-        _operator_mod._cursors.clear()
         _operator_mod._event_offset[0] = 0
     yield
     with _operator_mod._file_lock:
-        _operator_mod._cursors.clear()
         _operator_mod._event_offset[0] = 0
 
 
@@ -252,6 +250,44 @@ class TestDigestBuffering:
             assert json.loads(items[0]["message"])["ticket_id"] == "T-GHOST"
         finally:
             unsubscribe(q)
+
+    def test_held_needs_attention_still_digest_buffered_and_repeat_dropped(
+        self, tmp_events_dir: Path
+    ) -> None:
+        """#3976 R5: the latch runs before the digest classify step. A held
+        page is buffered once and the digest flushes on the existing window
+        and idle-floor rules. The flush clears the buffer marker, so the
+        digest's own marker no longer dedups: an unresolved repeat is then
+        dropped by the latch alone (never forwarded, never re-buffered).
+        Without the latch the repeat would re-stamp the marker."""
+        save_dev_queue(DevQueueStore(tasks=[_held_task("T-1")]))
+        q = subscribe()
+        try:
+            with freezegun.freeze_time(_INSIDE_WINDOW) as frozen:
+                _attention_event("T-1")
+                poll_and_forward_operator_channel(OrchestratorConfig())
+                first = load_dev_queue().tasks[0].attention_digest_buffered_at
+                assert first is not None
+                assert q.empty()
+
+                frozen.tick(delta=timedelta(seconds=61))
+                poll_and_forward_operator_channel(OrchestratorConfig())
+                items = drain(q)
+                assert load_dev_queue().tasks[0].attention_digest_buffered_at is None
+
+                frozen.tick(delta=timedelta(seconds=10))
+                _attention_event("T-1")
+                poll_and_forward_operator_channel(OrchestratorConfig())
+                repeat_items = drain(q)
+                repeat_marker = load_dev_queue().tasks[0].attention_digest_buffered_at
+        finally:
+            unsubscribe(q)
+        assert len(items) == 1
+        data = json.loads(items[0]["message"])
+        assert data["digest"] is True
+        assert [e["ticket_id"] for e in data["entries"]] == ["T-1"]
+        assert repeat_items == []
+        assert repeat_marker is None
 
     def test_ticketless_event_never_buffered(self, tmp_events_dir: Path) -> None:
         """A fleet-wide session.needs_attention (no owning ticket, e.g.

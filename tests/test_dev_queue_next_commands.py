@@ -389,9 +389,7 @@ _GUIDED = {
     "review_engine_unsupported_backend": (
         "The client sets review.engine, but this REVIEW lane cannot run it"
     ),
-    GATE_TIMEOUT_DISPOSITION: (
-        "The quality gate was cut off by the foreground timeout"
-    ),
+    GATE_TIMEOUT_DISPOSITION: ("The gate was cut off at the foreground ceiling"),
     AWAITING_CI_EVIDENCE_DISPOSITION: (
         "The finalize stage is waiting on CI, not failed."
     ),
@@ -718,6 +716,8 @@ class TestRefusalSuffix:
         suffix = refusal_suffix(task, session=None)
         assert "required CI" in suffix
         assert "gate-pass record" in suffix
+        assert "Step 8 ship-it" in suffix
+        assert "record nothing" in suffix
         assert "no time limit" in suffix
         assert "then requeue the row with `cw dev-queue requeue`" in suffix
         # #3380: the same guidance covers the create path, which has no PR.

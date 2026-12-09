@@ -347,7 +347,7 @@ class TestStationEvidence:
 
         _assert_petition(scene)
 
-    @pytest.mark.parametrize("backend", ["opencode", "local"])
+    @pytest.mark.parametrize("backend", ["opencode"])
     def test_a_backend_without_stations_is_never_reviewed(
         self, tmp_path: Path, backend: str
     ) -> None:
@@ -1165,11 +1165,6 @@ class TestClaim:
                 executor_backend_extra("plan", "opencode"),
                 "backend_unsupported",
                 "opencode",
-            ),
-            (
-                executor_backend_extra("plan", "local"),
-                "backend_unsupported",
-                "local",
             ),
             (
                 {"pipeline": {"stages": ["impl", "review", "finalize"]}},

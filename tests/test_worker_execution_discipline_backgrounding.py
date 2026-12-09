@@ -57,7 +57,7 @@ def test_async_dispatch_notes_disambiguate_agent_tool_scope() -> None:
             _appendix("impl"),
             "## Async dispatch: why never to busy-wait on the impl agent",
         ),
-        (_cmd("auto-dev-review.md"), "**Async dispatch note (verified 2026-08-19).**"),
+        (_cmd("auto-dev-review.md"), "**Async dispatch note.**"),
         (
             _appendix("review"),
             "## Parent turns and subagent turns are not symmetric",
@@ -79,6 +79,34 @@ def test_gate_test_command_never_backgrounds() -> None:
     assert "timeout" in window
     assert "never accept a background continuation" in window
     assert "IMPL_FAILED" in window
+
+
+def test_cut_off_exception_names_the_calls_it_covers() -> None:
+    """#4049 (R12): the cut-off exception names each headless FINALIZE gate
+    call it covers, and says it covers no other call."""
+    from tests._shared.workflow_text import _norm
+
+    section = _norm(_worker_execution_discipline_section())
+    for token in (
+        "create-path `/prep-pr` Step 7 quality gate",
+        "create-path `/prep-pr` Step 8 `ship-it` pre-PR gate",
+        "Step 4c.6 reuse-path gate",
+        "The exception covers no other call",
+        "Headless ceiling",
+        "whether the `/prep-pr` child runs it or this session reruns it",
+    ):
+        assert token in section, token
+
+
+def test_step4c5_cut_off_still_reverts_and_parks() -> None:
+    """#4049 (R12): a Step 4c.5 gate cut-off is not covered by the exception."""
+    from tests._shared.workflow_text import _norm
+
+    section = _norm(_worker_execution_discipline_section())
+    assert (
+        "a Step 4c.5 gate that does not pass for any reason, including a cut-off,"
+        " still reverts the merge attempt and parks `merge_conflict_post_push`"
+    ) in section
 
 
 def test_plan_step1g_tracker_post_never_backgrounds() -> None:

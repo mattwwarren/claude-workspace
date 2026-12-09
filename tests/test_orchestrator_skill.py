@@ -59,12 +59,24 @@ def test_orchestrator_agent_uses_operator_tag_attributes() -> None:
     assert "role=" not in content
 
 
+def test_orchestrator_agent_names_link_notices() -> None:
+    """The proxy's two connection notices are acted on, not ignored (#3975)."""
+    content = AGENT_FILE.read_text()
+    assert "## Link notices" in content
+    assert "upstream_disconnected" in content
+    assert "upstream_reconnected" in content
+    assert "under *Link notices*" in content
+
+
 def test_orchestrator_agent_documents_other_event_types() -> None:
     content = AGENT_FILE.read_text()
     for needle in [
         "Other event types",
         "session.needs_attention",
         "operator.escalation",
+        "session.timed_out",
+        "task.pending_stuck",
+        "next_command",
         "ignore and continue",
     ]:
         assert needle in content, f"{needle!r} missing from the agent file"

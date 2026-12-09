@@ -52,6 +52,7 @@ from cw.review_engine.materialize import (
     materialize_skill,
 )
 from cw.review_engine.preflight import run_preflight
+from cw.review_engine.prior import render_delta_instructions, round_input_path
 from cw.review_engine.record import record_engine_round
 from cw.review_engine.skill import SkillResolutionError
 from cw.review_engine_manifest_io import EngineManifestError, load_engine_manifest
@@ -259,6 +260,7 @@ def preflight_command(
 
 
 @engine.command(name="materialize")
+@click.option("--diff-base", default=None, help="The pinned base of this review round.")
 @click.option(
     "--round-id", required=True, help="The engine round id (one path segment)."
 )
@@ -286,6 +288,7 @@ def preflight_command(
 )
 @handle_errors
 def materialize_command(
+    diff_base: str | None,
     round_id: str,
     expect_head: str,
     context_path: Path,
@@ -302,7 +305,11 @@ def materialize_command(
     _validate_engine_workspace(worktree, context=context, round_id=round_id)
     try:
         materialized = materialize_skill(
-            worktree, round_id=round_id, expect_head=expect_head, context=context
+            worktree,
+            round_id=round_id,
+            expect_head=expect_head,
+            context=context,
+            diff_base=diff_base,
         )
     except (MaterializeError, SkillResolutionError) as exc:
         cause = getattr(exc, "cause", str(exc))
@@ -315,16 +322,18 @@ def materialize_command(
         )
         click.echo(json.dumps({"failed": True, "cause": cause, "skill": context.skill}))
         raise click.exceptions.Exit(EXIT_ROUND_FAILED) from exc
-    click.echo(
-        json.dumps(
-            {
-                "skill_dir": str(materialized.skill_dir),
-                "skill_md": str(materialized.skill_md),
-                "summary_path": str(materialized.summary_path),
-                "args_line": materialized.args_line,
-            }
-        )
+    output = {
+        "skill_dir": str(materialized.skill_dir),
+        "skill_md": str(materialized.skill_md),
+        "summary_path": str(materialized.summary_path),
+        "args_line": materialized.args_line,
+    }
+    instructions = render_delta_instructions(
+        round_input_path(materialized.summary_path.parent), materialized.round_input
     )
+    if instructions:
+        output["delta_instructions"] = instructions
+    click.echo(json.dumps(output))
 
 
 @engine.command(name="record")

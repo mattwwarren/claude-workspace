@@ -17,6 +17,7 @@ from cw.models import (
     OrchestratorEventType,
 )
 from cw.ssh import check_ssh_key_available, push_remote_scheme, remote_needs_ssh_probe
+from cw.tick_snapshot import record_client_tick
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -88,8 +89,7 @@ def _emit_ssh_key_skip(
     lane_occupants = _lane_occupants_for_client(
         client, queue_snapshot, session_statuses=session_statuses
     )
-    record_event(
-        OrchestratorEventType.DISPATCH_TICK,
+    record_client_tick(
         {
             "client": client.name,
             "claimed": 0,

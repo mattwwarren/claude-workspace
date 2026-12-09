@@ -70,6 +70,7 @@ from cw.codex_review import (
     render_verdict_comment,
 )
 from cw.codex_review_debt import file_codex_deferrals
+from cw.codex_round_basis import derive_codex_round_basis
 from cw.dispatch_state import ExecutorBlockedMarker, save_executor_blocked_marker
 from cw.exceptions import CwError
 from cw.models import CODEX_BACKEND, resolve_base_branch
@@ -324,6 +325,8 @@ def _record_loop_round(
         shard_count=shard_count,
         shards_reviewed=shards_reviewed,
         engine=verdict_ran_engine(verdict),
+        engine_review=verdict.engine_review,
+        basis=derive_codex_round_basis(ledger, verdict, worktree=gate.worktree),
     )
     if findings:
         # File before the row and the ledger commit (#3137): a re-run dedupes by

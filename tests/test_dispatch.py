@@ -62,6 +62,7 @@ from cw.dispatch import (
 from cw.dispatch.claim.outcome import _SpawnOutcome
 from cw.dispatch.claim.spawn import _handle_post_launch_failure
 from cw.dispatch.loop import (
+    _DISPATCH_CONSUMER,
     _run_shipped_red_scan_guarded,
     _run_stale_client_watchdog_guarded,
     apply_pending_completions,
@@ -72,7 +73,12 @@ from cw.dispatch_state import (
     merge_and_save_usage_limited_until,
     save_usage_limit_armed_at,
 )
-from cw.events import load_cursor, read_events, record_event
+from cw.events import (
+    advance_cursor,
+    load_cursor,
+    read_events,
+    record_event,
+)
 from cw.exceptions import (
     ClaudeBinaryNotFoundError,
     ConfigValidationError,
@@ -144,6 +150,7 @@ from tests._shared.daemon_fakes import (
     fire_and_forget_breadcrumb,
     post_launch_attention_payload,
 )
+from tests._shared.dispatch_fixtures import assert_cursor_miss_count
 from tests._shared.git_repos import (
     _vouch_for_roster_worker,
     git_in,
@@ -604,6 +611,37 @@ class TestConsumeCompletesTasks:
         assert [e.payload["session_id"] for e in events] == ["sess-310"]
         assert load_cursor("dispatch") is None
         assert read_pending_completions() == events
+        assert load_dev_queue().tasks[0].status == QueueItemStatus.RUNNING
+
+    def test_read_pending_completions_repoints_a_lost_cursor_once(
+        self,
+        sample_client_config: ClientConfig,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """#4039: the reader re-points a LOST dispatch cursor; queue untouched."""
+        write_clients_yaml(sample_client_config)
+        task = TicketTask(
+            ticket_id="GEN-311",
+            client="test-client",
+            status=QueueItemStatus.RUNNING,
+            session_id="sess-311",
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        record_event(OrchestratorEventType.TICKET_ENQUEUED, {"ticket_id": "T-1"})
+        last = record_event(OrchestratorEventType.TICKET_ENQUEUED, {"ticket_id": "T-2"})
+        dead = "deadbeef-0000-1111-2222-333333333333"
+        advance_cursor(_DISPATCH_CONSUMER, dead)
+        before = load_dev_queue()
+
+        with caplog.at_level(logging.WARNING, logger="cw.events"):
+            assert read_pending_completions() == []
+            assert read_pending_completions() == []
+
+        cursor = load_cursor(_DISPATCH_CONSUMER)
+        assert cursor != dead
+        assert cursor == last.id
+        assert_cursor_miss_count(caplog, 1)
+        assert load_dev_queue() == before
         assert load_dev_queue().tasks[0].status == QueueItemStatus.RUNNING
 
     def test_apply_pending_completions_routes_and_advances_the_cursor(

@@ -2,7 +2,7 @@
 
 RFC 0008 W3 (#1002). ``cw_operator_events`` is a sibling of
 ``cw_queue_events_server``/``cw_pr_events_server`` — its append/subscribe/
-broadcast/cursor machinery is shared via ``EventBus`` (``cw.event_bus``,
+broadcast machinery is shared via ``EventBus`` (``cw.event_bus``,
 #1303), mirroring that pair's own migration onto the same core; it still owns
 its own subscriber registry and MCP route builder.
 """
@@ -10,6 +10,7 @@ its own subscriber registry and MCP route builder.
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import threading
 from collections.abc import Generator
@@ -24,13 +25,12 @@ from cw.cw_operator_events import (
     _OPERATOR_BRIDGE_CONSUMER,
     _admits,
     _build_operator_notification,
-    ack_offset,
     broadcast,
     poll_and_forward_operator_channel,
     subscribe,
     unsubscribe,
 )
-from cw.events import load_cursor, record_event
+from cw.events import advance_cursor, load_cursor, record_event
 from cw.models import (
     CwState,
     LivenessBucket,
@@ -46,6 +46,7 @@ from tests._reconcile_helpers import (
     _mk_headless_daemon_session,
     _write_transcript_records,
 )
+from tests._shared.dispatch_fixtures import assert_cursor_miss_count
 
 
 @pytest.fixture(autouse=True)
@@ -60,13 +61,11 @@ def _reset_operator_subscribers() -> Generator[None]:
 
 @pytest.fixture(autouse=True)
 def _reset_operator_channel_state() -> Generator[None]:
-    """Reset durable-replay in-memory state between tests."""
+    """Reset the in-memory offset counter between tests."""
     with _operator_mod._file_lock:
-        _operator_mod._cursors.clear()
         _operator_mod._event_offset[0] = 0
     yield
     with _operator_mod._file_lock:
-        _operator_mod._cursors.clear()
         _operator_mod._event_offset[0] = 0
 
 
@@ -368,48 +367,6 @@ class TestSubscriberRegistry:
 
 
 # ---------------------------------------------------------------------------
-# TestAckOffsetOperatorChannel
-# ---------------------------------------------------------------------------
-
-
-class TestAckOffsetOperatorChannel:
-    def test_persists_to_operator_channel_cursors_json(
-        self, tmp_events_dir: Path
-    ) -> None:
-        from cw.config import state_dir
-
-        for i in range(4):
-            broadcast({"n": i})
-        ack_offset("sub-a", 3)
-        path = state_dir() / "operator-channel-cursors.json"
-        assert path.exists()
-        data = json.loads(path.read_text())
-        assert data == {"sub-a": 3}
-
-    def test_updates_in_memory_cursors(self, tmp_events_dir: Path) -> None:
-        for i in range(4):
-            broadcast({"n": i})
-        ack_offset("sub-c", 4)
-        assert _operator_mod._cursors["sub-c"] == 4
-
-    def test_future_ack_raises_and_changes_nothing(self, tmp_events_dir: Path) -> None:
-        for i in range(2):
-            broadcast({"n": i})
-        with pytest.raises(ValueError, match="frontier 2"):
-            ack_offset("sub-d", 3)
-        assert "sub-d" not in _operator_mod._cursors
-
-    def test_regression_is_noop_returning_higher_cursor(
-        self, tmp_events_dir: Path
-    ) -> None:
-        for i in range(6):
-            broadcast({"n": i})
-        assert ack_offset("sub-e", 5) == 5
-        assert ack_offset("sub-e", 1) == 5
-        assert _operator_mod._cursors["sub-e"] == 5
-
-
-# ---------------------------------------------------------------------------
 # TestOperatorRouteIsLiveOnly
 # ---------------------------------------------------------------------------
 
@@ -428,57 +385,44 @@ class TestOperatorRouteIsLiveOnly:
     ) -> None:
         """Drives the real SSE route, with a client_id and no cursor (#3972)."""
         pytest.importorskip("starlette", reason="requires mcp extras")
-        import anyio
+        from tests._shared.channel_proxy import drive_sse_route, find_mount_app
 
         broadcast(_operator_event("before-connect"))
-        app = _operator_mod.build_operator_routes()[0].app  # type: ignore[attr-defined]
-        scope = {
-            "type": "http",
-            "method": "GET",
-            "path": "/sse/operator/",
-            "root_path": "",
-            "query_string": b"client_id=acme",
-            "headers": [],
-        }
-        body: list[bytes] = []
-        subscribed = anyio.Event()
-        delivered = anyio.Event()
+        app = find_mount_app(_operator_mod.build_operator_routes(), "/sse/operator")
 
-        real_subscribe = _operator_mod._bus.subscribe
+        def _after() -> bytes:
+            broadcast(_operator_event("after-connect"))
+            return b"after-connect"
 
-        def _subscribe() -> queue.SimpleQueue[dict[str, object]]:
-            q = real_subscribe()
-            subscribed.set()
-            return q
+        body = drive_sse_route(
+            app,
+            query_string=b"client_id=acme",
+            broadcast_after_subscribe=_after,
+            patch_subscribe=_operator_mod,
+            monkeypatch=monkeypatch,
+            path="/sse/operator/",
+        )
 
-        # Both spellings, so a route that went back to replaying (which calls
-        # the bus's own subscribe) still reaches the history assertion below.
-        monkeypatch.setattr(_operator_mod, "subscribe", _subscribe)
-        monkeypatch.setattr(_operator_mod._bus, "subscribe", _subscribe)
+        assert b"before-connect" not in body
+        assert b"after-connect" in body
 
-        async def _receive() -> dict[str, object]:
-            await anyio.sleep_forever()
-            raise AssertionError  # unreachable
-
-        async def _send(message: dict[str, object]) -> None:
-            chunk = message.get("body")
-            if isinstance(chunk, bytes):
-                body.append(chunk)
-                if b"after-connect" in chunk:
-                    delivered.set()
-
-        async def _run() -> None:
-            with anyio.fail_after(10):
-                async with anyio.create_task_group() as tg:
-                    tg.start_soon(app, scope, _receive, _send)
-                    await subscribed.wait()
-                    broadcast(_operator_event("after-connect"))
-                    await delivered.wait()
-                    tg.cancel_scope.cancel()
-
-        anyio.run(_run)
-
-        assert b"before-connect" not in b"".join(body)
+    def test_ack_route_and_cursor_surface_are_gone(self) -> None:
+        pytest.importorskip("starlette", reason="requires mcp extras")
+        paths = [
+            getattr(route, "path", None)
+            for route in _operator_mod.build_operator_routes()
+        ]
+        assert paths == ["/sse/operator", "/messages/operator"]
+        assert "/operator/ack" not in paths
+        for name in (
+            "_cursors",
+            "ack_offset",
+            "handle_post_operator_ack",
+            "subscribe_with_cursor",
+            "_load_cursors",
+            "AckRequest",
+        ):
+            assert not hasattr(_operator_mod, name), name
 
     def test_live_items_equal_persisted_records_with_contiguous_offsets(
         self, tmp_events_dir: Path
@@ -591,6 +535,32 @@ class TestPollAndForwardOperatorChannel:
         config = OrchestratorConfig()
         poll_and_forward_operator_channel(config)
         assert load_cursor(_OPERATOR_BRIDGE_CONSUMER) == last.id
+
+    def test_lost_cursor_replays_once_then_stays_quiet(
+        self, tmp_events_dir: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """#4039: a lost bridge cursor with no forwardable event is re-pointed once."""
+        config = OrchestratorConfig()
+        non_forwarded = OrchestratorEventType.TICKET_ENQUEUED
+        assert non_forwarded not in config.operator_channel_forward.event_types
+        record_event(non_forwarded, {"n": 1})
+        last = record_event(non_forwarded, {"n": 2})
+        dead = "deadbeef-0000-1111-2222-333333333333"
+        advance_cursor(_OPERATOR_BRIDGE_CONSUMER, dead)
+
+        q = subscribe()
+        try:
+            with caplog.at_level(logging.WARNING, logger="cw.events"):
+                poll_and_forward_operator_channel(config)
+                poll_and_forward_operator_channel(config)
+            assert q.empty()
+        finally:
+            unsubscribe(q)
+
+        cursor = load_cursor(_OPERATOR_BRIDGE_CONSUMER)
+        assert cursor != dead
+        assert cursor == last.id
+        assert_cursor_miss_count(caplog, 1)
 
     def test_dead_session_page_forwards_once_with_commands(
         self, tmp_events_dir: Path, tmp_path: Path
@@ -728,36 +698,6 @@ class TestReadEventsFromOffsetOperatorChannel:
         assert len(result) == 2
         assert result[0]["offset"] == 1
         assert result[1]["offset"] == 2
-
-
-# ---------------------------------------------------------------------------
-# TestLoadCursorsOperatorChannel
-# ---------------------------------------------------------------------------
-
-
-class TestLoadCursorsOperatorChannel:
-    def test_returns_empty_for_missing_file(self, tmp_events_dir: Path) -> None:
-        from cw.cw_operator_events import _load_cursors
-
-        assert _load_cursors() == {}
-
-    def test_returns_empty_on_corrupt_json(self, tmp_events_dir: Path) -> None:
-        from cw.config import state_dir
-        from cw.cw_operator_events import _OPERATOR_CURSORS_FILE, _load_cursors
-
-        path = state_dir() / _OPERATOR_CURSORS_FILE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("not-json")
-        assert _load_cursors() == {}
-
-    def test_returns_empty_on_unexpected_shape(self, tmp_events_dir: Path) -> None:
-        from cw.config import state_dir
-        from cw.cw_operator_events import _OPERATOR_CURSORS_FILE, _load_cursors
-
-        path = state_dir() / _OPERATOR_CURSORS_FILE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps([1, 2, 3]))
-        assert _load_cursors() == {}
 
 
 # ---------------------------------------------------------------------------

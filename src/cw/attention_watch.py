@@ -19,6 +19,9 @@ had to run under a bare ``python3``; the constants are imported here.
    kept iff that lane is in scope. Only an unknowable lane fails open, and
    only when the lane set is non-empty.
 
+**Watched types**: :data:`cw.models.enums.WATCHED_TYPES` (shared with the
+cw-operator channel's default forward set, #3976).
+
 **Latch** (:class:`Latch`): a page is keyed by (type, client, ticket or lane
 or ``*``, paused_status / new_bucket / reason) with ``renotify_marker`` as its
 fingerprint, and a repeat is suppressed until a resolving event clears the key
@@ -71,17 +74,6 @@ if TYPE_CHECKING:
     from cw.models import DevQueueStore, OrchestratorEvent, Session, TicketTask
     from cw.stuck_pending import PendingBlock
 
-WATCHED_TYPES: frozenset[OrchestratorEventType] = frozenset(
-    {
-        OrchestratorEventType.SESSION_NEEDS_ATTENTION,
-        OrchestratorEventType.OPERATOR_ESCALATION,
-        OrchestratorEventType.SESSION_TIMED_OUT,
-        OrchestratorEventType.SESSION_REAP_PROPOSED,
-        OrchestratorEventType.SESSION_STAGE_TIMED_OUT_RETRIED,
-        OrchestratorEventType.SESSION_PHANTOM_REVERTED,
-        OrchestratorEventType.SESSION_LIVENESS_CHANGED,
-    }
-)
 CLEAR_TYPES: frozenset[OrchestratorEventType] = frozenset(
     {
         OrchestratorEventType.TASK_TRANSITION,
@@ -91,6 +83,11 @@ CLEAR_TYPES: frozenset[OrchestratorEventType] = frozenset(
         OrchestratorEventType.TASK_DELETED,
     }
 )
+# Every type Latch.clear reacts to: a non-surfaced liveness bucket also clears,
+# so a reader that feeds a latch must read all of these.
+LATCH_INPUT_TYPES: frozenset[OrchestratorEventType] = CLEAR_TYPES | {
+    OrchestratorEventType.SESSION_LIVENESS_CHANGED
+}
 # Why: most producers record a page first and park the row after it, so the
 # park transition follows its own page in the inbox. It must not clear that
 # page, or every park would re-arm its own latch entry. Parked = the occupied
@@ -310,11 +307,35 @@ def _enters_park(event: OrchestratorEvent) -> bool:
     return new in _PARKED_STATUSES and old not in _PARKED_STATUSES
 
 
+def _slot(payload: dict[str, object]) -> str:
+    return _text(payload, "ticket_id") or _text(payload, "lane") or _ANY_SLOT
+
+
 def _key(event: OrchestratorEvent) -> str:
     payload = event.payload
-    slot = _text(payload, "ticket_id") or _text(payload, "lane") or _ANY_SLOT
     client = _text(payload, "client") or ""
-    return f"{event.type.value}|{client}|{slot}|{_status_slot(payload)}"
+    return f"{event.type.value}|{client}|{_slot(payload)}|{_status_slot(payload)}"
+
+
+def can_be_cleared(event: OrchestratorEvent) -> bool:
+    """True iff some clear event can ever resolve *event*'s latch key.
+
+    :meth:`Latch.clear` drops keys by ticket, by lane, and the one client-wide
+    ``session.needs_attention`` ``dispatch_loop_stale`` key (cleared by a
+    ``dispatch.tick``). So a page that names no client (blank, null or
+    missing), or one in the ``*`` slot other than that stale-loop page, can
+    never be cleared. Keep this in step with :meth:`Latch.clear`.
+    """
+    payload = event.payload
+    client = _text(payload, "client")
+    if client is None or not client.strip():
+        return False
+    if _slot(payload) != _ANY_SLOT:
+        return True
+    return (
+        event.type == OrchestratorEventType.SESSION_NEEDS_ATTENTION
+        and payload.get("paused_status") == DISPATCH_LOOP_STALE_STATUS
+    )
 
 
 class Latch:

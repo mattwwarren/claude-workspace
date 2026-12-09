@@ -188,6 +188,10 @@ def _round_block(view: RoundView) -> list[str]:
         _kv("fix_dispatched", _count(view.fix_dispatched), pad),
         _kv("settled", _settled_counts(view), pad),
     ]
+    if view.engine_review is not None:
+        basis = view.engine_review
+        detail = basis.prior_head if basis.mode == "delta" else basis.full_reason
+        lines.append(_kv("engine_review", f"{basis.mode} ({_or_absent(detail)})", pad))
     lines.extend(f"    - {_settled_line(entry)}" for entry in view.settled)
     if view.override is not None:
         # #2834: printed only for the round an operator override marked clean.

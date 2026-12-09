@@ -24,3 +24,12 @@ def test_config_reference_describes_check_schema_and_sandbox_rule() -> None:
     assert "harness-capabilities/<client>/<lane>/<backend>" in text
     assert "cw schema show harness-capabilities" in text
     assert "harness manages its own sandbox" in text
+
+
+def test_config_reference_names_the_context_narrowing_fields() -> None:
+    """RFC 0022 P2 (#4105): the two declared fields are documented by name."""
+    text = _norm(
+        (_REPO_ROOT / "config" / "CONFIG_REFERENCE.md").read_text(encoding="utf-8")
+    )
+    assert "mcp_context_narrowing" in text
+    assert "skill_context_narrowing" in text

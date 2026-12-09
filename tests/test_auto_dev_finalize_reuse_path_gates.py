@@ -345,6 +345,17 @@ class TestStep4c6GateTimeout:
         ):
             assert token in text, token
 
+    def test_caller_wrapper_exit_124_is_a_cut_off(self) -> None:
+        text = _timeout_classification()
+        for token in (
+            "one of two cut-off sources",
+            "`timeout <N>` wrapper",
+            "exited 124",
+            "no more than 30 seconds under the foreground ceiling, or above it",
+            "exits non-zero on its own is a failed gate",
+        ):
+            assert token in text, token
+
     def test_dirty_worktree_wins_over_timeout(self) -> None:
         text = _timeout_classification()
         assert "Dirty tree wins" in text
@@ -416,6 +427,8 @@ class TestStep4c6GateTimeout:
         assert "still collapses to `agent_block`" not in tail
         assert "Create-path gate-timeout classifier (#3380)" in tail
         assert "promoted to the same top-level `gate_timeout` park" in tail
+        assert "Step 8 project ship-it pre-PR gate" in tail
+        assert "however it was reported" in tail
         assert "falls back to `agent_block`" in tail
 
 
@@ -455,6 +468,7 @@ class TestGateTimeoutSentinel:
         assert result.blocker is not None
         details = result.blocker.details
         assert details.startswith("Step 4c.6")
+        assert "executor's foreground timeout" not in details
         for token in (
             "exactly as detect-gates printed it",
             "<head_sha>",

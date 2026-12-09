@@ -136,6 +136,7 @@ def test_prompt_reads_state_at_start_and_arms_monitor_only_when_down(
     assert "`cw orchestrate retire`" in prompt
     assert "live only" in prompt
     assert ("watch Monitor" in prompt) is not reachable
+    assert ("until it is up" in prompt) is not reachable
 
 
 def test_mcp_config_file_contents_and_location(

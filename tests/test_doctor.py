@@ -40,6 +40,7 @@ from tests._shared.session_seeding import (
     _make_tick_summary,
     _make_ticket_task,
     _seed_sessions,
+    _usage,
 )
 
 if TYPE_CHECKING:
@@ -1574,6 +1575,32 @@ class TestCheckConfigFileLoaderFailure:
         assert yaml_msg in result.detail
 
 
+class TestCheckConfigFileRemovedLocalBackend:
+    """#3995: ``backend: local`` in clients.yaml is a doctor FAIL naming the removal."""
+
+    def test_removed_backend_is_reported_as_parse_failure(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.config import clients_file
+        from cw.doctor import _check_config_file
+
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        clients_file().write_text(
+            "clients:\n"
+            "  acme:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    pipeline:\n"
+            "      executors:\n"
+            "        impl:\n"
+            "          backend: local\n"
+        )
+        result = _check_config_file()
+        assert result.ok is False
+        assert "parse failed" in result.detail
+        assert "removed (#3995" in result.detail
+
+
 class TestCheckOrchestratorConfigLoaderFailure:
     """_check_orchestrator_config mirrors _check_config_file's loader-failure
     reporting (#1200) — the pre-#1200 body never actually called
@@ -2602,6 +2629,7 @@ class TestWedgeReapRecipes:
             ticket_id="TST-C2",
             recipe="fix",
             state_file=str(_sf()),
+            client="client-a",
         )
 
         assert _reap_wedge_findings([finding]) is None
@@ -2626,6 +2654,7 @@ class TestWedgeReapRecipes:
                 ticket_id="TST-C2",
                 recipe="fix",
                 state_file="",
+                client="client-a",
             ),
             *(
                 WedgeFinding(
@@ -2931,6 +2960,7 @@ class TestWedgeReapRecipes:
             ticket_id="TST-C3",
             recipe="fix",
             state_file=str(_sf()),
+            client="client-a",
         )
 
         _reap_wedge_findings([finding])
@@ -5346,8 +5376,12 @@ class TestCheckProjectConfigs:
 
     @pytest.mark.parametrize(
         ("convergence", "backend"),
-        [("clean", "local"), ("clean", "opencode"), ("blocking", "opencode")],
-        ids=["clean-local", "clean-opencode", "blocking-opencode"],
+        [
+            ("clean", "some-future-backend"),
+            ("clean", "opencode"),
+            ("blocking", "opencode"),
+        ],
+        ids=["clean-unrecognized", "clean-opencode", "blocking-opencode"],
     )
     def test_run_doctor_includes_review_convergence_checks(
         self,
@@ -5357,11 +5391,10 @@ class TestCheckProjectConfigs:
         convergence: str,
         backend: str,
     ) -> None:
-        """A clean ``local`` lane FAILs doctor (#2797), a clean opencode lane is
-        OK (#2806), and a blocking lane adds nothing.
+        """A clean unrecognized-backend lane FAILs doctor (#2797), a clean
+        opencode lane is OK (#2806), and a blocking lane adds nothing.
         """
         from cw.models import (
-            LOCAL_BACKEND,
             OPENCODE_BACKEND,
             ClientConfig,
             Stage,
@@ -5392,7 +5425,7 @@ class TestCheckProjectConfigs:
             return
         (check,) = checks
         assert check.name == "review-convergence/client-a/default"
-        if backend == LOCAL_BACKEND:
+        if backend == "some-future-backend":
             assert check.ok is False
             assert report.ok is False
             return
@@ -5472,15 +5505,15 @@ class TestCheckProjectConfigs:
             ensure_workspaces=True,
         )
 
-    def test_cli_doctor_fails_on_a_clean_local_review_lane(
+    def test_cli_doctor_fails_on_a_clean_unrecognized_backend_review_lane(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         tmp_config_dir: Path,
     ) -> None:
-        """#2797: a clean ``local`` lane's FAIL reaches ``cw doctor`` and its exit."""
+        """#2797: a clean unrecognized-backend lane's FAIL reaches ``cw doctor``."""
         _stub_claude_version_ok(monkeypatch)
-        self._write_clean_review_lane(tmp_path, "local")
+        self._write_clean_review_lane(tmp_path, "some-future-backend")
 
         result = CliRunner().invoke(main, ["doctor"])
 
@@ -6024,7 +6057,7 @@ class TestWedgeDeadSessionBlockedOnUser:
         )
         queue = DevQueueStore(tasks=[gated_oldest, plain_younger])
 
-        changed = _collapse_blocked_on_user_tasks(queue, {"TST-2730-C"})
+        changed = _collapse_blocked_on_user_tasks(queue, {("client-a", "TST-2730-C")})
 
         assert changed is True
         assert gated_oldest.status == QueueItemStatus.BLOCKED_ON_USER
@@ -6040,7 +6073,10 @@ class TestWedgeDeadSessionBlockedOnUser:
         )
         queue = DevQueueStore(tasks=[task])
 
-        assert _collapse_blocked_on_user_tasks(queue, {"TST-2730-D"}) is False
+        assert (
+            _collapse_blocked_on_user_tasks(queue, {("client-a", "TST-2730-D")})
+            is False
+        )
         assert task.status == QueueItemStatus.BLOCKED_ON_USER
 
     def test_collapse_leaves_human_gated_sibling_untouched(
@@ -6458,7 +6494,7 @@ class TestWedgeDeadSessionBlockedOnUser:
         save_dev_queue(DevQueueStore(tasks=[sibling_oldest, dead_younger]))
 
         store = load_dev_queue()
-        changed = _collapse_blocked_on_user_tasks(store, {"TST-2100-B"})
+        changed = _collapse_blocked_on_user_tasks(store, {("client-a", "TST-2100-B")})
         assert changed is True
         save_dev_queue(store)
 
@@ -8473,7 +8509,7 @@ class TestWedgeActiveNullLivenessOrphan:
 
     @pytest.mark.parametrize(
         ("backend", "executor_name"),
-        [("local", "aider"), ("opencode", "opencode")],
+        [("opencode", "opencode")],
     )
     def test_fire_and_forget_backend_recipe_names_stop_then_close(
         self,
@@ -8482,7 +8518,7 @@ class TestWedgeActiveNullLivenessOrphan:
         backend: str,
         executor_name: str,
     ) -> None:
-        """aider/opencode: ``cw spawn close`` alone leaves the process running
+        """opencode: ``cw spawn close`` alone leaves the process running
         (#2663), so the recipe names stopping it BEFORE the close."""
         state, queue = self._seed(
             tmp_config_dir,
@@ -9436,6 +9472,74 @@ def test_sessions_auto_prune_in_json_report_ok_true(
     assert entry["ok"] is True
 
 
+def test_start_context_check_registered_in_run_doctor(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4102: run_doctor() includes the advisory start-context check."""
+    _stub_claude_version_ok(monkeypatch)
+    report = run_doctor()
+    by_name = {c.name: c for c in report.checks}
+    assert "start-context" in by_name
+    assert by_name["start-context"].ok is True
+    assert by_name["start-context"].warn is False
+
+
+def test_start_context_in_json_report_ok_true_exit_zero(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4102: start-context lines are ok=true, warn=false and never change exit."""
+    from cw.models import SessionStatus, Stage
+
+    _stub_claude_version_ok(monkeypatch)
+    now = datetime.now(UTC)
+    _seed_sessions(
+        _make_daemon_session(
+            id="sc-1",
+            client="acme",
+            lane="fast",
+            stage=Stage.IMPL,
+            status=SessionStatus.COMPLETED,
+            usage=_usage(1, 1).model_copy(update={"start_context_tokens": 41_200}),
+            started_at=now - timedelta(hours=2),
+            completed_at=now - timedelta(hours=1),
+        ),
+    )
+
+    result = CliRunner().invoke(main, ["doctor", "--json"])
+
+    payload = json.loads(result.output)
+    entry = next(
+        c for c in payload["checks"] if c["name"] == "start-context/acme/fast/impl"
+    )
+    assert entry["ok"] is True
+    assert entry["warn"] is False
+    assert "41,200" in entry["detail"]
+
+
+def test_event_archives_check_registered_in_run_doctor(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4026: run_doctor() includes the event-archives check."""
+    _stub_claude_version_ok(monkeypatch)
+    report = run_doctor()
+    assert "event-archives" in {c.name for c in report.checks}
+
+
+def test_event_archives_in_json_report_ok_true(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4026: the advisory check reports ok=true in the --json report."""
+    _stub_claude_version_ok(monkeypatch)
+
+    result = CliRunner().invoke(main, ["doctor", "--json"])
+
+    payload = json.loads(result.output)
+    entry = next(c for c in payload["checks"] if c["name"] == "event-archives")
+    assert entry["ok"] is True
+    assert entry["warn"] is False
+    assert "retention 30d" in entry["detail"]
+
+
 def _lock_hold_marker(stage: str, at: datetime) -> str:
     """A raw capped-marker line as the lock-hold sidecar writer emits it."""
     return json.dumps(
@@ -10345,6 +10449,7 @@ class TestPendingWorktreeOccupiedWedge:
                 ticket_id="TST-Y",
                 recipe="inspect",
                 state_file=str(_sf()),
+                client="client-a",
             ),
             WedgeFinding(
                 wedge_class="wedge/task-running-no-session",
@@ -10352,6 +10457,7 @@ class TestPendingWorktreeOccupiedWedge:
                 ticket_id="TST-X",
                 recipe="fix",
                 state_file=str(_sf()),
+                client="client-a",
             ),
         ]
 
@@ -10405,6 +10511,7 @@ class TestPendingWorktreeOccupiedWedge:
                 ticket_id="TST-X",
                 recipe="fix",
                 state_file=str(_sf()),
+                client="client-b",
             ),
         ]
 

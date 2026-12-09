@@ -17,6 +17,7 @@ from cw.cli import main
 from cw.models.bindings import Harness
 from cw.models.capabilities import (
     BindingProbeKind,
+    ContextNarrowing,
     HarnessCapabilities,
     RepairEntry,
     ToolNarrowing,
@@ -38,13 +39,15 @@ _FIELDS = {
     "review_engine",
     "repair_entry",
     "tool_narrowing",
+    "mcp_context_narrowing",
+    "skill_context_narrowing",
     "usage_source",
 }
 
 
 def _valid(**overrides: object) -> dict[str, object]:
     data: dict[str, object] = {
-        "harness": Harness.LOCAL,
+        "harness": Harness.OPENCODE,
         "stages": frozenset({Stage.IMPL}),
         "skills": False,
         "subagents": False,
@@ -54,6 +57,8 @@ def _valid(**overrides: object) -> dict[str, object]:
         "review_engine": False,
         "repair_entry": RepairEntry.BLOCKS_ADOPTED,
         "tool_narrowing": ToolNarrowing.NONE,
+        "mcp_context_narrowing": ContextNarrowing.NONE,
+        "skill_context_narrowing": ContextNarrowing.NONE,
         "usage_source": UsageSource.UNAVAILABLE,
     }
     data.update(overrides)
@@ -125,6 +130,7 @@ def test_empty_declaration_builds() -> None:
     [
         (RepairEntry, {"supported", "blocks_adopted", "blocks_any_feedback"}),
         (ToolNarrowing, {"per_tool", "per_server", "none"}),
+        (ContextNarrowing, {"narrowable", "inherent", "none"}),
         (UsageSource, {"signal_stop", "codex_json_events", "unavailable"}),
         (BindingProbeKind, {"enabled_plugins_branch", "backend_mcp_config", "none"}),
     ],

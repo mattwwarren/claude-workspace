@@ -7,7 +7,8 @@ Covers ``cw.dispatch.gating.context_json``. Split out of
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+
+import pytest
 
 from cw.dev_queue import add_ticket, load_dev_queue
 from cw.dev_queue.requeue import requeue_ticket
@@ -26,9 +27,6 @@ from tests._clients_yaml import write_clients_yaml
 from tests._shared.ticket_context import make_snapshot
 from tests._tool_fakes import FakeGhCli
 
-if TYPE_CHECKING:
-    import pytest
-
 # ---------------------------------------------------------------------------
 # TestSpawnInvalidatesStaleContextJson (#1046)
 # ---------------------------------------------------------------------------
@@ -39,18 +37,17 @@ class TestSpawnInvalidatesStaleContextJson:
 
     A requeued/re-spawned task (``attempts > 1``) must not let a worker
     silently replan against a prior session's materialized context — see
-    #1030 for the incident this guards against. LocalExecutor is excluded:
-    ``local_runner.build_task_message`` reads ``.cw/context.json`` and
-    degrades silently to an empty ``## Ticket:`` header if it disappears
-    (the #952 regression class).
+    #1030 for the incident this guards against. Every backend is
+    invalidated; the former local executor's exemption went with that backend
+    (#3995).
     """
 
-    def test_deletes_stale_context_json_for_non_local_executor(
+    def test_deletes_stale_context_json_for_default_executor(
         self,
         sample_client_config: ClientConfig,
         simple_config: OrchestratorConfig,
     ) -> None:
-        """attempts > 1 + non-local (default) executor -> stale
+        """attempts > 1 + default (claude-native) executor -> stale
         .cw/context.json is removed before spawn."""
         from cw.worktree import create_worktree
 
@@ -72,21 +69,21 @@ class TestSpawnInvalidatesStaleContextJson:
         assert spawned == 1
         assert not context_file.exists()
 
-    def test_preserves_context_json_for_local_executor(
+    @pytest.mark.parametrize("backend", ["opencode", "claude-native"])
+    def test_deletes_stale_context_json_for_every_backend(
         self,
+        backend: str,
         tmp_dispatch_dirs: Path,
         sample_client_config: ClientConfig,
         simple_config: OrchestratorConfig,
     ) -> None:
-        """attempts > 1 + LOCAL_BACKEND executor -> .cw/context.json
-        survives (local_runner.build_task_message reads it; deleting it
-        would recreate the #952 empty-header regression)."""
+        """attempts > 1 + any spawnable plan backend -> stale .cw/context.json is
+        removed before spawn (no backend is exempt)."""
         from cw.worktree import create_worktree
 
         config_dir = tmp_dispatch_dirs / ".config" / "cw"
         config_dir.mkdir(parents=True, exist_ok=True)
-        clients_file = config_dir / "clients.yaml"
-        clients_file.write_text(
+        (config_dir / "clients.yaml").write_text(
             "clients:\n"
             "  test-client:\n"
             f"    workspace_path: {sample_client_config.workspace_path}\n"
@@ -95,26 +92,23 @@ class TestSpawnInvalidatesStaleContextJson:
             "    pipeline:\n"
             "      executors:\n"
             "        plan:\n"
-            "          backend: local\n"
+            f"          backend: {backend}\n"
         )
 
-        branch = f"{sample_client_config.feature_branch_prefix}/GEN-STALE-LOCAL"
+        ticket_id = f"GEN-STALE-{backend.upper()}"
+        branch = f"{sample_client_config.feature_branch_prefix}/{ticket_id}"
         worktree_path = create_worktree(
             sample_client_config, branch, allow_dirty_reuse=True
         )
         context_file = worktree_path / ".cw" / "context.json"
         context_file.parent.mkdir(parents=True, exist_ok=True)
-        context_file.write_text('{"sentinel": "preserved"}')
+        context_file.write_text('{"sentinel": "stale"}')
 
-        add_ticket(
-            TicketTask(ticket_id="GEN-STALE-LOCAL", client="test-client", attempts=1)
-        )
+        add_ticket(TicketTask(ticket_id=ticket_id, client="test-client", attempts=1))
 
-        daemon = FakeNativeDaemonClient()
-        dispatch_tick(simple_config, native_daemon=daemon)
+        dispatch_tick(simple_config, native_daemon=FakeNativeDaemonClient())
 
-        assert context_file.exists()
-        assert context_file.read_text() == '{"sentinel": "preserved"}'
+        assert not context_file.exists()
 
 
 class TestSpawnRendersContextJsonFromSnapshot:
@@ -197,7 +191,7 @@ class TestSpawnRendersContextJsonFromSnapshot:
         )
         assert (worktree / ".cw" / "context.json").exists()
 
-    def test_local_render_failure_still_spawns_without_reader_file(
+    def test_render_failure_still_spawns_without_reader_file(
         self,
         tmp_dispatch_dirs: Path,
         sample_client_config: ClientConfig,
@@ -216,9 +210,9 @@ class TestSpawnRendersContextJsonFromSnapshot:
             "    pipeline:\n"
             "      executors:\n"
             "        plan:\n"
-            "          backend: local\n"
+            "          backend: opencode\n"
         )
-        ticket_id = "GEN-SNAPSHOT-LOCAL"
+        ticket_id = "GEN-SNAPSHOT-RENDER"
         branch = f"{sample_client_config.feature_branch_prefix}/{ticket_id}"
         worktree = create_worktree(sample_client_config, branch, allow_dirty_reuse=True)
         context_file = worktree / ".cw" / "context.json"

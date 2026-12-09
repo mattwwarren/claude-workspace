@@ -63,9 +63,11 @@ from cw.session_retention import find_session_by_id
 from cw.stage_verification.impl_operator_directions import with_operator_directions
 from cw.stage_verification.impl_regress_findings import with_regress_findings
 from cw.worker_effort import resolve_worker_effort_args
+from cw.worker_skill_settings import worker_skill_settings
 from cw.worktree import is_genuinely_live_home_reason, live_home_reason
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from cw.models import ClientConfig
@@ -511,9 +513,10 @@ def _build_hook_settings(context_path: Path) -> dict[str, dict[str, list[object]
             # isolation breach. Fail-open (exit 0) on any missing/malformed
             # context so it never blocks legit work.
             # The second command on the Bash matcher is `cw guard-busy-wait`
-            # (#1946): it blocks a bare `true`/`:`/`sleep` no-op, and an
-            # identical command repeated past the configured threshold inside a
-            # rolling window. Appended to THIS entry's hooks list rather than a
+            # (#1946): it blocks a bare `true`/`:`/`sleep` no-op, a `while`/
+            # `until` loop on `pgrep`/`pidof` (#3029), and an identical command
+            # repeated past the configured threshold inside a rolling window.
+            # Appended to THIS entry's hooks list rather than a
             # second "Bash"-matched entry (one matcher, many commands, as Stop).
             # Fail-open; busy_wait_guard_enabled in orchestrator.yaml.
             # The third is `cw background-tool-guard-pre` (#2303): in a
@@ -599,6 +602,7 @@ def _write_hook_context(
     write_stop_hook: bool = True,
     daemon: NativeDaemonClient | None = None,
     bindings_block: str | None = None,
+    extra_settings: Mapping[str, object] | None = None,
 ) -> None:
     """Write hook config + correlation context into the worktree pre-spawn.
 
@@ -718,6 +722,7 @@ def _write_hook_context(
         settings = {
             **_build_hook_settings(context_path.resolve()),
             "env": daemon_worker_tmpdir_env(worktree.resolve()),
+            **(extra_settings or {}),
         }
         atomic_write_text(settings_path, json.dumps(settings, indent=2) + "\n")
     context: dict[str, object] = {
@@ -889,6 +894,8 @@ def spawn_create_impl(
         workspace_path=client.workspace_path,
         worktree_path=worktree,
         lane=lane,
+        # Staged-pipeline spawns carry their stage; task-less ones stay None.
+        stage=task.stage if task is not None else None,
         is_orchestrator=orchestrator,
     )
     if session_id is not None:
@@ -924,6 +931,9 @@ def spawn_create_impl(
         review_config=client.review,
         daemon=daemon,
         bindings_block=bindings_block_for(client, Harness.CLAUDE_NATIVE, ticket_id),
+        extra_settings=worker_skill_settings(
+            client, lane, worktree, purpose=purpose, orchestrator=orchestrator
+        ),
     )
 
     final_extra: list[str] = []

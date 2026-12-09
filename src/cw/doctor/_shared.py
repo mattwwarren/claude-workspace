@@ -8,10 +8,8 @@ the ``cw.reconcile._shared`` precedent.
 
 from __future__ import annotations
 
-import json
 import shlex
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
 import yaml
 from pydantic import ValidationError
@@ -20,60 +18,12 @@ from cw.config import load_orchestrator_config
 from cw.exceptions import CwError
 from cw.models import OrchestratorConfig
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-
 # The global reap command. The detector recipes HARD-CODE this phrase (they do
 # not import this constant); it anchors the scoped re-run hint
 # (`ReapScope.reap_command`, `_reap_timeout_check`) and the scoped-recipe rewrite
 # regex in `core.py`, which only works while every detector literal stays
 # byte-equal to it. `TestRecipeLiteralDriftGuard` fails when one drifts (#2716).
 REAP_COMMAND = "cw doctor --reap"
-
-
-@dataclass(frozen=True)
-class SettingsReadFailure:
-    """Why a user-level settings file could not be read as a JSON object.
-
-    ``reason`` is a short class label (``invalid UTF-8``, ``malformed JSON``,
-    ``not a JSON object``, ``unreadable: <ExcName>``), never exception text,
-    which can quote the file's contents. ``missing`` marks the ordinary
-    file-not-there case so each caller can decide whether that is silent (the
-    Stop-hook scan) or worth a note (the bypass-disclaimer check).
-    """
-
-    reason: str
-    missing: bool = False
-
-
-def _read_settings(path: Path) -> dict[str, object] | SettingsReadFailure:
-    """Read a user-level settings file defensively (#2226).
-
-    The one reader for every doctor check that opens a settings file. A check
-    whose purpose is to diagnose a broken install must survive that broken
-    install, so ``UnicodeDecodeError``, ``OSError`` (a directory, a permission
-    error), ``json.JSONDecodeError`` and valid JSON that is not an object all
-    come back as a :class:`SettingsReadFailure` for the caller to turn into a
-    WARN. Nothing here raises out of ``run_doctor``.
-    """
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return SettingsReadFailure("not found", missing=True)
-    except UnicodeDecodeError:
-        return SettingsReadFailure("invalid UTF-8")
-    except OSError as exc:
-        return SettingsReadFailure(f"unreadable: {type(exc).__name__}")
-
-    try:
-        data: object = json.loads(raw)
-    except json.JSONDecodeError:
-        return SettingsReadFailure("malformed JSON")
-
-    if not isinstance(data, dict):
-        return SettingsReadFailure("not a JSON object")
-    return data
 
 
 def orchestrator_config_or_default() -> OrchestratorConfig:
@@ -115,6 +65,11 @@ class WedgeFinding:
     # roster entry, which may have no matching cw ``session_id`` at all (a
     # leaked worker that was never tracked, or whose record is gone).
     daemon_short_id: str | None = None
+    # Owning queue client (#2928). The unscoped reap keys every queue mutation on
+    # ``(client, ticket_id)``, so a detector that sets ``ticket_id`` sets this too;
+    # ``tests/test_doctor_wedge_client.py`` enforces that at every construction
+    # site. A finding without a client mutates no keyed row (fail closed).
+    client: str | None = None
 
 
 @dataclass(frozen=True)

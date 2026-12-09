@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR, make_blocked
 from cw.config import load_state
 from cw.exceptions import WorkerLaunchedError
 from cw.executor import (
@@ -36,12 +37,6 @@ from cw.executor_diagnostics import (
     diagnostics_bundle_dir,
     render_bundle_path,
 )
-from cw.local_runner import (
-    LIVENESS_UNAVAILABLE,
-    UNEXPECTED_ERROR,
-    make_blocked,
-    read_process_start_time_ns,
-)
 from cw.models import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
@@ -60,6 +55,7 @@ from cw.models import (
     StagePipelineConfig,
     TicketTask,
 )
+from cw.process_start_time import read_process_start_time_ns
 from cw.reconcile import AUTO_DEV_LABEL_PREFIX
 from tests._shared.daemon_fakes import (
     fire_and_forget_breadcrumb,
@@ -895,7 +891,7 @@ def _faf_spawn(
     *,
     runner: FireAndForgetRunner,
     preflight: AutoDevResult | _PreflightOK,
-    executor_name: LocalLivenessBackend = "aider",
+    executor_name: LocalLivenessBackend = "opencode",
     purpose: SessionPurpose | None = None,
 ) -> str:
     return _spawn_fire_and_forget(
@@ -985,7 +981,7 @@ def test_fake_fire_and_forget_runner_records_call_and_returns_live_proc(
         _kill_procs(runner)
 
 
-@pytest.mark.parametrize("executor_name", ["aider", "opencode", "codex"])
+@pytest.mark.parametrize("executor_name", ["opencode", "codex"])
 def test_spawn_fire_and_forget_happy_path_stores_backend(
     executor_name: LocalLivenessBackend,
     tmp_config_dir: Path,
@@ -1036,13 +1032,13 @@ def test_spawn_fire_and_forget_forwards_purpose(
         _kill_procs(runner)
 
 
-@pytest.mark.parametrize("executor_name", ["aider", "opencode"])
-def test_spawn_fire_and_forget_local_backends_default_to_impl(
+@pytest.mark.parametrize("executor_name", ["opencode", "codex"])
+def test_spawn_fire_and_forget_backends_default_to_impl(
     executor_name: LocalLivenessBackend,
     tmp_config_dir: Path,
     make_git_repo: Callable[[str], Path],
 ) -> None:
-    """#3253: the local and opencode backends keep the IMPL purpose default."""
+    """#3253: the opencode and codex backends keep the IMPL purpose default."""
     worktree = make_git_repo(f"wt-faf-purpose-{executor_name}")
     runner = FakeFireAndForgetRunner()
     try:
@@ -1127,7 +1123,7 @@ def test_spawn_fire_and_forget_preflight_blocked_audit_failure_still_persists_re
     assert _audit_failure_logged(caplog, session_id=sid)
 
 
-@pytest.mark.parametrize("executor_name", ["aider", "opencode", "codex"])
+@pytest.mark.parametrize("executor_name", ["opencode", "codex"])
 def test_spawn_fire_and_forget_liveness_unavailable(
     executor_name: LocalLivenessBackend,
     tmp_config_dir: Path,
@@ -1331,7 +1327,7 @@ def _launch_expecting_worker_launched(
     return excinfo.value
 
 
-@pytest.mark.parametrize("executor_name", ["aider", "opencode", "codex"])
+@pytest.mark.parametrize("executor_name", ["opencode", "codex"])
 def test_spawn_fire_and_forget_handle_store_failure_keeps_worker_owned(
     executor_name: LocalLivenessBackend,
     tmp_config_dir: Path,
@@ -1341,8 +1337,8 @@ def test_spawn_fire_and_forget_handle_store_failure_keeps_worker_owned(
 ) -> None:
     """Handle store fails on both attempts → worker kept, paged, not respawned.
 
-    The parametrization drives both recovery-text variants: aider and opencode
-    get the stop-then-close text, codex the do-nothing-while-alive text.
+    The parametrization drives both recovery-text variants: opencode
+    gets the stop-then-close text, codex the do-nothing-while-alive text.
     """
     worktree = make_git_repo(f"wt-faf-store-fails-{executor_name}")
     runner = FakeFireAndForgetRunner()
@@ -1445,13 +1441,13 @@ def test_spawn_fire_and_forget_start_time_read_raises_keeps_worker_owned(
             patch("cw.executor.core._store_liveness_handle") as store_mock,
             patch("cw.executor.core._record_orchestrator_event") as record_mock,
         ):
-            err = _launch_expecting_worker_launched(worktree, runner, "aider")
+            err = _launch_expecting_worker_launched(worktree, runner, "opencode")
 
         store_mock.assert_not_called()
         assert isinstance(err.__cause__, OverflowError)
         assert err.surface_ref is None
         _assert_worker_owned(
-            err.session_id, runner, pages, "aider", "OverflowError: inf", record_mock
+            err.session_id, runner, pages, "opencode", "OverflowError: inf", record_mock
         )
     finally:
         _kill_procs(runner)
@@ -1564,7 +1560,7 @@ def test_spawn_fire_and_forget_preflight_blocked_event_failure_reraises(
     assert pages == []
 
 
-@pytest.mark.parametrize("executor_name", ["aider", "codex"])
+@pytest.mark.parametrize("executor_name", ["opencode", "codex"])
 def test_spawn_fire_and_forget_recovery_text_survives_the_error_cap(
     executor_name: LocalLivenessBackend,
     tmp_config_dir: Path,
@@ -1598,7 +1594,7 @@ def test_spawn_fire_and_forget_recovery_text_survives_the_error_cap(
         _kill_procs(runner)
 
 
-@pytest.mark.parametrize("executor_name", ["aider", "opencode"])
+@pytest.mark.parametrize("executor_name", ["opencode", "codex"])
 def test_persist_runtime_error_diagnostics_writes_bundle(
     executor_name: ExecutorName,
     tmp_config_dir: Path,

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from cw.auto_dev_result import Review
+from cw.models.engine_round import EngineRoundRecord
 from cw.review_findings._shard_record import ShardRecord
 
 # #2210/#2232: the two model group members NOT declared here.
@@ -427,6 +428,9 @@ class ReviewerFindingsDocument(BaseModel):
     status: ReviewerHealthStatus
     detail: str = ""
     findings: list[Finding] = Field(default_factory=list)
+    engine_review: SkipJsonSchema[EngineRoundRecord | None] = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
     @field_validator("detail", mode="before")
     @classmethod
@@ -739,7 +743,7 @@ class ReviewVerdict(BaseModel):
     ``capability_mode``/``capability_reason`` record which filesystem-capability
     mode the reviewers actually ran under (#1709) — ``"capable"`` or
     ``"degraded"``, with the classified reason on the degraded branch. Both stay
-    ``None`` for executors that have no such concept (LocalExecutor) rather than
+    ``None`` for executors that have no such concept rather than
     defaulting to a mode nobody probed. Purely recorded: nothing in
     ``consolidate_verdict`` or the health derivation reads them.
 
@@ -830,6 +834,9 @@ class ReviewVerdict(BaseModel):
     blocking: bool
     must_fix: list[Finding]
     reviewed_sha: str
+    engine_review: EngineRoundRecord | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     accepted: list[AcceptedFinding] = Field(default_factory=list)
     rejected: list[RejectedFinding] = Field(default_factory=list)
     agents_run: list[ReviewerRunRecord] = Field(default_factory=list)

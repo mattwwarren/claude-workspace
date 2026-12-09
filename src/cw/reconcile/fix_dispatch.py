@@ -273,8 +273,9 @@ def _reported_branch(state: CwState, client: str, ticket_id: str) -> str | None:
     ``concierge._common._find_session_for_ticket`` sorts on. A session whose sentinel
     carries no branch, a blank one, or a non-``str`` value is skipped rather
     than ending the scan: the newest session for a ticket is often the REVIEW
-    session, whose payload may predate any push. ``Session.stage`` cannot narrow
-    this — it is None for every claude-native session.
+    session, whose payload may predate any push. Sessions spawned by the staged
+    pipeline carry ``Session.stage``; fix-agent sessions (spawned without a
+    ``task=``) do not, so ``Session.stage`` still cannot narrow this scan.
     """
     matches = [
         session
@@ -352,6 +353,7 @@ def _emit_fix_dispatch_operator_signal(
         {
             "session_id": session_id,
             "ticket_id": ticket_id,
+            "client": client,
             "stage": _STAGE_FIX_LOOP.value,
             "phase": _PHASE_FIX_LOOP,
             "cycle": cycle,

@@ -19,7 +19,8 @@ Lifecycle, per loop call (one recorder each):
   gate does, at the cycle-0 reviewed sha (the pre-fix HEAD). A ledger that is
   still stopped returns a :class:`~cw.codex_fix_loop.rounds.RoundStop` with no
   round recorded; a converged one is demoted before the first round.
-- Each recorded round is pinned (first write only), recorded and saved.
+- Each recorded round is pinned (first write only), recorded and saved. It
+  carries the review basis derived by :mod:`cw.codex_round_basis` (#4114).
 - Claude seeds (#2807) were already charged by the dirty confirm round, so
   they are left out of the cycle-0 round; a cycle 0 with nothing else records
   nothing.
@@ -58,6 +59,7 @@ from cw.codex_fix_loop.convergence import _open_finding_key
 from cw.codex_fix_loop.rounds import RoundStop
 from cw.codex_review import CODEX_CONVERGENCE_LEDGER_ERROR
 from cw.codex_review_debt import file_codex_deferrals
+from cw.codex_round_basis import derive_codex_round_basis
 from cw.models import CODEX_BACKEND
 from cw.review_convergence import (
     LEDGER_STATUS_CONVERGED,
@@ -288,6 +290,11 @@ class LoopRoundRecorder:
             shards_reviewed=shards_reviewed,
             # #3216: an engine loop round routes the next confirm (D-5).
             engine=verdict_ran_engine(verdict),
+            engine_review=verdict.engine_review,
+            # #4114: derived here, after _pinned and outside any ledger lock.
+            basis=derive_codex_round_basis(
+                ledger, verdict, worktree=self.gate.worktree
+            ),
         )
 
     def _save_round(

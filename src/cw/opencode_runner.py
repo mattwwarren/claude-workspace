@@ -1,10 +1,10 @@
 """OpenCode subprocess runner for OpencodeExecutor (#1669).
 
-Parallel to local_runner.py's AiderRunner seam. OpencodeExecutor delegates
-the ``opencode run --format json`` invocation to an OpencodeRunner so tests
-can drive every disposition without spawning a real subprocess.
+OpencodeExecutor delegates the ``opencode run --format json`` invocation to
+an OpencodeRunner so tests can drive every disposition without spawning a
+real subprocess.
 
-Fire-and-forget: like AiderRunner, launch() returns a live Popen and the
+Fire-and-forget: launch() returns a live Popen and the
 caller captures PID + start-time as a LocalLivenessHandle. The opencode run
 completes asynchronously; reconcile/local harvest detects the dead process
 and parses the JSONL log for the ``<<<AUTO_DEV_RESULT`` ... ``AUTO_DEV_RESULT>>>``
@@ -63,7 +63,7 @@ if TYPE_CHECKING:
 _SCHEMA_VERSION: Literal[4] = 4
 
 OPENCODE_LOG_RELATIVE_PATH: Path = Path(".cw", "opencode.log")
-_OPENCODE_LOG_TAIL_CHARS = 4000  # matches local_runner's _AIDER_LOG_TAIL_CHARS
+_OPENCODE_LOG_TAIL_CHARS = 4000  # bound on the log tail kept in diagnostics
 
 OPENCODE_NOT_FOUND = "opencode_not_found"
 OPENCODE_NO_OUTPUT = "opencode_no_output"
@@ -125,7 +125,7 @@ def opencode_available() -> bool:
 class OpencodeRunner(Protocol):
     """Testability seam for the opencode subprocess launch (#1669).
 
-    Mirrors AiderRunner in local_runner.py — fire-and-forget: the caller does
+    Fire-and-forget: the caller does
     NOT wait, it captures the PID + start-time as a liveness handle and returns
     immediately. reconcile/local harvest later detects the dead process and
     parses the JSONL log for the sentinel.
@@ -144,7 +144,7 @@ class OpencodeRunner(Protocol):
 class RealOpencodeRunner:
     """Production implementation: launches opencode as a detached subprocess.
 
-    Mirrors RealAiderRunner — redirects stdout to a per-worktree log file
+    Redirects stdout to a per-worktree log file
     (``.cw/opencode.log``) for the harvest path to parse. Truncated ("w") on
     every call so a retry into the same worktree does not bleed a prior
     attempt's output into the next harvest read.
@@ -226,11 +226,11 @@ def build_env(worktree: Path) -> dict[str, str]:
     Passes only an explicit allowlist of env vars. All operator shell secrets
     (AWS_*, tokens, etc.) are excluded by default. opencode reads its model
     config from its own config file (``~/.config/opencode/opencode.json``),
-    not from env vars — no OPENAI_* overrides are needed (unlike aider's
-    ``build_env``). MCP server auth env vars (SLACK_MCP_CLIENT_ID,
-    SLACK_MCP_CLIENT_SECRET) are passed through because opencode's config
-    references them via ``{env:...}`` substitution — without them, Slack MCP
-    authentication silently fails in the subprocess. TMPDIR is required for
+    not from env vars — no OPENAI_* overrides are needed. MCP server auth env
+    vars (SLACK_MCP_CLIENT_ID, SLACK_MCP_CLIENT_SECRET) are passed through
+    because opencode's config references them via ``{env:...}`` substitution
+    — without them, Slack MCP authentication silently fails in the
+    subprocess. TMPDIR is required for
     tempfile access; it is no longer merely passed through from the parent
     but force-set (with TMP/TEMP) to *worktree*'s own scratch dir via
     :func:`cw.worktree.apply_worker_tmpdir` (#2470), so the worker never
@@ -309,6 +309,15 @@ GIT_STASH_RULE: Final = (
     "Set work aside with a temporary WIP commit instead."
 )
 
+# #3029: a `pgrep`/`pidof` wait loop matches every process on the host, so it
+# can outlive the worker's own run. Rides the preamble like GIT_STASH_RULE.
+PROCESS_WAIT_RULE: Final = (
+    "Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match "
+    "every process on the host, including other worktrees' identical test "
+    "runs, and `pgrep -f` can also match your own shell, so the loop may never "
+    "exit. Run the command in the foreground instead."
+)
+
 
 def _stage_preamble(stage_value: str, ticket_id: str) -> str:
     return (
@@ -318,6 +327,7 @@ def _stage_preamble(stage_value: str, ticket_id: str) -> str:
         "working directory (the session worktree); never run git mutations "
         "against any other checkout. "
         f"{GIT_STASH_RULE} "
+        f"{PROCESS_WAIT_RULE} "
         "If a required input or tool is missing, "
         "stop and emit an honest blocked sentinel instead of improvising "
         "around it.\n\n"
@@ -734,12 +744,13 @@ def make_blocked(
 ) -> AutoDevResult:
     """Return a typed blocked AutoDevResult for any OpencodeExecutor failure.
 
-    Mirrors local_runner.make_blocked — opencode-specific ``next_actions`` only.
+    Mirrors ``cw.blocked_result.make_blocked`` — opencode-specific
+    ``next_actions`` only.
 
     Every production call site MUST pass ``stage_reached=stage_entry_marker(
     <stage value>)`` explicitly: the ``stage2_impl`` default exists only to
-    mirror local_runner's signature (aider is IMPL-only, where it is always
-    correct), and relying on it from a multi-stage caller mis-stages the
+    mirror ``cw.blocked_result.make_blocked``'s signature (correct only for an
+    IMPL-stage caller), and relying on it from a multi-stage caller mis-stages the
     failure — dispatch walks ``task.stage`` forward on a later-stage sentinel
     (see ``_STAGE_ENTRY_MARKERS``).
     """
@@ -853,8 +864,7 @@ def _persist_opencode_failure_diagnostics(
 ) -> None:
     """Write a diagnostics bundle of *category* for an opencode harvest failure.
 
-    Mirrors local_runner._persist_aider_no_output_diagnostics. Never raises
-    (persist swallows OSError).
+    Never raises (persist swallows OSError).
     """
     failure = build_executor_failure(
         category=category,

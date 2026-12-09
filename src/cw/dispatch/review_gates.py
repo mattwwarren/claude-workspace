@@ -434,12 +434,13 @@ def _should_gate_for_review_health(last_result: dict[str, object] | None) -> boo
     that self-reported "I could not vouch for this" still shipped unattended.
 
     Callers MUST scope this to ``task.stage == Stage.REVIEW``. It is
-    deliberately NOT stage-agnostic: ``local_runner.synthesize_git_result``
-    hardcodes ``EXIT_FOR_HUMAN_REVIEW`` on its only success path (#1580) as an
-    honest "I have no reviewer, so I cannot claim this is vetted" default, not
-    a derived review signal. Gating on that at IMPL stage would misread the
-    default as a real degraded-review verdict and permanently park every
-    LOCAL-backend IMPL completion, silently disabling the documented unattended
+    deliberately NOT stage-agnostic: the removed local executor's
+    ``synthesize_git_result`` (#3995) hardcoded ``EXIT_FOR_HUMAN_REVIEW`` on its
+    only success path (#1580) as an honest "I have no reviewer, so I cannot
+    claim this is vetted" default, not a derived review signal. Gating on that
+    at IMPL stage would misread the default as a real degraded-review verdict
+    and permanently park every former LOCAL-backend IMPL completion, silently
+    disabling the documented unattended
     ``IMPL -> REVIEW`` auto-advance (config/CONFIG_REFERENCE.md).
 
     Anything other than the degraded literal -- ``"PROCEED"``, a missing or

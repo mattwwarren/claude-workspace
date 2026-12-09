@@ -19,7 +19,7 @@ from cw.config import save_state
 from cw.dev_queue import dev_queue_lock, load_dev_queue, save_dev_queue
 from cw.models import QueueItemStatus, SessionOrigin, SessionPurpose, TicketTask
 from cw.native_daemon import _is_native_surface_ref
-from cw.queue_rows import _is_backstop_exempt
+from cw.queue_rows import _is_backstop_exempt, _is_fix_dispatch_held
 from cw.reconcile._shared._constants import (
     _LIVE_STATUSES,
     _LOGGER_NAME,
@@ -168,6 +168,27 @@ def ticket_id_for_session(session_name: str) -> str | None:
     return None
 
 
+def fix_dispatch_row_for_session(
+    session: Session,
+    tasks: Iterable[TicketTask],
+) -> TicketTask | None:
+    """The queue row whose fix dispatch is this session, joined by client and fix id.
+
+    Only ``fix_dispatch_session_id`` is joined: a fix session is named
+    ``<client>/fix-<ticket>`` and never carries the review row's ``session_id``,
+    so :func:`ticket_id_for_session` cannot attribute it (#4001). Deliberately
+    not widened into ``ticket_id_for_session``: about 60 callers feed row
+    mutations from session evidence, and a fix session attached to the review
+    row there would act on the wrong row.
+    """
+    for task in tasks:
+        if task.client != session.client:
+            continue
+        if task.fix_dispatch_session_id == session.id:
+            return task
+    return None
+
+
 def _looks_like_daemon_outage(
     state: CwState,
     daemon_errored: bool,
@@ -199,8 +220,8 @@ def _counts_as_roster_bound(
 ) -> bool:
     """True when *row* is RUNNING, in scope, and bound to a session whose
     worker belongs on the daemon roster: a live DAEMON-origin claude-native
-    session. Aider, opencode and codex sessions carry ``local_liveness`` and
-    are never on the roster, so they never count (#2615, R12)."""
+    session. Opencode and codex sessions (and legacy aider ones) carry
+    ``local_liveness`` and are never on the roster, so they never count (#2615, R12)."""
     if row.status is not QueueItemStatus.RUNNING or row.session_id is None:
         return False
     if row.client not in clients or _is_backstop_exempt(row):
@@ -443,7 +464,11 @@ def _stamp_session_id_mismatch_advisories(
             if task.status is not QueueItemStatus.RUNNING or task.session_id is None:
                 continue
             liveness = resolve_session_liveness_for_task(task, state, live_short_ids)
-            is_mismatch = _session_id_advisory_mismatch(liveness, spawn_cutoff)
+            # #3963: a row mid fix-loop handoff intentionally names the completed
+            # review session in session_id, so it is never a mismatch.
+            is_mismatch = _session_id_advisory_mismatch(
+                liveness, spawn_cutoff
+            ) and not _is_fix_dispatch_held(task)
             new_note = _SESSION_ID_MISMATCH_ADVISORY_NOTE if is_mismatch else None
             if task.advisory_note == new_note:
                 continue

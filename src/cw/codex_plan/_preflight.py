@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_output
-from cw.local_runner import make_blocked
+from cw.blocked_result import make_blocked
 from cw.worktree import FetchOutcome, TickFetchGate, fetch_default_branch
 
 if TYPE_CHECKING:

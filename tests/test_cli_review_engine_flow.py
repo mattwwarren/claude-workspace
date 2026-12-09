@@ -9,13 +9,17 @@ writes the summary file the skill would.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from cw.models.engine_round import EngineRoundInput
 from cw.review_convergence import LEDGER_RELATIVE_PATH, load_ledger
 from cw.review_engine.constants import ENGINE_ROLE
+from cw.review_engine.materialize import engine_paths
+from cw.review_engine.prior import round_input_path
 from tests._review_engine_helpers import (
     EngineRepo,
     StubEngine,
@@ -51,6 +55,7 @@ class Flow:
         self.worktree = str(repo.worktree)
         self.stub = StubEngine(repo)
         self.rounds = 0
+        self.use_delta = False
         self.init_result: dict[str, Any] = {}
 
     # -- plumbing ---------------------------------------------------------
@@ -117,6 +122,7 @@ class Flow:
             self.repo.head,
             "--worktree",
             self.worktree,
+            *(("--diff-base", self.repo.diff_base) if self.use_delta else ()),
         )
 
     def record(self) -> Result:
@@ -293,6 +299,183 @@ def test_fail_round_blocks_until_adjudicated(flow: Flow) -> None:
     _suppressed, report = flow.full_round(summary, {"fp-must-0001": "fix"})
     assert report["decision"] == "continue"
     assert report["new_accepted"] == 1
+
+
+_CRITERION = {"id": "ac-1", "status": "PASS", "evidence": None}
+
+
+def _seed_delta(flow: Flow) -> tuple[str, dict[str, object]]:
+    flow.use_delta = True
+    deferred = _should_fix(line=1, evidence="x = 1")
+    summary = make_summary([_must_fix(), deferred], acceptance=[_CRITERION])
+    _, report = flow.full_round(
+        summary, {"fp-must-0001": "fix", "fp-should-001": "defer"}
+    )
+    assert report["decision"] == "continue"
+    return flow.repo.head, deferred
+
+
+def _move_head(flow: Flow, text: str) -> None:
+    commit_tracked_file(flow.repo.worktree, "src/a.py", text)
+    flow.repo = replace(flow.repo, head=git_in(flow.repo.worktree, "rev-parse", "HEAD"))
+    flow.stub = StubEngine(flow.repo)
+
+
+def test_delta_quiets_a_deferred_finding_at_the_same_anchor(flow: Flow) -> None:
+    prior_head, deferred = _seed_delta(flow)
+    # The surviving anchor moves down by one line as the file changes.
+    _move_head(flow, "# Added by the fix\nx = 1\n")
+    flow.start_round()
+    materialized = flow.materialize()
+    assert materialized.exit_code == 0, materialized.output
+    assert "delta_instructions" in json.loads(materialized.stdout)
+    paths = engine_paths(flow.repo.worktree, flow.round_id)
+    delta = EngineRoundInput.model_validate_json(
+        round_input_path(paths.round_dir).read_bytes()
+    )
+
+    assert delta.basis.prior_head == prior_head
+    assert delta.acceptance_ids == ["ac-1"]
+    assert {
+        row.finding.fingerprint: row.disposition for row in delta.prior_findings
+    } == {
+        "fp-must-0001": "fixed",
+        "fp-should-001": "deferred",
+    }
+    assert delta.prior_findings[1].unchanged_line == 2
+
+    # Even if the repo engine echoes it, cw drops the unchanged settled anchor.
+    flow.stub.run(
+        flow.round_id, make_summary([deferred | {"line": 2}], acceptance=[_CRITERION])
+    )
+    result = flow.record()
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["findings_recorded"] == 0
+    report = flow.record_round(flow.consolidate())
+    assert report["new_accepted"] == report["resurfaced_settled"] == 0
+
+    history = flow.ok(
+        "review",
+        "history",
+        flow.repo.ticket,
+        "-c",
+        flow.repo.client,
+        "--worktree",
+        flow.worktree,
+        "--json",
+    )
+    assert history["rounds"][0]["engine_review"]["full_reason"] == "first_round"
+    assert history["rounds"][1]["engine_review"]["mode"] == "delta"
+    assert history["rounds"][1]["engine_review"]["prior_head"] == prior_head
+    rendered = flow.cli(
+        "review",
+        "history",
+        flow.repo.ticket,
+        "-c",
+        flow.repo.client,
+        "--worktree",
+        flow.worktree,
+    )
+    assert rendered.exit_code == 0, rendered.output
+    assert "full (first_round)" in rendered.stdout
+    assert f"delta ({prior_head})" in rendered.stdout
+
+
+def test_delta_counts_a_deferred_finding_that_resurfaces(flow: Flow) -> None:
+    _, deferred = _seed_delta(flow)
+    _move_head(flow, "x = 2\n")
+    _, report = flow.full_round(
+        make_summary([deferred | {"evidence": "x = 2"}], acceptance=[_CRITERION]), {}
+    )
+    assert report["resurfaced_settled"] == 1
+    assert report["new_accepted"] == 0
+
+
+def test_delta_requires_the_frozen_acceptance_ids(flow: Flow) -> None:
+    _seed_delta(flow)
+    _move_head(flow, "x = 2\n")
+    result = flow.record_engine(make_summary())
+
+    assert result.exit_code == 3, result.output
+    assert "acceptance_ids_changed_or_duplicated" in result.stdout
+
+
+@pytest.mark.parametrize("reset", [False, True])
+def test_delta_refuses_to_record_when_the_basis_changes(
+    flow: Flow, reset: bool
+) -> None:
+    _seed_delta(flow)
+    _move_head(flow, "# Added by the fix\nx = 1\n")
+    verdict = flow.round_to_verdict(make_summary(acceptance=[_CRITERION]))
+    ledger_path = flow.repo.worktree / LEDGER_RELATIVE_PATH
+    ledger = load_ledger(ledger_path)
+    assert ledger is not None
+    changed = ledger.model_copy(
+        update={"epoch_start_round": 1} if reset else {"settled": []}
+    )
+    ledger_path.write_text(changed.model_dump_json())
+    result = flow.cli(
+        "review",
+        "converge",
+        "record-round",
+        "-",
+        payload={
+            "kind": "loop",
+            "backend": BACKEND,
+            "reviewed_sha": flow.repo.head,
+            "roster": [ENGINE_ROLE],
+            "verdict": verdict,
+        },
+    )
+    assert result.exit_code == 1
+    expected = "no longer matches" if reset else "settlements changed"
+    assert expected in result.output
+    assert load_ledger(ledger_path) == changed
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("base", "base_changed"),
+        ("force_push", "prior_head_not_ancestor"),
+        ("reset", "ledger_reset"),
+        ("legacy", "missing_prior_engine_state"),
+    ],
+)
+def test_full_fallback_is_recorded(flow: Flow, change: str, reason: str) -> None:
+    _seed_delta(flow)
+    ledger_path = flow.repo.worktree / LEDGER_RELATIVE_PATH
+    ledger = load_ledger(ledger_path)
+    assert ledger is not None
+    if change == "base":
+        flow.repo = replace(flow.repo, diff_base=flow.repo.head)
+        _move_head(flow, "x = 2\n")
+    elif change == "force_push":
+        git_in(flow.repo.worktree, "reset", "--hard", flow.repo.diff_base)
+        _move_head(flow, "x = 3\n")
+    elif change == "reset":
+        ledger_path.write_text(
+            ledger.model_copy(update={"epoch_start_round": 1}).model_dump_json()
+        )
+    else:
+        ledger_path.write_text(
+            ledger.model_copy(
+                update={
+                    "rounds": [
+                        ledger.rounds[0].model_copy(update={"engine_review": None})
+                    ]
+                }
+            ).model_dump_json()
+        )
+
+    _, report = flow.full_round(make_summary(), {})
+    assert report["new_accepted"] == 0
+    updated = load_ledger(ledger_path)
+    assert updated is not None
+    checkpoint = updated.rounds[-1].engine_review
+    assert checkpoint is not None
+    assert checkpoint.basis.mode == "full"
+    assert checkpoint.basis.full_reason == reason
 
 
 def test_built_in_roster_never_runs(flow: Flow) -> None:
@@ -646,7 +829,7 @@ def _config(*extra: str) -> dict[str, Any]:
     return body
 
 
-@pytest.mark.parametrize("backend", ["opencode", "local"])
+@pytest.mark.parametrize("backend", ["opencode", "some-future-backend"])
 def test_other_lanes_print_no_engine(repo: EngineRepo, backend: str) -> None:
     body = _config("--loop-backend", backend)
 

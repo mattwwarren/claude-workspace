@@ -6,7 +6,7 @@ section text) and nothing else; cw copies the adjudication section from the
 deferred-findings artifact (#3543). Every result is
 built here from cw's own measurements: ``schema_version``, ``ticket_id``,
 ``stage_reached``, ``worktree_path``, ``branch``, ``fork_point_sha``,
-``commits`` (``local_runner.git_facts``; ``stamp_stage_facts`` is not used),
+``commits`` (``branch_git_facts.git_facts``; ``stamp_stage_facts`` is not used),
 ``pr`` (cw's verified :class:`~cw.gh.PrHead`), ``review`` (zeros, as the doc
 templates carry), ``scope.tier`` (``resolve_review_scope_tier``) and
 ``plan_source`` (``resolve_plan_source``).
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.auto_dev_result import PlanSource, ScopeTier, StageReached
-    from cw.local_runner import GitFacts
+    from cw.branch_git_facts import GitFacts
 
 #: ``CODEX_MUST_FIX_FINDINGS`` is imported above from its one definition in
 #: ``cw.auto_dev_result.schema._vocab``; ``finalize_gates`` reads it from here.
@@ -81,7 +81,10 @@ REQUEUE_STAGE_REVIEW: Final = "requeue_stage_review"
 REQUEUE_STAGE_FINALIZE: Final = "requeue_stage_finalize"
 WAIT_FOR_CI: Final = "wait_for_ci"
 #: ``next_actions`` of a shipped result whose UI-evidence gate held the arm
-#: (unarmed PR) or fired on an already-armed PR (#3543).
+#: (unarmed PR) or fired on an already-armed PR (#3543). ``..._AND_ARM``: the
+#: gate held, the PR is unarmed, and the seam check allows the arm.
+#: ``ATTACH_UI_EVIDENCE``: the gate held and either the PR is already armed or
+#: the seam check disallows arming (#3997).
 ATTACH_UI_EVIDENCE_AND_ARM: Final = "attach_ui_evidence_and_enable_automerge"
 ATTACH_UI_EVIDENCE: Final = "attach_ui_evidence"
 #: Friction when the UI gate fired on a PR that is already armed: cw never

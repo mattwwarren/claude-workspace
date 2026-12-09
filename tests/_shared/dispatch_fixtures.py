@@ -133,6 +133,17 @@ def _seed_inbox_with_cursor(old: int, newer: int) -> tuple[str, list[str]]:
     return cursor.id, newer_ids
 
 
+#: Substring of the ``cw.events`` warning for a named cursor that fell out of
+#: the inbox (#4039 lost-cursor regression tests share it).
+CURSOR_MISS = "not found in inbox"
+
+
+def assert_cursor_miss_count(caplog: pytest.LogCaptureFixture, expected: int) -> None:
+    """Assert *caplog* holds exactly *expected* lost-cursor warnings."""
+    misses = [r for r in caplog.records if CURSOR_MISS in r.getMessage()]
+    assert len(misses) == expected, [r.getMessage() for r in misses]
+
+
 # ---------------------------------------------------------------------------
 # Dispatch fixtures (hoisted from tests/test_dispatch.py, #2503)
 # ---------------------------------------------------------------------------

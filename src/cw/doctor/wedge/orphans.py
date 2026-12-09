@@ -28,7 +28,6 @@ from cw.exceptions import CwError
 from cw.executor import post_launch_recovery_guidance, resolve_executor_config
 from cw.models import (
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
     QueueItemStatus,
     SessionOrigin,
@@ -37,7 +36,6 @@ from cw.models import (
 )
 from cw.native_daemon import get_native_daemon_client
 from cw.reconcile import SPAWN_GRACE_SECONDS, ticket_id_for_session
-from cw.reconcile.harvest_synthesis import AIDER_BACKEND
 from cw.reconcile.leaked_workers import find_leaked_daemon_workers
 
 if TYPE_CHECKING:
@@ -45,7 +43,7 @@ if TYPE_CHECKING:
 
 # Config backend name -> executor name the ``spawn_post_launch_failed`` page
 # breadcrumb uses (``<executor> pid <pid>``): ``resolve_executor_config`` yields
-# the former (``local`` runs aider), the latter keys
+# the former, the latter keys
 # ``post_launch_recovery_guidance``. These are the fire-and-forget backends,
 # whose ``cw spawn close`` does not stop the process (#2663). Two limits: the
 # backend is read from the CURRENT config (a session records none when
@@ -53,7 +51,6 @@ if TYPE_CHECKING:
 # yields the close-only text; and a future fire-and-forget backend missing here
 # silently falls back to close-only.
 _FIRE_AND_FORGET_EXECUTOR_NAMES: dict[str, str] = {
-    LOCAL_BACKEND: AIDER_BACKEND,
     OPENCODE_BACKEND: OPENCODE_BACKEND,
 }
 
@@ -118,9 +115,9 @@ def _null_liveness_orphan_recipe(
 ) -> str:
     """Recipe text for a class-9 finding; names the session id, never its name.
 
-    An aider or opencode session gets the stop-then-close steps of
+    An opencode session gets the stop-then-close steps of
     :func:`~cw.executor.post_launch_recovery_guidance` (#2663): ``cw spawn
-    close`` alone leaves their process running. Any other resolved backend
+    close`` alone leaves its process running. Any other resolved backend
     keeps the close-only command.
     """
     if backend is not None:
@@ -164,7 +161,7 @@ def _check_wedge_active_null_liveness_orphan(
     Advisory only (ADR-0014): eligibility is absence plus elapsed time, with
     no roster, dead-PID, or terminal-result evidence, so
     :func:`_reap_wedge_findings` never mutates on it. The recipe names the
-    per-session operator command, ``cw spawn close <id>``; for an aider or
+    per-session operator command, ``cw spawn close <id>``; for an
     opencode session it first says to stop the worker process, because
     ``cw spawn close`` alone does not stop it (#2663).
 
@@ -202,6 +199,7 @@ def _check_wedge_active_null_liveness_orphan(
                 ticket_id=ticket_id,
                 recipe=_null_liveness_orphan_recipe(session.id, backend, reason),
                 state_file=str(state_file()),
+                client=session.client,
             )
         )
     return findings
@@ -262,6 +260,7 @@ def _check_wedge_leaked_daemon_worker(state: CwState) -> list[WedgeFinding]:
                     f" ({owner}). Run: cw doctor --reap to stop it."
                 ),
                 state_file=str(state_file()),
+                client=session.client if session is not None else None,
                 daemon_short_id=worker.short_id,
             )
         )

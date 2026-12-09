@@ -89,11 +89,10 @@ PR_CLOSED: Final = "CLOSED"
 BEHIND_FRICTION: Final = "behind_default_no_action"
 
 _GH_TIMEOUT: Final = 30
-_BIND_FIELDS: Final = "number,url,headRefName,headRefOid"
+_BIND_FIELDS: Final = "number,url,headRefName,headRefOid,baseRefName,state"
 _MERGE_FIELDS: Final = "mergeable,mergeStateStatus"
 _BLOCKING_MERGE: Final = frozenset({"CONFLICTING", "DIRTY"})
 _MERGEABLE: Final = "MERGEABLE"
-_TAIL: Final = 500
 #: A park note is one line (this module's local-only-merge note and the semantic
 #: auto-resolve's); the default per-line cap would cut it.
 NOTE_LINE_CAP: Final = 600
@@ -164,6 +163,63 @@ def _identity_block(why: str) -> FinalizeBlock:
     )
 
 
+def _base_check(
+    view: dict[str, object], pr_number: int, canonical: str, row_base: str
+) -> FinalizeBlock | None:
+    """The live base must equal the row's base, or the PR parks (#3985).
+
+    An unreadable base fails closed and retries; a wrong base is a human
+    decision and never retries.
+    """
+    live_base = view.get("baseRefName")
+    if not isinstance(live_base, str) or not live_base:
+        return FinalizeBlock(
+            OPERATOR_UNAVAILABLE,
+            f"gh pr view {canonical} carried no readable baseRefName",
+            retry_eligible=True,
+        )
+    if live_base == row_base:
+        return None
+    return _base_block(pr_number, view.get("state"), live_base, row_base)
+
+
+def _base_block(
+    pr_number: int, state: object, live_base: str, row_base: str
+) -> FinalizeBlock:
+    """Park a PR whose live base differs from the row's base (#3985).
+
+    The remediation splits by PR state: a MERGED PR cannot be retargeted, so a
+    requeue would re-park forever and the text must not suggest one.
+    """
+    if state == PR_MERGED:
+        reason = (
+            f"PR #{pr_number} was merged into {live_base!r}, not the row's base "
+            f"{row_base!r}; requeueing finalize cannot clear this. Settle or "
+            "cancel the row by hand; nothing was armed or merged"
+        )
+    else:
+        reason = (
+            f"PR #{pr_number} targets base {live_base!r} but the row's base is "
+            f"{row_base!r}; cw never retargets a PR. Retarget the PR to "
+            f"{row_base!r}, then requeue finalize; nothing was armed or merged"
+        )
+    return FinalizeBlock(EXTERNAL_STATE_BLOCKER_REASON, reason, retry_eligible=False)
+
+
+def _head_check(
+    view: dict[str, object], pr_number: int, head_sha: str, require_head_match: bool
+) -> FinalizeBlock | None:
+    """The live head oid must be the local HEAD when asked (retryable)."""
+    if require_head_match and view.get("headRefOid") != head_sha:
+        return FinalizeBlock(
+            EXTERNAL_STATE_BLOCKER_REASON,
+            f"PR #{pr_number}'s head {view.get('headRefOid')!r} is not the local "
+            f"HEAD {head_sha}; the branch moved, so nothing was armed",
+            retry_eligible=True,
+        )
+    return None
+
+
 def bind_live_pr(
     worktree: Path,
     *,
@@ -171,9 +227,15 @@ def bind_live_pr(
     pr_url: str,
     branch: str,
     head_sha: str,
+    base: str,
     require_head_match: bool,
 ) -> BoundPr | FinalizeBlock:
-    """Bind *pr_url* to the live repo and PR, or fail closed (see module doc)."""
+    """Bind *pr_url* to the live repo and PR, or fail closed (see module doc).
+
+    Order: repo and URL identity, then the base (non-retryable: a wrong base is
+    a human decision and a retry loop on it can never arm), then the head oid
+    (retryable: the branch may simply have moved).
+    """
     live_repo = fetch_repo_name_with_owner(timeout=_GH_TIMEOUT, cwd=worktree)
     if live_repo is None:
         return FinalizeBlock(
@@ -201,13 +263,11 @@ def bind_live_pr(
             f"the live PR reports url {view.get('url')!r} and head "
             f"{view.get('headRefName')!r}, expected {canonical!r} on {branch!r}"
         )
-    if require_head_match and view.get("headRefOid") != head_sha:
-        return FinalizeBlock(
-            EXTERNAL_STATE_BLOCKER_REASON,
-            f"PR #{pr_number}'s head {view.get('headRefOid')!r} is not the local "
-            f"HEAD {head_sha}; the branch moved, so nothing was armed",
-            retry_eligible=True,
-        )
+    block = _base_check(view, pr_number, canonical, base)
+    if block is None:
+        block = _head_check(view, pr_number, head_sha, require_head_match)
+    if block is not None:
+        return block
     return BoundPr(pr_number, canonical)
 
 
@@ -268,7 +328,7 @@ def create_pr_for(
         stderr = "" if done is None else done.stderr
         return FinalizeBlock(
             OPERATOR_UNAVAILABLE,
-            "gh pr create failed: " + redact_and_cap(stderr.strip()[-_TAIL:]),
+            "gh pr create failed: " + redacted_tail(stderr),
             retry_eligible=True,
         )
     url = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
@@ -276,7 +336,7 @@ def create_pr_for(
     if parsed is None:
         return FinalizeBlock(
             OPERATOR_UNAVAILABLE,
-            f"gh pr create printed no PR URL: {redact_and_cap(done.stdout[-_TAIL:])}",
+            f"gh pr create printed no PR URL: {redacted_tail(done.stdout)}",
             retry_eligible=True,
         )
     return parsed[1], url

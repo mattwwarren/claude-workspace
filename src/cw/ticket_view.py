@@ -59,6 +59,7 @@ from cw.models.ticket_view import (
     AttestationView,
     DispatchSource,
     DispatchView,
+    FixAgentView,
     LastResultView,
     MustFixOverrideView,
     PrView,
@@ -69,12 +70,14 @@ from cw.models.ticket_view import (
 from cw.native_daemon import get_native_daemon_client
 from cw.orchestrate import client_tick_snapshots
 from cw.pr_hydrate import _parse_pr_url
+from cw.queue_rows import _is_fix_dispatch_held
 from cw.reconcile._shared import (
     resolve_attempt_ceiling,
     resolve_session_for_task,
     session_daemon_liveness,
     ticket_id_for_session,
 )
+from cw.tick_snapshot import with_snapshot_ticks
 from cw.ticket_view_scope import build_scope_decision
 
 if TYPE_CHECKING:
@@ -86,6 +89,7 @@ if TYPE_CHECKING:
     from cw.models import (
         ClientConfig,
         ConcurrencyOverrides,
+        CwState,
         DevQueueStore,
         OrchestratorConfig,
         OrchestratorEvent,
@@ -136,7 +140,10 @@ class ViewSources:
 
     @cached_property
     def dispatch_ticks(self) -> list[OrchestratorEvent]:
-        return read_events(event_types=[OrchestratorEventType.DISPATCH_TICK])
+        # With the idle-tick snapshot (#4026), so staleness sees suppressed ticks.
+        return with_snapshot_ticks(
+            read_events(event_types=[OrchestratorEventType.DISPATCH_TICK])
+        )
 
     @cached_property
     def client_snapshots(self) -> dict[str, TickSummary]:
@@ -280,7 +287,8 @@ def build_ticket_view(
     """
     store = load_dev_queue()
     task = _find_ticket(store, ticket_id, client, warn=False)
-    session = resolve_session_for_task(task, load_state())
+    state = load_state()
+    session = resolve_session_for_task(task, state)
     client_cfg = sources.effective_client(client)
     ceiling = resolve_attempt_ceiling(client_cfg, task, sources.orchestrator_config)
     opt_in = resolve_human_opt_in(task, client_cfg, sources.orchestrator_config)
@@ -313,6 +321,7 @@ def build_ticket_view(
         unproductive_attempts=task.unproductive_attempts,
         attempt_ceiling=ceiling,
         session=_session_view(task, session, sources),
+        fix_agent=_fix_agent_view(task, state, sources),
         last_result=_last_result_view(task, session),
         pr=_pr_view(task),
         auto_merge_rearm_pr_url=task.auto_merge_rearm_pr_url,
@@ -391,6 +400,46 @@ def _read_locked_scope_park(
         session=_scope_grant_session(task, session),
         locked_path=path,
     )
+
+
+def _fix_agent_view(
+    task: TicketTask, state: CwState, sources: ViewSources
+) -> FixAgentView | None:
+    """The fix agent a held row is waiting on (#3963); None for any other row.
+
+    The fix session is resolved by id from state, the way reconcile's owner
+    does it. A recorded id missing from state yields a SessionView with a null
+    status, the same "no longer in state" shape the bound session uses.
+    """
+    if not _is_fix_dispatch_held(task):
+        return None
+    fix_id = task.fix_dispatch_session_id
+    session: SessionView | None = None
+    if fix_id is not None:
+        fix_session = state.find_by_name_or_id(fix_id)
+        if fix_session is None:
+            # Not `_session_view(task, None, ...)`: that falls back to the row's
+            # review session id, which is the wrong session to name here.
+            session = SessionView(
+                id=fix_id,
+                status=None,
+                liveness_bucket=None,
+                in_roster=None,
+                attention_state=None,
+            )
+        else:
+            session = _session_view(task, fix_session, sources)
+    return FixAgentView(
+        pending_dispatch=task.pending_fix_dispatch is not None, session=session
+    )
+
+
+def _fix_agent_text(fix_agent: FixAgentView | None) -> str:
+    if fix_agent is None:
+        return _ABSENT
+    if fix_agent.session is None:
+        return "dispatch pending (no fix session yet)"
+    return _session_text(fix_agent.session)
 
 
 def _session_view(
@@ -887,6 +936,7 @@ def render_ticket_view(view: TicketView, *, now: datetime | None = None) -> str:
         ),
         ("session", _session_text(session)),
         ("attention", _or_absent(session.attention_state if session else None)),
+        ("fix_agent", _fix_agent_text(view.fix_agent)),
         ("last_result", _last_result_text(view.last_result)),
         ("pr", _pr_text(view.pr)),
         ("auto_merge_rearm_pr", _or_absent(view.auto_merge_rearm_pr_url)),

@@ -64,6 +64,7 @@ from cw.models.orchestrator_config.stage import ModelPrice
 from cw.review_finding_dispositions import FindingDisposition
 from tests._shared.review_builders import _make_constraint
 from tests._shared.session_seeding import _make_daemon_session
+from tests._shared.workflow_text import yaml_fence_containing
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +75,9 @@ def _reset_retired_review_key_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
     a retired key would decide whether a later one sees the warning.
     """
     monkeypatch.setattr("cw.models.client._WARNED_RETIRED_REVIEW_KEYS", set())
+    monkeypatch.setattr(
+        "cw.models.orchestrator_config.stage._WARNED_RETIRED_STAGE_KEYS", set()
+    )
 
 
 class TestSessionPurpose:
@@ -1932,7 +1936,7 @@ class TestStageExecutorConfigExtraForbid:
         executor = StageExecutorConfig()
         assert executor.backend == "claude-native"
         assert executor.model is None
-        assert executor.endpoint is None
+        assert "endpoint" not in StageExecutorConfig.model_fields
 
     def test_unknown_key_raises(self) -> None:
         with pytest.raises(ValidationError):
@@ -2041,6 +2045,99 @@ class TestStageExecutorConfigExtraForbid:
         with caplog.at_level(logging.WARNING, logger="cw.models.orchestrator_config"):
             StageExecutorConfig(backend="codex")
         assert not any("report/fix boundary" in r.getMessage() for r in caplog.records)
+
+
+_REMOVED_LOCAL_MESSAGE_PARTS = (
+    "removed",
+    "#3995",
+    "opencode",
+    "codex",
+    "claude-native",
+)
+_STAGE_LOGGER = "cw.models.orchestrator_config.stage"
+
+
+def _client_payload(**pipeline: object) -> dict[str, object]:
+    return {"name": "c", "workspace_path": "/dev/null", **pipeline}
+
+
+class TestRemovedLocalBackend:
+    """#3995: ``backend: local`` fails loudly; a stray ``endpoint`` is stripped."""
+
+    def test_local_backend_is_rejected_with_the_removal_message(self) -> None:
+        with pytest.raises(ValidationError) as raised:
+            StageExecutorConfig(backend="local")
+        text = str(raised.value)
+        for part in _REMOVED_LOCAL_MESSAGE_PARTS:
+            assert part in text
+
+    def test_unknown_backend_still_constructs(self) -> None:
+        assert StageExecutorConfig(backend="bogus").backend == "bogus"
+
+    def test_client_pipeline_rejects_local(self) -> None:
+        payload = _client_payload(
+            pipeline={"executors": {"impl": {"backend": "local"}}}
+        )
+        with pytest.raises(ValidationError, match="removed"):
+            ClientConfig.model_validate(payload)
+
+    def test_lane_pipeline_rejects_local(self) -> None:
+        payload = _client_payload(
+            lanes=[
+                {
+                    "name": "fast",
+                    "pipeline": {"executors": {"impl": {"backend": "local"}}},
+                }
+            ]
+        )
+        with pytest.raises(ValidationError, match="removed"):
+            ClientConfig.model_validate(payload)
+
+    def test_endpoint_is_stripped_and_not_a_field(self) -> None:
+        cfg = StageExecutorConfig.model_validate(
+            {"backend": "opencode", "endpoint": "http://localhost:1234/v1"}
+        )
+        assert cfg.backend == "opencode"
+        assert not hasattr(cfg, "endpoint")
+
+    def test_endpoint_warns_once_per_process(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        payload = {"backend": "opencode", "endpoint": "http://x"}
+        with caplog.at_level(logging.WARNING, logger=_STAGE_LOGGER):
+            StageExecutorConfig.model_validate(payload)
+            StageExecutorConfig.model_validate(payload)
+        warnings = [r for r in caplog.records if "endpoint" in r.getMessage()]
+        assert len(warnings) == 1
+        assert "#3995" in warnings[0].getMessage()
+
+    def test_three_stage_executors_with_endpoint_warn_once(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        executors = {
+            stage: {"backend": "opencode", "endpoint": "http://x"}
+            for stage in ("plan", "impl", "review")
+        }
+        with caplog.at_level(logging.WARNING, logger=_STAGE_LOGGER):
+            ClientConfig.model_validate(
+                _client_payload(pipeline={"executors": executors})
+            )
+        assert len([r for r in caplog.records if "endpoint" in r.getMessage()]) == 1
+
+    def test_no_endpoint_logs_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.WARNING, logger=_STAGE_LOGGER):
+            StageExecutorConfig.model_validate({"backend": "opencode"})
+        assert caplog.records == []
+
+    def test_endpoint_with_local_still_raises_the_removal_message(self) -> None:
+        with pytest.raises(ValidationError, match="removed"):
+            StageExecutorConfig.model_validate(
+                {"backend": "local", "endpoint": "http://x"}
+            )
+
+    def test_non_dict_data_passes_through_the_before_validator(self) -> None:
+        with pytest.raises(ValidationError):
+            StageExecutorConfig.model_validate(5)
 
 
 class TestStagePipelineConfigExtraForbid:
@@ -3021,6 +3118,19 @@ class TestSessionsAutoPruneConfig:
         assert restored == config
 
 
+class TestEventArchiveRetentionConfig:
+    """#4026: OrchestratorConfig field for the event-archive retention sweep."""
+
+    def test_default_is_thirty_days(self) -> None:
+        assert OrchestratorConfig().event_archive_retention_days == 30
+
+    def test_zero_is_accepted_and_negative_rejected(self) -> None:
+        config = OrchestratorConfig.model_validate({"event_archive_retention_days": 0})
+        assert config.event_archive_retention_days == 0
+        with pytest.raises(ValidationError):
+            OrchestratorConfig.model_validate({"event_archive_retention_days": -1})
+
+
 class TestEventInboxAutoPruneDefaults:
     """#1980: OrchestratorConfig defaults for the event-inbox auto-prune trigger."""
 
@@ -3108,6 +3218,11 @@ class TestOperatorChannelForward:
                 OrchestratorEventType.OUTBOX_ENTRY_UNVERIFIED,
                 OrchestratorEventType.OUTBOX_ENTRY_SKIPPED,
                 OrchestratorEventType.OUTBOX_ENTRY_PENDING,
+                # #3976: every type the attention watch pages on.
+                OrchestratorEventType.SESSION_TIMED_OUT,
+                OrchestratorEventType.SESSION_REAP_PROPOSED,
+                OrchestratorEventType.SESSION_STAGE_TIMED_OUT_RETRIED,
+                OrchestratorEventType.SESSION_PHANTOM_REVERTED,
             }
         )
 
@@ -3217,13 +3332,7 @@ class TestOperatorChannelForward:
         doc = (
             Path(__file__).resolve().parent.parent / "config" / "CONFIG_REFERENCE.md"
         ).read_text(encoding="utf-8")
-        fences = re.findall(r"```yaml\n(.*?)\n```", doc, re.DOTALL)
-        matching = [f for f in fences if "operator_channel_forward" in f]
-        assert len(matching) == 1, (
-            f"expected exactly one fenced yaml block containing "
-            f"'operator_channel_forward', found {len(matching)}"
-        )
-        parsed = yaml.safe_load(matching[0])
+        parsed = yaml_fence_containing(doc, "operator_channel_forward")
         documented = set(parsed["operator_channel_forward"]["event_types"])
         canonical = {e.value for e in _DEFAULT_OPERATOR_EVENT_TYPES}
         assert documented == canonical, (
@@ -3810,7 +3919,6 @@ class TestPackageExportCompleteness:
             "FocusEntry",
             "HOOK_CONTEXT_RELATIVE_PATH",
             "HookRule",
-            "LOCAL_BACKEND",
             "MONITOR_TOOL_NAME",
             "MUST_FIX_OVERRIDE_KEY",
             "MustFixOverride",

@@ -642,6 +642,10 @@ _NON_LITERAL_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
             "tests/test_git_ceiling.py",
             "TestInstalledHook.test_env_none_path_is_confined_too",
         ),
+        (
+            "tests/test_host_probe_guard.py",
+            "TestLongRunningCwLaunchGuard.test_run_and_popen_of_the_serve_argv_are_refused",
+        ),
         ("tests/test_opencode_contract_live.py", "_run_opencode"),
         (
             "tests/test_pre_push_hook_git_env.py",
@@ -824,11 +828,6 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
         "pytest-param",
     ): 1,
     (
-        "tests/test_local_runner.py",
-        "test_build_aiderignore_fails_open_when_git_ls_files_errors",
-        "exception",
-    ): 1,
-    (
         "tests/test_mechanical_repair.py",
         "test_success_small_tier_pushes_with_lease_and_arms_pinned_to_new_sha",
         "comparison",
@@ -920,36 +919,6 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
         "tests/test_reconcile_changelog_repair.py",
         "test_third_party_arm_after_push_is_disarmed_when_fence_fails",
         "comparison",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_capture_local_harvest_facts_timeout_defers_and_warns",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_capture_timeout_is_not_stored_and_propagates",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_captured_git_failure_is_replayed_on_lookup",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_synthesize_harvest_sentinel_parks_captured_git_errors",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_synthesize_harvest_sentinel_propagates_timeout_and_unavailable",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_local.py",
-        "test_captured_git_failure_parks_at_row_entry_marker",
-        "exception",
     ): 1,
     (
         "tests/test_review_approval.py",

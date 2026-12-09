@@ -226,6 +226,31 @@ class ScopeDecisionView(BaseModel):
     )
 
 
+class FixAgentView(BaseModel):
+    """The fix agent a row mid fix-loop handoff is waiting on (#3963).
+
+    ``session`` is the fix session named by ``fix_dispatch_session_id``, in the
+    same shape as the row's own ``session``; ``pending_dispatch`` is set while
+    the handoff is recorded but no fix session exists yet.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    pending_dispatch: bool = Field(
+        description=(
+            "True while the fix handoff is recorded and no fix session has been"
+            " dispatched yet."
+        )
+    )
+    session: SessionView | None = Field(
+        description=(
+            "The fix session named by fix_dispatch_session_id, in the same shape as"
+            " session; null while the dispatch is pending. A null status means the"
+            " session is no longer in state."
+        )
+    )
+
+
 class TicketView(BaseModel):
     """One dev-queue row with the derived state an operator needs to act on it."""
 
@@ -255,6 +280,15 @@ class TicketView(BaseModel):
     scope_decision: ScopeDecisionView | None = Field(
         default=None,
         description="Owner and next action for a plan_scope_drift park; else null.",
+    )
+    # #3963: additive, no TICKET_VIEW_SCHEMA_VERSION bump. Set only on a RUNNING
+    # row mid fix-loop handoff; null otherwise.
+    fix_agent: FixAgentView | None = Field(
+        default=None,
+        description=(
+            "The fix agent a row mid fix-loop handoff is waiting on; null unless"
+            " pending_fix_dispatch or fix_dispatch_session_id is set."
+        ),
     )
     blocker_details: str | None = Field(
         description=(

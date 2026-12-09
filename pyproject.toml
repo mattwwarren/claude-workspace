@@ -1,6 +1,6 @@
 [project]
 name = "claude-workspace"
-version = "1.115.0"
+version = "1.120.0"
 description = "Multi-session workspace orchestrator for Claude Code"
 readme = "README.md"
 authors = [
@@ -48,9 +48,6 @@ dev = [
     "pytest-cov>=6.0",
     "pytest-xdist>=3.5",
     "diff-cover>=9.0",
-    # Direct test dependency (#2072): asserts the generated aiderignore against
-    # the same gitwildmatch matcher aider itself uses.
-    "pathspec>=1.0",
     # Direct test dependency: starlette.testclient imports httpx. mcp 2.x
     # depends on httpx2, not httpx, so nothing else pulls it in any more;
     # without this pin the channel-server tests fail collection on a
@@ -102,7 +99,7 @@ markers = [
     "binary_on_path(*names): exempt from the optional-binary absence guard (#1753) for the given binary name(s), e.g. @pytest.mark.binary_on_path('codex')",
     "platform_sensitive: exercises OS behaviour that differs between Linux and macOS (flock, fork, the process table, BSD shell userland); CI's macOS job runs only these and the integration tests",
     "release_cut: the changelog-machinery test set a release cut runs as a precaution (freeze check, sibling-bullet repair, rebuild and sync, merge-conflict classifier, release-tag and gate workflows); membership is pinned by RELEASE_CUT_FILES in tests/test_release_cut_set.py; run with -m release_cut",
-    "tool_launch_expected(*names): exempt a deliberate, refused launch of the named guarded tool(s) (gh, claude, codex, opencode, uv, pre-commit; no names = all) from the launch-recorder teardown check (#3078)",
+    "tool_launch_expected(*names): exempt a deliberate, refused launch of the named guarded tool(s) (gh, claude, codex, opencode, uv, pre-commit, and cw for a long-running command, #3981; no names = all) from the launch-recorder teardown check (#3078)",
     "raw_git_allowed: exempt a test that launches git raw by design (bytes argv, the Popen-ceiling self-tests) from the raw-git guard (#3078); everything else uses tests/_git_sandbox.py",
     "real_cw_write_allowed: exempt a test that must write under the real checkout's .cw/ from the real-.cw write guard (#3113); justify every use in the PR",
     "lock_violations_expected(*kinds): exempt a deliberate lock-invariant violation ('reentry', 'order', 'subprocess') from the harness teardown check (#1233, ADR-0019); a lock leak cannot be exempted",
@@ -271,9 +268,6 @@ ignore = [
     # moved these models into the sibling `_models` submodule, leaving this one
     # with no RUNTIME use of any of them.
     "TC001",
-]
-"src/cw/tui.py" = [
-    "TCH003",  # WatchRow Pydantic model needs runtime access to Path
 ]
 "src/cw/pr_events_auth.py" = [
     # CW_PR_EVENTS_HMAC_SECRET_ENV holds an ENV VAR NAME string, not a secret
@@ -480,6 +474,8 @@ ignore = [
 # startup cost (reason 3 above) and so tests can monkeypatch the names at their
 # source (reason 2 above).
 "src/cw/cli/review/confirm.py" = ["PLC0415"]
+# converge_roster defers cw.codex_review (#4113) for startup cost (reason 3 above).
+"src/cw/cli/review/converge_roster.py" = ["PLC0415"]
 "src/cw/cli/review/commands.py" = [
     "PLC0415",
     # `_AdjudicateInput.verdict`, `_VerifyFixesInput.verdict`,
@@ -534,6 +530,7 @@ ignore = [
 "tests/test_cw_queue_events_channel.py" = ["E402"]
 "tests/test_channels_queue_events.py" = ["E402"]
 "tests/test_cw_operator_events_channel.py" = ["E402"]
+"tests/test__events_channel_lifecycle.py" = ["E402"]
 "tests/test__sse_util.py" = ["E402"]
 "tests/test__events_channel_base.py" = ["E402"]
 "tests/**" = [

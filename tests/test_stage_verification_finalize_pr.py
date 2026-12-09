@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import pytest
 
+from cw.auto_dev_result.schema._vocab import EXTERNAL_STATE_BLOCKER_REASON
 from cw.merge_probe import MergeProbe
 from cw.review_adjudication import REVIEW_ADJUDICATION_HEADING
 from cw.stage_verification import finalize_pr as _pr
@@ -50,6 +51,7 @@ from cw.stage_verification.impl_feedback import (
 )
 from tests._codex_review_helpers import fresh_impl_repo, merge_view
 from tests._shared.git_repos import git_in
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._tool_fakes import FakeGhCli
 
 if TYPE_CHECKING:
@@ -80,12 +82,17 @@ def _pr_list(*items: tuple[int, str, str | None]) -> str:
     )
 
 
+_BASE = "main"
+
+
 def _view(**overrides: object) -> str:
     body: dict[str, object] = {
         "number": _NUMBER,
         "url": _URL,
         "headRefName": _BRANCH,
         "headRefOid": _HEAD,
+        "baseRefName": _BASE,
+        "state": "OPEN",
     }
     body.update(overrides)
     return json.dumps(body)
@@ -104,6 +111,7 @@ def _bind(
     number: int = _NUMBER,
     branch: str = _BRANCH,
     require: bool = True,
+    base: str = _BASE,
 ) -> BoundPr | FinalizeBlock:
     return bind_live_pr(
         worktree,
@@ -111,8 +119,98 @@ def _bind(
         pr_url=url,
         branch=branch,
         head_sha=_HEAD,
+        base=base,
         require_head_match=require,
     )
+
+
+class TestBindBaseCheck:
+    """The live PR base must equal the row's base before anything is armed (#3985)."""
+
+    def test_a_base_mismatch_parks_naming_both_bases(
+        self, gh: FakeGhCli, worktree: Path
+    ) -> None:
+        _script_live(gh, baseRefName="epic/9")
+        block = _bind(worktree, base="main")
+        assert isinstance(block, FinalizeBlock)
+        assert block.reason == EXTERNAL_STATE_BLOCKER_REASON
+        assert block.retry_eligible is False
+        assert "'epic/9'" in block.details
+        assert "'main'" in block.details
+        assert "Retarget the PR to 'main'" in block.details
+        assert "requeue finalize" in block.details
+        assert "nothing was armed or merged" in block.details
+
+    def test_a_merged_pr_on_another_base_parks_without_a_requeue_hint(
+        self, gh: FakeGhCli, worktree: Path
+    ) -> None:
+        _script_live(gh, baseRefName="epic/9", state="MERGED")
+        block = _bind(worktree, base="main")
+        assert isinstance(block, FinalizeBlock)
+        assert block.reason == EXTERNAL_STATE_BLOCKER_REASON
+        assert block.retry_eligible is False
+        assert "merged into 'epic/9'" in block.details
+        assert "Retarget" not in block.details
+        assert "requeueing finalize cannot clear this" in block.details
+        assert "nothing was armed or merged" in block.details
+
+    def test_base_is_compared_exactly_case_sensitive(
+        self, gh: FakeGhCli, worktree: Path
+    ) -> None:
+        _script_live(gh, baseRefName="Main")
+        block = _bind(worktree, base="main")
+        assert isinstance(block, FinalizeBlock)
+        assert block.reason == EXTERNAL_STATE_BLOCKER_REASON
+
+    def test_a_matching_non_default_base_still_binds(
+        self, gh: FakeGhCli, worktree: Path
+    ) -> None:
+        _script_live(gh, baseRefName="epic/9")
+        assert _bind(worktree, base="epic/9") == BoundPr(_NUMBER, _URL)
+
+    @pytest.mark.parametrize("base_value", [None, 123, ""])
+    def test_a_non_string_or_empty_base_fails_closed(
+        self, gh: FakeGhCli, worktree: Path, base_value: object
+    ) -> None:
+        _script_live(gh, baseRefName=base_value)
+        block = _bind(worktree)
+        assert isinstance(block, FinalizeBlock)
+        assert block.reason == "operator_unavailable"
+        assert block.retry_eligible is True
+        assert "baseRefName" in block.details
+
+    def test_an_absent_base_key_fails_closed(
+        self, gh: FakeGhCli, worktree: Path
+    ) -> None:
+        gh.reply("repo", "view", stdout=json.dumps({"nameWithOwner": _REPO}))
+        body = {
+            "number": _NUMBER,
+            "url": _URL,
+            "headRefName": _BRANCH,
+            "headRefOid": _HEAD,
+        }
+        gh.reply("pr", "view", _URL, stdout=json.dumps(body))
+        block = _bind(worktree)
+        assert isinstance(block, FinalizeBlock)
+        assert block.reason == "operator_unavailable"
+        assert "baseRefName" in block.details
+
+    def test_base_is_checked_before_the_head_oid(
+        self, gh: FakeGhCli, worktree: Path
+    ) -> None:
+        _script_live(gh, baseRefName="epic/9", headRefOid="f" * 40)
+        block = _bind(worktree, base="main")
+        assert isinstance(block, FinalizeBlock)
+        assert block.retry_eligible is False
+        assert "'epic/9'" in block.details
+
+    def test_a_url_or_head_ref_disagreement_wins_over_a_base_mismatch(
+        self, gh: FakeGhCli, worktree: Path
+    ) -> None:
+        _script_live(gh, baseRefName="epic/9", headRefName="dev/other")
+        block = _bind(worktree, base="main")
+        assert isinstance(block, FinalizeBlock)
+        assert "does not bind to the live repo" in block.details
 
 
 # --- Detector Guard -----------------------------------------------------------
@@ -186,7 +284,7 @@ class TestBindLivePr:
         assert _bind(worktree) == BoundPr(_NUMBER, _URL)
         view = [a for a in gh.argvs() if a[:3] == ["gh", "pr", "view"]]
         assert view[0][3] == _URL
-        assert "number,url,headRefName,headRefOid" in view[0]
+        assert "number,url,headRefName,headRefOid,baseRefName,state" in view[0]
 
     def test_a_noncanonical_printed_url_binds_to_the_canonical_one(
         self, gh: FakeGhCli, worktree: Path
@@ -514,6 +612,34 @@ class TestCreatePr:
         assert isinstance(block, FinalizeBlock)
         assert block.reason == "operator_unavailable"
         assert "no PR URL" in block.details
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_straddling_the_cut_never_reaches_a_failed_create(
+        self, gh: FakeGhCli, worktree: Path, tmp_path: Path, secret: str, marker: str
+    ) -> None:
+        gh.reply("pr", "create", returncode=1, stderr=secret)
+        body = tmp_path / "b.md"
+        body.write_text("b", encoding="utf-8")
+        block = create_pr_for(
+            worktree, base="main", branch=_BRANCH, title="t", body_file=body
+        )
+        assert isinstance(block, FinalizeBlock)
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_secret_straddling_the_cut_never_reaches_a_missing_url(
+        self, gh: FakeGhCli, worktree: Path, tmp_path: Path, secret: str, marker: str
+    ) -> None:
+        gh.reply("pr", "create", stdout=secret)
+        body = tmp_path / "b.md"
+        body.write_text("b", encoding="utf-8")
+        block = create_pr_for(
+            worktree, base="main", branch=_BRANCH, title="t", body_file=body
+        )
+        assert isinstance(block, FinalizeBlock)
+        assert CUT_LEAK_MARKER not in block.details
+        assert marker in block.details
 
 
 # --- mergeability -------------------------------------------------------------

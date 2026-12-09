@@ -1,4 +1,4 @@
-You are the auto-dev IMPL stage worker for ticket <ticket-id>, running with --headless semantics: fire-and-forget, no TTY, no human available mid-run. Work only inside the current working directory (the session worktree); never run git mutations against any other checkout. Never run `git stash`, `git stash pop` or `git stash clear`: the stash stack is shared by every worktree of the repository, so a pop can apply another session's work and an unrecovered stash silently loses yours. Set work aside with a temporary WIP commit instead. If a required input or tool is missing, stop and emit an honest blocked sentinel instead of improvising around it.
+You are the auto-dev IMPL stage worker for ticket <ticket-id>, running with --headless semantics: fire-and-forget, no TTY, no human available mid-run. Work only inside the current working directory (the session worktree); never run git mutations against any other checkout. Never run `git stash`, `git stash pop` or `git stash clear`: the stash stack is shared by every worktree of the repository, so a pop can apply another session's work and an unrecovered stash silently loses yours. Set work aside with a temporary WIP commit instead. Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match every process on the host, including other worktrees' identical test runs, and `pgrep -f` can also match your own shell, so the loop may never exit. Run the command in the foreground instead. If a required input or tool is missing, stop and emit an honest blocked sentinel instead of improvising around it.
 
 The stage contract follows. It is rendered from the command docs and is the whole contract for this turn. Do every step inline in this one turn: there is no sub-session, no delegate and no second agent to hand work to. A step that names a slash command or a skill file means: Read that file and follow it step by step.
 
@@ -110,8 +110,7 @@ When it applies:
 - The sentinel records `plan_source: "none"`, the A1 no-plan convention
   (`auto-dev-review.md`, "No plan").
 - Scope: this repair entry is specified for the claude-native impl path only.
-  The OpenCode executor refuses any row carrying `review_feedback`, and the
-  local executor refuses an adopted repair row, both with
+  The OpenCode executor refuses any row carrying `review_feedback` with
   `repair_entry_unsupported_backend` before any agent runs. The parity question
   was decided fail-closed (#2983, RFC 0018 B1 #3059).
 
@@ -240,7 +239,7 @@ number and this table's minimum in the same commit.
 | `check_not_main_checkout.py` | 1 | `auto-dev-impl.md` Pre-mutation guard |
 | `check_plan_scope_conformance.py` | 3 | `auto-dev-impl.md` Step 2.5 gate 2 |
 | `check_impl_guard_staleness.py` | 2 | `auto-dev-impl-appendix.md` Pre-Stage Detector Guard |
-| `classify_merge_conflict.py` | 1 | `auto-dev-finalize.md` Step 4c.5 |
+| `classify_merge_conflict.py` | 3 | `auto-dev-finalize.md` Step 4c.5 |
 | `check_merge_gate_overlap.py` | 1 | `auto-dev-finalize.md` Step 4a |
 | `check_must_fix_override.py` | 1 | `auto-dev-finalize.md` MUST_FIX Override Verification |
 

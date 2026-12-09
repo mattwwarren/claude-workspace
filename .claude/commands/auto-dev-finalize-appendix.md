@@ -272,7 +272,8 @@ Handle the exit code per the *Exit-code to friction mapping* in the *Tracker pos
 ## Unavailability classifier: signature table, sentinel, and push sites
 
 Reached from Step 4c.2 of the core doc, and only when the `/prep-pr` subagent
-returned text that looks like an unavailability failure. A healthy run never
+returned text that looks like an unavailability failure. Step 4c.1b also
+reaches it, when one of its own pushes fails. A healthy run never
 matches, so this whole block is rare-path. Match any signature below verbatim;
 do not add or remove one from memory.
 
@@ -293,7 +294,7 @@ do not add or remove one from memory.
   - `HTTP 503`
   - `HTTP 500`
 
-If any signature is present, emit the structured `blocked` sentinel below and stop — do NOT proceed to the verify-script gate or Step 4c.5.
+If any signature matches, emit the structured `blocked` sentinel below and stop — do NOT proceed to the verify-script gate or Step 4c.5. A signature that appears only in text quoted from a gate's output is not a match (the core doc's classifier paragraph, #4049).
 
 **Sentinel template — `push_auth_failed` blocker:**
 
@@ -343,8 +344,8 @@ If any signature is present, emit the structured `blocked` sentinel below and st
 **cw-side classification (RFC 0011 A1, #1155):** `push_auth_failed` is retro-classified under `OPERATOR_UNAVAILABLE_BLOCKER_REASONS`, so cw tags its park `paused_status: "awaiting_operator_availability"` rather than generic `"blocked"` — a cw-side (`dispatch/routing/stage_failure.py`) routing change only, no producer change required.
 
 <!-- el: finalize.push-sites-covered -->
-**Push sites covered.** Three, in the order a single run hits them: (1) Step 4c.2's post-merge push (#1414),
-(2) `/prep-pr`'s own Step 1 sync-with-base push (#1414), and (3) the delegated
+**Push sites covered.** Four, in the order a single run hits them: (1) Step 4c.1b's own pushes (the git-refresh ahead push, the post-merge push and the autofix-retry push), run by the main session and all named `Step 4c.1b push`; (2) Step 4c.2's post-merge push,
+(3) `/prep-pr`'s own Step 1 sync-with-base push, and (4) the delegated
 project's `ship-it.md` initial `git push -u origin "$BRANCH"` (#1049).
 
 The signature list above is a PROSE MIRROR of
@@ -418,6 +419,11 @@ when `prep_pr_finalize.py verify --require-automerge` reported the
 }
 ```
 
+**Base-refusal variant.** When the arm's JSON `gh_stderr` begins with `pr_base_mismatch:` or `pr_base_unreadable:` (attempts 0), `blocker.reason` stays `automerge_not_armed` and `blocker.details` carries the stderr verbatim. `recovery_hint` and `retry_eligible` override the template's, whose re-arm or direct-merge hint applies only to non-base refusals:
+
+- `pr_base_mismatch:` → `retry_eligible: false`; `recovery_hint`: "Orchestrator: the PR's base is not the row's base. Retarget the PR to the row's base, then requeue finalize. Do not run `arm-automerge` without `--expect-base` and do not merge the PR directly".
+- `pr_base_unreadable:` → `retry_eligible: true`; `recovery_hint`: "Orchestrator: the PR's base could not be read. Re-check `gh pr view <pr-number> --json baseRefName`, then requeue finalize. Do not arm or merge the PR by hand".
+
 **Variants** — the template above is written for the retries-exhausted path. Fill `blocker.details` and `blocker.message` per the path that emitted the sentinel; every other field is unchanged:
 
 - (a) Retries exhausted (`arm-automerge` exit 1): the template above as written.
@@ -489,7 +495,7 @@ next section's sentinel. A passing run never reads this section.
 
 **Field sources (fill each placeholder from its source, one per field):**
 
-- `pr_info.number` and `pr_info.url`: the Pre-Stage Detector Guard's `gh pr view <branch-name> --json number,state,url` call.
+- `pr_info.number` and `pr_info.url`: the Pre-Stage Detector Guard's `gh pr view <branch-name> --json number,state,url,baseRefName` call.
 - `pr_info.base`: a read-only call in this failure path: `gh pr view <pr_number> --json baseRefName --jq .baseRefName`. Never the literal `"main"`; the reuse path does not otherwise read the base.
 - `<head_sha>` (in `details` only): the `HEAD_SHA` captured at the top of Step 4c.6. No `commits` key is added.
 - `scope`, `plan_source`, `branch`, `worktree_path`: the "Resolve carried-through context" step in the core doc.
@@ -517,15 +523,16 @@ A foreground timeout is treated as a failed gate and shows this same prompt, wit
 <!-- el: finalize.sentinel-gate-timeout -->
 ## Step 4c.6 reuse-path gate timeout: the `gate_timeout` sentinel (#3372)
 
-Reached from Step 4c.6 in the core doc when the executor cut a reuse-path
-quality gate call off at its foreground ceiling and the worktree is still
+Reached from Step 4c.6 in the core doc when a reuse-path quality gate call was
+cut off at its foreground ceiling and the worktree is still
 clean. What counts as a timeout is defined once, under "Headless ceiling" in
 Step 4c.6 of the core doc; this section only builds the sentinel. A gate that
 failed or dirtied the worktree is the previous section's `agent_block`
 sentinel. The create path reaches this section too, from the Create-path
-gate-timeout classifier (#3380) in Step 4c of the core doc, when `/prep-pr`
-Step 7 returned its headless `gate_timeout` marker on a clean worktree: its
-template is the "Create path variant (#3380)" subsection below.
+gate-timeout classifier (#3380) in Step 4c of the core doc, when a cut-off
+gate is what stopped the run before a PR existed, no gate failed and the
+worktree is clean: its template is the "Create path variant (#3380)"
+subsection below.
 
 **Sentinel template — `gate_timeout` blocker (reuse path):**
 
@@ -564,7 +571,7 @@ template is the "Create path variant (#3380)" subsection below.
   "blocker": {
     "stage": "stage5_post_create",
     "reason": "gate_timeout",
-    "details": "Step 4c.6 reuse-path quality gate timeout: gate <gate name exactly as detect-gates printed it> was cut off by the executor's foreground timeout (foreground ceiling <N>s, started <started>) at head <head_sha> on PR #<pr_number>; not backgrounded (headless); not a gate failure. Gates not run: <names or none>. Auto-merge was left as found (no gh pr merge was run). Last captured output: <tail>",
+    "details": "Step 4c.6 reuse-path quality gate timeout: gate <gate name exactly as detect-gates printed it> was cut off before it finished (foreground ceiling <N>s, started <started>) at head <head_sha> on PR #<pr_number>; not backgrounded (headless); not a gate failure. Gates not run: <names or none>. Auto-merge was left as found (no gh pr merge was run). Last captured output: <tail>",
     "exception_type": null,
     "message": "reuse-path quality gate was cut off by the foreground timeout; not a gate failure; auto-merge left as found",
     "recovery_hint": "Orchestrator: confirm required CI is green at the PR head; in the row's worktree (worktree_path), at that head, run the timed-out gate by hand with no time limit; if it passes on a clean tree, run `prep_pr_state.py gate-pass record <gate>` there; then `cw dev-queue requeue <ticket> -c <client>`. The requeue keeps the row's worktree and its gitignored gate-pass stamp (.claude/prep-pr-state.json), and finalize skips a gate whose stamp matches the same head on a clean tree. The stamp holds only while the head is unchanged and the worktree is not removed (worktree GC keeps an open PR's worktree; it removes only a clean worktree whose PR merged or closed; no other removal path was verified); otherwise finalize will re-run the gate and may park again, and the orchestrator re-records the pass.",
@@ -583,7 +590,7 @@ printed it, so `gate-pass record <gate>` takes it verbatim. Emit with
 `printf '%s' "$JSON" | cw result emit -` and frame it per the Stage 4+5
 Completion section, as above.
 
-**Why not `agent_block`.** A gate the executor cut off did not fail: a fresh
+**Why not `agent_block`.** A gate cut off at its ceiling did not fail: a fresh
 IMPL session cannot make it faster, and on an adopted PR a regress strands the
 row at `plan_missing`. This holds on both paths. `gate_timeout` routes to the
 generic park: the row parks `BLOCKED_ON_USER` at FINALIZE, is never regressed
@@ -595,9 +602,10 @@ false`: a bare retry would time the same gate out again.
 ### Create path variant (#3380)
 
 Emitted by the Create-path gate-timeout classifier in Step 4c of the core doc,
-after `/prep-pr` returned its Step 7 headless `gate_timeout` marker as the
-outermost block and the filtered `git status --porcelain` was empty. `/prep-pr`
-halted at the block, before its Step 8, so no PR exists: `pr` is `null` and the
+when a `/prep-pr` Step 7 quality gate or a Step 8 ship-it pre-PR gate command
+cut off at the foreground ceiling is what stopped the run before a PR existed
+and the filtered `git status --porcelain` was empty, however the stop was
+reported. No PR exists: `pr` is `null` and the
 template carries no `pr_info` key at all (not `pr_info: null`). Both
 `stage_reached` and `blocker.stage` are `stage4b_pr_create`, as in the
 `push_auth_failed` template.
@@ -628,13 +636,14 @@ template carries no `pr_info` key at all (not `pr_info: null`). Both
     "downgrade_applied": false,
     "fix_loop_escalated": false
   },
+  "friction_highlights": ["create_path_gate_timeout: <gate name>"],
   "blocker": {
     "stage": "stage4b_pr_create",
     "reason": "gate_timeout",
-    "details": "Step 4c create path: /prep-pr Step 7 quality gate timeout: gate <gate name exactly as detect-gates printed it> was cut off by the executor's foreground timeout at head <head_sha>; not backgrounded (headless); not a gate failure; no PR exists (Step 8 never ran). /prep-pr details: <verbatim details from the PREP_PR_BLOCK marker>",
+    "details": "Step 4c create path: <gate source> timeout: gate <gate name> was cut off at the foreground ceiling at head <head_sha>; not backgrounded (headless); not a gate failure; no PR exists. Evidence: <one line: what showed the cut-off, the /prep-pr report or this session's own rerun>",
     "exception_type": null,
-    "message": "create-path quality gate was cut off by the foreground timeout; not a gate failure; no PR exists",
-    "recovery_hint": "Orchestrator: no PR exists yet (the gate timed out before /prep-pr Step 8 created one), so there is no CI to confirm; in the row's worktree (worktree_path), at the head named in details, run the timed-out gate by hand with no time limit; if it passes on a clean tree, run `prep_pr_state.py gate-pass record <gate>` there; then `cw dev-queue requeue <ticket> -c <client>`. The requeue keeps the row's worktree and its gitignored gate-pass stamp (.claude/prep-pr-state.json), and /prep-pr Step 7 skips a gate whose stamp matches the same head on a clean tree. The stamp holds only while the head is unchanged and the worktree is not removed (worktree GC keeps a worktree that has no PR); otherwise the gate re-runs and may park again, and the orchestrator re-records the pass. cw never releases this row on its own: with no PR there is no merge event, so only the requeue releases it. If the gate keeps timing out, raise `quality_gates.timeouts.<gate>` in `.claude/project-config.yaml` (clamped to 600 s).",
+    "message": "create-path gate was cut off at the foreground ceiling; not a gate failure; no PR exists",
+    "recovery_hint": "Orchestrator: no PR exists yet (the gate was cut off before /prep-pr Step 8 created one), so there is no CI to confirm; in the row's worktree (worktree_path), at the head named in details, run the timed-out gate by hand with no time limit. For a Step 7 gate (named as detect-gates printed it): if it passes on a clean tree, run `prep_pr_state.py gate-pass record <gate>` there; then `cw dev-queue requeue <ticket> -c <client>`. The requeue keeps the row's worktree and its gitignored gate-pass stamp (.claude/prep-pr-state.json), and /prep-pr Step 7 skips a gate whose stamp matches the same head on a clean tree. The stamp holds only while the head is unchanged and the worktree is not removed (worktree GC keeps a worktree that has no PR); otherwise the gate re-runs and may park again, and the orchestrator re-records the pass. If it keeps timing out, raise `quality_gates.timeouts.<gate>` in `.claude/project-config.yaml` (clamped to 600 s). For a Step 8 ship-it gate (details name it `Step 8 ship-it: <name>`): detect-gates did not name it, so record no gate-pass; run it as the project ship-it defines it and, once it passes, requeue. The requeue runs it again with each call under the same 600 s ceiling, so if a call cannot finish within that, fix the gate or the host first. cw never releases this row on its own: with no PR there is no merge event, so only the requeue releases it.",
     "retry_eligible": false,
     "retry_delay_seconds": null
   },
@@ -644,16 +653,21 @@ template carries no `pr_info` key at all (not `pr_info: null`). Both
 
 **Field sources (create path):** `scope`, `plan_source`, `branch` and
 `worktree_path` come from "Resolve carried-through context"; `<head_sha>` is
-the main session's `git rev-parse HEAD`, captured by the classifier; the gate
-name is the marker's `gate:` line, copied exactly as `detect-gates` printed it;
-the `/prep-pr` details are the marker's `details:` line, verbatim. Emit and
-frame it as above.
+the main session's `git rev-parse HEAD`, captured by the classifier;
+`<gate source>` is `Step 7 quality gate` or `Step 8 ship-it pre-PR gate`;
+`<gate name>` is the cut-off gate: a Step 7 gate copied exactly as
+`detect-gates` printed it, a ship-it gate written `Step 8 ship-it: <name>`
+with the name the project ship-it gives it; the `Evidence:` text is your own
+one-line statement of what showed the cut-off, never gate output text. Emit
+and frame it as above.
+
+**From Step 4c.1b.** The same template, emitted when the pre-spawn run is cut off. `details` read `Step 4c create path: Step 4c.1b pre-spawn gate run: gate <name> was cut off by the executor's foreground timeout (foreground ceiling <N>s) at head <head_sha>; not backgrounded (headless); not a gate failure; no PR exists (/prep-pr was not spawned). Gates not run: <names or none>. Last captured output: <tail>`.
 
 **Why no `pr_url`: never released by cw, operator-gated.** With no `pr_info`
 the row gets no `pr_url` stamp, so PR hydration never picks it up and no merge
 event ever arrives for it: cw never releases the row on its own. Only the
-operator's `cw dev-queue requeue` releases it, after the hand run and
-`gate-pass record`. That is not a timer (ADR-0014), and the doctor's
+operator's `cw dev-queue requeue` releases it, after the hand run and, for a
+gate `detect-gates` names, `gate-pass record`. That is not a timer (ADR-0014), and the doctor's
 `--reap` leaves this operator-gated park alone.
 
 **Do not add `gate_timeout` to `FINALIZE_REGRESS_BLOCKER_REASONS`**

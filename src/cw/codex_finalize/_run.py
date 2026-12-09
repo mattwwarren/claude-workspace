@@ -48,6 +48,7 @@ from cw._git import git_output
 from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
 from cw.backend_mcp_config import declared_server_names
 from cw.bindings_block import bindings_block_for
+from cw.branch_git_facts import git_facts
 from cw.codex_finalize._argv import (
     build_finalize_argv,
     require_read_only_finalize_argv,
@@ -82,7 +83,6 @@ from cw.codex_stage_facts import resolve_plan_source
 from cw.codex_usage import NO_USAGE, UsageAccumulator
 from cw.contract_manifest import RenderError
 from cw.gh import fetch_pr_head
-from cw.local_runner import git_facts
 from cw.models import (
     CODEX_BACKEND,
     HOOK_CONTEXT_RELATIVE_PATH,
@@ -163,7 +163,7 @@ from cw.stage_verification.finalize_review_artifacts import (
     adjudication_section,
     run_review_artifacts,
 )
-from cw.stage_verification.posted_text import redact_and_cap
+from cw.stage_verification.posted_text import redacted_tail
 from cw.ticket_snapshot import snapshot_for_stage
 from cw.tolerated_paths import tolerated_paths
 from cw.tracker_io import courier_refresher
@@ -186,7 +186,6 @@ STAGE_DONE: Final = StageIdentifier.DONE.value
 _SCHEMA_NAME: Final = "finalize-schema.json"
 _OUTPUT_NAME: Final = "finalize-output.json"
 _BODY_NAME: Final = "pr-body.md"
-_STDERR_TAIL_CHARS: Final = 500
 #: Appended to a reuse run's ``merge_conflict_post_push`` park (#3542).
 _NO_MERGE_NOTE: Final = (
     "no merge attempted: cw resolves only on a run that created the PR"
@@ -251,6 +250,7 @@ class _Run:
         payload: dict[str, object] = {
             "session_id": self.sid,
             "ticket_id": self.task.ticket_id,
+            "client": self.task.client,
             "stage": stage,
             "prev_stage": prev_stage,
         }
@@ -307,7 +307,7 @@ def _turn_failure(run: CodexRunResult) -> FinalizeBlock | None:
             "the FINALIZE turn hit a model capacity limit",
             retry_eligible=True,
         )
-    tail = redact_and_cap(run.stderr.strip()[-_STDERR_TAIL_CHARS:])
+    tail = redacted_tail(run.stderr)
     return FinalizeBlock(
         CODEX_ERROR, f"the FINALIZE turn exited {run.returncode}: {tail}"
     )
@@ -565,12 +565,36 @@ def _arm_repairing(
             state.friction.append(repair.friction)
 
 
+def _arm_or_hold(
+    run: _Run, state: _State, bound: BoundPr, *, hold: bool
+) -> tuple[bool, tuple[str, ...]] | FinalizeBlock | Payload:
+    """The arm decision: ``(armed, extra next_actions)``, or a block or payload.
+
+    A UI-evidence hold never arms. An unarmed held PR still gets the seam
+    verdict, so the advice names the arm only where the repo allows auto-merge.
+    """
+    if not hold:
+        armed = _arm_pr(run, state, bound)
+        return (armed, ()) if isinstance(armed, bool) else armed
+    held = _held_arm_state(run, state, bound)
+    if not isinstance(held, bool):
+        return held
+    if held:
+        return True, (ATTACH_UI_EVIDENCE,)
+    pr_info: dict[str, object] = {"number": bound.number, "url": bound.url}
+    allowed = check_automerge_allowed(run.worktree, pr_info)
+    if isinstance(allowed, FinalizeBlock):
+        return allowed
+    return False, (ATTACH_UI_EVIDENCE_AND_ARM if allowed else ATTACH_UI_EVIDENCE,)
+
+
 def _held_arm_state(run: _Run, state: _State, bound: BoundPr) -> bool | FinalizeBlock:
     """A UI-evidence hold's arm state: read, never changed (never a disarm).
 
-    The hold skips the seam check and the arm, so the claim ``verify_pr_state``
-    checks must be the PR's real state: an already-armed PR (a reuse run whose
-    earlier create armed it) stays armed and is reported as it is.
+    The read never changes the PR. ``_arm_or_hold`` runs the seam check for an
+    unarmed PR; the claim ``verify_pr_state`` checks must be the PR's real state:
+    an already-armed PR (a reuse run whose earlier create armed it) stays armed
+    and is reported as it is.
     """
     head = fetch_pr_head(bound.url, cwd=run.worktree)
     if head is None:
@@ -626,13 +650,14 @@ def _arm_and_ship(
     park = _fence(run, state)
     if park is not None:
         return park
-    armed = _held_arm_state(run, state, bound) if hold else _arm_pr(run, state, bound)
-    if not isinstance(armed, bool):
+    decision = _arm_or_hold(run, state, bound, hold=hold)
+    if not isinstance(decision, tuple):
         return (
-            armed
-            if isinstance(armed, dict)
-            else run.blocked(armed, state, STAGE5_POST_CREATE)
+            decision
+            if isinstance(decision, dict)
+            else run.blocked(decision, state, STAGE5_POST_CREATE)
         )
+    armed, extra = decision
     pr_info: dict[str, object] = {"number": bound.number, "url": bound.url}
     blocked, friction = verify_pr_state(
         run.worktree,
@@ -644,9 +669,6 @@ def _arm_and_ship(
     if blocked is not None:
         return run.blocked(blocked, state, STAGE5_POST_CREATE)
     state.friction.extend(friction)
-    extra = (
-        (ATTACH_UI_EVIDENCE if armed else ATTACH_UI_EVIDENCE_AND_ARM,) if hold else ()
-    )
     return _shipped(run, state, bound, auto_merge=armed, extra_actions=extra)
 
 
@@ -688,6 +710,7 @@ def _bind(
         pr_url=url,
         branch=state.branch,
         head_sha=state.head,
+        base=run.base_branch,
         require_head_match=require_head,
     )
 

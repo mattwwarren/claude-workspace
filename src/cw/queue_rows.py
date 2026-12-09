@@ -15,7 +15,9 @@ non-sentinel revert consults, the proactive finalize-hold policy resolver
 (:func:`resolve_hold_finalize`), and the two Rule 5 blocker-reason literals
 reconcile's gate-task predicates match. Every body was moved verbatim from its
 historical ``cw.dispatch`` home, which still re-exports it; docstrings keep
-their original wording.
+their original wording. The one exception is the token accumulation
+(:func:`_add_usage_tokens` over ``_add_optional``, #4101), which was written
+here so ``cw.reconcile`` can add a prepared usage to a row at module scope.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
         OrchestratorConfig,
         TicketTask,
     )
+    from cw.models.usage import SessionUsage
 
 
 _SPAWN_ERROR_BACKOFF_INITIAL_SECONDS: int = 2
@@ -492,3 +495,25 @@ def resolve_hold_finalize(
                 return lane_cfg.finalize_gate
     default = config.default_finalize_gate
     return default if default != "auto" else None
+
+
+def _add_optional(current: int | None, added: int | None) -> int | None:
+    """Add two optional counts; ``None`` only when both are ``None``.
+
+    Mirrors ``codex_review._shard_run._sum_or_none`` for two operands. Not
+    imported from there: dispatch must not depend on the codex_review package.
+    """
+    if added is None:
+        return current
+    return added if current is None else current + added
+
+
+def _add_usage_tokens(task: TicketTask, usage: SessionUsage | None) -> None:
+    """Add *usage*'s token total to ``task.total_tokens``; a pure in-memory write.
+
+    ``None`` usage and an unavailable record (``total_tokens`` is ``None``)
+    leave the task unchanged. Never touches ``cost_usd`` or ``total_cost_usd``.
+    """
+    if usage is None:
+        return
+    task.total_tokens = _add_optional(task.total_tokens, usage.total_tokens)

@@ -23,6 +23,7 @@ import pytest
 from freezegun import freeze_time
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_impl_stage
 from cw.codex_fix_loop.cycle_restore import REF_ROOT
 from cw.codex_impl import _run as impl_run
@@ -36,7 +37,6 @@ from cw.contract_manifest import RenderError
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.dispatch import apply_staged_decision
 from cw.exceptions import CwError
-from cw.local_runner import UNEXPECTED_ERROR
 from cw.merge_probe import MergeProbe
 from cw.models import (
     ClientConfig,
@@ -1575,6 +1575,7 @@ def test_events_in_order(harness: Callable[..., Harness]) -> None:
             {
                 "session_id": SID,
                 "ticket_id": TICKET,
+                "client": "test",
                 "stage": "s2_impl_started",
                 "prev_stage": "s1_plan_reviewed",
                 "started_at": STARTED_AT,
@@ -1586,6 +1587,7 @@ def test_events_in_order(harness: Callable[..., Harness]) -> None:
             {
                 "session_id": SID,
                 "ticket_id": TICKET,
+                "client": "test",
                 "stage": "s2_impl_complete",
                 "prev_stage": "s2_impl_started",
                 "started_at": STARTED_AT,

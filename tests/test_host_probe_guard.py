@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import errno
 import os
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -31,18 +33,36 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TypedDict
 
+import click
 import psutil
 import pytest
 
+from cw import dispatch_supervisor as sup
+from cw.cli import main as cw_main
+from cw.dispatch_supervisor import (
+    _SIGHUP_DEFAULT_TRAMPOLINE,
+    ServeOptions,
+    build_child_argv,
+    run_supervised_serve,
+)
 from tests._host_probe_guard import (
+    CW_RUNS_UNTIL_STOPPED,
+    CW_STREAMS_WITH,
     GUARDED_TOOLS,
     LaunchRecorder,
     ToolLaunchBlockedError,
     blocked_binary,
+    blocked_cw_command,
+    cw_block_message,
     empty_process_table,
     finish,
     install_binary_launch_guard,
     scoped_process_iter,
+)
+from tests._loop_identity_helpers import (
+    COMMIT_B,
+    patch_checkout_identity,
+    sighup_disposition,
 )
 from tests._tool_fakes import (
     path_with_stub,
@@ -75,7 +95,7 @@ def host_bin() -> Iterator[Path]:
     """A bin dir OUTSIDE the test root holding a stub for every guarded tool."""
     with tempfile.TemporaryDirectory(prefix="cw-host-bin-") as raw:
         bin_dir = Path(raw)
-        for name in (*GUARDED_TOOLS, *_DENY):
+        for name in (*GUARDED_TOOLS, *_DENY, "cw"):
             stub = bin_dir / name
             stub.write_text(_SCRIPT)
             stub.chmod(0o755)
@@ -672,3 +692,309 @@ class TestScopedProcessIter:
 
     def test_an_empty_scope_yields_nothing(self) -> None:
         assert list(scoped_process_iter(set())(["name"])) == []
+
+
+# --- Long-running ``cw`` launches (#3981) --------------------------------------
+
+_SERVE_ARGV = [sys.executable, "-m", "cw", "dev-queue", "serve"]
+_TRAMPOLINE_ARGV = [
+    sys.executable,
+    "-c",
+    _SIGHUP_DEFAULT_TRAMPOLINE,
+    sys.executable,
+    "-m",
+    "cw",
+    "dev-queue",
+    "serve",
+]
+
+
+# The launch form and its arguments, run through ``_call_os`` like the other
+# ``os`` launch tests in this module.
+_OS_SERVE_CALLS: dict[str, tuple[object, ...]] = {
+    "execv": (sys.executable, _SERVE_ARGV),
+    "posix_spawn": (sys.executable, _SERVE_ARGV, {}),
+    "spawnv": (os.P_WAIT, sys.executable, _SERVE_ARGV),
+    "system": (shlex.join(_SERVE_ARGV),),
+}
+
+
+class _ReachedPopenError(Exception):
+    """The raising ``Popen`` stand-in: a launch the guard let through."""
+
+
+def _popen_stand_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make any launch the guard lets through raise, so none can start a process."""
+
+    def _reached(self: object, args: object, *rest: object, **kwargs: object) -> None:
+        raise _ReachedPopenError(repr(args))
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", _reached)
+
+
+class TestBlockedCwCommand:
+    """The pure rule: which ``cw`` argv would never return on its own."""
+
+    @pytest.mark.parametrize(
+        ("args", "command"),
+        [
+            ([sys.executable, "-m", "cw", "dev-queue", "serve"], "dev-queue serve"),
+            ([sys.executable, "-m", "cw", "dev-queue", "run"], "dev-queue run"),
+            (
+                [sys.executable, "-m", "cw.__main__", "dev-queue", "serve"],
+                "dev-queue serve",
+            ),
+            (
+                [sys.executable, "-m", "cw", "-v", "dev-queue", "serve"],
+                "dev-queue serve",
+            ),
+            ([sys.executable, "-m", "cw", "orchestrate", "run"], "orchestrate run"),
+            ([sys.executable, "-m", "cw", "orchestrate", "watch"], "orchestrate watch"),
+            ([sys.executable, "-m", "cw", "board"], "board"),
+            ([sys.executable, "-m", "cw", "pr-channel", "serve"], "pr-channel serve"),
+            ([sys.executable, "-m", "cw", "pr-channel", "proxy"], "pr-channel proxy"),
+            (
+                [sys.executable, "-m", "cw", "queue-channel", "serve"],
+                "queue-channel serve",
+            ),
+            (
+                [sys.executable, "-m", "cw", "queue-channel", "proxy"],
+                "queue-channel proxy",
+            ),
+            (
+                [sys.executable, "-m", "cw", "operator-channel", "proxy"],
+                "operator-channel proxy",
+            ),
+            ([sys.executable, "-m", "cw", "event", "tail", "--follow"], "event tail"),
+            ([sys.executable, "-m", "cw", "event", "tail", "-f"], "event tail"),
+            # Bundled short flags: Click reads each as follow plus a valued option.
+            ([sys.executable, "-m", "cw", "event", "tail", "-fc", "x"], "event tail"),
+            ([sys.executable, "-m", "cw", "event", "tail", "-fn", "5"], "event tail"),
+            (_TRAMPOLINE_ARGV, "dev-queue serve"),
+        ],
+    )
+    def test_long_running_forms_return_the_command(
+        self, args: list[str], command: str, tmp_path: Path
+    ) -> None:
+        assert blocked_cw_command(args, root=tmp_path) == command
+
+    @pytest.mark.parametrize("reset_sighup", [False, True])
+    def test_the_supervisor_child_argv_is_judged(
+        self, reset_sighup: bool, tmp_path: Path
+    ) -> None:
+        options = ServeOptions(
+            max_parallel=2,
+            use_plan=True,
+            parent="parent",
+            quiet=True,
+            auto_ff=True,
+            client="client",
+            max_restarts=-1,
+        )
+        argv = build_child_argv(options, reset_sighup=reset_sighup)
+        assert blocked_cw_command(argv, root=tmp_path) == "dev-queue serve"
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            [sys.executable, "-m", "cw", "dev-queue", "serve", "--help"],
+            "python -m cw dev-queue serve",
+        ],
+    )
+    def test_shell_and_help_forms_are_still_judged(
+        self, args: object, tmp_path: Path
+    ) -> None:
+        via_shell = isinstance(args, str)
+        assert blocked_cw_command(args, root=tmp_path, via_shell=via_shell) == (
+            "dev-queue serve"
+        )
+
+    def test_entry_point_outside_the_root_is_judged_by_its_argv(
+        self, tmp_path: Path
+    ) -> None:
+        assert blocked_cw_command(["cw", "dev-queue", "serve"], root=tmp_path) == (
+            "dev-queue serve"
+        )
+
+    def test_bytes_and_pathlike_argv_are_judged(self, tmp_path: Path) -> None:
+        argv_bytes = [os.fsencode(part) for part in _SERVE_ARGV]
+        argv_paths = [Path(part) for part in _SERVE_ARGV]
+        assert blocked_cw_command(argv_bytes, root=tmp_path) == "dev-queue serve"
+        assert blocked_cw_command(argv_paths, root=tmp_path) == "dev-queue serve"
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            [sys.executable, "-m", "cw", "--version"],
+            [sys.executable, "-m", "cw", "dev-queue", "run", "--once"],
+            [sys.executable, "-m", "cw", "orchestrate", "run", "--once"],
+            [sys.executable, "-m", "cw", "board", "--once"],
+            [sys.executable, "-m", "cw", "codex", "run"],
+            [sys.executable, "-m", "cw", "outbox", "drain"],
+            [sys.executable, "-m", "cw", "review", "check-approval"],
+            [sys.executable, "-m", "cw", "dev-queue", "adopted-prs"],
+            [sys.executable, "-m", "cw", "event", "tail"],
+            [sys.executable, "-m", "cw", "event", "tail", "-cfoo"],
+            [sys.executable, "-c", "import cw; cw dev-queue serve"],
+            ["tool", "commit", "-m", "cw"],
+            [sys.executable, "-m", "cw"],
+            [sys.executable, "-m", "cwx", "dev-queue", "serve"],
+        ],
+    )
+    def test_finite_and_unrelated_forms_pass_through(
+        self, args: list[str], tmp_path: Path
+    ) -> None:
+        assert blocked_cw_command(args, root=tmp_path) is None
+
+    def test_unterminated_shell_string_passes_through(self, tmp_path: Path) -> None:
+        assert (
+            blocked_cw_command("python -m cw 'dev-queue", root=tmp_path, via_shell=True)
+            is None
+        )
+
+    def test_a_cw_stub_inside_the_root_passes_through(self, tmp_path: Path) -> None:
+        stub = write_bin_stub(tmp_path, "cw", _SCRIPT) / "cw"
+        assert (
+            blocked_cw_command([str(stub), "dev-queue", "serve"], root=tmp_path) is None
+        )
+
+    def test_block_message_names_the_command(self) -> None:
+        message = cw_block_message("dev-queue serve")
+        assert "'cw dev-queue serve'" in message
+        assert "_spawn_child" in message
+
+    def test_command_tables_name_real_commands(self) -> None:
+        ctx = click.Context(cw_main)
+        for key, flags in (*CW_RUNS_UNTIL_STOPPED.items(), *CW_STREAMS_WITH.items()):
+            node: click.Command | None = cw_main
+            for word in key:
+                assert isinstance(node, click.Group), key
+                node = node.get_command(ctx, word)
+            assert node is not None, key
+            options = {opt for param in node.params for opt in param.opts}
+            assert flags <= options, key
+
+
+class TestLongRunningCwLaunchGuard:
+    """The installed rule: every launch form of a long-running ``cw``, refused."""
+
+    @pytest.mark.tool_launch_expected("cw")
+    def test_run_and_popen_of_the_serve_argv_are_refused(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        recorder: LaunchRecorder,
+    ) -> None:
+        _popen_stand_in(monkeypatch)
+        install_binary_launch_guard(
+            monkeypatch, GUARDED_TOOLS, _NO_FORCED, root=tmp_path, recorder=recorder
+        )
+
+        for argv in (_SERVE_ARGV, _TRAMPOLINE_ARGV):
+            with pytest.raises(ToolLaunchBlockedError) as excinfo:
+                subprocess.run(argv, check=False, capture_output=True)
+            assert excinfo.value.errno == errno.ENOENT
+            assert excinfo.value.filename == "cw"
+            assert "'cw dev-queue serve'" in str(excinfo.value)
+            with pytest.raises(ToolLaunchBlockedError):
+                subprocess.Popen(argv)
+
+        assert [v.name for v in recorder.violations()] == ["cw"] * 4
+
+    @pytest.mark.tool_launch_expected("cw")
+    @pytest.mark.parametrize("name", sorted(_OS_SERVE_CALLS))
+    def test_os_launch_of_the_serve_argv_is_refused_before_launching(
+        self,
+        name: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        recorder: LaunchRecorder,
+    ) -> None:
+        reached = TestOsLaunchForms._stand_in(monkeypatch, name)
+        install_binary_launch_guard(
+            monkeypatch, GUARDED_TOOLS, _NO_FORCED, root=tmp_path, recorder=recorder
+        )
+
+        with pytest.raises(ToolLaunchBlockedError):
+            _call_os(name, *_OS_SERVE_CALLS[name])
+
+        assert reached == []
+        assert [v.name for v in recorder.violations()] == ["cw"]
+
+    @pytest.mark.tool_launch_expected("cw")
+    def test_cw_entry_point_outside_the_root_is_refused(
+        self,
+        tmp_path: Path,
+        host_bin: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        recorder: LaunchRecorder,
+    ) -> None:
+        _popen_stand_in(monkeypatch)
+        prepend_to_path(monkeypatch, host_bin)
+        install_binary_launch_guard(
+            monkeypatch, GUARDED_TOOLS, _NO_FORCED, root=tmp_path, recorder=recorder
+        )
+
+        with pytest.raises(ToolLaunchBlockedError):
+            subprocess.run(["cw", "dev-queue", "serve"], check=False)
+
+        assert [v.name for v in recorder.violations()] == ["cw"]
+
+    def test_cw_stub_inside_the_root_runs(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        recorder: LaunchRecorder,
+    ) -> None:
+        _popen_stand_in(monkeypatch)
+        prepend_to_path(monkeypatch, write_bin_stub(tmp_path, "cw", _SCRIPT))
+        install_binary_launch_guard(
+            monkeypatch, GUARDED_TOOLS, _NO_FORCED, root=tmp_path, recorder=recorder
+        )
+
+        with pytest.raises(_ReachedPopenError):
+            subprocess.run(["cw", "dev-queue", "serve"], check=False)
+
+        assert recorder.violations() == []
+
+    def test_finish_fails_unmarked_and_passes_when_marked(
+        self, recorder: LaunchRecorder
+    ) -> None:
+        recorder.record_tool("cw", "launch of long-running 'cw dev-queue serve'")
+
+        with pytest.raises(AssertionError):
+            finish(recorder, _node())
+        finish(recorder, _node(pytest.mark.tool_launch_expected("cw")))
+
+    @pytest.mark.platform_sensitive
+    @pytest.mark.tool_launch_expected("cw")
+    def test_supervisor_serve_with_the_real_builder_is_refused(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        recorder: LaunchRecorder,
+    ) -> None:
+        """The #3981 incident shape: the real builder's argv must never start a child.
+
+        If the guard failed open, the stand-in would raise instead, so nothing
+        launches either way.
+        """
+        _popen_stand_in(monkeypatch)
+        install_binary_launch_guard(
+            monkeypatch, GUARDED_TOOLS, _NO_FORCED, root=tmp_path, recorder=recorder
+        )
+        monkeypatch.setattr(sup, "probe_install", lambda _timeout: (True, ""))
+        patch_checkout_identity(monkeypatch, commit=COMMIT_B)
+
+        with sighup_disposition(signal.SIG_DFL), pytest.raises(ToolLaunchBlockedError):
+            run_supervised_serve(
+                max_parallel=None,
+                use_plan=False,
+                parent=None,
+                quiet=True,
+                auto_ff=True,
+                client=None,
+                max_restarts=-1,
+            )
+
+        assert [v.name for v in recorder.violations()] == ["cw"]

@@ -79,29 +79,6 @@ _FIND_BY_NAME_OR_ID_ALLOWLIST: dict[tuple[str, str], _Classification] = {
         "user-name-reachable:handle_errors",
         ((_SESSIONS_CLI, "peek"),),
     ),
-    # `cw start --parent <TEXT>`.
-    ("cw/session.py", "start_session"): (
-        "user-name-reachable:handle_errors",
-        ((_SESSIONS_CLI, "start"),),
-    ),
-    # `cw bg [SESSION_NAME]` and `cw done [SESSION_NAME]`.
-    ("cw/session.py", "_resolve_session"): (
-        "user-name-reachable:handle_errors",
-        ((_SESSIONS_CLI, "bg"), (_SESSIONS_CLI, "done")),
-    ),
-    # `cw resume <SESSION_NAME>`, plus its two closures capturing the same name.
-    ("cw/session.py", "resume_session"): (
-        "user-name-reachable:handle_errors",
-        ((_SESSIONS_CLI, "resume"),),
-    ),
-    ("cw/session.py", "resume_session.<locals>._update_live"): (
-        "user-name-reachable:handle_errors",
-        ((_SESSIONS_CLI, "resume"),),
-    ),
-    ("cw/session.py", "resume_session.<locals>._update_dead"): (
-        "user-name-reachable:handle_errors",
-        ((_SESSIONS_CLI, "resume"),),
-    ),
     # `cw orchestrate workers <ORCHESTRATOR_ID>` (the worker_id lookup in the
     # same function iterates orch.worker_session_ids, id-only).
     ("cw/orchestrate.py", "orchestrator_workers"): (
@@ -137,8 +114,6 @@ _FIND_BY_NAME_OR_ID_ALLOWLIST: dict[tuple[str, str], _Classification] = {
     # --- id-only (14) ---
     # prior_session_id is read back from cw-context.json, which cw writes.
     ("cw/spawn.py", "_write_hook_context"): ("id-only", ()),
-    # parent_session.id, already resolved by start_session's own lookup.
-    ("cw/session.py", "start_session.<locals>._append"): ("id-only", ()),
     # task.session_id values cleared by cancel_ticket.
     ("cw/cli/dev_queue/crud.py", "dev_queue_cancel"): ("id-only", ()),
     # #2321: the liveness probe looks up the row's own bound session id.
@@ -161,6 +136,8 @@ _FIND_BY_NAME_OR_ID_ALLOWLIST: dict[tuple[str, str], _Classification] = {
         "id-only",
         (),
     ),
+    # task.fix_dispatch_session_id, read-only, for `show`'s fix_agent (#3963).
+    ("cw/ticket_view.py", "_fix_agent_view"): ("id-only", ()),
     # task.session_id.
     ("cw/reconcile/gate_recipes.py", "_detect_auto_approve_review"): ("id-only", ()),
     ("cw/reconcile/gate_recipes.py", "_detect_auto_adopt_plan"): ("id-only", ()),

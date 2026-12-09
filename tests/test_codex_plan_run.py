@@ -18,6 +18,7 @@ import pytest
 from freezegun import freeze_time
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_plan_stage
 from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH
 from cw.codex_plan._revise import REVISION_HEADER
@@ -31,7 +32,6 @@ from cw.dev_queue.lifecycle import _plan_body_signoff_ok
 from cw.events import read_events
 from cw.exceptions import CwError
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.local_runner import UNEXPECTED_ERROR
 from cw.models import (
     ClientConfig,
     OrchestratorEventType,
@@ -294,6 +294,7 @@ def test_small_complete_records_the_stage_events(
             {
                 "session_id": SID,
                 "ticket_id": TICKET,
+                "client": "test",
                 "stage": "s1_plan_generated",
                 "prev_stage": "s0_intake",
                 "started_at": STARTED_AT,
@@ -305,6 +306,7 @@ def test_small_complete_records_the_stage_events(
             {
                 "session_id": SID,
                 "ticket_id": TICKET,
+                "client": "test",
                 "stage": "s1_plan_reviewed",
                 "prev_stage": "s1_plan_generated",
                 "started_at": STARTED_AT,

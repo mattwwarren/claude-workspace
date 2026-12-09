@@ -22,6 +22,7 @@ from cw.auto_dev_result.schema._vocab import (
     EMPTY_DIFF_STATUS,
     PLAN_SCOPE_DRIFT_BLOCKER_REASON,
 )
+from cw.branch_git_facts import git_facts
 from cw.codex_fix_loop.commit import _git_commit
 from cw.codex_fix_loop.gate_autofix import HookRewritePolicy
 from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates, run_cycle_gates
@@ -35,7 +36,6 @@ from cw.codex_review import (
     CODEX_FIX_SCOPE_DRIFT,
     CODEX_FIX_SCOPE_VIOLATION,
 )
-from cw.local_runner import git_facts
 from cw.models import TicketTask
 from cw.models.review_feedback import ReviewFeedback
 from cw.stage_verification import impl_gates as _gates_module

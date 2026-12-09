@@ -5,7 +5,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-import socket
 import urllib.parse
 from pathlib import Path
 from typing import Any, cast
@@ -543,37 +542,41 @@ class TestFailClosedWiring:
 # ---------------------------------------------------------------------------
 
 
+class TestPrChannelInstructions:
+    """PR instructions list every PR event type and say it is live only (#3977)."""
+
+    def test_instructions_list_every_pr_event_type_and_live_only(self) -> None:
+        from cw.cw_pr_events_channel import _CONFIG
+        from cw.models.pr_channel_event import PREventType
+
+        text = _CONFIG.instructions
+        for event_type in PREventType:
+            assert event_type.value in text
+        assert "Live only: events from a gap may not have been sent." in text
+        assert "again after upstream_reconnected" in text
+        assert "check received_at in the event body" in text
+        assert "replay" not in text
+
+
 class TestRunProxyEnvVars:
     def _invoke_proxy_capture_url(
         self,
         monkeypatch: pytest.MonkeyPatch,
         client_id: str | None = None,
     ) -> str:
-        """Invoke run_proxy, capturing the SSE URL via sse_client patch."""
-        import contextlib
-        from contextlib import asynccontextmanager
+        """Invoke run_proxy, capturing the SSE URL it dials.
 
-        import mcp.client.sse as _sse_mod
-
+        The repo slug is stubbed so a client id resolves and the proxy connects
+        instead of failing closed (block_all never dials).
+        """
+        import cw.cw_pr_events_channel as pr_channel
         from cw.cw_pr_events_channel import run_proxy
+        from tests._shared.channel_proxy import capture_sse_url
 
-        captured: list[str] = []
-
-        class _StopEarly(Exception):  # noqa: N818
-            pass
-
-        @asynccontextmanager
-        async def _fake_sse_client(url: str, **_kw: Any) -> Any:
-            captured.append(url)
-            raise _StopEarly
-            yield
-
-        monkeypatch.setattr(_sse_mod, "sse_client", _fake_sse_client)
-
-        with contextlib.suppress(_StopEarly, RuntimeError):
-            run_proxy(client_id=client_id)
-
-        return captured[0] if captured else ""
+        monkeypatch.setattr(
+            pr_channel, "_resolve_repo_slug", lambda _git_dir: "acme/widgets"
+        )
+        return capture_sse_url(monkeypatch, lambda: run_proxy(client_id=client_id))
 
     def test_default_base_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("CW_PR_EVENTS_BASE_URL", raising=False)
@@ -591,33 +594,30 @@ class TestRunProxyEnvVars:
         assert parsed.netloc == "example.com:9999"
         assert parsed.path == "/sse/"
 
-    def test_custom_client_id_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv("CW_PR_EVENTS_BASE_URL", raising=False)
-        monkeypatch.setenv("CW_PR_EVENTS_CLIENT_ID", "my-custom-id")
-        url = self._invoke_proxy_capture_url(monkeypatch)
-        parsed = urllib.parse.urlparse(url)
-        params = urllib.parse.parse_qs(parsed.query)
-        assert params.get("client_id") == ["my-custom-id"]
-
-    def test_client_id_param_overrides_env(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("arg_client_id", "env_client_id"),
+        [
+            pytest.param("explicit-id", "env-id", id="argument-beats-env"),
+            pytest.param(None, "my-custom-id", id="env-var"),
+            pytest.param("acme", None, id="argument"),
+            pytest.param(None, None, id="nothing"),
+        ],
+    )
+    def test_sse_url_is_base_plus_path_whatever_the_client_id(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        arg_client_id: str | None,
+        env_client_id: str | None,
     ) -> None:
+        """No client id or hostname reaches the SSE URL, so no query (#3972)."""
         monkeypatch.delenv("CW_PR_EVENTS_BASE_URL", raising=False)
-        monkeypatch.setenv("CW_PR_EVENTS_CLIENT_ID", "env-id")
-        url = self._invoke_proxy_capture_url(monkeypatch, client_id="explicit-id")
-        parsed = urllib.parse.urlparse(url)
-        params = urllib.parse.parse_qs(parsed.query)
-        assert params.get("client_id") == ["explicit-id"]
-
-    def test_default_client_id_is_hostname(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("CW_PR_EVENTS_BASE_URL", raising=False)
-        monkeypatch.delenv("CW_PR_EVENTS_CLIENT_ID", raising=False)
-        url = self._invoke_proxy_capture_url(monkeypatch)
-        parsed = urllib.parse.urlparse(url)
-        params = urllib.parse.parse_qs(parsed.query)
-        assert params.get("client_id") == [socket.gethostname()]
+        if env_client_id is None:
+            monkeypatch.delenv("CW_PR_EVENTS_CLIENT_ID", raising=False)
+        else:
+            monkeypatch.setenv("CW_PR_EVENTS_CLIENT_ID", env_client_id)
+        url = self._invoke_proxy_capture_url(monkeypatch, client_id=arg_client_id)
+        assert url == _DEFAULT_BASE_URL + "/sse/"
+        assert urllib.parse.urlparse(url).query == ""
 
     def test_sse_url_uses_trailing_slash(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """SSE URL must use /sse/ to connect directly, not /sse which redirects."""

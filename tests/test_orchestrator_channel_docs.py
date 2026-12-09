@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests._shared.workflow_text import _norm
+from tests._shared.workflow_text import _norm, yaml_fence_containing
 
 ROOT = Path(__file__).parent.parent
 SKILLS = ROOT / ".claude" / "skills"
@@ -78,3 +78,24 @@ def test_orchestrate_sprint_phase4_mentions_detach_and_attach() -> None:
     phase4 = _between(content, "### Phase 4", "### Phase 5")
     assert "--detach" in phase4
     assert "claude attach" in phase4
+
+
+def test_operator_channel_doc_default_block_matches_code_default() -> None:
+    """The doc's ``operator_channel_forward`` yaml block is the code default (#3976)."""
+    from cw.models import OperatorChannelForward
+
+    parsed = yaml_fence_containing(_read(OPERATOR_DOC), "operator_channel_forward")
+    documented = parsed["operator_channel_forward"]
+    default = OperatorChannelForward()
+    assert set(documented["event_types"]) == {t.value for t in default.event_types}
+    assert set(documented["task_transition_statuses"]) == {
+        s.value for s in default.task_transition_statuses
+    }
+    assert documented["liveness_min_bucket"] == default.liveness_min_bucket.value
+
+
+def test_operator_channel_doc_names_stuck_push_and_next_command() -> None:
+    doc = _norm(_read(OPERATOR_DOC))
+    assert "task.pending_stuck" in doc
+    assert "next_command" in doc
+    assert "Parity with `cw orchestrate watch`" in doc

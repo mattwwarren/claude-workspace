@@ -14,7 +14,6 @@ from cw.models import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
     DEV_QUEUE_SCHEMA_VERSION,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
     DevQueueStore,
     TicketTask,
@@ -244,7 +243,7 @@ class TestConstants:
         self, backends: frozenset[str]
     ) -> None:
         assert backends == {CLAUDE_NATIVE_BACKEND, CODEX_BACKEND}
-        assert not backends & {LOCAL_BACKEND, OPENCODE_BACKEND}
+        assert OPENCODE_BACKEND not in backends
 
 
 class TestBlockerDigest:

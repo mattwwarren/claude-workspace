@@ -70,11 +70,11 @@ from cw.stage_verification.finalize_result import (
 )
 from cw.stage_verification.impl_feedback import fetch_default_branch
 from cw.stage_verification.impl_type_gate import gate_worktree
-from cw.stage_verification.posted_text import redact_and_cap
+from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
 
 if TYPE_CHECKING:
     from cw.auto_dev_result import ScopeTier
-    from cw.local_runner import GitFacts
+    from cw.branch_git_facts import GitFacts
     from cw.models import TicketTask
 
 OVERRIDE_SCRIPT_NAME: Final = "check_must_fix_override.py"
@@ -96,7 +96,6 @@ CW_CLI_TIMEOUT: Final = 300
 _SCRIPT_TIMEOUT: Final = 120
 _EXIT_BLOCKED: Final = 1
 _EXIT_MISSING: Final = frozenset({127, 2})
-_TAIL: Final = 500
 #: Most tracked paths the red-gate rewrite note names; the rest are counted.
 REWRITE_NOTE_MAX_PATHS: Final = 5
 _DIFF_TIMEOUT: Final = 30
@@ -148,10 +147,6 @@ _REWRITE_NOTE: Final = (
     "requeue REVIEW with `cw dev-queue requeue {ticket} -c {client} --stage "
     "review` (clean mode needs a re-review of the new tip)."
 )
-
-
-def _tail(text: str) -> str:
-    return redact_and_cap(text.strip()[-_TAIL:])
 
 
 def run_cw_cli(
@@ -208,7 +203,7 @@ def check_branch(worktree: Path, expected: str) -> FinalizeBlock | None:
         current = git_output(["branch", "--show-current"], cwd=worktree).strip()
     except (subprocess.CalledProcessError, OSError) as exc:
         current = ""
-        why = f" (git failed: {_tail(str(exc))})"
+        why = f" (git failed: {redacted_tail(str(exc))})"
     else:
         why = ""
     if current == expected:
@@ -281,7 +276,7 @@ def run_must_fix_override(worktree: Path, head: str) -> OverrideOutcome:
         return OverrideOutcome(
             block=FinalizeBlock(
                 OPERATOR_UNAVAILABLE,
-                f"{OVERRIDE_SCRIPT_NAME} did not finish: {_tail(str(exc))}",
+                f"{OVERRIDE_SCRIPT_NAME} did not finish: {redacted_tail(str(exc))}",
                 retry_eligible=True,
             )
         )
@@ -300,7 +295,7 @@ def _override_outcome(done: subprocess.CompletedProcess[str]) -> OverrideOutcome
         return OverrideOutcome(
             block=FinalizeBlock(
                 CODEX_MUST_FIX_FINDINGS,
-                f"{_tail(output)}\n\nThe operator either fixes the findings or "
+                f"{redacted_tail(output)}\n\nThe operator either fixes the findings or "
                 "runs `cw dev-queue approve <ticket> --override-must-fix --reason "
                 '"..."` and then `cw dev-queue requeue <ticket> --stage finalize`.',
                 blocker_stage=STAGE4_MUST_FIX_OVERRIDE,
@@ -310,7 +305,7 @@ def _override_outcome(done: subprocess.CompletedProcess[str]) -> OverrideOutcome
         block=FinalizeBlock(
             AGENT_BLOCK,
             f"{OVERRIDE_SCRIPT_NAME} exited {done.returncode} (a guard/tooling "
-            f"failure, not a MUST_FIX disposition): {_tail(output)}",
+            f"failure, not a MUST_FIX disposition): {redacted_tail(output)}",
         )
     )
 

@@ -71,6 +71,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, NamedTuple
 
+from cw.blocked_result import resolve_tier
 from cw.codex_fix_loop.commit import _run_fix_and_commit
 from cw.codex_fix_loop.constraints import (
     constraint_rules,
@@ -118,7 +119,6 @@ from cw.codex_review import (
 from cw.codex_review._const import FIX_CYCLE_FLOOR_SECONDS
 from cw.codex_review_signals import constraints_source
 from cw.codex_runner import relabeled
-from cw.local_runner import resolve_tier
 from cw.models.enums import (
     DEFAULT_FIX_SANDBOX_MODE,
     DEFAULT_REVIEWER_SANDBOX_MODE,
@@ -618,8 +618,7 @@ def run_review_with_fix_loop(
     ``gate_tokens`` (#3056) is the run-level friction list the post-fix quality
     gates append to (``codex_fix_gates_none_detected``); the caller merges it
     into the final result. ``None`` keeps it private to each cycle.
-    ``engine`` (#3216) makes cycle 0 and every re-review a full-diff repo
-    review engine pass.
+    ``engine`` (#3216) runs the repo review engine on cycle 0 and on re-review.
     """
     deadline = (
         None
