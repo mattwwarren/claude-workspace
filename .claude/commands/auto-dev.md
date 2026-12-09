@@ -400,7 +400,8 @@ Bash call. Both are covered by rule 3 below.
    slot gave way (a holder too old, or a fault in the slot's own files, named by
    `reason=`): the command still ran and its own exit code is read as usual; add
    `gate_slot_bypassed: <name>` the same way. Exit 75 without the busy line is
-   the command's own failure.
+   the command's own failure. `gate-run` and `gate_slot.py` report a command's
+   own exit 75 as 1.
 
 `auto-dev-review.md`'s Step 3a dispatch-shape section carries a sibling
 instance of rule 3's principle for reviewer dispatch: a teammate/agent-team

@@ -41,14 +41,13 @@ may only debounce or delay signals and re-checks") as scoped to the thing the
 first sentence governs. That is an interpretation, recorded here because the ADR
 carries no clarification for this case.
 
-Busy classification. A `CW_GATE_SLOT_BUSY` line is written only on the busy path,
-which never starts the command, so this script's own output cannot carry one
-from a run. The exit status decides: a caller classifies a call as busy only on
-exit 75 together with the marker. A command that prints the marker and exits 0
-is therefore a pass, and only a command that both exits 75 and prints the exact
-marker can be mistaken for busy. That residual is the repo's own test command,
-already trusted to pass the gate, and the mistake re-issues the call; it cannot
-run the command twice in one call.
+Busy classification. Exit 75 is reserved for the slot. A caller classifies a call
+as busy only on exit 75 together with the `CW_GATE_SLOT_BUSY` marker, and only the
+busy path, which never starts the command, returns 75. A command's own exit 75 is
+reported as 1, with one plain stderr line saying so, on every path that runs the
+command (direct, bypassed and slotted). A command that prints the marker therefore
+cannot be mistaken for busy, whatever it exits with. Every other status passes
+through unchanged.
 
 Stdlib only, no `cw` import, Python 3.9 floor: it runs under a client host's
 bare `python3`. The one sibling import is `gate_key`, for launcher liveness.
@@ -397,14 +396,21 @@ def _report_bypass(gate: str, slot: _Slot) -> None:
 def _spawn(command: str, pass_fds: Sequence[int]) -> int:
     """Run `bash -c command` once with inherited streams; the exit status.
 
-    A signal death maps to 128+N. An OSError from launching propagates: the
-    slot's fault handling never covers the command.
+    A signal death maps to 128+N. The command's own EXIT_BUSY is reported as 1:
+    that status is the slot's. An OSError from launching propagates: the slot's
+    fault handling never covers the command.
     """
     result = subprocess.run(
         ["bash", "-c", command], pass_fds=tuple(pass_fds), check=False
     )
     if result.returncode < 0:
         return _SIGNAL_EXIT_BASE - result.returncode
+    if result.returncode == EXIT_BUSY:
+        _say(
+            f"gate_slot: the command exited {EXIT_BUSY}, which is reserved for a "
+            "busy slot; reporting 1"
+        )
+        return 1
     return result.returncode
 
 

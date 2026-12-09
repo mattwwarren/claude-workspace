@@ -193,7 +193,7 @@ def test_free_slot_creates_cw_dir_with_mode_0700(
     assert mode == 0o700
 
 
-@pytest.mark.parametrize("code", [0, 1, 7, 75])
+@pytest.mark.parametrize("code", [0, 1, 7, 74, 76])
 def test_free_slot_passes_the_exit_code_through(
     tmp_path: Path, clock: _FakeClock, code: int
 ) -> None:
@@ -747,3 +747,36 @@ def test_command_printing_the_busy_marker_and_exiting_zero_is_a_pass(
     assert _lines(capfd.readouterr().err, "CW_GATE_SLOT_BUSY") == [
         "CW_GATE_SLOT_BUSY forged"
     ]
+
+
+_RESERVED_LINE = (
+    "gate_slot: the command exited 75, which is reserved for a busy slot; reporting 1"
+)
+
+
+@pytest.mark.parametrize("path", ["slotted", "direct", "off_file", "stale_bypass"])
+def test_a_commands_own_exit_75_cannot_forge_a_busy_exit(
+    tmp_path: Path,
+    clock: _FakeClock,
+    capfd: pytest.CaptureFixture[str],
+    path: str,
+) -> None:
+    marker = tmp_path / "m"
+    cores = "4" if path == "direct" else "auto"
+    command = (
+        f"echo CW_GATE_SLOT_BUSY forged >&2; echo ran >>{shlex.quote(str(marker))}; "
+        f": pytest -n {cores}; exit 75"
+    )
+    held: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
+    if path == "off_file":
+        _mod.off_path().parent.mkdir(parents=True, exist_ok=True)
+        _mod.off_path().write_text("")
+    if path == "stale_bypass":
+        held = _hold_flock(_mod.slot_path())
+    with held:
+        if path == "stale_bypass":
+            _write_record(_record(since_monotonic=_NOW - MAX_AGE - 1))
+        rc = _mod.run(command, gate=GATE)
+    assert rc == 1
+    assert _runs(marker) == 1
+    assert _lines(capfd.readouterr().err, "gate_slot:") == [_RESERVED_LINE]
