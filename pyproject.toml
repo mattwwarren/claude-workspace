@@ -1,6 +1,6 @@
 [project]
 name = "claude-workspace"
-version = "1.118.0"
+version = "1.119.0"
 description = "Multi-session workspace orchestrator for Claude Code"
 readme = "README.md"
 authors = [
@@ -272,9 +272,6 @@ ignore = [
     # with no RUNTIME use of any of them.
     "TC001",
 ]
-"src/cw/tui.py" = [
-    "TCH003",  # WatchRow Pydantic model needs runtime access to Path
-]
 "src/cw/pr_events_auth.py" = [
     # CW_PR_EVENTS_HMAC_SECRET_ENV holds an ENV VAR NAME string, not a secret
     # value -- bandit's heuristic flags any "*_ENV"/"*SECRET*" name assigned a
@@ -480,6 +477,8 @@ ignore = [
 # startup cost (reason 3 above) and so tests can monkeypatch the names at their
 # source (reason 2 above).
 "src/cw/cli/review/confirm.py" = ["PLC0415"]
+# converge_roster defers cw.codex_review (#4113) for startup cost (reason 3 above).
+"src/cw/cli/review/converge_roster.py" = ["PLC0415"]
 "src/cw/cli/review/commands.py" = [
     "PLC0415",
     # `_AdjudicateInput.verdict`, `_VerifyFixesInput.verdict`,

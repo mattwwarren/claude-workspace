@@ -70,7 +70,7 @@ State is stored at `~/.local/share/cw/` (or `$XDG_DATA_HOME/cw/`).
 | `tracker_mcp_gate` | TrackerMcpGateConfig \| null | `null` | **Deprecated (RFC 0019 R1, #3702): use `bindings.tickets`.** Still accepted: on load it is validated as before, migrated into `bindings.tickets` (`plugin_id` to `mcp.claude-native.plugin_id`, `servers.<backend>` to `mcp.<backend>.server`, `enabled`/`settings_path` to `preflight`) with a once-per-client warning, and setting it beside `bindings.tickets` is an error. Per-client opt-in for the #2442 pre-dispatch tracker-MCP gate. `null` (the default) means the gate never runs for this client and never reads any branch's settings file; there is no fleet-wide `orchestrator.yaml` switch. Sub-fields: `enabled: bool = false` (must be `true` for the gate to run), `plugin_id: str \| null = null` (the exact `enabledPlugins` key your tracker's MCP plugin registers under, e.g. `"linear@acme-marketplace"`; matched verbatim, no `@`-suffix stripping, case-sensitive; applies to **claude-native** rows only since #3055), `settings_path: str = ".claude/settings.json"` (repo-relative file read from the ticket branch via `git show`; claude-native rows only), `servers: dict[str, str] \| null = null` (#3055; keys `codex` / `opencode`, value the MCP server name that backend's config declares for the tracker, e.g. `{opencode: linear}`; applies to that backend's rows only: opencode PLAN/IMPL rows and, since #3060, codex PLAN rows are gated; codex REVIEW is doctor-reported only. On a non-GitHub tracker a codex PLAN row with no usable `servers.codex` parks before spawn, and the PLAN run itself blocks `tracker_mcp_unavailable_pre_dispatch` when the gate is unset). At least one of `plugin_id` or a non-empty `servers` is required. For an opencode row on a non-GitHub tracker, dispatch reads the user-layer `~/.config/opencode/opencode.json` in process and parks the row when `mcp.<server>` is absent or `enabled: false`; a GitHub tracker is never read, an unset tracker fails open with one warning, and any project or system config layer, an `OPENCODE_CONFIG*` env var, a JSONC file or an unreadable file fails open (the reading is UNKNOWN). The check is declaration-only: `cw doctor` (`harness-capabilities/<client>/<lane>/<backend>` since RFC 0019 H2b #3744; the retired `tracker-mcp/<client>/<lane>/<backend>` before it) says "declared in <path>; auth, env and headless load unverified". Before a PLAN/IMPL-stage claude-native ticket is claimed, a branch whose settings file parses but whose `enabledPlugins` (an object of `"<plugin>@<marketplace>": bool`, or a list of plugin ids) lacks `plugin_id` or sets it `false` is parked `BLOCKED_ON_USER` (disposition `binding_unreachable` since #3744, `tracker_mcp_gate` before; a codex row with no usable `servers.codex` parks `binding_unbound`) instead of spawned. Fails open — spawn proceeds, reason logged once — when the branch does not exist yet, the file is missing, the JSON is malformed, or `enabledPlugins` is absent or an unrecognized shape. |
 | `mechanical_conflict_repair` | MechanicalConflictRepairConfig \| null | `null` | Per-client opt-in for the #2917 `repair_mechanical_conflict` review recipe: presence of the entry is the opt-in (with `review_recipes_enabled: true`), and a lane or ticket `review_recipes: {repair_mechanical_conflict: false}` vetoes it, while `true` without an entry never fires. When a shipped PR's conflicts all match `paths`, the recipe merges `origin/<default>` into the branch in a scratch tree, runs `repair_command`, checks nothing outside `paths` changed, runs `verify_command`, and force-pushes with a lease. Sub-fields: `paths: list[str]` (required, non-empty; anchored repo-relative globs, `**` crosses directories and `*` does not; no leading `/` or `./`, no trailing `/` (use `dir/**`), no `.`/`..` segment, no backslash), `repair_command: list[str]` and `verify_command: list[str]` (required argv lists, no shell; a relative `argv[0]` containing `/` is read from the currently checked-out working tree of the client's git directory (`repo_path`, or `workspace_path` for a legacy client), never the PR branch and never the default branch: cw fetches but does not update that checkout, so a missing or stale script shows up as `repair_failed` / `check_failed`; use an absolute path or a bare `PATH` name to avoid depending on it), `repair_timeout_seconds: int = 300` and `verify_timeout_seconds: int = 120` (each 1-600; the repair job runs inline in the dispatch tick's reconcile step, so the whole dispatch tick waits on it, and `cw watchdog tick` reports the loop as stalled when the newest `dispatch.tick` is older than `max(4 x tick_interval_seconds, 600 s)`: keep `repair_timeout_seconds + verify_timeout_seconds` plus about one tick interval under 600 s). Unknown sub-keys fail loud. Operator view: [`docs/dispatch-runbook.md`](../docs/dispatch-runbook.md#declared-path-conflict-repair-repair_mechanical_conflict-2917). |
 | `worker_effort` | string \| null | none (medium on claude-opus-5-5 pins) | Effort level for DAEMON-origin worker spawns, forwarded as `--effort <level>` to `claude --bg` from both initial spawn and DAEMON-origin resume (#2350). Closed set: `low`, `medium`, `high`, `xhigh`, `max`, or `inherit` (no flag; the operator's effort applies, also on an Opus 5.5 pin). An explicit level is always forwarded, on any model. Unset forwards `medium` only on a full `claude-opus-5-5*` id; unset on any other model, or with no `worker_model`, emits no flag. USER-origin sessions ignore it. No per-stage override: effort follows the effective model (`stage_config.model or worker_model`). |
-| `review` | ReviewConfig | `convergence: blocking` | Per-client review convergence mode (#2787). Sub-fields: `convergence: blocking \| clean = blocking`, `max_cycles: int = 8` (a clean-mode backstop on fix cycles dispatched in the current epoch, ignored in `blocking` mode, where the cap stays 5), `confirm_backend: codex \| claude \| none` (unset resolves to the family that differs from the loop's: `codex` for the Claude-native loop, `claude` for a codex lane, and `claude` for an opencode lane, whose loop has no confirm family), `default_merge_tolerance: bool = true` (#2815, #2979; clean mode only, inert in `blocking`: finalize's tip check accepts a merge of `origin/<default-branch>` made after the last clean round when git itself would have written it (no conflict resolution, no hand edit), whatever files it touches and on every loop backend; `false` restores the strict rule, where any commit after the last clean round, a merge included, forces another full round; since #2861 the same setting also governs `cw review converge init`, `converge status` and the dispatch REVIEW staleness gate, and `false` makes all three strict too; see `docs/dispatch-runbook.md` "Default-branch merge policy (#2979)"; a merge that carries a conflict resolution or a hand edit is reviewed over the resolution alone by `cw review converge delta-confirm` (#2980), which needs no key of its own and is off whenever this is `false`; the retired `default_merge_delta_confirm` key, #2918, is stripped on load with a one-time warning: delete it from `clients.yaml`), `confirm_reentry: bool = true` (#2807; clean mode only, inert in `blocking`, and only on a codex REVIEW lane whose codex fix loop is enabled: a Claude confirm round that finds MUST_FIX findings re-enters the codex fix loop in the same session with those findings as seeds, and a requeue after such a park seeds the first loop, instead of parking with an unseeded requeue as the only exit. Bounded by `max_cycles` (each dirty confirm is charged one fix cycle) and oscillation, plus the wall-clock budget only when one is passed (`cw codex run --wall-clock-budget-seconds`; dispatched lanes pass none); worst case `effective_max_cycles + 1` codex loop runs (9 at the clean default), each with a full codex review and one Claude confirm; fix cycles dispatched per epoch stay bounded by `max_cycles` (#2816). `false` restores the park on the first Claude MUST_FIX (a requeue that finds the ledger `awaiting_confirm` at HEAD runs only the confirm, so a dirty confirm there parks and the next requeue seeds the loop); not stamped into `.claude/cw-context.json`), `engine: ReviewEngineConfig \| null = null` (#3036; the repo's own review skill as the round engine, requires `convergence: clean`; see [Review Engine](#review-engine)), `attestation: ReviewAttestationConfig \| null = null` (#3040; extra migration-renumber rules for `cw review attestation check`, valid in either mode; `pr_section: bool = false` (#3043) also writes the `## Review sign-off` section into the PR body; see [Review Attestation](#review-attestation)). `debt_autoenqueue: ReviewDebtAutoEnqueueConfig \| null = null` (#3045; presence is the toggle, see [Review Debt Auto-Enqueue](#review-debt-auto-enqueue)). `blocking` is today's behavior, byte for byte. `clean` runs full review rounds until a round returns no new accepted findings, then one independent confirmation round in `confirm_backend`; an unavailable backend blocks the ticket (`confirm_backend_unavailable`, uncharged) rather than skipping the round, and `none` is the explicit opt-out the sentinel records. Clean mode applies to the Claude-native `/auto-dev-review` and `/prep-pr` prose and to the codex REVIEW lane (#2791: the `cw codex run` driver records the codex loop and, when `confirm_backend` is unset, runs an independent `claude -p` confirm) and to the opencode REVIEW lane (#2806: the opencode agent drives the ledger from its prompt with `cw review converge ... --loop-backend opencode` and runs the confirm round through `cw review confirm`); the `local` (aider) REVIEW lane writes no convergence ledger, and `local` declares IMPL only, so a REVIEW-stage spawn on it is blocked before any agent runs (`stage_unsupported`, RFC 0019 H2, #3709; rows parked before H2 carry `clean_review_unsupported_backend`, #2797), and on a `clean` client `cw doctor` reports that lane as `[FAIL] review-convergence/<client>/<lane>`. **Default-on egress on opencode lanes:** an opencode-lane client under `convergence: clean` with `confirm_backend` unset runs its confirm round as `cw review confirm --backend claude`, which sends the diff, plan and ticket context to Claude under the operator's own Claude login, in the same reviewer sandbox as the codex lane (below). On an opencode lane `confirm_backend: codex` is not an opt-out: it is independent of the opencode loop and sends the same context to Codex instead, so `confirm_backend: none` is the only no-egress choice, and it forfeits the independent round (the ledger converges on the opencode agent's own loop round alone). Tickets already parked on `clean_review_unsupported_backend` from an opencode lane begin this egress on their first requeue after the upgrade; set `review.confirm_backend: none` before requeueing to avoid it. `confirm_reentry` is inert on opencode lanes (there is no codex fix loop to re-enter; a dirty confirm sends the agent back to its own loop). **Default-on egress on codex lanes:** a codex-lane client under `convergence: clean` with `confirm_backend` unset sends its diff, plan and ticket context to Claude under the operator's own Claude login, starting with the release that ships #2791; `confirm_backend: none` or `confirm_backend: codex` is the opt-out (both converge on the clean codex round alone, and the sentinel records which). The reviewer runs `claude -p` with `cwd` at the task worktree, the tool set `Read,Grep,Glob` only, `--permission-mode dontAsk`, empty settings sources (no operator or project hooks), no MCP servers and no `--add-dir`. The prompt carries the diff, the approved plan (`.cw/plan.md`), the ticket title and body, the ticket's comments (every comment the pipeline did not post itself, fetched live from the tracker), the finding dispositions an operator already settled, and the repo's review configuration (reviewer agent specs, `.claude/review-extras.md`, the `CLAUDE.md` quality gates and ruff settings). Beyond the prompt, `Read`, `Grep` and `Glob` can pull any file under the task worktree into Claude's context, untracked and gitignored files included (`.env`, `.claude/settings.local.json`, `.cw/` state); Claude Code (not cw) enforces the worktree boundary: a direct read of a path outside the worktree was denied on the `claude` version where the envelope was captured, but symlinks inside the worktree that point outside it were not exercised, so their targets are not verified as unreadable. On a codex lane the only hard boundary is the operator's `review.confirm_backend` opt-out (`codex` or `none`); on an opencode lane only `none` avoids egress. The confirm runs on `client.worker_model` when that is set, and on Claude's own default model otherwise. **Uncapped confirm spend (#2812):** there is no spend ceiling and no setting for one; the bounds are `max_cycles`, the wall-clock budget (only when one is passed) and the loop iteration backstop, and the CLI's self-reported cost is not recorded (INFO log line only). Set `confirm_backend: none` or `convergence: blocking` to bound cost (ADR-0021). A reviewer that changes the worktree's HEAD or `git status` parks the ticket: on a codex lane as `codex_review_worktree_mutated`; on an opencode lane `cw review confirm` exits 4 (cause `worktree_mutated`) and the agent parks `agent_block`. Raising `review.max_cycles` releases a `max_cycles` stop on a same-tip requeue, taking effect when the requeued session spawns. The worker reads it from `.claude/cw-context.json` (schema v15). An interactive `/auto-dev` or `/auto-dev-review` run on a `clean` client refuses and must be dispatched through `cw dev-queue`. `tolerated_worktree_paths: list[str] = []` (#3693; opt-in, exact repo-relative paths only, no globs, at most 16 entries of at most 200 characters; `[]` is the default and changes nothing; read from the live client config, not stamped into `.claude/cw-context.json`; honored by the dirty-start check and the post-review mutation check, which tolerate any `git status` for that exact path with no content check and log one WARNING per evaluation naming the path and the check; it does NOT reach the finalize `DIRTY_TREE` gate or any project-owned script, so the finalize half still needs the restore-then-requeue workaround). Example: `review: {convergence: clean, max_cycles: 8, confirm_backend: codex}`. |
+| `review` | ReviewConfig | `convergence: blocking` | Per-client review convergence mode (#2787). Sub-fields: `convergence: blocking \| clean = blocking`, `max_cycles: int = 8` (a clean-mode backstop on fix cycles dispatched in the current epoch, ignored in `blocking` mode, where the cap stays 5), `confirm_backend: codex \| claude \| none` (unset resolves to the family that differs from the loop's: `codex` for the Claude-native loop, `claude` for a codex lane, and `claude` for an opencode lane, whose loop has no confirm family), `default_merge_tolerance: bool = true` (#2815, #2979; clean mode only, inert in `blocking`: finalize's tip check accepts a merge of `origin/<default-branch>` made after the last clean round when git itself would have written it (no conflict resolution, no hand edit), whatever files it touches and on every loop backend; `false` restores the strict rule, where any commit after the last clean round, a merge included, forces another review round (claude-native: full or delta, as `cw review converge basis` says); since #2861 the same setting also governs `cw review converge init`, `converge status` and the dispatch REVIEW staleness gate, and `false` makes all three strict too; see `docs/dispatch-runbook.md` "Default-branch merge policy (#2979)"; a merge that carries a conflict resolution or a hand edit is reviewed over the resolution alone by `cw review converge delta-confirm` (#2980), which needs no key of its own and is off whenever this is `false`; the retired `default_merge_delta_confirm` key, #2918, is stripped on load with a one-time warning: delete it from `clients.yaml`), `confirm_reentry: bool = true` (#2807; clean mode only, inert in `blocking`, and only on a codex REVIEW lane whose codex fix loop is enabled: a Claude confirm round that finds MUST_FIX findings re-enters the codex fix loop in the same session with those findings as seeds, and a requeue after such a park seeds the first loop, instead of parking with an unseeded requeue as the only exit. Bounded by `max_cycles` (each dirty confirm is charged one fix cycle) and oscillation, plus the wall-clock budget only when one is passed (`cw codex run --wall-clock-budget-seconds`; dispatched lanes pass none); worst case `effective_max_cycles + 1` codex loop runs (9 at the clean default), each with a full codex review and one Claude confirm; fix cycles dispatched per epoch stay bounded by `max_cycles` (#2816). `false` restores the park on the first Claude MUST_FIX (a requeue that finds the ledger `awaiting_confirm` at HEAD runs only the confirm, so a dirty confirm there parks and the next requeue seeds the loop); not stamped into `.claude/cw-context.json`), `engine: ReviewEngineConfig \| null = null` (#3036; the repo's own review skill as the round engine, requires `convergence: clean`; see [Review Engine](#review-engine)), `attestation: ReviewAttestationConfig \| null = null` (#3040; extra migration-renumber rules for `cw review attestation check`, valid in either mode; `pr_section: bool = false` (#3043) also writes the `## Review sign-off` section into the PR body; see [Review Attestation](#review-attestation)). `debt_autoenqueue: ReviewDebtAutoEnqueueConfig \| null = null` (#3045; presence is the toggle, see [Review Debt Auto-Enqueue](#review-debt-auto-enqueue)). `blocking` is today's behavior, byte for byte. `clean` runs review rounds (later loop rounds may be delta) until a round returns no new accepted findings, then one independent confirmation round in `confirm_backend`; an unavailable backend blocks the ticket (`confirm_backend_unavailable`, uncharged) rather than skipping the round, and `none` is the explicit opt-out the sentinel records. Clean mode applies to the Claude-native `/auto-dev-review` and `/prep-pr` prose and to the codex REVIEW lane (#2791: the `cw codex run` driver records the codex loop and, when `confirm_backend` is unset, runs an independent `claude -p` confirm) and to the opencode REVIEW lane (#2806: the opencode agent drives the ledger from its prompt with `cw review converge ... --loop-backend opencode` and runs the confirm round through `cw review confirm`); the `local` (aider) REVIEW lane writes no convergence ledger, and `local` declares IMPL only, so a REVIEW-stage spawn on it is blocked before any agent runs (`stage_unsupported`, RFC 0019 H2, #3709; rows parked before H2 carry `clean_review_unsupported_backend`, #2797), and on a `clean` client `cw doctor` reports that lane as `[FAIL] review-convergence/<client>/<lane>`. **Default-on egress on opencode lanes:** an opencode-lane client under `convergence: clean` with `confirm_backend` unset runs its confirm round as `cw review confirm --backend claude`, which sends the diff, plan and ticket context to Claude under the operator's own Claude login, in the same reviewer sandbox as the codex lane (below). On an opencode lane `confirm_backend: codex` is not an opt-out: it is independent of the opencode loop and sends the same context to Codex instead, so `confirm_backend: none` is the only no-egress choice, and it forfeits the independent round (the ledger converges on the opencode agent's own loop round alone). Tickets already parked on `clean_review_unsupported_backend` from an opencode lane begin this egress on their first requeue after the upgrade; set `review.confirm_backend: none` before requeueing to avoid it. `confirm_reentry` is inert on opencode lanes (there is no codex fix loop to re-enter; a dirty confirm sends the agent back to its own loop). **Default-on egress on codex lanes:** a codex-lane client under `convergence: clean` with `confirm_backend` unset sends its diff, plan and ticket context to Claude under the operator's own Claude login, starting with the release that ships #2791; `confirm_backend: none` or `confirm_backend: codex` is the opt-out (both converge on the clean codex round alone, and the sentinel records which). The reviewer runs `claude -p` with `cwd` at the task worktree, the tool set `Read,Grep,Glob` only, `--permission-mode dontAsk`, empty settings sources (no operator or project hooks), no MCP servers and no `--add-dir`. The prompt carries the diff, the approved plan (`.cw/plan.md`), the ticket title and body, the ticket's comments (every comment the pipeline did not post itself, fetched live from the tracker), the finding dispositions an operator already settled, and the repo's review configuration (reviewer agent specs, `.claude/review-extras.md`, the `CLAUDE.md` quality gates and ruff settings). Beyond the prompt, `Read`, `Grep` and `Glob` can pull any file under the task worktree into Claude's context, untracked and gitignored files included (`.env`, `.claude/settings.local.json`, `.cw/` state); Claude Code (not cw) enforces the worktree boundary: a direct read of a path outside the worktree was denied on the `claude` version where the envelope was captured, but symlinks inside the worktree that point outside it were not exercised, so their targets are not verified as unreadable. On a codex lane the only hard boundary is the operator's `review.confirm_backend` opt-out (`codex` or `none`); on an opencode lane only `none` avoids egress. The confirm runs on `client.worker_model` when that is set, and on Claude's own default model otherwise. **Uncapped confirm spend (#2812):** there is no spend ceiling and no setting for one; the bounds are `max_cycles`, the wall-clock budget (only when one is passed) and the loop iteration backstop, and the CLI's self-reported cost is not recorded (INFO log line only). Set `confirm_backend: none` or `convergence: blocking` to bound cost (ADR-0021). A reviewer that changes the worktree's HEAD or `git status` parks the ticket: on a codex lane as `codex_review_worktree_mutated`; on an opencode lane `cw review confirm` exits 4 (cause `worktree_mutated`) and the agent parks `agent_block`. Raising `review.max_cycles` releases a `max_cycles` stop on a same-tip requeue, taking effect when the requeued session spawns. The worker reads it from `.claude/cw-context.json` (schema v15). An interactive `/auto-dev` or `/auto-dev-review` run on a `clean` client refuses and must be dispatched through `cw dev-queue`. `tolerated_worktree_paths: list[str] = []` (#3693; opt-in, exact repo-relative paths only, no globs, at most 16 entries of at most 200 characters; `[]` is the default and changes nothing; read from the live client config, not stamped into `.claude/cw-context.json`; honored by the dirty-start check and the post-review mutation check, which tolerate any `git status` for that exact path with no content check and log one WARNING per evaluation naming the path and the check; it does NOT reach the finalize `DIRTY_TREE` gate or any project-owned script, so the finalize half still needs the restore-then-requeue workaround). Example: `review: {convergence: clean, max_cycles: 8, confirm_backend: codex}`. |
 | `repo_path` | path | *none** | Shared repo path (worktree mode) |
 | `branch` | string | *none** | Branch name (worktree mode) |
 | `lanes` | list[LaneConfig] | `[]` | Named dispatch lanes (a scheduling boundary for dev-queue tickets; manage with `cw lane add/ls/pause/resume/rm/set` — `cw lane set` (alias `cw config lane set`, #2697) writes only `max_parallel` and `attempt_ceiling`, keeps the file's comments, refuses every other key and refuses inside a dispatch worker — target with `cw dev-queue add --lane` / `cw dev-queue move`). Each lane has `name` (required), `max_parallel: int = 1`, `priority: int = 0`, `paused: bool = false`, `description: str = ""`, `reap_policy: "signal_only" | "auto" | null = null` (null inherits the global `reap_policy` from `orchestrator.yaml`), `pipeline: PipelineConfig | null = null` (per-lane per-stage executor override — see [Pipeline Configuration](#pipeline-configuration--per-stage-model-pinning) below), `worker_profile: WorkerProfile | null = null` (RFC 0022 P1, #4104; replaces the client block wholesale, and opts the lane in even when the client has no block — see [Worker profile](#worker-profile) below), `signoff: "operator" | null = null` (RFC 0007 Phase 3 — see [Operator Signoff Gates](#operator-signoff-gates-rfc-0007-phase-3) below), `gate_recipes: dict[str,bool] | null = null` (RFC 0009 Phase 4 — per-lane gate-recipe enablement; see [Gate Recipe Enablement](#gate-recipe-enablement-rfc-0009-phase-4) below), `review_recipes: dict[str,bool] | null = null` (RFC 0010 Phase 3 — per-lane review-recipe enablement; see [Review Recipe Enablement](#review-recipe-enablement-rfc-0010-phase-3) below), `park_on_abandoned_exit: dict[str,bool] | null = null` (#2135 — per-lane enablement of the Stop-hook abandoned-exit park; see [Abandoned-Exit Park Enablement](#abandoned-exit-park-enablement-github-2135) below), `codex_review_tiers: dict[str,bool] | null = null` (#2210 — per-lane enablement for the codex review ledger's optional matching tiers; the one recognised key is `claim_suppression`; an unrecognised key fails loud at config load; see [Codex Claim-Match Suppression Gate](#codex-claim-match-suppression-gate-2210) below), `codex_fix_loop_enabled: bool | null = null` (#1553, #2541 — lane override for the codex backend's autonomous MUST_FIX fix loop; `true` opts the lane in, `false` opts the lane out of a globally enabled `default_codex_fix_loop_enabled`, `null` defers to the global `default_codex_fix_loop_enabled` in `orchestrator.yaml`; see [Codex Fix-Loop Gate](#codex-fix-loop-gate-1465) below), `codex_fix_loop_growth_guard_enabled: bool | null = null` / `codex_fix_loop_stall_cycles: int | null = null` (#2633 — lane overrides for the fix loop's heuristic growth guards and its divergence stall count; `null` defers to the matching global in `orchestrator.yaml`; see [Codex Fix-Loop Guards](#codex-fix-loop-guards-2633) below), `attempt_ceiling: int | false | null = null` (#1751 — lane override for the global attempt ceiling; `null` defers to `global_attempt_ceiling` in `orchestrator.yaml`, `false` disables the ceiling for this lane; see [Per-Lane Attempt Ceiling](#per-lane-attempt-ceiling-1751) below), `busy_wait_guard_enabled: bool | null = null` / `busy_wait_guard_repeat_threshold: int | null = null` / `busy_wait_guard_window_seconds: int | null = null` (#1946 — lane overrides for the `cw guard-busy-wait` PreToolUse hook; `null` on any of the three defers to the matching global in `orchestrator.yaml`; see [Busy-Wait Guard](#busy-wait-guard-1946) below), `subagent_spawn_guard_enabled: bool | null = null` (#2211 — lane override for the `cw agent-spawn-pre` spawn-shape policy; `null` defers to the global default in `orchestrator.yaml`; see [Subagent Spawn Guard](#subagent-spawn-guard-2211) below), `background_tool_guard_enabled: bool | null = null` (#2303 — lane override for the `cw background-tool-guard-pre` guard; `null` defers to the global default in `orchestrator.yaml`; see [Background Tool Guard](#background-tool-guard-2303) below), `disposition_drift_check_enabled: bool | null = null` (#2232 — lane override for the review ledger's drift check; `null` defers to the global default in `orchestrator.yaml`; setting it `false` also refuses to arm this lane's claim tier; see [Disposition Drift Check Gate](#disposition-drift-check-gate-2232) below). When no lanes are declared, a single implicit `default` lane is synthesized. |
@@ -916,7 +916,10 @@ and `--json` carries the whole record. `TicketTask.total_tokens` sums input plus
 output tokens across the ticket's sessions. A turn that exits 0 but reports no
 usage is not silently zero: the session records state `unavailable`, logs one
 `usage_unavailable:` warning and appends a `usage_unavailable:` token to the
-stage result's `friction_highlights`.
+stage result's `friction_highlights`. Claude-native sessions also show
+`start_context_tokens` and per-model and subagent lines in `cw session show`
+(#4102), and `cw doctor` prints an advisory 7-day median per
+`start-context/<client>/<lane>/<stage>` group.
 
 `model_prices` is an optional, operator-supplied map on a stage config, keyed by
 the exact `model` string, that turns those tokens into a dollar estimate. No
@@ -962,6 +965,9 @@ The prices above are illustrative, not cw's claim about any model's price.
 opencode and local (aider) sessions record the `unavailable` state with reason
 `backend_output_unpinned` (no pinned output shape for the backend; see #3552),
 so a price map has nothing to price there.
+
+`cw usage-report` sums that usage into a per-model and per-stage report; a model
+with no `model_prices` entry shows tokens only (`no price`), never `$0.00`.
 
 ### Codex Sandbox Mode
 
@@ -1302,7 +1308,7 @@ roles on a small-tier pass — Code Quality, SysAdmin, Data Safety, Product
 Manager — and at most 9 on a large-tier pass, adding Architecture, Test,
 Performance, API Contract Validator, and Deployment). With the fix loop
 enabled, a ticket that blocks on cycle 0 runs up to 5 more cycles, each one
-fix invocation plus another full re-review pass, on top of the cycle-0
+fix invocation plus another re-review pass, on top of the cycle-0
 review: `6 × review_pass_size + 5` codex calls in the worst case — **29 calls
 for a small-tier ticket, 59 for a large-tier ticket** — before the loop gives
 up. On a metered GPT plan (e.g. a $20/mo trial), that is the number to check
@@ -1752,12 +1758,56 @@ The matcher is best-effort, not adversarial. It tokenises with `shlex`
 (comment-safe, so a trailing `# note` does not hide the next line) and follows
 `bash -c` and `eval` scripts two levels deep.
 
-- Missed (allowed): a heredoc body with an unbalanced quote (`don't`) anywhere
-  in the command, because tokenising raises and the whole command fails open;
-  a loop inside a quoted command substitution, `out="$(while pgrep a; do ...;
-  done)"`; `while ps ... | grep` loops; a function that wraps `pgrep` and is
-  called from the loop; `for`-bounded polls; script files; scripts nested
-  deeper than two levels.
+- Missed (allowed): a loop inside a quoted command substitution, `out="$(while
+  pgrep a; do ...; done)"`; `while ps ... | grep` loops; a function that wraps
+  `pgrep` and is called from the loop; `for`-bounded polls; script files;
+  scripts nested deeper than two levels. Heredocs have nine known residual
+  gaps. A heredoc opened inside a double-quoted command substitution (`"$(cat
+  <<EOF ... )"`, or the same in backticks) is not recognised, so the `"`
+  characters in its body are read
+  as shell quotes: an odd number of them mispairs the quoting that follows, so
+  the command is either unparseable, or, when a later `"` (for example from a
+  second such block) closes the pair, parses with the commands in between read
+  as quoted text. In both cases a loop after the block can be allowed. A `<<`
+  that is not a heredoc (`$[1<<2 ]`, `${x%<<}`, an array subscript) can be
+  read as one; if a later quote then re-pairs the quoting, the commands in
+  between are not checked. In a heredoc with an unquoted delimiter, two stray
+  quotes in one body can pair around a `$(...)` (`don't $(while pgrep x; do
+  sleep 1; done) can't`); the body then tokenises, so the substitution bash
+  runs is not checked. A heredoc closed by `EOF)` inside an unquoted `$(...)`, or by
+  `` EOF` `` inside backticks, has no terminator the
+  guard sees, so the rest of the command is read as its body: two stray quotes
+  there (one in each of two such blocks) can pair around a loop. A `((` that bash reads as two nested subshells
+  (`((true); cat <<EOF ... )`) is counted as arithmetic, so a heredoc inside
+  it is not recognised and a stray quote in its body can leave a loop after it
+  unchecked. An unbalanced `((` inside a parameter expansion (`${x#((}`) is
+  counted as arithmetic too and never closes, so no later heredoc is
+  recognised and a stray quote in a later body can leave a loop after it
+  unchecked. A `$'...'` delimiter that contains backslash escapes
+  (`$'E\x4fF'`) is not decoded, so its terminator is not seen and the rest of
+  the command is read as the body, with the same effect as `EOF)`. An unquoted
+  delimiter that contains `$(...)` (`<<$(x)`) is cut at the `(`, so its
+  terminator is not seen and the rest of the command is read as the body: two
+  such heredocs with stray quotes can hide a loop between them. Heredocs
+  opened in different shell scopes share one queue: in `cat <<OUT $(cat <<IN`,
+  bash reads the `IN` body first, but the scanner reads the bodies in the order
+  their openers appear, so a stray quote in each can pair around a loop between
+  them. The scanner
+  is not a shell parser, so this list of known gaps is not exhaustive: another
+  form that misleads heredoc detection can leave the commands after it
+  unchecked. A `bash -c` or `eval` script with an unterminated quote is
+  skipped whole, including any line bash would run before the error, and so
+  are any later `bash -c` or `eval` scripts in the same simple command; the
+  commands around it are still checked.
+- Heredoc bodies are read on their own, so a stray quote in one (`don't`) does
+  not hide the commands after it. A body that does not tokenise is read again
+  with its quote and backslash characters blanked and its `#` comments kept as
+  text. Continued lines are joined first, except a line holding any `#`, so a
+  command continued from such a line is read as two. A comment there ends the
+  command before it and its words are still scanned, so a `pgrep` named in a
+  comment inside a loop is refused, as is a loop that follows a `;` inside a
+  comment; a `while` or `until` straight after the `#` opens no loop. A quoted
+  word starting with `#` reads as a comment there too.
 - Refused although harmless: a heredoc body that contains the loop; a heredoc
   body line starting with `while` or `until` (for example embedded Python),
   which opens a loop frame no `done` closes, so a later one-off `pgrep` in the
@@ -1977,6 +2027,55 @@ reading the worker's context file are all allowed. The handler catches only
 internally and direct writes into `.git/hooks` are not caught, and command
 substitution is not reliably caught.
 
+A heredoc body is scanned like a command, each body on its own, so a stray
+quote in one (`don't`) does not hide the commands after it. A body that does
+not tokenise is read with its quotes blanked and its `#` comments kept as text.
+Continued lines are joined first, except a line holding any `#`, so a command
+continued from such a line is read as two.
+A comment there ends the command before it and its words are still scanned, so
+a command named in a comment is refused unless its first word touches the `#`.
+A quoted word starting with `#` reads as a comment there too, so it can cut a
+command short. There is no verdict
+when the command still does not tokenise after being re-read without heredoc
+detection. Nine known heredoc gaps remain. A heredoc opened inside a
+double-quoted command substitution (`"$(cat
+<<EOF ... )"`, or the same in backticks) is not recognised, so the `"`
+characters in its body are read
+as shell quotes: an odd number of them mispairs the quoting that follows, so
+the command is either unparseable, or, when a later `"` closes the pair,
+parses with the commands in between read as quoted text. In both cases a
+refused command after the block can be allowed. A `<<` that is not a heredoc
+(`$[1<<2 ]`, `${x%<<}`, an array subscript) can be read as one; if a later
+quote then re-pairs the quoting, the commands in between are not checked. In a
+heredoc with an unquoted delimiter, two stray quotes in one body can pair
+around a `$(...)` (`don't $(pre-commit install) can't`); the body then
+tokenises, so the substitution bash runs is not checked. A heredoc closed by
+`EOF)` inside an unquoted `$(...)`, or by `` EOF` `` inside backticks, has no
+terminator the guard sees, so the
+rest of the command is read as its body: two stray quotes there (one in each
+of two such blocks) can pair around a refused command. A `((` that bash reads as two nested subshells (`((true);
+cat <<EOF ... )`) is counted as arithmetic, so a heredoc inside it is not
+recognised and a stray quote in its body can leave a refused command after it
+unchecked. An unbalanced `((` inside a parameter expansion (`${x#((}`) is
+counted as arithmetic too and never closes, so no later heredoc is recognised
+and a stray quote in a later body can leave a refused command after it
+unchecked. A `$'...'` delimiter that contains backslash escapes (`$'E\x4fF'`)
+is not decoded, so its terminator is not seen and the rest of the command is
+read as the body, with the same effect as `EOF)`. An unquoted delimiter that
+contains `$(...)` (`<<$(x)`) is cut at the `(`, so its terminator is not seen
+and the rest of the command is read as the body: two such heredocs with stray
+quotes can hide a refused command between them. Heredocs opened in different
+shell scopes share one queue: in `cat <<OUT $(cat <<IN`, bash reads the `IN`
+body first, but the scanner reads the bodies in the order their openers appear,
+so a stray quote in each can pair around a refused command between them. The
+scanner is not a shell
+parser, so this list of known gaps is not exhaustive: another form that
+misleads heredoc detection can leave the commands after it unchecked. A `bash
+-c` or `eval` script with an unterminated quote is skipped whole, including
+any line bash would run before the error, and so are any later `bash -c` or
+`eval` scripts in the same simple command; the commands around it are still
+checked.
+
 **Coverage gap:** the guard lives in the Claude worker's
 `settings.local.json`, which codex and opencode runners do not write, so a
 worker on those backends is not guarded. `cw doctor`'s
@@ -2031,6 +2130,60 @@ reading the worker's context file are all allowed. The handler catches only
 internally. An unquoted `echo git stash pop` is a deliberate false positive; a
 command that only mentions these words should put the text in a file
 (`git commit -F <file>`).
+
+A number before a redirection is judged as it is without the redirection:
+`git stash drop 1 >/dev/null` is allowed like `git stash drop 1`, and
+`git stash 2 >&1` is allowed like `git stash 2`. A number that touches its
+operator (`2>&1`, `1>f`) is the redirection's file descriptor, not an argument.
+
+A heredoc body is scanned like a command, each body on its own, so a stray
+quote in one (`don't`) does not hide the commands after it. A body that does
+not tokenise is read with its quotes blanked and its `#` comments kept as text.
+Continued lines are joined first, except a line holding any `#`, so a command
+continued from such a line is read as two.
+A comment there ends the command before it and its words are still scanned, so
+a command named in a comment is refused unless its first word touches the `#`.
+A quoted word starting with `#` reads as a comment there too, so it can cut a
+command short. There is no verdict
+when the command still does not tokenise after being re-read without heredoc
+detection. Nine known heredoc gaps remain. A heredoc opened inside a
+double-quoted command substitution (`"$(cat
+<<EOF ... )"`, or the same in backticks) is not recognised, so the `"`
+characters in its body are read
+as shell quotes: an odd number of them mispairs the quoting that follows, so
+the command is either unparseable, or, when a later `"` closes the pair,
+parses with the commands in between read as quoted text. In both cases a
+refused command after the block can be allowed. A `<<` that is not a heredoc
+(`$[1<<2 ]`, `${x%<<}`, an array subscript) can be read as one; if a later
+quote then re-pairs the quoting, the commands in between are not checked. In a
+heredoc with an unquoted delimiter, two stray quotes in one body can pair
+around a `$(...)` (`don't $(git stash) can't`); the body then tokenises, so
+the substitution bash runs is not checked. A heredoc closed by `EOF)` inside
+an unquoted `$(...)`, or by `` EOF` `` inside backticks, has no terminator the
+guard sees, so the rest of the
+command is read as its body: two stray quotes there (one in each of two such
+blocks) can pair around a refused command. A `((` that bash reads as two nested subshells (`((true); cat
+<<EOF ... )`) is counted as arithmetic, so a heredoc inside it is not
+recognised and a stray quote in its body can leave a refused command after it
+unchecked. An unbalanced `((` inside a parameter expansion (`${x#((}`) is
+counted as arithmetic too and never closes, so no later heredoc is recognised
+and a stray quote in a later body can leave a refused command after it
+unchecked. A `$'...'` delimiter that contains backslash escapes (`$'E\x4fF'`)
+is not decoded, so its terminator is not seen and the rest of the command is
+read as the body, with the same effect as `EOF)`. An unquoted delimiter that
+contains `$(...)` (`<<$(x)`) is cut at the `(`, so its terminator is not seen
+and the rest of the command is read as the body: two such heredocs with stray
+quotes can hide a refused command between them. Heredocs opened in different
+shell scopes share one queue: in `cat <<OUT $(cat <<IN`, bash reads the `IN`
+body first, but the scanner reads the bodies in the order their openers appear,
+so a stray quote in each can pair around a refused command between them. The
+scanner is not a shell
+parser, so this list of known gaps is not exhaustive: another form that
+misleads heredoc detection can leave the commands after it unchecked. A `bash
+-c` or `eval` script with an unterminated quote is skipped whole, including
+any line bash would run before the error, and so are any later `bash -c` or
+`eval` scripts in the same simple command; the commands around it are still
+checked.
 
 **Coverage gap:** the guard lives in the Claude worker's
 `settings.local.json`, which codex and opencode runners do not write, so a

@@ -768,13 +768,13 @@ def _verdict_round(
     roster: Sequence[str] | None = None,
 ) -> dict[str, object]:
     """A ``record-round`` verdict-form payload (``roster`` defaults to ``ROSTER``)."""
-    return {
-        "kind": kind,
-        "backend": backend,
-        "reviewed_sha": sha,
-        "roster": list(ROSTER if roster is None else roster),
-        "verdict": json.loads(verdict.model_dump_json()),
-    }
+    return round_payload(
+        kind,
+        backend,
+        sha,
+        roster=ROSTER if roster is None else roster,
+        verdict=verdict,
+    )
 
 
 def _fixed_verdict(sha: str, *summaries: str) -> ReviewVerdict:
