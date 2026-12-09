@@ -25,6 +25,7 @@ from cw.native_daemon import (
     wait_for_roster_presence,
 )
 from cw.worktree import resolve_worker_tmpdir
+from tests._git_sandbox import git
 from tests._shared.claude_home_files import write_job_state
 from tests._tool_fakes import (
     GhReply,
@@ -34,7 +35,7 @@ from tests._tool_fakes import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from tests._tool_fakes import RecordingShim
 
@@ -429,6 +430,23 @@ class TestSpawnBgWorkerSettings:
         (argv,) = shim.calls
         assert argv[-2] == "--settings"
         assert _settings_env(argv)["TMPDIR"] == str(worktree.resolve() / ".cw" / "tmp")
+
+    def test_scratch_files_stay_out_of_a_checkout_with_no_cw_ignore_rule(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        make_git_repo: Callable[..., Path],
+    ) -> None:
+        """A clone cw never made a worktree in has no ``.cw/`` exclude entry."""
+        _claude_bg_shim(tmp_path, monkeypatch)
+        repo = make_git_repo("client")
+        client = RealNativeDaemonClient()
+
+        client.spawn_bg(cwd=repo, prompt="go")
+        client.spawn_bg(cwd=repo, prompt="again")
+        (resolve_worker_tmpdir(repo) / "dump.log").write_text("x", encoding="utf-8")
+
+        assert git(repo, "status", "--porcelain") == ""
 
 
 @pytest.fixture

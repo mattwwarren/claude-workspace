@@ -299,11 +299,16 @@ def daemon_worker_tmpdir_env(worktree: Path) -> dict[str, str]:
     creates and sets the dir through :func:`cw.worktree.apply_worker_tmpdir`,
     so there is one resolve/mkdir implementation. Function-local import for
     the same circularity reason as :func:`_spawn_clean_env`.
+
+    Also makes the dir ignore itself: a checkout where cw never created a
+    worktree has no ``.cw/`` entry in ``info/exclude``, so the worker's temp
+    files would be untracked there and ``git add -A`` would stage them.
     """
     from cw.worktree import apply_worker_tmpdir
 
     env: dict[str, str] = {}
-    apply_worker_tmpdir(env, worktree)
+    scratch = apply_worker_tmpdir(env, worktree)
+    (scratch / ".gitignore").write_text("*\n", encoding="utf-8")
     return env
 
 

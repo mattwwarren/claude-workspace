@@ -12,7 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **Each Claude worker's Bash sees its own `<worktree>/.cw/tmp` again, not the shared `~/.cw/tmp` (#4154).** Claude Code ignores TMPDIR/TMP/TEMP in a project settings `env` block, so the #2672 block in `<worktree>/.claude/settings.local.json` never took effect. cw now passes the value as an inline `--settings` JSON argument on every `claude --bg` spawn, resume spawns included, and no longer writes the `env` block. The `worker-tmpdir-scope` doctor check reads the `--settings` value the daemon roster records instead of the ignored file, so a worker it used to call "configured" may now be flagged. The fix applies to newly spawned workers; running workers keep their old value until re-spawned. No supervisor restart is needed.
+- **Each Claude worker's Bash sees its own `<worktree>/.cw/tmp` again, not the shared `~/.cw/tmp` (#4154).** Claude Code ignores TMPDIR/TMP/TEMP in a project settings `env` block, so the #2672 block in `<worktree>/.claude/settings.local.json` never took effect. cw now passes the value as an inline `--settings` JSON argument on every `claude --bg` spawn, resume spawns included, and no longer writes the `env` block. The spawn also writes a `*` `.gitignore` into that `.cw/tmp`, so worker temp files cannot be staged in a checkout that does not already ignore `.cw/`. The `worker-tmpdir-scope` doctor check reads the `--settings` value the daemon roster records instead of the ignored file, so a worker it used to call "configured" may now be flagged. The fix applies to newly spawned workers; running workers keep their old value until re-spawned. No supervisor restart is needed.
 
 ## [1.119.0] - 2026-12-08
 
