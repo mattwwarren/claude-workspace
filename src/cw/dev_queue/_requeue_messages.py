@@ -60,22 +60,6 @@ _REQUEUE_FROM_COMPLETED_STATUSES: frozenset[QueueItemStatus] = frozenset(
 )
 
 
-def _pending_restage_hint(task: TicketTask, stage_override: str | None) -> str:
-    """How to move a PENDING row to another stage; "" for any other request."""
-    if (
-        task.status != QueueItemStatus.PENDING
-        or stage_override is None
-        or stage_override == task.stage.value
-    ):
-        return ""
-    remove = dev_queue_command("remove", task)
-    add = dev_queue_command("add", task, "--stage", stage_override)
-    return (
-        " To change the stage of a PENDING row, remove it and re-add it with"
-        f" --stage: `{remove}`, then `{add}`."
-    )
-
-
 def _regress_needs_stage_message(task: TicketTask, stages: list[Stage]) -> str:
     """The ``--regress`` without ``--stage`` refusal, naming an example."""
     current = stages.index(task.stage) if task.stage in stages else 0

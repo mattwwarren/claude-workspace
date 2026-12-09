@@ -42,7 +42,11 @@ from cw.dev_queue.lifecycle import (
 )
 from cw.dev_queue.next_commands import dev_queue_command, is_human_kept_gate
 from cw.dev_queue.plan_promotion import DEV_QUEUE_APPROVE_ACTOR, promote_plan_draft
-from cw.dev_queue.refusal import refusal_hint, refusal_suffix_for_stages
+from cw.dev_queue.refusal import (
+    refusal_hint,
+    refusal_suffix_for_stages,
+    removal_loss_sentence,
+)
 from cw.dev_queue.review_less_release import (
     is_review_less_release,
     release_review_less_park,
@@ -627,8 +631,8 @@ def _raise_stage_not_in_pipeline(
         f" client {client_name!r}. Lane pipeline stages: {stages}."
         " No approve or `requeue --stage` can act on it until the lane pipeline"
         " includes that stage; fix the lane's pipeline.stages, or run"
-        f" `{dev_queue_command('remove', task)}` and re-add the ticket. A plain"
-        " `requeue` re-runs the current stage."
+        f" `{dev_queue_command('remove', task)}` and re-add the ticket."
+        f" {removal_loss_sentence(task)} A plain `requeue` re-runs the current stage."
     )
     raise ApproveGateError(msg)
 

@@ -1467,6 +1467,11 @@ cw dev-queue remove <TICKET-ID> --client <client> \
   --status blocked_on_user --disposition terminal_sibling
 ```
 
+`remove` never prompts. When a deleted row held operator constraints it prints
+one `warning: removal of <T> (<C>) discarded ...` line per such row on stderr
+after the removal (exit 0), naming the constraints, resolutions, priority,
+attempt counts, stage high-water and plan approval the row carried (#4051).
+
 ### Park: `review_capability_unmet` (#3790)
 
 A PENDING REVIEW row whose lane's runner lacks a capability the client's
@@ -4251,8 +4256,15 @@ the findings will reach the IMPL run. A ticket that is already `PENDING`
 prints `... is already PENDING at <stage>; nothing to requeue.`, stops and
 closes nothing, records no event, and names any daemon-live session for the
 ticket on stderr with the `cw spawn close <sid> --requeue` that would close it.
-A `PENDING` row asked for a different stage refuses and names
-`cw dev-queue remove` plus `cw dev-queue add --stage`. `cw dev-queue add --stage`
+A `PENDING` row asked for a different stage changes stage in place, forward or
+backward (#4051): no `remove` and re-add. The live-session guard still runs
+first. The row's session binding, `stage_base_ref` and review approval are
+reset; a backward move also bumps `regress_attempts` and, into `plan`, clears
+the plan approval and scope grants. Operator constraints, resolutions, priority,
+attempt counters and `stage_high_water` are kept. The `PENDING` to `PENDING`
+status transition emits no event, charges nothing and clears the standard
+latches (disposition, blocked reason, escalation and gate latches), so the row
+is not otherwise byte-identical. `cw dev-queue add --stage`
 (§2, GitHub #1682) shares this same `--stage` vocabulary for enqueuing a
 *new* row directly at a stage, rather than requeuing an existing one.
 

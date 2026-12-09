@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `cw dev-queue requeue --stage` now changes the stage of a `PENDING` row in place, forward or backward, keeping its operator constraints, resolutions, priority and counters (#4051). It used to refuse and advise `remove` plus re-add, which silently discarded that state. The refusals that still name `remove` (a stage missing from the lane pipeline) now say what removal discards, and `remove` prints a stderr warning when a deleted row held operator constraints.
+
 ## [1.120.0] - 2026-12-09
 
 ### Changed

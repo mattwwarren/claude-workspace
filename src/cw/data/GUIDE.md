@@ -26,7 +26,8 @@ a sentinel carries one — and they never share values, so always say which.
 - **Task** (queue row, `TicketTask`, "entry") — the dev-queue record for one
   ticket on one client. `cw dev-queue tasks` prints one row per task; a ticket
   that is requeued keeps its row. `add`, `remove`, `cancel`, `clear`, and
-  `prune` all act on tasks, addressed by ticket id.
+  `prune` all act on tasks, addressed by ticket id. A PENDING task changes
+  stage with `requeue --stage`; `remove` discards its recorded state.
 - **Client** (project) — one configured repo in `clients.yaml`, selected with
   `-c <client>`. `cw init` calls it a project; the config calls it a client.
 - **Lane** — a scheduling boundary inside a client: its own `max_parallel`

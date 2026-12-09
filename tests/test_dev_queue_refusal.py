@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -13,6 +14,8 @@ from cw.dev_queue.refusal import (
     bound_session,
     refusal_hint,
     refusal_suffix_for_stages,
+    removal_loss_sentence,
+    removal_loss_summary,
     row_finalize_in_pipeline,
     row_pipeline_position,
 )
@@ -25,6 +28,8 @@ from tests._ticket_view_helpers import (
     REVIEW_PENDING,
     bound_session_for,
     make_blocked,
+    make_constraints,
+    make_resolutions,
     make_task,
     seed_queue,
     write_lane_client,
@@ -32,6 +37,8 @@ from tests._ticket_view_helpers import (
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from cw.models import TicketTask
 
 _TERMINAL = PipelinePosition.TERMINAL
 _INTERIOR = PipelinePosition.INTERIOR
@@ -224,3 +231,95 @@ class TestRefusalSuffixForStages:
             pipeline_position=stage_position(task.stage, stages),
             finalize_in_pipeline=Stage.FINALIZE in stages,
         )
+
+
+_EXAMPLE_A = (
+    "5 operator constraints, 2 operator resolutions, priority 7, attempt counts"
+    " (attempts 3, unproductive 0, regress 0), stage high-water impl, plan"
+    " approval and scope grants"
+)
+_EXAMPLE_B = (
+    "priority 0, attempt counts (attempts 0, unproductive 0, regress 0), stage"
+    " high-water unset, plan approval (not approved)"
+)
+_EXAMPLE_C = f"1 operator constraint, {_EXAMPLE_B}"
+_SENTENCE_TAIL = "; a re-added row starts fresh."
+
+
+def _example_a_row() -> TicketTask:
+    return make_task(
+        operator_constraints=make_constraints(5),
+        operator_resolutions=make_resolutions([10, 10]),
+        priority=7,
+        attempts=3,
+        stage=Stage.IMPL,
+        stage_high_water=Stage.IMPL,
+        plan_approved_at=datetime(2026, 10, 1, tzinfo=UTC),
+        session_id="sess-1",
+    )
+
+
+class TestRemovalLossSummary:
+    """What ``remove`` discards, named in refusals and the CLI warning (#4051)."""
+
+    def test_example_a(self) -> None:
+        assert removal_loss_summary(_example_a_row()) == _EXAMPLE_A
+
+    def test_example_b_defaults(self) -> None:
+        assert removal_loss_summary(make_task()) == _EXAMPLE_B
+
+    def test_example_c_singular_constraint(self) -> None:
+        task = make_task(operator_constraints=make_constraints(1))
+        assert removal_loss_summary(task) == _EXAMPLE_C
+
+    def test_sentence_example_a(self) -> None:
+        assert removal_loss_sentence(_example_a_row()) == (
+            f"Removing the row discards {_EXAMPLE_A}{_SENTENCE_TAIL}"
+        )
+
+    def test_sentence_example_b(self) -> None:
+        assert removal_loss_sentence(make_task()) == (
+            f"Removing the row discards {_EXAMPLE_B}{_SENTENCE_TAIL}"
+        )
+
+    def test_singular_and_plural_tokens(self) -> None:
+        one = removal_loss_summary(make_task(operator_constraints=make_constraints(1)))
+        assert one.startswith("1 operator constraint,")
+        many = removal_loss_summary(
+            make_task(operator_resolutions=make_resolutions([3, 3]))
+        )
+        assert "2 operator resolutions" in many
+        single = removal_loss_summary(
+            make_task(operator_resolutions=make_resolutions([3]))
+        )
+        assert "1 operator resolution," in single
+        assert "1 operator resolutions" not in single
+        assert "operator_constraints" not in removal_loss_summary(_example_a_row())
+
+    def test_constraints_and_resolutions_absent_when_empty(self) -> None:
+        summary = removal_loss_summary(make_task())
+        assert "constraint" not in summary
+        assert "resolution" not in summary
+
+    def test_always_components_present(self) -> None:
+        summary = removal_loss_summary(make_task())
+        for part in ("priority 0", "attempt counts (", "stage high-water unset"):
+            assert part in summary
+        assert summary.endswith("plan approval (not approved)")
+        approved = removal_loss_summary(
+            make_task(plan_approved_at=datetime(2026, 10, 1, tzinfo=UTC))
+        )
+        assert approved.endswith("plan approval and scope grants")
+        high = removal_loss_summary(make_task(stage_high_water=Stage.REVIEW))
+        assert "stage high-water review" in high
+
+    def test_counters_in_order(self) -> None:
+        task = make_task(attempts=4, unproductive_attempts=2, regress_attempts=1)
+        assert "attempt counts (attempts 4, unproductive 2, regress 1)" in (
+            removal_loss_summary(task)
+        )
+
+    def test_is_pure_without_an_installed_client(self) -> None:
+        # No client config and no queue file: the summary reads only the row.
+        task = make_task(client="no-such-client")
+        assert removal_loss_summary(task) == _EXAMPLE_B
