@@ -35,6 +35,34 @@ with like; the default reads ``-z`` and returns the REAL path, which is what
 ``surrogateescape`` (#3419), so a non-UTF-8 name survives as a string that
 re-encodes to its original bytes as git argv or a filesystem path.
 
+**A declared autofix is run on a red gate (#3412).** A gate that fails red and
+declares an autofix (``detect-gates`` ``autofix``, else the exact-name
+``quality_gates.autofix.<gate-name>`` of ``.claude/project-config.yaml``, pinned
+at cycle start) gets that autofix run, then the SAME gate command re-checked.
+Only a green re-check lets the cycle go on; anything else reverts the autofix's
+changes and returns the ORIGINAL failure, so the park text and the pinned edits
+are exactly as without an autofix. The autofix runs only when the failure is
+``red`` and the failing check left the tree alone, it must exit 0, change at
+least one path, change only paths already in the cycle's measured ``touched``
+set (which passed the scope, fence and growth checks), and delete none (a
+rename counts as a deletion, #3427). Format-only is therefore
+a property proved by a declaration plus a green re-check, never guessed from a
+gate's name or output.
+
+**A hook rewrite is accepted on the fix loop and IMPL (#3684, #3686).** Under
+``HookRewritePolicy.RECHECK`` (opted in by ``codex_fix_loop.commit`` and IMPL's
+``run_quality_gates``) a red gate whose own run rewrote files, with no autofix
+involved, is re-run once. An in-scope, non-deleting, non-renaming rewrite whose
+re-run is green and leaves the tree alone is accepted (``rewrite_applied``, the
+``codex_fix_gate_autofixed`` token). Anything else parks with the original
+failure (``rewrite_rejected_scope`` or ``rewrite_rejected_red``). The default
+``PARK`` keeps pre-#3684 behaviour for FINALIZE and every other caller.
+Feeding a failing gate's output to a later fix turn was
+considered and rejected here: a park ends the loop, so no such turn exists
+in-process, and a repair turn would cost a full ``codex exec`` and change how
+non-format failures park. A config problem means no config-declared autofix,
+never an unavailable plan. The autofix is signal-only like a gate (ADR-0014).
+
 This module imports nothing from :mod:`cw.codex_fix_loop.gates`.
 """
 
