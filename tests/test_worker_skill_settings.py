@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from cw.models import LaneConfig
 from cw.models.enums.session import SessionPurpose
 from cw.models.worker_profile import WorkerProfile
 from cw.worker_skill_settings import (
@@ -105,6 +106,29 @@ def test_no_profile_returns_empty(linked: tuple[Path, Path]) -> None:
     client = make_client(workspace_path=main)
 
     assert _narrow(client, worktree) == {}
+
+
+def test_lane_block_opts_the_lane_in(
+    linked: tuple[Path, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A lane's own profile narrows that lane only; the seam forwards ``lane``."""
+    main, worktree = linked
+    client = make_client(
+        LaneConfig(name="fast", worker_profile=WorkerProfile()), workspace_path=main
+    )
+    caplog.set_level(logging.INFO, logger=_LOGGER)
+
+    opted_in = worker_skill_settings(
+        client, "fast", worktree, purpose=SessionPurpose.IMPL, orchestrator=False
+    )
+    lane_less = worker_skill_settings(
+        client, None, worktree, purpose=SessionPurpose.IMPL, orchestrator=False
+    )
+
+    assert opted_in["disableBundledSkills"] is True
+    assert lane_less == {}
+    messages = [r.getMessage() for r in caplog.records if r.name == _LOGGER]
+    assert any("lane=fast" in message for message in messages)
 
 
 def test_orchestrator_flag_returns_empty(linked: tuple[Path, Path]) -> None:
