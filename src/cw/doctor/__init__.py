@@ -31,6 +31,9 @@ re-exports. Submodules:
   state load/save share (#2637).
 - ``session_outcomes`` — advisory no-result breakdown over the last 7 days;
   informational on the rate, WARN only when the inbox cannot be read (#2840).
+- ``start_context`` — advisory per-(client, lane, stage) median start-context
+  tokens over the last 7 days, from the hot state file; informational only,
+  never WARN or fail (#4102).
 - ``sessions_auto_prune`` — the last automatic sessions prune run from its
   ``sessions_auto_prune.json`` sidecar; advisory, WARN only on a failed run
   (#2965).
@@ -146,6 +149,7 @@ from cw.doctor.session_outcomes import _check_session_outcomes
 from cw.doctor.sessions_auto_prune import _check_sessions_auto_prune
 from cw.doctor.skills_drift import _check_skills_commands_drift
 from cw.doctor.spared_workers import _check_spared_unrecorded_workers
+from cw.doctor.start_context import _check_start_context
 from cw.doctor.usage_limit import _check_usage_limit_windows
 from cw.doctor.user_level_hooks import _check_user_level_stop_hook
 from cw.doctor.versions import (
@@ -219,6 +223,7 @@ __all__ = [
     "_check_skills_commands_drift",
     "_check_spared_unrecorded_workers",
     "_check_ssh_key_loaded",
+    "_check_start_context",
     "_check_timed_out_merged",
     "_check_usage_limit_windows",
     "_check_user_level_stop_hook",

@@ -13,6 +13,9 @@ shape. Reachable from the CLI as ``cw session prune`` (the manual path) and,
 since #2965, from the dispatch loop through :mod:`cw.session_auto_prune`, which
 calls :func:`prune_sessions` with a config-driven age and per-run cap.
 
+:func:`archive_file_count_since` counts archive files that could hold sessions
+from a given instant onward; it counts, never reads (#3551).
+
 Paths are resolved exclusively through the ``cw.config`` accessors
 (``state_dir``/``load_state``/``save_state``/``sessions_lock``), never by
 importing ``STATE_DIR``/``STATE_FILE`` directly — see the accessor convention
@@ -22,7 +25,7 @@ documented in ``cw.config``.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -90,6 +93,37 @@ def archive_file_count() -> int:
     that archived sessions are deliberately not merged into its output.
     """
     return len(_archive_files_newest_first())
+
+
+def _archive_file_date(path: Path) -> date | None:
+    """The UTC date in ``sessions.<YYYY-MM-DD>.json``, or ``None`` if unparseable."""
+    stem = path.name.removeprefix("sessions.").removesuffix(".json")
+    try:
+        return date.fromisoformat(stem)
+    except ValueError:
+        return None
+
+
+def archive_file_count_since(since: datetime) -> int:
+    """Count dated archive files that could hold a session anchored at or after *since*.
+
+    Count only: the files are never opened. A session is archived at or after
+    its age anchor, and filenames carry the UTC prune date
+    (:func:`_archive_path_for_today`), so a file dated before the UTC date of
+    *since* cannot hold an in-window session. The bound is loose (the date is
+    the prune date, not the session date) but never errs toward hiding one.
+    *since* is normalised here: aware values via ``astimezone(UTC)``, naive
+    values read as UTC. Filenames that do not parse as a date are skipped.
+    """
+    since_utc = (
+        since.replace(tzinfo=UTC) if since.tzinfo is None else since.astimezone(UTC)
+    )
+    floor = since_utc.date()
+    return sum(
+        1
+        for path in _archive_files_newest_first()
+        if (archived := _archive_file_date(path)) is not None and archived >= floor
+    )
 
 
 def _is_prunable(session: Session, *, cutoff: datetime) -> bool:

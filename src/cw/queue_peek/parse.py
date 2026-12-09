@@ -1,8 +1,9 @@
 """Transcript and sentinel parsing for ``cw queue peek``.
 
 Walks a claude-jsonl transcript (or an opencode log) for first/last activity
-timestamps, the last ``AUTO_DEV_RESULT`` sentinel, the PR number and the
-usage-limit signal. Reads only the file it is given.
+timestamps, the last ``AUTO_DEV_RESULT`` sentinel, the sentinel PR, the
+unverified ``gh pr create`` PR candidate and the usage-limit signal. Reads only
+the file it is given.
 """
 
 from __future__ import annotations
@@ -69,13 +70,44 @@ def _scan_assistant_content(contents: list[Any]) -> tuple[AutoDevResult | None, 
     return sentinel, usage_limit_detected
 
 
-def _tool_result_pr_number(record: dict[str, Any]) -> int | None:
-    """Return the last GitHub PR number named in one user record's tool_results.
+_PR_CREATE_COMMAND = "gh pr create"
 
-    Fallback evidence for a session wedged before it emitted its finalize
-    sentinel: ``gh pr create`` already printed the PR URL into a
-    ``tool_result`` block (#2251). Only ``tool_result`` blocks count -- a PR
-    URL in assistant prose is not evidence this session opened it.
+
+def _collect_pr_create_ids(contents: list[Any], create_ids: set[str]) -> None:
+    """Add the id of every Bash ``tool_use`` running ``gh pr create`` (#3988).
+
+    Only a ``tool_use`` block naming the Bash tool, with a dict ``input`` whose
+    ``command`` is a string containing ``gh pr create`` and a string ``id``,
+    registers. Anything else is skipped, so a tool_result can only be
+    correlated to a create the session itself ran.
+    """
+    for block in contents:
+        if not isinstance(block, dict) or block.get("type") != "tool_use":
+            continue
+        tool_input = block.get("input")
+        tool_use_id = block.get("id")
+        if block.get("name") != "Bash" or not isinstance(tool_input, dict):
+            continue
+        command = tool_input.get("command")
+        if (
+            isinstance(command, str)
+            and _PR_CREATE_COMMAND in command
+            and isinstance(tool_use_id, str)
+        ):
+            create_ids.add(tool_use_id)
+
+
+def _pr_create_ref(
+    record: dict[str, Any], create_ids: set[str]
+) -> tuple[str, int] | None:
+    """Return the last ``(owner/repo, number)`` a ``gh pr create`` printed (#3988).
+
+    Candidate evidence only: a ``tool_result`` block counts when its
+    ``tool_use_id`` is one of *create_ids*, the Bash uses that ran
+    ``gh pr create``. A PR URL in any other tool's output (a file, issue or
+    log the session merely read) or in assistant prose is not evidence this
+    session opened it. The result is unverified; ``pr_owner`` checks it
+    against the ticket's branch and repo.
     """
     message = record.get("message")
     if not isinstance(message, dict):
@@ -83,14 +115,16 @@ def _tool_result_pr_number(record: dict[str, Any]) -> int | None:
     contents = message.get("content")
     if not isinstance(contents, list):
         return None
-    pr_number: int | None = None
+    ref: tuple[str, int] | None = None
     for block in contents:
         if not isinstance(block, dict) or block.get("type") != "tool_result":
             continue
+        if block.get("tool_use_id") not in create_ids:
+            continue
         for text in _iter_tool_result_text(block):
             for match in _PR_URL_RE.finditer(text):
-                pr_number = int(match.group(2))
-    return pr_number
+                ref = (match.group(1), int(match.group(2)))
+    return ref
 
 
 def parse_transcript(path: Path) -> dict[str, Any]:
@@ -103,7 +137,8 @@ def parse_transcript(path: Path) -> dict[str, Any]:
     first_user_ts: str | None = None
     last_asst_ts: str | None = None
     last_sentinel: AutoDevResult | None = None
-    tool_output_pr_number: int | None = None
+    pr_create_ref: tuple[str, int] | None = None
+    create_ids: set[str] = set()
     usage_limit_detected = False
 
     try:
@@ -118,15 +153,14 @@ def parse_transcript(path: Path) -> dict[str, Any]:
                 if entry_type == "user":
                     if not first_user_ts and ts:
                         first_user_ts = ts
-                    tool_output_pr_number = (
-                        _tool_result_pr_number(d) or tool_output_pr_number
-                    )
+                    pr_create_ref = _pr_create_ref(d, create_ids) or pr_create_ref
                 if entry_type == "assistant" and ts:
                     last_asst_ts = ts
                     msg = d.get("message", {})
                     contents = msg.get("content", [])
                     if not isinstance(contents, list):
                         continue
+                    _collect_pr_create_ids(contents, create_ids)
                     sentinel, hit_limit = _scan_assistant_content(contents)
                     usage_limit_detected = usage_limit_detected or hit_limit
                     if sentinel is not None:
@@ -140,10 +174,9 @@ def parse_transcript(path: Path) -> dict[str, Any]:
         "last_sentinel_status": last_sentinel.status if last_sentinel else None,
         "last_sentinel_stage": last_sentinel.stage_reached if last_sentinel else None,
         "last_pr_number": (
-            last_sentinel.pr.number
-            if last_sentinel and last_sentinel.pr
-            else tool_output_pr_number
+            last_sentinel.pr.number if last_sentinel and last_sentinel.pr else None
         ),
+        "pr_create_ref": pr_create_ref,
         "usage_limit_detected": usage_limit_detected,
     }
 
@@ -172,6 +205,7 @@ def parse_opencode_transcript(path: Path, ticket_id: str) -> dict[str, Any]:
             "last_sentinel_status": None,
             "last_sentinel_stage": None,
             "last_pr_number": None,
+            "pr_create_ref": None,
             "usage_limit_detected": False,
         }
 
@@ -195,5 +229,6 @@ def parse_opencode_transcript(path: Path, ticket_id: str) -> dict[str, Any]:
         "last_pr_number": (
             last_sentinel.pr.number if last_sentinel and last_sentinel.pr else None
         ),
+        "pr_create_ref": None,
         "usage_limit_detected": False,
     }

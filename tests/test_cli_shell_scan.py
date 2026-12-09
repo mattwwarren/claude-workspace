@@ -12,8 +12,10 @@ from collections.abc import Callable
 
 import pytest
 
+from cw.cli import _shell_scan
 from cw.cli._shell_scan import (
     MAX_NESTING,
+    any_nested_script,
     basename,
     command_matches,
     dash_c_script,
@@ -115,6 +117,284 @@ class TestLineSegments:
             line_segments(command)
 
 
+class TestHeredocs:
+    """#4149: each heredoc body is tokenised on its own, in place, so a stray
+    quote inside one never decides the verdict on the commands around it."""
+
+    def test_body_is_scanned_in_textual_order(self) -> None:
+        assert line_segments("a <<EOF\nb c\nEOF\nd") == [
+            ["a", "<<", "EOF"],
+            ["b", "c"],
+            ["d"],
+        ]
+
+    def test_nested_terminator_inside_a_body_is_scanned(self) -> None:
+        segments = line_segments("a <<EOF\nx <<'$(b c)'\n$(b c)\nEOF\nnext")
+        assert ["b", "c"] in segments
+        assert segments[-1] == ["next"]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "a <<EOF\ndon't\nEOF\nnext",
+            "a <<'EOF'\ndon't\nEOF\nnext",
+            'a <<"EOF"\ndon\'t\nEOF\nnext',
+            "a <<\\EOF\ndon't\nEOF\nnext",
+            "a << EOF\ndon't\nEOF\nnext",
+            "a <<-EOF\n\tdon't\n\tEOF\nnext",
+            "a <<A <<B\n'\nA\n\"\nB\nnext",
+        ],
+    )
+    def test_unbalanced_body_does_not_hide_the_next_line(self, command: str) -> None:
+        assert line_segments(command)[-1] == ["next"]
+
+    def test_dash_heredoc_terminator_may_be_tab_indented(self) -> None:
+        assert line_segments("a <<-EOF\n\tx\n\tEOF\nnext") == [
+            ["a", "<<", "-EOF"],
+            ["x"],
+            ["next"],
+        ]
+
+    def test_dash_heredoc_terminator_may_equal_the_delimiter_unstripped(self) -> None:
+        segments = line_segments("a <<-'\tEOF'\ndon't\n\tEOF\nnext\necho \\'")
+
+        assert ["next"] in segments
+
+    def test_plain_heredoc_terminator_must_not_be_indented(self) -> None:
+        assert line_segments("a <<EOF\n\tEOF\nEOF\nnext") == [
+            ["a", "<<", "EOF"],
+            ["EOF"],
+            ["next"],
+        ]
+
+    def test_unbalanced_body_is_still_scanned(self) -> None:
+        assert "next" in line_segments("a <<EOF\ndon't next\nEOF")[-1]
+
+    def test_blanked_retry_does_not_read_a_literal_hash_as_a_comment(self) -> None:
+        # Blanking the quotes of ``'#'`` leaves the ``#`` at a word start.
+        segments = line_segments("a <<EOF\ndon't\n'#' $(b c)\nEOF\nnext")
+
+        assert ["b", "c"] in segments
+        assert segments[-1] == ["next"]
+
+    def test_blanked_retry_ends_the_command_before_a_comment(self) -> None:
+        segments = line_segments("a <<EOF\nb c # d e\ndon't\nEOF\nnext")
+
+        assert ["b", "c"] in segments
+        assert ["#", "d", "e"] in segments
+        assert segments[-1] == ["next"]
+
+    def test_blanked_retry_joins_continuations_except_on_a_hash_line(self) -> None:
+        segments = line_segments("a <<EOF\nb \\\nc\n# d \\\ne\ndon't\nEOF\nnext")
+
+        assert ["b", "c"] in segments
+        assert ["#", "d"] in segments
+        assert ["e"] in segments
+        assert segments[-1] == ["next"]
+
+    def test_unterminated_heredoc_takes_the_rest_as_body(self) -> None:
+        assert line_segments("a <<EOF\ndon't\nnext")[-1] == ["next"]
+
+    def test_backslash_newline_in_an_unquoted_body_does_not_terminate_it(
+        self,
+    ) -> None:
+        assert line_segments("a <<EOF\nx\\\nEOF\ndon't\nEOF\nnext")[-1] == ["next"]
+
+    def test_quoted_delimiter_body_ends_despite_a_trailing_backslash(self) -> None:
+        assert line_segments("a <<'EOF'\nx\\\nEOF\nnext") == [
+            ["a", "<<", "EOF"],
+            ["x"],
+            ["next"],
+        ]
+
+    @pytest.mark.parametrize(
+        ("word", "terminator"),
+        [
+            ('"\\$END"', "$END"),
+            ('"\\`END"', "`END"),
+            ('"a\\"b"', 'a"b'),
+            ('"a\\\\b"', "a\\b"),
+            ('"a\\b"', "a\\b"),
+            ("'a\\$b'", "a\\$b"),
+            ("a\\ b", "a b"),
+            ("E'O'\"F\"", "EOF"),
+            ("$'EOF'", "EOF"),
+            ('$"EOF"', "EOF"),
+        ],
+    )
+    def test_delimiter_quote_removal_matches_bash(
+        self, word: str, terminator: str
+    ) -> None:
+        # A missed terminator takes the rest as body, and the last segment is
+        # then the blanked ``#`` line instead of ``next``.
+        command = f"a <<{word}\ndon't\n{terminator}\nnext\n# '"
+
+        assert line_segments(command)[-1] == ["next"]
+
+    # A missed or wrong terminator leaves a stray quote in the body, and the
+    # last segment is then the blanked ``#`` line instead of ``next``.
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "a <\\\n<EOF\ndon't\nEOF\nnext\n# '",
+            "a <<\\\n-EOF\n\tdon't\n\tEOF\nnext\n# '",
+            "a <<-\\\n EOF\n\tdon't\n\tEOF\nnext\n# '",
+            "a <<E\\\nOF\nE\ndon't\nEOF\nnext\n# '",
+            "a <<\"E\\\nOF\"\ndon't\nEOF\nnext\n# '",
+            "a <<$\\\n'EOF'\ndon't\nEOF\nnext\n# '",
+            "a <<EOF\ndon't\nE\\\nOF\nnext\n# '",
+            "a <<EOF\ndon't\nE\\\nO\\\nF\nnext\n# '",
+            "a <<-EOF\ndon't\n\tE\\\nOF\nnext\n# '",
+            "a <<-EOF\ndon't\n\t\\\n\tEOF\nnext\n# '",
+        ],
+    )
+    def test_line_continuations_are_joined_around_a_heredoc(self, command: str) -> None:
+        assert line_segments(command)[-1] == ["next"]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            # The joined line has extra text.
+            "a <<EOF\nE\\\nOFx\ndon't\nEOF\nnext\n# '",
+            # ``<<-`` strips tabs from the start of the joined line only.
+            "a <<-EOF\nE\\\n\tOF\ndon't\nEOF\nnext\n# '",
+            # A quoted delimiter keeps physical lines.
+            "a <<'EOF'\nE\\\nOF\ndon't\nEOF\nnext\n# '",
+            # A continuation is not quoting, so this body still expands.
+            "a <<E\\\nOF\nx\\\nEOF\ndon't\nEOF\nnext\n# '",
+        ],
+    )
+    def test_joined_lines_that_do_not_terminate_a_heredoc(self, command: str) -> None:
+        assert line_segments(command)[-1] == ["next"]
+
+    def test_split_here_string_is_not_a_heredoc(self) -> None:
+        assert line_segments("a <<\\\n<EOF\nb") == [["a", "<<<", "EOF"], ["b"]]
+
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            ("a <<'x\ny'\nb", [["a", "<<", "x\ny"], ["b"]]),
+            ('a <<"x\ny"\nb', [["a", "<<", "x\ny"], ["b"]]),
+            ("a << \nb", [["a", "<<"], ["b"]]),
+        ],
+    )
+    def test_opener_without_a_delimiter_word_opens_no_heredoc(
+        self, command: str, expected: list[list[str]]
+    ) -> None:
+        assert line_segments(command) == expected
+
+    @pytest.mark.parametrize("command", ["a <<'x", 'a <<"x'])
+    def test_delimiter_quote_that_never_closes_raises(self, command: str) -> None:
+        with pytest.raises(ValueError, match=r"."):
+            line_segments(command)
+
+    def test_here_string_is_not_a_heredoc(self) -> None:
+        assert line_segments("a <<<EOF\nb\nEOF\nc") == [
+            ["a", "<<<", "EOF"],
+            ["b"],
+            ["EOF"],
+            ["c"],
+        ]
+
+    def test_arithmetic_shift_is_not_a_heredoc(self) -> None:
+        # No quotes here: a misread opener would then drop the terminator line
+        # without raising, whereas with quotes the retry would repair it.
+        assert line_segments("(( x << y ))\nb\ny\nc") == [
+            ["x", "<<", "y"],
+            ["b"],
+            ["y"],
+            ["c"],
+        ]
+
+    def test_comment_right_after_a_terminator_is_a_comment(self) -> None:
+        assert line_segments("a <<EOF\nx\nEOF\n# note\nnext") == [
+            ["a", "<<", "EOF"],
+            ["x"],
+            ["next"],
+        ]
+
+    def test_unterminated_quote_outside_a_body_still_raises(self) -> None:
+        with pytest.raises(ValueError, match=r"."):
+            line_segments("a <<EOF\nx\nEOF\necho 'oops")
+
+    def test_many_unterminated_openers_do_not_recurse_without_bound(self) -> None:
+        command = "\n".join(f"x <<d{i}" for i in range(3000))
+
+        assert len(line_segments(command)) == 3000
+
+
+class TestFdNumbers:
+    """#4149: a digit word touching ``<``/``>`` is that redirection's fd."""
+
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            ("tool 1>f 2>&1", [["tool", ">", "f", ">&", "1"]]),
+            ("a;2>f b", [["a"], [">", "f", "b"]]),
+            # A number that is itself an operator's operand stays.
+            ("tool >&1>f", [["tool", ">&", "1", ">", "f"]]),
+            ("tool >& \\\n1>f", [["tool", ">&", "1", ">", "f"]]),
+            ("tool <&0<f", [["tool", "<&", "0", "<", "f"]]),
+            # The operand ends the redirection; a later fd number is dropped.
+            ("tool >f 2>g", [["tool", ">", "f", ">", "g"]]),
+            ("tool >'f' & 2>g", [["tool", ">", "f"], [">", "g"]]),
+            ("tool >\\f\n2>g", [["tool", ">", "f"], [">", "g"]]),
+        ],
+    )
+    def test_adjacent_fd_number_is_not_a_token(
+        self, command: str, expected: list[list[str]]
+    ) -> None:
+        assert line_segments(command) == expected
+
+    @pytest.mark.parametrize(
+        ("command", "kept"),
+        [
+            ("tool 1 >f", "1"),
+            ('tool "1">f', "1"),
+            ("tool \\1>f", "1"),
+            ("tool 1&>f", "1"),
+            ("tool 1<(x)", "1"),
+            ("tool a1>f", "a1"),
+        ],
+    )
+    def test_other_digits_before_a_redirect_stay_arguments(
+        self, command: str, kept: str
+    ) -> None:
+        assert line_segments(command)[0][1] == kept
+
+    @pytest.mark.parametrize(
+        "operand", ["'|'", "';'", '"&&"', "\\|", "\\;", "'('", "$';'", "\\\n'|'"]
+    )
+    def test_quoted_punctuation_operand_stays_in_its_segment(
+        self, operand: str
+    ) -> None:
+        # ``shlex`` drops the quotes, so the filename would read as a separator.
+        assert line_segments(f"a >{operand} b") == [["a", ">", "_", "b"]]
+
+    def test_continued_operand_is_still_replaced(self) -> None:
+        assert line_segments("tool >\\\n\\\n'|' x") == [["tool", ">", "_", "x"]]
+
+    def test_continuations_before_an_operand_are_not_each_looked_past(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A lookahead at every continuation skips all the rest: quadratic.
+        real = _shell_scan._read_word
+        calls: list[int] = []
+
+        def counting(command: str, start: int) -> tuple[str, bool, int] | None:
+            calls.append(start)
+            return real(command, start)
+
+        monkeypatch.setattr(_shell_scan, "_read_word", counting)
+        counts: list[int] = []
+        for continuations in (5, 50):
+            calls.clear()
+            line_segments("echo >" + "\\\n" * continuations + "f")
+            counts.append(len(calls))
+
+        assert counts[0] == counts[1]
+
+
 class TestBasename:
     @pytest.mark.parametrize(
         ("token", "expected"),
@@ -160,21 +440,21 @@ class TestDashCScript:
 
 class TestNestedScripts:
     def test_eval_joins_its_arguments(self) -> None:
-        assert nested_scripts(["eval", "tool", "status"]) == ["tool status"]
+        assert list(nested_scripts(["eval", "tool", "status"])) == ["tool status"]
 
     @pytest.mark.parametrize("shell", ["bash", "sh", "zsh", "dash", "/bin/bash"])
     def test_shell_dash_c(self, shell: str) -> None:
-        assert nested_scripts([shell, "-c", "git status"]) == ["git status"]
+        assert list(nested_scripts([shell, "-c", "git status"])) == ["git status"]
 
     def test_shell_without_dash_c_has_no_script(self) -> None:
-        assert nested_scripts(["bash", "-e"]) == []
-        assert nested_scripts(["bash", "script.sh"]) == []
+        assert list(nested_scripts(["bash", "-e"])) == []
+        assert list(nested_scripts(["bash", "script.sh"])) == []
 
     def test_other_commands_have_no_scripts(self) -> None:
-        assert nested_scripts(["tool", "status"]) == []
+        assert list(nested_scripts(["tool", "status"])) == []
 
     def test_wrapper_prefix_is_scanned(self) -> None:
-        assert nested_scripts(["env", "FOO=1", "bash", "-c", "x"]) == ["x"]
+        assert list(nested_scripts(["env", "FOO=1", "bash", "-c", "x"])) == ["x"]
 
 
 class TestCommandMatches:
@@ -200,6 +480,55 @@ class TestCommandMatches:
     def test_unterminated_quote_raises(self) -> None:
         with pytest.raises(ValueError, match=r"."):
             command_matches('needle "oops', _starts_with("needle"))
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'cat <<EOF\nbash -c "don\'t"\nEOF\nneedle',
+            'bash -c "don\'t"\nneedle',
+            'bash -c "don\'t"; eval needle',
+            'bash -c "bash -c \\"don\'t\\"\nneedle"',
+        ],
+    )
+    def test_unparseable_nested_script_does_not_stop_the_scan(
+        self, command: str
+    ) -> None:
+        assert command_matches(command, _starts_with("needle"))
+
+    def test_unparseable_nested_script_ends_only_its_segments_nested_scan(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Every ``eval`` word yields a suffix script that fails the same way, so
+        # trying each in turn is quadratic.
+        parsed: list[str] = []
+
+        def counting(command: str) -> list[list[str]]:
+            parsed.append(command)
+            return line_segments(command)
+
+        monkeypatch.setattr("cw.cli._shell_scan.line_segments", counting)
+        command = "echo " + "eval " * 50 + '"don\'t"\nneedle'
+        assert command_matches(command, _starts_with("needle"))
+        assert len(parsed) == 2  # the command, then one nested attempt
+
+    def test_candidates_after_a_parse_error_are_never_built(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # ``basename`` is read once per token a candidate is built from, so the
+        # tokens after the first ``eval`` are read only if more are built.
+        inspected: list[str] = []
+
+        def recording(token: str) -> str:
+            inspected.append(token)
+            return basename(token)
+
+        monkeypatch.setattr("cw.cli._shell_scan.basename", recording)
+        segment = ["eval"] * 50 + ["don't"]
+
+        assert not any_nested_script(
+            segment, lambda script: bool(line_segments(script))
+        )
+        assert inspected == ["eval"]
 
     def test_trailing_comment_does_not_hide_the_next_line(self) -> None:
         assert command_matches("git stash # note\necho x", _starts_with("echo"))
