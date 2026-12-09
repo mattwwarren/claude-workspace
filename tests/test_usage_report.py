@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -924,6 +925,29 @@ class TestAttribution:
         assert plan["cost_share"] is None
         assert plan["no_usage_sessions"] == 1
         assert plan["costed_sessions"] == 0
+
+    def test_costed_rows_render_every_figure_under_its_column(self) -> None:
+        section = _attribution_section(format_report(_build(_review_mix())))
+        # Header names hold single spaces; columns are two or more apart.
+        assert re.split(r"\s{2,}", section[6].strip()) == [
+            "stage",
+            "sessions",
+            "costed",
+            "no ratios",
+            "no usage",
+            "cost",
+            "cost share",
+            "carry share",
+            "subagent share",
+            "subagents/session",
+            "tickets",
+            "sessions/ticket",
+        ]
+        # cost 1000 + 10 * 5 main + 500 subagent; carry 210 of 1050 main;
+        # subagent 500 of 1550; 2 transcripts over 1 costed session.
+        costs = ["1,550", "100.0%", "20.0%", "32.3%", "2.0"]
+        assert section[8].split() == ["review", "1", "1", "0", "0", *costs, "1", "1.0"]
+        assert section[9].split() == ["all", "2", "1", "0", "1", *costs, "2", "1.0"]
 
     def test_unavailable_only_stage_renders_na(self) -> None:
         section = _attribution_section(format_report(_build(_review_mix())))
