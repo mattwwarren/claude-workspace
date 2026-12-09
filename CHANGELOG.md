@@ -33,6 +33,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **Finalize's MUST_FIX override check no longer blocks on a stale codex verdict that a converged clean-mode review has superseded (#4187).** `check_must_fix_override.py` now reports `clean` for a blocking `.claude/review-verdict.json` when this ticket's converged non-codex ledger (`.cw/review-convergence.json`) reviewed a strict descendant of the verdict's `reviewed_sha` and HEAD equals the ledger's `last_clean_sha`. Any other state (no ledger, a foreign, unconverged or codex-looped one, HEAD moved, git unavailable) blocks exactly as before, and `approve --override-must-fix` is unchanged.
+- **Finalize's MUST_FIX override check also supersedes a stale codex verdict when HEAD is past the converged ledger head by only commits finalize's tip rule tolerates (#4196).** `check_must_fix_override.py` now also reports `clean` when HEAD is past the ledger's `last_clean_sha` by merges of `origin/<default-branch>` and work already on it, where `<default-branch>` is cw-context `base_branch`, else `world_state_snapshot.origin_main_branch`. Any other commit, a non-converged or codex-looped ledger, an abbreviated sha, an unresolved or unfetched `origin/<default-branch>` ref, or any git failure blocks exactly as before. Operator note: the script never fetches, so run `git fetch origin <default-branch>` first.
 
 ## [1.119.0] - 2026-12-08
 

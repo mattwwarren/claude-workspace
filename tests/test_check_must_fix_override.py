@@ -1053,3 +1053,17 @@ def test_inline_base_branch_keys_are_pinned() -> None:
     assert _mod._BASE_BRANCH_KEY == "base_branch"
     assert _mod._WORLD_STATE_KEY == "world_state_snapshot"
     assert _mod._ORIGIN_MAIN_KEY == "origin_main_branch"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", "--upload-pack=x", "main..x", "a/../b", "@{u}", "-x", "has space"],
+)
+def test_branch_re_rejects_unsafe_names(name: str) -> None:
+    """Git's own rev-parse rejects these too; this pins the fail-closed belt."""
+    assert _mod._BRANCH_RE.match(name) is None
+
+
+@pytest.mark.parametrize("name", ["main", "develop", "release/1.2", "dev_x-y"])
+def test_branch_re_accepts_plain_names(name: str) -> None:
+    assert _mod._BRANCH_RE.match(name) is not None
