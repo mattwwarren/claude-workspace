@@ -239,10 +239,43 @@ Invocability (live, Claude Code 2.1.337):
   `auto-dev-intake`. Each returned `Launching skill: <name>`.
 - Skill-tool names in target (b): `ship-it` and `address-review` launched.
 
-Not measured live, so not claimed: a `general-purpose` subagent with
-`disableBundledSkills` (V4); that a synced claude.ai directory is unchanged
-(V3); a list-shaped `enabledPlugins` in the project file (V5; unit-tested
-only); the nested-command key form `dir:stem` (unit-tested only). The live
-probes wrote the fragment directly into a scratch `settings.local.json`; no
-`cw spawn` or dispatched worker ran, so the spawn wiring is covered by the
-unit tests only.
+Premise probes V1, V3, V4 and V5 (fix cycle 1; live, Claude Code 2.1.340,
+`claude -p --model haiku --output-format stream-json --verbose`; scratch
+targets of a main repo plus a linked worktree under `.cw/tmp/`, the real
+operator home, nothing written to `~/.claude`). The listing counted is the
+`init` event's `skills` and `slash_commands` arrays, not the transcript
+attachment the 2.1.337 measurements above use.
+
+- V1, key form: confirmed for repo-level files. Target: skill directory
+  `dirname-skill` whose frontmatter `name` is `fm-name-skill`, a nested command
+  `commands/nest/deep.md`, a flat command `flat`. Baseline listed
+  `dirname-skill`, `flat` and `nest:deep` (124 skills, 197 slash commands). With
+  `skillOverrides` keys of the wrong forms (`fm-name-skill`, `deep`,
+  `nest/deep`: off) all three stayed listed (124, 197). With `dirname-skill`
+  and `nest:deep` set to off, both left the listing and `flat` stayed (123,
+  195). So the key is the directory name, not the frontmatter name, and
+  `dir:stem` for a nested command. Not measured: a *user-level* nested
+  command. The operator home holds none, and the probe wrote nothing there,
+  so only the project-level form of the same key was exercised.
+- V3, synced directory: confirmed. The fragment came from the real
+  `worker_skill_settings` (`syncClaudeAiSkills` and `syncClaudeAiPlugins`
+  `false`, `disableBundledSkills` true). A `find -printf '%p %T@ %s'`
+  snapshot of `~/.claude/skills/synced/` (289 entries) before and after the
+  run was identical, mtimes included. There was no control run with the sync
+  keys on, so this shows no change under `false`, not that `true` would
+  change it.
+- V4, subagent under `disableBundledSkills`: confirmed. A `general-purpose`
+  Agent spawn ran (the type stayed in the `init` agents list), and that
+  subagent's Skill call for `prep-pr`, which the real fragment sets to
+  `name-only`, returned `Launching skill: prep-pr`.
+- V5, list-shaped project `enabledPlugins`: confirmed with a caveat. Project
+  `.claude/settings.json` held `["frontend-design@claude-plugins-official"]`.
+  Alone, `frontend-design:frontend-design` was listed (124 skills, 197 slash
+  commands). With `{"<same id>": false}` in `settings.local.json` it was not
+  (123, 196). The operator's own `~/.claude/settings.json` also enables that
+  plugin, so the control run does not isolate the project list; what the pair
+  shows is that the local `false` wins over both.
+
+The live probes wrote the fragment directly into a scratch
+`settings.local.json`; no `cw spawn` or dispatched worker ran, so the spawn
+wiring is covered by the unit tests only.
