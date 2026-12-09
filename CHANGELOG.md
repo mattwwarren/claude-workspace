@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Codex loop rounds record their review basis (#4114, RFC 0022 R3).** Every built-in codex loop round on the ledger, the dirty fix-loop passes and the final clean pass, now carries a `basis`: `delta` with `prior_head` and `prior_round` when the pass's baseline is the ledger's prior head and the shared trust rules hold, otherwise `full` with a reason. `BasisFullReason` gains two values the codex lane records in-process, `loop_reentry` (cycle 0 over a non-empty epoch) and `loop_baseline_mismatch` (the pass's baseline is not the ledger's prior head). On this lane `full` with a trust reason means "not a trusted delta", not "read the whole branch". Recording only: what each codex pass reads is unchanged, the confirm round and engine rounds keep no basis, and there is no version bump.
+
 ### Removed
 
 - The interactive session commands `cw start`, `cw bg`, `cw resume`, `cw done`,
