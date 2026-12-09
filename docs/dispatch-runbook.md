@@ -6121,8 +6121,9 @@ backlog drains over several runs. Set `sessions_auto_prune_enabled: false` in
 
 ### Fallback tmp retention (#2682)
 
-Workers whose per-worktree env block is not honored fall back to the shared
-`~/.cw/tmp` (#2672). The dispatch loop sweeps that dir after each tick, gated by
+Claude workers spawned without the `--settings` env naming their per-worktree
+`.cw/tmp` (#4154; the #2672 `settings.local.json` env block was never honored)
+fall back to the shared `~/.cw/tmp`. The dispatch loop sweeps that dir after each tick, gated by
 `worker_tmp_fallback_retention_interval_minutes` (default 60) through the
 `worker_tmp_retention.json` sidecar. Removal rules: a file or symlink goes when
 the newer of its mtime and ctime is older than `worker_tmp_fallback_retention_days`

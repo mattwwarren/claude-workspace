@@ -1,7 +1,9 @@
 """Retention sweep for the shared ``~/.cw/tmp`` fallback worker TMPDIR (#2682).
 
-A worker only lands here when its per-worktree ``.cw/tmp`` env block is missing
-or not honored (#2672), and nothing else ever removes what it leaves behind. The
+A Claude worker only lands here when it was spawned without the ``--settings``
+env naming its per-worktree ``.cw/tmp`` (#4154; the #2672 ``settings.local.json``
+env block was never honored), and nothing else ever removes what it leaves
+behind. The
 dir is one flat shared tree, so ownership by a live worker cannot be read from
 its layout. The sweep therefore protects, on Linux, every path a live process
 holds open or as its ``cwd`` (plus that path's ancestors up to the root), and

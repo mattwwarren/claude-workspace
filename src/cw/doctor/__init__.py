@@ -96,8 +96,9 @@ re-exports. Submodules:
   in ``~/.claude/settings{,.local}.json``, where it applies to every Claude
   session instead of just cw's worktrees (#2226).
 - ``worker_tmpdir`` — detection of live cw daemon workers whose effective
-  TMPDIR is outside their own worktree (settings ``env``, then ``/proc``
-  environ guarded by the roster ``procStart``) (#2672).
+  TMPDIR is outside their own worktree (the roster's recorded ``--settings``
+  ``env``, then ``/proc`` environ guarded by the roster ``procStart``)
+  (#2672, #4154).
 - ``core`` — the ``run_doctor`` orchestrator that assembles the full report.
 - ``report`` — human-readable and JSON rendering.
 """
