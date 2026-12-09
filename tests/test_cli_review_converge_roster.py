@@ -311,8 +311,16 @@ class TestRejectedInputs:
 
     def test_non_hex_prior_head(self, repo: Path, tmp_path: Path) -> None:
         head = head_sha(repo)
-        body = {"mode": "delta", "prior_head": "abc", "prior_round": 1, "head": head}
-        self._assert_refused(_run_roster(_write(tmp_path, "b.json", body)))
+        # Git resolves an abbreviated SHA, so only the 40-hex pattern can refuse it.
+        body = {
+            "mode": "delta",
+            "prior_head": head[:12],
+            "prior_round": 1,
+            "head": head,
+        }
+        result = _run_roster(_write(tmp_path, "b.json", body))
+        self._assert_refused(result)
+        assert "prior_head" in result.output
 
     def test_full_mode_with_delta_fields(self, repo: Path, tmp_path: Path) -> None:
         head = head_sha(repo)
