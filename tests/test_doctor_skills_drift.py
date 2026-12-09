@@ -631,6 +631,46 @@ class TestReleaseInstallSkills:
             f"(commands/auto-dev-plan.md){_REMEDY}"
         )
 
+    def test_directory_at_shipped_path_warns_without_raising(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        claude_home = tmp_path / ".claude"
+        bundle = _release_bundle(tmp_path)
+        _copy_docs(claude_home, bundle)
+        blocked = claude_home / "commands" / "auto-dev-plan.md"
+        blocked.unlink()
+        blocked.mkdir()
+        _wire_release(monkeypatch, claude_home, bundle)
+
+        result = _check_skills_commands_drift()
+
+        assert result.ok is True
+        assert result.warn is True
+        assert "commands/auto-dev-plan.md" in result.detail
+
+    def test_unreadable_counterpart_warns_without_raising(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        claude_home = tmp_path / ".claude"
+        bundle = _release_bundle(tmp_path)
+        _copy_docs(claude_home, bundle)
+        unreadable = claude_home / "commands" / "auto-dev-plan.md"
+        real_read_bytes = Path.read_bytes
+
+        def _read_bytes(self: Path) -> bytes:
+            if self == unreadable:
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_read_bytes(self)
+
+        monkeypatch.setattr(Path, "read_bytes", _read_bytes)
+        _wire_release(monkeypatch, claude_home, bundle)
+
+        result = _check_skills_commands_drift()
+
+        assert result.ok is True
+        assert result.warn is True
+        assert "commands/auto-dev-plan.md" in result.detail
+
     def test_file_links_into_older_checkout_warn(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

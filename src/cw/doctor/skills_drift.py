@@ -267,11 +267,16 @@ def _classify_release_doc(ref: Path, counterpart: Path) -> _DriftCategory | None
     Unlike ``_classify``, a symlink counterpart is compared by bytes: a release
     install's links point into a checkout, which is the expected steady state,
     so their target path is not drift. ``Path.exists`` follows symlinks, so a
-    dangling link reads as MISSING.
+    dangling link reads as MISSING. A counterpart that cannot be read (a
+    directory in the way, no read permission) is DIFFERS: the check stays an
+    advisory warning that names the path rather than aborting the doctor run.
     """
     if not counterpart.exists():
         return _DriftCategory.MISSING
-    if ref.read_bytes() != counterpart.read_bytes():
+    try:
+        if ref.read_bytes() != counterpart.read_bytes():
+            return _DriftCategory.DIFFERS
+    except OSError:
         return _DriftCategory.DIFFERS
     return None
 
