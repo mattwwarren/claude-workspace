@@ -58,7 +58,7 @@ This section also feeds Step 4.0 (Large-Tier Review Approval Check): substitute 
 <!-- el: finalize.must-fix-override-verification -->
 ### MUST_FIX Override Verification (#2205)
 
-Run this **first**, before the Pre-Stage Detector Guard, in every mode. A codex background review that found MUST_FIX findings parks the ticket with `blocked_reason: codex_must_fix_findings`; an operator may then run `cw dev-queue requeue --stage finalize`, which resets the row to PENDING and **clears `blocked_reason` before this session spawns** — so nothing on the row tells you the branch was parked. This step re-derives it from the worktree's structured verdict (`.claude/review-verdict.json`, ownership-checked by its `ticket_id`) and compares it with the operator's `cw dev-queue approve --override-must-fix` record, threaded into `.claude/cw-context.json` as `queue_metadata.must_fix_override`. The override counts only while it is bound to exactly this verdict: same `reviewed_sha`, HEAD not moved past it, same MUST_FIX finding set.
+Run this **first**, before the Pre-Stage Detector Guard, in every mode. A codex background review that found MUST_FIX findings parks the ticket with `blocked_reason: codex_must_fix_findings`; an operator may then run `cw dev-queue requeue --stage finalize`, which resets the row to PENDING and **clears `blocked_reason` before this session spawns** — so nothing on the row tells you the branch was parked. This step re-derives it from the worktree's structured verdict (`.claude/review-verdict.json`, ownership-checked by its `ticket_id`) and compares it with the operator's `cw dev-queue approve --override-must-fix` record, threaded into `.claude/cw-context.json` as `queue_metadata.must_fix_override`. The override counts only while it is bound to exactly this verdict: same `reviewed_sha`, HEAD not moved past it, same MUST_FIX finding set. A verdict whose `reviewed_sha` is a strict ancestor of a converged non-codex ledger's head that equals the current HEAD is superseded: `clean`.
 
 ```bash
 MIN_VERSION=1  # per the script version table in auto-dev-impl.md
@@ -93,7 +93,7 @@ fi
 
 (Resolved repo-local-then-global and marker-verified by the same pattern as this pipeline's other guard scripts — see `auto-dev-impl.md`'s "Guard-script path resolution and staleness marker" subsection for the shared snippet and the version table.)
 
-The script prints `{"status", "reviewed_sha", "findings", "override", "detail"}` as JSON. `status` is `clean` (no verdict file, a foreign verdict, or a non-blocking one), `overridden`, or `blocked` (including an unreadable verdict, which fails closed).
+The script prints `{"status", "reviewed_sha", "findings", "override", "detail"}` as JSON. `status` is `clean` (no verdict file, a foreign verdict, a non-blocking one, or one superseded by a converged ledger), `overridden`, or `blocked` (including an unreadable verdict, which fails closed).
 
 - **Absent from both locations** → log `"check_must_fix_override: script absent, skipped"` in `friction_highlights` and continue to the Pre-Stage Detector Guard, the same non-blocking absence convention as the pipeline's other guard sites.
 - **Candidate found but its marker is missing or below minimum** → EXIT `blocked` with `blocker.reason: "agent_block"` (this doc's fixed catch-all convention), `blocker.details: "MUST_FIX Override Verification: HEADLESS BLOCK — check_must_fix_override.py at <resolved-path> — missing/stale cw-script-version marker (need >= 1)"`, and STOP. A gate that cannot be trusted to have run must not let the branch ship.
@@ -109,8 +109,12 @@ The script prints `{"status", "reviewed_sha", "findings", "override", "detail"}`
 Before invoking Step 4a, check for an existing PR on **this ticket's branch** (distinct from Step 4a, which scans all open pipeline PRs):
 
 ```bash
-gh pr view <branch-name> --json number,state,url 2>/dev/null
+gh pr view <branch-name> --json number,state,url,baseRefName 2>/dev/null
 ```
+
+**Base check.** For a found PR that is **OPEN or MERGED**, compare its `baseRefName` with `<base>` (exact, case-sensitive) before any disposition below. On a mismatch, EXIT `blocked` (headless) with `blocker.reason: "external_state_block"` and `retry_eligible: false`. If `baseRefName` is absent, empty or not a string, EXIT `blocked` with `"operator_unavailable"` and `retry_eligible: true`. Interactive: report the same and stop. Either way nothing is armed or merged, and cw never retargets the PR. `blocker.details` by state:
+- **OPEN:** `PR #<N> targets base '<pr_base>' but the row's base is '<base>'. Retarget the PR to '<base>', then requeue finalize; nothing was armed or merged`.
+- **MERGED:** `PR #<N> was merged into '<pr_base>', not the row's base '<base>'; requeueing finalize cannot clear this. Settle or cancel the row by hand; nothing was armed or merged`. Do not suggest a requeue.
 
 - **PR exists and is OPEN** → **Headless:** first run Step 4.0, then Step 4.0b. Only after both pass: reuse the PR, skip the `/prep-pr` create-step (Step 4c) and Step 4c.5, run Step 4c.6 (the quality gates `/prep-pr` Step 7 would have run or deferred to CI, against the branch tip), and only then proceed to Step 4d (auto-merge enablement + ticket comment if not already posted) and then Stage 5. **Interactive:** Step 4.0 does not run; reuse the PR, skip Step 4c, run Step 4c.6, and proceed to Step 4d and then Stage 5.
 - **PR exists and is MERGED** → detector should have returned `merged`; surface as already-done and exit successfully with `status: shipped`. Step 4.0 does not run: nothing ships.
@@ -573,9 +577,40 @@ fi
 `true`. `isolation: "worktree"` is reserved for a human hand-running `/auto-dev-finalize`
 from a normal checkout.
 
+<!-- el: finalize.pre-spawn-gate-run -->
+#### Step 4c.1b — run the quality gates here before spawning (headless only)
+
+**When.** Headless (`--headless` in "$ARGUMENTS") and `IN_DISPATCH_WORKTREE=true`. Otherwise go to Step 4c.2: an isolated child has its own worktree, so a pass recorded here would not carry over. Why: *Subagent ceiling* in `auto-dev.md` Worker Execution Discipline. A foreground call in the child is cut at 180s, so this session runs and records the gates, and `/prep-pr` Step 7 then skips the ones that passed.
+
+Run every command from the session worktree root. Shell state does not persist between Bash calls (Step 4c.6), so resolve `PREP_PR_STATE` and `$BASE` again in each call, and settle `HEAD` before anything else.
+
+1. **Settle `HEAD` first.** A pass holds only at the same commit on a clean tree.
+   - Commit pending work the way `/prep-pr` Step 0 does headless (AUTO-COMMIT).
+   - Run the git-refresh fence from "Agent prompt must include" in Step 4c.2, and after a merge the push block there. Cite them; do not copy them (`test_auto_dev_finalize_early_push` matches the recipe there).
+   - Their BLOCK rules apply to this session. A failed push or a verify mismatch means do not spawn: an Unavailability-classifier signature gives `push_auth_failed`, else `agent_block`; `stage_reached` and `blocker.stage` are `stage4b_pr_create`; name the site `Step 4c.1b push` in `blocker.details` (for example `Step 4c.1b push: Permission denied (publickey)`). The signature table and sentinel template are in the appendix, "Unavailability classifier: signature table, sentinel, and push sites".
+   - A conflicting merge from the git-refresh fence follows that fence's own BLOCK rule: do not spawn; `agent_block` at `stage4b_pr_create` with `details: "Step 4c.1b: HEADLESS BLOCK — merge conflict: <files>"`.
+   - Once `HEAD` is settled, `git status --porcelain -- . ':(exclude).claude/prep-pr-state.json'` must be empty. Non-empty is a dirty tree: take item 6's dirty-tree disposition (do not spawn; Base-branch-state classifier first, else `agent_block` at `stage4b_pr_create`, `details: "Step 4c.1b: HEADLESS BLOCK — dirty worktree before gates: <status>"`).
+2. **Detect the gates.** Use the resolver fence and `detect-gates` from the shared quality-gate runner contract (Step 4c.5 item 5).
+   - Script absent or stale, or `detect-gates` fails: EXIT `blocked`, `agent_block`, `details: "Step 4c.1b: HEADLESS BLOCK — prep_pr_state.py <cause>"`.
+   - Zero gates: go to Step 4c.2.
+3. **Defer what CI carries.** Run `"$PREP_PR_STATE" ci-deferral --base <base>`. Skip the gates in `deferred`; `/prep-pr` Step 7 owns the CI-evidence hold, so set none here. Non-zero exit, non-JSON, or no `deferred` key: run every gate.
+4. **Run every other gate**, in `detect-gates` order, not only the slow ones. Two reasons: a short gate left to the child could autofix and commit, which voids every stamp; and an environment-mutating gate (`uv-sync`) is run but never stamped, so the child re-runs it, which is cheap. One foreground Bash call per gate. For each gate:
+   - `gate-pass check <name>`; `skip: true` means go to the next gate.
+   - `gate-timeout <name>`.
+   - Run `<command>` verbatim in one foreground Bash call with the tool `timeout` = `foreground_ceiling_s * 1000` and no shell `timeout` wrapper: a deliberate exception to Worker Execution Discipline rule 1 (`auto-dev.md`), because the wrapper bounds only the first command of a `&&` chain and its exit 124 cannot be told from the gate's own. A cut-off is the harness reporting that the call hit its timeout (Step 4c.6 "Timeout classification"). A command that completed with a non-zero exit, 124 included, is a failed gate (item 6). Never background.
+   - Note `git rev-parse HEAD` before the gate. After it, compare `HEAD` and the filtered status `git status --porcelain -- . ':(exclude).claude/prep-pr-state.json'` with their values before.
+   - On exit 0 with `HEAD` and the tree unchanged, `gate-pass record <name> --base <base>`. Proceed only if it exits 0 with JSON that has `recorded: true` and a `sha` equal to the noted `HEAD`, or `recorded: false` with `environment-mutating` (expected). Anything else is no valid stamp: a non-zero exit, output that is not JSON or lacks `recorded`, a different `sha`, a changed `HEAD`, or any other `recorded: false` reason (`dirty-worktree`, `head-unresolved`, `unknown-gate`). Do not spawn; take item 6's dirty-tree disposition with `details: "Step 4c.1b: HEADLESS BLOCK — gate <name> not recorded: <reason>"`, where `<reason>` is the JSON reason, or the output tail when there is no JSON.
+5. **Cut off at the ceiling.** The harness reported the call timed out. Classify per Step 4c.6 "Timeout classification" (dirty tree wins). Clean tree: stop, run no later gate, do not spawn, and emit the create-path `gate_timeout` sentinel (appendix, "Create path variant").
+6. **Failure.** Non-zero exit, and the `detect-gates` output prints an `autofix` for that gate: run it once and re-run the gate. Use only that field; do not fall back to `.claude/project-config.yaml` `quality_gates.autofix`, which is scoped to the codex fix loop. If the gate passes, commit, push and verify with the same push block as item 1, and restart at item 4. Item 1's BLOCK rules and the `Step 4c.1b push` label apply to this push too. If the gate has no `autofix`, if it still fails after the retry, or if a gate dirtied the tree:
+   - Do not spawn and do not fix.
+   - Run the Base-branch-state classifier first.
+   - Else EXIT `blocked`, `blocker.reason: "agent_block"`, `stage_reached` and `blocker.stage` `stage4b_pr_create`, `pr: null`, `details: "Step 4c.1b: HEADLESS BLOCK — gate <name> failed: <output tail>"`.
+   - No new `blocker.reason`.
+7. **All passed.** Add `pre_spawn_gates: passed at <HEAD sha>` to `friction_highlights`; go to Step 4c.2.
+
 #### Step 4c.2 — spawn the agent, `isolation` flag SET BY the gate
 
-Only now, with `IN_DISPATCH_WORKTREE` decided by Step 4c.1, spawn the agent.
+Only now, with `IN_DISPATCH_WORKTREE` decided by Step 4c.1, and, headless, Step 4c.1b done, spawn the agent.
 Spawn a **general-purpose** agent (`model: "sonnet"`) scoped to run `/prep-pr` — pass
 `subagent_type: "general-purpose"` (#2211) — and set its `isolation` flag from the gate
 result per the two cases below:
@@ -605,6 +640,7 @@ result per the two cases below:
 5. Before spawning, render the resulting `PR_TITLE` to its concrete, shell-quoted literal value. Put that literal in the child prompt and every `/prep-pr` invocation below; the child must not read `.cw/plan.md`/`.cw/context.json`, assign its own title, or receive an unresolved title-variable placeholder.
 
 **Agent prompt must include:**
+- **Subagent ceiling, only when Step 4c.1b ran (headless and `IN_DISPATCH_WORKTREE=true`):** tell the child that a foreground command is cut at 180s. Step 4c.1b recorded the gate passes for `HEAD`, and `/prep-pr` Step 7's `gate-pass check` skips them: run no detected quality gate outside Step 7, and do not run `prep_pr_state.py clean` before Step 10. Step 8's project ship-it gate still runs under Step 8's own rules. If `HEAD` moved and a gate re-runs, follow Step 7's headless timeout branch. A project ship-it gate cut that way cannot pass: return `HEADLESS BLOCK` with `gate: "Step 8 ship-it: <gate name>"`. Otherwise (interactive, or an isolated child) leave this bullet out: nothing was pre-run and the child's own `/prep-pr` Step 7 applies.
 - Branch name, fork point SHA (from Checkpoint 2), and ticket ID
 - Instruction to re-checkout the branch from origin AND merge `<base>` only if it conflicts:
   ```bash
@@ -769,10 +805,10 @@ Required: parse the JSON. `status` must be `"ok"` and `pr_number` must be non-nu
       friction_highlights+=("draft_flipped_ready")
     fi
   fi
-  "$FINALIZE" arm-automerge <pr_number> --repo-path <worktree> --head-sha <head_sha>
+  "$FINALIZE" arm-automerge <pr_number> --repo-path <worktree> --head-sha <head_sha> --expect-base <base>
   ```
 
-  Dispositions by `arm-automerge` exit: **0** (`armed` / `merged`) → re-run the `verify` above; emit the sentinel only if it still fails. **1** (bounded retries exhausted) → emit the sentinel with the JSON `gh_stderr` (or "none -- gh exited 0 but autoMergeRequest read back null") in `blocker.details`. An exit 1 whose JSON `gh_stderr` begins with `changelog_merge_freeze:` is a refusal, not a failed arm: emit no sentinel, proceed to Step 4c.5, and let Step 4d's arm apply its **Merge-freeze refusal (#3190)** paragraph. An exit 1 whose JSON `gh_stderr` begins with `pr_conflicting:` and whose `<base>` differs from the repo default branch (origin/HEAD name) is the same kind of refusal: emit no sentinel, proceed to Step 4c.5, and let Step 4d apply its **Conflicting-PR refusal (#3861).** paragraph; a default base keeps the generic sentinel. **2 or any code other than 0/1/3** (an actual exit status: 127 unset `FINALIZE`, 126, a traceback) → emit the sentinel with `blocker.details` beginning `arm-automerge invocation error (exit <code>, not a gh failure): <stderr>`; never retried, never proceed as armed (a stale script copy lacking the subcommand lands here). **3** (the script saw `pr.auto_merge: false`; no gh call was made) → set the sentinel's `pr.auto_merge` to `false`, leave the PR open, skip the re-verify and the sentinel, and proceed to Step 4c.5.
+  Dispositions by `arm-automerge` exit: **0** (`armed` / `merged`) → re-run the `verify` above; emit the sentinel only if it still fails. **1** (bounded retries exhausted) → emit the sentinel with the JSON `gh_stderr` (or "none -- gh exited 0 but autoMergeRequest read back null") in `blocker.details`. An exit 1 whose JSON `gh_stderr` begins with `pr_base_mismatch:` or `pr_base_unreadable:` (attempts 0) takes this generic branch with the stderr verbatim; never retry by re-arming, never repair. An exit 1 whose JSON `gh_stderr` begins with `changelog_merge_freeze:` is a refusal, not a failed arm: emit no sentinel, proceed to Step 4c.5, and let Step 4d's arm apply its **Merge-freeze refusal (#3190)** paragraph. An exit 1 whose JSON `gh_stderr` begins with `pr_conflicting:` and whose `<base>` differs from the repo default branch (origin/HEAD name) is the same kind of refusal: emit no sentinel, proceed to Step 4c.5, and let Step 4d apply its **Conflicting-PR refusal (#3861).** paragraph; a default base keeps the generic sentinel. **2 or any code other than 0/1/3** (an actual exit status: 127 unset `FINALIZE`, 126, a traceback) → emit the sentinel with `blocker.details` beginning `arm-automerge invocation error (exit <code>, not a gh failure): <stderr>`; never retried, never proceed as armed (a stale script copy lacking the subcommand lands here). **3** (the script saw `pr.auto_merge: false`; no gh call was made) → set the sentinel's `pr.auto_merge` to `false`, leave the PR open, skip the re-verify and the sentinel, and proceed to Step 4c.5.
 
   `<head_sha>` is the `head_sha` field of the verify JSON just parsed (the local HEAD that `pr-sha-matches` compared to the PR head); `arm-automerge` pins the arm to it with `gh pr merge --match-head-commit`, so a head mismatch surfaces as exit 1 with gh's message in `gh_stderr`. Exit 2 here can also mean `.claude/project-config.yaml` exists but `pr.auto_merge` cannot be determined (fail closed, #2581); the stderr in `blocker.details` names the reason.
 - **Otherwise** (not the sole failed check) emit the `automerge_not_armed` sentinel and stop — do NOT proceed to Step 4c.5.
@@ -1227,10 +1263,10 @@ After `/prep-pr` returns with a PR number:
        friction_highlights+=("draft_flipped_ready")
      fi
    fi
-   "$FINALIZE" arm-automerge <pr-number> --repo-path <worktree> --head-sha "$HEAD_SHA"
+   "$FINALIZE" arm-automerge <pr-number> --repo-path <worktree> --head-sha "$HEAD_SHA" --expect-base "<base>"
    ```
 
-   Carry its JSON into the sentinel. Exit **0** (`armed` / `merged`) → proceed to the verify below. Exit **1** → the arm failed: take the interactive AskUserQuestion / headless sentinel below with the JSON `gh_stderr` (or "gh exited 0 but autoMergeRequest read back null") in `blocker.details`. Exit **2 or any code other than 0/1/3** → same failure branch, with `blocker.details` beginning `arm-automerge invocation error (exit <code>, not a gh failure): <stderr>`; never retried. Exit **3** (the script itself saw `pr.auto_merge: false`; no gh call was made) → treat as the seam-disallowed leave-open case: set the sentinel's `pr.auto_merge` to `false`, leave the PR open, skip the verify, no BLOCK and no `automerge_not_armed` sentinel; continue to step 4. Auto-merge may be enabled on a draft PR — it won't trigger until the PR is marked ready (`/review-monitor` does this when the stack parent merges) AND CI passes. Enable whenever the seam permits it, EXCEPT when the UI Evidence Gate above resolved to "Hold" (interactive) or fired in headless: then skip this step and set `pr.auto_merge` to `false` regardless of what the seam said.
+   Carry its JSON into the sentinel. Exit **0** (`armed` / `merged`) → proceed to the verify below. Exit **1** → the arm failed: take the interactive AskUserQuestion / headless sentinel below with the JSON `gh_stderr` (or "gh exited 0 but autoMergeRequest read back null") in `blocker.details`. An exit 1 whose `gh_stderr` begins with `pr_base_mismatch:` or `pr_base_unreadable:` takes this branch with the stderr verbatim; never retry by re-arming, never repair: option 1 (Retry) does not apply, and the headless sentinel takes the appendix's Base-refusal variant for `recovery_hint` and `retry_eligible`. Exit **2 or any code other than 0/1/3** → same failure branch, with `blocker.details` beginning `arm-automerge invocation error (exit <code>, not a gh failure): <stderr>`; never retried. Exit **3** (the script itself saw `pr.auto_merge: false`; no gh call was made) → treat as the seam-disallowed leave-open case: set the sentinel's `pr.auto_merge` to `false`, leave the PR open, skip the verify, no BLOCK and no `automerge_not_armed` sentinel; continue to step 4. Auto-merge may be enabled on a draft PR — it won't trigger until the PR is marked ready (`/review-monitor` does this when the stack parent merges) AND CI passes. Enable whenever the seam permits it, EXCEPT when the UI Evidence Gate above resolved to "Hold" (interactive) or fired in headless: then skip this step and set `pr.auto_merge` to `false` regardless of what the seam said.
 
    **Merge-freeze refusal (#3190).** An exit **1** whose JSON `gh_stderr` begins with `changelog_merge_freeze:` (and whose `attempts` is `0`) is a refusal, not a failed arm: `arm-automerge` made no `gh pr merge` call because merging this PR into the latest `origin/<default>` would change a released CHANGELOG section (a release was cut after the PR last went green). Before the generic arm-failed branch, run `cw worktree changelog-sync --base <default>` once from the worktree and read its JSON `state`. `moved`: push plainly (never a force-push), re-run the Step 4.0 fence (and Step 4.0b in clean mode, where `verify-tip` is expected to report `delta_confirm_eligible: true` for the one resolution), re-capture `HEAD_SHA`, append `changelog_synced_after_release_cut` to `friction_highlights`, and re-run the arm once. `clean`: re-run the arm once. `conflict`, `refused` or `unavailable`: take the generic arm-failed branch with `blocker.details` beginning `changelog_merge_freeze: changelog-sync <state> (<disposition>): <detail>`. A second `changelog_merge_freeze` refusal takes the generic branch too. Never run `changelog-sync` a second time and never edit a released `## [X.Y.Z]` section by hand.
 
@@ -1254,7 +1290,7 @@ After `/prep-pr` returns with a PR number:
    (gh stderr: <gh_stderr from the JSON, or "gh exited 0 but autoMergeRequest read back null">).
 
    Options:
-   1. Retry — re-check `check-automerge-allowed`, then run `"$FINALIZE" arm-automerge <pr-number> --repo-path <worktree> --head-sha "$HEAD_SHA"` again (re-run the resolver and `git rev-parse HEAD` in the same Bash call) and re-verify
+   1. Retry — re-check `check-automerge-allowed`, then run `"$FINALIZE" arm-automerge <pr-number> --repo-path <worktree> --head-sha "$HEAD_SHA" --expect-base "<base>"` again (re-run the resolver and `git rev-parse HEAD` in the same Bash call) and re-verify
    2. Leave open — do not enable auto-merge here; the orchestrator arms or merges it
    3. Abort — stop pipeline
    ```

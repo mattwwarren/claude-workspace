@@ -16,7 +16,7 @@ from typing import Final, Literal, NamedTuple, get_args
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cw.exceptions import CwError
-from cw.models.engine_round import EngineRoundRecord
+from cw.models.engine_round import EngineRoundBasis, EngineRoundRecord
 from cw.review_adjudication import AdjudicationOutcome
 from cw.review_convergence._identity import FindingIdentity
 from cw.review_findings import ReviewVerdict
@@ -369,6 +369,15 @@ class RoundRecord(BaseModel):
     unsharded round is one shard, reviewed: the defaults, so a ledger written
     before #2864 loads unchanged and ``schema_version`` stays 1.
 
+    ``basis`` (#4112, RFC 0022 R1) is the review basis a built-in roster
+    ``loop`` round echoed back from ``cw review converge basis``: full, or delta
+    over the prior round. The codex lane derives and stores it in-process
+    instead (#4114). Engine rounds keep ``engine_review.basis`` instead and
+    leave this None. ``unread`` is true when the round lost findings unread (a
+    failed reviewer role, an unreviewed shard, a rejected MUST_FIX); the next
+    basis reads it to refuse a delta over an incomplete prior round. Both are
+    dropped from dumps while unset, so ``schema_version`` stays 1.
+
     ``engine`` (#3042) is true on a ``loop`` round whose verdict came from the
     repo review engine alone (every ``agents_run`` role is ``ENGINE_ROLE``).
     It is additive and dropped from dumps while false, like
@@ -410,6 +419,9 @@ class RoundRecord(BaseModel):
     verdict_sha256: str | None = Field(
         default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None
     )
+    # #4112 (RFC 0022 R1): the built-in basis; see the class docstring.
+    basis: EngineRoundBasis | None = Field(default=None, exclude_if=lambda v: v is None)
+    unread: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class FrozenCounts(BaseModel):
@@ -504,6 +516,9 @@ class RoundInput(BaseModel):
     roster: list[str] = Field(default_factory=list)
     verdict: ReviewVerdict | None = None
     findings: list[RoundFinding] | None = None
+    # #4112: the echoed ``cw review converge basis`` output. Its extra keys
+    # (next_action, head) are ignored by EngineRoundBasis.
+    basis: EngineRoundBasis | None = None
 
     @model_validator(mode="after")
     def _exactly_one_source(self) -> RoundInput:

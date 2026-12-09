@@ -1,8 +1,8 @@
 # Executor Diagnostics Retention (#1239)
 
 When an executor fails to produce a usable result — a codex reviewer role that
-timed out / exited non-zero / returned unparseable output, or an aider
-(LocalExecutor) run that never committed or died before exec — `cw` writes a
+timed out / exited non-zero / returned unparseable output, or a fire-and-forget
+run that died before exec — `cw` writes a
 **diagnostics bundle** capturing what happened, for local post-mortem.
 
 ## Bundle location
@@ -28,8 +28,10 @@ Each failure writes up to three files, all prefixed
 - `<role-slug>-<category>-<timestamp>-output.json` — a raw, **unredacted**
   copy of the executor's structured output scratch file, when present.
 
-`<role-slug>` is the reviewer role for codex (e.g. `code-quality-reviewer`) or
-`aider` for LocalExecutor failures. `<category>` is the typed failure
+`<role-slug>` is the reviewer role for codex (e.g. `code-quality-reviewer`), or
+`opencode` for an opencode run. Bundles written by the removed aider backend
+(#3995) carry `aider` as the slug; they still exist on disk and age out by the
+same retention. `<category>` is the typed failure
 category: `timeout`, `nonzero_exit`, `spawn_error`, `missing_output`,
 `empty_output`, `invalid_json`, `schema_mismatch`, `runtime_error`, or
 (reserved) `semantic_validation_failure`. `<timestamp>` is the failure's

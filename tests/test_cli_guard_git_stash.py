@@ -102,6 +102,77 @@ _REFUSED = [
     "eval git stash pop",
     "eval 'git stash'",
     "bash -c \"bash -c 'git stash pop'\"",
+    # #4050: a trailing or mid-word ``#`` must not swallow the next line.
+    "git stash # note\necho x",
+    "git stash push a#b\necho -m tag",
+    "git stash push $#\necho -m tag",
+    "git stash push ${#x}\necho -m tag",
+    "git stash \\\npop",
+    'bash -c "git stash # c\necho x"',
+    "bash -c 'git stash # c\necho x'",
+    "eval 'git stash # c\necho x'",
+    "git stash -u # note\ngit stash apply abc",
+    # #4149: an adjacent fd number is part of the redirection, not an argument.
+    "git stash drop 1>/dev/null",
+    # A line continuation between the fd number and its operator joins to ``1>``.
+    "git stash apply 1\\\n>/dev/null",
+    # A line continuation inside a multi-digit fd number joins to ``12>``.
+    "git stash apply 1\\\n2>/dev/null",
+    "git stash 1>/dev/null",
+    "git stash >&1>/dev/null",
+    "git stash >&2>/dev/null",
+    # A quoted ``>`` after an operator is its filename, not a second operator.
+    ">'>' git stash clear",
+    "> '>' git stash clear",
+    "eval git stash apply 2>&1",
+    # #4149: a stray quote in a heredoc body must not hide the commands after it.
+    "cat > f <<EOF\ndon't\nEOF\ngit stash",
+    "cat <<-'EOF'\n\tdon't\n\tEOF\ngit stash pop",
+    # A ``<<-`` delimiter that starts with a tab matches its line as written.
+    "cat <<-'\tEOF'\ndon't\n\tEOF\ngit stash\necho \\'",
+    "cat <<A\ndon't\nA\ngit stash\ncat <<B\ncan't\nB",
+    'cat <<EOF\n"\nEOF\ngit stash\necho "x"',
+    "bash <<EOF\ngit stash\nEOF",
+    "sh <<'EOF'\ngit stash pop\nEOF",
+    "cat <<EOF\n$(git stash)\nEOF",
+    "bash <<EOF\ngit stash\necho 'oops\nEOF",
+    "cat <<EOF\ndon't $(git stash)\nEOF",
+    "x=$(cat <<EOF\ndon't\nEOF)\ngit stash",
+    "git commit -m \"$(cat <<'EOF'\ndon't\nEOF\n)\"\ngit stash",
+    "cat <<EOF\nx\nEOF\n# don't\ngit stash",
+    # A line continuation between ``<<`` and its delimiter is joined away.
+    "cat <<\\\nEOF\ndon't\nEOF\ngit stash",
+    # Bash joins a split delimiter word, terminator or operator.
+    "cat <<E\\\nOF\nE\ndon't\nEOF\ngit stash\n# '",
+    "cat <<EOF\ndon't\nE\\\nOF\ngit stash\n# '",
+    "cat <\\\n<EOF\ndon't\nEOF\ngit stash",
+    # An unparseable nested script must not end the scan of what follows it.
+    'cat <<EOF\nbash -c "don\'t"\nEOF\ngit stash',
+    # Inside double quotes ``\\$`` is ``$``, so this body ends at ``$END``.
+    "cat <<\"\\$END\"\ndon't\n$END\ngit stash\n# '",
+    # ``<<`` that is not a heredoc: the scanner retries without heredocs.
+    "echo $[1<<2 ]\necho 'a\n2\n'; git stash; echo 'b'",
+    "x=a; y=${x%<<}\necho 'a\n}\n'; git stash; echo 'b'",
+    "a[1<<2 ]=1\necho 'a\n2\n'; git stash; echo 'b'",
+    # Bash expands the outer body, so a nested "terminator" line still runs.
+    "true <<EOF\nx <<'$(git stash)'\n$(git stash)\nEOF",
+    "git >'|' stash",
+    "git >';' stash",
+    "cat <<EOF\ndon't\n'#' $(git stash drop)\nEOF",
+    # A trailing comment in a blanked body is not an argument of the command.
+    "bash <<A\ngit stash drop # newest\necho don't\nA\ncat <<B\ncan't\nB",
+    "bash <<A\ngit stash drop # newest\necho don't\nA\necho \\'",
+    "cat <<EOF\ndon't\n$(git stash drop # tidy\n)\nEOF",
+    "bash <<'EOF'\nIFS=$'\\''\ngit stash drop # newest\nEOF",
+    "bash <<EOF\ngit stash # wip\necho don't\nEOF",
+    "bash <<EOF\ngit stash push -u # no -m tag\necho don't\nEOF",
+    # A line continuation in a blanked body still joins one command.
+    "bash <<A\ngit \\\nstash\necho don't\nA\necho \\'",
+    "bash <<A\ngit \\\nstash\necho don't\nA",
+    # A comment does not continue, and an even run of backslashes is escapes.
+    "bash <<A\n# note\\\ngit stash\necho don't\nA",
+    "bash <<A\n# run this \\\ngit stash\necho don't\nA",
+    "bash <<A\necho a\\\\\\\\\ngit stash\necho don't\nA",
 ]
 
 _ALLOWED = [
@@ -148,6 +219,29 @@ _ALLOWED = [
     "bash -c",
     "bash -e",
     'bash -c "bash -c \\"bash -c \'git stash pop\'\\""',
+    # #4050: a comment ends at its newline; safe forms stay allowed.
+    "git stash list # note",
+    "git stash list # note\necho x",
+    "git stash apply abc # note\necho x",
+    "echo hi # git stash\necho ok",
+    # #4149: a number before a spaced redirect is an argument, as without it.
+    "git stash drop 1 >/dev/null",
+    "git stash drop > '>' 1",
+    "git stash branch 1 >'>' 0",
+    "git stash apply 0 > out",
+    "git stash drop 1 > out 2>&1",
+    'git stash drop "1">f',
+    "git stash drop \\1>f",
+    "git stash drop 1&>f",
+    "bash -c 'git stash drop 1 >f'",
+    "git stash drop 1 2>&1",
+    "cat > f <<EOF\ndon't\nEOF\ngit status",
+    # The split terminator ends the body, so the words after it stay quoted.
+    "cat <<EOF\ndon't\nE\\\nOF\necho 'git stash'",
+    "git stash branch 1 >'|' 0",
+    "git stash branch 1 >';' 0",
+    # The tag on a continued line belongs to the push above it.
+    "cat > n.md <<'EOF'\ndon't forget\ngit stash push -u \\\n  -m mytag\nEOF",
 ]
 
 

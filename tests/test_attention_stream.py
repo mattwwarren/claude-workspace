@@ -22,16 +22,24 @@ from cw.attention_stream import (
     EXIT_SIGINT,
     EXIT_SIGTERM,
     AttentionStream,
+    latch_at_anchor,
+    latch_from_extra,
+    next_command_for_event,
 )
-from cw.attention_watch import ScopeSource, WatchScope, first_next_command
+from cw.attention_watch import (
+    Latch,
+    RowIndex,
+    ScopeSource,
+    WatchScope,
+    first_next_command,
+)
 from cw.codex_review import CODEX_MUST_FIX_FINDINGS
 from cw.config import orchestrator_config_file
-from cw.dev_queue import FINALIZE_GATE_HELD_DISPOSITION
+from cw.dev_queue import FINALIZE_GATE_HELD_DISPOSITION, load_dev_queue
 from cw.events import prune_events, record_event
 from cw.events_follow import load_cursor_record, save_cursor_record
 from cw.models import (
     DEFAULT_LANE,
-    LaneConcurrencyOverride,
     OrchestratorEvent,
     OrchestratorEventType,
     QueueItemStatus,
@@ -39,6 +47,7 @@ from cw.models import (
 )
 from cw.models.enums import PipelinePosition
 from cw.models.ticket_view import NextCommand
+from cw.ticket_view import ViewSources
 from tests._shared.lock_helpers import _FakeClock
 from tests._ticket_view_helpers import (
     ACME,
@@ -51,7 +60,7 @@ from tests._ticket_view_helpers import (
     make_task,
     seed_queue,
     write_lane_client,
-    write_lane_override,
+    write_stuck_lane,
 )
 
 if TYPE_CHECKING:
@@ -394,24 +403,10 @@ class TestFollow:
         )
 
 
-def _stuck_lane() -> None:
-    write_lane_override(
-        ACME,
-        DEFAULT_LANE,
-        override=LaneConcurrencyOverride(
-            paused=True,
-            pause_source="circuit_breaker",
-            pause_trigger="spawn_errors",
-            consecutive_spawn_errors=3,
-            circuit_auto_resume_at=None,
-        ),
-    )
-
-
 class TestStuckScan:
     def test_emits_once_per_stuck_row(self) -> None:
         seed_queue([make_task(status=QueueItemStatus.PENDING, lane=DEFAULT_LANE)])
-        _stuck_lane()
+        write_stuck_lane()
 
         run = _run(_stream(stuck_after_minutes=1), sleeps=200)
 
@@ -426,7 +421,7 @@ class TestStuckScan:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seed_queue([make_task(status=QueueItemStatus.PENDING, lane=DEFAULT_LANE)])
-        _stuck_lane()
+        write_stuck_lane()
         calls: list[object] = []
         monkeypatch.setattr(
             "cw.attention_stream.scan_pending",
@@ -442,7 +437,7 @@ class TestStuckScan:
 
     def test_row_leaving_pending_is_forgotten(self) -> None:
         seed_queue([make_task(status=QueueItemStatus.PENDING, lane=DEFAULT_LANE)])
-        _stuck_lane()
+        write_stuck_lane()
 
         def act(n: int) -> None:
             if n == 1:
@@ -585,7 +580,7 @@ class TestExit:
 
 def test_stuck_line_timestamp_uses_now_fn() -> None:
     seed_queue([make_task(status=QueueItemStatus.PENDING, lane=DEFAULT_LANE)])
-    _stuck_lane()
+    write_stuck_lane()
     later = _NOW + timedelta(hours=1)
     clock = _FakeClock(
         on_sleep=lambda n: (
@@ -1110,3 +1105,66 @@ class TestLatchReplay:
 
         assert len(body) == 1
         assert f"latch_version={marker!r}, not 2; dropping it" in caplog.text
+
+
+class TestSharedHelpers:
+    """The helpers the operator channel bridge shares with the stream (#3976)."""
+
+    def test_next_command_for_event_is_the_rows_first_command(self) -> None:
+        seed_queue([make_task(status=QueueItemStatus.PENDING)])
+        event = _page()
+        rows = RowIndex(load_dev_queue(), ACME)
+
+        command = next_command_for_event(event, rows, [], ViewSources())
+
+        assert command == f"cw dev-queue wait {ACME_TICKET} -c {ACME}"
+
+    def test_next_command_for_event_without_row_is_none(self) -> None:
+        event = _page("T-GHOST")
+        rows = RowIndex(load_dev_queue(), ACME)
+
+        assert next_command_for_event(event, rows, [], ViewSources()) is None
+
+    def test_latch_from_extra_restores_current_version(self) -> None:
+        event = _page()
+        latch = Latch()
+        assert latch.admit(event)
+
+        restored = latch_from_extra({"latch": latch.to_dict(), "latch_version": 2})
+
+        assert restored.admit(event) is False
+
+    @pytest.mark.parametrize("version", [None, 1])
+    def test_latch_from_extra_drops_other_versions(self, version: int | None) -> None:
+        event = _page()
+        latch = Latch()
+        assert latch.admit(event)
+
+        restored = latch_from_extra(
+            {"latch": latch.to_dict(), "latch_version": version}
+        )
+
+        assert restored.to_dict() == {}
+
+    def test_latch_at_anchor_keeps_latch_while_anchor_in_inbox(self) -> None:
+        event = _page()
+        latch = Latch()
+        assert latch.admit(event)
+
+        assert latch_at_anchor(latch, event.id) is latch
+        assert latch_at_anchor(latch, None) is latch
+
+    def test_latch_at_anchor_drops_latch_for_pruned_anchor(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        event = _page()
+        _page("T-2")
+        latch = Latch()
+        assert latch.admit(event)
+        prune_events(keep=1, archive=False)
+
+        with caplog.at_level("WARNING", logger="cw.attention_stream"):
+            kept = latch_at_anchor(latch, event.id)
+
+        assert kept.to_dict() == {}
+        assert "no longer in the inbox" in caplog.text

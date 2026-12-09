@@ -40,7 +40,7 @@ a sentinel carries one — and they never share values, so always say which.
   `claude_session_id`, `last_result`, and a **session status** of its own:
   `active`, `idle`, `backgrounded`, `completed`, `timed_out`.
 - **Worker** — the process behind a session: a `claude --bg` daemon session, or
-  a codex, opencode, or aider run. Docs say "worker" for the thing doing the
+  a codex or opencode run. Docs say "worker" for the thing doing the
   work and "session" for cw's record of it; they are one object. (In
   `cw orchestrate workers` and `--parent`, "worker" narrows to a session an
   orchestrator session spawned.)

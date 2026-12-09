@@ -51,7 +51,6 @@ from cw.reconcile import (
     SPAWN_GRACE_SECONDS,
     ReconcileReport,
     locked_sweeps,
-    prepasses,
     reconcile,
     revert_timed_out_tasks,
 )
@@ -872,43 +871,6 @@ class TestCodexLiveWriterRepark:
         # No codex_probes handed in: the sweep gets None, an always-miss
         # source, so every git-gated candidate defers (#2563).
         assert repark_mock.call_args.kwargs["probes"] is None
-
-
-class TestHarvestCaptureOrder:
-    """#2565: reconcile() runs the harvest capture last before the lock."""
-
-    def test_harvest_capture_runs_last_before_the_lock(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Its facts age from capture: it is the last git/gh pre-pass, and only
-        the bounded roster refresh (#2550) follows it."""
-        save_state(CwState(sessions=[]))
-        order: list[str] = []
-
-        def _step(name: str, result: object) -> Callable[..., object]:
-            def _record(*_args: object, **_kwargs: object) -> object:
-                order.append(name)
-                return result
-
-            return _record
-
-        monkeypatch.setattr(
-            reconcile_core, "_capture_codex_clean_probes", _step("codex", None)
-        )
-        monkeypatch.setattr(
-            reconcile_core, "capture_review_repo_slugs", _step("slugs", None)
-        )
-        monkeypatch.setattr(
-            reconcile_core, "_capture_dirty_checks", _step("dirty", None)
-        )
-        monkeypatch.setattr(prepasses, "_capture_harvest_facts", _step("harvest", None))
-        monkeypatch.setattr(
-            locked_sweeps, "_act_on_local_harvest_candidates", _step("locked", [])
-        )
-
-        reconcile()
-
-        assert order == ["codex", "slugs", "dirty", "harvest", "locked"]
 
 
 _LIVE_REF = "abcd1234"
@@ -2488,6 +2450,70 @@ def test_stamp_advisory_flags_unresolvable_session_id(tmp_config_dir: Path) -> N
 
     notes = _advisory_sweep(state, {"aaaaaaaa"})
     assert notes["T-ghost"] == _SESSION_ID_MISMATCH_ADVISORY_NOTE
+
+
+def test_stamp_advisory_skips_a_row_mid_fix_loop_handoff(tmp_config_dir: Path) -> None:
+    """#3963: a held row names its completed review session, so it is not flagged.
+
+    The unheld twin, with the same unresolvable ``session_id``, is still flagged.
+    """
+    from cw.reconcile._shared import _SESSION_ID_MISMATCH_ADVISORY_NOTE
+
+    state = CwState(sessions=[_mk_session("live-1", surface_ref="aaaaaaaa")])
+    save_state(state)
+    save_dev_queue(
+        DevQueueStore(
+            tasks=[
+                TicketTask(
+                    ticket_id="T-held",
+                    client="client-a",
+                    status=QueueItemStatus.RUNNING,
+                    session_id="a2fe4bd5",
+                    fix_dispatch_session_id="fix-1",
+                ),
+                TicketTask(
+                    ticket_id="T-plain",
+                    client="client-a",
+                    status=QueueItemStatus.RUNNING,
+                    session_id="b3fe4bd5",
+                ),
+            ]
+        )
+    )
+
+    notes = _advisory_sweep(state, {"aaaaaaaa"})
+    assert notes["T-held"] is None
+    assert notes["T-plain"] == _SESSION_ID_MISMATCH_ADVISORY_NOTE
+
+
+def test_stamp_advisory_clears_a_stale_note_on_a_held_row(tmp_config_dir: Path) -> None:
+    """#3982: a held row with a stored ``?session_mismatch`` note has it cleared.
+
+    The note was stamped before the row entered the fix-loop handoff; a held row
+    is no longer mismatched (its ``session_id`` names the completed review
+    session), so the sweep clears the note instead of leaving it to mislead.
+    """
+    from cw.reconcile._shared import _SESSION_ID_MISMATCH_ADVISORY_NOTE
+
+    state = CwState(sessions=[_mk_session("live-1", surface_ref="aaaaaaaa")])
+    save_state(state)
+    save_dev_queue(
+        DevQueueStore(
+            tasks=[
+                TicketTask(
+                    ticket_id="T-held-stale",
+                    client="client-a",
+                    status=QueueItemStatus.RUNNING,
+                    session_id="a2fe4bd5",
+                    fix_dispatch_session_id="fix-1",
+                    advisory_note=_SESSION_ID_MISMATCH_ADVISORY_NOTE,
+                )
+            ]
+        )
+    )
+
+    notes = _advisory_sweep(state, {"aaaaaaaa"})
+    assert notes["T-held-stale"] is None
 
 
 def test_stamp_advisory_leaves_a_live_running_row_alone(tmp_config_dir: Path) -> None:

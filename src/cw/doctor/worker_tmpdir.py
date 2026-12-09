@@ -32,7 +32,8 @@ from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from cw.doctor._shared import CheckResult, SettingsReadFailure, _read_settings
+from cw.claude_settings import SettingsReadFailure, read_settings
+from cw.doctor._shared import CheckResult
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH
 from cw.native_daemon import get_native_daemon_client
 
@@ -92,7 +93,7 @@ def _in_scope(value: str, cwd: Path) -> bool:
 
 def _settings_tmpdir(cwd: Path) -> str | None:
     """``env.TMPDIR`` from ``<cwd>/.claude/settings.local.json``, if usable."""
-    data = _read_settings(cwd / HOOK_CONTEXT_RELATIVE_PATH.parent / _SETTINGS_FILENAME)
+    data = read_settings(cwd / HOOK_CONTEXT_RELATIVE_PATH.parent / _SETTINGS_FILENAME)
     if isinstance(data, SettingsReadFailure):
         return None
     env = data.get("env")

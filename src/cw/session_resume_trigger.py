@@ -7,7 +7,7 @@ code path anywhere in ``src/cw/`` that injects a message, re-resumes a
 session, or delivers any notification *into* a running ``claude --bg``
 process." :class:`~cw.native_daemon.NativeDaemonClient` has no inject/queue
 method, and none is invented here. What this module does is compose the
-mechanism ``resume_session``'s dead-surface branch already uses for exactly
+mechanism the dead-surface respawn in the deleted ``cw.session`` used for exactly
 this kind of recovery: ``_resolve_resume_cwd`` -> ``_resume_spawn_args`` ->
 ``spawn_bg(extra_args=["--resume", ...])`` -> ``_verify_roster_registration``
 -> ``mutate_state`` -> ``record_event``.
@@ -29,9 +29,10 @@ this module does not invent one. See ``docs/adr/0017-session-inbox-and-
 resume-trigger.md`` for the decision record.
 
 ``daemon.stop()`` is never called. ``grep -n "\\.stop(" src/cw/session.py``
-returns nothing -- the branch this module copies has never needed it either,
-for any session it has ever respawned -- and the gate is what makes that
-safe: by definition the session is not concurrently mid-task.
+returned nothing (module deleted) -- the branch this module copies
+has never needed it either, for any session it has ever respawned -- and the
+gate is what makes that safe: by definition the session is not concurrently
+mid-task.
 """
 
 from __future__ import annotations
@@ -51,22 +52,25 @@ from cw.models import (
     TERMINAL_SESSION_STATUSES,
     CwState,
     QueueItemStatus,
+    SessionOrigin,
     SessionStatus,
 )
-from cw.native_daemon import get_native_daemon_client
-from cw.session import _resolve_resume_cwd, _resume_spawn_args
+from cw.native_daemon import get_native_daemon_client, resolve_permission_mode
 from cw.session_inbox import advance_cursor, read_unconsumed, session_inbox_dir
 from cw.spawn import (
     _ROSTER_POLL_INTERVAL_SECS,
     _ROSTER_POLL_TIMEOUT_SECS,
     _verify_roster_registration,
+    worker_disallowed_tools_arg,
 )
+from cw.worker_effort import resolve_worker_effort_args
+from cw.worktree import check_not_main_checkout
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-    from cw.models import Session, SessionInboxMessage, TicketTask
+    from cw.models import ClientConfig, Session, SessionInboxMessage, TicketTask
     from cw.native_daemon import NativeDaemonClient
 
 logger = logging.getLogger(__name__)
@@ -89,6 +93,83 @@ _PARK_NOT_RESOLVABLE_REASON = (
     " clear; the session was not respawned and the message stays queued"
     " (inspect with `cw dev-queue show {ticket_id} -c {client}`)"
 )
+
+# Purposes that receive worktree cwd (impl works on the feature branch, idea
+# brainstorms within it; debt stays on the main workspace). Moved verbatim from
+# the deleted ``cw.session`` (RFC 0013 D-S4, #2129) with the resume helpers below.
+WORKTREE_PURPOSES: frozenset[str] = frozenset({"impl", "idea"})
+
+
+def _resolve_resume_cwd(session: Session, client: ClientConfig) -> Path:
+    """Resolve the respawn cwd for a dead resume surface, guarding #940.
+
+    Implements the R2 decision table so a re-spawned worker never lands on the
+    operator's main checkout (the #925/#766 isolation breach):
+
+    - (i)  DAEMON-origin with ``worktree_path is None`` — corrupted state; raise
+           rather than silently respawn into the main checkout.
+    - (ii) USER-origin with a worktree-homed purpose AND a set ``worktree_path``
+           — verify that worktree does not degenerately resolve to the main
+           checkout (the #300 shape) before respawn. A USER worktree purpose with
+           ``worktree_path is None`` (e.g. an ``impl`` session started on a
+           non-worktree client) is legitimately main-homed and needs no guard.
+    - (iii) USER-origin with a non-worktree purpose (``debt`` etc.) — legitimately
+            main-homed; no guard.
+    """
+    if session.origin is SessionOrigin.DAEMON and session.worktree_path is None:
+        msg = (
+            f"Refusing to resume DAEMON session {session.name}: worktree_path is"
+            " unset (corrupted state). A daemon worker must never respawn into"
+            " the operator main checkout."
+        )
+        raise CwError(msg)
+    session_cwd: Path = session.worktree_path or session.workspace_path
+    if (
+        session.origin is SessionOrigin.USER
+        and session.worktree_path is not None
+        and session.purpose in WORKTREE_PURPOSES
+    ):
+        check_not_main_checkout(session_cwd, client)
+    return session_cwd
+
+
+def _resume_spawn_args(
+    session: Session, client: ClientConfig
+) -> tuple[list[str], str | None]:
+    """Compute (extra_args, permission_mode) for a dead-surface respawn.
+
+    Mirrors the ``spawn_create_impl`` chokepoint. ``--resume <uuid>`` re-enters
+    the Claude transcript when available. For DAEMON-origin sessions only
+    (USER-origin inherits the operator's interactive defaults): forward
+    ``--model`` from ``client.worker_model`` (#248), forward ``--effort``
+    from ``client.worker_effort`` (#2350), forward any
+    ``worker_disallowed_tools_arg`` deny (cw's ``EnterWorktree`` deny, #3957,
+    plus the operator's ``OrchestratorConfig.disallowed_mcp_tools``; registered
+    orchestrators get only the operator's patterns), and fall back to
+    ``bypassPermissions`` when the pinned model lacks ``--permission-mode
+    auto`` (#1111).
+    """
+    extra_args: list[str] = []
+    if session.claude_session_id:
+        extra_args = ["--resume", session.claude_session_id]
+
+    if session.origin != SessionOrigin.DAEMON:
+        return extra_args, None
+
+    if client.worker_model:
+        extra_args = [*extra_args, "--model", client.worker_model]
+    extra_args = [
+        *extra_args,
+        *resolve_worker_effort_args(client.worker_model, client.worker_effort),
+    ]
+    extra_args = [
+        *extra_args,
+        *worker_disallowed_tools_arg(orchestrator=session.is_orchestrator),
+    ]
+
+    permission_mode = resolve_permission_mode(client.worker_model)
+    return extra_args, permission_mode
+
 
 # Dispositions an operator message can resolve (#2287): the four parks that
 # wait on an operator answer, plus the abandoned-exit park -- the worker posted
@@ -541,7 +622,7 @@ class NativeDaemonResumeTriggerAdapter:
         """
         try:
             # The history-bus SESSION_RESUMED record every daemon respawn
-            # already emits (session.py:530-539). Distinct from
+            # already emits (the deleted cw.session respawn). Distinct from
             # cw.events.record_event, which the CLI layer emits for the
             # inbox append -- same name, different module, different
             # signature, neither substituting for the other.

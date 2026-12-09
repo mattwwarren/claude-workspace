@@ -53,7 +53,9 @@ def print_table(rows: Iterable[dict[str, Any]]) -> None:
                 )
             cells.append(f"{val!s:<{w}}")
         click.echo("  ".join(cells))
-        if r.get("recommend") != "WAIT":
+        # A WAIT row prints its reason only when it names a fix agent (#3963):
+        # that is the one place the session column's id is explained.
+        if r.get("recommend") != "WAIT" or "fix_agent_session" in r:
             click.echo(f"    └─ {r.get('reason')}")
         if r.get("stop_continuations") is not None:
             click.echo(f"    └─ auto-continued: {r['stop_continuations']}")

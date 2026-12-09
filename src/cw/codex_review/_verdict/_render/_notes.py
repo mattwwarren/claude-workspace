@@ -163,8 +163,8 @@ def _render_capability_note(verdict: ReviewVerdict) -> list[str]:
     """Render the probed filesystem-capability mode the review ran under.
 
     Deferred from #1709 pending #1705's rewrite of this function (#1725).
-    ``capability_mode`` is ``None`` for any run that never probed (e.g. the
-    LocalExecutor path, or a test verdict built without capability wiring) --
+    ``capability_mode`` is ``None`` for any run that never probed (e.g. a
+    test verdict built without capability wiring) --
     that must render nothing, not "unknown", per #1709/#1725: an unprobed run
     and a probed-but-unclassifiable run are different facts, and only the
     probe (``_classify_capability_failure``) is allowed to say "unknown".
@@ -204,7 +204,7 @@ def _render_agent_spec_note(verdict: ReviewVerdict) -> list[str]:
     """Render the per-role agent-spec resolution summary (#1773).
 
     An empty ``agent_spec_status`` renders nothing: a verdict from a path that
-    never resolved specs (the LocalExecutor path, a directly-synthesized test
+    never resolved specs (a directly-synthesized test
     verdict) has no claim to make either way — same convention as
     ``_render_capability_note``'s unprobed case.
 

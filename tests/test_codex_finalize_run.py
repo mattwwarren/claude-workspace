@@ -21,6 +21,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_finalize_stage
 from cw.codex_finalize import _run
 from cw.codex_finalize._run import _context
@@ -30,7 +31,6 @@ from cw.config import load_state
 from cw.dev_queue import load_dev_queue
 from cw.dev_queue.dispositions import _extract_pr_url
 from cw.events import read_events
-from cw.local_runner import UNEXPECTED_ERROR
 from cw.merge_probe import MergeProbe
 from cw.models import (
     ClientConfig,
@@ -89,6 +89,7 @@ BRANCH = f"dev/{TICKET}"
 REPO = "o/r"
 PR_NUMBER = 7
 PR_URL = f"https://github.com/{REPO}/pull/{PR_NUMBER}"
+BIND_FIELDS = "number,url,headRefName,headRefOid,baseRefName,state"
 FINALIZE_TURN = "Codex FINALIZE addendum"
 PLAN = "## Summary\n\nAdd the widget.\n\n**Scope tier:** small\n"
 LARGE_PLAN = PLAN.replace("small", "large")
@@ -129,6 +130,8 @@ def _view(**overrides: object) -> str:
         "url": PR_URL,
         "headRefName": BRANCH,
         "headRefOid": "",
+        "baseRefName": "main",
+        "state": "OPEN",
     }
     body.update(overrides)
     return json.dumps(body)
@@ -248,7 +251,7 @@ def _script_default_gh(gh: FakeGhCli, head: str) -> None:
         "view",
         PR_URL,
         "--json",
-        "number,url,headRefName,headRefOid",
+        "number,url,headRefName,headRefOid,baseRefName,state",
         stdout=_view(headRefOid=head),
     )
     gh.reply(
@@ -685,7 +688,7 @@ def test_a_merged_pr_ships_without_gates_or_arm(
         "view",
         PR_URL,
         "--json",
-        "number,url,headRefName,headRefOid",
+        "number,url,headRefName,headRefOid,baseRefName,state",
         stdout=_view(headRefOid="b" * 40),
     )
     result = h.run()
@@ -732,7 +735,7 @@ def test_the_detector_guard_looks_up_the_recorded_branch_never_the_checkout(
         "view",
         PR_URL,
         "--json",
-        "number,url,headRefName,headRefOid",
+        "number,url,headRefName,headRefOid,baseRefName,state",
         stdout=_view(headRefName="dev/custom", headRefOid=h.head),
     )
     h.turn()
@@ -855,13 +858,177 @@ def test_a_bind_with_a_moved_head_blocks_before_gates_on_reuse(
         "view",
         PR_URL,
         "--json",
-        "number,url,headRefName,headRefOid",
+        "number,url,headRefName,headRefOid,baseRefName,state",
         stdout=_view(headRefOid="c" * 40),
     )
     result = h.run()
     _assert_block(result, "external_state_block", stage="stage5_post_create")
     assert result.blocker is not None
     assert result.blocker.retry_eligible is True
+    assert h.gates.calls() == []
+    assert h.arm.calls() == []
+
+
+def test_a_reused_pr_on_another_base_parks_before_gates_and_arm(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("OPEN"))
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        BIND_FIELDS,
+        stdout=_view(headRefOid=h.head, baseRefName="epic/9"),
+    )
+    result = h.run()
+    _assert_block(result, "external_state_block", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    assert "'epic/9'" in result.blocker.details
+    assert h.gates.calls() == []
+    assert h.arm.calls() == []
+    assert git_in(h.worktree, "rev-parse", "HEAD") == h.head
+
+
+def test_a_merged_pr_on_another_base_parks_instead_of_shipping(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("MERGED"))
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        BIND_FIELDS,
+        stdout=_view(headRefOid=h.head, baseRefName="epic/9", state="MERGED"),
+    )
+    result = h.run()
+    _assert_block(result, "external_state_block", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    assert "merged into 'epic/9'" in result.blocker.details
+    assert "requeueing finalize cannot clear this" in result.blocker.details
+    assert "Retarget" not in result.blocker.details
+    assert h.gates.calls() == []
+    assert h.arm.calls() == []
+    assert not [a for a in h.gh.argvs() if a[1:3] in (["pr", "merge"], ["pr", "edit"])]
+    assert result.status != "shipped"
+
+
+def test_a_null_base_row_reusing_a_non_default_base_pr_parks(
+    harness: Callable[..., Harness],
+) -> None:
+    # A row with no base_branch resolves to the client default ("main").
+    h = harness()
+    h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("OPEN"))
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        BIND_FIELDS,
+        stdout=_view(headRefOid=h.head, baseRefName="epic/9"),
+    )
+    result = h.run()
+    _assert_block(result, "external_state_block", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    assert "'epic/9'" in result.blocker.details
+    assert "'main'" in result.blocker.details
+    assert "nothing was armed or merged" in result.blocker.details
+    assert h.gates.calls() == []
+    assert h.arm.calls() == []
+
+
+def test_a_null_base_adopted_row_binds_to_a_non_main_client_default(
+    harness: Callable[..., Harness],
+) -> None:
+    """An adopted row (recorded branch, null base) resolves to the client default.
+
+    No landing-PR row builder exists in this suite, so the adopted-row shape
+    stands in for it: the recorded ``branch`` marks the row adopted and the
+    null ``base_branch`` falls back to ``client.default_branch``.
+    """
+    default = "trunk"
+    h = harness(branch="dev/custom")
+    push_epic_base(h.worktree, default)
+    h.client = ClientConfig(
+        name="test", workspace_path=h.worktree, default_branch=default
+    )
+    h.gh.reply("pr", "list", "--head", "dev/custom", stdout=_pr_list("OPEN"))
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        BIND_FIELDS,
+        stdout=_view(headRefName="dev/custom", headRefOid=h.head, baseRefName=default),
+    )
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        "headRefName,headRefOid,baseRefName,state,autoMergeRequest",
+        stdout=json.dumps(
+            {
+                "headRefName": "dev/custom",
+                "headRefOid": h.head,
+                "baseRefName": default,
+                "state": "OPEN",
+                "autoMergeRequest": {"mergeMethod": "SQUASH"},
+            }
+        ),
+    )
+    result = h.run()
+    assert result.blocker is None, result.blocker
+    assert result.status == "shipped"
+    assert result.pr is not None
+    assert result.pr.base == default
+    arms = [c for c in h.arm.calls() if c[0] == "arm-automerge"]
+    assert len(arms) == 1
+
+
+def test_a_row_base_run_reusing_a_default_base_pr_parks(
+    harness: Callable[..., Harness],
+) -> None:
+    h, _base = _based(harness, ROW_BASE)
+    h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("OPEN"))
+    # Re-script after _based: the later reply wins in FakeGhCli.
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        BIND_FIELDS,
+        stdout=_view(headRefOid=h.head, baseRefName="main"),
+    )
+    result = h.run()
+    _assert_block(result, "external_state_block", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    assert "'main'" in result.blocker.details
+    assert repr(ROW_BASE) in result.blocker.details
+    assert h.gates.calls() == []
+    assert h.arm.calls() == []
+
+
+def test_a_bind_view_without_base_ref_name_fails_closed(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.gh.reply("pr", "list", "--head", BRANCH, stdout=_pr_list("OPEN"))
+    view = json.loads(_view(headRefOid=h.head))
+    del view["baseRefName"]
+    h.gh.reply("pr", "view", PR_URL, "--json", BIND_FIELDS, stdout=json.dumps(view))
+    result = h.run()
+    _assert_block(result, "operator_unavailable", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is True
+    assert "baseRefName" in result.blocker.details
     assert h.gates.calls() == []
     assert h.arm.calls() == []
 
@@ -876,7 +1043,7 @@ def test_a_foreign_head_branch_on_the_live_pr_is_not_retryable(
         "view",
         PR_URL,
         "--json",
-        "number,url,headRefName,headRefOid",
+        "number,url,headRefName,headRefOid,baseRefName,state",
         stdout=_view(headRefName="dev/other", headRefOid=h.head),
     )
     result = h.run()
@@ -896,11 +1063,34 @@ def test_a_created_pr_whose_head_is_not_ours_blocks_before_the_arm(
         "view",
         PR_URL,
         "--json",
-        "number,url,headRefName,headRefOid",
+        "number,url,headRefName,headRefOid,baseRefName,state",
         stdout=_view(headRefOid="d" * 40),
     )
     result = h.run()
     _assert_block(result, "external_state_block", stage="stage5_post_create")
+    assert len(h.created()) == 1
+    assert h.arm.calls() == []
+
+
+def test_a_created_pr_on_another_base_parks_before_the_arm(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn()
+    h.gh.reply(
+        "pr",
+        "view",
+        PR_URL,
+        "--json",
+        BIND_FIELDS,
+        stdout=_view(headRefOid=h.head, baseRefName="epic/9"),
+    )
+    result = h.run()
+    _assert_block(result, "external_state_block", stage="stage5_post_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    assert "'epic/9'" in result.blocker.details
+    assert "'main'" in result.blocker.details
     assert len(h.created()) == 1
     assert h.arm.calls() == []
 
@@ -2286,6 +2476,14 @@ def _based(
     h = harness(task_updates={"base_branch": row_base}, **kwargs)
     if row_base is not None:
         push_epic_base(h.worktree)
+        h.gh.reply(
+            "pr",
+            "view",
+            PR_URL,
+            "--json",
+            BIND_FIELDS,
+            stdout=_view(headRefOid=h.head, baseRefName=row_base),
+        )
         h.gh.reply(
             "pr",
             "view",

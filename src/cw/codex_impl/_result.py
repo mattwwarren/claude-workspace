@@ -44,7 +44,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.auto_dev_result import PlanSource, ScopeTier
-    from cw.local_runner import GitFacts
+    from cw.branch_git_facts import GitFacts
     from cw.models import TicketTask
 
 #: The git trailer cw puts on its one IMPL commit. The single definition: the

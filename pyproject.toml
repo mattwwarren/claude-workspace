@@ -1,6 +1,6 @@
 [project]
 name = "claude-workspace"
-version = "1.118.0"
+version = "1.120.0"
 description = "Multi-session workspace orchestrator for Claude Code"
 readme = "README.md"
 authors = [
@@ -48,9 +48,6 @@ dev = [
     "pytest-cov>=6.0",
     "pytest-xdist>=3.5",
     "diff-cover>=9.0",
-    # Direct test dependency (#2072): asserts the generated aiderignore against
-    # the same gitwildmatch matcher aider itself uses.
-    "pathspec>=1.0",
     # Direct test dependency: starlette.testclient imports httpx. mcp 2.x
     # depends on httpx2, not httpx, so nothing else pulls it in any more;
     # without this pin the channel-server tests fail collection on a
@@ -272,9 +269,6 @@ ignore = [
     # with no RUNTIME use of any of them.
     "TC001",
 ]
-"src/cw/tui.py" = [
-    "TCH003",  # WatchRow Pydantic model needs runtime access to Path
-]
 "src/cw/pr_events_auth.py" = [
     # CW_PR_EVENTS_HMAC_SECRET_ENV holds an ENV VAR NAME string, not a secret
     # value -- bandit's heuristic flags any "*_ENV"/"*SECRET*" name assigned a
@@ -480,6 +474,8 @@ ignore = [
 # startup cost (reason 3 above) and so tests can monkeypatch the names at their
 # source (reason 2 above).
 "src/cw/cli/review/confirm.py" = ["PLC0415"]
+# converge_roster defers cw.codex_review (#4113) for startup cost (reason 3 above).
+"src/cw/cli/review/converge_roster.py" = ["PLC0415"]
 "src/cw/cli/review/commands.py" = [
     "PLC0415",
     # `_AdjudicateInput.verdict`, `_VerifyFixesInput.verdict`,

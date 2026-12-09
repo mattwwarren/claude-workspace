@@ -132,7 +132,7 @@ def apply_worker_tmpdir(env: dict[str, str], worktree: Path) -> Path:
     (``native_daemon.daemon_worker_tmpdir_env``, the worker's own dir written
     into ``settings.local.json``; ``native_daemon._spawn_clean_env`` with
     ``Path.home()``, the neutral supervisor fallback ``~/.cw/tmp``, #2672;
-    ``codex_runner.build_codex_run_env``, ``local_runner.build_env``,
+    ``codex_runner.build_codex_run_env``,
     ``opencode_runner.build_env``), so a worker never writes scratch files to
     the host's shared ``/tmp`` tmpfs -- the 2026-09-27 ENOSPC incident.
     Unconditionally overrides (not ``setdefault``) any inherited value, the

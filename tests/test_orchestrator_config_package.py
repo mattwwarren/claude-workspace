@@ -25,6 +25,11 @@ this file pins the things that suite cannot see:
    field on ``StageExecutorConfig``.
    #4026 re-captured the three ``OrchestratorConfig`` entries (validation and
    serialization schemas, default dump) for ``event_archive_retention_days``.
+   #3995 re-captured the five executor-bearing entries again: the ``endpoint``
+   property and the ``local`` ``Harness`` value left the schemas.
+   #4104 re-captured four entries (the ``LaneConfig`` validation and
+   serialization schemas, the ``LaneConfig`` default dump, and the
+   ``ClientConfig`` validation schema) for the ``worker_profile`` field.
 2. The import surface is frozen. ``EXPECTED_EXPORTS`` is hard-coded, not
    re-derived from the package, so a dropped re-export fails loudly, and every
    ``cw.models`` re-export is the same object as the package's.
@@ -80,7 +85,7 @@ _SET_PATHS = (
     ("operator_channel_forward", "task_transition_statuses"),
 )
 
-# The 32 names ``cw.models`` imports from ``cw.models.orchestrator_config``.
+# The 31 names ``cw.models`` imports from ``cw.models.orchestrator_config``.
 _CW_MODELS_REEXPORTS = frozenset(
     {
         "_DEFAULT_OPERATOR_EVENT_TYPES",
@@ -99,7 +104,6 @@ _CW_MODELS_REEXPORTS = frozenset(
         "DEFAULT_DISK_PRESSURE_MIN_FREE_INODES",
         "DEFAULT_GLOBAL_ATTEMPT_CEILING",
         "HOOK_CONTEXT_RELATIVE_PATH",
-        "LOCAL_BACKEND",
         "MONITOR_TOOL_NAME",
         "OPENCODE_BACKEND",
         "STAGED_EMIT_RESULT_KEY",
@@ -118,7 +122,7 @@ _CW_MODELS_REEXPORTS = frozenset(
     }
 )
 
-# The complete import surface of ``cw.models.orchestrator_config``: the 32
+# The complete import surface of ``cw.models.orchestrator_config``: the 31
 # ``cw.models`` re-exports plus ``CODEX_TIER_CLAIM_SUPPRESSION``, which
 # ``cw.codex_background`` imports from the package directly.
 EXPECTED_EXPORTS = _CW_MODELS_REEXPORTS | {"CODEX_TIER_CLAIM_SUPPRESSION"}
@@ -193,8 +197,8 @@ class TestImportSurface:
     """``from cw.models.orchestrator_config import X`` keeps working for every X."""
 
     def test_expected_exports_size(self) -> None:
-        assert len(_CW_MODELS_REEXPORTS) == 32
-        assert len(EXPECTED_EXPORTS) == 33
+        assert len(_CW_MODELS_REEXPORTS) == 31
+        assert len(EXPECTED_EXPORTS) == 32
 
     def test_all_matches_full_surface(self) -> None:
         assert set(pkg.__all__) == EXPECTED_EXPORTS
@@ -208,7 +212,7 @@ class TestImportSurface:
     def test_cw_models_reexport_is_the_same_object(self, name: str) -> None:
         assert getattr(cw.models, name) is getattr(pkg, name)
 
-    def test_cw_models_still_reexports_the_32_names(self) -> None:
+    def test_cw_models_still_reexports_the_31_names(self) -> None:
         assert set(cw.models.__all__) >= _CW_MODELS_REEXPORTS
 
     @pytest.mark.parametrize("name", sorted(EXPECTED_EXPORTS))

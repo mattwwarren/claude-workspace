@@ -176,7 +176,7 @@ wheels = [
 
 [[package]]
 name = "claude-workspace"
-version = "1.118.0"
+version = "1.120.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
@@ -201,7 +201,6 @@ dev = [
     { name = "freezegun" },
     { name = "httpx" },
     { name = "mypy" },
-    { name = "pathspec" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -234,7 +233,6 @@ dev = [
     { name = "freezegun", specifier = ">=1.2" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "mypy", specifier = ">=2.0" },
-    { name = "pathspec", specifier = ">=1.0" },
     { name = "pre-commit", specifier = ">=3.6" },
     { name = "pytest", specifier = ">=8.0" },
     { name = "pytest-asyncio", specifier = ">=0.24" },

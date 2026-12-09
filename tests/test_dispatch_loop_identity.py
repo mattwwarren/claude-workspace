@@ -34,7 +34,7 @@ from cw.dispatch_loop_identity import (
 )
 from cw.dispatch_reexec import SUPERVISOR_PID_ENV
 from cw.exceptions import DispatchLoopLockedError
-from cw.local_runner import read_process_start_time_ns
+from cw.process_start_time import read_process_start_time_ns
 from tests._loop_identity_helpers import (
     COMMIT_A,
     COMMIT_B,
