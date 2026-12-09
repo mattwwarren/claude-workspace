@@ -67,6 +67,7 @@ from cw.models.review_attestation import (
     AttestationFinding,
     AttestationGateSignal,
     AttestationOverride,
+    AttestationRounds,
     FindingDispositionValue,
     FoundDuringReview,
     ReviewAttestation,
@@ -75,6 +76,7 @@ from cw.models.review_attestation import (
     attestation_size_bytes,
     sorted_for_wire,
 )
+from cw.review_attestation_rounds import attested_rounds
 from cw.review_convergence import (
     LEDGER_RELATIVE_PATH,
     engine_supported,
@@ -634,11 +636,16 @@ def _assemble(
     ledger: ConvergenceLedger | None,
     now: datetime,
 ) -> ReviewAttestation | None:
-    """The validated, wire-ordered attestation, or None on a validation failure."""
+    """The validated, wire-ordered attestation, or None on a validation failure.
+
+    ``rounds`` is computed here and only here, and is None without a ledger.
+    """
     overrides = _overrides_from_row(task)
     findings: list[AttestationFinding] | None = None
     deferrals: list[AttestationDeferral] | None = None
+    rounds: AttestationRounds | None = None
     if ledger is not None:
+        rounds = attested_rounds(ledger)
         findings, deferrals = _digest_from_ledger(ledger)
         deferrals = fill_deferral_tickets(deferrals, task.review_debt)
         overrides.extend(_overrides_from_ledger(ledger))
@@ -655,6 +662,7 @@ def _assemble(
         "deferrals": deferrals,
         "overrides": overrides,
         "findings": findings,
+        "rounds": rounds,
         **_engine_fields(engine_summary),
     }
     try:
