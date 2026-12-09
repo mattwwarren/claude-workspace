@@ -192,11 +192,16 @@ def test_user_skills_and_commands_are_off(linked: tuple[Path, Path]) -> None:
 
 def test_nested_command_is_keyed_dir_colon_stem(linked: tuple[Path, Path]) -> None:
     main, worktree = linked
-    _write_command_file(_home_claude(), "nest:deep", "deep")
+    _write_command_file(_home_claude(), "nest:solo", "user only")
+    _write_command_file(_home_claude(), "nest:deep", "user copy")
+    _write_command_file(worktree / ".claude", "nest:deep", "repo copy")
 
     overrides = _overrides(_narrow(_client(main), worktree))
 
-    assert overrides["nest:deep"] == SkillOverride.OFF
+    # User-level nested command: keyed ``dir:stem`` and turned off.
+    assert overrides["nest:solo"] == SkillOverride.OFF
+    # Same nested path in the repo: repo-owned, never overridden.
+    assert "nest:deep" not in overrides
 
 
 def test_prompt_invoked_names_are_user_invocable_only(
