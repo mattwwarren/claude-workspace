@@ -1400,11 +1400,11 @@ class TestWorkerSkillNarrowingWiring:
         git_in(main, "worktree", "add", "-b", "linked-branch", str(worktree))
         return main, worktree
 
-    def _spawn(self, client: object, worktree: Path) -> dict[str, object]:
+    def _spawn(self, client: ClientConfig, worktree: Path) -> dict[str, object]:
         from cw.spawn import spawn_create_impl
 
         spawn_create_impl(
-            client=client,  # type: ignore[arg-type]
+            client=client,
             worktree=worktree,
             prompt="/auto-dev 137 --headless",
             label="auto-dev/137",
