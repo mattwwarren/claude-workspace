@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - `cw dev-queue requeue --stage` now changes the stage of a `PENDING` row in place, forward or backward, keeping its operator constraints, resolutions, priority and counters (#4051). It used to refuse and advise `remove` plus re-add, which silently discarded that state. The refusals that still name `remove` (a stage missing from the lane pipeline) now say what removal discards, and `remove` prints a stderr warning when a deleted row held operator constraints.
+- **Finalize's MUST_FIX override check also supersedes a stale codex verdict when HEAD is past the converged ledger head by only commits finalize's tip rule tolerates (#4196).** `check_must_fix_override.py` now also reports `clean` when HEAD is past the ledger's `last_clean_sha` by merges of `origin/<default-branch>` and work already on it, where `<default-branch>` is cw-context `base_branch`, else `world_state_snapshot.origin_main_branch`. Any other commit, a non-converged or codex-looped ledger, an abbreviated sha, an unresolved or unfetched `origin/<default-branch>` ref, or any git failure blocks exactly as before. Operator note: the script never fetches, so run `git fetch origin <default-branch>` first.
 
 ## [1.120.0] - 2026-12-09
 

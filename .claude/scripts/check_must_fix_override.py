@@ -30,8 +30,13 @@ verdict is then ``clean`` with no override, but only when every one of these
 holds, and any failure falls through to the unchanged logic below: the ledger
 is this ticket's, ``converged``, with a hex ``last_clean_sha`` and a loop
 backend other than ``codex``; the verdict's ``reviewed_sha`` is a strict
-ancestor of ``last_clean_sha``; and HEAD equals ``last_clean_sha`` exactly. The
-superseded verdict's findings are not re-checked here.
+ancestor of ``last_clean_sha``; and HEAD equals ``last_clean_sha`` or is past it
+by only commits the finalize tip rule tolerates (#4196): no non-merge commit not
+already on ``origin/<default-branch>``, and every merge after the ledger head has
+its non-first parents on it. ``<default-branch>`` is cw-context ``base_branch``,
+else ``world_state_snapshot.origin_main_branch``. The script never fetches, so an
+unfetched or missing ``origin/<default-branch>`` ref fails closed. The superseded
+verdict's findings are not re-checked here.
 
 A ``review_confirm_must_fix`` park (#3042, RFC 0017 I3) is released by the
 same ``--override-must-fix``, but this script does not evaluate that override.
@@ -106,6 +111,16 @@ _LEDGER_RELATIVE_PATH = Path(".cw") / "review-convergence.json"
 _LEDGER_CONVERGED = "converged"
 # Hex-only also rules out option injection into the git argv below.
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+# Full-length only (#4196): an abbreviated sha keeps today's strict-equality behavior.
+_FULL_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+# Rejects empty, a leading "-" (option injection), ".." and revision syntax. Narrower
+# than git's ref rules on purpose: an odd name fails closed to today's behavior.
+_BRANCH_RE = re.compile(r"^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]*$")
+# cw.context_queue_metadata.base_branch_from_context keys -- keep in sync; the
+# tests pin them.
+_BASE_BRANCH_KEY = "base_branch"
+_WORLD_STATE_KEY = "world_state_snapshot"
+_ORIGIN_MAIN_KEY = "origin_main_branch"
 _GIT_TIMEOUT = 30
 
 Fingerprint = tuple[str, str]
@@ -190,6 +205,24 @@ def _override_of(context: dict[str, object]) -> object:
     return metadata.get(_OVERRIDE_KEY) if isinstance(metadata, dict) else None
 
 
+def _non_empty_str(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def base_branch_from_context(context: dict[str, object]) -> str | None:
+    """Inline copy of ``cw.context_queue_metadata.base_branch_from_context`` (#4196).
+
+    ``base_branch`` first, else ``world_state_snapshot.origin_main_branch``.
+    """
+    base = _non_empty_str(context.get(_BASE_BRANCH_KEY))
+    if base is not None:
+        return base
+    snapshot = context.get(_WORLD_STATE_KEY)
+    if not isinstance(snapshot, dict):
+        return None
+    return _non_empty_str(snapshot.get(_ORIGIN_MAIN_KEY))
+
+
 def _parse_override(raw: object) -> tuple[str, set[Fingerprint]] | None:
     """Return ``(reviewed_sha, finding_ids)``, or None for a malformed record."""
     if not isinstance(raw, dict):
@@ -238,23 +271,15 @@ def _git_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
-def _is_ancestor(git_dir: Path, ancestor: str, descendant: str) -> bool:
-    """True when ``ancestor`` is an ancestor of ``descendant``; fail closed.
+def _run_git(git_dir: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """Run one git command in *git_dir*; None when git cannot run or times out.
 
-    ``git merge-base --is-ancestor`` exits 0 for an ancestor and 1 for a
-    non-ancestor; any other exit, a missing git, or a timeout is "not proven".
+    The single git launcher for this script: every launch passes ``_git_env()``,
+    so a hook's inherited ``GIT_*`` never redirects it (#3078).
     """
     try:
-        proc = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(git_dir),
-                "merge-base",
-                "--is-ancestor",
-                ancestor,
-                descendant,
-            ],
+        return subprocess.run(
+            ["git", "-C", str(git_dir), *args],
             capture_output=True,
             text=True,
             check=False,
@@ -262,8 +287,91 @@ def _is_ancestor(git_dir: Path, ancestor: str, descendant: str) -> bool:
             env=_git_env(),
         )
     except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _is_ancestor(git_dir: Path, ancestor: str, descendant: str) -> bool:
+    """True when ``ancestor`` is an ancestor of ``descendant``; fail closed.
+
+    ``git merge-base --is-ancestor`` exits 0 for an ancestor and 1 for a
+    non-ancestor; any other exit, a missing git, or a timeout is "not proven".
+    """
+    proc = _run_git(git_dir, "merge-base", "--is-ancestor", ancestor, descendant)
+    return proc is not None and proc.returncode == 0
+
+
+def _resolve_commit(git_dir: Path, rev: str) -> str | None:
+    """The full commit sha *rev* names, or None (unresolvable or not a full sha)."""
+    proc = _run_git(git_dir, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
+    if proc is None or proc.returncode != 0:
+        return None
+    sha = proc.stdout.strip()
+    return sha if _FULL_SHA_RE.match(sha) else None
+
+
+def _has_new_non_merge_work(
+    git_dir: Path, last_clean: str, head: str, main_sha: str
+) -> bool:
+    """True when a non-merge commit past the ledger head is not on *main_sha*.
+
+    A failed git call counts as new work: fail closed.
+    """
+    proc = _run_git(
+        git_dir, "rev-list", "--no-merges", f"{last_clean}..{head}", f"^{main_sha}"
+    )
+    if proc is None or proc.returncode != 0:
+        return True
+    return bool(proc.stdout.strip())
+
+
+def _merge_parents_on_default(
+    git_dir: Path, last_clean: str, head: str, main_sha: str
+) -> bool:
+    """True when each merge past the ledger head has its non-first parents on main.
+
+    The first parent is not checked, matching ``cw.review_approval``. One
+    ``rev-list --parents`` call lists every such merge with its parents; a merge
+    already on *main_sha* is excluded by ``^main_sha``, so its parents are on
+    main by definition and need no check.
+    """
+    proc = _run_git(
+        git_dir,
+        "rev-list",
+        "--merges",
+        "--parents",
+        f"{last_clean}..{head}",
+        f"^{main_sha}",
+    )
+    if proc is None or proc.returncode != 0:
         return False
-    return proc.returncode == 0
+    parents: set[str] = set()
+    for line in proc.stdout.splitlines():
+        parents.update(line.split()[2:])
+    return all(_is_ancestor(git_dir, parent, main_sha) for parent in parents)
+
+
+def _head_tolerated_past(
+    git_dir: Path, last_clean: str, head: str, default_branch: str | None
+) -> bool:
+    """True when HEAD is past the ledger head by only tolerated commits (#4196).
+
+    Mirrors finalize's tip rule (doc Step 4.0): no non-merge commit past
+    *last_clean* that is not already on ``origin/<default_branch>``, and every
+    merge's non-first parents on it. Cheap string checks run first, so a bad
+    input costs no git call. The ref is read, never fetched.
+    """
+    if default_branch is None or not _BRANCH_RE.match(default_branch):
+        return False
+    if not _FULL_SHA_RE.match(last_clean) or not _FULL_SHA_RE.match(head):
+        return False
+    if not _is_ancestor(git_dir, last_clean, head):
+        return False
+    main_sha = _resolve_commit(git_dir, f"refs/remotes/origin/{default_branch}")
+    if main_sha is None:
+        return False
+    if _has_new_non_merge_work(git_dir, last_clean, head, main_sha):
+        return False
+    return _merge_parents_on_default(git_dir, last_clean, head, main_sha)
 
 
 def _load_ledger(path: Path) -> dict[str, object] | None:
@@ -276,14 +384,19 @@ def _load_ledger(path: Path) -> dict[str, object] | None:
 
 
 def _superseding_ledger(
-    verdict_path: Path, ticket: str, reviewed_sha: str, head: str
+    verdict_path: Path,
+    ticket: str,
+    reviewed_sha: str,
+    head: str,
+    default_branch: str | None,
 ) -> tuple[str, str] | None:
     """``(last_clean_sha, loop_backend)`` when a converged ledger supersedes.
 
     The verdict was written by the codex lane at ``reviewed_sha``; it is
     superseded only when this ticket's converged ledger reviewed a strict
-    descendant through a non-codex loop and HEAD is exactly that commit. None
-    for every other case, so the caller falls through to the unchanged logic.
+    descendant through a non-codex loop, and HEAD either is exactly that commit
+    or is past it by only the commits the tip rule tolerates (#4196). None for
+    every other case, so the caller falls through to the unchanged logic.
     """
     ledger = _load_ledger(verdict_path.parent.parent / _LEDGER_RELATIVE_PATH)
     if ledger is None or ledger.get("ticket_id") != ticket:
@@ -298,9 +411,14 @@ def _superseding_ledger(
         or backend == _VERDICT_WRITER_BACKEND
     ):
         return None
-    if head.lower() != last_clean.lower() or reviewed_sha.lower() == last_clean.lower():
+    exact = head.lower() == last_clean.lower()
+    if reviewed_sha.lower() == last_clean.lower():
         return None
     if not _is_ancestor(verdict_path.parent, reviewed_sha, last_clean):
+        return None
+    if not exact and not _head_tolerated_past(
+        verdict_path.parent, last_clean, head, default_branch
+    ):
         return None
     return last_clean, backend
 
@@ -320,6 +438,16 @@ def _result(
         "override": override if isinstance(override, dict) else None,
         "detail": detail,
     }
+
+
+def _past_suffix(head: str, last_clean: str, default_branch: str | None) -> str:
+    """Extra detail when HEAD is past the ledger head; empty when it equals it."""
+    if head.lower() == last_clean.lower():
+        return ""
+    return (
+        f"; HEAD {head} is past it by only commits the finalize tip rule tolerates"
+        f" (merges of origin/{default_branch}, work already on it)"
+    )
 
 
 def _judge_override(
@@ -421,7 +549,10 @@ def check_must_fix_override(
             findings=findings,
             override=raw_override,
         )
-    superseded = _superseding_ledger(verdict_path, ticket, reviewed_sha, head)
+    default_branch = base_branch_from_context(context)
+    superseded = _superseding_ledger(
+        verdict_path, ticket, reviewed_sha, head, default_branch
+    )
     if superseded is not None:
         last_clean, backend = superseded
         return _result(
@@ -430,7 +561,7 @@ def check_must_fix_override(
                 f"saved codex verdict at {reviewed_sha} superseded by converged"
                 f" clean-mode ledger head {last_clean} (loop backend {backend!r},"
                 f" not {_VERDICT_WRITER_BACKEND!r}); its findings were not"
-                " re-checked here"
+                " re-checked here" + _past_suffix(head, last_clean, default_branch)
             ),
             reviewed_sha=reviewed_sha,
             findings=findings,
