@@ -269,3 +269,23 @@ def test_finalize_probes_gate_run_before_the_first_slotted_gate() -> None:
     assert "gate_slot_unavailable: prep_pr_state.py has no gate-run" in text
     line = next(ln for ln in text.splitlines() if probe in ln)
     assert "never park" in line
+
+
+def test_4c5_4c6_paragraph_extends_the_stale_install_fallback() -> None:
+    text = _norm(_finalize_slot_paragraph())
+    assert "Step 4c.1b stale-install probe applies here too" in text
+    assert "before the first slotted gate" in text
+    assert "run that gate's `command` unslotted" in text
+    assert "`gate_slot_unavailable` friction line" in text
+    assert "never park" in text
+
+
+def test_step7_states_the_stale_install_fallback() -> None:
+    text = _norm(_step7_slot())
+    assert '"$PREP_PR_STATE" gate-run --help >/dev/null 2>&1' in text
+    assert "run that gate's `command` unslotted" in text
+    assert (
+        "gate_slot_unavailable: prep_pr_state.py has no gate-run (stale install)"
+        in text
+    )
+    assert "never park" in text
