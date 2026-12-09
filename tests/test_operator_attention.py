@@ -9,7 +9,7 @@ import json
 import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -28,6 +28,8 @@ from cw.operator_attention import (
     PENDING_STUCK_EVENT,
     EventCommands,
     PendingStuckScanner,
+    StuckPush,
+    StuckScanWorker,
     bridge_read_types,
     build_stuck_notification,
     latch_extra,
@@ -37,6 +39,8 @@ from cw.stuck_pending import PendingBlock, PendingProbe
 from tests._ticket_view_helpers import make_task
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cw.models import TicketTask
     from cw.models.ticket_view import TicketView
 
@@ -214,6 +218,10 @@ def _pending(ticket: str = "T-1", client: str = "acme") -> TicketTask:
     return make_task(ticket_id=ticket, client=client, status=QueueItemStatus.PENDING)
 
 
+def _notes(pushes: list[StuckPush]) -> list[dict[str, Any]]:
+    return [push.notification for push in pushes]
+
+
 def test_scanner_due_once_per_interval() -> None:
     scanner = PendingStuckScanner(threshold_seconds=60.0, interval=30.0)
     assert scanner.due(0.0) is True
@@ -228,7 +236,7 @@ def test_scanner_fires_once_after_threshold(monkeypatch: pytest.MonkeyPatch) -> 
     rows = [_pending()]
 
     assert scanner.scan(rows, at=0.0, now=_NOW) == []
-    (fired,) = scanner.scan(rows, at=60.0, now=_NOW)
+    (fired,) = _notes(scanner.scan(rows, at=60.0, now=_NOW))
     assert scanner.scan(rows, at=120.0, now=_NOW) == []
     assert json.loads(fired["message"])["pending_minutes"] == 1
 
@@ -251,8 +259,8 @@ def test_scanner_tracks_clients_independently(
 
     scanner.scan(rows, at=0.0, now=_NOW)
     scanner.scan(rows, at=30.0, now=_NOW)
-    first = scanner.scan(rows, at=60.0, now=_NOW)
-    second = scanner.scan(rows, at=90.0, now=_NOW)
+    first = _notes(scanner.scan(rows, at=60.0, now=_NOW))
+    second = _notes(scanner.scan(rows, at=90.0, now=_NOW))
 
     assert [json.loads(n["message"])["client"] for n in first] == ["acme"]
     assert [json.loads(n["message"])["client"] for n in second] == ["beta"]
@@ -275,7 +283,7 @@ def test_scanner_code_change_rearms(monkeypatch: pytest.MonkeyPatch) -> None:
     scanner.scan(rows, at=0.0, now=_NOW)
     assert len(scanner.scan(rows, at=60.0, now=_NOW)) == 1
     assert scanner.scan(rows, at=70.0, now=_NOW) == []
-    (fired,) = scanner.scan(rows, at=130.0, now=_NOW)
+    (fired,) = _notes(scanner.scan(rows, at=130.0, now=_NOW))
     assert json.loads(fired["message"])["code"] == "ssh_key_gate"
 
 
@@ -300,7 +308,7 @@ def test_scanner_forgets_departed_row_while_others_stay_pending(
 
     def fired_ids(tasks: list[TicketTask], at: float) -> list[str]:
         pushes = scanner.scan(tasks, at=at, now=_NOW)
-        return [json.loads(push["message"])["ticket_id"] for push in pushes]
+        return [json.loads(n["message"])["ticket_id"] for n in _notes(pushes)]
 
     assert fired_ids(rows, 0.0) == []
     assert fired_ids(rows, 60.0) == ["T-1", "T-2"]
@@ -326,6 +334,85 @@ def test_scanner_error_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(RuntimeError, match="scan broke"):
         PendingStuckScanner().scan([_pending()], at=0.0, now=_NOW)
+
+
+def test_scanner_pairs_each_push_with_its_tracker_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_scan(monkeypatch, [[_probe("T-1", "acme")]] * 2)
+    scanner = PendingStuckScanner(threshold_seconds=60.0)
+
+    scanner.scan([_pending()], at=0.0, now=_NOW)
+    (push,) = scanner.scan([_pending()], at=60.0, now=_NOW)
+
+    assert push.key == "acme|T-1"
+    assert json.loads(push.notification["message"])["ticket_id"] == "T-1"
+
+
+def test_scanner_rearm_pushes_again_next_scan_without_new_threshold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_scan(monkeypatch, [[_probe("T-1")]] * 3)
+    scanner = PendingStuckScanner(threshold_seconds=60.0)
+    rows = [_pending()]
+
+    scanner.scan(rows, at=0.0, now=_NOW)
+    (push,) = scanner.scan(rows, at=60.0, now=_NOW)
+    scanner.rearm(push.key)
+
+    (again,) = scanner.scan(rows, at=70.0, now=_NOW)
+    assert again.key == push.key
+
+
+# --- the worker: a failed delivery is retried, never lost -----------------------------
+
+
+def _drive_worker(
+    monkeypatch: pytest.MonkeyPatch, deliver: Callable[[dict[str, Any]], None]
+) -> Callable[[float], None]:
+    """A worker over two stuck rows; the returned callable runs one scan at *at*."""
+    both = [_probe("T-1"), _probe("T-2")]
+    _fake_scan(monkeypatch, [both] * 3)
+    rows = [_pending("T-1"), _pending("T-2")]
+    monkeypatch.setattr(
+        "cw.operator_attention.load_dev_queue", lambda: SimpleNamespace(tasks=rows)
+    )
+    worker = StuckScanWorker(PendingStuckScanner(threshold_seconds=60.0), deliver)
+
+    def scan_at(at: float) -> None:
+        assert worker.submit(at, _NOW)
+        assert worker.wait_idle()
+
+    return scan_at
+
+
+def test_worker_failed_delivery_does_not_drop_the_rest_and_is_retried(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    delivered: list[str] = []
+    failures = [True]
+
+    def deliver(notification: dict[str, Any]) -> None:
+        ticket = json.loads(notification["message"])["ticket_id"]
+        if ticket == "T-1" and failures:
+            failures.pop()
+            msg = "events file unwritable"
+            raise OSError(msg)
+        delivered.append(ticket)
+
+    scan_at = _drive_worker(monkeypatch, deliver)
+
+    scan_at(0.0)
+    with caplog.at_level(logging.ERROR, logger="cw.operator_attention"):
+        scan_at(60.0)
+    assert delivered == ["T-2"]
+    assert "operator stuck-push delivery failed: acme|T-1" in caplog.text
+
+    scan_at(70.0)
+    assert delivered == ["T-2", "T-1"]
+
+    scan_at(80.0)
+    assert delivered == ["T-2", "T-1"]
 
 
 # --- the push envelope -------------------------------------------------------------

@@ -241,6 +241,15 @@ class PendingTracker:
         self._fired.add(key)
         return age
 
+    def rearm(self, key: str) -> None:
+        """Let *key* alert again on its next :meth:`observe`, keeping its timer.
+
+        For a caller whose alert was never delivered: the age already served
+        stands, so the retry is the next observation, not another threshold
+        later. An unknown or already-armed key is a no-op.
+        """
+        self._fired.discard(key)
+
     def retain(self, keys: set[str]) -> None:
         """Forget every key not in *keys* (its row left PENDING or scope)."""
         for key in set(self._since) - keys:

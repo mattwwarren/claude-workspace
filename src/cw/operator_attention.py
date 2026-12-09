@@ -42,7 +42,7 @@ import logging
 import queue
 import threading
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from cw.attention_stream import (
     LATCH_VERSION,
@@ -176,6 +176,17 @@ def build_stuck_notification(
     }
 
 
+class StuckPush(NamedTuple):
+    """One stuck-pending push and the tracker key that fired it.
+
+    The key stays beside the payload (the SSE envelope's key set is pinned) so
+    a failed delivery can re-arm exactly that row.
+    """
+
+    key: str
+    notification: dict[str, Any]
+
+
 class PendingStuckScanner:
     """The watch's stuck-pending scan, across every client, for the channel."""
 
@@ -197,30 +208,34 @@ class PendingStuckScanner:
 
     def scan(
         self, tasks: Iterable[TicketTask], *, at: float, now: datetime
-    ) -> list[dict[str, Any]]:
+    ) -> list[StuckPush]:
         """``task.pending_stuck`` pushes for PENDING rows past the threshold.
 
-        Each (client, ticket, code) fires once; *at* is monotonic seconds (the
-        age clock) and *now* dates the pushes.
+        Each (client, ticket, code) fires once unless :meth:`rearm` is called
+        for its key; *at* is monotonic seconds (the age clock) and *now* dates
+        the pushes.
         """
         pending = [task for task in tasks if task.status == QueueItemStatus.PENDING]
         if not pending:
             self._tracker.retain(set())
             return []
-        notifications: list[dict[str, Any]] = []
+        pushes: list[StuckPush] = []
         seen: set[str] = set()
         for probe in scan_pending(pending, now=now):
             key = f"{probe.view.client}|{probe.view.ticket_id}"
             seen.add(key)
             age = self._tracker.observe(key, probe.block, at)
             if age is not None and probe.block is not None:
-                notifications.append(
-                    build_stuck_notification(
-                        probe.view, probe.block, age_seconds=age, now=now
-                    )
+                notification = build_stuck_notification(
+                    probe.view, probe.block, age_seconds=age, now=now
                 )
+                pushes.append(StuckPush(key, notification))
         self._tracker.retain(seen)
-        return notifications
+        return pushes
+
+    def rearm(self, key: str) -> None:
+        """Push *key* again on the next scan: its last push was not delivered."""
+        self._tracker.rearm(key)
 
 
 _WORKER_NAME = "operator-stuck-scan"
@@ -282,10 +297,18 @@ class StuckScanWorker:
     def _run(self, at: float, now: datetime) -> None:
         try:
             tasks = load_dev_queue().tasks
-            for notification in self.scanner.scan(tasks, at=at, now=now):
-                self._deliver(notification)
+            pushes = self.scanner.scan(tasks, at=at, now=now)
         except Exception:
             logger.exception("operator stuck-scan error")
+            return
+        for push in pushes:
+            try:
+                self._deliver(push.notification)
+            except Exception:
+                # One failed push must not drop the rest of the scan, and its
+                # row must page again next scan: duplicates, never loss.
+                logger.exception("operator stuck-push delivery failed: %s", push.key)
+                self.scanner.rearm(push.key)
 
 
 _worker = StuckScanWorker(PendingStuckScanner(), broadcast)
