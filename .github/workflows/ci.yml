@@ -207,6 +207,9 @@ jobs:
           test -f "$smoke_home/.claude/scripts/utils/runtime_paths.py"
           test -f "$smoke_home/.claude/agents/code-reviewer.md"
           test ! -e "$smoke_home/.claude/commands/ship-it.md"
+          # An installed copy has no checkout above it; a module-level path
+          # lookup that needs one crashes at import, before --help prints.
+          HOME="$smoke_home" "$smoke_home/.claude/scripts/prep_pr_finalize.py" --help > /dev/null
           report="$(HOME="$smoke_home" cw doctor --json || true)"
           echo "$report" | jq -e '.checks[] | select(.name == "skills-commands-drift") | .ok and (.warn | not)'
 

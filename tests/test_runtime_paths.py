@@ -7,10 +7,19 @@ it is loaded by path — same pattern as test_preflight.py.
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 _RUNTIME_PATHS = (
     Path(__file__).resolve().parents[1]
@@ -93,6 +102,92 @@ class TestReviewMonitorScriptPath:
             "Test precondition: review_monitor.py must exist in .claude/scripts/"
         )
         assert mod.review_monitor_script_path() == expected
+
+    def test_falls_back_to_claude_home_without_a_checkout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("GLOBAL_CLAUDE_REVIEW_MONITOR_SCRIPT", raising=False)
+        monkeypatch.setenv("GLOBAL_CLAUDE_HOME", str(tmp_path / "claude-home"))
+        mod = _load()
+
+        def _no_checkout() -> Path:
+            msg = "no pyproject.toml ancestor"
+            raise RuntimeError(msg)
+
+        monkeypatch.setattr(mod, "repo_root", _no_checkout)
+
+        assert mod.review_monitor_script_path() == (
+            tmp_path / "claude-home" / "scripts" / "review_monitor.py"
+        )
+
+
+_SCRIPTS_DIR = _RUNTIME_PATHS.parents[1]
+
+
+def _has_checkout_above(path: Path) -> bool:
+    return any(
+        (parent / "pyproject.toml").exists()
+        for parent in (path, *path.resolve().parents)
+    )
+
+
+def _checkout_free_base(tmp_path: Path) -> Path:
+    """A directory with no ``pyproject.toml`` ancestor.
+
+    A dispatched worker's ``TMPDIR`` lives inside its worktree, so ``tmp_path``
+    can sit under a checkout; ``repo_root`` would then find it and the installed
+    layout this test models would not be exercised.
+    """
+    root = Path(tmp_path.anchor)
+    for candidate in (tmp_path, root / "var" / "tmp", root / "dev" / "shm"):
+        if candidate.is_dir() and not _has_checkout_above(candidate):
+            return candidate
+    pytest.fail("no directory without a pyproject.toml ancestor to copy scripts into")
+
+
+@pytest.fixture
+def copied_scripts(tmp_path: Path) -> Iterator[Path]:
+    """The shipped scripts tree copied where no checkout sits above it."""
+    base = Path(tempfile.mkdtemp(dir=_checkout_free_base(tmp_path)))
+    try:
+        dest = base / "scripts"
+        shutil.copytree(
+            _SCRIPTS_DIR, dest, ignore=shutil.ignore_patterns("__pycache__")
+        )
+        yield dest
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+class TestCopiedInstall:
+    """A script installed as a copy under ``~/.claude/scripts`` imports cleanly."""
+
+    def test_prep_pr_finalize_imports_outside_a_checkout(
+        self, copied_scripts: Path
+    ) -> None:
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key in {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"}
+        }
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(copied_scripts / "prep_pr_finalize.py"),
+                "--help",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=copied_scripts.parent,
+            check=False,
+            timeout=60,
+        )
+
+        assert proc.returncode == 0, proc.stderr
+        assert "Could not find repo root" not in proc.stderr
 
 
 class TestUtilsInit:
