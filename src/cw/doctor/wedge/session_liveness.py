@@ -100,6 +100,7 @@ def _check_wedge_active_no_daemon_entry(
                     "hook context lock."
                 ),
                 state_file=str(state_file()),
+                client=session.client if session else None,
             )
         )
     return findings
@@ -205,6 +206,7 @@ def _check_wedge_active_daemon_stale_no_sentinel(
                     )
                 ),
                 state_file=str(state_file()),
+                client=session.client,
             )
         )
     return findings

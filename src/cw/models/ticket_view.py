@@ -199,20 +199,29 @@ class ScopeDecisionView(BaseModel):
     park_token: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class FixDispatchView(BaseModel):
-    """The review fix loop's handoff on the row (#4034).
+class FixAgentView(BaseModel):
+    """The fix agent a row mid fix-loop handoff is waiting on (#3963).
 
-    ``session`` is the fix session ``fix_dispatch_session_id`` names (status
-    null when it is no longer in state); ``pending_cycle`` and
-    ``pending_requested_at`` carry a not-yet-dispatched ``pending_fix_dispatch``.
+    ``session`` is the fix session named by ``fix_dispatch_session_id``, in the
+    same shape as the row's own ``session``; ``pending_dispatch`` is set while
+    the handoff is recorded but no fix session exists yet.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    session_id: str | None
-    session: SessionView | None
-    pending_cycle: int | None
-    pending_requested_at: datetime | None
+    pending_dispatch: bool = Field(
+        description=(
+            "True while the fix handoff is recorded and no fix session has been"
+            " dispatched yet."
+        )
+    )
+    session: SessionView | None = Field(
+        description=(
+            "The fix session named by fix_dispatch_session_id, in the same shape as"
+            " session; null while the dispatch is pending. A null status means the"
+            " session is no longer in state."
+        )
+    )
 
 
 class TicketView(BaseModel):
@@ -245,14 +254,13 @@ class TicketView(BaseModel):
         default=None,
         description="Owner and next action for a plan_scope_drift park; else null.",
     )
-    # #4034: additive, no TICKET_VIEW_SCHEMA_VERSION bump (same as the
-    # blocked_on_repo precedent). Set only while the review fix loop holds a
-    # pending handoff or a fix session; null otherwise.
-    fix_dispatch: FixDispatchView | None = Field(
+    # #3963: additive, no TICKET_VIEW_SCHEMA_VERSION bump. Set only on a RUNNING
+    # row mid fix-loop handoff; null otherwise.
+    fix_agent: FixAgentView | None = Field(
         default=None,
         description=(
-            "The review fix loop's pending handoff and fix session; null when"
-            " the row has neither."
+            "The fix agent a row mid fix-loop handoff is waiting on; null unless"
+            " pending_fix_dispatch or fix_dispatch_session_id is set."
         ),
     )
     blocker_details: str | None = Field(

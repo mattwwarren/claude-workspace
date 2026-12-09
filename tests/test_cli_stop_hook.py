@@ -1210,7 +1210,11 @@ def test_resolve_and_complete_headless_session_emitted_terminal_ignores_prepared
     routed: list[object] = []
 
     def _route(
-        _ticket_id: str, _session: Session, parsed: object
+        _ticket_id: str,
+        _session: Session,
+        parsed: object,
+        *,
+        accumulate_usage: object = None,
     ) -> SentinelRouteOutcome:
         routed.append(parsed)
         return SentinelRouteOutcome(

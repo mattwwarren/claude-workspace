@@ -16,13 +16,11 @@ from cw import queue_peek
 from cw._util import claude_project_dir
 from cw.cli import main
 from cw.models import PrState, QueueItemStatus, Stage, TicketTask
-from cw.opencode_runner import make_blocked
 from cw.queue_peek import locate
 from tests._opencode_helpers import write_opencode_log
 from tests._queue_peek_helpers import (
     NOW,
     count_state_reads,
-    make_jsonl,
     make_ticket_task,
     make_transcript,
     redirect_peek_paths,
@@ -148,6 +146,15 @@ class TestFormatRow:
         with patch("cw.queue_peek.rows.gh_pr_state", return_value="OPEN") as mock_gh:
             row = queue_peek.format_row(task, info, NOW)
         mock_gh.assert_called_once_with(99)
+        assert row["pr_state"] == "OPEN"
+
+    def test_verified_pr_state_bypasses_gh_call(self) -> None:
+        task = make_ticket_task()
+        info: dict[str, Any] = {"last_pr_number": 99, "last_pr_state": "OPEN"}
+        with patch("cw.queue_peek.rows.gh_pr_state") as mock_gh:
+            row = queue_peek.format_row(task, info, NOW)
+        mock_gh.assert_not_called()
+        assert row["pr"] == 99
         assert row["pr_state"] == "OPEN"
 
     def test_stage_high_water_present_in_row(self) -> None:
@@ -1727,395 +1734,89 @@ class TestStopContinuationPeekFields:
         assert queue_peek.format_row(task, {}, NOW)["stop_continuations"] == 1
 
 
-# ---------------------------------------------------------------------------
-# #4034: a RUNNING row with an outstanding fix session scores the fix session
-# ---------------------------------------------------------------------------
+class TestFixAgentRows:
+    """#3963: a RUNNING row mid fix-loop handoff is WAIT, naming the fix agent."""
 
-_REVIEW_SID = "rev00001"
-_REVIEW_CSID = "rev00001-0000-0000-0000-000000000000"
-# Longer than 12 characters so the ``session`` column truncation is observable.
-_FIX_SID = "fix0123456789abcdef"
-_FIX_CSID = "f1f1f1f1-0000-0000-0000-000000000000"
-_FIX_SUFFIX = (
-    f"fix session {_FIX_SID} outstanding; review session {_REVIEW_SID} finished"
-)
+    _REVIEW = "review12345678abc"
+    _FIX = "fix-1234567890abc"
 
-
-def _fix_task(
-    *,
-    status: QueueItemStatus = QueueItemStatus.RUNNING,
-    fix_id: str | None = _FIX_SID,
-) -> TicketTask:
-    """A review-stage row whose review session handed off to a fix session."""
-    return _make_ticket_task(
-        ticket_id="T-1",
-        client="test",
-        status=status,
-        session_id=_REVIEW_SID,
-        fix_dispatch_session_id=fix_id,
-        stage=Stage.REVIEW,
-    )
-
-
-def _fix_worktree(tmp_path: Path) -> tuple[Path, Path]:
-    """The shared worktree and its Claude project dir (review and fix share it)."""
-    worktree = tmp_path / ".cw" / "wt" / "abc" / "dev-1"
-    worktree.mkdir(parents=True)
-    proj = claude_project_dir(worktree)
-    proj.mkdir(parents=True, exist_ok=True)
-    return worktree, proj
-
-
-def _write_review_transcript(proj: Path) -> Path:
-    """The finished review session: old, a ``blocked`` sentinel, a PR URL.
-
-    Scored by the pre-#4034 code this is a ``STOP`` (PR merged, long idle).
-    """
-    path = proj / f"{_REVIEW_CSID}.jsonl"
-    blocked = make_blocked(ticket_id="T-1", worktree=proj, reason="review blocked")
-    text = f"<<<AUTO_DEV_RESULT\n{blocked.model_dump_json()}\nAUTO_DEV_RESULT>>>"
-    make_transcript(
-        path,
-        [
-            {
-                "type": "user",
-                "timestamp": "2026-06-20T10:00:00Z",
-                "message": {"content": "/auto-dev T-1 --headless"},
-            },
-            {
-                "type": "user",
-                "timestamp": "2026-06-20T10:01:00Z",
-                "message": {
-                    "content": [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": "tu1",
-                            "content": "https://github.com/org/repo/pull/7\n",
-                        }
-                    ]
-                },
-            },
-            {
-                "type": "assistant",
-                "timestamp": "2026-06-20T10:20:00Z",
-                "message": {"content": [{"type": "text", "text": text}]},
-            },
-        ],
-    )
-    return path
-
-
-def _write_fix_transcript(proj: Path, *, first_ts: str, last_ts: str) -> Path:
-    """The fix session's own transcript: no sentinel, no PR."""
-    path = proj / f"{_FIX_CSID}.jsonl"
-    make_transcript(
-        path,
-        [
-            {
-                "type": "user",
-                "timestamp": first_ts,
-                "message": {"content": "address the review findings"},
-            },
-            {
-                "type": "assistant",
-                "timestamp": last_ts,
-                "message": {"content": [{"type": "text", "text": "working"}]},
-            },
-        ],
-    )
-    return path
-
-
-def _review_session_row(worktree: Path) -> dict[str, Any]:
-    return {
-        "id": _REVIEW_SID,
-        "claude_session_id": _REVIEW_CSID,
-        "surface_ref": _REVIEW_SID,
-        "started_at": "2026-06-20T10:00:00+00:00",
-        "worktree_path": str(worktree),
-    }
-
-
-def _fix_session_row(worktree: Path, **overrides: object) -> dict[str, Any]:
-    row: dict[str, Any] = {
-        "id": _FIX_SID,
-        "claude_session_id": _FIX_CSID,
-        "surface_ref": None,
-        "started_at": "2026-06-20T11:20:00+00:00",
-        "worktree_path": str(worktree),
-    }
-    row.update(overrides)
-    return row
-
-
-def _peek_tasks(tasks: list[TicketTask], *, pr_state: str = "MERGED") -> list[Any]:
-    with (
-        patch("cw.queue_peek.rows.load_attention_tasks", return_value=tasks),
-        patch("cw.queue_peek.rows.gh_pr_state", return_value=pr_state),
-    ):
-        return queue_peek.build_peek_rows(None, NOW)
-
-
-class TestFixSessionScoring:
-    """The row follows the outstanding fix session, not the finished review."""
-
-    def test_running_fix_row_scores_the_fix_session_not_the_review(
-        self,
-        patched_peek: None,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        worktree, proj = _fix_worktree(tmp_path)
-        _write_review_transcript(proj)
-        _write_fix_transcript(
-            proj, first_ts="2026-06-20T11:50:00Z", last_ts="2026-06-20T11:59:00Z"
-        )
-        write_sessions(
-            locate.CW_STATE,
-            [_review_session_row(worktree), _fix_session_row(worktree)],
-        )
-
-        rows = _peek_tasks([_fix_task()])
-
-        assert len(rows) == 1
-        row = rows[0]
-        assert row["session"] == _FIX_SID[:12]
-        assert row["fix_session"] == _FIX_SID
-        assert row["signal_source"] == "transcript"
-        # The review transcript (blocked sentinel, merged PR) is not scored.
-        assert row["status"] is None
-        assert row["pr"] is None
-        assert row["recommend"] == "WAIT"
-        assert row["reason"].endswith(_FIX_SUFFIX)
-        queue_peek.print_table(rows)
-        out = capsys.readouterr().out
-        assert f"cw spawn close {_REVIEW_SID}" not in out
-        assert "Suggested stops" not in out
-
-    def test_idle_fix_session_without_pr_is_a_stop_candidate_naming_it(
-        self,
-        patched_peek: None,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        worktree, proj = _fix_worktree(tmp_path)
-        _write_review_transcript(proj)
-        _write_fix_transcript(
-            proj, first_ts="2026-06-20T11:20:00Z", last_ts="2026-06-20T11:35:00Z"
-        )
-        write_sessions(
-            locate.CW_STATE,
-            [_review_session_row(worktree), _fix_session_row(worktree)],
-        )
-
-        rows = _peek_tasks([_fix_task()])
-
-        row = rows[0]
-        assert row["recommend"] == "STOP-OR-PEEK"
-        assert row["idle_min"] == pytest.approx(25.0)
-        # Age is anchored on the fix session's own claim time, not the review's.
-        assert row["age_min"] == pytest.approx(40.0)
-        queue_peek.print_table(rows)
-        out = capsys.readouterr().out
-        assert f"cw spawn close {_FIX_SID[:12]}" in out
-        assert f"cw spawn close {_REVIEW_SID}" not in out
-
-    def test_fix_session_without_claude_session_id_is_blind_not_review(
-        self, patched_peek: None, tmp_path: Path
-    ) -> None:
-        """F6: no csid; the project dir holds only the review's newer jsonl."""
-        worktree, proj = _fix_worktree(tmp_path)
-        review = _write_review_transcript(proj)
-        os.utime(review, (NOW.timestamp(), NOW.timestamp()))
-        write_sessions(
-            locate.CW_STATE,
-            [
-                _review_session_row(worktree),
-                _fix_session_row(worktree, claude_session_id=None),
-            ],
-        )
-
-        with patch("cw.queue_peek.rows._compute_jsonl_idle_min") as scan:
-            rows = _peek_tasks([_fix_task()])
-
-        scan.assert_not_called()
-        row = rows[0]
-        assert row["recommend"] == "PEEK-BLIND"
-        assert row["signal_source"] == "blind"
-        assert row["session"] == _FIX_SID[:12]
-        assert row["fix_session"] == _FIX_SID
-        assert _FIX_SID in row["reason"]
-        assert row["jsonl_idle_min"] is None
-        # The review transcript's sentinel and PR never reach the row.
-        assert row["status"] is None
-        assert row["pr"] is None
-
-    def test_fix_session_surface_glob_miss_is_blind_not_review(
-        self, patched_peek: None, tmp_path: Path
-    ) -> None:
-        """F6: a surface_ref whose glob misses falls to blind, not layer 3."""
-        worktree, proj = _fix_worktree(tmp_path)
-        review = _write_review_transcript(proj)
-        os.utime(review, (NOW.timestamp(), NOW.timestamp()))
-        write_sessions(
-            locate.CW_STATE,
-            [
-                _review_session_row(worktree),
-                _fix_session_row(
-                    worktree, claude_session_id=None, surface_ref="feed0001"
-                ),
-            ],
-        )
-
-        with patch("cw.queue_peek.rows._compute_jsonl_idle_min") as scan:
-            rows = _peek_tasks([_fix_task()])
-
-        scan.assert_not_called()
-        row = rows[0]
-        assert row["recommend"] == "PEEK-BLIND"
-        assert row["session"] == _FIX_SID[:12]
-        assert _FIX_SID in row["reason"]
-        assert row["status"] is None
-
-    def test_unrecorded_fix_session_is_blind_and_skips_the_heuristic(
-        self, patched_peek: None, tmp_path: Path
-    ) -> None:
-        """No Session row for the fix id (#2590 tombstone case)."""
-        worktree, proj = _fix_worktree(tmp_path)
-        _write_review_transcript(proj)
-        # A ticket-named project dir the legacy heuristic would happily match.
-        make_jsonl(
-            locate.CLAUDE_PROJECTS / "-home-user-T-1",
-            "other",
-            "2026-06-20T11:59:00Z",
-            "/auto-dev T-1",
-        )
-        write_sessions(locate.CW_STATE, [_review_session_row(worktree)])
-
-        with (
-            patch("cw.queue_peek.locate._find_transcript_heuristic") as heuristic,
-            patch("cw.queue_peek.rows._compute_jsonl_idle_min") as scan,
-        ):
-            rows = _peek_tasks([_fix_task()])
-
-        heuristic.assert_not_called()
-        scan.assert_not_called()
-        row = rows[0]
-        assert row["recommend"] == "PEEK-BLIND"
-        assert row["signal_source"] == "blind"
-        assert row["session"] == _FIX_SID[:12]
-        assert _FIX_SID in row["reason"]
-        assert row["status"] is None
-
-
-class TestFixSessionGuards:
-    """Rows without an outstanding fix session stay as they were."""
-
-    def test_row_without_fix_session_is_unchanged(
-        self, patched_peek: None, tmp_path: Path
-    ) -> None:
-        worktree, proj = _fix_worktree(tmp_path)
-        _write_review_transcript(proj)
-        write_sessions(locate.CW_STATE, [_review_session_row(worktree)])
-
-        rows = _peek_tasks([_fix_task(fix_id=None)])
-
-        assert rows[0] == {
-            "age_min": 120.0,
-            "attempts": 0,
-            "client": "test",
-            "idle_min": 100.0,
-            "jsonl_idle_min": None,
-            "pipeline_stage": Stage.REVIEW,
-            "pr": 7,
-            "pr_state": "MERGED",
-            "reason": "PR merged + worker idle 100min — stuck in post-create wait",
-            "recommend": "STOP",
-            "session": _REVIEW_SID,
-            "signal_source": "transcript",
-            "stage": "stage2_impl",
-            "stage_high_water": None,
-            "status": "blocked",
-            "ticket": "T-1",
-            "unproductive_attempts": 0,
+    def _held(self, **overrides: object) -> TicketTask:
+        kwargs: dict[str, object] = {
+            "ticket_id": "3963",
+            "client": "c",
+            "status": QueueItemStatus.RUNNING,
+            "session_id": self._REVIEW,
+            "attempts": 1,
         }
+        kwargs.update(overrides)
+        return TicketTask.model_validate(kwargs)
 
-    def test_blocked_on_user_row_with_fix_id_keeps_awaiting_operator(self) -> None:
-        task = _fix_task(status=QueueItemStatus.BLOCKED_ON_USER)
-
-        row = queue_peek.format_row(task, {}, NOW)
-
-        assert row["recommend"] == "AWAITING_OPERATOR"
-        assert row["fix_session"] == _FIX_SID
-        # A parked row is not scored on the fix session.
-        assert row["session"] == _REVIEW_SID
-
-    def test_blocked_on_user_row_without_fix_id_has_no_fix_key(self) -> None:
-        task = _fix_task(status=QueueItemStatus.BLOCKED_ON_USER, fix_id=None)
-        assert "fix_session" not in queue_peek.format_row(task, {}, NOW)
-
-    def test_parked_fix_row_in_a_pass_reads_no_session_state(
-        self, patched_peek: None, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        write_sessions(locate.CW_STATE, [{"id": _REVIEW_SID}])
-        reads = count_state_reads(monkeypatch)
-
-        rows = _peek_tasks([_fix_task(status=QueueItemStatus.BLOCKED_ON_USER)])
-
-        assert rows[0]["recommend"] == "AWAITING_OPERATOR"
-        assert rows[0]["fix_session"] == _FIX_SID
-        assert reads == []
-
-    def test_format_row_names_the_fix_session_on_every_running_shape(self) -> None:
-        task = _fix_task()
-        blind = queue_peek.format_row(
-            task,
-            {"signal_source": "blind", "jsonl_idle_min": None, "blind_reason": "b"},
-            NOW,
+    def test_running_fix_agent_is_a_wait_row_naming_the_fix_session(self) -> None:
+        row = queue_peek.format_row(
+            self._held(fix_dispatch_session_id=self._FIX), {}, NOW
         )
-        scored = queue_peek.format_row(
-            task,
-            {
-                "signal_source": "transcript",
-                "claim_started_at": "2026-06-20T11:55:00+00:00",
-                "last_asst_ts": "2026-06-20T11:59:00Z",
-            },
-            NOW,
+        assert row["recommend"] == "WAIT"
+        assert row["session"] == "fix-12345678"
+        assert row["fix_agent_session"] == self._FIX
+        assert row["fix_dispatch_pending"] is False
+        assert row["age_min"] is None
+        assert "fix agent running" in row["reason"]
+        assert self._FIX in row["reason"]
+
+    def test_pending_dispatch_has_no_session_yet(self) -> None:
+        from cw.models.tasks.records import PendingFixDispatch
+
+        pending = PendingFixDispatch(
+            prompt="p",
+            label="review",
+            cycle=1,
+            requested_by_session_id=self._REVIEW,
+            requested_at=NOW,
         )
-        for row in (blind, scored):
-            assert row["session"] == _FIX_SID[:12]
-            assert row["fix_session"] == _FIX_SID
-            assert row["reason"].endswith(_FIX_SUFFIX)
-        assert blind["recommend"] == "PEEK-BLIND"
+        row = queue_peek.format_row(self._held(pending_fix_dispatch=pending), {}, NOW)
+        assert row["recommend"] == "WAIT"
+        assert row["session"] == "-"
+        assert row["fix_agent_session"] is None
+        assert row["fix_dispatch_pending"] is True
+        assert "dispatch pending" in row["reason"]
 
-    def test_running_fix_row_reads_state_once(
-        self, patched_peek: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """#2935: one ``sessions.json`` read for a pass over a RUNNING fix row."""
-        worktree, proj = _fix_worktree(tmp_path)
-        _write_review_transcript(proj)
-        _write_fix_transcript(
-            proj, first_ts="2026-06-20T11:50:00Z", last_ts="2026-06-20T11:59:00Z"
+    def test_blocked_held_row_still_returns_the_awaiting_operator_row(self) -> None:
+        """A BLOCKED_ON_USER row with fix-loop fields is the operator's, not WAIT."""
+        from cw.models.tasks.records import PendingFixDispatch
+
+        pending = PendingFixDispatch(
+            prompt="p",
+            label="review",
+            cycle=1,
+            requested_by_session_id=self._REVIEW,
+            requested_at=NOW,
         )
-        write_sessions(
-            locate.CW_STATE,
-            [_review_session_row(worktree), _fix_session_row(worktree)],
-        )
-        reads = count_state_reads(monkeypatch)
+        for held in (
+            self._held(
+                status=QueueItemStatus.BLOCKED_ON_USER,
+                fix_dispatch_session_id=self._FIX,
+            ),
+            self._held(
+                status=QueueItemStatus.BLOCKED_ON_USER, pending_fix_dispatch=pending
+            ),
+        ):
+            row = queue_peek.format_row(held, {}, NOW)
+            assert row["recommend"] == "AWAITING_OPERATOR"
+            assert "fix_agent_session" not in row
 
-        rows = _peek_tasks([_fix_task()])
+    def test_unheld_running_row_carries_no_fix_agent_keys(self) -> None:
+        row = queue_peek.format_row(self._held(), {}, NOW)
+        assert "fix_agent_session" not in row
+        assert "fix_dispatch_pending" not in row
 
-        assert rows[0]["signal_source"] == "transcript"
-        assert len(reads) == 1
-
-    def test_blind_running_fix_row_reads_state_once(
-        self, patched_peek: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        worktree, _ = _fix_worktree(tmp_path)
-        write_sessions(locate.CW_STATE, [_review_session_row(worktree)])
-        reads = count_state_reads(monkeypatch)
-
-        rows = _peek_tasks([_fix_task()])
-
-        assert rows[0]["recommend"] == "PEEK-BLIND"
-        assert len(reads) == 1
+    def test_build_peek_rows_skips_the_transcript_lookup(self) -> None:
+        with (
+            patch(
+                "cw.queue_peek.rows.load_attention_tasks",
+                return_value=[self._held(fix_dispatch_session_id=self._FIX)],
+            ),
+            patch("cw.queue_peek.rows.find_transcript_for_ticket") as mock_find,
+        ):
+            rows = queue_peek.build_peek_rows(None, NOW)
+        assert mock_find.call_count == 0
+        assert rows[0]["recommend"] == "WAIT"

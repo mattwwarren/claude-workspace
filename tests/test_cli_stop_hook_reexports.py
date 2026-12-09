@@ -60,7 +60,7 @@ _CONSTANTS = {
 # deliberately NOT part
 # of the surface -- see ``TestPatchOwnership.test_package_binds_no_patched_global``.
 EXPECTED_EXPORTS = {
-    # Defs and classes (43)
+    # Defs and classes (45)
     "StopEarlyReturn",
     "StopIdentity",
     "_HeadlessResolution",
@@ -84,8 +84,10 @@ EXPECTED_EXPORTS = {
     "_parse_headless_sentinel",
     "_peek_session_for_stop",
     "_peek_staged_emit_result",
+    "_prepare_claude_usage",
     "_prepare_headless_sentinel",
     "_prepare_sentinel_before_lock",
+    "_prepare_usage_before_lock",
     "_read_stop_hook_payload",
     "_reconstruct_emitted_sentinel",
     "_resolve_and_complete_headless_session",
@@ -147,7 +149,7 @@ class TestPackageExportCompleteness:
     """Guards that ``cw.cli.stop_hook`` keeps its full pre-split surface."""
 
     def test_expected_surface_size(self) -> None:
-        assert len(EXPECTED_EXPORTS) == 50
+        assert len(EXPECTED_EXPORTS) == 52
 
     def test_project_defined_names_match_surface(self) -> None:
         """Every def/class/command bound on the package is in the surface."""
@@ -240,6 +242,9 @@ PATCH_OWNERSHIP = [
     ("_resolve_stop_under_lock", "load_state", f"{_PKG}.locked"),
     ("_resolve_stop_under_lock", "sessions_lock", f"{_PKG}.locked"),
     ("_prepare_sentinel_before_lock", "load_state", f"{_PKG}.locked"),
+    ("_prepare_usage_before_lock", "load_state", f"{_PKG}.locked"),
+    ("_prepare_claude_usage", "claude_project_dir", f"{_PKG}.usage_prepare"),
+    ("_prepare_claude_usage", "read_transcript_usage", f"{_PKG}.usage_prepare"),
     ("_peek_session_for_stop", "load_state", f"{_PKG}.locked"),
     ("record_stop_early_return", "record_event", f"{_PKG}.early_return"),
     ("_verify_headless_scope", "reconcile_result_scope", f"{_PKG}.sentinel"),
@@ -285,7 +290,7 @@ class TestPatchOwnership:
     def test_package_binds_no_patched_global(self) -> None:
         """A stale ``cw.cli.stop_hook.<global>`` target fails loudly.
 
-        The package re-exports only its own 50 names, never a third-party
+        The package re-exports only its own 52 names, never a third-party
         global a submodule imports, so a patch left on the package raises
         instead of resolving and silently not intercepting. A global with any
         reader still in the package itself is exempt until that reader moves.
@@ -461,6 +466,7 @@ LOGGING_SUBMODULES = [
     "locked",
     "payload",
     "sentinel",
+    "usage_prepare",
 ]
 
 

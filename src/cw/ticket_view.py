@@ -59,6 +59,7 @@ from cw.models.ticket_view import (
     AttestationView,
     DispatchSource,
     DispatchView,
+    FixAgentView,
     LastResultView,
     MustFixOverrideView,
     PrView,
@@ -69,15 +70,15 @@ from cw.models.ticket_view import (
 from cw.native_daemon import get_native_daemon_client
 from cw.orchestrate import client_tick_snapshots
 from cw.pr_hydrate import _parse_pr_url
+from cw.queue_rows import _is_fix_dispatch_held
 from cw.reconcile._shared import (
     resolve_attempt_ceiling,
     resolve_session_for_task,
+    session_daemon_liveness,
     ticket_id_for_session,
 )
 from cw.tick_snapshot import with_snapshot_ticks
-from cw.ticket_view_fix import build_fix_dispatch_view, fix_dispatch_text
 from cw.ticket_view_scope import build_scope_decision
-from cw.ticket_view_session import build_session_view
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -88,6 +89,7 @@ if TYPE_CHECKING:
     from cw.models import (
         ClientConfig,
         ConcurrencyOverrides,
+        CwState,
         DevQueueStore,
         OrchestratorConfig,
         OrchestratorEvent,
@@ -302,7 +304,6 @@ def build_ticket_view(
         blocked_reason=task.blocked_reason,
         blocked_on_pr=None if task.blocked_on_pr is None else task.blocked_on_pr.number,
         blocked_on_repo=None if task.blocked_on_pr is None else task.blocked_on_pr.repo,
-        fix_dispatch=build_fix_dispatch_view(task, state, sources),
         blocker_details=details,
         scope_decision=build_scope_decision(
             task,
@@ -319,6 +320,7 @@ def build_ticket_view(
         unproductive_attempts=task.unproductive_attempts,
         attempt_ceiling=ceiling,
         session=_session_view(task, session, sources),
+        fix_agent=_fix_agent_view(task, state, sources),
         last_result=_last_result_view(task, session),
         pr=_pr_view(task),
         auto_merge_rearm_pr_url=task.auto_merge_rearm_pr_url,
@@ -399,17 +401,68 @@ def _read_locked_scope_park(
     )
 
 
+def _fix_agent_view(
+    task: TicketTask, state: CwState, sources: ViewSources
+) -> FixAgentView | None:
+    """The fix agent a held row is waiting on (#3963); None for any other row.
+
+    The fix session is resolved by id from state, the way reconcile's owner
+    does it. A recorded id missing from state yields a SessionView with a null
+    status, the same "no longer in state" shape the bound session uses.
+    """
+    if not _is_fix_dispatch_held(task):
+        return None
+    fix_id = task.fix_dispatch_session_id
+    session: SessionView | None = None
+    if fix_id is not None:
+        fix_session = state.find_by_name_or_id(fix_id)
+        if fix_session is None:
+            # Not `_session_view(task, None, ...)`: that falls back to the row's
+            # review session id, which is the wrong session to name here.
+            session = SessionView(
+                id=fix_id,
+                status=None,
+                liveness_bucket=None,
+                in_roster=None,
+                attention_state=None,
+            )
+        else:
+            session = _session_view(task, fix_session, sources)
+    return FixAgentView(
+        pending_dispatch=task.pending_fix_dispatch is not None, session=session
+    )
+
+
+def _fix_agent_text(fix_agent: FixAgentView | None) -> str:
+    if fix_agent is None:
+        return _ABSENT
+    if fix_agent.session is None:
+        return "dispatch pending (no fix session yet)"
+    return _session_text(fix_agent.session)
+
+
 def _session_view(
     task: TicketTask, session: Session | None, sources: ViewSources
 ) -> SessionView | None:
     if session is None:
         if task.session_id is None:
             return None
-        return build_session_view(task.session_id, None, sources, attention_state=None)
-    return build_session_view(
-        session.id,
-        session,
-        sources,
+        return SessionView(
+            id=task.session_id,
+            status=None,
+            liveness_bucket=None,
+            in_roster=None,
+            attention_state=None,
+        )
+    roster = sources.roster_ids
+    in_roster = (
+        None if roster is None else session_daemon_liveness(session, roster).in_roster
+    )
+    return SessionView(
+        id=session.id,
+        status=session.status.value,
+        liveness_bucket=session.liveness_bucket.value,
+        in_roster=in_roster,
         attention_state=session_attention_state(task, session),
     )
 
@@ -874,7 +927,7 @@ def render_ticket_view(view: TicketView, *, now: datetime | None = None) -> str:
         ),
         ("session", _session_text(session)),
         ("attention", _or_absent(session.attention_state if session else None)),
-        ("fix_dispatch", fix_dispatch_text(view.fix_dispatch, _session_text)),
+        ("fix_agent", _fix_agent_text(view.fix_agent)),
         ("last_result", _last_result_text(view.last_result)),
         ("pr", _pr_text(view.pr)),
         ("auto_merge_rearm_pr", _or_absent(view.auto_merge_rearm_pr_url)),

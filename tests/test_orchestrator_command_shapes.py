@@ -99,6 +99,7 @@ _READ_ONLY_VERBS = frozenset(
         "config show",
         "config concurrency get",
         "preflight",
+        "usage-report",
     }
 )
 _RUNBOOK = _REPO / "docs" / "dispatch-runbook.md"

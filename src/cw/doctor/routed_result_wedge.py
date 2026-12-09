@@ -158,6 +158,7 @@ def _check_wedge_routed_result_session(
             ticket_id=hit.ticket_id,
             recipe=_routed_result_recipe(hit),
             state_file=str(state_file()),
+            client=hit.session.client,
         )
         for hit in hits
     ]

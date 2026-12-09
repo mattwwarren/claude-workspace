@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import ClassVar
 
 import pytest
 
@@ -165,24 +166,27 @@ def test_print_table_shows_auto_continued_line_only_when_set(
     assert "auto-continued" not in capsys.readouterr().out
 
 
-def test_print_table_shows_fix_session_line_only_when_set(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """A fix-session line prints only on a row carrying ``fix_session`` (#4034)."""
-    queue_peek.print_table([{**_WAIT_ROW, "fix_session": "fix0123456789abcdef"}])
-    assert "    └─ fix session: fix0123456789abcdef" in capsys.readouterr().out
+class TestFixAgentPrint:
+    """#3963: a WAIT row that names a fix agent prints its reason line."""
 
-    queue_peek.print_table([_WAIT_ROW])
-    assert "fix session" not in capsys.readouterr().out
+    _FIX_ROW: ClassVar[dict[str, object]] = {
+        "ticket": "3963",
+        "client": "c",
+        "session": "fix-12345678",
+        "recommend": "WAIT",
+        "reason": "fix agent running: session `fix-1234567890abc`",
+        "fix_agent_session": "fix-1234567890abc",
+        "fix_dispatch_pending": False,
+        "age_min": None,
+        "idle_min": None,
+        "attempts": 1,
+        "unproductive_attempts": 0,
+    }
 
-
-def test_print_table_fix_session_line_follows_auto_continued_line(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """The fix-session line sits after the ``stop_continuations`` line (#4034)."""
-    row = {**_STOP_ROW, "stop_continuations": 1, "fix_session": "fix00001"}
-    queue_peek.print_table([row])
-    lines = [ln.strip() for ln in capsys.readouterr().out.splitlines()]
-    assert lines.index("└─ auto-continued: 1") + 1 == lines.index(
-        "└─ fix session: fix00001"
-    )
+    def test_held_wait_row_prints_the_fix_agent_reason(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        queue_peek.print_table([self._FIX_ROW])
+        out = capsys.readouterr().out
+        assert "fix agent running: session `fix-1234567890abc`" in out
+        assert "Suggested stops" not in out

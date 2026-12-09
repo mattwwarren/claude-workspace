@@ -35,11 +35,15 @@ on ``main``. Submodules, in dependency order:
   headless turn: the qualifying gates, the capped dev-queue counter and the
   ``block`` decision on stdout. Imports ``_constants`` and ``transcripts``
   only (plus ``cw.dev_queue``, ``cw.reconcile``, ``cw.events``).
+- ``usage_prepare`` -- the claude-native transcript usage read (#4101): finds
+  the main and subagent transcripts, calls ``cw.claude_usage`` and logs the
+  unavailable warning. Imports ``_constants`` and ``transcripts``.
 - ``locked`` -- the ``sessions_lock`` window, its typed :class:`_StopSkipped`
-  result, and the lockless session snapshot (:func:`_peek_session_for_stop`)
-  used by the pre-lock sentinel step (#2566) and the #4034 origin lookup; the
-  only submodule that imports ``sessions_lock`` or ``load_state``. Imports
-  ``_constants``, ``headless`` and ``sentinel``.
+  result, the lockless session snapshot (:func:`_peek_session_for_stop`) used
+  by the pre-lock sentinel step (#2566) and the #4034 origin lookup, and the
+  lockless usage step (#4101) that precedes the lock; the only submodule that
+  imports ``sessions_lock`` or ``load_state``. Imports ``_constants``,
+  ``headless``, ``sentinel`` and ``usage_prepare``.
 - ``command`` -- the ``signal-stop`` click command and its post-lock actions.
   Imports ``_constants``, ``payload``, ``agent_stamp``, ``staged_emit``,
   ``early_return``, ``locked`` and ``continuation``.
@@ -99,6 +103,7 @@ from cw.cli.stop_hook.locked import (
     _LockedStop,
     _peek_session_for_stop,
     _prepare_sentinel_before_lock,
+    _prepare_usage_before_lock,
     _resolve_stop_under_lock,
     _StopSkipped,
 )
@@ -130,6 +135,7 @@ from cw.cli.stop_hook.staged_emit import (
     _sentinel_unroutable_already_paged,
     _stamp_staged_route_outcome,
 )
+from cw.cli.stop_hook.usage_prepare import _prepare_claude_usage
 
 logger = logging.getLogger(_LOGGER_NAME)
 
@@ -163,8 +169,10 @@ __all__ = [
     "_parse_headless_sentinel",
     "_peek_session_for_stop",
     "_peek_staged_emit_result",
+    "_prepare_claude_usage",
     "_prepare_headless_sentinel",
     "_prepare_sentinel_before_lock",
+    "_prepare_usage_before_lock",
     "_read_stop_hook_payload",
     "_reconstruct_emitted_sentinel",
     "_resolve_and_complete_headless_session",

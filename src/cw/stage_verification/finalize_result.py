@@ -81,7 +81,10 @@ REQUEUE_STAGE_REVIEW: Final = "requeue_stage_review"
 REQUEUE_STAGE_FINALIZE: Final = "requeue_stage_finalize"
 WAIT_FOR_CI: Final = "wait_for_ci"
 #: ``next_actions`` of a shipped result whose UI-evidence gate held the arm
-#: (unarmed PR) or fired on an already-armed PR (#3543).
+#: (unarmed PR) or fired on an already-armed PR (#3543). ``..._AND_ARM``: the
+#: gate held, the PR is unarmed, and the seam check allows the arm.
+#: ``ATTACH_UI_EVIDENCE``: the gate held and either the PR is already armed or
+#: the seam check disallows arming (#3997).
 ATTACH_UI_EVIDENCE_AND_ARM: Final = "attach_ui_evidence_and_enable_automerge"
 ATTACH_UI_EVIDENCE: Final = "attach_ui_evidence"
 #: Friction when the UI gate fired on a PR that is already armed: cw never
