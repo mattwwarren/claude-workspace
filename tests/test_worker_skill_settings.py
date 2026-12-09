@@ -505,17 +505,37 @@ def test_profile_plugin_matching_no_known_id_logs_warning(
 # --- robustness ------------------------------------------------------------
 
 
+_SENTINEL = "SECRET-FILE-CONTENT"
+_REASON_BAD_JSON = "malformed JSON"
+_REASON_NOT_OBJECT = "not a JSON object"
+_REASON_OVERRIDES = "skillOverrides shape not recognized"
+_REASON_ENABLED = "enabledPlugins shape not recognized"
+_REASON_REGISTRY = "installed_plugins.json shape not recognized"
+
+
+def _assert_skip_warning(
+    caplog: pytest.LogCaptureFixture, source: Path, reason: str
+) -> None:
+    """One skip warning naming the path and the closed reason, no file content."""
+    messages = [r.getMessage() for r in caplog.records if r.name == _LOGGER]
+    skipped = [m for m in messages if "worker profile narrowing skipped" in m]
+    assert len(skipped) == 1
+    assert f"source={source} " in skipped[0]
+    assert skipped[0].endswith(f"reason={reason}")
+    assert not any(_SENTINEL in message for message in messages)
+
+
 @pytest.mark.parametrize(
-    "payload",
+    ("payload", "reason"),
     [
-        "{not json",
-        "[]",
-        {"skillOverrides": ["x"]},
-        {"skillOverrides": {"a": 3}},
-        {"skillOverrides": {"a": "bogus"}},
-        {"enabledPlugins": {"a@m": "yes"}},
-        {"enabledPlugins": [2]},
-        {"enabledPlugins": "a@m"},
+        (f"{{not json {_SENTINEL}", _REASON_BAD_JSON),
+        ([_SENTINEL], _REASON_NOT_OBJECT),
+        ({"skillOverrides": [_SENTINEL]}, _REASON_OVERRIDES),
+        ({"skillOverrides": {_SENTINEL: 3}}, _REASON_OVERRIDES),
+        ({"skillOverrides": {_SENTINEL: "bogus"}}, _REASON_OVERRIDES),
+        ({"enabledPlugins": {f"{_SENTINEL}@m": "yes"}}, _REASON_ENABLED),
+        ({"enabledPlugins": [2, _SENTINEL]}, _REASON_ENABLED),
+        ({"enabledPlugins": _SENTINEL}, _REASON_ENABLED),
     ],
     ids=[
         "bad-json",
@@ -532,6 +552,7 @@ def test_unreadable_source_returns_empty_and_warns(
     linked: tuple[Path, Path],
     caplog: pytest.LogCaptureFixture,
     payload: object,
+    reason: str,
 ) -> None:
     main, worktree = linked
     settings = _home_claude() / "settings.json"
@@ -544,9 +565,35 @@ def test_unreadable_source_returns_empty_and_warns(
 
     assert _narrow(_client(main), worktree) == {}
 
-    warnings = [r.getMessage() for r in caplog.records if r.name == _LOGGER]
-    assert any("worker profile narrowing skipped" in m for m in warnings)
-    assert any(str(settings) in m for m in warnings)
+    _assert_skip_warning(caplog, settings, reason)
+
+
+@pytest.mark.parametrize(
+    ("raw", "reason"),
+    [
+        (f"{{not json {_SENTINEL}", _REASON_BAD_JSON),
+        (json.dumps({"plugins": [_SENTINEL]}), _REASON_REGISTRY),
+        (json.dumps({"plugins": {"a@m": _SENTINEL}}), _REASON_REGISTRY),
+        (json.dumps({"plugins": {"a@m": [_SENTINEL]}}), _REASON_REGISTRY),
+    ],
+    ids=["bad-json", "plugins-not-object", "entries-not-list", "entry-not-object"],
+)
+def test_unreadable_registry_returns_empty_and_warns(
+    linked: tuple[Path, Path],
+    caplog: pytest.LogCaptureFixture,
+    raw: str,
+    reason: str,
+) -> None:
+    """A bad registry skips narrowing through the spawn seam."""
+    main, worktree = linked
+    registry = _home_claude() / "plugins" / "installed_plugins.json"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(raw, encoding="utf-8")
+    caplog.set_level(logging.WARNING, logger=_LOGGER)
+
+    assert _narrow(_client(main), worktree) == {}
+
+    _assert_skip_warning(caplog, registry, reason)
 
 
 def test_registry_shape_failure_is_reported(linked: tuple[Path, Path]) -> None:
