@@ -74,7 +74,7 @@ from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
 
 if TYPE_CHECKING:
     from cw.auto_dev_result import ScopeTier
-    from cw.local_runner import GitFacts
+    from cw.branch_git_facts import GitFacts
     from cw.models import TicketTask
 
 OVERRIDE_SCRIPT_NAME: Final = "check_must_fix_override.py"

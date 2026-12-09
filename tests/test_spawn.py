@@ -5728,7 +5728,7 @@ class TestCwContextLaneStamp:
     def test_write_hook_context_lane_defaults_to_none(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """The lane-less call shape (cw.session) still writes the key as null.
+        """The lane-less call shape still writes the key as null.
 
         The key is always present so a consumer never has to distinguish
         "no lane" from "context predates the schema-v6 addition".
@@ -5927,7 +5927,7 @@ class TestAgentSpawnStampSeeding:
         """Both origins get the stamp seeded to a resolved (zero) count.
 
         Parametrized over origin rather than over purpose/stage: both existing
-        call sites (``spawn_create_impl``, ``session.resume_session``) flow
+        call sites (``spawn_create_impl``, the deleted resume re-spawn) flow
         through this one writer and differ only in origin, so origin is the
         axis that actually varies at the seam.
         """
@@ -6332,7 +6332,7 @@ class TestSpawnArgvPromptPositional:
     (``=``-joined single token) which binds exactly one value.
 
     These tests verify the fully-assembled argv has the prompt last, covering
-    both spawn chokepoints (spawn_create_impl and resume_session).
+    the spawn chokepoint (spawn_create_impl).
     """
 
     def test_spawn_create_impl_prompt_is_trailing_positional(
@@ -7568,7 +7568,7 @@ class TestBindingsBlockWriterGuard:
     """
 
     _EXPECTED_FILES = frozenset(
-        {"spawn.py", "session.py", "executor/codex.py", "executor/opencode.py"}
+        {"spawn.py", "executor/codex.py", "executor/opencode.py"}
     )
 
     def test_each_production_writer_passes_a_block(self) -> None:

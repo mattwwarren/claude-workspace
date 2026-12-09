@@ -233,7 +233,7 @@ entry (a finalize self-heal regress, or `requeue --stage impl --regress` after
 a review MUST_FIX) therefore starts with no feedback. The one exception is a
 REVIEW regress into IMPL (#3694): the blocking REVIEW verdict's MUST_FIX findings
 are delivered from the worktree's `.claude/review-verdict.json`, with or without a
-PR, for claude-native and codex IMPL runs only; opencode and local receive nothing
+PR, for claude-native and codex IMPL runs only; opencode receives nothing
 (RFC 0018 D-4). Held evidence-gap findings (#3862) are delivered too. On the
 claude-native clean-mode lane the findings come from the newest ledger round
 (`.cw/review-convergence/round-<n>-verdict.json`) whose verdict holds a held
@@ -1330,7 +1330,7 @@ common wedge conditions:
   spawn grace, holding a ceiling slot no other detector can see — advisory
   only (ADR-0014: no roster/PID/terminal-result evidence backs it). `cw doctor`
   reports it with the exact recovery command; nothing is reaped automatically.
-  For an aider or opencode session the recovery is two steps (#2663): stop the
+  For an opencode session the recovery is two steps (#2663): stop the
   process named in the `spawn_post_launch_failed` breadcrumb
   (`<backend> pid <pid>`), then run `cw spawn close <id>`; `cw spawn close`
   alone does not stop it. If no page names a pid (the page is best-effort),
@@ -2229,7 +2229,7 @@ lane's claim tier. `cw review dispositions --worktree` is not gated by it.
 ### Clean-mode review convergence
 
 A client configured `review.convergence: clean` (`clients.yaml`, #2787) runs the
-Claude-native `/auto-dev-review` until a full review round returns no new
+Claude-native `/auto-dev-review` until a review round (full or delta) returns no new
 accepted findings, then one independent confirmation round (`cw review
 confirm`, default backend `codex`), instead of stopping after a fixed number of
 fix cycles. An interactive run on a `review.convergence: clean` client refuses,
@@ -2254,6 +2254,10 @@ Only a commit releases `no_progress`: a same-tip requeue re-emits it. The
 comment and in `cw review converge status` (`stop.settle_payload`); it records
 who settled the finding and why, is refused inside a headless worker, and can
 only name a finding the ledger already recorded.
+
+**Delta rounds and the oscillation stop.** Later loop rounds follow `cw review converge basis` and may be delta. A delta-round reviewer re-reports a still-open finding with severity, file and summary unchanged, so the first time a fix is verified incomplete `record-round` answers `stop_not_converging` (`reason: oscillation`) and the ticket parks `review_not_converging`. This is the existing stop rule, unchanged. Release it as the `oscillation` row above says; for a defect that is still real, take the commit release, not `operator-settle`.
+
+A delta round runs `cw review converge roster`, which spawns the floor reviewer, the reviewers the delta's file categories add and the reviewers that hold a still-open finding, and inlines only the change since the prior round's head plus those findings (#4113). A ticket already in review when this shipped has no echoed basis on its last round, so its first round afterwards is `full` with `full_reason: base_changed`; that round echoes its basis and later rounds can be delta. This is expected and heals itself: do not "fix" it. Two friction lines can appear: `delta_prior_verdict_unavailable: round=<n>` means the prior round's verdict file was missing or unreadable, so the delta round ran with no open findings to verify (its reviewers still review the change); `delta_open_reviewer_unknown: <name>` means an open finding named a reviewer that cannot be spawned, so that reviewer was left off and the floor reviewer verifies the finding.
 
 **Requeue procedure for `confirm_backend_unavailable`.** The independent
 confirmation round could not run because its backend is down (codex missing, an
@@ -2295,9 +2299,9 @@ Three rules govern how a ticket branch meets `origin/<default-branch>` (ADR-0022
 
 **Friction tokens.** `behind_default_no_action` (Step 4c.5 saw `MERGEABLE` + `BEHIND` and did nothing) and `merge_probe_unavailable` (the probe exited 3, or the fetch before a shell site's probe failed, and the site proceeded with no merge).
 
-**The tip rule.** `cw review converge verify-tip` and `finalize` accept a tip that is past the last clean round only when everything after it is a merge of `origin/<default-branch>` that git itself would write: a two-parent merge whose second parent is on the default branch, for which `git merge-tree --write-tree` of its parents exits 0 with exactly the merge commit's own tree, and no commit of the branch's own in the span. Which files the merge touched does not matter, and there is no exempt path list (the old `CHANGELOG.md` / `merge_gate_ignore_paths` exemption is gone; `merge_gate_ignore_paths` now feeds only the Stage 4a merge gate). `git merge-tree` honours `.gitattributes` merge drivers, so a `CHANGELOG.md merge=union` merge is reproduced and tolerated. A conflict-resolution merge (including a Step 4c.5 one), a hand edit in a merge, an octopus, any non-merge commit, a merge-tree timeout and any unreadable context or git state park finalize as `review_tip_check: stale`, released by `cw dev-queue requeue <T> -c <C> --stage review`, which runs a normal full review round. A conflict-resolution merge or a hand edit is first offered to the conflict-resolution round below; it parks only when that round is refused, fails, finds something or leaves `verify-tip` stale. A fetch of origin that is refused or cannot run is the reason `tip_check_fetch_failed` (#2910), released by `--stage finalize` instead. A tolerated merge shows as `default_merge_tolerated: true` in the JSON and `review_tip_check: default_merge_tolerated` in `friction_highlights`; `final_round_clean_sha` stays the reviewed commit, not the shipped HEAD. The rule itself is unchanged by the `repair_changelog_conflict` carry (#2921): that recipe is the only writer of a remapped clean sha (see the repair-fence paragraph), and for such a ledger `final_round_clean_sha` is the carried head, recorded in `clean_sha_remaps`, not a sha any round reviewed. A client that wants the strict rule for every merge sets `review.default_merge_tolerance: false` in `clients.yaml`.
+**The tip rule.** `cw review converge verify-tip` and `finalize` accept a tip that is past the last clean round only when everything after it is a merge of `origin/<default-branch>` that git itself would write: a two-parent merge whose second parent is on the default branch, for which `git merge-tree --write-tree` of its parents exits 0 with exactly the merge commit's own tree, and no commit of the branch's own in the span. Which files the merge touched does not matter, and there is no exempt path list (the old `CHANGELOG.md` / `merge_gate_ignore_paths` exemption is gone; `merge_gate_ignore_paths` now feeds only the Stage 4a merge gate). `git merge-tree` honours `.gitattributes` merge drivers, so a `CHANGELOG.md merge=union` merge is reproduced and tolerated. A conflict-resolution merge (including a Step 4c.5 one), a hand edit in a merge, an octopus, any non-merge commit, a merge-tree timeout and any unreadable context or git state park finalize as `review_tip_check: stale`, released by `cw dev-queue requeue <T> -c <C> --stage review`, which runs a normal review round (claude-native: full or delta, as `cw review converge basis` says). A conflict-resolution merge or a hand edit is first offered to the conflict-resolution round below; it parks only when that round is refused, fails, finds something or leaves `verify-tip` stale. A fetch of origin that is refused or cannot run is the reason `tip_check_fetch_failed` (#2910), released by `--stage finalize` instead. A tolerated merge shows as `default_merge_tolerated: true` in the JSON and `review_tip_check: default_merge_tolerated` in `friction_highlights`; `final_round_clean_sha` stays the reviewed commit, not the shipped HEAD. The rule itself is unchanged by the `repair_changelog_conflict` carry (#2921): that recipe is the only writer of a remapped clean sha (see the repair-fence paragraph), and for such a ledger `final_round_clean_sha` is the carried head, recorded in `clean_sha_remaps`, not a sha any round reviewed. A client that wants the strict rule for every merge sets `review.default_merge_tolerance: false` in `clients.yaml`.
 
-`cw review converge init`, `converge status`, `verify-tip` and the REVIEW staleness gate (`review_artifacts_stale`) share the one predicate (#2861), for every loop backend: the claude-native allow-list is gone (#2979). A converged ledger whose HEAD moved past `last_clean_sha` by clean default-branch merges only stays `converged`: `init` keeps it and reports `default_merge_tolerated: true`, `status` reports `next_action: done` with the same key. Any other move reopens it as `in_progress`, so another full round runs. The staleness gate passes a ticket whose `review.reviewed_sha` is behind HEAD only when the worktree ledger is converged at that sha and the move is tolerated; it derives the tolerance from the live client config (`review.convergence: clean`, `review.default_merge_tolerance`, `default_branch`), while `init`, `status` and `verify-tip` read the same fields from the worktree's cw-context. `review.default_merge_tolerance: false` is strict on every path. The ledger and the worktree git state are worker-reachable, so the pass is not tamper-proof. The gate does not fetch `origin/<default-branch>`, so a stale local tracking ref parks the ticket where the fetching `verify-tip` might accept; that is the strict direction. `verify-tip` and `finalize` (not `init` / `status`) do better: when a move reads stale for `non_merge_commit`, `second_parent_not_on_default` or `no_default_ref`, the signature of a clean merge of default-branch commits newer than the local tracking ref, they run one bounded (10 s) `git fetch origin <default-branch>` and ask again once (the fetch names an explicit `+refs/heads/<default-branch>:refs/remotes/origin/<default-branch>` refspec, so a single-branch clone, whose configured refspec tracks only the ticket branch, still gets its tracking ref); a failed fetch keeps the stale verdict. The gate's tip check runs git before `dev_queue_lock` on the consume path (the pre-lock sweep: at most 10 tip checks per tick under a 30 s budget checked before each check, a row beyond it deferred to a later tick; single-row callers still check inline): every call (rev-parse, merge-base, rev-list, merge-tree) has a 10 s timeout, and the per-merge `merge-tree` loop runs under a 30 s wall-clock budget checked before each merge (so the worst case is the four git calls before the loop plus the budget plus one merge, up to three git calls of 10 s each); a timeout or a spent budget reads as stale (`merge_tree_unavailable` or unreadable, fail closed). The per-tick bound covers the tip checks only: planning a row (`git rev-parse HEAD`, and `git branch --show-current` for a dispatch-driven row) is not metered, and a verdict-key miss or an unreadable sweep makes the locked gate run the tip check inline, uncapped, with a `review_tip: no precomputed verdict` or `review_tip: could not read the queue` WARNING in the log (zero on a normal tick).
+`cw review converge init`, `converge status`, `verify-tip` and the REVIEW staleness gate (`review_artifacts_stale`) share the one predicate (#2861), for every loop backend: the claude-native allow-list is gone (#2979). A converged ledger whose HEAD moved past `last_clean_sha` by clean default-branch merges only stays `converged`: `init` keeps it and reports `default_merge_tolerated: true`, `status` reports `next_action: done` with the same key. Any other move reopens it as `in_progress`, so another review round runs (claude-native: full or delta, as `cw review converge basis` says). The staleness gate passes a ticket whose `review.reviewed_sha` is behind HEAD only when the worktree ledger is converged at that sha and the move is tolerated; it derives the tolerance from the live client config (`review.convergence: clean`, `review.default_merge_tolerance`, `default_branch`), while `init`, `status` and `verify-tip` read the same fields from the worktree's cw-context. `review.default_merge_tolerance: false` is strict on every path. The ledger and the worktree git state are worker-reachable, so the pass is not tamper-proof. The gate does not fetch `origin/<default-branch>`, so a stale local tracking ref parks the ticket where the fetching `verify-tip` might accept; that is the strict direction. `verify-tip` and `finalize` (not `init` / `status`) do better: when a move reads stale for `non_merge_commit`, `second_parent_not_on_default` or `no_default_ref`, the signature of a clean merge of default-branch commits newer than the local tracking ref, they run one bounded (10 s) `git fetch origin <default-branch>` and ask again once (the fetch names an explicit `+refs/heads/<default-branch>:refs/remotes/origin/<default-branch>` refspec, so a single-branch clone, whose configured refspec tracks only the ticket branch, still gets its tracking ref); a failed fetch keeps the stale verdict. The gate's tip check runs git before `dev_queue_lock` on the consume path (the pre-lock sweep: at most 10 tip checks per tick under a 30 s budget checked before each check, a row beyond it deferred to a later tick; single-row callers still check inline): every call (rev-parse, merge-base, rev-list, merge-tree) has a 10 s timeout, and the per-merge `merge-tree` loop runs under a 30 s wall-clock budget checked before each merge (so the worst case is the four git calls before the loop plus the budget plus one merge, up to three git calls of 10 s each); a timeout or a spent budget reads as stale (`merge_tree_unavailable` or unreadable, fail closed). The per-tick bound covers the tip checks only: planning a row (`git rev-parse HEAD`, and `git branch --show-current` for a dispatch-driven row) is not metered, and a verdict-key miss or an unreadable sweep makes the locked gate run the tip check inline, uncapped, with a `review_tip: no precomputed verdict` or `review_tip: could not read the queue` WARNING in the log (zero on a normal tick).
 
 **Diagnosing a tip that reads stale despite a clean merge.** Run `cw review converge verify-tip` in the worktree and read `detail`: `verify-tip: not a clean merge of origin/<default-branch>: <reason>` names the first offending commit. `not_textually_clean <sha7>` means git does not reproduce that merge (a conflict resolution, a hand edit, or one of the false conflicts below); `non_merge_commit <sha7>` is a commit of the branch's own; `second_parent_not_on_default <sha7>` merged something other than the default branch; `not_two_parent <sha7>` is an octopus; `merge_tree_unavailable <sha7>` means git could not answer (a timeout, git older than 2.38); `no_default_ref`, `clean_not_ancestor`, `no_merge` and `git_unreadable` are state problems. A `not_textually_clean <sha7>` that `cw review converge delta-confirm` could review alone also carries `delta_confirm_eligible: true` and `resolution_files` (#2980); the `detail` is the same either way.
 
@@ -2381,8 +2385,7 @@ A codex REVIEW lane on a `review.convergence: clean` client keeps its own codex
 fix loop, then the detached `cw codex run` driver records that loop in the
 convergence ledger (`.cw/review-convergence.json`) and runs the confirmation
 round itself, so finalize's `verify-tip` finds a converged ledger. The
-opencode lane drives the ledger from its own prompt (#2806) and the `local`
-lane is blocked (both below).
+opencode lane drives the ledger from its own prompt (#2806) (below).
 
 - **Which backend runs.** With `review.confirm_backend` unset the confirm round
   is Claude: one `claude -p` call per reviewer role, `cwd` at the task worktree,
@@ -2626,22 +2629,21 @@ Two opencode pre-flight refusals fire before any agent runs (RFC 0018 B1; since 
   IMPL prompt reads it alongside the claude-native `<!-- plan-spec-reviewed`
   marker. PLAN never writes a review sign-off marker.
 
-#### Local REVIEW lanes under clean mode (#2797)
+#### Parked `stage_unsupported` and `clean_review_unsupported_backend` rows (#2797)
 
-The `local` (aider) backend declares IMPL only (RFC 0019 H2, #3709, #3219). A
-spawn of any other stage routed to it (PLAN, REVIEW, FINALIZE, HARDEN), in
-blocking or clean mode, is blocked before any agent runs with
-`stage_unsupported`. On a clean client `cw doctor` reports a lane whose REVIEW
-executor is `local` ahead of time as `[FAIL] review-convergence/<client>/<lane>`.
-Rows parked before H2 on a clean local REVIEW lane carry
+A harness that does not declare a stage is blocked before any agent runs with
+`stage_unsupported` (RFC 0019 H2, #3709); opencode, for example, declares no
+FINALIZE. The aider-based `local` backend that used to declare IMPL only was
+removed (#3995): a `clients.yaml` naming it now fails to load, and a row
+parked on it earlier is requeued after the config is fixed. Rows parked before
+H2 on a clean REVIEW lane whose backend wrote no ledger carry
 `clean_review_unsupported_backend` and take the same procedure.
 
 - **Requeue procedure for `stage_unsupported` (and
   `clean_review_unsupported_backend`).** A bare `cw dev-queue requeue`
   re-dispatches into the same block. Change the config first: route the stage
   to a harness that declares it (for REVIEW, a `claude-native`, `codex` or
-  `opencode` REVIEW executor in `clients.yaml`; under clean mode setting
-  `review.convergence: blocking` no longer helps on `local`). Confirm with
+  `opencode` REVIEW executor in `clients.yaml`). Confirm with
   `cw doctor` that the lane is no longer `[FAIL]`, then `cw dev-queue requeue
   <T> -c <C> --stage review`.
 
@@ -3000,7 +3002,7 @@ cw dev-queue recover-red-pr <T> -c <CLIENT>
 
 It refuses unless the row is `COMPLETED` with `disposition: shipped`, the PR is
 OPEN with a live failing required check, the lane pipeline has impl and
-review, the impl executor is claude-native or codex (opencode and local ignore
+review, the impl executor is claude-native or codex (opencode ignores
 the feedback; #2983) and no daemon session is live for the ticket. Then it:
 
 1. synthesizes head-pinned CI-failure feedback with the shared synthesizer
@@ -4081,7 +4083,7 @@ the last bullets below.
   `start_context_tokens` do not count. `unknown` is the stage of sessions spawned
   before the stage stamp (and of fix-agent sessions); no backfill. Informational
   only: never WARN or FAIL.
-- opencode and local (aider) sessions record the `unavailable` state with reason
+- opencode sessions record the `unavailable` state with reason
   `backend_output_unpinned` at harvest completion (`no pinned output shape for
   this backend; see #3552`); the friction token is added only to a result the
   harvest itself synthesizes, never to a worker-emitted one.
@@ -4112,7 +4114,46 @@ the last bullets below.
 - The codex fix and tracker-IO turns now run with `--json` so their usage is
   readable; the fix turn still runs without `--ephemeral`.
 
-There is no per-model, per-stage spend report yet (#3551).
+#### Spend report: `cw usage-report`
+
+`cw usage-report` sums the recorded usage into a per-model and a per-stage token
+report. It is read-only: it loads the live `sessions.json`, takes no lock,
+reconciles nothing and writes nothing. It reads `Session.usage` and
+`Session.cost_breakdown` and nothing else, so it never double-counts against
+`TicketTask.total_tokens`.
+
+- **Window.** `--days N` (default 7), or `--since ISO` with an optional
+  `--until ISO` (default now); `--days` with `--since` is a usage error. A date
+  alone works and a value with no timezone is read as UTC (with a warning).
+  Membership is half-open `[start, end)` in UTC, on the session's
+  `completed_at`, else `started_at`.
+- **Tokens and dollars.** Every row shows input (cached is a subset of it),
+  cached, cache write, output, reasoning, total (input plus output) and turns.
+  Dollars exist per model only, because `cost_breakdown` is keyed by model and
+  there is no stage-by-model split to price. A model with no configured price
+  shows `no price`, never `$0.00`. A model priced for only some of its sessions
+  shows the priced part as `$X.XX (priced N of M sessions)`, never as the
+  model's total.
+- **Unavailable and unknown.** Sessions whose usage is `unavailable` (counted by
+  reason) or `none` (unknown) are counted, never summed as zero. A `partial`
+  session's recorded tokens are included, and its unreported turns are counted.
+  The grand total is the sum of every session's `by_model` totals, so it
+  reconciles with `cw session show --json`.
+- **Subagents.** Subagent spend is not included yet (#4103); `--json` carries
+  `includes_subagents: false`.
+- **Archives.** Only the hot `sessions.json` is read. When a dated archive file
+  could hold in-window sessions, stderr says how many were not read and `--json`
+  carries `archived_files_not_shown`. The notice is a conservative bound: it is
+  keyed on the archive's prune date, so it can fire after an auto-prune that
+  archived only older sessions.
+- **Privacy.** The default output carries no client, ticket, session name or id,
+  branch, lane or path, and a model string that is not a plain name
+  (`[A-Za-z0-9][A-Za-z0-9._:-]*`) merges into one `other` row.
+  `--include-identifiers` adds `by_client` and `by_ticket` sections and shows
+  raw model strings, except path-like ones (containing `/` or `\`, or starting
+  with `~` or `.`), which stay merged into `other`; it never adds paths,
+  branches or session names.
+- **Output.** `--json` emits `schema_version: 1` with every key present.
 
 ### Legacy codex session recovery (`cw codex migrate-legacy`, RFC 0014 B1)
 
@@ -4267,7 +4308,7 @@ The `impl` stage also receives the row's resolutions and operator constraints
 (#3761): on claude-native as `queue_metadata.operator_directions`, on codex as
 a prompt section. They arrive as one oldest-first stream under a rule that the
 later-recorded entry governs on the same point; the 64 KiB bound drops the
-oldest whole entries first. opencode and local runs receive nothing.
+oldest whole entries first. opencode runs receive nothing.
 
 **Plan decisions for the review lane (#2984).** The plan stage records the
 approved plan's own choices on the same `operator_constraints` list: its
@@ -4449,7 +4490,7 @@ after a codex engine pass is Claude; set `review.confirm_backend: none` or
 `review.engine`, but the REVIEW lane cannot run it. `blocker.details` names the
 backend and the cause:
 
-- `backend_unsupported`: an opencode or local REVIEW lane, refused in
+- `backend_unsupported`: an opencode REVIEW lane, refused in
   pre-flight before any agent runs. Move the lane's REVIEW executor to
   claude-native or codex, or remove `review.engine`.
 - `no_codex_manifest`: a codex lane whose default-branch skill has no
@@ -4892,7 +4933,7 @@ pushes. cw does everything else:
   - A failed refresh never parks. It records `ticket.snapshot_degraded`
     (`courier_unreachable` for an unbound or disabled server) and runs on the last snapshot.
   - On a non-GitHub tracker the plan author must be in `bindings.tickets.operator_ids`. When that list is empty, or a plan-marked comment has no author id, `plan_missing` details carry `identity_unresolved:`.
-- **Merge target (RFC 0020 A1, #3781).** The worker's context carries the row's base as top-level `base_branch` (the row's `base_branch`, else the client's `default_branch`), always a non-empty string. claude-native and codex deliver it (codex from RFC 0020 S3b, #3840); opencode and local refuse a row with a non-null base before any agent runs (`base_unsupported_backend`).
+- **Merge target (RFC 0020 A1, #3781).** The worker's context carries the row's base as top-level `base_branch` (the row's `base_branch`, else the client's `default_branch`), always a non-empty string. claude-native and codex deliver it (codex from RFC 0020 S3b, #3840); opencode refuses a row with a non-null base before any agent runs (`base_unsupported_backend`).
 - **Pre-turn guards.** The worktree must be on the row's branch
   (`queue_metadata.branch`, else `<prefix>/<ticket>`). A dirty start parks
   `codex_fix_dirty_start` with no turn.
@@ -5167,7 +5208,7 @@ cw does every mechanical or ordering-critical step in Python:
     PR (UI-evidence hold, `pr.auto_merge: false`) is never paged.
   - Recovery needs IMPL and REVIEW in the lane pipeline and a claude-native or
     codex IMPL backend (`red_pr_refusal`). A lane with codex FINALIZE and an
-    opencode or local IMPL backend can be paged but not recovered that way.
+    opencode IMPL backend can be paged but not recovered that way.
   - Paging is off when `shipped_red_signal_enabled` is false in
     `orchestrator.yaml`. That switch is global, not per lane.
   - cw does not register codex FINALIZE PRs with review-monitor, and the codex
@@ -5191,7 +5232,7 @@ cw does every mechanical or ordering-critical step in Python:
 
 **review-monitor and non-Claude lanes (#3940).**
 
-- *What is excluded.* A PR that a cw FINALIZE stage ran on a non-`claude-native` backend created or reused. Today only codex declares FINALIZE besides claude-native (opencode and local park `stage_unsupported`), so codex FINALIZE is the only writer; a drift test fails when a new FINALIZE backend appears. A lane that runs only IMPL or REVIEW on codex is not affected: claude-native ships, arms and registers those PRs, so they stay eligible. The signal is the backend, never the model string, and it is recorded on the PR when cw ships it, so a later config change does not rewrite it.
+- *What is excluded.* A PR that a cw FINALIZE stage ran on a non-`claude-native` backend created or reused. Today only codex declares FINALIZE besides claude-native (opencode parks `stage_unsupported`), so codex FINALIZE is the only writer; a drift test fails when a new FINALIZE backend appears. A lane that runs only IMPL or REVIEW on codex is not affected: claude-native ships, arms and registers those PRs, so they stay eligible. The signal is the backend, never the model string, and it is recorded on the PR when cw ships it, so a later config change does not rewrite it.
 - *The marker.* cw leads the PR body with the whole line `<!-- cw-review-monitor: exclude -->` (right after `Closes #<n>` when there is one). review-monitor's two automatic paths skip such a PR: `discover` (it lists the PR under `excluded`; a missing or non-string body goes under `unreadable` and is retried) and the Step 0.6 fast-path (its own `gh pr list --jq` filter). Plain `register` does not read the marker: an explicit `register` of a marked, undropped PR registers it, which is the per-PR opt-in.
 - *Reuse-run limit.* A reuse run adds the marker at its Step 4d PR-body write, so a reuse run that stops earlier leaves the PR unmarked: the approval fence, quality gates, default-branch probe or conflict, override turn, CI-hold release, mergeability check or debt re-file. Discovery and Step 0.6 can then enrol it, and a conflicting PR is exactly what Step 0.6 picks up. A reuse run whose body read fails also leaves it unmarked (friction `review_monitor_exclusion_unverified` when nothing else forces the write). The remedy is `drop`. Creation-path PRs are not affected: the marker is in the body `gh pr create` receives.
 - *Opting a lane in.* Set `review_monitor_opt_in: true` on the finalize executor. `backend` defaults to `claude-native`, which rejects the key, so set it explicitly:
@@ -5399,7 +5440,7 @@ and file a ticket for each deviation.
    `harness-capabilities/<client>/<lane>/<backend>` row listing its declared
    stages, its tickets binding state and, where tools are declared, the tool
    check. No `tracker-mcp/` or `all-codex-lane/` rows remain.
-2. For each installed harness (claude-native, codex, opencode, local),
+2. For each installed harness (claude-native, codex, opencode),
    dispatch one ticket on a scratch client and record whether it reaches its
    first stage or parks.
 3. For a park, check that the disposition names the capability
@@ -6835,8 +6876,8 @@ exit, no or invalid output), `refused` or `no_binding`. The stage runs on the
 last snapshot. It never parks and files no gate record. Nothing is retried.
 
 Paths that keep today's behavior (`no_binding` on a non-GitHub tracker): the CLI
-`cw review confirm` and `cw review converge delta-confirm` claude round, the
-local executor, claude IMPL and claude FINALIZE.
+`cw review confirm` and `cw review converge delta-confirm` claude round,
+claude IMPL and claude FINALIZE.
 
 Reversal: there is no config switch. For REVIEW, remove `refresh=True` from the
 `context_for_client(...)` call in `cw.codex_background`. For IMPL and FINALIZE,
@@ -6876,6 +6917,7 @@ state.
 - `Bash(cw config show:*)`
 - `Bash(cw config concurrency get:*)`
 - `Bash(cw preflight:*)`
+- `Bash(cw usage-report:*)`
 
 State-changing verbs are intentionally not listed: `cw lane set`,
 `cw config concurrency set|clear`, `cw dev-queue approve|resolve`,

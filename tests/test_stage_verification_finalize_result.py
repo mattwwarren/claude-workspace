@@ -70,7 +70,7 @@ if TYPE_CHECKING:
     from types import ModuleType
 
     from cw.auto_dev_result import StageReached
-    from cw.local_runner import GitFacts
+    from cw.branch_git_facts import GitFacts
 
 _WORKTREE = Path("/wt/finalize")
 _FORK = "f" * 40

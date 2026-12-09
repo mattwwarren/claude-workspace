@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from cw.local_runner import git_facts
+from cw.branch_git_facts import git_facts
 from cw.models import Stage, TicketTask
 from cw.models.review_feedback import ReviewFeedback
 from cw.review_park_findings import write_park_findings

@@ -15,9 +15,7 @@ Rules, in order:
    declared and carries one, otherwise the client's, otherwise none (the
    result is then ``None``: today's behavior). A lane block opts the lane in
    even when the client has none, and replaces the client's wholesale.
-2. An unknown harness string resolves to empty sets. ``local`` parses and
-   takes the extras; its role-derived part is empty because no realization
-   exists for it (``McpRealization`` rejects ``local``).
+2. An unknown harness string resolves to empty sets.
 3. Each bound role, in :class:`~cw.models.bindings.Role` order, contributes its
    realization's ``server`` for the harness to ``mcp_servers`` and its
    ``plugin_id`` to ``plugins``. A ``cli`` role, or a role with no realization

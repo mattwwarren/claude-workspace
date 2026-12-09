@@ -1,6 +1,6 @@
 """The unavailable-usage marker for opencode and local harvest (#3063, RFC 0018 C4).
 
-opencode and local (aider) sessions complete through the dead-process harvest.
+opencode sessions complete through the dead-process harvest.
 No real opencode output capture exists, so there is no pinned shape to read
 token usage from (the real reader is follow-up #3552): such a session records
 the *unavailable* state with reason ``backend_output_unpinned`` instead of

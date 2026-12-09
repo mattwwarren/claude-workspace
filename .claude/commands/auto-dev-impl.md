@@ -143,8 +143,7 @@ When it applies:
 - The sentinel records `plan_source: "none"`, the A1 no-plan convention
   (`auto-dev-review.md`, "No plan").
 - Scope: this repair entry is specified for the claude-native impl path only.
-  The OpenCode executor refuses any row carrying `review_feedback`, and the
-  local executor refuses an adopted repair row, both with
+  The OpenCode executor refuses any row carrying `review_feedback` with
   `repair_entry_unsupported_backend` before any agent runs. The parity question
   was decided fail-closed (#2983, RFC 0018 B1 #3059).
 
@@ -289,14 +288,6 @@ read-only lookup to `general-purpose` — both inherit write capability, and a f
 this stage's implementation mandate on top of it. The incident and the reasoning are in
 `.claude/commands/auto-dev-impl-appendix.md`, section "Read-only helper spawns: capability,
 not instruction (#2211)".
-
-**A subagent's turn-end is a *return*, not a pause: the impl agent must finish
-its build/test commands inside its own turn rather than backgrounding them and
-returning.** The fuller reasoning (why headless turn-ending of the *parent* is
-safe, and why a busy-wait poll defeats the liveness sweep) lives in
-`.claude/commands/auto-dev-impl-appendix.md`, section "Async dispatch: why never
-to busy-wait on the impl agent (verified 2026-08-19)". Read it now if you want
-that fuller framing.
 
 <!-- el-begin: impl.worktree-isolation-guard -->
 <!-- el: impl.worktree-isolation-guard -->
@@ -513,7 +504,7 @@ Stage 2 agent spawn:
   - **Your diff must introduce ZERO new errors.** A newly-introduced error always blocks, in every case below.
   - **Strict override check (run first).** If the operator's global instructions (the user-level `~/.claude/CLAUDE.md` the harness loads into every session's context — check what is already in your context; do not go read the file) or the repo's own `CLAUDE.md` demand that pre-existing mypy errors be fixed (e.g. "cannot accept any pre-existing mypy issues"), the baseline branch below does NOT apply — use the no-baseline branch. If fixing the pre-existing errors would require editing files outside the plan's `## Files Modified`, do NOT fix them: STOP and report a BLOCK in friction with the full error set and a proposed split (this change vs. the inherited debt). Never absorb an unplanned legacy refactor.
   - **If the repo maintains a mypy baseline** and no strict override applies, only errors the repo's own baseline-filtered mypy command reports block this gate; pre-existing baselined errors in a file you merely touched do NOT block. Baseline detection, the exact comparison against `$FORK_POINT`, and the rule that the baseline file may never gain entries in this diff live in `.claude/commands/auto-dev-impl-appendix.md`, section "Type check gate: mypy baseline detection and comparison". Read it now before claiming a baseline applies; do not improvise the detection or comparison from this summary. Record `MYPY_BASELINE_FILE`, `MYPY_BASELINE_CMD`, and the baselined pre-existing errors in touched files (`file:line [code]`) in the friction report — the orchestrator re-verifies them and routes them to deferred tickets.
-    Rationale: a repo that ships a baseline has already made a deliberate, gated decision about its inherited debt. A stage gate stricter than the repo's own gate blocks correct implementations over debt the change did not cause — and the usual result is that a small change is asked to absorb an unrelated legacy refactor, or that someone reaches for a suppression to get past it.
+    Rationale: a baseline is the repo's gated decision on its inherited debt. A stricter gate blocks correct work over debt the change did not cause, usually forcing an unrelated refactor or a suppression.
   - **If the repo has no baseline** (or a strict override applies), fix every mypy error in touched files, pre-existing ones included — treat those as active bugs, not noise to inherit.
   - Adding `# type: ignore`, `# noqa`, or weakening a type to `Any` requires explicit approval (escalate: worker → orchestrator → user). If you reach for one, STOP and report it as a BLOCK in friction with the specific error and proposed ignore. Do NOT add it unilaterally.
   - If touched files transitively expose untouched-file mypy errors that did not exist before your edit, those are your errors too — fix them or report as BLOCK.
@@ -524,6 +515,7 @@ Stage 2 agent spawn:
 - Instruction to use Read/Write tools for file operations, not Bash cp/mv/cat
 - Instruction never to run a bare `git stash`, `git stash pop` or `git stash clear` (the stash stack is shared by every worktree and session): set work aside with a temporary WIP commit; if a stash is unavoidable, use `git stash push -u -m "<unique-tag>"`, record the SHA from `git stash list --format='%H %gs'`, restore with `git stash apply <sha>`, never `pop`
 - Instruction never to wait in a `while` or `until` loop on `pgrep` or `pidof` (they match every process on the host, including other worktrees' identical test runs, so the loop may never exit): run the command in the foreground with `timeout <N>`; to wait on something you started, wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside a loop is fine
+- Instruction never to improvise a Bash command that can stop on a permission prompt (nobody answers it headless, so it hangs): scratch space is a fresh, uniquely named path under `.cw/tmp/`, made by writing its first file with the Write tool (never `mkdir`); one simple command per Bash call; never `rm` or other destructive command over a variable or a glob; no improvised pipe through `jq` with a filter; read a command's own output instead of reshaping it; commands a stage doc prescribes run as written
 <!-- el: impl.pre-mutation-guard -->
 - **Pre-mutation guard (hard, not prose) — #766:** Before any `git add`, `git commit`,
   or `git push`, resolve the script per "Guard-script path resolution and staleness

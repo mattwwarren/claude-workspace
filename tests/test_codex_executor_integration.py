@@ -23,10 +23,10 @@ from unittest.mock import patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.config import load_state
 from cw.dev_queue import add_ticket
 from cw.executor import CodexExecutor
-from cw.local_runner import UNEXPECTED_ERROR
 from cw.models import (
     CODEX_BACKEND,
     ClientConfig,

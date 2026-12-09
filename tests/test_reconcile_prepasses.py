@@ -74,7 +74,6 @@ from cw.reconcile.gate_plan_probes import (
     PLAN_PREFETCH_MAX_PER_TICK,
     PlanProbes,
 )
-from cw.reconcile.harvest_synthesis import HARVEST_CAPTURE_BUDGET_SECONDS, HarvestFacts
 from cw.reconcile.main_drift import new_main_drift_probes
 from tests._dirty_check_helpers import (
     DIRTY_CHECKS_LOGGER,
@@ -236,12 +235,10 @@ def test_reconcile_prepass_falls_back_to_gh_when_pr_state_stale(
 # clean-probe pre-pass (#2563), then the gate recipes' plan prefetch
 # pre-pass third (#2545). The review recipes' repo-slug pre-pass (#2564) loads
 # through its own module's binding, so it is not counted here; the dirty-check
-# pre-pass (#2548) is the fourth, and the local harvest-facts pre-pass (#2565)
-# the fifth, last before the lock.
+# pre-pass (#2548) is the fourth.
 _CODEX_PRE_PASS_LOAD = 2
 _PLAN_PRE_PASS_LOAD = 3
 _DIRTY_PRE_PASS_LOAD = 4
-_HARVEST_PRE_PASS_LOAD = 5
 
 
 class TestCodexCleanProbePrePass:
@@ -544,137 +541,40 @@ class TestPlanPrefetchPrePass:
         assert "plan prefetch pre-pass could not read state" in caplog.text
 
 
-class TestHarvestFactsPrePass:
-    """#2565: the local harvest's git facts are captured in reconcile()'s last
-    lockless pre-pass, and the in-lock act only looks them up."""
-
-    def test_harvest_facts_captured_unlocked_and_threaded_through(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        save_state(CwState(sessions=[]))
-        sentinel = HarvestFacts()
-        lock_free_at_capture: list[bool] = []
-
-        def _fake_capture() -> HarvestFacts:
-            lock_free_at_capture.append(probe_sessions_lock_free())
-            return sentinel
-
-        monkeypatch.setattr(prepasses, "_capture_harvest_facts", _fake_capture)
-        harvest_mock = MagicMock(return_value=[])
-        monkeypatch.setattr(
-            "cw.reconcile.locked_sweeps._act_on_local_harvest_candidates", harvest_mock
-        )
-
-        reconcile()
-
-        assert lock_free_at_capture == [True]
-        assert harvest_mock.call_args.kwargs["harvest_facts"] is sentinel
-
-    def test_unreadable_state_in_harvest_pre_pass_defers_without_failing_reconcile(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        save_state(CwState(sessions=[]))
-        real_load = prepasses.load_dev_queue
-        loads: list[int] = []
-
-        def _harvest_load_fails() -> DevQueueStore:
-            loads.append(1)
-            if len(loads) == _HARVEST_PRE_PASS_LOAD:
-                msg = "dev queue unreadable"
-                raise OSError(msg)
-            return real_load()
-
-        monkeypatch.setattr(prepasses, "load_dev_queue", _harvest_load_fails)
-        harvest_mock = MagicMock(return_value=[])
-        monkeypatch.setattr(
-            "cw.reconcile.locked_sweeps._act_on_local_harvest_candidates", harvest_mock
-        )
-
-        with caplog.at_level(logging.WARNING, logger=prepasses.__name__):
-            report = reconcile()
-
-        assert isinstance(report, ReconcileReport)
-        facts = harvest_mock.call_args.kwargs["harvest_facts"]
-        assert isinstance(facts, HarvestFacts)
-        assert facts.budget_seconds is None
-        assert "harvest-facts pre-pass could not read state" in caplog.text
-
-    def test_capture_harvest_pre_pass_does_not_swallow_unexpected_errors(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        def _fail() -> CwState:
-            msg = "a bug, not an unreadable file"
-            raise RuntimeError(msg)
-
-        monkeypatch.setattr(prepasses, "load_state", _fail)
-
-        with pytest.raises(RuntimeError, match="a bug"):
-            prepasses._capture_harvest_facts()
-
-    def test_capture_harvest_pre_pass_builds_a_budgeted_store(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        save_state(CwState(sessions=[]))
-        driver = MagicMock()
-        monkeypatch.setattr(prepasses, "capture_local_harvest_facts", driver)
-
-        facts = prepasses._capture_harvest_facts()
-
-        assert facts.budget_seconds == HARVEST_CAPTURE_BUDGET_SECONDS
-        assert driver.call_args.kwargs["facts"] is facts
-
-    def test_reconcile_locked_without_harvest_facts_passes_none(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        save_state(CwState(sessions=[]))
-        harvest_mock = MagicMock(return_value=[])
-        monkeypatch.setattr(
-            "cw.reconcile.locked_sweeps._act_on_local_harvest_candidates", harvest_mock
-        )
-
-        with sessions_lock():
-            reconcile_core._reconcile_locked(
-                deferred=DeferredReconcileJobs(),
-                roster_snapshot=fresh_roster_snapshot(),
-            )
-
-        assert harvest_mock.call_args.kwargs["harvest_facts"] is None
-
-
 class TestShippedCapturePrePass:
     """#2715: the shipped-release gh pre-pass is lockless and precedes the
-    harvest capture."""
+    drift and cancelled-row captures."""
 
-    def test_shipped_capture_is_lockless_and_precedes_harvest(
+    def test_shipped_capture_is_lockless_and_precedes_drift(
         self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         order: list[tuple[str, bool]] = []
         real_capture = prepasses.capture_shipped_pr_probes
-        real_harvest = prepasses._capture_harvest_facts
+        real_drift = prepasses.capture_drift_and_cancelled_probes
 
         def _capture(**kwargs: Any) -> Any:
             order.append(("shipped", is_rank_held(LockRank.SESSIONS)))
             return real_capture(**kwargs)
 
-        def _harvest() -> HarvestFacts:
-            order.append(("harvest", is_rank_held(LockRank.SESSIONS)))
-            return real_harvest()
+        def _drift(**kwargs: Any) -> Any:
+            order.append(("drift", is_rank_held(LockRank.SESSIONS)))
+            return real_drift(**kwargs)
 
         monkeypatch.setattr(prepasses, "capture_shipped_pr_probes", _capture)
-        monkeypatch.setattr(prepasses, "_capture_harvest_facts", _harvest)
+        monkeypatch.setattr(prepasses, "capture_drift_and_cancelled_probes", _drift)
         monkeypatch.setattr("cw.reconcile.core._claude_agents_json", list)
 
         reconcile()
 
-        assert order == [("shipped", False), ("harvest", False)]
+        assert order == [("shipped", False), ("drift", False)]
 
 
 class TestDriftAndCancelledPrePass:
     """#2546: the main-drift and recipe-3 git reads are captured lockless,
-    after the shipped pass and before the harvest pass, and the two stores
+    after the shipped pass and before the salvage-scope pass, and the two stores
     reach their in-lock consumers by identity."""
 
-    def test_capture_is_lockless_between_shipped_and_harvest(
+    def test_capture_is_lockless_between_shipped_and_salvage_scope(
         self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         order: list[tuple[str, bool]] = []
@@ -682,7 +582,6 @@ class TestDriftAndCancelledPrePass:
             ("capture_shipped_pr_probes", "shipped"),
             ("capture_drift_and_cancelled_probes", "drift_and_cancelled"),
             ("capture_salvage_scope_probes", "salvage_scope"),
-            ("_capture_harvest_facts", "harvest"),
         ):
             real = getattr(prepasses, name)
 
@@ -701,7 +600,6 @@ class TestDriftAndCancelledPrePass:
             ("shipped", True),
             ("drift_and_cancelled", True),
             ("salvage_scope", True),
-            ("harvest", True),
         ]
 
     @staticmethod
@@ -769,7 +667,7 @@ class TestDriftAndCancelledPrePass:
 
 class TestSalvageScopePrePass:
     """#2641: the salvaged-sentinel scope measurement is captured lockless,
-    between the drift/cancelled pass and the harvest pass, and the store
+    after the drift/cancelled pass, and the store
     reaches every in-lock sentinel parse by identity."""
 
     @staticmethod

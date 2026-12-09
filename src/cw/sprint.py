@@ -570,8 +570,7 @@ class GhSurface(Protocol):
     on its own narrower ``DebtTracker`` Protocol, which :class:`GhClient`
     satisfies structurally, so the library never imports this module.
     ``@runtime_checkable`` matches every other Protocol in this codebase
-    (``StageExecutor``, ``NativeDaemonClient``, ``CodexRunner``,
-    ``AiderRunner``/``PlanFetcher``).
+    (``StageExecutor``, ``NativeDaemonClient``, ``CodexRunner``).
     """
 
     def find_milestone(self, title: str) -> tuple[int | None, bool]:

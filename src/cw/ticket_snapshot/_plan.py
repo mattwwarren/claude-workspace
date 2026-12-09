@@ -12,7 +12,7 @@ plan before its guards run, from two sources in order:
 2. The snapshot: the last approved-plan comment per the trust evaluator.
 
 Recovered text must carry the ``<!-- plan-spec-reviewed`` marker. The file is
-written as ``local_runner.build_task_message`` writes it.
+written verbatim to ``.cw/plan.md``.
 
 Not re-exported from :mod:`cw.ticket_snapshot`: this module imports
 ``cw.codex_plan._post``, whose package imports ``cw.ticket_snapshot``.

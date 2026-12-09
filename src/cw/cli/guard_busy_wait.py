@@ -39,6 +39,7 @@ import hashlib
 import re
 import sys
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import NamedTuple
 
 import click
@@ -51,7 +52,12 @@ from cw.cli._hook_io import (
     _read_hook_stdin_json,
     find_lane_config,
 )
-from cw.cli._shell_scan import MAX_NESTING, basename, line_segments, nested_scripts
+from cw.cli._shell_scan import (
+    MAX_NESTING,
+    any_nested_script,
+    basename,
+    line_segments,
+)
 from cw.config import load_orchestrator_config
 from cw.events import record_event
 from cw.models import OrchestratorEventType
@@ -315,7 +321,8 @@ def _scan_script(command: str, *, inside_loop: bool, depth: int) -> bool:
     is updated *before* a segment is scanned so the ``pgrep`` inside an
     ``until`` header counts. A script handed to ``bash -c``/``eval`` inherits the
     waiting state of the segment that carries it. Raises ``ValueError`` on an
-    unparseable command.
+    unparseable *command*; an unparseable nested script ends the nested scan of
+    its segment.
     """
     stack: list[bool] = []
     for segment in line_segments(command):
@@ -323,9 +330,9 @@ def _scan_script(command: str, *, inside_loop: bool, depth: int) -> bool:
         waiting = inside_loop or any(stack)
         if waiting and _segment_scans_processes(segment):
             return True
-        if depth < MAX_NESTING and any(
-            _scan_script(script, inside_loop=waiting, depth=depth + 1)
-            for script in nested_scripts(segment)
+        if depth < MAX_NESTING and any_nested_script(
+            segment,
+            partial(_scan_script, inside_loop=waiting, depth=depth + 1),
         ):
             return True
     return False

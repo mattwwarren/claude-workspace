@@ -220,8 +220,8 @@ def _counts_as_roster_bound(
 ) -> bool:
     """True when *row* is RUNNING, in scope, and bound to a session whose
     worker belongs on the daemon roster: a live DAEMON-origin claude-native
-    session. Aider, opencode and codex sessions carry ``local_liveness`` and
-    are never on the roster, so they never count (#2615, R12)."""
+    session. Opencode and codex sessions (and legacy aider ones) carry
+    ``local_liveness`` and are never on the roster, so they never count (#2615, R12)."""
     if row.status is not QueueItemStatus.RUNNING or row.session_id is None:
         return False
     if row.client not in clients or _is_backstop_exempt(row):
