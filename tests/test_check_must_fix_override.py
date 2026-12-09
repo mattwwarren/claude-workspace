@@ -498,6 +498,8 @@ def _sha_case(name: str) -> Callable[[_Repo], tuple[dict[str, object], str]]:
             "sha_null": ({"last_clean_sha": None}, repo.b),
             "sha_option_injection": ({"last_clean_sha": "--upload-pack=x"}, repo.b),
             "sha_too_short": ({"last_clean_sha": "abc"}, "abc"),
+            # a ref name git would resolve to C, a descendant of the verdict's A
+            "ref_name_not_sha": ({"last_clean_sha": "main"}, "main"),
         }
         return cases[name]
 
@@ -521,6 +523,7 @@ def _sha_case(name: str) -> Callable[[_Repo], tuple[dict[str, object], str]]:
         "sha_null",
         "sha_option_injection",
         "sha_too_short",
+        "ref_name_not_sha",
     ],
 )
 def test_unsatisfied_supersession_blocks_exactly_as_today(
