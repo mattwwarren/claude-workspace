@@ -129,8 +129,15 @@ def _completions() -> list[Any]:
 
 @pytest.fixture
 def save_calls(monkeypatch: pytest.MonkeyPatch) -> list[CwState]:
+    """Snapshots of the state at the moment ``save_state`` ran (deep copies).
+
+    Appending the live object would alias the in-memory session, so an assertion
+    could not tell what was persisted from what was mutated afterwards.
+    """
     calls: list[CwState] = []
-    monkeypatch.setattr(ffs, "save_state", calls.append)
+    monkeypatch.setattr(
+        ffs, "save_state", lambda st: calls.append(st.model_copy(deep=True))
+    )
     return calls
 
 
