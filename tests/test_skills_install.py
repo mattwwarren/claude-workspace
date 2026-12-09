@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -434,6 +435,56 @@ class TestCheckoutLinks:
         assert [(a.path, a.link_target) for a in replaced] == [
             ("skills/cw-fanout", str(skill))
         ]
+        assert not list((home / "skills").glob(".*cw-tmp*"))
+
+    def test_owned_file_link_with_gone_checkout_becomes_copy(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        checkout = tmp_path / "checkout"
+        (checkout / ".claude/commands").mkdir(parents=True)
+        (checkout / ".claude/commands/review.md").write_text("# old\n")
+        make_checkout_install(home, checkout, ("commands/review.md",))
+        shutil.rmtree(checkout)
+        link = home / "commands/review.md"
+        assert link.is_symlink()
+        assert not link.exists()
+
+        report = _install(home, bundle)
+
+        assert [
+            (a.path, a.link_target)
+            for a in report.actions
+            if a.kind is ActionKind.REPLACED_LINK
+        ] == [("commands/review.md", str(checkout / ".claude/commands/review.md"))]
+        assert report.count(ActionKind.REFUSED) == 0
+        assert not link.is_symlink()
+        assert link.read_text() == "# review\n"
+        assert not checkout.exists()
+
+    def test_owned_skill_dir_link_with_gone_checkout_becomes_directory(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        checkout = tmp_path / "checkout"
+        (checkout / ".claude/skills/cw-fanout").mkdir(parents=True)
+        make_checkout_install(home, checkout, ("skills/cw-fanout",))
+        shutil.rmtree(checkout)
+        dest = home / "skills/cw-fanout"
+        assert dest.is_symlink()
+        assert not dest.exists()
+
+        report = _install(home, bundle)
+
+        assert [
+            (a.path, a.link_target)
+            for a in report.actions
+            if a.kind is ActionKind.REPLACED_LINK
+        ] == [("skills/cw-fanout", str(checkout / ".claude/skills/cw-fanout"))]
+        assert report.count(ActionKind.REFUSED) == 0
+        assert dest.is_dir()
+        assert not dest.is_symlink()
+        assert (dest / "SKILL.md").read_text() == "# fanout\n"
+        assert (dest / "scripts/run.sh").read_text() == "#!/bin/sh\necho\n"
+        assert not checkout.exists()
         assert not list((home / "skills").glob(".*cw-tmp*"))
 
 
