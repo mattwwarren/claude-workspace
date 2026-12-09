@@ -36,6 +36,7 @@ from cw.events import read_events
 from cw.merge_probe import PROBE_TIMEOUT_SECONDS
 from cw.models import (
     CLAUDE_NATIVE_BACKEND,
+    CODEX_BACKEND,
     HOOK_CONTEXT_RELATIVE_PATH,
     OPENCODE_BACKEND,
     QueueItemStatus,
@@ -1457,7 +1458,7 @@ class TestUnreadFindingsBackstop:
         result = _record_verdict(
             runner,
             wt,
-            verdict_round("confirm", "codex", head, verdict),
+            verdict_round("confirm", CODEX_BACKEND, head, verdict),
             "--out-verdict",
             str(out),
         )
@@ -1504,7 +1505,9 @@ class TestUnreadFindingsBackstop:
         result = _record_verdict(
             runner,
             wt,
-            verdict_round("confirm", "codex", head, consolidated_verdict(sha=head)),
+            verdict_round(
+                "confirm", CODEX_BACKEND, head, consolidated_verdict(sha=head)
+            ),
         )
         assert result.exit_code == 0, result.stderr
         assert _out(result)["decision"] == "clean"
@@ -1580,7 +1583,7 @@ class TestShardedConfirmRound:
             consolidated_verdict(accepted=[("MUST_FIX", "x")], sha=head), True, False
         )
         result = _record_verdict(
-            runner, wt, verdict_round("confirm", "codex", head, verdict)
+            runner, wt, verdict_round("confirm", CODEX_BACKEND, head, verdict)
         )
         assert result.exit_code == 0, result.stderr
         stored = _stored(wt).rounds[-1]
@@ -1596,7 +1599,7 @@ class TestShardedConfirmRound:
         result = _record_verdict(
             runner,
             wt,
-            verdict_round("confirm", "codex", head, verdict),
+            verdict_round("confirm", CODEX_BACKEND, head, verdict),
             "--out-verdict",
             str(out),
         )
@@ -1669,7 +1672,7 @@ class TestShardedConfirmRound:
         head = _head(wt)
         verdict = _with_shards(consolidated_verdict(sha=head), True, True, True)
         recorded = _record_verdict(
-            runner, wt, verdict_round("confirm", "codex", head, verdict)
+            runner, wt, verdict_round("confirm", CODEX_BACKEND, head, verdict)
         )
         assert _out(recorded)["decision"] == "clean"
         final = _converge(runner, wt, "finalize")

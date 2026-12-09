@@ -35,6 +35,7 @@ from cw.confirmation_jobs import (
 )
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.exceptions import CwError
+from cw.models import CODEX_BACKEND
 from cw.review_convergence import LEDGER_RELATIVE_PATH, load_ledger
 from cw.review_findings import ReviewVerdict
 from tests._review_confirm_harness import Harness, make_harness
@@ -64,6 +65,8 @@ pytestmark = pytest.mark.platform_sensitive
 _CHILD_WAIT_SECONDS = 60
 # Names the reviewer role the child hook reports as failed.
 _FAILED_ROLE_ENV = "CW_TEST_FAILED_ROLE"
+# The reviewer role the partial-result tests lose.
+_FAILED_REVIEWER_ROLE = "Security Reviewer"
 # The MUST_FIX summary the stubbed reviewer and the rejection stamp both use.
 BUG_HERE_SUMMARY = "Bug here"
 
@@ -129,7 +132,7 @@ def harness(
     write_ledger(
         instance.repo,
         ledger_with_rounds(
-            (), shas=[instance.head()], confirm="codex", diff_base=diff_base
+            (), shas=[instance.head()], confirm=CODEX_BACKEND, diff_base=diff_base
         ),
     )
     return instance
@@ -216,8 +219,7 @@ def test_partial_must_fix_refused_by_record_round_is_reviewed_again_by_a_new_ses
     detached_children: list[subprocess.Popen[bytes]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    role = "Security Reviewer"
-    monkeypatch.setenv(_FAILED_ROLE_ENV, role)
+    monkeypatch.setenv(_FAILED_ROLE_ENV, _FAILED_REVIEWER_ROLE)
     job_id = _start(harness)
     _release(harness, detached_children[0])
     collected = _invoke(harness, job_id)
@@ -226,7 +228,7 @@ def test_partial_must_fix_refused_by_record_round_is_reviewed_again_by_a_new_ses
     assert payload["result_blocker_reason"] == CODEX_MUST_FIX_FINDINGS
     verdict = ReviewVerdict.model_validate(payload["verdict"])
     assert any(
-        record.reviewer_role == role and record.status == "failed"
+        record.reviewer_role == _FAILED_REVIEWER_ROLE and record.status == "failed"
         for record in verdict.agents_run
     )
 
@@ -244,10 +246,10 @@ def test_partial_must_fix_refused_by_record_round_is_reviewed_again_by_a_new_ses
         input=json.dumps(
             verdict_round(
                 "confirm",
-                "codex",
+                CODEX_BACKEND,
                 harness.head(),
                 rejected,
-                roster=[*ROSTER, role],
+                roster=[*ROSTER, _FAILED_REVIEWER_ROLE],
             )
         ),
     )
@@ -502,7 +504,7 @@ def test_worker_persists_a_terminal_result_from_the_real_command(
 @pytest.mark.parametrize(
     "unread",
     [
-        {"failed_role": "Security Reviewer"},
+        {"failed_role": _FAILED_REVIEWER_ROLE},
         {"rejected_must_fix": True},
         {"discarded": {"SHOULD_FIX": 1}},
     ],
@@ -545,7 +547,7 @@ def test_run_cli_returns_normally_without_exit_and_keeps_fully_read(
         kind="full",
         client="client",
         ticket_id="4153",
-        backend="codex",
+        backend=CODEX_BACKEND,
         base_branch="main",
         head="a" * 40,
         diff_base="b" * 40,

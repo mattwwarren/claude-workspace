@@ -25,7 +25,7 @@ from cw._git import git_output, run_git
 from cw.codex_clean_confirm import CONFIRM_DEFER_RATIONALE
 from cw.codex_review import CODEX_REVIEW_UNPARSEABLE, _prepare_review_pass
 from cw.codex_runner import FakeCodexRunner
-from cw.models import ClientConfig
+from cw.models import CODEX_BACKEND, ClientConfig
 from cw.models.client import ReviewConfig
 from cw.models.engine_round import EngineRoundBasis
 from cw.review_convergence import (
@@ -1576,7 +1576,7 @@ def engine_confirm_payload(
 ) -> dict[str, object]:
     """The ``record-round --kind confirm`` verdict payload for *verdict*."""
     return verdict_round(
-        "confirm", backend, verdict.reviewed_sha, verdict, roster=["codex"]
+        "confirm", backend, verdict.reviewed_sha, verdict, roster=[CODEX_BACKEND]
     )
 
 
