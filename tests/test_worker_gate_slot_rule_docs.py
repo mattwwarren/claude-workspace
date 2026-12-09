@@ -112,6 +112,17 @@ def test_step7_re_issues_a_busy_exit_and_never_calls_it_gate_timeout() -> None:
     assert "200000ms" in text
 
 
+def test_step7_re_captures_started_after_a_busy_exit() -> None:
+    """Queue wait must not be charged against the foreground or poll ceiling."""
+    text = _norm(_step7_slot())
+    assert "re-capture `<started>`" in text
+    assert "`date -u +%Y-%m-%dT%H:%M:%SZ`" in text
+    assert "never the queue wait" in text
+    assert text.index("re-issue the identical call") < text.index(
+        "re-capture `<started>`"
+    )
+
+
 def test_step7_additions_avoid_the_pinned_phrases() -> None:
     text = _step7_slot()
     for forbidden in ("For each gate:", "**Headless:**", "ci-deferral", "ci-hold"):
