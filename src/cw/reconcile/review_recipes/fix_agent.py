@@ -270,7 +270,7 @@ def dispatch_fix_agent(
     :func:`~cw.native_daemon.get_native_daemon_client` several calls down.
     This function is the entry point (``cw.reconcile.fix_dispatch`` has none in
     scope today), so it defaults to the real client when omitted -- the same
-    shape as :func:`cw.session.start_session` -- and tests inject
+    shape as :func:`cw.native_daemon.get_native_daemon_client` -- and tests inject
     :class:`~cw.native_daemon.FakeNativeDaemonClient` here directly.
 
     ``parent`` is resolved via :func:`cw.session_retention.find_session_by_id`

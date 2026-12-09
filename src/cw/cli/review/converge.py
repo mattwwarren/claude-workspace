@@ -391,7 +391,7 @@ def converge_config(context_path: Path, loop_backend: str) -> None:
     fault.
 
     `dispatch_refusal` is non-null only for a clean client whose context has no
-    usable ticket id (an interactive `cw start` session, or `cw spawn
+    usable ticket id (an interactive session, or `cw spawn
     --headless`): clean-mode review needs a ticket dispatched through
     `cw dev-queue`. The run-start guards read it; this command never refuses.
     """
