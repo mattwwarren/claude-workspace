@@ -1261,6 +1261,32 @@ class TestMovedResumeHelpers:
         assert trigger._resolve_resume_cwd(session, sample_client) == worktree
         assert guarded == [worktree]
 
+    @pytest.mark.parametrize("purpose", ["debt", "review", "plan", "finalize"])
+    def test_user_non_worktree_purpose_skips_the_main_checkout_guard(
+        self, sample_client: ClientConfig, purpose: str
+    ) -> None:
+        """Purposes outside WORKTREE_PURPOSES may respawn on the main checkout.
+
+        The guard is deliberately real: it would raise for this path (#3253).
+        """
+        from cw import session_resume_trigger as trigger
+        from cw.models import Session, SessionOrigin, SessionPurpose, SessionStatus
+
+        session = Session(
+            id=f"user-{purpose}",
+            name=f"test-client/{purpose}",
+            client="test-client",
+            purpose=SessionPurpose(purpose),
+            status=SessionStatus.IDLE,
+            workspace_path=sample_client.workspace_path,
+            origin=SessionOrigin.USER,
+            worktree_path=sample_client.workspace_path,
+        )
+
+        cwd = trigger._resolve_resume_cwd(session, sample_client)
+
+        assert cwd == sample_client.workspace_path
+
     def test_user_origin_respawn_forwards_only_the_resume_flag(
         self, sample_client: ClientConfig
     ) -> None:
