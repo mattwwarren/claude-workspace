@@ -86,6 +86,7 @@ HOLDER_CONFIRM_SECONDS = 2
 # shape is spelled once and a narrower set is a one-line change.
 _SLOT_IO_ERRORS: tuple[type[OSError], ...] = (OSError,)
 
+_BYPASSED_MARKER = "CW_GATE_SLOT_BYPASSED"
 TEST_COMMAND_GATE = "test-command"
 UNKNOWN = "unknown"
 _SIGNAL_EXIT_BASE = 128
@@ -380,14 +381,14 @@ def _report_bypass(gate: str, slot: _Slot) -> None:
     name = _field(gate, _GATE_NAME_RE)
     if slot.kind == _VERDICT_FAULTED:
         _say(
-            f"CW_GATE_SLOT_BYPASSED gate={name} reason={slot.reason} "
+            f"{_BYPASSED_MARKER} gate={name} reason={slot.reason} "
             "-- running WITHOUT the slot"
         )
         return
     pid, _, since = _holder_fields(slot.holder)
     age = 0 if slot.holder is None else int(_monotonic() - slot.holder.since_monotonic)
     _say(
-        f"CW_GATE_SLOT_BYPASSED gate={name} holder_pid={pid} holder_since={since} "
+        f"{_BYPASSED_MARKER} gate={name} holder_pid={pid} holder_since={since} "
         f"holder_age_s={age} -- running WITHOUT the slot"
     )
 
@@ -447,7 +448,7 @@ def _release(fd: int, gate: str) -> None:
         faults.extend(_drop(fd))
     if faults:
         _say(
-            f"CW_GATE_SLOT_BYPASSED gate={_field(gate, _GATE_NAME_RE)} "
+            f"{_BYPASSED_MARKER} gate={_field(gate, _GATE_NAME_RE)} "
             f"reason={_errno_name(faults[0])} -- slot release failed after the "
             "command ran; not run again"
         )
