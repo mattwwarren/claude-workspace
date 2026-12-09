@@ -1431,16 +1431,24 @@ class TestWorkerSkillNarrowingWiring:
         assert settings["enabledPlugins"] == {BUILTIN_PLUGIN_ID: False}
         assert "hooks" in settings  # cw's own Stop hook stays
 
-    def test_spawn_without_profile_writes_no_narrowing_keys(
+    def test_spawn_without_profile_writes_todays_bytes(
         self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
     ) -> None:
+        """No profile: the file is byte-identical to the pre-#4107 dump."""
+        from cw.native_daemon import daemon_worker_tmpdir_env
+        from cw.spawn import _build_hook_settings
         from tests._doctor_helpers import make_client
 
         main, worktree = self._linked(make_git_repo, tmp_path)
 
-        settings = self._spawn(make_client(workspace_path=main), worktree)
+        self._spawn(make_client(workspace_path=main), worktree)
 
-        assert set(settings) == {"hooks", "env"}
+        expected = {
+            **_build_hook_settings((worktree / HOOK_CONTEXT_RELATIVE_PATH).resolve()),
+            "env": daemon_worker_tmpdir_env(worktree.resolve()),
+        }
+        written = (worktree / ".claude" / "settings.local.json").read_text()
+        assert written == json.dumps(expected, indent=2) + "\n"
 
     def test_planner_shaped_spawn_on_workspace_path_writes_no_keys(
         self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
