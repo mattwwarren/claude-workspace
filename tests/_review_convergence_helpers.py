@@ -212,17 +212,23 @@ def verdict_round(
     kind: RoundKind,
     backend: str,
     sha: str,
-    verdict: ReviewVerdict,
+    verdict: ReviewVerdict | Mapping[str, object],
     *,
     roster: Sequence[str] | None = None,
 ) -> dict[str, object]:
-    """A ``record-round`` verdict-form payload (``roster`` defaults to ``ROSTER``)."""
+    """A ``record-round`` verdict-form payload (``roster`` defaults to ``ROSTER``).
+
+    A *verdict* that is already serialized (a CLI step's stdout) goes into the
+    payload unchanged, so ``record-round`` reads exactly what that step wrote.
+    """
     return {
         "kind": kind,
         "backend": backend,
         "reviewed_sha": sha,
         "roster": list(ROSTER if roster is None else roster),
-        "verdict": json.loads(verdict.model_dump_json()),
+        "verdict": json.loads(verdict.model_dump_json())
+        if isinstance(verdict, ReviewVerdict)
+        else verdict,
     }
 
 

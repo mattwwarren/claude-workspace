@@ -1774,13 +1774,7 @@ class TestChainedAdjudicationKeepsTheDiscardFields:
             wt,
             "record-round",
             "-",
-            payload={
-                "kind": "loop",
-                "backend": LOOP_BACKEND,
-                "reviewed_sha": head,
-                "roster": ROSTER,
-                "verdict": verdict,
-            },
+            payload=verdict_round("loop", LOOP_BACKEND, head, verdict),
         )
         assert recorded.exit_code == 1
         assert needle in recorded.stderr
@@ -1803,13 +1797,7 @@ class TestChainedAdjudicationKeepsTheDiscardFields:
             wt,
             "record-round",
             "-",
-            payload={
-                "kind": "loop",
-                "backend": LOOP_BACKEND,
-                "reviewed_sha": _head(wt),
-                "roster": ROSTER,
-                "verdict": verdict,
-            },
+            payload=verdict_round("loop", LOOP_BACKEND, _head(wt), verdict),
         )
         assert recorded.exit_code == 0, recorded.stderr
         assert _out(recorded)["decision"] == "clean"
