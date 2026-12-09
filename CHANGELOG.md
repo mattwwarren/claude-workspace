@@ -34,6 +34,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Finalize's MUST_FIX override check no longer blocks on a stale codex verdict that a converged clean-mode review has superseded (#4187).** `check_must_fix_override.py` now reports `clean` for a blocking `.claude/review-verdict.json` when this ticket's converged non-codex ledger (`.cw/review-convergence.json`) reviewed a strict descendant of the verdict's `reviewed_sha` and HEAD equals the ledger's `last_clean_sha`. Any other state (no ledger, a foreign, unconverged or codex-looped one, HEAD moved, git unavailable) blocks exactly as before, and `approve --override-must-fix` is unchanged.
 
+- **The `cw-operator` channel forwards what the attention watch pages on (#3976).** The bridge now reuses the watch's classifier and rules: its default forward set adds `session.timed_out`, `session.reap_proposed`, `session.stage_timed_out_retried` and `session.phantom_reverted`, a repeat of a watched type is suppressed until a clear type resolves it, every forwarded watched push carries `next_command`, and an ephemeral `task.pending_stuck` push is sent when the stuck-pending scan finds a stuck task. The `operator_channel_forward` override stays authoritative, and pushes stay live only.
+
 ## [1.119.0] - 2026-12-08
 
 ### Added

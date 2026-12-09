@@ -404,6 +404,8 @@ class TestOperatorChannelInstructions:
         assert "does not receive that digest" in text
         for event_type in OperatorChannelForward().event_types:
             assert event_type.value in text
+        assert "task.pending_stuck" in text
+        assert "next_command" in text
 
 
 class TestRunProxyEnvVars:

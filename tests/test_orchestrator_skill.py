@@ -74,6 +74,9 @@ def test_orchestrator_agent_documents_other_event_types() -> None:
         "Other event types",
         "session.needs_attention",
         "operator.escalation",
+        "session.timed_out",
+        "task.pending_stuck",
+        "next_command",
         "ignore and continue",
     ]:
         assert needle in content, f"{needle!r} missing from the agent file"

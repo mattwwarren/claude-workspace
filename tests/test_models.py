@@ -64,6 +64,7 @@ from cw.models.orchestrator_config.stage import ModelPrice
 from cw.review_finding_dispositions import FindingDisposition
 from tests._shared.review_builders import _make_constraint
 from tests._shared.session_seeding import _make_daemon_session
+from tests._shared.workflow_text import yaml_fence_containing
 
 
 @pytest.fixture(autouse=True)
@@ -3185,6 +3186,11 @@ class TestOperatorChannelForward:
                 OrchestratorEventType.OUTBOX_ENTRY_UNVERIFIED,
                 OrchestratorEventType.OUTBOX_ENTRY_SKIPPED,
                 OrchestratorEventType.OUTBOX_ENTRY_PENDING,
+                # #3976: every type the attention watch pages on.
+                OrchestratorEventType.SESSION_TIMED_OUT,
+                OrchestratorEventType.SESSION_REAP_PROPOSED,
+                OrchestratorEventType.SESSION_STAGE_TIMED_OUT_RETRIED,
+                OrchestratorEventType.SESSION_PHANTOM_REVERTED,
             }
         )
 
@@ -3294,13 +3300,7 @@ class TestOperatorChannelForward:
         doc = (
             Path(__file__).resolve().parent.parent / "config" / "CONFIG_REFERENCE.md"
         ).read_text(encoding="utf-8")
-        fences = re.findall(r"```yaml\n(.*?)\n```", doc, re.DOTALL)
-        matching = [f for f in fences if "operator_channel_forward" in f]
-        assert len(matching) == 1, (
-            f"expected exactly one fenced yaml block containing "
-            f"'operator_channel_forward', found {len(matching)}"
-        )
-        parsed = yaml.safe_load(matching[0])
+        parsed = yaml_fence_containing(doc, "operator_channel_forward")
         documented = set(parsed["operator_channel_forward"]["event_types"])
         canonical = {e.value for e in _DEFAULT_OPERATOR_EVENT_TYPES}
         assert documented == canonical, (
