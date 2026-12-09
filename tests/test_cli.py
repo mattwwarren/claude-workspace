@@ -257,84 +257,36 @@ class TestCli:
         assert result.exit_code == 0
         assert "Claude Workspace" in result.output
 
-    def test_start_dispatches(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.start_session") as mock_start:
-            runner.invoke(main, ["start", "my-client"])
-            mock_start.assert_called_once_with(
-                "my-client",
-                "impl",
-                worktree=None,
-                parent=None,
-            )
+    _REMOVED_INTERACTIVE_COMMANDS = ("start", "bg", "resume", "done", "watch", "daemon")
+    _KEPT_INSPECTION_COMMANDS = ("list", "status", "peek")
 
-    def test_start_with_purpose(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.start_session") as mock_start:
-            runner.invoke(main, ["start", "--purpose", "idea", "my-client"])
-            mock_start.assert_called_once_with(
-                "my-client",
-                "idea",
-                worktree=None,
-                parent=None,
-            )
+    def test_removed_interactive_commands_not_registered(self) -> None:
+        # RFC 0013 A1 (D-A1): the interactive session commands are removed
+        # outright, with no stub or deprecation no-op. ``main`` is a LazyGroup
+        # (#2934), so check both the static map and what Click resolves.
+        from cw.cli._lazy import LAZY_COMMANDS
 
-    def test_start_with_worktree(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.start_session") as mock_start:
-            runner.invoke(
-                main,
-                ["start", "--worktree", "feat/search", "my-client"],
-            )
-            mock_start.assert_called_once_with(
-                "my-client",
-                "impl",
-                worktree="feat/search",
-                parent=None,
-            )
+        ctx = click.Context(main)
+        for name in self._REMOVED_INTERACTIVE_COMMANDS:
+            assert name not in LAZY_COMMANDS, f"{name!r} still in LAZY_COMMANDS"
+            assert main.get_command(ctx, name) is None, f"{name!r} still resolves"
+        for name in self._KEPT_INSPECTION_COMMANDS:
+            assert main.get_command(ctx, name) is not None, f"{name!r} missing"
 
-    def test_start_with_parent(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.start_session") as mock_start:
-            runner.invoke(
-                main,
-                ["start", "--parent", "abc12345", "my-client"],
-            )
-            mock_start.assert_called_once_with(
-                "my-client",
-                "impl",
-                worktree=None,
-                parent="abc12345",
-            )
-
-    def test_start_without_parent_passes_none(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.start_session") as mock_start:
-            runner.invoke(main, ["start", "my-client"])
-            _, kwargs = mock_start.call_args
-            assert kwargs.get("parent") is None
-
-    def test_bg_dispatches(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.background_session") as mock_bg:
-            runner.invoke(main, ["bg"])
-            mock_bg.assert_called_once_with(None, notify=None, auto=False)
-
-    def test_bg_with_session_name(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.background_session") as mock_bg:
-            runner.invoke(main, ["bg", "personal/debt"])
-            mock_bg.assert_called_once_with(
-                "personal/debt",
-                notify=None,
-                auto=False,
-            )
-
-    def test_resume_dispatches(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.resume_session") as mock_resume:
-            runner.invoke(main, ["resume", "my-session"])
-            mock_resume.assert_called_once_with("my-session")
+    def test_help_lists_none_of_removed_commands(self) -> None:
+        result = CliRunner().invoke(main, ["--help"])
+        assert result.exit_code == 0
+        listed: set[str] = set()
+        in_block = False
+        for line in result.output.splitlines():
+            if line.strip() == "Commands:":
+                in_block = True
+                continue
+            if in_block and line.startswith("  ") and line.strip():
+                listed.add(line.split()[0])
+        for name in self._REMOVED_INTERACTIVE_COMMANDS:
+            assert name not in listed, f"{name!r} still listed in --help"
+        assert set(self._KEPT_INSPECTION_COMMANDS) <= listed
 
     def test_list_dispatches(self) -> None:
         runner = CliRunner()
@@ -348,59 +300,11 @@ class TestCli:
             runner.invoke(main, ["status"])
             mock_status.assert_called_once()
 
-    def test_done_dispatches(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.done_session") as mock_done:
-            runner.invoke(main, ["done", "my-session"])
-            mock_done.assert_called_once_with(
-                "my-session",
-                cleanup=False,
-                force=False,
-            )
-
-    def test_done_with_cleanup(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.done_session") as mock_done:
-            runner.invoke(main, ["done", "my-session", "--cleanup", "--force"])
-            mock_done.assert_called_once_with(
-                "my-session",
-                cleanup=True,
-                force=True,
-            )
-
-    def test_done_no_session_arg(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.done_session") as mock_done:
-            runner.invoke(main, ["done"])
-            mock_done.assert_called_once_with(
-                None,
-                cleanup=False,
-                force=False,
-            )
-
     def test_config_dispatches(self) -> None:
         runner = CliRunner()
         with patch("cw.cli.config_cmds.show_config") as mock_config:
             runner.invoke(main, ["config"])
             mock_config.assert_called_once()
-
-    def test_error_display(self) -> None:
-        runner = CliRunner()
-        with patch(
-            "cw.cli.sessions.start_session",
-            side_effect=CwError("Test error message"),
-        ):
-            result = runner.invoke(main, ["start", "bad-client"])
-            assert result.exit_code != 0
-            assert "Test error message" in result.output
-
-    def test_daemon_once_emits_deprecation_notice(self) -> None:
-        """cw daemon --once: banner calls it deprecated, redirects to dev-queue run."""
-        runner = CliRunner()
-        result = runner.invoke(main, ["daemon", "--once"])
-        assert result.exit_code == 0
-        assert "deprecated and has no effect" in result.output
-        assert "cw dev-queue run" in result.output
 
 
 class TestLogging:
@@ -1513,7 +1417,7 @@ class TestSignalStop:
         (transcript_dir / f"{claude_session_id}.jsonl").write_text(
             json.dumps(record) + "\n"
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -1602,7 +1506,7 @@ class TestSignalStop:
         (project_dir / f"{claude_session_id}.jsonl").write_text(
             json.dumps(record) + "\n"
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -1684,7 +1588,7 @@ class TestSignalStop:
         (project_dir / f"{claude_session_id}.jsonl").write_text(
             json.dumps(record) + "\n"
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -1924,7 +1828,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_NO_OP
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2015,7 +1919,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_NO_OP
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2118,7 +2022,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_NO_OP
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2190,7 +2094,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_316_PREMISES_PENDING_V2
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2256,7 +2160,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_316_AMBIGUITIES_PENDING_V2
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2323,7 +2227,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_VALIDATION_FAILED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2403,7 +2307,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_VALIDATION_FAILED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2478,7 +2382,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_BLOCKED_RETRY
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2544,7 +2448,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_251_BLOCKED_NO_RETRY
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2620,7 +2524,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, stale_claude_id, _SENTINEL_251_BLOCKED_RETRY
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2762,7 +2666,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, s1_claude_id, _SENTINEL_251_BLOCKED_RETRY
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -2900,7 +2804,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, sentinel_text
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -3143,7 +3047,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_918_STAGE_COMPLETE
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -3244,7 +3148,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_918_STAGE_COMPLETE
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -3343,7 +3247,7 @@ class TestSignalStop:
             claude_session_id,
             _SENTINEL_263_SCHEMA_VERSION_UNSUPPORTED,
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -3425,7 +3329,7 @@ class TestSignalStop:
             claude_session_id,
             _SENTINEL_263_SCHEMA_VERSION_UNSUPPORTED,
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -3566,7 +3470,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_918_MALFORMED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
@@ -3644,7 +3548,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_285_SHIPPED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         # Simulate EnterWorktree: nested worktree dir with cw-context.json
         # (Claude Code copies hook settings into nested worktrees, so the
@@ -3733,7 +3637,7 @@ class TestSignalStop:
         _write_stop_hook_transcript(
             fake_home, worktree, claude_session_id, _SENTINEL_1149_LATER_STAGE_BLOCKED
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -3874,7 +3778,7 @@ class TestSignalStop:
                 records,
                 filename=f"{self._PARK_CSID}.jsonl",
             )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -5116,7 +5020,7 @@ class TestSignalStop:
         )
         fake_home = tmp_path / f"fake-home-2458-{name}"
         fake_home.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         daemon = FakeNativeDaemonClient()
         monkeypatch.setattr(
             "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
@@ -6191,7 +6095,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-170"
         worktree.mkdir(parents=True)
@@ -6224,7 +6128,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-731"
         worktree.mkdir(parents=True)
@@ -6274,7 +6178,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-200"
         worktree.mkdir(parents=True)
@@ -6292,7 +6196,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-201"
         worktree.mkdir(parents=True)
 
@@ -6318,7 +6222,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-202"
         worktree.mkdir(parents=True)
         encoded = str(worktree).replace("/", "-").replace(".", "-")
@@ -6355,7 +6259,7 @@ class TestSentinelPresentInTranscript:
         from cw.cli._sentinels import _sentinel_present_in_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-203"
         worktree.mkdir(parents=True)
         self._write_ticket_context(worktree, "203")
@@ -6930,7 +6834,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-215"
         worktree.mkdir(parents=True)
@@ -6955,7 +6859,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-214"
         worktree.mkdir(parents=True)
@@ -6983,7 +6887,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-bad"
         worktree.mkdir(parents=True)
@@ -7012,7 +6916,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-warn-dedup"
         worktree.mkdir(parents=True)
@@ -7056,7 +6960,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-warn-dedup-multi"
         worktree.mkdir(parents=True)
@@ -7108,7 +7012,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-empty"
         worktree.mkdir(parents=True)
@@ -7127,7 +7031,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-missing"
         worktree.mkdir(parents=True)
 
@@ -7155,7 +7059,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-userblock"
         worktree.mkdir(parents=True)
         encoded = str(worktree).replace("/", "-").replace(".", "-")
@@ -7190,7 +7094,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-591a"
         worktree.mkdir(parents=True)
 
@@ -7268,7 +7172,7 @@ class TestParseSentinelFromTranscript:
         from cw.cli._sentinels import _parse_sentinel_from_transcript
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         worktree = tmp_path / "wt" / "auto-dev-591b"
         worktree.mkdir(parents=True)
 
@@ -7635,20 +7539,6 @@ class TestShowStatusFreshness:
         assert "freshness check failed (fetch_failed)" in output
         assert "dispatch proceeded" in output
         assert "fatal: Could not resolve host" in output
-
-
-class TestBgNotifyCli:
-    def test_bg_with_notify(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.background_session") as mock_bg:
-            runner.invoke(main, ["bg", "--notify", "idea"])
-            mock_bg.assert_called_once_with(None, notify="idea", auto=False)
-
-    def test_bg_with_notify_short(self) -> None:
-        runner = CliRunner()
-        with patch("cw.cli.sessions.background_session") as mock_bg:
-            runner.invoke(main, ["bg", "-n", "idea"])
-            mock_bg.assert_called_once_with(None, notify="idea", auto=False)
 
 
 class TestInitCli:
@@ -8593,10 +8483,9 @@ class TestSessionsLockTimeoutCli:
         [
             ["spawn", "close", "--confirmed-dead", "close-sess-1"],
             ["spawn", "complete", "close-sess-1", "--status", "shipped"],
-            ["done", "close-sess-1"],
             ["doctor", "--reap", "close-sess-1"],
         ],
-        ids=["spawn-close", "spawn-complete", "done", "doctor-reap"],
+        ids=["spawn-close", "spawn-complete", "doctor-reap"],
     )
     def test_command_exits_nonzero_with_actionable_error(
         self,
@@ -8811,14 +8700,12 @@ class TestPeek:
         claude_session_id = session.claude_session_id
         assert claude_session_id is not None
         _write_stop_hook_transcript(fake_home, cwd, claude_session_id, text)
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
     @staticmethod
     def _patch_empty_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         """Point ``Path.home`` at an empty tmp home (no transcript present)."""
-        monkeypatch.setattr(
-            "cw.cli.sessions.Path.home", lambda: tmp_path / "empty-home"
-        )
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
 
     def test_peek_happy_path(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -8960,7 +8847,7 @@ class TestPeek:
         (transcript_dir / f"{session.claude_session_id}.jsonl").write_text(
             json.dumps(user_record) + "\n"
         )
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
 
         runner = CliRunner()
         result = runner.invoke(main, ["peek", session.name])
@@ -9002,63 +8889,10 @@ class TestAmbiguousSessionName:
             assert sid in result.output
         assert "pass an id to choose" in result.output
 
-    def test_bg_ambiguous_name_reports_candidates(self, tmp_path: Path) -> None:
-        self._seed_same_named(tmp_path, status=SessionStatus.ACTIVE)
-        result = CliRunner().invoke(main, ["bg", self._NAME])
-        self._assert_candidates_reported(result)
-        assert all(s.status == SessionStatus.ACTIVE for s in load_state().sessions)
-
-    def test_resume_ambiguous_name_reports_candidates(self, tmp_path: Path) -> None:
-        self._seed_same_named(tmp_path)
-        result = CliRunner().invoke(main, ["resume", self._NAME])
-        self._assert_candidates_reported(result)
-
-    def test_done_ambiguous_name_reports_candidates(self, tmp_path: Path) -> None:
-        self._seed_same_named(tmp_path, status=SessionStatus.ACTIVE)
-        result = CliRunner().invoke(main, ["done", self._NAME])
-        self._assert_candidates_reported(result)
-        assert all(s.status == SessionStatus.ACTIVE for s in load_state().sessions)
-
     def test_peek_ambiguous_name_reports_candidates(self, tmp_path: Path) -> None:
         self._seed_same_named(tmp_path, status=SessionStatus.ACTIVE)
         result = CliRunner().invoke(main, ["peek", self._NAME])
         self._assert_candidates_reported(result)
-
-    def test_bg_all_with_duplicate_names_backgrounds_both_no_warning(
-        self, tmp_path: Path
-    ) -> None:
-        self._seed_same_named(tmp_path, status=SessionStatus.ACTIVE)
-        result = CliRunner().invoke(main, ["bg", "--all"])
-        assert result.exit_code == 0, result.output
-        assert "Warning: could not background" not in result.output
-        assert all(
-            s.status == SessionStatus.BACKGROUNDED for s in load_state().sessions
-        )
-
-
-class TestWatchCommand:
-    def test_watch_help(self) -> None:
-        from click.testing import CliRunner
-
-        from cw.cli import main
-
-        runner = CliRunner()
-        result = runner.invoke(main, ["watch", "--help"])
-        assert result.exit_code == 0
-        assert "--interval" in result.output
-
-    def test_watch_invokes_watch_flat(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from click.testing import CliRunner
-
-        from cw.cli import main
-        from cw.cli import sessions as cli
-
-        called: list[object] = []
-        monkeypatch.setattr(cli, "watch_flat", lambda **kwargs: called.append(kwargs))
-        runner = CliRunner()
-        result = runner.invoke(main, ["watch"])
-        assert result.exit_code == 0
-        assert called
 
 
 # ---------------------------------------------------------------------------
@@ -13546,7 +13380,7 @@ class TestDevQueueWaitSentinelAware:
         import json as _json
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535"
@@ -13603,7 +13437,7 @@ class TestDevQueueWaitSentinelAware:
         import json as _json
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-mp"
@@ -13658,7 +13492,7 @@ class TestDevQueueWaitSentinelAware:
         which proves the sentinel was not treated as terminal.
         """
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-sc"
@@ -13754,7 +13588,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.auto_dev_result import parse_stdout
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535b"
@@ -13810,7 +13644,7 @@ class TestDevQueueWaitSentinelAware:
         import json as _json
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535c"
@@ -13922,7 +13756,7 @@ class TestDevQueueWaitSentinelAware:
         import json as _json
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535i"
@@ -14030,7 +13864,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.cli.dev_queue._group import _WAIT_EXIT_ATTENTION
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535d"
@@ -14432,7 +14266,7 @@ class TestDevQueueWaitSentinelAware:
     ) -> None:
         """TERMINAL via sentinel without --json emits human-readable line."""
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-535f"
@@ -14589,7 +14423,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.reconcile._shared._transcripts import _transcript_age_seconds
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "no-transcript"
@@ -14620,7 +14454,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.reconcile._shared._transcripts import _transcript_age_seconds
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "no-candidates"
@@ -14649,7 +14483,7 @@ class TestDevQueueWaitSentinelAware:
         from cw.reconcile._shared._transcripts import _transcript_age_seconds
 
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "stale-mtime"
@@ -14754,7 +14588,7 @@ class TestDevQueueWaitSentinelAware:
         instead of trusting that leftover transcript sentinel.
         """
         fake_home = tmp_path / "fake-home"
-        monkeypatch.setattr("cw.cli.sessions.Path.home", lambda: fake_home)
+        monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
         monkeypatch.setattr("cw._util.Path.home", lambda: fake_home)
 
         worktree = tmp_path / "wt" / "auto-dev-2397"
