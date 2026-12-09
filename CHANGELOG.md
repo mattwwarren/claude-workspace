@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **The review attestation and PR sign-off name each round as full or delta (#4115, RFC 0022 R4).** A clean-mode attestation gains an optional `rounds` object, `{full, delta, confirm}`: the full and delta round counts of the converged ledger epoch, each round read through `round_read_mode`, and whether the final confirm round read `full`, `delta` or `none`. `cw review attestation check --json` adds a trailing `rounds` key (a claim, never a verdict input; `null` when not reported), and the PR sign-off section adds a `- review rounds:` line after `- risk:`. No schema version moves. An attestation written before this change, or by a blocking-mode client, reads `not reported`, never all-full.
+
 ## [1.120.0] - 2026-12-09
 
 ### Changed
