@@ -449,7 +449,6 @@ harness-capabilities`), and both are closed `ContextNarrowing` values:
 | claude-native | `narrowable` | `narrowable` |
 | codex | `inherent` | `none` |
 | opencode | `none` | `none` |
-| local | `none` | `none` |
 
 `narrowable` means the harness can restrict what a session loads. `inherent`
 means it already loads less than any profile could allow (codex disables every
