@@ -358,7 +358,30 @@ Bash call. Both are covered by rule 3 below.
    wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside
    a loop is fine. `cw guard-busy-wait` refuses these loops in a Claude-hosted
    worker's Bash call (#3029).
-6. **Gate-slot busy exit.** `prep_pr_state.py gate-run <name>` and
+6. Never improvise a Bash command that can stop on a permission prompt. A
+   headless session has nobody to answer the prompt, so it sits there until
+   the orchestrator closes it: the lane slot stays held and the only way out
+   is to spend another attempt. Two shapes to avoid: improvised scratch setup,
+   `D=.cw/tmp/<name> && mkdir -p $D && rm -f $D/* && ...`, and an extra check
+   piped through `jq` with a filter, such as
+   `cw review converge status | jq -c '{status,next_action}'`. For scratch
+   space, use a fresh, uniquely named path under `.cw/tmp/` for every run, for
+   example `.cw/tmp/<purpose>-<ticket>-<stage>-<suffix>/`, where `<suffix>` is
+   the stage's `attempt` number from `.claude/cw-context.json` (if that path
+   already exists, use any short word that is not already a directory under
+   `.cw/tmp/`). Create it by writing its first file with the Write tool, which
+   creates the directory (no `mkdir`). Never reset a directory with `rm`,
+   `rm -f` or `rm -rf` over a variable or a glob: pick a new name instead. A
+   leftover is harmless, because `.cw/` is git-excluded and goes away with the
+   worktree. For everything else, run one simple command per Bash call: do not
+   improvise a pipe through `jq` with a filter, a `&&` or `;` chain, or a
+   destructive command whose target comes from a `$VAR` or a glob. Read the
+   command's own output instead of reshaping it. A command a stage doc
+   prescribes, pipes and `mkdir -p "$TMPDIR"` included, runs as written: this
+   rule governs only commands you compose yourself. If a call is refused or
+   stops on a prompt nobody can answer, do not retry another spelling of it;
+   use the Read and Write tools or the prescribed command.
+7. **Gate-slot busy exit.** `prep_pr_state.py gate-run <name>` and
    `gate_slot.py --command` let one all-core test run use the host at a time.
    Exit 75 **with** a `CW_GATE_SLOT_BUSY` line means the command did NOT run. It
    is not a pass, a failure or a timeout, whatever a site says about non-zero
@@ -1302,7 +1325,7 @@ commit_count=$(git -C "$TMPWT" log --oneline "$FORK_POINT"..HEAD | wc -l)
 
 **Headless behavior:** If any check fails (including `IMPL_NOT_PUSHED`, or gate setup itself — e.g. `git worktree add` erroring, the gate path being held by a live run, or `gate_key.py` missing (run scripts/install-skills.sh)), set `status: "blocked"`, use the matching `blocker.reason` (`"impl_not_pushed"` or `"impl_failed"`), and do NOT spawn reviewers. Interactive: AskUserQuestion with the failed check output.
 
-**Busy slot.** A fence exit 75 after a `CW_GATE_SLOT_BUSY` line is the **Gate-slot busy exit** (Worker Execution Discipline rule 6): re-run the whole fence, never `impl_failed`. The fence's EXIT trap has already removed `$TMPWT`, and the re-run creates it again. A bash syntax error naming `CW_TEST_CMD` means the fence was copied indented and no test ran: copy it again at column 0.
+**Busy slot.** A fence exit 75 after a `CW_GATE_SLOT_BUSY` line is the **Gate-slot busy exit** (Worker Execution Discipline rule 7): re-run the whole fence, never `impl_failed`. The fence's EXIT trap has already removed `$TMPWT`, and the re-run creates it again. A bash syntax error naming `CW_TEST_CMD` means the fence was copied indented and no test ran: copy it again at column 0.
 
 **Why this works:**
 - Gates run in a checkout of the pushed branch — not the inaccessible impl worktree

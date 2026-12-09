@@ -57,7 +57,7 @@ def test_async_dispatch_notes_disambiguate_agent_tool_scope() -> None:
             _appendix("impl"),
             "## Async dispatch: why never to busy-wait on the impl agent",
         ),
-        (_cmd("auto-dev-review.md"), "**Async dispatch note (verified 2026-08-19).**"),
+        (_cmd("auto-dev-review.md"), "**Async dispatch note.**"),
         (
             _appendix("review"),
             "## Parent turns and subagent turns are not symmetric",
@@ -119,24 +119,27 @@ def test_plan_step1g_tracker_post_never_backgrounds() -> None:
     assert "background" in window.lower()
 
 
-def _rule_6() -> str:
+def _rule_7() -> str:
     from tests._shared.workflow_text import _norm
 
     section = _norm(_worker_execution_discipline_section())
-    start = section.index("6. **Gate-slot busy exit.**")
+    start = section.index("7. **Gate-slot busy exit.**")
     end = section.find("`auto-dev-review.md`'s Step 3a", start)
     return section[start:] if end == -1 else section[start:end]
 
 
-def test_rule_6_follows_rule_5_and_defines_the_busy_exit() -> None:
-    """The slot's busy exit is one named rule, after rule 5, cited by its sites."""
+def test_rule_7_follows_rule_6_and_defines_the_busy_exit() -> None:
+    """The slot's busy exit is one named rule, after rule 6, cited by its sites."""
     from tests._shared.workflow_text import _norm
 
     section = _norm(_worker_execution_discipline_section())
     assert section.index("5. Never wait in a `while`") < section.index(
-        "6. **Gate-slot busy exit.**"
+        "6. Never improvise a Bash command"
     )
-    rule = _rule_6()
+    assert section.index("6. Never improvise a Bash command") < section.index(
+        "7. **Gate-slot busy exit.**"
+    )
+    rule = _rule_7()
     assert "Exit 75 **with** a `CW_GATE_SLOT_BUSY` line" in rule
     assert "200000ms" in rule
     assert "`<N>` of at least 200" in rule
@@ -147,10 +150,10 @@ def test_rule_6_follows_rule_5_and_defines_the_busy_exit() -> None:
 
 
 def test_step4c5_busy_exit_is_not_a_gate_failure() -> None:
-    """Rule 6 overrides rule 3's Step 4c.5 sentence for a busy exit only."""
+    """Rule 7 overrides rule 3's Step 4c.5 sentence for a busy exit only."""
     from tests._shared.workflow_text import _cmd, _norm
 
-    rule = _rule_6()
+    rule = _rule_7()
     assert "overrides rule 3's Step 4c.5 sentence, for a busy exit only" in rule
     assert "reverts nothing and parks nothing" in rule
     finalize = _norm(_cmd("auto-dev-finalize.md"))

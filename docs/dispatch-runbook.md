@@ -4112,7 +4112,46 @@ the last bullets below.
 - The codex fix and tracker-IO turns now run with `--json` so their usage is
   readable; the fix turn still runs without `--ephemeral`.
 
-There is no per-model, per-stage spend report yet (#3551).
+#### Spend report: `cw usage-report`
+
+`cw usage-report` sums the recorded usage into a per-model and a per-stage token
+report. It is read-only: it loads the live `sessions.json`, takes no lock,
+reconciles nothing and writes nothing. It reads `Session.usage` and
+`Session.cost_breakdown` and nothing else, so it never double-counts against
+`TicketTask.total_tokens`.
+
+- **Window.** `--days N` (default 7), or `--since ISO` with an optional
+  `--until ISO` (default now); `--days` with `--since` is a usage error. A date
+  alone works and a value with no timezone is read as UTC (with a warning).
+  Membership is half-open `[start, end)` in UTC, on the session's
+  `completed_at`, else `started_at`.
+- **Tokens and dollars.** Every row shows input (cached is a subset of it),
+  cached, cache write, output, reasoning, total (input plus output) and turns.
+  Dollars exist per model only, because `cost_breakdown` is keyed by model and
+  there is no stage-by-model split to price. A model with no configured price
+  shows `no price`, never `$0.00`. A model priced for only some of its sessions
+  shows the priced part as `$X.XX (priced N of M sessions)`, never as the
+  model's total.
+- **Unavailable and unknown.** Sessions whose usage is `unavailable` (counted by
+  reason) or `none` (unknown) are counted, never summed as zero. A `partial`
+  session's recorded tokens are included, and its unreported turns are counted.
+  The grand total is the sum of every session's `by_model` totals, so it
+  reconciles with `cw session show --json`.
+- **Subagents.** Subagent spend is not included yet (#4103); `--json` carries
+  `includes_subagents: false`.
+- **Archives.** Only the hot `sessions.json` is read. When a dated archive file
+  could hold in-window sessions, stderr says how many were not read and `--json`
+  carries `archived_files_not_shown`. The notice is a conservative bound: it is
+  keyed on the archive's prune date, so it can fire after an auto-prune that
+  archived only older sessions.
+- **Privacy.** The default output carries no client, ticket, session name or id,
+  branch, lane or path, and a model string that is not a plain name
+  (`[A-Za-z0-9][A-Za-z0-9._:-]*`) merges into one `other` row.
+  `--include-identifiers` adds `by_client` and `by_ticket` sections and shows
+  raw model strings, except path-like ones (containing `/` or `\`, or starting
+  with `~` or `.`), which stay merged into `other`; it never adds paths,
+  branches or session names.
+- **Output.** `--json` emits `schema_version: 1` with every key present.
 
 ### Legacy codex session recovery (`cw codex migrate-legacy`, RFC 0014 B1)
 
@@ -6886,6 +6925,7 @@ state.
 - `Bash(cw config show:*)`
 - `Bash(cw config concurrency get:*)`
 - `Bash(cw preflight:*)`
+- `Bash(cw usage-report:*)`
 
 State-changing verbs are intentionally not listed: `cw lane set`,
 `cw config concurrency set|clear`, `cw dev-queue approve|resolve`,

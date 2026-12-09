@@ -1,6 +1,6 @@
 """Doc and executed-fence guards for the host gate slot.
 
-Worker Execution Discipline rule 6, **Gate-slot busy exit**, is the single
+Worker Execution Discipline rule 7, **Gate-slot busy exit**, is the single
 definition of what a slotted gate call's exit 75 means. Every site that runs a
 slotted test run cites it by that name, and none restates it. The monolith's
 Mitigation 1 fence is the one new heredoc fence: it is executed here, verbatim,
@@ -146,7 +146,7 @@ def test_new_prose_carries_no_ticket_number() -> None:
         _monolith_busy_paragraph(),
     ):
         assert _TICKET_REF.search(text) is None
-    rule = _paragraph(_cmd("auto-dev.md"), f"6. **{_RULE_NAME}.**")
+    rule = _paragraph(_cmd("auto-dev.md"), f"7. **{_RULE_NAME}.**")
     assert _TICKET_REF.search(rule) is None
 
 
@@ -258,7 +258,7 @@ def test_the_section_helper_still_finds_the_discipline_section() -> None:
     section = _section_between(
         _cmd("auto-dev.md"), "## Worker Execution Discipline", "## Comment provenance"
     )
-    assert f"6. **{_RULE_NAME}.**" in section
+    assert f"7. **{_RULE_NAME}.**" in section
 
 
 def test_finalize_probes_gate_run_before_the_first_slotted_gate() -> None:
