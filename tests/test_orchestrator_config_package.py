@@ -27,6 +27,9 @@ this file pins the things that suite cannot see:
    serialization schemas, default dump) for ``event_archive_retention_days``.
    #3995 re-captured the five executor-bearing entries again: the ``endpoint``
    property and the ``local`` ``Harness`` value left the schemas.
+   #4104 re-captured four entries (the ``LaneConfig`` validation and
+   serialization schemas, the ``LaneConfig`` default dump, and the
+   ``ClientConfig`` validation schema) for the ``worker_profile`` field.
 2. The import surface is frozen. ``EXPECTED_EXPORTS`` is hard-coded, not
    re-derived from the package, so a dropped re-export fails loudly, and every
    ``cw.models`` re-export is the same object as the package's.

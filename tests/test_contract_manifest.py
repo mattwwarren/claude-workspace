@@ -1385,6 +1385,15 @@ def test_named_gap_dispositions(
         assert cell.ref == _PREFLIGHT_REF
 
 
+def test_subagent_ceiling_elements_are_codex_not_applicable() -> None:
+    """#4064: the pre-spawn gate run and the impl gate ceiling have no codex
+    subagent; cw runs the gates itself, so the codex cell is not-applicable."""
+    for element_id in ("finalize.pre-spawn-gate-run", "impl.subagent-gate-ceiling"):
+        assert _real_cell(element_id, "claude-native").disposition == "implemented"
+        cell = _real_cell(element_id, CODEX_BACKEND)
+        assert isinstance(cell, NotApplicableDisposition), element_id
+
+
 def test_binding_reasons_are_covered_by_the_blocker_reason_table() -> None:
     """RFC 0019 H2b (#3744): the binding parks ride the blocker-reason element."""
     covers = set(_manifest().elements["orch.blocker-reason-table"].covers)
@@ -2008,7 +2017,7 @@ def test_codex_finalize_cell_counts() -> None:
             counts[cell.disposition] = counts.get(cell.disposition, 0) + 1
     assert counts == {
         "implemented": 48,
-        "not-applicable": 43,
+        "not-applicable": 44,
     }
 
 

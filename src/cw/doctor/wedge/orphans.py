@@ -199,6 +199,7 @@ def _check_wedge_active_null_liveness_orphan(
                 ticket_id=ticket_id,
                 recipe=_null_liveness_orphan_recipe(session.id, backend, reason),
                 state_file=str(state_file()),
+                client=session.client,
             )
         )
     return findings
@@ -259,6 +260,7 @@ def _check_wedge_leaked_daemon_worker(state: CwState) -> list[WedgeFinding]:
                     f" ({owner}). Run: cw doctor --reap to stop it."
                 ),
                 state_file=str(state_file()),
+                client=session.client if session is not None else None,
                 daemon_short_id=worker.short_id,
             )
         )

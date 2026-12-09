@@ -14,8 +14,9 @@ cycles):
 - ``stage`` — ``StageExecutorConfig``, ``StagePipelineConfig``. Depends on
   ``constants`` and ``cw.models.enums``.
 - ``lane`` — ``LaneConfig`` and ``CODEX_TIER_CLAIM_SUPPRESSION``. Depends on
-  ``stage``, ``cw.models.tasks`` (for the shared recipe-key validators) and
-  ``cw.models.enums``.
+  ``stage``, ``cw.models.tasks`` (for the shared recipe-key validators),
+  ``cw.models.enums`` and the ``cw.models.worker_profile`` leaf (for
+  ``WorkerProfile``).
 - ``operator_forward`` — ``OperatorChannelForward`` and its default
   forward-sets. Depends on ``cw.models.enums`` only.
 - ``orchestrator`` — ``OrchestratorConfig``. Depends on ``constants``,

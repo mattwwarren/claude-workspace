@@ -187,7 +187,7 @@ _WEDGE_LEAKED_DAEMON_WORKER = "wedge/leaked-daemon-worker"
 # counterpart of the class-5 exclusion above: class 5 skips these rows because
 # they only look dead, so without this class an operator sees a lane slot held
 # by a row no doctor finding names. Advisory only: it must stay out of every
-# ``--reap`` selector (``_reap_wedge_findings`` lists it in the
-# ``running_ticket_ids`` exclusion set), and its recipe is the row's own
+# ``--reap`` selector (``_reap_wedge_findings`` lists it in
+# ``_RUNNING_EXCLUDED_CLASSES``), and its recipe is the row's own
 # ``cw dev-queue`` next command, never ``cw doctor --reap``.
 _WEDGE_OPERATOR_GATED_PARK = "wedge/operator-gated-park"

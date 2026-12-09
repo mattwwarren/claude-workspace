@@ -1,6 +1,6 @@
 [project]
 name = "claude-workspace"
-version = "1.118.0"
+version = "1.119.0"
 description = "Multi-session workspace orchestrator for Claude Code"
 readme = "README.md"
 authors = [
@@ -268,9 +268,6 @@ ignore = [
     # moved these models into the sibling `_models` submodule, leaving this one
     # with no RUNTIME use of any of them.
     "TC001",
-]
-"src/cw/tui.py" = [
-    "TCH003",  # WatchRow Pydantic model needs runtime access to Path
 ]
 "src/cw/pr_events_auth.py" = [
     # CW_PR_EVENTS_HMAC_SECRET_ENV holds an ENV VAR NAME string, not a secret

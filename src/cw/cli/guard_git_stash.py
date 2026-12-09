@@ -30,10 +30,13 @@ Best-effort, not adversarial: the command is tokenised quote-aware, so the words
 inside a quoted argument (a commit message, an ``echo``) never match, and
 ``bash -c``/``eval`` scripts are followed two levels deep. Not caught: a git
 alias that expands to ``stash`` (``-c alias.x=stash``), backtick substitution,
-and scripts that call git internally. An unquoted ``echo git stash pop`` is a
-deliberate false positive, the same shape the #3076 guard accepts. An
-unparseable command (an unterminated quote) gives no verdict. No toggle and no
-event: the guard can only refuse a worker something it must not do.
+scripts that call git internally, and a heredoc opened inside a double-quoted
+substitution (``"$(cat <<EOF ... )"``), whose body's quotes then mispair the
+quoting that follows (see :mod:`cw.cli._shell_scan`). An unquoted
+``echo git stash pop`` is a deliberate false positive, the same shape the #3076
+guard accepts. There is no verdict when the command still does not tokenise
+after being re-read without heredoc detection. No toggle and no event: the guard
+can only refuse a worker something it must not do.
 """
 
 from __future__ import annotations
@@ -105,8 +108,14 @@ def _without_redirects(tokens: list[str]) -> list[str]:
     """*tokens* minus redirections (``> file``, ``2>&1``) and their operands.
 
     A redirection is not an argument to git, so ``git stash > /dev/null`` is
-    still a bare stash. A bare-number token before the operator is its file
-    descriptor (``2 >& 1``), not an argument.
+    still a bare stash. A number is dropped only when it is the operand of an
+    operator (``>&2``, ``2>&1``): the scanner already removed an fd number that
+    touches its operator (``2>f``), so a number that survives before an operator
+    is an argument (``git stash drop 1 >f``). In bash ``2 >& 1`` is likewise an
+    argument followed by a redirection to fd 1.
+
+    The operand check comes first: the token after an operator is always its
+    operand, even one that reads like an operator.
     """
     kept: list[str] = []
     skip_operand = False
@@ -115,8 +124,6 @@ def _without_redirects(tokens: list[str]) -> list[str]:
             skip_operand = False
         elif token and set(token) <= _REDIRECT_CHARS:
             skip_operand = True
-            if kept and kept[-1].isdigit():
-                kept.pop()
         else:
             kept.append(token)
     return kept

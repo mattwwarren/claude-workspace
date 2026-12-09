@@ -784,6 +784,28 @@
      },
      "title": "StagePipelineConfig",
      "type": "object"
+    },
+    "WorkerProfile": {
+     "additionalProperties": false,
+     "description": "Opt-in ceiling on what a worker session loads (RFC 0022 P1, #4104).\n\nThe bound roles' MCP servers and claude-native plugins are always in the\nset; ``extra_mcp_servers`` and ``extra_plugins`` name more. Entries are\nstripped, non-blank and not duplicated. A lane's block replaces the\nclient's wholesale.",
+     "properties": {
+      "extra_mcp_servers": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Extra Mcp Servers",
+       "type": "array"
+      },
+      "extra_plugins": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Extra Plugins",
+       "type": "array"
+      }
+     },
+     "title": "WorkerProfile",
+     "type": "object"
     }
    },
    "additionalProperties": false,
@@ -902,6 +924,17 @@
      "anyOf": [
       {
        "$ref": "#/$defs/StagePipelineConfig"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "worker_profile": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WorkerProfile"
       },
       {
        "type": "null"
@@ -2165,6 +2198,17 @@
        ],
        "default": null
       },
+      "worker_profile": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/WorkerProfile"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
       "signoff": {
        "anyOf": [
         {
@@ -2931,6 +2975,28 @@
      ],
      "title": "WorkerEffort",
      "type": "string"
+    },
+    "WorkerProfile": {
+     "additionalProperties": false,
+     "description": "Opt-in ceiling on what a worker session loads (RFC 0022 P1, #4104).\n\nThe bound roles' MCP servers and claude-native plugins are always in the\nset; ``extra_mcp_servers`` and ``extra_plugins`` name more. Entries are\nstripped, non-blank and not duplicated. A lane's block replaces the\nclient's wholesale.",
+     "properties": {
+      "extra_mcp_servers": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Extra Mcp Servers",
+       "type": "array"
+      },
+      "extra_plugins": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Extra Plugins",
+       "type": "array"
+      }
+     },
+     "title": "WorkerProfile",
+     "type": "object"
     }
    },
    "additionalProperties": false,
@@ -3096,6 +3162,17 @@
     },
     "bindings": {
      "$ref": "#/$defs/Bindings"
+    },
+    "worker_profile": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WorkerProfile"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
     },
     "outbox": {
      "$ref": "#/$defs/OutboxConfig"
@@ -3960,6 +4037,28 @@
      },
      "title": "StagePipelineConfig",
      "type": "object"
+    },
+    "WorkerProfile": {
+     "additionalProperties": false,
+     "description": "Opt-in ceiling on what a worker session loads (RFC 0022 P1, #4104).\n\nThe bound roles' MCP servers and claude-native plugins are always in the\nset; ``extra_mcp_servers`` and ``extra_plugins`` name more. Entries are\nstripped, non-blank and not duplicated. A lane's block replaces the\nclient's wholesale.",
+     "properties": {
+      "extra_mcp_servers": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Extra Mcp Servers",
+       "type": "array"
+      },
+      "extra_plugins": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Extra Plugins",
+       "type": "array"
+      }
+     },
+     "title": "WorkerProfile",
+     "type": "object"
     }
    },
    "additionalProperties": false,
@@ -4078,6 +4177,17 @@
      "anyOf": [
       {
        "$ref": "#/$defs/StagePipelineConfig"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "worker_profile": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WorkerProfile"
       },
       {
        "type": "null"
@@ -4367,6 +4477,7 @@
    "subagent_spawn_guard_enabled": null,
    "background_tool_guard_enabled": null,
    "pipeline": null,
+   "worker_profile": null,
    "signoff": null,
    "finalize_gate": null,
    "codex_fix_loop_enabled": null,

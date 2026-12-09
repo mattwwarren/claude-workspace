@@ -211,9 +211,10 @@ class Session(BaseModel):
     # stamped a source yet). See GitHub #1456.
     last_result_source: LastResultSource | None = None
     # RFC 0018 C4 (#3063) — per-stage and per-model token totals plus an
-    # availability state, recorded for non-claude stage turns. None for a
-    # session that never recorded usage (every claude-native session, and any
-    # session older than schema v20). Never a stand-in for cost_usd.
+    # availability state, recorded for non-claude stage turns, and for a
+    # claude-native session completed by the Stop hook (#4101, read from its
+    # transcript). None means unknown, not zero: any other completer, or a
+    # session older than schema v20. Never a stand-in for cost_usd.
     usage: SessionUsage | None = None
 
 

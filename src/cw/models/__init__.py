@@ -44,6 +44,10 @@ each submodule only imports from those above it (no cycles):
   session's inbound mailbox (#2212). Also a DAG root.
 - ``worker_effort`` — ``WorkerEffort``, the closed per-client effort level for
   Claude workers (#2350). A DAG root, re-exported here.
+- ``worker_profile`` — ``WorkerProfile``, the opt-in per-client or per-lane worker
+  profile block (RFC 0022 P1, #4104). A pure-pydantic DAG root that ``client``
+  and ``orchestrator_config.lane`` import; imported by submodule path, not
+  re-exported.
 - ``session`` — ``LocalLivenessBackend``, ``LocalLivenessHandle``, ``Session``.
 - ``bindings`` — ``Bindings`` and the per-role binding models of a client's
   ``bindings`` block (RFC 0019 R1, #3702). Depends only on

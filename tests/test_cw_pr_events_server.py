@@ -32,7 +32,6 @@ from cw.cw_pr_events_server import (
     make_app,
     serve,
     subscribe,
-    subscribe_with_cursor,
     unsubscribe,
 )
 from cw.dev_queue import load_dev_queue, save_dev_queue
@@ -64,13 +63,11 @@ def _reset_subscribers() -> Generator[None]:
 
 @pytest.fixture(autouse=True)
 def _reset_channel_state() -> Generator[None]:
-    """Reset durable-replay in-memory state between tests."""
+    """Reset the in-memory offset counter between tests."""
     with _server_mod._file_lock:
-        _server_mod._cursors.clear()
         _server_mod._event_offset[0] = 0
     yield
     with _server_mod._file_lock:
-        _server_mod._cursors.clear()
         _server_mod._event_offset[0] = 0
 
 
@@ -551,274 +548,68 @@ class TestReadEventsFromOffset:
         assert len(result) == 1
 
 
-class TestSubscribeWithCursor:
-    def test_returns_queue(self) -> None:
-        q = subscribe_with_cursor("sub1")
-        assert isinstance(q, queue.SimpleQueue)
-        unsubscribe(q)
+def _pr_marker_event(marker: str) -> dict[str, str]:
+    return {"notification_type": "cw-pr-event", "message": marker, "title": "t"}
 
-    def test_replays_missed_events(self) -> None:
-        from cw.cw_pr_events_server import _append_event
 
-        _append_event(
-            {"notification_type": "cw-pr-event", "message": "a", "title": "a"}
-        )
-        _append_event(
-            {"notification_type": "cw-pr-event", "message": "b", "title": "b"}
-        )
-        _append_event(
-            {"notification_type": "cw-pr-event", "message": "c", "title": "c"}
-        )
+class TestPrRouteIsLiveOnly:
+    """The /sse route sends a new connection only later broadcasts (#3972)."""
 
-        _server_mod._cursors["sub2"] = 1
-        q = subscribe_with_cursor("sub2")
-        try:
-            items = []
-            while not q.empty():
-                items.append(q.get_nowait())
-            assert len(items) == 2
-            assert items[0]["offset"] == 1
-            assert items[1]["offset"] == 2
-        finally:
-            unsubscribe(q)
+    def test_new_connection_gets_no_history_only_later_events(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tests._shared.channel_proxy import drive_sse_route, find_mount_app
 
-    def test_no_replay_when_caught_up(self) -> None:
-        from cw.cw_pr_events_server import _append_event
+        _seed_pr_events(3)
+        broadcast(_pr_marker_event("before-connect"))
+        app = find_mount_app(make_app().routes, "/sse")
 
-        _append_event(
-            {"notification_type": "cw-pr-event", "message": "a", "title": "a"}
-        )
-        _append_event(
-            {"notification_type": "cw-pr-event", "message": "b", "title": "b"}
+        def _after() -> bytes:
+            broadcast(_pr_marker_event("after-connect"))
+            return b"after-connect"
+
+        body = drive_sse_route(
+            app,
+            query_string=b"client_id=acme",
+            broadcast_after_subscribe=_after,
+            patch_subscribe=_server_mod,
+            monkeypatch=monkeypatch,
         )
 
-        _server_mod._cursors["sub3"] = 2
-        q = subscribe_with_cursor("sub3")
-        try:
-            assert q.empty()
-        finally:
-            unsubscribe(q)
+        assert b"before-connect" not in body
+        assert b"after-connect" in body
 
-    def test_registers_for_future_events(self) -> None:
-        q = subscribe_with_cursor("sub4")
-        try:
-            broadcast(
-                {"notification_type": "cw-pr-event", "message": "future", "title": "f"}
-            )
-            item = q.get_nowait()
-            assert item["notification_type"] == "cw-pr-event"
-        finally:
-            unsubscribe(q)
+    def test_routes_are_sse_messages_and_pr_event_only(self) -> None:
+        assert [r.path for r in make_app().routes] == [
+            "/sse",
+            "/messages",
+            "/pr-event",
+        ]
+
+    def test_post_ack_is_not_found(self) -> None:
+        client = TestClient(make_app(allow_unsigned=True))
+        resp = client.post("/ack", json={"client_id": "c1", "offset": 0})
+        assert resp.status_code == 404
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "subscribe_with_cursor",
+            "ack_offset",
+            "handle_post_ack",
+            "_cursors",
+            "_load_cursors",
+            "AckRequest",
+        ],
+    )
+    def test_replay_and_ack_surface_is_gone(self, name: str) -> None:
+        assert not hasattr(_server_mod, name)
 
 
 def _seed_pr_events(n: int) -> None:
     """Broadcast ``n`` events so the PR channel frontier is ``n``."""
     for i in range(n):
         broadcast({"notification_type": "cw-pr-event", "n": i})
-
-
-class TestAckOffset:
-    def test_persists_cursor_to_file(self) -> None:
-        from cw.config import state_dir
-        from cw.cw_pr_events_server import ack_offset
-
-        _seed_pr_events(4)
-        ack_offset("sub-a", 3)
-        path = state_dir() / "channel-cursors.json"
-        data = json.loads(path.read_text())
-        assert data == {"sub-a": 3}
-
-    def test_updates_in_memory_cursors(self) -> None:
-        from cw.cw_pr_events_server import ack_offset
-
-        _seed_pr_events(8)
-        ack_offset("sub-b", 7)
-        assert _server_mod._cursors["sub-b"] == 7
-
-    def test_overwrites_previous_cursor(self) -> None:
-        from cw.cw_pr_events_server import ack_offset
-
-        _seed_pr_events(6)
-        ack_offset("sub-c", 1)
-        ack_offset("sub-c", 5)
-        assert _server_mod._cursors["sub-c"] == 5
-
-    def test_regression_is_noop_returning_higher_cursor(self) -> None:
-        from cw.cw_pr_events_server import ack_offset
-
-        _seed_pr_events(6)
-        assert ack_offset("sub-d", 5) == 5
-        assert ack_offset("sub-d", 2) == 5
-        assert _server_mod._cursors["sub-d"] == 5
-
-    def test_future_ack_raises_value_error(self) -> None:
-        from cw.cw_pr_events_server import ack_offset
-
-        _seed_pr_events(2)
-        with pytest.raises(ValueError, match="frontier 2"):
-            ack_offset("sub-e", 3)
-        assert "sub-e" not in _server_mod._cursors
-
-
-class TestAckRequestModel:
-    def test_valid_dict_accepted(self) -> None:
-        from cw.cw_pr_events_server import AckRequest
-
-        req = AckRequest.model_validate({"client_id": "c1", "offset": 3})
-        assert (req.client_id, req.offset) == ("c1", 3)
-
-    def test_reexport_is_the_shared_event_bus_model(self) -> None:
-        from cw.cw_pr_events_server import AckRequest
-        from cw.event_bus import AckRequest as BusAckRequest
-
-        assert AckRequest is BusAckRequest
-
-    @pytest.mark.parametrize("bad_offset", [-1, True, "5", 1.5, None])
-    def test_strict_offset_rejected(self, bad_offset: Any) -> None:
-        from cw.cw_pr_events_server import AckRequest
-
-        with pytest.raises(ValidationError):
-            AckRequest.model_validate({"client_id": "c1", "offset": bad_offset})
-
-    @pytest.mark.parametrize("bad_id", ["", "   ", 7, None])
-    def test_blank_or_non_str_client_id_rejected(self, bad_id: Any) -> None:
-        from cw.cw_pr_events_server import AckRequest
-
-        with pytest.raises(ValidationError):
-            AckRequest.model_validate({"client_id": bad_id, "offset": 1})
-
-
-class TestHandlePostAck:
-    def _make_client(self) -> TestClient:
-        return TestClient(make_app())
-
-    def test_valid_request_returns_ok_with_cursor(self) -> None:
-        client = self._make_client()
-        resp = client.post("/ack", json={"client_id": "c1", "offset": 0})
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "cursor": 0}
-
-    def test_valid_advance_returns_effective_cursor(self) -> None:
-        _seed_pr_events(10)
-        client = self._make_client()
-        resp = client.post("/ack", json={"client_id": "c1", "offset": 7})
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "cursor": 7}
-
-    def test_duplicate_returns_same_cursor(self) -> None:
-        _seed_pr_events(10)
-        client = self._make_client()
-        client.post("/ack", json={"client_id": "c1", "offset": 7})
-        resp = client.post("/ack", json={"client_id": "c1", "offset": 7})
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "cursor": 7}
-
-    def test_regression_returns_200_with_higher_cursor(self) -> None:
-        _seed_pr_events(10)
-        client = self._make_client()
-        client.post("/ack", json={"client_id": "c1", "offset": 8})
-        resp = client.post("/ack", json={"client_id": "c1", "offset": 3})
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok", "cursor": 8}
-        assert _server_mod._cursors == {"c1": 8}
-
-    def test_future_ack_returns_400_and_changes_nothing(self) -> None:
-        from cw.config import state_dir
-
-        _seed_pr_events(3)
-        client = self._make_client()
-        resp = client.post("/ack", json={"client_id": "c1", "offset": 4})
-        assert resp.status_code == 400
-        error = resp.json()["error"]
-        assert "4" in error
-        assert "frontier 3" in error
-        assert _server_mod._cursors == {}
-        assert not (state_dir() / "channel-cursors.json").exists()
-
-    @pytest.mark.parametrize(
-        "body",
-        [
-            {"client_id": "c1", "offset": -1},
-            {"client_id": "c1", "offset": True},
-            {"client_id": "c1", "offset": "5"},
-            {"client_id": "c1", "offset": 1.5},
-            {"client_id": "", "offset": 1},
-            {"client_id": "   ", "offset": 1},
-            {"client_id": "c1"},
-            {"offset": 1},
-        ],
-    )
-    def test_invalid_requests_return_400(self, body: dict[str, Any]) -> None:
-        _seed_pr_events(3)
-        client = self._make_client()
-        resp = client.post("/ack", json=body)
-        assert resp.status_code == 400
-        assert "error" in resp.json()
-        assert _server_mod._cursors == {}
-
-    def test_non_dict_json_body_returns_400(self) -> None:
-        client = self._make_client()
-        resp = client.post("/ack", json=[1, 2, 3])
-        assert resp.status_code == 400
-
-    def test_invalid_json_body_returns_400(self) -> None:
-        client = self._make_client()
-        resp = client.post(
-            "/ack", content=b"{not json", headers={"content-type": "application/json"}
-        )
-        assert resp.status_code == 400
-
-    def test_updates_cursor(self) -> None:
-        _seed_pr_events(45)
-        client = self._make_client()
-        client.post("/ack", json={"client_id": "c2", "offset": 42})
-        assert _server_mod._cursors["c2"] == 42
-
-    def test_independent_clients(self) -> None:
-        _seed_pr_events(10)
-        client = self._make_client()
-        client.post("/ack", json={"client_id": "a", "offset": 2})
-        client.post("/ack", json={"client_id": "b", "offset": 9})
-        assert _server_mod._cursors == {"a": 2, "b": 9}
-
-    def test_restart_persistence_replays_only_suffix(self) -> None:
-        _seed_pr_events(5)
-        client = self._make_client()
-        client.post("/ack", json={"client_id": "c1", "offset": 3})
-
-        _server_mod._cursors.clear()
-        _server_mod._cursors.update(_server_mod._load_cursors())
-        assert _server_mod._cursors == {"c1": 3}
-        q = subscribe_with_cursor("c1")
-        try:
-            offsets = []
-            while not q.empty():
-                offsets.append(q.get_nowait()["offset"])
-            assert offsets == [3, 4]
-        finally:
-            unsubscribe(q)
-
-    def test_concurrent_posts_converge_to_max(self) -> None:
-        import concurrent.futures
-
-        _seed_pr_events(10)
-        client = self._make_client()
-        offsets = [3, 9, 1, 7, 10, 0, 5, 8, 2, 6]
-
-        def _post(offset: int) -> int:
-            return client.post(
-                "/ack", json={"client_id": "c1", "offset": offset}
-            ).status_code
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
-            codes = list(executor.map(_post, offsets))
-        assert codes == [200] * len(offsets)
-        assert _server_mod._cursors["c1"] == 10
-
-    def test_route_registered(self) -> None:
-        app = make_app()
-        route_paths = [r.path for r in app.routes]
-        assert "/ack" in route_paths
 
 
 class TestBroadcastDurable:
@@ -848,61 +639,6 @@ class TestBroadcastDurable:
             assert item["notification_type"] == "cw-pr-event"
         finally:
             unsubscribe(q)
-
-
-class TestDurableReplay:
-    def test_five_events_survive_subscriber_restart(self) -> None:
-        """Primary acceptance criterion from ticket."""
-
-        # 1. Broadcast 5 events
-        for i in range(5):
-            broadcast(
-                {
-                    "notification_type": "cw-pr-event",
-                    "message": f"msg{i}",
-                    "title": f"t{i}",
-                }
-            )
-
-        # 2. Subscribe with cursor at 0 (no prior cursor) — simulates reconnect
-        q = subscribe_with_cursor("dispatcher")
-        try:
-            # 3. Drain queue
-            items = []
-            while not q.empty():
-                items.append(q.get_nowait())
-
-            # 4. Assert exactly 5 notifications with offsets 0-4
-            assert len(items) == 5
-            assert {item["offset"] for item in items} == {0, 1, 2, 3, 4}
-        finally:
-            unsubscribe(q)
-
-
-class TestLoadCursors:
-    def test_returns_empty_for_missing_file(self) -> None:
-        from cw.cw_pr_events_server import _load_cursors
-
-        result = _load_cursors()
-        assert result == {}
-
-    def test_returns_persisted_cursors(self) -> None:
-        from cw.config import state_dir
-        from cw.cw_pr_events_server import _load_cursors
-
-        path = state_dir() / "channel-cursors.json"
-        path.write_text(json.dumps({"sub-x": 5, "sub-y": 12}))
-        result = _load_cursors()
-        assert result == {"sub-x": 5, "sub-y": 12}
-
-    def test_returns_empty_on_corrupt_file(self) -> None:
-        from cw.config import state_dir
-        from cw.cw_pr_events_server import _load_cursors
-
-        path = state_dir() / "channel-cursors.json"
-        path.write_text("not-json")
-        result = _load_cursors()
-        assert result == {}
 
 
 class TestLoadOffsetFromFile:
@@ -1065,86 +801,21 @@ class TestSSERouting:
         mw = _SSESlashMiddleware(_capture)
 
         async def _run() -> None:
-            for path in ["/ack", "/pr-event", "/messages"]:
+            for path in ["/pr-event", "/messages", "/messages/"]:
                 scope = {"type": "http", "path": path, "query_string": b""}
                 await mw(scope, None, None)
 
         asyncio.run(_run())
-        assert captured == ["/ack", "/pr-event", "/messages"]
+        assert captured == ["/pr-event", "/messages", "/messages/"]
 
 
 # ---------------------------------------------------------------------------
-# Defect #433: subscribe_with_cursor TOCTOU / fsync fixes
+# Defect #433: append fsync fix
 # ---------------------------------------------------------------------------
 
 
-class TestSubscribeWithCursorTOCTOU:
-    """Subscribe+replay window must not deliver duplicate events (TOCTOU fix)."""
-
-    def test_no_double_delivery_when_broadcast_races_subscribe(self) -> None:
-        """Event broadcast during subscribe+replay gap must NOT be double-delivered."""
-        from cw.cw_pr_events_server import _append_event
-
-        # Set up: event 0 already appended, cursor at 0 (will replay from 0)
-        _append_event(
-            {"notification_type": "cw-pr-event", "message": "pre", "title": "pre"}
-        )
-        # cursor at 0 means subscriber expects to replay from 0
-
-        # The TOCTOU window: between subscribe() and _read_events_from_offset(),
-        # a broadcast appends event offset=1 and fans out to the new subscriber.
-        # The replay then also reads offset=1 → double delivery.
-        #
-        # The fix: replay is bounded to the offset snapshotted BEFORE subscribe(),
-        # so event offset=1 (appended after snapshot) is excluded from replay
-        # (it is delivered only via the live fan-out).
-
-        results: list[list[dict]] = []
-        errors: list[Exception] = []
-
-        def _subscriber() -> None:
-            try:
-                q = subscribe_with_cursor("toctou-sub")
-                # Drain all items including any replayed ones
-                items = []
-                import time
-
-                deadline = time.monotonic() + 1.0
-                while time.monotonic() < deadline:
-                    try:
-                        items.append(q.get_nowait())
-                    except Exception:  # noqa: BLE001
-                        import time as _t
-
-                        _t.sleep(0.01)
-                results.append(items)
-                unsubscribe(q)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(exc)
-
-        sub_thread = threading.Thread(target=_subscriber)
-        sub_thread.start()
-
-        # Broadcast immediately (may hit the gap)
-        broadcast(
-            {
-                "notification_type": "cw-pr-event",
-                "message": "concurrent",
-                "title": "c",
-            }
-        )
-
-        sub_thread.join(timeout=5)
-        assert not errors, f"Subscriber thread errored: {errors}"
-        assert results, "Subscriber produced no results"
-
-        items = results[0]
-        offsets = [item.get("offset") for item in items]
-        # No offset should appear twice — even if event 0 AND 1 are received,
-        # each must appear exactly once.
-        assert len(offsets) == len(set(offsets)), (
-            f"Duplicate delivery detected: offsets={offsets}"
-        )
+class TestAppendEventDurability:
+    """Appended records are flushed and fsynced before fan-out."""
 
     def test_append_event_fsyncs_after_flush(self) -> None:
         """_append_event must call os.fsync after flush (durability fix)."""
@@ -1480,18 +1151,18 @@ class TestPRChannelOrdering:
         assert second["event_time"] == "2026-11-09T11:00:00.000+00:00"
         assert first["event_id"] != second["event_id"]
 
-    def test_live_equals_replay_for_fresh_client(self) -> None:
+    def test_live_item_equals_persisted_record(self) -> None:
         client = TestClient(make_app(allow_unsigned=True))
-        client.post(
-            "/pr-event",
-            json={"repo": "acme/widgets", "pr_number": 1, "event_type": "merged"},
-        )
-        live = _durable_messages()
-        replay_q = _server_mod.subscribe_with_cursor("fresh-client")
-        replayed = []
-        while not replay_q.empty():
-            replayed.append(json.loads(replay_q.get_nowait()["message"]))
-        assert replayed == live
+        live_q = subscribe()
+        try:
+            client.post(
+                "/pr-event",
+                json={"repo": "acme/widgets", "pr_number": 1, "event_type": "merged"},
+            )
+            live = [json.loads(live_q.get_nowait()["message"])]
+        finally:
+            unsubscribe(live_q)
+        assert live == _durable_messages()
 
     def test_restart_continues_offsets_from_file(self) -> None:
         client = TestClient(make_app(allow_unsigned=True))
@@ -1503,8 +1174,6 @@ class TestPRChannelOrdering:
         }
         client.post("/pr-event", json=body)
         before = _server_mod._read_events_from_offset(0)[0]
-        _server_mod._cursors.clear()
-        _server_mod._cursors.update(_server_mod._load_cursors())
         _server_mod._event_offset[0] = _server_mod._load_offset_from_file()
         client.post("/pr-event", json=body)
         after = _server_mod._read_events_from_offset(0)

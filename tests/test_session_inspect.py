@@ -254,6 +254,106 @@ class TestSessionShow:
         assert "reap_reason: wall_clock_budget" in result.output
 
 
+class TestSessionShowStartContext:
+    """Start-context and per-model/subagent lines in ``session show`` (#4102)."""
+
+    @staticmethod
+    def _lines(tmp_path: Path, usage: SessionUsage | None) -> list[str]:
+        _seed_sessions(_make_session(tmp_path, usage=usage))
+        result = CliRunner().invoke(main, ["session", "show", "abcd1234"])
+        assert result.exit_code == 0
+        return result.output.splitlines()
+
+    @staticmethod
+    def _rich_usage() -> SessionUsage:
+        return SessionUsage(
+            state=UsageState.RECORDED,
+            by_model={
+                "a": TokenTotals(
+                    input_tokens=100,
+                    cached_input_tokens=40,
+                    cache_write_input_tokens=7,
+                    output_tokens=10,
+                    reasoning_tokens=5,
+                    turns=2,
+                ),
+                "b": TokenTotals(input_tokens=1, output_tokens=2, turns=1),
+            },
+            subagents={
+                "m": TokenTotals(input_tokens=9, output_tokens=3, turns=1),
+            },
+            subagent_transcripts=2,
+            start_context_tokens=41200,
+        )
+
+    def test_start_context_line(self, tmp_config_dir: Path, tmp_path: Path) -> None:
+        lines = self._lines(tmp_path, self._rich_usage())
+
+        assert "start_context_tokens: 41200" in lines
+
+    def test_usage_none_shows_none_and_no_breakdown(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        lines = self._lines(tmp_path, None)
+
+        assert "start_context_tokens: None" in lines
+        assert not any(line.startswith("usage_model") for line in lines)
+        assert not any(line.startswith("usage_subagent") for line in lines)
+
+    def test_model_and_subagent_breakdown_lines(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        lines = self._lines(tmp_path, self._rich_usage())
+
+        assert (
+            "usage_model a: input=100 cached=40 cache_write=7 output=10 "
+            "reasoning=5 turns=2" in lines
+        )
+        assert (
+            "usage_model b: input=1 cached=0 cache_write=0 output=2 "
+            "reasoning=0 turns=1" in lines
+        )
+        assert (
+            "usage_subagent m: input=9 cached=0 cache_write=0 output=3 "
+            "reasoning=0 turns=1" in lines
+        )
+        assert "usage_subagent_transcripts: 2" in lines
+
+    def test_subagent_transcripts_line_only_when_nonzero(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        usage = self._rich_usage().model_copy(update={"subagent_transcripts": 0})
+
+        lines = self._lines(tmp_path, usage)
+
+        assert not any(line.startswith("usage_subagent_transcripts") for line in lines)
+
+    def test_existing_usage_line_is_unchanged(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        lines = self._lines(tmp_path, self._rich_usage())
+
+        usage_lines = [line for line in lines if line.startswith("usage:")]
+        assert len(usage_lines) == 1
+        assert usage_lines[0].startswith(
+            "usage: recorded input=101 cached=40 output=12 reasoning=5 total="
+        )
+        assert usage_lines[0].endswith(" turns=3")
+
+    def test_json_carries_start_context_and_subagents(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        _seed_sessions(_make_session(tmp_path, usage=self._rich_usage()))
+
+        result = CliRunner().invoke(main, ["session", "show", "abcd1234", "--json"])
+
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["usage"]["start_context_tokens"] == 41200
+        assert data["usage"]["subagents"]["m"]["input_tokens"] == 9
+        assert data["usage"]["subagent_transcripts"] == 2
+
+
 class TestSessionShowUsage:
     """The ``usage:`` line and ``--json`` field (#3063)."""
 

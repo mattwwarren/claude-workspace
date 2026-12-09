@@ -503,6 +503,62 @@ class TestSpawnCreate:
         assert sess is not None
         assert sess.lane == "test-lane"
 
+    def test_spawn_create_impl_stamps_stage_from_task(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        make_git_repo: Callable[[str], Path],
+    ) -> None:
+        """#4102: a staged-pipeline spawn stamps session.stage from task.stage."""
+        from cw.models import Stage
+        from cw.spawn import spawn_create_impl
+        from tests._shared.session_seeding import _make_ticket_task
+
+        client = _make_client(tmp_path)
+        daemon = FakeNativeDaemonClient()
+        worktree = make_git_repo("worktree-stage-stamp")
+        task = _make_ticket_task(ticket_id="GEN-43", client="test", stage=Stage.REVIEW)
+
+        session_id = spawn_create_impl(
+            client=client,
+            worktree=worktree,
+            prompt="/auto-dev GEN-43 --headless",
+            label="auto-dev-GEN-43",
+            native_daemon=daemon,
+            task=task,
+        )
+
+        state = load_state()
+        sess = state.find_by_name_or_id(session_id)
+        assert sess is not None
+        assert sess.stage is Stage.REVIEW
+
+    def test_spawn_create_impl_stage_none_without_task(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        make_git_repo: Callable[[str], Path],
+    ) -> None:
+        """#4102: a task-less spawn (fix agent, user) leaves session.stage None."""
+        from cw.spawn import spawn_create_impl
+
+        client = _make_client(tmp_path)
+        daemon = FakeNativeDaemonClient()
+        worktree = make_git_repo("worktree-stage-none")
+
+        session_id = spawn_create_impl(
+            client=client,
+            worktree=worktree,
+            prompt="/auto-dev GEN-44 --headless",
+            label="auto-dev-GEN-44",
+            native_daemon=daemon,
+        )
+
+        state = load_state()
+        sess = state.find_by_name_or_id(session_id)
+        assert sess is not None
+        assert sess.stage is None
+
     def test_spawn_create_impl_base_branch_precedence(
         self,
         tmp_path: Path,
@@ -5569,7 +5625,7 @@ class TestCwContextLaneStamp:
     def test_write_hook_context_lane_defaults_to_none(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """The lane-less call shape (cw.session) still writes the key as null.
+        """The lane-less call shape still writes the key as null.
 
         The key is always present so a consumer never has to distinguish
         "no lane" from "context predates the schema-v6 addition".
@@ -5768,7 +5824,7 @@ class TestAgentSpawnStampSeeding:
         """Both origins get the stamp seeded to a resolved (zero) count.
 
         Parametrized over origin rather than over purpose/stage: both existing
-        call sites (``spawn_create_impl``, ``session.resume_session``) flow
+        call sites (``spawn_create_impl``, the deleted resume re-spawn) flow
         through this one writer and differ only in origin, so origin is the
         axis that actually varies at the seam.
         """
@@ -6173,7 +6229,7 @@ class TestSpawnArgvPromptPositional:
     (``=``-joined single token) which binds exactly one value.
 
     These tests verify the fully-assembled argv has the prompt last, covering
-    both spawn chokepoints (spawn_create_impl and resume_session).
+    the spawn chokepoint (spawn_create_impl).
     """
 
     def test_spawn_create_impl_prompt_is_trailing_positional(
@@ -7409,7 +7465,7 @@ class TestBindingsBlockWriterGuard:
     """
 
     _EXPECTED_FILES = frozenset(
-        {"spawn.py", "session.py", "executor/codex.py", "executor/opencode.py"}
+        {"spawn.py", "executor/codex.py", "executor/opencode.py"}
     )
 
     def test_each_production_writer_passes_a_block(self) -> None:

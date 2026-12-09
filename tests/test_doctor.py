@@ -40,6 +40,7 @@ from tests._shared.session_seeding import (
     _make_tick_summary,
     _make_ticket_task,
     _seed_sessions,
+    _usage,
 )
 
 if TYPE_CHECKING:
@@ -2628,6 +2629,7 @@ class TestWedgeReapRecipes:
             ticket_id="TST-C2",
             recipe="fix",
             state_file=str(_sf()),
+            client="client-a",
         )
 
         assert _reap_wedge_findings([finding]) is None
@@ -2652,6 +2654,7 @@ class TestWedgeReapRecipes:
                 ticket_id="TST-C2",
                 recipe="fix",
                 state_file="",
+                client="client-a",
             ),
             *(
                 WedgeFinding(
@@ -2957,6 +2960,7 @@ class TestWedgeReapRecipes:
             ticket_id="TST-C3",
             recipe="fix",
             state_file=str(_sf()),
+            client="client-a",
         )
 
         _reap_wedge_findings([finding])
@@ -6053,7 +6057,7 @@ class TestWedgeDeadSessionBlockedOnUser:
         )
         queue = DevQueueStore(tasks=[gated_oldest, plain_younger])
 
-        changed = _collapse_blocked_on_user_tasks(queue, {"TST-2730-C"})
+        changed = _collapse_blocked_on_user_tasks(queue, {("client-a", "TST-2730-C")})
 
         assert changed is True
         assert gated_oldest.status == QueueItemStatus.BLOCKED_ON_USER
@@ -6069,7 +6073,10 @@ class TestWedgeDeadSessionBlockedOnUser:
         )
         queue = DevQueueStore(tasks=[task])
 
-        assert _collapse_blocked_on_user_tasks(queue, {"TST-2730-D"}) is False
+        assert (
+            _collapse_blocked_on_user_tasks(queue, {("client-a", "TST-2730-D")})
+            is False
+        )
         assert task.status == QueueItemStatus.BLOCKED_ON_USER
 
     def test_collapse_leaves_human_gated_sibling_untouched(
@@ -6487,7 +6494,7 @@ class TestWedgeDeadSessionBlockedOnUser:
         save_dev_queue(DevQueueStore(tasks=[sibling_oldest, dead_younger]))
 
         store = load_dev_queue()
-        changed = _collapse_blocked_on_user_tasks(store, {"TST-2100-B"})
+        changed = _collapse_blocked_on_user_tasks(store, {("client-a", "TST-2100-B")})
         assert changed is True
         save_dev_queue(store)
 
@@ -9465,6 +9472,50 @@ def test_sessions_auto_prune_in_json_report_ok_true(
     assert entry["ok"] is True
 
 
+def test_start_context_check_registered_in_run_doctor(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4102: run_doctor() includes the advisory start-context check."""
+    _stub_claude_version_ok(monkeypatch)
+    report = run_doctor()
+    by_name = {c.name: c for c in report.checks}
+    assert "start-context" in by_name
+    assert by_name["start-context"].ok is True
+    assert by_name["start-context"].warn is False
+
+
+def test_start_context_in_json_report_ok_true_exit_zero(
+    tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4102: start-context lines are ok=true, warn=false and never change exit."""
+    from cw.models import SessionStatus, Stage
+
+    _stub_claude_version_ok(monkeypatch)
+    now = datetime.now(UTC)
+    _seed_sessions(
+        _make_daemon_session(
+            id="sc-1",
+            client="acme",
+            lane="fast",
+            stage=Stage.IMPL,
+            status=SessionStatus.COMPLETED,
+            usage=_usage(1, 1).model_copy(update={"start_context_tokens": 41_200}),
+            started_at=now - timedelta(hours=2),
+            completed_at=now - timedelta(hours=1),
+        ),
+    )
+
+    result = CliRunner().invoke(main, ["doctor", "--json"])
+
+    payload = json.loads(result.output)
+    entry = next(
+        c for c in payload["checks"] if c["name"] == "start-context/acme/fast/impl"
+    )
+    assert entry["ok"] is True
+    assert entry["warn"] is False
+    assert "41,200" in entry["detail"]
+
+
 def test_event_archives_check_registered_in_run_doctor(
     tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -10398,6 +10449,7 @@ class TestPendingWorktreeOccupiedWedge:
                 ticket_id="TST-Y",
                 recipe="inspect",
                 state_file=str(_sf()),
+                client="client-a",
             ),
             WedgeFinding(
                 wedge_class="wedge/task-running-no-session",
@@ -10405,6 +10457,7 @@ class TestPendingWorktreeOccupiedWedge:
                 ticket_id="TST-X",
                 recipe="fix",
                 state_file=str(_sf()),
+                client="client-a",
             ),
         ]
 
@@ -10458,6 +10511,7 @@ class TestPendingWorktreeOccupiedWedge:
                 ticket_id="TST-X",
                 recipe="fix",
                 state_file=str(_sf()),
+                client="client-b",
             ),
         ]
 

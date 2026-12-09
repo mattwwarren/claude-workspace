@@ -2608,9 +2608,9 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     # worker in the foreground; no unattended loop reaches it.
     ("cw/cli/dev_queue/fix_handoff.py", "record_fix_handoff_command"): 1,
     ("cw/cli/dev_queue/plan_decisions.py", "record_plan_decisions_command"): 1,
-    # `cw doctor --reap`: the unscoped call and the scoped `--ticket` call
-    # (#2716), two literal calls so the unscoped kwargs stay pinned.
-    ("cw/doctor/wedge/reap.py", "_reap_daemon_sessions"): 2,
+    # `cw doctor --reap`: one call shape for the unscoped and the scoped
+    # `--ticket` reap alike (#2928 made the selector's collapse client-precise).
+    ("cw/doctor/wedge/reap.py", "_reap_daemon_sessions"): 1,
     # `cw doctor --reap`, stranded routed-result close (#2524)
     ("cw/doctor/routed_result_wedge.py", "reap_routed_result_findings"): 1,
     ("cw/orchestrate.py", "retire_merged_prs"): 1,  # `cw orchestrate retire`
@@ -2620,9 +2620,6 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     ("cw/review_convergence/_store.py", "ledger_transaction"): 1,
     # cw start / cw doctor --reap + dispatch tick pre-pass
     ("cw/reconcile/core.py", "reconcile"): 1,
-    ("cw/session.py", "background_session"): 1,  # `cw bg`
-    ("cw/session.py", "resume_session"): 1,  # live-surface `_update_live` only
-    ("cw/session.py", "done_session"): 1,  # `cw done`
     ("cw/session_retention.py", "prune_sessions"): 1,  # session prune
 }
 # Call sites that pass a non-literal ``bounded=<name>``: they only forward their
@@ -3282,29 +3279,6 @@ class TestBoundedSessionsLockAllowlist:
         self, src_scan: _BoundedScan
     ) -> None:
         assert src_scan.violations == []
-
-    def test_session_py_bounds_only_the_pre_side_effect_paths(
-        self, src_scan: _BoundedScan
-    ) -> None:
-        session_py = {
-            qualname: count
-            for (rel, qualname), count in src_scan.literal_true.items()
-            if rel == "cw/session.py"
-        }
-
-        assert session_py == {
-            "background_session": 1,
-            "resume_session": 1,
-            "done_session": 1,
-        }
-        # start_session spawns the daemon worker and records it afterwards:
-        # a timeout there would orphan the worker, so it must stay unbounded.
-        assert ("cw/session.py", "start_session") not in src_scan.literal_true
-        assert ("cw/session.py", "start_session") not in src_scan.non_literal
-        # In resume_session only the live-surface path may be bounded. The
-        # dead-surface `_update_dead` runs AFTER spawn_bg re-spawned the worker.
-        targets = src_scan.true_targets[("cw/session.py", "resume_session")]
-        assert targets == ["_update_live"]
 
     def test_the_unattended_reap_consumer_stays_unbounded(
         self, src_scan: _BoundedScan

@@ -18,8 +18,11 @@ from cw.doctor._shared import CheckResult, DoctorReport
 from cw.doctor.capabilities import _check_harness_capabilities
 from cw.doctor.core import _client_config_checks
 from cw.models import CODEX_BACKEND, OPENCODE_BACKEND, Stage
+from cw.models.capabilities import ContextNarrowing
 from cw.models.orchestrator_config.constants import CLAUDE_NATIVE_BACKEND
+from cw.models.worker_profile import WorkerProfile
 from tests._doctor_helpers import lane_on, make_client, make_lane
+from tests._shared.stage_preflight_builders import synthetic_capabilities
 
 _CAVEAT = "static declaration; auth, env and headless load unverified"
 
@@ -131,3 +134,180 @@ def test_module_imports_only_shared_from_doctor_package() -> None:
         and node.module.startswith("cw.doctor")
     }
     assert doctor_imports == {"cw.doctor._shared"}
+
+
+# RFC 0022 P2 (#4105): the profile clause. Declaration only; never severity.
+_APPLIED = "profile applied"
+_PARTLY = "profile partly applied (not narrowed: skills)"
+_UNSUPPORTED = "profile not supported"
+_ABILITY = "declared ability to narrow, not a record of what the spawn narrows"
+
+_PROFILE_STAGE: dict[str, Stage] = {
+    CLAUDE_NATIVE_BACKEND: Stage.PLAN,
+    CODEX_BACKEND: Stage.PLAN,
+    OPENCODE_BACKEND: Stage.PLAN,
+}
+
+
+def _profiled(
+    backend: str, profile: WorkerProfile | None, lane_name: str = "default"
+) -> CheckResult:
+    """One routed stage on *backend*, with *profile* on the client (or none)."""
+    stage = _PROFILE_STAGE[backend]
+    lane = make_lane(lane_name, executors={stage: backend}, stages=[stage])
+    client = make_client(lane, name="client-a", profile=profile)
+    (result,) = _check_harness_capabilities({"client-a": client})
+    return result
+
+
+@pytest.mark.parametrize("backend", list(_PROFILE_STAGE))
+def test_no_profile_detail_has_no_profile_clause(backend: str) -> None:
+    plain = _profiled(backend, None)
+    profiled = _profiled(backend, WorkerProfile())
+    assert "profile " not in plain.detail
+    assert profiled.detail.startswith(plain.detail)
+
+
+@pytest.mark.parametrize(
+    ("backend", "suffix"),
+    [
+        (CLAUDE_NATIVE_BACKEND, f"; {_APPLIED}; {_ABILITY}"),
+        (CODEX_BACKEND, f"; {_PARTLY}; {_ABILITY}"),
+        (OPENCODE_BACKEND, f"; {_UNSUPPORTED}; {_ABILITY}"),
+    ],
+)
+def test_profile_tokens_per_backend(backend: str, suffix: str) -> None:
+    result = _profiled(backend, WorkerProfile())
+    assert result.detail.endswith(suffix)
+    assert result.ok is True
+    assert result.warn is False
+
+
+def test_extras_not_honoured_on_codex_in_configured_order() -> None:
+    profile = WorkerProfile(extra_mcp_servers=["c", "b"], extra_plugins=["x@m"])
+    result = _profiled(CODEX_BACKEND, profile)
+    assert "; extras c, b, x@m not honoured on codex (ceiling)" in result.detail
+    assert _PARTLY in result.detail
+    assert result.ok is True
+
+
+@pytest.mark.parametrize(
+    ("backend", "named"),
+    [
+        (OPENCODE_BACKEND, "opencode"),
+    ],
+)
+def test_extras_on_opencode_is_named(backend: str, named: str) -> None:
+    result = _profiled(backend, WorkerProfile(extra_mcp_servers=["c"]))
+    assert f"; extras c not honoured on {named} (ceiling)" in result.detail
+
+
+def test_extras_are_honoured_on_claude_native() -> None:
+    profile = WorkerProfile(extra_mcp_servers=["c"], extra_plugins=["x@m"])
+    result = _profiled(CLAUDE_NATIVE_BACKEND, profile)
+    assert _APPLIED in result.detail
+    assert "not honoured" not in result.detail
+
+
+def test_no_extras_names_nothing() -> None:
+    result = _profiled(CODEX_BACKEND, WorkerProfile())
+    assert "not honoured" not in result.detail
+
+
+def test_lane_block_replaces_client_block_wholesale() -> None:
+    client_profile = WorkerProfile(extra_mcp_servers=["c"])
+    lane = make_lane(
+        "default", executors={Stage.PLAN: CODEX_BACKEND}, stages=[Stage.PLAN]
+    ).model_copy(update={"worker_profile": WorkerProfile()})
+    client = make_client(lane, name="client-a", profile=client_profile)
+    (result,) = _check_harness_capabilities({"client-a": client})
+    assert "not honoured" not in result.detail
+
+
+def test_lane_without_block_falls_back_to_client_block() -> None:
+    client_profile = WorkerProfile(extra_mcp_servers=["c"])
+    lane = make_lane(
+        "default", executors={Stage.PLAN: CODEX_BACKEND}, stages=[Stage.PLAN]
+    )
+    client = make_client(lane, name="client-a", profile=client_profile)
+    (result,) = _check_harness_capabilities({"client-a": client})
+    assert "; extras c not honoured on codex (ceiling)" in result.detail
+
+
+def test_lane_block_under_client_without_block_opts_the_lane_in() -> None:
+    lane = make_lane(
+        "default", executors={Stage.PLAN: CODEX_BACKEND}, stages=[Stage.PLAN]
+    ).model_copy(update={"worker_profile": WorkerProfile(extra_plugins=["p@m"])})
+    client = make_client(lane, name="client-a")
+    (result,) = _check_harness_capabilities({"client-a": client})
+    assert "; extras p@m not honoured on codex (ceiling)" in result.detail
+
+
+def test_unrecognized_backend_skips_profile_clause() -> None:
+    client = make_client(
+        lane_on("nope"),
+        name="client-a",
+        profile=WorkerProfile(extra_mcp_servers=["c"]),
+    )
+    results = _check_harness_capabilities({"client-a": client})
+    (result,) = [r for r in results if r.name.endswith("/nope")]
+    assert result.ok is False
+    assert "profile " not in result.detail
+
+
+def test_mixed_lane_each_backend_row_has_its_own_clause() -> None:
+    lane = make_lane(
+        "default",
+        executors={Stage.REVIEW: CODEX_BACKEND, Stage.IMPL: OPENCODE_BACKEND},
+        stages=[Stage.REVIEW, Stage.IMPL],
+    )
+    client = make_client(
+        lane, name="client-a", profile=WorkerProfile(extra_mcp_servers=["c"])
+    )
+    by_name = {r.name: r for r in _check_harness_capabilities({"client-a": client})}
+    codex_row = by_name["harness-capabilities/client-a/default/codex"]
+    opencode_row = by_name["harness-capabilities/client-a/default/opencode"]
+    assert _PARTLY in codex_row.detail
+    assert "not honoured on codex (ceiling)" in codex_row.detail
+    assert _UNSUPPORTED in opencode_row.detail
+    assert "not honoured on opencode (ceiling)" in opencode_row.detail
+
+
+@pytest.mark.parametrize(
+    ("mcp", "skill", "level"),
+    [
+        (ContextNarrowing.NARROWABLE, ContextNarrowing.NARROWABLE, "profile applied"),
+        (ContextNarrowing.INHERENT, ContextNarrowing.INHERENT, "profile applied"),
+        (ContextNarrowing.NARROWABLE, ContextNarrowing.INHERENT, "profile applied"),
+        (
+            ContextNarrowing.INHERENT,
+            ContextNarrowing.NONE,
+            "profile partly applied (not narrowed: skills)",
+        ),
+        (
+            ContextNarrowing.NONE,
+            ContextNarrowing.INHERENT,
+            "profile partly applied (not narrowed: mcp servers)",
+        ),
+        (ContextNarrowing.NONE, ContextNarrowing.NONE, "profile not supported"),
+    ],
+)
+def test_profile_clause_mapping_table(
+    mcp: ContextNarrowing, skill: ContextNarrowing, level: str
+) -> None:
+    caps = synthetic_capabilities(
+        mcp_context_narrowing=mcp, skill_context_narrowing=skill
+    )
+    client = make_client(
+        lane_on(CODEX_BACKEND), name="client-a", profile=WorkerProfile()
+    )
+    clause = cap_mod._profile_clause(client, "default", CODEX_BACKEND, caps)
+    assert clause == f"; {level}; {_ABILITY}"
+
+
+def test_profile_detail_is_deterministic() -> None:
+    profile = WorkerProfile(extra_mcp_servers=["c", "b"])
+    assert (
+        _profiled(CODEX_BACKEND, profile).detail
+        == _profiled(CODEX_BACKEND, profile).detail
+    )
