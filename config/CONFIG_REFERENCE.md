@@ -3344,7 +3344,7 @@ a command that runs pytest with an all-core flag (on this repo,
 - **Busy exit.** When the slot is held, the call waits 160 s, never starts the
   command, and exits 75 with a `CW_GATE_SLOT_BUSY gate=... holder_pid=... --
   did NOT run; re-issue the identical call` line on stderr. The caller re-issues
-  the same call (Worker Execution Discipline rule 6, **Gate-slot busy exit**, in
+  the same call (Worker Execution Discipline rule 7, **Gate-slot busy exit**, in
   `auto-dev.md`). It is not a pass, a failure or a timeout, and nothing parks.
   160 s is above the busy-wait guard's repeat window for identical calls and
   below the 180 s a subagent's foreground call may last. A caller gives a slotted
