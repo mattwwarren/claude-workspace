@@ -1308,3 +1308,18 @@ class TestMovedResumeHelpers:
             ["--resume", "transcript-1"],
             None,
         )
+
+    def test_daemon_orchestrator_respawn_gets_no_enter_worktree_deny(
+        self, sample_client: ClientConfig
+    ) -> None:
+        """The persisted orchestrator flag reaches the deny builder (#3957)."""
+        from cw import session_resume_trigger as trigger
+
+        session = _eligible_session(sample_client, is_orchestrator=True)
+
+        extra_args, _permission_mode = trigger._resume_spawn_args(
+            session, sample_client
+        )
+
+        assert "--resume" in extra_args
+        assert not any("EnterWorktree" in arg for arg in extra_args)
