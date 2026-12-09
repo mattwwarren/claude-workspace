@@ -17,10 +17,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `cw spawn close <name>`. `cw worktree gc --apply` removes worktrees of merged
   PRs (add `--include-closed` for closed ones), and any other worktree is
   removed with `git worktree remove <path>`.
+- **The aider-based `local` executor is removed (#3995).** `cw.executor.local`, `cw.local_runner`, the git-synthesis harvest path for aider, the `local` doctor and capability surface, the `Harness.LOCAL` binding key and the `StageExecutorConfig.endpoint` field are gone; OpenCode and Codex are unchanged. The `pathspec` dev dependency, which only the aider ignore-file test used, is dropped. `docs/spikes/local-executor-findings.md` and `scripts/probe_executor.py` are deleted.
 
 ### Added
 
+- **Later claude-native clean-mode loop rounds can be delta rounds, and `cw review converge roster` picks their reviewers (#4113, RFC 0022 R2).** A delta round reviews the change since the prior round's head and verifies each open finding. A still-open finding is re-reported with the same identity, so the first fix verified incomplete makes `record-round` answer `stop_not_converging` and the ticket parks `review_not_converging` (the existing oscillation stop, unchanged). An in-flight ticket's first round after this change is `full/base_changed` and heals after one round that echoes its basis.
 - **`cw usage-report` reports token spend by model and by stage over recorded usage (#3551, RFC 0018 C4 follow-up).** The read-only command sums `Session.usage` in a window (`--days`, `--since`, `--until`; default the last 7 days, placed by `completed_at` else `started_at`) and shows tokens per model and per stage, with dollars per model only where `model_prices` priced the model (`no price`, never `$0.00`; a partly priced model shows `$X.XX (priced N of M sessions)`). Unavailable and unknown usage is counted, never summed as zero, and subagent spend is not included (`includes_subagents: false`). The default output carries no client, ticket, session, branch or path, and model strings that are not plain names merge into an `other` row; `--include-identifiers` adds `by_client` and `by_ticket` and raw model strings, except path-like ones (containing `/` or `\`, or starting with `~` or `.`), which stay in `other`. `--json` carries `schema_version: 1`. Only the hot state file is read: a stderr notice and `archived_files_not_shown` count archive files that may hold in-window sessions. `Bash(cw usage-report:*)` joins the orchestrator permission allowlist.
+
+### Changed
+
+- **A `clients.yaml` that sets `backend: local` now fails to load (#3995).** The error says the backend was removed and names `opencode`, `codex` and `claude-native`; `cw doctor` reports it as a `clients.yaml` parse failure and `cw config show` exits 1 with the same text. A stray `endpoint:` key is ignored with one warning per process.
+- **A persisted `aider` liveness handle still loads (#3995).** A dead one parks `unexpected_error` at its stage entry instead of synthesizing a result from git; a recorded `aider` whose worktree holds only an opencode launch log is still harvested as opencode.
 
 ## [1.119.0] - 2026-12-08
 
@@ -81,14 +88,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Liveness attention pages name the ticket and stage of a fix session (#4001).** A `<client>/fix-<ticket>` session is now attributed to its queue row through `fix_dispatch_session_id`, so its page and `session.liveness_changed` carry that ticket and stage. The requeue remedy is omitted for fix sessions.
 
-### Removed
-
-- **The aider-based `local` executor is removed (#3995).** `cw.executor.local`, `cw.local_runner`, the git-synthesis harvest path for aider, the `local` doctor and capability surface, the `Harness.LOCAL` binding key and the `StageExecutorConfig.endpoint` field are gone; OpenCode and Codex are unchanged. The `pathspec` dev dependency, which only the aider ignore-file test used, is dropped. `docs/spikes/local-executor-findings.md` and `scripts/probe_executor.py` are deleted.
-
-### Changed
-
-- **A `clients.yaml` that sets `backend: local` now fails to load (#3995).** The error says the backend was removed and names `opencode`, `codex` and `claude-native`; `cw doctor` reports it as a `clients.yaml` parse failure and `cw config show` exits 1 with the same text. A stray `endpoint:` key is ignored with one warning per process.
-- **A persisted `aider` liveness handle still loads (#3995).** A dead one parks `unexpected_error` at its stage entry instead of synthesizing a result from git; a recorded `aider` whose worktree holds only an opencode launch log is still harvested as opencode.
 - **`[Unreleased]` fails a repeated `###` subsection in a test (#4123).** A `union` merge driver can leave a second `### Fixed` or `### Changed` under `## [Unreleased]`, and `repair_changelog_conflict` then refused every conflicting PR as `changelog_ambiguous`. `tests/test_changelog_unreleased_structure.py` now fails on that state under the normal pytest gate. The duplicate headings on main are merged into one each, and the #3997 and #4039 bullets moved from Removed to Fixed. Released `## [X.Y.Z]` sections are unchanged.
 
 - **The worker Bash guards are no longer disabled by a quote in a heredoc body, and a number before a spaced redirect is an argument again (#4149).** `cw guard-git-stash`, `cw guard-hook-install` and `cw guard-busy-wait` read each heredoc body on its own, so the commands after it are still checked; `git stash drop 1 >/dev/null` is now allowed like `git stash drop 1`.
