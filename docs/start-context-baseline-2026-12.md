@@ -99,11 +99,11 @@ stderr archive notice. **This is the baseline R5 (#4116) compares against.**
 
 ```
 $ uv run cw usage-report --since 2026-12-07T07:00:00+00:00 --until 2026-12-08T16:00:00+00:00
-1 archived session files may hold in-window sessions; not read (see sessions.<date>.json)
+2 archived session files may hold in-window sessions; not read (see sessions.<date>.json)
 usage report: 2026-12-07T07:00+00:00 to 2026-12-08T16:00+00:00 (UTC, end exclusive)
-sessions in window: 182
+sessions in window: 180
   with recorded tokens: 155 (recorded 155, partial 0)
-  no usage recorded: 27 sessions (unknown, not zero)
+  no usage recorded: 25 sessions (unknown, not zero)
 
 By model (sessions per row are distinct, not additive):
   model              sessions  input (incl. cached)       cached  cache write     output  reasoning        total  turns      cost
@@ -128,11 +128,11 @@ Pipeline stage cost (input-token equivalents, not dollars):
   sessions/ticket counts every session with a ticket id, whatever its usage state; fix-agent and other unticketed sessions are left out.
   stage     sessions  costed  no ratios  no usage         cost  cost share  carry share  subagent share  subagents/session  tickets  sessions/ticket
   plan            17      17          0         0   60,216,180       19.9%        53.2%           70.0%                4.3       13              1.3
-  impl            42      19         18         5   36,811,106       12.1%        54.6%           49.2%                0.3       24              1.8
-  review          83      53         10        20  177,730,602       58.6%        54.9%           63.1%                5.2       29              2.9
+  impl            41      19         18         4   36,811,106       12.1%        54.6%           49.2%                0.3       24              1.7
+  review          82      53         10        19  177,730,602       58.6%        54.9%           63.1%                5.2       29              2.8
   finalize         9       7          2         0    8,544,387        2.8%        70.4%           23.5%                0.9        8              1.1
   unknown         31      29          0         2   19,964,653        6.6%        41.2%            0.0%                0.0        2              1.0
-  all            182     125         30        27  303,266,928      100.0%        53.3%           57.5%                2.9       35              4.4
+  all            180     125         30        25  303,266,928      100.0%        53.3%           57.5%                2.9       35              4.3
 
 note: dollars are per model only; subagent spend is not included in the token tables
 ```
@@ -166,7 +166,7 @@ note: dollars are per model only; subagent spend is not included in the token ta
   at 30 days, and does not read archived session files (the notice on the first
   line of each block counts them). The pasted output above is the durable
   record of this baseline; re-running the same commands later will not
-  reproduce it.
+  reproduce it. Section 3 was run after every in-window session had finished.
 - **Narrowing changes.** None of the RFC 0022 narrowing changes had landed when
   section 3 was produced: P3 (#4106, apply the worker profile at spawn), P4
   (#4107, narrow the worker skill listing) and R2 (#4113, delta loop rounds)
