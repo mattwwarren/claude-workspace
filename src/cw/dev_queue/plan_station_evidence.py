@@ -71,7 +71,10 @@ def normalize_plan_text(text: str) -> str:
 
 
 def _records(path: Path) -> Iterator[dict[str, object]]:
-    with path.open(encoding="utf-8") as handle:
+    # A worker killed mid-write leaves a line cut inside a multibyte character.
+    # Undecodable bytes become U+FFFD, which can never equal the plan text, so a
+    # corrupt record is absent evidence instead of a ``UnicodeDecodeError``.
+    with path.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
             try:
                 record = json.loads(line)

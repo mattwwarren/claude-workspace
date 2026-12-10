@@ -165,6 +165,44 @@ def test_malformed_records_are_skipped(worktree: Path) -> None:
     assert native_stations_reviewed(_session(worktree), _PLAN, since=_SINCE)
 
 
+# The euro sign (e2 82 ac) cut after two bytes: what a killed worker leaves.
+_CUT_MULTIBYTE = b'{"type": "assistant", "x": "\xe2\x82'
+
+
+def test_parent_transcript_cut_inside_a_multibyte_character_is_not_evidence(
+    worktree: Path,
+) -> None:
+    harness = _harness(worktree)
+    valid = json.dumps(harness.record("parent_record")).encode("utf-8")
+    harness.parent.write_bytes(valid + b"\n" + _CUT_MULTIBYTE)
+
+    assert native_stations_reviewed(_session(worktree), _PLAN, since=_SINCE) is False
+
+
+def test_subagent_read_record_cut_inside_a_multibyte_character_is_not_evidence(
+    worktree: Path,
+) -> None:
+    harness = _harness(worktree)
+    harness.spawn(PLAN_REVIEWER, "a1")
+    harness.spawn(PLAN_SOUNDNESS_REVIEWER, "a2")
+    (harness.subagents / "agent-a2.jsonl").write_bytes(_CUT_MULTIBYTE)
+
+    assert native_stations_reviewed(_session(worktree), _PLAN, since=_SINCE) is False
+
+
+def test_an_undecodable_tail_after_a_complete_pair_is_skipped_like_any_bad_line(
+    worktree: Path,
+) -> None:
+    harness = _harness(worktree)
+    harness.spawn(PLAN_REVIEWER, "a1")
+    harness.spawn(PLAN_SOUNDNESS_REVIEWER, "a2")
+    for transcript in (harness.parent, harness.subagents / "agent-a1.jsonl"):
+        with transcript.open("ab") as handle:
+            handle.write(_CUT_MULTIBYTE)
+
+    assert native_stations_reviewed(_session(worktree), _PLAN, since=_SINCE) is True
+
+
 def test_normalize_drops_only_bookkeeping_lines() -> None:
     text = "<!-- plan-stage-scan-round: 1 -->\n<!-- keep -->\nbody  \n\n"
     assert normalize_plan_text(text) == "<!-- keep -->\nbody"
