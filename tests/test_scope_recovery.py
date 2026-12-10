@@ -2384,6 +2384,71 @@ class TestShowCliClaim:
             park, _recover_args(_REPLAN, token, park.head), _not_applied("human_gate")
         )
 
+    @pytest.mark.parametrize("moved", ["expected_head_argument", "live_pr_head"])
+    def test_a_moved_head_is_refused_on_a_fresh_request(
+        self, make_park: Callable[..., RecoveryPark], moved: str
+    ) -> None:
+        park = make_park()
+        head = park.head
+        if moved == "expected_head_argument":
+            head = _OTHER_HEAD
+        else:
+            park.script_adopted_pr(headRefOid=_OTHER_HEAD)
+
+        result = _assert_cli_refused(
+            park,
+            _recover_args(_REPLAN, park.token(), head),
+            _not_applied("stale_head"),
+        )
+
+        assert _first_line(result) == {
+            "scope_recovery": "not_applied",
+            "reason": "stale_head",
+        }
+
+    def test_a_same_head_replacement_park_is_refused_and_relisted(
+        self, make_park: Callable[..., RecoveryPark]
+    ) -> None:
+        park = make_park()
+        old = park.token()
+        _route_drift_park(park, drift_details(park.extras))
+        # The dispatch tick settles the pin after the session ends.
+        park.edit_row(adopted_repin_due=False)
+
+        result = _assert_cli_refused(
+            park, _recover_args(_REPLAN, old, park.head), _not_applied("park_changed")
+        )
+
+        assert _first_line(result) == {
+            "scope_recovery": "not_applied",
+            "reason": "park_changed",
+        }
+        relisted = _show_recovery()["park_token"]
+        assert relisted == park.token()
+        assert relisted != old
+
+    def test_a_missing_signature_lists_only_replan_and_refuses_retry(
+        self, make_park: Callable[..., RecoveryPark]
+    ) -> None:
+        park = make_park()
+        park.bind()
+        park.merge_blocker()
+        assert list(_listed(_show_recovery())) == [_REPLAN, _RETRY]
+        park.edit_row(plan_signature=None)
+        recovery = _show_recovery()
+        assert list(_listed(recovery)) == [_REPLAN]
+
+        result = _assert_cli_refused(
+            park,
+            _recover_args(_RETRY, str(recovery["park_token"]), park.head),
+            _not_applied("plan_unsigned"),
+        )
+
+        assert _first_line(result) == {
+            "scope_recovery": "not_applied",
+            "reason": "plan_unsigned",
+        }
+
     @pytest.mark.parametrize("where", ["cwd", "tmpdir"])
     def test_a_dispatched_worker_is_refused(
         self,
