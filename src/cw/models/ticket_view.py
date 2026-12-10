@@ -181,6 +181,30 @@ class ApprovalView(BaseModel):
     review_attestation: AttestationView | None = None
 
 
+class ScopeRecoveryActionView(BaseModel):
+    """One zero-grant recovery open on a park, and the command that runs it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["replan", "retry-original-plan"]
+    command: str
+
+
+class ScopeRecoveryView(BaseModel):
+    """The recovery of an adopted ``plan_scope_drift`` park (#4042).
+
+    ``park_token`` pins the park for ``recover-plan-scope-drift`` and for
+    ``prerequisite --expected-park``; it confers no authority. ``actions`` may
+    be empty: a blocker can still be bound before a retry is open. Live PR,
+    daemon, checkout and merge facts are checked when a command runs.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    park_token: str
+    actions: list[ScopeRecoveryActionView]
+
+
 class ScopeDecisionView(BaseModel):
     """Who decides a parked ``plan_scope_drift`` and what re-presenting costs (#3772).
 
@@ -197,6 +221,9 @@ class ScopeDecisionView(BaseModel):
     new_paths: list[str]
     next_action: str
     park_token: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    recovery: ScopeRecoveryView | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class FixAgentView(BaseModel):

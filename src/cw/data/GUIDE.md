@@ -148,6 +148,18 @@ a sentinel carries one — and they never share values, so always say which.
   display the marker; cancelling it pages immediately, and a continuous
   `blocked_on_user` park pages after 30 minutes (the 15-minute watchdog tick
   makes the alert arrive within 30–45 minutes of the park).
+- **Recover plan scope drift** (`cw dev-queue recover-plan-scope-drift <T> -c
+  <C> --action replan|retry-original-plan --expected-head <sha> --expected-park
+  <token>`) — for an adopted row parked `plan_scope_drift` at impl; grants no
+  file. `replan` returns it to plan under a signature hold: it passes plan again
+  only when the operator's `approve` signs a freshly reviewed plan.
+  `retry-original-plan` re-runs impl on the unchanged signed plan after its
+  external blocker, recorded while open with `prerequisite --expected-park`,
+  merged. Actions and token: `scope_decision.recovery` in `show --json`. A
+  dispatched worker is refused and recipes never sign; an authorized external
+  queue supervisor may run it unattended while the dispatch loop is healthy.
+  Only the returned plan's signature is the operator's own. Runbook: "Plan scope
+  drift recovery".
 - **Resolve** (`cw dev-queue resolve --file <decisions.md>`) — for a row parked
   at the plan stage (open ambiguities or unverified premises): records the
   operator's answers on the row's `operator_resolutions`, then requeues it at
@@ -394,6 +406,12 @@ cw dev-queue prerequisite <ticket> -c <client> --pr <N> [--remove]
                                                  #   gh call; the next claim parks the row as
                                                  #   a dependency_hold, released on merge.
                                                  #   Works on a row with a PR; operator only
+                                                 #   (--expected-park <token> also records N as
+                                                 #   a drift park's blocker, #4042)
+cw dev-queue recover-plan-scope-drift <ticket> -c <client> \
+    --action replan|retry-original-plan \
+    --expected-head <sha> --expected-park <token>
+                                                 # adopted plan_scope_drift park, no file grant
 cw dev-queue prune --older-than <days> -c <c>    # bulk-retire stale terminal rows (dry-run
                                                  #   by default; needs --confirm to delete)
 cw dev-queue clear -c <client> [-s <status>]     # DESTRUCTIVE: previews by default; needs

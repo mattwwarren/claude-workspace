@@ -1,11 +1,11 @@
 """Seam assertions for the ``cw.dispatch.routing`` package split (#1728, #2719).
 
 ``routing`` was a single 1345-line flat module. It is now a package whose
-``__init__`` retains the Rule 1, 3 and 6 decision table and re-exports five
+``__init__`` retains the Rule 1, 3 and 6 decision table and re-exports six
 concern-scoped submodules. Two things have to stay true forever, and neither is
 covered by the behavioral suite:
 
-1. The five submodules genuinely own their concern (a silent re-merge back into
+1. The six submodules genuinely own their concern (a silent re-merge back into
    ``__init__`` would leave every behavioral test green).
 2. The decision-table core stays *defined in* the module object bound to
    ``cw.dispatch.routing``. ``tests/test_dispatch.py`` monkeypatches
@@ -100,6 +100,15 @@ def test_cost_submodule_owns_accumulate_task_cost() -> None:
     from cw.dispatch.routing import cost
 
     assert hasattr(cost, "_accumulate_task_cost")
+
+
+def test_returned_plan_submodule_owns_the_signature_hold() -> None:
+    """The returned-plan interception and containment live in ``returned_plan``."""
+    from cw.dispatch.routing import returned_plan
+
+    for name in ("_intercept_returned_plan", "_contain_missed_mover"):
+        fn = getattr(returned_plan, name)
+        assert fn.__module__ == "cw.dispatch.routing.returned_plan"
 
 
 def test_stage_failure_submodule_owns_rule_5() -> None:

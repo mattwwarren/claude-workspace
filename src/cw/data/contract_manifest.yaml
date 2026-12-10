@@ -357,6 +357,11 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "cw prefetches the ticket body and comments on GitHub; on any other tracker the turn reads them through the MCP read allowlist (_argv.py::build_plan_argv)"}
       opencode: {disposition: implemented, ref: {kind: prompt, stage: plan, needle: "body and ALL comments"}}
+  plan.returned-plan:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "the rendered plan prompt carries the rules; cw runs both review stations on the answer, writes .cw/plan.md and stamps the markers"}
+      opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/dispatch/claim/scope_recovery_gate.py, symbol: hold_unready_scope_recovery}, note: "a returned plan on a backend that runs no review station parks backend_unsupported at the claim gate, before spawn (#4042)"}
   plan.check-for-existing-plan:
     cells:
       claude-native: {disposition: implemented}
@@ -623,6 +628,11 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_impl/_run.py, symbol: _Run.prompt}, note: "reads the refreshed snapshot on every run"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
+  impl.scope-retry-boundary:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_feedback.py, symbol: verify_scope_retry}, note: "cw binds the open retry to origin's branch and base tips and the local HEAD before any merge or turn, and fails closed with scope_retry_stale or scope_retry_unreadable"}
+      opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/dispatch/claim/scope_recovery_gate.py, symbol: hold_unready_scope_recovery}, note: "an open retry on an IMPL backend that does not check the boundary parks backend_unsupported at the dispatch gate, before spawn (#4042)"}
   impl.review-feedback-guard:
     cells:
       claude-native: {disposition: implemented}

@@ -1,0 +1,71 @@
+{
+  "baseRefName": "main",
+  "changedFiles": 10,
+  "files": [
+    {
+      "path": "redacted/file_0",
+      "additions": 1,
+      "deletions": 1,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "redacted/file_1",
+      "additions": 8,
+      "deletions": 3,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "redacted/file_2",
+      "additions": 1,
+      "deletions": 0,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "redacted/file_3",
+      "additions": 16,
+      "deletions": 11,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "redacted/file_4",
+      "additions": 81,
+      "deletions": 18,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "redacted/file_5",
+      "additions": 34,
+      "deletions": 7,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "redacted/file_6",
+      "additions": 14,
+      "deletions": 0,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "redacted/file_7",
+      "additions": 295,
+      "deletions": 0,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "redacted/file_8",
+      "additions": 56,
+      "deletions": 0,
+      "changeType": "MODIFIED"
+    },
+    {
+      "path": "redacted/file_9",
+      "additions": 19,
+      "deletions": 0,
+      "changeType": "MODIFIED"
+    }
+  ],
+  "headRefOid": "1111111111111111111111111111111111111111",
+  "mergeCommit": {
+    "oid": "2222222222222222222222222222222222222222"
+  },
+  "state": "MERGED"
+}
