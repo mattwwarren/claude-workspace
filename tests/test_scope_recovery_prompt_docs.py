@@ -36,7 +36,7 @@ _OK = "scope_retry_ok"
 
 def _impl_section() -> str:
     content = _cmd("auto-dev-impl.md")
-    start = content.index("### Scope retry boundary (#4042)")
+    start = content.index("### Scope retry boundary")
     return content[start : content.index("\n### ", start + 1)]
 
 
@@ -81,7 +81,7 @@ def test_signoff_auto_skip_excludes_a_returned_plan() -> None:
 
 def test_boundary_precedes_the_feedback_and_detector_guards() -> None:
     content = _cmd("auto-dev-impl.md")
-    boundary = content.index("### Scope retry boundary (#4042)")
+    boundary = content.index("### Scope retry boundary")
 
     assert boundary < content.index("### Review-feedback guard")
     assert boundary < content.index("### Pre-Stage Detector Guard")

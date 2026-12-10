@@ -81,7 +81,7 @@ In standalone headless invocation: emit `AUTO_DEV_RESULT` after this stage compl
 
 <!-- el-begin: impl.scope-retry-boundary -->
 <!-- el: impl.scope-retry-boundary -->
-### Scope retry boundary (#4042)
+### Scope retry boundary
 
 Read `.claude/cw-context.json`'s `queue_metadata.scope_retry`. If it is null or
 absent, skip this section. When present, this run retries a plan that parked
