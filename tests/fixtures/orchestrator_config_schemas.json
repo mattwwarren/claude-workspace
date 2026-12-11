@@ -1080,6 +1080,23 @@
      ],
      "default": null,
      "title": "Codex Review Tiers"
+    },
+    "large_tier_release": {
+     "anyOf": [
+      {
+       "enum": [
+        "approval",
+        "attestation",
+        "off"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Large Tier Release"
     }
    },
    "required": [
@@ -2347,6 +2364,23 @@
        ],
        "default": null,
        "title": "Codex Review Tiers"
+      },
+      "large_tier_release": {
+       "anyOf": [
+        {
+         "enum": [
+          "approval",
+          "attestation",
+          "off"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Large Tier Release"
       }
      },
      "required": [
@@ -3217,6 +3251,23 @@
      },
      "title": "Lanes",
      "type": "array"
+    },
+    "large_tier_release": {
+     "anyOf": [
+      {
+       "enum": [
+        "approval",
+        "attestation",
+        "off"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Large Tier Release"
     },
     "pipeline": {
      "$ref": "#/$defs/StagePipelineConfig"
@@ -4333,6 +4384,23 @@
      ],
      "default": null,
      "title": "Codex Review Tiers"
+    },
+    "large_tier_release": {
+     "anyOf": [
+      {
+       "enum": [
+        "approval",
+        "attestation",
+        "off"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Large Tier Release"
     }
    },
    "required": [
@@ -4491,7 +4559,8 @@
    "gate_recipes": null,
    "review_recipes": null,
    "park_on_abandoned_exit": null,
-   "codex_review_tiers": null
+   "codex_review_tiers": null,
+   "large_tier_release": null
   }
  }
 }

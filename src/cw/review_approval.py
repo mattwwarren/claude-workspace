@@ -75,13 +75,20 @@ _FIRST_OTHER_PARENT_FIELD = 2
 
 APPROVAL_NOT_REQUIRED = "not_required"
 APPROVAL_RECORDED = "recorded"
+#: A ``large`` tier cleared by a valid review sign-off attestation instead of a
+#: recorded approval (#4209, ``large_tier_release: attestation``). Decided in
+#: ``cw.large_tier_release``; printed on stdout as ``REVIEW_APPROVAL_RECORDED``
+#: so Step 4.0's fence and the code twin keep one continue token.
+APPROVAL_ATTESTED = "attested"
 APPROVAL_MISSING = "missing"
 APPROVAL_STALE = "stale"
 APPROVAL_UNREADABLE = "unreadable"
 APPROVAL_UNRESOLVED_TIER = "unresolved_tier"
 #: Printed only by ``cw review check-approval`` (cw-context channel too old).
 APPROVAL_CHANNEL_ABSENT = "channel_absent"
-_APPROVAL_PASSES = frozenset({APPROVAL_NOT_REQUIRED, APPROVAL_RECORDED})
+_APPROVAL_PASSES = frozenset(
+    {APPROVAL_NOT_REQUIRED, APPROVAL_RECORDED, APPROVAL_ATTESTED}
+)
 
 _NOT_REQUIRED_LINE = "REVIEW_APPROVAL_NOT_REQUIRED"
 _RECORDED_LINE = "REVIEW_APPROVAL_RECORDED"
@@ -111,7 +118,7 @@ class ApprovalVerdict(NamedTuple):
 
     @property
     def passed(self) -> bool:
-        """True for ``not_required`` and ``recorded``."""
+        """True for ``not_required``, ``recorded`` and ``attested``."""
         return self.token in _APPROVAL_PASSES
 
 
@@ -376,7 +383,7 @@ def render_verdict_line(verdict: ApprovalVerdict) -> str:
     """The one-line Step 4.0 output: NOT_REQUIRED, RECORDED or a PARK line."""
     if verdict.token == APPROVAL_NOT_REQUIRED:
         return _NOT_REQUIRED_LINE
-    if verdict.token == APPROVAL_RECORDED:
+    if verdict.token in {APPROVAL_RECORDED, APPROVAL_ATTESTED}:
         return _RECORDED_LINE
     return f"{_PARK_PREFIX}{verdict.token} — {verdict.detail}"
 

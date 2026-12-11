@@ -2100,6 +2100,45 @@ never grant. The reconciler never reconciles a MUST_FIX, `coverage.*` or
 `--json` gains the additive `approval.review_attestation` object
 (`head_sha`, `engine`, `reviewer_backend`).
 
+### 13.6a `large_tier_release`: an attestation in place of a recorded approval (#4209)
+
+A `large`-tier ticket ships only when finalize Step 4.0 finds a recorded review
+approval valid for the head. The `large_tier_release` setting names what else may
+clear that check. It is set per lane (`lanes[].large_tier_release`), with a
+client-level default (`large_tier_release`); the lane wins, then the client, then
+`approval`. It is read from the live cw-owned client config, never from the
+context.
+
+- `approval` (default): only a recorded review approval valid for the head.
+  Exactly the behaviour before the setting existed.
+- `attestation`: a review sign-off attestation also clears the check when ALL of
+  these hold; any failure falls back to `approval`, with the reason appended to
+  the park detail:
+  1. `cw review attestation check` is `valid` for the shipping head (a tolerated
+     later commit is valid, section 13.5);
+  2. `engine` is set and equals the client's configured
+     `review.engine.skill`; a `null` engine never counts;
+  3. `verdict` is `PASS` and `counts.must_fix` is `0`;
+  4. `overrides` is empty;
+  5. `written_at` is no more than 14 days old, and not dated in the future
+     beyond five minutes of clock skew.
+- `off`: the tier never blocks finalize for the lane.
+
+Three consumers share one predicate (`cw.large_tier_release`), so they agree:
+`cw review check-approval` (finalize Step 4.0), the dispatch claim gate, and the
+repair fence. The claim gate and the fence read the attestation from the row,
+which only cw writes; `check-approval` reads it from the cw-context claim and
+verifies it, as section 13.6 describes. An attested ticket prints
+`REVIEW_APPROVAL_RECORDED` on stdout, so Step 4.0's continue tokens do not
+change. For a lane that sets the mode away from `approval`, `cw review
+check-approval` also prints `REVIEW_APPROVAL_RULE: <rule> (large_tier_release=<mode>,
+set by <lane|client|default>)` on stderr, where `<rule>` is `attestation_valid`,
+`approval_recorded`, `release_off`, `tier_small` or `park_<token>`; a default lane
+prints nothing extra. The codex finalize path carries it as the friction entry
+`large_tier_rule: <rule>`, and `cw dev-queue show` prints it on its
+`large_tier_release:` line (`--json`: additive `large_tier_release` object with
+`mode`, `source`, `last_rule`).
+
 ### 13.7 PR-body sign-off section (#3043, RFC 0017 II2)
 
 GitHub #3043 (RFC 0017 II2). When the client opts in with

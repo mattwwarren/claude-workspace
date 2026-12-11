@@ -43,6 +43,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from pathlib import Path
 
+    from cw.models.client import ClientConfig
+
 DEFAULT_RENUMBER_LINE_PATTERNS: Final = (
     r"^revision\s*=",
     r"^down_revision\s*=",
@@ -62,6 +64,14 @@ DEFAULT_RENUMBER_PATTERNS: Final = tuple(
     for glob in DEFAULT_MIGRATION_PATH_GLOBS
 )
 """One rule per default glob; a client's rules extend these."""
+
+
+def renumber_patterns_for(client: ClientConfig | None) -> tuple[RenumberPattern, ...]:
+    """The default renumber rules plus the live *client*'s own (none: defaults)."""
+    if client is None or client.review.attestation is None:
+        return DEFAULT_RENUMBER_PATTERNS
+    return (*DEFAULT_RENUMBER_PATTERNS, *client.review.attestation.renumber_patterns)
+
 
 CHANGELOG_PATH: Final = "CHANGELOG.md"
 MAX_TOLERANCE_SPAN_COMMITS = 200
