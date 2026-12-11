@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.121.0] - 2026-12-11
+
 ### Added
 
 - **Zero-grant recovery of an adopted `plan_scope_drift` park (#4042).** `cw dev-queue recover-plan-scope-drift <ticket> -c <client> --action replan|retry-original-plan --expected-head <sha> --expected-park <token>` grants no file. `replan` returns the row to plan (claude-native or codex) and holds it until the operator signs a freshly reviewed plan with `cw dev-queue approve`; on claude-native cw verifies both review stations from the harness's subagent records, not from signoff markers. `retry-original-plan` re-runs impl on the unchanged signed plan after its external blocker, recorded while open with `cw dev-queue prerequisite --expected-park`, merged and cleared the park; an ordinary approval with no plan fingerprint records no signature, and a squash-merged blocker needs a replan. A dispatched worker is refused and recipes never sign; an authorized external queue supervisor may run the verb unattended while the dispatch loop is healthy. **Downgrade warning (dev-queue schema v67):** an older cw drops holds and receipts on save, so a returned plan could advance unsigned. Before any older cw touches the queue, stop `serve`, drain affected workers, and sign or `cw dev-queue remove` every unsigned held row and open retry (cancel is not enough), or keep the older install isolated from this state directory. See the runbook, "Plan scope drift recovery".
