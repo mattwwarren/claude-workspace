@@ -455,7 +455,10 @@ ignore = [
 # function level is the sanctioned mechanism, not a workaround.
 "src/cw/reconcile/review_recipes/address_review.py" = ["PLC0415"]
 # review_recipes.fix_agent defers the cw.spawn import inside dispatch_fix_agent
-# for the identical reason as address_review.py above (#2017). Inline import at
+# for the identical reason as address_review.py above (#2017). It also defers
+# cw.session_retention.find_session_by_id (#4103): session_retention imports
+# cw.reconcile at module top, so a module-level import closes a cycle that
+# breaks any process importing cw.session_retention first. Inline import at
 # function level is the sanctioned mechanism, not a workaround.
 "src/cw/reconcile/review_recipes/fix_agent.py" = ["PLC0415"]
 # review_recipes.auto_fix_ci defers cw.dev_queue.requeue_ticket (inside
