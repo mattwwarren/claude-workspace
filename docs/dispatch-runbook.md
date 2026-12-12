@@ -4134,9 +4134,10 @@ the last bullets below.
 
 `cw usage-report` sums the recorded usage into a per-model and a per-stage token
 report. It is read-only: it loads the live `sessions.json`, takes no lock,
-reconciles nothing and writes nothing. It reads `Session.usage` and
-`Session.cost_breakdown` and nothing else, so it never double-counts against
-`TicketTask.total_tokens`.
+reconciles nothing and writes nothing. It reads `Session.usage`,
+`Session.cost_breakdown`, and `Session.stage`, `name` and `client` for the
+pipeline stage cost section, and nothing else, so it never double-counts
+against `TicketTask.total_tokens`.
 
 - **Window.** `--days N` (default 7), or `--since ISO` with an optional
   `--until ISO` (default now); `--days` with `--since` is a usage error. A date
@@ -4155,8 +4156,26 @@ reconciles nothing and writes nothing. It reads `Session.usage` and
   session's recorded tokens are included, and its unreported turns are counted.
   The grand total is the sum of every session's `by_model` totals, so it
   reconciles with `cw session show --json`.
-- **Subagents.** Subagent spend is not included yet (#4103); `--json` carries
-  `includes_subagents: false`.
+- **Subagents.** The token tables (`totals`, `by_model`, `by_stage`) leave out
+  subagent spend, and `--json` carries `includes_subagents: false` for them.
+  The pipeline stage cost section includes it.
+- **Pipeline stage cost (#4103).** One row per pipeline stage (`Session.stage`,
+  in pipeline order, then `unknown` for fix agents and other unstamped
+  sessions) and an `all` row; `--json` carries it as `attribution`, with
+  `by_pipeline_stage` and `total`. Cost is in input-token equivalents, not
+  dollars: `uncached*1 + cache_write*2 + cached*0.1 + output*5`, every cache
+  write at the one-hour 2x. Only Claude transcript records are weighted;
+  codex sessions count as "no ratios" and sessions without usage as "no
+  usage", and neither is summed as zero. A unit sum with no covering session
+  is `null` in JSON and `n/a` in text; counts are always integers. Carry is
+  `start context * (2 + 0.1 * (turns - 1))` over the costed sessions that
+  recorded a start context, and carry share is carry over those sessions'
+  main-session cost. Carry share is an upper-leaning estimate that can exceed
+  100% for a short session that starts on a warm cache; it is not clamped.
+  Sessions per ticket counts every session whose name carries a ticket id,
+  keyed by client and ticket; the `all` row counts a ticket seen in several
+  stages once. The first report-produced baseline is in
+  [start-context-baseline-2026-12.md](start-context-baseline-2026-12.md).
 - **Archives.** Only the hot `sessions.json` is read. When a dated archive file
   could hold in-window sessions, stderr says how many were not read and `--json`
   carries `archived_files_not_shown`. The notice is a conservative bound: it is
