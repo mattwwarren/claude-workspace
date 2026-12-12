@@ -81,6 +81,10 @@ def recovery_instructions(task: TicketTask, stage: Stage) -> str:
     grant = _Binding.model_validate_json(path.read_text())
     if not grant.review_recovery or grant.authority != authority_digest(task.client):
         return ""
+    if task.branch and task.branch != resolve_feature_branch(
+        task.ticket_id, get_effective_client(task.client)
+    ):
+        return ""
     return """
 
 Native full loop recovery was requested for this ticket. Never apply to
@@ -141,9 +145,7 @@ def matches_worker(task: TicketTask, session: Session, root: Path) -> bool:
                 return False
     except (OSError, ValueError):
         return False
-    branch = resolve_feature_branch(
-        task.ticket_id, get_effective_client(task.client), task
-    )
+    branch = resolve_feature_branch(task.ticket_id, get_effective_client(task.client))
     return (
         isinstance(context, dict)
         and context.get("ticket_id") == task.ticket_id
@@ -153,6 +155,7 @@ def matches_worker(task: TicketTask, session: Session, root: Path) -> bool:
         and session.worktree_path == root
         and session.stage == task.stage == Stage.REVIEW
         and session.branch in (None, branch)
+        and task.branch in (None, branch)
         and not task.adopted_pr_url
         and not task.base_branch
     )

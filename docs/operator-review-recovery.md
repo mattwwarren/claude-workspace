@@ -59,3 +59,18 @@ The workspace checks completed document digests again on recovery. Git and
 configuration errors, changed inputs, missing evidence and degraded returns
 require investigation or a full new review. Keep private review material
 and worktree paths out of notifications.
+
+## When a claim fails
+
+Stop before launching the reviewer. Inspect the current worker and queue
+ownership. If a previous claim might still be running, wait for evidence
+of its outcome. Once the coordinator verifies that no launch can return
+and the role is still pending, record its actual failure using
+`cw review workspace record-failure ROLE --reason REASON`. Then use
+`cw review workspace finish --status failed` before starting a fresh
+full round under the normal gates. Finishing with an unresolved pending
+role alone can reopen the round during reconciliation.
+
+The native executor still starts the Stage 3 command. The brief guides
+the single reviewer retry inside that stage. The synthetic cold comparison
+does not establish a reduction in full worker startup cost.

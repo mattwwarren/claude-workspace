@@ -64,9 +64,9 @@ def review_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     git(root, "init", "-b", "main")
     git(root, "commit", "--allow-empty", "-m", "base")
     git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
-    git(root, "switch", "-c", "dev/1")
+    git(root, "switch", "-c", "dev/T-1")
     git(root, "commit", "--allow-empty", "-m", "change")
-    git(root, "update-ref", "refs/remotes/origin/dev/1", "HEAD")
+    git(root, "update-ref", "refs/remotes/origin/dev/T-1", "HEAD")
     config = ClientConfig(name=_CLIENT, workspace_path=root)
     monkeypatch.setattr(cw.config, "get_effective_client", lambda _name: config)
     command = [
@@ -297,7 +297,7 @@ def test_frame_missing_reprompt_cannot_get_another_retry(review_root: Path) -> N
 
 def test_feature_tracking_tip_must_match(review_root: Path) -> None:
     _fail(review_root)
-    git(review_root, "update-ref", "refs/remotes/origin/dev/1", "HEAD^")
+    git(review_root, "update-ref", "refs/remotes/origin/dev/T-1", "HEAD^")
     assert _view(review_root)["uncertainty"]
 
 
@@ -315,7 +315,7 @@ def test_hook_updates_survive_but_worker_replacement_does_not(
         "client": _CLIENT,
         "worktree_path": str(root),
         "base_branch": "main",
-        "queue_metadata": {"branch": "dev/1"},
+        "queue_metadata": {"branch": "dev/T-1"},
     }
     path.write_text(json.dumps(ctx))
     initialize_workspace(
@@ -351,7 +351,7 @@ def test_claim_transfer_requires_equivalent_inputs(
         "lane": "primary",
         "bindings_block": "original constraints",
         "world_state_snapshot": {"prior_attempts_summary": []},
-        "queue_metadata": {"branch": "dev/1", "pending_operator_comment": False},
+        "queue_metadata": {"branch": "dev/T-1", "pending_operator_comment": False},
     }
     path.write_text(json.dumps(ctx))
     snapshot = make_snapshot(client=_CLIENT, ticket_id=_TICKET)
@@ -379,7 +379,7 @@ def test_claim_transfer_requires_equivalent_inputs(
         stage_started_at="resume",
         attempt=2,
         world_state_snapshot={"prior_attempts_summary": [{"status": "blocked"}]},
-        queue_metadata={"branch": "dev/1", "pending_operator_comment": True},
+        queue_metadata={"branch": "dev/T-1", "pending_operator_comment": True},
     )
     if change == "scope":
         ctx["bindings_block"] = "new instructions"
@@ -414,3 +414,10 @@ def test_claim_transfer_requires_equivalent_inputs(
     path.write_text(json.dumps({**ctx, "session_id": "worker-3"}))
     with pytest.raises(CwError, match="inputs changed"):
         record_document(root, role="Performance", content=_document("Performance"))
+
+
+def test_tracked_but_foreign_feature_branch_is_not_reusable(review_root: Path) -> None:
+    _fail(review_root)
+    git(review_root, "switch", "-c", "dev/foreign")
+    git(review_root, "update-ref", "refs/remotes/origin/dev/foreign", "HEAD")
+    assert _view(review_root)["uncertainty"] == "unverified_review"

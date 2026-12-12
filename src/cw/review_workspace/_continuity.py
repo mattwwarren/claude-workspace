@@ -12,7 +12,7 @@ import cw.config
 from cw._git import run_git
 from cw.continuity_config import authority_config
 from cw.exceptions import CwError
-from cw.models import CLAUDE_NATIVE_BACKEND, TicketTask
+from cw.models import CLAUDE_NATIVE_BACKEND, TicketTask, resolve_feature_branch
 from cw.review_convergence import ConvergenceLedger, next_action
 from cw.review_retry import retry_brief
 from cw.review_workspace._constants import _ACTIVE_DIR, _ACTIVE_MARKER, _LOCK_PATH
@@ -201,7 +201,11 @@ def _round_inputs(root: Path, client: str, marker: _Marker) -> dict[str, str]:
     remote = _git(
         ["rev-parse", "--verify", f"refs/remotes/origin/{branch}^{{commit}}"], cwd=root
     )
-    if head != remote or branch == default_branch:
+    if (
+        head != remote
+        or branch == default_branch
+        or branch != resolve_feature_branch(marker.ticket, config)
+    ):
         msg = "review branch is not pinned to the tracked feature head"
         raise _error(msg)
     context, worker = _context_digest(
