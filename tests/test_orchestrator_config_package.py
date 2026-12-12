@@ -30,6 +30,8 @@ this file pins the things that suite cannot see:
    #4104 re-captured four entries (the ``LaneConfig`` validation and
    serialization schemas, the ``LaneConfig`` default dump, and the
    ``ClientConfig`` validation schema) for the ``worker_profile`` field.
+   #4209 re-captured the same four entries for ``large_tier_release``, which
+   is on ``LaneConfig`` and, as the client-level default, on ``ClientConfig``.
 2. The import surface is frozen. ``EXPECTED_EXPORTS`` is hard-coded, not
    re-derived from the package, so a dropped re-export fails loudly, and every
    ``cw.models`` re-export is the same object as the package's.

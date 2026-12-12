@@ -14,6 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from cw.models.enums import ReapPolicy
+from cw.models.large_tier_release import LargeTierRelease
 from cw.models.orchestrator_config.stage import StagePipelineConfig
 from cw.models.tasks import (
     _validate_gate_recipe_keys,
@@ -181,6 +182,11 @@ class LaneConfig(BaseModel):
     # defers to the hardcoded default-off. Recognised keys:
     # "claim_suppression". See ADR-0016.
     codex_review_tiers: dict[str, bool] | None = None
+    # Lane-level large-tier release setting (#4209): what clears finalize's
+    # Step 4.0 for a `large` ticket besides a recorded review approval. None
+    # defers to ClientConfig.large_tier_release, then to "approval" (today's
+    # behaviour). Resolved by cw.large_tier_release.resolve_large_tier_release.
+    large_tier_release: LargeTierRelease | None = None
 
     @field_validator("name")
     @classmethod

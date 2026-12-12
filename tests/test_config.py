@@ -2094,7 +2094,7 @@ class TestMigrateCwState:
             raise disk_full
 
         with monkeypatch.context() as patched:
-            patched.setattr(cw._state_backup.shutil, "copy2", _partial_then_fail)
+            patched.setattr("cw._state_backup.shutil.copy2", _partial_then_fail)
             with pytest.raises(OSError, match="disk full"):
                 save_state(load_state())
         assert sf.read_bytes() == original
@@ -2563,6 +2563,11 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     ("cw/cli/dev_queue/approve.py", "_approve_scope_drift"): 1,
     ("cw/cli/dev_queue/approve.py", "_approve_must_fix_override"): 1,
     ("cw/cli/dev_queue/approve.py", "dev_queue_approve"): 1,
+    # Plan scope drift recovery and blocker binding (#4042): operator CLI verbs,
+    # never reached from dispatch_tick; the lock is taken before any write, and
+    # a timeout after the first save is finished by re-running the command.
+    ("cw/cli/dev_queue/recover.py", "_recover"): 1,
+    ("cw/cli/dev_queue/prerequisite.py", "_run_bind"): 1,
     # `cw dev-queue resolve` (#2702): only the worker guard and the row-lag
     # settle precede the lock, so a timeout records nothing; the composed
     # requeue then takes its own bounded lock in dev_queue_requeue.
@@ -2659,6 +2664,9 @@ _BOUNDED_FORWARDERS_ALLOWLIST: dict[tuple[str, str], int] = {
     ("cw/dev_queue/approval.py", "approve_ticket"): 1,
     ("cw/dev_queue/approval.py", "revoke_plan_approval"): 1,
     ("cw/dev_queue/scope_drift.py", "approve_scope_drift_ticket"): 1,
+    ("cw/dev_queue/scope_recovery.py", "recover_plan_scope_drift"): 3,
+    ("cw/dev_queue/scope_recovery.py", "_replay_if_applied"): 1,
+    ("cw/dev_queue/scope_recovery.py", "record_scope_blocker"): 1,
     ("cw/dev_queue/must_fix_override.py", "approve_must_fix_override_ticket"): 1,
     ("cw/dev_queue/operator_resolutions.py", "record_operator_resolution"): 1,
     ("cw/dev_queue/operator_constraints.py", "record_operator_constraint"): 1,

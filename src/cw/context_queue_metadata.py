@@ -27,6 +27,7 @@ from cw.models import (
 from cw.models.operator_resolution import OPERATOR_RESOLUTIONS_KEY
 from cw.models.review_attestation import REVIEW_ATTESTATION_KEY
 from cw.models.review_feedback import REVIEW_FEEDBACK_KEY
+from cw.models.scope_recovery import awaits_plan_signature, impl_retry
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -55,6 +56,11 @@ OPERATOR_DIRECTIONS_KEY = "operator_directions"
 # context_base_branch. It stays out of build_queue_metadata for that reason.
 BASE_BRANCH_KEY = "base_branch"
 """The ``queue_metadata`` wire key carrying the row's recorded branch (#2948)."""
+
+PLAN_RETURN_KEY = "plan_return"
+"""The ``queue_metadata`` wire key describing a returned plan (#4042)."""
+SCOPE_RETRY_KEY = "scope_retry"
+"""The ``queue_metadata`` wire key binding an open scope drift retry (#4042)."""
 
 _ROW_SOURCE_PREFIX = "row"
 _ROW_SOURCE_SEPARATOR = ":"
@@ -197,6 +203,55 @@ def build_queue_metadata(task: TicketTask) -> dict[str, object]:
             if task.review_attestation is not None
             else None
         ),
+        # v25 (#4042): set while a returned plan waits for its signature.
+        PLAN_RETURN_KEY: _plan_return(task),
+        # v25 (#4042): set only for an open scope drift retry at IMPL; the
+        # worker rechecks head and base against it before its first write.
+        SCOPE_RETRY_KEY: _scope_retry(task),
+    }
+
+
+def _plan_return(task: TicketTask) -> dict[str, object] | None:
+    """The returned plan a pending signature hold describes, or None.
+
+    ``historical_review_feedback`` is the record the replan removed, delivered
+    only while the head it reviewed is still the adopted head. It is never the
+    row's ``review_feedback``.
+    """
+    hold = task.plan_hold
+    if hold is None or not awaits_plan_signature(task):
+        return None
+    receipt = next(
+        (r for r in task.scope_recoveries if r.transition_id == hold.transition_id),
+        None,
+    )
+    if receipt is None:
+        return None
+    feedback = None if receipt.replaced is None else receipt.replaced.review_feedback
+    if feedback is not None and feedback.reviewed_sha.lower() != task.adopted_head_sha:
+        feedback = None
+    return {
+        "transition_id": hold.transition_id,
+        "returned_at": hold.applied_at.isoformat(),
+        "head_sha": receipt.head_sha,
+        "park_extra_files": receipt.park_extra_files,
+        "historical_review_feedback": (
+            None if feedback is None else feedback.model_dump(mode="json")
+        ),
+    }
+
+
+def _scope_retry(task: TicketTask) -> dict[str, str] | None:
+    """The head and bases the open IMPL retry is bound to, or None."""
+    receipt = impl_retry(task)
+    if receipt is None or receipt.proof is None:
+        return None
+    return {
+        "transition_id": receipt.transition_id,
+        "head_sha": receipt.head_sha,
+        "base_branch": receipt.proof.base_branch,
+        "bound_base_oid": receipt.proof.bound_base_oid,
+        "proof_base_oid": receipt.proof.proof_base_oid,
     }
 
 

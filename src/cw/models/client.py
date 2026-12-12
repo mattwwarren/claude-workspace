@@ -23,6 +23,7 @@ from pydantic import (
 
 from cw.models.bindings import BindingPreflight, Bindings
 from cw.models.enums import SessionPurpose
+from cw.models.large_tier_release import LargeTierRelease
 from cw.models.orchestrator_config import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
@@ -760,6 +761,12 @@ class ClientConfig(BaseModel):
     auto_background_threshold: int | None = None
     notifications: bool = False
     lanes: list[LaneConfig] = Field(default_factory=list)
+    # Client-level default of the large-tier release setting (#4209); a lane's
+    # own `large_tier_release` wins. None means "approval": only a recorded
+    # review approval clears finalize's Step 4.0 for a `large` ticket. Read from
+    # the LIVE config by `cw review check-approval`, the dispatch claim gate and
+    # the repair fence; never stamped into the worker-writable context.
+    large_tier_release: LargeTierRelease | None = None
     # RFC 0005 A1 — dormant pipeline config; no dispatch wiring yet (#612).
     pipeline: StagePipelineConfig = Field(default_factory=StagePipelineConfig)
 

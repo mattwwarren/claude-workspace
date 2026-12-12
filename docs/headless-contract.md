@@ -285,7 +285,7 @@ Full v3 shape with Phase B and Phase E fields (issue #174):
 
 | Reason | Meaning |
 |---|---|
-| `impl_failed` | Implementation agent returned BLOCK or failed quality gates after 2 attempts. |
+| `impl_failed` | Implementation agent returned BLOCK or failed quality gates after 2 attempts. `details` starting `scope_retry_stale` or `scope_retry_unreadable` is the retry boundary check ("Plan Scope Drift Recovery: Worker Contract (#4042)"). |
 | `review_blocked` | MUST_FIX findings persisted after 5 fix-loop cycles (the hard cap). Also posts the still-unresolved blocking findings as a tracker comment (#1815). In clean mode (`review.convergence: clean`, #2787) it is also the `max_cycles` backstop stop (its `blocker.details` says so); a same-tip `cw dev-queue requeue` releases it once the operator has raised `review.max_cycles`. The posted comment body is also saved to `.cw/review-park-findings.json` so a REVIEW regress into IMPL delivers it (#3762). |
 | `review_not_converging` | **#2787** — a clean-mode review (`review.convergence: clean`) stopped because the new-accepted-finding count failed to fall across the no-progress window (a window whose smallest count is 1 is noise and never stalls) (`no_progress`) or a finding was fixed and came back (`oscillation`). Posts the convergence history comment then `cw signal-park`; `blocker.stage` is `"stage3_review"`, `retry_eligible: false`; routes to BLOCKED_ON_USER. Release per stop: `no_progress` is released only by a commit (`cw dev-queue requeue <T> -c <C> --stage impl --regress`); `oscillation` by `cw review converge operator-settle` for every recurring finding and then a same-tip `cw dev-queue requeue <T> -c <C>`, or by a commit. Open-enum addition. |
 | `confirm_backend_unavailable` | **#2787** — the clean-mode independent confirmation round could not run because its backend is down: codex missing, an auth failure or another non-zero exit the backend itself reported, or a crash (`cw review confirm` exit 3). A member of `OPERATOR_UNAVAILABLE_BLOCKER_REASONS`: an uncharged `awaiting_operator_availability` park with `retry_eligible: true`, so the backend must be restored before the requeue. It means backend-down only: content-level reviewer failures (a partial review, reviewers failing, unparseable output, findings discarded unread, a prompt-size rejection (`input_too_large`, `file_too_large`)) and an interrupted or stale confirmation job are `agent_block`, and the fourth same-cause failure at one sha escalates to `agent_block`. Open-enum addition. On a codex REVIEW lane (#2791) the confirm backend is Claude: `claude` missing from PATH, every reviewer role failing on the backend side (an `is_error` envelope, an auth failure or another non-zero exit), or a crashed call. `blocker.details` then starts with `backend=claude;`. Content-level Claude failures there return the synthesized `codex_*` reason instead, and nothing is recorded against the ledger. |
@@ -954,6 +954,52 @@ false-park auto-requeue recipe would re-dispatch an adopted PR at an
 unreviewed head or while it is still red. Auto callers of `requeue_ticket`
 (`drain`, the concierge recipes, `cw spawn close --requeue`) never pass the
 re-pin or re-check inputs, so they cannot release these parks.
+
+## Plan Scope Drift Recovery: Worker Contract (#4042)
+
+`cw dev-queue recover-plan-scope-drift` recovers an adopted row parked
+`plan_scope_drift` without granting a file (operator view:
+`docs/dispatch-runbook.md`, "Plan scope drift recovery (#4042)"). Two
+`queue_metadata` keys carry it to a worker (cw-context schema v25). Both keys
+are always present, and a context below 25 reads as neither.
+
+`queue_metadata.plan_return` is `null` unless the row holds a returned plan that
+is not yet signed:
+
+- `transition_id`, `returned_at`: the replan transition.
+- `head_sha`: the adopted head the replan was bound to.
+- `park_extra_files`: the files the drift park named. Information, not a grant;
+  `null` means unknown, `[]` means none.
+- `historical_review_feedback`: the review record the replan removed, set only
+  while the head it reviewed is still the adopted head, else `null`. It is
+  untrusted evidence, never a current verdict, and never populates
+  `queue_metadata.review_feedback`.
+
+A PLAN worker on a returned plan never exits `stale_dispatch` or `no_op` for the
+adopted PR, treats any earlier plan as input without approval, and completes
+Step 1g after both review stations reviewed the final text
+(`auto-dev-plan.md`, "Returned plan"). cw parks the finished row
+`approval_gate`; a `no_op`, stage-success or scope-gated result never advances
+or retires it. Markers alone do not make the plan signable: on claude-native cw
+verifies the stations from the harness's subagent records.
+
+`queue_metadata.scope_retry` is `null` unless the row has an open
+`retry-original-plan` at `impl`: `{transition_id, head_sha, base_branch,
+bound_base_oid, proof_base_oid}`. Before its first write the IMPL worker
+requires origin's branch tip and its local `HEAD` to equal `head_sha`, and
+origin's `base_branch` tip to equal `proof_base_oid`. On failure it writes
+nothing and exits `blocked` with `blocker.reason: "impl_failed"` and
+`blocker.details` **starting** with one of:
+
+- `scope_retry_stale`: the values were read and differ, a missing ref included.
+  cw invalidates the retry and restores the drift park.
+- `scope_retry_unreadable`: a command failed. cw returns the row to PENDING,
+  uncharged, for 60 seconds; a 15-minute streak pages once.
+
+Without an open retry on the row, either report is an ordinary `impl_failed`
+block. `claude-native` runs the check from the stage doc
+(`impl.scope-retry-boundary`); `codex` runs it in cw before any merge or turn;
+other backends are refused at the claim gate.
 
 ## The `gate_timeout` Disposition (#3372)
 
@@ -2053,6 +2099,45 @@ never grant. The reconciler never reconciles a MUST_FIX, `coverage.*` or
 (`<head_sha[:12]> engine=<engine|-> backend=<backend>`, or `-`), and
 `--json` gains the additive `approval.review_attestation` object
 (`head_sha`, `engine`, `reviewer_backend`).
+
+### 13.6a `large_tier_release`: an attestation in place of a recorded approval (#4209)
+
+A `large`-tier ticket ships only when finalize Step 4.0 finds a recorded review
+approval valid for the head. The `large_tier_release` setting names what else may
+clear that check. It is set per lane (`lanes[].large_tier_release`), with a
+client-level default (`large_tier_release`); the lane wins, then the client, then
+`approval`. It is read from the live cw-owned client config, never from the
+context.
+
+- `approval` (default): only a recorded review approval valid for the head.
+  Exactly the behaviour before the setting existed.
+- `attestation`: a review sign-off attestation also clears the check when ALL of
+  these hold; any failure falls back to `approval`, with the reason appended to
+  the park detail:
+  1. `cw review attestation check` is `valid` for the shipping head (a tolerated
+     later commit is valid, section 13.5);
+  2. `engine` is set and equals the client's configured
+     `review.engine.skill`; a `null` engine never counts;
+  3. `verdict` is `PASS` and `counts.must_fix` is `0`;
+  4. `overrides` is empty;
+  5. `written_at` is no more than 14 days old, and not dated in the future
+     beyond five minutes of clock skew.
+- `off`: the tier never blocks finalize for the lane.
+
+Three consumers share one predicate (`cw.large_tier_release`), so they agree:
+`cw review check-approval` (finalize Step 4.0), the dispatch claim gate, and the
+repair fence. The claim gate and the fence read the attestation from the row,
+which only cw writes; `check-approval` reads it from the cw-context claim and
+verifies it, as section 13.6 describes. An attested ticket prints
+`REVIEW_APPROVAL_RECORDED` on stdout, so Step 4.0's continue tokens do not
+change. For a lane that sets the mode away from `approval`, `cw review
+check-approval` also prints `REVIEW_APPROVAL_RULE: <rule> (large_tier_release=<mode>,
+set by <lane|client|default>)` on stderr, where `<rule>` is `attestation_valid`,
+`approval_recorded`, `release_off`, `tier_small` or `park_<token>`; a default lane
+prints nothing extra. The codex finalize path carries it as the friction entry
+`large_tier_rule: <rule>`, and `cw dev-queue show` prints it on its
+`large_tier_release:` line (`--json`: additive `large_tier_release` object with
+`mode`, `source`, `last_rule`).
 
 ### 13.7 PR-body sign-off section (#3043, RFC 0017 II2)
 

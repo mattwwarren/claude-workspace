@@ -11,6 +11,8 @@ predicates. No availability probe here: no ``shutil.which``, no
 
 from __future__ import annotations
 
+from typing import Final, Literal
+
 from cw.models.bindings import Harness
 from cw.models.capabilities import (
     BindingProbeKind,
@@ -48,7 +50,7 @@ CLAUDE_NATIVE_CAPABILITIES = HarnessCapabilities(
 
 # Ground: `CODEX_SUPPORTED_STAGES` (codex.py:47-49). Codex IMPL consumes
 # `review_feedback` itself (codex_impl/_run.py:196-199, 343, 420, via
-# `verify_review_feedback`) and tolerates an adopted no-plan row
+# `verify_entry_bindings`) and tolerates an adopted no-plan row
 # (stage_verification/impl_gates.py:99-100), so its repair entry is
 # `supported`. HARDEN is not declared, so the stage pre-flight parks it as
 # `stage_unsupported` (formerly `codex_review_only`). Sandbox is the two
@@ -111,3 +113,23 @@ _BY_BACKEND: dict[str, HarnessCapabilities] = {
 def declared_capabilities(backend: str) -> HarnessCapabilities | None:
     """Return the declaration for *backend*, or ``None`` if unrecognized."""
     return _BY_BACKEND.get(backend)
+
+
+type PlanStationEvidence = Literal["harness_records", "cw_stations"]
+
+# Ground (#4042): what proves that both plan review stations ran for a PLAN
+# run. claude-native runs the stations as Agent subagents, so the harness's own
+# subagent records are the evidence (`cw.dev_queue.plan_station_evidence`);
+# the worker writes the signoff markers itself. Codex PLAN is driven by cw,
+# which runs both stations and stamps the markers only after both are clean
+# (`codex_plan/_exits._complete`). opencode runs no station, so it is not
+# listed.
+_PLAN_STATION_EVIDENCE: Final[dict[str, PlanStationEvidence]] = {
+    CLAUDE_NATIVE_CAPABILITIES.harness.value: "harness_records",
+    CODEX_CAPABILITIES.harness.value: "cw_stations",
+}
+
+
+def plan_station_evidence(backend: str) -> PlanStationEvidence | None:
+    """Return how *backend* proves its PLAN stations ran, or ``None``."""
+    return _PLAN_STATION_EVIDENCE.get(backend)

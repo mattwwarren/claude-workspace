@@ -67,6 +67,7 @@ from cw.models import (
     Stage,
     TicketTask,
 )
+from cw.models.pr_ref import PrRef
 from cw.sprint import AppliedBuildout, BuildoutPlan
 from tests._adopt_pr_helpers import make_repair_feedback
 from tests._cli_review_helpers import _enter_operator_machine
@@ -81,6 +82,7 @@ from tests._reconcile_helpers import (
     _write_transcript_records,
 )
 from tests._shared.cli_preflight import _write_project_config_yaml
+from tests._shared.scope_park_builders import RECOVERY_ONLY_FIELDS
 from tests._shared.session_seeding import (
     _audit_failure_logged,
     _fail_audit_append,
@@ -11287,7 +11289,7 @@ class TestDevQueueTasksPrState:
                         status=QueueItemStatus.BLOCKED_ON_USER,
                         disposition="dependency_hold",
                         blocked_reason="dependency_unmerged",
-                        blocked_on_pr=88,
+                        blocked_on_pr=PrRef(number=88),
                     ),
                     TicketTask(
                         ticket_id="GEN-2322",
@@ -11651,8 +11653,11 @@ class TestDevQueueTasksPrState:
         result = runner.invoke(main, ["dev-queue", "tasks", "--json"])
         assert result.exit_code == 0, result.output
         data = _json.loads(result.output)
+        # #4042: an unconfigured row lacks exactly the recovery-only fields.
         missing = set(TicketTask.model_fields.keys()) - set(data[0].keys())
-        assert not missing, f"tasks --json is missing fields: {sorted(missing)}"
+        assert missing == RECOVERY_ONLY_FIELDS, (
+            f"tasks --json is missing fields: {sorted(missing)}"
+        )
 
     def test_tasks_json_projects_blocked_on_pr_to_int_with_repo(
         self, tmp_config_dir: Path
@@ -11666,7 +11671,9 @@ class TestDevQueueTasksPrState:
         save_dev_queue(
             DevQueueStore(
                 tasks=[
-                    TicketTask(ticket_id="GEN-1", client="c", blocked_on_pr=88),
+                    TicketTask(
+                        ticket_id="GEN-1", client="c", blocked_on_pr=PrRef(number=88)
+                    ),
                     TicketTask.model_validate(
                         {
                             "ticket_id": "GEN-2",
@@ -11689,7 +11696,8 @@ class TestDevQueueTasksPrState:
         assert rows["GEN-2"]["blocked_on_repo"] == "acme/widgets"
         assert rows["GEN-3"]["blocked_on_pr"] is None
         assert rows["GEN-3"]["blocked_on_repo"] is None
-        expected_keys = set(TicketTask.model_fields) | {"blocked_on_repo"}
+        dumped_fields = set(TicketTask.model_fields) - RECOVERY_ONLY_FIELDS
+        expected_keys = dumped_fields | {"blocked_on_repo"}
         assert all(set(row) == expected_keys for row in rows.values())
 
     def test_tasks_human_table_operator_relevant_fields_present(
@@ -12771,6 +12779,7 @@ class TestDevQueueApproveCli:
         # #3772: the durable grant rides the same event; its exact-path list
         # and head are the approval's, and the CLI binds it to the slug it
         # resolved from the client's git dir.
+        assert isinstance(grant, dict)
         assert grant["paths"] == ["a.py", "b.py"]
         assert grant["head"] == self._SCOPE_DRIFT_HEAD
         assert grant["repo"] == "acme/widgets"

@@ -28,9 +28,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from cw.models.pr_ref import PrRef
+from cw.models.scope_recovery import ScopeBlockerBinding
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -43,7 +44,9 @@ class MergePrerequisite(BaseModel):
 
     ``repo`` is the slug gh verified at declaration (the audit ``repo`` of the
     ``ticket.held`` event the claim gate records). ``satisfied_at`` is ``None``
-    until a merge is observed.
+    until a merge is observed. ``scope_blockers`` is the append-only list of
+    scope drift parks this PR was recorded as the blocker of (#4042); it is left
+    out of the dump while empty.
     """
 
     # NOT extra=forbid - persisted/runtime state, see #1200
@@ -52,6 +55,9 @@ class MergePrerequisite(BaseModel):
     actor: str = ""
     declared_at: datetime
     satisfied_at: datetime | None = None
+    scope_blockers: list[ScopeBlockerBinding] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 def _is_open_same_repo(entry: MergePrerequisite) -> bool:
