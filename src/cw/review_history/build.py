@@ -27,6 +27,7 @@ from cw.review_history.attribution import (
 )
 from cw.review_history.inputs import HistoryInputs, _int, _Part, _review_block
 from cw.review_history.ledger import _ledger_part
+from cw.review_history.repetition import explain_reads, protocol_retries
 from cw.review_history.sentinel import _sentinel_part
 from cw.review_history.timing import apply_stage_timing
 
@@ -48,9 +49,11 @@ def build_review_history(inputs: HistoryInputs) -> ReviewHistory:
     review = _review_block(inputs.sentinel)
     if inputs.ledger is not None:
         part = _ledger_part(inputs.ledger, inputs, notes)
+        part.summary.reads_by_cause = explain_reads(inputs.ledger, part.rounds)
         _cross_check(inputs.ledger, review, notes)
     else:
         part = _sentinel_part(inputs.sentinel, review, notes)
+    part.summary.reviewer_protocol_retries = protocol_retries(inputs.sentinel)
     round_one = part.rounds[0] if part.rounds else None
     round_one_at = (
         _parse_iso(round_one.recorded_at)
@@ -107,7 +110,9 @@ def _sources(
         sources.append("ledger")
         if any(r.new_by_severity is not None for r in part.rounds):
             sources.append("verdict_files")
-    elif review is not None or part.rounds:
+    if part.summary.reviewer_protocol_retries or (
+        inputs.ledger is None and (review is not None or part.rounds)
+    ):
         sources.append("sentinel")
     if inputs.task.finding_dispositions:
         sources.append("row_dispositions")

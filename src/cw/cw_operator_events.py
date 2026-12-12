@@ -485,13 +485,12 @@ def build_operator_routes() -> list[BaseRoute]:
     async def _sse_asgi(  # pragma: no cover
         scope: Any, receive: Any, send: Any
     ) -> None:
-        async with sse.connect_sse(scope, receive, send) as streams:
-            read_stream, write_stream = streams
-            # Live only (#3972): no replay, whatever client_id the proxy sends.
-            # A new session was otherwise pushed the whole log. Current state
-            # is read with `cw dev-queue`, not reconstructed from old pushes.
-            q = subscribe()
-            try:
+        # Live only (#3972). Register before announcing the endpoint so a
+        # reconnecting operator can safely reconcile after the handshake.
+        q = subscribe()
+        try:
+            async with sse.connect_sse(scope, receive, send) as streams:
+                read_stream, write_stream = streams
                 async with anyio.create_task_group() as tg:
                     tg.start_soon(
                         mcp_server.run,
@@ -515,8 +514,8 @@ def build_operator_routes() -> list[BaseRoute]:
                                 return
 
                     tg.start_soon(_drain)
-            finally:
-                unsubscribe(q)
+        finally:
+            unsubscribe(q)
 
     return [
         Mount("/sse/operator", app=_sse_asgi),

@@ -37,11 +37,13 @@ from cw.review_workspace import (
     WorkspaceResult,
     finish_workspace,
     initialize_workspace,
+    inspect_review,
     reconcile_workspace,
     record_document,
     record_failure,
     record_reprompt,
     recover_workspace,
+    retry_role,
 )
 from tests._package_split_helpers import (
     _imported_modules,
@@ -72,6 +74,7 @@ _LOCK = f"{_PKG}._lock"
 _MARKER = f"{_PKG}._marker"
 _MANIFEST = f"{_PKG}._manifest"
 _RECOVERY = f"{_PKG}._recovery"
+_CONTINUITY = f"{_PKG}._continuity"
 _ROUNDS = f"{_PKG}._rounds"
 
 _ROLE = "Code Reviewer"
@@ -80,6 +83,25 @@ _ROLE = "Code Reviewer"
 # ``review_workspace.py``. Each extraction commit of the split edits only the
 # entries it moves.
 _OWNER: dict[str, str] = {
+    # Bound native recovery.
+    "_digest": _CONTINUITY,
+    "_instruction_digests": _CONTINUITY,
+    "_raise_io": _CONTINUITY,
+    "_regular_input": _CONTINUITY,
+    "_round_inputs": _CONTINUITY,
+    "_binding": _CONTINUITY,
+    "_bind_round": _CONTINUITY,
+    "_record_digest": _CONTINUITY,
+    "_check_inputs": _CONTINUITY,
+    "_view": _CONTINUITY,
+    "_verified_marker": _CONTINUITY,
+    "inspect_review": _CONTINUITY,
+    "_grant_retry": _CONTINUITY,
+    "_git": _CONTINUITY,
+    "_context_digest": _CONTINUITY,
+    "_verify_scope": _CONTINUITY,
+    "_claim_retry": _CONTINUITY,
+    "retry_role": _ROUNDS,
     # Constants.
     "_ACTIVE_DIR": _CONSTANTS_MODULE,
     "_ACTIVE_MARKER": _CONSTANTS_MODULE,
@@ -195,6 +217,8 @@ _PUBLIC = (
     "WorkspaceResult",
     "finish_workspace",
     "initialize_workspace",
+    "inspect_review",
+    "retry_role",
     "reconcile_workspace",
     "record_document",
     "record_failure",
@@ -254,6 +278,8 @@ _CALLERS: dict[str, frozenset[str]] = {
     ),
     "_write_marker": frozenset(
         {
+            "retry_role",
+            "reconcile_workspace",
             "_reconcile_marker",
             "_start_round",
             "record_document",
@@ -318,7 +344,7 @@ def _top_level_names(tree: ast.Module) -> set[str]:
 
 def test_owner_table_covers_the_historic_surface() -> None:
     """The owner table names exactly the 76 historic top-level names."""
-    assert len(_OWNER) == 79
+    assert len(_OWNER) == 97
     assert _CONSTANTS.issubset(_OWNER)
     assert set(_PUBLIC).issubset(_OWNER)
     assert set(_PRIVATE).issubset(_OWNER)
@@ -369,6 +395,8 @@ def test_public_names_import_from_the_package() -> None:
         "WorkspaceResult": WorkspaceResult,
         "finish_workspace": finish_workspace,
         "initialize_workspace": initialize_workspace,
+        "inspect_review": inspect_review,
+        "retry_role": retry_role,
         "reconcile_workspace": reconcile_workspace,
         "record_document": record_document,
         "record_failure": record_failure,
@@ -396,6 +424,15 @@ def test_module_scope_cw_imports_are_the_flat_set_and_direct_siblings(
     allowed = _ALLOWED_CW_IMPORTS | (
         _sibling_modules(_PKG) - {_module_name(path, _PKG)}
     )
+    if _module_name(path, _PKG) == _CONTINUITY:
+        allowed = allowed | {
+            "cw._git",
+            "cw.continuity_config",
+            "cw.models",
+            "cw.config",
+            "cw.review_convergence",
+            "cw.review_retry",
+        }
     imported = {
         name
         for node in _runtime_imports(_parse(path).body)
@@ -569,9 +606,31 @@ def _enter_lock(root: Path) -> None:
         pass
 
 
+def _retry(root: Path) -> None:
+    _first_run(root)
+    module = _owner("retry_role")
+    marker = _owned_callable("_parse_marker")(root / ".cw/review-findings-round.json")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            module, "_grant_retry", lambda *_args, **_kwargs: (marker, "brief")
+        )
+        retry_role(root, ticket="T-1", client="demo", role=_ROLE, revision="sha")
+
+
+def _claim(root: Path) -> None:
+    _first_run(root)
+    module = _owner("reconcile_workspace")
+    marker = _owned_callable("_parse_marker")(root / ".cw/review-findings-round.json")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module, "_claim_retry", lambda *_args: (marker, "brief"))
+        reconcile_workspace(root, claim_retry=("demo", "T-1", "round-1"))
+
+
 # Keyed by caller: a scenario that reaches that caller.
 _PROBES: dict[str, Callable[[Path], None]] = {
     "_write_object": _write_object,
+    "retry_role": _retry,
+    "reconcile_workspace": _claim,
     "record_document": _returns,
     "record_failure": _returns,
     "record_reprompt": _reprompted,
@@ -645,6 +704,8 @@ _ALL = frozenset(
         "_write_transaction",
         "finish_workspace",
         "initialize_workspace",
+        "inspect_review",
+        "retry_role",
         "reconcile_workspace",
         "record_document",
         "record_failure",

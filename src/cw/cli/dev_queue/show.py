@@ -8,7 +8,9 @@ subprocess, no event recorded.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 from datetime import UTC, datetime
 
 import click
@@ -16,6 +18,7 @@ import click
 from cw.cli._base import handle_errors
 from cw.dev_queue import load_dev_queue
 from cw.exceptions import CwError
+from cw.operator_continuity import Operator
 from cw.ticket_view import (
     ViewSources,
     build_ticket_view,
@@ -98,3 +101,55 @@ def dev_queue_show(ticket_id: str, client: str | None, output_json: bool) -> Non
         click.echo(view.model_dump_json())
         return
     click.echo(render_ticket_view(view, now=now))
+
+
+@dev_queue.command("continuity")
+@click.argument(
+    "operation", type=click.Choice(["grant", "view", "enqueue", "retry_role"])
+)
+@click.argument("ticket")
+@click.option("-c", "--client", required=True)
+@click.option("--revision")
+@click.option("--request-id")
+@click.option(
+    "--review-recovery", is_flag=True, help="Opt into native role recovery on grant."
+)
+@click.option(
+    "--outcomes/--no-outcomes", default=True, help="Include terminal outcomes on grant."
+)
+@handle_errors
+def continuity(
+    operation: str,
+    ticket: str,
+    client: str,
+    revision: str | None,
+    request_id: str | None,
+    *,
+    outcomes: bool,
+    review_recovery: bool,
+) -> None:
+    """Grant or inspect a ticket, or submit a conditional action.
+
+    The trusted local launcher supplies CW_OPERATOR_TOKEN and uses grant
+    with a fresh secret on each handoff. Actions require the revision from
+    view and a stable request id. No operation releases a queue gate.
+    """
+    token = os.environ.pop("CW_OPERATOR_TOKEN", "")
+    if operation == "grant":
+        Operator.grant(
+            client, ticket, token, outcomes=outcomes, review_recovery=review_recovery
+        )
+        click.echo(
+            json.dumps(
+                {"version": 1, "client": client, "ticket": ticket, "granted": True}
+            )
+        )
+        return
+    operator = Operator(client, ticket, token)
+    if operation == "view":
+        click.echo(json.dumps(operator.view(ticket)))
+        return
+    if not revision or not request_id:
+        msg = "Actions require --revision and --request-id"
+        raise click.UsageError(msg)
+    click.echo(json.dumps(operator.action(ticket, operation, revision, request_id)))

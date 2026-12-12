@@ -67,3 +67,4 @@ class WorkspaceResult:
     pending_roles: tuple[str, ...]
     completed_roles: tuple[str, ...]
     failed_reviewers: tuple[ReviewerRunFailure, ...]
+    retry_brief: str | None = None

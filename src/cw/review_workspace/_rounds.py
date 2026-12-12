@@ -25,6 +25,13 @@ from cw.review_workspace._constants import (
     _STAGING_ROOT,
     _TERMINAL_STATES,
 )
+from cw.review_workspace._continuity import (
+    _bind_round,
+    _check_inputs,
+    _claim_retry,
+    _grant_retry,
+    _record_digest,
+)
 from cw.review_workspace._lock import _workspace_lock
 from cw.review_workspace._manifest import _manifest_path, _new_transaction
 from cw.review_workspace._marker import (
@@ -171,7 +178,9 @@ def _start_round(
     round_id: str,
     roles: tuple[str, ...],
     previous: tuple[str, str] | None,
+    client: str | None,
 ) -> WorkspaceResult:
+    marker = _bind_round(root, _new_marker(ticket, round_id, roles), client)
     transaction = _new_transaction(ticket, round_id, previous=previous)
     transaction_path = root / _manifest_path(ticket, round_id)
     if _kind(transaction_path.parent) != "absent":
@@ -187,7 +196,7 @@ def _start_round(
         (staging_root / "review-findings").mkdir(parents=True)
         _write_marker(
             staging_root / "review-findings-round.json",
-            _new_marker(ticket, round_id, roles),
+            marker,
         )
         transaction_path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -204,6 +213,7 @@ def initialize_workspace(
     ticket: str,
     round_id: str,
     roles: Sequence[str],
+    client: str | None = None,
 ) -> WorkspaceResult:
     """Initialize a fresh round or resume the ticket's in-progress round.
 
@@ -218,16 +228,30 @@ def initialize_workspace(
         _recover_all(root)
         resumed, previous = _resume_or_previous(root, ticket)
         if resumed is not None:
+            marker = _parse_marker(root / _ACTIVE_MARKER)
+            if client is not None or "review_inputs" in marker.raw:
+                if client is None or tuple(marker.roles) != selected:
+                    msg = "bound review requires the same client and roster"
+                    raise _error(msg)
+                _check_inputs(root, marker, client)
             return resumed
-        return _start_round(root, ticket, round_id, selected, previous)
+        return _start_round(root, ticket, round_id, selected, previous, client)
 
 
-def reconcile_workspace(worktree: Path) -> WorkspaceResult:
+def reconcile_workspace(
+    worktree: Path, *, claim_retry: tuple[str, str, str] | None = None
+) -> WorkspaceResult:
     """Reconcile the active roster with valid findings and failure records."""
     root = worktree.resolve()
     with _workspace_lock(root):
         _recover_all(root)
+        if claim_retry is not None:
+            updated, brief = _claim_retry(root, *claim_retry)
+            _write_marker(root / _ACTIVE_MARKER, updated)
+            return replace(_workspace_result("resumed", updated), retry_brief=brief)
         marker = _reconcile_active(root)
+        if "protocol_retry" in marker.raw and marker.status == "in_progress":
+            _check_inputs(root, marker, str(marker.raw.get("review_client")))
         return _workspace_result("resumed", marker)
 
 
@@ -253,6 +277,14 @@ def record_document(worktree: Path, *, role: str, content: str) -> WorkspaceResu
         marker = _parse_marker(marker_path)
         marker, _changed = _reconcile_marker(marker, directory, marker_path)
         _require_pending(marker, role)
+        if (
+            "protocol_retry" in marker.raw
+            and marker.raw.get("retry_claimed") is not True
+        ):
+            msg = "claim the pending review retry before recording a return"
+            raise _error(msg)
+        if "review_inputs" in marker.raw:
+            _check_inputs(root, marker, str(marker.raw.get("review_client")))
         try:
             raw = json.loads(content)
             document = ReviewerFindingsDocument.model_validate(raw)
@@ -274,7 +306,9 @@ def record_document(worktree: Path, *, role: str, content: str) -> WorkspaceResu
             )
             raise _error(_error_message) from exc
         updated_roles = {**marker.roles, role: "completed"}
-        updated = _change_marker(marker, roles=updated_roles)
+        updated = _change_marker(
+            _record_digest(marker, role, content), roles=updated_roles
+        )
         _write_marker(marker_path, updated)
         reconciled, _changed = _reconcile_marker(updated, directory, marker_path)
         return _workspace_result("resumed", reconciled)
@@ -331,6 +365,8 @@ def record_reprompt(worktree: Path, *, role: str) -> tuple[WorkspaceResult, bool
         marker = _parse_marker(marker_path)
         marker, _changed = _reconcile_marker(marker, directory, marker_path)
         _require_pending(marker, role)
+        if "protocol_retry" in marker.raw:
+            return _workspace_result("resumed", marker), False
         reprompted = _reprompted_roles(marker)
         if role in reprompted:
             return _workspace_result("resumed", marker), False
@@ -377,6 +413,8 @@ def finish_workspace(
             )
             raise _error(_error_message)
         if status == "completed":
+            if "protocol_retry" in marker.raw:
+                _check_inputs(root, marker, str(marker.raw.get("review_client")))
             docs = _documents(directory, marker)
             degraded = sorted(role for role, doc in docs.items() if doc.status != "ok")
             if degraded:
@@ -387,3 +425,16 @@ def finish_workspace(
         finished = _change_marker(marker, status=status)
         _write_marker(marker_path, finished)
         return _workspace_result("resumed", finished)
+
+
+def retry_role(
+    worktree: Path, *, ticket: str, client: str, role: str, revision: str
+) -> WorkspaceResult:
+    """Reserve one malformed return for the existing native coordinator."""
+    root = worktree.resolve()
+    with _workspace_lock(root):
+        updated, brief = _grant_retry(
+            root, ticket=ticket, client=client, role=role, revision=revision
+        )
+        _write_marker(root / _ACTIVE_MARKER, updated)
+        return replace(_workspace_result("resumed", updated), retry_brief=brief)
