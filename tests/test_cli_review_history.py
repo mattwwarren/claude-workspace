@@ -517,12 +517,18 @@ def test_stage_seconds_is_additive_in_json(tmp_path: Path) -> None:
     }
     assert payload["schema_version"] == 1
     for view in payload["rounds"]:
-        assert set(view) - {"stage_seconds"} == _PRE_EXISTING_ROUND_KEYS
+        assert (
+            set(view) - {"stage_seconds", "read_mode", "read_cause"}
+            == _PRE_EXISTING_ROUND_KEYS
+        )
         assert set(view["stage_seconds"]) == _STAGE_KEYS
     summary = payload["summary"]
-    assert set(summary) - {"stage_seconds", "stage_seconds_as_of"} == (
-        _PRE_EXISTING_SUMMARY_KEYS
-    )
+    assert set(summary) - {
+        "stage_seconds",
+        "stage_seconds_as_of",
+        "reads_by_cause",
+        "reviewer_protocol_retries",
+    } == (_PRE_EXISTING_SUMMARY_KEYS)
     assert set(summary["stage_seconds"]) == _STAGE_KEYS
     assert summary["stage_seconds_as_of"] is None
 

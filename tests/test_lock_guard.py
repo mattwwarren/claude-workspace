@@ -588,6 +588,7 @@ _GUARDED: frozenset[tuple[str, str]] = frozenset(
         ("cw/config.py", "concurrency_override_lock"),
         ("cw/config.py", "clients_lock"),
         ("cw/dev_queue/storage.py", "_lock"),
+        ("cw/continuity_config.py", "scope_lock"),
         ("cw/dev_queue/storage.py", "_plan_lock"),
         ("cw/dispatch_state.py", "dispatch_state_lock"),
         ("cw/focus.py", "_lock"),

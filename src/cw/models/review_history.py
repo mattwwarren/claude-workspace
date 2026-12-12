@@ -160,6 +160,8 @@ class RoundView(BaseModel):
             "Full sha from the ledger; the 7-char short sha from a friction line."
         ),
     )
+    read_mode: Literal["full", "delta"] | None = None
+    read_cause: str | None = None
     roster: list[str] = Field(default_factory=list)
     engine_review: EngineRoundBasis | None = Field(
         default=None,
@@ -280,6 +282,15 @@ class ReleaseView(BaseModel):
     sha: str
 
 
+class ReadCounts(BaseModel):
+    """Ledger rounds read in full and roles also seen in earlier rounds."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    full_reads: int = 0
+    repeated_roles: int = 0
+
+
 class HistorySummary(BaseModel):
     """The whole review in one block: mode, outcome, trend and stops."""
 
@@ -291,6 +302,11 @@ class HistorySummary(BaseModel):
             "no usable ledger and a sentinel `review` block that is blocking "
             "or omits the mode; `unknown` with neither."
         )
+    )
+    reads_by_cause: dict[str, ReadCounts] | None = None
+    reviewer_protocol_retries: int | None = Field(
+        default=None,
+        description="Explicit sentinel re-prompts, outside the recorded round count.",
     )
     rounds_run: int | None = None
     converged: bool | None = None

@@ -7,6 +7,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+
+- **Opt-in operator continuity (RFC 0023, #4220–#4226).** `cw dev-queue continuity` and `cw operator-channel continuity` share scoped ticket views and conditional actions. A trusted launcher can hand off one ticket, request an outcome and enable recovery of one malformed native reviewer. Recovery preserves successful peers and leaves approval and independent confirmation in place. Review history explains repeated reads. See the [pilot and delivery limits](docs/operator-continuity-mcp.md).
+
 - **The review attestation and PR sign-off name each round as full or delta (#4115, RFC 0022 R4).** A clean-mode attestation gains an optional `rounds` object, `{full, delta, confirm}`: the full and delta round counts of the converged ledger epoch, each round read through `round_read_mode`, and whether the final confirm round read `full`, `delta` or `none`. `cw review attestation check --json` adds a trailing `rounds` key (a claim, never a verdict input; `null` when not reported), and the PR sign-off section adds a `- review rounds:` line after `- risk:`. No schema version moves. An attestation written before this change, or by a blocking-mode client, reads `not reported`, never all-full.
 
 - **A claude-native worker spawn applies its worker profile (#4106, RFC 0022 P3).** For an opted-in client or lane, a worker spawn or daemon resume loads only the resolved MCP servers and no output style. An unresolved name is left out and reported. An unresolved `tickets` route leaves MCP and output style unchanged. Resolved definitions are copied to a mode 0600 file under the cw state directory.
