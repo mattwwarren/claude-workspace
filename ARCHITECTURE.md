@@ -276,12 +276,12 @@ merge and offers it to `delta-confirm`. A second trigger for that one merge (#38
 `.claude/scripts/check_changelog_frozen.py` (a stdlib-only script that cannot
 import `cw`; its `--merge-into` mode runs its own `git merge-tree
 --write-tree`, #3190) are separate `git merge-tree` callers left alone. The clean-mode
-tip rule tolerates any merge git itself would write, on every loop backend. A
-conflict resolution or hand edit in such a merge is reviewed over the
-resolution alone by `cw review converge delta-confirm` when `verify-tip`
-reports `delta_confirm_eligible` (#2980). Two moves qualify for delta confirmation,
-conflict resolutions (#2980), and plain commits whose tree equals the repo's own autofix output (#3729, proved by `delta-confirm` in a scratch worktree),
-with all other moves requiring full review. The
+tip rule tolerates any merge git itself would write, on every loop backend. When
+`verify-tip` reports `delta_confirm_eligible`, `cw review converge delta-confirm`
+can review two kinds of changes in isolation. These are conflict resolutions
+or hand edits in a default-branch merge (#2980), and plain commits whose
+tree equals the repo's own autofix output (#3729, proved by `delta-confirm`
+in a scratch worktree), with other stale tips requiring a full review round. The
 `branch_behind_main` gate parks only on a probe-reported conflict, with its
 probes precomputed outside `dev_queue_lock` and failing open. The separate
 review-staleness gate (`review_artifacts_stale`) runs a bounded tip check of git
