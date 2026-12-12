@@ -12,7 +12,7 @@ import cw.config
 from cw._git import run_git
 from cw.continuity_config import authority_config
 from cw.exceptions import CwError
-from cw.models import CLAUDE_NATIVE_BACKEND
+from cw.models import CLAUDE_NATIVE_BACKEND, TicketTask
 from cw.review_convergence import ConvergenceLedger, next_action
 from cw.review_retry import retry_brief
 from cw.review_workspace._constants import _ACTIVE_DIR, _ACTIVE_MARKER, _LOCK_PATH
@@ -26,6 +26,8 @@ from cw.review_workspace._marker import (
     _verify_bundle,
 )
 from cw.review_workspace._primitives import _error, _kind, _read_object, _role_slug
+from cw.ticket_snapshot import read as read_snapshot
+from cw.ticket_snapshot import render_context
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -49,7 +51,6 @@ def _instruction_digests(root: Path) -> dict[str, str]:
             ".claude/commands/auto-dev-review.md",
             ".cw/plan.md",
             ".cw/review-basis.json",
-            ".cw/context.json",
             ".claude/commands/auto-dev-review-appendix.md",
             ".cw/review-convergence.json",
             ".cw/diff-base.json",
@@ -91,30 +92,68 @@ def _git(args: list[str], *, cwd: Path) -> str:
     ).stdout.strip()
 
 
-def _context_digest(
-    root: Path, client: str, ticket: str, default: str, branch: str
-) -> str | None:
-    path = root / ".claude/cw-context.json"
+def _ticket_digest(root: Path, client: str, ticket: str) -> str | None:
+    """Re-fetches can have new store keys. Compare the verified content instead."""
+    path = root / ".cw/context.json"
     if _kind(path) == "absent":
         return None
+    context = _read_object(path, "review ticket context")
+    digest = context.get("snapshot_digest")
+    if context.get("ticket_id") != ticket or not isinstance(digest, str):
+        msg = "missing or foreign ticket snapshot"
+        raise _error(msg)
+    snapshot = read_snapshot(
+        TicketTask(ticket_id=ticket, client=client, snapshot_digest=digest)
+    )
+    context["materialized_by_session"] = None
+    if snapshot is None or context != render_context(
+        snapshot, digest, materialized_by_session=None
+    ):
+        msg = "ticket rendering does not match its snapshot"
+        raise _error(msg)
+    # Include trust evidence (e.g. author conflicts) absent from the rendering.
+    return _digest(snapshot.model_dump(mode="json", exclude={"fetched_at"}))
+
+
+def _context_digest(
+    root: Path, client: str, ticket: str, default: str, branch: str
+) -> tuple[str | None, str]:
+    path = root / ".claude/cw-context.json"
+    if _kind(path) == "absent":
+        return None, ""
     context = _read_object(path, "review worker context")
     queue = context.get("queue_metadata")
+    worker = context.pop("session_id", None)
     if (
         context.get("ticket_id") != ticket
         or context.get("client") != client
         or context.get("base_branch") != default
         or context.get("worktree_path") != str(root)
-        or not context.get("session_id")
+        or not isinstance(worker, str)
+        or not worker
         or not isinstance(queue, dict)
         or queue.get("branch") not in (None, branch)
     ):
         msg = "review worker context mismatch"
         raise _error(msg)
-    # Hooks update telemetry in place as tools run. Authority, instructions,
-    # session identity and decisions all remain part of the binding.
-    for key in ("agent_spawn_stamp", "busy_wait_guard", "park_comment_marker"):
+    # Per-attempt hook telemetry and routing flags are not review inputs.
+    # Keep the actual ticket, decisions, resolutions, permissions, and every
+    # unknown field. Bind worker identity separately across a granted retry.
+    for key in (
+        "agent_spawn_stamp",
+        "busy_wait_guard",
+        "park_comment_marker",
+        "staged_emit_result",
+        "session_name",
+        "stage_started_at",
+        "attempt",
+    ):
         context.pop(key, None)
-    return _digest(context)
+    queue.pop("pending_operator_comment", None)
+    world = context.get("world_state_snapshot")
+    if isinstance(world, dict):
+        world.pop("prior_attempts_summary", None)
+    return _digest(context), _digest(worker)
 
 
 def _verify_scope(root: Path, head: str, basis: str, clean: bool) -> None:
@@ -165,7 +204,9 @@ def _round_inputs(root: Path, client: str, marker: _Marker) -> dict[str, str]:
     if head != remote or branch == default_branch:
         msg = "review branch is not pinned to the tracked feature head"
         raise _error(msg)
-    context = _context_digest(root, client, marker.ticket, default_branch, branch)
+    context, worker = _context_digest(
+        root, client, marker.ticket, default_branch, branch
+    )
     files = _instruction_digests(root)
     _verify_scope(
         root,
@@ -205,13 +246,14 @@ def _round_inputs(root: Path, client: str, marker: _Marker) -> dict[str, str]:
             config.model_dump(mode="json"),
             authority_config(),
             context,
+            _ticket_digest(root, client, marker.ticket),
             branch,
             base,
             files,
             str(root),
         ]
     )
-    return {"head": head, "basis": basis, "fingerprint": fingerprint}
+    return {"head": head, "basis": basis, "fingerprint": fingerprint, "worker": worker}
 
 
 def _binding(root: Path, client: str, marker: _Marker) -> dict[str, str]:
@@ -253,7 +295,17 @@ def _check_inputs(root: Path, marker: _Marker, client: str) -> dict[str, str]:
         msg = "unbound or mismatched reviewer scope"
         raise _error(msg)
     inputs = _binding(root, client, marker)
-    if marker.raw.get("review_inputs") != inputs:
+    expected = marker.raw.get("review_inputs")
+    # Only an outstanding, explicitly authorized retry can transfer. The
+    # queue guard verifies the new worker before the one-shot claim, which
+    # pins that worker for all subsequent returns.
+    if (
+        isinstance(expected, dict)
+        and "protocol_retry" in marker.raw
+        and "retry_claimed" not in marker.raw
+    ):
+        expected = {**expected, "worker": inputs["worker"]}
+    if expected != inputs:
         msg = "review inputs changed"
         raise _error(msg)
     returns = {
@@ -269,8 +321,7 @@ def _check_inputs(root: Path, marker: _Marker, client: str) -> dict[str, str]:
     return inputs
 
 
-def _view(root: Path, marker: _Marker, client: str) -> dict[str, object]:
-    inputs = _check_inputs(root, marker, client)
+def _view(root: Path, marker: _Marker, inputs: dict[str, str]) -> dict[str, object]:
     docs = _documents(root / _ACTIVE_DIR, marker)
     if any(doc.status != "ok" for doc in docs.values()):
         msg = "degraded reviewer"
@@ -340,7 +391,8 @@ def inspect_review(worktree: Path, *, ticket: str, client: str) -> dict[str, obj
             msg = "missing review workspace"
             raise _error(msg)
         with _workspace_lock(root):
-            return _view(root, _verified_marker(root, ticket), client)
+            marker = _verified_marker(root, ticket)
+            return _view(root, marker, _check_inputs(root, marker, client))
     except (CwError, ValueError, OSError, RuntimeError):
         return {
             "head": None,
@@ -363,7 +415,8 @@ def _grant_retry(
     root: Path, *, ticket: str, client: str, role: str, revision: str
 ) -> tuple[_Marker, str]:
     marker = _verified_marker(root, ticket)
-    view = _view(root, marker, client)
+    inputs = _check_inputs(root, marker, client)
+    view = _view(root, marker, inputs)
     if not role or view["retry_role"] != role or view["revision"] != revision:
         msg = "stale or ineligible reviewer retry"
         raise _error(msg)
@@ -393,7 +446,8 @@ def _claim_retry(
     root: Path, client: str, ticket: str, round_id: str
 ) -> tuple[_Marker, str]:
     marker = _verified_marker(root, ticket)
-    view = _view(root, marker, client)
+    inputs = _check_inputs(root, marker, client)
+    view = _view(root, marker, inputs)
     brief = view["retry_brief"]
     if (
         marker.round_id != round_id
@@ -402,4 +456,6 @@ def _claim_retry(
     ):
         msg = "review retry is absent, stale or already claimed"
         raise _error(msg)
-    return replace(marker, raw={**marker.raw, "retry_claimed": True}), brief
+    return replace(
+        marker, raw={**marker.raw, "retry_claimed": True, "review_inputs": inputs}
+    ), brief

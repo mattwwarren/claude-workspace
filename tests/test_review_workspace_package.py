@@ -99,6 +99,7 @@ _OWNER: dict[str, str] = {
     "_grant_retry": _CONTINUITY,
     "_git": _CONTINUITY,
     "_context_digest": _CONTINUITY,
+    "_ticket_digest": _CONTINUITY,
     "_verify_scope": _CONTINUITY,
     "_claim_retry": _CONTINUITY,
     "retry_role": _ROUNDS,
@@ -344,7 +345,7 @@ def _top_level_names(tree: ast.Module) -> set[str]:
 
 def test_owner_table_covers_the_historic_surface() -> None:
     """The owner table names exactly the 76 historic top-level names."""
-    assert len(_OWNER) == 97
+    assert len(_OWNER) == 98
     assert _CONSTANTS.issubset(_OWNER)
     assert set(_PUBLIC).issubset(_OWNER)
     assert set(_PRIVATE).issubset(_OWNER)
@@ -424,6 +425,8 @@ def test_module_scope_cw_imports_are_the_flat_set_and_direct_siblings(
     allowed = _ALLOWED_CW_IMPORTS | (
         _sibling_modules(_PKG) - {_module_name(path, _PKG)}
     )
+    if _module_name(path, _PKG) == _ROUNDS:
+        allowed = allowed | {"cw.continuity_config"}
     if _module_name(path, _PKG) == _CONTINUITY:
         allowed = allowed | {
             "cw._git",
@@ -432,6 +435,7 @@ def test_module_scope_cw_imports_are_the_flat_set_and_direct_siblings(
             "cw.config",
             "cw.review_convergence",
             "cw.review_retry",
+            "cw.ticket_snapshot",
         }
     imported = {
         name
@@ -622,6 +626,7 @@ def _claim(root: Path) -> None:
     module = _owner("reconcile_workspace")
     marker = _owned_callable("_parse_marker")(root / ".cw/review-findings-round.json")
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module, "claim_guard", lambda *_args: contextlib.nullcontext())
         patch.setattr(module, "_claim_retry", lambda *_args: (marker, "brief"))
         reconcile_workspace(root, claim_retry=("demo", "T-1", "round-1"))
 

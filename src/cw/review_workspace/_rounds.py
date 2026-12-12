@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import ValidationError
 
 from cw.atomic import atomic_write_text
+from cw.continuity_config import claim_guard
 from cw.review_findings import ReviewerFindingsDocument
 from cw.review_workspace._constants import (
     _ACTIVE_DIR,
@@ -217,8 +218,8 @@ def initialize_workspace(
 ) -> WorkspaceResult:
     """Initialize a fresh round or resume the ticket's in-progress round.
 
-    A resumed round keeps its persisted roster and every returned artifact,
-    even if the caller's newly selected roster differs.
+    A legacy round retains its persisted roster. A bound recovery requires
+    the same explicit client, roster and attributable review inputs.
     """
     ticket = _safe_component(ticket, "ticket")
     round_id = _safe_component(round_id, "round_id")
@@ -229,7 +230,11 @@ def initialize_workspace(
         resumed, previous = _resume_or_previous(root, ticket)
         if resumed is not None:
             marker = _parse_marker(root / _ACTIVE_MARKER)
-            if client is not None or "review_inputs" in marker.raw:
+            if (
+                client is not None
+                or "review_inputs" in marker.raw
+                or "protocol_retry" in marker.raw
+            ):
                 if client is None or tuple(marker.roles) != selected:
                     msg = "bound review requires the same client and roster"
                     raise _error(msg)
@@ -243,7 +248,7 @@ def reconcile_workspace(
 ) -> WorkspaceResult:
     """Reconcile the active roster with valid findings and failure records."""
     root = worktree.resolve()
-    with _workspace_lock(root):
+    with claim_guard(root, claim_retry), _workspace_lock(root):
         _recover_all(root)
         if claim_retry is not None:
             updated, brief = _claim_retry(root, *claim_retry)

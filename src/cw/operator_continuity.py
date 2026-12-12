@@ -10,21 +10,23 @@ from __future__ import annotations
 
 import re
 import secrets
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from cw._flock import acquire_flock
-from cw._lock_guard import LockRank
 from cw.atomic import atomic_write_text
 from cw.config import (
-    _guarded_state_lock,
     load_orchestrator_config,
     load_state,
-    refuse_real_state_write,
 )
-from cw.continuity_config import _Binding, _digest, authority_digest, binding_path
-from cw.dev_queue import dev_queue_lock, load_dev_queue, resolve_client
+from cw.continuity_config import (
+    _Binding,
+    _digest,
+    authority_digest,
+    matches_worker,
+    reservation,
+    scope_lock,
+)
+from cw.dev_queue import dev_queue_lock, load_dev_queue, requeue_ticket, resolve_client
 from cw.dev_queue.crud import add_ticket_if_absent, build_queued_task
 from cw.dev_queue.next_commands import is_human_kept_gate, next_commands
 from cw.exceptions import CwError
@@ -34,7 +36,7 @@ from cw.review_workspace import inspect_review, retry_role
 from cw.ticket_view import ViewSources, next_command_facts
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable
     from pathlib import Path
 
     from cw.models import TicketTask
@@ -83,23 +85,6 @@ class Operator:
             raise CwError(msg)
         return build_queued_task(self.ticket, self.client, lane=DEFAULT_LANE)
 
-    @contextmanager
-    def _lock(self) -> Iterator[Path]:
-        path = binding_path(self.client, self.ticket)
-        directory = path.parent
-        refuse_real_state_write(path)
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lock = path.with_suffix(".lock")
-        with _guarded_state_lock(
-            "operator_scope",
-            lock,
-            LockRank.STATE,
-            lambda fd: acquire_flock(
-                fd, lock, lock_name="operator_scope", bounded=True
-            ),
-        ):
-            yield path
-
     @classmethod
     def grant(
         cls,
@@ -115,7 +100,7 @@ class Operator:
             msg = "fresh_token_required"
             raise CwError(msg)
         operator = cls(client, ticket, token)
-        with operator._lock() as path:
+        with scope_lock(client, ticket) as path:
             # Initialize the same routing defaults that queue admission will use.
             load_orchestrator_config(strict_root=True)
             operator._task()
@@ -132,6 +117,8 @@ class Operator:
                     msg = "fresh_token_required"
                     raise CwError(msg)
                 binding.receipts = previous.receipts
+                if review_recovery and previous.authority == binding.authority:
+                    binding.reservation = previous.reservation
             atomic_write_text(path, binding.model_dump_json())
         return operator
 
@@ -207,6 +194,7 @@ class Operator:
                 not session
                 or session.stage != Stage.REVIEW
                 or not session.worktree_path
+                or not matches_worker(task, session, session.worktree_path)
             ):
                 data["uncertainty"] = "missing_review_owner"
             else:
@@ -244,7 +232,7 @@ class Operator:
         return _Snapshot(data, root, attention, episode)
 
     def view(self, ticket: str) -> dict[str, Any]:
-        with self._lock() as path:
+        with scope_lock(self.client, self.ticket) as path:
             binding = self._authorize(path, ticket)
             return self._snapshot(binding).data
 
@@ -259,7 +247,7 @@ class Operator:
             raise CwError(msg)
         key = _digest(request_id)
         fingerprint = _digest(action, revision)
-        with self._lock() as path:
+        with scope_lock(self.client, self.ticket) as path:
             binding = self._authorize(path, ticket)
             result: dict[str, Any] = {
                 "version": 1,
@@ -276,8 +264,12 @@ class Operator:
                 self._check(self._snapshot(binding), revision, action)
                 add_ticket_if_absent(self._task())
             else:
-                with dev_queue_lock(bounded=True):
-                    snapshot = self._snapshot(binding)
+
+                def reserve() -> None:
+                    # Re-read the original row under requeue's lock after all
+                    # liveness, pipeline and status gates and before mutation.
+                    current = self._authorize(path, ticket)
+                    snapshot = self._snapshot(current)
                     self._check(snapshot, revision, action)
                     if snapshot.root is None:
                         msg = "missing_workspace"
@@ -290,7 +282,19 @@ class Operator:
                         role=review["retry_role"],
                         revision=review["revision"],
                     )
+                    binding.reservation = reservation(
+                        snapshot.root,
+                        review["round_id"],
+                        next(
+                            t
+                            for t in load_dev_queue().tasks
+                            if t.client == self.client and t.ticket_id == ticket
+                        ),
+                    )
                     result["brief"] = retry.retry_brief
+
+                self._check(self._snapshot(binding), revision, action)
+                requeue_ticket(ticket, self.client, before_requeue=reserve)
             binding.receipts[key] = fingerprint
             atomic_write_text(path, binding.model_dump_json())
             return {**result, "replayed": False}
@@ -306,7 +310,7 @@ class Operator:
 
     def deliver(self, send: Callable[[dict[str, Any]], bool]) -> None:
         """Reconcile once after subscribing or on a scoped event. Never on a timer."""
-        with self._lock() as path:
+        with scope_lock(self.client, self.ticket) as path:
             binding = self._authorize(path, self.ticket)
             # Queue transition events can precede the atomic save.
             with dev_queue_lock():

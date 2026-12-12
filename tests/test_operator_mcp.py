@@ -388,7 +388,6 @@ def _complete_retry(tmp_path: Path, claim: tuple[str, str, str]) -> None:
 def test_chat_link_to_mcp_recovery(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from cw.dev_queue import load_dev_queue
     from cw.operator_continuity import Operator
     from tests import test_operator_continuity as chat
     from tests._clients_yaml import ClientSpec, write_clients_yaml
@@ -434,11 +433,12 @@ def test_chat_link_to_mcp_recovery(
         assert len(view["review"]["completed_roles"]) == 5
         assert view["actions"] == ["retry_role"]
         await _replay_action(client, ticket, "retry_role", view["revision"], "chat-2")
+        chat._dispatch_retry(tmp_path)
         _complete_retry(tmp_path, (*scope, "r1"))
         report = await _call_ticket(client, ticket)
         assert len(report["review"]["completed_roles"]) == 6
         assert report["review"]["protocol_retry_count"] == 1
-        assert report["status"] == "blocked_on_user"
+        assert report["status"] == "running"
         assert not client.drain_nowait()
         await client.close_stdin()
 
@@ -446,4 +446,3 @@ def test_chat_link_to_mcp_recovery(
         monkeypatch, lambda: proxy.run_proxy(active, adapter="claude"), recover
     )
     send.close()
-    assert load_dev_queue().tasks[0].status == QueueItemStatus.BLOCKED_ON_USER

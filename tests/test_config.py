@@ -2529,9 +2529,6 @@ _CHILD_READY_TIMEOUT_S = 10.0
 # (``_consume_pending_bounded``) is preceded only by a lock-free event read,
 # and its LockTimeoutError is caught so the verb proceeds.
 _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
-    # Scope and queue waits precede any request mutation. No worker is launched.
-    ("cw/operator_continuity.py", "Operator._lock"): 1,
-    ("cw/operator_continuity.py", "Operator.action"): 1,
     ("cw/cli/maintenance.py", "doctor"): 1,  # `cw doctor --reap <SESSION>`
     ("cw/cli/maintenance.py", "init"): 1,  # `cw init` -> init_client (#2501)
     ("cw/cli/spawn.py", "_spawn_close_impl"): 1,  # `cw spawn close`

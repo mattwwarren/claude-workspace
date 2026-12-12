@@ -38,6 +38,8 @@ from cw.models import OrchestratorEventType, Stage
 from cw.native_daemon import NativeDaemonClient, get_native_daemon_client
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cw.models.review_feedback import ReviewFeedback
 
 
@@ -141,6 +143,7 @@ def requeue_ticket(
     repin_adopted_head: bool = False,
     adopt_recheck: AdoptedPrSnapshot | None = None,
     review_feedback: ReviewFeedback | None = None,
+    before_requeue: Callable[[], None] | None = None,
 ) -> dict[str, str | bool | int]:
     """Requeue a BLOCKED_ON_USER or AWAITING_OPERATOR_SIGNOFF ticket, optionally
     at a specific stage.
@@ -310,6 +313,8 @@ def requeue_ticket(
                     stage_override=stage_override,
                 )
             )
+            if before_requeue is not None:
+                before_requeue()
             _reset_for_same_stage_requeue(task)
             task.regress_attempts = 0
             # #1794: a forward/same-stage bypass resolves any pending regress

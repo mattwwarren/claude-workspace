@@ -17,7 +17,14 @@ from cw.config import load_state, save_state
 from cw.continuity_config import recovery_instructions
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.exceptions import CwError
-from cw.models import CwState, QueueItemStatus, Session, SessionPurpose, Stage
+from cw.models import (
+    CwState,
+    QueueItemStatus,
+    Session,
+    SessionPurpose,
+    SessionStatus,
+    Stage,
+)
 from cw.operator_continuity import Operator
 from cw.review_findings import ReviewerRunFailure
 from cw.review_workspace import (
@@ -53,6 +60,44 @@ def operator(tmp_path: Path) -> Operator:
     return Operator.grant(_CLIENT, _TICKET, _FIRST, review_recovery=True)
 
 
+def _context(root: Path, session: Session) -> None:
+    path = root / ".claude/cw-context.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "session_id": session.id,
+                "worktree_path": str(root.resolve()),
+                "ticket_id": _TICKET,
+                "client": _CLIENT,
+                "base_branch": "main",
+                "queue_metadata": {"branch": "dev/123"},
+            }
+        )
+    )
+
+
+def _dispatch_retry(root: Path) -> None:
+    store = load_dev_queue()
+    (row,) = store.tasks
+    assert row.status == QueueItemStatus.PENDING
+    assert row.stage == Stage.REVIEW
+    state = load_state()
+    worker = state.sessions[0].model_copy(
+        update={
+            "id": "replacement",
+            "status": SessionStatus.ACTIVE,
+            "last_result": None,
+        }
+    )
+    state.sessions.append(worker)
+    row.session_id = worker.id
+    row.status = QueueItemStatus.RUNNING
+    _context(root, worker)
+    save_state(state)
+    save_dev_queue(store)
+
+
 def _five_roles(tmp_path: Path) -> None:
     store = load_dev_queue()
     (row,) = store.tasks
@@ -71,6 +116,7 @@ def _five_roles(tmp_path: Path) -> None:
         worktree_path=tmp_path,
         claude_session_id="provider-secret",
     )
+    _context(tmp_path, session)
     save_state(CwState(sessions=[session]))
     row.session_id = session.id
     row.stage = Stage.REVIEW
@@ -87,6 +133,7 @@ def _park_failure(tmp_path: Path) -> None:
     store = load_dev_queue()
     (row,) = store.tasks
     state = load_state()
+    state.sessions[0].status = SessionStatus.COMPLETED
     state.sessions[0].last_result = {
         "status": "blocked",
         "blocker": {
@@ -109,7 +156,9 @@ def _park_failure(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("control", ["warm", "cold", "replacement", "changed_head"])
-def test_chat_handoff(operator: Operator, tmp_path: Path, control: str) -> None:
+def test_chat_handoff(
+    operator: Operator, tmp_path: Path, control: str, mock_native_daemon: object
+) -> None:
     # A simulated thread hands its pre-authorized ticket to the assistant.
     link = "https://example.invalid/demo/issues/123"
     assert link.rsplit("/", 1)[-1] == operator.ticket
@@ -157,6 +206,7 @@ def test_chat_handoff(operator: Operator, tmp_path: Path, control: str) -> None:
         return
     assert "Performance" in request(active)["brief"]
     assert request(active)["replayed"]
+    _dispatch_retry(tmp_path)
     assert reconcile_workspace(tmp_path).pending_roles == ("Performance",)
     assert reconcile_workspace(
         tmp_path, claim_retry=(_CLIENT, _TICKET, "r1")
@@ -165,8 +215,8 @@ def test_chat_handoff(operator: Operator, tmp_path: Path, control: str) -> None:
     assert len(messages) == 1
     record_document(tmp_path, role="Performance", content=_document("Performance"))
     assert len(active.view(_TICKET)["review"]["completed_roles"]) == 6
-    # No synthetic verdict or queue advance.
-    assert load_dev_queue().tasks[0].status == QueueItemStatus.BLOCKED_ON_USER
+    # No synthetic verdict or advancement past review.
+    assert load_dev_queue().tasks[0].status == QueueItemStatus.RUNNING
 
 
 def test_concurrent_replay(operator: Operator) -> None:
@@ -291,3 +341,34 @@ def test_cold_cli_grant_survives_process_boundary(tmp_path: Path) -> None:
 
     assert run("1", "grant")["granted"]
     assert run("2", "view") == run("3", "view")
+
+
+@pytest.mark.parametrize("change", ["cancel", "revoke", "worker", "snapshot"])
+def test_claim_revalidates_authority(
+    operator: Operator, tmp_path: Path, change: str
+) -> None:
+    _enqueue(operator)
+    _five_roles(tmp_path)
+    _park_failure(tmp_path)
+    context = tmp_path / ".claude/cw-context.json"
+    original = json.loads(context.read_bytes())
+    context.write_text(json.dumps({**original, "session_id": "wrong"}))
+    assert not operator.view(_TICKET)["actions"]
+    context.write_text(json.dumps({**original, "staged_emit_result": True}))
+    revision = operator.view(_TICKET)["revision"]
+    operator.action(_TICKET, "retry_role", revision, "recovery")
+    _dispatch_retry(tmp_path)
+    if change == "revoke":
+        Operator.grant(_CLIENT, _TICKET, _SECOND, review_recovery=False)
+    else:
+        store = load_dev_queue()
+        (row,) = store.tasks
+        if change == "cancel":
+            row.status = QueueItemStatus.CANCELLED
+        elif change == "snapshot":
+            row.snapshot_digest = "0" * 64
+        else:
+            row.session_id = "foreign"
+        save_dev_queue(store)
+    with pytest.raises(CwError, match="recovery"):
+        reconcile_workspace(tmp_path, claim_retry=(_CLIENT, _TICKET, "r1"))

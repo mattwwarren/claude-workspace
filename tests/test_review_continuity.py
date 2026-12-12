@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 import pytest
@@ -16,6 +18,7 @@ from cw.models.worker_profile import WorkerProfile
 from cw.review_convergence import ConvergenceLedger
 from cw.review_findings import ReviewerRunFailure
 from cw.review_workspace import (
+    _rounds,
     finish_workspace,
     initialize_workspace,
     inspect_review,
@@ -25,7 +28,9 @@ from cw.review_workspace import (
     record_reprompt,
     retry_role,
 )
+from cw.ticket_snapshot import render_context, write_context_json, write_snapshot
 from tests._git_sandbox import git
+from tests._shared.ticket_context import make_snapshot
 from tests.test_review_workspace import _document, _marker
 
 if TYPE_CHECKING:
@@ -52,6 +57,8 @@ def _view(root: Path) -> dict[str, object]:
 
 @pytest.fixture
 def review_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # Queue ownership is exercised with the real guard in test_operator_continuity.
+    monkeypatch.setattr(_rounds, "claim_guard", lambda *_args: contextlib.nullcontext())
     root = tmp_path / "repo"
     root.mkdir()
     git(root, "init", "-b", "main")
@@ -107,6 +114,8 @@ def test_one_retry_reuses_peers_and_preserves_failure(review_root: Path) -> None
     assert result.retry_brief
     assert "Performance" in result.retry_brief
     assert _view(root)["retry_brief"] == result.retry_brief
+    with pytest.raises(CwError, match="same client"):
+        initialize_workspace(root, ticket=_TICKET, round_id="r2", roles=_ROLES)
     assert _marker(root)["protocol_retry"] == before["failed_reviewers"][0]
     with pytest.raises(CwError, match="pending"):
         finish_workspace(root, status="completed")
@@ -317,3 +326,91 @@ def test_hook_updates_survive_but_worker_replacement_does_not(
     assert _view(root)["retry_role"] == "Performance"
     path.write_text(json.dumps({**ctx, "session_id": "worker-2"}))
     assert _view(root)["uncertainty"]
+
+
+@pytest.mark.parametrize(
+    "change", ["same", "scope", "permissions", "ticket", "trust", "tampered"]
+)
+def test_claim_transfer_requires_equivalent_inputs(
+    review_root: Path, change: str
+) -> None:
+    root = review_root
+    _fail(root)
+    finish_workspace(root, status="failed")
+    path = root / ".claude/cw-context.json"
+    path.parent.mkdir(exist_ok=True)
+    ctx = {
+        "session_id": "worker-1",
+        "session_name": "first",
+        "stage_started_at": "start",
+        "attempt": 1,
+        "ticket_id": _TICKET,
+        "client": _CLIENT,
+        "worktree_path": str(root),
+        "base_branch": "main",
+        "lane": "primary",
+        "bindings_block": "original constraints",
+        "world_state_snapshot": {"prior_attempts_summary": []},
+        "queue_metadata": {"branch": "dev/1", "pending_operator_comment": False},
+    }
+    path.write_text(json.dumps(ctx))
+    snapshot = make_snapshot(client=_CLIENT, ticket_id=_TICKET)
+    write_context_json(
+        root,
+        render_context(
+            snapshot, write_snapshot(snapshot), materialized_by_session="worker-1"
+        ),
+    )
+    initialize_workspace(
+        root, ticket=_TICKET, round_id="r2", client=_CLIENT, roles=["Performance"]
+    )
+    _fail(root)
+    path.write_text(json.dumps({**ctx, "staged_emit_result": True}))
+    retry_role(
+        root,
+        ticket=_TICKET,
+        client=_CLIENT,
+        role="Performance",
+        revision=str(_view(root)["revision"]),
+    )
+    ctx.update(
+        session_id="worker-2",
+        session_name="second",
+        stage_started_at="resume",
+        attempt=2,
+        world_state_snapshot={"prior_attempts_summary": [{"status": "blocked"}]},
+        queue_metadata={"branch": "dev/1", "pending_operator_comment": True},
+    )
+    if change == "scope":
+        ctx["bindings_block"] = "new instructions"
+    if change == "permissions":
+        ctx["lane"] = "other"
+    path.write_text(json.dumps(ctx))
+    snapshot.fetched_at += timedelta(minutes=1)
+    if change == "ticket":
+        snapshot.body = "changed ticket"
+    if change == "trust":
+        snapshot.comments[0].author_conflict = True
+    rendered = render_context(
+        snapshot, write_snapshot(snapshot), materialized_by_session="worker-2"
+    )
+    if change == "tampered":
+        rendered["ticket_body"] = "untrusted"
+    write_context_json(root, rendered)
+    claim = (_CLIENT, _TICKET, "r2")
+    if change != "same":
+        with pytest.raises(CwError):
+            reconcile_workspace(root, claim_retry=claim)
+        assert "retry_claimed" not in _marker(root)
+        return
+    resumed = initialize_workspace(
+        root, ticket=_TICKET, round_id="r3", roles=["Performance"], client=_CLIENT
+    )
+    assert resumed.round_id == "r2"
+    assert reconcile_workspace(root, claim_retry=claim).pending_roles == (
+        "Performance",
+    )
+    assert _view(root)["retry_claimed"]
+    path.write_text(json.dumps({**ctx, "session_id": "worker-3"}))
+    with pytest.raises(CwError, match="inputs changed"):
+        record_document(root, role="Performance", content=_document("Performance"))

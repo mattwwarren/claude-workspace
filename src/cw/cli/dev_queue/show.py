@@ -132,7 +132,8 @@ def continuity(
 
     The trusted local launcher supplies CW_OPERATOR_TOKEN and uses grant
     with a fresh secret on each handoff. Actions require the revision from
-    view and a stable request id. No operation releases a queue gate.
+    view and a stable request id. Recovery requeues only the same review
+    stage. It never approves a gate.
     """
     token = os.environ.pop("CW_OPERATOR_TOKEN", "")
     if operation == "grant":

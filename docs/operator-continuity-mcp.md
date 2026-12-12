@@ -87,6 +87,7 @@ permit review recovery.
 | Queue approvals | 0 |
 
 The replacement session can report that all six responses are present and
-the ticket remains parked. The simulated reviewer supplies a valid document
+the ticket remains in review. Queue re-entry uses the normal requeue checks.
+The fixture simulates the next native worker launch. The simulated reviewer supplies a valid document
 with no findings. This fixture measures protocol recovery. No hosted model
 ran, so model turns, token usage and seeded blocker detection are unmeasured.

@@ -25,16 +25,22 @@ confirmation always starts separately over its full required scope.
    for a prior frame-missing re-prompt, a different blocker or a human gate.
    A terminal round or unbound legacy marker cannot be retrofitted.
 3. The active operator reads the ticket and requests `retry_role` only if
-   offered. This reserves a pending role. The operator action starts no
-   process and clears no queue gate. After a lost reply, read the ticket
-   once for the pending role, brief and claim status. Leave a claimed role
-   to its coordinator. If its process was lost, reconcile manually and
+   offered. The action calls `requeue_ticket` with the existing admission
+   checks, reserves the failed role and returns the ticket to the review
+   stage. The normal queue dispatcher starts the replacement coordinator.
+   After a lost reply, repeat the same request ID or inspect the ticket once.
+   Leave a claimed role to its coordinator. If its process was lost,
+   reconcile manually and
    fall back to a fresh full round if delivery remains uncertain.
-4. Continue through the existing authorized coordinator. Immediately
-   before dispatch it runs
+4. The replacement initializes the workspace with the same `--client` and
+   roster and uses the persisted round ID. It claims the role immediately
+   before launch with
    `cw review workspace reconcile --claim-retry --client acme --ticket ACM-1 --round-id r1`.
-   Only a successful claim permits the one launch. Check that the sole
-   pending role matches. Follow the returned `retry_brief` and preserve all
+   The claim checks the active grant, queue row and new worker ID against
+   the running session and its hook context, then rechecks policy, inputs
+   and peer returns before binding the new worker. Only a successful claim
+   permits the one launch. Check that the sole pending role matches.
+   Follow the returned `retry_brief` and preserve all
    required repo instructions. The coordinator can keep its loaded context.
    Native reviewer session handles are unavailable through this interface,
    so the role runs fresh from the pinned diff and durable evidence.
@@ -45,8 +51,10 @@ confirmation always starts separately over its full required scope.
 
 The workspace binds the checkout, ticket, roster, client configuration,
 head, local tracking tip and merge base, project instructions, plan and
-ledger. Changes to the original worker session or its instructions
-require fresh review. A new operator can use the existing worker scope.
+ledger. A replacement native coordinator may claim the reserved role
+only under the same authority and review inputs. The claim binds subsequent
+returns to that worker. A refreshed snapshot must have identical verified
+content, including all comments and trust evidence.
 The workspace checks completed document digests again on recovery. Git and
 configuration errors, changed inputs, missing evidence and degraded returns
 require investigation or a full new review. Keep private review material
