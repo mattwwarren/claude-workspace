@@ -148,6 +148,21 @@ def test_a_delta_round_is_kind_delta_in_json(tmp_path: Path) -> None:
     assert [(r.round, r.kind) for r in history.rounds][-1] == (6, "delta")
 
 
+def test_an_autofix_delta_round_is_delta_and_loop_rounds_stay_loop(
+    tmp_path: Path,
+) -> None:
+    """An autofix-only round (#3729) is an ordinary ``delta`` round in history."""
+    _seed_with_ledger(tmp_path, _fixture_with_delta)
+
+    result = _invoke(ACME_TICKET, "--json")
+
+    assert result.exit_code == 0, result.output
+    kinds = [r.kind for r in ReviewHistory.model_validate_json(result.output).rounds]
+    assert kinds[-1] == "delta"
+    assert "loop" in kinds[:-1]
+    assert "delta" not in kinds[:-1]
+
+
 def _blocking_row() -> None:
     session = bound_session_for(
         make_task(session_id=ACME_SESSION), last_result=fixture_blocking_sentinel()

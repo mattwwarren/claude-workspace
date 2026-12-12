@@ -15,6 +15,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **`cw usage-report` no longer fails with an `ImportError` in a fresh process (#4103).** Importing `cw.session_retention` first closed a cycle through `cw.reconcile` back to `cw.session_retention`, so `cw usage-report`, even `--help`, raised `cannot import name 'find_session_by_id'`. The fix-agent recipe now imports it where it is used, and every top-level command is checked to resolve alone in a fresh interpreter.
+- **An autofix-only commit after a clean review round gets a delta re-review, and fix commits are lint and format clean (#3729).** `cw review converge verify-tip` reports `delta_confirm_eligible` with `autofix_files` for plain commits after the clean round, and `delta-confirm` records a `kind=delta` round only when HEAD's tree equals the repo's own ruff autofix output on the clean sha, reading the commands, the `detect-gates` script and the tool config from the default branch and installing ruff from its `uv.lock`; anything else is a full round. The codex fix loop runs each gate's declared autofix before the gate (`autofix_first`), and the claude-native fix agent's prompt now says to run the repo's autofix before each commit.
 
 ## [1.121.0] - 2026-12-11
 

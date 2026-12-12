@@ -38,7 +38,10 @@ diagnosed from the JSON alone. For ``not_textually_clean`` alone, ``verify-tip``
 converge delta-confirm`` could review just that resolution, and adds
 ``delta_confirm_eligible`` and ``resolution_files`` when it could (#2980). The
 ``detail`` is unchanged; eligibility is advisory, read from the cw-context
-tolerance, and only a re-run ``verify-tip`` accepts the tip.
+tolerance, and only a re-run ``verify-tip`` accepts the tip. Plain commits
+after the last clean round get the same advisory keys, `delta_confirm_eligible`
+and `autofix_files`, from a git-shape check alone (#3729); `delta-confirm`
+proves them.
 
 A merge of default-branch commits newer than the
 local ``origin/<default>`` (made by a human or GitHub's "Update branch") reads
@@ -57,6 +60,7 @@ cw-context.
 
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple, NoReturn
@@ -64,6 +68,7 @@ from typing import TYPE_CHECKING, NamedTuple, NoReturn
 import click
 
 from cw._git import MISSING_REMOTE_REF_MARKER, git_output, run_git
+from cw.autofix_only import autofix_files
 from cw.cli._base import handle_errors
 from cw.cli.review.converge import (
     converge,
@@ -76,6 +81,7 @@ from cw.cli.review.converge import (
 from cw.exceptions import CwError
 from cw.merge_probe import PROBE_TIMEOUT_SECONDS
 from cw.review_convergence import (
+    AUTOFIX_FILES_KEY,
     DEFAULT_MERGE_TOLERATED_KEY,
     DELTA_CONFIRM_ELIGIBLE_KEY,
     REJECT_NOT_TEXTUALLY_CLEAN,
@@ -114,7 +120,9 @@ class _TipCheck:
     everything after the last clean round is a tolerated merge (#2815).
     ``delta_confirm_eligible`` is true only when the move was rejected as
     ``not_textually_clean`` and ``delta-confirm`` could review its one
-    resolution, whose changed paths are ``resolution_files`` (#2980).
+    resolution, whose changed paths are ``resolution_files`` (#2980), or
+    when the move is plain commits that may be autofix output, whose changed
+    paths are ``autofix_files`` (#3729).
     """
 
     ledger: ConvergenceLedger | None
@@ -123,6 +131,7 @@ class _TipCheck:
     default_merge: bool = False
     delta_confirm_eligible: bool = False
     resolution_files: tuple[str, ...] = ()
+    autofix_files: tuple[str, ...] = ()
 
 
 def _tail(text: str) -> str:
@@ -347,9 +356,32 @@ def _check_tip(
         return _TipCheck(ledger, verdict, shas.detail)
     head, origin_tip = shas
     verdict = evaluate_tip(ledger, head_sha=head, origin_tip_sha=origin_tip)
-    return _tolerate(
+    check = _tolerate(
         worktree, ledger, shas, verdict, assess_resolution=assess_resolution
     )
+    if assess_resolution:
+        return _with_autofix(check, ledger, worktree, head)
+    return check
+
+
+def _with_autofix(
+    check: _TipCheck, ledger: ConvergenceLedger, worktree: Path, head: str
+) -> _TipCheck:
+    """*check*, marked eligible when the move may be autofix-only (#3729).
+
+    Independent of the merge tolerance: a git-shape check only, run for
+    ``verify-tip`` when the tip was refused ``commits_after_clean_round`` and
+    no resolution round applies. ``delta-confirm`` proves it.
+    """
+    if (
+        check.verdict.reason != "commits_after_clean_round"
+        or check.delta_confirm_eligible
+    ):
+        return check
+    files = autofix_files(ledger, worktree, head)
+    if files is None:
+        return check
+    return dataclasses.replace(check, delta_confirm_eligible=True, autofix_files=files)
 
 
 def _decision_body(
@@ -359,8 +391,12 @@ def _decision_body(
     *,
     default_merge: bool = False,
     resolution_files: tuple[str, ...] | None = None,
+    autofix_files: tuple[str, ...] | None = None,
 ) -> dict[str, object]:
-    """The decision JSON; *resolution_files* adds the #2980 eligibility keys."""
+    """The decision JSON; *resolution_files* adds the #2980 eligibility keys.
+
+    *autofix_files* adds the eligibility key with ``autofix_files`` (#3729).
+    """
     body: dict[str, object] = {"decision": decision, "reason": reason}
     if detail is not None:
         body["detail"] = detail
@@ -369,6 +405,9 @@ def _decision_body(
     if resolution_files is not None:
         body[DELTA_CONFIRM_ELIGIBLE_KEY] = True
         body[RESOLUTION_FILES_KEY] = list(resolution_files)
+    if autofix_files is not None:
+        body[DELTA_CONFIRM_ELIGIBLE_KEY] = True
+        body[AUTOFIX_FILES_KEY] = list(autofix_files)
     return body
 
 
@@ -419,6 +458,16 @@ def converge_verify_tip(worktree: Path, branch: str | None, ledger_rel: Path) ->
     adds these keys (it demotes the ledger first, and `delta-confirm` refuses a
     demoted ledger).
 
+    Also adds `"delta_confirm_eligible": true` and `"autofix_files": [...]` (the
+    sorted repo-relative paths changed since the last clean round, and no
+    `resolution_files`) when the ledger is converged with an independent confirm
+    and everything after the last clean round is plain commits with no merge,
+    whatever the cw-context tolerance says. This is a git-shape check only: it
+    runs no command and reads no repo configuration. `delta-confirm` alone proves
+    that those commits are exactly the repo's own lint and format autofix output
+    on the last clean sha, and refuses otherwise (the full review round is the
+    fallback). `finalize` never adds these keys.
+
     A rejected move past the last clean round adds a `detail` naming the
     first offending commit and why (`not_textually_clean <sha7>`,
     `non_merge_commit <sha7>`, ...), for diagnosing a tip that reads stale
@@ -431,8 +480,11 @@ def converge_verify_tip(worktree: Path, branch: str | None, ledger_rel: Path) ->
         check.detail,
         default_merge=check.default_merge,
         resolution_files=(
-            check.resolution_files if check.delta_confirm_eligible else None
+            check.resolution_files
+            if check.delta_confirm_eligible and not check.autofix_files
+            else None
         ),
+        autofix_files=check.autofix_files or None,
     )
     if check.verdict.decision != "accepted":
         _refuse(body)

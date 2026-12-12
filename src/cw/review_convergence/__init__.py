@@ -63,7 +63,10 @@ Submodules, each importing only the ones above it:
   :class:`ResolutionSpec` / :class:`ResolutionPlan` /
   :class:`ResolutionAssessment` (#2980): whether ``cw review converge
   delta-confirm`` may review only the conflict resolution of a default-branch
-  merge, and the tree diff it reviews.
+  merge, and the tree diff it reviews. The spec's ``kind``
+  (:data:`RESOLUTION_KIND` or :data:`AUTOFIX_KIND`) also describes an
+  autofix-only move, proved outside this package by ``cw.autofix_only``
+  (#3729), whose file list is emitted as :data:`AUTOFIX_FILES_KEY`.
 - ``_release`` -- :func:`reconcile_for_init` (the shared ``init`` entry point,
   which builds the fresh ledger with ``_engine``'s :func:`new_ledger`),
   :func:`reconcile_ledger_for_init`, and the git readers
@@ -162,6 +165,7 @@ from cw.review_convergence._merge_tolerance import (
     tolerates_review_move,
 )
 from cw.review_convergence._models import (
+    AUTOFIX_FILES_KEY,
     CONFIRM_CAUSE_BACKEND_ERROR,
     CONFIRM_CAUSE_BINARY_MISSING,
     CONFIRM_CAUSE_CRASH,
@@ -242,6 +246,8 @@ from cw.review_convergence._render import (
     stop_summary,
 )
 from cw.review_convergence._resolution import (
+    AUTOFIX_KIND,
+    RESOLUTION_KIND,
     ResolutionAssessment,
     ResolutionPlan,
     ResolutionSpec,
@@ -265,6 +271,8 @@ from cw.review_convergence._store import (
 from cw.review_convergence._tip import demote_for_rereview, evaluate_tip, finalize_ready
 
 __all__ = [
+    "AUTOFIX_FILES_KEY",
+    "AUTOFIX_KIND",
     "CONFIRM_CAUSE_BACKEND_ERROR",
     "CONFIRM_CAUSE_BINARY_MISSING",
     "CONFIRM_CAUSE_CRASH",
@@ -287,6 +295,7 @@ __all__ = [
     "REJECT_GIT_UNREADABLE",
     "REJECT_NOT_TEXTUALLY_CLEAN",
     "RESOLUTION_FILES_KEY",
+    "RESOLUTION_KIND",
     "ROUND_VERDICT_DIR_RELATIVE_PATH",
     "STALL_NOISE_FLOOR",
     "STALL_WINDOW",
