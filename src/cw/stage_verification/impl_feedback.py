@@ -1,4 +1,4 @@
-"""The repair entry's live-PR bind and default-branch merge (#3061, RFC 0018 C2).
+"""The IMPL entry binds and default-branch merge (#3061, RFC 0018 C2).
 
 A repair row carries ``task.review_feedback`` (a review report captured against
 an exact head commit). Before any turn, :func:`verify_review_feedback` binds it
@@ -6,6 +6,11 @@ to the live PR, the way the claude-native "Review-feedback guard" tells its
 agent to: every lookup is live (never a cached PR record) and every mismatch or
 failure fails closed as ``impl_failed`` with details beginning
 :data:`STALE_PREFIX`.
+
+A row under an open plan scope drift retry (#4042) is first bound to the head
+and base the retry proof measured (:func:`verify_scope_retry`);
+:func:`verify_entry_bindings` runs both binds, in that order, before any merge or
+turn.
 
 The default-branch merge is two steps, split because
 :func:`cw.stage_verification.baseline.capture_cycle_baseline` refuses a worktree
@@ -24,6 +29,11 @@ from typing import TYPE_CHECKING, Final
 from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_output, run_git
 from cw.gh import fetch_pr_view, fetch_repo_name_with_owner, github_pr_url
 from cw.merge_probe import merge_tree, probe_default_merge
+from cw.models.scope_recovery import (
+    SCOPE_RETRY_STALE_PREFIX,
+    SCOPE_RETRY_UNREADABLE_PREFIX,
+    impl_retry,
+)
 from cw.stage_verification.baseline import unmerged_paths
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
 from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
@@ -125,6 +135,67 @@ def verify_review_feedback(task: TicketTask, worktree: Path) -> ImplBlock | None
         return _stale("the local HEAD and branch could not be read")
     why = _pr_mismatch(feedback, view, local)
     return _stale(why) if why is not None else None
+
+
+def _retry_block(prefix: str, why: str) -> ImplBlock:
+    return ImplBlock(
+        IMPL_FAILED,
+        f"{prefix}: {why}. No turn ran and nothing was written.",
+    )
+
+
+def _origin_tips(worktree: Path, refs: tuple[str, ...]) -> dict[str, str] | None:
+    """``ref -> tip`` for the *refs* origin lists, or None when it cannot say."""
+    try:
+        listed = run_git(
+            ["ls-remote", "origin", *refs],
+            cwd=worktree,
+            capture_output=True,
+            timeout=_GH_TIMEOUT_SECONDS,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if listed.returncode != 0:
+        return None
+    pairs = (line.split("\t", 1) for line in listed.stdout.splitlines())
+    return {pair[1]: pair[0] for pair in pairs if len(pair) > 1}
+
+
+def verify_scope_retry(task: TicketTask, worktree: Path) -> ImplBlock | None:
+    """Bind an open scope drift retry to its head and base; ``None`` when it holds.
+
+    A row with no open IMPL retry is not bound. origin's branch and base tips must
+    equal the retry's head and proven base, and the local ``HEAD`` that head. A
+    value that differs, a missing ref included, is :data:`SCOPE_RETRY_STALE_PREFIX`;
+    a command that failed is :data:`SCOPE_RETRY_UNREADABLE_PREFIX`.
+    """
+    receipt = impl_retry(task)
+    if receipt is None or receipt.proof is None:
+        return None
+    expected = {
+        f"refs/heads/{task.branch}": receipt.head_sha,
+        f"refs/heads/{receipt.proof.base_branch}": receipt.proof.proof_base_oid,
+    }
+    tips = _origin_tips(worktree, tuple(expected))
+    local = _local_state(worktree)
+    if tips is None or local is None:
+        return _retry_block(
+            SCOPE_RETRY_UNREADABLE_PREFIX,
+            "origin's tips or the local HEAD could not be read",
+        )
+    observed = [(f"origin {ref}", tips.get(ref), oid) for ref, oid in expected.items()]
+    observed.append(("local HEAD", local[0], receipt.head_sha))
+    for name, found, oid in observed:
+        if found != oid:
+            return _retry_block(
+                SCOPE_RETRY_STALE_PREFIX, f"{name} is {found!r}, not {oid}"
+            )
+    return None
+
+
+def verify_entry_bindings(task: TicketTask, worktree: Path) -> ImplBlock | None:
+    """The scope drift retry bind, then the review-feedback bind."""
+    return verify_scope_retry(task, worktree) or verify_review_feedback(task, worktree)
 
 
 @dataclass(frozen=True)

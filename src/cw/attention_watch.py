@@ -19,6 +19,9 @@ had to run under a bare ``python3``; the constants are imported here.
    kept iff that lane is in scope. Only an unknowable lane fails open, and
    only when the lane set is non-empty.
 
+**Watched types**: :data:`cw.models.enums.WATCHED_TYPES` (shared with the
+cw-operator channel's default forward set, #3976).
+
 **Latch** (:class:`Latch`): a page is keyed by (type, client, ticket or lane
 or ``*``, paused_status / new_bucket / reason) with ``renotify_marker`` as its
 fingerprint, and a repeat is suppressed until a resolving event clears the key
@@ -39,7 +42,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from cw.dev_queue import _find_ticket
+from cw.dev_queue import APPROVAL_GATE_REASON, _find_ticket
 from cw.dev_queue.next_commands import (
     human_gate_attention_command,
     is_human_gate_command,
@@ -52,17 +55,25 @@ from cw.exceptions import CwError
 from cw.focus import get_focus
 from cw.models import (
     OCCUPIED_LANE_STATUSES,
+    DispatchSkipReason,
     LivenessBucket,
     OrchestratorEventType,
     QueueItemStatus,
 )
 from cw.models.enums import PipelinePosition
+from cw.models.scope_recovery import (
+    PLAN_SIGNATURE_HOLD_DISPOSITION,
+    SCOPE_ARCHIVE_INCOMPLETE_DISPOSITION,
+    SCOPE_RETRY_STALE_PREFIX,
+    STAGE_UNAVAILABLE_DISPOSITION,
+)
 from cw.reconcile._shared import (
     SENTINEL_STAGE_MISMATCH_DEAD_SESSION_REASON,
     SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,
 )
 from cw.reconcile.dirty_checks import WORKTREE_PROBE_UNAVAILABLE_STATUS
 from cw.reconcile.permission_wait import PERMISSION_PROMPT_BLOCKED_REASON
+from cw.review_engine.constants import CAUSE_BACKEND_UNSUPPORTED
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -71,17 +82,6 @@ if TYPE_CHECKING:
     from cw.models import DevQueueStore, OrchestratorEvent, Session, TicketTask
     from cw.stuck_pending import PendingBlock
 
-WATCHED_TYPES: frozenset[OrchestratorEventType] = frozenset(
-    {
-        OrchestratorEventType.SESSION_NEEDS_ATTENTION,
-        OrchestratorEventType.OPERATOR_ESCALATION,
-        OrchestratorEventType.SESSION_TIMED_OUT,
-        OrchestratorEventType.SESSION_REAP_PROPOSED,
-        OrchestratorEventType.SESSION_STAGE_TIMED_OUT_RETRIED,
-        OrchestratorEventType.SESSION_PHANTOM_REVERTED,
-        OrchestratorEventType.SESSION_LIVENESS_CHANGED,
-    }
-)
 CLEAR_TYPES: frozenset[OrchestratorEventType] = frozenset(
     {
         OrchestratorEventType.TASK_TRANSITION,
@@ -91,6 +91,11 @@ CLEAR_TYPES: frozenset[OrchestratorEventType] = frozenset(
         OrchestratorEventType.TASK_DELETED,
     }
 )
+# Every type Latch.clear reacts to: a non-surfaced liveness bucket also clears,
+# so a reader that feeds a latch must read all of these.
+LATCH_INPUT_TYPES: frozenset[OrchestratorEventType] = CLEAR_TYPES | {
+    OrchestratorEventType.SESSION_LIVENESS_CHANGED
+}
 # Why: most producers record a page first and park the row after it, so the
 # park transition follows its own page in the inbox. It must not clear that
 # page, or every park would re-arm its own latch entry. Parked = the occupied
@@ -106,8 +111,9 @@ SURFACED_LIVENESS: frozenset[str] = frozenset(
 )
 # paused_status values whose breadcrumbs are rendered: the blocker.reason
 # carriers (#1597) plus four diagnostics whose breadcrumbs are always
-# actionable (#1717, #2490, #2513, #2662). Every other producer's breadcrumbs
-# are polymorphic (paths, fixed strings), so this is an allowlist.
+# actionable (#1717, #2490, #2513, #2662), plus the scope recovery pages
+# below. Every other producer's breadcrumbs are polymorphic (paths, fixed
+# strings), so this is an allowlist.
 BREADCRUMB_PAUSED_STATUSES: frozenset[str] = BREADCRUMB_ELIGIBLE_PAUSED_STATUSES | {
     _FINALIZE_REGRESS_REPEAT_REASON,
     SENTINEL_STAGE_MISMATCH_DEAD_SESSION_REASON,
@@ -117,6 +123,18 @@ BREADCRUMB_PAUSED_STATUSES: frozenset[str] = BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
     # #3957: its breadcrumb is the redacted request plus the attach and close
     # commands, which are always actionable.
     PERMISSION_PROMPT_BLOCKED_REASON,
+    # #4042: the scope recovery pages carry their only actionable text (which
+    # source to restore, the exit command, whether a plan awaits a signature)
+    # in the breadcrumb. Each value is produced only by that code with a fixed
+    # string, except ``approval_gate``: its other producers (review_gates,
+    # routing) stamp an empty breadcrumb, which never renders.
+    DispatchSkipReason.SCOPE_RETRY_UNVERIFIED.value,
+    SCOPE_RETRY_STALE_PREFIX,
+    PLAN_SIGNATURE_HOLD_DISPOSITION,
+    SCOPE_ARCHIVE_INCOMPLETE_DISPOSITION,
+    STAGE_UNAVAILABLE_DISPOSITION,
+    CAUSE_BACKEND_UNSUPPORTED,
+    APPROVAL_GATE_REASON,
 }
 LATCH_MAX_KEYS = 512
 CONSUMER_PREFIX = "attention"
@@ -310,11 +328,35 @@ def _enters_park(event: OrchestratorEvent) -> bool:
     return new in _PARKED_STATUSES and old not in _PARKED_STATUSES
 
 
+def _slot(payload: dict[str, object]) -> str:
+    return _text(payload, "ticket_id") or _text(payload, "lane") or _ANY_SLOT
+
+
 def _key(event: OrchestratorEvent) -> str:
     payload = event.payload
-    slot = _text(payload, "ticket_id") or _text(payload, "lane") or _ANY_SLOT
     client = _text(payload, "client") or ""
-    return f"{event.type.value}|{client}|{slot}|{_status_slot(payload)}"
+    return f"{event.type.value}|{client}|{_slot(payload)}|{_status_slot(payload)}"
+
+
+def can_be_cleared(event: OrchestratorEvent) -> bool:
+    """True iff some clear event can ever resolve *event*'s latch key.
+
+    :meth:`Latch.clear` drops keys by ticket, by lane, and the one client-wide
+    ``session.needs_attention`` ``dispatch_loop_stale`` key (cleared by a
+    ``dispatch.tick``). So a page that names no client (blank, null or
+    missing), or one in the ``*`` slot other than that stale-loop page, can
+    never be cleared. Keep this in step with :meth:`Latch.clear`.
+    """
+    payload = event.payload
+    client = _text(payload, "client")
+    if client is None or not client.strip():
+        return False
+    if _slot(payload) != _ANY_SLOT:
+        return True
+    return (
+        event.type == OrchestratorEventType.SESSION_NEEDS_ATTENTION
+        and payload.get("paused_status") == DISPATCH_LOOP_STALE_STATUS
+    )
 
 
 class Latch:

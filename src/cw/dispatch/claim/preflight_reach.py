@@ -27,6 +27,7 @@ from cw.binding_probe import BindingProbe, ProbeCause, Reach, probe_binding
 from cw.binding_tools import ToolCheck, ToolState, check_tools
 from cw.dispatch.claim.codex_capability import _cached_codex_capability_diagnosis
 from cw.dispatch.claim.outcome import park_before_spawn, reset_park_streak
+from cw.dispatch.claim.scope_recovery_gate import hold_unready_scope_recovery
 from cw.executor import resolve_executor_config
 from cw.models import (
     CLAUDE_NATIVE_BACKEND,
@@ -394,11 +395,18 @@ def resolve_binding_hits(
 def preflight_before_spawn(
     task: TicketTask, client: ClientConfig
 ) -> _SpawnOutcome | None:
-    """Park a claimed codex row (any stage, not opt-in) on an unusable CLI.
+    """Park a claimed row that must not spawn, before any worktree work.
 
-    #1238. Reads the TTL-cached ``codex --version`` probe: capable clears the
-    park streak; otherwise an environmental park (``count_streak=True``).
+    First the scope drift recovery gate (#4042, any backend): it finishes a
+    pending replan archive and stops a held plan or an open retry that may not
+    spawn. Then the codex
+    capability gate (#1238, codex rows at any stage, not opt-in): it reads the
+    TTL-cached ``codex --version`` probe, where capable clears the park streak
+    and anything else is an environmental park (``count_streak=True``).
     """
+    held = hold_unready_scope_recovery(task, client)
+    if held is not None:
+        return held
     if resolve_executor_config(task.stage, task, client).backend != CODEX_BACKEND:
         return None
     probe = _cached_codex_capability_diagnosis()

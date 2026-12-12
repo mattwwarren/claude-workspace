@@ -4,9 +4,10 @@ One pure function, :func:`resolve_worker_profile`. It reads only the
 :class:`~cw.models.client.ClientConfig` it is handed: no lock, no I/O, no
 logging and no harness capability knowledge.
 
-The result is a ceiling, never a grant. Nothing consumes it yet; in
-particular the codex and opencode argv builders do not import this module, so
-codex turns keep their MCP disablement whatever the profile lists.
+The result is a ceiling, never a grant. The claude-native spawn adds the first
+reader (``cw.worker_skill_settings``) for skills and plugins; the codex and
+opencode argv builders do not import this module, so codex turns keep their MCP
+disablement whatever the profile lists.
 
 Rules, in order:
 
@@ -14,9 +15,7 @@ Rules, in order:
    declared and carries one, otherwise the client's, otherwise none (the
    result is then ``None``: today's behavior). A lane block opts the lane in
    even when the client has none, and replaces the client's wholesale.
-2. An unknown harness string resolves to empty sets. ``local`` parses and
-   takes the extras; its role-derived part is empty because no realization
-   exists for it (``McpRealization`` rejects ``local``).
+2. An unknown harness string resolves to empty sets.
 3. Each bound role, in :class:`~cw.models.bindings.Role` order, contributes its
    realization's ``server`` for the harness to ``mcp_servers`` and its
    ``plugin_id`` to ``plugins``. A ``cli`` role, or a role with no realization

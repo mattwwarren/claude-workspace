@@ -81,7 +81,6 @@ if TYPE_CHECKING:
     from cw.reconcile.deferred import DeferredReconcileJobs
     from cw.reconcile.dirty_checks import DirtyChecks
     from cw.reconcile.gate_plan_probes import PlanProbes
-    from cw.reconcile.harvest_synthesis import HarvestFacts
     from cw.reconcile.main_drift import MainDriftProbes
     from cw.reconcile.review_recipes._shared import RepoSlugs
     from cw.reconcile.shipped_release import ShippedPrProbes
@@ -99,7 +98,6 @@ def _run_pre_guard_sweeps(
     task_by_ticket: dict[str, TicketTask],
     deferred: DeferredReconcileJobs,
     codex_probes: CleanProbes | None,
-    harvest_facts: HarvestFacts | None,
     drift_probes: MainDriftProbes | None,
 ) -> list[str]:
     """Run the sweeps that do not depend on the daemon roster.
@@ -119,7 +117,7 @@ def _run_pre_guard_sweeps(
     )
     _act_on_stalled_candidates(state, stalled_candidates, now=now, deferred=deferred)
 
-    # Harvest fire-and-forget LOCAL aider sessions whose process has exited
+    # Harvest fire-and-forget local-liveness sessions whose process has exited
     # (#888). Runs BEFORE the daemon query + outage guard: it depends only on
     # /proc liveness, not `claude agents --json`, so it must fire even when the
     # daemon roster is unavailable (a LOCAL session has no surface on the roster).
@@ -131,7 +129,6 @@ def _run_pre_guard_sweeps(
         task_by_ticket=task_by_ticket,
         config=config,
         codex_probes=codex_probes,
-        harvest_facts=harvest_facts,
     )
 
     # Main-checkout drift sweep (#925/#940): flag live worktree workers whose

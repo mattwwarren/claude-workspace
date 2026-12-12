@@ -172,3 +172,15 @@ def test_orientation_no_longer_claims_a_nonexistent_check() -> None:
     orientation = _finalize().split("## Resolve carried-through context", 1)[0]
     assert "review-completeness checks" not in orientation
     assert "MUST_FIX Override Verification" in orientation
+
+
+def test_clean_status_names_a_superseded_verdict() -> None:
+    """#4187: a converged non-codex clean-mode ledger supersedes a codex verdict."""
+    section = _section()
+    status_line = next(
+        line for line in section.splitlines() if line.startswith("The script prints")
+    )
+    assert "superseded by a converged ledger" in status_line
+    assert "strict ancestor" in section
+    assert "equals the current HEAD" in section
+    assert all(s in section for s in ("origin/<default-branch>", "tolerates"))

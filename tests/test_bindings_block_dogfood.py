@@ -14,7 +14,6 @@ import json
 from typing import TYPE_CHECKING
 
 from cw.bindings_block import BINDINGS_BEGIN, bindings_block_for
-from cw.local_runner import TASK_CONTEXT_RELATIVE_PATH, build_task_message
 from cw.models import SessionOrigin, TicketTask
 from cw.models.bindings import Harness
 from cw.opencode_runner import build_stage_prompt
@@ -117,16 +116,3 @@ def test_opencode_plan_and_impl_prompts_carry_the_context_bytes(tmp_path: Path) 
         prompt = build_stage_prompt(stage, _TICKET, tmp_path, bindings_block=block)
         assert block in prompt
         _assert_one_gh_block(prompt)
-
-
-def test_local_task_context_starts_with_the_block(tmp_path: Path) -> None:
-    block = bindings_block_for(_client(tmp_path), Harness.LOCAL, _TICKET)
-    plan = tmp_path / ".cw" / "plan.md"
-    plan.parent.mkdir(parents=True)
-    plan.write_text("PLAN\n", encoding="utf-8")
-
-    assert build_task_message(tmp_path, ticket_id=_TICKET, bindings_block=block)
-
-    content = (tmp_path / TASK_CONTEXT_RELATIVE_PATH).read_text(encoding="utf-8")
-    assert content.startswith(block)
-    _assert_one_gh_block(content)

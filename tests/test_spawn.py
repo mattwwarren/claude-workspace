@@ -1377,6 +1377,109 @@ class TestHookSettingsTemplate:
         assert not pattern.search("AgentOutputStyle")
 
 
+class TestWorkerSkillNarrowingWiring:
+    """The RFC 0022 P4 (#4107) narrowing keys reach ``settings.local.json``."""
+
+    _NARROWING_KEYS = frozenset(
+        {
+            "disableBundledSkills",
+            "syncClaudeAiSkills",
+            "syncClaudeAiPlugins",
+            "skillOverrides",
+            "enabledPlugins",
+        }
+    )
+
+    def _linked(
+        self, make_git_repo: Callable[[str], Path], tmp_path: Path
+    ) -> tuple[Path, Path]:
+        from tests._shared.git_repos import git_in
+
+        main = make_git_repo("main-repo")
+        worktree = tmp_path / "linked"
+        git_in(main, "worktree", "add", "-b", "linked-branch", str(worktree))
+        return main, worktree
+
+    def _spawn(self, client: ClientConfig, worktree: Path) -> dict[str, object]:
+        from cw.spawn import spawn_create_impl
+
+        spawn_create_impl(
+            client=client,
+            worktree=worktree,
+            prompt="/auto-dev 137 --headless",
+            label="auto-dev/137",
+            native_daemon=FakeNativeDaemonClient(),
+            ticket_id="137",
+        )
+        loaded = json.loads((worktree / ".claude" / "settings.local.json").read_text())
+        assert isinstance(loaded, dict)
+        return loaded
+
+    def test_spawn_writes_narrowing_for_profiled_client(
+        self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        from cw.models.worker_profile import WorkerProfile
+        from cw.worker_skill_settings import BUILTIN_PLUGIN_ID
+        from tests._doctor_helpers import make_client
+
+        main, worktree = self._linked(make_git_repo, tmp_path)
+        client = make_client(workspace_path=main, profile=WorkerProfile())
+
+        settings = self._spawn(client, worktree)
+
+        assert set(settings) >= self._NARROWING_KEYS
+        assert settings["enabledPlugins"] == {BUILTIN_PLUGIN_ID: False}
+        assert "hooks" in settings  # cw's own Stop hook stays
+
+    def test_spawn_without_profile_writes_todays_bytes(
+        self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        """No profile: the file is byte-identical to the pre-#4107 dump."""
+        from cw.native_daemon import daemon_worker_tmpdir_env
+        from cw.spawn import _build_hook_settings
+        from tests._doctor_helpers import make_client
+
+        main, worktree = self._linked(make_git_repo, tmp_path)
+
+        self._spawn(make_client(workspace_path=main), worktree)
+
+        expected = {
+            **_build_hook_settings((worktree / HOOK_CONTEXT_RELATIVE_PATH).resolve()),
+            "env": daemon_worker_tmpdir_env(worktree.resolve()),
+        }
+        written = (worktree / ".claude" / "settings.local.json").read_text()
+        assert written == json.dumps(expected, indent=2) + "\n"
+
+    def test_planner_shaped_spawn_on_workspace_path_writes_no_keys(
+        self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        from cw.models.worker_profile import WorkerProfile
+        from tests._doctor_helpers import make_client
+
+        main = make_git_repo("primary")
+        client = make_client(workspace_path=main, profile=WorkerProfile())
+
+        settings = self._spawn(client, main)
+
+        assert not (self._NARROWING_KEYS & set(settings))
+
+    def test_respawn_after_opt_out_removes_keys(
+        self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        from cw.models.worker_profile import WorkerProfile
+        from tests._doctor_helpers import make_client
+
+        main, worktree = self._linked(make_git_repo, tmp_path)
+        self._spawn(make_client(workspace_path=main, profile=WorkerProfile()), worktree)
+        # The first spawn's context names a session; clear it so the respawn
+        # is not a live-session conflict.
+        (worktree / ".claude" / "cw-context.json").unlink()
+
+        settings = self._spawn(make_client(workspace_path=main), worktree)
+
+        assert not (self._NARROWING_KEYS & set(settings))
+
+
 class TestHookContextInjection:
     """Tests for the Stop-hook + cw-context file injection (issue #147)."""
 
@@ -5338,17 +5441,18 @@ class TestCwContextWorkspacePath:
         assert "workspace_path" in context
         assert context["workspace_path"] is None
 
-    def test_schema_version_is_24(
+    def test_schema_version_is_25(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         make_git_repo: Callable[[str], Path],
     ) -> None:
-        """cw-context.json schema_version is current (24 after the derived
-        ``queue_metadata.operator_directions`` key, #3761)."""
-        from cw.spawn import CW_CONTEXT_SCHEMA_VERSION, spawn_create_impl
+        """cw-context.json schema_version is current (25 after the
+        ``queue_metadata.plan_return`` and ``scope_retry`` keys, #4042)."""
+        from cw.context_schema import CW_CONTEXT_SCHEMA_VERSION
+        from cw.spawn import spawn_create_impl
 
-        assert CW_CONTEXT_SCHEMA_VERSION == 24
+        assert CW_CONTEXT_SCHEMA_VERSION == 25
 
         client = _make_client(tmp_path, name="schema-v2-client")
         daemon = FakeNativeDaemonClient()
@@ -5363,7 +5467,7 @@ class TestCwContextWorkspacePath:
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
-        assert context["schema_version"] == 24
+        assert context["schema_version"] == 25
         assert context["bindings_block"].count(BINDINGS_BEGIN) == 1
 
 
@@ -5625,7 +5729,7 @@ class TestCwContextLaneStamp:
     def test_write_hook_context_lane_defaults_to_none(
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
-        """The lane-less call shape (cw.session) still writes the key as null.
+        """The lane-less call shape still writes the key as null.
 
         The key is always present so a consumer never has to distinguish
         "no lane" from "context predates the schema-v6 addition".
@@ -5824,7 +5928,7 @@ class TestAgentSpawnStampSeeding:
         """Both origins get the stamp seeded to a resolved (zero) count.
 
         Parametrized over origin rather than over purpose/stage: both existing
-        call sites (``spawn_create_impl``, ``session.resume_session``) flow
+        call sites (``spawn_create_impl``, the deleted resume re-spawn) flow
         through this one writer and differ only in origin, so origin is the
         axis that actually varies at the seam.
         """
@@ -6229,7 +6333,7 @@ class TestSpawnArgvPromptPositional:
     (``=``-joined single token) which binds exactly one value.
 
     These tests verify the fully-assembled argv has the prompt last, covering
-    both spawn chokepoints (spawn_create_impl and resume_session).
+    the spawn chokepoint (spawn_create_impl).
     """
 
     def test_spawn_create_impl_prompt_is_trailing_positional(
@@ -7465,7 +7569,7 @@ class TestBindingsBlockWriterGuard:
     """
 
     _EXPECTED_FILES = frozenset(
-        {"spawn.py", "session.py", "executor/codex.py", "executor/opencode.py"}
+        {"spawn.py", "executor/codex.py", "executor/opencode.py"}
     )
 
     def test_each_production_writer_passes_a_block(self) -> None:

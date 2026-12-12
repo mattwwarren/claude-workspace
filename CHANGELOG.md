@@ -20,6 +20,51 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A wheel-file install is no longer treated as a checkout (#4111).** `uv tool install dist/*.whl` records the wheel's `file://` URL with PEP 610 `archive_info`; `cw doctor` now classifies it as a release install instead of running git against the wheel path and warning that it could not list tracked files.
 
+## [1.121.0] - 2026-12-11
+
+### Added
+
+- **Zero-grant recovery of an adopted `plan_scope_drift` park (#4042).** `cw dev-queue recover-plan-scope-drift <ticket> -c <client> --action replan|retry-original-plan --expected-head <sha> --expected-park <token>` grants no file. `replan` returns the row to plan (claude-native or codex) and holds it until the operator signs a freshly reviewed plan with `cw dev-queue approve`; on claude-native cw verifies both review stations from the harness's subagent records, not from signoff markers. `retry-original-plan` re-runs impl on the unchanged signed plan after its external blocker, recorded while open with `cw dev-queue prerequisite --expected-park`, merged and cleared the park; an ordinary approval with no plan fingerprint records no signature, and a squash-merged blocker needs a replan. A dispatched worker is refused and recipes never sign; an authorized external queue supervisor may run the verb unattended while the dispatch loop is healthy. **Downgrade warning (dev-queue schema v67):** an older cw drops holds and receipts on save, so a returned plan could advance unsigned. Before any older cw touches the queue, stop `serve`, drain affected workers, and sign or `cw dev-queue remove` every unsigned held row and open retry (cancel is not enough), or keep the older install isolated from this state directory. See the runbook, "Plan scope drift recovery".
+- **`large_tier_release`: a lane can let a clean engine review clear the large-tier ship check (#4209).** New per-lane setting `lanes[].large_tier_release` (`approval` default, `attestation`, `off`) with a client-level default `large_tier_release`; the lane wins, then the client, then `approval`. Under `attestation`, finalize Step 4.0 (`cw review check-approval`), the dispatch claim gate and the repair fence all treat a review sign-off attestation as the approval when it is `valid` for the shipping head, names the client's configured `review.engine.skill` (a `null` engine never counts), is a `PASS` with `counts.must_fix` 0 and no overrides, and was written at most 14 days ago; any failed condition parks exactly as before, with the reason in the park detail. `off` lets a `large` tier through for the lane. A lane left at the default behaves as before. `cw dev-queue show` prints a `large_tier_release:` line (mode, the config tier that set it, last rule used) and `--json` an additive `large_tier_release` object. `cw review check-approval` prints the rule on stderr for a lane that is not on the default. See `config/CONFIG_REFERENCE.md` and `docs/headless-contract.md` section 13.6a.
+
+### Fixed
+
+- **Finalize's MUST_FIX override check also supersedes a stale codex verdict when HEAD is past the converged ledger head by only commits finalize's tip rule tolerates (#4196).** `check_must_fix_override.py` now also reports `clean` when HEAD is past the ledger's `last_clean_sha` by merges of `origin/<default-branch>` and work already on it, where `<default-branch>` is cw-context `base_branch`, else `world_state_snapshot.origin_main_branch`. Any other commit, a non-converged or codex-looped ledger, an abbreviated sha, an unresolved or unfetched `origin/<default-branch>` ref, or any git failure blocks exactly as before. Operator note: the script never fetches, so run `git fetch origin <default-branch>` first.
+
+## [1.120.0] - 2026-12-09
+
+### Changed
+
+- **Codex loop rounds record their review basis (#4114, RFC 0022 R3).** Every built-in codex loop round on the ledger, the dirty fix-loop passes and the final clean pass, now carries a `basis`: `delta` with `prior_head` and `prior_round` when the pass's baseline is the ledger's prior head and the shared trust rules hold, otherwise `full` with a reason. `BasisFullReason` gains two values the codex lane records in-process, `loop_reentry` (cycle 0 over a non-empty epoch) and `loop_baseline_mismatch` (the pass's baseline is not the ledger's prior head). On this lane `full` with a trust reason means "not a trusted delta", not "read the whole branch". Recording only: what each codex pass reads is unchanged, the confirm round and engine rounds keep no basis, and there is no version bump.
+- **A `clients.yaml` that sets `backend: local` now fails to load (#3995).** The error says the backend was removed and names `opencode`, `codex` and `claude-native`; `cw doctor` reports it as a `clients.yaml` parse failure and `cw config show` exits 1 with the same text. A stray `endpoint:` key is ignored with one warning per process.
+- **A persisted `aider` liveness handle still loads (#3995).** A dead one parks `unexpected_error` at its stage entry instead of synthesizing a result from git; a recorded `aider` whose worktree holds only an opencode launch log is still harvested as opencode.
+
+### Removed
+
+- The interactive session commands `cw start`, `cw bg`, `cw resume`, `cw done`,
+  `cw watch` and `cw daemon` are removed from the CLI, with no stub or
+  deprecation shim (RFC 0013 A1). `cw list`, `cw status`, `cw peek`, `cw guide`
+  and `cw completion` are unchanged. The `cw.tui`, `cw.session` and
+  `cw.prompts` modules are deleted with them; `cw.history` is kept as the live
+  audit trail. For the replacement, close a finished session with
+  `cw spawn close <name>`. `cw worktree gc --apply` removes worktrees of merged
+  PRs (add `--include-closed` for closed ones), and any other worktree is
+  removed with `git worktree remove <path>`.
+- **The aider-based `local` executor is removed (#3995).** `cw.executor.local`, `cw.local_runner`, the git-synthesis harvest path for aider, the `local` doctor and capability surface, the `Harness.LOCAL` binding key and the `StageExecutorConfig.endpoint` field are gone; OpenCode and Codex are unchanged. The `pathspec` dev dependency, which only the aider ignore-file test used, is dropped. `docs/spikes/local-executor-findings.md` and `scripts/probe_executor.py` are deleted.
+
+### Added
+
+- **Later claude-native clean-mode loop rounds can be delta rounds, and `cw review converge roster` picks their reviewers (#4113, RFC 0022 R2).** A delta round reviews the change since the prior round's head and verifies each open finding. A still-open finding is re-reported with the same identity, so the first fix verified incomplete makes `record-round` answer `stop_not_converging` and the ticket parks `review_not_converging` (the existing oscillation stop, unchanged). An in-flight ticket's first round after this change is `full/base_changed` and heals after one round that echoes its basis.
+- **`cw usage-report` reports token spend by model and by stage over recorded usage (#3551, RFC 0018 C4 follow-up).** The read-only command sums `Session.usage` in a window (`--days`, `--since`, `--until`; default the last 7 days, placed by `completed_at` else `started_at`) and shows tokens per model and per stage, with dollars per model only where `model_prices` priced the model (`no price`, never `$0.00`; a partly priced model shows `$X.XX (priced N of M sessions)`). Unavailable and unknown usage is counted, never summed as zero, and subagent spend is not included (`includes_subagents: false`). The default output carries no client, ticket, session, branch or path, and model strings that are not plain names merge into an `other` row; `--include-identifiers` adds `by_client` and `by_ticket` and raw model strings, except path-like ones (containing `/` or `\`, or starting with `~` or `.`), which stay in `other`. `--json` carries `schema_version: 1`. Only the hot state file is read: a stderr notice and `archived_files_not_shown` count archive files that may hold in-window sessions. `Bash(cw usage-report:*)` joins the orchestrator permission allowlist.
+
+- **A profiled claude-native worker narrows its skill listing and plugins (#4107, closes #3410, RFC 0022 P4).** A claude-native DAEMON worker spawned into a linked git worktree merges `disableBundledSkills`, the claude.ai sync switches, a `skillOverrides` ceiling and `enabledPlugins` into its `settings.local.json`. Every known plugin outside the resolved profile is set `false`, hook-bearing ones included, and the spawn logs each one at INFO under `cw -v` (`extra_plugins` is the keep path). User-level skills and commands are set `off`, except the pipeline's named ones. Repo-owned names are never overridden, cw never loosens a value the operator set, and an unreadable operator file fails open with a WARNING. `cw doctor` names a failed read in the `harness-capabilities` row. Codex, opencode, local, orchestrator and main-checkout spawns are unchanged.
+
+### Fixed
+
+- **Finalize's MUST_FIX override check no longer blocks on a stale codex verdict that a converged clean-mode review has superseded (#4187).** `check_must_fix_override.py` now reports `clean` for a blocking `.claude/review-verdict.json` when this ticket's converged non-codex ledger (`.cw/review-convergence.json`) reviewed a strict descendant of the verdict's `reviewed_sha` and HEAD equals the ledger's `last_clean_sha`. Any other state (no ledger, a foreign, unconverged or codex-looped one, HEAD moved, git unavailable) blocks exactly as before, and `approve --override-must-fix` is unchanged.
+
+- **The `cw-operator` channel forwards what the attention watch pages on (#3976).** The bridge now reuses the watch's classifier and rules: its default forward set adds `session.timed_out`, `session.reap_proposed`, `session.stage_timed_out_retried` and `session.phantom_reverted`, a repeat of a watched type is suppressed until a clear type resolves it, every forwarded watched push carries `next_command`, and an ephemeral `task.pending_stuck` push is sent when the stuck-pending scan finds a stuck task. The `operator_channel_forward` override stays authoritative, and pushes stay live only.
+
 ## [1.119.0] - 2026-12-08
 
 ### Added

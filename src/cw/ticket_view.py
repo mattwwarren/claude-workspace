@@ -52,6 +52,8 @@ from cw.lane_pause import (
     build_lane_pause_view,
     render_lane_pause_lines,
 )
+from cw.large_tier_release import FRICTION_PREFIX as LARGE_TIER_FRICTION_PREFIX
+from cw.large_tier_release import resolve_large_tier_release
 from cw.models import DispatchSkipReason, OrchestratorEventType, QueueItemStatus
 from cw.models.enums import PipelinePosition
 from cw.models.ticket_view import (
@@ -60,6 +62,7 @@ from cw.models.ticket_view import (
     DispatchSource,
     DispatchView,
     FixAgentView,
+    LargeTierReleaseView,
     LastResultView,
     MustFixOverrideView,
     PrView,
@@ -311,6 +314,7 @@ def build_ticket_view(
             details=details,
             client_cfg=client_cfg,
             session=_scope_grant_session(task, session),
+            rows=store.tasks,
         ),
         advisory_note=task.advisory_note,
         lane=task.lane,
@@ -329,6 +333,7 @@ def build_ticket_view(
         base_branch=task.base_branch,
         dispatch=_dispatch_view(task, ceiling, client_cfg, now=now, sources=sources),
         approval=_approval_view(task),
+        large_tier_release=_large_tier_release_view(task, session, client_cfg),
         other_rows=other_row_count(store, ticket_id, client),
         created_at=task.created_at,
         completed_at=task.completed_at,
@@ -520,6 +525,32 @@ def _attestation_view(task: TicketTask) -> AttestationView | None:
         return None
     return AttestationView(
         head_sha=att.head_sha, engine=att.engine, reviewer_backend=att.reviewer_backend
+    )
+
+
+def _last_large_tier_rule(session: Session | None) -> str | None:
+    """The newest ``large_tier_rule: <rule>`` in the session's friction, if any."""
+    if session is None or session.last_result is None:
+        return None
+    friction = session.last_result.get("friction_highlights")
+    if not isinstance(friction, list):
+        return None
+    rules = [
+        entry.removeprefix(LARGE_TIER_FRICTION_PREFIX).strip()
+        for entry in friction
+        if isinstance(entry, str) and entry.startswith(LARGE_TIER_FRICTION_PREFIX)
+    ]
+    return rules[-1] if rules else None
+
+
+def _large_tier_release_view(
+    task: TicketTask, session: Session | None, client_cfg: ClientConfig | None
+) -> LargeTierReleaseView:
+    resolved = resolve_large_tier_release(client_cfg, task.lane)
+    return LargeTierReleaseView(
+        mode=resolved.mode,
+        source=resolved.source,
+        last_rule=_last_large_tier_rule(session),
     )
 
 
@@ -864,15 +895,23 @@ def _approval_text(approval: ApprovalView | None) -> str:
 
 
 def _scope_decision_text(decision: ScopeDecisionView | None) -> str:
-    """One line: owner, carried and new paths, and the next action (#3772)."""
+    """One line: owner, carried and new paths, and the next action (#3772).
+
+    A park a recovery can act on also names its token and commands (#4042).
+    """
     if decision is None:
         return _ABSENT
     carried = ", ".join(decision.carried_paths) or _ABSENT
     new = ", ".join(decision.new_paths) or _ABSENT
-    return (
+    text = (
         f"owner={decision.owner}; carried={carried}; new={new};"
         f" next={decision.next_action}"
     )
+    recovery = decision.recovery
+    if recovery is None:
+        return text
+    commands = " | ".join(a.command for a in recovery.actions) or _ABSENT
+    return f"{text}; recovery_park={recovery.park_token}; recovery={commands}"
 
 
 def _attestation_text(approval: ApprovalView | None) -> str:
@@ -885,6 +924,13 @@ def _attestation_text(approval: ApprovalView | None) -> str:
         f"{att.head_sha[:_SHA_DISPLAY_LEN]} engine={engine} "
         f"backend={att.reviewer_backend}"
     )
+
+
+def _large_tier_release_text(view: LargeTierReleaseView | None) -> str:
+    """``<mode> (<lane|client|default>) rule=<last rule|->`` (#4209)."""
+    if view is None:
+        return _ABSENT
+    return f"{view.mode} ({view.source}) rule={_or_absent(view.last_rule)}"
 
 
 def _blocked_on_text(view: TicketView) -> str:
@@ -937,6 +983,7 @@ def render_ticket_view(view: TicketView, *, now: datetime | None = None) -> str:
         ("skip_reason", _skip_reason_text(view, at)),
         ("approval", _approval_text(view.approval)),
         ("attestation", _attestation_text(view.approval)),
+        ("large_tier_release", _large_tier_release_text(view.large_tier_release)),
         ("scope_decision", _scope_decision_text(view.scope_decision)),
         ("other_rows", str(view.other_rows)),
     ]

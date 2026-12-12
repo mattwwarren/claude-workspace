@@ -433,18 +433,6 @@
      "title": "Model Prices",
      "type": "object"
     },
-    "endpoint": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Endpoint"
-    },
     "reasoning_effort": {
      "anyOf": [
       {
@@ -573,18 +561,6 @@
        },
        "title": "Model Prices",
        "type": "object"
-      },
-      "endpoint": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Endpoint"
       },
       "reasoning_effort": {
        "anyOf": [
@@ -748,18 +724,6 @@
        },
        "title": "Model Prices",
        "type": "object"
-      },
-      "endpoint": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Endpoint"
       },
       "reasoning_effort": {
        "anyOf": [
@@ -1116,6 +1080,23 @@
      ],
      "default": null,
      "title": "Codex Review Tiers"
+    },
+    "large_tier_release": {
+     "anyOf": [
+      {
+       "enum": [
+        "approval",
+        "attestation",
+        "off"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Large Tier Release"
     }
    },
    "required": [
@@ -2104,7 +2085,6 @@
      "description": "The harnesses an ``mcp`` map is keyed by (the backend constants).",
      "enum": [
       "claude-native",
-      "local",
       "codex",
       "opencode"
      ],
@@ -2384,6 +2364,23 @@
        ],
        "default": null,
        "title": "Codex Review Tiers"
+      },
+      "large_tier_release": {
+       "anyOf": [
+        {
+         "enum": [
+          "approval",
+          "attestation",
+          "off"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Large Tier Release"
       }
      },
      "required": [
@@ -2859,18 +2856,6 @@
        "title": "Model Prices",
        "type": "object"
       },
-      "endpoint": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Endpoint"
-      },
       "reasoning_effort": {
        "anyOf": [
         {
@@ -3266,6 +3251,23 @@
      },
      "title": "Lanes",
      "type": "array"
+    },
+    "large_tier_release": {
+     "anyOf": [
+      {
+       "enum": [
+        "approval",
+        "attestation",
+        "off"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Large Tier Release"
     },
     "pipeline": {
      "$ref": "#/$defs/StagePipelineConfig"
@@ -4027,18 +4029,6 @@
        "title": "Model Prices",
        "type": "object"
       },
-      "endpoint": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Endpoint"
-      },
       "reasoning_effort": {
        "anyOf": [
         {
@@ -4394,6 +4384,23 @@
      ],
      "default": null,
      "title": "Codex Review Tiers"
+    },
+    "large_tier_release": {
+     "anyOf": [
+      {
+       "enum": [
+        "approval",
+        "attestation",
+        "off"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Large Tier Release"
     }
    },
    "required": [
@@ -4490,6 +4497,10 @@
      "review.verdict_comment_skipped",
      "session.liveness_changed",
      "session.needs_attention",
+     "session.phantom_reverted",
+     "session.reap_proposed",
+     "session.stage_timed_out_retried",
+     "session.timed_out",
      "task.deleted",
      "task.transition",
      "ticket.approval_failed",
@@ -4548,7 +4559,8 @@
    "gate_recipes": null,
    "review_recipes": null,
    "park_on_abandoned_exit": null,
-   "codex_review_tiers": null
+   "codex_review_tiers": null,
+   "large_tier_release": null
   }
  }
 }

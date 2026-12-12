@@ -27,17 +27,17 @@ _DOC_GLOB: Final = "auto-dev-*.md"
 _APPENDIX_SUFFIX: Final = "-appendix.md"
 
 CORE_PINS: Final[dict[str, int]] = {
-    "auto-dev-intake.md": 17379,
-    "auto-dev-plan.md": 144407,
-    "auto-dev-impl.md": 90883,
-    "auto-dev-review.md": 154784,
-    "auto-dev-finalize.md": 162904,
+    "auto-dev-intake.md": 17288,
+    "auto-dev-plan.md": 146858,
+    "auto-dev-impl.md": 93318,
+    "auto-dev-review.md": 154774,
+    "auto-dev-finalize.md": 163447,
 }
 APPENDIX_PINS: Final[dict[str, int]] = {
     "auto-dev-intake-appendix.md": 14924,
     "auto-dev-plan-appendix.md": 49755,
     "auto-dev-impl-appendix.md": 49435,
-    "auto-dev-review-appendix.md": 36043,
+    "auto-dev-review-appendix.md": 36009,
     "auto-dev-finalize-appendix.md": 54370,
 }
 

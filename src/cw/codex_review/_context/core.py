@@ -29,6 +29,7 @@ import logging
 from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
+from cw.blocked_result import resolve_tier
 from cw.codex_review._capability import _probe_filesystem_capability
 from cw.codex_review._context._default_branch_config import (
     REVIEW_EXTRAS_PATH,
@@ -55,7 +56,6 @@ from cw.codex_review._diff import (
     _measure_large_diff,
 )
 from cw.gh import is_agent_authored
-from cw.local_runner import TICKET_BODY_KEY, TICKET_TITLE_KEY, resolve_tier
 from cw.models import CONTEXT_JSON_RELATIVE_PATH, HOOK_CONTEXT_RELATIVE_PATH
 from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
 from cw.models.operator_constraint import (
@@ -63,6 +63,7 @@ from cw.models.operator_constraint import (
     render_decided_entries,
     split_constraints,
 )
+from cw.models.orchestrator_config.constants import TICKET_BODY_KEY, TICKET_TITLE_KEY
 from cw.review_adjudication import parse_voided_findings_block
 from cw.review_finding_dispositions import (
     REVERSED,
@@ -112,9 +113,10 @@ _NO_BRANCH_CONTEXT: Mapping[str, str] = MappingProxyType({})
 def _load_ticket_context(worktree: Path) -> tuple[str | None, str | None]:
     """Return ``(plan_text, ticket_text)`` from ``.cw/plan.md`` / ``.cw/context.json``.
 
-    Reuses ``local_runner.build_task_message``'s read pattern (no tracker/network
-    call): the approved plan text and the ticket's title+body already
-    materialized in the worktree at Stage 1. The ticket text is read from the
+    Reads the plan and ticket the way the removed
+    ``local_runner.build_task_message`` did (no tracker/network call): the
+    approved plan text and the ticket's title+body already materialized in the
+    worktree at Stage 1. The ticket text is read from the
     ``ticket_title``/``ticket_body`` keys that ``auto-dev-intake.md`` Step 0d
     writes.
     """

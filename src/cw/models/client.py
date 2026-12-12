@@ -23,6 +23,7 @@ from pydantic import (
 
 from cw.models.bindings import BindingPreflight, Bindings
 from cw.models.enums import SessionPurpose
+from cw.models.large_tier_release import LargeTierRelease
 from cw.models.orchestrator_config import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
@@ -650,8 +651,8 @@ class ClientConfig(BaseModel):
     )
     purpose_prompts: dict[str, str] = Field(default_factory=dict)
     # When set, ``cw`` passes ``--model <worker_model>`` to ``claude --bg``
-    # for DAEMON-origin spawns (auto-dev workers, including resume re-spawns
-    # in :func:`cw.session.resume_session`). Opaque string — no validation;
+    # for DAEMON-origin spawns (auto-dev workers), forwarded at the single
+    # chokepoint :func:`cw.spawn.spawn_create_impl`. Opaque string — no validation;
     # user is responsible for matching Anthropic's published model ids.
     # Default ``None`` inherits the user's logged-in default model.
     # See issue #248.
@@ -664,7 +665,8 @@ class ClientConfig(BaseModel):
     worker_effort: WorkerEffort | None = None
     # Per-client override for the gate command(s) named in the impl/debt session
     # prompts (default: "ruff check, mypy, pytest"). Opaque, unvalidated string,
-    # consumed only by get_purpose_prompt(). None = inherit the default triad;
+    # currently unread: its only consumer (``cw.prompts``) was removed in
+    # RFC 0013 A1. None = inherit the default triad;
     # "" = omit the gate sentence entirely.
     #
     # There are three unrelated "quality gates" concepts in this codebase —
@@ -759,6 +761,12 @@ class ClientConfig(BaseModel):
     auto_background_threshold: int | None = None
     notifications: bool = False
     lanes: list[LaneConfig] = Field(default_factory=list)
+    # Client-level default of the large-tier release setting (#4209); a lane's
+    # own `large_tier_release` wins. None means "approval": only a recorded
+    # review approval clears finalize's Step 4.0 for a `large` ticket. Read from
+    # the LIVE config by `cw review check-approval`, the dispatch claim gate and
+    # the repair fence; never stamped into the worker-writable context.
+    large_tier_release: LargeTierRelease | None = None
     # RFC 0005 A1 — dormant pipeline config; no dispatch wiring yet (#612).
     pipeline: StagePipelineConfig = Field(default_factory=StagePipelineConfig)
 

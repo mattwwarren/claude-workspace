@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -42,9 +42,15 @@ from cw.models import (
     Stage,
     StagePipelineConfig,
 )
+from cw.models.client import ReviewConfig
 from cw.models.orchestrator_config.lane import LaneConfig
+from cw.models.review_attestation import AttestationCounts, AttestationOverride
+from cw.reconcile.review_recipes.repair_fence import (
+    build_fence_snapshot,
+    evaluate_repair_fence,
+)
 from cw.review_approval import APPROVAL_MISSING, APPROVAL_STALE, APPROVAL_UNREADABLE
-from tests._clients_yaml import write_clients_yaml
+from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._review_approval_helpers import (
     ApprovalRepo,
     advance_main,
@@ -54,6 +60,7 @@ from tests._review_approval_helpers import (
     run_step40_fence,
     write_context,
 )
+from tests._review_attestation_helpers import attestation_for
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.session_seeding import _make_ticket_task
 
@@ -513,13 +520,13 @@ def test_probe_cap_defers_the_rest_without_claiming_them(
     repo: ApprovalRepo, client: ClientConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     probes: list[str] = []
-    real = gate_mod.evaluate_review_approval
+    real = gate_mod.evaluate_large_tier_release
 
     def _count(*args: Any, **kwargs: Any) -> Any:
         probes.append("probe")
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(gate_mod, "evaluate_review_approval", _count)
+    monkeypatch.setattr(gate_mod, "evaluate_large_tier_release", _count)
     total = REVIEW_APPROVAL_MAX_PROBES_PER_TICK + 3
     rows = [_row(repo, ticket_id=f"T-{n:02d}") for n in range(total)]
 
@@ -937,3 +944,232 @@ def test_no_second_implementation_of_the_ancestry_rule() -> None:
         source = _Path(module.__file__ or "").read_text(encoding="utf-8")
         assert "rev-list" not in source
         assert "merge-base" not in source
+
+
+# --- large_tier_release (#4209) -----------------------------------------------
+
+_ENGINE = "code-review"
+
+
+def _release_client(repo: ApprovalRepo, lane_release: str | None) -> ClientConfig:
+    """The client on an engine-backed review, its one lane set to *lane_release*."""
+    return ClientConfig.model_validate(
+        {
+            "name": _CLIENT,
+            "workspace_path": repo.worktree,
+            "default_branch": "main",
+            "review": ReviewConfig.model_validate(
+                {"convergence": "clean", "engine": {"skill": _ENGINE}}
+            ),
+            "lanes": [LaneConfig(name="default", large_tier_release=lane_release)],
+        }
+    )
+
+
+def _override() -> AttestationOverride:
+    return AttestationOverride(
+        kind="must_fix_override",
+        actor="operator",
+        reason="r",
+        recorded_at="2026-11-01T00:00:00Z",
+    )
+
+
+def _attested_row(repo: ApprovalRepo, **att_fields: object) -> TicketTask:
+    """A large row with no recorded approval and an attestation at the branch head."""
+    fields: dict[str, object] = {
+        "engine": _ENGINE,
+        "written_at": datetime.now(UTC),
+        "ticket_id": _TICKET,
+        "client": _CLIENT,
+    }
+    fields.update(att_fields)
+    return _row(
+        repo,
+        review_approved_at=None,
+        review_approver_kind=None,
+        review_approved_sha=None,
+        review_attestation=attestation_for(repo.approved, **fields),
+    )
+
+
+class TestLargeTierReleaseGate:
+    def test_an_attestation_lane_releases_the_row_with_no_approval(
+        self, repo: ApprovalRepo
+    ) -> None:
+        assert _resolve(_release_client(repo, "attestation"), _attested_row(repo)) == {}
+
+    def test_a_default_lane_still_holds_the_same_row(self, repo: ApprovalRepo) -> None:
+        hits = _resolve(_release_client(repo, None), _attested_row(repo))
+
+        assert hits[_TICKET].token == APPROVAL_MISSING
+        assert "attestation" not in hits[_TICKET].detail
+
+    def test_an_explicit_approval_lane_holds(self, repo: ApprovalRepo) -> None:
+        hits = _resolve(_release_client(repo, "approval"), _attested_row(repo))
+        assert hits[_TICKET].token == APPROVAL_MISSING
+
+    def test_the_client_default_applies(self, repo: ApprovalRepo) -> None:
+        client = _release_client(repo, None).model_copy(
+            update={"large_tier_release": "attestation"}
+        )
+        assert _resolve(client, _attested_row(repo)) == {}
+
+    def test_a_row_without_an_attestation_holds_and_says_why(
+        self, repo: ApprovalRepo
+    ) -> None:
+        row = _attested_row(repo).model_copy(update={"review_attestation": None})
+
+        hit = _resolve(_release_client(repo, "attestation"), row)[_TICKET]
+
+        assert hit.token == APPROVAL_MISSING
+        assert "the row has no review attestation" in hit.detail
+
+    @pytest.mark.parametrize(
+        ("fields", "reason"),
+        [
+            ({"engine": None}, "no review engine"),
+            ({"engine": "other-skill"}, "'other-skill'"),
+            ({"verdict": "FAIL"}, "verdict_not_pass"),
+            ({"counts": AttestationCounts(must_fix=1)}, "1 unresolved MUST_FIX"),
+            ({"overrides": [_override()]}, "operator override"),
+            ({"written_at": datetime.now(UTC) - timedelta(days=15)}, "days ago"),
+        ],
+        ids=["null-engine", "other-engine", "fail", "must-fix", "override", "old"],
+    )
+    def test_each_failed_condition_holds_as_before(
+        self, repo: ApprovalRepo, fields: dict[str, object], reason: str
+    ) -> None:
+        row = _attested_row(repo, **fields)
+
+        hit = _resolve(_release_client(repo, "attestation"), row)[_TICKET]
+
+        assert hit.token == APPROVAL_MISSING
+        assert hit.defer is False
+        assert "attestation does not release" in hit.detail
+        assert reason in hit.detail
+
+    def test_a_stale_head_holds(self, repo: ApprovalRepo) -> None:
+        row = _attested_row(repo)
+        commit_tracked_file(repo.worktree, "later.py")
+
+        hit = _resolve(_release_client(repo, "attestation"), row)[_TICKET]
+
+        assert hit.token == APPROVAL_MISSING
+        assert "untolerated_commit" in hit.detail
+
+    def test_a_recorded_approval_releases_without_an_attestation(
+        self, repo: ApprovalRepo
+    ) -> None:
+        assert _resolve(_release_client(repo, "attestation"), _row(repo)) == {}
+
+    def test_off_never_holds_and_runs_no_git(
+        self, repo: ApprovalRepo, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spy = _GitSpy(monkeypatch)
+
+        assert _resolve(_release_client(repo, "off"), _unapproved(repo)) == {}
+        assert spy.calls == []
+
+    def test_an_unattested_row_on_a_default_lane_is_unchanged(
+        self, repo: ApprovalRepo
+    ) -> None:
+        hits = _resolve(_release_client(repo, None), _unapproved(repo))
+        assert hits[_TICKET].token == APPROVAL_MISSING
+
+    def test_no_lock_is_held_while_the_attestation_is_checked(
+        self, repo: ApprovalRepo, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spy = _GitSpy(monkeypatch)
+
+        _resolve(_release_client(repo, "attestation"), _attested_row(repo))
+
+        assert spy.calls
+        assert all(locks == () for locks in spy.locks)
+
+
+# --- the CLI, the gate and the fence agree ---------------------------------------
+
+
+def _cli_stdout_token(repo: ApprovalRepo) -> str:
+    from click.testing import CliRunner
+
+    from cw.cli import main
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "review",
+            "check-approval",
+            "--tier",
+            "large",
+            "--worktree",
+            str(repo.worktree),
+        ],
+    )
+    return _line_token(result.stdout.strip())
+
+
+def _fence_token(client: ClientConfig, row: TicketTask, repo: ApprovalRepo) -> str:
+    verdict = evaluate_repair_fence(
+        build_fence_snapshot(row, client),
+        repo=repo.worktree,
+        new_sha=head(repo.worktree),
+        origin_tip=None,
+    )
+    # The approval predicate's own answer: clean mode adds the tip check, which
+    # has its own matrix in test_repair_fence.py.
+    if verdict.approval_token in {"attested", "recorded", "not_required"}:
+        return "pass"
+    return verdict.approval_token
+
+
+def _agreement_row(repo: ApprovalRepo, scenario: str) -> tuple[TicketTask, str | None]:
+    """The row for *scenario* and the lane's release mode."""
+    lane_release: str | None = "attestation"
+    fields: dict[str, object] = {}
+    if scenario == "default-lane":
+        lane_release = None
+    elif scenario == "null-engine":
+        fields["engine"] = None
+    elif scenario == "overrides":
+        fields["overrides"] = [_override()]
+    elif scenario == "old":
+        fields["written_at"] = datetime.now(UTC) - timedelta(days=15)
+    row = _attested_row(repo, **fields).model_copy(
+        update={"worktree_path": repo.worktree}
+    )
+    if scenario == "stale-head":
+        commit_tracked_file(repo.worktree, "later.py")
+    return row, lane_release
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("valid", "pass"),
+        ("stale-head", "missing"),
+        ("null-engine", "missing"),
+        ("overrides", "missing"),
+        ("old", "missing"),
+        ("default-lane", "missing"),
+    ],
+)
+def test_cli_gate_and_fence_agree_on_an_attestation(
+    repo: ApprovalRepo, scenario: str, expected: str
+) -> None:
+    row, lane_release = _agreement_row(repo, scenario)
+    client = _release_client(repo, lane_release)
+    write_clients_yaml(ClientSpec.from_config(client))
+    write_context(
+        repo.worktree,
+        cw_context(
+            repo.worktree, row, ticket_id=_TICKET, client=_CLIENT, lane="default"
+        ),
+    )
+
+    cli = _cli_stdout_token(repo)
+    gate = _gate_token(client, row)
+    fence = _fence_token(client, row, repo)
+
+    assert cli == gate == fence == expected

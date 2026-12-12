@@ -6,16 +6,15 @@ former ``cw/executor.py`` module exposed so import sites stay stable:
 - ``core``     — StageExecutor Protocol, ClaudeNativeExecutor, codex capability
                  probe, the shared executor-direct completion door, and the
                  shared fire-and-forget spawn skeleton.
-- ``local``    — LocalExecutor (aider).
 - ``opencode`` — OpencodeExecutor.
 - ``codex``    — CodexExecutor.
-- ``_resolve`` — backend/lane resolution (imports all four executors).
+- ``_resolve`` — backend/lane resolution (imports all three executors).
 - ``_preflight`` — the call into the generic stage pre-flight
-                 (``cw.stage_preflight``) the local, opencode and codex
+                 (``cw.stage_preflight``) the opencode and codex
                  pre-flights share (RFC 0019 H2).
 
 Patch a name where its bare-name lookup happens (e.g.
-``cw.executor.local.aider_available``), not on this package.
+``cw.executor.codex.shutil``), not on this package.
 """
 
 from cw.executor._resolve import (
@@ -41,7 +40,6 @@ from cw.executor.core import (
     codex_capability_diagnosis,
     post_launch_recovery_guidance,
 )
-from cw.executor.local import LocalExecutor, SnapshotPlanFetcher, _local_preflight
 from cw.executor.opencode import OpencodeExecutor, _opencode_preflight
 
 __all__ = [
@@ -52,15 +50,12 @@ __all__ = [
     "ClaudeNativeExecutor",
     "CodexCapabilityDiagnosis",
     "CodexExecutor",
-    "LocalExecutor",
     "OpencodeExecutor",
-    "SnapshotPlanFetcher",
     "StageExecutor",
     "_PreflightOK",
     "_codex_preflight",
     "_complete_session_via_door",
     "_lane_pipeline",
-    "_local_preflight",
     "_opencode_preflight",
     "_persist_runtime_error_diagnostics",
     "codex_capability_diagnosis",

@@ -1,6 +1,6 @@
 """RFC 0005 F1 — codex subprocess runner for CodexExecutor.
 
-Parallel to local_runner.py's AiderRunner seam. The codex review delegates each
+Parallel to the opencode runner seam. The codex review delegates each
 per-role ``codex exec`` invocation to a CodexRunner so tests can drive every
 disposition (exit code, timeout, stderr) without spawning a real subprocess.
 
@@ -76,7 +76,7 @@ def build_codex_run_argv(
 def build_codex_run_env(worktree: Path) -> dict[str, str]:
     """Return the full parent environment for the ``cw codex run`` job.
 
-    Deliberately NOT aider/opencode's narrow allowlist. The subprocess is
+    Deliberately NOT opencode's narrow allowlist. The subprocess is
     another ``cw`` process: it must resolve the same ``CONFIG_DIR``/
     ``STATE_DIR`` (``cw.config`` derives them from ``XDG_CONFIG_HOME``/
     ``XDG_DATA_HOME`` at import time) as the parent ``cw dev-queue serve``.

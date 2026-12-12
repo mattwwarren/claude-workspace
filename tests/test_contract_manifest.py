@@ -60,7 +60,6 @@ from cw.models import Stage
 from cw.models.orchestrator_config.constants import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
 )
 from cw.opencode_clean_review import clean_review_body
@@ -78,34 +77,30 @@ if TYPE_CHECKING:
 # File-local builders
 # ---------------------------------------------------------------------------
 
-_AIDER_REASON = "aider has no agent turn; result synthesized from git"
-_BACKENDS = ("claude-native", "codex", "opencode", "local")
+_BACKENDS = ("claude-native", "codex", "opencode")
 _STATUSES = ("shipped", "blocked")
 _REASONS = ("impl_failed",)
 
-_BASELINE_YAML = f"""
+_BASELINE_YAML = """
 schema_version: 1
-backends: [claude-native, codex, opencode, local]
+backends: [claude-native, codex, opencode]
 elements:
   orch.status-enum:
     covers: [shipped, blocked, impl_failed]
     cells:
-      claude-native: {{disposition: implemented}}
+      claude-native: {disposition: implemented}
       codex:
-        {{disposition: implemented, ref: {{kind: code, path: x.py, symbol: f}}}}
+        {disposition: implemented, ref: {kind: code, path: x.py, symbol: f}}
       opencode:
-        {{disposition: implemented, ref: {{kind: prompt, stage: plan, needle: x}}}}
-      local: {{disposition: not-applicable, reason: "{_AIDER_REASON}"}}
+        {disposition: implemented, ref: {kind: prompt, stage: plan, needle: x}}
   review.engine-round:
     cells:
-      claude-native: {{disposition: implemented, ref: {{kind: doc, path: d.md}}}}
-      codex: {{disposition: deferred, ref: {{kind: ticket, number: 3216}}}}
+      claude-native: {disposition: implemented, ref: {kind: doc, path: d.md}}
+      codex: {disposition: deferred, ref: {kind: ticket, number: 3216}}
       opencode:
         disposition: fails-closed
         guard_pending: true
-        ref: {{kind: ticket, number: 3216}}
-      local:
-        {{disposition: fails-closed, ref: {{kind: code, path: g.py, symbol: guard}}}}
+        ref: {kind: ticket, number: 3216}
 """
 
 _BASELINE_DOCS = {
@@ -304,7 +299,7 @@ def test_ids_with_returns_sorted_ids() -> None:
         "orch.status-enum",
         "review.engine-round",
     )
-    assert manifest.ids_with("local", "fails-closed") == ("review.engine-round",)
+    assert manifest.ids_with("opencode", "fails-closed") == ("review.engine-round",)
 
 
 def test_ids_with_unknown_backend_is_empty() -> None:
@@ -790,7 +785,7 @@ def test_doc_id_without_element_is_missing_cell_per_backend() -> None:
     docs = dict(_BASELINE_DOCS)
     docs["auto-dev.md"] += "\n" + _tagged("orch.new-rule")
     violations = _check(scan=scan_doc_tags(docs))
-    assert _kinds(violations) == ["missing_cell"] * 4
+    assert _kinds(violations) == ["missing_cell"] * len(_BACKENDS)
     assert {v.backend for v in violations} == set(_BACKENDS)
     assert {(v.element_id, v.doc) for v in violations} == {
         ("orch.new-rule", "auto-dev.md")
@@ -851,9 +846,8 @@ def test_native_implemented_without_ref_passes() -> None:
     [
         ("orch.status-enum", "codex"),
         ("orch.status-enum", "opencode"),
-        ("review.engine-round", "local"),
     ],
-    ids=["implemented-code", "implemented-prompt", "fails-closed-code"],
+    ids=["implemented-code", "implemented-prompt"],
 )
 def test_failing_resolver_is_ref_unresolved(element_id: str, backend: str) -> None:
     manifest = _baseline_manifest()
@@ -940,8 +934,8 @@ def test_scan_violations_pass_through() -> None:
 
 def test_output_is_sorted_and_deterministic() -> None:
     def mutate(raw: dict[str, Any]) -> None:
-        _cells(raw, "review.engine-round").update(codex="TODO", local="TODO")
-        _cells(raw, "orch.status-enum").pop("local")
+        _cells(raw, "review.engine-round").update(codex="TODO", opencode="TODO")
+        _cells(raw, "orch.status-enum").pop("opencode")
         raw["elements"]["orch.status-enum"]["covers"] = []
 
     manifest = _mutated(mutate)
@@ -1106,13 +1100,6 @@ _NAMED_GAP_DISPOSITIONS = (
     ("impl.review-feedback-guard", "opencode", "fails-closed", None),
     ("review.checkpoint-3a-adjudicate-every-finding", "codex", "deferred", 2464),
     ("review.spawn-review-agents", "codex", "deferred", 2464),
-    ("review.clean-mode-head", "local", "fails-closed", None),
-    ("impl.repair-entry-no-plan", "local", "fails-closed", None),
-    ("impl.repair-entry-with-plan", "local", "fails-closed", None),
-    ("impl.file-set-is-within-plan-s", "local", "implemented", None),
-    ("plan.ambiguity-verification", "local", "fails-closed", None),
-    ("review.fix-loop", "local", "fails-closed", None),
-    ("finalize.merge-gate-check", "local", "fails-closed", None),
 )
 
 #: Every named RFC 0018 gap -> the element that carries it (test 9).
@@ -1195,7 +1182,6 @@ def test_contract_is_clean(tmp_path: Path) -> None:
             CLAUDE_NATIVE_BACKEND,
             CODEX_BACKEND,
             OPENCODE_BACKEND,
-            LOCAL_BACKEND,
         ),
         statuses=get_args(Status),
         blocker_reasons=KNOWN_BLOCKER_REASONS,
@@ -1222,7 +1208,7 @@ def test_doc_set_is_the_thirteen_in_scope_docs() -> None:
 
 
 def test_backend_set_pinned_to_constants() -> None:
-    expected = {CLAUDE_NATIVE_BACKEND, CODEX_BACKEND, OPENCODE_BACKEND, LOCAL_BACKEND}
+    expected = {CLAUDE_NATIVE_BACKEND, CODEX_BACKEND, OPENCODE_BACKEND}
     manifest = _manifest()
     assert set(manifest.backends) == expected
     assert len(manifest.backends) == len(expected)
@@ -1241,8 +1227,8 @@ def test_every_status_and_blocker_reason_is_covered() -> None:
 
 
 def test_gate_timeout_sentinel_element() -> None:
-    """#3372: the reuse-path gate-timeout sentinel carries the claude-native,
-    opencode and local cells of its finalize sibling
+    """#3372: the reuse-path gate-timeout sentinel carries the claude-native
+    and opencode cells of its finalize sibling
     ``finalize.sentinel-automerge-not-armed``. Its codex cell differs (#3062):
     no cw timer bounds a codex FINALIZE gate (ADR-0014), so ``gate_timeout`` is
     never produced there and the cell is not-applicable."""
@@ -1260,7 +1246,7 @@ def test_gate_timeout_sentinel_element() -> None:
 
 def test_create_path_gate_timeout_classifier_element() -> None:
     """#3380: the create-path gate-timeout classifier is an unranged prose rule
-    with the opencode and local cells of ``finalize.unavailability-classifier``;
+    with the opencode cell of ``finalize.unavailability-classifier``;
     codex has no foreground tool ceiling and no nested /prep-pr block, so its
     cell is not-applicable (ADR-0014). It covers no reason of its own: the
     sentinel element already covers ``gate_timeout``."""
@@ -1272,13 +1258,12 @@ def test_create_path_gate_timeout_classifier_element() -> None:
     codex = element.cells[CODEX_BACKEND]
     assert isinstance(codex, NotApplicableDisposition)
     assert "ADR-0014" in codex.reason
-    for backend in (OPENCODE_BACKEND, LOCAL_BACKEND):
-        assert element.cells[backend] == sibling.cells[backend], backend
+    assert element.cells[OPENCODE_BACKEND] == sibling.cells[OPENCODE_BACKEND]
 
 
 def test_awaiting_ci_evidence_sentinel_element() -> None:
-    """#3618: the CI-evidence park sentinel carries the claude-native, opencode
-    and local cells of its finalize sibling
+    """#3618: the CI-evidence park sentinel carries the claude-native and opencode
+    cells of its finalize sibling
     ``finalize.sentinel-automerge-not-armed``, and so does its codex cell: cw
     builds the block in Python (``stage_verification/finalize_ci_evidence.py``)."""
     elements = _manifest().elements
@@ -1299,7 +1284,7 @@ def test_awaiting_ci_evidence_sentinel_element() -> None:
 def test_ci_deferred_create_path_element() -> None:
     """#3618: the create-path check is claude-native only. Codex parks the same
     way from Python after the PR exists, so its cell is not-applicable and names
-    the parking site; opencode fails closed and local defers like its
+    the parking site; opencode fails closed like its
     ``finalize.self-heal-arm-only-when-automerge-enabled`` neighbour."""
     elements = _manifest().elements
     element = elements["finalize.ci-deferred-create-path"]
@@ -1370,10 +1355,9 @@ def test_engine_park_release_covers_the_unsupported_backend_reason(
     assert isinstance(codex, ImplementedDisposition)
     assert isinstance(codex.ref, CodeRef)
     assert resolve(codex.ref) is None
-    for backend in (OPENCODE_BACKEND, LOCAL_BACKEND):
-        cell = _real_cell("review.engine-park-release", backend)
-        assert isinstance(cell, FailsClosedDisposition), backend
-        assert cell.ref == _PREFLIGHT_REF, backend
+    cell = _real_cell("review.engine-park-release", OPENCODE_BACKEND)
+    assert isinstance(cell, FailsClosedDisposition)
+    assert cell.ref == _PREFLIGHT_REF
     for element_id in _REVIEW_DEBT_MEMBERS:
         note = _real_cell(element_id, CODEX_BACKEND).note
         assert note is not None
@@ -1399,42 +1383,6 @@ def test_named_gap_dispositions(
     if (element_id, backend) == ("impl.review-feedback-guard", OPENCODE_BACKEND):
         assert not isinstance(cell, NotApplicableDisposition)
         assert cell.ref == _PREFLIGHT_REF
-
-
-def test_local_ticket_citations_follow_the_stage_split() -> None:
-    for element_id, element in _manifest().elements.items():
-        cell = element.cells[LOCAL_BACKEND]
-        assert not isinstance(cell, str)
-        stage = scope_stage(element_id, LOCAL_BACKEND)
-        ticket = _ticket_of(cell)
-        if ticket == 3260:
-            assert stage == "impl", element_id
-        assert ticket != _H2_STAGE_TICKET, element_id
-        if isinstance(cell, NotApplicableDisposition):
-            assert cell.reason == _AIDER_REASON, element_id
-
-
-#: #3219 (local stage routing) landed with RFC 0019 H2: no cell defers to it.
-_H2_STAGE_TICKET = 3219
-#: The local cells #3219 used to defer; each now fails closed on the pre-flight.
-_LOCAL_STAGE_PARK_CELLS = 173
-
-
-def test_local_non_impl_cells_fail_closed_on_the_stage_preflight() -> None:
-    """#3219: every former deferred local cell parks ``stage_unsupported``."""
-    flipped = 0
-    for element_id, element in _manifest().elements.items():
-        cell = element.cells[LOCAL_BACKEND]
-        assert not isinstance(cell, str), element_id
-        if not isinstance(cell, FailsClosedDisposition) or cell.note is None:
-            continue
-        if "parks stage_unsupported before spawn (#3219)" not in cell.note:
-            continue
-        assert cell.ref == _PREFLIGHT_REF, element_id
-        assert not cell.guard_pending, element_id
-        assert scope_stage(element_id, LOCAL_BACKEND) != "impl", element_id
-        flipped += 1
-    assert flipped == _LOCAL_STAGE_PARK_CELLS
 
 
 def test_subagent_ceiling_elements_are_codex_not_applicable() -> None:
@@ -1726,6 +1674,42 @@ def test_codex_impl_reentry_cells_are_implemented_and_resolve(
     assert resolve(cell.ref) is None
 
 
+_CLAIM_GATE_REF = CodeRef(
+    kind="code",
+    path="src/cw/dispatch/claim/scope_recovery_gate.py",
+    symbol="hold_unready_scope_recovery",
+)
+
+
+@pytest.mark.parametrize(
+    ("element_id", "path", "symbol"),
+    [
+        ("plan.returned-plan", "src/cw/codex_plan/_prompt.py", "render_plan_prompt"),
+        (
+            "impl.scope-retry-boundary",
+            "src/cw/stage_verification/impl_feedback.py",
+            "verify_scope_retry",
+        ),
+    ],
+)
+def test_scope_recovery_cells_carry_or_fail_closed(
+    element_id: str, path: str, symbol: str, tmp_path: Path
+) -> None:
+    """#4042: claude and codex carry the rule; the claim gate stops the others."""
+    native = _real_cell(element_id, CLAUDE_NATIVE_BACKEND)
+    assert isinstance(native, ImplementedDisposition)
+    codex = _real_cell(element_id, CODEX_BACKEND)
+    assert isinstance(codex, ImplementedDisposition)
+    assert codex.ref == CodeRef(kind="code", path=path, symbol=symbol)
+    resolve = make_resolver(_REPO_ROOT, _prompt_for_stage(tmp_path))
+    assert resolve(codex.ref) is None
+    assert resolve(_CLAIM_GATE_REF) is None
+    cell = _real_cell(element_id, OPENCODE_BACKEND)
+    assert isinstance(cell, FailsClosedDisposition)
+    assert cell.ref == _CLAIM_GATE_REF
+    assert not cell.guard_pending
+
+
 def test_no_cell_defers_to_the_landed_c3_ticket() -> None:
     for element_id, element in _manifest().elements.items():
         for backend, cell in element.cells.items():
@@ -2000,8 +1984,8 @@ def test_no_codex_cell_defers_to_3542() -> None:
     deferred = [
         element_id
         for element_id, element in _manifest().elements.items()
-        if isinstance(element.cells[CODEX_BACKEND], DeferredDisposition)
-        and element.cells[CODEX_BACKEND].ref.number == 3542
+        if isinstance(cell := element.cells[CODEX_BACKEND], DeferredDisposition)
+        and cell.ref.number == 3542
     ]
     assert deferred == []
 
@@ -2011,8 +1995,8 @@ def test_no_codex_cell_defers_to_3543() -> None:
     deferred = [
         element_id
         for element_id, element in _manifest().elements.items()
-        if isinstance(element.cells[CODEX_BACKEND], DeferredDisposition)
-        and element.cells[CODEX_BACKEND].ref.number == 3543
+        if isinstance(cell := element.cells[CODEX_BACKEND], DeferredDisposition)
+        and cell.ref.number == 3543
     ]
     assert deferred == []
 
@@ -2321,13 +2305,12 @@ def test_no_cell_defers_to_the_closing_ticket() -> None:
 
 def test_scope_stage_maps_scopes_and_orch_governs() -> None:
     assert scope_stage("intake.x", CODEX_BACKEND) == "plan"
-    assert scope_stage("prep-pr.x", LOCAL_BACKEND) == "finalize"
+    assert scope_stage("prep-pr.x", OPENCODE_BACKEND) == "finalize"
     assert scope_stage("ship-it.x", CODEX_BACKEND) == "finalize"
     for element_id, stage in ORCH_GOVERNS.items():
         for backend in _BACKENDS:
             assert scope_stage(element_id, backend) == stage
     assert scope_stage("orch.unlisted", CODEX_BACKEND) == "review"
-    assert scope_stage("orch.unlisted", LOCAL_BACKEND) == "impl"
     assert scope_stage("orch.unlisted", OPENCODE_BACKEND) == "impl"
 
 
@@ -2365,11 +2348,6 @@ def test_opencode_clean_review_cells_track_clean_review_body() -> None:
         assert cell.note is not None
         assert token in cell.note, element_id
         assert token not in body, f"{element_id}: B1 landed {token!r}; flip it"
-    guard = _PREFLIGHT_REF
-    for element_id in (*_CLEAN_REVIEW_IMPLEMENTED, *_CLEAN_REVIEW_EXCEPTIONS):
-        cell = _real_cell(element_id, LOCAL_BACKEND)
-        assert isinstance(cell, FailsClosedDisposition), element_id
-        assert cell.ref == guard
 
 
 @pytest.mark.parametrize(("gap", "element_id"), sorted(_GAP_SEED_FLOOR.items()))
@@ -2433,9 +2411,9 @@ def test_engine_summary_is_not_tagged() -> None:
 
 
 def test_elements_with_over_the_packaged_manifest() -> None:
-    ids = elements_with(LOCAL_BACKEND, "fails-closed")
+    ids = elements_with(OPENCODE_BACKEND, "fails-closed")
     assert list(ids) == sorted(ids)
-    assert "review.clean-mode-head" in ids
+    assert "review.engine-branch" in ids
     assert elements_with("aider", "implemented") == ()
     with pytest.raises(ValueError, match="unknown disposition"):
         elements_with(CODEX_BACKEND, "maybe")
@@ -2503,7 +2481,7 @@ def test_opencode_has_no_implemented_cell_without_a_prompt_or_code_ref(
 
 
 #: RFC 0020 A1 (#3781) and S3b (#3840): the four base-resolution elements.
-#: claude-native and codex deliver the base; opencode and local fail closed on
+#: claude-native and codex deliver the base; opencode fails closed on
 #: the stage pre-flight before any agent runs.
 _BASE_BRANCH_ELEMENTS = (
     "impl.base-branch-resolution",
@@ -2522,11 +2500,10 @@ def test_base_branch_elements_dispositions() -> None:
         codex = cells["codex"]
         assert isinstance(codex, ImplementedDisposition), element_id
         assert isinstance(codex.ref, CodeRef), element_id
-        for backend in ("opencode", "local"):
-            cell = cells[backend]
-            assert isinstance(cell, FailsClosedDisposition), (element_id, backend)
-            assert cell.ref == _PREFLIGHT_REF, (element_id, backend)
-            assert not cell.guard_pending, (element_id, backend)
+        cell = cells["opencode"]
+        assert isinstance(cell, FailsClosedDisposition), element_id
+        assert cell.ref == _PREFLIGHT_REF, element_id
+        assert not cell.guard_pending, element_id
 
 
 def test_finalize_base_resolution_sits_outside_every_range() -> None:
@@ -2597,7 +2574,7 @@ def test_the_recovery_cells_name_the_preconditions(element_id: str) -> None:
         "red_pr_refusal",
         "impl and review in the lane pipeline",
         "claude-native or codex IMPL backend",
-        "opencode or local",
+        "opencode IMPL backend",
         "paged but not recovered",
         "shipped_red_signal_enabled",
     ):

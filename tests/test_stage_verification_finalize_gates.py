@@ -22,10 +22,11 @@ from unittest.mock import Mock, patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.branch_git_facts import git_facts
 from cw.codex_fix_loop.gates import GateFailure, GateKind, GatePlan, PlannedGate
 from cw.codex_review import CODEX_FIX_DIRTY_START
 from cw.dev_queue.gates import APPROVAL_PARK_FRICTION_PREFIX, STALE_TIP_FRICTION_PREFIX
-from cw.local_runner import git_facts
+from cw.large_tier_release import FRICTION_PREFIX
 from cw.models import ClientConfig, TicketTask
 from cw.models.branch import resolve_feature_branch
 from cw.stage_verification import finalize_gates as _gates
@@ -511,6 +512,88 @@ class TestApprovalFence:
         assert park["friction_highlights"][1] == (
             f"{APPROVAL_CHECK_PREFIX}unresolved_tier"
         )
+
+    def test_a_default_lane_logs_no_release_rule(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _cw(monkeypatch, check=_RECORDED, config=_BLOCKING)
+
+        assert _fence(repo).friction == [f"{APPROVAL_CHECK_PREFIX}{APPROVAL_RECORDED}"]
+
+    def test_an_attested_release_logs_the_rule_it_used(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rule = (
+            "REVIEW_APPROVAL_RULE: attestation_valid "
+            "(large_tier_release=attestation, set by lane)\n"
+        )
+        _cw(
+            monkeypatch,
+            check=GhReply(0, f"{APPROVAL_RECORDED}\n", rule),
+            config=_BLOCKING,
+        )
+
+        outcome = _fence(repo)
+
+        assert outcome.park is None
+        assert outcome.friction == [
+            f"{APPROVAL_CHECK_PREFIX}{APPROVAL_RECORDED}",
+            f"{FRICTION_PREFIX}attestation_valid",
+        ]
+
+    def test_a_park_on_an_attestation_lane_logs_its_rule(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rule = (
+            "REVIEW_APPROVAL_RULE: park_missing "
+            "(large_tier_release=attestation, set by client)\n"
+        )
+        _cw(
+            monkeypatch,
+            check=GhReply(
+                0,
+                "REVIEW_APPROVAL_PARK: missing — no approval; attestation does not "
+                "release: the attestation names no review engine\n",
+                rule,
+            ),
+        )
+
+        park = _fence(repo).park
+
+        assert park is not None
+        assert park["friction_highlights"][1:] == [
+            f"{APPROVAL_CHECK_PREFIX}missing",
+            f"{FRICTION_PREFIX}park_missing",
+        ]
+        AutoDevResult.model_validate(park)
+
+    def test_an_off_lane_releases_and_logs_the_rule(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rule = (
+            "REVIEW_APPROVAL_RULE: release_off (large_tier_release=off, set by lane)\n"
+        )
+        _cw(
+            monkeypatch,
+            check=GhReply(0, f"{APPROVAL_NOT_REQUIRED}\n", rule),
+            config=_BLOCKING,
+        )
+
+        assert _fence(repo).friction == [
+            f"{APPROVAL_CHECK_PREFIX}{APPROVAL_NOT_REQUIRED}",
+            f"{FRICTION_PREFIX}release_off",
+        ]
+
+    def test_an_empty_rule_line_logs_nothing(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _cw(
+            monkeypatch,
+            check=GhReply(0, f"{APPROVAL_RECORDED}\n", "REVIEW_APPROVAL_RULE: \n"),
+            config=_BLOCKING,
+        )
+
+        assert _fence(repo).friction == [f"{APPROVAL_CHECK_PREFIX}{APPROVAL_RECORDED}"]
 
 
 # --- Step 4.0b clean-mode tip -------------------------------------------------

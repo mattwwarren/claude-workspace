@@ -22,9 +22,10 @@ from cw.auto_dev_result.schema._vocab import (
     EMPTY_DIFF_STATUS,
     PLAN_SCOPE_DRIFT_BLOCKER_REASON,
 )
+from cw.branch_git_facts import git_facts
 from cw.codex_fix_loop.commit import _git_commit
 from cw.codex_fix_loop.gate_autofix import HookRewritePolicy
-from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates
+from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates, run_cycle_gates
 from cw.codex_fix_loop.hook_failure import as_hook_failure
 from cw.codex_review import (
     CODEX_ERROR,
@@ -35,7 +36,6 @@ from cw.codex_review import (
     CODEX_FIX_SCOPE_DRIFT,
     CODEX_FIX_SCOPE_VIOLATION,
 )
-from cw.local_runner import git_facts
 from cw.models import TicketTask
 from cw.models.review_feedback import ReviewFeedback
 from cw.stage_verification import impl_gates as _gates_module
@@ -54,6 +54,7 @@ from cw.stage_verification.impl_gates import (
     commit_failure_block,
     dirty_start_block,
     fence_block,
+    measure_installed_scope,
     no_plan_sensitive_block,
     resolve_guard_script,
     run_quality_gates,
@@ -68,6 +69,7 @@ from tests._codex_review_helpers import (
     install_home_scope_script,
 )
 from tests._shared.git_repos import commit_tracked_file, git_in
+from tests._shared.workflow_text import _REPO_ROOT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -703,7 +705,7 @@ class TestHookRewritePinned:
         _stage(repo)
         tokens: list[str] = []
         with patch.object(
-            _gates_module, "run_cycle_gates", wraps=_gates_module.run_cycle_gates
+            _gates_module, "run_cycle_gates", wraps=run_cycle_gates
         ) as spy:
             block = run_quality_gates(
                 plan,
@@ -765,7 +767,7 @@ class TestHookRewritePinned:
         _stage(repo)
         tokens: list[str] = []
         with patch.object(
-            _gates_module, "run_cycle_gates", wraps=_gates_module.run_cycle_gates
+            _gates_module, "run_cycle_gates", wraps=run_cycle_gates
         ) as spy:
             block = run_quality_gates(
                 plan,
@@ -838,3 +840,100 @@ class TestPlanIdentityNote:
 
         other = ImplBlock(IMPL_FAILED, "boom")
         assert note_plan_identity(other, unresolved=True) is other
+
+
+class TestMeasureInstalledScope:
+    """The recovery proof's measurement (#4042): the real published script."""
+
+    _TOUCHED = ("src/a.py", "src/b.py")
+    _STRICT = "[tool.cw.scope_conformance]\nabs_floor = 0\nratio = 1.0\n"
+
+    @pytest.fixture
+    def installed(self) -> Path:
+        script = Path.home() / ".claude" / "scripts" / _gates_module.SCOPE_SCRIPT_NAME
+        script.parent.mkdir(parents=True, exist_ok=True)
+        real = _REPO_ROOT / ".claude" / "scripts" / script.name
+        script.write_bytes(real.read_bytes())
+        return script
+
+    @pytest.fixture
+    def tree(self, tmp_path: Path) -> Path:
+        path = tmp_path / "tree"
+        path.mkdir()
+        return path
+
+    def test_passes_within_the_shipped_allowance(
+        self, installed: Path, tree: Path
+    ) -> None:
+        verdict = measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree)
+
+        assert installed.is_file()
+        assert verdict == (False, ("src/b.py",))
+        assert list(tree.iterdir()) == []
+
+    def test_applies_the_worktree_thresholds(self, installed: Path, tree: Path) -> None:
+        (tree / "pyproject.toml").write_text(self._STRICT, encoding="utf-8")
+
+        verdict = measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree)
+
+        assert installed.is_file()
+        assert verdict == (True, ("src/b.py",))
+
+    def test_ignores_thresholds_above_the_scratch_directory(
+        self,
+        installed: Path,
+        tree: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        (tmp_path / "pyproject.toml").write_text(self._STRICT, encoding="utf-8")
+        monkeypatch.setattr("tempfile.tempdir", str(scratch))
+
+        verdict = measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree)
+
+        assert installed.is_file()
+        assert verdict is not None
+        assert verdict.triggered is False
+
+    def test_no_installed_script(self, tree: Path) -> None:
+        assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None
+
+    def test_a_differing_repo_local_copy(self, installed: Path, tree: Path) -> None:
+        local = tree / ".claude" / "scripts" / installed.name
+        local.parent.mkdir(parents=True)
+        local.write_text("# cw-script-version: 3\nraise SystemExit(0)\n")
+
+        assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None
+
+    def test_a_plan_with_no_file_list(self, installed: Path, tree: Path) -> None:
+        assert installed.is_file()
+        assert measure_installed_scope("# Plan\n", self._TOUCHED, worktree=tree) is None
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "print('not json')",
+            'print(\'{"triggered": true, "extra_files": []}\')',
+            "print('{\"triggered\": false}')",
+            "raise SystemExit(3)",
+        ],
+        ids=["not-json", "exit-disagrees", "no-extras", "other-exit"],
+    )
+    def test_an_unusable_verdict(self, installed: Path, tree: Path, body: str) -> None:
+        installed.write_text(f"# cw-script-version: 3\n{body}\n", encoding="utf-8")
+
+        assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None
+
+    def test_a_script_that_times_out(
+        self, installed: Path, tree: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert installed.is_file()
+
+        def _timeout(argv: list[str], **_kw: object) -> None:
+            raise subprocess.TimeoutExpired(argv, 30)
+
+        monkeypatch.setattr("cw.stage_verification.impl_gates.subprocess.run", _timeout)
+
+        assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None

@@ -29,7 +29,6 @@ from cw.backend_mcp_config import read_enabled_tools
 from cw.models.orchestrator_config.constants import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
 )
 
@@ -75,7 +74,6 @@ TOOL_LIST_SOURCES: Mapping[str, ToolListSource | None] = MappingProxyType(
         CODEX_BACKEND: _codex_enabled_tools,
         CLAUDE_NATIVE_BACKEND: None,
         OPENCODE_BACKEND: None,
-        LOCAL_BACKEND: None,
     }
 )
 
