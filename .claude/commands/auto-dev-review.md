@@ -540,13 +540,13 @@ Prerequisite: the implementation branch must already be on origin (Step 2's agen
 
    **Why the handoff is asynchronous rather than a call from here:** `cw` provisions one worktree per `(client, branch)`, so the fix session's worktree IS this session's worktree, and `spawn_create_impl` refuses to overwrite a hook context that names a still-live session. Dispatching from inside this session can therefore never succeed. Do not "fix" this by dispatching directly.
 
-   **Dispatch failures surface as events, not as a sentinel** (`stage.errored` with `error_kind: "fix_dispatch_failed"`, plus `session.needs_attention`) — no session is running when an asynchronous dispatch fails, so there is nothing to carry a `blocker.reason`. See `docs/events.md`.
+   **Dispatch failures surface as events, not as a sentinel** (`stage.errored` with `error_kind: "fix_dispatch_failed"`, plus `session.needs_attention`) — no session is running when an asynchronous dispatch fails, so there is nothing to carry a `blocker.reason`.
 
-3. The fix agent fixes MUST_FIX issues, re-runs quality gates, creates a NEW commit on top (do NOT amend) **with the trailer `Auto-Dev-Fix-Cycle: <N>`** (`<N>` = current cycle, 1-5; pass via `git commit --trailer "Auto-Dev-Fix-Cycle: <N>"`), and pushes to origin using the explicit-refspec form (`git push origin HEAD:refs/heads/<branch-name>`) — robust against a local branch rename. After pushing, verify with `git rev-parse origin/<branch-name>` matching `git rev-parse HEAD`.
+3. The fix agent fixes MUST_FIX issues, re-runs quality gates, creates a NEW commit on top (do NOT amend) **with the trailer `Auto-Dev-Fix-Cycle: <N>`** (`<N>` = current cycle, 1-5; pass via `git commit --trailer "Auto-Dev-Fix-Cycle: <N>"`), and pushes to origin using the explicit-refspec form (`git push origin HEAD:refs/heads/<branch-name>`). After pushing, verify with `git rev-parse origin/<branch-name>` matching `git rev-parse HEAD`.
 
-The `Auto-Dev-Fix-Cycle` trailer is the durable cross-session signal for fix-loop progress: the resume detector reads the max `<N>` across fix-cycle trailers on commits newer than `Auto-Dev-Stage: impl-complete`, and on resume into `s3_fix_loop, substage="cycle_N"` the pipeline resumes at cycle `N+1`, preserving the cycle budget across session deaths.
+The `Auto-Dev-Fix-Cycle` trailer is the durable cross-session signal for fix-loop progress: the resume detector reads the max `<N>` across fix-cycle trailers on commits newer than `Auto-Dev-Stage: impl-complete`, and on resume into `s3_fix_loop, substage="cycle_N"` the pipeline resumes at cycle `N+1`.
 
-**Steps 3b.5 and 4 below run in a DIFFERENT session from the one that recorded the handoff.** Once the fix session goes terminal, `cw.reconcile.fix_dispatch` unparks the row to PENDING and the pipeline dispatches a fresh REVIEW session, which resumes at `s3_fix_loop, cycle_{N+1}` via that same trailer mechanism. If you are reading this after such a resume, the fix agent has already run and pushed — verify its work, do not re-record a handoff for the cycle that just completed.
+**Steps 3b.5 and 4 below run in a DIFFERENT session from the one that recorded the handoff.** Once the fix session goes terminal, `cw.reconcile.fix_dispatch` unparks the row to PENDING and the pipeline dispatches a fresh REVIEW session. If you are reading this after such a resume, the fix agent has already run and pushed — verify its work, do not re-record a handoff for the cycle that just completed.
 
 The fix-loop agent's prompt must end with both the Friction Protocol block and the following Health Check block verbatim:
    ```
@@ -560,13 +560,15 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
 
    The prompt must ALSO include the same **Completion Artifacts** block as Stage 2 (test command, test output tail, `git diff --stat`, `git log --oneline`, and the per-gate quality gate results table — one row per configured `quality_gate_commands` entry, `pass` | `<errors>` | `not_run`, per `auto-dev-impl.md`). Incremental commits same as Stage 2: one commit per MUST_FIX item resolved.
 
-   The fix-loop agent's prompt must ALSO instruct: "If your fix touches any file outside the original Stage 1 approved plan's file list, OR if your changes touch a forbidden area (Large tier) or make the diff `large_diff` (threshold in `auto-dev.md`), report this in the friction report under a new bullet `**Scope growth**: [list affected files / explain tier change]`. The main session uses this to decide escalation."
+   The fix-loop agent's prompt must ALSO instruct: "If your fix touches any file outside the original Stage 1 approved plan's file list, OR if your changes touch a forbidden area (Large tier) or make the diff `large_diff` (threshold in `auto-dev.md`), report this in the friction report under a new bullet `**Scope growth**: [list affected files / explain tier change]`."
 
    The fix-loop agent's prompt must ALSO instruct: "Never run a bare `git stash`, `git stash pop` or `git stash clear`: the stash stack is shared by every worktree and session. Set work aside with a temporary WIP commit instead; if a stash is unavoidable, use `git stash push -u -m \"<unique-tag>\"` then `git stash apply <sha>` (never `pop`)."
 
    The fix-loop agent's prompt must ALSO instruct: "Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match every process on the host, including other worktrees' identical test runs, so the loop may never exit. Run the command in the foreground with `timeout <N>`; to wait on something you started, wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside a loop is fine."
 
    The fix-loop agent's prompt must ALSO instruct: "Never improvise a Bash command that can stop on a permission prompt: nobody answers it headless, so it hangs. Scratch space is a fresh, uniquely named path under `.cw/tmp/`, made by writing its first file with the Write tool; never `mkdir` it, and never `rm` over a variable or a glob (pick a new name). One simple command per Bash call, with no improvised pipe through `jq` with a filter, and read the command's own output instead of reshaping it. Commands the stage docs prescribe run as written."
+
+   The fix-loop agent's prompt must ALSO instruct: "Before every commit, run each `autofix` that `prep_pr_state.py detect-gates` prints, in order, then `git add` what they changed, so the commit is lint and format clean."
 
 3b. **Orchestrator fix gate** (Subagent Reliability Mitigation 1, fix-loop variant). At the top of the resumed REVIEW session, before re-running review (or before the sparse-feedback gate in step 4):
    - Re-run the test command in the impl worktree. Non-zero exit → fix is false; treat as cycle failure (counts against the 5-cycle hard cap).

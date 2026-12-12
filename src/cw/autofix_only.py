@@ -113,9 +113,8 @@ SHAPE_REFUSALS: Final = frozenset(
     }
 )
 
-#: The closed set of tool-config files copied from the default branch over
-#: the clean tree before the commands run, and restored after.
-TOOL_CONFIG_PATHS: Final = ("pyproject.toml", "ruff.toml", ".ruff.toml")
+#: Ruff precedence for explicit trusted configuration.
+TOOL_CONFIG_PATHS: Final = (".ruff.toml", "ruff.toml", "pyproject.toml")
 
 _TRUST_PREFIX: Final = "cw-autofix-trust-"
 _FILES_PREFIX: Final = "cw-autofix-files-"
@@ -248,37 +247,20 @@ def uv_locked_ruff(trust_tree: Path, worktree: Path) -> tuple[str, ...] | None:
     return (str(ruff),)
 
 
-def _overlay_config(trust_tree: Path, files_tree: Path) -> bool:
-    """Copy the default branch's tool config over *files_tree*; any present."""
+def _trusted_config(trust_tree: Path) -> Path | None:
+    """Never write through branch paths or discover branch-local nested configs."""
     for rel in TOOL_CONFIG_PATHS:
-        source, target = trust_tree / rel, files_tree / rel
-        if source.is_file():
-            target.write_bytes(source.read_bytes())
-        else:
-            target.unlink(missing_ok=True)
-    return any((files_tree / rel).is_file() for rel in TOOL_CONFIG_PATHS)
-
-
-def _restore_config(files_tree: Path, clean: str) -> bool:
-    """Put the clean sha's tool config back; False when git cannot."""
-    for rel in TOOL_CONFIG_PATHS:
-        listed = git_stdout_or_none(
-            files_tree, ["ls-tree", "--name-only", clean, "--", rel]
-        )
-        if listed is None:
-            return False
-        if not listed.strip():
-            (files_tree / rel).unlink(missing_ok=True)
-            continue
-        restore = ["restore", f"--source={clean}", "--worktree", "--staged", "--", rel]
-        if git_stdout_or_none(files_tree, restore) is None:
-            return False
-    return True
+        path = trust_tree / rel
+        if path.is_symlink():
+            return None
+        if path.is_file():
+            return path
+    return None
 
 
 def _autofixed_tree(
     files_tree: Path,
-    clean: str,
+    config: Path,
     commands: tuple[AutofixCommand, ...],
     prefix: tuple[str, ...],
 ) -> str | None:
@@ -286,10 +268,10 @@ def _autofixed_tree(
     with tempfile.TemporaryDirectory(prefix=_TMP_PREFIX, dir=gate_root()) as tmp:
         env = proof_env(Path(tmp))
         for command in commands:
-            if not run_autofix((*prefix, *command.argv), files_tree, env):
+            if not run_autofix(
+                (*prefix, "--config", str(config), *command.argv), files_tree, env
+            ):
                 return None
-    if not _restore_config(files_tree, clean):
-        return None
     if git_stdout_or_none(files_tree, ["add", "-A"]) is None:
         return None
     tree = git_stdout_or_none(files_tree, ["write-tree"])
@@ -330,9 +312,10 @@ def _prove(
             prefix=_FILES_PREFIX,
             leftover=_LEFTOVER,
         ) as files_tree:
-            if not _overlay_config(trust_tree, files_tree):
+            config = _trusted_config(trust_tree)
+            if config is None:
                 return REFUSE_TRUST_UNAVAILABLE
-            tree = _autofixed_tree(files_tree, clean, commands, prefix)
+            tree = _autofixed_tree(files_tree, config, commands, prefix)
     return REFUSE_AUTOFIX_UNAVAILABLE if tree is None else _Proved(tree)
 
 

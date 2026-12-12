@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+
+from cw import autofix_commands
 from cw.autofix_commands import (
     REFUSE_NO_AUTOFIX_COMMANDS,
     REFUSE_TRUST_UNAVAILABLE,
@@ -25,8 +27,6 @@ from cw.autofix_commands import (
     run_autofix,
     trusted_autofix_commands,
 )
-
-from cw import autofix_commands
 from tests._codex_review_helpers import PrepPrStateStub
 from tests._shared.autofix_repo import build_autofix_repo, gate_config_text
 from tests._shared.git_repos import git_in

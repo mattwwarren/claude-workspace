@@ -428,18 +428,33 @@ class TestTrust:
 
         assert _refusal(fixture, head) == REFUSE_TRUST_UNAVAILABLE
 
-    def test_a_failed_restore_is_autofix_unavailable(
-        self, fixture: AutofixRepo, monkeypatch: pytest.MonkeyPatch
+    def test_refuse_linked_trusted_config(self, tmp_path: Path) -> None:
+        (tmp_path / "pyproject.toml").write_text("[tool.ruff]\n")
+        (tmp_path / ".ruff.toml").symlink_to(tmp_path / "pyproject.toml")
+        assert autofix_only._trusted_config(tmp_path) is None
+
+    def test_no_branch_config_writes_or_discovery(
+        self, tmp_path: Path, gate_root: Path
     ) -> None:
-        head = commit_autofix_output(fixture.repo)
-        real = autofix_only.git_stdout_or_none
-
-        def _fails(worktree: Path, argv: list[str]) -> str | None:
-            return None if argv[0] == "ls-tree" else real(worktree, argv)
-
-        monkeypatch.setattr(autofix_only, "git_stdout_or_none", _fails)
-
-        assert _refusal(fixture, head) == REFUSE_AUTOFIX_UNAVAILABLE
+        trust = tmp_path / "trust"
+        trust.mkdir()
+        config = trust / "ruff.toml"
+        config.write_text("line-length = 90\n")
+        tree = tmp_path / "tree"
+        tree.mkdir()
+        git_in(tree, "init", "-q")
+        outside = tmp_path / "outside"
+        outside.write_text("untouched")
+        (tree / "ruff.toml").symlink_to(outside)
+        nested = tree / "nested"
+        nested.mkdir()
+        (nested / "ruff.toml").write_text("invalid TOML")
+        source = nested / "a.py"
+        source.write_text("x=1\n")
+        command = autofix_only.AutofixCommand("fmt", ("format", "."))
+        assert autofix_only._autofixed_tree(tree, config, (command,), RUFF_ARGV)
+        assert outside.read_text() == "untouched"
+        assert source.read_text() == "x = 1\n"
 
     def test_an_unwritable_tree_is_autofix_unavailable(
         self, fixture: AutofixRepo, monkeypatch: pytest.MonkeyPatch
