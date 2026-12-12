@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.122.0] - 2026-12-11
+
 ### Added
 
 - **Opt-in operator continuity (RFC 0023, #4220–#4226).** `cw dev-queue continuity` and `cw operator-channel continuity` share scoped ticket views and conditional actions. A trusted launcher can hand off one ticket, request an outcome and enable recovery of one malformed native reviewer. Recovery preserves successful peers and leaves approval and independent confirmation in place. Review history explains repeated reads. See the [pilot and delivery limits](docs/operator-continuity-mcp.md).
