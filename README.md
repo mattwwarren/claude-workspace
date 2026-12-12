@@ -16,7 +16,7 @@ The core loop: **harden a ticket → dispatch it → workers implement, review, 
 uv tool install "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git"
 
 # Pin to a specific release (see github.com/mattwwarren/claude-workspace/tags for the latest)
-uv tool install "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@v1.20.0"
+uv tool install "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG:?Set CW_TAG to a release tag that includes cw skills install}"
 
 # Install from local clone (development)
 git clone https://github.com/mattwwarren/claude-workspace.git

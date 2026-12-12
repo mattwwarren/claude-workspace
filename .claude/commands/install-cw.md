@@ -86,15 +86,13 @@ Ask the user's shell and provide the appropriate completion setup:
 - **Zsh**: `eval "$(_CW_COMPLETE=zsh_source cw)"` in `~/.zshrc`
 - **Fish**: `_CW_COMPLETE=fish_source cw | source` in `~/.config/fish/config.fish`
 
-## Step 7: First Session
+## Step 7: Verify installation
 
-Start the user's first session:
+Check the installation and report any warnings:
 
 ```bash
-cw start <project-name>
+cw doctor
 ```
-
-This launches a multiplexer workspace with panes for impl, idea, and debt sessions.
 
 ## Output
 
@@ -103,6 +101,6 @@ After installation, summarize:
 - Config file location (`~/.config/cw/clients.yaml`)
 - State file location (`~/.local/share/cw/`)
 - Configured projects
-- Next steps (e.g., `cw start <project>`)
+- Next steps (e.g., `cw guide`)
 
 Refer the user to `docs/INSTALL.md` and `config/CONFIG_REFERENCE.md` for full documentation.

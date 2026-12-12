@@ -31,7 +31,8 @@ jobs:
 
             ```bash
             cw init my-project --path /path/to/repo
-            cw start my-project
+            cw doctor
+            cw guide
             ```
 
       - name: Close dispatch-drift issues

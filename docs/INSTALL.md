@@ -89,10 +89,10 @@ cw skills install
 
 The wheel carries cw's skills, commands, subagents and helper scripts as package data. `uv tool install` installs only the CLI; `cw skills install` copies the rest into `~/.claude/`. No clone is needed.
 
-Pin to a specific release:
+To pin a release, set `CW_TAG` to a tag whose release notes include `cw skills install`.
 
 ```bash
-uv tool install "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@v1.20.0"
+uv tool install "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG:?Set CW_TAG to a release tag that includes cw skills install}"
 cw skills install
 ```
 
@@ -245,13 +245,13 @@ eval "$(_CW_COMPLETE=zsh_source cw)"
 _CW_COMPLETE=fish_source cw | source
 ```
 
-### 4. Start Your First Session
+### 4. Check your installation
 
 ```bash
-cw start my-project
+cw doctor
 ```
 
-This spawns background Claude daemon sessions for each session purpose (impl, idea, debt).
+Check that `skills-commands-drift` reports a match.
 
 ### 5. Read the Operator Guide
 
@@ -367,7 +367,7 @@ session. Verify liveness via:
 claude agents --json   # lists running background sessions
 ```
 
-If no workers appear after `cw start`, check that the `claude` binary is on
+If no workers appear after a dispatch, check that the `claude` binary is on
 your `PATH` and the bypass-permissions disclaimer has been accepted.
 
 ### Permission errors on `~/.config/cw/`

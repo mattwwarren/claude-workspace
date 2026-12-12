@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -357,18 +358,18 @@ def _install_skill_over_link(run: _Run, entry: str, assets: list[BundleAsset]) -
     if not owned and not run.force:
         run.refuse(entry, REASON_FOREIGN_LINK)
         return
-    tmp = dest.parent / f".{dest.name}.cw-tmp.{os.getpid()}"
-    _remove(tmp)
     payloads = [(asset, asset.source.read_bytes()) for asset in assets]
-    for asset, data in payloads:
-        _write_bytes(tmp / asset.relpath[len(entry) + 1 :], data)
-    if owned:
-        target = str(dest.readlink())
-        run.record(Action(ActionKind.REPLACED_LINK, entry, link_target=target))
-        dest.unlink()
-    else:
-        _backup(run, entry, move=True)
-    tmp.rename(dest)
+    with TemporaryDirectory(prefix=f".{dest.name}.cw-tmp.", dir=dest.parent) as root:
+        tmp = Path(root) / dest.name
+        for asset, data in payloads:
+            _write_bytes(tmp / asset.relpath[len(entry) + 1 :], data)
+        if owned:
+            target = str(dest.readlink())
+            run.record(Action(ActionKind.REPLACED_LINK, entry, link_target=target))
+            dest.unlink()
+        else:
+            _backup(run, entry, move=True)
+        tmp.rename(dest)
     for asset, data in payloads:
         _wrote(run, asset, data)
 
@@ -417,13 +418,6 @@ def _install_entry(run: _Run, entry: str, assets: list[BundleAsset]) -> None:
     installed = any(asset.relpath in run.files for asset in assets)
     if installed or (entry in run.owned and os.path.lexists(run.home / entry)):
         run.keep_entry(entry)
-
-
-def _remove(path: Path) -> None:
-    if path.is_symlink() or path.is_file():
-        path.unlink()
-    elif path.is_dir():
-        shutil.rmtree(path)
 
 
 def _remove_empty_dirs(top: Path, *, include_top: bool) -> None:
@@ -491,6 +485,8 @@ def _prune_skill_dir(run: _Run, entry: str) -> None:
 
 
 def _prune_entry(run: _Run, entry: str) -> None:
+    if _linked_parent(run.home, entry):
+        return
     target = run.home / entry
     if not target.is_symlink() and target.is_dir() and entry.startswith(_SKILLS_PREFIX):
         _prune_skill_dir(run, entry)

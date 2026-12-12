@@ -56,6 +56,10 @@ def _expected_members() -> set[str]:
 def _env(home: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("VIRTUAL_ENV")}
     env["HOME"] = str(home)
+    # An inherited XDG home takes precedence over HOME for cw's state and
+    # config. Keep the smoke check away from the operator's real queue.
+    for category in ("CONFIG", "DATA", "STATE", "CACHE"):
+        env.pop(f"XDG_{category}_HOME", None)
     return env
 
 

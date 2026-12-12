@@ -437,6 +437,21 @@ class TestCheckoutLinks:
         ]
         assert not list((home / "skills").glob(".*cw-tmp*"))
 
+    def test_skill_swap_preserves_existing_scratch_name(
+        self, home: Path, bundle: SkillsBundle, tmp_path: Path
+    ) -> None:
+        checkout = tmp_path / "checkout"
+        make_checkout_install(home, checkout, ("skills/cw-fanout",))
+        collision = home / f"skills/.cw-fanout.cw-tmp.{os.getpid()}"
+        collision.mkdir()
+        foreign = collision / "keep.txt"
+        foreign.write_text("local data")
+
+        _install(home, bundle)
+
+        assert foreign.read_text() == "local data"
+        assert (home / "skills/cw-fanout/SKILL.md").is_file()
+
     def test_owned_file_link_with_gone_checkout_becomes_copy(
         self, home: Path, bundle: SkillsBundle, tmp_path: Path
     ) -> None:
@@ -629,6 +644,21 @@ class TestPrune:
 
         assert (elsewhere / "run.sh").exists()
         assert _paths(report, ActionKind.REFUSED) == ["skills/cw-fanout"]
+
+    def test_nested_orphan_entry_cannot_prune_through_a_linked_parent(
+        self, home: Path, tmp_path: Path
+    ) -> None:
+        linked = home / "skills/other"
+        linked.parent.mkdir()
+        outside = tmp_path / "other"
+        nested = outside / "nested"
+        nested.mkdir(parents=True)
+        linked.symlink_to(outside)
+        (home / ".cw-skills-manifest").write_text("skills/other/nested\n")
+
+        _install(home, _bundle(tmp_path / "data", skills={}), force=True)
+
+        assert nested.is_dir()
 
     def test_removed_skill_file_below_a_linked_subdirectory_survives(
         self, home: Path, bundle: SkillsBundle, tmp_path: Path

@@ -200,6 +200,7 @@ jobs:
         run: |
           smoke_home="$(mktemp -d)"
           cd "$(mktemp -d)"
+          unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
           HOME="$smoke_home" cw skills install
           test -f "$smoke_home/.claude/commands/auto-dev.md"
           test -f "$smoke_home/.claude/skills/cw-orchestration/SKILL.md"
