@@ -59,7 +59,7 @@ from tests._shared.autofix_repo import (
     remove_on_default,
 )
 from tests._shared.git_repos import git_in, tree_fingerprint
-from tests._tool_fakes import write_bin_stub
+from tests._tool_fakes import prepend_to_path, write_bin_stub
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -495,7 +495,7 @@ class TestToolEnv:
         planted.chmod(0o755)
         monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(fixture.repo / ".venv"))
         monkeypatch.setenv("VIRTUAL_ENV", str(fixture.repo / ".venv"))
-        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        prepend_to_path(monkeypatch, bin_dir)
         head = commit_autofix_output(fixture.repo)
 
         assert _assess(fixture, head).plan is not None
