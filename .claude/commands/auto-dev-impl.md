@@ -79,6 +79,56 @@ In standalone headless invocation: emit `AUTO_DEV_RESULT` after this stage compl
 
 ## Stage 2: Implement (Agent in Worktree)
 
+<!-- el-begin: impl.scope-retry-boundary -->
+<!-- el: impl.scope-retry-boundary -->
+### Scope retry boundary
+
+Read `.claude/cw-context.json`'s `queue_metadata.scope_retry`. If it is null or
+absent, skip this section. When present, this run retries a plan that parked
+`plan_scope_drift`, and it holds only on the exact head and base cw proved the
+retry against. Run this fence from the cw session worktree root, before the
+review-feedback guard, the Pre-Stage Detector Guard and any edit:
+
+```bash
+retry_field() { jq -er "$1" .claude/cw-context.json; }
+if ! branch=$(retry_field '.queue_metadata.branch') ||
+  ! head_sha=$(retry_field '.queue_metadata.scope_retry.head_sha') ||
+  ! base=$(retry_field '.queue_metadata.scope_retry.base_branch') ||
+  ! base_oid=$(retry_field '.queue_metadata.scope_retry.proof_base_oid'); then
+  echo "scope_retry_unreadable: .claude/cw-context.json does not name the retry"
+elif ! tips=$(git ls-remote origin "refs/heads/$branch" "refs/heads/$base"); then
+  echo "scope_retry_unreadable: git ls-remote origin failed"
+elif ! local_head=$(git rev-parse HEAD); then
+  echo "scope_retry_unreadable: git rev-parse HEAD failed"
+else
+  tip() { printf '%s\n' "$tips" | awk -v ref="refs/heads/$1" '$2 == ref { print $1 }'; }
+  branch_tip=$(tip "$branch")
+  base_tip=$(tip "$base")
+  if [ "$branch_tip" != "$head_sha" ]; then
+    echo "scope_retry_stale: origin refs/heads/$branch is '$branch_tip', not $head_sha"
+  elif [ "$base_tip" != "$base_oid" ]; then
+    echo "scope_retry_stale: origin refs/heads/$base is '$base_tip', not $base_oid"
+  elif [ "$local_head" != "$head_sha" ]; then
+    echo "scope_retry_stale: local HEAD is '$local_head', not $head_sha"
+  else
+    echo "scope_retry_ok"
+  fi
+fi
+```
+
+Pass this fence and the `scope_retry` payload to the implementation agent, which
+runs it again before its first edit.
+
+Continue only when a run prints exactly `scope_retry_ok`. On any other result, in
+either run, **write nothing** (no edit, commit, merge or push) and emit a blocked
+result with `blocker.reason: "impl_failed"` and `blocker.details` beginning with
+the printed line: `scope_retry_stale` (the values were read and differ, a missing
+ref included) or `scope_retry_unreadable` (a command failed). A fence that could
+not run, or printed neither, is `scope_retry_unreadable`. Do not fetch, reset,
+rebase or switch branches to make it match; cw decides from the prefix whether
+the retry is over or is claimed again.
+
+<!-- el-end: impl.scope-retry-boundary -->
 <!-- el-begin: impl.review-feedback-guard -->
 <!-- el: impl.review-feedback-guard -->
 ### Review-feedback guard

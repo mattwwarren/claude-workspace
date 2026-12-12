@@ -33,25 +33,33 @@ from cw.attention_watch import (
     render_stuck,
     resolve_scope,
 )
-from cw.dev_queue import load_dev_queue
+from cw.dev_queue import APPROVAL_GATE_REASON, load_dev_queue
 from cw.dispatch import BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
 from cw.dispatch.regress_repeat import _FINALIZE_REGRESS_REPEAT_REASON
 from cw.exceptions import CwError
 from cw.focus import set_focus
 from cw.models import (
     DEFAULT_LANE,
+    DispatchSkipReason,
     LivenessBucket,
     OrchestratorEvent,
     OrchestratorEventType,
     QueueItemStatus,
 )
 from cw.models.enums import WATCHED_TYPES
+from cw.models.scope_recovery import (
+    PLAN_SIGNATURE_HOLD_DISPOSITION,
+    SCOPE_ARCHIVE_INCOMPLETE_DISPOSITION,
+    SCOPE_RETRY_STALE_PREFIX,
+    STAGE_UNAVAILABLE_DISPOSITION,
+)
 from cw.reconcile._shared import (
     SENTINEL_STAGE_MISMATCH_DEAD_SESSION_REASON,
     SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,
 )
 from cw.reconcile.dirty_checks import WORKTREE_PROBE_UNAVAILABLE_STATUS
 from cw.reconcile.permission_wait import PERMISSION_PROMPT_BLOCKED_REASON
+from cw.review_engine.constants import CAUSE_BACKEND_UNSUPPORTED
 from cw.stuck_pending import PendingBlock
 from tests._ticket_view_helpers import (
     ACME,
@@ -690,6 +698,24 @@ class TestRenderEvent:
     )
     def test_stage_mismatch_breadcrumbs_surfaced(self, status: str) -> None:
         crumbs = "worker reported blocked; cw spawn close --requeue sess-1"
+        line = render_event(_page(paused_status=status, breadcrumbs=crumbs), None)
+        assert f"reason={crumbs}" in line
+
+    @pytest.mark.parametrize(
+        "status",
+        [
+            DispatchSkipReason.SCOPE_RETRY_UNVERIFIED.value,
+            SCOPE_RETRY_STALE_PREFIX,
+            PLAN_SIGNATURE_HOLD_DISPOSITION,
+            SCOPE_ARCHIVE_INCOMPLETE_DISPOSITION,
+            STAGE_UNAVAILABLE_DISPOSITION,
+            CAUSE_BACKEND_UNSUPPORTED,
+            APPROVAL_GATE_REASON,
+        ],
+    )
+    def test_scope_recovery_page_breadcrumbs_surfaced(self, status: str) -> None:
+        """#4042: the recovery pages carry their actionable text in breadcrumbs."""
+        crumbs = "restore the plan for acme; end the retry with `cw dev-queue cancel`"
         line = render_event(_page(paused_status=status, breadcrumbs=crumbs), None)
         assert f"reason={crumbs}" in line
 

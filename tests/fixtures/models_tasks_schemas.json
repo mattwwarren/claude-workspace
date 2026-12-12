@@ -2,6 +2,32 @@
  "validation": {
   "TicketTask": {
    "$defs": {
+    "ArchivedArtifact": {
+     "description": "One ``.cw/`` entry a replan archives; ``sha256`` is set for plan files.",
+     "properties": {
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "sha256": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Sha256"
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "title": "ArchivedArtifact",
+     "type": "object"
+    },
     "AttestationAcceptance": {
      "description": "One engine acceptance row: the criterion id and whether it was met.",
      "properties": {
@@ -510,7 +536,7 @@
      "type": "object"
     },
     "MergePrerequisite": {
-     "description": "A same-repo PR that must merge before the row is dispatched again.\n\n``repo`` is the slug gh verified at declaration (the audit ``repo`` of the\n``ticket.held`` event the claim gate records). ``satisfied_at`` is ``None``\nuntil a merge is observed.",
+     "description": "A same-repo PR that must merge before the row is dispatched again.\n\n``repo`` is the slug gh verified at declaration (the audit ``repo`` of the\n``ticket.held`` event the claim gate records). ``satisfied_at`` is ``None``\nuntil a merge is observed. ``scope_blockers`` is the append-only list of\nscope drift parks this PR was recorded as the blocker of (#4042); it is left\nout of the dump while empty.",
      "properties": {
       "pr": {
        "$ref": "#/$defs/PrRef"
@@ -541,6 +567,13 @@
        ],
        "default": null,
        "title": "Satisfied At"
+      },
+      "scope_blockers": {
+       "items": {
+        "$ref": "#/$defs/ScopeBlockerBinding"
+       },
+       "title": "Scope Blockers",
+       "type": "array"
       }
      },
      "required": [
@@ -707,6 +740,157 @@
      "title": "PendingFixDispatch",
      "type": "object"
     },
+    "PlanSignature": {
+     "description": "The approval record of one reviewed plan on an adopted row.\n\n``scope_policy`` is ``None`` when the scope gate was unavailable at signing.",
+     "properties": {
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "files": {
+       "items": {
+        "type": "string"
+       },
+       "minItems": 1,
+       "title": "Files",
+       "type": "array"
+      },
+      "worktree": {
+       "title": "Worktree",
+       "type": "string"
+      },
+      "review_policy": {
+       "title": "Review Policy",
+       "type": "string"
+      },
+      "scope_policy": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Scope Policy"
+      },
+      "mechanism": {
+       "enum": [
+        "operator",
+        "recipe"
+       ],
+       "title": "Mechanism",
+       "type": "string"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "human_required": {
+       "title": "Human Required",
+       "type": "boolean"
+      },
+      "signed_at": {
+       "format": "date-time",
+       "title": "Signed At",
+       "type": "string"
+      }
+     },
+     "required": [
+      "plan_fingerprint",
+      "files",
+      "worktree",
+      "review_policy",
+      "scope_policy",
+      "mechanism",
+      "actor",
+      "human_required",
+      "signed_at"
+     ],
+     "title": "PlanSignature",
+     "type": "object"
+    },
+    "PlanSignatureHold": {
+     "description": "A returned plan that waits for an operator signature.\n\nEverything after ``applied_at`` is ``None`` until plan review records the\nreviewed text and an operator signs it.",
+     "properties": {
+      "transition_id": {
+       "title": "Transition Id",
+       "type": "string"
+      },
+      "applied_at": {
+       "format": "date-time",
+       "title": "Applied At",
+       "type": "string"
+      },
+      "reviewed_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reviewed Fingerprint"
+      },
+      "reviewed_session_id": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reviewed Session Id"
+      },
+      "signed_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed At"
+      },
+      "signed_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed Fingerprint"
+      },
+      "signed_by": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed By"
+      }
+     },
+     "required": [
+      "transition_id",
+      "applied_at"
+     ],
+     "title": "PlanSignatureHold",
+     "type": "object"
+    },
     "PrRef": {
      "description": "One PR reference: a positive ``number`` and an optional ``owner/repo``.",
      "properties": {
@@ -823,6 +1007,67 @@
      ],
      "title": "QueueItemStatus",
      "type": "string"
+    },
+    "ReplacedAuthority": {
+     "description": "The row authority a replan cleared, retained on its receipt.",
+     "properties": {
+      "plan_approved_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Approved At"
+      },
+      "plan_approved_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Approved Fingerprint"
+      },
+      "plan_signature": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/PlanSignature"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "scope_grants": {
+       "items": {
+        "$ref": "#/$defs/ScopeGrant"
+       },
+       "title": "Scope Grants",
+       "type": "array"
+      },
+      "review_feedback": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ReviewFeedback"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      }
+     },
+     "title": "ReplacedAuthority",
+     "type": "object"
     },
     "ReviewAttestation": {
      "description": "A clean review exit pinned to one commit (RFC 0017 II1).",
@@ -1174,6 +1419,78 @@
      "title": "ReviewFeedback",
      "type": "object"
     },
+    "ScopeBlockerBinding": {
+     "description": "One park episode a merge prerequisite was recorded as the sole blocker of.\n\n``bound_base_oid`` is the base tip read when the binding was recorded, so it\nstays historical after the base moves.",
+     "properties": {
+      "session_id": {
+       "title": "Session Id",
+       "type": "string"
+      },
+      "parked_at": {
+       "format": "date-time",
+       "title": "Parked At",
+       "type": "string"
+      },
+      "blocker_digest": {
+       "title": "Blocker Digest",
+       "type": "string"
+      },
+      "head_sha": {
+       "title": "Head Sha",
+       "type": "string"
+      },
+      "base_branch": {
+       "title": "Base Branch",
+       "type": "string"
+      },
+      "bound_base_oid": {
+       "title": "Bound Base Oid",
+       "type": "string"
+      },
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "fence": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Fence",
+       "type": "array"
+      },
+      "park_extra_files": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Park Extra Files",
+       "type": "array"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "bound_at": {
+       "format": "date-time",
+       "title": "Bound At",
+       "type": "string"
+      }
+     },
+     "required": [
+      "session_id",
+      "parked_at",
+      "blocker_digest",
+      "head_sha",
+      "base_branch",
+      "bound_base_oid",
+      "plan_fingerprint",
+      "fence",
+      "park_extra_files",
+      "actor",
+      "bound_at"
+     ],
+     "title": "ScopeBlockerBinding",
+     "type": "object"
+    },
     "ScopeGrant": {
      "description": "The binding and the exact paths of one scope-drift approval.\n\n``head`` is a plain ``str``: the writer validates the full 40-hex shape, and\nthe carry re-validates it, so a malformed value never becomes a pydantic\nerror on a seam that must not raise. ``repo``, ``pr_number`` and\n``plan_fingerprint`` are ``None`` when that dimension was unknown at grant\ntime; ``None`` on the repository binding fails the carry closed.",
      "properties": {
@@ -1262,6 +1579,332 @@
       "recorded_at"
      ],
      "title": "ScopeGrant",
+     "type": "object"
+    },
+    "ScopeRecoveryReceipt": {
+     "description": "One applied recovery transition, kept on the row for good.\n\nA replan is ``pending`` while its archive is incomplete, then ``settled``. A\nretry is ``pending`` while its authority is open, ``settled`` once the row\npasses IMPL or completes, and ``invalidated`` only when it is closed while\nopen. ``park_extra_files`` is ``None`` when unknown; ``[]`` never stands\nfor unknown. ``replaced`` and ``archived`` belong to a replan, ``proof`` to\na retry. The three ``unverified_*`` fields describe the open unverified\nstreak of an open retry.",
+     "properties": {
+      "transition_id": {
+       "title": "Transition Id",
+       "type": "string"
+      },
+      "action": {
+       "enum": [
+        "replan",
+        "retry-original-plan"
+       ],
+       "title": "Action",
+       "type": "string"
+      },
+      "client": {
+       "title": "Client",
+       "type": "string"
+      },
+      "ticket_id": {
+       "title": "Ticket Id",
+       "type": "string"
+      },
+      "row_created_at": {
+       "format": "date-time",
+       "title": "Row Created At",
+       "type": "string"
+      },
+      "state": {
+       "enum": [
+        "pending",
+        "settled",
+        "invalidated"
+       ],
+       "title": "State",
+       "type": "string"
+      },
+      "closed_reason": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Closed Reason"
+      },
+      "superseded_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Superseded At"
+      },
+      "park_token": {
+       "title": "Park Token",
+       "type": "string"
+      },
+      "parked_at": {
+       "format": "date-time",
+       "title": "Parked At",
+       "type": "string"
+      },
+      "session_id": {
+       "title": "Session Id",
+       "type": "string"
+      },
+      "blocker_digest": {
+       "title": "Blocker Digest",
+       "type": "string"
+      },
+      "head_sha": {
+       "title": "Head Sha",
+       "type": "string"
+      },
+      "pr_url": {
+       "title": "Pr Url",
+       "type": "string"
+      },
+      "worktree": {
+       "title": "Worktree",
+       "type": "string"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "applied_at": {
+       "format": "date-time",
+       "title": "Applied At",
+       "type": "string"
+      },
+      "from_stage": {
+       "$ref": "#/$defs/Stage"
+      },
+      "to_stage": {
+       "$ref": "#/$defs/Stage"
+      },
+      "park_extra_files": {
+       "anyOf": [
+        {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Park Extra Files"
+      },
+      "restored_parked_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Restored Parked At"
+      },
+      "event_recorded_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Event Recorded At"
+      },
+      "unverified_since": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Since"
+      },
+      "unverified_reported_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Reported At"
+      },
+      "unverified_boundary": {
+       "anyOf": [
+        {
+         "enum": [
+          "dispatch",
+          "worker"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Boundary"
+      },
+      "replaced": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ReplacedAuthority"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "archived": {
+       "anyOf": [
+        {
+         "items": {
+          "$ref": "#/$defs/ArchivedArtifact"
+         },
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Archived"
+      },
+      "proof": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ScopeRetryProof"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      }
+     },
+     "required": [
+      "transition_id",
+      "action",
+      "client",
+      "ticket_id",
+      "row_created_at",
+      "state",
+      "park_token",
+      "parked_at",
+      "session_id",
+      "blocker_digest",
+      "head_sha",
+      "pr_url",
+      "worktree",
+      "actor",
+      "applied_at",
+      "from_stage",
+      "to_stage",
+      "park_extra_files"
+     ],
+     "title": "ScopeRecoveryReceipt",
+     "type": "object"
+    },
+    "ScopeRetryProof": {
+     "description": "The evidence that a merged blocker cleared a scope drift park.\n\n``proof_base_oid`` is the base tip read for the proof; each fork is that\nbase's merge-base with the head. ``proof_extra_files`` is always known, so\n``[]`` means none.",
+     "properties": {
+      "blocker_repo": {
+       "title": "Blocker Repo",
+       "type": "string"
+      },
+      "blocker_pr": {
+       "title": "Blocker Pr",
+       "type": "integer"
+      },
+      "base_branch": {
+       "title": "Base Branch",
+       "type": "string"
+      },
+      "bound_base_oid": {
+       "title": "Bound Base Oid",
+       "type": "string"
+      },
+      "proof_base_oid": {
+       "title": "Proof Base Oid",
+       "type": "string"
+      },
+      "bound_fork_oid": {
+       "title": "Bound Fork Oid",
+       "type": "string"
+      },
+      "proof_fork_oid": {
+       "title": "Proof Fork Oid",
+       "type": "string"
+      },
+      "blocker_head_oid": {
+       "title": "Blocker Head Oid",
+       "type": "string"
+      },
+      "merge_commit": {
+       "title": "Merge Commit",
+       "type": "string"
+      },
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "review_policy": {
+       "title": "Review Policy",
+       "type": "string"
+      },
+      "scope_policy": {
+       "title": "Scope Policy",
+       "type": "string"
+      },
+      "proof_extra_files": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Proof Extra Files",
+       "type": "array"
+      }
+     },
+     "required": [
+      "blocker_repo",
+      "blocker_pr",
+      "base_branch",
+      "bound_base_oid",
+      "proof_base_oid",
+      "bound_fork_oid",
+      "proof_fork_oid",
+      "blocker_head_oid",
+      "merge_commit",
+      "plan_fingerprint",
+      "review_policy",
+      "scope_policy",
+      "proof_extra_files"
+     ],
+     "title": "ScopeRetryProof",
      "type": "object"
     },
     "ShippedRedEpisode": {
@@ -2498,6 +3141,47 @@
       }
      ],
      "default": null
+    },
+    "plan_signature": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PlanSignature"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "plan_hold": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PlanSignatureHold"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "scope_recoveries": {
+     "items": {
+      "$ref": "#/$defs/ScopeRecoveryReceipt"
+     },
+     "title": "Scope Recoveries",
+     "type": "array"
+    },
+    "park_blocker_digest": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Park Blocker Digest"
     }
    },
    "required": [
@@ -2509,6 +3193,32 @@
   },
   "DispatchPlan": {
    "$defs": {
+    "ArchivedArtifact": {
+     "description": "One ``.cw/`` entry a replan archives; ``sha256`` is set for plan files.",
+     "properties": {
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "sha256": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Sha256"
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "title": "ArchivedArtifact",
+     "type": "object"
+    },
     "AttestationAcceptance": {
      "description": "One engine acceptance row: the criterion id and whether it was met.",
      "properties": {
@@ -3017,7 +3727,7 @@
      "type": "object"
     },
     "MergePrerequisite": {
-     "description": "A same-repo PR that must merge before the row is dispatched again.\n\n``repo`` is the slug gh verified at declaration (the audit ``repo`` of the\n``ticket.held`` event the claim gate records). ``satisfied_at`` is ``None``\nuntil a merge is observed.",
+     "description": "A same-repo PR that must merge before the row is dispatched again.\n\n``repo`` is the slug gh verified at declaration (the audit ``repo`` of the\n``ticket.held`` event the claim gate records). ``satisfied_at`` is ``None``\nuntil a merge is observed. ``scope_blockers`` is the append-only list of\nscope drift parks this PR was recorded as the blocker of (#4042); it is left\nout of the dump while empty.",
      "properties": {
       "pr": {
        "$ref": "#/$defs/PrRef"
@@ -3048,6 +3758,13 @@
        ],
        "default": null,
        "title": "Satisfied At"
+      },
+      "scope_blockers": {
+       "items": {
+        "$ref": "#/$defs/ScopeBlockerBinding"
+       },
+       "title": "Scope Blockers",
+       "type": "array"
       }
      },
      "required": [
@@ -3214,6 +3931,157 @@
      "title": "PendingFixDispatch",
      "type": "object"
     },
+    "PlanSignature": {
+     "description": "The approval record of one reviewed plan on an adopted row.\n\n``scope_policy`` is ``None`` when the scope gate was unavailable at signing.",
+     "properties": {
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "files": {
+       "items": {
+        "type": "string"
+       },
+       "minItems": 1,
+       "title": "Files",
+       "type": "array"
+      },
+      "worktree": {
+       "title": "Worktree",
+       "type": "string"
+      },
+      "review_policy": {
+       "title": "Review Policy",
+       "type": "string"
+      },
+      "scope_policy": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Scope Policy"
+      },
+      "mechanism": {
+       "enum": [
+        "operator",
+        "recipe"
+       ],
+       "title": "Mechanism",
+       "type": "string"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "human_required": {
+       "title": "Human Required",
+       "type": "boolean"
+      },
+      "signed_at": {
+       "format": "date-time",
+       "title": "Signed At",
+       "type": "string"
+      }
+     },
+     "required": [
+      "plan_fingerprint",
+      "files",
+      "worktree",
+      "review_policy",
+      "scope_policy",
+      "mechanism",
+      "actor",
+      "human_required",
+      "signed_at"
+     ],
+     "title": "PlanSignature",
+     "type": "object"
+    },
+    "PlanSignatureHold": {
+     "description": "A returned plan that waits for an operator signature.\n\nEverything after ``applied_at`` is ``None`` until plan review records the\nreviewed text and an operator signs it.",
+     "properties": {
+      "transition_id": {
+       "title": "Transition Id",
+       "type": "string"
+      },
+      "applied_at": {
+       "format": "date-time",
+       "title": "Applied At",
+       "type": "string"
+      },
+      "reviewed_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reviewed Fingerprint"
+      },
+      "reviewed_session_id": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reviewed Session Id"
+      },
+      "signed_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed At"
+      },
+      "signed_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed Fingerprint"
+      },
+      "signed_by": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed By"
+      }
+     },
+     "required": [
+      "transition_id",
+      "applied_at"
+     ],
+     "title": "PlanSignatureHold",
+     "type": "object"
+    },
     "PrRef": {
      "description": "One PR reference: a positive ``number`` and an optional ``owner/repo``.",
      "properties": {
@@ -3330,6 +4198,67 @@
      ],
      "title": "QueueItemStatus",
      "type": "string"
+    },
+    "ReplacedAuthority": {
+     "description": "The row authority a replan cleared, retained on its receipt.",
+     "properties": {
+      "plan_approved_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Approved At"
+      },
+      "plan_approved_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Approved Fingerprint"
+      },
+      "plan_signature": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/PlanSignature"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "scope_grants": {
+       "items": {
+        "$ref": "#/$defs/ScopeGrant"
+       },
+       "title": "Scope Grants",
+       "type": "array"
+      },
+      "review_feedback": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ReviewFeedback"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      }
+     },
+     "title": "ReplacedAuthority",
+     "type": "object"
     },
     "ReviewAttestation": {
      "description": "A clean review exit pinned to one commit (RFC 0017 II1).",
@@ -3681,6 +4610,78 @@
      "title": "ReviewFeedback",
      "type": "object"
     },
+    "ScopeBlockerBinding": {
+     "description": "One park episode a merge prerequisite was recorded as the sole blocker of.\n\n``bound_base_oid`` is the base tip read when the binding was recorded, so it\nstays historical after the base moves.",
+     "properties": {
+      "session_id": {
+       "title": "Session Id",
+       "type": "string"
+      },
+      "parked_at": {
+       "format": "date-time",
+       "title": "Parked At",
+       "type": "string"
+      },
+      "blocker_digest": {
+       "title": "Blocker Digest",
+       "type": "string"
+      },
+      "head_sha": {
+       "title": "Head Sha",
+       "type": "string"
+      },
+      "base_branch": {
+       "title": "Base Branch",
+       "type": "string"
+      },
+      "bound_base_oid": {
+       "title": "Bound Base Oid",
+       "type": "string"
+      },
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "fence": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Fence",
+       "type": "array"
+      },
+      "park_extra_files": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Park Extra Files",
+       "type": "array"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "bound_at": {
+       "format": "date-time",
+       "title": "Bound At",
+       "type": "string"
+      }
+     },
+     "required": [
+      "session_id",
+      "parked_at",
+      "blocker_digest",
+      "head_sha",
+      "base_branch",
+      "bound_base_oid",
+      "plan_fingerprint",
+      "fence",
+      "park_extra_files",
+      "actor",
+      "bound_at"
+     ],
+     "title": "ScopeBlockerBinding",
+     "type": "object"
+    },
     "ScopeGrant": {
      "description": "The binding and the exact paths of one scope-drift approval.\n\n``head`` is a plain ``str``: the writer validates the full 40-hex shape, and\nthe carry re-validates it, so a malformed value never becomes a pydantic\nerror on a seam that must not raise. ``repo``, ``pr_number`` and\n``plan_fingerprint`` are ``None`` when that dimension was unknown at grant\ntime; ``None`` on the repository binding fails the carry closed.",
      "properties": {
@@ -3769,6 +4770,332 @@
       "recorded_at"
      ],
      "title": "ScopeGrant",
+     "type": "object"
+    },
+    "ScopeRecoveryReceipt": {
+     "description": "One applied recovery transition, kept on the row for good.\n\nA replan is ``pending`` while its archive is incomplete, then ``settled``. A\nretry is ``pending`` while its authority is open, ``settled`` once the row\npasses IMPL or completes, and ``invalidated`` only when it is closed while\nopen. ``park_extra_files`` is ``None`` when unknown; ``[]`` never stands\nfor unknown. ``replaced`` and ``archived`` belong to a replan, ``proof`` to\na retry. The three ``unverified_*`` fields describe the open unverified\nstreak of an open retry.",
+     "properties": {
+      "transition_id": {
+       "title": "Transition Id",
+       "type": "string"
+      },
+      "action": {
+       "enum": [
+        "replan",
+        "retry-original-plan"
+       ],
+       "title": "Action",
+       "type": "string"
+      },
+      "client": {
+       "title": "Client",
+       "type": "string"
+      },
+      "ticket_id": {
+       "title": "Ticket Id",
+       "type": "string"
+      },
+      "row_created_at": {
+       "format": "date-time",
+       "title": "Row Created At",
+       "type": "string"
+      },
+      "state": {
+       "enum": [
+        "pending",
+        "settled",
+        "invalidated"
+       ],
+       "title": "State",
+       "type": "string"
+      },
+      "closed_reason": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Closed Reason"
+      },
+      "superseded_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Superseded At"
+      },
+      "park_token": {
+       "title": "Park Token",
+       "type": "string"
+      },
+      "parked_at": {
+       "format": "date-time",
+       "title": "Parked At",
+       "type": "string"
+      },
+      "session_id": {
+       "title": "Session Id",
+       "type": "string"
+      },
+      "blocker_digest": {
+       "title": "Blocker Digest",
+       "type": "string"
+      },
+      "head_sha": {
+       "title": "Head Sha",
+       "type": "string"
+      },
+      "pr_url": {
+       "title": "Pr Url",
+       "type": "string"
+      },
+      "worktree": {
+       "title": "Worktree",
+       "type": "string"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "applied_at": {
+       "format": "date-time",
+       "title": "Applied At",
+       "type": "string"
+      },
+      "from_stage": {
+       "$ref": "#/$defs/Stage"
+      },
+      "to_stage": {
+       "$ref": "#/$defs/Stage"
+      },
+      "park_extra_files": {
+       "anyOf": [
+        {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Park Extra Files"
+      },
+      "restored_parked_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Restored Parked At"
+      },
+      "event_recorded_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Event Recorded At"
+      },
+      "unverified_since": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Since"
+      },
+      "unverified_reported_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Reported At"
+      },
+      "unverified_boundary": {
+       "anyOf": [
+        {
+         "enum": [
+          "dispatch",
+          "worker"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Boundary"
+      },
+      "replaced": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ReplacedAuthority"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "archived": {
+       "anyOf": [
+        {
+         "items": {
+          "$ref": "#/$defs/ArchivedArtifact"
+         },
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Archived"
+      },
+      "proof": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ScopeRetryProof"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      }
+     },
+     "required": [
+      "transition_id",
+      "action",
+      "client",
+      "ticket_id",
+      "row_created_at",
+      "state",
+      "park_token",
+      "parked_at",
+      "session_id",
+      "blocker_digest",
+      "head_sha",
+      "pr_url",
+      "worktree",
+      "actor",
+      "applied_at",
+      "from_stage",
+      "to_stage",
+      "park_extra_files"
+     ],
+     "title": "ScopeRecoveryReceipt",
+     "type": "object"
+    },
+    "ScopeRetryProof": {
+     "description": "The evidence that a merged blocker cleared a scope drift park.\n\n``proof_base_oid`` is the base tip read for the proof; each fork is that\nbase's merge-base with the head. ``proof_extra_files`` is always known, so\n``[]`` means none.",
+     "properties": {
+      "blocker_repo": {
+       "title": "Blocker Repo",
+       "type": "string"
+      },
+      "blocker_pr": {
+       "title": "Blocker Pr",
+       "type": "integer"
+      },
+      "base_branch": {
+       "title": "Base Branch",
+       "type": "string"
+      },
+      "bound_base_oid": {
+       "title": "Bound Base Oid",
+       "type": "string"
+      },
+      "proof_base_oid": {
+       "title": "Proof Base Oid",
+       "type": "string"
+      },
+      "bound_fork_oid": {
+       "title": "Bound Fork Oid",
+       "type": "string"
+      },
+      "proof_fork_oid": {
+       "title": "Proof Fork Oid",
+       "type": "string"
+      },
+      "blocker_head_oid": {
+       "title": "Blocker Head Oid",
+       "type": "string"
+      },
+      "merge_commit": {
+       "title": "Merge Commit",
+       "type": "string"
+      },
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "review_policy": {
+       "title": "Review Policy",
+       "type": "string"
+      },
+      "scope_policy": {
+       "title": "Scope Policy",
+       "type": "string"
+      },
+      "proof_extra_files": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Proof Extra Files",
+       "type": "array"
+      }
+     },
+     "required": [
+      "blocker_repo",
+      "blocker_pr",
+      "base_branch",
+      "bound_base_oid",
+      "proof_base_oid",
+      "bound_fork_oid",
+      "proof_fork_oid",
+      "blocker_head_oid",
+      "merge_commit",
+      "plan_fingerprint",
+      "review_policy",
+      "scope_policy",
+      "proof_extra_files"
+     ],
+     "title": "ScopeRetryProof",
      "type": "object"
     },
     "ShippedRedEpisode": {
@@ -4931,6 +6258,47 @@
         }
        ],
        "default": null
+      },
+      "plan_signature": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/PlanSignature"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "plan_hold": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/PlanSignatureHold"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "scope_recoveries": {
+       "items": {
+        "$ref": "#/$defs/ScopeRecoveryReceipt"
+       },
+       "title": "Scope Recoveries",
+       "type": "array"
+      },
+      "park_blocker_digest": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Park Blocker Digest"
       }
      },
      "required": [
@@ -5037,6 +6405,32 @@
   },
   "DevQueueStore": {
    "$defs": {
+    "ArchivedArtifact": {
+     "description": "One ``.cw/`` entry a replan archives; ``sha256`` is set for plan files.",
+     "properties": {
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "sha256": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Sha256"
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "title": "ArchivedArtifact",
+     "type": "object"
+    },
     "AttestationAcceptance": {
      "description": "One engine acceptance row: the criterion id and whether it was met.",
      "properties": {
@@ -5545,7 +6939,7 @@
      "type": "object"
     },
     "MergePrerequisite": {
-     "description": "A same-repo PR that must merge before the row is dispatched again.\n\n``repo`` is the slug gh verified at declaration (the audit ``repo`` of the\n``ticket.held`` event the claim gate records). ``satisfied_at`` is ``None``\nuntil a merge is observed.",
+     "description": "A same-repo PR that must merge before the row is dispatched again.\n\n``repo`` is the slug gh verified at declaration (the audit ``repo`` of the\n``ticket.held`` event the claim gate records). ``satisfied_at`` is ``None``\nuntil a merge is observed. ``scope_blockers`` is the append-only list of\nscope drift parks this PR was recorded as the blocker of (#4042); it is left\nout of the dump while empty.",
      "properties": {
       "pr": {
        "$ref": "#/$defs/PrRef"
@@ -5576,6 +6970,13 @@
        ],
        "default": null,
        "title": "Satisfied At"
+      },
+      "scope_blockers": {
+       "items": {
+        "$ref": "#/$defs/ScopeBlockerBinding"
+       },
+       "title": "Scope Blockers",
+       "type": "array"
       }
      },
      "required": [
@@ -5742,6 +7143,157 @@
      "title": "PendingFixDispatch",
      "type": "object"
     },
+    "PlanSignature": {
+     "description": "The approval record of one reviewed plan on an adopted row.\n\n``scope_policy`` is ``None`` when the scope gate was unavailable at signing.",
+     "properties": {
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "files": {
+       "items": {
+        "type": "string"
+       },
+       "minItems": 1,
+       "title": "Files",
+       "type": "array"
+      },
+      "worktree": {
+       "title": "Worktree",
+       "type": "string"
+      },
+      "review_policy": {
+       "title": "Review Policy",
+       "type": "string"
+      },
+      "scope_policy": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Scope Policy"
+      },
+      "mechanism": {
+       "enum": [
+        "operator",
+        "recipe"
+       ],
+       "title": "Mechanism",
+       "type": "string"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "human_required": {
+       "title": "Human Required",
+       "type": "boolean"
+      },
+      "signed_at": {
+       "format": "date-time",
+       "title": "Signed At",
+       "type": "string"
+      }
+     },
+     "required": [
+      "plan_fingerprint",
+      "files",
+      "worktree",
+      "review_policy",
+      "scope_policy",
+      "mechanism",
+      "actor",
+      "human_required",
+      "signed_at"
+     ],
+     "title": "PlanSignature",
+     "type": "object"
+    },
+    "PlanSignatureHold": {
+     "description": "A returned plan that waits for an operator signature.\n\nEverything after ``applied_at`` is ``None`` until plan review records the\nreviewed text and an operator signs it.",
+     "properties": {
+      "transition_id": {
+       "title": "Transition Id",
+       "type": "string"
+      },
+      "applied_at": {
+       "format": "date-time",
+       "title": "Applied At",
+       "type": "string"
+      },
+      "reviewed_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reviewed Fingerprint"
+      },
+      "reviewed_session_id": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reviewed Session Id"
+      },
+      "signed_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed At"
+      },
+      "signed_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed Fingerprint"
+      },
+      "signed_by": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed By"
+      }
+     },
+     "required": [
+      "transition_id",
+      "applied_at"
+     ],
+     "title": "PlanSignatureHold",
+     "type": "object"
+    },
     "PrRef": {
      "description": "One PR reference: a positive ``number`` and an optional ``owner/repo``.",
      "properties": {
@@ -5858,6 +7410,67 @@
      ],
      "title": "QueueItemStatus",
      "type": "string"
+    },
+    "ReplacedAuthority": {
+     "description": "The row authority a replan cleared, retained on its receipt.",
+     "properties": {
+      "plan_approved_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Approved At"
+      },
+      "plan_approved_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Approved Fingerprint"
+      },
+      "plan_signature": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/PlanSignature"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "scope_grants": {
+       "items": {
+        "$ref": "#/$defs/ScopeGrant"
+       },
+       "title": "Scope Grants",
+       "type": "array"
+      },
+      "review_feedback": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ReviewFeedback"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      }
+     },
+     "title": "ReplacedAuthority",
+     "type": "object"
     },
     "ReviewAttestation": {
      "description": "A clean review exit pinned to one commit (RFC 0017 II1).",
@@ -6209,6 +7822,78 @@
      "title": "ReviewFeedback",
      "type": "object"
     },
+    "ScopeBlockerBinding": {
+     "description": "One park episode a merge prerequisite was recorded as the sole blocker of.\n\n``bound_base_oid`` is the base tip read when the binding was recorded, so it\nstays historical after the base moves.",
+     "properties": {
+      "session_id": {
+       "title": "Session Id",
+       "type": "string"
+      },
+      "parked_at": {
+       "format": "date-time",
+       "title": "Parked At",
+       "type": "string"
+      },
+      "blocker_digest": {
+       "title": "Blocker Digest",
+       "type": "string"
+      },
+      "head_sha": {
+       "title": "Head Sha",
+       "type": "string"
+      },
+      "base_branch": {
+       "title": "Base Branch",
+       "type": "string"
+      },
+      "bound_base_oid": {
+       "title": "Bound Base Oid",
+       "type": "string"
+      },
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "fence": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Fence",
+       "type": "array"
+      },
+      "park_extra_files": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Park Extra Files",
+       "type": "array"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "bound_at": {
+       "format": "date-time",
+       "title": "Bound At",
+       "type": "string"
+      }
+     },
+     "required": [
+      "session_id",
+      "parked_at",
+      "blocker_digest",
+      "head_sha",
+      "base_branch",
+      "bound_base_oid",
+      "plan_fingerprint",
+      "fence",
+      "park_extra_files",
+      "actor",
+      "bound_at"
+     ],
+     "title": "ScopeBlockerBinding",
+     "type": "object"
+    },
     "ScopeGrant": {
      "description": "The binding and the exact paths of one scope-drift approval.\n\n``head`` is a plain ``str``: the writer validates the full 40-hex shape, and\nthe carry re-validates it, so a malformed value never becomes a pydantic\nerror on a seam that must not raise. ``repo``, ``pr_number`` and\n``plan_fingerprint`` are ``None`` when that dimension was unknown at grant\ntime; ``None`` on the repository binding fails the carry closed.",
      "properties": {
@@ -6297,6 +7982,332 @@
       "recorded_at"
      ],
      "title": "ScopeGrant",
+     "type": "object"
+    },
+    "ScopeRecoveryReceipt": {
+     "description": "One applied recovery transition, kept on the row for good.\n\nA replan is ``pending`` while its archive is incomplete, then ``settled``. A\nretry is ``pending`` while its authority is open, ``settled`` once the row\npasses IMPL or completes, and ``invalidated`` only when it is closed while\nopen. ``park_extra_files`` is ``None`` when unknown; ``[]`` never stands\nfor unknown. ``replaced`` and ``archived`` belong to a replan, ``proof`` to\na retry. The three ``unverified_*`` fields describe the open unverified\nstreak of an open retry.",
+     "properties": {
+      "transition_id": {
+       "title": "Transition Id",
+       "type": "string"
+      },
+      "action": {
+       "enum": [
+        "replan",
+        "retry-original-plan"
+       ],
+       "title": "Action",
+       "type": "string"
+      },
+      "client": {
+       "title": "Client",
+       "type": "string"
+      },
+      "ticket_id": {
+       "title": "Ticket Id",
+       "type": "string"
+      },
+      "row_created_at": {
+       "format": "date-time",
+       "title": "Row Created At",
+       "type": "string"
+      },
+      "state": {
+       "enum": [
+        "pending",
+        "settled",
+        "invalidated"
+       ],
+       "title": "State",
+       "type": "string"
+      },
+      "closed_reason": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Closed Reason"
+      },
+      "superseded_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Superseded At"
+      },
+      "park_token": {
+       "title": "Park Token",
+       "type": "string"
+      },
+      "parked_at": {
+       "format": "date-time",
+       "title": "Parked At",
+       "type": "string"
+      },
+      "session_id": {
+       "title": "Session Id",
+       "type": "string"
+      },
+      "blocker_digest": {
+       "title": "Blocker Digest",
+       "type": "string"
+      },
+      "head_sha": {
+       "title": "Head Sha",
+       "type": "string"
+      },
+      "pr_url": {
+       "title": "Pr Url",
+       "type": "string"
+      },
+      "worktree": {
+       "title": "Worktree",
+       "type": "string"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "applied_at": {
+       "format": "date-time",
+       "title": "Applied At",
+       "type": "string"
+      },
+      "from_stage": {
+       "$ref": "#/$defs/Stage"
+      },
+      "to_stage": {
+       "$ref": "#/$defs/Stage"
+      },
+      "park_extra_files": {
+       "anyOf": [
+        {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Park Extra Files"
+      },
+      "restored_parked_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Restored Parked At"
+      },
+      "event_recorded_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Event Recorded At"
+      },
+      "unverified_since": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Since"
+      },
+      "unverified_reported_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Reported At"
+      },
+      "unverified_boundary": {
+       "anyOf": [
+        {
+         "enum": [
+          "dispatch",
+          "worker"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Boundary"
+      },
+      "replaced": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ReplacedAuthority"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "archived": {
+       "anyOf": [
+        {
+         "items": {
+          "$ref": "#/$defs/ArchivedArtifact"
+         },
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Archived"
+      },
+      "proof": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ScopeRetryProof"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      }
+     },
+     "required": [
+      "transition_id",
+      "action",
+      "client",
+      "ticket_id",
+      "row_created_at",
+      "state",
+      "park_token",
+      "parked_at",
+      "session_id",
+      "blocker_digest",
+      "head_sha",
+      "pr_url",
+      "worktree",
+      "actor",
+      "applied_at",
+      "from_stage",
+      "to_stage",
+      "park_extra_files"
+     ],
+     "title": "ScopeRecoveryReceipt",
+     "type": "object"
+    },
+    "ScopeRetryProof": {
+     "description": "The evidence that a merged blocker cleared a scope drift park.\n\n``proof_base_oid`` is the base tip read for the proof; each fork is that\nbase's merge-base with the head. ``proof_extra_files`` is always known, so\n``[]`` means none.",
+     "properties": {
+      "blocker_repo": {
+       "title": "Blocker Repo",
+       "type": "string"
+      },
+      "blocker_pr": {
+       "title": "Blocker Pr",
+       "type": "integer"
+      },
+      "base_branch": {
+       "title": "Base Branch",
+       "type": "string"
+      },
+      "bound_base_oid": {
+       "title": "Bound Base Oid",
+       "type": "string"
+      },
+      "proof_base_oid": {
+       "title": "Proof Base Oid",
+       "type": "string"
+      },
+      "bound_fork_oid": {
+       "title": "Bound Fork Oid",
+       "type": "string"
+      },
+      "proof_fork_oid": {
+       "title": "Proof Fork Oid",
+       "type": "string"
+      },
+      "blocker_head_oid": {
+       "title": "Blocker Head Oid",
+       "type": "string"
+      },
+      "merge_commit": {
+       "title": "Merge Commit",
+       "type": "string"
+      },
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "review_policy": {
+       "title": "Review Policy",
+       "type": "string"
+      },
+      "scope_policy": {
+       "title": "Scope Policy",
+       "type": "string"
+      },
+      "proof_extra_files": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Proof Extra Files",
+       "type": "array"
+      }
+     },
+     "required": [
+      "blocker_repo",
+      "blocker_pr",
+      "base_branch",
+      "bound_base_oid",
+      "proof_base_oid",
+      "bound_fork_oid",
+      "proof_fork_oid",
+      "blocker_head_oid",
+      "merge_commit",
+      "plan_fingerprint",
+      "review_policy",
+      "scope_policy",
+      "proof_extra_files"
+     ],
+     "title": "ScopeRetryProof",
      "type": "object"
     },
     "ShippedRedEpisode": {
@@ -7459,6 +9470,47 @@
         }
        ],
        "default": null
+      },
+      "plan_signature": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/PlanSignature"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "plan_hold": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/PlanSignatureHold"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "scope_recoveries": {
+       "items": {
+        "$ref": "#/$defs/ScopeRecoveryReceipt"
+       },
+       "title": "Scope Recoveries",
+       "type": "array"
+      },
+      "park_blocker_digest": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Park Blocker Digest"
       }
      },
      "required": [
@@ -7635,7 +9687,7 @@
    "description": "Persisted dev-queue state holding TicketTasks.",
    "properties": {
     "schema_version": {
-     "default": 66,
+     "default": 67,
      "title": "Schema Version",
      "type": "integer"
     },
@@ -7851,6 +9903,32 @@
  "serialization": {
   "TicketTask": {
    "$defs": {
+    "ArchivedArtifact": {
+     "description": "One ``.cw/`` entry a replan archives; ``sha256`` is set for plan files.",
+     "properties": {
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "sha256": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Sha256"
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "title": "ArchivedArtifact",
+     "type": "object"
+    },
     "AttestationAcceptance": {
      "description": "One engine acceptance row: the criterion id and whether it was met.",
      "properties": {
@@ -8359,7 +10437,7 @@
      "type": "object"
     },
     "MergePrerequisite": {
-     "description": "A same-repo PR that must merge before the row is dispatched again.\n\n``repo`` is the slug gh verified at declaration (the audit ``repo`` of the\n``ticket.held`` event the claim gate records). ``satisfied_at`` is ``None``\nuntil a merge is observed.",
+     "description": "A same-repo PR that must merge before the row is dispatched again.\n\n``repo`` is the slug gh verified at declaration (the audit ``repo`` of the\n``ticket.held`` event the claim gate records). ``satisfied_at`` is ``None``\nuntil a merge is observed. ``scope_blockers`` is the append-only list of\nscope drift parks this PR was recorded as the blocker of (#4042); it is left\nout of the dump while empty.",
      "properties": {
       "pr": {
        "$ref": "#/$defs/PrRef"
@@ -8390,6 +10468,13 @@
        ],
        "default": null,
        "title": "Satisfied At"
+      },
+      "scope_blockers": {
+       "items": {
+        "$ref": "#/$defs/ScopeBlockerBinding"
+       },
+       "title": "Scope Blockers",
+       "type": "array"
       }
      },
      "required": [
@@ -8556,6 +10641,157 @@
      "title": "PendingFixDispatch",
      "type": "object"
     },
+    "PlanSignature": {
+     "description": "The approval record of one reviewed plan on an adopted row.\n\n``scope_policy`` is ``None`` when the scope gate was unavailable at signing.",
+     "properties": {
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "files": {
+       "items": {
+        "type": "string"
+       },
+       "minItems": 1,
+       "title": "Files",
+       "type": "array"
+      },
+      "worktree": {
+       "title": "Worktree",
+       "type": "string"
+      },
+      "review_policy": {
+       "title": "Review Policy",
+       "type": "string"
+      },
+      "scope_policy": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Scope Policy"
+      },
+      "mechanism": {
+       "enum": [
+        "operator",
+        "recipe"
+       ],
+       "title": "Mechanism",
+       "type": "string"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "human_required": {
+       "title": "Human Required",
+       "type": "boolean"
+      },
+      "signed_at": {
+       "format": "date-time",
+       "title": "Signed At",
+       "type": "string"
+      }
+     },
+     "required": [
+      "plan_fingerprint",
+      "files",
+      "worktree",
+      "review_policy",
+      "scope_policy",
+      "mechanism",
+      "actor",
+      "human_required",
+      "signed_at"
+     ],
+     "title": "PlanSignature",
+     "type": "object"
+    },
+    "PlanSignatureHold": {
+     "description": "A returned plan that waits for an operator signature.\n\nEverything after ``applied_at`` is ``None`` until plan review records the\nreviewed text and an operator signs it.",
+     "properties": {
+      "transition_id": {
+       "title": "Transition Id",
+       "type": "string"
+      },
+      "applied_at": {
+       "format": "date-time",
+       "title": "Applied At",
+       "type": "string"
+      },
+      "reviewed_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reviewed Fingerprint"
+      },
+      "reviewed_session_id": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reviewed Session Id"
+      },
+      "signed_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed At"
+      },
+      "signed_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed Fingerprint"
+      },
+      "signed_by": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed By"
+      }
+     },
+     "required": [
+      "transition_id",
+      "applied_at"
+     ],
+     "title": "PlanSignatureHold",
+     "type": "object"
+    },
     "PrRef": {
      "description": "One PR reference: a positive ``number`` and an optional ``owner/repo``.",
      "properties": {
@@ -8672,6 +10908,67 @@
      ],
      "title": "QueueItemStatus",
      "type": "string"
+    },
+    "ReplacedAuthority": {
+     "description": "The row authority a replan cleared, retained on its receipt.",
+     "properties": {
+      "plan_approved_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Approved At"
+      },
+      "plan_approved_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Approved Fingerprint"
+      },
+      "plan_signature": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/PlanSignature"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "scope_grants": {
+       "items": {
+        "$ref": "#/$defs/ScopeGrant"
+       },
+       "title": "Scope Grants",
+       "type": "array"
+      },
+      "review_feedback": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ReviewFeedback"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      }
+     },
+     "title": "ReplacedAuthority",
+     "type": "object"
     },
     "ReviewAttestation": {
      "description": "A clean review exit pinned to one commit (RFC 0017 II1).",
@@ -9023,6 +11320,78 @@
      "title": "ReviewFeedback",
      "type": "object"
     },
+    "ScopeBlockerBinding": {
+     "description": "One park episode a merge prerequisite was recorded as the sole blocker of.\n\n``bound_base_oid`` is the base tip read when the binding was recorded, so it\nstays historical after the base moves.",
+     "properties": {
+      "session_id": {
+       "title": "Session Id",
+       "type": "string"
+      },
+      "parked_at": {
+       "format": "date-time",
+       "title": "Parked At",
+       "type": "string"
+      },
+      "blocker_digest": {
+       "title": "Blocker Digest",
+       "type": "string"
+      },
+      "head_sha": {
+       "title": "Head Sha",
+       "type": "string"
+      },
+      "base_branch": {
+       "title": "Base Branch",
+       "type": "string"
+      },
+      "bound_base_oid": {
+       "title": "Bound Base Oid",
+       "type": "string"
+      },
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "fence": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Fence",
+       "type": "array"
+      },
+      "park_extra_files": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Park Extra Files",
+       "type": "array"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "bound_at": {
+       "format": "date-time",
+       "title": "Bound At",
+       "type": "string"
+      }
+     },
+     "required": [
+      "session_id",
+      "parked_at",
+      "blocker_digest",
+      "head_sha",
+      "base_branch",
+      "bound_base_oid",
+      "plan_fingerprint",
+      "fence",
+      "park_extra_files",
+      "actor",
+      "bound_at"
+     ],
+     "title": "ScopeBlockerBinding",
+     "type": "object"
+    },
     "ScopeGrant": {
      "description": "The binding and the exact paths of one scope-drift approval.\n\n``head`` is a plain ``str``: the writer validates the full 40-hex shape, and\nthe carry re-validates it, so a malformed value never becomes a pydantic\nerror on a seam that must not raise. ``repo``, ``pr_number`` and\n``plan_fingerprint`` are ``None`` when that dimension was unknown at grant\ntime; ``None`` on the repository binding fails the carry closed.",
      "properties": {
@@ -9111,6 +11480,332 @@
       "recorded_at"
      ],
      "title": "ScopeGrant",
+     "type": "object"
+    },
+    "ScopeRecoveryReceipt": {
+     "description": "One applied recovery transition, kept on the row for good.\n\nA replan is ``pending`` while its archive is incomplete, then ``settled``. A\nretry is ``pending`` while its authority is open, ``settled`` once the row\npasses IMPL or completes, and ``invalidated`` only when it is closed while\nopen. ``park_extra_files`` is ``None`` when unknown; ``[]`` never stands\nfor unknown. ``replaced`` and ``archived`` belong to a replan, ``proof`` to\na retry. The three ``unverified_*`` fields describe the open unverified\nstreak of an open retry.",
+     "properties": {
+      "transition_id": {
+       "title": "Transition Id",
+       "type": "string"
+      },
+      "action": {
+       "enum": [
+        "replan",
+        "retry-original-plan"
+       ],
+       "title": "Action",
+       "type": "string"
+      },
+      "client": {
+       "title": "Client",
+       "type": "string"
+      },
+      "ticket_id": {
+       "title": "Ticket Id",
+       "type": "string"
+      },
+      "row_created_at": {
+       "format": "date-time",
+       "title": "Row Created At",
+       "type": "string"
+      },
+      "state": {
+       "enum": [
+        "pending",
+        "settled",
+        "invalidated"
+       ],
+       "title": "State",
+       "type": "string"
+      },
+      "closed_reason": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Closed Reason"
+      },
+      "superseded_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Superseded At"
+      },
+      "park_token": {
+       "title": "Park Token",
+       "type": "string"
+      },
+      "parked_at": {
+       "format": "date-time",
+       "title": "Parked At",
+       "type": "string"
+      },
+      "session_id": {
+       "title": "Session Id",
+       "type": "string"
+      },
+      "blocker_digest": {
+       "title": "Blocker Digest",
+       "type": "string"
+      },
+      "head_sha": {
+       "title": "Head Sha",
+       "type": "string"
+      },
+      "pr_url": {
+       "title": "Pr Url",
+       "type": "string"
+      },
+      "worktree": {
+       "title": "Worktree",
+       "type": "string"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "applied_at": {
+       "format": "date-time",
+       "title": "Applied At",
+       "type": "string"
+      },
+      "from_stage": {
+       "$ref": "#/$defs/Stage"
+      },
+      "to_stage": {
+       "$ref": "#/$defs/Stage"
+      },
+      "park_extra_files": {
+       "anyOf": [
+        {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Park Extra Files"
+      },
+      "restored_parked_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Restored Parked At"
+      },
+      "event_recorded_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Event Recorded At"
+      },
+      "unverified_since": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Since"
+      },
+      "unverified_reported_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Reported At"
+      },
+      "unverified_boundary": {
+       "anyOf": [
+        {
+         "enum": [
+          "dispatch",
+          "worker"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Boundary"
+      },
+      "replaced": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ReplacedAuthority"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "archived": {
+       "anyOf": [
+        {
+         "items": {
+          "$ref": "#/$defs/ArchivedArtifact"
+         },
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Archived"
+      },
+      "proof": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ScopeRetryProof"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      }
+     },
+     "required": [
+      "transition_id",
+      "action",
+      "client",
+      "ticket_id",
+      "row_created_at",
+      "state",
+      "park_token",
+      "parked_at",
+      "session_id",
+      "blocker_digest",
+      "head_sha",
+      "pr_url",
+      "worktree",
+      "actor",
+      "applied_at",
+      "from_stage",
+      "to_stage",
+      "park_extra_files"
+     ],
+     "title": "ScopeRecoveryReceipt",
+     "type": "object"
+    },
+    "ScopeRetryProof": {
+     "description": "The evidence that a merged blocker cleared a scope drift park.\n\n``proof_base_oid`` is the base tip read for the proof; each fork is that\nbase's merge-base with the head. ``proof_extra_files`` is always known, so\n``[]`` means none.",
+     "properties": {
+      "blocker_repo": {
+       "title": "Blocker Repo",
+       "type": "string"
+      },
+      "blocker_pr": {
+       "title": "Blocker Pr",
+       "type": "integer"
+      },
+      "base_branch": {
+       "title": "Base Branch",
+       "type": "string"
+      },
+      "bound_base_oid": {
+       "title": "Bound Base Oid",
+       "type": "string"
+      },
+      "proof_base_oid": {
+       "title": "Proof Base Oid",
+       "type": "string"
+      },
+      "bound_fork_oid": {
+       "title": "Bound Fork Oid",
+       "type": "string"
+      },
+      "proof_fork_oid": {
+       "title": "Proof Fork Oid",
+       "type": "string"
+      },
+      "blocker_head_oid": {
+       "title": "Blocker Head Oid",
+       "type": "string"
+      },
+      "merge_commit": {
+       "title": "Merge Commit",
+       "type": "string"
+      },
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "review_policy": {
+       "title": "Review Policy",
+       "type": "string"
+      },
+      "scope_policy": {
+       "title": "Scope Policy",
+       "type": "string"
+      },
+      "proof_extra_files": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Proof Extra Files",
+       "type": "array"
+      }
+     },
+     "required": [
+      "blocker_repo",
+      "blocker_pr",
+      "base_branch",
+      "bound_base_oid",
+      "proof_base_oid",
+      "bound_fork_oid",
+      "proof_fork_oid",
+      "blocker_head_oid",
+      "merge_commit",
+      "plan_fingerprint",
+      "review_policy",
+      "scope_policy",
+      "proof_extra_files"
+     ],
+     "title": "ScopeRetryProof",
      "type": "object"
     },
     "ShippedRedEpisode": {
@@ -10346,6 +13041,47 @@
       }
      ],
      "default": null
+    },
+    "plan_signature": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PlanSignature"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "plan_hold": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/PlanSignatureHold"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "scope_recoveries": {
+     "items": {
+      "$ref": "#/$defs/ScopeRecoveryReceipt"
+     },
+     "title": "Scope Recoveries",
+     "type": "array"
+    },
+    "park_blocker_digest": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Park Blocker Digest"
     }
    },
    "required": [
@@ -10357,6 +13093,32 @@
   },
   "DevQueueStore": {
    "$defs": {
+    "ArchivedArtifact": {
+     "description": "One ``.cw/`` entry a replan archives; ``sha256`` is set for plan files.",
+     "properties": {
+      "name": {
+       "title": "Name",
+       "type": "string"
+      },
+      "sha256": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Sha256"
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "title": "ArchivedArtifact",
+     "type": "object"
+    },
     "AttestationAcceptance": {
      "description": "One engine acceptance row: the criterion id and whether it was met.",
      "properties": {
@@ -10865,7 +13627,7 @@
      "type": "object"
     },
     "MergePrerequisite": {
-     "description": "A same-repo PR that must merge before the row is dispatched again.\n\n``repo`` is the slug gh verified at declaration (the audit ``repo`` of the\n``ticket.held`` event the claim gate records). ``satisfied_at`` is ``None``\nuntil a merge is observed.",
+     "description": "A same-repo PR that must merge before the row is dispatched again.\n\n``repo`` is the slug gh verified at declaration (the audit ``repo`` of the\n``ticket.held`` event the claim gate records). ``satisfied_at`` is ``None``\nuntil a merge is observed. ``scope_blockers`` is the append-only list of\nscope drift parks this PR was recorded as the blocker of (#4042); it is left\nout of the dump while empty.",
      "properties": {
       "pr": {
        "$ref": "#/$defs/PrRef"
@@ -10896,6 +13658,13 @@
        ],
        "default": null,
        "title": "Satisfied At"
+      },
+      "scope_blockers": {
+       "items": {
+        "$ref": "#/$defs/ScopeBlockerBinding"
+       },
+       "title": "Scope Blockers",
+       "type": "array"
       }
      },
      "required": [
@@ -11062,6 +13831,157 @@
      "title": "PendingFixDispatch",
      "type": "object"
     },
+    "PlanSignature": {
+     "description": "The approval record of one reviewed plan on an adopted row.\n\n``scope_policy`` is ``None`` when the scope gate was unavailable at signing.",
+     "properties": {
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "files": {
+       "items": {
+        "type": "string"
+       },
+       "minItems": 1,
+       "title": "Files",
+       "type": "array"
+      },
+      "worktree": {
+       "title": "Worktree",
+       "type": "string"
+      },
+      "review_policy": {
+       "title": "Review Policy",
+       "type": "string"
+      },
+      "scope_policy": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Scope Policy"
+      },
+      "mechanism": {
+       "enum": [
+        "operator",
+        "recipe"
+       ],
+       "title": "Mechanism",
+       "type": "string"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "human_required": {
+       "title": "Human Required",
+       "type": "boolean"
+      },
+      "signed_at": {
+       "format": "date-time",
+       "title": "Signed At",
+       "type": "string"
+      }
+     },
+     "required": [
+      "plan_fingerprint",
+      "files",
+      "worktree",
+      "review_policy",
+      "scope_policy",
+      "mechanism",
+      "actor",
+      "human_required",
+      "signed_at"
+     ],
+     "title": "PlanSignature",
+     "type": "object"
+    },
+    "PlanSignatureHold": {
+     "description": "A returned plan that waits for an operator signature.\n\nEverything after ``applied_at`` is ``None`` until plan review records the\nreviewed text and an operator signs it.",
+     "properties": {
+      "transition_id": {
+       "title": "Transition Id",
+       "type": "string"
+      },
+      "applied_at": {
+       "format": "date-time",
+       "title": "Applied At",
+       "type": "string"
+      },
+      "reviewed_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reviewed Fingerprint"
+      },
+      "reviewed_session_id": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Reviewed Session Id"
+      },
+      "signed_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed At"
+      },
+      "signed_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed Fingerprint"
+      },
+      "signed_by": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Signed By"
+      }
+     },
+     "required": [
+      "transition_id",
+      "applied_at"
+     ],
+     "title": "PlanSignatureHold",
+     "type": "object"
+    },
     "PrRef": {
      "description": "One PR reference: a positive ``number`` and an optional ``owner/repo``.",
      "properties": {
@@ -11178,6 +14098,67 @@
      ],
      "title": "QueueItemStatus",
      "type": "string"
+    },
+    "ReplacedAuthority": {
+     "description": "The row authority a replan cleared, retained on its receipt.",
+     "properties": {
+      "plan_approved_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Approved At"
+      },
+      "plan_approved_fingerprint": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Approved Fingerprint"
+      },
+      "plan_signature": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/PlanSignature"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "scope_grants": {
+       "items": {
+        "$ref": "#/$defs/ScopeGrant"
+       },
+       "title": "Scope Grants",
+       "type": "array"
+      },
+      "review_feedback": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ReviewFeedback"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      }
+     },
+     "title": "ReplacedAuthority",
+     "type": "object"
     },
     "ReviewAttestation": {
      "description": "A clean review exit pinned to one commit (RFC 0017 II1).",
@@ -11529,6 +14510,78 @@
      "title": "ReviewFeedback",
      "type": "object"
     },
+    "ScopeBlockerBinding": {
+     "description": "One park episode a merge prerequisite was recorded as the sole blocker of.\n\n``bound_base_oid`` is the base tip read when the binding was recorded, so it\nstays historical after the base moves.",
+     "properties": {
+      "session_id": {
+       "title": "Session Id",
+       "type": "string"
+      },
+      "parked_at": {
+       "format": "date-time",
+       "title": "Parked At",
+       "type": "string"
+      },
+      "blocker_digest": {
+       "title": "Blocker Digest",
+       "type": "string"
+      },
+      "head_sha": {
+       "title": "Head Sha",
+       "type": "string"
+      },
+      "base_branch": {
+       "title": "Base Branch",
+       "type": "string"
+      },
+      "bound_base_oid": {
+       "title": "Bound Base Oid",
+       "type": "string"
+      },
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "fence": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Fence",
+       "type": "array"
+      },
+      "park_extra_files": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Park Extra Files",
+       "type": "array"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "bound_at": {
+       "format": "date-time",
+       "title": "Bound At",
+       "type": "string"
+      }
+     },
+     "required": [
+      "session_id",
+      "parked_at",
+      "blocker_digest",
+      "head_sha",
+      "base_branch",
+      "bound_base_oid",
+      "plan_fingerprint",
+      "fence",
+      "park_extra_files",
+      "actor",
+      "bound_at"
+     ],
+     "title": "ScopeBlockerBinding",
+     "type": "object"
+    },
     "ScopeGrant": {
      "description": "The binding and the exact paths of one scope-drift approval.\n\n``head`` is a plain ``str``: the writer validates the full 40-hex shape, and\nthe carry re-validates it, so a malformed value never becomes a pydantic\nerror on a seam that must not raise. ``repo``, ``pr_number`` and\n``plan_fingerprint`` are ``None`` when that dimension was unknown at grant\ntime; ``None`` on the repository binding fails the carry closed.",
      "properties": {
@@ -11617,6 +14670,332 @@
       "recorded_at"
      ],
      "title": "ScopeGrant",
+     "type": "object"
+    },
+    "ScopeRecoveryReceipt": {
+     "description": "One applied recovery transition, kept on the row for good.\n\nA replan is ``pending`` while its archive is incomplete, then ``settled``. A\nretry is ``pending`` while its authority is open, ``settled`` once the row\npasses IMPL or completes, and ``invalidated`` only when it is closed while\nopen. ``park_extra_files`` is ``None`` when unknown; ``[]`` never stands\nfor unknown. ``replaced`` and ``archived`` belong to a replan, ``proof`` to\na retry. The three ``unverified_*`` fields describe the open unverified\nstreak of an open retry.",
+     "properties": {
+      "transition_id": {
+       "title": "Transition Id",
+       "type": "string"
+      },
+      "action": {
+       "enum": [
+        "replan",
+        "retry-original-plan"
+       ],
+       "title": "Action",
+       "type": "string"
+      },
+      "client": {
+       "title": "Client",
+       "type": "string"
+      },
+      "ticket_id": {
+       "title": "Ticket Id",
+       "type": "string"
+      },
+      "row_created_at": {
+       "format": "date-time",
+       "title": "Row Created At",
+       "type": "string"
+      },
+      "state": {
+       "enum": [
+        "pending",
+        "settled",
+        "invalidated"
+       ],
+       "title": "State",
+       "type": "string"
+      },
+      "closed_reason": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Closed Reason"
+      },
+      "superseded_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Superseded At"
+      },
+      "park_token": {
+       "title": "Park Token",
+       "type": "string"
+      },
+      "parked_at": {
+       "format": "date-time",
+       "title": "Parked At",
+       "type": "string"
+      },
+      "session_id": {
+       "title": "Session Id",
+       "type": "string"
+      },
+      "blocker_digest": {
+       "title": "Blocker Digest",
+       "type": "string"
+      },
+      "head_sha": {
+       "title": "Head Sha",
+       "type": "string"
+      },
+      "pr_url": {
+       "title": "Pr Url",
+       "type": "string"
+      },
+      "worktree": {
+       "title": "Worktree",
+       "type": "string"
+      },
+      "actor": {
+       "title": "Actor",
+       "type": "string"
+      },
+      "applied_at": {
+       "format": "date-time",
+       "title": "Applied At",
+       "type": "string"
+      },
+      "from_stage": {
+       "$ref": "#/$defs/Stage"
+      },
+      "to_stage": {
+       "$ref": "#/$defs/Stage"
+      },
+      "park_extra_files": {
+       "anyOf": [
+        {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Park Extra Files"
+      },
+      "restored_parked_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Restored Parked At"
+      },
+      "event_recorded_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Event Recorded At"
+      },
+      "unverified_since": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Since"
+      },
+      "unverified_reported_at": {
+       "anyOf": [
+        {
+         "format": "date-time",
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Reported At"
+      },
+      "unverified_boundary": {
+       "anyOf": [
+        {
+         "enum": [
+          "dispatch",
+          "worker"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Unverified Boundary"
+      },
+      "replaced": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ReplacedAuthority"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "archived": {
+       "anyOf": [
+        {
+         "items": {
+          "$ref": "#/$defs/ArchivedArtifact"
+         },
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Archived"
+      },
+      "proof": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ScopeRetryProof"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      }
+     },
+     "required": [
+      "transition_id",
+      "action",
+      "client",
+      "ticket_id",
+      "row_created_at",
+      "state",
+      "park_token",
+      "parked_at",
+      "session_id",
+      "blocker_digest",
+      "head_sha",
+      "pr_url",
+      "worktree",
+      "actor",
+      "applied_at",
+      "from_stage",
+      "to_stage",
+      "park_extra_files"
+     ],
+     "title": "ScopeRecoveryReceipt",
+     "type": "object"
+    },
+    "ScopeRetryProof": {
+     "description": "The evidence that a merged blocker cleared a scope drift park.\n\n``proof_base_oid`` is the base tip read for the proof; each fork is that\nbase's merge-base with the head. ``proof_extra_files`` is always known, so\n``[]`` means none.",
+     "properties": {
+      "blocker_repo": {
+       "title": "Blocker Repo",
+       "type": "string"
+      },
+      "blocker_pr": {
+       "title": "Blocker Pr",
+       "type": "integer"
+      },
+      "base_branch": {
+       "title": "Base Branch",
+       "type": "string"
+      },
+      "bound_base_oid": {
+       "title": "Bound Base Oid",
+       "type": "string"
+      },
+      "proof_base_oid": {
+       "title": "Proof Base Oid",
+       "type": "string"
+      },
+      "bound_fork_oid": {
+       "title": "Bound Fork Oid",
+       "type": "string"
+      },
+      "proof_fork_oid": {
+       "title": "Proof Fork Oid",
+       "type": "string"
+      },
+      "blocker_head_oid": {
+       "title": "Blocker Head Oid",
+       "type": "string"
+      },
+      "merge_commit": {
+       "title": "Merge Commit",
+       "type": "string"
+      },
+      "plan_fingerprint": {
+       "title": "Plan Fingerprint",
+       "type": "string"
+      },
+      "review_policy": {
+       "title": "Review Policy",
+       "type": "string"
+      },
+      "scope_policy": {
+       "title": "Scope Policy",
+       "type": "string"
+      },
+      "proof_extra_files": {
+       "items": {
+        "type": "string"
+       },
+       "title": "Proof Extra Files",
+       "type": "array"
+      }
+     },
+     "required": [
+      "blocker_repo",
+      "blocker_pr",
+      "base_branch",
+      "bound_base_oid",
+      "proof_base_oid",
+      "bound_fork_oid",
+      "proof_fork_oid",
+      "blocker_head_oid",
+      "merge_commit",
+      "plan_fingerprint",
+      "review_policy",
+      "scope_policy",
+      "proof_extra_files"
+     ],
+     "title": "ScopeRetryProof",
      "type": "object"
     },
     "ShippedRedEpisode": {
@@ -12778,6 +16157,47 @@
         }
        ],
        "default": null
+      },
+      "plan_signature": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/PlanSignature"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "plan_hold": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/PlanSignatureHold"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "scope_recoveries": {
+       "items": {
+        "$ref": "#/$defs/ScopeRecoveryReceipt"
+       },
+       "title": "Scope Recoveries",
+       "type": "array"
+      },
+      "park_blocker_digest": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Park Blocker Digest"
       }
      },
      "required": [
@@ -12954,7 +16374,7 @@
    "description": "Persisted dev-queue state holding TicketTasks.",
    "properties": {
     "schema_version": {
-     "default": 66,
+     "default": 67,
      "title": "Schema Version",
      "type": "integer"
     },

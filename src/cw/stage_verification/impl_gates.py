@@ -19,11 +19,15 @@ touched Python files, :mod:`cw.codex_impl._type_gate`, #3531).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
 import sys
+import tempfile
+import tomllib
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from cw._git import git_clean_env, git_output, run_git
@@ -45,6 +49,7 @@ from cw.codex_review import (
     CODEX_FIX_SCOPE_DRIFT,
 )
 from cw.models.repair_entry import is_adopted_repair_entry
+from cw.models.scope_recovery import ScopeMeasurement
 from cw.stage_verification.fence import scope_violation_breach, scope_violations
 from cw.stage_verification.impl_block import (
     IMPL_FAILED,
@@ -56,7 +61,6 @@ from cw.worktree import _parse_numstat_totals
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
-    from pathlib import Path
 
     from cw.auto_dev_result.schema._vocab import ScopeTier
     from cw.codex_fix_loop.gates import GatePlan, GateScope
@@ -84,6 +88,9 @@ _SHA_PREFIX_CHARS: Final = 12
 _GIT_OK: Final = 0
 _TOUCHED_FILE: Final = "touched-files.txt"
 _APPROVED_FILE: Final = "approved-extra.txt"
+_PYPROJECT: Final = "pyproject.toml"
+_MEASURE_PLAN_FILE: Final = "plan.md"
+_MEASURE_TIMEOUT_SECONDS: Final = 30
 
 _STAGED_SET_REASON: Final = "staged_set"
 
@@ -234,6 +241,122 @@ def _marker_block(script: Path) -> ImplBlock | None:
         "`# cw-script-version: N` comment line in the first 5 lines); the "
         "scope-conformance script was not run",
     )
+
+
+def _installed_scope_script(worktree: Path) -> Path | None:
+    """The published scope script, or None when it cannot speak for *worktree*.
+
+    None when it is absent, its version marker is stale, or the worktree carries
+    a repo-local copy that differs (gate 2 would run that one instead).
+    """
+    installed = Path.home() / ".claude" / "scripts" / SCOPE_SCRIPT_NAME
+    if not installed.is_file() or not script_marker_ok(
+        installed, MIN_SCOPE_SCRIPT_VERSION
+    ):
+        return None
+    local = _scope_script(worktree)
+    if local is not None and local.read_bytes() != installed.read_bytes():
+        return None
+    return installed
+
+
+def _scope_thresholds_table(worktree: Path) -> object:
+    """The worktree's ``[tool.cw.scope_conformance]`` table, ``{}`` when unread.
+
+    The script falls back to its shipped defaults on every read error, so an
+    unreadable table and an absent one are the same policy.
+    """
+    try:
+        with (worktree / _PYPROJECT).open("rb") as handle:
+            data: object = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    for key in ("tool", "cw", "scope_conformance"):
+        data = data.get(key, {}) if isinstance(data, dict) else {}
+    return data
+
+
+def scope_policy_fingerprint(worktree: Path) -> str | None:
+    """A sha256 of the scope gate's policy for *worktree*, None when unavailable.
+
+    Covers the installed gate script and the worktree's threshold table (#4042).
+    Reads files only.
+    """
+    try:
+        script = _installed_scope_script(worktree)
+        if script is None:
+            return None
+        script_digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    except OSError:
+        return None
+    canonical = json.dumps(
+        [script_digest, _scope_thresholds_table(worktree)],
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _measurement(done: subprocess.CompletedProcess[str]) -> ScopeMeasurement | None:
+    """The verdict of a pass or drift exit whose JSON agrees with it, else None."""
+    verdict = _verdict(done.stdout)
+    if done.returncode not in {_GIT_OK, _EXIT_DRIFT} or verdict is None:
+        return None
+    triggered = verdict.get("triggered")
+    extras = verdict.get("extra_files")
+    if triggered is not (done.returncode == _EXIT_DRIFT) or not isinstance(
+        extras, list
+    ):
+        return None
+    return ScopeMeasurement(triggered, tuple(str(path) for path in extras))
+
+
+def measure_installed_scope(
+    plan_text: str, touched: Sequence[str], *, worktree: Path
+) -> ScopeMeasurement | None:
+    """Measure *touched* against *plan_text* with the installed scope gate (#4042).
+
+    Runs the published script unchanged, with no approved extras, over copies in
+    a scratch directory: only *worktree*'s ``pyproject.toml`` is read from the
+    worktree, for the thresholds gate 2 would apply, and none of its scripts
+    runs. Returns None when the gate is unavailable (see
+    :func:`scope_policy_fingerprint`) or gives no verdict.
+    """
+    try:
+        script = _installed_scope_script(worktree)
+        if script is None:
+            return None
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            plan_path = root / _MEASURE_PLAN_FILE
+            plan_path.write_text(plan_text, encoding="utf-8")
+            touched_file = root / _TOUCHED_FILE
+            touched_file.write_text("\n".join(sorted(touched)) + "\n", encoding="utf-8")
+            thresholds = worktree / _PYPROJECT
+            # Written even when absent, so the script's upward search stops here.
+            (root / _PYPROJECT).write_bytes(
+                thresholds.read_bytes() if thresholds.is_file() else b""
+            )
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--plan",
+                    str(plan_path),
+                    "--touched-files",
+                    str(touched_file),
+                ],
+                cwd=root,
+                env=git_clean_env(),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_MEASURE_TIMEOUT_SECONDS,
+            )
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return None
+    return _measurement(done)
 
 
 def approved_extra(worktree: Path, task: TicketTask) -> tuple[list[str], list[str]]:

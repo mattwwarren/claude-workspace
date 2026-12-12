@@ -39,6 +39,13 @@ from cw.events import record_event
 from cw.gh import fetch_approved_plan_comment
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
 from cw.models.enums import stage_position
+from cw.models.scope_recovery import (
+    awaits_plan_signature,
+    invalidate_open_retry,
+    settle_open_retry,
+    supersede_receipts,
+)
+from cw.plan_fingerprint import compute_plan_draft_fingerprint
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 from cw.worktree import _git_dir, resolve_task_worktree
 
@@ -292,6 +299,7 @@ def transition_task_status(
     # cleared here: they must survive IMPL parks and resumes, and are dropped
     # only when the row leaves IMPL (see _consume_red_recovery_evidence).
     task.shipped_red = None
+    _close_recovery_authority(task, new_status)
     if old_status != new_status:
         # Why: emit inline while callers still hold dev_queue_lock; the
         # inbox lock nests inside it as a leaf (ADR-0019). RFC 0008 W1.
@@ -322,6 +330,20 @@ def transition_task_status(
             },
             correlation_id=task.ticket_id,
         )
+
+
+def _close_recovery_authority(task: TicketTask, new_status: QueueItemStatus) -> None:
+    """Apply a status transition to the row's scope drift recovery state (#4042).
+
+    The recorded blocker digest belongs to one park, so every transition clears
+    it. Completion settles an open retry and cancellation invalidates it; a
+    pending signature hold survives both.
+    """
+    task.park_blocker_digest = None
+    if new_status is QueueItemStatus.COMPLETED:
+        settle_open_retry(task)
+    elif new_status is QueueItemStatus.CANCELLED:
+        invalidate_open_retry(task, "cancelled")
 
 
 def consume_completed_sessions() -> int:
@@ -516,7 +538,7 @@ def _stamp_salvage_stage(task: TicketTask) -> None:
     """
     old_stage = task.stage
     if old_stage != Stage.FINALIZE:
-        enter_stage(task, Stage.FINALIZE)
+        enter_stage(task, Stage.FINALIZE, merged_salvage=True)
     _consume_red_recovery_evidence(task, old_stage, Stage.FINALIZE)
     _emit_stage_change(task, old_stage, Stage.FINALIZE, "advance")
 
@@ -686,12 +708,18 @@ def _review_approval_snapshot(task: TicketTask) -> dict[str, str | None]:
 
 
 def _stage_regress(
-    task: TicketTask, target_stage: Stage, *, merge_conflict_detected: bool = False
+    task: TicketTask,
+    target_stage: Stage,
+    *,
+    merge_conflict_detected: bool = False,
+    count_attempt: bool = True,
 ) -> None:
     """Regress task to a prior pipeline stage for self-heal.
 
     Mutates task in-place: sets stage to target_stage, increments
-    regress_attempts, reverts status to PENDING, and clears session anchors.
+    regress_attempts (unless ``count_attempt=False``), reverts status to
+    PENDING, and clears session anchors. Every scope drift recovery receipt is
+    superseded, which invalidates an open retry (#4042).
     worktree_path is preserved so the next impl session resumes the branch.
     Caller is responsible for stage selection and regress-cap enforcement.
     See GitHub #770. stage_high_water is deliberately NOT touched here --
@@ -705,7 +733,9 @@ def _stage_regress(
     Also clears ``plan_approved_at`` and its v36 companion
     ``plan_approved_fingerprint`` when *target_stage* is ``Stage.PLAN``
     (GitHub #2102) -- a regress into the plan stage means re-plan, and the
-    approval the operator gave the previous plan must not carry over.
+    approval the operator gave the previous plan must not carry over. Its
+    ``plan_signature`` goes with it, as does a signed ``plan_hold``; an
+    unsigned hold stays (#4042).
 
     Also clears ``must_fix_override`` when *target_stage* is ``Stage.REVIEW``
     (GitHub #2205) -- the re-review produces a new verdict, and an override
@@ -733,10 +763,13 @@ def _stage_regress(
     function stays pure mutation, with no git I/O.
     """
     old_stage = task.stage
+    # Before the stage write, which would settle a retry this regress ends.
+    supersede_receipts(task, "regressed", datetime.now(UTC))
     if target_stage != old_stage:
         enter_stage(task, target_stage)
     _consume_red_recovery_evidence(task, old_stage, target_stage)
-    task.regress_attempts += 1
+    if count_attempt:
+        task.regress_attempts += 1
     task.regressed_into_stage = target_stage
     # Shared seam (#1717/#1730 unified re-entry contract, GitHub issue
     # comments posted 2026-08-10): both tickets stamp per-regress-arrival
@@ -771,6 +804,9 @@ def _stage_regress(
         task.plan_approved_at = None
         task.plan_approved_fingerprint = None
         task.scope_grants = []
+        task.plan_signature = None
+        if not awaits_plan_signature(task):
+            task.plan_hold = None
     # A regress INTO review means a re-review, which supersedes the verdict the
     # operator's MUST_FIX override was bound to (#2205).
     if target_stage == Stage.REVIEW:
@@ -840,6 +876,21 @@ def _local_plan_body(task: TicketTask, client_cfg: ClientConfig | None) -> str |
         return None
 
 
+def _returned_plan_is_unchanged(
+    task: TicketTask, client_cfg: ClientConfig | None
+) -> bool:
+    """True iff the reviewed returned plan is this session's and unchanged."""
+    hold = task.plan_hold
+    if hold is None or hold.reviewed_session_id is None:
+        return False
+    body = _local_plan_body(task, client_cfg)
+    return (
+        hold.reviewed_session_id == task.session_id
+        and body is not None
+        and compute_plan_draft_fingerprint(body) == hold.reviewed_fingerprint
+    )
+
+
 def _plan_is_reviewed(task: TicketTask, client_cfg: ClientConfig | None) -> bool:
     """True iff the plan-of-record for *task* carries both signoff markers.
 
@@ -854,7 +905,13 @@ def _plan_is_reviewed(task: TicketTask, client_cfg: ClientConfig | None) -> bool
     closed on a marker that is present but never closed with ``-->`` -- a
     bare substring check would incorrectly accept that malformed body as
     reviewed.
+
+    A row holding an unsigned returned plan (#4042) is judged locally only: the
+    current session must have parked it as reviewed, and ``.cw/plan.md`` must
+    still be that text. A tracker comment or an earlier plan counts for nothing.
     """
+    if awaits_plan_signature(task):
+        return _returned_plan_is_unchanged(task, client_cfg)
     body = None
     if _tracker_allows_github_fetch(client_cfg):
         # No client -> ambient CWD, same fail-open polarity as the tracker check.

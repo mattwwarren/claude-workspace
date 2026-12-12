@@ -31,8 +31,10 @@ below is what registers those commands. Submodules:
   record the approved plan's decided sections on the row (#2984).
 - ``prerequisite`` — the ``prerequisite`` command (#3791): declare or remove a
   verified same-repo PR that must merge before the row dispatches again.
-- ``recover`` — the ``recover-red-pr`` command: disarm a shipped red PR and
-  regress its COMPLETED row to impl with head-pinned CI-failure feedback (#2945).
+- ``recover`` — the recovery commands: ``recover-red-pr`` disarms a shipped red
+  PR and regresses its COMPLETED row to impl with head-pinned CI-failure
+  feedback (#2945); ``recover-plan-scope-drift`` recovers an adopted
+  ``plan_scope_drift`` park with zero file grants (#4042).
 - ``resolve`` — record the operator's answers to a plan park on the row, then
   requeue it through ``crud``'s ``requeue`` (#2702).
 - ``status`` — aggregate status table + lane breakdown rendering.

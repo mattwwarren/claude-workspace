@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
 
 import click
 
@@ -27,8 +28,30 @@ from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, run_git
 from cw.auto_dev_result import SCOPE_TIER_LARGE
 from cw.cli._base import handle_errors
 from cw.cli.review._group import review
+from cw.cli.review.attestation_context import (
+    attestation_schema_ok,
+    live_client,
+    raw_attestation,
+)
 from cw.cli.review.converge import read_context
 from cw.context_queue_metadata import base_branch_from_context
+from cw.large_tier_release import (
+    RULE_LINE_PREFIX,
+    ReleaseCheck,
+    ResolvedRelease,
+    check_attestation_release,
+    configured_engine_skill,
+    evaluate_large_tier_release,
+    resolve_large_tier_release,
+    rule_name,
+    tolerance_resolver,
+)
+from cw.models.client import CLIENT_CONTEXT_KEY
+from cw.models.large_tier_release import (
+    DEFAULT_LARGE_TIER_RELEASE,
+    LARGE_TIER_RELEASE_APPROVAL,
+    SOURCE_DEFAULT,
+)
 from cw.review_approval import (
     APPROVAL_CHANNEL_ABSENT,
     APPROVAL_UNREADABLE,
@@ -38,6 +61,12 @@ from cw.review_approval import (
     render_verdict_line,
     resolve_commit,
 )
+from cw.review_attestation_tolerance import renumber_patterns_for
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from cw.models import ClientConfig
 
 # The first cw-context schema that carries ``queue_metadata.review_approval``.
 _MIN_APPROVAL_SCHEMA = 14
@@ -107,7 +136,52 @@ def _schema_ok(context: dict[str, object]) -> bool:
     )
 
 
-def _large_verdict(worktree: Path, context_path: Path | None) -> ApprovalVerdict:
+class _Judged(NamedTuple):
+    """A Step 4.0 verdict and the release mode it was judged under."""
+
+    verdict: ApprovalVerdict
+    release: ResolvedRelease
+
+
+_DEFAULT_RELEASE = ResolvedRelease(DEFAULT_LARGE_TIER_RELEASE, SOURCE_DEFAULT)
+
+
+def _attestation_probe(
+    context: dict[str, object],
+    root: Path,
+    live: ClientConfig | None,
+    *,
+    head_sha: str | None,
+) -> Callable[[], ReleaseCheck]:
+    """The lazy ``large_tier_release: attestation`` check for this context.
+
+    The attestation is the context's claim, verified through the shared
+    verdict (ticket, client, head, tolerated commits); the engine and the
+    merge tolerance come from the live client config, never from the context.
+    A context below the attestation schema cannot carry one, so it never
+    releases.
+    """
+
+    def probe() -> ReleaseCheck:
+        if not attestation_schema_ok(context):
+            return ReleaseCheck(False, "cw-context predates the attestation channel")
+        return check_attestation_release(
+            raw_attestation(context),
+            expected_ticket=_string_field(context, "ticket_id"),
+            expected_client=_string_field(context, CLIENT_CONTEXT_KEY),
+            configured_engine=configured_engine_skill(live),
+            repo=root,
+            head_sha=head_sha,
+            merge_tolerance_for=tolerance_resolver(
+                live, root, base_branch_from_context(context)
+            ),
+            renumber_patterns=renumber_patterns_for(live),
+        )
+
+    return probe
+
+
+def _large_verdict(worktree: Path, context_path: Path | None) -> _Judged:
     """The verdict for a ``large`` tier, from the context at the guard root."""
     root = _guard_root(worktree)
     ctx_path = context_path or root / _CONTEXT_RELATIVE_PATH
@@ -119,14 +193,20 @@ def _large_verdict(worktree: Path, context_path: Path | None) -> ApprovalVerdict
             ctx_path = root / _CONTEXT_RELATIVE_PATH
             context = read_context(ctx_path)
     if context is None:
-        return ApprovalVerdict(
-            APPROVAL_UNREADABLE,
-            f"{ctx_path} is missing, unreadable or not valid JSON",
+        return _Judged(
+            ApprovalVerdict(
+                APPROVAL_UNREADABLE,
+                f"{ctx_path} is missing, unreadable or not valid JSON",
+            ),
+            _DEFAULT_RELEASE,
         )
     if not _schema_ok(context):
-        return ApprovalVerdict(
-            APPROVAL_CHANNEL_ABSENT,
-            "cw-context schema_version is below 14 or malformed",
+        return _Judged(
+            ApprovalVerdict(
+                APPROVAL_CHANNEL_ABSENT,
+                "cw-context schema_version is below 14 or malformed",
+            ),
+            _DEFAULT_RELEASE,
         )
     approval = ("queue_metadata", "review_approval")
     inputs = ApprovalInputs(
@@ -135,9 +215,17 @@ def _large_verdict(worktree: Path, context_path: Path | None) -> ApprovalVerdict
         approved_sha=_string_field(context, *approval, "reviewed_sha"),
         base_branch=_valid_branch(root, base_branch_from_context(context)),
     )
-    return evaluate_review_approval(
-        inputs, repo=root, head_sha=resolve_commit(root, "HEAD").sha
+    head_sha = resolve_commit(root, "HEAD").sha
+    live = live_client(_string_field(context, CLIENT_CONTEXT_KEY))
+    release = resolve_large_tier_release(live, _string_field(context, "lane"))
+    verdict = evaluate_large_tier_release(
+        inputs,
+        release=release.mode,
+        attestation=_attestation_probe(context, root, live, head_sha=head_sha),
+        repo=root,
+        head_sha=head_sha,
     )
+    return _Judged(verdict, release)
 
 
 @review.command(name="check-approval")
@@ -165,10 +253,21 @@ def check_approval(tier: str, worktree: Path, context_path: Path | None) -> None
     4.0 treats as a park. Never writes.
     """
     if tier == SCOPE_TIER_LARGE:
-        verdict = _large_verdict(worktree.resolve(), context_path)
+        judged = _large_verdict(worktree.resolve(), context_path)
     else:
         # Not large: no context is read, so only the tier decides the verdict.
-        verdict = evaluate_review_approval(
+        small = evaluate_review_approval(
             ApprovalInputs(tier, None, None, None), repo=worktree, head_sha=None
         )
-    click.echo(render_verdict_line(verdict))
+        judged = _Judged(small, _DEFAULT_RELEASE)
+    click.echo(render_verdict_line(judged.verdict))
+    # Stdout stays the one verdict line. The rule that released or parked is
+    # named on stderr only when the lane opted out of the default, so a default
+    # lane's output is byte for byte what it was before #4209.
+    if judged.release.mode != LARGE_TIER_RELEASE_APPROVAL:
+        rule = rule_name(judged.verdict)
+        click.echo(
+            f"{RULE_LINE_PREFIX}{rule} (large_tier_release={judged.release.mode}, "
+            f"set by {judged.release.source})",
+            err=True,
+        )

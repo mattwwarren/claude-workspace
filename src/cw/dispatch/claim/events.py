@@ -102,15 +102,17 @@ def _record_pre_dispatch_attention_event(
     lane: str,
     *,
     paused_status: str,
+    breadcrumbs: str = "",
     extra: Mapping[str, object] | None = None,
 ) -> None:
     """Record a pre-dispatch ``SESSION_NEEDS_ATTENTION`` park (single owner).
 
     Owns the nine-field shape every claim-time park shares. No session ran for
-    these parks, so ``claude_session_id`` is ``None`` and ``breadcrumbs`` is
-    empty. ``session_id`` is the task's pinned session or ``""``.
-    ``paused_status`` passes through unconverted: callers hand in the
-    gate-suffixed disposition, never the ``Status``-derived value (#1729).
+    these parks, so ``claude_session_id`` is ``None``; ``breadcrumbs`` is empty
+    unless a caller passes what the operator does next. ``session_id`` is the
+    task's pinned session or ``""``. ``paused_status`` passes through
+    unconverted: callers hand in the gate-suffixed disposition, never the
+    ``Status``-derived value (#1729).
 
     *extra* is additive and appended after the common fields in its own
     insertion order. It may not shadow a common key: a clash raises
@@ -123,7 +125,7 @@ def _record_pre_dispatch_attention_event(
         "ticket_id": task.ticket_id,
         "claude_session_id": None,
         "paused_status": paused_status,
-        "breadcrumbs": "",
+        "breadcrumbs": breadcrumbs,
         "crashed": False,
         "lane": lane,
     }
@@ -178,6 +180,22 @@ def _emit_stale_dispatch_blocked_event(client_name: str, ticket_id: str) -> None
             "client": client_name,
             "claimed": 0,
             "skip_reason": DispatchSkipReason.STALE_PR_BLOCKED,
+            "ticket_id": ticket_id,
+        },
+    )
+
+
+def _emit_scope_retry_unverified_skip_event(client_name: str, ticket_id: str) -> None:
+    """Emit a dispatch.tick event when an unverified scope drift retry is deferred.
+
+    Per-task and outside the precedence chain (#4042).
+    """
+    record_event(
+        OrchestratorEventType.DISPATCH_TICK,
+        {
+            "client": client_name,
+            "claimed": 0,
+            "skip_reason": DispatchSkipReason.SCOPE_RETRY_UNVERIFIED,
             "ticket_id": ticket_id,
         },
     )

@@ -41,6 +41,11 @@ from cw.models.review_debt_record import ReviewDebtRecord
 from cw.models.review_engine_settlement import ReviewEngineSettlement
 from cw.models.review_feedback import ReviewFeedback
 from cw.models.scope_grant import ScopeGrant
+from cw.models.scope_recovery import (
+    PlanSignature,
+    PlanSignatureHold,
+    ScopeRecoveryReceipt,
+)
 from cw.models.tasks.records import (
     LaunchedFixWorker,
     LaunchMarker,
@@ -799,6 +804,32 @@ class TicketTask(BaseModel):
     # GitHub #2324 — the mid-turn usage-limit act's write-ahead intent; see
     # UsageLimitAct. Only ever set on a RUNNING row.
     usage_limit_act: UsageLimitAct | None = None
+    # v67 (GitHub #4042): the plan scope drift recovery records of an adopted
+    # row (cw.models.scope_recovery). Writers run only on rows with
+    # adopted_pr_url. All four are left out of the dump while unset or empty, so
+    # an unrelated row's persisted JSON and `tasks --json` key set do not change.
+    #
+    # plan_signature: the approval record of the reviewed plan. Cleared by a
+    # new adopted PLAN approval stamp, a regress into PLAN and a plan approval
+    # revocation.
+    plan_signature: PlanSignature | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # plan_hold: a returned plan awaiting an operator signature. A regress into
+    # PLAN drops only a signed hold; a pending one survives cancel and requeue.
+    plan_hold: PlanSignatureHold | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # scope_recoveries: one receipt per applied recovery. Durable and uncapped,
+    # with no clear site: a replayed command is answered from it.
+    scope_recoveries: list[ScopeRecoveryReceipt] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    # park_blocker_digest: the digest of the blocker behind the current adopted
+    # IMPL plan_scope_drift park. Cleared by every transition.
+    park_blocker_digest: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("blocked_on_pr", mode="before")
     @classmethod

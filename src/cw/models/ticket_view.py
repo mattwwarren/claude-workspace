@@ -166,6 +166,22 @@ class AttestationView(BaseModel):
     reviewer_backend: str
 
 
+class LargeTierReleaseView(BaseModel):
+    """What clears the row's large-tier ship check, and the last rule used (#4209)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str = Field(description="approval, attestation or off.")
+    source: str = Field(description="lane, client or default: which tier set it.")
+    last_rule: str | None = Field(
+        description=(
+            "The rule the last finalize Step 4.0 run released or parked under"
+            " (attestation_valid, approval_recorded, release_off, tier_small,"
+            " park_<token>); null when that run recorded none."
+        )
+    )
+
+
 class ApprovalView(BaseModel):
     """Approvals recorded on the row. There is no approver field: plan,
     review and signoff approvals do not record who approved."""
@@ -179,6 +195,30 @@ class ApprovalView(BaseModel):
     must_fix_override: MustFixOverrideView | None
     # #3040: additive nested object; no existing field changed.
     review_attestation: AttestationView | None = None
+
+
+class ScopeRecoveryActionView(BaseModel):
+    """One zero-grant recovery open on a park, and the command that runs it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["replan", "retry-original-plan"]
+    command: str
+
+
+class ScopeRecoveryView(BaseModel):
+    """The recovery of an adopted ``plan_scope_drift`` park (#4042).
+
+    ``park_token`` pins the park for ``recover-plan-scope-drift`` and for
+    ``prerequisite --expected-park``; it confers no authority. ``actions`` may
+    be empty: a blocker can still be bound before a retry is open. Live PR,
+    daemon, checkout and merge facts are checked when a command runs.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    park_token: str
+    actions: list[ScopeRecoveryActionView]
 
 
 class ScopeDecisionView(BaseModel):
@@ -197,6 +237,9 @@ class ScopeDecisionView(BaseModel):
     new_paths: list[str]
     next_action: str
     park_token: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    recovery: ScopeRecoveryView | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class FixAgentView(BaseModel):
@@ -308,6 +351,11 @@ class TicketView(BaseModel):
             "Row-side approvals; null means none is recorded on the row."
             " Tracker-comment approvals are not mirrored onto the row."
         )
+    )
+    # #4209: additive, no TICKET_VIEW_SCHEMA_VERSION bump.
+    large_tier_release: LargeTierReleaseView | None = Field(
+        default=None,
+        description="The row's large-tier release setting; null when not resolved.",
     )
     other_rows: int = Field(
         description="Other dev-queue rows for the same (ticket, client)."

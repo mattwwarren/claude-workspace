@@ -37,6 +37,7 @@ from cw.codex_fix_loop.gates import (
 from cw.codex_fix_loop.guard_script import find_guard_script, script_marker_ok
 from cw.codex_review import CODEX_FIX_DIRTY_START
 from cw.dev_queue.gates import APPROVAL_PARK_FRICTION_PREFIX, STALE_TIP_FRICTION_PREFIX
+from cw.large_tier_release import FRICTION_PREFIX, RULE_LINE_PREFIX
 from cw.plan_files import resolve_review_scope_tier
 from cw.stage_verification.baseline import DirtyStart, capture_cycle_baseline
 from cw.stage_verification.finalize_ci_evidence import (
@@ -313,28 +314,41 @@ def _override_outcome(done: subprocess.CompletedProcess[str]) -> OverrideOutcome
 # -- Step 4.0 / 4.0b -----------------------------------------------------------
 
 
-def _approval_token(tier: str, worktree: Path) -> str:
-    """Step 4.0's one-line verdict, the doc's fence rules applied."""
+def _approval_rule(done: subprocess.CompletedProcess[str]) -> str | None:
+    """The rule word of ``cw review check-approval``'s stderr rule line, if any.
+
+    Printed only for a lane that set ``large_tier_release`` away from its
+    default (#4209), so a default lane has none.
+    """
+    for raw in (done.stderr or "").splitlines():
+        if raw.startswith(RULE_LINE_PREFIX):
+            words = raw.removeprefix(RULE_LINE_PREFIX).split()
+            return words[0] if words else None
+    return None
+
+
+def _approval_token(tier: str, worktree: Path) -> tuple[str, str | None]:
+    """Step 4.0's one-line verdict and the release rule, the doc's fence applied."""
     if tier == "small":
-        return APPROVAL_NOT_REQUIRED
+        return APPROVAL_NOT_REQUIRED, None
     done = run_cw_cli(worktree, ["review", "check-approval", "--tier", tier])
     if done is None:
         return (
             f"{_APPROVAL_PARK_LINE} unreadable — cw review check-approval did not "
             "finish (timed out or could not start)"
-        )
+        ), None
     if done.returncode in _EXIT_MISSING:
         return (
             f"{_APPROVAL_PARK_LINE} unreadable — cw is missing or older than this "
             f"command (exit {done.returncode}); upgrade cw or put it on PATH"
-        )
+        ), None
     line = done.stdout.strip().splitlines()[0] if done.stdout.strip() else ""
     if done.returncode != 0 or not line:
         return (
             f"{_APPROVAL_PARK_LINE} unreadable — no verdict (cw review "
             f"check-approval exited {done.returncode} with no output)"
-        )
-    return line
+        ), None
+    return line, _approval_rule(done)
 
 
 def _park_word(line: str) -> str:
@@ -442,7 +456,8 @@ def run_approval_fence(
 
     Run before any PR create or reuse, and again immediately before the arm.
     """
-    line = _approval_token(tier, worktree)
+    line, rule = _approval_token(tier, worktree)
+    rule_friction = [] if rule is None else [f"{FRICTION_PREFIX}{rule}"]
     if line in _CONTINUE_TOKENS:
         check_line = f"{APPROVAL_CHECK_PREFIX}{line}"
         outcome = _tip_check(
@@ -455,7 +470,7 @@ def run_approval_fence(
         )
         if outcome.park is not None:
             return outcome
-        return FenceOutcome(friction=[check_line, *outcome.friction])
+        return FenceOutcome(friction=[check_line, *rule_friction, *outcome.friction])
     word = _park_word(line)
     park_line = f"{APPROVAL_PARK_FRICTION_PREFIX} {word}" + _PARK_TEXT.format(
         ticket=ticket_id, client=client_name
@@ -463,7 +478,7 @@ def run_approval_fence(
     park = finalize_approval_park(
         facts,
         tier="large",
-        friction=[park_line, f"{APPROVAL_CHECK_PREFIX}{word}"],
+        friction=[park_line, f"{APPROVAL_CHECK_PREFIX}{word}", *rule_friction],
     )
     return FenceOutcome(park=park)
 
