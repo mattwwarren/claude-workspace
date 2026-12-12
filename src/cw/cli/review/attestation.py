@@ -60,7 +60,8 @@ _CONTEXT_HELP = (
 _JSON_HELP = (
     "Print one JSON object (verdict, valid, detail, offending_commit, "
     "offending_path, attestation_head_sha, head_sha, engine, "
-    "reviewer_backend, ticket_id, client) instead of the bare verdict line. "
+    "reviewer_backend, ticket_id, client, rounds) instead of the bare verdict "
+    "line. "
     "The exit code is unchanged."
 )
 
@@ -156,6 +157,12 @@ def check(
     config and never from the context; a blocking-mode client tolerates no
     merge. Never writes a ref, the index or a worktree file; it may add
     unreachable git tree objects.
+
+    With ``--json`` the object also carries ``rounds`` (``full``, ``delta`` and
+    ``confirm``, or null when the attestation reports none). It is a claim read
+    from the worker-writable context: ``valid`` depends only on the head, and
+    ``rounds`` also appears on an ``invalid:*`` result once the attestation has
+    loaded.
     """
     root = _guard_root(worktree.resolve())
     verdict = attestation_verdict(root, context_path, ticket, client_name)

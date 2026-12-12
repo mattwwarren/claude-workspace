@@ -1894,6 +1894,7 @@ FINALIZE re-run keep it, as they keep the approval.
 | `deferrals` | `[{fingerprint, identity, severity, rule_id, file, line, debt_key, ticket_id, ticket_url}]` \| null | deferred findings |
 | `overrides` | `[{kind, actor, reason, recorded_at}]` | `kind`: `must_fix_override`, `operator_settle`, `finding_disposition` |
 | `findings` | `[{fingerprint, identity, severity, rule_id, file, line, disposition}]` \| null | bounded ledger digest, no evidence text |
+| `rounds` | `{full, delta, confirm}` \| null | read mode of the converged epoch's rounds; `confirm`: `full` \| `delta` \| `none` |
 
 **`verdict`.** No-engine case: always `PASS`, because a non-clean exit writes
 nothing. Engine case: copied from the summary, which must be `PASS`. The
@@ -1938,6 +1939,27 @@ matching record once that record has a ticket. They stay `null` while no record
 matches, including a record still `emitted` with no ticket id yet, and a legacy
 deferral with no `debt_key` stays `null`.
 
+**`rounds`.** How the review rounds read the diff (#4115, RFC 0022 R4).
+`full` and `delta` count the rounds of the current epoch,
+`ledger.rounds[ledger.epoch_start_round:]`, the slice the review basis
+derivation reads. Every round counts whatever its kind, so `full + delta` is
+the epoch's round count. Each round's mode comes from `round_read_mode`, the
+only reader: the echoed basis wins, then the engine basis, then a `delta`
+round kind. A ledger with no basis, no engine basis and no delta-kind round
+reads all-full; a legacy engine-delta round (`kind=loop`,
+`engine_review.basis.mode == "delta"`) and a delta-confirm (`kind=delta`) read
+delta. `confirm` is the read mode of the latest `confirm` or `delta` round:
+`full` (a confirm round, always full by construction), `delta` (the final clean
+round is a delta-confirm) or `none` (no confirm round, including
+`confirm_backend: none`). The read mode is as recorded: a worker that skips the
+basis echo on a delta round still reads full (`verify_round_basis(None)` passes
+through), and RFC 0022 R2 and R3 own making the echo mandatory. `rounds` is
+`null` ("not reported", the convention `deferrals` and `findings` use) for a
+blocking-mode client, when no ledger was read, or on an attestation written
+before this field; it is never read as all-full. It is computed only in the
+clean-exit write and is never added to an existing attestation by a refresh.
+A null `rounds` is omitted from the serialized attestation.
+
 ### 13.3 Ordering and bounds
 
 Lists are sorted once, before the row is stored, so the row, cw-context and a
@@ -1981,6 +2003,12 @@ Help text (the output contract):
 > config and never from the context; a blocking-mode client tolerates no
 > merge. Never writes a ref, the index or a worktree file; it may add
 > unreachable git tree objects.
+>
+> With ``--json`` the object also carries ``rounds`` (``full``, ``delta`` and
+> ``confirm``, or null when the attestation reports none). It is a claim read
+> from the worker-writable context: ``valid`` depends only on the head, and
+> ``rounds`` also appears on an ``invalid:*`` result once the attestation has
+> loaded.
 
 Options: `--ticket` (default: the context's top-level `ticket_id`),
 `--client` (default: the context's top-level `client`; also names the live
@@ -2007,8 +2035,13 @@ Verdict tokens, in check order:
 
 `--json` prints one object with `verdict` (the token), `valid` (bool),
 `detail`, `offending_commit`, `offending_path`, `attestation_head_sha`,
-`head_sha`, `engine`, `reviewer_backend`, `ticket_id` and `client` (`null`
-where unknown). Exit codes: 0 `valid`, 1 any `invalid:*`, 2 usage error.
+`head_sha`, `engine`, `reviewer_backend`, `ticket_id`, `client` and `rounds`
+(`null` where unknown). `rounds` is the attestation's `rounds` object
+(section 13.2), `null` when it reports none and on a load-level invalid
+(`missing`, `unreadable`, `schema_version`, `malformed`). It is a claim: `valid`
+depends only on the head, and `rounds` also appears on any later `invalid:*`
+result. The plain output stays one line. Exit codes: 0 `valid`, 1 any
+`invalid:*`, 2 usage error.
 
 ### 13.5 Tolerated later commits
 
@@ -2189,13 +2222,16 @@ appears only when the PR head differs from the attested head.
     - verdict: PASS
     - outstanding at head: must_fix <n>, should_fix <n>
     - risk: <LOW | MEDIUM | HIGH | not reported>
+    - review rounds: <<F> full, <D> delta (confirm round: <full | delta | none>) | not reported>
     - acceptance: <none | not reported | rows as "  - <id>: <PASS|FAIL|NOT_APPLICABLE>">
     - accepted debt: <none | not reported | rows as "  - <severity> <file> - — <ticket link | ticket pending>">
     - overrides: <none | rows as "  - <kind> by <actor> at <recorded_at>: <reason>">
     <!-- cw-review-signoff:end -->
 
 `debt`, `nit`, `principle`, `found_during_review` and `written_at` are never
-shown. A null list reads `not reported`; an empty list reads `none`; a
+shown. `review rounds` renders the attestation's `rounds` (section 13.2), or
+`not reported` when it is null; its values are ints and a closed enum, so it
+is not sanitized. A null list reads `not reported`; an empty list reads `none`; a
 non-empty list is shown as child rows with no inline value. The accepted-debt
 rows come from the deferred-findings artifact (`.cw/deferred-findings.md`, its
 `DEFERRED` entries and their `ticket:` line, the same links `cw review debt`
@@ -2220,7 +2256,7 @@ Truncation. When the redacted section does not fit one comment body, the lists
 are dropped and the scalar fields kept. The exact list-less form is the block
 above with the `acceptance`, `accepted debt` and `overrides` lines removed (the
 parent lines and their children together), so an absent line cannot read as an
-empty list. That form is reported as `truncated`. If even it does not fit, the
+empty list; the scalar `review rounds` line is kept. That form is reported as `truncated`. If even it does not fit, the
 section is skipped as `truncated`.
 
 Command. `cw review signoff render --body-file <path> --pr-head <sha>
