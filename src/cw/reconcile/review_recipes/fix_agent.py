@@ -37,7 +37,6 @@ from cw.models import (
     resolve_base_branch,
 )
 from cw.native_daemon import get_native_daemon_client
-from cw.session_retention import find_session_by_id
 from cw.worktree import (
     ReuseRefreshOptions,
     ReuseRefreshReport,
@@ -87,6 +86,8 @@ def _refuse_if_worktree_references_live_session(
         return
     if prior_session_id is None:
         return
+    from cw.session_retention import find_session_by_id
+
     prior_sess = find_session_by_id(prior_session_id)
     if prior_sess is None or prior_sess.status in TERMINAL_SESSION_STATUSES:
         return
@@ -283,6 +284,8 @@ def dispatch_fix_agent(
     CwError`` would otherwise clear the latch and page the operator for a
     problem the fix agent itself doesn't need the parent link to solve.
     """
+    from cw.session_retention import find_session_by_id
+
     resolved_parent = find_session_by_id(parent)
     effective_parent: str | None = None
     effective_prompt = prompt
