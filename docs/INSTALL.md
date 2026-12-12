@@ -113,7 +113,14 @@ Ownership is the same record `scripts/install-skills.sh` keeps, `~/.claude/.cw-s
 
 **Why package data.** The release path ships the skills inside the wheel rather than as a Claude Code plugin marketplace or a required clone. The wheel already exists and is versioned with the CLI, so the skills match the installed cw exactly and `cw doctor` can verify every file against it. A marketplace would be a second distribution channel and release process to keep in step with the CLI. A required clone leaves the CLI and the skills free to drift apart and makes every user keep a checkout they never edit. Live edits to the skills remain the contributor path (a checkout plus `install-skills.sh`).
 
-**Known limitations.** The orchestrator sentinel helpers under `skills/cw-followup/scripts/` (`parse_sentinel.py`, `validate_sentinel.py`) locate cw's source by walking up to a `pyproject.toml`, so they run only from a cw checkout, as their documented `uv run python .claude/skills/...` invocation already assumes. Nothing is installed automatically on `uv tool install`, `cw init`, `cw doctor` or dispatch; run `cw skills install` after each install or upgrade.
+**Sentinel helpers.** The `cw-followup` parser and `cw-validate-result` validator run with the Python interpreter that has cw installed. After a `uv tool install`, use these commands from any directory.
+
+```bash
+"$(uv tool dir)/claude-workspace/bin/python" "$HOME/.claude/skills/cw-followup/scripts/parse_sentinel.py" --help
+"$(uv tool dir)/claude-workspace/bin/python" "$HOME/.claude/skills/cw-validate-result/scripts/validate_sentinel.py" --help
+```
+
+Nothing is installed automatically on `uv tool install`, `cw init`, `cw doctor` or dispatch; run `cw skills install` after each install or upgrade.
 
 ### From Local Clone
 

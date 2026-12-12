@@ -131,6 +131,10 @@ def test_installed_wheel_installs_skills_and_checks_clean(
     assert os.access(claude / "scripts/prep_pr_state.py", os.X_OK)
     assert not (claude / "commands/ship-it.md").exists()
 
+    # The validator launches the parser in a sibling skill. Neither script
+    # can assume a checkout, a project in cwd, or uv on PATH.
+    _check_installed_sentinel_helpers(venv, cwd, env, claude)
+
     doctor = subprocess.run(
         [cw_bin, "doctor", "--json"],
         cwd=cwd,
@@ -144,3 +148,28 @@ def test_installed_wheel_installs_skills_and_checks_clean(
     drift = checks["skills-commands-drift"]
     assert drift["ok"] is True, drift
     assert drift["warn"] is False, drift
+
+
+def _check_installed_sentinel_helpers(
+    venv: Path, cwd: Path, env: dict[str, str], claude: Path
+) -> None:
+    transcript = cwd / "empty.jsonl"
+    transcript.touch()
+    validator = claude / "skills/cw-validate-result/scripts/validate_sentinel.py"
+    result = subprocess.run(
+        [
+            str(venv / "bin/python"),
+            str(validator),
+            "--transcript-path",
+            str(transcript),
+        ],
+        cwd=cwd,
+        env={**env, "PATH": str(venv / "bin"), "PYTHONPATH": ""},
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=_TIMEOUT,
+    )
+    assert result.returncode == 1, result.stderr
+    assert not result.stderr
+    assert json.loads(result.stdout)["outcome"] == "no_sentinel"
