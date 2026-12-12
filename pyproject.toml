@@ -69,14 +69,45 @@ build-backend = "hatchling.build"
 packages = ["src/cw"]
 
 [tool.hatch.build.targets.wheel.force-include]
-# The codex PLAN (#3060), IMPL (#3061) and FINALIZE (#3062) executors render their prompts from
-# cw's own copy of the plan, impl, finalize and prep-pr command docs, read at run time as package data (cw/data/commands). The
-# source is outside src/cw, so it is not the second-file clash warned about
-# above: nothing under packages already lands at this wheel path.
-".claude/commands/auto-dev-plan.md" = "cw/data/commands/auto-dev-plan.md"
-".claude/commands/auto-dev-impl.md" = "cw/data/commands/auto-dev-impl.md"
+# The wheel carries cw's skills, commands, agents and scripts as package data
+# under cw/data, which `cw skills install` copies into ~/.claude (#4111). The
+# codex PLAN (#3060), IMPL (#3061) and FINALIZE (#3062) executors also render
+# their prompts from cw/data/commands. The sources are outside src/cw, so they
+# are not the second-file clash warned about above.
+#
+# Commands are mapped one file at a time so that project-scoped docs
+# (frontmatter `project-scope: true`), ship-it.md above all, never reach
+# cw/data/commands: the codex FINALIZE renderer reads a tagged ship-it.md from
+# that directory. tests/test_skills_bundle.py fails when this list drifts from
+# .claude/commands.
+".claude/commands/auto-debt.md" = "cw/data/commands/auto-debt.md"
+".claude/commands/auto-dev-finalize-appendix.md" = "cw/data/commands/auto-dev-finalize-appendix.md"
 ".claude/commands/auto-dev-finalize.md" = "cw/data/commands/auto-dev-finalize.md"
+".claude/commands/auto-dev-impl-appendix.md" = "cw/data/commands/auto-dev-impl-appendix.md"
+".claude/commands/auto-dev-impl.md" = "cw/data/commands/auto-dev-impl.md"
+".claude/commands/auto-dev-intake-appendix.md" = "cw/data/commands/auto-dev-intake-appendix.md"
+".claude/commands/auto-dev-intake.md" = "cw/data/commands/auto-dev-intake.md"
+".claude/commands/auto-dev-plan-appendix.md" = "cw/data/commands/auto-dev-plan-appendix.md"
+".claude/commands/auto-dev-plan.md" = "cw/data/commands/auto-dev-plan.md"
+".claude/commands/auto-dev-review-appendix.md" = "cw/data/commands/auto-dev-review-appendix.md"
+".claude/commands/auto-dev-review.md" = "cw/data/commands/auto-dev-review.md"
+".claude/commands/auto-dev.md" = "cw/data/commands/auto-dev.md"
+".claude/commands/graduate-plan.md" = "cw/data/commands/graduate-plan.md"
+".claude/commands/handoff.md" = "cw/data/commands/handoff.md"
+".claude/commands/install-cw.md" = "cw/data/commands/install-cw.md"
+".claude/commands/orchestrate-phase.md" = "cw/data/commands/orchestrate-phase.md"
+".claude/commands/post-review.md" = "cw/data/commands/post-review.md"
 ".claude/commands/prep-pr.md" = "cw/data/commands/prep-pr.md"
+".claude/commands/queue-issues.md" = "cw/data/commands/queue-issues.md"
+".claude/commands/review-monitor.md" = "cw/data/commands/review-monitor.md"
+".claude/commands/review-sweep.md" = "cw/data/commands/review-sweep.md"
+".claude/commands/review.md" = "cw/data/commands/review.md"
+".claude/commands/session-done.md" = "cw/data/commands/session-done.md"
+".claude/commands/setup.md" = "cw/data/commands/setup.md"
+".claude/agents" = "cw/data/agents"
+".claude/skills" = "cw/data/skills"
+".claude/scripts" = "cw/data/scripts"
+"scripts/excluded-scripts.txt" = "cw/data/excluded-scripts.txt"
 
 [tool.cw.changelog_freeze]
 # Released CHANGELOG sections are frozen for this tag and every later one;

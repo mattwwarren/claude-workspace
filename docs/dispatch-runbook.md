@@ -3582,7 +3582,8 @@ is no epic command group.
   row can still have its PR open under armed auto-merge.
 - The landing PR body cites every completed child. It comes from
   `landing_citations.py`, which the installer links into `~/.claude/scripts/`.
-  Re-run `scripts/install-skills.sh` on this host so that path exists, or run
+  Re-run `scripts/install-skills.sh` (release install: `cw skills install`) on
+  this host so that path exists, or run
   `python3 .claude/scripts/landing_citations.py --children '<ids>'` from the cw
   repo or worktree root.
 - Adopt the landing PR under the parent ticket, per the adoption section linked
@@ -3861,7 +3862,8 @@ has the object, `git push --force-with-lease origin
 - `pr_head_mismatch` — the PR head moved (or is not `<prefix>/<T>`), the PR is
   not `OPEN`, or its base is not the client's default branch (the error names
   the observed `state` and `base`); nothing was pushed.
-- `arm_script_missing` — install the scripts (`scripts/install-skills.sh`);
+- `arm_script_missing` — install the scripts (`scripts/install-skills.sh`;
+  release install: `cw skills install`);
   nothing was touched.
 - `disarm_failed` — the PR could not be unarmed, so nothing was pushed: check
   `gh pr view <n> --json autoMergeRequest`, run `gh pr merge <n> --disable-auto`
@@ -5292,7 +5294,7 @@ cw does every mechanical or ordering-critical step in Python:
 - *Keeping a PR out, bringing one in.* To keep an existing PR out (a pre-upgrade PR, one already enrolled, or a reuse-run gap above), run `~/.claude/scripts/review_monitor.py drop <N> --repo <owner/repo>`. Hand-deleting the marker line is not a lasting control: the next codex FINALIZE reuse run stamps it again. To bring one PR in, run `register <N> ...` (add `--undrop` when it was dropped); a monitored PR is not re-judged by the marker. To bring a whole lane in, use the config opt-in. cw never evicts a monitored PR and never backfills markers. Drops made before this change are not remembered.
 - *A drop sticks.* `drop` records `reason: "dropped"` in the state file's `completed` map, for a never-monitored PR too (it prints `{"dropped": false, ...}`). Plain `register`, `discover`, `recover-reviews` and `consume-pending` then leave the PR alone: `register` prints `{"registered": false, "dropped": true, ...}`, exits 0 and writes nothing, and the pending file of a dropped PR is deleted. Only `register ... --undrop` clears it. `prep_pr_finalize.py verify` reports a dropped PR as a passing, non-required `monitor_dropped` check in place of `monitor-registered`, so `/prep-pr` Step 9 and finalize see no gap. State reads that feed a drop decision are strict: an unreadable state file exits 1 with `Error:` and nothing is enrolled or erased.
 - *Auto-fix and UI evidence.* review-monitor's auto-fix re-arm of an ejected PR now passes `--require-ui-evidence` to `prep_pr_finalize.py arm-automerge`. A PR that changes UI files (per `ui_paths_regex` in the PR worktree's `.claude/project-config.yaml`) with no screenshot or video in its description is refused before any `gh pr merge` call: exit 1, `ui_evidence_missing:`, or `ui_evidence_unreadable:` when the config, file list or description cannot be read. The file list comes from the pull-request files API (`gh api --paginate repos/{owner}/{repo}/pulls/<n>/files`), which returns at most 3000 names, so a PR that returns 3000 is refused as unreadable. It is a hold: an agent never runs `gh pr merge` itself or edits the description to satisfy it. A human attaches evidence, then arms the PR.
-- *After upgrading cw.* Run `scripts/install-skills.sh` again. The new `.claude/scripts/utils/ui_evidence.py` is a new file beside the per-file script links, and an older installed `prep_pr_finalize.py` exits 2 on the new flag, so until then auto-fix re-arms nothing, bot-ejected PRs included.
+- *After upgrading cw.* Run `scripts/install-skills.sh` again (release install: `cw skills install`). The new `.claude/scripts/utils/ui_evidence.py` is a new file beside the per-file script links, and an older installed `prep_pr_finalize.py` exits 2 on the new flag, so until then auto-fix re-arms nothing, bot-ejected PRs included.
 
 **Arm-refusal repairs (#3939).** Codex FINALIZE runs the two arm-time repairs that claude-native Step 4d runs, each at most once per run, through `_arm_repairing` in `src/cw/codex_finalize/_run.py`. A release-cut merge freeze (`changelog_merge_freeze:`) gets one `cw worktree changelog-sync --base <row base>`, on any base. A `pr_conflicting:` refusal on a non-default base gets `git fetch origin <base>`, then `cw worktree changelog-sync --base <base> --union-conflict`. A moved sync is pushed plainly, the approval fence re-runs at the new head, and the arm re-runs; friction `changelog_synced_after_release_cut` or `changelog_union_merged_after_sibling` is recorded. A clean freeze sync re-arms with no push and no token; a clean union sync keeps the block. A refused, conflicting or unavailable sync, a failed fetch, a failed push, or a second refusal of the same kind keeps the `automerge_not_armed` block and its hint; a failed push is local-only (`retry_eligible: false`). A pre-arm conflict merge spends the union repair for the run. A default-base `pr_conflicting:` is not repaired.
 

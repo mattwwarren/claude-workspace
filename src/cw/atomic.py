@@ -33,14 +33,26 @@ def atomic_write_text(path: Path, text: str) -> None:
     the outer lock is advisory or absent) would otherwise race on a
     shared temp name and one ``Path.replace`` would fail with ``ENOENT``.
     """
+    atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None) -> None:
+    """Write *data* to *path* atomically, as ``atomic_write_text`` does.
+
+    ``mkstemp`` creates the temp file ``0o600``; pass *mode* to set the final
+    permission bits, applied to the temp file before the rename so the file
+    never appears at *path* with the wrong mode.
+    """
     fd, tmp_name = tempfile.mkstemp(
         prefix=path.name + ".",
         suffix=".tmp",
         dir=str(path.parent),
     )
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        if mode is not None:
+            Path(tmp_name).chmod(mode)
         Path(tmp_name).replace(path)
     except BaseException:
         # Remove the temp file if the rename didn't consume it.

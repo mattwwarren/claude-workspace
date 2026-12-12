@@ -32,7 +32,7 @@ Ask the user which installation method they prefer:
 2. **From local clone** (for development): Clone the repo, then run `./scripts/install.sh`
 3. **Development mode** (editable): Clone the repo, run `uv sync --locked --dev --extra mcp`, use `uv run cw`
 
-Option 1 installs the CLI only, not skills or commands; install those in Step 5 from a clone checked out at the matching tag.
+Option 1 installs the CLI only; Step 5 installs the skills and commands packaged with it.
 
 Run the appropriate installation command based on their choice.
 
@@ -67,13 +67,13 @@ clients:
 
 ## Step 5: Install Skills (Slash Commands)
 
-Install the cw slash commands to `~/.claude/commands/` so they're available globally in Claude Code:
+Install the cw skills, slash commands, agents and scripts into `~/.claude/` so they're available globally in Claude Code. From GitHub (option 1), copy the ones packaged with the release:
 
 ```bash
-./scripts/install-skills.sh
+cw skills install
 ```
 
-Or if working from a non-local install, clone the project at the installed tag and run the script from that clone: `git clone https://github.com/mattwwarren/claude-workspace.git && cd claude-workspace && git checkout v<version> && ./scripts/install-skills.sh` (the links point into the clone, so keep it). The skills include:
+From a clone (options 2 and 3), link them into the checkout instead: `./scripts/install-skills.sh`. If `cw skills install` refuses a file (exit 1), show the user the `refused` lines; `--force` overwrites after backing each copy up under `~/.claude/.cw-skills-backups/`. The skills include:
 - `/session-done` - Wrap up work session with handoff generation
 - `/handoff` - Generate session handoff for abnormal endings
 - `/orchestrate-phase` - Automated phase implementation with GitHub Issue integration
@@ -86,15 +86,13 @@ Ask the user's shell and provide the appropriate completion setup:
 - **Zsh**: `eval "$(_CW_COMPLETE=zsh_source cw)"` in `~/.zshrc`
 - **Fish**: `_CW_COMPLETE=fish_source cw | source` in `~/.config/fish/config.fish`
 
-## Step 7: First Session
+## Step 7: Verify installation
 
-Start the user's first session:
+Check the installation and report any warnings:
 
 ```bash
-cw start <project-name>
+cw doctor
 ```
-
-This launches a multiplexer workspace with panes for impl, idea, and debt sessions.
 
 ## Output
 
@@ -103,6 +101,6 @@ After installation, summarize:
 - Config file location (`~/.config/cw/clients.yaml`)
 - State file location (`~/.local/share/cw/`)
 - Configured projects
-- Next steps (e.g., `cw start <project>`)
+- Next steps (e.g., `cw guide`)
 
 Refer the user to `docs/INSTALL.md` and `config/CONFIG_REFERENCE.md` for full documentation.
