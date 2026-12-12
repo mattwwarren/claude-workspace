@@ -14,13 +14,13 @@ from pathlib import Path
 import pytest
 
 from cw.models.enums.pipeline import Stage
+from cw.skills_bundle import is_project_scoped
 from cw.worker_skill_settings import NAME_INVOKED_SKILLS, PROMPT_INVOKED_SKILLS
 from tests._shared.workflow_text import changelog_entry
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _COMMANDS = _REPO_ROOT / ".claude" / "commands"
 _SKILLS = _REPO_ROOT / ".claude" / "skills"
-_EXCLUDED = _REPO_ROOT / "scripts" / "excluded-commands.txt"
 _CONFIG_REFERENCE = _REPO_ROOT / "config" / "CONFIG_REFERENCE.md"
 _INSTALL = _REPO_ROOT / "docs" / "INSTALL.md"
 _FINDINGS = _REPO_ROOT / "docs" / "skills-catalog-budget-2026-11.md"
@@ -47,14 +47,6 @@ def _scanned_files() -> list[Path]:
         files.extend(_COMMANDS.glob(pattern))
     files.extend(_SKILLS.glob("address-review/SKILL.md"))
     return sorted(files)
-
-
-def _excluded() -> set[str]:
-    return {
-        line.strip().removesuffix(".md")
-        for line in _EXCLUDED.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.startswith("#")
-    }
 
 
 def _norm(text: str) -> str:
@@ -99,7 +91,7 @@ def test_scanned_list_covers_the_added_files() -> None:
 
 def test_stage_doc_invocations_are_covered() -> None:
     """Each ``invoke `/name``, or Skill-tool name, is listed or excluded."""
-    excluded = _excluded()
+    excluded = {p.stem for p in _COMMANDS.glob("*.md") if is_project_scoped(p)}
     covered = PROMPT_INVOKED_SKILLS | NAME_INVOKED_SKILLS | excluded
     for path in _scanned_files():
         text = path.read_text(encoding="utf-8")
