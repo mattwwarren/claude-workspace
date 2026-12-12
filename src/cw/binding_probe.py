@@ -15,7 +15,9 @@ No observability emissions: no ``log_event``, ``record_event``, ``logging`` or
 ``warnings`` call, and no lock. The caller owns any logging: each result carries
 a closed :class:`ProbeCause`, so a caller tells a missing branch (debug) from an
 unreadable read (warn) without parsing ``reason`` (RFC 0019 H2b, #3744). The
-pure ``enabledPlugins`` classifier :func:`_plugin_enabled` lives here (#3309).
+pure ``enabledPlugins`` classifier is
+:func:`cw.claude_mcp_sources.plugin_enabled`, shared with the claude-native MCP
+reader (#3309, #4106).
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from cw.backend_mcp_config import McpState, read_backend_mcp
-from cw.claude_settings import parse_enabled_plugins
+from cw.claude_mcp_sources import plugin_enabled
 from cw.executor._capabilities import declared_capabilities
 from cw.models.capabilities import BindingProbeKind
 from cw.worktree import _git_dir, _ref_exists, _run_git
@@ -97,19 +99,6 @@ def _unreadable(reason: str, source: str | None) -> BindingProbe:
         source=source,
         cause=ProbeCause.UNREADABLE,
     )
-
-
-def _plugin_enabled(enabled_plugins_raw: object, plugin_id: str) -> bool | None:
-    """Exact-match *plugin_id* against an ``enabledPlugins`` value.
-
-    The shape reading lives in :func:`cw.claude_settings.parse_enabled_plugins`
-    (shared with the spawn path). An id absent from a well-formed value resolves
-    to ``False``; an unrecognized value returns ``None``, so the caller fails open.
-    """
-    parsed = parse_enabled_plugins(enabled_plugins_raw)
-    if parsed is None:
-        return None
-    return parsed.get(plugin_id, False)
 
 
 class _NoBranch(str):
@@ -183,7 +172,7 @@ def _plugin_verdict(
     """Classify a parsed settings object's ``enabledPlugins`` for *plugin_id*."""
     if _ENABLED_PLUGINS_KEY not in settings:
         return _unreadable(f"{_ENABLED_PLUGINS_KEY} key missing from {relpath}", source)
-    verdict = _plugin_enabled(settings[_ENABLED_PLUGINS_KEY], plugin_id)
+    verdict = plugin_enabled(settings[_ENABLED_PLUGINS_KEY], plugin_id)
     if verdict is None:
         return _unreadable(f"{_ENABLED_PLUGINS_KEY} shape not recognized", source)
     reach = Reach.ENABLED if verdict else Reach.ABSENT

@@ -172,6 +172,15 @@ def _read_layer(
     return parsed
 
 
+def read_json_layer(path: Path) -> dict[str, object] | str | None:
+    """The parsed top-level JSON object at *path* (#4106).
+
+    ``None`` when the file is absent; a ``str`` names why it exists but cannot
+    be read, does not parse, or is not an object. Never raises ``OSError``.
+    """
+    return _read_layer(path, _parse_json)
+
+
 def _load(path: Path, parse: Callable[[str], object]) -> dict[str, object] | str:
     """The parsed top-level object at *path*, or a fail-open reason string."""
     loaded = _read_layer(path, parse)

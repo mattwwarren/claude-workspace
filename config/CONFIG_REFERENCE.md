@@ -64,7 +64,7 @@ State is stored at `~/.local/share/cw/` (or `$XDG_DATA_HOME/cw/`).
 | `merge_gate_ignore_paths` | list[string] | `[]` | Per-client paths excluded from Stage 4a's merge-gate file-overlap check before it escalates to a `git merge-tree` conflict probe (#2431) — e.g. a checked-in `mypy-baseline.txt` or lock file nearly every PR touches. Exact repo-relative string match, no globs. Does not excuse a genuine textual conflict in a listed path. The codex FINALIZE semantic auto-resolve (#3542) never resolves a conflict in a listed path: it aborts its merge and parks `merge_conflict_post_push`. Delivered to headless workers via `.claude/cw-context.json` (schema v11), not read from `clients.yaml` directly by the worker. The clean-mode tip rule does not read this list (#2979): it tolerates only a merge git itself would write, so a conflict resolution in a listed path is reviewed like any other. |
 | `merge_gate_enabled` | bool | `true` | Per-client switch for the whole Stage 4a merge gate (#2851). `false` makes `auto-dev-finalize.md` skip the open-PR inventory, the overlap filter and the `git merge-tree` probe, so a ticket never parks as `merge_gate_blocked` / `prior_pipeline_pr_open`; the worker proceeds to Step 4b and records `merge gate disabled by client config` in `friction_highlights`. A strict bool: any other value (`"no"`, `0`) fails loud at config load. Delivered to headless workers via `.claude/cw-context.json` (schema v16); a context without the key behaves as `true`. Operator-only (ADR-0020): edit `clients.yaml` by hand. `cw lane set` / `cw config lane set` refuse it and a dispatch worker never writes it. `cw doctor` lists every client with it off (`merge-gate/<client>`). It does not turn off `merge_gate_ignore_paths` guidance: the "regenerate, don't hand-resolve" rule still applies after a rebase. **Risk:** with the gate off, a PR that conflicts with an open sibling PR is created anyway, and whichever merges second needs a manual rebase. There is no fleet-wide switch; set it on each client. |
 | `bindings` | Bindings | `{}` | Per-role tool bindings (RFC 0019 R1, #3702): which system plays each of `tickets`, `knowledge`, `code_host` and `chat`, and how each harness reaches it (an MCP realization per harness, or `cli: gh`). `bindings.tickets` replaces `tracker_mcp_gate`; its `preflight` opts the client into the tick-side binding reachability preflight (RFC 0019 H2b, #3744; formerly the pre-dispatch tracker-MCP gate). See [Role bindings](#role-bindings). Schema: `cw schema show bindings` |
-| `worker_profile` | WorkerProfile \| null | `null` | The opt-in worker profile (RFC 0022 P1, #4104): a ceiling on the MCP servers, plugins and skills a worker may load, derived from `bindings` plus `extra_mcp_servers` and `extra_plugins`. Absent or `null` keeps today's behavior; `{}` opts in with no extras. A lane's own block replaces this one wholesale. `cw doctor` reads it to report the profile's reach on each lane (RFC 0022 P2, #4105). A claude-native spawn into a linked worktree narrows its skills and plugins from it (RFC 0022 P4, #4107; MCP narrowing is #4106). See [Worker profile](#worker-profile). |
+| `worker_profile` | WorkerProfile \| null | `null` | The opt-in worker profile (RFC 0022 P1, #4104): a ceiling on the MCP servers, plugins and skills a worker may load, derived from `bindings` plus `extra_mcp_servers` and `extra_plugins`. Absent or `null` keeps today's behavior; `{}` opts in with no extras. A lane's own block replaces this one wholesale. A claude-native worker spawn narrows MCP servers and the output style to it (RFC 0022 P3, #4106), and `cw doctor` reports its reach and any unresolved name on each lane (RFC 0022 P2, #4105). A linked worktree also narrows skills and plugins (RFC 0022 P4, #4107). See [Worker profile](#worker-profile). |
 | `outbox` | OutboxConfig | `{enabled: true, max_entries_per_run: 20}` | The outbox drain (RFC 0019 O2, #3706): `enabled` (bool, default `true`) lets the dispatch tick launch a `cw outbox drain` for this client; `max_entries_per_run` (1 to 100, default 20) caps the entries one drain run claims. See [Outbox drain](#outbox-drain). |
 | `epic` | EpicConfig | `{max_diff_lines: null}` | The epic size ceiling (RFC 0020 B1, #3783): `max_diff_lines` (int, at least 1, default unset) caps the changed lines of a `cw dev-queue add --base` epic base. Enqueue refuses over it; `cw doctor` reports it as advisory only (`epic-base/<client>/<branch>`); unset means no refusal and no over-ceiling warning (a merge-probe conflict or a suspected branch-protection misconfiguration still warns). See [Epic size ceiling](#epic-size-ceiling). |
 | `tracker_mcp_gate` | TrackerMcpGateConfig \| null | `null` | **Deprecated (RFC 0019 R1, #3702): use `bindings.tickets`.** Still accepted: on load it is validated as before, migrated into `bindings.tickets` (`plugin_id` to `mcp.claude-native.plugin_id`, `servers.<backend>` to `mcp.<backend>.server`, `enabled`/`settings_path` to `preflight`) with a once-per-client warning, and setting it beside `bindings.tickets` is an error. Per-client opt-in for the #2442 pre-dispatch tracker-MCP gate. `null` (the default) means the gate never runs for this client and never reads any branch's settings file; there is no fleet-wide `orchestrator.yaml` switch. Sub-fields: `enabled: bool = false` (must be `true` for the gate to run), `plugin_id: str \| null = null` (the exact `enabledPlugins` key your tracker's MCP plugin registers under, e.g. `"linear@acme-marketplace"`; matched verbatim, no `@`-suffix stripping, case-sensitive; applies to **claude-native** rows only since #3055), `settings_path: str = ".claude/settings.json"` (repo-relative file read from the ticket branch via `git show`; claude-native rows only), `servers: dict[str, str] \| null = null` (#3055; keys `codex` / `opencode`, value the MCP server name that backend's config declares for the tracker, e.g. `{opencode: linear}`; applies to that backend's rows only: opencode PLAN/IMPL rows and, since #3060, codex PLAN rows are gated; codex REVIEW is doctor-reported only. On a non-GitHub tracker a codex PLAN row with no usable `servers.codex` parks before spawn, and the PLAN run itself blocks `tracker_mcp_unavailable_pre_dispatch` when the gate is unset). At least one of `plugin_id` or a non-empty `servers` is required. For an opencode row on a non-GitHub tracker, dispatch reads the user-layer `~/.config/opencode/opencode.json` in process and parks the row when `mcp.<server>` is absent or `enabled: false`; a GitHub tracker is never read, an unset tracker fails open with one warning, and any project or system config layer, an `OPENCODE_CONFIG*` env var, a JSONC file or an unreadable file fails open (the reading is UNKNOWN). The check is declaration-only: `cw doctor` (`harness-capabilities/<client>/<lane>/<backend>` since RFC 0019 H2b #3744; the retired `tracker-mcp/<client>/<lane>/<backend>` before it) says "declared in <path>; auth, env and headless load unverified". Before a PLAN/IMPL-stage claude-native ticket is claimed, a branch whose settings file parses but whose `enabledPlugins` (an object of `"<plugin>@<marketplace>": bool`, or a list of plugin ids) lacks `plugin_id` or sets it `false` is parked `BLOCKED_ON_USER` (disposition `binding_unreachable` since #3744, `tracker_mcp_gate` before; a codex row with no usable `servers.codex` parks `binding_unbound`) instead of spawned. Fails open — spawn proceeds, reason logged once — when the branch does not exist yet, the file is missing, the JSON is malformed, or `enabledPlugins` is absent or an unrecognized shape. |
@@ -272,7 +272,7 @@ differs from the project's `tracking.primary.system`, and a warning when
 either is unset. A client migrated from `tracker_mcp_gate` has no `system` and
 warns until you set it.
 
-`cw doctor` also reports `harness-capabilities/<client>/<lane>/<backend>`, one per lane and backend: the stages the lane routes to that backend beside what the backend declares (RFC 0019 H1, #3708), and the tickets binding's reach for that backend: `reachable`, `unreachable`, `unbound`, `unknown` (a skipped or unreadable read, or the claude-native branch read doctor cannot make) or `not needed`, plus the tool-name check where tools are declared. Since RFC 0019 H2b (#3744) it absorbs the retired `tracker-mcp/<client>/<lane>/<backend>` check. It never warns. It fails when a routed stage is undeclared (the executor stage pre-flight parks such a spawn as `stage_unsupported` before any agent runs, RFC 0019 H2, #3709) or when the client opted into `bindings.tickets.preflight` and the dispatch tick would park the row (`binding_unreachable`, `binding_unbound`, `binding_tool_missing`). Inspect the declaration shape with `cw schema show harness-capabilities`. An empty `sandbox_modes` set means the harness manages its own sandbox, not that it cannot write. When a worker profile resolves for the lane, the row adds a profile clause (RFC 0022 P2, #4105): `profile applied`, `profile partly applied (not narrowed: <categories>)` or `profile not supported`, plus any extras the backend cannot honour. When the operator settings a claude-native spawn narrows from cannot be read, the clause reads `profile partly applied (not narrowed: skills)` and adds `settings read failed: <path>: <reason>`. The clause reports the declared ability to narrow, not a record of what a spawn narrows, and it never changes the row's OK or FAIL.
+`cw doctor` also reports `harness-capabilities/<client>/<lane>/<backend>`, one per lane and backend: the stages the lane routes to that backend beside what the backend declares (RFC 0019 H1, #3708), and the tickets binding's reach for that backend: `reachable`, `unreachable`, `unbound`, `unknown` (a skipped or unreadable read, or the claude-native branch read doctor cannot make) or `not needed`, plus the tool-name check where tools are declared. Since RFC 0019 H2b (#3744) it absorbs the retired `tracker-mcp/<client>/<lane>/<backend>` check. It never warns. It fails when a routed stage is undeclared (the executor stage pre-flight parks such a spawn as `stage_unsupported` before any agent runs, RFC 0019 H2, #3709) or when the client opted into `bindings.tickets.preflight` and the dispatch tick would park the row (`binding_unreachable`, `binding_unbound`, `binding_tool_missing`). Inspect the declaration shape with `cw schema show harness-capabilities`. An empty `sandbox_modes` set means the harness manages its own sandbox, not that it cannot write. When a worker profile resolves for the lane, the row adds a profile clause (RFC 0022 P2, #4105): `profile applied`, `profile partly applied (not narrowed: <categories>)` or `profile not supported`, plus any extras the backend cannot honour. On a harness whose MCP narrowing is `narrowable`, the clause also names each unresolved server or plugin, or says `profile not applied` with the cause, as checked from the main checkout. When the operator settings a claude-native spawn narrows from cannot be read, the clause reads `profile partly applied (not narrowed: skills)` and adds `settings read failed: <path>: <reason>`. It is still not a record of what a spawn narrows, and it never changes the row's OK or FAIL.
 
 GitHub Issues through the GitHub client:
 
@@ -370,10 +370,11 @@ lane. It names a ceiling on what a worker session may load: the MCP servers,
 the claude-native plugins and the skill sources. The config and a pure resolver
 (`cw.worker_profile.resolve_worker_profile`) came first (#4104). RFC 0022 P2
 (#4105) adds one reader: `cw doctor` reports the profile's reach on each lane
-(see [Context narrowing](#context-narrowing)). RFC 0022 P4 (#4107) adds the first
-spawn-path reader: a claude-native worker spawn into a linked git worktree narrows
-its skill listing and plugins from the resolved profile (see [Skill listing](#skill-listing)).
-Codex, opencode and local spawns and every argv builder are unchanged.
+(see [Context narrowing](#context-narrowing)). The resolver itself is unchanged.
+RFC 0022 P3 (#4106) applies to MCP and output style. A claude-native worker spawn or
+daemon resume of an opted-in client or lane loads only the resolved MCP servers
+and no output style (see [What a profiled spawn does](#what-a-profiled-spawn-does)).
+A linked worktree also narrows its skill listing and plugins (RFC 0022 P4, #4107, see [Skill listing](#skill-listing)).
 
 ```yaml
 clients:
@@ -442,6 +443,58 @@ A "worker profile" is unrelated to the
 [Codex Lean Reviewer Profile](#codex-lean-reviewer-profile) and to codex
 `--profile`.
 
+#### What a profiled spawn does
+
+cw adds three arguments to the `claude --bg` call of a claude-native worker:
+`--mcp-config=<state dir>/worker-profile/<client>/<file>`,
+`--strict-mcp-config` and `--settings={"outputStyle": "default"}`.
+Interactive, orchestrator and lane-binding sessions are not changed. A plugin
+that forces its own output style still applies it.
+
+**Where definitions come from.** A server name is read from the local scope of
+`~/.claude.json`, then an approved `.mcp.json` entry in the worker's directory,
+then the user scope of `~/.claude.json`. A plugin's servers come from its
+installed `.mcp.json` and are named `plugin:<plugin>:<server>`, where
+`<plugin>` is the plugin id without its `@<marketplace>` suffix. A `.mcp.json`
+server counts only when `~/.claude/settings.json` or the project's entry in
+`~/.claude.json` approves it. A branch's own `.claude/settings.json` cannot
+approve a server. A disabled server stays out. So does a plugin set to `false`
+in the `.claude/settings.local.json` of the main checkout or of the worker's
+directory. A `true` in a `settings.local.json` adds nothing. On a fresh daemon
+spawn, cw replaces its own worker settings before resolving plugins. To keep
+a plugin disabled across spawns, disable it in the main checkout. When
+`~/.claude/settings.json` or the worker's `.claude/settings.json` cannot be
+read or parsed, a plugin that neither file names stays out.
+
+**Unresolved names.** A name with no usable definition is left out and
+reported once per spawn, with the reason. Examples are a disabled or
+unapproved server, a plugin that is not installed, and claude.ai connectors,
+which have no definition cw can copy. If the bound `tickets` server cannot be
+resolved, cw skips MCP and output style narrowing and reports `profile not applied: tickets
+unresolved`. MCP and output style stay at their unprofiled defaults. The same
+happens when the client has no `bindings.tickets` and the project tracker
+(`tracking.primary.system`) is unset or is not `github-issues`, when
+`bindings.tickets.mcp` has no `claude-native` entry, when cw cannot write the
+config file, when a managed MCP config is present, or when `CLAUDE_CONFIG_DIR`
+is set. A profiled spawn never fails or parks because of the profile. The
+report is a warning in the cw log. `cw doctor` shows the same text on the
+lane's `harness-capabilities` row, checked from the main checkout; it writes
+no file, so it never reports a write failure.
+
+**The config file.** cw copies the resolved definitions, which can hold tokens
+and headers, into one file per scope under the cw state directory:
+`worker-profile/<client>/client.mcp.json` for the client's block and
+`worker-profile/<client>/lane.<lane>.mcp.json` for a lane's own block
+(`<lane>` percent-encoded), with mode 0600 in a 0700 directory. Each narrowed
+spawn replaces it. Concurrent spawns sharing a scope can read the last
+writer's definitions when their branches differ. Give lanes with different
+definitions separate profile blocks. The file stays behind when a client opts out.
+Delete it by hand once all workers have finished.
+
+**Limits.** Skill and plugin settings apply independently. A subagent definition
+that names an MCP server by string does not get that server under
+`--strict-mcp-config`.
+
 #### Skill listing
 
 **Plugins.** Opting in turns off each installed or settings-listed plugin that no bound role names as its `plugin_id` and that `extra_plugins` does not list. The plugin's hooks, MCP servers, agents and LSP servers go off with its skills. To keep a plugin, add its full `name@marketplace` id to `extra_plugins`; that never enables a plugin you disabled yourself. Listing an MCP server (a `server:` binding or `extra_mcp_servers`) does not keep the plugin that supplies it: the server is switched off with the plugin unless the plugin id is listed too. Plugins synced from claude.ai are blocked as a group and cannot be kept. cw's own worker hooks live in the worker's `settings.local.json` and stay.
@@ -450,7 +503,7 @@ Each narrowed spawn logs the plugin ids it turns off at INFO (visible with `cw -
 
 **Skills.** The spawn sets `disableBundledSkills` to true and `syncClaudeAiSkills` and `syncClaudeAiPlugins` to false, and writes a `skillOverrides` map and an `enabledPlugins` map of `false` entries. Each user-level skill or command (under `~/.claude/skills` or `~/.claude/commands`) is set `off`, except the names the pipeline invokes: `user-invocable-only` for the prompt-invoked stage and address-review skills (`/name` still works), and `name-only` for `prep-pr`, `review` and `auto-dev-intake` (listed bare, so the Skill tool still reaches them). A repo-owned skill or command is never overridden; the repo copy wins. Your own `skillOverrides` entries are carried. cw never loosens a value you set: where you set a stricter value, that value stays. The effect: a user-level skill named in your own instructions or in a `cw spawn create` prompt no longer resolves unless it is one of the names above or lives in the repo.
 
-The spawn stays fail-open. If an operator settings file or the plugin registry cannot be read or has an unrecognized shape, the spawn proceeds without narrowing and logs a WARNING naming the file and the reason. `cw doctor` reports the same failed read in the `harness-capabilities` row. Narrowing applies only to a claude-native worker in a linked git worktree; the main checkout, orchestrator sessions and the planner are not narrowed. The change takes effect on the next spawn; a respawn after you opt out removes the keys.
+The spawn stays fail-open. If an operator settings file or the plugin registry cannot be read or has an unrecognized shape, the spawn proceeds without narrowing skills or plugins and logs a WARNING naming the file and the reason. `cw doctor` reports the same failed read in the `harness-capabilities` row. Narrowing applies only to a claude-native worker in a linked git worktree; the main checkout, orchestrator sessions and the planner are not narrowed. The change takes effect on the next spawn; a respawn after you opt out removes the keys.
 
 ### Context narrowing
 
@@ -466,8 +519,8 @@ harness-capabilities`), and both are closed `ContextNarrowing` values:
 `narrowable` means the harness can restrict what a session loads. `inherent`
 means it already loads less than any profile could allow (codex disables every
 non-target MCP server on each argv). `none` means it cannot restrict it. These
-fields still gate nothing: P4 (#4107) enforces the skill half on claude-native,
-and P3 (#4106) is the MCP half.
+fields declare ability only, and no gate reads them. P3 (#4106) applies the
+MCP half of a profile at claude-native spawn; P4 (#4107) adds the skill half.
 
 ### Outbox drain
 
