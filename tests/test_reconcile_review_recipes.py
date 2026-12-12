@@ -127,6 +127,8 @@ from tests._reconcile_helpers import (
     capture_repo_slugs,
     interrupting_spawn,
 )
+from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
+from tests._shared.claude_home_files import clear_host_mcp_overrides
 from tests._shared.git_repos import (
     git_in,
     init_bare_origin,
@@ -935,6 +937,77 @@ def test_pr_action_taken_emitted_before_mutation(
     after_task = load_dev_queue().tasks[0]
     assert after_task.address_review_fired_at is not None
     assert after_task.model_copy(update={"address_review_fired_at": None}) == task
+
+
+@pytest.fixture(autouse=True)
+def _no_host_mcp_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the host's managed MCP config and CLAUDE_CONFIG_DIR out (#4106)."""
+    clear_host_mcp_overrides(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("bindings", "narrowed"),
+    [
+        (bindings_github_cli(), True),
+        (bindings_linear_mcp(harnesses=("claude-native",)), False),
+    ],
+    ids=["extra-name-unresolved", "tickets-unresolved"],
+)
+def test_unresolved_profile_name_leaves_address_review_latch_untouched(
+    tmp_config_dir: Path,
+    make_git_repo: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    bindings: Any,
+    narrowed: bool,
+) -> None:
+    """An unresolved profile name never fails the address-review action (#4106).
+
+    The real ``spawn_create_impl`` runs (only the daemon is faked): the worker
+    spawns, no PR_ACTION_FAILED is emitted, the ticket is reported acted and the
+    ``address_review_fired_at`` latch is committed, as for a resolved profile.
+    """
+    from cw.native_daemon import FakeNativeDaemonClient
+
+    daemon = FakeNativeDaemonClient()
+    monkeypatch.setattr("cw.spawn.get_native_daemon_client", lambda: daemon)
+    profile = {"extra_mcp_servers": ["not-defined-anywhere"]}
+    write_clients_yaml(
+        ClientSpec(
+            "acme",
+            tmp_config_dir,
+            default_branch="main",
+            extra={
+                "worker_profile": profile,
+                "bindings": bindings.model_dump(mode="json", exclude_none=True),
+            },
+        )
+    )
+    worktree = make_git_repo("profile-unresolved")
+    task = _cr_task(
+        worktree_path=worktree,
+        pr_state=_pr_state(
+            state="OPEN",
+            attention_state="changes_requested",
+            review_decision="CHANGES_REQUESTED",
+        ),
+    )
+    save_dev_queue(DevQueueStore(tasks=[task]))
+
+    acted = act_then_dispatch(
+        _act_address_review,
+        _dispatch_address_review_jobs,
+        [_candidate_for(task)],
+        clients=load_effective_clients(),
+    )
+
+    assert acted == [task.ticket_id]
+    assert len(daemon.spawn_calls) == 1
+    assert read_events(event_types=[OrchestratorEventType.PR_ACTION_FAILED]) == []
+    after_task = load_dev_queue().tasks[0]
+    assert after_task.address_review_fired_at is not None
+    assert after_task.model_copy(update={"address_review_fired_at": None}) == task
+    argv = daemon.spawn_extra_args[0] or []
+    assert ("--strict-mcp-config" in argv) is narrowed
 
 
 def test_lane_in_needs_attention_payload_matches_task_lane(

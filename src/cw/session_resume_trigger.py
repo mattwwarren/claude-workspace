@@ -64,6 +64,7 @@ from cw.spawn import (
     worker_disallowed_tools_arg,
 )
 from cw.worker_effort import resolve_worker_effort_args
+from cw.worker_profile_launch import worker_profile_args
 from cw.worktree import check_not_main_checkout
 
 if TYPE_CHECKING:
@@ -145,7 +146,9 @@ def _resume_spawn_args(
     from ``client.worker_effort`` (#2350), forward any
     ``worker_disallowed_tools_arg`` deny (cw's ``EnterWorktree`` deny, #3957,
     plus the operator's ``OrchestratorConfig.disallowed_mcp_tools``; registered
-    orchestrators get only the operator's patterns), and fall back to
+    orchestrators get only the operator's patterns), forward the worker
+    profile's MCP narrowing for the session's lane (RFC 0022 P3, #4106; none
+    for an orchestrator or an ``ORCHESTRATE`` purpose), and fall back to
     ``bypassPermissions`` when the pinned model lacks ``--permission-mode
     auto`` (#1111).
     """
@@ -165,6 +168,13 @@ def _resume_spawn_args(
     extra_args = [
         *extra_args,
         *worker_disallowed_tools_arg(orchestrator=session.is_orchestrator),
+        *worker_profile_args(
+            client,
+            lane=session.lane,
+            cwd=session.worktree_path or session.workspace_path,
+            purpose=session.purpose,
+            orchestrator=session.is_orchestrator,
+        ),
     ]
 
     permission_mode = resolve_permission_mode(client.worker_model)

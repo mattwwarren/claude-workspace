@@ -24,7 +24,11 @@ detail keeps the declared-only caveat (#3307).
 
 A lane with a resolved worker profile (RFC 0022 P2, #4105) gets a profile
 clause appended to its row: which profile categories the harness can narrow,
-and any extras it cannot honour. The clause reports the declaration only and
+and any extras it cannot honour. On a harness whose MCP narrowing is
+``NARROWABLE``, the clause also carries the spawn's report (RFC 0022 P3,
+#4106): :func:`cw.worker_profile_launch.evaluate_worker_profile` runs
+read-only from the main checkout, writes nothing, and its report body names
+each omitted name or says ``profile not applied`` with the cause. The clause
 never changes ``ok`` or ``warn``; no profile means no clause.
 
 A failed read of the operator settings the spawn narrows from (RFC 0022 P4)
@@ -37,6 +41,7 @@ no cross-doctor imports).
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -59,6 +64,7 @@ from cw.stage_preflight import (
     first_unmet,
 )
 from cw.worker_profile import effective_worker_profile
+from cw.worker_profile_launch import evaluate_worker_profile
 from cw.worker_skill_settings import SourceReadFailure, read_operator_sources
 
 if TYPE_CHECKING:
@@ -68,6 +74,8 @@ if TYPE_CHECKING:
     from cw.binding_tools import ToolCheck
     from cw.dispatch.claim.preflight_reach import BindingHit
     from cw.models import ClientConfig
+
+_log = logging.getLogger(__name__)
 
 _CAVEAT = "static declaration; auth, env and headless load unverified"
 _UNKNOWN_BACKEND = "unrecognized backend"
@@ -203,9 +211,11 @@ def _assess_lane(
 
 _MCP_LABEL = "mcp servers"
 _SKILLS_LABEL = "skills"
-# RFC 0022 P2 (#4105) reports the declaration only. P3 (#4106) and P4 (#4107)
-# are the enforcement; no spawn path reads this clause.
+# RFC 0022 P2 (#4105) reports the declaration. P3 (#4106) adds the spawn's
+# report on narrowable rows, re-evaluated here read-only; no spawn reads this
+# clause.
 _PROFILE_ABILITY = "declared ability to narrow, not a record of what the spawn narrows"
+_MAIN_CHECKOUT = "checked from the main checkout"
 
 
 def _profile_clause(
@@ -237,9 +247,11 @@ def _profile_clause(
     failure_text = ""
     if failure is not None:
         failure_text = f"; settings read failed: {failure.source}: {failure.reason}"
+    if caps.mcp_context_narrowing is ContextNarrowing.NARROWABLE:
+        return _narrowable_clause(client, lane, level_text, failure_text)
     extras = [*profile.extra_mcp_servers, *profile.extra_plugins]
     extras_text = ""
-    if caps.mcp_context_narrowing is not ContextNarrowing.NARROWABLE and extras:
+    if extras:
         extras_text = (
             f"; extras {', '.join(extras)} not honoured on {backend} (ceiling)"
         )
@@ -258,6 +270,32 @@ def _operator_read_failure(
         return None
     sources = read_operator_sources(client.repo_path or client.workspace_path)
     return sources if isinstance(sources, SourceReadFailure) else None
+
+
+def _narrowable_clause(
+    client: ClientConfig, lane: str, level_text: str, failure_text: str
+) -> str:
+    """The clause for a narrowable row: the spawn's report body, if any.
+
+    Evaluated read-only from the main checkout (``repo_path or
+    workspace_path``); a branch with its own ``.mcp.json`` or settings can
+    differ. A not-applied body replaces the level text.
+    """
+    root = client.repo_path or client.workspace_path
+    evaluation = evaluate_worker_profile(client, lane, cwd=root)
+    if evaluation is None or evaluation.report is None:
+        return f"; {level_text}{failure_text}; {_PROFILE_ABILITY}"
+    if evaluation.error is not None:
+        _log.debug(
+            "worker profile %s: evaluation failed",
+            evaluation.scope.label,
+            exc_info=evaluation.error,
+        )
+    head = "" if evaluation.servers is None else f"; {level_text}"
+    return (
+        f"{head}{failure_text}; {evaluation.report}; "
+        f"{_MAIN_CHECKOUT}; {_PROFILE_ABILITY}"
+    )
 
 
 def _detail(backend: str, routed: list[Stage], caps: HarnessCapabilities | None) -> str:

@@ -7,24 +7,37 @@ retired ``tracker-mcp`` check, is in ``tests/test_doctor_capabilities_reach.py``
 from __future__ import annotations
 
 import ast
+import errno
 import inspect
+import logging
 from pathlib import Path
 
 import pytest
 
+import cw.config
 import cw.doctor as doctor_pkg
 import cw.doctor.capabilities as cap_mod
+import cw.worker_profile_launch as launch
 from cw.doctor._shared import CheckResult, DoctorReport
 from cw.doctor.capabilities import _check_harness_capabilities
 from cw.doctor.core import _client_config_checks
 from cw.models import CODEX_BACKEND, OPENCODE_BACKEND, Stage
+from cw.models.bindings import Bindings
 from cw.models.capabilities import ContextNarrowing
 from cw.models.orchestrator_config.constants import CLAUDE_NATIVE_BACKEND
 from cw.models.worker_profile import WorkerProfile
 from tests._doctor_helpers import lane_on, make_client, make_lane
+from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
+from tests._shared.claude_home_files import clear_host_mcp_overrides
 from tests._shared.stage_preflight_builders import synthetic_capabilities
 
 _CAVEAT = "static declaration; auth, env and headless load unverified"
+
+
+@pytest.fixture(autouse=True)
+def _no_host_mcp_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the host's managed MCP config and CLAUDE_CONFIG_DIR out (#4106)."""
+    clear_host_mcp_overrides(monkeypatch)
 
 
 def _result_for(backend: str) -> CheckResult:
@@ -150,12 +163,24 @@ _PROFILE_STAGE: dict[str, Stage] = {
 
 
 def _profiled(
-    backend: str, profile: WorkerProfile | None, lane_name: str = "default"
+    backend: str,
+    profile: WorkerProfile | None,
+    lane_name: str = "default",
+    bindings: Bindings | None = None,
 ) -> CheckResult:
-    """One routed stage on *backend*, with *profile* on the client (or none)."""
+    """One routed stage on *backend*, with *profile* on the client (or none).
+
+    The client binds tickets to ``gh`` by default, so a narrowable row's
+    profile resolves its tickets route (#4106).
+    """
     stage = _PROFILE_STAGE[backend]
     lane = make_lane(lane_name, executors={stage: backend}, stages=[stage])
-    client = make_client(lane, name="client-a", profile=profile)
+    client = make_client(
+        lane,
+        name="client-a",
+        profile=profile,
+        bindings=bindings if bindings is not None else bindings_github_cli(),
+    )
     (result,) = _check_harness_capabilities({"client-a": client})
     return result
 
@@ -299,7 +324,10 @@ def test_profile_clause_mapping_table(
         mcp_context_narrowing=mcp, skill_context_narrowing=skill
     )
     client = make_client(
-        lane_on(CODEX_BACKEND), name="client-a", profile=WorkerProfile()
+        lane_on(CODEX_BACKEND),
+        name="client-a",
+        profile=WorkerProfile(),
+        bindings=bindings_github_cli(),
     )
     clause = cap_mod._profile_clause(client, "default", CODEX_BACKEND, caps)
     assert clause == f"; {level}; {_ABILITY}"
@@ -313,7 +341,11 @@ def _profiled_at(backend: str, workspace: Path) -> CheckResult:
     stage = _PROFILE_STAGE[backend]
     lane = make_lane("default", executors={stage: backend}, stages=[stage])
     client = make_client(
-        lane, name="client-a", profile=WorkerProfile(), workspace_path=workspace
+        lane,
+        name="client-a",
+        profile=WorkerProfile(),
+        workspace_path=workspace,
+        bindings=bindings_github_cli(),
     )
     (result,) = _check_harness_capabilities({"client-a": client})
     return result
@@ -369,3 +401,75 @@ def test_profile_detail_is_deterministic() -> None:
         _profiled(CODEX_BACKEND, profile).detail
         == _profiled(CODEX_BACKEND, profile).detail
     )
+
+
+# RFC 0022 P3 (#4106): the narrowable row carries the spawn's report.
+_NO_DEF = "no definition in local, project or user scope"
+_CHECKED = "checked from the main checkout"
+
+
+def test_profile_clause_names_omitted_entries() -> None:
+    result = _profiled(CLAUDE_NATIVE_BACKEND, WorkerProfile(extra_mcp_servers=["c"]))
+    assert result.detail.endswith(
+        f"; {_APPLIED}; omitted unresolved: c ({_NO_DEF}); {_CHECKED}; {_ABILITY}"
+    )
+    assert result.ok is True
+    assert result.warn is False
+
+
+def test_profile_clause_says_not_applied_for_tickets() -> None:
+    tickets = bindings_linear_mcp(harnesses=("claude-native",))
+    result = _profiled(CLAUDE_NATIVE_BACKEND, WorkerProfile(), bindings=tickets)
+    assert result.detail.endswith(
+        f"; profile not applied: tickets unresolved; unresolved: linear ({_NO_DEF});"
+        f" {_CHECKED}; {_ABILITY}"
+    )
+    assert _APPLIED not in result.detail
+    assert result.ok is True
+    assert result.warn is False
+
+
+def test_profile_clause_without_unresolved_names_is_unchanged() -> None:
+    result = _profiled(CLAUDE_NATIVE_BACKEND, WorkerProfile())
+    assert result.detail.endswith(f"; {_APPLIED}; {_ABILITY}")
+    assert _CHECKED not in result.detail
+
+
+def test_profile_clause_writes_no_file() -> None:
+    _profiled(CLAUDE_NATIVE_BACKEND, WorkerProfile(extra_mcp_servers=["c"]))
+    assert not (cw.config.state_dir() / "worker-profile").exists()
+
+
+def test_non_narrowable_rows_read_no_claude_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _refuse(*_args: object, **_kwargs: object) -> None:
+        msg = "non-narrowable rows must not evaluate the profile"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(cap_mod, "evaluate_worker_profile", _refuse)
+    for backend in (CODEX_BACKEND, OPENCODE_BACKEND):
+        detail = _profiled(backend, WorkerProfile(extra_mcp_servers=["c"])).detail
+        assert _CHECKED not in detail
+        assert detail.endswith(_ABILITY)
+
+
+def test_profile_evaluation_error_is_reported_and_logged_at_debug(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    boom = PermissionError(errno.EACCES, "detail")
+
+    def _raise(*_args: object, **_kwargs: object) -> None:
+        raise boom
+
+    monkeypatch.setattr(launch, "select_claude_mcp_servers", _raise)
+    caplog.set_level(logging.DEBUG, logger="cw.doctor.capabilities")
+    result = _profiled(CLAUDE_NATIVE_BACKEND, WorkerProfile())
+    assert result.detail.endswith(
+        "; profile not applied: could not read profile sources (detail)"
+        f"; {_CHECKED}; {_ABILITY}"
+    )
+    records = [r for r in caplog.records if r.name == "cw.doctor.capabilities"]
+    assert [r.levelno for r in records] == [logging.DEBUG]
+    assert records[0].exc_info is not None
+    assert records[0].exc_info[1] is boom
