@@ -23,6 +23,7 @@ import pytest
 from tests._shared.git_repos import git_in
 
 if TYPE_CHECKING:
+    import os
     from collections.abc import Callable
     from pathlib import Path
 
@@ -378,15 +379,45 @@ class TestMergeInProgress:
         from cw.branch_ahead import merge_in_progress
 
         repo = _seed_repo(make_git_repo, "mip-oserror")
-        real_is_file = _Path.is_file
+        real_stat = _Path.stat
 
-        def boom(self: _Path) -> bool:
+        def boom(self: _Path, **kwargs: bool) -> os.stat_result:
             if self.name == "MERGE_HEAD":
                 msg = "unreadable"
                 raise OSError(msg)
-            return real_is_file(self)
+            return real_stat(self, **kwargs)
 
-        monkeypatch.setattr(_Path, "is_file", boom)
+        monkeypatch.setattr(_Path, "stat", boom)
+
+        assert merge_in_progress(repo) is None
+
+    def test_probe_error_swallowed_by_is_file_is_unmeasurable(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#4053: Python 3.14's ``Path.is_file`` turns every ``OSError`` into
+        False, so an unreadable MERGE_HEAD must not measure as no merge."""
+        from pathlib import Path as _Path
+
+        from cw.branch_ahead import merge_in_progress
+
+        repo = _seed_repo(make_git_repo, "mip-swallowed")
+        merge_head = repo / ".git" / "MERGE_HEAD"
+        real_is_file = _Path.is_file
+        real_stat = _Path.stat
+
+        def swallowing_is_file(self: _Path, **kwargs: bool) -> bool:
+            if self == merge_head:
+                return False
+            return real_is_file(self, **kwargs)
+
+        def denied_stat(self: _Path, **kwargs: bool) -> os.stat_result:
+            if self == merge_head:
+                msg = "permission denied"
+                raise PermissionError(msg)
+            return real_stat(self, **kwargs)
+
+        monkeypatch.setattr(_Path, "is_file", swallowing_is_file)
+        monkeypatch.setattr(_Path, "stat", denied_stat)
 
         assert merge_in_progress(repo) is None
 

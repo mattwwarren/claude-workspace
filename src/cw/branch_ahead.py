@@ -40,6 +40,7 @@ CLAUDE.md's ~1000-line module ceiling.
 
 from __future__ import annotations
 
+import stat
 from typing import TYPE_CHECKING
 
 from cw.installed_resolve import gitdir_of
@@ -139,13 +140,27 @@ def merge_in_progress(worktree_path: Path | None) -> bool | None:
         return None
     # The whole resolution is guarded: on Python 3.13 ``exists``/``is_dir``/
     # ``is_file`` propagate ``PermissionError``, and ``gitdir_of`` guards only
-    # its read.
+    # its read. Python 3.14 swallows the error in those predicates instead, so
+    # the MERGE_HEAD probe uses an explicit ``stat()``: ``is_file`` would
+    # report an unreadable git directory as a measured "no merge".
     try:
         if not worktree_path.exists():
             return None
         git_dir = gitdir_of(worktree_path / ".git")
         if git_dir is None or not git_dir.is_dir():
             return None
-        return (git_dir / "MERGE_HEAD").is_file()
+        return _is_regular_file(git_dir / "MERGE_HEAD")
     except OSError:
         return None
+
+
+def _is_regular_file(path: Path) -> bool:
+    """``Path.is_file`` that raises when *path* cannot be read.
+
+    Only a missing file is ``False``; every other ``OSError`` propagates.
+    """
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(mode)
