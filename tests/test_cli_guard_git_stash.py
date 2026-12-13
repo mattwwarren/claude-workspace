@@ -442,3 +442,31 @@ def test_classifier_unterminated_quote_gives_no_verdict(tmp_path: Path) -> None:
     payload = _payload(_headless_worktree(tmp_path), 'git stash "oops')
 
     assert classify_git_stash(payload) is None
+
+
+# ---------------------------------------------------------------------------
+# #4267: a gate job's --command string is scanned like a `bash -c` script
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 /x/gate_job.py run --name t --command 'git stash pop'",
+        "python3 /x/gate_job.py run --name t --command='git stash'",
+        'python3 "$GATE_JOB" run --name t --command "make && git stash pop"',
+    ],
+)
+def test_refuses_unsafe_stash_inside_a_gate_job_command(
+    tmp_path: Path, command: str
+) -> None:
+    result = _invoke(_headless_worktree(tmp_path), command)
+
+    assert result.exit_code == _BLOCK_EXIT
+    assert result.stderr == REFUSAL_REASON + "\n"
+
+
+def test_allows_a_gate_job_command_without_a_stash(tmp_path: Path) -> None:
+    command = "python3 /x/gate_job.py run --name t --command 'uv run pytest'"
+
+    assert _invoke(_headless_worktree(tmp_path), command).exit_code == 0

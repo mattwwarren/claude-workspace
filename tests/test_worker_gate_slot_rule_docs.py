@@ -119,24 +119,23 @@ def test_every_runner_site_reads_the_rule_on_any_slot_line() -> None:
         assert "at any exit code" in _norm(text), site
 
 
-def test_step7_re_issues_a_busy_exit_and_never_calls_it_gate_timeout() -> None:
+def test_step7_re_issues_a_busy_exit_and_never_calls_it_not_run() -> None:
     text = _norm(_step7_slot())
     assert "re-issue the identical call" in text
-    assert "never `gate_timeout`" in text
+    assert "never `gate_not_run`" in text
     assert "never a failed gate" in text
     assert "gate-run <gate-name>" in text
     assert "200000ms" in text
+    assert "gate_timeout" not in text
 
 
-def test_step7_re_captures_started_after_a_busy_exit() -> None:
-    """Queue wait must not be charged against the foreground or poll ceiling."""
+def test_step7_slot_is_the_fallback_path_only() -> None:
+    """A gate job waits for the slot itself; `gate-run` is the fallback's."""
     text = _norm(_step7_slot())
-    assert "re-capture `<started>`" in text
-    assert "`date -u +%Y-%m-%dT%H:%M:%SZ`" in text
-    assert "never the queue wait" in text
-    assert text.index("re-issue the identical call") < text.index(
-        "re-capture `<started>`"
-    )
+    assert "A gate job needs nothing here" in text
+    assert "Only on the fallback path (point 4)" in text
+    assert "re-capture `<started>`" not in text
+    assert "timeout <" not in text
 
 
 def test_step7_additions_avoid_the_pinned_phrases() -> None:

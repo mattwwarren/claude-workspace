@@ -15,6 +15,7 @@ from cw.dev_queue.dispositions import (
     AWAITING_CI_EVIDENCE_DISPOSITION,
     AWAITING_OPERATOR_DISPOSITION,
     BRANCH_STALENESS_GATE_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     REVIEW_CAPABILITY_RELANE_GENERIC,
     REVIEW_CAPABILITY_UNMET_DISPOSITION,
@@ -94,8 +95,22 @@ PARK_GUIDANCE: dict[str, str] = {
         " the timed-out gate by hand with no time limit. If it passes on a clean"
         " tree, run `prep_pr_state.py gate-pass record <gate>` there only for a"
         " gate `detect-gates` names (for a `Step 8 ship-it` gate record"
-        " nothing: the requeue runs it again under the same ceiling), then"
-        " requeue the row with `cw dev-queue requeue`."
+        " nothing: the requeue runs it again as a gate job with no time"
+        " limit), then requeue the row with `cw dev-queue requeue`."
+    ),
+    GATE_NOT_RUN_DISPOSITION: (
+        "A gate job was not run, so nothing passed or failed and nothing was"
+        " regressed to impl. Either the job was lost or its calls errored three"
+        " times, or, on a host without the job runner, a gate call was cut off"
+        " before it returned. Read the sentinel's `details` and, in the row's"
+        " worktree (the sentinel's `worktree_path`),"
+        " `.cw/gate-jobs/*/output.log`, and fix what stopped the run (on a host"
+        " without the runner, run `scripts/install-skills.sh`). cw signals and"
+        " kills nothing: if a job there is still running and hung, check its"
+        " process group with `pgrep -a -g <pgid>` (the pgid is on the"
+        " CW_GATE_JOB_PENDING line and in the job's `process.json`), then stop"
+        " it with `kill -TERM -- -<pgid>`. Then requeue the row with"
+        " `cw dev-queue requeue`."
     ),
     AWAITING_CI_EVIDENCE_DISPOSITION: (
         "The finalize stage is waiting on CI, not failed. The PR exists and cw"

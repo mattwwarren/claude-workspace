@@ -36,6 +36,8 @@ Concern -> module:
   ``cli_preflight``
 - git repos, origins, worktrees (``git_in``, ``make_git_repo``):
   ``git_repos`` (plugin)
+- gate job release-file gates and the cleaning job launcher
+  (``release_gate_command``, ``gate_jobs``): ``gate_job_fixtures`` (plugin)
 - sample client/session/state, native-daemon fake, event capture
   (``sample_state``, ``mock_native_daemon``, ``capture_events``):
   ``daemon_fakes`` (plugin)

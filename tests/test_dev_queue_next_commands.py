@@ -32,6 +32,7 @@ from cw.dev_queue import (
     BRANCH_STALENESS_GATE_DISPOSITION,
     DRAIN_DISPOSITIONS,
     FINALIZE_GATE_HELD_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
     REVIEW_STALENESS_GATE_DISPOSITION,
@@ -390,6 +391,7 @@ _GUIDED = {
         "The client sets review.engine, but this REVIEW lane cannot run it"
     ),
     GATE_TIMEOUT_DISPOSITION: ("The gate was cut off at the foreground ceiling"),
+    GATE_NOT_RUN_DISPOSITION: ("A gate job was not run, so nothing passed or failed"),
     AWAITING_CI_EVIDENCE_DISPOSITION: (
         "The finalize stage is waiting on CI, not failed."
     ),
@@ -724,6 +726,24 @@ class TestRefusalSuffix:
         assert "create path" in suffix
         assert "no PR" in suffix
         assert "If the row has a PR, confirm required CI" in suffix
+        # A requeue now runs the gate as a gate job, not under a ceiling.
+        assert "as a gate job with no time limit" in suffix
+        assert "same ceiling" not in suffix
+
+    def test_gate_not_run_guidance_names_logs_process_group_and_requeue(
+        self,
+    ) -> None:
+        """A not-run gate job names its logs, the manual stop and the requeue."""
+        task = make_blocked(stage=Stage.FINALIZE, disposition=GATE_NOT_RUN_DISPOSITION)
+        suffix = refusal_suffix(task, session=None)
+        assert "nothing was regressed to impl" in suffix
+        assert "`.cw/gate-jobs/*/output.log`" in suffix
+        assert "`scripts/install-skills.sh`" in suffix
+        assert "cw signals and kills nothing" in suffix
+        assert "`pgrep -a -g <pgid>`" in suffix
+        assert "`kill -TERM -- -<pgid>`" in suffix
+        assert suffix.index("pgrep -a -g") < suffix.index("kill -TERM")
+        assert "Then requeue the row with `cw dev-queue requeue`" in suffix
 
     @pytest.mark.parametrize(
         "disposition",

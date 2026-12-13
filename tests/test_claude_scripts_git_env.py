@@ -57,6 +57,10 @@ def _toplevel_gate_key(repo: Path) -> str:
     return str(Path(_script("gate_key").git_common_dir()).parent)
 
 
+def _toplevel_gate_job(_repo: Path) -> str:
+    return str(_script("gate_job")._repo_root())
+
+
 def _toplevel_prep_pr_state(_repo: Path) -> str:
     result: str = _script("prep_pr_state")._run_git(["rev-parse", "--show-toplevel"])
     return result
@@ -111,6 +115,7 @@ def _toplevel_review_monitor_shell(repo: Path) -> str:
 
 _PROBES: list[tuple[str, Callable[[Path], str]]] = [
     ("gate_key.git_common_dir", _toplevel_gate_key),
+    ("gate_job._repo_root", _toplevel_gate_job),
     ("prep_pr_state._run_git", _toplevel_prep_pr_state),
     ("prep_pr_finalize.git", _toplevel_prep_pr_finalize),
     ("check_changelog_frozen._repo_root", _toplevel_changelog_frozen),
@@ -134,6 +139,7 @@ def test_script_git_answers_for_the_real_repo(
     "name",
     [
         "gate_key",
+        "gate_job",
         "prep_pr_state",
         "prep_pr_finalize",
         "check_changelog_frozen",

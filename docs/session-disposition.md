@@ -650,7 +650,12 @@ authorities can route that staged result to the dev-queue row:
 - **The Stop hook.** `signal_stop` routes a staged emit_cli result on the next
   Stop, **including one whose `background_tasks` is still non-empty**. A
   lock-free peek at the session decides whether anything is staged. With
-  nothing staged, the deferral decision is unchanged (issue #151), but it now
+  nothing staged, a running gate job blocks first (#4267): when the headless
+  session's worktree has a live gate job (`.claude/scripts/gate_job.py`),
+  the hook prints a `{"decision": "block"}` naming the oldest job's poll
+  command, whatever `background_tasks` holds, and records the early return
+  `gate_job_running`. With no live job, the deferral decision is unchanged
+  (issue #151), but it now
   leaves an audit record: a log line, plus a `session.stop_hook_early_return`
   event for a DAEMON session (ADR-0003, Amendment (#4034)). With
   a staged result, the task is routed immediately, but the session's own
@@ -889,7 +894,7 @@ shape, the release comes after the 300 s settle delay.
 
 **Why did the Stop hook not complete it?** Every early return of
 `cw signal-stop` now leaves a `session.stop_hook_early_return` event for a
-DAEMON session (`reason` names the branch: `background_tasks_pending`,
+DAEMON session (`reason` names the branch: `gate_job_running`, `background_tasks_pending`,
 `no_sentinel_deferred`, `session_settled` and so on) and a line on the
 `cw.cli.stop_hook` logger. Read them with
 `cw event tail --type session.stop_hook_early_return --json` (filter on the

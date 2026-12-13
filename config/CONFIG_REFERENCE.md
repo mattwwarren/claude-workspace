@@ -1787,6 +1787,15 @@ loops, `kill -0 "$pid"` loops, exit-code-file polls such as
 `until [ -f <rc> ]`, the words inside a quoted multi-word argument or a comment,
 and `done < <(pgrep ...)` on a loop that is not itself a wait on `pgrep`.
 
+Gate job exemption (#4267): a call that is nothing but one `gate_job.py run`
+simple command (the basename, or the unexpanded `$GATE_JOB` / `${GATE_JOB}`
+token, with or without `python3`) is a sanctioned poll and is exempt from the
+repeat rule only. The bare no-op and bare `sleep` rules also apply to the job's
+`--command` string, and the process-scan rule sees inside it, so a job cannot
+carry a `sleep` poll or a `pgrep` loop past the guard. The same recogniser lets
+`cw guard-git-stash` and `cw guard-hook-install` check the `--command` string.
+See [Gate jobs](#gate-jobs-4267).
+
 The matcher is best-effort, not adversarial. It tokenises with `shlex`
 (comment-safe, so a trailing `# note` does not hide the next line) and follows
 `bash -c` and `eval` scripts two levels deep.
@@ -1989,13 +1998,19 @@ Interactive sessions are never affected — the Monitor/background guidance for
 interactive orchestrators still applies there — and any cwd with no ancestor
 `.claude/cw-context.json` is structurally exempt.
 
-The refusal text names the sanctioned retry: run the command in the
-foreground under a shell-level `timeout <N> <cmd>` with the Bash tool's own
-`timeout` parameter set to at least `N * 1000` ms (up to 600000ms). Work that
-genuinely exceeds 600s uses the #2291 pattern instead — a shell-level detached
-launch (`setsid nohup <cmd> > <log> 2>&1; echo $? > <rc>`) followed by bounded
+The refusal text names the sanctioned retry, in the foreground. A quality gate
+or a `git push` on a PR or finalize site runs as a gate job, which has no time
+limit: `python3 <path>/gate_job.py run --name <gate>` with the Bash tool call's
+own `timeout` at least 200000 ms, then the printed command again while it says
+`CW_GATE_JOB_PENDING` (`auto-dev.md` Worker Execution Discipline rule 8; see
+[Gate jobs](#gate-jobs-4267)). Any other command runs under a shell-level
+`timeout <N> <cmd>` with the Bash tool's own `timeout` parameter set to at
+least `N * 1000` ms (up to 600000ms; rule 1). Other work that genuinely exceeds
+600s uses the #2291 pattern instead — a shell-level detached launch
+(`setsid nohup <cmd> > <log> 2>&1; echo $? > <rc>`) followed by bounded
 foreground polls (`timeout <N> bash -c 'until [ -f <rc> ]; do sleep 5; done'`)
-— which never ends a turn waiting on a notification and is not refused.
+— which never ends a turn waiting on an untracked notification and is not
+refused.
 
 Every refusal records a `guard.background_tool_refused` event (see
 [docs/events.md](../docs/events.md)) carrying the tool name, client, lane,
@@ -3363,8 +3378,15 @@ of RFC 0011 Wave 1 (Sprint 1), Epic #I`.
 
 ## Quality Gate Timeouts (`quality_gates.timeouts`, #2758)
 
-`/prep-pr` Step 7 asks `prep_pr_state.py gate-timeout <gate-name>` for each
-gate's foreground ceiling. The built-in table (`mypy` and `pytest` 600 s,
+**No longer bounds a Claude-native gate run (#4267).** `/prep-pr`, ship-it and
+finalize now run every quality gate as a gate job with no time limit (see
+[Gate jobs](#gate-jobs-4267) below), so no Claude-native gate reads this key.
+`prep_pr_state.py gate-timeout` still answers, and the map is still parsed and
+validated as described below; it only matters to a caller that asks for it,
+such as the fallback path on a host without the job runner.
+
+`prep_pr_state.py gate-timeout <gate-name>` reports each gate's foreground
+ceiling. The built-in table (`mypy` and `pytest` 600 s,
 `pre-commit` 480 s, anything else 480 s) can be raised or lowered per repo in
 `.claude/project-config.yaml`:
 
@@ -3404,6 +3426,47 @@ quality_gates:
 This key is unrelated to the `quality_gates:` key removed by #1616 (that one was
 never read). `claude-workspace` sets `pre-commit: 600`: its full hook suite runs
 the test suite and outgrew the 480 s default.
+
+### Gate jobs (#4267)
+
+A Claude-native worker runs each quality gate and each `git push` on a PR or
+finalize site (`/prep-pr` Steps 1, 7 and 8, ship-it Step 2, finalize Steps
+4c.1b, 4c.2, 4c.5 and 4c.6) as a gate job, through
+`.claude/scripts/gate_job.py` (installed by `scripts/install-skills.sh`; the
+resolver probes `.claude/scripts/`, `scripts/`, then `~/.claude/scripts/`). No
+config key sets it.
+
+- **Start or attach, then poll.** `gate_job.py run --name <gate> [--command
+  '<cmd>']` starts the gate as a detached job, or attaches to the running job
+  for the same gate, HEAD and tree, and waits up to 160 s. A caller gives each
+  call a Bash tool `timeout` of at least 200000 ms and no shell `timeout`
+  wrapper. While the job runs the call exits 75 with a `CW_GATE_JOB_PENDING
+  job=<id> elapsed_s=<n> pgid=<n>` line naming the poll command,
+  `gate_job.py run --job <id>`, which the caller runs again. A call with no
+  DONE line has no verdict.
+- **Verdict.** `CW_GATE_JOB_DONE ... exit=<code>` is the only verdict; the
+  gate's output is replayed between two DONE lines, and `<code>` is the gate's
+  own status, 75 included. `CW_GATE_JOB_STALE` (HEAD or tree moved; same
+  replay and `log=` path), `CW_GATE_JOB_LOST`, `CW_GATE_JOB_COLLECTED` and
+  `CW_GATE_JOB_ERROR` are not verdicts. `CW_GATE_JOB_NOT_RUN` (three lost jobs
+  for one gate) is the `gate_not_run` park (`docs/headless-contract.md`).
+- **No time limit, no timer.** `elapsed_s` and `pgid` are information only:
+  cw compares, signals and kills nothing. End a hung job by hand
+  (`docs/dispatch-runbook.md`, "Hung or slow gate job"). Inside a job the
+  runner waits for the [host gate slot](#host-gate-slot) itself instead of
+  exiting 75 busy.
+- **State.** Jobs live in `<worktree>/.cw/gate-jobs/<id>/` (gitignored):
+  `job.json`, `process.json`, `output.log` and, once the gate exits,
+  `exit.json`.
+- **Turn end and emit.** While a job is live, the Stop hook blocks a headless
+  turn from ending (early return `gate_job_running`) and `cw result emit`
+  refuses, each naming the poll command.
+- **Guards.** `cw guard-busy-wait` exempts a lone `gate_job.py run` call from
+  its repeat rule only; see [Busy-Wait Guard](#busy-wait-guard-1946).
+- **Fallback.** With no usable `gate_job.py`, or a start call that printed
+  `CW_GATE_JOB_ERROR ... job=none`, the caller runs today's foreground path
+  with a `gate_job_unavailable: <cause>` friction line. Re-run
+  `scripts/install-skills.sh` to install the runner.
 
 ### Host gate slot
 

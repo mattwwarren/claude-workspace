@@ -25,6 +25,11 @@ reads the hook JSON from stdin and exits ``2`` (block) on four shapes:
 4. the same command repeated ``repeat_threshold`` times inside a rolling
    ``window_seconds`` window.
 
+A gate job call (#4267) is the one exemption, and only from rule 4: a command
+that is nothing but one ``gate_job.py run`` simple command is a sanctioned
+poll. Rules 2 and 3 also apply to a gate job's ``--command`` string, and rule 1
+sees it through :func:`cw.cli._shell_scan.nested_scripts`.
+
 Everything else is a best-effort no-op (exit ``0``): a backgrounded call that
 is not such a loop, an unreadable stdin, a missing/malformed context, a
 contended lock, a disabled guard, or any unexpected error. Mirrors
@@ -56,6 +61,9 @@ from cw.cli._shell_scan import (
     MAX_NESTING,
     any_nested_script,
     basename,
+    gate_job_command,
+    gate_job_run_args,
+    is_gate_job_token,
     line_segments,
 )
 from cw.config import load_orchestrator_config
@@ -116,6 +124,9 @@ _LEADING_KEYWORDS = frozenset({"!", "{", "do", "then", "else", "elif", "time"})
 _PROCESS_SCAN_TOOLS = frozenset({"pgrep", "pidof"})
 # `$(pgrep ...)` / backtick forms the tokeniser leaves inside a quoted word.
 _PROCESS_SCAN_SUBSTITUTION_RE = re.compile(r"(\$\(|`)\s*([^\s()`]*/)?(pgrep|pidof)\b")
+# Cheap text prefilters before tokenising for a gate job call (#4267).
+_GATE_JOB_SCRIPT_TEXT = "gate_job.py"
+_GATE_JOB_VARIABLE_TEXT = "GATE_JOB"
 
 
 class _GuardSettings(NamedTuple):
@@ -349,6 +360,48 @@ def _waits_on_process_scan(command: str) -> bool:
         return False
 
 
+def _bare_reason(stripped: str) -> str | None:
+    """The bare no-op or bare sleep reason *stripped* matches, else None."""
+    if _BARE_NOOP_RE.match(stripped):
+        return _REASON_BARE_NOOP
+    if _BARE_SLEEP_RE.match(stripped):
+        return _REASON_BARE_SLEEP
+    return None
+
+
+def _gate_job_inner_bare_reason(command: str) -> str | None:
+    """The bare rule a gate job's ``--command`` string trips (#4267).
+
+    Without it the repeat-rule exemption for gate job polls would let a worker
+    busy-wait through a job whose command is ``sleep 300`` or ``true``. Best
+    effort: an unparseable command gives no verdict here.
+    """
+    if _GATE_JOB_SCRIPT_TEXT not in command and _GATE_JOB_VARIABLE_TEXT not in command:
+        return None
+    try:
+        segments = line_segments(command)
+    except ValueError:
+        return None
+    for segment in segments:
+        for index, token in enumerate(segment):
+            if not is_gate_job_token(token):
+                continue
+            inner = gate_job_command(segment[index + 1 :])
+            reason = None if inner is None else _bare_reason(inner.strip())
+            if reason is not None:
+                return reason
+    return None
+
+
+def _is_single_gate_job_run(command: str) -> bool:
+    """Whether *command* is exactly one ``gate_job.py run`` simple command."""
+    try:
+        segments = line_segments(command)
+    except ValueError:
+        return False
+    return len(segments) == 1 and gate_job_run_args(segments[0]) is not None
+
+
 def _classify_command(
     cwd_value: str,
     command: str,
@@ -392,10 +445,13 @@ def _classify_command(
         return _decision(_REASON_PROCESS_SCAN_WAIT)
     if run_in_background:
         return None
-    if _BARE_NOOP_RE.match(stripped):
-        return _decision(_REASON_BARE_NOOP)
-    if _BARE_SLEEP_RE.match(stripped):
-        return _decision(_REASON_BARE_SLEEP)
+    bare_reason = _bare_reason(stripped) or _gate_job_inner_bare_reason(command)
+    if bare_reason is not None:
+        return _decision(bare_reason)
+    # #4267: polling a gate job repeats one command by design, so a call that
+    # is nothing but one ``gate_job.py run`` segment skips the repeat rule only.
+    if _is_single_gate_job_run(command):
+        return None
     if _repeat_threshold_tripped(cwd_value, command_hash, settings):
         return _decision(
             _REASON_REPEAT_THRESHOLD,

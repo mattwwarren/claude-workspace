@@ -2847,6 +2847,12 @@ called from `signal_stop` (`cw.cli.stop_hook.command`) (#4034)
 Reasons (the log level is the pinned logger `cw.cli.stop_hook`'s; "event"
 means persisted for a DAEMON-proven session):
 
+- `gate_job_running` (INFO, event): a headless session with nothing staged
+  still has a live gate job (`.claude/scripts/gate_job.py`) in its worktree,
+  so the hook blocks the turn from ending and names the oldest job's poll
+  command. It is checked before `background_tasks_pending`, whatever
+  `background_task_count` is, and is not capped by the continuation counter
+  (#4267).
 - `background_tasks_pending` (INFO, event): the pre-lock deferral while
   `background_tasks` is non-empty and nothing is staged. The origin comes from
   a lockless `sessions.json` read.

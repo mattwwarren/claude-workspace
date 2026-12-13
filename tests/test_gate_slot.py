@@ -818,3 +818,109 @@ def test_a_commands_own_exit_75_cannot_forge_a_busy_exit(
     assert rc == 1
     assert _runs(marker) == 1
     assert _lines(capfd.readouterr().err, "gate_slot:") == [_RESERVED_LINE]
+
+
+def test_busy_poll_names_an_orphaned_holder_once(
+    tmp_path: Path,
+    clock: _FakeClock,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = tmp_path / "m"
+    hold = _hold_flock(_mod.slot_path())
+    hold.__enter__()
+    _write_record(_record(pid=4242, gate="other-gate"))
+    monkeypatch.setattr(_mod, "_launcher_dead", lambda _holder: True)
+    polls: list[float] = []
+
+    def release_on_third_poll(seconds: float) -> None:
+        polls.append(seconds)
+        if polls.count(5.0) == 3:
+            hold.__exit__(None, None, None)
+
+    monkeypatch.setattr(_mod, "_sleep", release_on_third_poll)
+    assert _mod.run(_all_core(marker), gate=GATE, busy_poll_seconds=5.0) == 0
+
+    err = capfd.readouterr().err
+    [waiting] = [line for line in err.splitlines() if "waiting for the host" in line]
+    assert "(orphaned: its launcher is dead" in waiting
+
+
+def test_busy_poll_keeps_a_commands_own_busy_status(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    assert _mod.run("exit 75", gate=GATE, busy_poll_seconds=5.0) == 75
+    assert "reporting 1" not in capfd.readouterr().err
+
+
+def test_busy_poll_waits_until_free_then_runs(
+    tmp_path: Path,
+    clock: _FakeClock,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = tmp_path / "m"
+    hold = _hold_flock(_mod.slot_path())
+    hold.__enter__()
+    _write_record(_record(pid=4242, gate="other-gate"))
+    polls: list[float] = []
+
+    def release_on_first_poll(seconds: float) -> None:
+        polls.append(seconds)
+        if len(polls) == 1:
+            hold.__exit__(None, None, None)
+
+    monkeypatch.setattr(_mod, "_sleep", release_on_first_poll)
+    rc = _mod.run(_all_core(marker), gate=GATE, busy_poll_seconds=5.0)
+    err = capfd.readouterr().err
+    assert rc == 0
+    assert polls == [5.0]
+    assert _runs(marker) == 1
+    assert _lines(err, "CW_GATE_SLOT_BUSY") == []
+    assert _lines(err, "CW_GATE_SLOT_") == []
+    [waiting] = [line for line in err.splitlines() if "waiting for the host" in line]
+    assert "pid=4242 gate=other-gate since=" in waiting
+    assert "orphaned" not in waiting
+
+
+def test_busy_poll_runs_once_the_off_file_appears(
+    tmp_path: Path,
+    clock: _FakeClock,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = tmp_path / "m"
+    polls: list[float] = []
+
+    def switch_off_on_first_poll(seconds: float) -> None:
+        polls.append(seconds)
+        assert len(polls) == 1, "the waiter never saw the off file"
+        _mod.off_path().write_text("")
+
+    monkeypatch.setattr(_mod, "_sleep", switch_off_on_first_poll)
+    with _hold_flock(_mod.slot_path()):
+        _write_record(_record())
+        rc = _mod.run(_all_core(marker, 4), gate=GATE, busy_poll_seconds=5.0)
+        assert not _lock_is_free()
+
+    assert rc == 4
+    assert _runs(marker) == 1
+    assert polls == [5.0]
+    assert _lines(capfd.readouterr().err, "CW_GATE_SLOT_") == []
+
+
+def test_busy_poll_bypasses_a_holder_past_the_age_limit(
+    tmp_path: Path, clock: _FakeClock, capfd: pytest.CaptureFixture[str]
+) -> None:
+    marker = tmp_path / "m"
+    with _hold_flock(_mod.slot_path()):
+        _write_record(_record(since_monotonic=_NOW - MAX_AGE - 1))
+        rc = _mod.run(_all_core(marker, 7), gate=GATE, busy_poll_seconds=5.0)
+        assert not _lock_is_free()
+
+    err = capfd.readouterr().err
+    assert rc == 7
+    assert _runs(marker) == 1
+    (line,) = _lines(err, "CW_GATE_SLOT_BYPASSED")
+    assert f"holder_age_s={MAX_AGE + 1 + CONFIRM} " in line
+    assert _lines(err, "CW_GATE_SLOT_BUSY") == []
