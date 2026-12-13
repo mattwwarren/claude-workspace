@@ -13,6 +13,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **An operator proxy without `--client-id` now infers its client (#3979).** It subscribes to the client of the working directory, as `cw orchestrator-start` infers it. When inference fails it subscribes to nothing, logs the reason at ERROR and pushes `subscription_empty`; a dispatched worker subscribes to nothing at warning level. A subscribed session no longer receives client-less pages (fleet-wide `session.needs_attention`); read them with `cw event tail`. A proxy against an older server forwards nothing and pushes `subscription_unsupported`: restart `cw queue-channel serve` first, then the sessions.
+- **The codex IMPL and FINALIZE run modules are split by concern (#4174).** `cw.codex_impl._run` keeps the turn and the flow, with the pre-turn steps in `_pre_turn` and the post-turn gates, commit and push in `_post_turn`; the FINALIZE ship tail (mergeability, Step 4d, the arm and the verification) moves from `cw.codex_finalize._run` to `_ship`. Functions are moved verbatim and the public entry points are unchanged. No behavior change.
 
 ### Fixed
 
