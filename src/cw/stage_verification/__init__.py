@@ -22,6 +22,8 @@ Submodules:
   falls back to (#3862).
 - ``impl_merge_adopt``: adopting an unconcluded regress merge and the guards
   that conclude it (#3529).
+- ``impl_plan_pin``: the pin and restore of ``.cw/plan.md`` around the IMPL
+  turn (#3920).
 - ``impl_resume``: the IMPL re-entry classification and the four dispositions
   (#3529).
 - ``impl_staleness``: the IMPL staleness check and the regress signal (#3529).
