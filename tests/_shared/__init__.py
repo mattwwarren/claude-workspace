@@ -47,6 +47,8 @@ Concern -> module:
   (``fail_state_writes``): ``sidecar_failures``
 - CPU-time bounds for algorithmic (ReDoS/quadratic) guards
   (``run_within_cpu_budget``, ``cpu_seconds``): ``cpu_bounds``
+- roster-entry builders over captured ``claude agents --json`` fixtures
+  (``agent_entry``, ``waiting_agent``): ``roster_entries``
 - operator-channel bridge reset (non-autouse ``operator_channel_state``):
   ``operator_channel_fixtures`` (plugin)
 - channel-proxy builders, stdio client harness, scripted and local SSE servers

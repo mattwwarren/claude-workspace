@@ -495,13 +495,16 @@ def test_signal_stop_skip_arm_does_not_clobber_a_concurrent_increment(
 def test_signal_stop_deferral_touches_no_session_state_and_refreshes_stamp(
     tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ADR-0003 line 3 (#2229): a deferral turn does no session-state I/O, runs
+    """ADR-0003 line 3 (#2229): a deferral turn writes no session state, runs
     before the idempotency check, and keeps refreshing ``last_stamped_at``.
 
     The session is already COMPLETED -- were idempotency checked first, the
-    hook would return before writing the snapshot. ``load_state`` and
-    ``sessions_lock`` are replaced by stubs that raise, so any state I/O on the
-    deferral path fails the exit-code assertion. Two turns with the same
+    hook would return before writing the snapshot. ``sessions_lock`` is
+    replaced by a stub that raises, so any locked state I/O on the deferral
+    path fails the exit-code assertion. Since #4034 the deferral makes exactly
+    one lockless ``load_state`` read per turn (the origin lookup for the
+    early-return record); it is counted, and the session is left unchanged.
+    Two turns with the same
     ``background_tasks`` at different times pin that the unchanged-count
     snapshot is deliberately NOT skipped: ``last_stamped_at`` bounds the #2012
     distress-suppression deadline while the count is above zero.
@@ -521,7 +524,14 @@ def test_signal_stop_deferral_touches_no_session_state_and_refreshes_stamp(
         msg = "the deferral path must not touch session state"
         raise AssertionError(msg)
 
-    monkeypatch.setattr("cw.cli.stop_hook.locked.load_state", _no_state_io)
+    reads: list[None] = []
+    real_load_state = load_state
+
+    def _counting_load_state() -> CwState:
+        reads.append(None)
+        return real_load_state()
+
+    monkeypatch.setattr("cw.cli.stop_hook.locked.load_state", _counting_load_state)
     monkeypatch.setattr("cw.cli.stop_hook.locked.sessions_lock", _no_state_io)
     tasks = [{"id": "task-1", "description": "still running"}]
     stamps = []
@@ -538,6 +548,7 @@ def test_signal_stop_deferral_touches_no_session_state_and_refreshes_stamp(
         "2026-03-01T12:00:00+00:00",
         "2026-03-01T12:00:05+00:00",
     ]
+    assert len(reads) == 2
     after = next(s for s in load_state().sessions if s.id == session.id).model_dump()
     assert after == before
 
