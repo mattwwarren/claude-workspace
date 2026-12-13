@@ -20,7 +20,7 @@ import shutil
 import time
 import uuid
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from cw.atomic import atomic_write_text
 from cw.codex_review._audit_events import (
@@ -66,10 +66,30 @@ from cw.review_findings import (
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
+    from typing import Protocol
 
     from cw.codex_runner import CodexRunner, CodexRunResult
     from cw.executor_diagnostics import ExecutorFailureCategory, ExecutorName
     from cw.review_findings import RejectedFinding
+
+    #: A role-output parser with :func:`_parse_reviewer_document`'s contract.
+    _DocumentParser = Callable[
+        [str | None],
+        tuple[ReviewerFindingsDocument, list[RejectedFinding]] | None,
+    ]
+
+    class _DocumentPersister(Protocol):
+        """A role-document persister shaped like ``_persist_codex_role_document``."""
+
+        def __call__(
+            self,
+            *,
+            session_id: str,
+            role: str,
+            doc: ReviewerFindingsDocument,
+            backend: ExecutorName,
+        ) -> None: ...
+
 
 _log = logging.getLogger(__name__)
 
@@ -491,6 +511,9 @@ def _run_codex_role(
     scratch_dir: Path,
     session_id: str,
     reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
+    output_schema: dict[str, Any] | None = None,
+    parser: _DocumentParser | None = None,
+    persist: _DocumentPersister | None = None,
 ) -> tuple[
     ReviewerFindingsDocument | None,
     ReviewerRunFailure | None,
@@ -498,6 +521,11 @@ def _run_codex_role(
     list[RejectedFinding],
 ]:
     """Run one role; return ``(document, failure, metrics, rejected)``.
+
+    *output_schema*, *parser* and *persist* (#4246) replace the shared strict
+    schema, :func:`_parse_reviewer_document` and
+    :func:`_persist_codex_role_document` for a role with its own output
+    document (the codex Plan Reviewer station); ``None`` keeps each default.
 
     ``rejected`` (#2029) holds the ``findings[]`` items that could not become a
     :class:`Finding`, rescued out so their siblings survive; it is empty on
@@ -530,12 +558,12 @@ def _run_codex_role(
     slug = _slug(role)
     schema_path = scratch_dir / f"{slug}-schema.json"
     output_path = scratch_dir / f"{slug}-output.json"
-    schema_path.write_text(
-        json.dumps(
-            to_openai_strict_schema(ReviewerFindingsDocument.model_json_schema())
-        ),
-        encoding="utf-8",
+    schema = output_schema or to_openai_strict_schema(
+        ReviewerFindingsDocument.model_json_schema()
     )
+    parse = parser or _parse_reviewer_document
+    persist_document = persist or _persist_codex_role_document
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
     argv = _build_generic_codex_argv(
         model=model,
         reasoning_effort=reasoning_effort,
@@ -556,12 +584,10 @@ def _run_codex_role(
     metrics = _parse_codex_audit_events(result.stdout, duration_seconds=duration)
 
     if not result.timed_out and result.returncode == 0:
-        parsed = _parse_reviewer_document(result.output_file_content)
+        parsed = parse(result.output_file_content)
         if parsed is not None:
             doc, rejected = parsed
-            _persist_codex_role_document(
-                session_id=session_id, role=role, doc=doc, backend="codex"
-            )
+            persist_document(session_id=session_id, role=role, doc=doc, backend="codex")
             if (
                 _AUDIT_ARGV_FLAGS[0] in argv
                 and metrics["terminal_event"] not in _TERMINAL_EVENTS
@@ -660,6 +686,9 @@ def run_codex_roles(
     wall_clock_budget_seconds: int | None,
     session_id: str,
     reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
+    output_schema: dict[str, Any] | None = None,
+    parser: _DocumentParser | None = None,
+    persist: _DocumentPersister | None = None,
 ) -> tuple[
     list[ReviewerFindingsDocument],
     list[ReviewerRunFailure],
@@ -693,6 +722,10 @@ def run_codex_roles(
     *reviewer_sandbox_mode* (#1767) reaches every role's argv. A mode other
     than read-only logs one WARNING per call: a writable reviewer can repair
     what it should report.
+
+    *output_schema*, *parser* and *persist* (#4246) are forwarded to
+    :func:`_run_codex_role` and apply to every role in the call; the codex
+    Plan Reviewer station runs one role per call for that reason.
     """
     if reviewer_sandbox_mode != SandboxMode.READ_ONLY:
         _log.warning(
@@ -727,6 +760,9 @@ def run_codex_roles(
                 scratch_dir=scratch_dir,
                 session_id=session_id,
                 reviewer_sandbox_mode=reviewer_sandbox_mode,
+                output_schema=output_schema,
+                parser=parser,
+                persist=persist,
             )
             metrics_by_role[role] = metrics
             pre_validation_rejected.extend(rejected)
