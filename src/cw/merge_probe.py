@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, Final, Literal
 from cw._git import FULL_COMMIT_ID_RE, run_git
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 #: Bound, in seconds, on every git call this module makes (the figure
@@ -160,16 +161,21 @@ def failure_detail(
     result: subprocess.CompletedProcess[str],
     *,
     include_output: bool = False,
+    scrub: Callable[[str], str] | None = None,
 ) -> str:
     """``git <argv0> exited <rc>: <reason>``, capped.
 
     The default reason is the first stderr line, capped at 200 characters.
     ``include_output`` (#4070) keeps the stderr and stdout lines instead (see
     :func:`_output_reason`), up to :data:`OUTPUT_DETAIL_LIMIT`, for a command
-    whose failure is a hook's own report.
+    whose failure is a hook's own report. *scrub* rewrites those kept lines
+    before the cap: a caller that posts the detail passes its redaction here,
+    since a cut made first can leave a secret's prefix that no longer matches.
     """
     if include_output:
         reason = _output_reason(result)
+        if scrub is not None:
+            reason = scrub(reason)
         return f"git {argv0} exited {result.returncode}: {reason}"[:OUTPUT_DETAIL_LIMIT]
     lines = (result.stderr or "").strip().splitlines()
     reason = lines[0] if lines else "no output"

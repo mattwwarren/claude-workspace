@@ -991,6 +991,27 @@ def test_a_failing_hook_puts_its_own_lines_in_the_detail(
     assert _state(straddle.clone) == before
 
 
+def _printing_hook(output: str) -> str:
+    """A pre-commit hook that prints *output* and fails."""
+    return f"#!/bin/sh\ncat <<'EOF'\n{output}\nEOF\nexit 1\n"
+
+
+def test_a_token_straddling_the_cap_is_redacted_whole(
+    straddle: ReleaseMovedRepo,
+) -> None:
+    token = "ghp_" + "a1" * 18
+    # Starts the token 20 characters short of the cap, so a cut made before the
+    # redaction would leave a prefix that no longer matches the token pattern.
+    padding = "p" * (changelog_sync.DETAIL_LIMIT - 20 - len("git commit exited 1: \n"))
+    install_pre_commit_hook(straddle.clone, _printing_hook(f"{padding}\n{token}"))
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert "ghp_" not in result.detail
+    assert result.detail.endswith("<redacted>")
+
+
 def test_a_failed_merge_carries_its_stdout_lines(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -361,8 +361,9 @@ def worktree_changelog_sync(worktree: Path, base: str, union_conflict: bool) -> 
         "disposition": synced.disposition,
         "conflicted_files": list(synced.conflicted_files),
         "inserted": list(synced.inserted),
-        # The detail can carry a failing hook's whole report (#4070); redact it
-        # here, the boundary both the claude-native and codex paths post from.
+        # The claude-native path posts from this JSON, so redact every detail
+        # here. Codex calls sync_changelog directly: a failing hook's report
+        # (#4070) is already scrubbed there, before it is capped.
         "detail": redact(synced.detail),
     }
     click.echo(json.dumps(payload, indent=2))
