@@ -263,6 +263,15 @@ every queue writer for minutes.
 
 GitHub's conflict check ignores the `CHANGELOG.md merge=union` driver, so two sibling epic children that each append a bullet to the same `### Fixed` hunk show `DIRTY` on GitHub while `cw worktree merge-probe` is `clean`. `cw worktree changelog-sync --union-conflict` is a second trigger for the same one merge: it fires only when HEAD and `origin/<base>` both changed `CHANGELOG.md` since the merge-base, only for a non-default base, and makes one plain `git merge --no-ff` (git's union output; a released section that would change still takes the rebuild path). There is still at most one merge, merges only (no rebase, no force-push), and the tip rule tolerates the plain merge. The recipe route (`repair_changelog_conflict`) is not used: it requires a completed row and a force-push, and this row is parked at finalize.
 
+## Amendment: a fix dispatch parks on a base-merge conflict (#4182)
+
+The fix dispatch still merges nothing. When merging `origin/<base>` into the
+fix branch would conflict, the row now parks `BLOCKED_ON_USER` as
+`fix_dispatch_merge_conflict` and keeps its handoff until an operator merges,
+commits, pushes and requeues. The fix-pending rule is not the tip rule: it marks
+nothing reviewed, so it accepts hand-resolved base merges, and the next full
+round reviews the merge.
+
 ## Alternatives considered
 
 - **Review only the conflict resolution.** Deferred from #2979 and adopted in
