@@ -25,6 +25,8 @@ from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.codex_runner import CodexRunResult
 from cw.config import load_state
 from cw.dev_queue import load_dev_queue
+from cw.dispatch import apply_staged_decision
+from cw.models import ClientConfig, Stage
 from cw.models.usage import UsageStage
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
 from tests._tool_fakes import (
@@ -487,5 +489,9 @@ def test_a_re_emitted_run_is_not_charged_unproductive(
     result = h.run()
     assert result.status == "stage_complete"
     (task,) = load_dev_queue().tasks
-    assert task.attempts == 0
+    client = ClientConfig(name="test", workspace_path=h.worktree)
+    apply_staged_decision(
+        task, result.status, result.model_dump(mode="json"), {"test": client}
+    )
+    assert task.stage == Stage.IMPL
     assert task.unproductive_attempts == 0
