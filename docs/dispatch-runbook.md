@@ -4167,11 +4167,14 @@ the last bullets below.
 #### Spend report: `cw usage-report`
 
 `cw usage-report` sums the recorded usage into a per-model and a per-stage token
-report. It is read-only: it loads the live `sessions.json`, takes no lock,
+report. Without `--flow` it loads the live `sessions.json`, takes no lock,
 reconciles nothing and writes nothing. It reads `Session.usage`,
 `Session.cost_breakdown`, and `Session.stage`, `name` and `client` for the
 pipeline stage cost section, and nothing else, so it never double-counts
-against `TicketTask.total_tokens`.
+against `TicketTask.total_tokens`. With `--flow` it also reads the event inbox
+(under the inbox lock, which creates the lock file if it is missing), the dated
+event archives and, with `--orchestrator-rollout`, one codex rollout file; it
+still writes no cw state.
 
 - **Window.** `--days N` (default 7), or `--since ISO` with an optional
   `--until ISO` (default now); `--days` with `--since` is a usage error. A date
@@ -4210,8 +4213,9 @@ against `TicketTask.total_tokens`.
   keyed by client and ticket; the `all` row counts a ticket seen in several
   stages once. The first report-produced baseline is in
   [start-context-baseline-2026-12.md](start-context-baseline-2026-12.md).
-- **Archives.** Only the hot `sessions.json` is read. When a dated archive file
-  could hold in-window sessions, stderr says how many were not read and `--json`
+- **Archives.** Archived session files are not read: only the hot
+  `sessions.json` is. (`--flow` does read the dated event archives, a different
+  set of files.) When a dated session archive file could hold in-window sessions, stderr says how many were not read and `--json`
   carries `archived_files_not_shown`. The notice is a conservative bound: it is
   keyed on the archive's prune date, so it can fire after an auto-prune that
   archived only older sessions.
@@ -4223,6 +4227,43 @@ against `TicketTask.total_tokens`.
   with `~` or `.`), which stay merged into `other`; it never adds paths,
   branches or session names.
 - **Output.** `--json` emits `schema_version: 1` with every key present.
+- **Client filter.** `--client NAME` (`-c`, repeatable) limits the whole
+  report, flow section included, to those clients. It adds no client name to
+  the output.
+- **Flow (#4244).** `--flow` appends per-ticket flow counts: dispatches, in
+  flight, recorded station and review-role calls, plan revisions (proxy),
+  requeues by reason (proxy), recorded resolutions (proxy), operator and
+  plan-stage constraints, regressions, accepted plans, plan outcomes, terminal
+  Plan Reviewer MUST_FIX and tokens (uncached input, output, cached reads) per
+  usage stage. Rows are labelled `T01`, `T02`, ... in first-dispatch order,
+  even without `--include-identifiers`, and hold no client, ticket id, session,
+  path, actor, message or finding text. The labels hide names, not activity.
+  `--json` nests the section under `flow`, with its own `schema_version: 1`;
+  without `--flow` the output is unchanged.
+  - A dispatch is a ticketed session (`<client>/auto-dev/<ticket>`) started in
+    the window; one not completed by the window end is in flight and adds no
+    usage or outcome. Usage and outcomes come from the sessions the window
+    selects that have completed.
+  - A figure with no record is `null` (`unknown` in text), never zero. Usage
+    from a session that is not `recorded` makes a figure a lower bound
+    (`incomplete_sessions`, `>=` in text); a Claude-lane session records no
+    per-turn-kind split, so call counts and per-stage tokens become lower
+    bounds (`unsplit_sessions`).
+  - Event figures are `null` unless the event history (inbox plus dated
+    archives) reaches back to the window start and every dispatch has a
+    `session.spawned` event (`events_covered`). Dated event archives are
+    deleted after `event_archive_retention_days`, so an old window may no
+    longer be covered.
+  - `--orchestrator-rollout FILE` (needs `--flow`) reads one codex rollout for
+    the fleet's question replies, typed messages (the kickoff excluded), asks
+    and the orchestrator's window token delta. A missing or unrecognized file
+    makes every orchestrator figure `null`. Only counts are reported, never
+    message text or the path.
+  - The `not_recorded` keys (plan rounds, deadlock and decision parks, MUST_FIX
+    by rule, downgrades, IMPL repair turns, human replies per ticket) are always
+    `null`: nothing records them yet.
+  - The RFC 0024 M0 baseline, with its method and definitions, is
+    [rfc-0024-m0-baseline-2026-12.md](rfc-0024-m0-baseline-2026-12.md).
 
 ### Legacy codex session recovery (`cw codex migrate-legacy`, RFC 0014 B1)
 
@@ -6495,7 +6536,8 @@ device are skipped. A run is capped at 5000 removals.
 ### Event archive retention (#4026)
 
 The inbox auto-prune moves trimmed events into `events/inbox.<UTC date>.jsonl`
-under the events dir, and no code reads those files back. The dispatch loop
+under the events dir. Only `cw usage-report --flow` reads those files back
+(#4244), and it never changes them. The dispatch loop
 sweeps them after a tick, at most once an hour, gated by the
 `event_archive_retention.json` sidecar in the state dir. A file whose filename
 date is more than `event_archive_retention_days` (default 30) before today (UTC)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -34,9 +35,10 @@ from tests._shared.flow_builders import (
     stage_changed,
 )
 from tests._shared.session_seeding import _make_claude_usage, _make_usage, _tot
+from tests._shared.workflow_text import _REPO_ROOT
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Iterator, Sequence
 
     from cw.models import OrchestratorEvent, Session
 
@@ -672,3 +674,91 @@ def test_no_rollout_leaves_the_orchestrator_unknown() -> None:
     assert report.orchestrator is None
     assert report.totals.unique_human_replies is None
     assert flow_to_json(report)["orchestrator"] == dict.fromkeys(ORCHESTRATOR_KEYS)
+
+
+_BASELINE_JSON = _REPO_ROOT / "docs" / "rfc-0024-m0-baseline-2026-12.json"
+_BASELINE_MD = _REPO_ROOT / "docs" / "rfc-0024-m0-baseline-2026-12.md"
+_TOTAL_LINE_RE = re.compile(r"^- ([a-z_]+): ([0-9,]+)$")
+
+
+def _strings(value: object) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+class TestCommittedBaseline:
+    """The committed RFC 0024 M0 baseline (#4244)."""
+
+    @pytest.fixture
+    def baseline(self) -> dict[str, object]:
+        payload = json.loads(_BASELINE_JSON.read_text())
+        assert isinstance(payload, dict)
+        return payload
+
+    def test_schema(self, baseline: dict[str, object]) -> None:
+        assert_flow_schema(baseline)
+
+    def test_labels_are_opaque(self, baseline: dict[str, object]) -> None:
+        tickets = baseline["tickets"]
+        assert isinstance(tickets, list)
+        labels = [row["ticket"] for row in tickets]
+
+        assert all(re.fullmatch(r"T\d{2}", label) for label in labels)
+        assert labels == sorted(labels)
+
+    def test_rows_plus_unattributed_equal_totals(
+        self, baseline: dict[str, object]
+    ) -> None:
+        tickets, totals, unattributed = (
+            baseline["tickets"],
+            baseline["totals"],
+            baseline["unattributed"],
+        )
+        assert isinstance(tickets, list)
+        assert isinstance(totals, dict)
+        assert isinstance(unattributed, dict)
+
+        assert totals["tickets"] == len(tickets)
+        for key in ("dispatches", "in_flight", "station_calls", "review_role_calls"):
+            assert totals[key] == sum(r[key] or 0 for r in tickets)
+        for key in ("completed_sessions", "incomplete_sessions", "unsplit_sessions"):
+            assert totals[key] == sum(r[key] for r in tickets) + unattributed[key]
+        for field in TOKEN_KEYS:
+            parts = [r["tokens"] for r in tickets] + [unattributed["tokens"]]
+            assert totals["tokens"][field] == sum(p[field] for p in parts if p)
+        assert totals["accepted_plans"] == sum(1 for r in tickets if r["accepted_plan"])
+
+    def test_not_recorded_is_all_null(self, baseline: dict[str, object]) -> None:
+        not_recorded = baseline["not_recorded"]
+        assert isinstance(not_recorded, dict)
+
+        assert set(not_recorded.values()) == {None}
+
+    def test_no_path_home_or_address_characters(
+        self, baseline: dict[str, object]
+    ) -> None:
+        offending = [s for s in _strings(baseline) if set(s) & {"/", "~", "@"}]
+
+        assert offending == []
+
+    def test_markdown_totals_match_the_json(self, baseline: dict[str, object]) -> None:
+        totals = baseline["totals"]
+        assert isinstance(totals, dict)
+        section = _BASELINE_MD.read_text().split("## Fleet totals", 1)[1]
+        section = section.split("\n## ", 1)[0]
+
+        found = {
+            m.group(1): int(m.group(2).replace(",", ""))
+            for line in section.splitlines()
+            if (m := _TOTAL_LINE_RE.match(line))
+        }
+
+        assert len(found) >= 10
+        assert found == {key: totals[key] for key in found}
