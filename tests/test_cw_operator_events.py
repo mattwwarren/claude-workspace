@@ -912,18 +912,38 @@ class TestOperatorRouteRegistry:
         _drive_registered_route(registry, f"connection_id={_CONN}".encode(), _script)
 
     def test_record_before_put_is_discarded_after_a_rejected_put(
-        self, tmp_events_dir: Path
+        self, tmp_events_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         pytest.importorskip("starlette", reason="requires mcp extras")
         registry = SubscriptionRegistry()
+        # The drain pulls a record off the queue before shaping it on a worker
+        # thread, so an empty queue does not mean "judged". Record the shaping
+        # return for the held record and wait on that barrier instead (#3979
+        # flake under xdist load).
+        judged: list[object] = []
+        real_shape = _operator_mod.shape_queued
+
+        def _recording_shape(
+            notification: dict[str, Any],
+            connection_id: str,
+            token: int,
+            reg: SubscriptionRegistry,
+        ) -> dict[str, Any] | None:
+            result = real_shape(notification, connection_id, token, reg)
+            if "held-record" in json.dumps(notification):
+                judged.append(result)
+            return result
+
+        monkeypatch.setattr(_operator_mod, "shape_queued", _recording_shape)
 
         async def _script(body: list[bytes]) -> None:
             await _until(lambda: registry.get(_CONN) is not None)
             broadcast(_client_record("held-record"))
             registry.mark_registered(_CONN)  # a rejected PUT: scope stays empty
-            await _until(_operator_mod._subscribers[0].empty)
-            # Records drain in order, so the later one arriving proves the
-            # held one was judged (and discarded) first.
+            await _until(lambda: len(judged) == 1)
+            assert judged == [None]
+            # The held record is judged and discarded before the scope changes,
+            # so the later record proves it was not sent under the new scope.
             registry.replace_scope(_CONN, client="acme", lanes=(), tickets=())
             broadcast(_client_record("later-record"))
             await _until(lambda: b"later-record" in b"".join(body))
