@@ -1,0 +1,743 @@
+{
+  "schema_version": 1,
+  "window": {
+    "start": "2026-12-12T14:14:30+00:00",
+    "end": "2026-12-13T11:44:23+00:00"
+  },
+  "events_covered": true,
+  "sessions_missing": 0,
+  "tickets": [
+    {
+      "ticket": "T01",
+      "dispatches": 15,
+      "in_flight": 0,
+      "completed_sessions": 15,
+      "incomplete_sessions": 0,
+      "unsplit_sessions": 0,
+      "station_calls": 10,
+      "review_role_calls": 216,
+      "plan_revisions_proxy": 6,
+      "automated_requeues_proxy": 11,
+      "requeue_reasons": {
+        "cli_requeue": 11
+      },
+      "recorded_resolutions_proxy": 1,
+      "operator_constraints": 7,
+      "plan_stage_constraints": 5,
+      "unique_human_replies": null,
+      "regressions": 0,
+      "accepted_plan": true,
+      "plan_outcomes": {
+        "plan_unreviewable": 2,
+        "plan_unsound": 2,
+        "stage_complete": 1
+      },
+      "terminal_must_fix": 5,
+      "terminal_must_fix_unparsed": 0,
+      "stages": {
+        "plan": {
+          "uncached_input_tokens": 662965,
+          "output_tokens": 117674,
+          "cached_input_tokens": 5036160
+        },
+        "plan_station": {
+          "uncached_input_tokens": 653704,
+          "output_tokens": 45766,
+          "cached_input_tokens": 3842816
+        },
+        "impl": {
+          "uncached_input_tokens": 222023,
+          "output_tokens": 52170,
+          "cached_input_tokens": 4922624
+        },
+        "finalize": {
+          "uncached_input_tokens": 60424,
+          "output_tokens": 599,
+          "cached_input_tokens": 0
+        },
+        "review_role": {
+          "uncached_input_tokens": 15856533,
+          "output_tokens": 1183925,
+          "cached_input_tokens": 125677440
+        },
+        "engine_aggregate": null,
+        "fix": {
+          "uncached_input_tokens": 1495251,
+          "output_tokens": 282271,
+          "cached_input_tokens": 39607808
+        },
+        "tracker_io": null,
+        "session": null
+      },
+      "tokens": {
+        "uncached_input_tokens": 18950900,
+        "output_tokens": 1682405,
+        "cached_input_tokens": 179086848
+      }
+    },
+    {
+      "ticket": "T02",
+      "dispatches": 16,
+      "in_flight": 0,
+      "completed_sessions": 16,
+      "incomplete_sessions": 0,
+      "unsplit_sessions": 0,
+      "station_calls": 17,
+      "review_role_calls": 8,
+      "plan_revisions_proxy": 14,
+      "automated_requeues_proxy": 12,
+      "requeue_reasons": {
+        "cli_requeue": 12
+      },
+      "recorded_resolutions_proxy": 5,
+      "operator_constraints": 1,
+      "plan_stage_constraints": 3,
+      "unique_human_replies": null,
+      "regressions": 0,
+      "accepted_plan": true,
+      "plan_outcomes": {
+        "codex_error": 1,
+        "plan_unreviewable": 7,
+        "stage_complete": 1
+      },
+      "terminal_must_fix": 13,
+      "terminal_must_fix_unparsed": 0,
+      "stages": {
+        "plan": {
+          "uncached_input_tokens": 1203277,
+          "output_tokens": 309869,
+          "cached_input_tokens": 5919616
+        },
+        "plan_station": {
+          "uncached_input_tokens": 1507189,
+          "output_tokens": 121574,
+          "cached_input_tokens": 11358464
+        },
+        "impl": {
+          "uncached_input_tokens": 416680,
+          "output_tokens": 87957,
+          "cached_input_tokens": 8640128
+        },
+        "finalize": {
+          "uncached_input_tokens": 77962,
+          "output_tokens": 2734,
+          "cached_input_tokens": 419712
+        },
+        "review_role": {
+          "uncached_input_tokens": 606464,
+          "output_tokens": 39690,
+          "cached_input_tokens": 3541888
+        },
+        "engine_aggregate": null,
+        "fix": {
+          "uncached_input_tokens": 256471,
+          "output_tokens": 32371,
+          "cached_input_tokens": 17471488
+        },
+        "tracker_io": null,
+        "session": null
+      },
+      "tokens": {
+        "uncached_input_tokens": 4068043,
+        "output_tokens": 594195,
+        "cached_input_tokens": 47351296
+      }
+    },
+    {
+      "ticket": "T03",
+      "dispatches": 6,
+      "in_flight": 0,
+      "completed_sessions": 6,
+      "incomplete_sessions": 0,
+      "unsplit_sessions": 0,
+      "station_calls": 3,
+      "review_role_calls": 8,
+      "plan_revisions_proxy": 1,
+      "automated_requeues_proxy": 2,
+      "requeue_reasons": {
+        "cli_requeue": 2
+      },
+      "recorded_resolutions_proxy": 0,
+      "operator_constraints": 0,
+      "plan_stage_constraints": 2,
+      "unique_human_replies": null,
+      "regressions": 0,
+      "accepted_plan": true,
+      "plan_outcomes": {
+        "stage_complete": 1
+      },
+      "terminal_must_fix": null,
+      "terminal_must_fix_unparsed": 0,
+      "stages": {
+        "plan": {
+          "uncached_input_tokens": 169407,
+          "output_tokens": 14124,
+          "cached_input_tokens": 1024000
+        },
+        "plan_station": {
+          "uncached_input_tokens": 233248,
+          "output_tokens": 13026,
+          "cached_input_tokens": 1282432
+        },
+        "impl": {
+          "uncached_input_tokens": 244689,
+          "output_tokens": 39018,
+          "cached_input_tokens": 3208832
+        },
+        "finalize": {
+          "uncached_input_tokens": 92760,
+          "output_tokens": 3520,
+          "cached_input_tokens": 527744
+        },
+        "review_role": {
+          "uncached_input_tokens": 557096,
+          "output_tokens": 24760,
+          "cached_input_tokens": 2359808
+        },
+        "engine_aggregate": null,
+        "fix": {
+          "uncached_input_tokens": 95916,
+          "output_tokens": 9055,
+          "cached_input_tokens": 5713664
+        },
+        "tracker_io": null,
+        "session": null
+      },
+      "tokens": {
+        "uncached_input_tokens": 1393116,
+        "output_tokens": 103503,
+        "cached_input_tokens": 14116480
+      }
+    },
+    {
+      "ticket": "T04",
+      "dispatches": 11,
+      "in_flight": 0,
+      "completed_sessions": 11,
+      "incomplete_sessions": 0,
+      "unsplit_sessions": 0,
+      "station_calls": 12,
+      "review_role_calls": null,
+      "plan_revisions_proxy": 11,
+      "automated_requeues_proxy": 9,
+      "requeue_reasons": {
+        "cli_requeue": 9
+      },
+      "recorded_resolutions_proxy": 3,
+      "operator_constraints": 0,
+      "plan_stage_constraints": 3,
+      "unique_human_replies": null,
+      "regressions": 0,
+      "accepted_plan": true,
+      "plan_outcomes": {
+        "codex_error": 1,
+        "codex_plan_gate_failed": 2,
+        "plan_unreviewable": 4,
+        "stage_complete": 1
+      },
+      "terminal_must_fix": 8,
+      "terminal_must_fix_unparsed": 0,
+      "stages": {
+        "plan": {
+          "uncached_input_tokens": 1119350,
+          "output_tokens": 256457,
+          "cached_input_tokens": 6084992
+        },
+        "plan_station": {
+          "uncached_input_tokens": 1148474,
+          "output_tokens": 96073,
+          "cached_input_tokens": 8181120
+        },
+        "impl": {
+          "uncached_input_tokens": 514255,
+          "output_tokens": 100176,
+          "cached_input_tokens": 19723264
+        },
+        "finalize": null,
+        "review_role": null,
+        "engine_aggregate": null,
+        "fix": null,
+        "tracker_io": null,
+        "session": null
+      },
+      "tokens": {
+        "uncached_input_tokens": 2782079,
+        "output_tokens": 452706,
+        "cached_input_tokens": 33989376
+      }
+    },
+    {
+      "ticket": "T05",
+      "dispatches": 6,
+      "in_flight": 0,
+      "completed_sessions": 6,
+      "incomplete_sessions": 0,
+      "unsplit_sessions": 0,
+      "station_calls": 4,
+      "review_role_calls": 4,
+      "plan_revisions_proxy": 2,
+      "automated_requeues_proxy": 2,
+      "requeue_reasons": {
+        "cli_requeue": 2
+      },
+      "recorded_resolutions_proxy": 1,
+      "operator_constraints": 0,
+      "plan_stage_constraints": 3,
+      "unique_human_replies": null,
+      "regressions": 0,
+      "accepted_plan": true,
+      "plan_outcomes": {
+        "plan_unreviewable": 1,
+        "stage_complete": 1
+      },
+      "terminal_must_fix": 1,
+      "terminal_must_fix_unparsed": 0,
+      "stages": {
+        "plan": {
+          "uncached_input_tokens": 253006,
+          "output_tokens": 34817,
+          "cached_input_tokens": 1492736
+        },
+        "plan_station": {
+          "uncached_input_tokens": 333332,
+          "output_tokens": 17636,
+          "cached_input_tokens": 1498752
+        },
+        "impl": {
+          "uncached_input_tokens": 204481,
+          "output_tokens": 34259,
+          "cached_input_tokens": 7433600
+        },
+        "finalize": {
+          "uncached_input_tokens": 77312,
+          "output_tokens": 2441,
+          "cached_input_tokens": 181888
+        },
+        "review_role": {
+          "uncached_input_tokens": 190795,
+          "output_tokens": 14084,
+          "cached_input_tokens": 758528
+        },
+        "engine_aggregate": null,
+        "fix": {
+          "uncached_input_tokens": 79866,
+          "output_tokens": 7555,
+          "cached_input_tokens": 5707264
+        },
+        "tracker_io": null,
+        "session": null
+      },
+      "tokens": {
+        "uncached_input_tokens": 1138792,
+        "output_tokens": 110792,
+        "cached_input_tokens": 17072768
+      }
+    },
+    {
+      "ticket": "T06",
+      "dispatches": 10,
+      "in_flight": 0,
+      "completed_sessions": 10,
+      "incomplete_sessions": 0,
+      "unsplit_sessions": 0,
+      "station_calls": 20,
+      "review_role_calls": null,
+      "plan_revisions_proxy": 18,
+      "automated_requeues_proxy": 9,
+      "requeue_reasons": {
+        "cli_requeue": 9
+      },
+      "recorded_resolutions_proxy": 9,
+      "operator_constraints": 0,
+      "plan_stage_constraints": 0,
+      "unique_human_replies": null,
+      "regressions": 0,
+      "accepted_plan": false,
+      "plan_outcomes": {
+        "plan_unreviewable": 9,
+        "plan_unsound": 1
+      },
+      "terminal_must_fix": 17,
+      "terminal_must_fix_unparsed": 0,
+      "stages": {
+        "plan": {
+          "uncached_input_tokens": 1592128,
+          "output_tokens": 504391,
+          "cached_input_tokens": 7585536
+        },
+        "plan_station": {
+          "uncached_input_tokens": 1711879,
+          "output_tokens": 124771,
+          "cached_input_tokens": 12608768
+        },
+        "impl": null,
+        "finalize": null,
+        "review_role": null,
+        "engine_aggregate": null,
+        "fix": null,
+        "tracker_io": null,
+        "session": null
+      },
+      "tokens": {
+        "uncached_input_tokens": 3304007,
+        "output_tokens": 629162,
+        "cached_input_tokens": 20194304
+      }
+    },
+    {
+      "ticket": "T07",
+      "dispatches": 10,
+      "in_flight": 0,
+      "completed_sessions": 10,
+      "incomplete_sessions": 0,
+      "unsplit_sessions": 0,
+      "station_calls": 11,
+      "review_role_calls": 44,
+      "plan_revisions_proxy": 9,
+      "automated_requeues_proxy": 6,
+      "requeue_reasons": {
+        "cli_requeue": 6
+      },
+      "recorded_resolutions_proxy": 4,
+      "operator_constraints": 1,
+      "plan_stage_constraints": 4,
+      "unique_human_replies": null,
+      "regressions": 0,
+      "accepted_plan": true,
+      "plan_outcomes": {
+        "plan_unreviewable": 4,
+        "stage_complete": 1
+      },
+      "terminal_must_fix": 8,
+      "terminal_must_fix_unparsed": 0,
+      "stages": {
+        "plan": {
+          "uncached_input_tokens": 958960,
+          "output_tokens": 214101,
+          "cached_input_tokens": 5401728
+        },
+        "plan_station": {
+          "uncached_input_tokens": 1037146,
+          "output_tokens": 73766,
+          "cached_input_tokens": 8603520
+        },
+        "impl": {
+          "uncached_input_tokens": 160862,
+          "output_tokens": 49366,
+          "cached_input_tokens": 5818496
+        },
+        "finalize": {
+          "uncached_input_tokens": 71039,
+          "output_tokens": 2318,
+          "cached_input_tokens": 260480
+        },
+        "review_role": {
+          "uncached_input_tokens": 3164998,
+          "output_tokens": 216285,
+          "cached_input_tokens": 21951616
+        },
+        "engine_aggregate": null,
+        "fix": {
+          "uncached_input_tokens": 423286,
+          "output_tokens": 48315,
+          "cached_input_tokens": 19049856
+        },
+        "tracker_io": null,
+        "session": null
+      },
+      "tokens": {
+        "uncached_input_tokens": 5816291,
+        "output_tokens": 604151,
+        "cached_input_tokens": 61085696
+      }
+    },
+    {
+      "ticket": "T08",
+      "dispatches": 11,
+      "in_flight": 0,
+      "completed_sessions": 11,
+      "incomplete_sessions": 0,
+      "unsplit_sessions": 0,
+      "station_calls": 20,
+      "review_role_calls": null,
+      "plan_revisions_proxy": 19,
+      "automated_requeues_proxy": 11,
+      "requeue_reasons": {
+        "cli_requeue": 11
+      },
+      "recorded_resolutions_proxy": 10,
+      "operator_constraints": 0,
+      "plan_stage_constraints": 0,
+      "unique_human_replies": null,
+      "regressions": 0,
+      "accepted_plan": false,
+      "plan_outcomes": {
+        "plan_missing_context": 1,
+        "plan_unreviewable": 10
+      },
+      "terminal_must_fix": 13,
+      "terminal_must_fix_unparsed": 0,
+      "stages": {
+        "plan": {
+          "uncached_input_tokens": 1769387,
+          "output_tokens": 466198,
+          "cached_input_tokens": 8960896
+        },
+        "plan_station": {
+          "uncached_input_tokens": 1577438,
+          "output_tokens": 111359,
+          "cached_input_tokens": 10721792
+        },
+        "impl": null,
+        "finalize": null,
+        "review_role": null,
+        "engine_aggregate": null,
+        "fix": null,
+        "tracker_io": null,
+        "session": null
+      },
+      "tokens": {
+        "uncached_input_tokens": 3346825,
+        "output_tokens": 577557,
+        "cached_input_tokens": 19682688
+      }
+    },
+    {
+      "ticket": "T09",
+      "dispatches": 11,
+      "in_flight": 1,
+      "completed_sessions": 10,
+      "incomplete_sessions": 0,
+      "unsplit_sessions": 0,
+      "station_calls": 6,
+      "review_role_calls": 35,
+      "plan_revisions_proxy": 5,
+      "automated_requeues_proxy": 8,
+      "requeue_reasons": {
+        "cli_requeue": 8
+      },
+      "recorded_resolutions_proxy": 2,
+      "operator_constraints": 3,
+      "plan_stage_constraints": 3,
+      "unique_human_replies": null,
+      "regressions": 0,
+      "accepted_plan": true,
+      "plan_outcomes": {
+        "codex_plan_gate_failed": 1,
+        "plan_unreviewable": 1,
+        "stage_complete": 1
+      },
+      "terminal_must_fix": 4,
+      "terminal_must_fix_unparsed": 0,
+      "stages": {
+        "plan": {
+          "uncached_input_tokens": 561082,
+          "output_tokens": 110885,
+          "cached_input_tokens": 3702528
+        },
+        "plan_station": {
+          "uncached_input_tokens": 574978,
+          "output_tokens": 42210,
+          "cached_input_tokens": 4255744
+        },
+        "impl": {
+          "uncached_input_tokens": 421534,
+          "output_tokens": 59301,
+          "cached_input_tokens": 15981568
+        },
+        "finalize": null,
+        "review_role": {
+          "uncached_input_tokens": 3093487,
+          "output_tokens": 240341,
+          "cached_input_tokens": 25582208
+        },
+        "engine_aggregate": null,
+        "fix": {
+          "uncached_input_tokens": 484325,
+          "output_tokens": 55927,
+          "cached_input_tokens": 27249024
+        },
+        "tracker_io": null,
+        "session": null
+      },
+      "tokens": {
+        "uncached_input_tokens": 5135406,
+        "output_tokens": 508664,
+        "cached_input_tokens": 76771072
+      }
+    },
+    {
+      "ticket": "T10",
+      "dispatches": 11,
+      "in_flight": 1,
+      "completed_sessions": 10,
+      "incomplete_sessions": 0,
+      "unsplit_sessions": 0,
+      "station_calls": 21,
+      "review_role_calls": null,
+      "plan_revisions_proxy": 19,
+      "automated_requeues_proxy": 9,
+      "requeue_reasons": {
+        "cli_requeue": 9
+      },
+      "recorded_resolutions_proxy": 9,
+      "operator_constraints": 0,
+      "plan_stage_constraints": 3,
+      "unique_human_replies": null,
+      "regressions": 0,
+      "accepted_plan": true,
+      "plan_outcomes": {
+        "plan_unreviewable": 9,
+        "stage_complete": 1
+      },
+      "terminal_must_fix": 20,
+      "terminal_must_fix_unparsed": 0,
+      "stages": {
+        "plan": {
+          "uncached_input_tokens": 2253474,
+          "output_tokens": 602475,
+          "cached_input_tokens": 12495616
+        },
+        "plan_station": {
+          "uncached_input_tokens": 2848343,
+          "output_tokens": 195093,
+          "cached_input_tokens": 30089088
+        },
+        "impl": null,
+        "finalize": null,
+        "review_role": null,
+        "engine_aggregate": null,
+        "fix": null,
+        "tracker_io": null,
+        "session": null
+      },
+      "tokens": {
+        "uncached_input_tokens": 5101817,
+        "output_tokens": 797568,
+        "cached_input_tokens": 42584704
+      }
+    }
+  ],
+  "totals": {
+    "tickets": 10,
+    "dispatches": 107,
+    "in_flight": 2,
+    "completed_sessions": 105,
+    "incomplete_sessions": 0,
+    "unsplit_sessions": 0,
+    "station_calls": 124,
+    "review_role_calls": 315,
+    "plan_revisions_proxy": 104,
+    "automated_requeues_proxy": 79,
+    "requeue_reasons": {
+      "cli_requeue": 79
+    },
+    "recorded_resolutions_proxy": 44,
+    "operator_constraints": 12,
+    "plan_stage_constraints": 26,
+    "unique_human_replies": 9,
+    "regressions": 0,
+    "plan_outcomes": {
+      "codex_error": 2,
+      "codex_plan_gate_failed": 3,
+      "plan_missing_context": 1,
+      "plan_unreviewable": 47,
+      "plan_unsound": 3,
+      "stage_complete": 8
+    },
+    "terminal_must_fix": 89,
+    "terminal_must_fix_unparsed": 0,
+    "stages": {
+      "plan": {
+        "uncached_input_tokens": 10543036,
+        "output_tokens": 2630991,
+        "cached_input_tokens": 57703808
+      },
+      "plan_station": {
+        "uncached_input_tokens": 11625731,
+        "output_tokens": 841274,
+        "cached_input_tokens": 92442496
+      },
+      "impl": {
+        "uncached_input_tokens": 2184524,
+        "output_tokens": 422247,
+        "cached_input_tokens": 65728512
+      },
+      "finalize": {
+        "uncached_input_tokens": 379497,
+        "output_tokens": 11612,
+        "cached_input_tokens": 1389824
+      },
+      "review_role": {
+        "uncached_input_tokens": 23469373,
+        "output_tokens": 1719085,
+        "cached_input_tokens": 179871488
+      },
+      "engine_aggregate": null,
+      "fix": {
+        "uncached_input_tokens": 2835115,
+        "output_tokens": 435494,
+        "cached_input_tokens": 114799104
+      },
+      "tracker_io": null,
+      "session": null
+    },
+    "tokens": {
+      "uncached_input_tokens": 51037276,
+      "output_tokens": 6060703,
+      "cached_input_tokens": 511935232
+    },
+    "accepted_plans": 8
+  },
+  "unattributed": {
+    "completed_sessions": 0,
+    "incomplete_sessions": 0,
+    "unsplit_sessions": 0,
+    "stages": {
+      "plan": null,
+      "plan_station": null,
+      "impl": null,
+      "finalize": null,
+      "review_role": null,
+      "engine_aggregate": null,
+      "fix": null,
+      "tracker_io": null,
+      "session": null
+    },
+    "tokens": null
+  },
+  "per_accepted_plan": {
+    "planning": {
+      "uncached_input_tokens": 2771096,
+      "output_tokens": 434033,
+      "cached_input_tokens": 18768288
+    },
+    "all_stages": {
+      "uncached_input_tokens": 6379660,
+      "output_tokens": 757588,
+      "cached_input_tokens": 63991904
+    }
+  },
+  "orchestrator": {
+    "question_replies": 6,
+    "typed_messages": 3,
+    "kickoff_messages_excluded": 1,
+    "questions_asked": 6,
+    "tokens": {
+      "uncached_input_tokens": 692551,
+      "output_tokens": 117996,
+      "cached_input_tokens": 133380224
+    }
+  },
+  "not_recorded": {
+    "plan_rounds": null,
+    "deadlock_parks": null,
+    "decision_parks": null,
+    "must_fix_by_rule_and_kind": null,
+    "would_be_downgrades": null,
+    "applied_downgrades": null,
+    "impl_repair_turns": null,
+    "impl_repair_outcomes": null,
+    "human_replies_per_ticket": null
+  }
+}

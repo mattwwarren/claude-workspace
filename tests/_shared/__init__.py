@@ -20,6 +20,9 @@ Concern -> module:
   ``clean_gate_env``, ``sleeper``): ``step25_gates`` (plugin)
 - seeded sessions, ticket tasks, tick summaries (``_seed_sessions``,
   ``_make_daemon_session``): ``session_seeding``
+- usage-report flow sessions, events, event archives and codex rollout lines
+  (``flow_session``, ``requeued``, ``_archive``, ``rollout_reply``):
+  ``flow_builders``
 - stop-hook transcripts and hook-context files (``_write_hook_context_file``):
   ``stop_hook_context``
 - codex engine round and completion check (``run_pass``, ``engine_runner``,

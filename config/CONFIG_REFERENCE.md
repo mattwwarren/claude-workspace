@@ -2687,8 +2687,10 @@ worker_tmp_fallback_retention_days: 7
 worker_tmp_fallback_retention_interval_minutes: 60
 
 # Retention for the dated event-inbox archives (#4026). The inbox auto-prune
-# moves pruned events into events/inbox.<UTC date>.jsonl; nothing reads those
-# files back. `cw dev-queue serve` sweeps them hourly after a tick: a file whose
+# moves pruned events into events/inbox.<UTC date>.jsonl; only
+# `cw usage-report --flow` reads those files back (#4244), and it never changes
+# them. Deleting them shortens the history that report can cover.
+# `cw dev-queue serve` sweeps them hourly after a tick: a file whose
 # filename date is more than this many days before today (UTC) is deleted.
 # 0 keeps archives forever. Only inbox.<date>.jsonl names are touched: the live
 # inbox.jsonl, cursors, lock files and the session-store archives
