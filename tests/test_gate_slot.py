@@ -818,3 +818,29 @@ def test_a_commands_own_exit_75_cannot_forge_a_busy_exit(
     assert rc == 1
     assert _runs(marker) == 1
     assert _lines(capfd.readouterr().err, "gate_slot:") == [_RESERVED_LINE]
+
+
+def test_busy_poll_waits_until_free_then_runs(
+    tmp_path: Path,
+    clock: _FakeClock,
+    capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = tmp_path / "m"
+    hold = _hold_flock(_mod.slot_path())
+    hold.__enter__()
+    _write_record(_record(pid=4242, gate="other-gate"))
+    polls: list[float] = []
+
+    def release_on_first_poll(seconds: float) -> None:
+        polls.append(seconds)
+        if len(polls) == 1:
+            hold.__exit__(None, None, None)
+
+    monkeypatch.setattr(_mod, "_sleep", release_on_first_poll)
+    rc = _mod.run(_all_core(marker), gate=GATE, busy_poll_seconds=5.0)
+    err = capfd.readouterr().err
+    assert rc == 0
+    assert polls == [5.0]
+    assert _runs(marker) == 1
+    assert _lines(err, "CW_GATE_SLOT_BUSY") == []
