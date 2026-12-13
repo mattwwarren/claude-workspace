@@ -10,8 +10,10 @@ not end the gate. Callers poll with `run --job <id>`; the one verdict is the
   gate_job.py run --job <id> [--wait-only] [--wait-seconds F]
   gate_job.py _runner <job-dir> <lock-fd>          (internal)
 
-Markers go to stderr. The replayed gate output goes to stdout, between two DONE
-lines. Exit 75 is never a verdict; the marker printed says what to do next.
+Markers go to stderr. The replayed gate output goes to stdout, between two copies
+of the DONE (or STALE) line. Only a DONE line is a verdict: its exit= is the
+gate's own status, 75 included. With no DONE line, exit 75 is not a verdict and
+the marker printed says what to do next.
 
 State lives in <git toplevel>/.cw/gate-jobs/ (gitignored). A job is live while
 its flock is held by the runner. exit.json is written before that lock drops,
@@ -70,13 +72,13 @@ _CTX: dict[str, str] = {"job": "none"}
 class GateJobError(Exception):
     """A fault the caller must see as one CW_GATE_JOB_ERROR line."""
 
-    def __init__(self, reason: str, job_id: str = "none") -> None:
+    def __init__(self, reason: str, job_id: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
         self.job_id = job_id
 
 
-def _refuse(reason: str, job_id: str = "none") -> NoReturn:
+def _refuse(reason: str, job_id: str | None = None) -> NoReturn:
     raise GateJobError(reason, job_id)
 
 
@@ -144,14 +146,14 @@ def _script_cmd(*args: str) -> str:
 # --- Git ------------------------------------------------------------------------------
 
 
-def _env() -> dict[str, str]:
+def _git_env() -> dict[str, str]:
     """The environment with GIT_* stripped, for this script's own git calls."""
     return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
 def _git(root: Path, *args: str) -> bytes:
     result = subprocess.run(
-        ["git", *args], cwd=root, env=_env(), capture_output=True, check=True
+        ["git", *args], cwd=root, env=_git_env(), capture_output=True, check=True
     )
     return result.stdout
 
@@ -160,7 +162,7 @@ def _repo_root() -> Path | None:
     result = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
         capture_output=True,
-        env=_env(),
+        env=_git_env(),
         check=False,
     )
     if result.returncode != 0:
@@ -209,7 +211,7 @@ def _detect_command(root: Path, name: str) -> str | None:
     result = subprocess.run(
         [sys.executable, str(script), "detect-gates"],
         cwd=root,
-        env=_env(),
+        env=_git_env(),
         capture_output=True,
         text=True,
         check=False,
@@ -323,9 +325,34 @@ def _lock_held(directory: Path) -> bool:
         os.close(fd)
 
 
+def _boot_id(token: str | None) -> str | None:
+    """The boot id inside a /proc start token; None for any other token."""
+    if token is None or not token.startswith("proc:"):
+        return None
+    return token.split(":")[1]
+
+
+def _group_recycled(process: dict[str, object]) -> bool:
+    """Whether the recorded pgid now provably belongs to some other group.
+
+    True after a reboot, and when the leader pid exists with another start
+    token. Anything that cannot be read counts as still this job's group.
+    """
+    stored = process.get("token")
+    if not isinstance(stored, str):
+        return False
+    probe = gate_key.Probe()
+    boot = _boot_id(stored)
+    now = _boot_id(gate_key.process_start_token(os.getpid(), probe))
+    if boot is not None and now is not None and boot != now:
+        return True
+    leader = gate_key.foreign_start_token(int(str(process["pid"])), probe)
+    return leader is not None and leader != stored
+
+
 def _group_alive(directory: Path) -> bool:
     process = _read_json(directory / "process.json")
-    if process is None:
+    if process is None or _group_recycled(process):
         return False
     try:
         os.killpg(int(str(process["pgid"])), 0)
@@ -459,15 +486,16 @@ def _lose(wait: _Wait) -> int:
     return EXIT_PENDING
 
 
-def _replay(log: Path) -> None:
-    if log.exists():
-        sys.stdout.write(log.read_text(errors="replace"))
-        sys.stdout.flush()
+def _report(line: str, output: str) -> None:
+    """The replayed gate output between two copies of its marker line."""
+    _say(line)
+    sys.stdout.write(output)
+    sys.stdout.flush()
+    _say(line)
 
 
-def _collect(wait: _Wait) -> int:
-    """Claim the job's one verdict and print it: DONE, STALE or COLLECTED."""
-    job = wait.job
+def _claim(job: Job) -> bool:
+    """Take the job's one verdict; False when an earlier call already did."""
     try:
         os.close(
             os.open(
@@ -475,36 +503,39 @@ def _collect(wait: _Wait) -> int:
             )
         )
     except FileExistsError:
-        _say(f"CW_GATE_JOB_COLLECTED job={job.job_id}")
-        return EXIT_PENDING
+        return False
+    return True
+
+
+def _collect(wait: _Wait) -> int:
+    """Print the job's one verdict: DONE, STALE or COLLECTED.
+
+    Everything that can fail is read before the claim, so a fault leaves the
+    verdict for the next poll.
+    """
+    job = wait.job
     exit_data = _read_json(job.directory / "exit.json")
     if exit_data is None or not isinstance(exit_data.get("code"), int):
         _refuse("exit-unreadable", job.job_id)
     code = int(str(exit_data["code"]))
-    if _head(wait.root) != job.head:
-        _say(
-            f"CW_GATE_JOB_STALE job={job.job_id} gate={job.name} "
-            f"changed=head exit={code}"
-        )
-        return EXIT_PENDING
-    tree_changed = _tree_state(wait.root) != job.tree
-    if tree_changed and code == 0:
-        _say(
-            f"CW_GATE_JOB_STALE job={job.job_id} gate={job.name} "
-            f"changed=tree exit={code}"
-        )
-        return EXIT_PENDING
-    with _registry(wait.state):
-        _set_loss(wait.state, job.name, 0)
+    head_changed = _head(wait.root) != job.head
+    tree_changed = not head_changed and _tree_state(wait.root) != job.tree
     log = job.directory / "output.log"
-    _say(
-        f"CW_GATE_JOB_DONE job={job.job_id} gate={job.name} exit={code} "
-        f"tree_changed={int(tree_changed)} log={log}"
-    )
-    _replay(log)
-    _say(
-        f"CW_GATE_JOB_DONE job={job.job_id} gate={job.name} exit={code} "
-        f"tree_changed={int(tree_changed)} log={log}"
+    output = log.read_text(errors="replace") if log.exists() else ""
+    if not _claim(job):
+        _say(f"CW_GATE_JOB_COLLECTED job={job.job_id}")
+        return EXIT_PENDING
+    who = f"job={job.job_id} gate={job.name}"
+    if head_changed or (tree_changed and code == 0):
+        changed = "head" if head_changed else "tree"
+        _report(
+            f"CW_GATE_JOB_STALE {who} changed={changed} exit={code} log={log}", output
+        )
+        return EXIT_PENDING
+    _report(
+        f"CW_GATE_JOB_DONE {who} exit={code} "
+        f"tree_changed={int(tree_changed)} log={log}",
+        output,
     )
     return code
 
@@ -518,6 +549,9 @@ def _await(wait: _Wait) -> int | None:
     while True:
         status = _observe(wait.job)
         if status == EXITED:
+            # Any recorded exit ends the run of losses, whatever it reports.
+            with _registry(wait.state):
+                _set_loss(wait.state, wait.job.name, 0)
             if wait.superseded:
                 return None
             if wait.wait_only:
@@ -549,6 +583,7 @@ def _select(
     """Attach to a running job for this key, wait on a superseded one, or launch."""
     running: list[Job] = []
     with _registry(state):
+        _CTX["job"] = "unknown"
         for job in _jobs(state):
             if job.name != name:
                 continue
@@ -558,16 +593,40 @@ def _select(
             if status == LOST:
                 if _bump_loss(state, job) >= LOST_LIMIT:
                     _set_loss(state, name, 0)
+                    _CTX["job"] = "none"
                     _say(f"CW_GATE_JOB_NOT_RUN gate={name} lost={LOST_LIMIT}")
                     return _Choice(None, False, EXIT_PENDING)
                 continue
             running.append(job)
         for job in running:
             if job.command == command and job.head == head and job.tree == tree:
+                _CTX["job"] = job.job_id
                 return _Choice(job, False, None)
         if running:
+            # Another key's run: its id must not be offered for collection.
             return _Choice(running[0], True, None)
+        _CTX["job"] = "none"
         return _Choice(_launch(root, state, name, command, head, tree), False, None)
+
+
+def _prior_job(root: Path, name: str) -> str:
+    """The `job=` field for a fault in a start call that has chosen no job yet.
+
+    `none` only when there is no registry, or a scan of it finds no running job
+    of *name*; `unknown` when the scan itself fails.
+    """
+    state = root / STATE_DIRNAME
+    try:
+        if not state.is_dir():
+            return "none"
+        running = [
+            job.job_id
+            for job in _jobs(state)
+            if job.name == name and _observe(job) in (RUNNING, ORPHANED)
+        ]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown"
+    return running[0] if running else "none"
 
 
 def _start(root: Path, name: str, command: str, wait_seconds: float) -> int:
@@ -575,6 +634,7 @@ def _start(root: Path, name: str, command: str, wait_seconds: float) -> int:
     deadline = time.monotonic() + wait_seconds
     start_cmd = _start_cmd(name, command)
     while True:
+        _CTX["job"] = _prior_job(root, name)
         head = _head(root)
         tree = _tree_state(root)
         choice = _select(root, state, name, command, head, tree)
@@ -583,7 +643,12 @@ def _start(root: Path, name: str, command: str, wait_seconds: float) -> int:
         if choice.job is None:
             _refuse("launch-failed")
         job = choice.job
-        wait = _Wait(root, state, job, deadline, choice.superseded, False, start_cmd)
+        # Only a superseded wait repeats the start call: printing it for this
+        # key's own job would launch a second run once that job had exited.
+        next_cmd = (
+            start_cmd if choice.superseded else _script_cmd("run", "--job", job.job_id)
+        )
+        wait = _Wait(root, state, job, deadline, choice.superseded, False, next_cmd)
         code = _await(wait)
         if code is not None:
             return code
@@ -591,8 +656,8 @@ def _start(root: Path, name: str, command: str, wait_seconds: float) -> int:
 
 def _poll(root: Path, job_id: str, wait_seconds: float, wait_only: bool) -> int:
     state = _state_dir(root)
-    _CTX["job"] = job_id
     job = _load(state, job_id)
+    flags = ("--wait-only",) if wait_only else ()
     wait = _Wait(
         root,
         state,
@@ -600,7 +665,7 @@ def _poll(root: Path, job_id: str, wait_seconds: float, wait_only: bool) -> int:
         time.monotonic() + wait_seconds,
         False,
         wait_only,
-        _script_cmd("run", "--job", job_id),
+        _script_cmd("run", "--job", job_id, *flags),
     )
     code = _await(wait)
     return EXIT_PENDING if code is None else code
@@ -612,7 +677,8 @@ def _poll(root: Path, job_id: str, wait_seconds: float, wait_only: bool) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = _Parser(description="Run a quality gate as a detached job.")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    run = sub.add_parser("run", help="start or poll a gate job")
+    # No abbreviations: the guards recognise only the full option names.
+    run = sub.add_parser("run", help="start or poll a gate job", allow_abbrev=False)
     run.add_argument("--name", help="gate name exactly as detect-gates prints it")
     run.add_argument("--command", help="shell string to run as `bash -c <string>`")
     run.add_argument("--job", help="poll an existing job by id")
@@ -629,6 +695,8 @@ def _run(args: argparse.Namespace) -> int:
         _refuse("usage")
     if args.job is not None and not JOB_ID_RE.fullmatch(args.job):
         _refuse("usage")
+    if args.job is not None:
+        _CTX["job"] = args.job
     root = _repo_root()
     if root is None:
         _refuse("not-a-git-repo")
@@ -638,6 +706,7 @@ def _run(args: argparse.Namespace) -> int:
         _refuse("bad-name")
     command = args.command
     if command is None:
+        _CTX["job"] = _prior_job(root, args.name)
         command = _detect_command(root, args.name)
     if not command:
         _refuse("unknown-gate")
@@ -646,13 +715,14 @@ def _run(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point. Every fault prints one CW_GATE_JOB_ERROR line."""
+    _CTX["job"] = "none"
     try:
         args = _build_parser().parse_args(argv)
         if args.cmd == "_runner":
             return _runner(args.job_dir, args.lock_fd)
         return _run(args)
     except GateJobError as exc:
-        _say(f"CW_GATE_JOB_ERROR reason={exc.reason} job={exc.job_id}")
+        _say(f"CW_GATE_JOB_ERROR reason={exc.reason} job={exc.job_id or _CTX['job']}")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         _say(f"CW_GATE_JOB_ERROR reason=fault job={_CTX['job']}")
     return EXIT_PENDING
