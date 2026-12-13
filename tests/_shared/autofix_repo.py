@@ -41,6 +41,12 @@ AUTOFIXED_SOURCE = 'import os\nimport sys\n\nVALUE = "a" + os.sep + sys.platform
 #: The source file the fixture branch adds at the clean sha.
 SOURCE_PATH = "mod.py"
 _PREP_PR_STATE = ".claude/scripts/prep_pr_state.py"
+#: The detector and the sibling modules it imports: a tree needs all of them.
+_DETECTOR_FILES: tuple[str, ...] = (
+    _PREP_PR_STATE,
+    ".claude/scripts/gate_slot.py",
+    ".claude/scripts/gate_key.py",
+)
 
 
 class AutofixRepo(NamedTuple):
@@ -103,10 +109,10 @@ def build_autofix_repo(
     """
     repo = make_git_repo(name)
     write_file(repo, "pyproject.toml", RUFF_PYPROJECT)
-    script = repo / _PREP_PR_STATE
-    script.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(_REPO_ROOT / _PREP_PR_STATE, script)
-    git_in(repo, "add", "pyproject.toml", _PREP_PR_STATE)
+    (repo / _PREP_PR_STATE).parent.mkdir(parents=True, exist_ok=True)
+    for relpath in _DETECTOR_FILES:
+        shutil.copyfile(_REPO_ROOT / relpath, repo / relpath)
+    git_in(repo, "add", "pyproject.toml", *_DETECTOR_FILES)
     git_in(repo, "commit", "-m", "ruff config and detector")
     git_in(repo, "checkout", "-b", "feature")
     write_file(repo, SOURCE_PATH, UNSORTED_SOURCE)
@@ -159,11 +165,9 @@ def seed_default_branch(repo: Path) -> None:
     *repo* is on ``feature`` with an ``origin``; it ends back on ``feature``.
     """
     commit_on_default(repo, "pyproject.toml", RUFF_PYPROJECT)
-    commit_on_default(
-        repo,
-        _PREP_PR_STATE,
-        (_REPO_ROOT / _PREP_PR_STATE).read_text(encoding="utf-8"),
-    )
+    for relpath in _DETECTOR_FILES:
+        source = (_REPO_ROOT / relpath).read_text(encoding="utf-8")
+        commit_on_default(repo, relpath, source)
 
 
 def remove_on_default(repo: Path, relpath: str) -> str:
