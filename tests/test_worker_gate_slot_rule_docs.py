@@ -103,6 +103,22 @@ def test_every_site_cites_the_rule_by_name() -> None:
         assert f"**{_RULE_NAME}**" in text, site
 
 
+def test_every_runner_site_reads_the_rule_on_any_slot_line() -> None:
+    """A bypass has no busy exit, so the printed line itself must reach the rule.
+
+    The match is the whole phrase: ``CW_GATE_SLOT_BUSY`` holds the bare prefix.
+    """
+    sites = {
+        "step 7": _step7_slot(),
+        "4c.1b": _finalize_4c1b_bullet(),
+        "4c.5/4c.6": _finalize_slot_paragraph(),
+        "monolith": _monolith_busy_paragraph(),
+    }
+    for site, text in sites.items():
+        assert "other `CW_GATE_SLOT_` line" in _norm(text), site
+        assert "at any exit code" in _norm(text), site
+
+
 def test_step7_re_issues_a_busy_exit_and_never_calls_it_gate_timeout() -> None:
     text = _norm(_step7_slot())
     assert "re-issue the identical call" in text

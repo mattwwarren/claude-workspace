@@ -1326,7 +1326,7 @@ commit_count=$(git -C "$TMPWT" log --oneline "$FORK_POINT"..HEAD | wc -l)
 
 **Headless behavior:** If any check fails (including `IMPL_NOT_PUSHED`, or gate setup itself — e.g. `git worktree add` erroring, the gate path being held by a live run, or `gate_key.py` missing (run scripts/install-skills.sh)), set `status: "blocked"`, use the matching `blocker.reason` (`"impl_not_pushed"` or `"impl_failed"`), and do NOT spawn reviewers. Interactive: AskUserQuestion with the failed check output.
 
-**Busy slot.** A fence exit 75 after a `CW_GATE_SLOT_BUSY` line is the **Gate-slot busy exit** (Worker Execution Discipline rule 7): re-run the whole fence, never `impl_failed`. The fence's EXIT trap has already removed `$TMPWT`, and the re-run creates it again. A bash syntax error naming `CW_TEST_CMD` means the fence was copied indented and no test ran: copy it again at column 0.
+**Busy slot.** A fence exit 75 after a `CW_GATE_SLOT_BUSY` line is the **Gate-slot busy exit** (Worker Execution Discipline rule 7): re-run the whole fence, never `impl_failed`. The fence's EXIT trap has already removed `$TMPWT`, and the re-run creates it again. A bash syntax error naming `CW_TEST_CMD` means the fence was copied indented and no test ran: copy it again at column 0. Any other `CW_GATE_SLOT_` line the fence printed, at any exit code, is read by rule 7 too.
 
 **Why this works:**
 - Gates run in a checkout of the pushed branch — not the inaccessible impl worktree
