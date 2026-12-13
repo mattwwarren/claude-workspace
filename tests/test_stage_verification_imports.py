@@ -110,6 +110,7 @@ _REMAINING_CODEX_MODULES = {
         "_post",
         "_preflight",
         "_prompt",
+        "_reemit",
         "_result",
         "_resume",
         "_revise",

@@ -19,6 +19,7 @@ import pytest
 from freezegun import freeze_time
 
 from cw.codex_plan._exits import _Exit
+from cw.codex_plan._reemit import REEMIT_HEADER
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
     RESUME_FRICTION,
@@ -285,7 +286,11 @@ def test_without_the_fast_path_the_scan_turn_runs(
     h = harness(task_updates=updates)
     _seed(h, LeadingBlock(), body)
     _snap(h)
-    add_stations(add_turn(h.runner, body, tier="large"))
+    add_turn(h.runner, body, tier="large")
+    # A tier-less scan is a repairable format defect (#4247): one re-emit that
+    # restores the tier line answers, then the stations see the repaired plan.
+    h.runner.add(stdin_contains(REEMIT_HEADER), revise_turn_result(BODY))
+    add_stations(h.runner)
     h.run()
     assert len(h.plan_calls) == 1
 

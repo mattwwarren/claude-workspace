@@ -22,6 +22,7 @@ station block takes no revision and posts nothing.
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING, Final
 
 from cw.codex_plan._approval import NO_APPROVAL, ApprovalFacts
@@ -33,6 +34,7 @@ from cw.codex_plan._exits import (
     _write_draft_best_effort,
     binding_stations,
 )
+from cw.codex_plan._reemit import repair_gate_set_b, repair_revision_headings
 from cw.codex_plan._result import (
     PARK_STATUSES,
     STAGE_PLAN_REVIEWED,
@@ -170,8 +172,14 @@ def revise_plan(
     body: str,
     findings: Sequence[str] = (),
     resolutions: str | None = None,
+    sentinel_tier: str | None = None,
 ) -> RevisionOutcome:
-    """Run one revision turn on *body* and validate it (never raises on output)."""
+    """Run one revision turn on *body* and validate it (never raises on output).
+
+    A Working-plan rejection gets the dispatch's format re-emit when the defect is
+    only a misformatted heading (and, with *sentinel_tier*, a repairable tier-line
+    count). Every other rejection stands as is.
+    """
     prompt = render_revision_prompt(
         body=body, findings=findings, resolutions=resolutions
     )
@@ -179,9 +187,18 @@ def revise_plan(
     if outcome.text is None:
         return outcome
     revised = outcome.text
-    rejection = check_working_plan(body, revised, resolutions=resolutions is not None)
+    resolved = resolutions is not None
+    rejection = check_working_plan(body, revised, resolutions=resolved)
     if rejection is not None:
-        return RevisionOutcome(None, rejection)
+        return repair_revision_headings(
+            run,
+            target,
+            text=revised,
+            headings=(*REQUIRED_HEADINGS, *ACCUMULATOR_HEADINGS, CONFORMANCE_HEADING),
+            rejection=rejection,
+            rerun=functools.partial(check_working_plan, body, resolutions=resolved),
+            sentinel_tier=sentinel_tier,
+        )
     return RevisionOutcome(clean_plan_text(revised))
 
 
@@ -222,15 +239,33 @@ def _row_resolutions(run: _Run) -> str | None:
 
 
 def _after_revision(
-    run: _Run, result: AutoDevResult, revised: str, approval: ApprovalFacts
+    run: _Run,
+    result: AutoDevResult,
+    revised: str,
+    approval: ApprovalFacts,
+    target: _McpTarget,
 ) -> tuple[str, StationsOutcome] | _Exit:
-    """Checkpoint, gate set B, the approval check, then the stations again.
+    """Checkpoint, format repair, gate set B, the approval check, then the stations.
 
     The approval facts were established on the pre-revision plan; a revised
     plan that no longer matches the parked fingerprint consumes a comment
-    approval here (#3465 R4).
+    approval here (#3465 R4). A re-emitted text is checkpointed again before
+    the gates run on it.
     """
-    _write_draft_best_effort(run, revised)
+    fingerprint = _write_draft_best_effort(run, revised)
+    repaired = repair_gate_set_b(
+        run,
+        result,
+        revised,
+        target,
+        stage=STAGE_PLAN_REVIEWED,
+        fingerprint=fingerprint,
+    )
+    if isinstance(repaired, _Exit):
+        return repaired
+    if repaired != revised:
+        revised = repaired
+        _write_draft_best_effort(run, revised)
     failure = _gate(result, revised)
     if failure is not None:
         return run.gate_blocked(failure, STAGE_PLAN_REVIEWED)
@@ -271,6 +306,7 @@ def revision_cycle(
         body=plan_text,
         findings=block.must_fix,
         resolutions=_row_resolutions(run),
+        sentinel_tier=result.scope.tier,
     )
     if outcome.exit is not None:
         return outcome.exit
@@ -284,7 +320,7 @@ def revision_cycle(
         )
     if outcome.text is None:
         return blocking_findings_exit(run, plan_text, block, revision_ran=True)
-    return _after_revision(run, result, outcome.text, approval)
+    return _after_revision(run, result, outcome.text, approval, target)
 
 
 __all__ = [

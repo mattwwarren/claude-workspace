@@ -1,0 +1,287 @@
+"""The codex PLAN format re-emit flow (#4247, RFC 0024 D-P8).
+
+A plan that fails only a named mechanical format gate gets one read-only
+re-emit turn per dispatch; every gate reruns on the result. Unit-level pins of
+the pure helpers live in ``test_stage_verification_plan_gates.py``.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+from unittest.mock import patch
+
+import pytest
+
+from cw.codex_plan import CODEX_PLAN_GATE_FAILED, PLAN_PENDING_APPROVAL
+from cw.codex_plan._reemit import REEMIT_HEADER
+from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
+from cw.codex_review import CODEX_MODEL_CAPACITY
+from tests._tool_fakes import revise_turn_result, stdin_contains
+from tests.test_codex_plan_revise import (
+    PLAN,
+    REVISED,
+    _clean,
+    _must_fix,
+    _revision,
+    _revision_calls,
+    _stations,
+)
+from tests.test_codex_plan_run import (
+    LARGE_PLAN,
+    PLAN_TURN,
+    SMALL_PLAN,
+    add_stations,
+    add_turn,
+    harness,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from cw.codex_runner import CodexRunResult
+    from tests.test_codex_plan_run import Harness
+
+pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
+__all__ = ["harness"]
+
+NO_TIER_SMALL = SMALL_PLAN.replace("**Scope tier:** small\n\n", "")
+NO_TIER_LARGE = LARGE_PLAN.replace("**Scope tier:** large\n\n", "")
+NO_TIER_PLAN = PLAN.replace("**Scope tier:** small\n\n", "")
+REVISED_NO_TIER = REVISED.replace("**Scope tier:** small\n\n", "")
+#: The two review stations' prompt headers. The scan prompt also says "You are
+#: the ..." in its bindings text, so a bare prefix matches it too.
+_STATION_HEADERS = (
+    f"You are the {PLAN_REVIEWER}",
+    f"You are the {PLAN_SOUNDNESS_REVIEWER}",
+)
+
+
+def _reemit_calls(h: Harness) -> list[dict[str, object]]:
+    return [c for c in h.runner.calls if REEMIT_HEADER in str(c["stdin"])]
+
+
+def _is_station(call: dict[str, object]) -> bool:
+    return any(header in str(call["stdin"]) for header in _STATION_HEADERS)
+
+
+def _station_calls(h: Harness) -> list[dict[str, object]]:
+    return [c for c in h.runner.calls if _is_station(c)]
+
+
+def _reemit_reply(h: Harness, text: str, *, returncode: int = 0) -> None:
+    h.runner.add(
+        stdin_contains(REEMIT_HEADER),
+        revise_turn_result(text, returncode=returncode),
+    )
+
+
+def _friction(result_friction: list[str]) -> list[str]:
+    return [f for f in result_friction if f.startswith("plan_format_reemit: ")]
+
+
+def test_a_missing_tier_line_is_re_emitted_and_completes(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, NO_TIER_SMALL, tier="small")
+    _reemit_reply(h, SMALL_PLAN)
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert len(_reemit_calls(h)) == 1
+    assert _friction(result.friction_highlights) == [
+        "plan_format_reemit: applied gates=scope_tier_line"
+    ]
+    assert "**Scope tier:** small" in h.plan_md()
+
+
+def test_a_misformatted_files_heading_is_re_emitted(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, SMALL_PLAN.replace("## Files Modified", "### Files Modified"))
+    _reemit_reply(h, SMALL_PLAN)
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert len(_reemit_calls(h)) == 1
+    assert _friction(result.friction_highlights) == [
+        "plan_format_reemit: applied gates=files_modified_heading"
+    ]
+
+
+def test_the_re_emit_turn_is_read_only_and_names_the_fix(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, NO_TIER_SMALL, tier="small")
+    _reemit_reply(h, SMALL_PLAN)
+    add_stations(h.runner)
+    h.run()
+    (call,) = _reemit_calls(h)
+    stdin = str(call["stdin"])
+    assert "## Fix" in stdin
+    assert "**Scope tier:** small" in stdin
+    assert PLAN_TURN not in stdin
+    assert "read-only" in str(call["argv"])
+
+
+def test_every_gate_reruns_after_the_re_emit(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, NO_TIER_SMALL, tier="small")
+    _reemit_reply(h, SMALL_PLAN)
+    add_stations(h.runner)
+    h.run()
+    calls = h.runner.calls
+    reemit_at = next(i for i, c in enumerate(calls) if REEMIT_HEADER in str(c["stdin"]))
+    station_at = [i for i, c in enumerate(calls) if _is_station(c)]
+    assert station_at
+    assert min(station_at) > reemit_at
+
+
+def test_a_re_emitted_large_plan_still_needs_approval(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, NO_TIER_LARGE, tier="large")
+    _reemit_reply(h, LARGE_PLAN)
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == PLAN_PENDING_APPROVAL
+    assert len(_reemit_calls(h)) == 1
+
+
+def test_gates_not_on_the_list_get_no_re_emit(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    no_files = SMALL_PLAN.replace("## Files Modified\n\n- src/cw/widget.py\n\n", "")
+    add_turn(h.runner, no_files, tier="small")
+    result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == CODEX_PLAN_GATE_FAILED
+    assert _reemit_calls(h) == []
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(
+            revise_turn_result(SMALL_PLAN.replace("Add the widget.", "Add a gadget.")),
+            id="changed-assertion",
+        ),
+        pytest.param(revise_turn_result("", returncode=3), id="exit-3"),
+        pytest.param(revise_turn_result(""), id="empty-plan"),
+        pytest.param(revise_turn_result(NO_TIER_SMALL), id="unchanged-plan"),
+    ],
+)
+def test_an_unusable_re_emit_keeps_the_original_block(
+    harness: Callable[..., Harness], reply: CodexRunResult
+) -> None:
+    h = harness()
+    add_turn(h.runner, NO_TIER_SMALL, tier="small")
+    h.runner.add(stdin_contains(REEMIT_HEADER), reply)
+    result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == CODEX_PLAN_GATE_FAILED
+    assert "scope_tier_line" in result.blocker.details
+    assert len(_reemit_calls(h)) == 1
+    assert _station_calls(h) == []
+    assert not (h.worktree / ".cw" / "plan.md").exists()
+    assert any(
+        f.startswith("plan_format_reemit: not applied")
+        for f in result.friction_highlights
+    )
+
+
+def test_a_capacity_failure_in_the_re_emit_is_retryable(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, NO_TIER_SMALL, tier="small")
+    _reemit_reply(h, "", returncode=1)
+    with patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True):
+        result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == CODEX_MODEL_CAPACITY
+    assert result.blocker.retry_eligible is True
+
+
+def test_a_second_re_emit_is_refused(harness: Callable[..., Harness]) -> None:
+    h = harness()
+    add_turn(h.runner, NO_TIER_PLAN, tier="small")
+    _reemit_reply(h, PLAN)
+    _stations(h, reviewer=[_must_fix()])
+    _revision(h, revise_turn_result(REVISED_NO_TIER))
+    result = h.run()
+    assert len(_reemit_calls(h)) == 1
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == CODEX_PLAN_GATE_FAILED
+
+
+def test_a_revision_missing_its_tier_line_is_re_emitted(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, PLAN, tier="small")
+    _stations(h, reviewer=[_must_fix(), _clean()])
+    _revision(h, revise_turn_result(REVISED_NO_TIER))
+    _reemit_reply(h, REVISED)
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert len(_reemit_calls(h)) == 1
+    assert _friction(result.friction_highlights) == [
+        "plan_format_reemit: applied gates=scope_tier_line"
+    ]
+
+
+def test_a_revision_with_a_misformatted_heading_is_re_emitted(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, PLAN, tier="small")
+    _stations(h, reviewer=[_must_fix(), _clean()])
+    _revision(h, revise_turn_result(REVISED.replace("## Non-Goals", "## Non-goals")))
+    _reemit_reply(h, REVISED)
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert len(_reemit_calls(h)) == 1
+    assert _friction(result.friction_highlights) == [
+        "plan_format_reemit: applied gates=working_plan_heading"
+    ]
+
+
+def test_a_revision_with_both_defects_uses_one_re_emit(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, PLAN, tier="small")
+    _stations(h, reviewer=[_must_fix(), _clean()])
+    revision = REVISED_NO_TIER.replace("## Non-Goals", "## Non-goals")
+    _revision(h, revise_turn_result(revision))
+    _reemit_reply(h, REVISED)
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert len(_reemit_calls(h)) == 1
+    assert _friction(result.friction_highlights) == [
+        "plan_format_reemit: applied gates=scope_tier_line,working_plan_heading"
+    ]
+
+
+def test_a_revision_missing_a_section_gets_no_re_emit(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, PLAN, tier="small")
+    _stations(h, reviewer=[_must_fix()])
+    _revision(h, revise_turn_result(REVISED.replace("## Non-Goals\n\n- none\n\n", "")))
+    result = h.run()
+    assert result.status == "blocked"
+    assert len(_revision_calls(h)) == 1
+    assert _reemit_calls(h) == []
