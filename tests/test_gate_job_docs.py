@@ -69,6 +69,27 @@ def _ship_it_step2() -> str:
     )
 
 
+def _finalize_site(start: str, end: str) -> str:
+    return _section_between(_cmd("auto-dev-finalize.md"), start, end)
+
+
+def _finalize_4c1b() -> str:
+    return _finalize_site("#### Step 4c.1b", "#### Step 4c.2")
+
+
+def _finalize_4c2() -> str:
+    # The spawn prompt's gate and push bullets, up to the return classifiers.
+    return _finalize_site("#### Step 4c.2", "**Base-branch-state classifier")
+
+
+def _finalize_step_4c5() -> str:
+    return _finalize_site("### Step 4c.5", "### Step 4c.6")
+
+
+def _finalize_step_4c6() -> str:
+    return _finalize_site("### Step 4c.6", "### Step 4d:")
+
+
 def _finalize_gate_sites() -> str:
     """Finalize from Step 4c.1b through the end of Step 4c.6."""
     return _section_between(
@@ -83,6 +104,10 @@ def _in_scope_sections() -> dict[str, str]:
         "prep-pr Step 8": _prep_pr_step(8),
         "ship-it Step 2": _ship_it_step2(),
         "finalize 4c.1b-4c.6": _finalize_gate_sites(),
+        "finalize 4c.1b": _finalize_4c1b(),
+        "finalize 4c.2": _finalize_4c2(),
+        "finalize 4c.5": _finalize_step_4c5(),
+        "finalize 4c.6": _finalize_step_4c6(),
     }
 
 
@@ -137,8 +162,9 @@ def test_resolver_probes_the_repo_copy_before_the_install() -> None:
 @pytest.mark.parametrize(
     "name",
     # ship-it Step 2 starts its push in the same call as the resolver, and
-    # every later poll is the absolute command the runner prints.
-    sorted(set(_in_scope_sections()) - {"ship-it Step 2"}),
+    # every later poll is the absolute command the runner prints. Step 4c.2
+    # cites the Step 4c.5 fence, which says how to substitute its path.
+    sorted(set(_in_scope_sections()) - {"ship-it Step 2", "finalize 4c.2"}),
 )
 def test_section_substitutes_the_printed_path_literally(name: str) -> None:
     section = _norm(_in_scope_sections()[name])
@@ -149,9 +175,8 @@ _PUSH_SITES = {
     "prep-pr Step 1": ('gate: "Step 1 sync-with-base push"', _prep_pr_step(1)),
     "prep-pr Step 8": ('gate: "Step 8 ship-it: push"', _prep_pr_step(8)),
     "ship-it Step 2": ('gate: "Step 8 ship-it: push"', _ship_it_step2()),
-    "finalize 4c.1b": ("`Step 4c.1b push`", _finalize_gate_sites()),
-    "finalize 4c.2": ("`Step 4c.2 push`", _finalize_gate_sites()),
-    "finalize 4c.5": ("`Step 4c.5 push`", _finalize_gate_sites()),
+    "finalize 4c.2": ("`Step 4c.2 push`", _finalize_4c2()),
+    "finalize 4c.5": ("`Step 4c.5 push`", _finalize_step_4c5()),
 }
 
 
@@ -166,6 +191,36 @@ def test_push_site_parks_not_run_after_fetch_and_compare(site: str) -> None:
     assert 'test "$(git rev-parse origin/' in section, site
 
 
+def test_finalize_4c1b_push_parks_not_run_after_fetch_and_compare() -> None:
+    # 4c.1b has no push recipe of its own: it runs the Step 4c.2 one.
+    section = _norm(_finalize_4c1b())
+    assert "Run the ahead push as a gate job" in section
+    assert 'from "Agent prompt must include" in Step 4c.2' in section
+    assert "the fetch-and-compare shows `origin/<branch-name>` still behind" in section
+    assert "create-path `gate_not_run` sentinel" in section
+    assert "`Step 4c.1b push`" in section
+
+
+def test_finalize_4c6_has_no_push_site() -> None:
+    section = _norm(_finalize_step_4c6())
+    assert "no commit, no push" in section
+    assert "--name push" not in section
+    assert "gate_not_run" in section
+
+
+def test_finalize_4c5_gate_not_run_waits_only_on_a_named_job() -> None:
+    bullet = _norm(
+        _section_between(
+            _finalize_step_4c5(),
+            "**Step 4c.5 gate not run:**",
+            "**All gates pass**",
+        )
+    )
+    assert "for an earlier-named job id" in bullet
+    assert "No runner, no id: revert directly." in bullet
+    assert "A runner, no id: re-run the start call" in bullet
+
+
 def test_finalize_4c5_reads_pre_merge_sha_from_output() -> None:
     section = _section_between(
         _cmd("auto-dev-finalize.md"), "### Step 4c.5", "### Step 4c.6"
@@ -175,12 +230,6 @@ def test_finalize_4c5_reads_pre_merge_sha_from_output() -> None:
     assert "replace `$PRE_MERGE_SHA` with the SHA step 1 printed" in section
     assert "no autofix, no fix loop, no backgrounding" in section
     assert "`git reset --hard <PRE_MERGE_SHA>`" in section
-
-
-def _finalize_step_4c5() -> str:
-    return _section_between(
-        _cmd("auto-dev-finalize.md"), "### Step 4c.5", "### Step 4c.6"
-    )
 
 
 def test_finalize_4c5_resolves_the_runner_before_both_merge_paths() -> None:
@@ -235,5 +284,8 @@ def test_auto_dev_rule_8_names_every_site_and_marker() -> None:
         "job=none",
         "--wait-only",
         "gate_not_run",
+        "supersedes rule 1's shell wrapper and rule 3's never-background rule",
+        "an errored call never leads to a plain foreground run or a second push",
+        "means the push landed, so go on with no second push",
     ):
         assert token in section, token
