@@ -767,7 +767,7 @@ def test_a_capacity_failure_releases_the_reservation(
     _revision(
         h, revise_turn_result("", returncode=1, stderr="ERROR: model is at capacity")
     )
-    with patch("cw.codex_plan._revise._is_model_capacity_error", return_value=True):
+    with patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True):
         result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == CODEX_MODEL_CAPACITY

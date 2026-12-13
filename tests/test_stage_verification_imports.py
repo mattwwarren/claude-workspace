@@ -116,6 +116,7 @@ _REMAINING_CODEX_MODULES = {
         "_run",
         "_settle",
         "_stations",
+        "_text_turn",
         "_tracker",
     },
 }

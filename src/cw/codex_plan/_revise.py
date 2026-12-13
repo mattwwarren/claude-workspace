@@ -22,10 +22,7 @@ station block takes no revision and posts nothing.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
-
-from pydantic import ValidationError
+from typing import TYPE_CHECKING, Final
 
 from cw.codex_plan._approval import NO_APPROVAL, ApprovalFacts
 from cw.codex_plan._exits import (
@@ -39,13 +36,12 @@ from cw.codex_plan._exits import (
 from cw.codex_plan._result import (
     PARK_STATUSES,
     STAGE_PLAN_REVIEWED,
-    ReviseTurnDocument,
     clean_plan_text,
 )
 from cw.codex_plan._stations import PLAN_REVIEWER
-from cw.codex_review import CODEX_MODEL_CAPACITY, _is_model_capacity_error
+from cw.codex_plan._text_turn import RevisionOutcome, plan_text_turn
+from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.gh import BLOCKING_FINDINGS_HEADER
-from cw.openai_strict_schema import to_openai_strict_schema
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
 from cw.stage_verification.plan_gates import check_large_tier_approval
 
@@ -55,11 +51,6 @@ if TYPE_CHECKING:
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._run import _McpTarget, _Run
     from cw.codex_plan._stations import StationBlock, StationsOutcome
-
-#: The strict ``-o`` schema the revision turn answers with.
-REVISE_TURN_SCHEMA: Final[dict[str, Any]] = to_openai_strict_schema(
-    ReviseTurnDocument.model_json_schema()
-)
 
 #: The revision prompt's first line. It never contains the PLAN addendum
 #: header, so a revision turn is never mistaken for a scan turn.
@@ -172,29 +163,6 @@ def render_revision_prompt(
     return "\n".join(parts)
 
 
-@dataclass(frozen=True)
-class RevisionOutcome:
-    """A revision turn's result: the validated body, or why there is none.
-
-    ``capacity`` marks a provider capacity failure (retryable); ``exit`` is a
-    cw-built exit the turn itself returned (a tracker-MCP argv refusal).
-    """
-
-    text: str | None
-    reason: str = ""
-    capacity: bool = False
-    exit: _Exit | None = None
-
-
-def _parse(content: str | None) -> str | None:
-    if content is None or not content.strip():
-        return None
-    try:
-        return ReviseTurnDocument.model_validate_json(content).plan_markdown
-    except ValidationError:
-        return None
-
-
 def revise_plan(
     run: _Run,
     target: _McpTarget,
@@ -207,16 +175,10 @@ def revise_plan(
     prompt = render_revision_prompt(
         body=body, findings=findings, resolutions=resolutions
     )
-    turn = run.turn(prompt, target, schema=REVISE_TURN_SCHEMA)
-    if isinstance(turn, _Exit):
-        return RevisionOutcome(None, "the revision turn could not launch", exit=turn)
-    if turn.returncode != 0 or turn.timed_out:
-        if _is_model_capacity_error(turn):
-            return RevisionOutcome(None, "model capacity", capacity=True)
-        return RevisionOutcome(None, f"the revision turn exited {turn.returncode}")
-    revised = _parse(turn.output_file_content)
-    if revised is None:
-        return RevisionOutcome(None, "the revision turn wrote no valid document")
+    outcome = plan_text_turn(run, target, prompt, label="revision")
+    if outcome.text is None:
+        return outcome
+    revised = outcome.text
     rejection = check_working_plan(body, revised, resolutions=resolutions is not None)
     if rejection is not None:
         return RevisionOutcome(None, rejection)
@@ -327,7 +289,6 @@ def revision_cycle(
 
 __all__ = [
     "REQUIRED_HEADINGS",
-    "REVISE_TURN_SCHEMA",
     "REVISION_HEADER",
     "RevisionOutcome",
     "blocking_findings_exit",
