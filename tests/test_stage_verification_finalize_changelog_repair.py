@@ -30,6 +30,7 @@ from cw.stage_verification.finalize_result import (
     OPERATOR_UNAVAILABLE,
     FinalizeBlock,
 )
+from cw.stage_verification.posted_text import TRUNCATION_MARKER
 from tests import _changelog_cut_helpers
 from tests._codex_review_helpers import merge_view
 from tests._git_sandbox import run as git_run
@@ -469,9 +470,10 @@ class TestArmRefusalRepair:
     ) -> None:
         # A real hook report: the old 300-char cap cut the later violation rows.
         clone = _changelog_cut_helpers.epic_sibling_repo(tmp_path, make_git_repo)
+        long_row = f"  [entry_outside_unreleased] v9.0.0: {'y' * 150}"
         rows = [f"  [entry_outside_unreleased] v1.{i}.0: {'z' * 60}" for i in range(12)]
         header = "git commit exited 1: CHANGELOG.md released sections frozen....Failed"
-        detail = "\n".join([header, "- hook id: changelog-frozen", *rows])
+        detail = "\n".join([header, "- hook id: changelog-frozen", long_row, *rows])
         verdict = ChangelogSync(SyncState.UNAVAILABLE, None, None, None, (), (), detail)
         monkeypatch.setattr(repair, "sync_changelog", lambda *_a, **_k: verdict)
         _forbid_push(monkeypatch)
@@ -480,9 +482,34 @@ class TestArmRefusalRepair:
 
         assert outcome is not None
         assert outcome.block is not None
-        assert rows[0] in outcome.block.details
-        assert rows[5] in outcome.block.details
-        assert rows[-1] not in outcome.block.details
+        # Each line capped at 120 characters, then the whole at DETAIL_LIMIT.
+        capped = "\n".join(line[:120] for line in detail.splitlines())
+        assert len(capped) > repair.DETAIL_LIMIT
+        assert outcome.block.details == (
+            f"{FREEZE_PREFIX} changelog-sync unavailable (-):"
+            f" {capped[: repair.DETAIL_LIMIT]}\n{_arm_block(_FREEZE_STDERR).details}"
+        )
+
+    def test_a_cut_hook_line_is_marked_in_the_arm_block(
+        self,
+        tmp_path: Path,
+        make_git_repo: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Under DETAIL_LIMIT the marker survives; only the long line is cut.
+        clone = _changelog_cut_helpers.epic_sibling_repo(tmp_path, make_git_repo)
+        long_row = f"  [entry_outside_unreleased] v9.0.0: {'y' * 150}"
+        detail = f"git commit exited 1: hook said no\n{long_row}"
+        verdict = ChangelogSync(SyncState.UNAVAILABLE, None, None, None, (), (), detail)
+        monkeypatch.setattr(repair, "sync_changelog", lambda *_a, **_k: verdict)
+        _forbid_push(monkeypatch)
+
+        outcome = _repair_arm(clone, _FREEZE_STDERR)
+
+        assert outcome is not None
+        assert outcome.block is not None
+        assert long_row not in outcome.block.details
+        assert f"{long_row[:120]}{TRUNCATION_MARKER}\n" in outcome.block.details
 
     def test_a_dirty_worktree_refuses_the_freeze_sync(
         self, tmp_path: Path, make_git_repo: Callable[..., Path]
