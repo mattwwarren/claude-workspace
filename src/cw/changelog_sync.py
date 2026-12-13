@@ -113,6 +113,8 @@ _CHANGELOG: Final = "CHANGELOG.md"
 #: this is the shared figure (#4070) the finalize note reuses; 300 cut the
 #: second violation row.
 DETAIL_LIMIT: Final = OUTPUT_DETAIL_LIMIT
+#: Cap on a git reason quoted in an abort note, so the failure itself still fits.
+_NOTE_REASON_LIMIT: Final = 200
 _ORIGIN_PREFIX: Final = "origin/"
 #: ``git`` subcommands whose failure output is a hook's own report (#4070): a
 #: failed merge or commit prints the hook's stdout, not just its stderr.
@@ -453,28 +455,39 @@ def _merge_in_progress(worktree: Path, timeout: float) -> bool:
     raise GitFailedError(failure_detail("rev-parse", result))
 
 
-def _abort_merge(worktree: Path, detail: str, timeout: float) -> str:
-    """Run ``git merge --abort``; *detail* grows a note when the abort fails."""
+def _note_reason(exc: GitFailedError) -> str:
+    """*exc* as one capped line, for quoting inside an abort note."""
+    return " ".join(str(exc).split())[:_NOTE_REASON_LIMIT]
+
+
+def _abort_merge(worktree: Path, timeout: float) -> list[str]:
+    """Run ``git merge --abort``; the note lines to report when the abort fails."""
     try:
         _checked(worktree, ["merge", "--abort"], timeout)
     except GitFailedError as exc:
-        return (
-            f"{detail}; git merge --abort failed ({exc}): the worktree is"
-            " mid-merge, run `git merge --abort` by hand"
-        )
-    return detail
+        return [
+            "the worktree is mid-merge, run `git merge --abort` by hand",
+            f"git merge --abort failed ({_note_reason(exc)})",
+        ]
+    return []
 
 
 def _abort(worktree: Path, move: _Move, detail: str, timeout: float) -> ChangelogSync:
-    """Abort any merge this call started; the answer is ``unavailable``."""
+    """Abort any merge this call started; the answer is ``unavailable``.
+
+    Notes about the abort go ahead of *detail*, one per line: behind a long hook
+    report they would be lost to :data:`DETAIL_LIMIT` (#4070).
+    """
+    notes: list[str] = []
     try:
         in_progress = _merge_in_progress(worktree, timeout)
     except GitFailedError as exc:
-        detail = f"{detail}; could not determine merge state ({exc})"
+        notes.append(f"could not determine merge state ({_note_reason(exc)})")
         in_progress = True  # abort anyway: an unreadable state may be mid-merge
     if in_progress:
-        detail = _abort_merge(worktree, detail, timeout)
-    return _answer(SyncState.UNAVAILABLE, move.base_sha, move.head_sha, detail=detail)
+        notes = _abort_merge(worktree, timeout) + notes
+    report = "\n".join([*notes, detail])
+    return _answer(SyncState.UNAVAILABLE, move.base_sha, move.head_sha, detail=report)
 
 
 def _merge_and_commit(worktree: Path, move: _Move, timeout: float) -> None:

@@ -20,6 +20,7 @@ import pytest
 from cw import changelog_sync
 from cw.changelog_sync import DISPOSITION_DIRTY_WORKTREE, sync_changelog
 from cw.merge_probe import GitFailedError, MergeTreeResult, probe_default_merge
+from cw.stage_verification.posted_text import redact_and_cap
 from tests import _changelog_cut_helpers, _git_sandbox
 from tests._changelog_cut_helpers import (
     CL_BASE,
@@ -442,6 +443,47 @@ def test_unreadable_merge_state_and_failed_abort_names_both(
     assert "could not determine merge state" in result.detail
     assert "git merge --abort failed" in result.detail
     assert "run `git merge --abort` by hand" in result.detail
+    monkeypatch.setattr(changelog_sync, "git_bounded", real)
+    git_in(straddle.clone, "merge", "--abort")
+
+
+@pytest.mark.parametrize("state_unreadable", [False, True])
+def test_a_long_hook_report_does_not_cut_the_abort_notes(
+    straddle: ReleaseMovedRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    state_unreadable: bool,
+) -> None:
+    real = changelog_sync.git_bounded
+    probes: list[list[str]] = []
+    report = "".join(f"  violation row {i}: {'z' * 90}\n" for i in range(12))
+
+    def _fake(
+        worktree: Path, argv: list[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        if argv[-1] == "MERGE_HEAD":
+            probes.append(argv)
+            if state_unreadable and len(probes) > 1:
+                msg = "git rev-parse timed out after 10s"
+                raise GitFailedError(msg)
+        if argv[0] == "commit" or argv[:2] == ["merge", "--abort"]:
+            return subprocess.CompletedProcess(argv, 1, "", report)
+        return real(worktree, argv, timeout)
+
+    monkeypatch.setattr(changelog_sync, "git_bounded", _fake)
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert len(result.detail) <= changelog_sync.DETAIL_LIMIT
+    # Posted text is capped per line (120 chars) and the sync's own cap still
+    # applies, so the warning has to be a short line ahead of the hook report.
+    posted = redact_and_cap(result.detail)
+    assert posted.splitlines()[0] == (
+        "the worktree is mid-merge, run `git merge --abort` by hand"
+    )
+    assert "git merge --abort failed (git merge exited 1:" in posted
+    assert ("could not determine merge state" in posted) is state_unreadable
+    assert "git commit exited 1:   violation row 0:" in posted
     monkeypatch.setattr(changelog_sync, "git_bounded", real)
     git_in(straddle.clone, "merge", "--abort")
 
