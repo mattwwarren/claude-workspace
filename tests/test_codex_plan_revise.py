@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 
-from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH, write_plan_draft
+from cw.codex_plan._plan_record import (
+    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_SPEC_FRICTION_PREFIX,
+)
+from cw.codex_plan._result import (
+    PLAN_MD_RELATIVE_PATH,
+    STAGE_PLAN_REVIEWED,
+    write_plan_draft,
+)
 from cw.codex_plan._revise import (
     CONFORMANCE_HEADING,
     REVISION_HEADER,
+    RevisionOutcome,
     check_working_plan,
     render_revision_prompt,
 )
@@ -42,6 +52,8 @@ from tests.test_codex_plan_run import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from cw.auto_dev_result import AutoDevResult
+    from cw.codex_plan._run import _Run
     from cw.codex_runner import CodexRunResult
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
@@ -324,6 +336,129 @@ def test_row_resolutions_are_injected_into_the_revision(
     h.run()
     (call,) = _revision_calls(h)
     assert "- Round 1: use redis" in str(call["stdin"])
+
+
+# --- #4246: station records ride every exit of the cycle ----------------------
+
+
+def _spec_roles(result: AutoDevResult) -> list[str]:
+    """The role of each ``plan spec:`` token, in order."""
+    return [
+        token.removeprefix(PLAN_SPEC_FRICTION_PREFIX).split(" source=")[0]
+        for token in result.friction_highlights
+        if token.startswith(PLAN_SPEC_FRICTION_PREFIX)
+    ]
+
+
+def _downgrade_tokens(result: AutoDevResult) -> list[str]:
+    return [
+        token
+        for token in result.friction_highlights
+        if token.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
+    ]
+
+
+def test_a_revision_keeps_the_first_rounds_records(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, PLAN)
+    _stations(h, reviewer=[_must_fix(), _clean()])
+    _revision(h, revise_turn_result(REVISED))
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert len(_downgrade_tokens(result)) == 1
+    assert _spec_roles(result) == [PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER]
+
+
+def test_a_persisting_must_fix_records_both_rounds(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, PLAN)
+    _stations(h, reviewer=[_must_fix(), _must_fix()])
+    _revision(h, revise_turn_result(REVISED))
+    result = h.run()
+    assert result.blocker is not None
+    assert len(_downgrade_tokens(result)) == 2
+    assert _spec_roles(result) == [PLAN_REVIEWER]
+
+
+def _soundness_block(h: Harness) -> AbstractContextManager[object]:
+    _stations(h, reviewer=[_clean()], soundness=_must_fix(PLAN_SOUNDNESS_REVIEWER))
+    return nullcontext()
+
+
+def _capacity(h: Harness) -> AbstractContextManager[object]:
+    _stations(h, reviewer=[_must_fix()])
+    _revision(h, revise_turn_result("", returncode=1))
+    return patch("cw.codex_plan._revise._is_model_capacity_error", return_value=True)
+
+
+def _invalid_revision(h: Harness) -> AbstractContextManager[object]:
+    _stations(h, reviewer=[_must_fix()])
+    _revision(h, revise_turn_result(""))
+    return nullcontext()
+
+
+def _gate_failure(h: Harness) -> AbstractContextManager[object]:
+    _stations(h, reviewer=[_must_fix()])
+    _revision(h, revise_turn_result(PLAN.replace("small", "large")))
+    return nullcontext()
+
+
+def _refused_revision(run: _Run, *_args: object, **_kwargs: object) -> RevisionOutcome:
+    exit_ = run.blocked(STAGE_PLAN_REVIEWED, "codex_error", "argv refused")
+    return RevisionOutcome(None, "the revision turn could not launch", exit=exit_)
+
+
+def _launch_refused(h: Harness) -> AbstractContextManager[object]:
+    _stations(h, reviewer=[_must_fix()])
+    return patch("cw.codex_plan._revise.revise_plan", side_effect=_refused_revision)
+
+
+@pytest.mark.parametrize(
+    ("script", "downgrades", "roles"),
+    [
+        (_soundness_block, 0, [PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER]),
+        (_capacity, 1, [PLAN_REVIEWER]),
+        (_invalid_revision, 1, [PLAN_REVIEWER]),
+        (_gate_failure, 1, [PLAN_REVIEWER]),
+        (_launch_refused, 1, [PLAN_REVIEWER]),
+    ],
+    ids=["soundness", "capacity", "invalid-revision", "gate-b", "revision-exit"],
+)
+def test_every_revision_exit_carries_the_records(
+    harness: Callable[..., Harness],
+    script: Callable[[Harness], AbstractContextManager[object]],
+    downgrades: int,
+    roles: list[str],
+) -> None:
+    h = harness()
+    add_turn(h.runner, PLAN)
+    with script(h):
+        result = h.run()
+    assert result.blocker is not None
+    assert len(_downgrade_tokens(result)) == downgrades
+    assert _spec_roles(result) == roles
+
+
+def test_a_revised_large_plan_park_carries_the_prior_records(
+    harness: Callable[..., Harness],
+) -> None:
+    large = PLAN.replace("small", "large")
+    approval = {
+        "plan_approved_at": datetime(2026, 11, 10, tzinfo=UTC),
+        "plan_approved_fingerprint": compute_plan_draft_fingerprint(large),
+    }
+    h = harness(task_updates=approval)
+    add_turn(h.runner, large, tier="large")
+    _stations(h, reviewer=[_must_fix(), _clean(), _clean()])
+    _revision(h, revise_turn_result(REVISED.replace("small", "large")))
+    result = h.run()
+    assert result.status == "plan_pending_approval"
+    assert len(_downgrade_tokens(result)) == 1
+    assert _spec_roles(result) == [PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER]
 
 
 class TestWorkingPlan:

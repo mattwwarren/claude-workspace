@@ -36,6 +36,12 @@ from typing import TYPE_CHECKING
 import pytest
 from pydantic import ValidationError
 
+from cw.codex_plan._plan_schema import (
+    PLAN_REVIEWER_OUTPUT_SCHEMA,
+    PlanStationDocument,
+    parse_plan_reviewer_output,
+)
+from cw.codex_plan._stations import PLAN_REVIEWER, build_station_prompt
 from cw.codex_review import (
     _OUTPUT_INSTRUCTIONS,
     CODEX_ERROR,
@@ -283,6 +289,36 @@ class TestCodexContractSchemaEnforcement:
         assert doc is not None
         # The -o artifact still round-trips through the schema.
         ReviewerFindingsDocument.model_validate(doc.model_dump())
+        runner.assert_clean()
+
+
+@pytest.mark.skipif(not _CODEX_LIVE, reason="INTEGRATION_CODEX_LIVE not set")
+class TestPlanReviewerSchemaLive:
+    """#4246: only a live call can catch a strict-mode 400 on the plan schema."""
+
+    def test_real_codex_accepts_the_plan_reviewer_schema(
+        self, make_git_repo: Callable[..., Path], live_base: Callable[[], Path]
+    ) -> None:
+        base = live_base()
+        repo = make_git_repo("plan-schema", base=base)
+        plan = "## Summary\n\nAdd a widget.\n\n**Scope tier:** small\n"
+        runner = _RecordingCodexRunner()
+        doc, failure, _metrics, _rejected = _run_codex_role(
+            runner=runner,
+            worktree=repo,
+            role=PLAN_REVIEWER,
+            prompt=build_station_prompt(PLAN_REVIEWER, "", plan),
+            model=None,
+            reasoning_effort=None,
+            timeout_seconds=300,
+            scratch_dir=_scratch(base),
+            session_id=_LIVE_SESSION_ID,
+            output_schema=PLAN_REVIEWER_OUTPUT_SCHEMA,
+            parser=parse_plan_reviewer_output,
+        )
+        assert failure is None
+        assert isinstance(doc, PlanStationDocument)
+        assert len(doc.plan_findings) == len(doc.findings)
         runner.assert_clean()
 
 
