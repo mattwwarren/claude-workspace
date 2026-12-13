@@ -90,6 +90,17 @@ def _failure(why: str) -> ImplBlock:
     )
 
 
+def _replace(plan: Path, data: bytes | None) -> str:
+    """Back up the edit, then write *data* or remove the plan; the backup state."""
+    backup = None if plan.is_symlink() else rotate_backup(plan)
+    if data is None:
+        plan.unlink(missing_ok=True)
+    else:
+        plan.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(plan, data)
+    return "ok" if backup is not None else "none"
+
+
 def restore_plan(
     worktree: Path, pinned: PlanPin, tokens: list[str]
 ) -> ImplBlock | None:
@@ -101,22 +112,17 @@ def restore_plan(
     when something was reverted.
     """
     plan = worktree / PLAN_RELATIVE
-    if _unchanged(plan, pinned):
-        return None
-    if plan.parent.is_symlink():
-        _log.warning("impl plan restore refused: %s is a symlink", plan.parent)
-        return _failure(f"{plan.parent.name} is a symlink")
-    backup = None if plan.is_symlink() else rotate_backup(plan)
+    # Every probe is inside the try: the turn controls the modes on these paths.
     try:
-        if pinned.data is None:
-            plan.unlink(missing_ok=True)
-        else:
-            plan.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_bytes(plan, pinned.data)
+        if _unchanged(plan, pinned):
+            return None
+        if plan.parent.is_symlink():
+            _log.warning("impl plan restore refused: %s is a symlink", plan.parent)
+            return _failure(f"{plan.parent.name} is a symlink")
+        kept = _replace(plan, pinned.data)
     except OSError as exc:
         _log.warning("impl plan restore failed: path=%s", plan, exc_info=True)
         return _failure(redact_and_cap(str(exc)))
-    kept = "ok" if backup is not None else "none"
     _log.warning("impl plan edit reverted: path=%s backup=%s", plan, kept)
     tokens.append(
         f"{PLAN_REVERTED_FRICTION_PREFIX}the turn changed {PLAN_RELATIVE}; cw "

@@ -209,6 +209,27 @@ class TestRestorePlan:
         assert original.read_text(encoding="utf-8") == _PLAN
         assert other.read_text(encoding="utf-8") == _EDITED
 
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root searches any directory")
+    def test_a_cw_directory_the_turn_made_unsearchable_is_impl_failed(
+        self, tmp_path: Path
+    ) -> None:
+        tokens: list[str] = []
+        _seed(tmp_path)
+        pinned = pin_plan(tmp_path)
+        _plan(tmp_path).write_text(_EDITED, encoding="utf-8")
+        cw_dir = _plan(tmp_path).parent
+        mode = cw_dir.stat().st_mode
+        cw_dir.chmod(0)
+        try:
+            block = restore_plan(tmp_path, pinned, tokens)
+        finally:
+            cw_dir.chmod(mode)
+
+        assert block is not None
+        assert block.reason == IMPL_FAILED
+        assert "could not restore" in block.details
+        assert tokens == []
+
     @pytest.mark.parametrize("pinned_text", [_PLAN, None])
     def test_a_directory_at_the_plan_path_is_impl_failed(
         self, tmp_path: Path, pinned_text: str | None
