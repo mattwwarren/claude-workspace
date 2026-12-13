@@ -236,11 +236,6 @@ def _tier_claims(plan_text: str) -> list[str]:
     return values
 
 
-def _claims_disagree(plan_text: str, sentinel_tier: str) -> bool:
-    """True when a non-fenced tier-claim line declares another value."""
-    return any(value != sentinel_tier for value in _tier_claims(plan_text))
-
-
 def _names_other_tier(plan_text: str, sentinel_tier: str) -> bool:
     """True when the plan may declare the tier the sentinel does not, in any form.
 
@@ -262,6 +257,17 @@ def _names_other_tier(plan_text: str, sentinel_tier: str) -> bool:
             return True
         after_heading = mention or _TIER_HEADING.match(line) is not None
     return False
+
+
+def _tier_disagrees(plan_text: str, sentinel_tier: str) -> bool:
+    """True when the plan disagrees with the sentinel's tier: a tier-claim line
+    declares another value, or a looser form may name the other tier.
+
+    The one definition of disagreement every re-emit path reads.
+    """
+    if any(value != sentinel_tier for value in _tier_claims(plan_text)):
+        return True
+    return _names_other_tier(plan_text, sentinel_tier)
 
 
 def _one_tier_line_reachable(plan_text: str) -> bool:
@@ -292,9 +298,7 @@ def tier_line_repairable(plan_text: str, sentinel_tier: str | None) -> bool:
     and an accepted reply with one counted line exists."""
     if sentinel_tier is None or _tier_line_count(plan_text) == 1:
         return False
-    if _claims_disagree(plan_text, sentinel_tier):
-        return False
-    if _names_other_tier(plan_text, sentinel_tier):
+    if _tier_disagrees(plan_text, sentinel_tier):
         return False
     return _one_tier_line_reachable(plan_text)
 
@@ -330,7 +334,7 @@ def mechanical_gate_defects(
         return None
     # Checked whichever gate failed: a canonical line that passes the count can
     # sit beside a plain line declaring the other tier.
-    if sentinel_tier is not None and _claims_disagree(plan_text, sentinel_tier):
+    if sentinel_tier is not None and _tier_disagrees(plan_text, sentinel_tier):
         return None
     gates: list[str] = []
     tier: str | None = None

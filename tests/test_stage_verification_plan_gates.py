@@ -463,6 +463,33 @@ class TestTierDisagreement:
         text = f"```\n**Tier:** large\n```\n\n{_FILES_ONLY}"
         assert tier_line_repairable(text, "small") is True
 
+    @pytest.mark.parametrize(
+        "declaration",
+        [
+            "Scope tier - large",
+            "Scope tier large",
+            "| Scope tier | large |",
+            "Scope tier \N{EM DASH} large",
+        ],
+    )
+    def test_a_colonless_disagreement_refuses_a_heading_re_emit(
+        self, declaration: str
+    ) -> None:
+        text = (
+            f"**Scope tier:** small\n{declaration}\n\n"
+            "### Files Modified\n\n- src/cw/x.py\n"
+        )
+        assert mechanical_gate_defects(text, "small") is None
+
+    def test_an_agreeing_parenthetical_keeps_a_heading_re_emit(self) -> None:
+        text = (
+            "**Scope tier:** small (16 files, large_diff=false)\n\n"
+            "### Files Modified\n\n- src/cw/x.py\n"
+        )
+        defects = mechanical_gate_defects(text, "small")
+        assert defects is not None
+        assert defects.gates == (FILES_MODIFIED_HEADING_GATE,)
+
 
 class TestReemitReachability:
     @pytest.mark.parametrize(
