@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Per-session `cw-operator` subscriptions (#3979).** `cw queue-channel serve` keeps an in-memory registry of `cw-operator` connections and filters each one's pushes by its subscription: one client, optionally narrowed to lanes and tickets, by the rule `cw orchestrate watch` uses. The proxy serves four MCP tools: `subscribe` (replace the scope), `status` (the scope, the parked and stuck rows in it with their next command, and overlapping sessions), and `mark` / `unmark` (advisory notes that you are working on a ticket or PR, shown to other sessions in `status` and as `peer_marks` on pushes). `GET /operator/presence?client=&lane=&ticket=` answers whether any connected session's subscription matches a row. The new `/operator/` routes carry no authentication and are for loopback use, like `/sse/operator`. Nothing is persisted, no orchestrator event is recorded and no dev-queue row changes. See `docs/operator-channel.md`.
+
+### Changed
+
+- **An operator proxy without `--client-id` now infers its client (#3979).** It subscribes to the client of the working directory, as `cw orchestrator-start` infers it. When inference fails it subscribes to nothing, logs the reason at ERROR and pushes `subscription_empty`; a dispatched worker subscribes to nothing at warning level. A subscribed session no longer receives client-less pages (fleet-wide `session.needs_attention`); read them with `cw event tail`. A proxy against an older server forwards nothing and pushes `subscription_unsupported`: restart `cw queue-channel serve` first, then the sessions.
+
+### Fixed
+
+- **The attention digest is scoped per session (#3992).** Each connection's `session.needs_attention.digest` holds only the entries in its subscription, with `count` and title recomputed; a connection with none gets no digest. A client-scoped session no longer misses the digest entirely.
+
 ## [1.122.0] - 2026-12-11
 
 ### Added

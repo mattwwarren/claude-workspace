@@ -99,3 +99,15 @@ def test_operator_channel_doc_names_stuck_push_and_next_command() -> None:
     assert "task.pending_stuck" in doc
     assert "next_command" in doc
     assert "Parity with `cw orchestrate watch`" in doc
+
+
+def test_operator_channel_doc_documents_subscriptions() -> None:
+    """#3979: the four tools, presence, peer_marks, and the unauthenticated routes."""
+    doc = _norm(_read(OPERATOR_DOC))
+    for tool in ("`subscribe(", "`status()`", "`mark(", "`unmark("):
+        assert tool in doc
+    assert "/operator/presence" in doc
+    assert "peer_marks" in doc
+    assert "carry no authentication and are for loopback use" in doc
+    assert "### `--client-id` scoping" not in doc
+    assert "three `cw-operator` routes" not in doc

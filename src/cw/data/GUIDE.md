@@ -478,7 +478,11 @@ running.
 subscribed Claude sessions; wire `cw queue-channel proxy`, `cw pr-channel proxy`, and
 `cw operator-channel proxy` into `.mcp.json` (examples in `config/*.mcp.json.example`).
 The `cw-operator` channel is the low-volume "operator should look at this" stream — see
-`docs/operator-channel.md`.
+`docs/operator-channel.md`. The server filters it per session: the proxy subscribes to
+`--client-id` or the client inferred from the working directory, and serves the MCP tools
+`subscribe`, `status` (parked and stuck rows in scope, overlapping sessions), `mark` and
+`unmark` (advisory). A subscribed session gets no client-less pages; read those with
+`cw event tail`. After an upgrade restart `cw queue-channel serve` before the sessions.
 
 **Find a worker's transcript** — `cw peek <session>` covers most reads. For the raw file
 (canonical — do NOT grep the daemon roster by the cw session id; it keys on the daemon
