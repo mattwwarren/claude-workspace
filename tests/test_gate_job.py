@@ -724,6 +724,35 @@ def test_bad_name_and_unknown_gate_are_errors(
     assert "reason=unknown-gate job=none" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "./gradlew",
+        "scripts/check.sh",
+        ".venv/bin/pytest",
+        "CI=1",
+        "PYTHONPATH=src",
+        "bin/rails",
+        "g++:lint",
+    ],
+)
+def test_every_name_detect_gates_can_print_starts_a_job(
+    repo: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    assert _start(name, "true", wait="10") == 0
+    err = capsys.readouterr().err
+    assert f"gate={name}" in err
+    assert "bad-name" not in err
+
+
+@pytest.mark.parametrize("name", ["", "a\tb", "a\nb", "a\x07b", "a\u200bb", "x" * 257])
+def test_a_name_with_spaces_controls_or_no_bound_is_refused(
+    repo: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    assert _start(name, "true") == 75
+    assert "reason=bad-name job=none" in capsys.readouterr().err
+
+
 def test_a_fault_after_launch_names_the_job(
     repo: Path,
     gate_jobs: GateJobs,

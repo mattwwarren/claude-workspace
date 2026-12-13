@@ -979,6 +979,14 @@ _GATE_JOB_POLLS = [
         "python3 /x/gate_job.py run --name tests --command 'uv run pytest'",
         id="start-call",
     ),
+    pytest.param(
+        "python3 /x/gate_job.py run --name ./gradlew --command './gradlew check'",
+        id="path-name",
+    ),
+    pytest.param(
+        "python3 /x/gate_job.py run --name PYTHONPATH=src --command 'pytest'",
+        id="assignment-name",
+    ),
 ]
 
 

@@ -53,7 +53,9 @@ POLL_SECONDS = 0.2
 LOST_LIMIT = 3
 STATE_DIRNAME = ".cw/gate-jobs"
 JOB_ID_RE = re.compile(r"[0-9a-f]{32}")
-NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+# Any printable word without spaces: detect-gates names a gate after its
+# command word (`./gradlew`, `CI=1`). Never a path component here.
+NAME_RE = re.compile(r"\S{1,256}")
 SELF = Path(__file__).resolve()
 SIBLING_DIR = SELF.parent
 EXCLUDES = (
@@ -712,7 +714,7 @@ def _run(args: argparse.Namespace) -> int:
         _refuse("not-a-git-repo")
     if args.job is not None:
         return _poll(root, args.job, args.wait_seconds, args.wait_only)
-    if not NAME_RE.fullmatch(args.name):
+    if not (NAME_RE.fullmatch(args.name) and args.name.isprintable()):
         _refuse("bad-name")
     command = args.command
     if command is None:
