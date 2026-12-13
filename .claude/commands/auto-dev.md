@@ -483,7 +483,12 @@ Bash call. Both are covered by rule 3 below.
      the tool `timeout` 600000 and no shell wrapper, and add the friction
      line `gate_job_unavailable: <cause>`. Never park for the absence
      itself. A fallback gate call cut off at that tool `timeout` has no
-     verdict: take the site's `gate_not_run` disposition.
+     verdict: take the site's `gate_not_run` disposition. In a subagent the
+     cut comes earlier:
+     `Command was moved to the background ... after running for 180s` is that
+     cut-off on this path, so do not wait for or poll it, stop the moved task
+     if a tool for that is available, and take the same `gate_not_run`
+     disposition.
    - **Push jobs** (`--name push`). Read `exit=` from DONE, or from STALE:
      the runner rechecks the tree for a push as for any job, but no push is
      ever a "gate dirtied the tree" outcome. A non-zero exit is the site's

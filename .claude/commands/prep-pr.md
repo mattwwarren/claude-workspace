@@ -354,7 +354,7 @@ For each gate:
    PREP_PR_BLOCK>>>
    ```
    On the create path headless `/auto-dev-finalize` runs `/prep-pr`, and its Create-path gate-not-run classifier promotes this block to the sentinel's top-level `blocker.reason: "gate_not_run"` when the gate not being run is what stopped the run, no gate ran to completion and failed, no PR exists and the worktree is clean (it decides from those facts, not from this block's shape); otherwise it collapses to `agent_block`.
-4. **Fallback.** Only when the resolver printed an empty `GATE_JOB=`, or a start call printed `CW_GATE_JOB_ERROR ... job=none` and no earlier `CW_GATE_JOB_` line in this run named a job for that gate: run the gate's `command` (a `host_slot: true` gate: **Host gate slot** above) in one foreground Bash call with the tool `timeout` 600000 and no shell wrapper, and add `gate_job_unavailable: <cause>` to the friction report (interactive: tell the user). Never park for the absence itself. Its own exit status is the verdict; a call cut off at that tool `timeout` has none and is point 3.
+4. **Fallback.** Only when the resolver printed an empty `GATE_JOB=`, or a start call printed `CW_GATE_JOB_ERROR ... job=none` and no earlier `CW_GATE_JOB_` line in this run named a job for that gate: run the gate's `command` (a `host_slot: true` gate: **Host gate slot** above) in one foreground Bash call with the tool `timeout` 600000 and no shell wrapper, and add `gate_job_unavailable: <cause>` to the friction report (interactive: tell the user). Never park for the absence itself. Its own exit status is the verdict; a call cut off at that tool `timeout` has none and is point 3. In a subagent the cut comes earlier: `Command was moved to the background ... after running for 180s` is that cut-off on this path, so do not wait for or poll it, stop the moved task if a tool for that is available, and take point 3 (`gate_not_run`).
 5. If it **fails** and has an autofix command (e.g., ruff, eslint):
    - Run the autofix command
    - Re-run the original check as a gate job to verify it passes
@@ -465,7 +465,11 @@ Only when `cw review converge config` reports `clean`; when it reports `blocking
    equal means the push landed, so go on; otherwise block the same way with
    `gate: "Step 8 ship-it: push"`. Rule 8's fallback applies here too: a
    call run plainly with the tool `timeout` 600000 that is cut off there has
-   no verdict and is not run, as above.
+   no verdict and is not run, as above. In a subagent the cut comes earlier:
+   `Command was moved to the background ... after running for 180s` is that
+   cut-off on this path, so do not wait for or poll it, stop the moved task if
+   a tool for that is available, and take the not-run outcome
+   (`gate_not_run`).
 
    - **If a command file was found** (`.claude/commands/ship-it.md`): Read it and follow those instructions step-by-step. Execute every step that produces side effects (push, gh pr create, slack post, monitor register). Reading the file is not the same as running it.
    - **If a skill was found** (`…/skills/ship-it/SKILL.md`): invoke it with the

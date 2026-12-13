@@ -9,6 +9,8 @@ load-bearing phrases so a later edit cannot quietly drop the rule.
 
 from __future__ import annotations
 
+import pytest
+
 from tests._shared.workflow_text import (
     _REPO_ROOT,
     _appendix,
@@ -166,6 +168,34 @@ def test_step_4c1b_item4_requires_a_valid_stamp_for_the_tested_sha() -> None:
     assert "a changed `HEAD`" in item4
     assert "Do not spawn" in item4
     assert "when there is no JSON" in item4
+
+
+@pytest.mark.parametrize(
+    ("doc", "start", "end"),
+    [
+        ("prep-pr.md", "4. **Fallback.**", "5. If it **fails**"),
+        (
+            "prep-pr.md",
+            "**Ship-it gates and pushes run as gate jobs",
+            "**If a command file was found**",
+        ),
+        ("auto-dev.md", "**Fallback.** Only when the resolver", "**Push jobs**"),
+    ],
+    ids=["prep-pr-step7", "prep-pr-step8", "auto-dev-rule8"],
+)
+def test_fallback_path_treats_the_subagent_move_as_the_cut_off(
+    doc: str, start: str, end: str
+) -> None:
+    """Without the job runner, the 180s move is a cut-off, never a wait."""
+    section = _norm(_section_between(_cmd(doc), start, end))
+    for phrase in (
+        "In a subagent",
+        "`Command was moved to the background ... after running for 180s`",
+        "do not wait for or poll it",
+        "stop the moved task if a tool for that is available",
+        "`gate_not_run`",
+    ):
+        assert phrase in section, phrase
 
 
 def test_step_4c2_names_the_subagent_ceiling() -> None:
