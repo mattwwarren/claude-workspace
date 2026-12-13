@@ -222,6 +222,11 @@ class GateJobs:
             os.killpg(pgid, 0)
         except ProcessLookupError:
             return True
+        except PermissionError:
+            # macOS reports EPERM for signal 0 at a group whose members are
+            # zombies awaiting reaping. Same reading as gate_job._group_alive:
+            # still present, so keep waiting rather than fail the probe.
+            return False
         return False
 
 
