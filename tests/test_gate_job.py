@@ -23,7 +23,13 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from tests._shared.gate_job_fixtures import run_count, wait_until
+from tests._shared.gate_job_fixtures import (
+    EXPIRED_GATE_EXIT,
+    ORPHANED_GATE_EXIT,
+    release_gate_command,
+    run_count,
+    wait_until,
+)
 from tests._shared.git_repos import git_in
 from tests._shared.guard_fences import load_guard_script_module
 
@@ -657,6 +663,25 @@ def test_a_done_pass_can_be_recorded(
     assert "CW_GATE_JOB_DONE" in capsys.readouterr().err
 
     assert _prep_pr_state(repo, "gate-pass", "record", "smoke")["recorded"] is True
+
+
+# --- The test gate itself -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("directory", "max_polls", "code"),
+    [("gone", 10_000, ORPHANED_GATE_EXIT), (".", 2, EXPIRED_GATE_EXIT)],
+)
+def test_an_unreleased_test_gate_ends_by_itself(
+    tmp_path: Path, directory: str, max_polls: int, code: int
+) -> None:
+    command = release_gate_command(
+        tmp_path / directory / "never-released", max_polls=max_polls
+    )
+
+    result = subprocess.run(["bash", "-c", command], check=False, timeout=30)
+
+    assert result.returncode == code
 
 
 # --- The caller's directory -----------------------------------------------------------

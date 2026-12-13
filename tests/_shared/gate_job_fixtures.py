@@ -1,7 +1,9 @@
 """Gate job fixtures (#4267): release-file gates and a cleaning ``gate_jobs``.
 
 A test gate waits on a release file, so a test decides when its job ends and
-never sleeps for long. The non-autouse ``gate_jobs`` fixture launches jobs
+never sleeps for long. It also ends by itself, because a killed pytest leaves
+the detached job behind: when the release file's directory is gone, or after a
+fixed number of polls. The non-autouse ``gate_jobs`` fixture launches jobs
 through the real ``.claude/scripts/gate_job.py`` (loaded in process). Its
 teardown writes every release file it handed out, waits for the runners, then
 signals only the process groups that this test's own repos recorded in
@@ -35,6 +37,10 @@ PENDING_EXIT = 75
 _START_WAIT_SECONDS = "0.2"
 _SETTLE_SECONDS = 5.0
 _SETTLE_POLL_SECONDS = 0.05
+# A test gate nobody releases: at 0.05s a poll, at least two minutes.
+_MAX_GATE_POLLS = 2400
+ORPHANED_GATE_EXIT = 97
+EXPIRED_GATE_EXIT = 98
 
 
 def load_gate_job_module() -> ModuleType:
@@ -43,14 +49,24 @@ def load_gate_job_module() -> ModuleType:
 
 
 def release_gate_command(
-    release: Path, code: int = 0, marker: Path | None = None
+    release: Path,
+    code: int = 0,
+    marker: Path | None = None,
+    max_polls: int = _MAX_GATE_POLLS,
 ) -> str:
     """A gate that waits for *release* to exist, then exits *code*.
 
-    With *marker*, each run first appends one line to it.
+    With *marker*, each run first appends one line to it. It exits
+    ``ORPHANED_GATE_EXIT`` once *release*'s directory is gone and
+    ``EXPIRED_GATE_EXIT`` after *max_polls* polls.
     """
     count = f"echo run >> {marker}; " if marker is not None else ""
-    return f"{count}until [ -f {release} ]; do sleep 0.05; done; exit {code}"
+    return (
+        f"{count}polls=0; while [ ! -f {release} ]; do "
+        f"[ -d {release.parent} ] || exit {ORPHANED_GATE_EXIT}; "
+        f"polls=$((polls+1)); [ $polls -le {max_polls} ] || exit {EXPIRED_GATE_EXIT}; "
+        f"sleep 0.05; done; exit {code}"
+    )
 
 
 def wait_until(predicate: Callable[[], bool], what: str) -> None:
