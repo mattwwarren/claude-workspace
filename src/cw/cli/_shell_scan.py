@@ -528,13 +528,19 @@ def is_gate_job_token(token: str) -> bool:
 
 
 def gate_job_command(args: list[str]) -> str | None:
-    """The ``--command`` value in *args*, the words after a gate job token."""
+    """The ``--command`` value the runner executes, from *args*, the words after
+    a gate job token.
+
+    The last one wins: ``gate_job.py`` parses with argparse, which keeps the
+    last occurrence, so reading an earlier one would hide what actually runs.
+    """
+    command: str | None = None
     for index, arg in enumerate(args):
         if arg == _GATE_JOB_COMMAND_OPTION:
-            return args[index + 1] if index + 1 < len(args) else None
-        if arg.startswith(_GATE_JOB_COMMAND_PREFIX):
-            return arg[len(_GATE_JOB_COMMAND_PREFIX) :]
-    return None
+            command = args[index + 1] if index + 1 < len(args) else None
+        elif arg.startswith(_GATE_JOB_COMMAND_PREFIX):
+            command = arg[len(_GATE_JOB_COMMAND_PREFIX) :]
+    return command
 
 
 def gate_job_run_args(segment: list[str]) -> list[str] | None:

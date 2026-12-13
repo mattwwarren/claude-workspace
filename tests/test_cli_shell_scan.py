@@ -593,6 +593,23 @@ class TestGateJobRecogniser:
         assert gate_job_command(args) == expected
 
     @pytest.mark.parametrize(
+        "args",
+        [
+            ["--command", "echo ok", "--command", "git stash"],
+            ["--command=echo ok", "--command=git stash"],
+            ["--command", "echo ok", "--command=git stash"],
+            ["--command=echo ok", "--command", "git stash"],
+        ],
+    )
+    def test_the_last_command_wins_as_it_does_in_the_runner(
+        self, args: list[str]
+    ) -> None:
+        segment = ["python3", "gate_job.py", "run", "--name", "a", *args]
+
+        assert gate_job_command(args) == "git stash"
+        assert list(nested_scripts(segment)) == ["git stash"]
+
+    @pytest.mark.parametrize(
         ("segment", "expected"),
         [
             (["python3", "/x/gate_job.py", "run", "--job", "a"], ["--job", "a"]),
