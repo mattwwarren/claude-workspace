@@ -6,12 +6,12 @@ import json
 import logging
 import os
 import queue
-import re
 import threading
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
+from cw._log_redaction import shorten_arg
 from cw._util import MCP_EXTRA_MSG
 from cw.atomic import atomic_write_text
 from cw.config import state_dir
@@ -495,22 +495,13 @@ def make_app() -> Starlette:
     return app
 
 
-# A cw-operator connection id is all a caller needs to change that session's
-# scope or marks, and only its first 8 characters are ever logged (#3979).
-_CONNECTION_ID_IN_URL = re.compile(
-    r"(/operator/subscriptions/|connection_id=)([^/?&]{8})[^/?&]+"
-)
-
-
 class _ShortConnectionIds(logging.Filter):
     """Cut connection ids to 8 characters in uvicorn's access log lines."""
 
     def filter(self, record: logging.LogRecord) -> bool:
+        # Arguments only: uvicorn's formatter unpacks them, so keep the tuple.
         if isinstance(record.args, tuple):
-            record.args = tuple(
-                _CONNECTION_ID_IN_URL.sub(r"\1\2", arg) if isinstance(arg, str) else arg
-                for arg in record.args
-            )
+            record.args = tuple(shorten_arg(arg) for arg in record.args)
         return True
 
 

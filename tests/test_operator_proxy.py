@@ -1465,6 +1465,99 @@ def test_two_live_sessions_each_receive_only_their_own_scope(
         _run_live(monkeypatch, server, _script, client_id=_ACME)
 
 
+def _assert_no_record_holds(
+    records: list[logging.LogRecord], connection_id: str
+) -> None:
+    """*connection_id* is in no record's message, arguments or traceback text.
+
+    uvicorn's own records are skipped: the fake server shares this process, and
+    the real one has its own filter.
+    """
+    formatter = logging.Formatter()
+    for record in records:
+        if record.name.startswith("uvicorn"):
+            continue
+        rendered = f"{formatter.format(record)} {record.args!r} {record.exc_text}"
+        assert connection_id not in rendered, record.name
+
+
+def test_live_unavailable_server_never_logs_a_full_connection_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+
+    _write_clients(tmp_path)
+    monkeypatch.setattr(base, "_RECONNECT_INITIAL_SECONDS", 0)
+    monkeypatch.setattr(base, "_RECONNECT_CAP_SECONDS", 0)
+    seen: list[str] = []
+
+    async def _unavailable(request: Any) -> PlainTextResponse:
+        seen.append(request.query_params["connection_id"])
+        return PlainTextResponse("down", status_code=503)
+
+    app = Starlette(routes=[Route(CONFIG.sse_path, _unavailable)])
+    pushed: list[str] = []
+
+    async def _script(client: ProxyClient) -> None:
+        await client.handshake()
+        log_push = await client.next_message()
+        channel_push = await client.next_message()
+        pushed.extend((str(log_push.params), str(channel_push.params)))
+        # A second failure is logged on the DEBUG path, with its traceback.
+        await _wait_until(lambda: len(seen) >= 3)
+        await client.close_stdin()
+
+    caplog.set_level(logging.DEBUG)
+    with LiveAsgiServer(app) as server:
+        _run_live(monkeypatch, server, _script, client_id=_ACME)
+
+    full = seen[0]
+    assert len(full) == 32
+    _assert_no_record_holds(caplog.records, full)
+    assert full not in " ".join(pushed)
+    messages = [record.getMessage() for record in caplog.records]
+    short = f"connection_id={short_id(full)}'"
+    assert any("upstream unavailable" in m and short in m for m in messages)
+    assert any("ended (HTTPStatusError" in m and short in m for m in messages)
+    tracebacks = [
+        record.exc_text
+        for record in caplog.records
+        if record.name == base.__name__ and record.exc_text
+    ]
+    assert len(tracebacks) >= 2  # logger.exception, then the DEBUG detail
+    assert all(short in text for text in tracebacks)
+
+
+def test_live_verbose_connect_never_logs_a_full_connection_id(
+    tmp_path: Path,
+    tmp_events_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _write_clients(tmp_path)
+    app, registry = _live_app()
+    seen: list[str] = []
+
+    async def _script(client: ProxyClient) -> None:
+        await client.handshake()
+        await _wait_until(lambda: any(c.registered for c in registry.snapshot()))
+        seen.extend(c.connection_id for c in registry.snapshot())
+        await client.close_stdin()
+
+    caplog.set_level(logging.INFO)
+    with LiveAsgiServer(app) as server:
+        _run_live(monkeypatch, server, _script, client_id=_ACME)
+
+    [full] = seen
+    _assert_no_record_holds(caplog.records, full)
+    requests = [r.getMessage() for r in caplog.records if r.name == "httpx2"]
+    assert any(f'connection_id={short_id(full)} "HTTP/1.1 200' in m for m in requests)
+
+
 async def _next_item(read: Any) -> Any:
     """The next notification an SSE client received, skipping read errors."""
     import anyio
