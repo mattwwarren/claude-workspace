@@ -477,17 +477,30 @@ def _acquire_or_fault(gate: str) -> _Slot:
         return _Slot(_VERDICT_FAULTED, reason=_errno_name(exc))
 
 
-def _wait_for_slot(gate: str, busy_poll_seconds: float) -> _Slot:
+def _switched_off() -> bool:
+    """Whether the operator's off switch exists.
+
+    os.access, not Path.exists: on Python 3.13 the latter raises PermissionError
+    under an unsearchable ~/.cw, while this returns False and the same fault
+    then surfaces in _acquire, inside the guard.
+    """
+    return os.access(off_path(), os.F_OK)
+
+
+def _wait_for_slot(gate: str, busy_poll_seconds: float) -> _Slot | None:
     """Re-try the slot every *busy_poll_seconds* until it is not busy.
 
     Used by a detached gate job, whose caller polls by job id: it never returns
-    the busy exit, so the runner waits in place.
+    the busy exit, so the runner waits in place. None means the off switch
+    appeared during the wait: run without the slot.
     """
     slot = _acquire_or_fault(gate)
     if slot.kind == _VERDICT_BUSY:
         _report_waiting(gate, slot)
     while slot.kind == _VERDICT_BUSY:
         _sleep(busy_poll_seconds)
+        if _switched_off():
+            return None
         slot = _acquire_or_fault(gate)
     return slot
 
@@ -499,13 +512,10 @@ def run(command: str, *, gate: str, busy_poll_seconds: float | None = None) -> i
     *busy_poll_seconds* set, a busy slot is polled until free instead, and 75 is
     never returned for busy.
     """
-    # os.access, not Path.exists: on Python 3.13 the latter raises PermissionError
-    # under an unsearchable ~/.cw, while this returns False and the same fault
-    # then surfaces in _acquire, inside the guard.
     # A gate job reports its verdict on a marker line, so it keeps a command's
     # own EXIT_BUSY; only the exit-status-only path reserves it.
     reserve = busy_poll_seconds is None
-    if not uses_all_cores(command) or os.access(off_path(), os.F_OK):
+    if not uses_all_cores(command) or _switched_off():
         return _spawn(command, (), reserve_busy=reserve)
     if busy_poll_seconds is None:
         slot = _acquire_or_fault(gate)
@@ -514,7 +524,10 @@ def run(command: str, *, gate: str, busy_poll_seconds: float | None = None) -> i
             _report_busy(gate, slot)
             return EXIT_BUSY
     else:
-        slot = _wait_for_slot(gate, busy_poll_seconds)
+        waited = _wait_for_slot(gate, busy_poll_seconds)
+        if waited is None:
+            return _spawn(command, (), reserve_busy=reserve)
+        slot = waited
     fd = slot.fd
     if fd is None:
         _report_bypass(gate, slot)
