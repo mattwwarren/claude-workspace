@@ -1499,6 +1499,11 @@ cw dev-queue remove <TICKET-ID> --client <client> \
   --status blocked_on_user --disposition terminal_sibling
 ```
 
+`remove` never prompts. When a deleted row held operator constraints it prints
+one `warning: removal of <T> (<C>) discarded ...` line per such row on stderr
+after the removal (exit 0), naming the constraints, resolutions, priority,
+attempt counts, stage high-water and plan approval the row carried (#4051).
+
 ### Park: `review_capability_unmet` (#3790)
 
 A PENDING REVIEW row whose lane's runner lacks a capability the client's
@@ -4310,10 +4315,32 @@ the findings will reach the IMPL run. A ticket that is already `PENDING`
 prints `... is already PENDING at <stage>; nothing to requeue.`, stops and
 closes nothing, records no event, and names any daemon-live session for the
 ticket on stderr with the `cw spawn close <sid> --requeue` that would close it.
-A `PENDING` row asked for a different stage refuses and names
-`cw dev-queue remove` plus `cw dev-queue add --stage`. `cw dev-queue add --stage`
-(§2, GitHub #1682) shares this same `--stage` vocabulary for enqueuing a
-*new* row directly at a stage, rather than requeuing an existing one.
+A `PENDING` row asked for a different stage changes stage in place, forward or
+backward (#4051): no `remove` and re-add. The live-session guard still runs
+first. `cw dev-queue add --stage` (§2, GitHub #1682) shares this same `--stage`
+vocabulary for enqueuing a *new* row directly at a stage, rather than requeuing
+an existing one.
+
+A restage of a `PENDING` row in either direction clears the session binding and
+`stage_base_ref`, and a move out of `impl` drops any attached review feedback.
+It keeps operator constraints, resolutions, priority, `attempts` and
+`unproductive_attempts` (`--reset-attempts` still zeroes the latter);
+`stage_high_water` is never lowered. The `PENDING` to `PENDING` status
+transition emits no event, charges nothing and clears the standard latches
+(disposition, blocked reason, escalation and gate latches), so the row is not
+otherwise byte-identical. The rest depends on the direction:
+
+- **Forward.** `regress_attempts` is set to 0 and `regressed_into_stage` is
+  cleared. The review approval, its attestation and any MUST_FIX override are
+  cleared only when the target is `review`; a forward move to any other stage
+  keeps them. A move to `review` or `finalize` settles an open scope drift
+  retry.
+- **Backward.** `regress_attempts` goes up by one, `regressed_into_stage` is set
+  to the target and `pending_operator_comment` is set. The review approval and
+  attestation are cleared whatever the target, and an open scope drift retry is
+  invalidated. A move into `review` also clears the MUST_FIX override. A move
+  into `plan` also clears the plan approval and signature, the scope grants and
+  a signed plan hold (an unsigned hold stays).
 
 #### Review-stage send-back: what actually reaches the worker (#1730)
 
