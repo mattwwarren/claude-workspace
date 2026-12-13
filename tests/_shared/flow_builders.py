@@ -1,0 +1,295 @@
+"""Builders for the ``cw usage-report --flow`` tests (#4244).
+
+Sessions with a ``last_result``, the event types the flow fold reads, dated
+event-archive files (``_archive``, moved from ``tests/test_event_archive_retention.py``)
+and codex rollout lines. Rollout line shapes follow a captured orchestrator
+rollout with every value replaced; only the keys the reader looks at are kept.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+
+from cw.models import OrchestratorEvent, OrchestratorEventType, Stage
+from cw.models.session import SessionStatus
+from tests._shared.session_seeding import _make_daemon_session
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from pathlib import Path
+
+    from cw.models import Session
+    from cw.models.usage import SessionUsage
+
+#: Window used across the flow tests: ``[WINDOW_START, WINDOW_END)``.
+WINDOW_START = datetime(2026, 12, 1, 12, tzinfo=UTC)
+WINDOW_END = datetime(2026, 12, 2, 12, tzinfo=UTC)
+#: An instant inside the window and one before it.
+IN_WINDOW = WINDOW_START + timedelta(hours=1)
+BEFORE_WINDOW = WINDOW_START - timedelta(hours=1)
+
+#: The ``blocker.details`` line prefix a terminal Plan Reviewer MUST_FIX uses.
+MUST_FIX_LINE = "- Plan Reviewer [MUST_FIX] "
+
+
+def _archive(events_dir: Path, day: str, body: str = "{}\n") -> Path:
+    path = events_dir / f"inbox.{day}.jsonl"
+    path.write_text(body)
+    return path
+
+
+def event(
+    event_type: OrchestratorEventType,
+    /,
+    *,
+    at: datetime = IN_WINDOW,
+    event_id: str | None = None,
+    **payload: object,
+) -> OrchestratorEvent:
+    """One event; ``client`` defaults to ``client-a``."""
+    payload.setdefault("client", "client-a")
+    fields: dict[str, object] = {
+        "type": event_type,
+        "payload": payload,
+        "created_at": at,
+    }
+    if event_id is not None:
+        fields["id"] = event_id
+    return OrchestratorEvent.model_validate(fields)
+
+
+def spawned(session_id: str, ticket: str = "T-1", **kw: object) -> OrchestratorEvent:
+    return event(
+        OrchestratorEventType.SESSION_SPAWNED,
+        ticket_id=ticket,
+        session_id=session_id,
+        lane="default",
+        **kw,
+    )
+
+
+def requeued(
+    ticket: str = "T-1", reason: str = "cli_requeue", **kw: object
+) -> OrchestratorEvent:
+    return event(
+        OrchestratorEventType.TICKET_REQUEUED,
+        ticket_id=ticket,
+        from_stage="plan",
+        to_stage="plan",
+        reason=reason,
+        regressed=False,
+        **kw,
+    )
+
+
+def resolution(
+    ticket: str = "T-1", digest: str = "d1", **kw: object
+) -> OrchestratorEvent:
+    return event(
+        OrchestratorEventType.OPERATOR_RESOLUTION_RECORDED,
+        ticket_id=ticket,
+        actor="someone",
+        text_sha256=digest,
+        **kw,
+    )
+
+
+def constraint(
+    ticket: str = "T-1", kind: str = "operator", digest: str = "c1", **kw: object
+) -> OrchestratorEvent:
+    return event(
+        OrchestratorEventType.OPERATOR_CONSTRAINT_RECORDED,
+        ticket_id=ticket,
+        actor="someone",
+        kind=kind,
+        text_sha256=digest,
+        **kw,
+    )
+
+
+def stage_changed(
+    ticket: str = "T-1",
+    *,
+    old: str = "plan",
+    new: str = "impl",
+    direction: str = "advance",
+    **kw: object,
+) -> OrchestratorEvent:
+    return event(
+        OrchestratorEventType.TASK_STAGE_CHANGED,
+        ticket_id=ticket,
+        old_stage=old,
+        new_stage=new,
+        direction=direction,
+        **kw,
+    )
+
+
+def jsonl(events: Iterable[OrchestratorEvent]) -> str:
+    return "".join(e.model_dump_json() + "\n" for e in events)
+
+
+def flow_session(
+    sid: str,
+    *,
+    ticket: str | None = "T-1",
+    client: str = "client-a",
+    stage: Stage | None = Stage.PLAN,
+    usage: SessionUsage | None = None,
+    started_at: datetime = IN_WINDOW,
+    completed_at: datetime | None = IN_WINDOW,
+    last_result: dict[str, object] | None = None,
+    name: str | None = None,
+) -> Session:
+    """A daemon session for the flow fold; ``ticket=None`` names it ``fix-...``."""
+    if name is None:
+        name = (
+            f"{client}/auto-dev/{ticket}" if ticket is not None else f"{client}/fix-X"
+        )
+    return _make_daemon_session(
+        id=sid,
+        name=name,
+        client=client,
+        stage=stage,
+        usage=usage,
+        status=SessionStatus.COMPLETED,
+        started_at=started_at,
+        completed_at=completed_at,
+        last_result=last_result,
+    )
+
+
+def sentinel(
+    status: str, reason: str | None = None, details: str = ""
+) -> dict[str, object]:
+    """A minimal ``last_result`` dict; a *reason* adds a blocker."""
+    result: dict[str, object] = {"status": status, "ticket_id": "T-1"}
+    if reason is not None:
+        result["blocker"] = {"reason": reason, "details": details}
+    return result
+
+
+# --- codex rollout lines -----------------------------------------------------
+
+
+def _ts(at: datetime) -> str:
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def rollout_meta(at: datetime = BEFORE_WINDOW) -> dict[str, object]:
+    return {
+        "timestamp": _ts(at),
+        "ordinal": 0,
+        "type": "session_meta",
+        "payload": {
+            "account_scoped": False,
+            "session_id": "meta-session",
+            "id": "meta-id",
+            "timestamp": _ts(at),
+            "cwd": "/somewhere/private",
+            "originator": "codex",
+            "cli_version": "0.0.0",
+            "source": "cli",
+            "model_provider": "provider",
+        },
+    }
+
+
+def rollout_tokens(
+    at: datetime, *, inp: int, cached: int, out: int
+) -> dict[str, object]:
+    usage = {
+        "input_tokens": inp,
+        "cached_input_tokens": cached,
+        "cache_write_input_tokens": 0,
+        "output_tokens": out,
+        "reasoning_output_tokens": 0,
+        "total_tokens": inp + out,
+    }
+    return {
+        "timestamp": _ts(at),
+        "ordinal": 1,
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "total_token_usage": usage,
+                "last_token_usage": usage,
+                "last_usage_includes_reasoning": True,
+                "model_context_window": 1000,
+            },
+            "rate_limits": {
+                "limit_id": "limit",
+                "limit_name": None,
+                "primary": {"used_percent": 1.0, "window_minutes": 1, "resets_at": 1},
+                "secondary": None,
+                "plan_type": "plan",
+                "rate_limit_reached_type": None,
+            },
+        },
+    }
+
+
+def rollout_user(at: datetime, item_id: str, text: str) -> dict[str, object]:
+    return {
+        "timestamp": _ts(at),
+        "ordinal": 2,
+        "type": "event_msg",
+        "payload": {
+            "type": "item_completed",
+            "thread_id": "thread",
+            "turn_id": "turn",
+            "item": {
+                "type": "UserMessage",
+                "id": item_id,
+                "client_id": "client-msg",
+                "content": [{"type": "text", "text": text, "text_elements": []}],
+            },
+            "started_at_ms": 1,
+            "completed_at_ms": 2,
+        },
+    }
+
+
+def rollout_reply(at: datetime, item_id: str) -> dict[str, object]:
+    return rollout_user(
+        at,
+        item_id,
+        "<send_user_message_question_reply>secret answer"
+        "</send_user_message_question_reply>",
+    )
+
+
+def rollout_ask(
+    at: datetime, name: str = "request_user_input_async"
+) -> dict[str, object]:
+    return {
+        "timestamp": _ts(at),
+        "ordinal": 3,
+        "type": "response_item",
+        "payload": {
+            "type": "function_call",
+            "status": "completed",
+            "id": "fc",
+            "name": name,
+            "arguments": "{}",
+            "call_id": "call",
+            "internal_chat_message_metadata_passthrough": {
+                "turn_id": "turn",
+                "create_time": 1.0,
+            },
+        },
+        "metadata": {
+            "history_sequence": 1,
+            "sampled_through_sequence": 1,
+            "client_authored": False,
+            "user_input_order": 1,
+        },
+    }
+
+
+def write_rollout(path: Path, records: Iterable[dict[str, object]]) -> Path:
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    return path
