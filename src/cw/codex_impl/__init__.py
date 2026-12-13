@@ -13,8 +13,10 @@ and its injected sections), :mod:`._result` (the turn document, the stamper,
 blocked results and the commit message), :mod:`._resume` (the resume prompt note
 and the advance sentinel), :mod:`._post` (the early and final result stamping),
 :mod:`cw.stage_verification.impl_resume` (the re-entry classification, staleness
-check and merge adoption, #3529), :mod:`cw.stage_verification.impl_gates` (the
-guards, gates and
+check and merge adoption, #3529),
+:mod:`cw.stage_verification.impl_plan_pin` (the pin and restore of
+``.cw/plan.md`` around the turn, #3920), :mod:`cw.stage_verification.impl_gates`
+(the guards, gates and
 breach mappers), :mod:`cw.stage_verification.impl_feedback` (the live-PR bind and the
 default-branch
 merge), :mod:`._type_gate` (gate 4's command runs, with its harness-neutral pieces

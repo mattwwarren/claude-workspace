@@ -90,7 +90,7 @@ _GIT_OK: Final = 0
 _TOUCHED_FILE: Final = "touched-files.txt"
 _APPROVED_FILE: Final = "approved-extra.txt"
 _PYPROJECT: Final = "pyproject.toml"
-_MEASURE_PLAN_FILE: Final = "plan.md"
+_PLAN_COPY_FILE: Final = "plan.md"
 _MEASURE_TIMEOUT_SECONDS: Final = 30
 
 _STAGED_SET_REASON: Final = "staged_set"
@@ -313,6 +313,28 @@ def _measurement(done: subprocess.CompletedProcess[str]) -> ScopeMeasurement | N
     return ScopeMeasurement(triggered, tuple(str(path) for path in extras))
 
 
+def _write_gate_inputs(
+    root: Path, *, plan_text: str, touched: Iterable[str], worktree: Path
+) -> tuple[Path, Path]:
+    """Write the scope script's inputs under *root*: ``(plan copy, touched list)``.
+
+    The script reads the plan from a copy of *plan_text* and finds its thresholds
+    by searching upward from the plan's directory, so *root* also gets a copy of
+    *worktree*'s ``pyproject.toml`` (empty when the worktree has none, so the
+    search stops here). Nothing under the worktree is read by the script: a file
+    a turn leaves in ``.cw/`` cannot move the allowance (#3920).
+    """
+    plan_path = root / _PLAN_COPY_FILE
+    plan_path.write_text(plan_text, encoding="utf-8")
+    touched_file = root / _TOUCHED_FILE
+    touched_file.write_text("\n".join(sorted(touched)) + "\n", encoding="utf-8")
+    thresholds = worktree / _PYPROJECT
+    (root / _PYPROJECT).write_bytes(
+        thresholds.read_bytes() if thresholds.is_file() else b""
+    )
+    return plan_path, touched_file
+
+
 def measure_installed_scope(
     plan_text: str, touched: Sequence[str], *, worktree: Path
 ) -> ScopeMeasurement | None:
@@ -330,14 +352,8 @@ def measure_installed_scope(
             return None
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
-            plan_path = root / _MEASURE_PLAN_FILE
-            plan_path.write_text(plan_text, encoding="utf-8")
-            touched_file = root / _TOUCHED_FILE
-            touched_file.write_text("\n".join(sorted(touched)) + "\n", encoding="utf-8")
-            thresholds = worktree / _PYPROJECT
-            # Written even when absent, so the script's upward search stops here.
-            (root / _PYPROJECT).write_bytes(
-                thresholds.read_bytes() if thresholds.is_file() else b""
+            plan_path, touched_file = _write_gate_inputs(
+                root, plan_text=plan_text, touched=touched, worktree=worktree
             )
             done = subprocess.run(
                 [
@@ -459,7 +475,6 @@ def run_scope_conformance(
     *,
     task: TicketTask,
     plan_text: str | None,
-    plan_path: Path,
     touched: Iterable[str],
     scratch: Path,
 ) -> tuple[ImplBlock | None, list[str]]:
@@ -467,8 +482,10 @@ def run_scope_conformance(
 
     Returns ``(block, friction)``. A repair row with no plan (*plan_text*
     ``None``) skips the gate with friction. The script runs under
-    ``sys.executable`` (it is stdlib-only, so no ``uv`` launch) with its two
-    list files written under *scratch*, outside the worktree. Exit 0 passes
+    ``sys.executable`` (it is stdlib-only, so no ``uv`` launch) over a copy of
+    *plan_text*, the touched list and the worktree's thresholds, all written
+    under *scratch*, outside the worktree (#3920): it never reads a live
+    ``.cw/plan.md``. Exit 0 passes
     (extras within the allowance add friction), exit 1 with a valid verdict is
     ``plan_scope_drift``, exit 2 is friction and never blocks, anything else
     is ``impl_failed``.
@@ -481,23 +498,24 @@ def run_scope_conformance(
     stale = _marker_block(script)
     if stale is not None:
         return stale, []
-    scratch.mkdir(parents=True, exist_ok=True)
-    touched_file = scratch / _TOUCHED_FILE
-    touched_file.write_text("\n".join(sorted(touched)) + "\n", encoding="utf-8")
     approved, friction = approved_extra(worktree, task)
-    argv = [
-        sys.executable,
-        str(script),
-        "--plan",
-        str(plan_path),
-        "--touched-files",
-        str(touched_file),
-    ]
-    if approved:
-        approved_file = scratch / _APPROVED_FILE
-        approved_file.write_text("\n".join(approved) + "\n", encoding="utf-8")
-        argv += ["--approved-extra-files", str(approved_file)]
     try:
+        scratch.mkdir(parents=True, exist_ok=True)
+        plan_copy, touched_file = _write_gate_inputs(
+            scratch, plan_text=plan_text, touched=touched, worktree=worktree
+        )
+        argv = [
+            sys.executable,
+            str(script),
+            "--plan",
+            str(plan_copy),
+            "--touched-files",
+            str(touched_file),
+        ]
+        if approved:
+            approved_file = scratch / _APPROVED_FILE
+            approved_file.write_text("\n".join(approved) + "\n", encoding="utf-8")
+            argv += ["--approved-extra-files", str(approved_file)]
         done = subprocess.run(
             argv,
             cwd=worktree,

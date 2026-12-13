@@ -12,10 +12,11 @@ so a stage fault completes the session as ``unexpected_error`` at
    pinned quality gates.
 3. One write-capable ``codex exec`` turn with no timeout (ADR-0014). The turn
    never stages, commits or pushes.
-4. cw measures the turn, then runs gate 1 (empty diff), the file fence, the
-   growth guard (repair rows), gate 2 (scope conformance), the quality gates
-   and gate 4 (ruff and mypy on the touched Python files, #3531). A refused
-   turn is preserved under a ref and the tree is restored.
+4. cw restores ``.cw/plan.md`` (#3920), measures the turn, then runs gate 1
+   (empty diff), the file fence, the growth guard (repair rows), gate 2 (scope
+   conformance), the quality gates and gate 4 (ruff and mypy on the touched
+   Python files, #3531). A refused turn is preserved under a ref and the tree
+   is restored.
 5. cw makes the one commit (with the ``Auto-Dev-Stage: impl-complete``
    trailer), pushes it and verifies origin's tip, stamps the sentinel and
    completes through the door.
@@ -87,6 +88,7 @@ from cw.stage_verification.impl_block import (
     ImplBlock,
 )
 from cw.stage_verification.impl_gates import fence_block, staged_totals
+from cw.stage_verification.impl_plan_pin import pin_plan, restore_plan
 from cw.stage_verification.impl_resume import Disposition
 from cw.stage_verification.posted_text import redact_and_cap
 from cw.tracker_io import TrackerIoConfigError
@@ -348,13 +350,18 @@ def _run_turn(run: _Run, flow: _Flow, scratch: Path) -> AutoDevResult:
         STAGE_IMPL_STARTED,
         prev_stage=STAGE_PLAN_REVIEWED,
     )
-    turn = run.turn(flow.pre.prompt, scratch)
+    pinned = pin_plan(run.worktree)
+    try:
+        turn = run.turn(flow.pre.prompt, scratch)
+    finally:
+        # Even a turn that raised must not leave an edited plan behind (#3920).
+        plan_block = restore_plan(run.worktree, pinned, flow.tokens)
     if isinstance(turn, ImplBlock):
         return run.blocked(turn)
     head_block = _turn_head_block(run, flow)
     if head_block is not None:
         return run.blocked(head_block)
-    failed = run.turn_failure(turn)
+    failed = plan_block or run.turn_failure(turn)
     if failed is not None:
         return run.refused(failed, flow)
     parsed = parse_impl_turn(turn.output_file_content)

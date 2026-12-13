@@ -14,7 +14,7 @@ from cw._git import git_output
 from cw.codex_fix_loop.commit import _git_commit, _staged_paths
 from cw.codex_fix_loop.hook_failure import as_hook_failure
 from cw.codex_impl._post import finish
-from cw.codex_impl._pre_turn import _CYCLE, _PLAN_RELATIVE
+from cw.codex_impl._pre_turn import _CYCLE
 from cw.codex_impl._result import IMPL_NOT_PUSHED, impl_commit_message
 from cw.codex_impl._type_gate import run_type_check_gate
 from cw.codex_lane_config import _resolve_codex_fix_loop_growth_guard_enabled
@@ -166,7 +166,6 @@ def _gate_blocks(
         run.worktree,
         task=run.task,
         plan_text=flow.pre.plan_text,
-        plan_path=run.worktree / _PLAN_RELATIVE,
         touched=scoped,
         scratch=scratch,
     )

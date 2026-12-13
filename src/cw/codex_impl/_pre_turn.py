@@ -39,6 +39,7 @@ from cw.stage_verification.impl_gates import (
     repair_allowed_files,
 )
 from cw.stage_verification.impl_merge_adopt import conflict_fingerprints
+from cw.stage_verification.impl_plan_pin import read_plan
 from cw.stage_verification.impl_resume import Disposition, plan_reentry
 from cw.stage_verification.impl_type_gate import PreparePin, pin_prepare
 from cw.ticket_snapshot import context_for_client, snapshot_for_stage
@@ -59,7 +60,6 @@ if TYPE_CHECKING:
     from cw.ticket_snapshot import TicketSnapshot
 
 _CYCLE: Final = 0
-_PLAN_RELATIVE: Final = ".cw/plan.md"
 
 
 @dataclass(frozen=True)
@@ -94,13 +94,6 @@ class _Flow:
     conflict_before: dict[str, str] = field(default_factory=dict)
 
 
-def _read_plan(worktree: Path) -> str | None:
-    try:
-        return (worktree / _PLAN_RELATIVE).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
 def _merge_note(files: tuple[str, ...], row_base: str | None) -> str | None:
     """The merge-conflict note; names ``origin/<base>`` only for a based row."""
     if not files:
@@ -117,7 +110,7 @@ def _merge_note(files: tuple[str, ...], row_base: str | None) -> str | None:
 
 def _guards(run: _Run) -> tuple[str | None, GitFacts] | ImplBlock:
     """The plan and branch guards: ``(plan text, git facts)`` or the block."""
-    plan_text = _read_plan(run.worktree)
+    plan_text = read_plan(run.worktree)
     block = check_plan_present(plan_text, run.task)
     if block is None:
         expected = resolve_feature_branch(run.task.ticket_id, run.client, run.task)

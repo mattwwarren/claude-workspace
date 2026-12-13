@@ -5068,6 +5068,19 @@ pushes. cw does everything else:
   codex lane. A repair row's own default-branch merge also gets the two
   pre-staging guards (conflict markers, an untouched unmerged path), because
   its merge outcome now records the conflicted paths.
+- **The plan is pinned across the turn (#3920).** `.cw/plan.md` is git-excluded,
+  so a turn's edit to it would be invisible to the diff and survive a refusal.
+  cw records the plan just before the turn and restores it right after, even
+  when the turn raised. A turn that changed it is not parked for that alone: the
+  work is judged against the original plan and the `impl_plan_edit_reverted:`
+  friction token is added (`backup=ok` when the turn's version was kept as
+  `.cw/plan.md.bak-<ns>`; a symlink is replaced and its target never written or
+  copied). A restore that fails (a directory at the path, a symlinked `.cw`)
+  parks `impl_failed` with `could not restore` in `details`; restore
+  `.cw/plan.md` by hand before the requeue. Gate 2 measures a scratch copy of the
+  plan text, never the live file, with the worktree's `pyproject.toml`
+  thresholds copied beside it, so a `.cw/pyproject.toml` the turn wrote cannot
+  raise the allowance.
 - **Gates, in order.** Gate 1 parks `empty_diff_blocked`
   (`empty_diff_no_commits`) on an empty net diff against the fork point; the
   plan fence parks `codex_fix_scope_drift`; on repair rows the growth guard

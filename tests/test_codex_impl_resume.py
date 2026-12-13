@@ -49,6 +49,7 @@ from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._tool_fakes import stdin_contains
 from tests.test_codex_impl_run import (
     BRANCH,
+    PLAN,
     TICKET,
     WIDGET,
     Harness,
@@ -190,6 +191,29 @@ def test_a_resumed_run_scope_checks_the_earlier_commits_too(
     ) as spy:
         assert h.run().status == "stage_complete"
     assert {"prior.py", WIDGET} <= set(spy.call_args.kwargs["touched"])
+
+
+def test_a_plan_edited_during_the_turn_does_not_widen_gate_2(
+    harness: Callable[..., Harness],
+) -> None:
+    """#3920: six earlier commits sit above the floor; the turn lists them all."""
+    install_real_guard_script()
+    h = harness(scope=None)
+    priors = [f"prior_{n}.py" for n in range(6)]
+    for name in priors:
+        commit_tracked_file(h.worktree, name)
+    start = h.head()
+    widened = PLAN.replace(
+        f"- {WIDGET}\n", "".join(f"- {n}\n" for n in (WIDGET, *priors))
+    )
+    h.turn(files={WIDGET: "WIDGET = 1\n", ".cw/plan.md": widened})
+    result = h.run()
+    _assert_block(result, "plan_scope_drift")
+    assert result.blocker is not None
+    for name in priors:
+        assert f"- {name}" in result.blocker.details
+    assert (h.worktree / ".cw" / "plan.md").read_text(encoding="utf-8") == PLAN
+    assert_clean_after_refusal(h.worktree, start)
 
 
 def test_a_resumed_turn_that_changes_nothing_blocks(
