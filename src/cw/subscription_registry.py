@@ -78,8 +78,11 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _same_target(mark: Mark, ticket: str | None, pr: int | None) -> bool:
-    return mark.ticket == ticket and mark.pr == pr
+def _is_mark(
+    mark: Mark, client: str | None, ticket: str | None, pr: int | None
+) -> bool:
+    """Client-scoped, because ticket ids and PR numbers repeat across repos."""
+    return mark.client == client and mark.ticket == ticket and mark.pr == pr
 
 
 class SubscriptionRegistry:
@@ -163,10 +166,7 @@ class SubscriptionRegistry:
             if entry.client is None:
                 msg = "this session is subscribed to nothing; subscribe first"
                 raise NoScopeError(msg)
-            if any(
-                mark.client == entry.client and _same_target(mark, ticket, pr)
-                for mark in entry.marks
-            ):
+            if any(_is_mark(mark, entry.client, ticket, pr) for mark in entry.marks):
                 return entry
             mark = Mark(client=entry.client, ticket=ticket, pr=pr, marked_at=now)
             return replace(entry, marks=(*entry.marks, mark))
@@ -176,12 +176,17 @@ class SubscriptionRegistry:
     def remove_mark(
         self, connection_id: str, *, ticket: str | None, pr: int | None
     ) -> Connection:
-        """Drop this connection's own mark; removing one it lacks is a no-op."""
+        """Drop this connection's own mark in the current scope's client.
+
+        Removing a mark it lacks there is a no-op.
+        """
         return self._update(
             connection_id,
             lambda entry: replace(
                 entry,
-                marks=tuple(m for m in entry.marks if not _same_target(m, ticket, pr)),
+                marks=tuple(
+                    m for m in entry.marks if not _is_mark(m, entry.client, ticket, pr)
+                ),
             ),
         )
 

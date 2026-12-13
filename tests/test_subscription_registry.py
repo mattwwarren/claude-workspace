@@ -201,6 +201,19 @@ class TestMarks:
 
         assert [(m.ticket, m.pr) for m in entry.marks] == [(None, 34)]
 
+    def test_remove_mark_leaves_the_same_number_in_another_client(
+        self, registry: SubscriptionRegistry
+    ) -> None:
+        registry.connect(_ID_A)
+        _subscribe(registry)
+        registry.add_mark(_ID_A, ticket=None, pr=12)
+        registry.replace_scope(_ID_A, client="beta", lanes=[], tickets=[])
+        registry.add_mark(_ID_A, ticket=None, pr=12)
+
+        entry = registry.remove_mark(_ID_A, ticket=None, pr=12)
+
+        assert [(m.client, m.pr) for m in entry.marks] == [("acme", 12)]
+
     def test_remove_mark_not_held_is_a_noop(
         self, registry: SubscriptionRegistry
     ) -> None:
