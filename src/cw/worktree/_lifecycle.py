@@ -293,7 +293,7 @@ def create_worktree(
       :class:`~cw.native_daemon.NativeDaemonClient`, threaded through to the
       occupancy check's daemon-roster read (:func:`live_home_reason`).
       ``None`` uses :func:`~cw.native_daemon.get_native_daemon_client` -- the
-      same shape as :func:`cw.session.start_session` -- so a caller that
+      same shape as the other spawn call sites -- so a caller that
       injects :class:`~cw.native_daemon.FakeNativeDaemonClient` (dispatch
       claim, tests) is actually consulted, and the host's real roster is never
       read out from under an injected fake.

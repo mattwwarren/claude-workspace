@@ -34,7 +34,7 @@ Known limits:
   ``uv run cw ...`` from a feature worktree compares that worktree's HEAD
   against the loop's recorded tree and can report a spurious STALE.
 
-Leaf module: depends on ``cw.config``, ``cw._git``, ``cw.local_runner`` and
+Leaf module: depends on ``cw.config``, ``cw._git``, ``cw.process_start_time`` and
 ``cw.dispatch_reexec``; none of them imports it. No logging and no events: a
 git failure degrades to an unknown commit, which the doctor check and the CLI
 line already surface.
@@ -56,7 +56,7 @@ from cw._git import capture_head_sha
 from cw._predicates import is_positive_real_int
 from cw.config import PID_KEY, dispatch_loop_lock_file
 from cw.dispatch_reexec import supervised_by_parent
-from cw.local_runner import read_process_start_time_ns
+from cw.process_start_time import read_process_start_time_ns
 
 _CW_PACKAGE_NAME = "claude-workspace"
 # Bounds the one ``git rev-parse HEAD``; a hung git must not stall the caller.

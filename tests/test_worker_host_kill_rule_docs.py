@@ -4,7 +4,7 @@ by name or pattern (``killall``, ``pkill`` outside ``-P``, ``kill`` fed by
 
 Both match processes across the whole host, so a sibling worktree's test run
 dies with the worker's. The rule rides the Worker Execution Discipline section
-of ``auto-dev.md`` (rule 6, carrying no ticket number, since that file is under
+of ``auto-dev.md`` (rule 9, carrying no ticket number, since that file is under
 the shipped-doc ticket ratchet), the CLAUDE.md section and the operator
 reference. The opencode/codex preamble and the codex fix prompt carry it as
 code (see ``tests/test_opencode_runner.py`` and
@@ -41,7 +41,7 @@ def _fence_refused(fence: str) -> bool:
         return False
 
 
-def test_auto_dev_discipline_rule_6_follows_rule_5_and_carries_the_recipe() -> None:
+def test_auto_dev_discipline_rule_9_follows_rule_8_and_carries_the_recipe() -> None:
     section = _norm(
         _section_between(
             _cmd("auto-dev.md"),
@@ -50,11 +50,11 @@ def test_auto_dev_discipline_rule_6_follows_rule_5_and_carries_the_recipe() -> N
         )
     )
 
-    rule_5 = section.index("5. Never wait in a `while` or `until` loop")
-    rule_6 = section.index("6. Never stop a process by name or pattern")
-    assert rule_5 < rule_6
+    rule_8 = section.index("8. **Gate jobs.**")
+    rule_9 = section.index("9. Never stop a process by name or pattern")
+    assert rule_8 < rule_9
 
-    rule = section[rule_6:]
+    rule = section[rule_9:]
     for literal in (
         "`killall`",
         "`pkill -P <pid>`",
@@ -67,12 +67,12 @@ def test_auto_dev_discipline_rule_6_follows_rule_5_and_carries_the_recipe() -> N
         assert literal in rule, literal
 
 
-def test_auto_dev_rule_6_carries_no_ticket_number() -> None:
-    """auto-dev.md is under the shipped-doc ticket ratchet: rule 6 adds no ticket."""
+def test_auto_dev_rule_9_carries_no_ticket_number() -> None:
+    """auto-dev.md is under the shipped-doc ticket ratchet: rule 9 adds no ticket."""
     section = _norm(
         _section_between(
             _cmd("auto-dev.md"),
-            "6. Never stop a process by name or pattern",
+            "9. Never stop a process by name or pattern",
             "`auto-dev-review.md`",
         )
     )

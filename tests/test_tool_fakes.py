@@ -1244,6 +1244,24 @@ class TestStationFindingsDoc:
 
         assert self._severities(reply) == ["MUST_FIX", "SHOULD_FIX", "NIT"]
 
+    def test_plan_fields_are_merged_into_every_finding(self) -> None:
+        """#4246: the Plan Reviewer's own fields reach every finding."""
+        reply = station_findings_doc(
+            "Plan Reviewer",
+            severity="MUST_FIX",
+            severities=("SHOULD_FIX",),
+            plan_fields={"rule_id": "C1.1", "check": "1"},
+        )
+        plain = station_findings_doc("Plan Reviewer", severity="MUST_FIX")
+
+        assert reply.output_file_content is not None
+        assert plain.output_file_content is not None
+        findings = json.loads(reply.output_file_content)["findings"]
+        assert [f["rule_id"] for f in findings] == ["C1.1", "C1.1"]
+        assert [f["check"] for f in findings] == ["1", "1"]
+        (bare,) = json.loads(plain.output_file_content)["findings"]
+        assert "rule_id" not in bare
+
 
 class TestSharedGhFixture:
     """The suite-wide ``gh`` fixture (#3861) installs a ``FakeGhCli``."""

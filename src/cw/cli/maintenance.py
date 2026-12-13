@@ -362,8 +362,8 @@ def doctor(
       adopt_pr_not_green, review_approval_gate, review_capability_unmet,
       binding_unbound,
       binding_unreachable, binding_tool_missing, the legacy tracker_mcp_gate,
-      gate_timeout, or a codex_fix_* blocked reason) that holds a
-      lane slot: waiting on an operator, not wedged. Reported by every cw
+      gate_timeout, gate_not_run, or a codex_fix_* blocked reason) that
+      holds a lane slot: waiting on an operator, not wedged. Reported by every cw
       doctor run; --reap leaves the queue row unchanged.
       Recipe: the row's own next command (cw dev-queue show <ticket>
       -c <client> lists it)

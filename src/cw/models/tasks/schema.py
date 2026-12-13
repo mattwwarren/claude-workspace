@@ -308,7 +308,19 @@ from cw.models.enums import Stage
 #      queue drops the unknown field, which silently retargets an epic row to
 #      the default branch (the dangerous direction, unlike v65's fail-open
 #      hold). Take the next free number at merge if another PR takes v66 first.
-DEV_QUEUE_SCHEMA_VERSION = 66
+# v67: added TicketTask.plan_signature, plan_hold, scope_recoveries and
+#      park_blocker_digest, plus MergePrerequisite.scope_blockers (GitHub
+#      #4042) — the plan scope drift recovery records of an adopted row
+#      (cw.models.scope_recovery). All are left out of the dump while unset or
+#      empty and need no migration filler, so a pre-v67 row loads unchanged.
+#      DOWNGRADE HAZARD: an older cw drops holds and receipts on save, so a
+#      returned plan could advance unsigned (the dangerous direction). Before
+#      any older cw touches the queue: stop `serve`; drain affected workers;
+#      sign, or remove with `dev-queue remove`, every unsigned held row and open
+#      retry (found in `tasks --json`; cancel alone is insufficient). Otherwise
+#      keep the older install isolated from this state directory. Take the next
+#      free number at merge if another PR takes v67 first.
+DEV_QUEUE_SCHEMA_VERSION = 67
 # Provenance of a v48 review approval: the human `approve` or the gate recipe.
 ReviewApproverKind = Literal["operator", "recipe"]
 DEFAULT_LANE: str = "default"

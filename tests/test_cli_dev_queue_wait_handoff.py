@@ -27,7 +27,6 @@ from cw.dev_queue import FINALIZE_GATE_HELD_DISPOSITION
 from cw.events import record_event
 from cw.models import (
     DEFAULT_LANE,
-    LaneConcurrencyOverride,
     OrchestratorEventType,
     QueueItemStatus,
     Stage,
@@ -45,7 +44,7 @@ from tests._ticket_view_helpers import (
     make_blocked,
     make_task,
     seed_queue,
-    write_lane_override,
+    write_stuck_lane,
 )
 
 if TYPE_CHECKING:
@@ -90,20 +89,6 @@ def _running_with(payload: dict[str, object], ticket: str = ACME_TICKET) -> None
 
 def _stderr_lines(result: Result, prefix: str = "WAITING |") -> list[str]:
     return [ln for ln in result.stderr.splitlines() if ln.startswith(prefix)]
-
-
-def _stuck_lane() -> None:
-    write_lane_override(
-        ACME,
-        DEFAULT_LANE,
-        override=LaneConcurrencyOverride(
-            paused=True,
-            pause_source="circuit_breaker",
-            pause_trigger="spawn_errors",
-            consecutive_spawn_errors=3,
-            circuit_auto_resume_at=None,
-        ),
-    )
 
 
 def _client_tick(code: str) -> None:
@@ -245,7 +230,7 @@ class TestPending:
 
     def test_breaker_pause_exits_5_json(self, clock: _FakeClock) -> None:
         seed_queue([make_task(status=QueueItemStatus.PENDING)])
-        _stuck_lane()
+        write_stuck_lane()
 
         result = _wait(ACME_TICKET, "--json", "--stuck-after-minutes", "2")
 
@@ -272,7 +257,7 @@ class TestPending:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seed_queue([make_task(status=QueueItemStatus.PENDING)])
-        _stuck_lane()
+        write_stuck_lane()
 
         def flip(n: int) -> None:
             if n == 12:  # t=60: claimed
@@ -290,7 +275,7 @@ class TestPending:
 
     def test_breaker_pause_text_mode(self, clock: _FakeClock) -> None:
         seed_queue([make_task(status=QueueItemStatus.PENDING)])
-        _stuck_lane()
+        write_stuck_lane()
 
         result = _wait(ACME_TICKET, "--stuck-after-minutes", "1")
 
@@ -316,7 +301,7 @@ class TestPending:
 
     def test_stuck_age_comes_from_the_monotonic_clock(self, clock: _FakeClock) -> None:
         seed_queue([make_task(status=QueueItemStatus.PENDING)])
-        _stuck_lane()
+        write_stuck_lane()
 
         result = _wait(ACME_TICKET, "--json")
 

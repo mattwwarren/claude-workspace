@@ -88,7 +88,6 @@ if TYPE_CHECKING:
     from cw.reconcile.codex_boot import CleanProbes
     from cw.reconcile.dirty_checks import DirtyChecks
     from cw.reconcile.gate_plan_probes import PlanProbes
-    from cw.reconcile.harvest_synthesis import HarvestFacts
     from cw.reconcile.main_drift import MainDriftProbes
     from cw.reconcile.review_recipes._shared import RepoSlugs
     from cw.reconcile.shipped_release import ShippedPrProbes
@@ -157,28 +156,25 @@ def reconcile(
     merge state, the codex clean probes (#2563), the gate recipes'
     plan-of-record reads (#2545), the review recipes' repo slugs (#2564), the
     worktree dirty checks (#2548), the shipped-release PR lookups (#2715), the
-    main-drift checks and concierge recipe 3's git read (#2546), the local
-    harvest's git facts (#2565) and the daemon roster (#2550).
+    main-drift checks and concierge recipe 3's git read (#2546), the salvaged
+    sentinel scope git (#2641) and the daemon roster (#2550).
     The in-lock code only reads their results, and a candidate with no usable
-    result defers to the next tick. The harvest capture is the last git/gh
-    pre-pass: its facts expire ``HARVEST_FACTS_MAX_AGE_SECONDS`` after
-    capture, so only the roster refresh follows it. Stacked worst case before
+    result defers to the next tick. The salvaged-scope capture is the last
+    git/gh pre-pass, so only the roster refresh follows it. Stacked worst case before
     the lock is requested, all lockless: codex probes 60 s, repo slugs 30 s,
     dirty checks 30 s plus one in-flight check, and one 10 s roster call,
     shipped PRs 20 s plus one in-flight 15 s lookup, main-drift and
     cancelled-row probes 20 s each as a budget checked between items plus the
-    in-flight git (``_run_git`` passes no timeout, so not a hard cap), harvest
-    facts 60 s plus one in-flight candidate's four 10 s git calls, then a
+    in-flight git (``_run_git`` passes no timeout, so not a hard cap), then a
     second 10 s roster refresh unless a successful read younger than
     ``ROSTER_REUSE_MAX_AGE_SECONDS`` is held (a failed read is always
-    re-read); the harvest pass's own span (at most 100 s) plus that final
-    refresh (at most 10 s) counts against its 180 s age limit. The dirty
+    re-read). The dirty
     checks expire ``DIRTY_CHECK_MAX_AGE_SECONDS`` after capture, and that 90 s
     budget can already be exceeded in this stacked worst case (a stale dirty
     check only defers, never authorizes); the extra roster refresh only widens
     a case that defers. The drift and
-    cancelled-row probes expire 180 s after capture (so a slow harvest pass
-    cannot age them out); one aged out by a lock wait only defers.
+    cancelled-row probes expire 180 s after capture; one aged out by a lock
+    wait only defers.
 
     Roster snapshot (#2550): ``claude agents --json`` runs only before the
     lock, into one :class:`~cw.reconcile.roster_snapshot.RosterSnapshot`
@@ -224,10 +220,8 @@ def reconcile(
         warned_blocks=warned_blocks,
     )
     # Sixth (#2715), the shipped-release `gh pr list`, then the main-drift and
-    # recipe-3 git (#2546), then the salvaged-sentinel scope git (#2641), then
-    # (#2565) the local harvest's git facts, whose max age is measured from
-    # capture.
-    shipped_probes, drift_probes, cancelled_probes, scope_probes, harvest_facts = (
+    # recipe-3 git (#2546), then the salvaged-sentinel scope git (#2641).
+    shipped_probes, drift_probes, cancelled_probes, scope_probes = (
         _capture_closing_prepasses(
             config=_orchestrator_config,
             clients=_clients,
@@ -259,7 +253,6 @@ def reconcile(
                 codex_probes=codex_probes,
                 plan_probes=plan_probes,
                 repo_slugs=repo_slugs,
-                harvest_facts=harvest_facts,
                 dirty_checks=dirty_checks,
                 shipped_probes=shipped_probes,
                 drift_probes=drift_probes,
@@ -377,7 +370,6 @@ def _reconcile_locked(
     codex_probes: CleanProbes | None = None,
     plan_probes: PlanProbes | None = None,
     repo_slugs: RepoSlugs | None = None,
-    harvest_facts: HarvestFacts | None = None,
     dirty_checks: DirtyChecks | None = None,
     shipped_probes: ShippedPrProbes | None = None,
     drift_probes: MainDriftProbes | None = None,
@@ -419,9 +411,6 @@ def _reconcile_locked(
     candidate for the tick.
     repo_slugs comes from reconcile()'s lockless review repo-slug pre-pass
     (#2564) and is forwarded to the review recipes the same way.
-    harvest_facts comes from reconcile()'s last lockless pre-pass (#2565): the
-    local harvest builds each git-backed result from it, so no git runs for it
-    under sessions_lock; ``None`` makes every git-backed candidate defer a tick.
     dirty_checks comes from reconcile()'s lockless dirty-check pre-pass
     (#2548): the phantom detect and the TIMED_OUT/COMPLETED backstops read
     each worktree dirty check from it; ``None`` makes every worktree session
@@ -491,7 +480,6 @@ def _reconcile_locked(
         task_by_ticket=shared_task_by_ticket,
         deferred=deferred,
         codex_probes=codex_probes,
-        harvest_facts=harvest_facts,
         drift_probes=drift_probes,
     )
 

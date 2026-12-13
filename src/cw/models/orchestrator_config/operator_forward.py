@@ -8,30 +8,37 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from cw.models.enums import LivenessBucket, OrchestratorEventType, QueueItemStatus
+from cw.models.enums import (
+    WATCHED_TYPES,
+    LivenessBucket,
+    OrchestratorEventType,
+    QueueItemStatus,
+)
 
-# RFC 0008 W3 (#1002) default operator-attention forward-set. task.transition
-# is admitted only for the terminal/attention-worthy statuses below (narrowed
-# further in OperatorChannelForward._admits by cw.cw_operator_events); the
-# other four types are unconditional once present in event_types.
-_DEFAULT_OPERATOR_EVENT_TYPES: frozenset[OrchestratorEventType] = frozenset(
+# RFC 0008 W3 (#1002) default operator-attention forward-set: every type the
+# attention watch pages on (WATCHED_TYPES, #3976) plus the channel-only types
+# below. task.transition is admitted only for the terminal/attention-worthy
+# statuses below (narrowed further by cw.cw_operator_events._admits), and
+# session.liveness_changed only at or above liveness_min_bucket; every other
+# type is unconditional once present in event_types.
+#
+# Watched members, defined in cw.models.enums.WATCHED_TYPES: the
+# SESSION_NEEDS_ATTENTION and SESSION_LIVENESS_CHANGED pages, and
+# OPERATOR_ESCALATION (RFC 0008 capstone, #1015 Q3: the durable escalation
+# latch's operator-facing signal), plus the four session types #3976 added.
+_CHANNEL_ONLY_EVENT_TYPES: frozenset[OrchestratorEventType] = frozenset(
     {
         OrchestratorEventType.TASK_TRANSITION,
         OrchestratorEventType.TASK_DELETED,
-        OrchestratorEventType.SESSION_NEEDS_ATTENTION,
         OrchestratorEventType.PR_REGISTERED,
         OrchestratorEventType.PR_CI_FAILED,
         OrchestratorEventType.PR_REVIEW_RECEIVED,
         OrchestratorEventType.PR_MERGEABLE,
         OrchestratorEventType.PR_MERGED,
-        OrchestratorEventType.SESSION_LIVENESS_CHANGED,
-        # RFC 0008 capstone (#1015, Q3): OPERATOR_ESCALATION is the durable
-        # escalation latch's operator-facing signal — forwarded by default.
         # CONCIERGE_RECOVERED is deliberately EXCLUDED here: it is an
         # audit-trail record of a *mechanical* (non-destructive) recovery the
         # operator does not need paged for, recorded via record_event but
         # never added to this forward-set.
-        OrchestratorEventType.OPERATOR_ESCALATION,
         # GATE_AUTO_APPROVED is deliberately EXCLUDED (since v1.63.0), like
         # CONCIERGE_RECOVERED above: the gate recipes are on by default and
         # release Large gates whose only "reason" was size, so forwarding each
@@ -94,6 +101,9 @@ _DEFAULT_OPERATOR_EVENT_TYPES: frozenset[OrchestratorEventType] = frozenset(
         OrchestratorEventType.OUTBOX_ENTRY_PENDING,
     }
 )
+_DEFAULT_OPERATOR_EVENT_TYPES: frozenset[OrchestratorEventType] = (
+    _CHANNEL_ONLY_EVENT_TYPES | WATCHED_TYPES
+)
 _DEFAULT_OPERATOR_TASK_TRANSITION_STATUSES: frozenset[QueueItemStatus] = frozenset(
     {
         QueueItemStatus.BLOCKED_ON_USER,
@@ -125,4 +135,7 @@ class OperatorChannelForward(BaseModel):
     task_transition_statuses: frozenset[QueueItemStatus] = Field(
         default_factory=lambda: frozenset(_DEFAULT_OPERATOR_TASK_TRANSITION_STATUSES)
     )
+    # The lowest bucket of cw.attention_watch.SURFACED_LIVENESS, so the
+    # default floor pages exactly where the watch does (pinned by a test,
+    # #3976). Kept configurable: a lower floor still forwards.
     liveness_min_bucket: LivenessBucket = LivenessBucket.STALE_30M

@@ -18,6 +18,7 @@ from cw.dev_queue.dispositions import (
     BINDING_UNBOUND_DISPOSITION,
     BINDING_UNREACHABLE_DISPOSITION,
     FINALIZE_GATE_HELD_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     LEGACY_ADOPT_PR_NOT_GREEN_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
@@ -126,6 +127,7 @@ _OPERATOR_GATED_PARK_DISPOSITIONS: frozenset[str] = frozenset(
         BINDING_UNREACHABLE_DISPOSITION,
         BINDING_TOOL_MISSING_DISPOSITION,
         GATE_TIMEOUT_DISPOSITION,
+        GATE_NOT_RUN_DISPOSITION,
         AWAITING_CI_EVIDENCE_DISPOSITION,
     }
 )
@@ -167,7 +169,7 @@ _WEDGE_ACTIVE_DAEMON_STALE_NO_SENTINEL = "wedge/active-daemon-stale-no-sentinel"
 # against the client ceiling. Advisory only (ADR-0014): the eligibility test is
 # absence plus elapsed time, with no roster, PID, or terminal-result evidence,
 # so --reap never mutates it; the recipe names `cw spawn close <id>` instead.
-# For aider/opencode sessions it names stopping the process first (#2663):
+# For opencode sessions it names stopping the process first (#2663):
 # `cw spawn close` alone does not stop a fire-and-forget worker.
 _WEDGE_ACTIVE_NULL_LIVENESS_ORPHAN = "wedge/active-null-liveness-orphan"
 

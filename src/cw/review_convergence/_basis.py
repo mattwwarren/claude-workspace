@@ -18,6 +18,9 @@ Contract (R9, additive, no ``schema_version`` bump):
 - The accessors :func:`round_read_mode` and :func:`round_prior_head` answer
   "is this round a delta, and against which head" for any round, built-in or
   engine.
+- The codex lane derives its basis in-process after the read, with
+  ``after_read=True`` (#4114); the CLI and :func:`verify_round_basis` keep the
+  default.
 - ADR-0019: :func:`derive_round_basis` runs a git subprocess (ancestry), so it
   must never be called inside ``ledger_transaction``. The module reads the
   ledger with :func:`load_ledger` outside any lock and never writes.
@@ -166,6 +169,10 @@ def _same_head(ctx: _Ctx) -> BasisFullReason | None:
     return None
 
 
+#: Rules that ask whether a read is due and would differ from the last one.
+#: A basis recorded after the read (#4114) skips them.
+_BEFORE_READ_RULES = (_not_a_loop_round, _same_head)
+
 #: The R8 precedence, first hit wins. Rules 1, 2 and 11 are not here: 1 and 2
 #: come from the ledger read, and 11 is the delta build in derive_round_basis.
 _RULES: tuple[Callable[[_Ctx], BasisFullReason | None], ...] = (
@@ -180,8 +187,10 @@ _RULES: tuple[Callable[[_Ctx], BasisFullReason | None], ...] = (
 )
 
 
-def _first_reason(ctx: _Ctx) -> BasisFullReason | None:
+def _first_reason(ctx: _Ctx, *, after_read: bool) -> BasisFullReason | None:
     for rule in _RULES:
+        if after_read and rule in _BEFORE_READ_RULES:
+            continue
         reason = rule(ctx)
         if reason is not None:
             return reason
@@ -194,12 +203,18 @@ def derive_round_basis(
     worktree: Path,
     head: str,
     default_merge_tolerated: bool = False,
+    after_read: bool = False,
 ) -> RoundBasisReport:
     """Derive the basis for a round at *head* from the ledger read *read*.
 
     *default_merge_tolerated* is passed to ``next_action`` (#2861); the command
     computes it, :func:`verify_round_basis` does not, which only diverges on a
     converged ledger that ``record_round`` refuses anyway.
+
+    *after_read* (#4114) is for a caller that records the basis of a read that
+    already happened (the codex loop): the "is a loop round due" and "same
+    head" rules ask about a read still to come, so they are skipped. Every
+    trust rule still applies.
     """
     if read.ledger is None:
         missing = read.failure or BasisFullReason.MISSING_LEDGER
@@ -217,7 +232,7 @@ def derive_round_basis(
         epoch=epoch,
         prior=epoch[-1] if epoch else None,
     )
-    reason = _first_reason(ctx)
+    reason = _first_reason(ctx, after_read=after_read)
     prior = ctx.prior
     if reason is not None or prior is None:
         return RoundBasisReport(

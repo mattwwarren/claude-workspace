@@ -16,7 +16,7 @@ The core loop: **harden a ticket → dispatch it → workers implement, review, 
 uv tool install "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git"
 
 # Pin to a specific release (see github.com/mattwwarren/claude-workspace/tags for the latest)
-uv tool install "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@v1.20.0"
+uv tool install "claude-workspace[mcp] @ git+https://github.com/mattwwarren/claude-workspace.git@${CW_TAG:?Set CW_TAG to a release tag that includes cw skills install}"
 
 # Install from local clone (development)
 git clone https://github.com/mattwwarren/claude-workspace.git
@@ -24,7 +24,7 @@ cd claude-workspace
 uv tool install --editable ".[mcp]"
 ```
 
-This path installs the CLI only. It does **not** install cw's skills, commands, or helper scripts. To install those, clone the repo at the matching tag and run `./scripts/install-skills.sh` from that clone; the installed links point into the clone, so keep it. Replace `<version>` with the release you installed: `git clone https://github.com/mattwwarren/claude-workspace.git && cd claude-workspace && git checkout v<version> && ./scripts/install-skills.sh`.
+`uv tool install` installs the CLI only. Then run `cw skills install`: it copies the skills, commands, subagents and helper scripts packaged in that release into `~/.claude/` (no clone needed; see [docs/INSTALL.md](docs/INSTALL.md#release-path-cw-skills-install)). From a clone, `./scripts/install-skills.sh` links them into the checkout instead.
 
 > **Stale binary warning:** `uv tool install --force` caches by version string. After pulling new code,
 > use `--reinstall --no-cache` and verify with a subcommand `--help`, not `cw --version`.
@@ -142,6 +142,7 @@ Use the `/cw-session-watch` skill to read a session's exit status without hand-g
 | `cw status` | Show session health dashboard (read-only; never reconciles) |
 | `cw watch` | Live TUI work board (sessions + dev-queue tickets) |
 | `cw guide` | Print the operator guide (`cw/data/GUIDE.md`) |
+| `cw skills install [--force]` | Copy the skills, commands, agents and scripts packaged in this release into `~/.claude` |
 
 Pure reads safe for external pollers (`cw list`, `cw status`, `cw session show|list|result|wait`, `cw dev-queue status --json|tasks|show`, `cw orchestrate status`, `cw board --once`) are listed with their caveats in `cw guide` under "Pure reads".
 
@@ -161,6 +162,7 @@ Pure reads safe for external pollers (`cw list`, `cw status`, `cw session show|l
 | `cw dev-queue approve <ticket>` | Approve a plan/review gate, or clear an operator-signoff hold |
 | `cw dev-queue requeue <ticket>` | Requeue a `BLOCKED_ON_USER` ticket back to pending |
 | `cw dev-queue recover-red-pr <ticket> -c <client>` | Recover a shipped (COMPLETED) PR whose required check failed: disarm auto-merge, regress to impl with head-pinned CI-failure feedback (#2905) |
+| `cw dev-queue recover-plan-scope-drift <ticket> -c <client> --action replan\|retry-original-plan --expected-head <sha> --expected-park <token>` | Recover an adopted PR parked `plan_scope_drift` without granting any file: replan under an operator signature hold, or re-run impl once its recorded external blocker merged (#4042) |
 | `cw dev-queue drain --held -c <client>` | Resume every held (Rule-5 availability-park) ticket back to PENDING at its own stage |
 | `cw dev-queue unblock <ticket>` | Clear salvage/park markers and requeue a `SALVAGE_PARKED` ticket |
 | `cw dev-queue move <ticket> --to <lane>` | Re-lane a ticket |

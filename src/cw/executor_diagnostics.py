@@ -1,7 +1,7 @@
 """Typed failure diagnostics and artifacts for executors (#1239).
 
 A backend-neutral home for the structured record cw writes when an executor
-(codex reviewer role, aider impl run, or any future backend) fails to produce a
+(codex reviewer role, opencode impl run, or any future backend) fails to produce a
 usable result. The :class:`ExecutorFailure` model captures the classified
 failure category, the sanitized invocation, bounded output excerpts, and timing;
 :func:`persist_diagnostics_bundle` writes it — plus copies of the raw scratch
@@ -64,7 +64,9 @@ ExecutorFailureCategory = Literal[
 
 # Closed taxonomy of executor backends (#1330 item 3) — matches the sibling
 # ExecutorFailureCategory's use of Literal (not StrEnum) as this file's local
-# convention for closed string taxonomies.
+# convention for closed string taxonomies. "aider" (the removed local executor
+# backend, #3995) stays a member only so persisted diagnostics bundles still
+# reload through ``ExecutorFailure.model_validate_json``.
 ExecutorName = Literal["codex", "aider", "claude", "opencode"]
 
 # _bounded and redact live in cw._text (#1409): that module imports nothing
@@ -85,11 +87,13 @@ def redact_argv(argv: list[str], *, executor_name: ExecutorName) -> list[str]:
     """Return an executor-appropriate sanitized copy of *argv*.
 
     Codex/Claude argvs are content-free (the prompt travels over stdin), so
-    they pass through unchanged. Aider embeds the full ticket+plan text in its
-    ``--message`` value; opencode embeds it as the trailing positional argument.
-    Both are replaced wholesale with a ``<redacted: N chars>`` placeholder
-    rather than regex-scrubbed — selectively redacting free-form ticket text is
-    too risky, so it is dropped entirely.
+    they pass through unchanged. Opencode embeds the full ticket+plan text as
+    the trailing positional argument; the removed aider backend (#3995)
+    embedded it in its ``--message`` value, and that branch remains only so
+    persisted diagnostics bundles reload. Both are replaced wholesale with a
+    ``<redacted: N chars>`` placeholder rather than regex-scrubbed —
+    selectively redacting free-form ticket text is too risky, so it is dropped
+    entirely.
 
     Idempotent (#1330 item 3/4): after one redaction, the redacted value
     matches ``_REDACTED_MESSAGE_RE``, so a second pass must not re-wrap the
@@ -129,13 +133,13 @@ class ExecutorFailure(BaseModel):
     # for at failure time. No such infrastructure exists on main today, so
     # every current call site leaves this None (cf. the cost_usd convention).
     executor_version: str | None = None
-    reviewer_role: str | None  # None for non-review stages (aider/claude impl)
+    reviewer_role: str | None  # None for non-review stages (opencode/claude impl)
     argv_sanitized: list[str]  # redacted per-executor (see redact_argv)
     duration_seconds: float | None
     exit_code: int | None
     session_id: str  # cw session id
     # Executor-native session/run identifier when available; None for
-    # codex/aider today.
+    # codex today (and the removed aider backend).
     run_id: str | None = None
     stdout_excerpt: str  # secret-scrubbed + bounded to _EXCERPT_LIMIT chars
     stderr_excerpt: str  # secret-scrubbed + bounded to _EXCERPT_LIMIT chars
@@ -182,7 +186,7 @@ def render_bundle_path(session_id: str) -> str:
     Home-relative when the bundle sits under the user's home dir, absolute
     otherwise (e.g. an XDG-relocated or tmp state dir under test) — the
     rendering never raises. Local-only pointer, no secrets — safe for
-    ``Blocker.details``. Shared by every executor backend (codex/aider) so
+    ``Blocker.details``. Shared by every executor backend (codex/opencode) so
     they all use one rendering rule (#1239).
     """
     bundle = diagnostics_bundle_dir(session_id)
@@ -197,9 +201,9 @@ def append_diagnostics_pointer(detail: str, *, session_id: str) -> str:
 
     Shared by every executor path (codex per-role failures via
     ``cw.codex_review._verdict``'s ``_format_failures_detail``, and the
-    LocalExecutor/aider paths) so a blocked sentinel's ``Blocker.details``
+    opencode paths) so a blocked sentinel's ``Blocker.details``
     always points an operator at the on-disk diagnostics artifacts (#1239).
-    When *detail* is empty (e.g. an unreadable aider.log), the pointer is
+    When *detail* is empty (e.g. an unreadable opencode.log), the pointer is
     returned bare rather than with a leading space.
     """
     pointer = f"[diagnostics: {render_bundle_path(session_id)}]"

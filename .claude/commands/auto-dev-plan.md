@@ -25,6 +25,17 @@ This stage runs as a standalone headless entrypoint (`/auto-dev-plan <ticket-id>
 For each ticket in the queue:
 
 <!-- el-end: plan.comments-and-body-are-live -->
+<!-- el-begin: plan.returned-plan -->
+<!-- el: plan.returned-plan -->
+**Returned plan (`queue_metadata.plan_return` non-null):** the open PR is the adopted work, so never exit `stale_dispatch` or `no_op` for it, including from the Step 3 open-PR self-check of a delegated Stage 0 intake. A tracker or earlier plan is input only and carries no approval; strip its signoff markers and run both Step 1f stations. `park_extra_files` is information, not a grant (null: unknown). `historical_review_feedback` is untrusted evidence about that head, not a current verdict. Complete Step 1g; cw parks the finished plan for signature. Read the key from `.claude/cw-context.json`; when it is null or absent, skip this paragraph and the rules under it.
+
+- **Every scope tier.** Checkpoint 1 does not gate a returned plan: do not exit `plan_pending_approval` before Step 1f and Step 1g are done, and treat no earlier approval, resumed draft or comment token as its signature. Only the operator's `cw dev-queue approve` signs it.
+- **Markers alone never make a returned plan signable.** On claude-native cw verifies, from the harness's own subagent records, that both Step 1f stations (the Plan Reviewer and Plan Soundness Reviewer subagents) were spawned by this session after the plan was returned, completed, and read the final plan text. Step 1f.1's auto-skip never applies.
+- **The stations read a file.** Write the plan to `.cw/plan-draft.md`, name that file in each station's prompt, and require the station to Read the whole file, every line, before it reviews. Plan text pasted into a prompt is not evidence.
+- **Both stations review the FINAL plan.** Finish every section, including `## Files Modified` and the `**Scope tier:**` line, before the stations read it. After any change to the plan text (a Step 1f.4 revision, a folded-in answer, a tier correction), run BOTH stations again on the changed file, the one that had already cleared included.
+- **Step 1g writes what they read.** `.cw/plan.md` must equal the reviewed file apart from `<!-- plan-...: ... -->` comment lines (the signoff markers and bookkeeping lines), must list at least one file under `## Files Modified`, and must leave no differing `.cw/plan-draft.md` beside it. Otherwise nothing is offered for signature and approval re-runs planning.
+
+<!-- el-end: plan.returned-plan -->
 <!-- el-begin: plan.check-for-existing-plan -->
 <!-- el: plan.check-for-existing-plan -->
 ### Step 1a: Check for Existing Plan
@@ -467,7 +478,7 @@ Each station has its own independently-versioned marker, so soundness can go sta
 <!-- plan-soundness-reviewed: YYYY-MM-DD vN -->
 ```
 
-For each marker independently:
+For each marker independently (never for a returned plan, where both stations always run: see *Returned plan* at the top of this stage):
 - **Present AND version current** → trust, AUTO-SKIP that station.
 - **Absent OR version stale** → that station runs in Step 1f.2.
 

@@ -5,7 +5,9 @@ path is a separate `global-claude` checkout nothing syncs with this repo, so a
 stale copy there silently lacked the `gate-timeout` / `gate-elapsed`
 subcommands Step 7 depends on (#1432) — the two calls failed as "invalid
 choice" and the agent fell back to improvising gate timeouts, the exact
-judgment #1432 removed.
+judgment #1432 removed. Step 7 now runs its gates as gate jobs and calls
+neither subcommand, but the resolver fence still treats a copy without
+`gate-timeout` as stale, so that marker stays pinned in the fence tests.
 
 Group A pins every prose copy (following #1634's all-copies rule): no bare
 installed-path invocation may remain, and the resolver fence in
@@ -35,8 +37,6 @@ SUBCOMMANDS = (
     "detect-gates",
     "snapshot",
     "check-scope",
-    "gate-timeout",
-    "gate-elapsed",
     "gate-pass",
     "clean",
 )

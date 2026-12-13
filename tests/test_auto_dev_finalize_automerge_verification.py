@@ -320,7 +320,7 @@ _EXISTING_PATH = (
     "Denial Exit in `auto-dev.md`)"
 )
 _ORDER_OF_EVALUATION = (
-    "Order of evaluation (#2625): (1) the Unavailability classifier, (2) this "
+    "Order of evaluation: (1) the Unavailability classifier, (2) this "
     "denied-arm check, (3) the Base-branch-state classifier, (4) the "
     "`HEADLESS BLOCK` → `agent_block` collapse"
 )
@@ -340,7 +340,7 @@ def _variant_d() -> str:
 def _denied_arm_bullet() -> str:
     """The new Step 4c headless bullet, so older text cannot satisfy asserts."""
     section = _step4c_section()
-    start = section.index("- **Classifier-denied arm (#2625)")
+    start = section.index("- **Classifier-denied arm —")
     end = section.index("- **Self-heal arm (#2576)", start)
     return section[start:end]
 
@@ -429,7 +429,7 @@ def test_step4c_denial_clause_precedes_invocation_error_branch() -> None:
 
 def test_step4c_detection_gate_selects_variant_d_only_with_pr_and_arm_context() -> None:
     bullet = _denied_arm_bullet()
-    assert "Classifier-denied arm (#2625)" in bullet
+    assert "Classifier-denied arm — checked first" in bullet
     assert "inspect the `/prep-pr` subagent's returned text" in bullet
     assert _DENIAL_PHRASE in bullet
     assert _DENIED_ARM_MARKER in bullet
@@ -546,7 +546,7 @@ def test_tool_denied_reason_row_carries_the_arm_automerge_note() -> None:
 def test_step4c_denied_text_reaches_verify_gate_before_collapse() -> None:
     assert _VERIFY_FIRST in _denied_arm_bullet()
     section = _step4c_section()
-    assert section.index(_VERIFY_FIRST) < section.index("Order of evaluation (#2625)")
+    assert section.index(_VERIFY_FIRST) < section.index("Order of evaluation:")
 
 
 # --- merge-time CHANGELOG freeze refusal (#3190) ------------------------------

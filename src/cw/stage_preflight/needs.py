@@ -47,7 +47,7 @@ def _needs(stage: Stage, *, tickets: bool, skills: bool) -> StageNeeds:
 
 
 #: One entry per declared (harness, stage) pair: claude-native and codex
-#: PLAN/IMPL/REVIEW/FINALIZE, opencode PLAN/IMPL/REVIEW, local IMPL.
+#: PLAN/IMPL/REVIEW/FINALIZE, opencode PLAN/IMPL/REVIEW.
 STAGE_NEEDS: Mapping[tuple[Harness, Stage], StageNeeds] = MappingProxyType(
     {
         (Harness.CLAUDE_NATIVE, Stage.PLAN): _needs(
@@ -76,7 +76,6 @@ STAGE_NEEDS: Mapping[tuple[Harness, Stage], StageNeeds] = MappingProxyType(
         (Harness.OPENCODE, Stage.REVIEW): _needs(
             Stage.REVIEW, tickets=False, skills=False
         ),
-        (Harness.LOCAL, Stage.IMPL): _needs(Stage.IMPL, tickets=False, skills=False),
     }
 )
 
