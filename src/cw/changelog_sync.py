@@ -31,8 +31,9 @@ keeps main's line endings and a mixed-ending file is refused.
 
 Never spawns ``git merge-tree`` itself: :func:`cw.merge_probe.merge_tree` is
 the one spawner (ADR-0022 invariant 1). Imports only :mod:`cw._git`,
-:mod:`cw._text`, :mod:`cw.merge_probe`, :mod:`cw.changelog_rebuild` and
-:mod:`cw.repair_disposition`.
+:mod:`cw._text`, :mod:`cw.merge_probe`, :mod:`cw.changelog_rebuild`,
+:mod:`cw.repair_disposition` and
+:mod:`cw.stage_verification.posted_text`.
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ from cw.merge_probe import (
     resolve_base,
 )
 from cw.repair_disposition import RepairDisposition
+from cw.stage_verification.posted_text import withhold_secret_lines
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -133,7 +135,8 @@ class ChangelogSync:
     :data:`DISPOSITION_DEFAULT_BASE`. ``inserted`` holds the verbatim bullets
     placed under ``[Unreleased]`` (``moved`` on the rebuild path only).
     A failed merge or commit (a pre-commit hook) carries the hook's own output
-    lines in ``detail`` (#4070), redacted and then capped at :data:`DETAIL_LIMIT`.
+    lines in ``detail`` (#4070): secret-looking lines withheld, the rest
+    redacted, then capped at :data:`DETAIL_LIMIT`.
     """
 
     state: SyncState
@@ -181,6 +184,14 @@ def _answer(
     )
 
 
+def _scrub_output(text: str) -> str:
+    """A command's output made postable: secret lines withheld, then redacted.
+
+    ``redact`` alone misses a short ``password = ...`` value and AWS key ids.
+    """
+    return redact(withhold_secret_lines(text))
+
+
 def _checked(
     worktree: Path, argv: list[str], timeout: float
 ) -> subprocess.CompletedProcess[str]:
@@ -189,7 +200,7 @@ def _checked(
     if result.returncode != 0:
         include = argv[0] in _OUTPUT_DETAIL_COMMANDS
         raise GitFailedError(
-            failure_detail(argv[0], result, include_output=include, scrub=redact)
+            failure_detail(argv[0], result, include_output=include, scrub=_scrub_output)
         )
     return result
 

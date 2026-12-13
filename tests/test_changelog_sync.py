@@ -1012,6 +1012,25 @@ def test_a_token_straddling_the_cap_is_redacted_whole(
     assert result.detail.endswith("<redacted>")
 
 
+def test_secret_lines_in_hook_output_are_withheld(
+    straddle: ReleaseMovedRepo,
+) -> None:
+    short_password = "hunter2" + "abc"
+    key_id = "AKIA" + "ABCDEFGH12345678"
+    row = "  [entry_outside_unreleased] v1.2.0: x"
+    install_pre_commit_hook(
+        straddle.clone,
+        _printing_hook(f'password = "{short_password}"\nkey {key_id}\n{row}'),
+    )
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert short_password not in result.detail
+    assert key_id not in result.detail
+    assert row in result.detail
+
+
 def test_a_failed_merge_carries_its_stdout_lines(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:

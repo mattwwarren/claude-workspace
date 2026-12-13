@@ -350,7 +350,7 @@ def worktree_changelog_sync(worktree: Path, base: str, union_conflict: bool) -> 
     are unchanged and the exit mapping is unchanged; `disposition` may be
     `default_branch_base`. On `unavailable`, `detail` carries the failing git
     command's output lines (for a pre-commit hook, the hook's own report) up to
-    800 characters, redacted.
+    800 characters, redacted, with secret-looking lines withheld.
     """
     synced = sync_changelog(worktree, base, union_conflict=union_conflict)
     payload = {
