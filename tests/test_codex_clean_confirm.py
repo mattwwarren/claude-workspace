@@ -833,6 +833,18 @@ class TestLedgerStates:
             for line in outcome.result.friction_highlights
         )
 
+    def test_a_reset_native_ledger_is_not_refused_as_foreign(self, wt: Path) -> None:
+        """Another ticket's native ledger is reset to a fresh codex one, not parked."""
+        write_ledger(
+            wt, fresh_ledger(ticket_id="T-other", loop_backend="claude-native")
+        )
+        outcome = _apply(wt, _client(wt), RoleAwareClaudeRunner(_clean_role))
+        assert outcome.result.blocker is None
+        persisted = _ledger(wt)
+        assert persisted.ticket_id == "T-1"
+        assert persisted.loop_backend == "codex"
+        assert len(persisted.reset_history) == 1
+
     def test_a_codex_ledger_restamped_by_a_native_init_is_still_accepted(
         self, wt: Path
     ) -> None:
