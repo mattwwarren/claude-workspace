@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Codex IMPL no longer lets a turn edit its own scope allowance (#3920).** cw pins `.cw/plan.md` before the turn and restores it right after, even when the turn raised, so an edited plan can neither widen gate 2 nor persist for the next run (`.cw/` is git-excluded, so it was invisible to the diff). A changed plan adds the `impl_plan_edit_reverted:` friction token and keeps the turn's version as `.cw/plan.md.bak-<ns>`; a restore that fails parks `impl_failed`. Gate 2 now measures a scratch copy of the plan text with the worktree's `pyproject.toml` thresholds beside it, so a `.cw/pyproject.toml` cannot raise the allowance either. The claude-native gate 2 is unchanged (#4262).
+
 ## [1.123.0] - 2026-12-13
 
 ### Added

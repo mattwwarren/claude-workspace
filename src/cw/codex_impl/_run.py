@@ -12,10 +12,11 @@ so a stage fault completes the session as ``unexpected_error`` at
    pinned quality gates.
 3. One write-capable ``codex exec`` turn with no timeout (ADR-0014). The turn
    never stages, commits or pushes.
-4. cw measures the turn, then runs gate 1 (empty diff), the file fence, the
-   growth guard (repair rows), gate 2 (scope conformance), the quality gates
-   and gate 4 (ruff and mypy on the touched Python files, #3531). A refused
-   turn is preserved under a ref and the tree is restored.
+4. cw restores ``.cw/plan.md`` (#3920), measures the turn, then runs gate 1
+   (empty diff), the file fence, the growth guard (repair rows), gate 2 (scope
+   conformance), the quality gates and gate 4 (ruff and mypy on the touched
+   Python files, #3531). A refused turn is preserved under a ref and the tree
+   is restored.
 5. cw makes the one commit (with the ``Auto-Dev-Stage: impl-complete``
    trailer), pushes it and verifies origin's tip, stamps the sentinel and
    completes through the door.
@@ -134,6 +135,7 @@ from cw.stage_verification.impl_merge_adopt import (
     merge_unconcluded_block,
     merge_unresolved_block,
 )
+from cw.stage_verification.impl_plan_pin import pin_plan, read_plan, restore_plan
 from cw.stage_verification.impl_resume import Disposition, plan_reentry
 from cw.stage_verification.impl_type_gate import PreparePin, pin_prepare
 from cw.stage_verification.posted_text import redact_and_cap
@@ -166,7 +168,6 @@ _SCHEMA_NAME: Final = "impl-schema.json"
 _OUTPUT_NAME: Final = "impl-output.json"
 _CYCLE: Final = 0
 _STDERR_TAIL_CHARS: Final = 500
-_PLAN_RELATIVE: Final = ".cw/plan.md"
 _NO_CHANGE_DETAILS: Final = (
     "repair_turn_made_no_change: the repair turn left the tree unchanged, so "
     "there is nothing to commit; the feedback was not addressed"
@@ -419,13 +420,6 @@ class _Run:
 # -- pre-turn ----------------------------------------------------------------
 
 
-def _read_plan(worktree: Path) -> str | None:
-    try:
-        return (worktree / _PLAN_RELATIVE).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
 def _merge_note(files: tuple[str, ...], row_base: str | None) -> str | None:
     """The merge-conflict note; names ``origin/<base>`` only for a based row."""
     if not files:
@@ -442,7 +436,7 @@ def _merge_note(files: tuple[str, ...], row_base: str | None) -> str | None:
 
 def _guards(run: _Run) -> tuple[str | None, GitFacts] | ImplBlock:
     """The plan and branch guards: ``(plan text, git facts)`` or the block."""
-    plan_text = _read_plan(run.worktree)
+    plan_text = read_plan(run.worktree)
     block = check_plan_present(plan_text, run.task)
     if block is None:
         expected = resolve_feature_branch(run.task.ticket_id, run.client, run.task)
@@ -736,7 +730,6 @@ def _gate_blocks(
         run.worktree,
         task=run.task,
         plan_text=flow.pre.plan_text,
-        plan_path=run.worktree / _PLAN_RELATIVE,
         touched=scoped,
         scratch=scratch,
     )
@@ -867,13 +860,18 @@ def _run_turn(run: _Run, flow: _Flow, scratch: Path) -> AutoDevResult:
         STAGE_IMPL_STARTED,
         prev_stage=STAGE_PLAN_REVIEWED,
     )
-    turn = run.turn(flow.pre.prompt, scratch)
+    pinned = pin_plan(run.worktree)
+    try:
+        turn = run.turn(flow.pre.prompt, scratch)
+    finally:
+        # Even a turn that raised must not leave an edited plan behind (#3920).
+        plan_block = restore_plan(run.worktree, pinned, flow.tokens)
     if isinstance(turn, ImplBlock):
         return run.blocked(turn)
     head_block = _turn_head_block(run, flow)
     if head_block is not None:
         return run.blocked(head_block)
-    failed = run.turn_failure(turn)
+    failed = plan_block or run.turn_failure(turn)
     if failed is not None:
         return run.refused(failed, flow)
     parsed = parse_impl_turn(turn.output_file_content)
