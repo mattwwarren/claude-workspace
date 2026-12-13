@@ -27,11 +27,13 @@ from cw.attention_watch import (
     exit_line,
     first_next_command,
     in_scope,
+    payload_in_scope,
     refused_reason,
     render_event,
     render_scope_line,
     render_stuck,
     resolve_scope,
+    row_in_scope,
 )
 from cw.dev_queue import APPROVAL_GATE_REASON, load_dev_queue
 from cw.dispatch import BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
@@ -372,6 +374,41 @@ class TestInScope:
         assert not in_scope(_page(ticket_id="T-8"), scope, _rows())
         assert not in_scope(_liveness(ticket_id="GONE"), scope, _rows())
         assert in_scope(_page(ticket_id="T-7"), scope, _rows())
+
+
+class TestPayloadInScope:
+    """The bare-payload rule the cw-operator registry shares (#3979, R3)."""
+
+    def test_arbitrary_event_name_judged_like_any_other(self) -> None:
+        seed_queue([make_task(ticket_id="T-9", lane=_FAST)])
+        payload: dict[str, object] = {
+            "event": "worker.question",
+            "client": ACME,
+            "ticket_id": "T-9",
+        }
+        assert payload_in_scope(payload, _scope(lanes=frozenset({_FAST})), _rows())
+        assert not payload_in_scope(
+            payload, _scope(lanes=frozenset({DEFAULT_LANE})), _rows()
+        )
+        assert not payload_in_scope({**payload, "client": "other"}, _scope(), _rows())
+
+    def test_agrees_with_in_scope(self) -> None:
+        event = _page(lane=_FAST)
+        scope = _scope(lanes=frozenset({_FAST}))
+        assert payload_in_scope(event.payload, scope, _rows()) is in_scope(
+            event, scope, _rows()
+        )
+
+
+class TestRowInScope:
+    def test_whole_client_keeps_every_row(self) -> None:
+        assert row_in_scope(make_task(ticket_id="T-1", lane=_FAST), _scope())
+
+    def test_lane_and_ticket_membership(self) -> None:
+        scope = _scope(lanes=frozenset({_FAST}), tickets=frozenset({"T-2"}))
+        assert row_in_scope(make_task(ticket_id="T-1", lane=_FAST), scope)
+        assert row_in_scope(make_task(ticket_id="T-2", lane=DEFAULT_LANE), scope)
+        assert not row_in_scope(make_task(ticket_id="T-3", lane=DEFAULT_LANE), scope)
 
 
 def _starved(lane: str) -> OrchestratorEvent:

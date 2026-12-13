@@ -6,8 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Per-session `cw-operator` subscriptions (#3979).** `cw queue-channel serve` keeps an in-memory registry of `cw-operator` connections and filters each one's pushes by its subscription: one client, optionally narrowed to lanes and tickets, by the rule `cw orchestrate watch` uses. The proxy serves four MCP tools: `subscribe` (replace the scope), `status` (the scope, the parked and stuck rows in it with their next command, and overlapping sessions), and `mark` / `unmark` (advisory notes that you are working on a ticket or PR, shown to other sessions in `status` and as `peer_marks` on pushes). `GET /operator/presence?client=&lane=&ticket=` answers whether any connected session's subscription matches a row. The new `/operator/` routes carry no authentication and are for loopback use, like `/sse/operator`. Nothing is persisted, no orchestrator event is recorded and no dev-queue row changes. See `docs/operator-channel.md`.
+
+### Changed
+
+- **An operator proxy without `--client-id` now infers its client (#3979).** It subscribes to the client of the working directory, as `cw orchestrator-start` infers it. When inference fails it subscribes to nothing, logs the reason at ERROR and pushes `subscription_empty`; a dispatched worker subscribes to nothing at warning level. A subscribed session no longer receives client-less pages (fleet-wide `session.needs_attention`); read them with `cw event tail`. A proxy against an older server forwards nothing and pushes `subscription_unsupported`: restart `cw queue-channel serve` first, then the sessions.
+
 ### Fixed
 
+- **The attention digest is scoped per session (#3992).** Each connection's `session.needs_attention.digest` holds only the entries in its subscription, with `count` and title recomputed; a connection with none gets no digest. A client-scoped session no longer misses the digest entirely.
+- **Stop-hook early returns are visible (#4034).** Every early return of `cw signal-stop` now logs its reason on the `cw.cli.stop_hook` logger, and records the new non-paging `session.stop_hook_early_return` event for a DAEMON session (reasons such as `background_tasks_pending`, `session_settled`, `no_sentinel_deferred`; see `docs/events.md`). A finished fix session is also completed by a reconcile backstop (below), so its row is released without an operator.
 - **Rule 5a no longer runs git under `sessions_lock` (#4053).** The finalize regress measures `MERGE_HEAD` by reading the worktree's git directory, not by launching `git rev-parse`, and resolves its worktree without the verifying branch probe; the IMPL-gate re-check covers the dropped checkout guard. ADR-0019's allowlist stays empty. A lock-discipline test pins the behaviour.
 - **Concurrent all-core test runs queue on a host-wide slot instead of oversubscribing the host (#4035).** `.claude/scripts/gate_slot.py` takes a `flock` on `~/.cw/gate-slot.lock` for a `pytest -n auto` run at `/prep-pr` Step 7, finalize Steps 4c.1b, 4c.5 and 4c.6, and the monolith Mitigation 1 fence. A busy slot makes the call wait 160s, skip the command and exit 75 with a `CW_GATE_SLOT_BUSY` line; the worker re-issues it (Worker Execution Discipline rule 7) and nothing parks. Exit 75 is reserved for the slot: a command's own exit 75 is reported as 1. A holder older than 2700s, or a fault in the slot's own files, runs the command unslotted with a `CW_GATE_SLOT_BYPASSED` line. `detect-gates` marks such gates `host_slot: true` and `prep_pr_state.py` gains `gate-run <name>`. Impl-stage gate 3 and the deferred gate rows are not slotted yet (#4143). `[tool.coverage.run] core = "sysmon"` shortens a local run. **Operator note:** re-run `scripts/install-skills.sh` (new script); finalize and monolith full-suite gates now queue host-wide; the off switch is the file `~/.cw/gate-slot.off`; worktrees cut before this change run unslotted.
 - A converged ledger now supersedes a stale codex MUST_FIX verdict by the backend
@@ -17,6 +27,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `codex` nor holds a codex loop round. A confirm or delta round never decides
   the backend.
 - **The CHANGELOG freeze hook accepts a merge that brings in several releases at once (#4229).** While `MERGE_HEAD` exists, tags reachable from it count as released, so a branch several releases behind merges in one commit. Incoming released sections are now also compared with their tags at that commit.
+- **A fix session whose turn ended releases its row without an operator (#4034).** Reconcile now completes a FIX-purpose daemon session when the harness roster reports its `state` as `done`, a RUNNING row still names it as the fix dispatch, no background work is draining and its transcript has been quiet for `sentinel_unrouted_check_seconds`. It records `session.completed` with `reason: "fix_turn_ended"`, queues the worker stop, and the row returns to PENDING on the same tick for a fresh review round. The roster `status` is not read. Recorded as ADR-0014 `Clarification (#4034)` and an ADR-0006 amendment. When the Stop hook deferred on `background_tasks`, expect the release about 31 minutes after its last deferring Stop.
 
 ## [1.122.0] - 2026-12-11
 

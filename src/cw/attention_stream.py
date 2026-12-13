@@ -55,6 +55,7 @@ from cw.attention_watch import (
     render_event,
     render_scope_line,
     render_stuck,
+    row_in_scope,
     signal_reason,
     write_failed_reason,
 )
@@ -191,6 +192,19 @@ def next_command_for_event(
     row = rows.row(ticket) if isinstance(ticket, str) and ticket else None
     if row is None:
         return None
+    return next_command_for_row(row, state, sources)
+
+
+def next_command_for_row(
+    row: TicketTask,
+    state: list[CwState],
+    sources: ViewSources,
+) -> str | None:
+    """*row*'s first next command; *state* caches one state load.
+
+    The row half of :func:`next_command_for_event`, shared with the operator
+    channel's ``status`` (#3979).
+    """
     if not state:
         state.append(load_state())
     probe = scan_pending([row], now=datetime.now(UTC))
@@ -350,12 +364,7 @@ class AttentionStream:
     # --- the stuck scan -------------------------------------------------------
 
     def _row_in_scope(self, row: TicketTask) -> bool:
-        scope = self._scope
-        return (
-            scope.everything
-            or row.ticket_id in scope.tickets
-            or row.lane in scope.lanes
-        )
+        return row_in_scope(row, self._scope)
 
     def scan_stuck(self, at: float, now: datetime) -> list[str]:
         """STUCK lines for in-scope PENDING rows past the threshold (once each).

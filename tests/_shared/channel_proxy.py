@@ -19,7 +19,10 @@ so the module imports without the ``[mcp]`` extra.
   sending a new connection only what is published after it connects (live only,
   #3972).
 - ``find_mount_app``, ``drive_sse_route``: drive one channel server's real SSE
-  route (the ASGI app of its ``/sse`` ``Mount``) and return the body it sent.
+  route (the ASGI app of its ``/sse`` ``Mount``) and return the body it sent;
+  ``disconnect=True`` has the client go at once and waits for the route to end.
+- ``LiveAsgiServer``: a real uvicorn server for a Starlette app on an
+  ephemeral port, for the registry client and end-to-end proxy tests (#3979).
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast, override
+from typing import TYPE_CHECKING, Any, Self, cast, override
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -433,6 +436,53 @@ class LocalSseServer:
             self._cond.notify_all()
 
 
+class LiveAsgiServer:
+    """A real uvicorn server for an ASGI *app* on an ephemeral 127.0.0.1 port.
+
+    Runs in a daemon thread (uvicorn installs no signal handlers off the main
+    thread). Use as a context manager; ``base_url`` is valid inside it (#3979).
+    """
+
+    def __init__(self, app: Any, *, log_level: str = "warning") -> None:
+        self._app = app
+        self._log_level = log_level
+        self._server: Any = None
+        self._thread: threading.Thread | None = None
+        self.port = 0
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def __enter__(self) -> Self:
+        import socket
+        import time
+
+        import uvicorn
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        self.port = sock.getsockname()[1]
+        config = uvicorn.Config(self._app, log_level=self._log_level, lifespan="off")
+        self._server = uvicorn.Server(config)
+        self._thread = threading.Thread(
+            target=self._server.run, kwargs={"sockets": [sock]}, daemon=True
+        )
+        self._thread.start()
+        deadline = time.monotonic() + _CLIENT_TIMEOUT_SECONDS
+        while not self._server.started:
+            if time.monotonic() > deadline:
+                msg = "uvicorn did not start"
+                raise AssertionError(msg)
+            time.sleep(0.01)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._server.should_exit = True
+        if self._thread is not None:
+            self._thread.join(_CLIENT_TIMEOUT_SECONDS)
+
+
 def find_mount_app(routes: Sequence[Any], path: str) -> Callable[..., Awaitable[None]]:
     """Return the ASGI app of the ``Mount`` at *path*, narrowed by ``isinstance``."""
     from starlette.routing import Mount
@@ -452,8 +502,13 @@ def drive_sse_route(
     patch_subscribe: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
     path: str = "/sse/",
+    disconnect: bool = False,
 ) -> bytes:
     """Connect to a real SSE route, broadcast once subscribed, return the body.
+
+    With *disconnect*, ``receive`` reports ``http.disconnect`` at once and the
+    helper only waits for the route to return by itself: nothing is broadcast
+    and no marker is awaited (#3979, the disconnect teardown).
 
     ``route_app`` is the ASGI app of the server's ``/sse`` ``Mount`` (the real
     ``_sse_asgi``, through ``connect_sse``). ``patch_subscribe`` is the server
@@ -493,6 +548,8 @@ def drive_sse_route(
     }
 
     async def _receive() -> dict[str, Any]:
+        if disconnect:
+            return {"type": "http.disconnect"}
         await anyio.sleep_forever()
         raise AssertionError  # unreachable
 
@@ -505,6 +562,9 @@ def drive_sse_route(
 
     async def _run() -> None:
         with anyio.fail_after(10):
+            if disconnect:
+                await route_app(scope, _receive, _send)
+                return
             async with anyio.create_task_group() as tg:
                 tg.start_soon(route_app, scope, _receive, _send)
                 await subscribed.wait()
