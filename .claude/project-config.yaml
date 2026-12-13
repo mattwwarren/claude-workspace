@@ -43,6 +43,15 @@ quality_gates:
   # Per-gate autofix for the codex fix loop (#3412); exact gate names, as detect-gates prints them.
   autofix:
     ruff-format: uv run ruff format src/ tests/
+  # Headless finalize trusts CI at the PR head for these gates instead of running
+  # them locally (#3618). The ubuntu `test` job runs all three; diff-cover reads
+  # the coverage.xml the unit gate writes, so those two move together. Lint and
+  # type gates are fast and stay local. See config/CONFIG_REFERENCE.md "Quality
+  # Gate CI Evidence".
+  ci_evidence:
+    pytest-not-integration: test (ubuntu-latest, 3.13)
+    pytest-integration: test (ubuntu-latest, 3.13)
+    diff-cover: test (ubuntu-latest, 3.13)
 
 plan_exit:
   mode: suggest
