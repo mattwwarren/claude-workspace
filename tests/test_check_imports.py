@@ -68,6 +68,10 @@ def test_gate_key_in_groups() -> None:
     assert "gate_key" in _scripts_group()
 
 
+def test_gate_slot_in_groups() -> None:
+    assert "gate_slot" in _scripts_group()
+
+
 def test_landing_citations_in_groups() -> None:
     assert "landing_citations" in _scripts_group()
 

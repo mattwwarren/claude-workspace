@@ -17,6 +17,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **The attention digest is scoped per session (#3992).** Each connection's `session.needs_attention.digest` holds only the entries in its subscription, with `count` and title recomputed; a connection with none gets no digest. A client-scoped session no longer misses the digest entirely.
+### Fixed
+
+- **Rule 5a no longer runs git under `sessions_lock` (#4053).** The finalize regress measures `MERGE_HEAD` by reading the worktree's git directory, not by launching `git rev-parse`, and resolves its worktree without the verifying branch probe; the IMPL-gate re-check covers the dropped checkout guard. ADR-0019's allowlist stays empty. A lock-discipline test pins the behaviour.
+- **Concurrent all-core test runs queue on a host-wide slot instead of oversubscribing the host (#4035).** `.claude/scripts/gate_slot.py` takes a `flock` on `~/.cw/gate-slot.lock` for a `pytest -n auto` run at `/prep-pr` Step 7, finalize Steps 4c.1b, 4c.5 and 4c.6, and the monolith Mitigation 1 fence. A busy slot makes the call wait 160s, skip the command and exit 75 with a `CW_GATE_SLOT_BUSY` line; the worker re-issues it (Worker Execution Discipline rule 7) and nothing parks. Exit 75 is reserved for the slot: a command's own exit 75 is reported as 1. A holder older than 2700s, or a fault in the slot's own files, runs the command unslotted with a `CW_GATE_SLOT_BYPASSED` line. `detect-gates` marks such gates `host_slot: true` and `prep_pr_state.py` gains `gate-run <name>`. Impl-stage gate 3 and the deferred gate rows are not slotted yet (#4143). `[tool.coverage.run] core = "sysmon"` shortens a local run. **Operator note:** re-run `scripts/install-skills.sh` (new script); finalize and monolith full-suite gates now queue host-wide; the off switch is the file `~/.cw/gate-slot.off`; worktrees cut before this change run unslotted.
+- A converged ledger now supersedes a stale codex MUST_FIX verdict by the backend
+  of the loop round that reached the clean head, not the ledger's top-level
+  `loop_backend` (#4231). `converge init` restamps `loop_backend` from the lane
+  running it, and the codex lane still refuses a ledger that is neither stamped
+  `codex` nor holds a codex loop round. A confirm or delta round never decides
+  the backend.
 
 ## [1.122.0] - 2026-12-11
 
