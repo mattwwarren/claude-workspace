@@ -259,14 +259,39 @@ def _names_other_tier(plan_text: str, sentinel_tier: str) -> bool:
     return False
 
 
+def _one_tier_line_reachable(plan_text: str) -> bool:
+    """False when no reply :func:`reemit_rejection` accepts can carry exactly one
+    counted tier line.
+
+    A counted line with extra text must be kept. A parenthetical found only on
+    counted tier-only lines needs the one counted line to carry it.
+    """
+    needed = 0
+    counted_notes: set[str] = set()
+    uncounted_notes: set[str] = set()
+    for line in _plain_lines(plan_text):
+        counted = _SCOPE_TIER_MARKER.match(line) is not None
+        tier_only = _TIER_ONLY_LINE.match(line)
+        if tier_only is None:
+            needed += counted
+            continue
+        note = tier_only.group("note")
+        if note is not None:
+            (counted_notes if counted else uncounted_notes).add(note)
+    return needed + len(counted_notes - uncounted_notes) <= 1
+
+
 def tier_line_repairable(plan_text: str, sentinel_tier: str | None) -> bool:
-    """True when the tier-line count is the only defect: the count is not 1, the
-    sentinel names a tier, and nothing may disagree with it."""
+    """True when the tier-line count is the only defect and a re-emit can fix it:
+    the count is not 1, the sentinel names a tier, nothing may disagree with it,
+    and an accepted reply with one counted line exists."""
     if sentinel_tier is None or _tier_line_count(plan_text) == 1:
         return False
     if any(value != sentinel_tier for value in _tier_claims(plan_text)):
         return False
-    return not _names_other_tier(plan_text, sentinel_tier)
+    if _names_other_tier(plan_text, sentinel_tier):
+        return False
+    return _one_tier_line_reachable(plan_text)
 
 
 def _files_heading_fixes(plan_text: str) -> tuple[tuple[str, str], ...] | None:

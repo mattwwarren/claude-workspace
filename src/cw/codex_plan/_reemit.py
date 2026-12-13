@@ -65,11 +65,16 @@ class ReemitBudget:
 def _fix_bullets(defects: FormatDefects) -> list[str]:
     bullets: list[str] = []
     if SCOPE_TIER_LINE_GATE in defects.gates:
+        canonical = f"`**Scope tier:** {defects.tier}`"
         bullets.append(
-            f"- Tier: the line must be exactly `**Scope tier:** {defects.tier}`. "
-            "Remove any other tier line. Append a parenthetical only if a tier line "
-            "in the current plan already has one, copied unchanged. Add no other "
-            "text to it."
+            "- Tier: the result must have exactly one line starting "
+            f"{canonical}. Remove only lines that consist of nothing but a tier "
+            "declaration. Keep every other line exactly as written, including one "
+            "that mentions the tier with extra text. If a line you keep already "
+            f"starts with {canonical}, add nothing; otherwise add the line "
+            f"{canonical}. Append a parenthetical to the added line only if a tier "
+            "line in the current plan already has one, copied unchanged. Add no "
+            "other text to it."
         )
     for written, canonical in defects.heading_fixes:
         bullets.append(f'- Heading: replace the line "{written}" with "{canonical}".')

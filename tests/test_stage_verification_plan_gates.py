@@ -459,6 +459,46 @@ class TestTierDisagreement:
         assert tier_line_repairable(text, "small") is True
 
 
+class TestReemitReachability:
+    @pytest.mark.parametrize(
+        "tailed",
+        [
+            "**Scope tier**: small, 3 files",
+            "> **Scope tier:** small",
+            "Scope tier: small - 3 files",
+        ],
+    )
+    def test_a_tailed_line_is_kept_and_the_canonical_line_added(
+        self, tailed: str
+    ) -> None:
+        original = f"{tailed}\n\n{_FILES_ONLY}"
+        defects = mechanical_gate_defects(original, "small")
+        assert defects is not None
+        reply = f"**Scope tier:** small\n\n{original}"
+        assert reemit_rejection(original, reply, defects) is None
+        assert check_scope_tier(reply, "small") is None
+
+    @pytest.mark.parametrize(
+        "tier_lines",
+        [
+            "**Scope tier:** small - 3 files\n**Scope tier:** small - 4 files",
+            "**Scope tier:** small (3 files)\n**Scope tier:** small (4 files)",
+            "**Scope tier:** small - 3 files\n**Scope tier:** small (4 files)",
+        ],
+    )
+    def test_no_reachable_reply_is_not_eligible(self, tier_lines: str) -> None:
+        text = f"{tier_lines}\n\n{_FILES_ONLY}"
+        assert tier_line_repairable(text, "small") is False
+        assert mechanical_gate_defects(text, "small") is None
+
+    def test_a_note_also_on_an_uncounted_line_stays_eligible(self) -> None:
+        text = (
+            "**Scope tier:** small - 3 files\nScope tier: small (4 files)\n"
+            f"**Scope tier:** small (4 files)\n\n{_FILES_ONLY}"
+        )
+        assert tier_line_repairable(text, "small") is True
+
+
 class TestReemitRejection:
     def test_accepts_the_named_fix(self) -> None:
         original = "# Plan\n\n### Files Modified\n\n- src/cw/x.py\n"
