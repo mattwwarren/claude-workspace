@@ -382,7 +382,8 @@ def dev_queue_move(
         " the ticket; an earlier stage on a parked ticket is a regress"
         " (inferred, and announced on stdout). A PENDING row changes stage in"
         " place, either direction, keeping its constraints, resolutions,"
-        " priority and counters."
+        " priority, attempts and unproductive attempts; a forward move zeroes"
+        " regress attempts, a backward one adds to them."
     ),
 )
 @click.option(
@@ -495,10 +496,12 @@ def dev_queue_requeue(
     an idempotent no-op: it exits 0, stops nothing and records no event, and
     names any daemon-live session for the ticket on stderr. A PENDING ticket
     given another --stage changes stage in place (forward or backward),
-    keeping its operator constraints, resolutions, priority and counters; a
-    backward move counts as a regress. A RUNNING row
-    whose session already recorded its result is first routed the way the
-    dispatch loop would (bounded wait), so the requeue sees the real state.
+    keeping its operator constraints, resolutions, priority, attempts and
+    unproductive attempts (--reset-attempts still zeroes the latter). A forward
+    move zeroes regress attempts; a backward move counts as a regress. A
+    RUNNING row whose session already recorded its result is first routed the
+    way the dispatch loop would (bounded wait), so the requeue sees the real
+    state.
 
     Before requeueing, a leftover routed-result session for the ticket (its
     result already routed, never completed) is closed once its worker is
