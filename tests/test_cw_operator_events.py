@@ -816,6 +816,14 @@ async def _until(predicate: Callable[[], bool]) -> None:
     raise AssertionError(predicate)
 
 
+async def _assert_held_while_unregistered() -> None:
+    """Give the drain time to run, then require the record to still be queued."""
+    import anyio
+
+    await anyio.sleep(0.3)
+    assert not _operator_mod._subscribers[0].empty()
+
+
 class TestOperatorRouteDisconnect:
     """R2 depends on it: a client that goes is dropped even if sent nothing."""
 
@@ -906,6 +914,7 @@ class TestOperatorRouteRegistry:
         async def _script(body: list[bytes]) -> None:
             await _until(lambda: registry.get(_CONN) is not None)
             broadcast(_client_record("held-record"))
+            await _assert_held_while_unregistered()
             registry.replace_scope(_CONN, client="acme", lanes=(), tickets=())
             await _until(lambda: b"held-record" in b"".join(body))
 
@@ -939,6 +948,7 @@ class TestOperatorRouteRegistry:
         async def _script(body: list[bytes]) -> None:
             await _until(lambda: registry.get(_CONN) is not None)
             broadcast(_client_record("held-record"))
+            await _assert_held_while_unregistered()
             registry.mark_registered(_CONN)  # a rejected PUT: scope stays empty
             await _until(lambda: len(judged) == 1)
             assert judged == [None]
