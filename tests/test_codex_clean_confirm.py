@@ -833,6 +833,18 @@ class TestLedgerStates:
             for line in outcome.result.friction_highlights
         )
 
+    def test_a_codex_ledger_restamped_by_a_native_init_is_still_accepted(
+        self, wt: Path
+    ) -> None:
+        """A native ``converge init`` restamps the field; its codex loop round stays."""
+        ledger = _codex_ledger(wt, (live_merge_base(wt), [round_finding()]))
+        write_ledger(wt, ledger.model_copy(update={"loop_backend": "claude-native"}))
+        outcome = _apply(wt, _client(wt), RoleAwareClaudeRunner(_clean_role))
+        assert outcome.result.blocker is None
+        persisted = _ledger(wt)
+        assert persisted.status == "converged"
+        assert persisted.loop_backend == "codex"
+
 
 # ---------------------------------------------------------------------------
 # Pre-loop resume
