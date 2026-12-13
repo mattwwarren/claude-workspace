@@ -33,6 +33,7 @@ from cw.codex_plan._exits import (
     _gate,
     _park,
     _with_friction,
+    _with_station_record,
     _write_draft_best_effort,
     binding_stations,
 )
@@ -260,18 +261,26 @@ def _row_resolutions(run: _Run) -> str | None:
 
 
 def _after_revision(
-    run: _Run, result: AutoDevResult, revised: str, approval: ApprovalFacts
+    run: _Run,
+    result: AutoDevResult,
+    revised: str,
+    approval: ApprovalFacts,
+    *,
+    prior: StationsOutcome,
 ) -> tuple[str, StationsOutcome] | _Exit:
     """Checkpoint, gate set B, the approval check, then the stations again.
 
     The approval facts were established on the pre-revision plan; a revised
     plan that no longer matches the parked fingerprint consumes a comment
-    approval here (#3465 R4).
+    approval here (#3465 R4). Every exit, and the returned outcome, carries
+    *prior*'s (the first round's) station records (#4246).
     """
     _write_draft_best_effort(run, revised)
     failure = _gate(result, revised)
     if failure is not None:
-        return run.gate_blocked(failure, STAGE_PLAN_REVIEWED)
+        return _with_station_record(
+            run.gate_blocked(failure, STAGE_PLAN_REVIEWED), prior
+        )
     check = check_large_tier_approval(
         result,
         run.task,
@@ -280,11 +289,12 @@ def _after_revision(
         comment=approval.comment_approval(revised),
     )
     if check.result.status in PARK_STATUSES:
-        return _park(run, revised, check)
-    stations = binding_stations(run, revised)
+        return _park(run, revised, check, prior=prior)
+    stations = binding_stations(run, revised).carrying(prior)
     block = stations.block
     if block is not None and block.must_fix:
-        return blocking_findings_exit(run, revised, block, revision_ran=True)
+        exit_ = blocking_findings_exit(run, revised, block, revision_ran=True)
+        return _with_station_record(exit_, stations)
     return revised, stations
 
 
@@ -302,7 +312,8 @@ def revision_cycle(
     if block is None or not block.must_fix:
         return plan_text, stations
     if block.role != PLAN_REVIEWER:
-        return blocking_findings_exit(run, plan_text, block, revision_ran=False)
+        exit_ = blocking_findings_exit(run, plan_text, block, revision_ran=False)
+        return _with_station_record(exit_, stations)
     outcome = revise_plan(
         run,
         target,
@@ -311,18 +322,20 @@ def revision_cycle(
         resolutions=_row_resolutions(run),
     )
     if outcome.exit is not None:
-        return outcome.exit
+        return _with_station_record(outcome.exit, stations)
     if outcome.capacity:
-        return run.blocked(
+        exit_ = run.blocked(
             STAGE_PLAN_REVIEWED,
             CODEX_MODEL_CAPACITY,
             "the plan revision turn hit a model capacity limit",
             retry_eligible=True,
             plan_draft_fingerprint=_write_draft_best_effort(run, plan_text),
         )
+        return _with_station_record(exit_, stations)
     if outcome.text is None:
-        return blocking_findings_exit(run, plan_text, block, revision_ran=True)
-    return _after_revision(run, result, outcome.text, approval)
+        exit_ = blocking_findings_exit(run, plan_text, block, revision_ran=True)
+        return _with_station_record(exit_, stations)
+    return _after_revision(run, result, outcome.text, approval, prior=stations)
 
 
 __all__ = [
