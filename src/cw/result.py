@@ -6,6 +6,7 @@ import getpass
 import hashlib
 import json
 import logging
+import shlex
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -25,6 +26,7 @@ from cw.exceptions import (
     EmitValidationError,
     PlanDraftBindingError,
 )
+from cw.gate_job_marker import live_gate_jobs
 from cw.models import (
     HOOK_CONTEXT_RELATIVE_PATH,
     PLAN_DRAFT_FINGERPRINT_KEY,
@@ -602,6 +604,27 @@ def _fail_no_mutation(message: str | None) -> click.exceptions.Exit:
     return click.exceptions.Exit(1)
 
 
+def _live_gate_job_message(session: Session) -> str | None:
+    """The refusal text when *session*'s worktree has a live gate job (#4267).
+
+    None when the session has no recorded worktree or no job is live. The
+    oldest live job is named.
+    """
+    if session.worktree_path is None:
+        return None
+    jobs = live_gate_jobs(Path(session.worktree_path))
+    if not jobs:
+        return None
+    job = jobs[0]
+    script = shlex.quote(job.script)
+    return (
+        f"cw result emit refused: gate job '{job.name}' ({job.job_id}) is still "
+        "running in this session's worktree. Wait for it with "
+        f"`python3 {script} run --job {job.job_id}` (add `--wait-only` if a "
+        "subagent of yours started it), then emit again."
+    )
+
+
 def _stamp_staged_emit_result(session_id: str) -> None:
     """Best-effort: flag this worktree's cw-context.json after a successful emit.
 
@@ -683,6 +706,10 @@ def result_emit(path: str, session_id: str | None, plan_draft: Path | None) -> N
     overwritten.'
     On ambiguous ``--session-id``: exits 1, prints the candidate listing and
     'No session state was modified.' to stderr.
+    While a gate job is still running in the session's recorded worktree
+    (#4267), after the already-recorded short-circuit: exits 1, prints the
+    'cw result emit refused: gate job ...' line naming the wait command and
+    'No session state was modified.' to stderr.
     """
     payload = _read_json_payload(path)
     resolved_id = _resolve_emit_session_id(session_id)
@@ -692,6 +719,9 @@ def result_emit(path: str, session_id: str | None, plan_draft: Path | None) -> N
         if has_terminal_result(session.last_result):
             _echo_refusal(session.id, session.last_result_source)
             return
+        live_job = _live_gate_job_message(session)
+        if live_job is not None:
+            raise _fail_no_mutation(live_job)
         draft_path = (
             plan_draft
             if plan_draft is not None

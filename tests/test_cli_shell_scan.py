@@ -19,6 +19,9 @@ from cw.cli._shell_scan import (
     basename,
     command_matches,
     dash_c_script,
+    gate_job_command,
+    gate_job_run_args,
+    is_gate_job_token,
     line_segments,
     nested_scripts,
 )
@@ -561,3 +564,63 @@ class TestCommandMatches:
             return " ".join(segment) == "git stash"
 
         assert command_matches("git \\\nstash", git_stash)
+
+
+class TestGateJobRecogniser:
+    """#4267: a gate job's ``--command`` is a script ``gate_slot`` runs."""
+
+    @pytest.mark.parametrize(
+        "token",
+        ["gate_job.py", "/x/.claude/scripts/gate_job.py", "$GATE_JOB", "${GATE_JOB}"],
+    )
+    def test_gate_job_tokens(self, token: str) -> None:
+        assert is_gate_job_token(token)
+
+    @pytest.mark.parametrize("token", ["gate_job", "gate_slot.py", "$GATE", "GATE_JOB"])
+    def test_other_tokens(self, token: str) -> None:
+        assert not is_gate_job_token(token)
+
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [
+            (["run", "--command", "make"], "make"),
+            (["run", "--command=make test"], "make test"),
+            (["run", "--name", "x"], None),
+            (["run", "--command"], None),
+        ],
+    )
+    def test_gate_job_command(self, args: list[str], expected: str | None) -> None:
+        assert gate_job_command(args) == expected
+
+    @pytest.mark.parametrize(
+        ("segment", "expected"),
+        [
+            (["python3", "/x/gate_job.py", "run", "--job", "a"], ["--job", "a"]),
+            (["python3.12", "gate_job.py", "run"], []),
+            (["python", "$GATE_JOB", "run", "--job", "a"], ["--job", "a"]),
+            (["${GATE_JOB}", "run", "--job", "a"], ["--job", "a"]),
+            (["python3", "/x/gate_job.py", "--help"], None),
+            (["python3", "/x/gate_job.py"], None),
+            (["python3", "other.py", "run"], None),
+            (["env", "python3", "gate_job.py", "run"], None),
+            ([], None),
+        ],
+    )
+    def test_gate_job_run_args(
+        self, segment: list[str], expected: list[str] | None
+    ) -> None:
+        assert gate_job_run_args(segment) == expected
+
+    def test_nested_scripts_yields_the_command_value(self) -> None:
+        segment = ["python3", "gate_job.py", "run", "--command", "git stash"]
+
+        assert list(nested_scripts(segment)) == ["git stash"]
+
+    def test_nested_scripts_skips_a_gate_job_without_command(self) -> None:
+        assert list(nested_scripts(["gate_job.py", "run", "--job", "a"])) == []
+
+    def test_command_matches_sees_inside_a_gate_job_command(self) -> None:
+        assert command_matches(
+            "python3 gate_job.py run --name t --command 'make; needle x'",
+            _starts_with("needle"),
+        )

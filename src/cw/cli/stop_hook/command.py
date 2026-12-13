@@ -8,7 +8,8 @@ emits ``SESSION_COMPLETED``, pages ``sentinel_unroutable`` and stops the
 native daemon worker. Both ``get_native_daemon_client().stop(...)`` calls live
 here, outside the lock. Every early return is recorded through
 ``early_return`` (#4034). Imports ``_constants``, ``payload``,
-``agent_stamp``, ``staged_emit``, ``early_return`` and ``locked``; never
+``agent_stamp``, ``staged_emit``, ``early_return``, ``gate_wait`` and
+``locked``; never
 ``sessions_lock`` or ``load_state``.
 Split out of the flat ``cli/stop_hook.py`` (#2496).
 """
@@ -38,6 +39,7 @@ from cw.cli.stop_hook.early_return import (
     build_stop_identity,
     record_stop_early_return,
 )
+from cw.cli.stop_hook.gate_wait import block_for_live_gate_job
 from cw.cli.stop_hook.locked import (
     _peek_session_for_stop,
     _resolve_stop_under_lock,
@@ -91,6 +93,13 @@ def signal_stop() -> None:
     stop) is deferred until ``background_tasks`` drains or the idle-sweep
     backstop acts. The one exception is a BlockedResult that lands the task
     terminal-FAILED, which stops the provably-leaked daemon worker at once.
+
+    Blocks the turn end (the ``block`` decision on stdout) while a gate job
+    is live in a headless session's worktree and nothing is staged, whatever
+    ``background_tasks`` holds (#4267): a gate job has no time limit and is
+    collected only by polling, so the worker must keep waiting on it. The
+    ``agent_spawn_stamp`` writes still run first. Recorded as
+    ``gate_job_running``; uncapped.
     """
     resolved_context = _resolve_signal_stop_context()
     if resolved_context is None:
@@ -131,22 +140,6 @@ def signal_stop() -> None:
             cwd_value,
             lambda ctx: _snapshot_agent_spawn_stamp(ctx, bg_count, entries=entries),
         )
-        # #2458: that "another Stop hook will fire" is not guaranteed (#1889:
-        # the upstream async-completion wakeup can be dropped), so a result
-        # the worker already emitted must not wait on it. Fast path: one
-        # lock-free state read; with nothing staged the session is left
-        # untouched exactly as before. Backstops if no further Stop ever
-        # fires: the idle sweep routes a staged emit_cli result; the phantom
-        # sweep handles a daemon that has exited.
-        if not _peek_staged_emit_result(context):
-            # #4034: the likeliest stranding site, so it is recorded. The
-            # lockless origin lookup keeps USER/unknown sessions log-only.
-            record_stop_early_return(
-                StopEarlyReturn.BACKGROUND_TASKS_PENDING,
-                identity,
-                _peek_session_for_stop(cw_session_id),
-            )
-            return
     elif not _agent_spawn_stamp_is_clear(context):
         # #1947: this Stop has background_tasks empty/absent -- clear any
         # stale agent_spawn_stamp snapshot a prior deferred turn left behind.
@@ -163,6 +156,34 @@ def signal_stop() -> None:
         # then the spawn incremented". The write path re-reads under the lock
         # and must never be handed ``context``.
         _write_cw_context_locked(cwd_value, _clear_agent_spawn_stamp)
+
+    # #4267: a live gate job holds a headless turn open whatever
+    # background_tasks holds, after the stamp writes above so they still run.
+    # Uncapped: the block lifts when the job ends.
+    if block_for_live_gate_job(context, cwd_value):
+        record_stop_early_return(
+            StopEarlyReturn.GATE_JOB_RUNNING,
+            identity,
+            _peek_session_for_stop(cw_session_id),
+        )
+        return
+
+    # #2458: that "another Stop hook will fire" is not guaranteed (#1889:
+    # the upstream async-completion wakeup can be dropped), so a result
+    # the worker already emitted must not wait on it. Fast path: one
+    # lock-free state read; with nothing staged the session is left
+    # untouched exactly as before. Backstops if no further Stop ever
+    # fires: the idle sweep routes a staged emit_cli result; the phantom
+    # sweep handles a daemon that has exited.
+    if bg_count and not _peek_staged_emit_result(context):
+        # #4034: the likeliest stranding site, so it is recorded. The
+        # lockless origin lookup keeps USER/unknown sessions log-only.
+        record_stop_early_return(
+            StopEarlyReturn.BACKGROUND_TASKS_PENDING,
+            identity,
+            _peek_session_for_stop(cw_session_id),
+        )
+        return
 
     locked = _resolve_stop_under_lock(
         hook_payload,

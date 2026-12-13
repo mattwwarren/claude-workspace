@@ -93,3 +93,4 @@ class StopEarlyReturn(StrEnum):
     STAGE_MISMATCH_REFUSED = "stage_mismatch_refused"
     SENTINEL_UNROUTABLE = "sentinel_unroutable"
     NO_SENTINEL_DEFERRED = "no_sentinel_deferred"
+    GATE_JOB_RUNNING = "gate_job_running"

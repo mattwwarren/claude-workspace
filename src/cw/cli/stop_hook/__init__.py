@@ -35,6 +35,8 @@ on ``main``. Submodules, in dependency order:
   headless turn: the qualifying gates, the capped dev-queue counter and the
   ``block`` decision on stdout. Imports ``_constants`` and ``transcripts``
   only (plus ``cw.dev_queue``, ``cw.reconcile``, ``cw.events``).
+- ``gate_wait`` -- the #4267 uncapped ``block`` decision while a gate job is
+  live in the worktree. Imports ``staged_emit`` (plus ``cw.gate_job_marker``).
 - ``usage_prepare`` -- the claude-native transcript usage read (#4101): finds
   the main and subagent transcripts, calls ``cw.claude_usage`` and logs the
   unavailable warning. Imports ``_constants`` and ``transcripts``.
@@ -46,7 +48,7 @@ on ``main``. Submodules, in dependency order:
   ``headless``, ``sentinel`` and ``usage_prepare``.
 - ``command`` -- the ``signal-stop`` click command and its post-lock actions.
   Imports ``_constants``, ``payload``, ``agent_stamp``, ``staged_emit``,
-  ``early_return``, ``locked`` and ``continuation``.
+  ``early_return``, ``locked``, ``continuation`` and ``gate_wait``.
 
 Every submodule logs under the pinned name ``cw.cli.stop_hook`` (never
 ``__name__``), so the emitted logger name is unchanged by the split.

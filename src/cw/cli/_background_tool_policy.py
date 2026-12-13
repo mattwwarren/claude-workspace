@@ -54,13 +54,15 @@ __all__ = [
 # Shared by both refusal reasons below: what to do about it. One constant so
 # the two messages cannot drift apart.
 _RETRY_GUIDANCE = (
-    "Retry in the foreground: wrap the command in a shell-level "
-    "wall-clock guard, `timeout <N> <cmd>`, and set the Bash tool "
-    "call's own `timeout` parameter to at least `N * 1000` ms (up to "
-    '600000ms) -- "Run the gate command via the `Bash` tool with '
-    "`timeout` set to `foreground_ceiling_s * 1000` (ms; the Bash "
-    'tool accepts up to 600000ms)" (auto-dev.md Worker Execution '
-    "Discipline rule 1). For work that genuinely exceeds 600s, use a "
+    "Retry in the foreground. A quality gate or a `git push` on a PR or "
+    "finalize site runs as a gate job, which has no time limit: "
+    "`python3 <path>/gate_job.py run --name <gate>` with the Bash tool "
+    "call's own `timeout` at least 200000 ms, then run the printed command "
+    "while it says CW_GATE_JOB_PENDING (auto-dev.md Worker Execution "
+    "Discipline rule 8). For any other command, wrap it in a shell-level "
+    "wall-clock guard, `timeout <N> <cmd>`, and set the Bash tool call's "
+    "own `timeout` parameter to at least `N * 1000` ms (up to 600000ms; "
+    "rule 1). For other work that genuinely exceeds 600s, use a "
     "shell-level detached launch followed by bounded foreground polls "
     "-- the #2291 pattern (launch via `setsid nohup <cmd> > <log> "
     "2>&1; echo $? > <rc>`, poll via `timeout <N> bash -c 'until "
