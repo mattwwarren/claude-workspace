@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.123.0] - 2026-12-13
+
 ### Added
 
 - **Per-session `cw-operator` subscriptions (#3979).** `cw queue-channel serve` keeps an in-memory registry of `cw-operator` connections and filters each one's pushes by its subscription: one client, optionally narrowed to lanes and tickets, by the rule `cw orchestrate watch` uses. The proxy serves four MCP tools: `subscribe` (replace the scope), `status` (the scope, the parked and stuck rows in it with their next command, and overlapping sessions), and `mark` / `unmark` (advisory notes that you are working on a ticket or PR, shown to other sessions in `status` and as `peer_marks` on pushes). `GET /operator/presence?client=&lane=&ticket=` answers whether any connected session's subscription matches a row. The new `/operator/` routes carry no authentication and are for loopback use, like `/sse/operator`. Nothing is persisted, no orchestrator event is recorded and no dev-queue row changes. See `docs/operator-channel.md`.
@@ -28,6 +30,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   running it, and the codex lane still refuses a ledger that is neither stamped
   `codex` nor holds a codex loop round. A confirm or delta round never decides
   the backend.
+- **The CHANGELOG freeze hook accepts a merge that brings in several releases at once (#4229).** While `MERGE_HEAD` exists, tags reachable from it count as released, so a branch several releases behind merges in one commit. Incoming released sections are now also compared with their tags at that commit.
 - **A fix session whose turn ended releases its row without an operator (#4034).** Reconcile now completes a FIX-purpose daemon session when the harness roster reports its `state` as `done`, a RUNNING row still names it as the fix dispatch, no background work is draining and its transcript has been quiet for `sentinel_unrouted_check_seconds`. It records `session.completed` with `reason: "fix_turn_ended"`, queues the worker stop, and the row returns to PENDING on the same tick for a fresh review round. The roster `status` is not read. Recorded as ADR-0014 `Clarification (#4034)` and an ADR-0006 amendment. When the Stop hook deferred on `background_tasks`, expect the release about 31 minutes after its last deferring Stop.
 
 ## [1.122.0] - 2026-12-11
