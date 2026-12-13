@@ -68,13 +68,17 @@ def _fix_bullets(defects: FormatDefects) -> list[str]:
         canonical = f"`**Scope tier:** {defects.tier}`"
         bullets.append(
             "- Tier: the result must have exactly one line starting "
-            f"{canonical}. Remove only lines that consist of nothing but a tier "
-            "declaration. Keep every other line exactly as written, including one "
-            "that mentions the tier with extra text. If a line you keep already "
-            f"starts with {canonical}, add nothing; otherwise add the line "
-            f"{canonical}. Append a parenthetical to the added line only if a tier "
-            "line in the current plan already has one, copied unchanged. Add no "
-            "other text to it."
+            f"{canonical}; add that line if no line you keep starts with it. "
+            "Remove only lines that consist of nothing but a tier declaration. "
+            "Keep every other line exactly as written, including one that mentions "
+            "the tier with extra text. Every parenthetical on a tier line in the "
+            "current plan must remain on a tier line, copied unchanged. If you "
+            "remove the line carrying one, append it to the "
+            f"{canonical} line (adding that line if needed). If the {canonical} "
+            "line you keep already has other text or a different parenthetical, "
+            "leave it unchanged and do not remove the line carrying the "
+            "parenthetical. Never add a parenthetical that the current plan does "
+            "not have, and add no other text."
         )
     for written, canonical in defects.heading_fixes:
         bullets.append(f'- Heading: replace the line "{written}" with "{canonical}".')

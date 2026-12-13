@@ -18,7 +18,7 @@ from cw.codex_plan import (
     CODEX_PLAN_GATE_FAILED,
     PLAN_PENDING_APPROVAL,
 )
-from cw.codex_plan._reemit import REEMIT_HEADER
+from cw.codex_plan._reemit import REEMIT_HEADER, render_reemit_prompt
 from cw.codex_plan._settle import DEFERRED_STUB
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_review import CODEX_MODEL_CAPACITY
@@ -29,6 +29,12 @@ from cw.dispatch import apply_staged_decision
 from cw.models import ClientConfig, Stage
 from cw.models.usage import UsageStage
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.stage_verification.plan_gates import (
+    SCOPE_TIER_LINE_GATE,
+    FormatDefects,
+    check_scope_tier,
+    reemit_rejection,
+)
 from tests._tool_fakes import (
     plan_sentinel,
     plan_turn_result,
@@ -144,6 +150,37 @@ def test_the_re_emit_turn_is_read_only_and_names_the_fix(
     assert "**Scope tier:** small" in stdin
     assert PLAN_TURN not in stdin
     assert "read-only" in str(call["argv"])
+
+
+@pytest.mark.parametrize(
+    ("tier_lines", "reply_tier_lines"),
+    [
+        (
+            "**Scope tier**: small (3 files)\n**Scope tier:** small\n",
+            "**Scope tier:** small (3 files)\n",
+        ),
+        (
+            "**Scope tier:** small - 3 files\n**Scope tier:** small\n"
+            "Scope tier: small (4 files)\n",
+            "**Scope tier:** small - 3 files\nScope tier: small (4 files)\n",
+        ),
+    ],
+)
+def test_the_tier_bullet_requires_every_parenthetical_to_survive(
+    tier_lines: str, reply_tier_lines: str
+) -> None:
+    files = "\n## Files Modified\n\n- src/cw/x.py\n"
+    original = tier_lines + files
+    reply = reply_tier_lines + files
+    defects = FormatDefects(gates=(SCOPE_TIER_LINE_GATE,), tier="small")
+    prompt = render_reemit_prompt(text=original, defects=defects)
+    assert (
+        "Every parenthetical on a tier line in the current plan must remain on a "
+        "tier line, copied unchanged."
+    ) in prompt
+    assert "do not remove the line carrying the parenthetical" in prompt
+    assert reemit_rejection(original, reply, defects) is None
+    assert check_scope_tier(reply, "small") is None
 
 
 def test_every_gate_reruns_after_the_re_emit(
