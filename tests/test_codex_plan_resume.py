@@ -315,6 +315,24 @@ def test_the_fast_path_draft_gets_no_pre_gate_re_emit(
     assert result.blocker.reason == "codex_plan_gate_failed"
 
 
+def test_a_resolutions_revision_heading_re_emit_spends_the_dispatch_budget(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4247: the budget is one per dispatch, so the tier-less scan that follows a
+    re-emitted resolutions revision blocks."""
+    h = harness(task_updates=_rows("use redis"))
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    _revision(h, REVISED.replace("## Non-Goals", "## Non-goals"))
+    h.runner.add(stdin_contains(REEMIT_HEADER), revise_turn_result(REVISED))
+    add_turn(h.runner, REVISED.replace("**Scope tier:** large", ""), tier="large")
+    result = h.run()
+    assert len([c for c in h.runner.calls if REEMIT_HEADER in str(c["stdin"])]) == 1
+    assert _book(h).attempted == ResolutionsAttempt(_row_source(), "succeeded")
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_plan_gate_failed"
+
+
 def test_fast_path_reason_names_each_case() -> None:
     task = make_task()
     assert fast_path_reason(task, BODY) == NO_APPROVAL_EVIDENCE
