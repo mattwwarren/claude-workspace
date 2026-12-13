@@ -282,10 +282,17 @@ def _load_reconciled_ledger(gate: _Gate, head: str) -> ConvergenceLedger:
         )
         gate.tokens.append(f"{LEDGER_RESET_FRICTION_PREFIX} {reconciled.reset_reason}")
     ledger = reconciled.ledger
-    if ledger.loop_backend != CODEX_BACKEND:
+    # Judge the ledger as found: reconcile restamps loop_backend to codex (#4231),
+    # which would hide a ledger no codex round ever touched. A reset ledger is
+    # fresh, so only a kept one can be foreign.
+    if (
+        reconciled.reset_reason is None
+        and existing is not None
+        and not existing.ran_loop_backend(CODEX_BACKEND)
+    ):
         msg = (
             f"foreign convergence ledger: {LEDGER_RELATIVE_PATH} was written by "
-            f"loop backend {ledger.loop_backend!r}, not {CODEX_BACKEND!r}; move "
+            f"loop backend {existing.loop_backend!r}, not {CODEX_BACKEND!r}; move "
             "it aside, then requeue the ticket at the review stage "
             f"(cw dev-queue requeue {gate.task.ticket_id} -c {client.name} "
             "--stage review)"
