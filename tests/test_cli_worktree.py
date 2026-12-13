@@ -513,7 +513,8 @@ class TestWorktreeChangelogSync:
         text = " ".join(result.output.split())
 
         assert result.exit_code == 0
-        assert "Never fetches: run `git fetch origin <base>` first" in text
+        assert "Never fetches a branch: run `git fetch origin <base>` first" in text
+        assert "fetches origin's release tags (best-effort)" in text
         assert "only `state` tells them apart" in text
         assert "Exit 3: unavailable" in text
         assert "a merge already in progress in the worktree" in text

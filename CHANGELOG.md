@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **`cw worktree changelog-sync` succeeds when two or more releases were cut since the branch forked (#4070).** The `changelog-frozen` hook now counts tags reachable from `MERGE_HEAD` while a merge is in progress, and a failed sync merge or commit puts the hook's own output lines (not only its first stderr line) in `blocker.details`, with secret-looking lines withheld, the rest redacted, then capped at 800 characters.
+- **`cw worktree changelog-sync` succeeds when two or more releases were cut since the branch forked (#4070).** The `changelog-frozen` hook now counts tags reachable from `MERGE_HEAD` while a merge is in progress, the sync fetches `origin`'s release tags (never a branch) before it merges, and a failed sync merge or commit puts the hook's own output lines (not only its first stderr line) in `blocker.details`, with secret-looking lines withheld, the rest redacted, then capped at 800 characters.
 
 ## [1.122.0] - 2026-12-11
 

@@ -311,7 +311,7 @@ _SYNC_EXIT: dict[SyncState, int] = {
         "Opt in: also make one plain `git merge --no-ff` of origin/<base> when"
         " both sides added CHANGELOG.md bullets (GitHub reports DIRTY, the local"
         " probe is clean). Only for a base other than the default branch; refused"
-        " for the default branch; never fetches."
+        " for the default branch; never fetches a branch."
     ),
 )
 @handle_errors
@@ -326,17 +326,19 @@ def worktree_changelog_sync(worktree: Path, base: str, union_conflict: bool) -> 
     force-push). It changes nothing when merging origin/<base> would leave every
     released section as origin/<base> has it.
 
-    Never fetches: run `git fetch origin <base>` first, or a stale origin/<base>
-    reads as clean. Prints JSON with base, base_sha, head_sha, state (clean,
-    moved, conflict, refused, unavailable), disposition, conflicted_files,
-    inserted and detail. Exit 0: clean (nothing to do) or moved (one merge
-    commit made; head_sha is the new HEAD). Exit 1: conflict (origin/<base> does
-    not merge cleanly) or refused (a changelog_* rebuild refusal; origin/<base>
-    already an ancestor of HEAD while a released section still differs; a merge
-    already in progress in the worktree; or dirty_worktree); nothing was changed
-    either way, and only `state` tells them apart. Exit 3: unavailable (an
-    unresolvable ref, a git error, git older than 2.38); the worktree is left
-    as it was.
+    Never fetches a branch: run `git fetch origin <base>` first, or a stale
+    origin/<base> reads as clean. Before a merge, and only then, it fetches
+    origin's release tags (best-effort), which the changelog-frozen hook needs
+    after two or more release cuts. Prints JSON with base, base_sha, head_sha,
+    state (clean, moved, conflict, refused, unavailable), disposition,
+    conflicted_files, inserted and detail. Exit 0: clean (nothing to do) or
+    moved (one merge commit made; head_sha is the new HEAD). Exit 1: conflict
+    (origin/<base> does not merge cleanly) or refused (a changelog_* rebuild
+    refusal; origin/<base> already an ancestor of HEAD while a released section
+    still differs; a merge already in progress in the worktree; or
+    dirty_worktree); nothing was changed either way, and only `state` tells them
+    apart. Exit 3: unavailable (an unresolvable ref, a git error, git older than
+    2.38); the worktree is left as it was.
 
     With --union-conflict (opt-in; non-default base only) the same command also
     makes one plain `git merge --no-ff` of `origin/<base>` when this branch and
@@ -344,7 +346,7 @@ def worktree_changelog_sync(worktree: Path, base: str, union_conflict: bool) -> 
     because its conflict check ignores the CHANGELOG.md union merge driver,
     although the local merge is clean. The merge keeps what git itself writes
     (no rebuild; a released section that would change still takes the rebuild
-    above), then you push plainly. It never fetches, so run
+    above), then you push plainly. It never fetches a branch, so run
     `git fetch origin <base>` first. It is refused when <base> is the default
     branch: state refused, disposition default_branch_base, exit 1. The JSON keys
     are unchanged and the exit mapping is unchanged; `disposition` may be

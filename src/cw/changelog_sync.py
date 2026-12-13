@@ -20,7 +20,11 @@ reports the epic-child PR ``DIRTY`` while the local probe is clean. The call
 then makes one plain ``git merge --no-ff`` of ``origin/<base>`` (no rebuild;
 git's own union output), and refuses the default branch outright.
 
-It never fetches, never rebases and never pushes. Anything it cannot do
+It never fetches a branch, never rebases and never pushes. Its one network
+call is a best-effort fetch of ``origin``'s release tags, made only just before
+a merge: the freeze hook run by that merge's commit needs the tags of every
+release the merge brings in, and nothing else in the finalize path downloads
+them (#4070). Anything it cannot do
 safely (a rebuild refusal, a conflict, a dirty tree, an in-progress merge, a git
 failure) writes nothing; a merge it started and could not finish is aborted.
 
@@ -111,6 +115,21 @@ UNION_COMMIT_MESSAGE: Final = (
 #: pre-commit hook, which is not bypassed.
 COMMIT_TIMEOUT_SECONDS: Final = 120.0
 
+#: Bound on the release-tag fetch, the one network call.
+TAG_FETCH_TIMEOUT_SECONDS: Final = 30.0
+
+#: Tags only, so no branch or tracking ref moves. ``--no-prune`` because a
+#: ``fetch.prune`` config would otherwise delete local-only tags under this
+#: refspec.
+_TAG_FETCH_ARGV: Final = (
+    "fetch",
+    "--quiet",
+    "--no-tags",
+    "--no-prune",
+    "origin",
+    "refs/tags/*:refs/tags/*",
+)
+
 _CHANGELOG: Final = "CHANGELOG.md"
 #: Cap on ``ChangelogSync.detail``. A failing hook's own report is ~430 chars, so
 #: this is the shared figure (#4070) the finalize note reuses; 300 cut the
@@ -119,9 +138,10 @@ DETAIL_LIMIT: Final = OUTPUT_DETAIL_LIMIT
 #: Cap on a git reason quoted in an abort note, so the failure itself still fits.
 _NOTE_REASON_LIMIT: Final = 200
 _ORIGIN_PREFIX: Final = "origin/"
-#: ``git`` subcommands whose failure output is a hook's own report (#4070): a
-#: failed merge or commit prints the hook's stdout, not just its stderr.
-_OUTPUT_DETAIL_COMMANDS: Final = frozenset({"merge", "commit"})
+#: ``git`` subcommands whose whole failure output is kept, scrubbed (#4070): a
+#: failed merge or commit prints a hook's own report, and a failed fetch names
+#: the remote.
+_OUTPUT_DETAIL_COMMANDS: Final = frozenset({"merge", "commit", "fetch"})
 
 
 @dataclass(frozen=True)
@@ -504,6 +524,20 @@ def _abort(worktree: Path, move: _Move, detail: str, timeout: float) -> Changelo
     return _answer(SyncState.UNAVAILABLE, move.base_sha, move.head_sha, detail=report)
 
 
+def _fetch_release_tags(worktree: Path) -> list[str]:
+    """Fetch ``origin``'s tags; the note lines to report if the move then fails.
+
+    Best effort: offline, no remote or a local tag that differs from origin's
+    never fails a sync that would otherwise succeed (git still writes the other
+    tags in the last case).
+    """
+    try:
+        _checked(worktree, list(_TAG_FETCH_ARGV), TAG_FETCH_TIMEOUT_SECONDS)
+    except GitFailedError as exc:
+        return [f"release tag fetch failed ({_note_reason(exc)})"]
+    return []
+
+
 def _merge_and_commit(worktree: Path, move: _Move, timeout: float) -> None:
     """The plain union merge, or the rebuild's merge, write and commit."""
     if move.text is None:
@@ -524,7 +558,7 @@ def _merge_and_commit(worktree: Path, move: _Move, timeout: float) -> None:
 
 
 def _apply(worktree: Path, move: _Move, timeout: float) -> ChangelogSync:
-    """Steps 6-7: dirty check, merge, write, commit; abort on any failure."""
+    """Steps 6-7: dirty check, tag fetch, merge, write, commit; abort on failure."""
     try:
         existing_merge = _merge_in_progress(worktree, timeout)
     except GitFailedError as exc:
@@ -556,10 +590,11 @@ def _apply(worktree: Path, move: _Move, timeout: float) -> ChangelogSync:
             disposition=DISPOSITION_DIRTY_WORKTREE,
             detail="tracked files have uncommitted changes; commit or stash them first",
         )
+    fetch_notes = _fetch_release_tags(worktree)
     try:
         _merge_and_commit(worktree, move, timeout)
     except (GitFailedError, OSError) as exc:
-        return _abort(worktree, move, str(exc), timeout)
+        return _abort(worktree, move, "\n".join([*fetch_notes, str(exc)]), timeout)
     return _answer(
         SyncState.MOVED,
         move.base_sha,
@@ -594,8 +629,11 @@ def sync_changelog(
     report ``moved``. ``default_branch`` names the repo default for that refusal;
     omitted, it is read from ``origin/HEAD``.
 
-    Never raises and never fetches; every git call is bounded by *timeout*
-    (the merge and commit by :data:`COMMIT_TIMEOUT_SECONDS`).
+    Never raises and never fetches a branch: ``origin/<base>`` is merged as
+    the caller left it. Before a merge, and only then, ``origin``'s release tags
+    are fetched best-effort (#4070). Every git call is bounded by *timeout* (the
+    merge and commit by :data:`COMMIT_TIMEOUT_SECONDS`, the tag fetch by
+    :data:`TAG_FETCH_TIMEOUT_SECONDS`).
     """
     head = _head_sha(worktree, timeout)
     analysed = _analyse(

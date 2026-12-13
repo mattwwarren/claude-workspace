@@ -1076,3 +1076,90 @@ def test_other_commands_keep_the_first_stderr_line_detail(
     assert result.state == "unavailable"
     assert "git status exited 1: first" in result.detail
     assert "second" not in result.detail
+
+
+# --- release tags that exist on origin only (#4070) ----------------------------
+
+
+def _drop_new_release_tags(clone: Path) -> None:
+    """Leave ``v1.1.0`` and ``v1.2.0`` on origin only, as after a release run."""
+    git_in(clone, "tag", "-d", "v1.1.0", "v1.2.0")
+
+
+def _local_tags(clone: Path) -> list[str]:
+    return git_in(clone, "tag", "--list").split()
+
+
+def test_release_tags_on_origin_only_are_fetched_before_the_merge(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    scenario = two_release_straddle_repo(tmp_path, make_git_repo)
+    clone = scenario.clone
+    _drop_new_release_tags(clone)
+    # Origin's main moves past the tracking ref: a tag fetch must not follow it.
+    git_in(clone, "checkout", "-q", "-b", "ahead", "origin/main")
+    ahead_sha = commit_files(clone, {"src/other.py": "OTHER = 3\n"}, "main moves")
+    git_in(clone, "push", "-q", "origin", "ahead:main")
+    git_in(clone, "update-ref", "refs/remotes/origin/main", scenario.main_sha)
+    git_in(clone, "checkout", "-q", _changelog_cut_helpers.BRANCH)
+    install_pre_commit_hook(clone, _freeze_hook())
+
+    result = sync_changelog(clone, "main")
+
+    assert (result.state, result.detail) == ("moved", "")
+    assert git_in(clone, "rev-parse", "origin/main") == scenario.main_sha
+    assert ahead_sha != scenario.main_sha
+    assert _local_tags(clone) == ["v1.0.0", "v1.1.0", "v1.2.0"]
+    assert _committed_changelog(clone).decode("utf-8") == CL_EXPECTED_TWO
+
+
+def test_a_failed_tag_fetch_does_not_fail_a_sync_that_can_succeed(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    scenario = two_release_straddle_repo(tmp_path, make_git_repo)
+    clone = scenario.clone
+    git_in(clone, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    install_pre_commit_hook(clone, _freeze_hook())
+
+    result = sync_changelog(clone, "main")
+
+    assert (result.state, result.detail) == ("moved", "")
+
+
+def test_a_failed_tag_fetch_is_noted_when_the_commit_then_fails(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    scenario = two_release_straddle_repo(tmp_path, make_git_repo)
+    clone = scenario.clone
+    _drop_new_release_tags(clone)
+    git_in(clone, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    install_pre_commit_hook(clone, _freeze_hook())
+    before = _state(clone)
+
+    result = sync_changelog(clone, "main")
+
+    assert result.state == "unavailable"
+    first = result.detail.splitlines()[0]
+    assert first.startswith("release tag fetch failed (git fetch exited 128: ")
+    assert "more than one untagged version heading (2)" in result.detail
+    assert _state(clone) == before
+    assert not _merge_head(clone)
+
+
+def test_the_union_merge_fetches_release_tags_and_a_clean_answer_does_not(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    clone = _changelog_cut_helpers.epic_sibling_repo(tmp_path, make_git_repo)
+    git_in(clone, "tag", "v1.0.0", "main")
+    git_in(clone, "push", "-q", "origin", "v1.0.0")
+    git_in(clone, "tag", "-d", "v1.0.0")
+
+    clean = sync_changelog(clone, "epic/1", default_branch="main")
+
+    assert clean.state == "clean"
+    assert _local_tags(clone) == []
+
+    moved = sync_changelog(clone, "epic/1", union_conflict=True, default_branch="main")
+
+    assert moved.state == "moved"
+    assert _local_tags(clone) == ["v1.0.0"]
