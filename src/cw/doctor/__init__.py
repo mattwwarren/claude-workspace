@@ -51,8 +51,9 @@ re-exports. Submodules:
 - ``versions`` — claude/cw version + dependency checks, bypass disclaimer,
   daemon reachability.
 - ``skills_drift`` — repo-tracked ``.claude/skills``/``.claude/commands`` vs
-  ``~/.claude`` drift detection; a git or registry install instead checks the
-  wheel's packaged command docs and any linked checkout's version (#3579).
+  ``~/.claude`` drift detection; a git or registry install instead checks
+  every file of the wheel's packaged skills bundle, any linked checkout's
+  version and stale receipt files, and names ``cw skills install`` (#4111).
 - ``agent_spec_drift`` — per-client reviewer agent-spec resolution (repo /
   global fallback / absent) drift detection.
 - ``codex_fix_loop`` — per-lane effective codex fix-loop state and its source

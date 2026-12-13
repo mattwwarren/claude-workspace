@@ -16,6 +16,7 @@ from cw.auto_dev_result import AutoDevResult
 from cw.blocked_result import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR
 from cw.codex_review._const import _CODEX_VERSION_RE
 from cw.config import load_state, save_state, sessions_lock
+from cw.continuity_config import recovery_instructions
 from cw.events import record_event as _record_orchestrator_event
 from cw.exceptions import CwError, EmitSessionNotFoundError, WorkerLaunchedError
 from cw.executor._capabilities import CLAUDE_NATIVE_CAPABILITIES
@@ -223,10 +224,11 @@ class ClaudeNativeExecutor:
     ) -> str:
         effective_model = self._config.model or client.worker_model
         effective_client = client.model_copy(update={"worker_model": effective_model})
+        recovery = recovery_instructions(task, stage)
         return spawn_create_impl(
             client=effective_client,
             worktree=worktree,
-            prompt=f"/auto-dev-{stage.value} {task.ticket_id} --headless",
+            prompt=f"/auto-dev-{stage.value} {task.ticket_id} --headless{recovery}",
             label=f"{AUTO_DEV_LABEL_PREFIX}{task.ticket_id}",
             ticket_id=task.ticket_id,
             lane=task.lane,

@@ -42,6 +42,7 @@ from cw.models import (
     Stage,
 )
 from cw.models.enums import StageIdentifier
+from cw.models.worker_profile import WorkerProfile
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.reconcile import fix_dispatch, reconcile
 from cw.reconcile.fix_dispatch_hold import FIX_DISPATCH_WORKER_UNCONFIRMED_REASON
@@ -60,6 +61,8 @@ from tests._reconcile_helpers import (
     make_fix_loop_client,
     use_reconcile_daemon,
 )
+from tests._shared.bindings_builders import bindings_github_cli, bindings_linear_mcp
+from tests._shared.claude_home_files import clear_host_mcp_overrides
 from tests._shared.daemon_fakes import post_launch_attention_payload
 from tests._shared.git_repos import git_in
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
@@ -1334,6 +1337,79 @@ def test_run_fix_dispatch_spawns_real_fix_session_through_sessions_lock(
     assert updated.pending_fix_dispatch is None
     assert updated.fix_dispatch_session_id == fix_sessions[0].id
     assert read_events(event_types=[OrchestratorEventType.STAGE_ERRORED]) == []
+
+
+@pytest.fixture(autouse=True)
+def _no_host_mcp_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the host's managed MCP config and CLAUDE_CONFIG_DIR out (#4106)."""
+    clear_host_mcp_overrides(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("bindings", "narrowed"),
+    [
+        (bindings_github_cli(), True),
+        (bindings_linear_mcp(harnesses=("claude-native",)), False),
+    ],
+    ids=["extra-name-unresolved", "tickets-unresolved"],
+)
+def test_unresolved_profile_name_leaves_fix_handoff_untouched(
+    tmp_config_dir: Path,
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    mock_native_daemon: FakeNativeDaemonClient,
+    monkeypatch: pytest.MonkeyPatch,
+    bindings: Any,
+    narrowed: bool,
+) -> None:
+    """An unresolved profile name never fails the fix dispatch (#4106).
+
+    The real ``dispatch_fix_agent`` -> ``spawn_create_impl`` path runs (only the
+    daemon is faked): the handoff is consumed into ``fix_dispatch_session_id``,
+    the row stays RUNNING, and nothing is errored or paged, exactly as for a
+    fully resolved profile.
+    """
+    profile = WorkerProfile(extra_mcp_servers=["not-defined-anywhere"])
+    client = _make_fix_client(make_git_repo, tmp_path).model_copy(
+        update={"worker_profile": profile, "bindings": bindings}
+    )
+    _seed_origin(client, "dev/4106")
+    monkeypatch.setattr("cw.spawn.get_native_daemon_client", lambda: mock_native_daemon)
+    monkeypatch.setattr(
+        fix_dispatch, "load_effective_clients", lambda: {_CLIENT: client}
+    )
+    save_state(
+        CwState(
+            sessions=[
+                _make_daemon_session(
+                    id="review-sess",
+                    name=f"{_CLIENT}/review/4106",
+                    client=_CLIENT,
+                    status=SessionStatus.COMPLETED,
+                )
+            ]
+        )
+    )
+    task = _make_ticket_task(
+        ticket_id="4106", client=_CLIENT, status=QueueItemStatus.RUNNING
+    )
+    task.pending_fix_dispatch = _pending(label="fix-4106")
+    save_dev_queue(DevQueueStore(tasks=[task]))
+
+    reconcile()
+
+    fix_sessions = [s for s in load_state().sessions if s.purpose == SessionPurpose.FIX]
+    assert len(fix_sessions) == 1
+    updated = _only_task()
+    assert updated.pending_fix_dispatch is None
+    assert updated.fix_dispatch_session_id == fix_sessions[0].id
+    assert updated.status == QueueItemStatus.RUNNING
+    assert read_events(event_types=[OrchestratorEventType.STAGE_ERRORED]) == []
+    assert (
+        read_events(event_types=[OrchestratorEventType.SESSION_NEEDS_ATTENTION]) == []
+    )
+    argv = mock_native_daemon.spawn_extra_args[0] or []
+    assert ("--strict-mcp-config" in argv) is narrowed
 
 
 def test_reconcile_review_completion_preserves_fix_dispatch_hold_across_backstop(

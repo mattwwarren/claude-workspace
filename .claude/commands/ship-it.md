@@ -2,6 +2,7 @@
 description: "Ship the current branch as a PR with auto-merge enabled (claude-workspace project ship-it)"
 argument-hint: "[--base <branch>] [--title <value>]"
 allowed-tools: ["Bash", "Read", "Write"]
+project-scope: true
 ---
 
 # Ship It (claude-workspace)

@@ -29,10 +29,17 @@ from tests._shared.session_seeding import (
     _make_ticket_task,
     _seed_sessions,
 )
+from tests.test_cli_lazy import _probe_import
 
 _NOW = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
 _OLD = _NOW - timedelta(days=_SESSION_RETENTION_DAYS + 10)
 _RECENT = _NOW - timedelta(days=1)
+
+
+@pytest.mark.parametrize("module", ["cw.session_retention", "cw.session_auto_prune"])
+def test_imports_first_in_a_fresh_interpreter(module: str) -> None:
+    """Importing either module first must not hit the reconcile import cycle (#4103)."""
+    _probe_import(module)
 
 
 def _archive_files() -> list[Path]:
