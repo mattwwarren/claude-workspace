@@ -55,7 +55,7 @@ cw event record stage.entered \
 ### Step 3a: Spawn Review Agents
 
 <!-- el: review.clean-mode-head -->
-**Clean-mode head (#2787).** Run `cw review converge config` (the run-start guard above already passed, and its error rule applies). If it reports `blocking`, nothing changes. If `clean`, run `cw review converge init --ticket-id "$TICKET" --fork-point "$FORK_POINT" --reviewed-sha "$(git rev-parse HEAD)"` (never `--no-confirm`, which is for `/prep-pr` only). If its report carries `released`, append `convergence_stop_released: <reason> via <cause>` to `friction_highlights`; if it reports a reset, append `convergence_ledger_reset: <reason>`. Then run `cw review converge status` and branch on `next_action`:
+**Clean-mode head (#2787).** Run `cw review converge config` (the run-start guard above already passed, and its error rule applies). If it reports `blocking`, nothing changes. If `clean`, run `cw review converge init --ticket-id "$TICKET" --fork-point "$FORK_POINT" --reviewed-sha "$(git rev-parse HEAD)"` (never `--no-confirm`, which is for `/prep-pr` only). When `.cw/review-convergence.json` already exists, this call takes the ledger's own value instead: set `FORK_POINT="$(jq -r .fork_point .cw/review-convergence.json)"` in the same Bash call (a merge-base recomputed after a base merge would reset the ledger). If its report carries `released`, append `convergence_stop_released: <reason> via <cause>` to `friction_highlights`; if it reports a reset, append `convergence_ledger_reset: <reason>`. Then run `cw review converge status` and branch on `next_action`:
 - `stopped`: a terminal stop that `init` could not release, re-emitted. Take the exit in "Clean-mode exits" below that matches `stop.reason`, run no reviewer and record no round.
 - `confirm`: skip the reviewer spawn and go straight to the clean-mode confirm step below.
 - `loop_round`: run the normal Step 3a spawn below. First pin the review diff base in the ledger (#2800) and take the round's `basis`, never reading either status through a pipeline:
@@ -69,7 +69,7 @@ cw event record stage.entered \
   echo "BASIS_RC=$?"; cat .cw/review-basis.json
   ```
   The call prints `DIFF_BASE_RC=<n>`, the only place the status survives once the Bash call ends; a non-zero value or `BASIS_RC` is a hard pipeline error (`agent_block`, no reviewer spawned); use `$DIFF_BASE`, not `$FORK_POINT`, as the round's base. When the `basis` says delta, Step 3b step 4 sets the roster and diff.
-- `fix` and `done` are reached through Step 3b and Step 3c respectively, not here.
+- `fix`: go to Step 3b, **No fix commit**. `done`: go to Step 3c.
 
 Every clean-mode paragraph in this file applies from here on. The ledger, the settled-memory rules, the confirm round, the stop priority and the stop-release table live in `.claude/commands/auto-dev-review-appendix.md`, section "Clean-mode convergence: ledger, rounds, and stop conditions". Read it now if `converge config` reported `clean`.
 
@@ -536,7 +536,7 @@ Prerequisite: the implementation branch must already be on origin (Step 2's agen
 
    Then **end the turn with no further Bash calls this cycle**, emitting a `blocked` AUTO_DEV_RESULT sentinel with `blocker.reason: "fix_loop_pending_dispatch"` and `blocker.stage: "stage3_review"`.
 
-   This is not a park. `cw.reconcile.fix_dispatch` picks the record up on the next reconcile tick and dispatches the fix agent as a first-class cw DAEMON session (`SessionPurpose.FIX`) — provisioning the branch-keyed worktree, verifying HEAD landed on the expected `origin/<branch-name>` commit, and probing whether merging `origin/<default-branch>` would conflict (`cw.merge_probe`, #2979). A branch merely behind the default branch, or whose merge would be clean, is NOT merged: a clean merge never causes a review. On a would-conflict merge it raises with the conflicting files, nothing merged and the worktree untouched; it never forces and never auto-resolves. The row stays RUNNING throughout, so nothing re-dispatches it mid-fix, and it is unparked to PENDING automatically once the fix session goes terminal.
+   This is not a park. `cw.reconcile.fix_dispatch` picks the record up on the next reconcile tick and dispatches the fix agent as a first-class cw DAEMON session (`SessionPurpose.FIX`) — provisioning the branch-keyed worktree, verifying HEAD landed on the expected `origin/<branch-name>` commit, and probing whether merging `origin/<default-branch>` would conflict (`cw.merge_probe`, #2979). A branch merely behind the default branch, or whose merge would be clean, is NOT merged: a clean merge never causes a review. On a would-conflict merge nothing is merged and the worktree is untouched; it never forces and never auto-resolves. The row then parks `BLOCKED_ON_USER` as `fix_dispatch_merge_conflict` until `<base>` is merged, committed and pushed and the row is requeued. Once a fix session is dispatched the row stays RUNNING, so nothing re-dispatches it mid-fix, and it is unparked to PENDING automatically once that session goes terminal.
 
    **Why the handoff is asynchronous rather than a call from here:** `cw` provisions one worktree per `(client, branch)`, so the fix session's worktree IS this session's worktree, and `spawn_create_impl` refuses to overwrite a hook context that names a still-live session. Dispatching from inside this session can therefore never succeed. Do not "fix" this by dispatching directly.
 
@@ -546,7 +546,22 @@ Prerequisite: the implementation branch must already be on origin (Step 2's agen
 
 The `Auto-Dev-Fix-Cycle` trailer is the durable cross-session signal for fix-loop progress: the resume detector reads the max `<N>` across fix-cycle trailers on commits newer than `Auto-Dev-Stage: impl-complete`, and on resume into `s3_fix_loop, substage="cycle_N"` the pipeline resumes at cycle `N+1`.
 
-**Steps 3b.5 and 4 below run in a DIFFERENT session from the one that recorded the handoff.** Once the fix session goes terminal, `cw.reconcile.fix_dispatch` unparks the row to PENDING and the pipeline dispatches a fresh REVIEW session. If you are reading this after such a resume, the fix agent has already run and pushed — verify its work, do not re-record a handoff for the cycle that just completed.
+**Steps 3b.5 and 4 below run in a DIFFERENT session from the one that recorded the handoff.** Once the fix session goes terminal, `cw.reconcile.fix_dispatch` unparks the row to PENDING and the pipeline dispatches a fresh REVIEW session; a failed dispatch, or a requeue of a parked row, also starts one, with no fix agent run. If the cycle left a fix commit, verify its work and do not re-record a handoff for the cycle that just completed. In clean mode, `converge status` reporting `fix` means there is no fix commit: follow **No fix commit** below.
+
+**No fix commit (clean mode, `next_action: fix`).** Run this in place of the Step 3b gate. List this ticket's fix sessions started after the dirty round, from the cw session worktree root:
+```bash
+set -o pipefail
+TICKET="$(jq -r .ticket_id .claude/cw-context.json)"
+CLIENT="$(jq -r .client .claude/cw-context.json)"
+ROUND_AT="$(jq -r '.rounds[-1].recorded_at' .cw/review-convergence.json)"
+cw session list -c "$CLIENT" -p fix -s completed --json | jq -r --arg n "$CLIENT/fix-$TICKET" --arg t "$ROUND_AT" '.[] | select(.name == $n and .started_at > $t) | .id' &&
+cw session list -c "$CLIENT" -p fix -s timed_out --json | jq -r --arg n "$CLIENT/fix-$TICKET" --arg t "$ROUND_AT" '.[] | select(.name == $n and .started_at > $t) | .id'
+echo "FIX_SESSIONS_RC=$?"
+```
+A non-zero `FIX_SESSIONS_RC` is `agent_block`. Each printed id is one fix session that ran and committed nothing.
+- **None:** no fix agent ran. Record the handoff for cycle `next_fix_cycle` per step 2; this is not a gate failure. Its action list is the accepted findings with `disposition: "fixed"` in the last round's `.cw/review-convergence/round-<n>-verdict.json`. Before recording it, check whether this ticket already has two `stage.errored` events with `error_kind: "fix_dispatch_failed"` since the dirty round (`cw event tail --since "$ROUND_AT" --json`, filtered on `type` and `payload.error_kind`). If it does, a repeated dispatch is failing: take the Fallback section in `auto-dev-review-appendix.md` instead of recording another handoff.
+- **One:** a failed cycle. Take the gate-failure path below (log it, `fix_loop_gate_failed_cycle_<N>`, `stage.errored`, a fresh handoff).
+- **Two or more:** record nothing. Exit `blocked` with `blocker.reason: "agent_block"`, `blocker.stage: "stage3_review"`, `retry_eligible: false` and `details: "two fix sessions committed nothing for the dirty round: push a commit that fixes the findings (empty, with the Auto-Dev-Fix-Cycle trailer, if they are already fixed), then cw dev-queue requeue"`.
 
 The fix-loop agent's prompt must end with both the Friction Protocol block and the following Health Check block verbatim:
    ```
@@ -570,11 +585,14 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
 
    The fix-loop agent's prompt must ALSO instruct: "Before every commit, run each `autofix` that `prep_pr_state.py detect-gates` prints, in order, then `git add` what they changed, so the commit is lint and format clean."
 
+   The fix-loop agent's prompt must ALSO instruct: "If every finding in your list is already fixed at HEAD, change nothing, run `git commit --allow-empty --trailer \"Auto-Dev-Fix-Cycle: <N>\" -m \"chore: findings already fixed\"`, push, and name in your report the commit that fixed each one."
+   The next review verifies that claim: a delta round inlines every open finding, and a re-raise of an unfixed one stops the ledger as `oscillation`.
+
 3b. **Orchestrator fix gate** (Subagent Reliability Mitigation 1, fix-loop variant). At the top of the resumed REVIEW session, before re-running review (or before the sparse-feedback gate in step 4):
    - Re-run the test command in the impl worktree. Non-zero exit → fix is false; treat as cycle failure (counts against the 5-cycle hard cap).
    - Re-run ruff, and re-run mypy under the same Stage 2 type-check gate rule `auto-dev-impl.md` Step 2.5 gate 4 applies (baseline detection independently re-derived at `$FORK_POINT`, never copied from a friction report; baseline-filtered command when a mypy baseline applies, plain mypy otherwise — see `auto-dev-impl-appendix.md`, section "Type check gate: mypy baseline detection and comparison"). Non-zero on touched files, or a baseline file that gained entries since `$FORK_POINT` → fix is false. Baselined pre-existing errors in files the fix newly touched are recorded to `.cw/deferred-findings.md` exactly as gate 4 records them, not counted as a failure.
    - Compare pasted `git diff --stat` against live `git diff --stat $FORK_POINT`. Substantial mismatch → fix is false.
-   - Verify the fix produced at least one new commit since the prior cycle (`git log $PRIOR_HEAD..HEAD --oneline` must be non-empty). Zero new commits → fix-loop agent did not actually fix anything; treat as cycle failure.
+   - Verify the fix produced at least one new commit of its own since the prior cycle (`git log --no-merges $PRIOR_HEAD..HEAD ^origin/<base> --oneline` must be non-empty; a base merge alone is not a fix, and an empty `Auto-Dev-Fix-Cycle` commit counts). Zero such commits → fix-loop agent did not actually fix anything; treat as cycle failure.
 
    On gate failure: log the failed check, increment the cycle counter, and record a fresh handoff per step 2 above (within the 5-cycle hard cap). Headless: append `"fix_loop_gate_failed_cycle_<N>"` to `friction_highlights`, and emit `stage.errored`:
    ```bash
