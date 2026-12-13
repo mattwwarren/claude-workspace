@@ -541,6 +541,7 @@ def _seed_flow_state() -> None:
             last_result=sentinel("stage_complete"),
         ),
         flow_session("flow-b", client="client-b", ticket="T-2", usage=usage),
+        flow_session("flow-run", ticket="T-3", completed_at=None, usage=usage),
     )
     events_dir().mkdir(parents=True, exist_ok=True)
     (events_dir() / "inbox.jsonl").write_text(
@@ -549,7 +550,9 @@ def _seed_flow_state() -> None:
                 requeued(at=BEFORE_WINDOW),
                 spawned("flow-a"),
                 spawned("flow-b", "T-2", client="client-b"),
+                spawned("flow-run", "T-3"),
                 requeued(),
+                requeued("T-2", client="client-b"),
             ]
         )
     )
@@ -579,8 +582,12 @@ class TestFlow:
         flow = _obj(payload["flow"])
         assert flow["events_covered"] is True
         totals = _obj(flow["totals"])
-        assert totals["tickets"] == 1
-        assert totals["dispatches"] == 1
+        # T-1 completed; T-3 is in flight and adds no usage. client-b is
+        # filtered out of sessions and events alike.
+        assert totals["tickets"] == 2
+        assert totals["dispatches"] == 2
+        assert totals["in_flight"] == 1
+        assert totals["completed_sessions"] == 1
         assert totals["station_calls"] == 3
         assert totals["plan_revisions_proxy"] == 1
         assert totals["automated_requeues_proxy"] == 1
