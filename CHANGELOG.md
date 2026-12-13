@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.123.0] - 2026-12-13
+
 ### Added
 
 - **Per-session `cw-operator` subscriptions (#3979).** `cw queue-channel serve` keeps an in-memory registry of `cw-operator` connections and filters each one's pushes by its subscription: one client, optionally narrowed to lanes and tickets, by the rule `cw orchestrate watch` uses. The proxy serves four MCP tools: `subscribe` (replace the scope), `status` (the scope, the parked and stuck rows in it with their next command, and overlapping sessions), and `mark` / `unmark` (advisory notes that you are working on a ticket or PR, shown to other sessions in `status` and as `peer_marks` on pushes). `GET /operator/presence?client=&lane=&ticket=` answers whether any connected session's subscription matches a row. The new `/operator/` routes carry no authentication and are for loopback use, like `/sse/operator`. Nothing is persisted, no orchestrator event is recorded and no dev-queue row changes. See `docs/operator-channel.md`.
