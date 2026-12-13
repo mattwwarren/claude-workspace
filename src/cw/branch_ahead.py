@@ -135,12 +135,17 @@ def merge_in_progress(worktree_path: Path | None) -> bool | None:
     no object validation of the SHA, and a ``.git`` pointer that names a
     missing git directory is unmeasurable (``None``), not ``False``.
     """
-    if worktree_path is None or not worktree_path.exists():
+    if worktree_path is None:
         return None
-    git_dir = gitdir_of(worktree_path / ".git")
-    if git_dir is None or not git_dir.is_dir():
-        return None
+    # The whole resolution is guarded: on Python 3.13 ``exists``/``is_dir``/
+    # ``is_file`` propagate ``PermissionError``, and ``gitdir_of`` guards only
+    # its read.
     try:
+        if not worktree_path.exists():
+            return None
+        git_dir = gitdir_of(worktree_path / ".git")
+        if git_dir is None or not git_dir.is_dir():
+            return None
         return (git_dir / "MERGE_HEAD").is_file()
     except OSError:
         return None

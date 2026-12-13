@@ -389,3 +389,44 @@ class TestMergeInProgress:
         monkeypatch.setattr(_Path, "is_file", boom)
 
         assert merge_in_progress(repo) is None
+
+    @pytest.mark.parametrize(
+        ("method", "denied"),
+        [("exists", "wt"), ("is_dir", "wt/.git"), ("is_dir", "admin")],
+        ids=["worktree", "dot-git", "pointed-git-dir"],
+    )
+    def test_permission_error_while_resolving_is_unmeasurable(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        method: str,
+        denied: str,
+    ) -> None:
+        """#4053: an unsearchable path at any resolution step is None, not a raise.
+
+        Python 3.13's ``Path.exists``/``is_dir`` propagate ``PermissionError``.
+        The error is forced by patching so the test does not depend on the uid.
+        """
+        from pathlib import Path as _Path
+
+        from cw.branch_ahead import merge_in_progress
+
+        wt = tmp_path / "wt"
+        admin = tmp_path / "admin"
+        wt.mkdir()
+        admin.mkdir()
+        (wt / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+        assert merge_in_progress(wt) is False
+
+        target = tmp_path / denied
+        real = getattr(_Path, method)
+
+        def boom(self: _Path) -> bool:
+            if self == target:
+                msg = "permission denied"
+                raise PermissionError(msg)
+            return bool(real(self))
+
+        monkeypatch.setattr(_Path, method, boom)
+
+        assert merge_in_progress(wt) is None
