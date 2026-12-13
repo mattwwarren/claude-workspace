@@ -4256,9 +4256,12 @@ still writes no cw state.
     longer be covered.
   - `--orchestrator-rollout FILE` (needs `--flow`) reads one codex rollout for
     the fleet's question replies, typed messages (the kickoff excluded), asks
-    and the orchestrator's window token delta. A missing or unrecognized file
-    makes every orchestrator figure `null`. Only counts are reported, never
-    message text or the path.
+    and the orchestrator's window token delta. A missing or unrecognized file,
+    or a window holding neither a token sample nor a typed or injected message,
+    makes every orchestrator figure `null`. A file with no message item at all
+    is treated as format drift: the message and ask counts are `null` and only
+    the token delta is reported. Only counts are reported, never message text
+    or the path.
   - The `not_recorded` keys (plan rounds, deadlock and decision parks, MUST_FIX
     by rule, downgrades, IMPL repair turns, human replies per ticket) are always
     `null`: nothing records them yet.

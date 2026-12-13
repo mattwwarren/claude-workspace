@@ -5,9 +5,13 @@ rollout (``~/.codex/sessions/.../rollout-*.jsonl``) of the session that
 orchestrated a sprint. It is the only record of the human's replies and of the
 orchestrator's own token spend. The format belongs to codex, not cw, so the
 reader is strict: a missing or unreadable file, any line that is not a JSON
-object (a torn last line included), a record with no ``session_meta`` line or a
+object (a torn last line included), a file with no ``session_meta`` line or a
 used record with an unparseable timestamp gives :data:`UNKNOWN_ORCHESTRATOR`,
-every field ``None``, never zero.
+every field ``None``, never zero. So does a window that holds neither a
+``token_count`` sample nor a ``UserMessage`` item: the file does not cover it.
+A file with no ``UserMessage`` item anywhere is format drift (an orchestrator
+session has at least a kickoff message), so the message and ask counts are
+``None`` and only ``tokens`` is reported.
 
 Read inside ``[since, until)`` by each record's ``timestamp``:
 
@@ -28,7 +32,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
@@ -159,6 +163,8 @@ class _Fold:
     before: tuple[int, int, int] | None = None
     last: tuple[int, int, int] | None = None
     asks: int = 0
+    #: A ``UserMessage`` item anywhere in the file, inside the window or not.
+    any_message: bool = False
 
 
 def _fold(
@@ -178,11 +184,17 @@ def _fold(
             continue
         message = _user_message(payload)
         if message is not None:
+            fold.any_message = True
             at = _timestamp(record)
             if since <= at < until:
                 messages.setdefault(message[0], (at, message[1]))
         elif kind == "function_call" and payload.get("name") == ASK_FUNCTION:
             fold.asks += since <= _timestamp(record) < until
+    if fold.last is None and not messages:
+        return UNKNOWN_ORCHESTRATOR
+    tokens = _tokens(fold.before, fold.last)
+    if not fold.any_message:
+        return replace(UNKNOWN_ORCHESTRATOR, tokens=tokens)
     ordered = sorted(messages.values(), key=lambda m: m[0])
     untagged = sum(1 for _, tag in ordered if not tag)
     kickoff = min(untagged, 1)
@@ -191,7 +203,7 @@ def _fold(
         typed_messages=untagged - kickoff,
         kickoff_messages_excluded=kickoff,
         questions_asked=fold.asks,
-        tokens=_tokens(fold.before, fold.last),
+        tokens=tokens,
     )
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -151,6 +151,60 @@ class TestMessages:
 
         assert "secret" not in dumped
         assert "private" not in dumped
+
+
+class TestCoverage:
+    """Absent data is unknown, never zero."""
+
+    def test_window_that_misses_every_record_is_unknown(self, tmp_path: Path) -> None:
+        path = write_rollout(
+            tmp_path / "r.jsonl",
+            [
+                rollout_meta(),
+                rollout_tokens(BEFORE_WINDOW, inp=50, cached=20, out=5),
+                rollout_user(BEFORE_WINDOW, "u0", "kickoff"),
+                rollout_ask(IN_WINDOW),
+                rollout_reply(WINDOW_END, "u1"),
+            ],
+        )
+
+        assert _read(path) == UNKNOWN_ORCHESTRATOR
+
+    def test_no_user_message_anywhere_leaves_the_counts_unknown(
+        self, tmp_path: Path
+    ) -> None:
+        path = write_rollout(
+            tmp_path / "r.jsonl",
+            [
+                rollout_meta(),
+                rollout_tokens(IN_WINDOW, inp=50, cached=20, out=5),
+                rollout_ask(IN_WINDOW),
+            ],
+        )
+
+        assert _read(path) == replace(
+            UNKNOWN_ORCHESTRATOR,
+            tokens=FlowTokens(
+                uncached_input_tokens=30, output_tokens=5, cached_input_tokens=20
+            ),
+        )
+
+    def test_covered_window_with_nothing_to_count_is_zero(self, tmp_path: Path) -> None:
+        path = write_rollout(
+            tmp_path / "r.jsonl",
+            [
+                rollout_meta(),
+                rollout_user(BEFORE_WINDOW, "u0", "kickoff"),
+                rollout_tokens(IN_WINDOW, inp=50, cached=20, out=5),
+            ],
+        )
+
+        summary = _read(path)
+
+        assert summary.question_replies == 0
+        assert summary.typed_messages == 0
+        assert summary.kickoff_messages_excluded == 0
+        assert summary.questions_asked == 0
 
 
 class TestUnreadable:

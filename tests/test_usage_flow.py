@@ -668,6 +668,12 @@ class TestPrivacy:
         assert hidden not in "\n".join(flow_lines(report))
 
 
+def test_unknown_message_counts_leave_human_replies_unknown() -> None:
+    summary = OrchestratorSummary(None, None, None, None, FlowTokens(1, 2, 3))
+
+    assert _build(orchestrator=summary).totals.unique_human_replies is None
+
+
 def test_no_rollout_leaves_the_orchestrator_unknown() -> None:
     report = _build()
 
