@@ -631,7 +631,9 @@ class TestRuleBoundary:
             ("the plan never says anything like this", "no_evidence"),
             ("QQQQQQQQQQcalls the ex", "ok"),
             ("QQQQQQQQQQQcalls the e", "no_evidence"),
-            ("The plan calls\n    the existing\thelper", "ok"),
+            # No raw run of 12 characters occurs in the plan: only whitespace
+            # normalization can match it.
+            ("The plan\ncalls the\nexisting\nhelper", "ok"),
         ],
         ids=["no-quote", "12-chars", "11-chars", "rewrapped"],
     )
@@ -639,6 +641,11 @@ class TestRuleBoundary:
         self, evidence: str, reason: str
     ) -> None:
         assert _assess(rule_evidence=evidence)[0] == reason
+
+    def test_a_quote_matches_a_line_wrapped_plan(self) -> None:
+        plan = _RULE_PLAN.replace(_QUOTE, "The plan\ncalls the\nexisting\nhelper")
+        finding = _finding(rule_evidence=_QUOTE)
+        assert assess_finding(finding, plan).reason == "ok"
 
     def test_absence_rules_need_only_the_length_test(self) -> None:
         for rule_id in sorted(ABSENCE_RULE_IDS):
