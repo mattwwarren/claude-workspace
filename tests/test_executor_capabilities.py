@@ -220,10 +220,14 @@ def test_claude_native_is_not_wired_to_the_preflight() -> None:
 
 def test_codex_impl_consumes_review_feedback_directly() -> None:
     import cw.codex_impl._run as run_mod
+    from cw.stage_verification.impl_feedback import verify_entry_bindings
 
     source = inspect.getsource(run_mod)
     assert "review_feedback" in source
-    assert "verify_review_feedback" in source
+    assert "verify_entry_bindings" in source
+    shared = inspect.getsource(verify_entry_bindings)
+    assert "verify_scope_retry" in shared
+    assert "verify_review_feedback" in shared
 
 
 @pytest.mark.parametrize(
@@ -269,6 +273,23 @@ def test_declarations_identical_whether_binaries_present_or_absent(
     monkeypatch.setattr(shutil, "which", lambda *_args, **_kwargs: None)
     for backend in _BACKENDS:
         assert declared_capabilities(backend) == snapshot[backend]
+
+
+@pytest.mark.parametrize(
+    ("backend", "expected"),
+    [
+        ("claude-native", "harness_records"),
+        ("codex", "cw_stations"),
+        ("opencode", None),
+        ("unknown", None),
+    ],
+)
+def test_plan_station_evidence_names_who_proves_the_stations_ran(
+    backend: str, expected: str | None
+) -> None:
+    from cw.executor._capabilities import plan_station_evidence
+
+    assert plan_station_evidence(backend) == expected
 
 
 def test_codex_mcp_inherent_matches_argv_disablement(tmp_path: Path) -> None:

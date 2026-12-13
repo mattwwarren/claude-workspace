@@ -828,6 +828,11 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
         "pytest-param",
     ): 1,
     (
+        "tests/test_large_tier_release.py",
+        "TestEvaluate.test_a_transient_git_fault_is_not_released._timeout",
+        "exception",
+    ): 1,
+    (
         "tests/test_mechanical_repair.py",
         "test_success_small_tier_pushes_with_lease_and_arms_pinned_to_new_sha",
         "comparison",

@@ -83,6 +83,12 @@ from cw.reconcile._shared import resolve_session_for_task
 from cw.review_convergence._models import TipReason
 from tests._shared.merge_prerequisite_builders import prerequisite_entry
 from tests._shared.review_builders import plan_body, stub_fetch_plan
+from tests._shared.scope_park_builders import (
+    PARK_HEAD,
+    PARK_PARKED_AT,
+    PARK_ROW_CREATED,
+    make_receipt,
+)
 from tests._shared.session_seeding import _make_ticket_task
 from tests._shipped_red_helpers import make_episode, make_red_row
 from tests._ticket_view_helpers import (
@@ -2608,3 +2614,53 @@ class TestReviewHeldRule:
 
 
 _REGRESS_CMD_HELD = "cw dev-queue requeue ACM-1 -c acme --stage impl --regress"
+
+
+def _recovery_rule_cases() -> list[Case]:
+    """The rows of the scope drift recovery rules (#4042)."""
+    pending = make_receipt(action="replan", proof=None, to_stage="plan")
+    rerun = cmd(
+        "recover-plan-scope-drift",
+        f"--action replan --expected-head {PARK_HEAD} --expected-park"
+        f" {pending.park_token}",
+    )
+    restored = make_blocked(
+        stage=Stage.IMPL,
+        blocked_reason="plan_scope_drift",
+        created_at=PARK_ROW_CREATED,
+        completed_at=PARK_PARKED_AT,
+        scope_recoveries=[
+            make_receipt(state="invalidated", restored_parked_at=PARK_PARKED_AT)
+        ],
+    )
+    archive = make_blocked(
+        stage=Stage.PLAN,
+        disposition="scope_archive_incomplete",
+        scope_recoveries=[pending],
+    )
+    return [
+        Case(restored, expected=[cmd("show", "--json")]),
+        Case(restored, with_session=False, expected=[cmd("show", "--json")]),
+        Case(archive, expected=[rerun, cmd("requeue")]),
+    ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    _recovery_rule_cases(),
+    ids=["restored-park", "restored-park-no-session", "archive-incomplete"],
+)
+def test_recovery_rules_emit_legal_commands(case: Case) -> None:
+    commands = _commands(case)
+
+    assert commands == case.expected
+    for command in commands:
+        tokens = shlex.split(command)
+        leaf = _resolve_command(tokens[1:])
+        opts = {
+            opt
+            for param in leaf.params
+            if isinstance(param, click.Option)
+            for opt in (*param.opts, *param.secondary_opts)
+        }
+        assert {t for t in tokens if t.startswith("-")} <= opts, command

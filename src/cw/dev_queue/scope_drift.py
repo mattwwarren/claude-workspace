@@ -296,7 +296,7 @@ def _approve_scope_drift_locked(
         # Pin the ledger before sampling GitHub, then compare with fresh
         # local inputs while both locks are still held.
         with expected.lock_park(task) as read_park:
-            head_sha, base = check_adopted_pr_head(task, expected, facts.repo)
+            head_sha, base = check_adopted_pr_head(task, expected.head, facts.repo)
             check_scope_park(read_park(), expected, approved_files, facts.policy, base)
             return _record_scope_drift(store, task, approved_files, facts, head_sha)
     head_sha = _grant_head(task, approved_files)
@@ -393,6 +393,19 @@ def _grant_head(
     return head_sha
 
 
+def drop_stale_review_feedback(task: TicketTask, head_sha: str) -> str | None:
+    """Drop review feedback pinned to another head; return the dropped pin.
+
+    Feedback still naming *head_sha* stays valid and is kept.
+    """
+    feedback = task.review_feedback
+    if feedback is None or feedback.reviewed_sha == head_sha.lower():
+        return None
+    task.review_feedback = None
+    task.red_pr_recovery_sha = None
+    return feedback.reviewed_sha
+
+
 def _record_scope_drift(
     store: DevQueueStore,
     task: TicketTask,
@@ -426,12 +439,7 @@ def _record_scope_drift(
     # Why: the drifting round moved the head past the feedback's pin, so the
     # Stage 2 review-feedback guard would refuse it and park impl_failed. Feedback
     # still naming the current head (codex parks before its commit) stays valid.
-    dropped_feedback_sha: str | None = None
-    feedback = task.review_feedback
-    if feedback is not None and feedback.reviewed_sha != head_sha.lower():
-        dropped_feedback_sha = feedback.reviewed_sha
-        task.review_feedback = None
-        task.red_pr_recovery_sha = None
+    dropped_feedback_sha = drop_stale_review_feedback(task, head_sha)
     _reset_for_same_stage_requeue(task)
     approval_payload: dict[str, object] = {
         "ticket_id": ticket_id,
