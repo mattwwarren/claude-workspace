@@ -30,7 +30,8 @@ from cw.stage_verification.posted_text import redact_and_cap
 
 if TYPE_CHECKING:
     from cw.auto_dev_result import AutoDevResult, ScopeTier
-    from cw.codex_impl._run import _Pre, _Run
+    from cw.codex_impl._pre_turn import _Pre
+    from cw.codex_impl._run import _Run
 
 #: The stage identifiers the driver's stage events carry.
 STAGE_IMPL_STARTED: Final = StageIdentifier.S2_IMPL_STARTED.value

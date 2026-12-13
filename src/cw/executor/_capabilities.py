@@ -49,11 +49,11 @@ CLAUDE_NATIVE_CAPABILITIES = HarnessCapabilities(
 )
 
 # Ground: `CODEX_SUPPORTED_STAGES` (codex.py:47-49). Codex IMPL consumes
-# `review_feedback` itself (codex_impl/_run.py:196-199, 343, 420, via
-# `verify_entry_bindings`) and tolerates an adopted no-plan row
-# (stage_verification/impl_gates.py:99-100), so its repair entry is
-# `supported`. HARDEN is not declared, so the stage pre-flight parks it as
-# `stage_unsupported` (formerly `codex_review_only`). Sandbox is the two
+# `review_feedback` itself (codex_impl/_run.py::_Run.repair, and
+# codex_impl/_pre_turn.py::_guards via `verify_entry_bindings`) and tolerates
+# an adopted no-plan row (stage_verification/impl_gates.py:99-100), so its
+# repair entry is `supported`. HARDEN is not declared, so the stage pre-flight
+# parks it as `stage_unsupported` (formerly `codex_review_only`). Sandbox is the two
 # `SandboxMode` values codex accepts. Narrowing is per tool
 # (`-c mcp_servers.<server>.enabled_tools`); app-addressed bindings are
 # per server, which O2 handles. Usage comes from the `--json` events.

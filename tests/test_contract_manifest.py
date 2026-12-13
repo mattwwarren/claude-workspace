@@ -1805,7 +1805,7 @@ _C3_CODE_CELLS = {
         "finalize_blocked",
     ),
     "finalize.post-ship-pipeline-bookkeeping": (
-        "src/cw/codex_finalize/_run.py",
+        "src/cw/codex_finalize/_ship.py",
         "_arm_and_ship",
     ),
     "finalize.post-to-linear": (

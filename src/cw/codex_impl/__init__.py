@@ -16,11 +16,15 @@ and the advance sentinel), :mod:`._post` (the early and final result stamping),
 check and merge adoption, #3529),
 :mod:`cw.stage_verification.impl_plan_pin` (the pin and restore of
 ``.cw/plan.md`` around the turn, #3920), :mod:`cw.stage_verification.impl_gates`
-(the guards, gates and breach mappers),
-:mod:`cw.stage_verification.impl_feedback` (the live-PR bind and the
-default-branch merge), :mod:`._type_gate` (gate 4's command runs, with its
-harness-neutral pieces in :mod:`cw.stage_verification.impl_type_gate`) and
-:mod:`._run` (the ordered flow, :func:`run_impl_stage_and_complete`).
+(the guards, gates and
+breach mappers), :mod:`cw.stage_verification.impl_feedback` (the live-PR bind and the
+default-branch
+merge), :mod:`._type_gate` (gate 4's command runs, with its harness-neutral pieces
+in :mod:`cw.stage_verification.impl_type_gate`), :mod:`._pre_turn` (the guards,
+the file fence, the prompt assembly, the baseline and the conflict merge),
+:mod:`._post_turn` (the post-turn gates, the commit and the push) and
+:mod:`._run` (the turn and the ordered flow,
+:func:`run_impl_stage_and_complete`).
 It composes the stage-neutral :mod:`cw.codex_fix_loop` primitives and calls
 neither ``_run_fix_and_commit`` nor ``_commit_fix_cycle``.
 """
