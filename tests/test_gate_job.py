@@ -872,6 +872,29 @@ def test_a_fault_on_a_superseded_wait_offers_no_job_id(
     assert "reason=fault job=unknown" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(("running", "field"), [(False, "none"), (True, "unknown")])
+def test_a_failed_gate_detection_names_no_job_it_cannot_rule_out(
+    repo: Path,
+    tmp_path: Path,
+    gate_jobs: GateJobs,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    running: bool,
+    field: str,
+) -> None:
+    if running:
+        gate_jobs.start(repo, "smoke", gate_jobs.command("detect"))
+        capsys.readouterr()
+    scripts = tmp_path / "broken-scripts"
+    scripts.mkdir()
+    (scripts / "prep_pr_state.py").write_text("raise SystemExit(1)\n")
+    monkeypatch.setattr(_gj, "SIBLING_DIR", scripts)
+
+    assert _gj.main(["run", "--name", "smoke"]) == 75
+
+    assert f"reason=detect-gates-failed job={field}" in capsys.readouterr().err
+
+
 def test_a_failed_registry_scan_says_unknown(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

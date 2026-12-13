@@ -733,7 +733,8 @@ def _run(args: argparse.Namespace) -> int:
     cwd = str(Path.cwd())
     command = args.command
     if command is None:
-        _CTX["job"] = "unknown"
+        # A detection fault reports `none` only when no job of the name runs.
+        _CTX["job"] = _prior_job(root, args.name, "", cwd)
         command = _detect_command(cwd, args.name)
     _CTX["job"] = _prior_job(root, args.name, command or "", cwd)
     if not command:
