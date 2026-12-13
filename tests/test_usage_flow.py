@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -247,16 +248,18 @@ class TestCallCounts:
 
 class TestLabels:
     def test_first_dispatch_order_and_stable_under_reordering(self) -> None:
-        early = flow_session("e", ticket="Z-9", started_at=IN_WINDOW)
+        early = [
+            flow_session(sid, ticket="Z-9", started_at=IN_WINDOW) for sid in ("e", "f")
+        ]
         late = flow_session(
             "l", ticket="A-1", started_at=IN_WINDOW + timedelta(hours=1)
         )
 
-        first = _build(dispatched=[early, late])
-        second = _build(dispatched=[late, early])
+        first = _build(dispatched=[*early, late])
+        second = _build(dispatched=[late, *early])
 
         assert [t.ticket for t in first.tickets] == ["T01", "T02"]
-        assert [t.dispatches for t in first.tickets] == [1, 1]
+        assert [t.dispatches for t in first.tickets] == [2, 1]
         assert flow_to_json(first) == flow_to_json(second)
 
     def test_same_ticket_id_in_two_clients_is_two_rows(self) -> None:
@@ -267,7 +270,7 @@ class TestLabels:
 
     def test_event_only_rows_come_last(self) -> None:
         s = flow_session("s", ticket="T-2", started_at=IN_WINDOW)
-        only = requeued("T-9", at=WINDOW_START)
+        only = requeued("A-0", at=WINDOW_START)
 
         report = _build(dispatched=[s], events=[only])
 
@@ -655,11 +658,13 @@ class TestPrivacy:
                 f"{MUST_FIX_LINE}{hidden} finding text /home/{hidden}",
             ),
         )
-        client = f"{hidden}-client"
+        client, ticket = f"{hidden}-client", f"{hidden}-ticket"
         events = [
-            requeued(f"{hidden}-ticket", client=client, reason=f"{hidden}_reason"),
-            resolution(f"{hidden}-ticket", client=client, digest=f"{hidden}d"),
-            spawned(f"{hidden}-session", f"{hidden}-ticket", client=client),
+            requeued(ticket, client=client, reason=f"{hidden}_reason"),
+            resolution(ticket, client=client, digest=f"{hidden}d", actor=hidden),
+            constraint(ticket, client=client, digest=f"{hidden}c", actor=hidden),
+            stage_changed(ticket, client=client),
+            spawned(f"{hidden}-session", ticket, client=client),
         ]
 
         report = _build(completed=[s], dispatched=[s], events=events)
@@ -685,6 +690,41 @@ def test_no_rollout_leaves_the_orchestrator_unknown() -> None:
 _BASELINE_JSON = _REPO_ROOT / "docs" / "rfc-0024-m0-baseline-2026-12.json"
 _BASELINE_MD = _REPO_ROOT / "docs" / "rfc-0024-m0-baseline-2026-12.md"
 _TOTAL_LINE_RE = re.compile(r"^- ([a-z_]+): ([0-9,]+)$")
+_NULLABLE_COUNTS = (
+    "station_calls",
+    "review_role_calls",
+    "plan_revisions_proxy",
+    "automated_requeues_proxy",
+    "recorded_resolutions_proxy",
+    "operator_constraints",
+    "plan_stage_constraints",
+    "regressions",
+    "terminal_must_fix",
+    "terminal_must_fix_unparsed",
+)
+
+
+def _total(values: Iterable[int | None]) -> int | None:
+    """``None`` only when every input is ``None``."""
+    present = [v for v in values if v is not None]
+    return sum(present) if present else None
+
+
+def _total_map(maps: Iterable[dict[str, int] | None]) -> dict[str, int] | None:
+    present = [m for m in maps if m is not None]
+    if not present:
+        return None
+    merged: Counter[str] = Counter()
+    for item in present:
+        merged.update(item)
+    return dict(merged)
+
+
+def _total_tokens(parts: Iterable[dict[str, int] | None]) -> dict[str, int] | None:
+    present = [p for p in parts if p is not None]
+    if not present:
+        return None
+    return {key: sum(p[key] for p in present) for key in TOKEN_KEYS}
 
 
 def _strings(value: object) -> Iterator[str]:
@@ -732,13 +772,19 @@ class TestCommittedBaseline:
         assert isinstance(unattributed, dict)
 
         assert totals["tickets"] == len(tickets)
-        for key in ("dispatches", "in_flight", "station_calls", "review_role_calls"):
-            assert totals[key] == sum(r[key] or 0 for r in tickets)
+        for key in ("dispatches", "in_flight"):
+            assert totals[key] == sum(r[key] for r in tickets)
+        for key in _NULLABLE_COUNTS:
+            assert totals[key] == _total(r[key] for r in tickets), key
+        for key in ("requeue_reasons", "plan_outcomes"):
+            assert totals[key] == _total_map(r[key] for r in tickets), key
         for key in ("completed_sessions", "incomplete_sessions", "unsplit_sessions"):
             assert totals[key] == sum(r[key] for r in tickets) + unattributed[key]
-        for field in TOKEN_KEYS:
-            parts = [r["tokens"] for r in tickets] + [unattributed["tokens"]]
-            assert totals["tokens"][field] == sum(p[field] for p in parts if p)
+        rows = [*tickets, unattributed]
+        assert totals["tokens"] == _total_tokens(r["tokens"] for r in rows)
+        for stage in STAGE_KEYS:
+            parts = (r["stages"][stage] for r in rows)
+            assert totals["stages"][stage] == _total_tokens(parts), stage
         assert totals["accepted_plans"] == sum(1 for r in tickets if r["accepted_plan"])
 
     def test_not_recorded_is_all_null(self, baseline: dict[str, object]) -> None:

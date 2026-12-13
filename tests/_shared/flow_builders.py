@@ -85,24 +85,33 @@ def requeued(
 
 
 def resolution(
-    ticket: str = "T-1", digest: str = "d1", **kw: object
+    ticket: str = "T-1",
+    digest: str = "d1",
+    *,
+    actor: str = "someone",
+    **kw: object,
 ) -> OrchestratorEvent:
     return event(
         OrchestratorEventType.OPERATOR_RESOLUTION_RECORDED,
         ticket_id=ticket,
-        actor="someone",
+        actor=actor,
         text_sha256=digest,
         **kw,
     )
 
 
 def constraint(
-    ticket: str = "T-1", kind: str = "operator", digest: str = "c1", **kw: object
+    ticket: str = "T-1",
+    kind: str = "operator",
+    digest: str = "c1",
+    *,
+    actor: str = "someone",
+    **kw: object,
 ) -> OrchestratorEvent:
     return event(
         OrchestratorEventType.OPERATOR_CONSTRAINT_RECORDED,
         ticket_id=ticket,
-        actor="someone",
+        actor=actor,
         kind=kind,
         text_sha256=digest,
         **kw,

@@ -29,11 +29,50 @@ from tests._shared.flow_builders import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 
 def _read(path: Path) -> OrchestratorSummary:
     return read_orchestrator_rollout(path, since=WINDOW_START, until=WINDOW_END)
+
+
+def _nested(record: dict[str, object], *keys: str) -> dict[str, object]:
+    for key in keys:
+        child = record[key]
+        assert isinstance(child, dict)
+        record = child
+    return record
+
+
+def _tokens_without_cached() -> dict[str, object]:
+    record = rollout_tokens(IN_WINDOW, inp=50, cached=20, out=5)
+    del _nested(record, "payload", "info", "total_token_usage")["cached_input_tokens"]
+    return record
+
+
+def _total_usage_is_a_list() -> dict[str, object]:
+    record = rollout_tokens(IN_WINDOW, inp=50, cached=20, out=5)
+    _nested(record, "payload", "info")["total_token_usage"] = [50, 20, 5]
+    return record
+
+
+def _user_message_without_id() -> dict[str, object]:
+    record = rollout_user(IN_WINDOW, "u1", "text")
+    del _nested(record, "payload", "item")["id"]
+    return record
+
+
+def _content_is_a_string() -> dict[str, object]:
+    record = rollout_user(IN_WINDOW, "u1", "text")
+    _nested(record, "payload", "item")["content"] = "text"
+    return record
+
+
+def _timestamp_is_an_int() -> dict[str, object]:
+    record = rollout_user(IN_WINDOW, "u1", "text")
+    record["timestamp"] = 1
+    return record
 
 
 class TestTokens:
@@ -252,6 +291,28 @@ class TestUnreadable:
         reply = rollout_reply(IN_WINDOW, "u1")
         reply["timestamp"] = "not a time"
         path = write_rollout(tmp_path / "r.jsonl", [rollout_meta(), reply])
+
+        assert _read(path) == UNKNOWN_ORCHESTRATOR
+
+    @pytest.mark.parametrize(
+        "broken",
+        [
+            _tokens_without_cached,
+            _total_usage_is_a_list,
+            _user_message_without_id,
+            _content_is_a_string,
+            _timestamp_is_an_int,
+        ],
+    )
+    def test_unrecognized_record_shape(
+        self, tmp_path: Path, broken: Callable[[], dict[str, object]]
+    ) -> None:
+        # The good kickoff keeps the window covered: skipping the broken record
+        # instead of refusing the file would not give unknown.
+        path = write_rollout(
+            tmp_path / "r.jsonl",
+            [rollout_meta(), rollout_user(IN_WINDOW, "u0", "kickoff"), broken()],
+        )
 
         assert _read(path) == UNKNOWN_ORCHESTRATOR
 
