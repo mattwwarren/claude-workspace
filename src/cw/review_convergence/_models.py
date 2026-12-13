@@ -472,6 +472,11 @@ class ConvergenceLedger(BaseModel):
     engine ran; a confirm round recorded right after such a clean round is
     routed by ``route_engine_confirm`` (park, defer or clean) instead of the
     fix loop. The flag is additive, so ``schema_version`` stays 1.
+
+    ``loop_backend`` is the backend of the lane that last ran ``init`` on the
+    ledger: a later ``init`` from another lane restamps it (#4231), so it names
+    the current lane, not necessarily the one that ran every round. Ask
+    :meth:`ran_loop_backend` whether a backend ran a loop round.
     """
 
     schema_version: Literal[1] = 1
@@ -507,6 +512,12 @@ class ConvergenceLedger(BaseModel):
     stop_identities: list[FindingIdentity] = Field(default_factory=list)
     releases: list[StopRelease] = Field(default_factory=list)
     reset_history: list[LedgerReset] = Field(default_factory=list)
+
+    def ran_loop_backend(self, backend: str) -> bool:
+        """True when *backend* is the stamped loop backend or ran a ``loop`` round."""
+        return self.loop_backend == backend or any(
+            r.kind == "loop" and r.backend == backend for r in self.rounds
+        )
 
 
 class RoundInput(BaseModel):

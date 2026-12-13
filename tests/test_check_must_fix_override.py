@@ -13,7 +13,7 @@ import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
 import pytest
 
@@ -21,8 +21,15 @@ from cw import review_debt
 from cw.context_queue_metadata import base_branch_from_context
 from cw.models import MustFixOverride
 from cw.models.orchestrator_config.constants import CODEX_BACKEND
-from cw.review_convergence import LEDGER_RELATIVE_PATH, LEDGER_STATUS_CONVERGED
+from cw.review_convergence import (
+    LEDGER_RELATIVE_PATH,
+    LEDGER_STATUS_CONVERGED,
+    RoundKind,
+    record_delta_round,
+)
 from tests._review_convergence_helpers import (
+    NOW,
+    ROSTER,
     confirmed_ledger,
     rewind_origin_main,
     write_ledger,
@@ -34,7 +41,7 @@ from tests._shared.review_builders import _make_finding, write_review_verdict_en
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from cw.review_convergence import ConvergenceLedger
+    from cw.review_convergence import ConfirmBackend, ConvergenceLedger
     from cw.review_findings import Finding
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -493,7 +500,15 @@ def _sha_case(name: str) -> Callable[[_Repo], tuple[dict[str, object], str]]:
 
     def build(repo: _Repo) -> tuple[dict[str, object], str]:
         cases: dict[str, tuple[dict[str, object], str]] = {
-            "codex_loop": ({"loop_backend": "codex"}, repo.b),
+            "codex_loop": (
+                {
+                    "loop_backend": "codex",
+                    "rounds": confirmed_ledger(
+                        sha=repo.b, loop_backend="codex", ticket_id=_TICKET
+                    ).rounds,
+                },
+                repo.b,
+            ),
             "in_progress": ({"status": "in_progress"}, repo.b),
             "awaiting_confirm": ({"status": "awaiting_confirm"}, repo.b),
             "stopped": ({"status": "stopped"}, repo.b),
@@ -558,9 +573,32 @@ def _ledger_doc(repo: _Repo, **update: object) -> dict[str, object]:
     return doc
 
 
+def _round_doc(
+    repo: _Repo, kind: str, backend: object, sha: object
+) -> dict[str, object]:
+    """A raw round record; a ``None`` *backend* drops the key (a malformed record)."""
+    rounds = _ledger_doc(repo)["rounds"]
+    assert isinstance(rounds, list)
+    record: dict[str, object] = dict(rounds[0])
+    record.update({"kind": kind, "reviewed_sha": sha})
+    if backend is None:
+        record.pop("backend")
+    else:
+        record["backend"] = backend
+    return record
+
+
 @pytest.mark.parametrize(
     "variant",
-    ["not_json", "not_object", "loop_backend_int", "ticket_int", "status_missing"],
+    [
+        "not_json",
+        "not_object",
+        "loop_backend_int",
+        "round_backend_int",
+        "round_backend_missing",
+        "ticket_int",
+        "status_missing",
+    ],
 )
 def test_unusable_ledger_blocks_exactly_as_today(
     tmp_path: Path, make_git_repo: Callable[..., Path], variant: str
@@ -570,7 +608,15 @@ def test_unusable_ledger_blocks_exactly_as_today(
     docs: dict[str, str] = {
         "not_json": "{not json",
         "not_object": "[]",
-        "loop_backend_int": json.dumps(_ledger_doc(repo, loop_backend=7)),
+        "loop_backend_int": json.dumps(_ledger_doc(repo, loop_backend=7, rounds=[])),
+        # a loop round matches the clean sha, so its bad backend must block rather
+        # than fall back to the (claude-native) top-level field
+        "round_backend_int": json.dumps(
+            _ledger_doc(repo, rounds=[_round_doc(repo, "loop", 7, repo.b)])
+        ),
+        "round_backend_missing": json.dumps(
+            _ledger_doc(repo, rounds=[_round_doc(repo, "loop", None, repo.b)])
+        ),
         "ticket_int": json.dumps(_ledger_doc(repo, ticket_id=7)),
         "status_missing": json.dumps(
             {k: v for k, v in _ledger_doc(repo).items() if k != "status"}
@@ -642,6 +688,154 @@ def test_ledger_literals_match_cw() -> None:
     assert _mod._LEDGER_CONVERGED == LEDGER_STATUS_CONVERGED
     assert _mod._VERDICT_WRITER_BACKEND == CODEX_BACKEND
     assert _mod._LEDGER_RELATIVE_PATH == LEDGER_RELATIVE_PATH
+    assert {_mod._LOOP_ROUND_KIND, _mod._DELTA_ROUND_KIND} <= set(get_args(RoundKind))
+
+
+# --- #4231: the clean round's backend, not the ledger's top-level field, decides ---
+
+
+def test_native_clean_round_supersedes_a_codex_top_level_field(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    ledger = _converged(repo, loop_backend="codex")
+    # the confirm round (codex) shares the loop sha, so it must be skipped
+    assert [(r.kind, r.backend) for r in ledger.rounds] == [
+        ("loop", "claude-native"),
+        ("confirm", "codex"),
+    ]
+    out = _check(tmp_path, repo, repo.b, ledger=ledger)
+    assert out["status"] == "clean"
+    assert "claude-native" in str(out["detail"])
+
+
+def test_codex_clean_round_blocks_despite_a_native_top_level_field(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    baseline = _blocked_detail(tmp_path, repo)
+    ledger = confirmed_ledger(
+        sha=repo.b, loop_backend="codex", confirm="claude", ticket_id=_TICKET
+    )
+    assert [(r.kind, r.backend) for r in ledger.rounds] == [
+        ("loop", "codex"),
+        ("confirm", "claude"),
+    ]
+    ledger = ledger.model_copy(update={"loop_backend": "claude-native"})
+    out = _check(tmp_path, repo, repo.b, ledger=ledger)
+    assert out["status"] == "blocked"
+    assert out["detail"] == baseline
+
+
+def _fallback_rounds(repo: _Repo, case: str, flipped: str) -> object:
+    """``rounds`` values with no round that reached the ledger head."""
+    cases: dict[str, object] = {
+        "empty": [],
+        "not_a_list": "x",
+        "junk_entries": ["junk", 7],
+        "other_sha": [_round_doc(repo, "loop", flipped, repo.a)],
+        "non_string_sha": [_round_doc(repo, "loop", flipped, 7)],
+    }
+    return cases[case]
+
+
+@pytest.mark.parametrize(
+    "case", ["empty", "not_a_list", "junk_entries", "other_sha", "non_string_sha"]
+)
+@pytest.mark.parametrize(
+    ("top", "status"), [("claude-native", "clean"), ("codex", "blocked")]
+)
+def test_no_matching_round_falls_back_to_the_top_level_field(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    case: str,
+    top: str,
+    status: str,
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    flipped = "codex" if top == "claude-native" else "claude-native"
+    rounds = _fallback_rounds(repo, case, flipped)
+    _write_raw_ledger(
+        repo, json.dumps(_ledger_doc(repo, loop_backend=top, rounds=rounds))
+    )
+    verdict, context = _setup(tmp_path, worktree=repo.worktree, reviewed_sha=repo.a)
+    out = _mod.check_must_fix_override(verdict, context, repo.b)
+    assert out["status"] == status
+
+
+def test_round_sha_match_is_case_insensitive(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    ledger = _converged(repo, loop_backend="codex", last_clean_sha=repo.b.upper())
+    out = _check(tmp_path, repo, repo.b, ledger=ledger)
+    assert out["status"] == "clean"
+
+
+@pytest.mark.parametrize(
+    ("backends", "status"),
+    [(("codex", "claude-native"), "clean"), (("claude-native", "codex"), "blocked")],
+)
+def test_newest_loop_round_decides(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    backends: tuple[str, str],
+    status: str,
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    rounds = [_round_doc(repo, "loop", backend, repo.b) for backend in backends]
+    _write_raw_ledger(repo, json.dumps(_ledger_doc(repo, rounds=rounds)))
+    verdict, context = _setup(tmp_path, worktree=repo.worktree, reviewed_sha=repo.a)
+    out = _mod.check_must_fix_override(verdict, context, repo.b)
+    assert out["status"] == status
+
+
+def _delta_ledger(
+    repo: _Repo, *, loop_backend: str, confirm: ConfirmBackend, delta_backend: str
+) -> ConvergenceLedger:
+    """A ledger cleared at A by *loop_backend*, then at B by a delta round."""
+    ledger = confirmed_ledger(
+        sha=repo.a, loop_backend=loop_backend, confirm=confirm, ticket_id=_TICKET
+    )
+    ledger, report = record_delta_round(
+        ledger,
+        backend=delta_backend,
+        reviewed_sha=repo.b,
+        findings=[],
+        roster=ROSTER,
+        now=NOW,
+    )
+    assert report.decision == "clean"
+    assert ledger.last_clean_sha == repo.b
+    return ledger
+
+
+@pytest.mark.parametrize(
+    ("loop_backend", "confirm", "delta_backend", "top", "status"),
+    [
+        ("codex", "claude", "claude", None, "blocked"),
+        ("claude-native", "codex", "codex", None, "clean"),
+        ("claude-native", "codex", "codex", "codex", "clean"),
+    ],
+    ids=["codex_loop_claude_delta", "native_loop_codex_delta", "native_loop_top_codex"],
+)
+def test_a_delta_round_never_decides_the_backend(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    loop_backend: str,
+    confirm: ConfirmBackend,
+    delta_backend: str,
+    top: str | None,
+    status: str,
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    ledger = _delta_ledger(
+        repo, loop_backend=loop_backend, confirm=confirm, delta_backend=delta_backend
+    )
+    if top is not None:
+        ledger = ledger.model_copy(update={"loop_backend": top})
+    out = _check(tmp_path, repo, repo.b, ledger=ledger)
+    assert out["status"] == status
 
 
 # --- #4196: a converged ledger also supersedes when HEAD is past it by only the
