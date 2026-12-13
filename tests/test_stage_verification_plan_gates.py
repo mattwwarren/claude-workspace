@@ -369,6 +369,11 @@ class TestMechanicalGateDefects:
             ),
             (_NO_TIER, None),
             ("# Plan\n\nSome prose.\n", "small"),
+            (
+                "**Scope tier:** small\nScope tier: large\n\n"
+                "### Files Modified\n\n- src/cw/x.py\n",
+                "small",
+            ),
         ],
     )
     def test_content_failures_are_not_mechanical(

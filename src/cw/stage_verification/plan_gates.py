@@ -236,6 +236,11 @@ def _tier_claims(plan_text: str) -> list[str]:
     return values
 
 
+def _claims_disagree(plan_text: str, sentinel_tier: str) -> bool:
+    """True when a non-fenced tier-claim line declares another value."""
+    return any(value != sentinel_tier for value in _tier_claims(plan_text))
+
+
 def _names_other_tier(plan_text: str, sentinel_tier: str) -> bool:
     """True when the plan may declare the tier the sentinel does not, in any form.
 
@@ -287,7 +292,7 @@ def tier_line_repairable(plan_text: str, sentinel_tier: str | None) -> bool:
     and an accepted reply with one counted line exists."""
     if sentinel_tier is None or _tier_line_count(plan_text) == 1:
         return False
-    if any(value != sentinel_tier for value in _tier_claims(plan_text)):
+    if _claims_disagree(plan_text, sentinel_tier):
         return False
     if _names_other_tier(plan_text, sentinel_tier):
         return False
@@ -322,6 +327,10 @@ def mechanical_gate_defects(
     tier count with no sentinel tier. One such failure disqualifies the rest.
     """
     if check_artifact(plan_text) is not None:
+        return None
+    # Checked whichever gate failed: a canonical line that passes the count can
+    # sit beside a plain line declaring the other tier.
+    if sentinel_tier is not None and _claims_disagree(plan_text, sentinel_tier):
         return None
     gates: list[str] = []
     tier: str | None = None
