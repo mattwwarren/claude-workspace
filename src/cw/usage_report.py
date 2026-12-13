@@ -1,7 +1,9 @@
 """Pure per-model, per-stage spend report over recorded session usage (#3551).
 
-``cw usage-report`` reads ``Session.usage`` and ``Session.cost_breakdown`` from
-the hot ``sessions.json`` and nothing else: not the dev queue (its totals are
+``cw usage-report`` reads ``Session.usage`` and ``Session.cost_breakdown``, plus
+``Session.stage``, ``name`` and ``client`` for the pipeline stage cost section
+(:mod:`cw.usage_attribution`, #4103), from the hot ``sessions.json`` and
+nothing else: not the dev queue (its totals are
 per-ticket accumulations that double-count against sessions), not the codex
 rollouts, not the archives. This module is pure: no click, no I/O. It takes the
 sessions already selected for a window and returns frozen dataclasses, plus the
@@ -36,6 +38,17 @@ from cw.models.usage import (
     UsageState,
 )
 from cw.reconcile import ticket_id_for_session
+from cw.usage_attribution import (
+    CACHE_READ_WEIGHT,
+    CACHE_WRITE_WEIGHT,
+    COST_UNIT_APPLIES_TO,
+    COST_UNIT_NAME,
+    OUTPUT_WEIGHT,
+    UNCACHED_INPUT_WEIGHT,
+    Attribution,
+    StageCostRow,
+    build_attribution,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -72,6 +85,50 @@ _TOKEN_HEADERS: Final = (
     "reasoning",
     "total",
     "turns",
+)
+
+#: Text rendering of a figure with nothing to compute from; never ``0``.
+_NOT_APPLICABLE_TEXT: Final = "n/a"
+
+_FOOTER: Final = (
+    "note: dollars are per model only; subagent spend is not included"
+    " in the token tables"
+)
+
+_ATTRIBUTION_TITLE: Final = (
+    "Pipeline stage cost (input-token equivalents, not dollars):"
+)
+
+#: ``{carry_sessions}`` and ``{costed_sessions}`` come from the total row.
+_ATTRIBUTION_NOTES: Final = (
+    "  Weights: uncached input 1x, cache write 2x, cache read 0.1x, output 5x."
+    " Every cache write is weighted at the one-hour 2x because the record does"
+    " not split tiers.",
+    '  Only Claude transcript records are weighted. "no ratios" and "no usage"'
+    " sessions are left out of cost and share figures, never counted as zero;"
+    " n/a means nothing to compute from.",
+    "  Cost includes subagent spend. Carry = start context x (2 + 0.1 x"
+    " (turns - 1)), estimated for {carry_sessions} of {costed_sessions} costed"
+    " sessions; carry share is carry over their main-session cost.",
+    "  Carry share is an upper-leaning estimate that can exceed 100% for a short"
+    " session that starts on a warm cache. It is not clamped.",
+    "  sessions/ticket counts every session with a ticket id, whatever its usage"
+    " state; fix-agent and other unticketed sessions are left out.",
+)
+
+_ATTRIBUTION_HEADERS: Final = (
+    "stage",
+    "sessions",
+    "costed",
+    "no ratios",
+    "no usage",
+    "cost",
+    "cost share",
+    "carry share",
+    "subagent share",
+    "subagents/session",
+    "tickets",
+    "sessions/ticket",
 )
 
 
@@ -155,6 +212,7 @@ class UsageReport:
     tickets: tuple[GroupRow, ...] | None
     archived_files_not_shown: int
     identifiers_included: bool
+    attribution: Attribution
 
 
 def _to_utc(value: datetime) -> datetime:
@@ -399,6 +457,7 @@ def build_usage_report(
         tickets=_fold_groups(selected, _ticket_of) if include_identifiers else None,
         archived_files_not_shown=archived_files_not_shown,
         identifiers_included=include_identifiers,
+        attribution=build_attribution(selected),
     )
 
 
@@ -503,6 +562,43 @@ def _group_lines(title: str, rows: Sequence[GroupRow]) -> list[str]:
     ]
 
 
+def _figure(value: float | None, spec: str) -> str:
+    """One attribution cell; ``None`` is ``n/a``, never zero."""
+    return _NOT_APPLICABLE_TEXT if value is None else format(value, spec)
+
+
+def _attribution_cells(row: StageCostRow) -> list[str]:
+    return [
+        row.stage,
+        f"{row.sessions:,}",
+        f"{row.costed_sessions:,}",
+        f"{row.unweighted_sessions:,}",
+        f"{row.no_usage_sessions:,}",
+        _figure(row.cost_units, ",.0f"),
+        _figure(row.cost_share, ".1%"),
+        _figure(row.carry_share, ".1%"),
+        _figure(row.subagent_share, ".1%"),
+        _figure(row.subagents_per_session, ".1f"),
+        f"{row.tickets:,}",
+        _figure(row.sessions_per_ticket, ".1f"),
+    ]
+
+
+def _attribution_lines(report: UsageReport) -> list[str]:
+    """Pipeline stage cost: title, notes, then one row per stage and ``all``."""
+    attribution = report.attribution
+    total = attribution.total
+    notes = [
+        note.format(
+            carry_sessions=total.carry_sessions,
+            costed_sessions=total.costed_sessions,
+        )
+        for note in _ATTRIBUTION_NOTES
+    ]
+    rows = [_attribution_cells(r) for r in (*attribution.stages, total)]
+    return ["", _ATTRIBUTION_TITLE, *notes, *_table(_ATTRIBUTION_HEADERS, rows)]
+
+
 def format_report(report: UsageReport) -> str:
     """Render the report as plain aligned text (no markdown tables)."""
     window = report.window
@@ -517,6 +613,7 @@ def format_report(report: UsageReport) -> str:
     lines.extend(_count_lines(report))
     if report.grand is None:
         lines.append("no recorded usage in window")
+        lines.extend(_attribution_lines(report))
         return "\n".join(lines)
     lines.extend(_model_lines(report))
     if report.stages:
@@ -525,9 +622,8 @@ def format_report(report: UsageReport) -> str:
         lines.extend(_group_lines("client", report.clients))
     if report.tickets is not None:
         lines.extend(_group_lines("ticket", report.tickets))
-    lines.extend(
-        ["", "note: dollars are per model only; subagent spend is not included"]
-    )
+    lines.extend(_attribution_lines(report))
+    lines.extend(["", _FOOTER])
     return "\n".join(lines)
 
 
@@ -556,6 +652,44 @@ def _model_json(row: ModelRow) -> dict[str, object]:
 
 def _group_json(name: str, row: GroupRow) -> dict[str, object]:
     return {name: row.key, "sessions": row.sessions, **_token_fields(row.totals)}
+
+
+def _attribution_row_json(row: StageCostRow) -> dict[str, object]:
+    return {
+        "stage": row.stage,
+        "sessions": row.sessions,
+        "costed_sessions": row.costed_sessions,
+        "unweighted_sessions": row.unweighted_sessions,
+        "no_usage_sessions": row.no_usage_sessions,
+        "cost_units": row.cost_units,
+        "main_cost_units": row.main_cost_units,
+        "subagent_cost_units": row.subagent_cost_units,
+        "cost_share": row.cost_share,
+        "carry_cost_units": row.carry_cost_units,
+        "carry_sessions": row.carry_sessions,
+        "carry_share": row.carry_share,
+        "subagent_share": row.subagent_share,
+        "subagent_transcripts": row.subagent_transcripts,
+        "subagents_per_session": row.subagents_per_session,
+        "tickets": row.tickets,
+        "ticket_sessions": row.ticket_sessions,
+        "sessions_per_ticket": row.sessions_per_ticket,
+    }
+
+
+def _attribution_json(attribution: Attribution) -> dict[str, object]:
+    return {
+        "cost_unit": {
+            "name": COST_UNIT_NAME,
+            "uncached_input": UNCACHED_INPUT_WEIGHT,
+            "cache_write": CACHE_WRITE_WEIGHT,
+            "cache_read": CACHE_READ_WEIGHT,
+            "output": OUTPUT_WEIGHT,
+            "applies_to": COST_UNIT_APPLIES_TO,
+        },
+        "by_pipeline_stage": [_attribution_row_json(r) for r in attribution.stages],
+        "total": _attribution_row_json(attribution.total),
+    }
 
 
 def report_to_json(report: UsageReport) -> dict[str, object]:
@@ -590,6 +724,7 @@ def report_to_json(report: UsageReport) -> dict[str, object]:
             for row in report.stages
         ],
         "archived_files_not_shown": report.archived_files_not_shown,
+        "attribution": _attribution_json(report.attribution),
     }
     if report.clients is not None:
         payload["by_client"] = [_group_json("client", r) for r in report.clients]

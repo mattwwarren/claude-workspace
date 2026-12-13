@@ -48,7 +48,13 @@ uv run python .claude/skills/cw-followup/scripts/parse_sentinel.py --ticket-id <
 # or --session-id <SHORT> or --transcript-path <PATH>
 ```
 
-Run it from a cw worktree (uv finds the project from the current directory). The script emits one JSON object on stdout with `result_kind`, `result`, `raw_payload`, `session`, `transcript_path`, and `sentinel_found`. Keep the printed JSON in view; the rest of the skill reads fields from this object. Where a later command needs one of its values, copy the value verbatim from the printed JSON and substitute it literally for the `<placeholder>`; do not chain commands through shell variables or command substitution.
+Use the command above in a cw worktree. For a release installed by uv, run `uv tool dir` and substitute its output for `<tool-dir>` below.
+
+```bash
+"<tool-dir>/claude-workspace/bin/python" "$HOME/.claude/skills/cw-followup/scripts/parse_sentinel.py" --ticket-id <NUMBER>
+```
+
+The script emits one JSON object on stdout with `result_kind`, `result`, `raw_payload`, `session`, `transcript_path`, and `sentinel_found`. Keep the printed JSON in view; the rest of the skill reads fields from this object. Where a later command needs one of its values, copy the value verbatim from the printed JSON and substitute it literally for the `<placeholder>`; do not chain commands through shell variables or command substitution.
 
 If `sentinel_found` is false, stop and surface the transcript path + the session record. Treat this as a no-result-emitted failure (see `references/no-sentinel-patterns.md` for likely causes).
 

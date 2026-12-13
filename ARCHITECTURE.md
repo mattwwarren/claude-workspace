@@ -276,11 +276,12 @@ merge and offers it to `delta-confirm`. A second trigger for that one merge (#38
 `.claude/scripts/check_changelog_frozen.py` (a stdlib-only script that cannot
 import `cw`; its `--merge-into` mode runs its own `git merge-tree
 --write-tree`, #3190) are separate `git merge-tree` callers left alone. The clean-mode
-tip rule tolerates any merge git itself would write, on every loop backend. A
-conflict resolution or hand edit in such a merge is reviewed over the
-resolution alone by `cw review converge delta-confirm` when `verify-tip`
-reports `delta_confirm_eligible` (#2980), and every other move gets a normal
-full review round. The
+tip rule tolerates any merge git itself would write, on every loop backend. When
+`verify-tip` reports `delta_confirm_eligible`, `cw review converge delta-confirm`
+can review two kinds of changes in isolation. These are conflict resolutions
+or hand edits in a default-branch merge (#2980), and plain commits whose
+tree equals the repo's own autofix output (#3729, proved by `delta-confirm`
+in a scratch worktree), with other stale tips requiring a full review round. The
 `branch_behind_main` gate parks only on a probe-reported conflict, with its
 probes precomputed outside `dev_queue_lock` and failing open. The separate
 review-staleness gate (`review_artifacts_stale`) runs a bounded tip check of git
@@ -292,8 +293,7 @@ See `docs/adr/0022-a-clean-default-branch-merge-never-causes-a-review.md`.
 **ADR-0024 — the merge target is not the trust root.** `TicketTask.base_branch`
 (#3779) names the branch a row merges into; null means `client.default_branch`.
 Reads that ask what a branch merges into go through `resolve_base_branch(client,
-task)`. Reads that judge a branch (review engine source, guards, attestation,
-review configuration) stay on `client.default_branch` and never use the seam.
+task)`. Reads that judge a branch (review engine source, guards, attestation, review configuration, the autofix-only proof's commands, script and tool config) stay on `client.default_branch` and never use the seam.
 The field is frozen once a row has spawned, and only `set_base_branch` writes
 it. See `docs/adr/0024-merge-target-and-trust-root-are-different-things.md`.
 The review, convergence, approval and scope-guard merge-target reads take the

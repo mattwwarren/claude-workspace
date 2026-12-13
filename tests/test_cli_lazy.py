@@ -134,6 +134,11 @@ def _run_probe(
     return proc.stdout
 
 
+def _probe_import(module: str) -> None:
+    """Import *module* first in a fresh interpreter; fails on any import error."""
+    _run_probe(f"import {module}\n", forbid=False)
+
+
 @functools.cache
 def _import_everything() -> dict[str, Any]:
     """Registered commands and full subtrees with every ``cw.cli`` module loaded.
@@ -150,10 +155,6 @@ def _resolve(name: str) -> click.Command:
     cmd = main.get_command(click.Context(main), name)
     assert cmd is not None, name
     return cmd
-
-
-def _group_names() -> list[str]:
-    return [n for n in LAZY_COMMANDS if isinstance(_resolve(n), click.Group)]
 
 
 def _regenerated_map() -> str:
@@ -327,14 +328,17 @@ class TestLazyMapDrift:
 # --- subtree isolation ------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", _group_names())
-def test_group_resolves_its_full_subtree_alone(name: str) -> None:
-    """Resolving only *name* in a fresh interpreter yields the full subtree.
+@pytest.mark.parametrize("name", sorted(LAZY_COMMANDS))
+def test_command_resolves_alone(name: str) -> None:
+    """Resolving only *name* in a fresh interpreter yields its full subtree.
 
-    Fails when a module registering onto this group (fan-in) is missing from
-    the entry's ``also_import``. The reference tree comes from a second
-    interpreter that imported every ``cw.cli`` module first, so it does not
-    share the map's gap and does not depend on which test modules ran earlier.
+    Covers leaf commands too (their tree is ``None``): a leaf whose module
+    imports a cycle fails only when it is the first thing imported, which the
+    shared test process never does. Fails when a module registering onto this
+    group (fan-in) is missing from the entry's ``also_import``. The reference
+    tree comes from a second interpreter that imported every ``cw.cli`` module
+    first, so it does not share the map's gap and does not depend on which test
+    modules ran earlier.
     """
     out = _run_probe(
         "import json\n"

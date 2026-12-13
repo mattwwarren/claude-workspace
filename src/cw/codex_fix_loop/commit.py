@@ -419,7 +419,9 @@ class _CycleContext:
         resets the cycle's edits; a git error parks ``codex_error``. A gate whose
         only failure was a hook rewriting the cycle's touched files is accepted
         after one green re-run (#3684; IMPL opts in too, #3686), and the #3424
-        re-measure then commits the rewritten content.
+        re-measure then commits the rewritten content. Each gate's declared
+        autofix also runs before the gate (``autofix_first``, #3729), so the
+        commit is lint and format clean.
 
         ``measured`` is the cycle's path set re-measured AFTER the gates when
         they passed (#3424): an applied autofix may return a touched path to
@@ -441,6 +443,7 @@ class _CycleContext:
                 tokens=self.gate_tokens,
                 touched=touched,
                 hook_rewrite=HookRewritePolicy.RECHECK,
+                autofix_first=True,
             )
             measured = (
                 frozenset(cycle_touched_paths(self.worktree, baseline)) & touched

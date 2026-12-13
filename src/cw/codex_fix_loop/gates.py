@@ -28,33 +28,9 @@ holds its review until the operator stops the codex job; see
 gate that dirtied the tree, and a detector that is missing, stale, failing or
 unreadable.
 
-**A declared autofix is run on a red gate (#3412).** A gate that fails red and
-declares an autofix (``detect-gates`` ``autofix``, else the exact-name
-``quality_gates.autofix.<gate-name>`` of ``.claude/project-config.yaml``, pinned
-at cycle start) gets that autofix run, then the SAME gate command re-checked.
-Only a green re-check lets the cycle go on; anything else reverts the autofix's
-changes and returns the ORIGINAL failure, so the park text and the pinned edits
-are exactly as without an autofix. The autofix runs only when the failure is
-``red`` and the failing check left the tree alone, it must exit 0, change at
-least one path, change only paths already in the cycle's measured ``touched``
-set (which passed the scope, fence and growth checks), and delete none (a
-rename counts as a deletion, #3427). Format-only is therefore
-a property proved by a declaration plus a green re-check, never guessed from a
-gate's name or output.
-
-**A hook rewrite is accepted on the fix loop and IMPL (#3684, #3686).** Under
-``HookRewritePolicy.RECHECK`` (opted in by ``codex_fix_loop.commit`` and IMPL's
-``run_quality_gates``) a red gate whose own run rewrote files, with no autofix
-involved, is re-run once. An in-scope, non-deleting, non-renaming rewrite whose
-re-run is green and leaves the tree alone is accepted (``rewrite_applied``, the
-``codex_fix_gate_autofixed`` token). Anything else parks with the original
-failure (``rewrite_rejected_scope`` or ``rewrite_rejected_red``). The default
-``PARK`` keeps pre-#3684 behaviour for FINALIZE and every other caller.
-Feeding a failing gate's output to a later fix turn was
-considered and rejected here: a park ends the loop, so no such turn exists
-in-process, and a repair turn would cost a full ``codex exec`` and change how
-non-format failures park. A config problem means no config-declared autofix,
-never an unavailable plan. The autofix is signal-only like a gate (ADR-0014).
+**Declared autofixes and hook rewrites (#3412, #3684, #3686, #3729).** When a
+declared autofix runs (on a red gate, or before the gate), and when a hook
+rewrite is accepted, is described in :mod:`cw.codex_fix_loop.gate_autofix`.
 
 A child's output goes to an anonymous spool file, never a pipe: a file has no
 backpressure and no broken pipe, so the child survives anything that happens to
@@ -370,18 +346,13 @@ def _wait_signalling(
 def _gate_env() -> dict[str, str]:
     """The environment every gate-runner subprocess gets: the CI one.
 
-    ``git_clean_env()`` (no ``GIT_*``) minus the worker scratch-dir
-    variables ``TMPDIR``, ``TMP`` and ``TEMP``. A worker sets all three to
-    ``<worktree>/.cw/tmp`` (``apply_worker_tmpdir``), which puts pytest's
-    basetemp inside the worktree's own git work tree and under ``$HOME``;
-    tests that assume a tmp dir outside both then fail on a clean tree and
-    park every cycle (#3392). Removing ``TMPDIR`` alone is not enough:
-    ``tempfile.gettempdir()`` falls back to ``TEMP`` and then ``TMP``. Unset,
-    the platform default applies, as in CI. A gate that needs a
-    project-local tmp dir must create it itself. Every other variable is
-    kept. This is the scrub-only base: the ``detect-gates``/``gate-timeout``
-    launches use it directly, and :func:`_gate_scratch_env` builds the gate and
-    autofix env on top of it.
+    ``git_clean_env()`` (no ``GIT_*``) minus ``TMPDIR``, ``TMP`` and ``TEMP``:
+    a worker points all three at ``<worktree>/.cw/tmp``, which puts pytest's
+    basetemp inside the work tree and under ``$HOME`` and parks every cycle
+    (#3392); ``tempfile.gettempdir()`` falls back from one to the next. Every
+    other variable is kept. This is the scrub-only base: the
+    ``detect-gates``/``gate-timeout`` launches use it directly, and
+    :func:`_gate_scratch_env` builds the gate and autofix env on top of it.
     """
     env = git_clean_env()
     for name in _WORKER_SCRATCH_VARS:
@@ -728,13 +699,8 @@ def _apply_autofix(
     """Run *command* (the gate's declared autofix) and vet what it changed.
 
     ``tree_after`` is set only for outcome ``applied``; every other outcome has
-    already restored the tree to *tree_before* (or never changed it). The
-    autofix runs exactly as a gate does: signal-only ceiling, its own private
-    scratch dir, no lock, no kill (ADR-0014, ADR-0019). An autofix that deletes
-    (or renames) a path is ``reverted_scope`` like one that leaves *touched*
-    (#3427). A revert
-    keeps *preserve*, the ignored files on disk before the autofix ran, and
-    raises ``CalledProcessError`` only when it cannot restore the tree.
+    already restored *tree_before* (or never changed it). How it runs and is
+    vetted and reverted: :mod:`cw.codex_fix_loop.gate_autofix`.
     """
     context = _revert_context(scope, gate)
     if staged_cycle_tree(worktree, review_artifacts) != tree_before:
@@ -789,11 +755,8 @@ def _recheck_after_rewrite(
 ) -> tuple[GateFailure | None, str]:
     """Accept a red gate whose own run rewrote files, after one green re-run (#3684).
 
-    Only in-scope, non-deleting, non-renaming rewrites reach the re-run. The
-    re-run must be clean (not red, dirtied or unavailable) against the rewritten
-    tree. On rejection the original *failure* is returned unchanged and nothing
-    is reverted: the caller's park path pins and resets the cycle as it does for
-    any red gate that rewrote files.
+    On rejection the original *failure* is returned and nothing is reverted:
+    the caller's park path pins and resets the cycle.
     """
     vet = vet_changes(worktree, tree_before, rewritten, touched)
     if not vet.within_touched:
@@ -814,6 +777,35 @@ def _recheck_after_rewrite(
     return None, rewritten
 
 
+def _autofix_first(
+    gate: PlannedGate,
+    command: str,
+    *,
+    worktree: Path,
+    review_artifacts: frozenset[str],
+    scope: GateScope,
+    touched: frozenset[str],
+    tree_before: str,
+    tokens: list[str],
+) -> str:
+    """Run *gate*'s declared autofix before the gate (#3729); the tree to gate."""
+    fixed = _apply_autofix(
+        gate,
+        command,
+        worktree=worktree,
+        review_artifacts=review_artifacts,
+        scope=scope,
+        tree_before=tree_before,
+        touched=touched,
+        preserve=ignored_on_disk(worktree),
+    )
+    _log_autofix(scope, gate, fixed.outcome, fixed.paths)
+    if fixed.tree_after is None:
+        return tree_before
+    _note_autofixed(tokens)
+    return fixed.tree_after
+
+
 def _run_gate_with_autofix(
     gate: PlannedGate,
     *,
@@ -824,20 +816,27 @@ def _run_gate_with_autofix(
     tree_before: str,
     tokens: list[str],
     hook_rewrite: HookRewritePolicy = HookRewritePolicy.PARK,
+    autofix_first: bool = False,
 ) -> tuple[GateFailure | None, str]:
     """Run one gate; on a red result with a declared autofix, fix and re-check.
 
-    Returns ``(failure, tree)`` where *tree* is the tree later gates compare
-    against: *tree_before*, or the post-autofix tree after a green re-check
-    (so the formatter's rewrite is not ``dirtied``). Whenever the autofix is not
-    proved by a green re-check of the same gate, its changes are reverted and
-    the ORIGINAL failure is returned.
-
-    Under ``HookRewritePolicy.RECHECK`` and when the gate accepts it, a red gate
-    whose own run rewrote files takes :func:`_recheck_after_rewrite` instead,
-    and the declared autofix is not run. Under ``PARK`` (the default), or for a
-    gate with ``accept_hook_rewrite`` False, it is the PARK path unchanged.
+    Returns ``(failure, tree)``, *tree* being what later gates compare against:
+    *tree_before*, or the post-autofix tree. An autofix not proved by a green
+    re-check is reverted and the ORIGINAL failure returned. Under ``RECHECK`` a
+    red gate that rewrote files takes :func:`_recheck_after_rewrite` instead.
+    *autofix_first* runs the autofix before the gate too (#3729).
     """
+    if autofix_first and gate.autofix is not None:
+        tree_before = _autofix_first(
+            gate,
+            gate.autofix,
+            worktree=worktree,
+            review_artifacts=review_artifacts,
+            scope=scope,
+            touched=touched,
+            tree_before=tree_before,
+            tokens=tokens,
+        )
     failure = _run_one_gate(
         gate,
         worktree=worktree,
@@ -908,19 +907,19 @@ def run_cycle_gates(
     tokens: list[str],
     touched: frozenset[str],
     hook_rewrite: HookRewritePolicy = HookRewritePolicy.PARK,
+    autofix_first: bool = False,
 ) -> GateFailure | None:
     """Run the pinned gates in order on the cycle's changes; fail fast.
 
     Returns ``None`` when every gate passed (or none was detected: that is
     logged at WARNING and added once to *tokens*, the run-level friction list).
-    The tree is snapshotted once at gate start (post-fix, pre-commit) and
-    compared after every green gate: a gate that changes it is ``dirtied``. The
-    snapshot is re-taken after an applied autofix, so the formatter's rewrite is
-    part of the cycle, not dirt. *touched* is the cycle's measured path set,
-    the only paths an autofix or an accepted hook rewrite may change.
-    *hook_rewrite* is the opt-in (#3684): ``RECHECK`` accepts a red gate whose
-    own run rewrote only *touched* paths after one green re-run; the default
-    ``PARK`` parks it. Only the git calls raise (``CalledProcessError``).
+    The tree is snapshotted at gate start and after an applied autofix, and
+    compared after every green gate: a gate that changes it is ``dirtied``.
+    *touched* is the only path set an autofix or hook rewrite may change.
+    *hook_rewrite* ``RECHECK`` accepts a red gate's own in-scope rewrite after
+    one green re-run (#3684). *autofix_first* runs each gate's declared autofix
+    before the gate, under the same vetting. Only the git calls raise
+    (``CalledProcessError``).
     """
     if plan.why_unavailable is not None:
         return GateFailure(
@@ -954,6 +953,7 @@ def run_cycle_gates(
             tree_before=tree,
             tokens=tokens,
             hook_rewrite=hook_rewrite,
+            autofix_first=autofix_first,
         )
         if failure is not None:
             return failure
