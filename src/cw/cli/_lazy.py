@@ -79,11 +79,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "background_tool_guard_pre",
         "Refuse a backgrounded Bash call or a Monitor call in a headless worker.",
     ),
-    "bg": LazyCommand(
-        "cw.cli.sessions",
-        "bg",
-        "Background the current session (auto-handoff).",
-    ),
     "board": LazyCommand(
         "cw.cli.maintenance",
         "board",
@@ -114,11 +109,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "Show or manage configuration.",
         also_import=("cw.cli.lane_set",),
     ),
-    "daemon": LazyCommand(
-        "cw.cli.sessions",
-        "daemon",
-        "Deprecated no-op — emits a notice and exits.",
-    ),
     "dev-queue": LazyCommand(
         "cw.cli.dev_queue._group",
         "dev_queue",
@@ -128,11 +118,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.maintenance",
         "doctor",
         "Run environment preflight checks and print a health report.",
-    ),
-    "done": LazyCommand(
-        "cw.cli.sessions",
-        "done",
-        "Mark a session as completed (not resumable).",
     ),
     "event": LazyCommand(
         "cw.cli.queues",
@@ -256,11 +241,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "result",
         "Validate AutoDevResult sentinels, and emit them onto a session.",
     ),
-    "resume": LazyCommand(
-        "cw.cli.sessions",
-        "resume",
-        "Resume a backgrounded session.",
-    ),
     "review": LazyCommand(
         "cw.cli.review._group",
         "review",
@@ -297,11 +277,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "sprint",
         "RFC -> GitHub sprint block: plan, then apply.",
     ),
-    "start": LazyCommand(
-        "cw.cli.sessions",
-        "start",
-        "Start or resume a Claude Code session for a client.",
-    ),
     "status": LazyCommand(
         "cw.cli.sessions",
         "status",
@@ -330,10 +305,10 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "upgrade_workers",
         "Restart all daemon-managed background sessions via ``claude respawn --all``.",
     ),
-    "watch": LazyCommand(
-        "cw.cli.sessions",
-        "watch",
-        "Live flat-table work board (sessions + dev-queue tickets).",
+    "usage-report": LazyCommand(
+        "cw.cli.usage_report",
+        "usage_report",
+        "Report token spend by model and by stage over recorded usage.",
     ),
     "watchdog": LazyCommand(
         "cw.cli.watchdog",

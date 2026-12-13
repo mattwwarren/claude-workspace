@@ -59,7 +59,7 @@ class UsageUnavailableReason(StrEnum):
 #: price lookup is attempted.
 USAGE_UNKNOWN_MODEL: Final = "unknown"
 
-#: Human text for ``BACKEND_OUTPUT_UNPINNED``: opencode and local (aider) have no
+#: Human text for ``BACKEND_OUTPUT_UNPINNED``: opencode has no
 #: pinned output shape to read usage from; the reader is follow-up #3552.
 BACKEND_OUTPUT_UNPINNED_DETAIL: Final = (
     "no pinned output shape for this backend; see #3552"

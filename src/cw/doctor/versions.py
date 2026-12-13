@@ -20,7 +20,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from cw.doctor._shared import CheckResult, SettingsReadFailure, _read_settings
+from cw.claude_settings import SettingsReadFailure, read_settings
+from cw.doctor._shared import CheckResult
 from cw.executor import (
     CODEX_NOT_FOUND,
     CODEX_VERSION_PROBE_TIMEOUT,
@@ -69,11 +70,11 @@ _DEP_NAME_SEPARATORS = "[<>=!~; "
 def _check_bypass_disclaimer() -> CheckResult:
     """Check whether the user has accepted the bypass-permissions disclaimer.
 
-    Reads through :func:`cw.doctor._shared._read_settings`, so an unreadable
+    Reads through :func:`cw.claude_settings.read_settings`, so an unreadable
     or unparseable settings file is a WARN naming the file and the failure
     class rather than an exception out of ``run_doctor`` (#2226).
     """
-    data = _read_settings(_CLAUDE_SETTINGS_PATH)
+    data = read_settings(_CLAUDE_SETTINGS_PATH)
     if isinstance(data, SettingsReadFailure):
         if data.missing:
             detail = f"settings.json not found at {_CLAUDE_SETTINGS_PATH}"
@@ -533,7 +534,7 @@ def _load_toml(path: Path) -> dict[str, object] | str:
 
     Reasons are class labels, never raw exception text. ``UnicodeDecodeError``
     (a ``ValueError``) is caught explicitly: ``tomllib.load`` raises it on
-    non-UTF-8 bytes (precedent: ``_shared._read_settings``, #2226).
+    non-UTF-8 bytes (precedent: ``claude_settings.read_settings``, #2226).
     """
     try:
         with path.open("rb") as fh:

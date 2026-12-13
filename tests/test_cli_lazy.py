@@ -49,7 +49,6 @@ _FORBIDDEN_EXACT = (
     "cw.reconcile",
     "cw.spawn",
     "cw.result",
-    "cw.session",
     "cw.cli.orchestrate",
     "cw.cli.dev_queue",
     "cw.cli.sessions",

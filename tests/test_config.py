@@ -550,6 +550,91 @@ class TestLoadClients:
         assert isinstance(ei.value.__cause__, UnicodeDecodeError)
 
 
+class TestRemovedLocalBackendConfig:
+    """#3995: a clients.yaml naming the removed ``local`` backend fails loudly."""
+
+    @staticmethod
+    def _write(tmp_config_dir: Path, tmp_path: Path, body: str) -> Path:
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir(exist_ok=True)
+        path = tmp_config_dir / ".config" / "cw" / "clients.yaml"
+        path.write_text(
+            "clients:\n"
+            "  acme:\n"
+            f"    workspace_path: {ws_dir}\n" + body + "  other:\n"
+            f"    workspace_path: {ws_dir}\n"
+        )
+        return path
+
+    def test_client_pipeline_local_raises_with_the_removal_text(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.exceptions import ConfigValidationError
+
+        path = self._write(
+            tmp_config_dir,
+            tmp_path,
+            "    pipeline:\n"
+            "      executors:\n"
+            "        impl:\n"
+            "          backend: local\n",
+        )
+        with pytest.raises(ConfigValidationError) as ei:
+            load_clients()
+        text = str(ei.value)
+        assert str(path) in text
+        assert "invalid config for client 'acme'" in text
+        assert "pipeline.executors.impl.backend" in text
+        assert "the 'local' (aider) executor backend was removed (#3995" in text
+        assert "'opencode', 'codex' or 'claude-native'" in text
+
+    def test_lane_pipeline_local_raises_naming_the_lane(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.exceptions import ConfigValidationError
+
+        self._write(
+            tmp_config_dir,
+            tmp_path,
+            "    lanes:\n"
+            "      - name: fast\n"
+            "        pipeline:\n"
+            "          executors:\n"
+            "            impl:\n"
+            "              backend: local\n",
+        )
+        with pytest.raises(ConfigValidationError) as ei:
+            load_clients()
+        text = str(ei.value)
+        assert "lanes.0.pipeline.executors.impl.backend" in text
+        assert "was removed (#3995" in text
+
+    def test_stray_endpoint_loads_with_one_warning(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setattr(
+            "cw.models.orchestrator_config.stage._WARNED_RETIRED_STAGE_KEYS", set()
+        )
+        self._write(
+            tmp_config_dir,
+            tmp_path,
+            "    pipeline:\n"
+            "      executors:\n"
+            "        impl:\n"
+            "          backend: opencode\n"
+            "          endpoint: http://localhost:1234/v1\n",
+        )
+        with caplog.at_level(logging.WARNING, logger="cw.models.orchestrator_config"):
+            clients = load_clients()
+        assert set(clients) == {"acme", "other"}
+        warned = [r for r in caplog.records if "retired setting" in r.getMessage()]
+        assert len(warned) == 1
+
+
 class TestLoadWorktreeClients:
     def test_worktree_client_from_yaml(
         self,
@@ -2535,9 +2620,6 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     ("cw/review_convergence/_store.py", "ledger_transaction"): 1,
     # cw start / cw doctor --reap + dispatch tick pre-pass
     ("cw/reconcile/core.py", "reconcile"): 1,
-    ("cw/session.py", "background_session"): 1,  # `cw bg`
-    ("cw/session.py", "resume_session"): 1,  # live-surface `_update_live` only
-    ("cw/session.py", "done_session"): 1,  # `cw done`
     ("cw/session_retention.py", "prune_sessions"): 1,  # session prune
 }
 # Call sites that pass a non-literal ``bounded=<name>``: they only forward their
@@ -3197,29 +3279,6 @@ class TestBoundedSessionsLockAllowlist:
         self, src_scan: _BoundedScan
     ) -> None:
         assert src_scan.violations == []
-
-    def test_session_py_bounds_only_the_pre_side_effect_paths(
-        self, src_scan: _BoundedScan
-    ) -> None:
-        session_py = {
-            qualname: count
-            for (rel, qualname), count in src_scan.literal_true.items()
-            if rel == "cw/session.py"
-        }
-
-        assert session_py == {
-            "background_session": 1,
-            "resume_session": 1,
-            "done_session": 1,
-        }
-        # start_session spawns the daemon worker and records it afterwards:
-        # a timeout there would orphan the worker, so it must stay unbounded.
-        assert ("cw/session.py", "start_session") not in src_scan.literal_true
-        assert ("cw/session.py", "start_session") not in src_scan.non_literal
-        # In resume_session only the live-surface path may be bounded. The
-        # dead-surface `_update_dead` runs AFTER spawn_bg re-spawned the worker.
-        targets = src_scan.true_targets[("cw/session.py", "resume_session")]
-        assert targets == ["_update_live"]
 
     def test_the_unattended_reap_consumer_stays_unbounded(
         self, src_scan: _BoundedScan

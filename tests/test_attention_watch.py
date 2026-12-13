@@ -19,11 +19,11 @@ from cw.attention_watch import (
     CLEAR_TYPES,
     LATCH_MAX_KEYS,
     SURFACED_LIVENESS,
-    WATCHED_TYPES,
     Latch,
     RowIndex,
     ScopeSource,
     WatchScope,
+    can_be_cleared,
     exit_line,
     first_next_command,
     in_scope,
@@ -45,6 +45,7 @@ from cw.models import (
     OrchestratorEventType,
     QueueItemStatus,
 )
+from cw.models.enums import WATCHED_TYPES
 from cw.reconcile._shared import (
     SENTINEL_STAGE_MISMATCH_DEAD_SESSION_REASON,
     SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,
@@ -174,6 +175,66 @@ class TestConstants:
             SENTINEL_STAGE_MISMATCH_DEAD_SESSION_REASON,
             SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,
         } <= BREADCRUMB_PAUSED_STATUSES
+
+
+# --- which latch keys can ever clear (#3976) ----------------------------------
+
+# (page, whether some clear event can resolve its latch key)
+_CLEARABILITY: dict[str, tuple[OrchestratorEvent, bool]] = {
+    "ticket-keyed": (_page(), True),
+    "lane-keyed": (_page(ticket_id=None, lane=_FAST), True),
+    "client-less": (
+        _page(client="", ticket_id=None, paused_status="gh_availability_outage"),
+        False,
+    ),
+    "no-ticket-no-lane": (
+        _page(ticket_id=None, paused_status="host_tmp_exhausted"),
+        False,
+    ),
+    "whitespace-client": (
+        _page(client="  ", ticket_id=None, paused_status="host_tmp_exhausted"),
+        False,
+    ),
+    "dispatch-loop-stale": (
+        _page(ticket_id=None, paused_status="dispatch_loop_stale"),
+        True,
+    ),
+}
+
+
+def _clear_for(
+    clear_type: OrchestratorEventType, page: OrchestratorEvent
+) -> OrchestratorEvent:
+    """A *clear_type* event naming what *page* names (a tick is client-wide)."""
+    keys = ["client", "lane"]
+    if clear_type != OrchestratorEventType.DISPATCH_TICK:
+        keys.append("ticket_id")
+    return _event(clear_type, **{k: page.payload[k] for k in keys if k in page.payload})
+
+
+class TestCanBeCleared:
+    @pytest.mark.parametrize("case", list(_CLEARABILITY))
+    def test_expected_value(self, case: str) -> None:
+        page, expected = _CLEARABILITY[case]
+        assert can_be_cleared(page) is expected
+
+    @pytest.mark.parametrize("case", list(_CLEARABILITY))
+    def test_agrees_with_latch_clear(self, case: str) -> None:
+        page, _expected = _CLEARABILITY[case]
+        removed = []
+        for clear_type in sorted(CLEAR_TYPES):
+            latch = Latch()
+            assert latch.admit(page)
+            latch.clear(_clear_for(clear_type, page))
+            removed.append(latch.to_dict() == {})
+
+        assert can_be_cleared(page) is any(removed)
+
+    @pytest.mark.parametrize("client", ["", "  ", None])
+    def test_blank_client_is_never_clearable_even_with_a_ticket(
+        self, client: str | None
+    ) -> None:
+        assert can_be_cleared(_page(client=client)) is False
 
 
 # --- scope resolution ---------------------------------------------------------

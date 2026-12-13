@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import pytest
 
 from cw.auto_dev_result import Review
+from cw.blocked_result import make_blocked
 from cw.codex_fix_loop.cycle_restore import REF_ROOT
 from cw.codex_fix_loop.duplicate_reader import check_duplicate_reader
 from cw.codex_review import _prepare_review_pass, run_review
@@ -26,7 +27,6 @@ from cw.codex_runner import CodexRunResult, FakeCodexRunner
 from cw.config import save_state
 from cw.dev_queue import save_dev_queue
 from cw.gh import is_agent_authored
-from cw.local_runner import make_blocked
 from cw.models import CwState, DevQueueStore, QueueItemStatus, Stage, TicketTask
 from cw.review_findings import AcceptedFinding, CapturedDiff, ReviewVerdict
 from cw.stage_verification.baseline import CycleBaseline, cycle_touched_paths

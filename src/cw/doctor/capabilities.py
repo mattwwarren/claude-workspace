@@ -27,6 +27,10 @@ clause appended to its row: which profile categories the harness can narrow,
 and any extras it cannot honour. The clause reports the declaration only and
 never changes ``ok`` or ``warn``; no profile means no clause.
 
+A failed read of the operator settings the spawn narrows from (RFC 0022 P4)
+counts skills as not narrowed and names the file and reason in the clause. The
+severity is unchanged.
+
 Leaf module: imports only ``cw.doctor._shared`` from the doctor package (R18:
 no cross-doctor imports).
 """
@@ -55,6 +59,7 @@ from cw.stage_preflight import (
     first_unmet,
 )
 from cw.worker_profile import effective_worker_profile
+from cw.worker_skill_settings import SourceReadFailure, read_operator_sources
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -215,24 +220,44 @@ def _profile_clause(
     profile = effective_worker_profile(client, lane)
     if profile is None:
         return ""
+    failure = _operator_read_failure(client, caps)
     pairs = (
         (_MCP_LABEL, caps.mcp_context_narrowing),
         (_SKILLS_LABEL, caps.skill_context_narrowing),
     )
     unnarrowed = [label for label, level in pairs if level is ContextNarrowing.NONE]
+    if failure is not None and _SKILLS_LABEL not in unnarrowed:
+        unnarrowed.append(_SKILLS_LABEL)
     if not unnarrowed:
         level_text = "profile applied"
     elif len(unnarrowed) == len(pairs):
         level_text = "profile not supported"
     else:
         level_text = f"profile partly applied (not narrowed: {', '.join(unnarrowed)})"
+    failure_text = ""
+    if failure is not None:
+        failure_text = f"; settings read failed: {failure.source}: {failure.reason}"
     extras = [*profile.extra_mcp_servers, *profile.extra_plugins]
     extras_text = ""
     if caps.mcp_context_narrowing is not ContextNarrowing.NARROWABLE and extras:
         extras_text = (
             f"; extras {', '.join(extras)} not honoured on {backend} (ceiling)"
         )
-    return f"; {level_text}{extras_text}; {_PROFILE_ABILITY}"
+    return f"; {level_text}{failure_text}{extras_text}; {_PROFILE_ABILITY}"
+
+
+def _operator_read_failure(
+    client: ClientConfig, caps: HarnessCapabilities
+) -> SourceReadFailure | None:
+    """The spawn's operator-settings read failure, when the skills half would narrow.
+
+    Only a harness that can narrow skills is asked: the spawn reads these files
+    only for claude-native, so any other harness has no read to fail.
+    """
+    if caps.skill_context_narrowing is not ContextNarrowing.NARROWABLE:
+        return None
+    sources = read_operator_sources(client.repo_path or client.workspace_path)
+    return sources if isinstance(sources, SourceReadFailure) else None
 
 
 def _detail(backend: str, routed: list[Stage], caps: HarnessCapabilities | None) -> str:

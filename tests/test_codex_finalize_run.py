@@ -21,6 +21,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_finalize_stage
 from cw.codex_finalize import _run
 from cw.codex_finalize._run import _context
@@ -30,7 +31,6 @@ from cw.config import load_state
 from cw.dev_queue import load_dev_queue
 from cw.dev_queue.dispositions import _extract_pr_url
 from cw.events import read_events
-from cw.local_runner import UNEXPECTED_ERROR
 from cw.merge_probe import MergeProbe
 from cw.models import (
     ClientConfig,

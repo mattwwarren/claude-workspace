@@ -29,7 +29,13 @@ from cw.models import (
     SessionStatus,
     TicketTask,
 )
-from cw.models.usage import SessionUsage, TokenTotals, UsageState
+from cw.models.usage import (
+    SessionUsage,
+    TokenTotals,
+    UsageStage,
+    UsageState,
+    UsageUnavailableReason,
+)
 from cw.orchestrate import TickSummary
 
 if TYPE_CHECKING:
@@ -329,6 +335,31 @@ def _usage(input_tokens: int, output_tokens: int) -> SessionUsage:
                 input_tokens=input_tokens, output_tokens=output_tokens, turns=1
             )
         },
+    )
+
+
+def _make_usage(
+    *,
+    state: UsageState = UsageState.RECORDED,
+    by_model: Mapping[str, TokenTotals] | None = None,
+    by_stage: Mapping[UsageStage, TokenTotals] | None = None,
+    unavailable_turns: int = 0,
+    unavailable_reason: UsageUnavailableReason | None = None,
+    subagents: Mapping[str, TokenTotals] | None = None,
+) -> SessionUsage:
+    """Rich ``SessionUsage`` builder for the usage report (#3551).
+
+    The sibling ``_usage`` builds one model ``"m"``; this one expresses
+    multi-model, per-stage, PARTIAL (with ``unavailable_turns`` / a reason),
+    UNAVAILABLE (empty ``by_model``) and subagent shapes.
+    """
+    return SessionUsage(
+        state=state,
+        by_model=dict(by_model or {}),
+        by_stage=dict(by_stage or {}),
+        unavailable_turns=unavailable_turns,
+        unavailable_reason=unavailable_reason,
+        subagents=dict(subagents or {}),
     )
 
 

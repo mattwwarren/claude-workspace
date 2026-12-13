@@ -39,9 +39,10 @@ since-boot start within the same tolerance, a different boot id is
 the wall clock. A marker without the pair (an older cw, or no ``/proc``) keeps
 the wall-clock comparison.
 
-Why a module of its own: :func:`cw.local_runner.read_process_start_time_ns`
+Why a module of its own: :func:`cw.process_start_time.read_process_start_time_ns`
 collapses absent and unreadable into ``None``, so it cannot serve R9, and
-``cw.local_runner`` is already past the module-size flag. This leaf imports
+``cw.dispatch_loop_identity`` (which this leaf imports) already uses that
+reader. This leaf imports
 only ``psutil``, ``cw.models`` and ``cw.dispatch_loop_identity``, so both
 ``cw.dispatch`` and ``cw.reconcile`` can import it without a cycle (so it
 carries its own small ``/proc/<pid>/stat`` parser rather than importing
@@ -164,7 +165,7 @@ class LaunchOwnerState(Enum):
 def probe_process_start_time_ns(pid: int) -> ProcessProbe:
     """Read *pid*'s start time, keeping absent and unreadable apart.
 
-    The tri-state sibling of :func:`cw.local_runner.read_process_start_time_ns`,
+    The tri-state sibling of :func:`cw.process_start_time.read_process_start_time_ns`,
     with the same start-time formula. The handler order is load-bearing:
     ``psutil.ZombieProcess`` subclasses ``psutil.NoSuchProcess``, and a zombie
     has not been reaped, so it is caught first and reported unreadable.

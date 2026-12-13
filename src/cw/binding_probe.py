@@ -26,6 +26,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from cw.backend_mcp_config import McpState, read_backend_mcp
+from cw.claude_settings import parse_enabled_plugins
 from cw.executor._capabilities import declared_capabilities
 from cw.models.capabilities import BindingProbeKind
 from cw.worktree import _git_dir, _ref_exists, _run_git
@@ -101,27 +102,14 @@ def _unreadable(reason: str, source: str | None) -> BindingProbe:
 def _plugin_enabled(enabled_plugins_raw: object, plugin_id: str) -> bool | None:
     """Exact-match *plugin_id* against an ``enabledPlugins`` value.
 
-    An object (Claude Code's documented ``"<plugin>@<marketplace>": bool``
-    shape) resolves to ``False`` when the key is absent, and to its value when
-    that value is a boolean; a list of plugin-id strings resolves by
-    membership. The complete container must match those shapes. Anything else
-    -- including a non-string key, a non-boolean value, or a non-string list
-    item -- returns ``None``: unrecognized, so the caller fails open.
+    The shape reading lives in :func:`cw.claude_settings.parse_enabled_plugins`
+    (shared with the spawn path). An id absent from a well-formed value resolves
+    to ``False``; an unrecognized value returns ``None``, so the caller fails open.
     """
-    if isinstance(enabled_plugins_raw, dict):
-        if not all(
-            isinstance(key, str) and isinstance(value, bool)
-            for key, value in enabled_plugins_raw.items()
-        ):
-            return None
-        if plugin_id not in enabled_plugins_raw:
-            return False
-        return bool(enabled_plugins_raw[plugin_id])
-    if isinstance(enabled_plugins_raw, list):
-        if not all(isinstance(plugin, str) for plugin in enabled_plugins_raw):
-            return None
-        return plugin_id in enabled_plugins_raw
-    return None
+    parsed = parse_enabled_plugins(enabled_plugins_raw)
+    if parsed is None:
+        return None
+    return parsed.get(plugin_id, False)
 
 
 class _NoBranch(str):

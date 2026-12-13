@@ -1,0 +1,448 @@
+"""CLI tests for ``cw usage-report`` (#3551)."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+from click.testing import CliRunner, Result
+from freezegun import freeze_time
+
+from cw.cli import main
+from cw.config import state_dir, state_file
+from cw.models import Session, SessionStatus
+from cw.models.usage import (
+    SessionUsage,
+    TokenTotals,
+    UsageStage,
+    UsageState,
+    UsageUnavailableReason,
+)
+from tests._shared.session_seeding import (
+    _make_daemon_session,
+    _make_usage,
+    _seed_sessions,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+_NOW = datetime(2026, 12, 6, 12, tzinfo=UTC)
+_FROZEN = "2026-12-06T12:00:00Z"
+_RECENT = _NOW - timedelta(days=2)
+_OLD = _NOW - timedelta(days=20)
+
+
+def _tot(inp: int, out: int, turns: int = 1) -> TokenTotals:
+    return TokenTotals(input_tokens=inp, output_tokens=out, turns=turns)
+
+
+def _sess(
+    sid: str,
+    usage: SessionUsage | None,
+    *,
+    anchor: datetime = _RECENT,
+    **overrides: object,
+) -> Session:
+    kwargs: dict[str, object] = {
+        "id": sid,
+        "name": f"client-a/auto-dev/T-{sid}",
+        "status": SessionStatus.COMPLETED,
+        "started_at": anchor,
+        "completed_at": anchor,
+        "usage": usage,
+    }
+    kwargs.update(overrides)
+    return _make_daemon_session(**kwargs)
+
+
+def _run(*args: str) -> Result:
+    with freeze_time(_FROZEN):
+        return CliRunner().invoke(main, ["usage-report", *args])
+
+
+def _json(*args: str) -> dict[str, object]:
+    result = _run("--json", *args)
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert isinstance(payload, dict)
+    return payload
+
+
+def _obj(value: object) -> dict[str, object]:
+    assert isinstance(value, dict)
+    return value
+
+
+def _sum_total(payload: dict[str, object], key: str) -> int:
+    rows = payload[key]
+    assert isinstance(rows, list)
+    return sum(
+        int(str(_obj(r)["input_tokens"])) + int(str(_obj(r)["output_tokens"]))
+        for r in rows
+    )
+
+
+class TestReconciliation:
+    def test_totals_reconcile_with_sum_of_session_usage_in_window(
+        self, tmp_config_dir: Path
+    ) -> None:
+        in_window = [
+            _sess(
+                "a",
+                _make_usage(
+                    by_model={"m1": _tot(100, 10), "m2": _tot(7, 3)},
+                    by_stage={UsageStage.IMPL: _tot(107, 13)},
+                ),
+            ),
+            _sess(
+                "b",
+                _make_usage(
+                    by_model={"m1": _tot(50, 5)},
+                    by_stage={UsageStage.PLAN: _tot(50, 5)},
+                ),
+            ),
+        ]
+        out_of_window = _sess(
+            "old", _make_usage(by_model={"m1": _tot(9999, 1)}), anchor=_OLD
+        )
+        _seed_sessions(*in_window, out_of_window)
+
+        payload = _json()
+
+        expected = sum(s.usage.total_tokens or 0 for s in in_window if s.usage)
+        totals = _obj(payload["totals"])
+        assert (
+            int(str(totals["input_tokens"])) + int(str(totals["output_tokens"]))
+            == expected
+        )
+        assert _sum_total(payload, "by_model") == expected
+        assert _sum_total(payload, "by_stage") == expected
+        assert _obj(payload["sessions"])["in_window"] == 2
+
+    def test_excluded_sessions_counted_not_zero_summed(
+        self, tmp_config_dir: Path
+    ) -> None:
+        _seed_sessions(
+            _sess("a", _make_usage(by_model={"m": _tot(10, 5)})),
+            _sess(
+                "u",
+                _make_usage(
+                    state=UsageState.UNAVAILABLE,
+                    unavailable_reason=UsageUnavailableReason.NO_OUTPUT,
+                ),
+            ),
+            _sess("n", None),
+        )
+
+        payload = _json()
+
+        counts = _obj(payload["sessions"])
+        assert counts["in_window"] == 3
+        assert counts["unavailable"] == 1
+        assert counts["no_usage"] == 1
+        assert counts["counted"] == 1
+        assert _obj(counts["unavailable_by_reason"]) == {"no_output": 1}
+        assert _obj(payload["totals"])["turns"] == 1
+        assert _sum_total(payload, "by_model") == 15
+
+    def test_reconciles_when_path_like_model_merges_into_other(
+        self, tmp_config_dir: Path
+    ) -> None:
+        _seed_sessions(
+            _sess(
+                "a",
+                _make_usage(
+                    by_model={"/home/x/m.gguf": _tot(30, 3), "plain": _tot(10, 1)}
+                ),
+            )
+        )
+
+        payload = _json()
+
+        models = payload["by_model"]
+        assert isinstance(models, list)
+        assert {_obj(r)["model"] for r in models} == {"other", "plain"}
+        assert _sum_total(payload, "by_model") == 44
+        totals = _obj(payload["totals"])
+        assert (
+            int(str(totals["input_tokens"])) + int(str(totals["output_tokens"])) == 44
+        )
+
+
+class TestWindowFlags:
+    def test_days_flag(self, tmp_config_dir: Path) -> None:
+        _seed_sessions(
+            _sess(
+                "a",
+                _make_usage(by_model={"m": _tot(1, 1)}),
+                anchor=_NOW - timedelta(days=3),
+            ),
+            _sess(
+                "b",
+                _make_usage(by_model={"m": _tot(1, 1)}),
+                anchor=_NOW - timedelta(days=10),
+            ),
+        )
+        assert _obj(_json("--days", "5")["sessions"])["in_window"] == 1
+        assert _obj(_json("--days", "30")["sessions"])["in_window"] == 2
+
+    def test_default_window_is_seven_days(self, tmp_config_dir: Path) -> None:
+        _seed_sessions(
+            _sess("a", None, anchor=_NOW - timedelta(days=6)),
+            _sess("b", None, anchor=_NOW - timedelta(days=8)),
+        )
+        payload = _json()
+        assert _obj(payload["sessions"])["in_window"] == 1
+        assert _obj(payload["window"])["start"] == "2026-11-29T12:00:00+00:00"
+        assert _obj(payload["window"])["end"] == "2026-12-06T12:00:00+00:00"
+
+    def test_since_until_flags(self, tmp_config_dir: Path) -> None:
+        _seed_sessions(
+            _sess("a", None, anchor=datetime(2026, 12, 1, tzinfo=UTC)),
+            _sess("b", None, anchor=datetime(2026, 12, 3, tzinfo=UTC)),
+            _sess("c", None, anchor=datetime(2026, 12, 5, tzinfo=UTC)),
+        )
+        payload = _json(
+            "--since",
+            "2026-12-02T00:00:00+00:00",
+            "--until",
+            "2026-12-04T00:00:00+00:00",
+        )
+        assert _obj(payload["sessions"])["in_window"] == 1
+
+    def test_since_with_days_is_usage_error_exit_2(self, tmp_config_dir: Path) -> None:
+        result = _run("--since", "2026-12-01T00:00:00+00:00", "--days", "3")
+        assert result.exit_code == 2
+        assert "--days" in result.output
+
+    def test_bad_since_exits_1_naming_the_flag(self, tmp_config_dir: Path) -> None:
+        result = _run("--since", "yesterday-ish")
+        assert result.exit_code == 1
+        assert "Cannot parse --since value 'yesterday-ish'" in result.output
+
+    def test_bad_until_exits_1_naming_the_flag(self, tmp_config_dir: Path) -> None:
+        result = _run("--until", "nope")
+        assert result.exit_code == 1
+        assert "Cannot parse --until value 'nope'" in result.output
+
+    def test_until_before_since_exits_1(self, tmp_config_dir: Path) -> None:
+        result = _run(
+            "--since",
+            "2026-12-04T00:00:00+00:00",
+            "--until",
+            "2026-12-02T00:00:00+00:00",
+        )
+        assert result.exit_code == 1
+        assert "until" in result.output
+
+    def test_naive_since_warns_and_assumes_utc(self, tmp_config_dir: Path) -> None:
+        _seed_sessions(_sess("a", None, anchor=datetime(2026, 12, 3, tzinfo=UTC)))
+        result = _run("--json", "--since", "2026-12-01")
+        assert result.exit_code == 0, result.output
+        assert (
+            "Warning: --since '2026-12-01' has no timezone; assuming UTC"
+            in result.stderr
+        )
+        payload = json.loads(result.stdout)
+        assert payload["window"]["start"] == "2026-12-01T00:00:00+00:00"
+
+
+class TestOutput:
+    def test_text_output_default(self, tmp_config_dir: Path) -> None:
+        _seed_sessions(_sess("a", _make_usage(by_model={"m": _tot(100, 50)})))
+        result = _run()
+        assert result.exit_code == 0, result.output
+        assert "By model" in result.stdout
+        assert "150" in result.stdout
+        assert "no price" in result.stdout
+        assert "subagent spend is not included" in result.stdout
+
+    def test_json_output_is_valid_and_versioned(self, tmp_config_dir: Path) -> None:
+        _seed_sessions(_sess("a", _make_usage(by_model={"m": _tot(1, 1)})))
+        payload = _json()
+        assert payload["schema_version"] == 1
+        assert payload["identifiers_included"] is False
+        assert payload["includes_subagents"] is False
+
+    def test_empty_state_reports_no_sessions(self, tmp_config_dir: Path) -> None:
+        result = _run()
+        assert result.exit_code == 0, result.output
+        assert "no sessions in window" in result.stdout
+
+    def test_usage_report_resolves_from_main_help(self) -> None:
+        result = CliRunner().invoke(main, ["--help"])
+        assert result.exit_code == 0
+        assert "usage-report" in result.output
+
+
+class TestPrivacyContract:
+    def _seed(self) -> None:
+        _seed_sessions(
+            _sess(
+                "sess-secret-id",
+                _make_usage(
+                    by_model={"/home/secret/m.gguf": _tot(10, 5)},
+                    by_stage={UsageStage.IMPL: _tot(10, 5)},
+                ),
+                name="secretclient/auto-dev/SECRET-77",
+                client="secretclient",
+                branch="feature/secret-branch",
+                workspace_path=Path("/home/secret/workspace"),
+                worktree_path=Path("/home/secret/worktree"),
+                lane="secret-lane",
+            )
+        )
+
+    _SECRETS = (
+        "secretclient",
+        "SECRET-77",
+        "sess-secret-id",
+        "secret-branch",
+        "/home/secret",
+        "secret-lane",
+        "m.gguf",
+    )
+
+    def test_default_text_has_no_client_ticket_or_path(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed()
+        result = _run()
+        assert result.exit_code == 0, result.output
+        for needle in self._SECRETS:
+            assert needle not in result.output
+        assert str(tmp_config_dir) not in result.output
+
+    def test_default_json_has_no_client_ticket_or_path(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed()
+        result = _run("--json")
+        assert result.exit_code == 0, result.output
+        for needle in self._SECRETS:
+            assert needle not in result.output
+        payload = json.loads(result.stdout)
+        assert "by_client" not in payload
+        assert "by_ticket" not in payload
+
+    def test_include_identifiers_adds_client_and_ticket_but_never_paths(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed()
+        result = _run("--json", "--include-identifiers")
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["identifiers_included"] is True
+        assert payload["by_client"][0]["client"] == "secretclient"
+        assert payload["by_ticket"][0]["ticket"] == "SECRET-77"
+        for needle in (
+            "sess-secret-id",
+            "secret-branch",
+            "/home/secret/workspace",
+            "/home/secret/worktree",
+            "secret-lane",
+            "secretclient/auto-dev",
+        ):
+            assert needle not in result.output
+
+    def test_include_identifiers_still_redacts_path_like_model(
+        self, tmp_config_dir: Path
+    ) -> None:
+        self._seed()
+        result = _run("--include-identifiers")
+        assert result.exit_code == 0, result.output
+        assert "/home/secret/m.gguf" not in result.stdout
+        assert "other" in result.stdout
+        assert "By client" in result.stdout
+        assert "By ticket" in result.stdout
+
+
+def _touch_archive(date: str) -> None:
+    state_dir().mkdir(parents=True, exist_ok=True)
+    (state_dir() / f"sessions.{date}.json").write_text("")
+
+
+class TestArchiveNotice:
+    def test_notice_on_stderr_when_archive_dated_in_or_after_window(
+        self, tmp_config_dir: Path
+    ) -> None:
+        _touch_archive("2026-12-04")
+        result = _run()
+        assert result.exit_code == 0, result.output
+        assert (
+            "1 archived session files may hold in-window sessions; not read"
+            in result.stderr
+        )
+        assert "archived session files" not in result.stdout
+
+    def test_no_notice_when_archives_predate_window(self, tmp_config_dir: Path) -> None:
+        _touch_archive("2026-10-01")
+        result = _run()
+        assert result.exit_code == 0, result.output
+        assert "archived session files" not in result.stderr
+
+    def test_json_field_archived_files_not_shown(self, tmp_config_dir: Path) -> None:
+        _touch_archive("2026-12-04")
+        _touch_archive("2026-12-05")
+        _touch_archive("2026-10-01")
+        assert _json()["archived_files_not_shown"] == 2
+
+    def test_aware_since_with_non_utc_offset_compares_utc_date(
+        self, tmp_config_dir: Path
+    ) -> None:
+        _touch_archive("2026-11-30")
+        result = _run(
+            "--since", "2026-12-01T00:00+14:00", "--until", "2026-12-05T00:00:00+00:00"
+        )
+        assert result.exit_code == 0, result.output
+        assert "1 archived session files may hold in-window sessions" in result.stderr
+
+
+class TestReadOnly:
+    def test_state_file_bytes_unchanged(self, tmp_config_dir: Path) -> None:
+        _seed_sessions(_sess("a", _make_usage(by_model={"m": _tot(1, 1)})))
+        before = state_file().read_bytes()
+        assert _run().exit_code == 0
+        assert _run("--json", "--include-identifiers").exit_code == 0
+        assert state_file().read_bytes() == before
+
+    def test_does_not_take_sessions_lock(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _seed_sessions(_sess("a", _make_usage(by_model={"m": _tot(1, 1)})))
+        _touch_archive("2026-12-04")
+        entered: list[str] = []
+
+        def _forbidden(name: str) -> Callable[..., None]:
+            def _fail(*_a: object, **_k: object) -> None:
+                entered.append(name)
+                pytest.fail(f"{name} must not be called by a read-only report")
+
+            return _fail
+
+        for target in (
+            "cw.config.sessions_lock",
+            "cw.session_retention.sessions_lock",
+            "cw.config.mutate_state",
+            "cw.config.save_state",
+            "cw.session_retention.save_state",
+        ):
+            monkeypatch.setattr(target, _forbidden(target))
+
+        result = _run()
+
+        assert result.exit_code == 0, result.output
+        assert entered == []
+        assert "1 archived session files" in result.stderr
+
+    def test_corrupt_state_surfaces_cwerror_exit_1(self, tmp_config_dir: Path) -> None:
+        state_dir().mkdir(parents=True, exist_ok=True)
+        state_file().write_text("{not json")
+        result = _run()
+        assert result.exit_code == 1
+        assert "cannot read cw state" in result.output
+        assert str(tmp_config_dir) not in result.output

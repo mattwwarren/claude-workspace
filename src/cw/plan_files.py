@@ -1,10 +1,10 @@
 """Parse the plan's ``## Files Modified`` manifest (#1905).
 
-LocalExecutor pre-flight uses this to hand aider an explicit ``--file`` list
-instead of letting aider's own path-mention heuristic decide which files enter
-the chat (``Coder.check_for_file_mentions``). Per #1881, ``## Files Modified``
-is the plan's *complete* file inventory — every test file and mechanical
-companion, not a source-only subset — so it is the right manifest for that.
+The codex plan/impl stages and ``cw review consolidate`` use this to read the
+plan's file manifest. Per #1881, ``## Files Modified`` is the plan's *complete*
+file inventory — every test file and mechanical companion, not a source-only
+subset — so it is the right manifest for scope checks. (It was introduced for
+the removed aider-based local executor's ``--file`` pre-flight, #3995.)
 
 MIRRORED, NOT SHARED. ``.claude/scripts/check_plan_scope_conformance.py``
 (``_parse_files_modified`` and its ``_extract_path_token`` / ``_looks_like_path``
@@ -224,10 +224,9 @@ def parse_plan_files_modified(plan_text: str) -> list[str]:
     ``some/dir/`` and ``some/dir/tool_a.py``. See :func:`_resolve_nested_path`.
 
     Returns an empty list when no matching heading is found. Unlike the gate
-    script's caller (which treats that as a parse error), LocalExecutor treats
-    an empty manifest as "emit no ``--file`` flags" — i.e. it falls back to the
-    pre-#1905 behaviour of letting aider pick files itself, rather than
-    hard-blocking a plan that predates the manifest convention.
+    script's caller (which treats that as a parse error), callers here treat an
+    empty manifest as "no declared file scope" rather than hard-blocking a plan
+    that predates the manifest convention.
     """
     paths: list[str] = []
     dir_ctx: tuple[int, str] | None = None

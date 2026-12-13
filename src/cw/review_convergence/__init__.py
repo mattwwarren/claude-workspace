@@ -93,6 +93,7 @@ from cw.review_convergence._backend import (
     resolve_confirm_backend,
 )
 from cw.review_convergence._basis import (
+    LedgerRead,
     derive_round_basis,
     read_ledger_for_basis,
     round_prior_head,
@@ -312,6 +313,7 @@ __all__ = [
     "FrozenCounts",
     "GatingSeverity",
     "HeldEntry",
+    "LedgerRead",
     "LedgerStatus",
     "MergeTolerance",
     "NextAction",

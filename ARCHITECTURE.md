@@ -228,7 +228,7 @@ mechanism, each carrying its own copy of the don't-clobber guard, with no
 record of which mechanism wrote the result. The invariant this RFC
 establishes: "every backend has a designated harvest authority that pushes
 through one validated door" — an importable `emit_result()` extracted from
-`cw result emit`'s internals. Supervised-child backends (codex, aider/local)
+`cw result emit`'s internals. Supervised-child backends (codex)
 harvest directly in their executor; the detached Claude daemon harvests via
 the Stop hook; reconcile's transcript scraping remains only as explicitly
 labeled salvage. "Consumers read `session.last_result` only — never

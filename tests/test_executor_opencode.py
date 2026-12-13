@@ -12,11 +12,11 @@ import pytest
 
 from cw.auto_dev_result import AutoDevResult
 from cw.bindings_block import BINDINGS_BEGIN, bindings_block_for
+from cw.blocked_result import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR
 from cw.config import load_state
 from cw.executor import OpencodeExecutor, resolve_executor
 from cw.executor.core import FakeFireAndForgetRunner, _PreflightOK
 from cw.executor.opencode import _opencode_preflight
-from cw.local_runner import LIVENESS_UNAVAILABLE, UNEXPECTED_ERROR
 from cw.models import (
     OPENCODE_BACKEND,
     ClientConfig,

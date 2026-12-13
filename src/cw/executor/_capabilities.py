@@ -98,35 +98,12 @@ OPENCODE_CAPABILITIES = HarnessCapabilities(
     usage_source=UsageSource.UNAVAILABLE,
 )
 
-# Ground: aider runs the IMPL task message only, so local declares IMPL and
-# the stage pre-flight parks every other stage as `stage_unsupported` (#3219).
-# `repair_entry` is `blocks_adopted`: an adopted repair row parks, a plain
-# feedback row without an adoption branch runs (#2944). Local has no MCP, so
-# no binding read and no tool narrowing.
-LOCAL_CAPABILITIES = HarnessCapabilities(
-    harness=Harness.LOCAL,
-    stages=frozenset({Stage.IMPL}),
-    skills=False,
-    subagents=False,
-    binding_probe=BindingProbeKind.NONE,
-    sandbox_modes=frozenset(),
-    clean_mode_review=False,
-    review_engine=False,
-    repair_entry=RepairEntry.BLOCKS_ADOPTED,
-    tool_narrowing=ToolNarrowing.NONE,
-    # RFC 0022 P2 (#4105): local has no MCP and no skill loader.
-    mcp_context_narrowing=ContextNarrowing.NONE,
-    skill_context_narrowing=ContextNarrowing.NONE,
-    usage_source=UsageSource.UNAVAILABLE,
-)
-
 _BY_BACKEND: dict[str, HarnessCapabilities] = {
     caps.harness.value: caps
     for caps in (
         CLAUDE_NATIVE_CAPABILITIES,
         CODEX_CAPABILITIES,
         OPENCODE_CAPABILITIES,
-        LOCAL_CAPABILITIES,
     )
 }
 

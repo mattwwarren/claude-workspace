@@ -17,7 +17,7 @@ import cw.doctor.capabilities as cap_mod
 from cw.doctor._shared import CheckResult, DoctorReport
 from cw.doctor.capabilities import _check_harness_capabilities
 from cw.doctor.core import _client_config_checks
-from cw.models import CODEX_BACKEND, LOCAL_BACKEND, OPENCODE_BACKEND, Stage
+from cw.models import CODEX_BACKEND, OPENCODE_BACKEND, Stage
 from cw.models.capabilities import ContextNarrowing
 from cw.models.orchestrator_config.constants import CLAUDE_NATIVE_BACKEND
 from cw.models.worker_profile import WorkerProfile
@@ -52,7 +52,7 @@ def test_a_backend_declaring_every_routed_stage_is_ok(backend: str) -> None:
     assert _CAVEAT in result.detail
 
 
-@pytest.mark.parametrize("backend", [OPENCODE_BACKEND, LOCAL_BACKEND])
+@pytest.mark.parametrize("backend", [OPENCODE_BACKEND])
 def test_a_routed_stage_the_backend_does_not_declare_fails(backend: str) -> None:
     """R8 (#3744): ``first_unmet`` would park it ``stage_unsupported``."""
     result = _result_for(backend)
@@ -81,36 +81,25 @@ def test_empty_sandbox_renders_as_harness_managed() -> None:
 def test_mixed_lane_yields_one_result_per_backend_in_first_appearance_order() -> None:
     lane = make_lane(
         "default",
-        executors={Stage.REVIEW: CODEX_BACKEND, Stage.IMPL: LOCAL_BACKEND},
+        executors={Stage.REVIEW: CODEX_BACKEND, Stage.IMPL: OPENCODE_BACKEND},
         stages=[Stage.REVIEW, Stage.IMPL],
     )
     client = make_client(lane, name="client-a")
     results = _check_harness_capabilities({"client-a": client})
     assert [r.name for r in results] == [
         "harness-capabilities/client-a/default/codex",
-        "harness-capabilities/client-a/default/local",
+        "harness-capabilities/client-a/default/opencode",
     ]
 
 
 def test_mismatch_note_names_the_routed_stage_and_fails() -> None:
     lane = make_lane(
-        "default", executors={Stage.PLAN: LOCAL_BACKEND}, stages=[Stage.PLAN]
+        "default", executors={Stage.FINALIZE: OPENCODE_BACKEND}, stages=[Stage.FINALIZE]
     )
     client = make_client(lane, name="client-a")
     (result,) = _check_harness_capabilities({"client-a": client})
     assert "declared, not enforced" not in result.detail
     assert "parks such a spawn as stage_unsupported" in result.detail
-    assert "routes plan to local" in result.detail
-    assert result.ok is False
-    assert result.warn is False
-
-
-def test_opencode_finalize_carries_the_note_and_fails() -> None:
-    lane = make_lane(
-        "default", executors={Stage.FINALIZE: OPENCODE_BACKEND}, stages=[Stage.FINALIZE]
-    )
-    client = make_client(lane, name="client-a")
-    (result,) = _check_harness_capabilities({"client-a": client})
     assert "routes finalize to opencode" in result.detail
     assert result.ok is False
     assert result.warn is False
@@ -157,7 +146,6 @@ _PROFILE_STAGE: dict[str, Stage] = {
     CLAUDE_NATIVE_BACKEND: Stage.PLAN,
     CODEX_BACKEND: Stage.PLAN,
     OPENCODE_BACKEND: Stage.PLAN,
-    LOCAL_BACKEND: Stage.IMPL,
 }
 
 
@@ -186,7 +174,6 @@ def test_no_profile_detail_has_no_profile_clause(backend: str) -> None:
         (CLAUDE_NATIVE_BACKEND, f"; {_APPLIED}; {_ABILITY}"),
         (CODEX_BACKEND, f"; {_PARTLY}; {_ABILITY}"),
         (OPENCODE_BACKEND, f"; {_UNSUPPORTED}; {_ABILITY}"),
-        (LOCAL_BACKEND, f"; {_UNSUPPORTED}; {_ABILITY}"),
     ],
 )
 def test_profile_tokens_per_backend(backend: str, suffix: str) -> None:
@@ -208,10 +195,9 @@ def test_extras_not_honoured_on_codex_in_configured_order() -> None:
     ("backend", "named"),
     [
         (OPENCODE_BACKEND, "opencode"),
-        (LOCAL_BACKEND, "local"),
     ],
 )
-def test_extras_on_opencode_and_local_are_named(backend: str, named: str) -> None:
+def test_extras_on_opencode_is_named(backend: str, named: str) -> None:
     result = _profiled(backend, WorkerProfile(extra_mcp_servers=["c"]))
     assert f"; extras c not honoured on {named} (ceiling)" in result.detail
 
@@ -272,7 +258,7 @@ def test_unrecognized_backend_skips_profile_clause() -> None:
 def test_mixed_lane_each_backend_row_has_its_own_clause() -> None:
     lane = make_lane(
         "default",
-        executors={Stage.REVIEW: CODEX_BACKEND, Stage.IMPL: LOCAL_BACKEND},
+        executors={Stage.REVIEW: CODEX_BACKEND, Stage.IMPL: OPENCODE_BACKEND},
         stages=[Stage.REVIEW, Stage.IMPL],
     )
     client = make_client(
@@ -280,11 +266,11 @@ def test_mixed_lane_each_backend_row_has_its_own_clause() -> None:
     )
     by_name = {r.name: r for r in _check_harness_capabilities({"client-a": client})}
     codex_row = by_name["harness-capabilities/client-a/default/codex"]
-    local_row = by_name["harness-capabilities/client-a/default/local"]
+    opencode_row = by_name["harness-capabilities/client-a/default/opencode"]
     assert _PARTLY in codex_row.detail
     assert "not honoured on codex (ceiling)" in codex_row.detail
-    assert _UNSUPPORTED in local_row.detail
-    assert "not honoured on local (ceiling)" in local_row.detail
+    assert _UNSUPPORTED in opencode_row.detail
+    assert "not honoured on opencode (ceiling)" in opencode_row.detail
 
 
 @pytest.mark.parametrize(
@@ -317,6 +303,64 @@ def test_profile_clause_mapping_table(
     )
     clause = cap_mod._profile_clause(client, "default", CODEX_BACKEND, caps)
     assert clause == f"; {level}; {_ABILITY}"
+
+
+_BAD_JSON = "{not json"
+
+
+def _profiled_at(backend: str, workspace: Path) -> CheckResult:
+    """As :func:`_profiled`, with the client checkout rooted at *workspace*."""
+    stage = _PROFILE_STAGE[backend]
+    lane = make_lane("default", executors={stage: backend}, stages=[stage])
+    client = make_client(
+        lane, name="client-a", profile=WorkerProfile(), workspace_path=workspace
+    )
+    (result,) = _check_harness_capabilities({"client-a": client})
+    return result
+
+
+def test_unreadable_user_settings_replaces_profile_applied(tmp_path: Path) -> None:
+    user_settings = Path.home() / ".claude" / "settings.json"
+    user_settings.parent.mkdir(parents=True, exist_ok=True)
+    user_settings.write_text(_BAD_JSON, encoding="utf-8")
+
+    result = _profiled_at(CLAUDE_NATIVE_BACKEND, tmp_path)
+
+    assert f"; {_PARTLY}; settings read failed: {user_settings}: malformed JSON" in (
+        result.detail
+    )
+    assert _APPLIED not in result.detail
+
+
+def test_broken_checkout_settings_is_named(tmp_path: Path) -> None:
+    checkout_settings = tmp_path / ".claude" / "settings.json"
+    checkout_settings.parent.mkdir(parents=True, exist_ok=True)
+    checkout_settings.write_text(_BAD_JSON, encoding="utf-8")
+
+    result = _profiled_at(CLAUDE_NATIVE_BACKEND, tmp_path)
+
+    assert f"settings read failed: {checkout_settings}: malformed JSON" in result.detail
+
+
+def test_read_failure_keeps_ok_and_warn(tmp_path: Path) -> None:
+    user_settings = Path.home() / ".claude" / "settings.json"
+    user_settings.parent.mkdir(parents=True, exist_ok=True)
+    user_settings.write_text(_BAD_JSON, encoding="utf-8")
+
+    result = _profiled_at(CLAUDE_NATIVE_BACKEND, tmp_path)
+
+    assert result.ok is True
+    assert result.warn is False
+
+
+def test_codex_row_ignores_a_read_failure(tmp_path: Path) -> None:
+    user_settings = Path.home() / ".claude" / "settings.json"
+    user_settings.parent.mkdir(parents=True, exist_ok=True)
+    user_settings.write_text(_BAD_JSON, encoding="utf-8")
+
+    result = _profiled_at(CODEX_BACKEND, tmp_path)
+
+    assert "settings read failed" not in result.detail
 
 
 def test_profile_detail_is_deterministic() -> None:
