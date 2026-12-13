@@ -362,6 +362,19 @@ suppression and a `next_command` key, plus a `task.pending_stuck` push for a
 PENDING row stuck 15 minutes (#3976); see the operator channel doc's "Parity
 with `cw orchestrate watch`" section.
 
+The server filters `cw-operator` per session (#3979). The proxy subscribes
+to `--client-id`, else the client inferred from the working directory; a
+dispatched worker subscribes to nothing. If inference fails the session is
+subscribed to nothing and gets a `subscription_empty` push: call the
+`subscribe` tool. A subscribed session does not receive client-less pages
+(fleet-wide `session.needs_attention`); read those with `cw event tail`. Use
+the `status` tool for the parked and stuck rows in scope and the sessions that
+overlap yours, and `mark` / `unmark` to tell other sessions what you are
+working on (advisory; changes no row). A page sent while no session matched is
+not re-sent; `status` still shows the row. After an upgrade restart
+`cw queue-channel serve` first, then the sessions. See the operator channel
+doc's "Subscriptions" section.
+
 An orchestrator started with `cw orchestrator-start` gets this wiring per
 session and registers as an orchestrator (`Session.is_orchestrator`, #3789),
 so it uses no per-client ceiling slot. Under `reap_policy: signal_only` a dead
@@ -410,6 +423,14 @@ A row's `stop_continuations` key (`cw queue peek --json`, and the `└─ auto-c
 line in the text table) appears only once the Stop hook has auto-continued a
 no-sentinel turn for the row's current stage (#2348, `session-disposition.md` §6f).
 Absent means none; it is not a stall signal on its own.
+
+A finished fix session is released by reconcile without an operator
+(`session-disposition.md` §6h, #4034): a held row's WAIT line names the fix agent
+(`fix_agent_session`), and the row returns to PENDING on its own once the fix
+session completes. Expect up to about 31 minutes after the session's last
+deferring Stop when that Stop deferred on `background_tasks`, otherwise about 5
+minutes. To see why its Stop hook returned early, read
+`cw event tail --type session.stop_hook_early_return --json`.
 
 ---
 
@@ -7687,7 +7708,9 @@ All three channels (`cw-pr-events`, `cw-queue-events`, `cw-operator`) are live
 only. A subscriber receives the records broadcast after its connection opens,
 and nothing before. There is no `subscribe_with_cursor` replay, no per-subscriber
 cursor, and no `POST /ack` or `POST /operator/ack` endpoint. The SSE URL carries
-no `client_id`, and the servers ignore one if an older proxy still sends it.
+no `client_id`, and the servers ignore one if an older proxy still sends it. The
+`cw-operator` proxy sends `connection_id` (#3979), which names its subscription
+and selects no backlog.
 
 - **Why:** replay on subscribe re-sent the whole log to any new subscriber, and
   the cursors never advanced (#3993). The ack and cursor surface had no consumer

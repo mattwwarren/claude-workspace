@@ -115,6 +115,12 @@ post-lock after the close, #2549) and owns the row's disposition, resuming an
 interrupted act on a later tick. It is at-least-once — a crash
 before the act marks its audit done re-emits it — and every copy of one act
 carries the same `(session_id, act_started_at)`.
+`reason: "fix_turn_ended"` (with `crashed: false`) when reconcile's finished
+fix-session sweep completes a FIX-purpose session whose harness roster entry
+reports `state == "done"` (#4034; `ticket_id` is the row's). The dispatch
+consumer completes no row for it: it matches rows by `session_id`, which holds
+the review session's id, and the fix-dispatch completions phase unparks the
+row instead.
 
 The boot pass over crash-orphaned codex reviews
 (`reap_orphaned_codex_sessions_at_boot` in `cw.reconcile.codex_boot`, #2285)
@@ -1682,7 +1688,7 @@ open enum; consumers MUST tolerate unknown values. Known values:
   `BREADCRUMB_PAUSED_STATUSES`), so the breadcrumb is visible in
   `cw event tail` only.
 - `"worktree_probe_unavailable"` — the reconcile dirty-check pre-pass (`cw.reconcile.dirty_checks.DirtyChecks.settle_outages`, #2662) could not run a session's worktree dirty check for a host-global or transient reason, so it deferred that session's row to the next tick instead of reading it clean or parking it. **Client-scoped, not session-scoped:** `session_name` is empty, `ticket_id`, `claude_session_id` and `lane` are `null`, `crashed` is `false`, and `session_id` is the synthetic `worktree-probe:<kind>@<iso8601>` (the firing instant is folded in for the same `--dedup-terminal` reason as `dispatch_loop_stale`). `client` is the client of the first session that hit this kind on the tick, deliberately: the cause is host-wide, so one event per kind is emitted and it is attributed to that one client. `breadcrumbs` is exactly `"<kind>: <detail>"`, where `<kind>` is `client` (`clients.yaml` unreadable, unparseable, invalid, or no clients configured) or `git` (a missing or non-running `git`, any `OSError`, an unrecognized non-zero exit of `git branch --show-current` such as a dubious-ownership or bad-config failure, or a stray `CwError` or undecodable git output (`UnicodeDecodeError`) from the unsaved-work probe), and `<detail>` is the original exception type, a colon, then the first line of its message (at most 200 characters; for an unrecognized `git` exit the message is `git branch --show-current exited <rc>: <first stderr line, at most 120 characters>`), for example `git: BranchLookupError: git branch --show-current exited 128: fatal: detected dubious ownership in repository at '/x'`. The number of affected sessions is deliberately not reported. **Edge-triggered, per process:** one event when a kind first appears after a tick without it, silence while it persists, and one more after a tick in which no session hit it. A persistent per-row cause of the `git` kind (for example undecodable git output in one worktree) defers that row every tick while the event fires once per process. A tick whose dirty-check pass stopped at the per-tick cap or budget never ends an episode: it announces a newly seen kind but drops none. A tick whose pre-pass returned early because the state could not be read settles nothing, so it neither ends nor starts an episode. Known residual: when the phantom pre-pass (`prepass_phantom_ids`) yields an empty set because of a roster error or a daemon outage, that pass observes nothing but is not treated as unobserved, so a latched kind can be dropped and the same persistent outage re-announced once the roster recovers; this is event noise only, since nothing is parked or reverted and no push is sent. A short-lived `cw start`/`cw doctor --reap` process emits its own. The event mutates nothing: the deferred row stays RUNNING and bound, and no push notification is sent. `cw orchestrate watch` renders `reason=<breadcrumbs>` for this status, but its dedupe latch keys the page on `(session.needs_attention, client, "*", worktree_probe_unavailable)` and this event carries no `renotify_marker` and nothing clears that key, so the first outage per client pages and every later episode for the same client (including a different `<kind>`) is dropped by the latch; all episodes remain visible in `cw event tail`. `cw board` renders this event as the client-header ATTENTION badge of the attributed client for its 24-hour event-feed window (`_EVENT_FEED_WINDOW` in `cw.board`), because it is a `session.needs_attention` event with `ticket_id: null`. The cause is host-wide and the attributed client is only the first one affected, so do not read the badge as client-specific; `cw event tail` shows the cause in `breadcrumbs`.
-- `"roster_skip_streak"` — `_reconcile_locked` found the tick's lockless roster snapshot stale or missing (`RosterUnavailableError.skips_tick`, #2550) on `ROSTER_SKIP_ATTENTION_THRESHOLD` (3) consecutive ticks, so every roster-dependent sweep (phantom, concierge, terminal backstops) was skipped each time (`cw.reconcile.roster_skip_streak`, #3335). **Fleet-wide, not client- or session-scoped:** `client` and `session_name` are empty, `ticket_id`, `claude_session_id` and `lane` are `null`, `crashed` is `false`, and `session_id` is the synthetic `roster-skip:<count>@<iso8601>`. `breadcrumbs` is `"<count> consecutive ticks skipped the roster-dependent sweeps (last cause: <cause>)"`, where `<cause>` is `missing` or `stale age=<seconds>s`. **Edge-triggered, per process:** fires once on reaching the threshold, stays silent while the streak persists, and re-arms after a tick that used the roster. A failed roster read (`reason="failed"`) is not a skip: it keeps the daemon-outage path and ends the streak. The count is in-process only (not persisted), so a short-lived `cw start`/`cw doctor --reap` holds its own and in practice only the long-lived dispatch loop reaches it. A failed emit (`CwError`/`OSError`) is logged and retried on the next skipped tick. The event mutates nothing and sends no push notification. `cw orchestrate watch` filters it out (its `client` is `""`); `cw event tail` and the operator channel show it.
+- `"roster_skip_streak"` — `_reconcile_locked` found the tick's lockless roster snapshot stale or missing (`RosterUnavailableError.skips_tick`, #2550) on `ROSTER_SKIP_ATTENTION_THRESHOLD` (3) consecutive ticks, so every roster-dependent sweep (phantom, concierge, terminal backstops) was skipped each time (`cw.reconcile.roster_skip_streak`, #3335). **Fleet-wide, not client- or session-scoped:** `client` and `session_name` are empty, `ticket_id`, `claude_session_id` and `lane` are `null`, `crashed` is `false`, and `session_id` is the synthetic `roster-skip:<count>@<iso8601>`. `breadcrumbs` is `"<count> consecutive ticks skipped the roster-dependent sweeps (last cause: <cause>)"`, where `<cause>` is `missing` or `stale age=<seconds>s`. **Edge-triggered, per process:** fires once on reaching the threshold, stays silent while the streak persists, and re-arms after a tick that used the roster. A failed roster read (`reason="failed"`) is not a skip: it keeps the daemon-outage path and ends the streak. The count is in-process only (not persisted), so a short-lived `cw start`/`cw doctor --reap` holds its own and in practice only the long-lived dispatch loop reaches it. A failed emit (`CwError`/`OSError`) is logged and retried on the next skipped tick. The event mutates nothing and sends no push notification. `cw orchestrate watch` filters it out (its `client` is `""`); `cw event tail` shows it, and so do operator-channel connections without a subscription (a subscribed `cw-operator` session does not receive client-less pages, #3979).
 - `"freshness_gate_blocked"` — A client's consecutive freshness-gate-block
   latch (`ClientConcurrencyOverride.consecutive_freshness_blocks`, RFC 0007
   §W2) reached `freshness_block_attention_threshold`. Client-scoped, not
@@ -2802,6 +2808,72 @@ decision was printed on stdout. It does not mean Claude Code delivered or
 honoured the block. A crash between the persist and the print records one
 continuation that was never delivered. See `docs/session-disposition.md`
 §6f for when a continuation is sent.
+
+Non-paging audit record. Deliberately not an operator-forward default
+(`_DEFAULT_OPERATOR_EVENT_TYPES`).
+
+### `session.stop_hook_early_return`
+
+**Emitter:** `record_stop_early_return` (`cw.cli.stop_hook.early_return`),
+called from `signal_stop` (`cw.cli.stop_hook.command`) (#4034)
+**Payload** (closed key set; every key is always present):
+```json
+{
+  "reason": "<str>",
+  "session_id": "<str>",
+  "session_name": "<str | null>",
+  "client": "<str | null>",
+  "ticket_id": "<str | null>",
+  "claude_session_id": "<str | null>",
+  "origin": "daemon | user | null",
+  "session_status": "<str | null>",
+  "background_task_count": 0,
+  "cwd": "<str>"
+}
+```
+- `reason`: one of the reasons below.
+- `session_id`: the cw session id from `cw-context.json`.
+- `session_name`, `origin`, `session_status`: the session as it was when the
+  hook decided; null only for `session_not_found`.
+- `client`, `ticket_id`: from `cw-context.json`; null when absent or not a
+  string.
+- `claude_session_id`: the Stop-hook payload's `session_id`, or null.
+- `background_task_count`: `len(background_tasks)` from the hook payload, 0
+  when it carries none.
+- `cwd`: the hook payload's `cwd`.
+
+`correlation_id` is the `ticket_id`, else the `session_id`.
+
+Reasons (the log level is the pinned logger `cw.cli.stop_hook`'s; "event"
+means persisted for a DAEMON-proven session):
+
+- `background_tasks_pending` (INFO, event): the pre-lock deferral while
+  `background_tasks` is non-empty and nothing is staged. The origin comes from
+  a lockless `sessions.json` read.
+- `session_not_found` (WARNING, event with `origin: null`, whatever the
+  origin): `cw-context.json` names a session that is not in state.
+- `session_settled` (INFO for DAEMON, DEBUG for USER; event for DAEMON): the
+  session is already COMPLETED, TIMED_OUT or IDLE.
+- `stale_claude_session` (INFO, event): the #285 stale-hook guard.
+- `user_origin` (DEBUG, never an event): a USER-origin session, marked IDLE.
+- `routed_background_tasks_pending` (INFO, event): a staged result routed
+  while `background_tasks` was still pending (#2458).
+- `landed_terminal` (INFO, event), `parked_abandoned` (INFO, event),
+  `stage_mismatch_refused` (WARNING, event), `sentinel_unroutable` (WARNING,
+  event), `no_sentinel_deferred` (INFO, event): the `rescued is None` bails,
+  in that precedence. Each keeps its own existing page or daemon stop.
+
+Five identity-less reasons are logged only, never persisted, because no cw
+session id is known yet: `stdin_unreadable`, `cwd_missing`,
+`context_unreadable` and `context_session_id_invalid` (WARNING), and
+`context_missing` (DEBUG, the expected case for a non-cw session).
+
+Volume: at most one row per Stop-hook firing of a DAEMON session, which
+happens once per turn boundary. There is no dedupe; the inbox's own
+auto-prune retention (`event_inbox_retention_bytes` /
+`event_inbox_retention_count`) bounds growth. Recording is fail-open: a
+failed write is logged at WARNING and never blocks the hook or skips its page
+or stop. See `docs/session-disposition.md` §6h.
 
 Non-paging audit record. Deliberately not an operator-forward default
 (`_DEFAULT_OPERATOR_EVENT_TYPES`).
