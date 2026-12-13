@@ -412,6 +412,53 @@ class TestTierLineRepairable:
         assert tier_line_repairable(text, "small") is False
 
 
+_FILES_ONLY = "## Files Modified\n\n- src/cw/x.py\n"
+
+
+class TestTierDisagreement:
+    @pytest.mark.parametrize(
+        "declaration",
+        [
+            "**Tier:** large",
+            "**Scope:** Large",
+            "## Scope tier\n\nlarge",
+            "## Tier\n\n**Large**",
+            "| Scope tier | large |",
+            "| Scope tier |\n|---|\n| large |",
+            "Scope tier is large",
+            "Scope tier = large",
+            "**Scope tier (computed):** large",
+            "**Scope tier** — large",
+            "**Scope tier estimate:** large",
+            "- [ ] Tier: large",
+            "__Scope tier:__ _large_",
+        ],
+    )
+    def test_the_other_tier_refuses_the_re_emit(self, declaration: str) -> None:
+        text = f"# Plan\n\n{declaration}\n\n{_FILES_ONLY}"
+        assert tier_line_repairable(text, "small") is False
+        assert mechanical_gate_defects(text, "small") is None
+
+    def test_the_other_direction_is_refused_too(self) -> None:
+        text = f"**Tier:** small\n\n{_FILES_ONLY}"
+        assert tier_line_repairable(text, "large") is False
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "**Scope tier:** small (16 files, ~1295 lines, forbidden_touched=false)",
+            "**Scope tier:** small (16 files, large_diff=false)",
+        ],
+    )
+    def test_an_agreeing_line_with_a_parenthetical_is_accepted(self, line: str) -> None:
+        text = f"{line}\n{line}\n\n{_FILES_ONLY}"
+        assert tier_line_repairable(text, "small") is True
+
+    def test_a_fenced_declaration_is_ignored(self) -> None:
+        text = f"```\n**Tier:** large\n```\n\n{_FILES_ONLY}"
+        assert tier_line_repairable(text, "small") is True
+
+
 class TestReemitRejection:
     def test_accepts_the_named_fix(self) -> None:
         original = "# Plan\n\n### Files Modified\n\n- src/cw/x.py\n"

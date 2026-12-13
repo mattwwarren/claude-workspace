@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from cw.auto_dev_result import SCOPE_TIER_LARGE
+from cw.auto_dev_result import SCOPE_TIER_LARGE, SCOPE_TIER_SMALL
 from cw.plan_files import (
     _FENCE_MARKERS,
     _FILES_HEADING_PREFIX,
@@ -119,13 +119,23 @@ MECHANICAL_FORMAT_GATES: Final[tuple[str, ...]] = (
 )
 _FILES_MODIFIED_HEADING: Final = "## Files Modified"
 
-# A line declaring a tier value. A different value is a disagreement, not a
-# format defect.
+# A line declaring a tier value after a colon, any word. A value other than the
+# sentinel's (``medium`` included) is a disagreement, not a format defect.
 _TIER_CLAIM: Final = re.compile(
-    r"^[\s>#*_`-]*scope[\s-]tier[\s*_`]*"
-    r"(?::[\s*_`]*([a-z]+)|[\s*_`-]+(small|large)\b)",
+    r"^[\s>#*_`-]*scope[\s-]tier[\s*_`]*:[\s*_`]*([a-z]+)",
     re.IGNORECASE,
 )
+# The looser forms ``_names_other_tier`` reads, on a line with its markdown
+# removed. Intra-word underscores (``large_diff``) stay.
+_EMPHASIS: Final = re.compile(r"[*`]+|(?<!\w)_+|_+(?!\w)")
+_DECORATION: Final = re.compile(r"^(?:[\s>#|+-]|\d+[.)]|\[[ xX]?\])*")
+_TIER_MENTION: Final = re.compile(r"scope[\s_-]*tier", re.IGNORECASE)
+_TIER_LABEL: Final = re.compile(
+    r"^(?:tier|scope)\s*(?:[:|=\N{EN DASH}\N{EM DASH}]|-\s)", re.IGNORECASE
+)
+_TIER_HEADING: Final = re.compile(r"^(?:tier|scope)\s*[:|]?\s*$", re.IGNORECASE)
+# Blank lines, table separators and setext underlines.
+_RULE_LINE: Final = re.compile(r"^[\s|:=-]*$")
 # A line that is only a tier declaration, with an optional parenthetical note.
 # These are the only lines a tier re-emit may touch.
 _TIER_ONLY_LINE: Final = re.compile(
@@ -222,16 +232,41 @@ def _tier_claims(plan_text: str) -> list[str]:
     for line in _plain_lines(plan_text):
         match = _TIER_CLAIM.match(line)
         if match is not None:
-            values.append((match.group(1) or match.group(2)).lower())
+            values.append(match.group(1).lower())
     return values
+
+
+def _names_other_tier(plan_text: str, sentinel_tier: str) -> bool:
+    """True when the plan may declare the tier the sentinel does not, in any form.
+
+    Deliberately broad: a line that mentions the scope tier or opens with a
+    ``Tier:`` or ``Scope:`` label and names the other tier, or a tier heading
+    followed by it. A false positive only keeps the block.
+    """
+    other = SCOPE_TIER_SMALL if sentinel_tier == SCOPE_TIER_LARGE else SCOPE_TIER_LARGE
+    names = re.compile(rf"\b{other}\b", re.IGNORECASE)
+    after_heading = False
+    for raw in _plain_lines(plan_text):
+        if _RULE_LINE.match(raw):
+            continue
+        line = _DECORATION.sub("", _EMPHASIS.sub("", raw)).strip()
+        if after_heading and names.match(line):
+            return True
+        mention = _TIER_MENTION.search(line) is not None
+        if (mention or _TIER_LABEL.match(line)) and names.search(line):
+            return True
+        after_heading = mention or _TIER_HEADING.match(line) is not None
+    return False
 
 
 def tier_line_repairable(plan_text: str, sentinel_tier: str | None) -> bool:
     """True when the tier-line count is the only defect: the count is not 1, the
-    sentinel names a tier, and no claim disagrees with it."""
+    sentinel names a tier, and nothing may disagree with it."""
     if sentinel_tier is None or _tier_line_count(plan_text) == 1:
         return False
-    return all(value == sentinel_tier for value in _tier_claims(plan_text))
+    if any(value != sentinel_tier for value in _tier_claims(plan_text)):
+        return False
+    return not _names_other_tier(plan_text, sentinel_tier)
 
 
 def _files_heading_fixes(plan_text: str) -> tuple[tuple[str, str], ...] | None:
