@@ -8,6 +8,7 @@ import re
 import threading
 from collections.abc import Generator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -1261,6 +1262,8 @@ class TestPollerTickChangeDetectionGuard:
     def test_unchanged_tick_performs_no_load_state_or_load_dev_queue_read(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        import importlib
+
         import cw.config as config_mod
         import cw.dev_queue as dev_queue_mod
         from cw.config import save_state
@@ -1268,6 +1271,11 @@ class TestPollerTickChangeDetectionGuard:
 
         save_state(CwState())
         save_dev_queue(DevQueueStore())
+        # The stuck-scan worker (cw.operator_attention) binds load_dev_queue at
+        # import and reads on its own thread. Import it before the patch, or a
+        # run where this test imports it first counts the worker's read as the
+        # poller's (order-dependent before #3979 too).
+        importlib.import_module("cw.operator_attention")
 
         load_state_calls = 0
         load_dev_queue_calls = 0
@@ -1529,7 +1537,7 @@ class TestOperatorRouteOrdering:
         assert paths.index("/sse/operator") < paths.index("/sse")
         assert paths.index("/messages/operator") < paths.index("/messages")
 
-    def test_all_four_routes_present_in_order(self) -> None:
+    def test_all_seven_routes_present_in_order(self) -> None:
         app = make_app()
         paths = [r.path for r in app.routes]  # type: ignore[attr-defined]
         assert paths == [
@@ -1537,6 +1545,9 @@ class TestOperatorRouteOrdering:
             "/messages/operator",
             "/sse",
             "/messages",
+            "/operator/subscriptions/{connection_id}",
+            "/operator/subscriptions/{connection_id}/marks",
+            "/operator/presence",
         ]
 
     @pytest.mark.parametrize("path", ["/ack", "/operator/ack"])
@@ -1676,16 +1687,38 @@ class TestCLIOperatorChannel:
         assert result.exit_code != 0
 
     def test_operator_channel_proxy_command_invokes_run_proxy(self) -> None:
+        """The suite's cwd is dispatch-worker shaped, so dispatch_worker is True."""
         from cw.cli import main
 
         mock_run_proxy = MagicMock()
         runner = CliRunner()
-        with patch("cw.cw_operator_events_channel.run_proxy", mock_run_proxy):
+        with patch("cw.operator_proxy.run_proxy", mock_run_proxy):
             result = runner.invoke(
                 main, ["operator-channel", "proxy", "--client-id", "acme"]
             )
         assert result.exit_code == 0
-        mock_run_proxy.assert_called_once_with(client_id="acme")
+        mock_run_proxy.assert_called_once_with(client_id="acme", dispatch_worker=True)
+
+    def test_operator_channel_proxy_outside_a_worker(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from cw.cli import main
+
+        monkeypatch.chdir(tmp_path)
+        mock_run_proxy = MagicMock()
+        with patch("cw.operator_proxy.run_proxy", mock_run_proxy):
+            result = CliRunner().invoke(main, ["operator-channel", "proxy"])
+        assert result.exit_code == 0
+        mock_run_proxy.assert_called_once_with(client_id=None, dispatch_worker=False)
+
+    def test_queue_channel_serve_host_help_says_unauthenticated(self) -> None:
+        from cw.cli import main
+
+        result = CliRunner().invoke(main, ["queue-channel", "serve", "--help"])
+        assert result.exit_code == 0
+        text = " ".join(result.output.split())
+        assert "no authentication" in text
+        assert "loopback" in text
 
 
 # ---------------------------------------------------------------------------

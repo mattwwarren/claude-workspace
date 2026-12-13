@@ -16,9 +16,13 @@ Constraints preserved here:
    needed (operator's OrchestratorEventType), its own domain imports.
 
 The proxy supervises one upstream SSE connection: it reconnects with backoff
-(#3975) and exits when the stdio client closes stdin (#3970). The SSE URL is
-always the bare ``sse_path``: every channel is live only (#3972), so the proxy
-sends no ``client_id`` on any connect.
+(#3975) and exits when the stdio client closes stdin (#3970). Every channel
+is live only (#3972), so the proxy sends no ``client_id`` on any connect. The
+SSE URL is the bare ``sse_path`` unless a :class:`ProxyExtension` appends a
+query: the cw-operator proxy sends ``?connection_id=<hex>`` so the server can
+filter for it (#3979). That extension also registers on every (re)connect,
+gates the relay, and adds the session's tools; with ``extension=None`` (the
+pr and queue channels) nothing changes.
 """
 
 from __future__ import annotations
@@ -29,13 +33,16 @@ import logging
 import math
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from cw._sse_util import _send_or_close
 from cw._util import exponential_backoff_seconds
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
+
+    # (data, level) -> False when the stdio client has gone.
+    Notify = Callable[[dict[str, Any], str], Awaitable[bool]]
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +93,7 @@ def build_server_notification(
 class ChannelProxyConfig:
     """Per-channel wiring for the shared stdio MCP proxy.
 
-    ``build_meta`` and ``always_relay`` are pure in-process callables, never
+    ``build_meta`` is a pure in-process callable, never
     loaded from YAML/JSON/CLI input and never serialized -- hence a frozen
     dataclass rather than the repo's pydantic ``*Config`` idiom (matches the
     existing frozen-dataclass config carriers in doctor.py/dispatch.py).
@@ -100,7 +107,6 @@ class ChannelProxyConfig:
     notification_type: str
     build_meta: Callable[[dict[str, Any]], dict[str, str]]
     filter_by_client: bool = True
-    always_relay: Callable[[dict[str, Any]], bool] | None = None
     instructions: str = ""
     # filter_by_repo/resolve_repo are the repo axis, independent of
     # filter_by_client's ``client`` payload axis. Unlike either per-event
@@ -118,6 +124,47 @@ class ChannelProxyConfig:
                 f"resolve_repo={'set' if self.resolve_repo is not None else None!r}"
             )
             raise ValueError(msg)
+
+
+class ProxyExtension(Protocol):
+    """Per-session behaviour a channel adds to the shared proxy (#3979).
+
+    On every connect the base waits for the client's ``initialized``, awaits
+    :meth:`connected`, then sends ``upstream_reconnected`` if one is due (with
+    :meth:`reconnect_note` appended; None sends none), then relays while
+    :meth:`relays` holds, draining and discarding otherwise.
+    """
+
+    def sse_query(self) -> str:
+        """The query appended to the SSE URL, e.g. ``?connection_id=<hex>``."""
+        ...
+
+    def server_handlers(self) -> dict[str, Any]:
+        """Extra ``Server(...)`` keyword arguments (``on_list_tools``, ...)."""
+        ...
+
+    def scope_client(self) -> str | None:
+        """The current client, for ``{client_flag}`` and the link notices."""
+        ...
+
+    def scope_sentence(self) -> str:
+        """The instructions' ``Scope: ...`` paragraph."""
+        ...
+
+    def reconnect_note(self) -> str | None:
+        """Text after the reconnect notice; None sends no notice."""
+        ...
+
+    def relays(self) -> bool:
+        """Whether an upstream item is forwarded now (checked per item)."""
+        ...
+
+    async def connected(self, notify: Notify) -> bool:
+        """Register after a connect; False when the stdio client has gone.
+
+        Raises to make the supervisor reconnect with backoff.
+        """
+        ...
 
 
 def extract_payload(session_msg: Any, notification_type: str) -> dict[str, Any] | None:
@@ -202,8 +249,6 @@ def _prepare_outbound(
     payload = extract_payload(item, config.notification_type)
     if payload is None:
         return None
-    if config.always_relay is not None and config.always_relay(payload):
-        return build_outbound_notification(payload, config.build_meta)
     # Proxy-side client filter: skip events for other clients
     if config.filter_by_client and client_id and payload.get("client") != client_id:
         return None
@@ -225,12 +270,16 @@ async def relay_upstream(
     config: ChannelProxyConfig,
     repo: str | None = None,
     block_all: bool = False,
+    gate: Callable[[], bool] | None = None,
 ) -> bool:
     """Read from SSE stream, write matching-type notifications to stdio.
 
     ``block_all`` is the fail-closed signal from :func:`_resolve_effective_repo`
     and is checked before every per-event filter: it means repo resolution was
     attempted for *client_id* and failed, so nothing is forwarded at all.
+
+    *gate* (a :meth:`ProxyExtension.relays`) is checked per item: while it is
+    False items are read and discarded, so the stream end is still seen.
 
     Returns False when the stdio client has gone (the caller stops), True when
     the upstream stream ended.
@@ -244,6 +293,8 @@ async def relay_upstream(
     async for item in sse_read:
         if isinstance(item, Exception):
             logger.debug("sse read error: %s", item)
+            continue
+        if gate is not None and not gate():
             continue
         try:
             outbound = _prepare_outbound(
@@ -348,12 +399,24 @@ async def _notify_link(
     Returns False when the stdio client has gone.
     """
     data: dict[str, Any] = {"event": event, "client": client_id, "message": message}
-    meta: dict[str, str] = {"event_type": event}
-    if client_id:
-        meta["client"] = client_id
+    return await _push_notice(stdio_write, config, data, level="error")
+
+
+async def _push_notice(
+    stdio_write: Any, config: ChannelProxyConfig, data: dict[str, Any], *, level: str
+) -> bool:
+    """A log push at *level*, then a channel push with the same *data*.
+
+    *data* carries ``event`` and ``client``; meta is ``event_type`` plus
+    ``client`` when set. Returns False when the stdio client has gone.
+    """
+    meta: dict[str, str] = {"event_type": str(data["event"])}
+    client = data.get("client")
+    if client:
+        meta["client"] = str(client)
     if not await _send_or_close(
         stdio_write,
-        build_server_notification(config.server_name, data, level="error"),
+        build_server_notification(config.server_name, data, level=level),
     ):
         return False
     return await _send_or_close(
@@ -377,6 +440,34 @@ def _reconnected_message(config: ChannelProxyConfig) -> str:
     )
 
 
+async def _announce_reconnect(
+    *,
+    config: ChannelProxyConfig,
+    client_id: str | None,
+    link: _LinkState,
+    stdio_write: Any,
+    extension: ProxyExtension | None,
+) -> bool:
+    """Send ``upstream_reconnected`` if the link was down. False: stdio gone."""
+    if not link.down:
+        return True
+    link.down = False
+    logger.warning("%s: upstream reconnected", config.server_name)
+    message = _reconnected_message(config)
+    if extension is not None:
+        note = extension.reconnect_note()
+        if note is None:
+            return True
+        message = f"{message} {note}"
+    return await _notify_link(
+        stdio_write,
+        config,
+        client_id,
+        event=UPSTREAM_RECONNECTED,
+        message=message,
+    )
+
+
 async def _relay_one_connection(
     *,
     sse_url: str,
@@ -385,8 +476,15 @@ async def _relay_one_connection(
     repo: str | None,
     link: _LinkState,
     stdio_write: Any,
+    extension: ProxyExtension | None = None,
+    client_ready: Any = None,
 ) -> bool:
-    """One upstream attempt. False means the stdio client is gone."""
+    """One upstream attempt. False means the stdio client is gone.
+
+    With an *extension*, registration (:meth:`ProxyExtension.connected`) runs
+    after the client's handshake and before the reconnect notice, so the
+    session is never told to reconcile before its scope is set.
+    """
     import anyio
     from mcp.client.sse import sse_client
 
@@ -397,23 +495,30 @@ async def _relay_one_connection(
             # is governed by the library's own read timeout.
             scope.deadline = math.inf
             link.connected_at = anyio.current_time()
-            if link.down:
-                link.down = False
-                logger.warning("%s: upstream reconnected", config.server_name)
-                if not await _notify_link(
-                    stdio_write,
-                    config,
-                    client_id,
-                    event=UPSTREAM_RECONNECTED,
-                    message=_reconnected_message(config),
-                ):
+            if extension is not None:
+                await client_ready.wait()
+
+                async def _notify(data: dict[str, Any], level: str) -> bool:
+                    return await _push_notice(stdio_write, config, data, level=level)
+
+                if not await extension.connected(_notify):
                     return False
+                client_id = extension.scope_client()
+            if not await _announce_reconnect(
+                config=config,
+                client_id=client_id,
+                link=link,
+                stdio_write=stdio_write,
+                extension=extension,
+            ):
+                return False
             return await relay_upstream(
                 sse_read,
                 stdio_write,
                 client_id,
                 config=config,
                 repo=repo,
+                gate=extension.relays if extension is not None else None,
             )
 
 
@@ -434,6 +539,7 @@ async def _supervise_upstream(
     block_all: bool,
     stdio_write: Any,
     client_ready: Any,
+    extension: ProxyExtension | None = None,
 ) -> None:
     """Keep one upstream connection alive until the stdio client goes.
 
@@ -458,7 +564,8 @@ async def _supervise_upstream(
         return
 
     link = _LinkState()
-    sse_url = f"{base_url}{config.sse_path}"
+    query = extension.sse_query() if extension is not None else ""
+    sse_url = f"{base_url}{config.sse_path}{query}"
     failures = 0
     while True:
         try:
@@ -469,6 +576,8 @@ async def _supervise_upstream(
                 repo=repo,
                 link=link,
                 stdio_write=stdio_write,
+                extension=extension,
+                client_ready=client_ready,
             ):
                 logger.debug(
                     "%s: stdio client closed; stopping upstream relay",
@@ -504,7 +613,7 @@ async def _supervise_upstream(
             if not await _notify_link(
                 stdio_write,
                 config,
-                client_id,
+                extension.scope_client() if extension is not None else client_id,
                 event=UPSTREAM_DISCONNECTED,
                 message=_disconnected_message(config, base_url),
             ):
@@ -529,7 +638,10 @@ def _scope_sentence(
     *,
     repo: str | None,
     block_all: bool,
+    extension: ProxyExtension | None = None,
 ) -> str:
+    if extension is not None:
+        return extension.scope_sentence()
     if block_all:
         return (
             f"Scope: repo resolution failed for client {client_id!r}, so this "
@@ -542,11 +654,6 @@ def _scope_sentence(
             f"{client_id!r})."
         )
     if config.filter_by_client and client_id:
-        if config.always_relay is not None:
-            return (
-                f"Scope: only events whose client field is {client_id!r}, plus "
-                "the exception named above."
-            )
         return (
             f"Scope: only events whose client field is {client_id!r}; events "
             "with no client are not forwarded."
@@ -560,15 +667,20 @@ def _build_instructions(
     *,
     repo: str | None,
     block_all: bool,
+    extension: ProxyExtension | None = None,
 ) -> str | None:
     """Compose the server instructions, or None when the channel has none."""
     if not config.instructions:
         return None
+    if extension is not None:
+        client_id = extension.scope_client()
     flag = f" -c {client_id}" if client_id else ""
     static = config.instructions.replace(CLIENT_FLAG_PLACEHOLDER, flag)
     parts = [
         static,
-        _scope_sentence(config, client_id, repo=repo, block_all=block_all),
+        _scope_sentence(
+            config, client_id, repo=repo, block_all=block_all, extension=extension
+        ),
     ]
     if not block_all:
         parts.append(_LINK_SENTENCE)
@@ -580,8 +692,12 @@ def run_proxy(
     *,
     config: ChannelProxyConfig,
     all_repos: bool = False,
+    extension: ProxyExtension | None = None,
 ) -> None:
-    """Start the stdio MCP proxy. Returns when the stdio client closes stdin."""
+    """Start the stdio MCP proxy. Returns when the stdio client closes stdin.
+
+    *extension* adds a channel's per-session behaviour (:class:`ProxyExtension`).
+    """
     import anyio
     from mcp import types
     from mcp.server import Server
@@ -597,8 +713,9 @@ def run_proxy(
     mcp_server: Server = Server(
         config.server_name,
         instructions=_build_instructions(
-            config, filter_client, repo=repo, block_all=block_all
+            config, filter_client, repo=repo, block_all=block_all, extension=extension
         ),
+        **(extension.server_handlers() if extension is not None else {}),
     )
     init_options = mcp_server.create_initialization_options(
         experimental_capabilities={"claude/channel": {}},
@@ -628,6 +745,7 @@ def run_proxy(
                     block_all=block_all,
                     stdio_write=stdio_write,
                     client_ready=client_ready,
+                    extension=extension,
                 )
             )
             # The server returns on stdin EOF (#3970); the group then ends.

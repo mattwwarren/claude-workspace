@@ -13,9 +13,10 @@ import json
 import logging
 import queue
 import threading
-from collections.abc import Generator
+from collections.abc import Awaitable, Callable, Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -27,6 +28,7 @@ from cw.cw_operator_events import (
     _build_operator_notification,
     broadcast,
     poll_and_forward_operator_channel,
+    shape_queued,
     subscribe,
     unsubscribe,
 )
@@ -41,6 +43,7 @@ from cw.models import (
     QueueItemStatus,
 )
 from cw.reconcile.liveness import record_session_liveness_changes
+from cw.subscription_registry import SubscriptionRegistry
 from tests._reconcile_helpers import (
     _api_error_then_cost_state_records,
     _mk_headless_daemon_session,
@@ -388,7 +391,9 @@ class TestOperatorRouteIsLiveOnly:
         from tests._shared.channel_proxy import drive_sse_route, find_mount_app
 
         broadcast(_operator_event("before-connect"))
-        app = find_mount_app(_operator_mod.build_operator_routes(), "/sse/operator")
+        app = find_mount_app(
+            _operator_mod.build_operator_routes(SubscriptionRegistry()), "/sse/operator"
+        )
 
         def _after() -> bytes:
             broadcast(_operator_event("after-connect"))
@@ -410,7 +415,7 @@ class TestOperatorRouteIsLiveOnly:
         pytest.importorskip("starlette", reason="requires mcp extras")
         paths = [
             getattr(route, "path", None)
-            for route in _operator_mod.build_operator_routes()
+            for route in _operator_mod.build_operator_routes(SubscriptionRegistry())
         ]
         assert paths == ["/sse/operator", "/messages/operator"]
         assert "/operator/ack" not in paths
@@ -741,3 +746,250 @@ class TestLoadOffsetFromFileOperatorChannel:
         ]
         path.write_text("\n".join(lines) + "\n")
         assert _load_offset_from_file() == 5
+
+
+# ---------------------------------------------------------------------------
+# Per-connection registry on the operator route (#3979)
+# ---------------------------------------------------------------------------
+
+_CONN = "c0ffee00" + "1" * 24
+
+
+def _client_record(marker: str, client: str = "acme") -> dict[str, str]:
+    return _operator_event(
+        json.dumps({"event": "task.transition", "client": client, "marker": marker})
+    )
+
+
+def _scope(query: bytes) -> dict[str, object]:
+    return {
+        "type": "http",
+        "method": "GET",
+        "path": "/sse/operator/",
+        "root_path": "",
+        "query_string": query,
+        "headers": [],
+    }
+
+
+def _drive_registered_route(
+    registry: SubscriptionRegistry,
+    query: bytes,
+    script: Callable[[list[bytes]], Awaitable[None]],
+) -> bytes:
+    """Run the real operator route until *script* (given the body so far) ends."""
+    import anyio
+
+    from tests._shared.channel_proxy import find_mount_app
+
+    app = find_mount_app(_operator_mod.build_operator_routes(registry), "/sse/operator")
+    body: list[bytes] = []
+
+    async def _receive() -> dict[str, object]:
+        await anyio.sleep_forever()
+        raise AssertionError  # unreachable
+
+    async def _send(message: dict[str, object]) -> None:
+        chunk = message.get("body")
+        if isinstance(chunk, bytes):
+            body.append(chunk)
+
+    async def _run() -> None:
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(app, _scope(query), _receive, _send)
+                await script(body)
+                tg.cancel_scope.cancel()
+
+    anyio.run(_run)
+    return b"".join(body)
+
+
+async def _until(predicate: Callable[[], bool]) -> None:
+    import anyio
+
+    # Polls a condition set by another task; the caller's fail_after bounds it.
+    for _ in range(1000):
+        if predicate():
+            return
+        await anyio.sleep(0.01)
+    raise AssertionError(predicate)
+
+
+class TestOperatorRouteDisconnect:
+    """R2 depends on it: a client that goes is dropped even if sent nothing."""
+
+    def test_disconnect_with_connection_id_empties_the_registry(
+        self, tmp_events_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pytest.importorskip("starlette", reason="requires mcp extras")
+        from tests._shared.channel_proxy import drive_sse_route, find_mount_app
+
+        registry = SubscriptionRegistry()
+        seen: list[int] = []
+        real_connect = registry.connect
+
+        def _connect(connection_id: str) -> int:
+            seen.append(real_connect(connection_id))
+            return seen[-1]
+
+        monkeypatch.setattr(registry, "connect", _connect)
+        app = find_mount_app(
+            _operator_mod.build_operator_routes(registry), "/sse/operator"
+        )
+
+        drive_sse_route(
+            app,
+            query_string=f"connection_id={_CONN}".encode(),
+            broadcast_after_subscribe=lambda: b"",
+            patch_subscribe=_operator_mod,
+            monkeypatch=monkeypatch,
+            path="/sse/operator/",
+            disconnect=True,
+        )
+
+        assert seen, "the route never registered the connection"
+        assert registry.snapshot() == []
+        assert _operator_mod._subscribers == []
+
+    def test_disconnect_without_connection_id_unsubscribes(
+        self, tmp_events_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pytest.importorskip("starlette", reason="requires mcp extras")
+        from tests._shared.channel_proxy import drive_sse_route, find_mount_app
+
+        registry = SubscriptionRegistry()
+        app = find_mount_app(
+            _operator_mod.build_operator_routes(registry), "/sse/operator"
+        )
+
+        drive_sse_route(
+            app,
+            query_string=b"",
+            broadcast_after_subscribe=lambda: b"",
+            patch_subscribe=_operator_mod,
+            monkeypatch=monkeypatch,
+            path="/sse/operator/",
+            disconnect=True,
+        )
+
+        assert _operator_mod._subscribers == []
+        assert registry.snapshot() == []
+
+
+class TestOperatorRouteRegistry:
+    def test_blank_connection_id_registers_and_delivers_nothing(
+        self, tmp_events_dir: Path
+    ) -> None:
+        pytest.importorskip("starlette", reason="requires mcp extras")
+        registry = SubscriptionRegistry()
+
+        async def _script(_body: list[bytes]) -> None:
+            import anyio
+
+            await _until(lambda: registry.get("") is not None)
+            registry.mark_registered("")
+            broadcast(_client_record("blank-id-record"))
+            await anyio.sleep(0.3)
+            assert registry.get("") is not None
+
+        body = _drive_registered_route(registry, b"connection_id=", _script)
+
+        assert b"blank-id-record" not in body
+
+    def test_record_before_put_is_delivered_after_an_accepted_put(
+        self, tmp_events_dir: Path
+    ) -> None:
+        pytest.importorskip("starlette", reason="requires mcp extras")
+        registry = SubscriptionRegistry()
+
+        async def _script(body: list[bytes]) -> None:
+            await _until(lambda: registry.get(_CONN) is not None)
+            broadcast(_client_record("held-record"))
+            registry.replace_scope(_CONN, client="acme", lanes=(), tickets=())
+            await _until(lambda: b"held-record" in b"".join(body))
+
+        _drive_registered_route(registry, f"connection_id={_CONN}".encode(), _script)
+
+    def test_record_before_put_is_discarded_after_a_rejected_put(
+        self, tmp_events_dir: Path
+    ) -> None:
+        pytest.importorskip("starlette", reason="requires mcp extras")
+        registry = SubscriptionRegistry()
+
+        async def _script(body: list[bytes]) -> None:
+            await _until(lambda: registry.get(_CONN) is not None)
+            broadcast(_client_record("held-record"))
+            registry.mark_registered(_CONN)  # a rejected PUT: scope stays empty
+            await _until(_operator_mod._subscribers[0].empty)
+            # Records drain in order, so the later one arriving proves the
+            # held one was judged (and discarded) first.
+            registry.replace_scope(_CONN, client="acme", lanes=(), tickets=())
+            broadcast(_client_record("later-record"))
+            await _until(lambda: b"later-record" in b"".join(body))
+
+        body = _drive_registered_route(
+            registry, f"connection_id={_CONN}".encode(), _script
+        )
+
+        assert b"held-record" not in body
+
+    def test_other_clients_record_is_not_delivered(self, tmp_events_dir: Path) -> None:
+        pytest.importorskip("starlette", reason="requires mcp extras")
+        registry = SubscriptionRegistry()
+
+        async def _script(body: list[bytes]) -> None:
+            await _until(lambda: registry.get(_CONN) is not None)
+            registry.replace_scope(_CONN, client="acme", lanes=(), tickets=())
+            broadcast(_client_record("other-record", client="globex"))
+            broadcast(_client_record("own-record"))
+            await _until(lambda: b"own-record" in b"".join(body))
+
+        body = _drive_registered_route(
+            registry, f"connection_id={_CONN}".encode(), _script
+        )
+
+        assert b"other-record" not in body
+
+
+class TestShapeQueued:
+    def test_shaping_failure_skips_the_record_and_keeps_the_entry(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import cw.subscription_matching as matching
+
+        registry = SubscriptionRegistry()
+        token = registry.connect(_CONN)
+        registry.replace_scope(_CONN, client="acme", lanes=(), tickets=())
+        real = matching.shape_record
+        calls: list[int] = []
+
+        def _flaky(*args: Any, **kwargs: Any) -> Any:
+            calls.append(1)
+            if len(calls) == 1:
+                msg = "boom"
+                raise RuntimeError(msg)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(matching, "shape_record", _flaky)
+        record = _client_record("x")
+
+        with caplog.at_level(logging.WARNING, logger="cw.cw_operator_events"):
+            first = shape_queued(record, _CONN, token, registry)
+            second = shape_queued(record, _CONN, token, registry)
+
+        assert first is None
+        assert second == record
+        assert registry.get(_CONN) is not None
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert len(errors) == 1
+        assert _CONN[:8] in errors[0].getMessage()
+        assert all(_CONN not in r.getMessage() for r in caplog.records)
+
+    def test_stale_token_or_unknown_connection_sends_nothing(self) -> None:
+        registry = SubscriptionRegistry()
+        old = registry.connect(_CONN)
+        registry.connect(_CONN)
+        registry.replace_scope(_CONN, client="acme", lanes=(), tickets=())
+        assert shape_queued(_client_record("x"), _CONN, old, registry) is None
+        assert shape_queued(_client_record("x"), "missing", 1, registry) is None

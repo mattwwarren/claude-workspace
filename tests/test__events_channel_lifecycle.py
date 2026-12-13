@@ -757,3 +757,226 @@ def test_block_all_relay_returns_false_when_stdio_closed() -> None:
         )
 
     assert anyio.run(_run) is False
+
+
+# ---------------------------------------------------------------------------
+# ProxyExtension hooks (#3979)
+# ---------------------------------------------------------------------------
+
+
+def _ext_config() -> ChannelProxyConfig:
+    """Like the operator CONFIG: the server filters, so the proxy does not."""
+    return _config(filter_by_client=False)
+
+
+class _FakeExtension:
+    """A recording :class:`~cw._events_channel_base.ProxyExtension`."""
+
+    def __init__(
+        self,
+        *,
+        client: str | None = "ext-client",
+        note: str | None = "ext note.",
+        open_gate: bool = True,
+    ) -> None:
+        self.log: list[str] = []
+        self.client = client
+        self.note = note
+        self.open_gate = open_gate
+
+    def sse_query(self) -> str:
+        return "?connection_id=abc"
+
+    def server_handlers(self) -> dict[str, Any]:
+        return {}
+
+    def scope_client(self) -> str | None:
+        return self.client
+
+    def scope_sentence(self) -> str:
+        return "Scope: from the extension."
+
+    def reconnect_note(self) -> str | None:
+        return self.note
+
+    def relays(self) -> bool:
+        return self.open_gate
+
+    async def connected(self, notify: Any) -> bool:
+        self.log.append("connected")
+        ok: bool = await notify({"event": "ext_notice", "client": None}, "warning")
+        return ok
+
+
+def test_extension_registers_after_initialized_and_before_relay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import anyio
+
+    config = _ext_config()
+    monkeypatch.delenv(config.client_id_env, raising=False)
+    monkeypatch.delenv(config.base_url_env, raising=False)
+    send, read = anyio.create_memory_object_stream[Any](10)
+    script = scripted_sse(monkeypatch, [Connect(read)])
+    extension = _FakeExtension()
+
+    async def _client_script(client: ProxyClient) -> None:
+        await client.initialize()
+        await _wait_until(lambda: bool(script.urls))
+        assert extension.log == []
+        await client.initialized()
+        notice_log = await client.next_message()
+        assert notice_log.params["level"] == "warning"
+        assert notice_log.params["data"]["event"] == "ext_notice"
+        notice_channel = await client.next_message()
+        assert notice_channel.params["meta"] == {"event_type": "ext_notice"}
+        send.send_nowait(_event("after.register"))
+        pushed = await client.next_message()
+        assert "after.register" in pushed.params["content"]
+        assert extension.log == ["connected"]
+        await client.close_stdin()
+
+    run_with_client(
+        monkeypatch,
+        lambda: run_proxy(None, config=config, extension=extension),
+        _client_script,
+    )
+    send.close()
+    assert script.urls == [
+        f"{config.default_base_url}{config.sse_path}?connection_id=abc"
+    ]
+
+
+def test_extension_registers_before_the_reconnect_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import anyio
+
+    config = _ext_config()
+    monkeypatch.delenv(config.client_id_env, raising=False)
+    monkeypatch.delenv(config.base_url_env, raising=False)
+    _patch_delays(monkeypatch, 0)
+    first_send, first_read = anyio.create_memory_object_stream[Any](10)
+    first_send.close()  # the first connection ends at once
+    _second_send, second_read = anyio.create_memory_object_stream[Any](10)
+    scripted_sse(monkeypatch, [Connect(first_read), Connect(second_read)])
+    extension = _FakeExtension()
+
+    async def _client_script(client: ProxyClient) -> None:
+        await client.handshake()
+        events: list[str] = []
+        while "upstream_reconnected" not in events:
+            message = await client.next_message()
+            if message.method != "notifications/message":
+                continue
+            data = message.params["data"]
+            events.append(str(data["event"]))
+            if data["event"] == "upstream_reconnected":
+                assert data["message"].endswith(" ext note.")
+                assert "not replayed" in data["message"]
+                assert data["client"] == "ext-client"
+        # Registration on the second connect precedes the reconnect notice.
+        assert events == [
+            "ext_notice",
+            "upstream_disconnected",
+            "ext_notice",
+            "upstream_reconnected",
+        ]
+        await client.close_stdin()
+
+    run_with_client(
+        monkeypatch,
+        lambda: run_proxy(None, config=config, extension=extension),
+        _client_script,
+    )
+
+
+def test_reconnect_note_none_sends_no_reconnect_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import anyio
+
+    config = _ext_config()
+    monkeypatch.delenv(config.client_id_env, raising=False)
+    monkeypatch.delenv(config.base_url_env, raising=False)
+    _patch_delays(monkeypatch, 0)
+    first_send, first_read = anyio.create_memory_object_stream[Any](10)
+    first_send.close()
+    second_send, second_read = anyio.create_memory_object_stream[Any](10)
+    scripted_sse(monkeypatch, [Connect(first_read), Connect(second_read)])
+    extension = _FakeExtension(note=None)
+
+    async def _client_script(client: ProxyClient) -> None:
+        await client.handshake()
+        await _wait_until(lambda: extension.log == ["connected", "connected"])
+        second_send.send_nowait(_event("live"))
+        events: list[str] = []
+        while True:
+            message = await client.next_message()
+            if message.method == "notifications/message":
+                events.append(str(message.params["data"]["event"]))
+            elif "live" in message.params["content"]:
+                break
+        assert "upstream_reconnected" not in events
+        assert "upstream_disconnected" in events
+        await client.close_stdin()
+
+    run_with_client(
+        monkeypatch,
+        lambda: run_proxy(None, config=config, extension=extension),
+        _client_script,
+    )
+    second_send.close()
+
+
+def test_shut_extension_gate_forwards_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    import anyio
+
+    config = _ext_config()
+    monkeypatch.delenv(config.client_id_env, raising=False)
+    monkeypatch.delenv(config.base_url_env, raising=False)
+    send, read = anyio.create_memory_object_stream[Any](10)
+    scripted_sse(monkeypatch, [Connect(read)])
+    extension = _FakeExtension(open_gate=False)
+
+    async def _client_script(client: ProxyClient) -> None:
+        await client.handshake()
+        await client.next_message()  # ext_notice log push
+        await client.next_message()  # ext_notice channel push
+        send.send_nowait(_event("blocked"))
+        await _wait_until(lambda: send.statistics().current_buffer_used == 0)
+        for _ in range(20):
+            await anyio.lowlevel.checkpoint()
+        assert client.drain_nowait() == []
+        await client.close_stdin()
+
+    run_with_client(
+        monkeypatch,
+        lambda: run_proxy(None, config=config, extension=extension),
+        _client_script,
+    )
+    send.close()
+
+
+def test_link_notice_client_comes_from_the_extension(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _ext_config()
+    monkeypatch.delenv(config.client_id_env, raising=False)
+    monkeypatch.delenv(config.base_url_env, raising=False)
+    _patch_delays(monkeypatch, 0)
+    scripted_sse(monkeypatch, [Fail(ConnectionError("down"))])
+    extension = _FakeExtension(client="inferred")
+
+    async def _client_script(client: ProxyClient) -> None:
+        await client.handshake()
+        log_msg, channel_msg = await _read_link_pair(client)
+        assert log_msg.params["data"]["client"] == "inferred"
+        assert channel_msg.params["meta"]["client"] == "inferred"
+        await client.close_stdin()
+
+    run_with_client(
+        monkeypatch,
+        lambda: run_proxy(None, config=config, extension=extension),
+        _client_script,
+    )

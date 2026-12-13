@@ -3,9 +3,9 @@
 Covers only what is genuinely new/shared and not already exercised end-to-end
 by tests/test_cw_{queue,pr,operator}_events_channel.py: the generic
 ChannelProxyConfig carrier, extract_payload/build_outbound_notification
-parameterized on an arbitrary notification_type, relay_upstream's two
-injectable hooks (filter_by_client, always_relay), run_proxy's instructions
-composition (#3977), and generic env-var/URL construction.
+parameterized on an arbitrary notification_type, relay_upstream's
+client filter and per-item gate, run_proxy's instructions composition (#3977),
+and generic env-var/URL construction.
 """
 
 from __future__ import annotations
@@ -51,7 +51,6 @@ class TestChannelProxyConfig:
     def test_defaults(self) -> None:
         config = _make_test_config()
         assert config.filter_by_client is True
-        assert config.always_relay is None
         assert config.instructions == ""
         assert config.filter_by_repo is False
         assert config.resolve_repo is None
@@ -314,25 +313,48 @@ class TestRelayUpstream:
 
         assert anyio.run(_run) == 1
 
-    def test_always_relay_bypasses_filter_before_client_check(self) -> None:
-        """Proves the bypass-before-filter ordering is preserved in the
-
-        shared implementation -- mirrors operator's
-        test_pr_registered_always_relayed_even_with_client_id.
-        """
+    def test_shut_gate_consumes_and_discards_every_item(self) -> None:
+        """A shut gate drains the stream (so its end is seen) and sends nothing."""
         import anyio
 
-        msg = _make_channel_session_message(
-            self.NOTIFICATION_TYPE, {"client": "acme", "special": True}
-        )
-        config = _make_test_config(
-            notification_type=self.NOTIFICATION_TYPE,
-            filter_by_client=True,
-            always_relay=lambda payload: payload.get("special") is True,
-        )
+        config = _make_test_config(notification_type=self.NOTIFICATION_TYPE)
+        messages = [
+            _make_channel_session_message(self.NOTIFICATION_TYPE, {"client": "c"})
+            for _ in range(3)
+        ]
+
+        async def _run() -> tuple[bool, list[Any]]:
+            send_in, recv_in = anyio.create_memory_object_stream[Any](10)
+            send_out, recv_out = anyio.create_memory_object_stream[Any](10)
+            for m in messages:
+                await send_in.send(m)
+            await send_in.aclose()
+            ended = await relay_upstream(
+                recv_in, send_out, None, config=config, gate=lambda: False
+            )
+            await send_out.aclose()
+            return ended, [item async for item in recv_out]
+
+        ended, sent = anyio.run(_run)
+        assert ended is True
+        assert sent == []
+
+    def test_open_gate_relays(self) -> None:
+        import anyio
+
+        config = _make_test_config(notification_type=self.NOTIFICATION_TYPE)
+        msg = _make_channel_session_message(self.NOTIFICATION_TYPE, {"client": "c"})
 
         async def _run() -> int:
-            return await self._drain(config, [msg], "does-not-match")
+            send_in, recv_in = anyio.create_memory_object_stream[Any](10)
+            send_out, recv_out = anyio.create_memory_object_stream[Any](10)
+            await send_in.send(msg)
+            await send_in.aclose()
+            await relay_upstream(
+                recv_in, send_out, None, config=config, gate=lambda: True
+            )
+            await send_out.aclose()
+            return len([item async for item in recv_out])
 
         assert anyio.run(_run) == 1
 
@@ -627,17 +649,6 @@ class TestRunProxyInstructions:
                 f"Scope: only events whose client field is {SCOPE_CLIENT!r}; "
                 "events with no client are not forwarded.",
                 id="client-filter",
-            ),
-            pytest.param(
-                {
-                    "filter_by_client": True,
-                    "always_relay": lambda payload: payload.get("event") == "x",
-                },
-                SCOPE_CLIENT,
-                False,
-                f"Scope: only events whose client field is {SCOPE_CLIENT!r}, plus "
-                "the exception named above.",
-                id="client-filter-always-relay",
             ),
             pytest.param(
                 {
