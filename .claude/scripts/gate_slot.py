@@ -377,6 +377,21 @@ def _report_busy(gate: str, slot: _Slot) -> None:
     )
 
 
+def _report_waiting(gate: str, slot: _Slot) -> None:
+    """One plain line for a gate job's log: who holds the slot it waits for.
+
+    No `CW_GATE_SLOT_` marker: the job is waiting, so there is nothing for a
+    caller to re-issue.
+    """
+    pid, holder_gate, since = _holder_fields(slot.holder)
+    orphan = " (orphaned: its launcher is dead, the lock is still held)"
+    _say(
+        f"gate_slot: gate={_field(gate, _GATE_NAME_RE)} is waiting for the host "
+        f"gate slot, held by pid={pid} gate={holder_gate} since={since}"
+        f"{orphan if slot.orphan else ''}"
+    )
+
+
 def _report_bypass(gate: str, slot: _Slot) -> None:
     name = _field(gate, _GATE_NAME_RE)
     if slot.kind == _VERDICT_FAULTED:
@@ -396,19 +411,20 @@ def _report_bypass(gate: str, slot: _Slot) -> None:
 # --- Run ------------------------------------------------------------------------------
 
 
-def _spawn(command: str, pass_fds: Sequence[int]) -> int:
+def _spawn(command: str, pass_fds: Sequence[int], *, reserve_busy: bool) -> int:
     """Run `bash -c command` once with inherited streams; the exit status.
 
-    A signal death maps to 128+N. The command's own EXIT_BUSY is reported as 1:
-    that status is the slot's. An OSError from launching propagates: the slot's
-    fault handling never covers the command.
+    A signal death maps to 128+N. With *reserve_busy* the command's own
+    EXIT_BUSY is reported as 1, because that status is then the slot's. An
+    OSError from launching propagates: the slot's fault handling never covers
+    the command.
     """
     result = subprocess.run(
         ["bash", "-c", command], pass_fds=tuple(pass_fds), check=False
     )
     if result.returncode < 0:
         return _SIGNAL_EXIT_BASE - result.returncode
-    if result.returncode == EXIT_BUSY:
+    if reserve_busy and result.returncode == EXIT_BUSY:
         _say(
             f"gate_slot: the command exited {EXIT_BUSY}, which is reserved for a "
             "busy slot; reporting 1"
@@ -468,6 +484,8 @@ def _wait_for_slot(gate: str, busy_poll_seconds: float) -> _Slot:
     the busy exit, so the runner waits in place.
     """
     slot = _acquire_or_fault(gate)
+    if slot.kind == _VERDICT_BUSY:
+        _report_waiting(gate, slot)
     while slot.kind == _VERDICT_BUSY:
         _sleep(busy_poll_seconds)
         slot = _acquire_or_fault(gate)
@@ -484,8 +502,11 @@ def run(command: str, *, gate: str, busy_poll_seconds: float | None = None) -> i
     # os.access, not Path.exists: on Python 3.13 the latter raises PermissionError
     # under an unsearchable ~/.cw, while this returns False and the same fault
     # then surfaces in _acquire, inside the guard.
+    # A gate job reports its verdict on a marker line, so it keeps a command's
+    # own EXIT_BUSY; only the exit-status-only path reserves it.
+    reserve = busy_poll_seconds is None
     if not uses_all_cores(command) or os.access(off_path(), os.F_OK):
-        return _spawn(command, ())
+        return _spawn(command, (), reserve_busy=reserve)
     if busy_poll_seconds is None:
         slot = _acquire_or_fault(gate)
         if slot.kind == _VERDICT_BUSY:
@@ -497,8 +518,8 @@ def run(command: str, *, gate: str, busy_poll_seconds: float | None = None) -> i
     fd = slot.fd
     if fd is None:
         _report_bypass(gate, slot)
-        return _spawn(command, ())
-    code = _spawn(command, (fd,))
+        return _spawn(command, (), reserve_busy=reserve)
+    code = _spawn(command, (fd,), reserve_busy=reserve)
     _release(fd, gate)
     return code
 
