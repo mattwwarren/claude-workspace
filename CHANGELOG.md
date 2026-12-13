@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Reviewer frame-missing re-prompt names the hand-back delivery shape (#4191).** A reviewer whose frame was lost in a `SubagentHandback` call is re-prompted with the single delivery shape printed by `cw review workspace record-reprompt`, and `record-reprompt --handback` and `record-failure --handback` record the likely cause in the failure detail that the park quotes. Indented frames in a hand-back are recorded.
+
 ## [1.122.0] - 2026-12-11
 
 ### Added

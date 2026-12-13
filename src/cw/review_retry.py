@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import json
+from typing import TYPE_CHECKING, Final
 
 from cw.models.usage import UsageState
 from cw.usage_attribution import build_attribution
@@ -11,6 +12,63 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from cw.models import Session
+
+REVIEW_FRAME_DELIVERY: Final[str] = (
+    "Delivery under a REVIEW_FINDINGS output contract: the caller receives only "
+    "the `message` argument of your `SubagentHandback` call, so put the complete "
+    "`<<<REVIEW_FINDINGS ... REVIEW_FINDINGS>>>` frame inside `message`. Text you "
+    "write outside that call, a complete frame included, is lost, and a prose "
+    "summary does not replace the frame, even when nothing in the diff applies to "
+    "your role. With no `SubagentHandback` tool, put the frame in your final "
+    "response."
+)
+
+FRAMELESS_HANDBACK_CAUSE: Final[str] = (
+    "Likely cause: the subagent hand-back `message` held no REVIEW_FINDINGS frame "
+    "(the frame was written as undelivered text, or replaced by a prose summary)."
+)
+
+
+def clean_frame(role: str) -> str:
+    """Return the documented clean REVIEW_FINDINGS frame for ``role``."""
+    body = json.dumps(
+        {
+            "reviewer_role": role,
+            "status": "ok",
+            "detail": "<what you checked>; no issues found",
+            "findings": [],
+        },
+        indent=2,
+    )
+    return f"<<<REVIEW_FINDINGS\n{body}\nREVIEW_FINDINGS>>>"
+
+
+def reprompt_preamble(role: str, *, handback: bool) -> str:
+    """Return the code-owned preamble prepended to a frame-missing re-prompt."""
+    parts = [
+        "An earlier run of this role returned no REVIEW_FINDINGS frame. The "
+        "retry is a fresh subagent, so do not refer to a previous response.",
+    ]
+    if handback:
+        parts.append(FRAMELESS_HANDBACK_CAUSE)
+    parts.extend(
+        [
+            REVIEW_FRAME_DELIVERY,
+            "A clean review is exactly this frame, with `detail` naming what you "
+            "checked. Findings go in the same frame, under the output contract "
+            "below.",
+            clean_frame(role),
+            "A prose-only answer and a bare `NO_ISSUES` are invalid.",
+        ]
+    )
+    return "\n\n".join(parts)
+
+
+def frame_missing_detail(detail: str, *, handback: bool) -> str:
+    """Return the failure detail, with the likely cause added for a hand-back."""
+    if not handback:
+        return detail
+    return " ".join(part for part in (detail.strip(), FRAMELESS_HANDBACK_CAUSE) if part)
 
 
 def retry_brief(
@@ -37,6 +95,7 @@ review.round-workspace-bookkeeping. For missing inputs, ambiguous scope or
 other exceptions return to the full stage instructions before acting.
 
 Run one fresh read-only reviewer under the original role and permissions.
+{REVIEW_FRAME_DELIVERY}
 Require <<<REVIEW_FINDINGS ... REVIEW_FINDINGS>>> with reviewer_role, status,
 nonempty detail and findings per review.output-contract. Persist the document
 or failure immediately. Never synthesize a verdict or retry another malformed
