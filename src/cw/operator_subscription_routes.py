@@ -37,7 +37,7 @@ from pydantic import BaseModel, ValidationError
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from cw.config import load_clients
+from cw.config import load_clients, load_orchestrator_config
 from cw.dev_queue import load_dev_queue
 from cw.exceptions import CwError
 from cw.models.subscription import (
@@ -229,7 +229,7 @@ class _Handlers:
             view = await anyio.to_thread.run_sync(self._build_status, connection)
         except _READ_ERRORS:
             logger.warning(
-                "cw-operator: %s: cannot read the dev queue for %s",
+                "cw-operator: %s: cannot read the dev queue or cw config for %s",
                 STATE_UNAVAILABLE,
                 connection.short_id,
                 exc_info=True,
@@ -237,11 +237,15 @@ class _Handlers:
             return _error(
                 _UNAVAILABLE,
                 STATE_UNAVAILABLE,
-                "could not read the dev queue; see the channel server log",
+                "could not read the dev queue or cw config; see the channel server log",
             )
         return JSONResponse(view.model_dump(mode="json"))
 
     def _build_status(self, connection: Connection) -> StatusView:
+        # The stuck-row scan swallows a config it cannot read and drops the
+        # rows, so load both here to let the failure reach the caller.
+        load_clients()
+        load_orchestrator_config(create=False)
         return build_status_view(
             connection,
             self._registry.snapshot(),

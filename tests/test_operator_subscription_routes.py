@@ -13,7 +13,12 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from cw.config import clients_file, dev_queue_file, state_file
+from cw.config import (
+    clients_file,
+    dev_queue_file,
+    orchestrator_config_file,
+    state_file,
+)
 from cw.dev_queue import load_dev_queue
 from cw.models import DEFAULT_LANE, QueueItemStatus
 from cw.subscription_matching import shape_record
@@ -26,10 +31,11 @@ from tests._ticket_view_helpers import (
     make_blocked,
     make_task,
     seed_queue,
+    write_stuck_lane,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
     from starlette.testclient import TestClient
@@ -296,6 +302,38 @@ class TestGetStatus:
             raise OSError(msg)
 
         monkeypatch.setattr("cw.operator_subscription_routes.load_dev_queue", _boom)
+
+        _assert_error(http.get(_sub(_A)), 503, "state_unavailable")
+
+    @pytest.mark.parametrize(
+        ("config_file", "broken_line"),
+        [
+            pytest.param(clients_file, "  broken: 5\n", id="clients-yaml"),
+            pytest.param(
+                orchestrator_config_file,
+                "attention_digest_window_start_hour: nope\n",
+                id="orchestrator-yaml",
+            ),
+        ],
+    )
+    def test_invalid_config_is_503_not_missing_stuck_rows(
+        self,
+        registry: SubscriptionRegistry,
+        http: TestClient,
+        config_file: Callable[[], Path],
+        broken_line: str,
+    ) -> None:
+        seed_queue([make_task(status=QueueItemStatus.PENDING, lane=DEFAULT_LANE)])
+        write_stuck_lane()
+        registry.connect(_A)
+        assert _put_scope(http, _A).status_code == 200
+        (row,) = http.get(_sub(_A)).json()["rows"]
+        assert row["state"] == "stuck"
+
+        path = config_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        previous = path.read_text() if path.exists() else ""
+        path.write_text(previous + broken_line)
 
         _assert_error(http.get(_sub(_A)), 503, "state_unavailable")
 
