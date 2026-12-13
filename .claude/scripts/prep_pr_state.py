@@ -14,6 +14,8 @@ Subcommands:
   gate-ci-evidence — Whether green CI at a PR's live head proves a gate (opt-in)
   ci-deferral   — Which detected gates the base branch maps to CI checks (create path)
   ci-reuse-plan — Per detected gate: skip (CI green), park (CI pending/red) or run
+  gate-run      — Run a detected gate by name; a host_slot gate first takes the
+                  host-wide slot (exit 75 with CW_GATE_SLOT_BUSY: not run, re-issue)
 """
 
 from __future__ import annotations
@@ -36,6 +38,11 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from types import ModuleType
+
+# resolve(): an installed per-file symlink must still find its sibling script.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import gate_slot
 
 try:
     yaml: ModuleType | None = import_module("yaml")
@@ -78,6 +85,8 @@ class Gate:
         result: dict[str, Any] = {"name": self.name, "command": self.command}
         if self.autofix:
             result["autofix"] = self.autofix
+        if gate_slot.uses_all_cores(self.command):
+            result["host_slot"] = True
         return result
 
     @classmethod
@@ -1844,6 +1853,15 @@ def cmd_gate_timeout(args: argparse.Namespace) -> None:
     print(json.dumps(resolve_gate_timeout(args.name), indent=2))
 
 
+def cmd_gate_run(args: argparse.Namespace) -> None:
+    """Handle gate-run subcommand: run a detected gate, slotted when it is all-core."""
+    command = _gate_command(args.name)
+    if command is None:
+        logger.error("gate-run: unknown gate %r (see detect-gates)", args.name)
+        sys.exit(2)
+    sys.exit(gate_slot.run(command, gate=args.name))
+
+
 def cmd_gate_pass(args: argparse.Namespace) -> None:
     """Handle gate-pass subcommand (``record`` or ``check``)."""
     if args.action == "record":
@@ -2023,6 +2041,22 @@ def main() -> None:
         help="Ceiling in seconds",
     )
 
+    # gate-run
+    gate_run_parser = subparsers.add_parser(
+        "gate-run",
+        help=(
+            "Run a detected gate by name; a host_slot gate first takes the"
+            " host-wide slot. Exit 75 with CW_GATE_SLOT_BUSY: not run, re-issue."
+        ),
+    )
+    gate_run_parser.add_argument(
+        "name",
+        help=(
+            "Gate name exactly as detect-gates printed it (its command is looked"
+            " up from CLAUDE.md, not passed)"
+        ),
+    )
+
     # gate-pass
     gate_pass_parser = subparsers.add_parser(
         "gate-pass",
@@ -2071,6 +2105,7 @@ def main() -> None:
         "gate-timeout": cmd_gate_timeout,
         "gate-elapsed": cmd_gate_elapsed,
         "gate-pass": cmd_gate_pass,
+        "gate-run": cmd_gate_run,
     }
 
     handler = dispatch.get(args.command)
