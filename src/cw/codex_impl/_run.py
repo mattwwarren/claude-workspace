@@ -736,7 +736,6 @@ def _gate_blocks(
         run.worktree,
         task=run.task,
         plan_text=flow.pre.plan_text,
-        plan_path=run.worktree / _PLAN_RELATIVE,
         touched=scoped,
         scratch=scratch,
     )
