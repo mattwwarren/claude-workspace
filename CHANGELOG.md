@@ -9,6 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **Rule 5a no longer runs git under `sessions_lock` (#4053).** The finalize regress measures `MERGE_HEAD` by reading the worktree's git directory, not by launching `git rev-parse`, and resolves its worktree without the verifying branch probe; the IMPL-gate re-check covers the dropped checkout guard. ADR-0019's allowlist stays empty. A lock-discipline test pins the behaviour.
+- A converged ledger now supersedes a stale codex MUST_FIX verdict by the backend
+  of the loop round that reached the clean head, not the ledger's top-level
+  `loop_backend` (#4231). `converge init` restamps `loop_backend` from the lane
+  running it, and the codex lane still refuses a ledger that is neither stamped
+  `codex` nor holds a codex loop round. A confirm or delta round never decides
+  the backend.
 
 ## [1.122.0] - 2026-12-11
 
