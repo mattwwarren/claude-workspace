@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from cw.cli._worker_guard import in_dispatch_worker
 from cw.config import dev_queue_file
 from cw.dev_queue import load_dev_queue
 from cw.events import read_events
@@ -129,6 +130,27 @@ class TestApproveWorkerRefusal:
         result = _approve("--scope-drift", "x", "--post-marker")
         self._assert_refused(result, before)
         assert "mutually exclusive" not in result.output
+
+
+class TestInDispatchWorker:
+    """The predicate the refusal and the cw-operator proxy share (#3979)."""
+
+    def test_false_on_the_operator_machine(self) -> None:
+        assert in_dispatch_worker() is False
+
+    def test_true_for_a_headless_cwd_context(self, tmp_path: Path) -> None:
+        _write_session_context(tmp_path, headless=True)
+        assert in_dispatch_worker() is True
+
+    def test_true_for_a_worker_tmpdir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        worker = tmp_path / "worker-wt"
+        _write_session_context(worker, headless=True)
+        scratch = worker / ".cw" / "tmp"
+        scratch.mkdir(parents=True)
+        monkeypatch.setenv("TMPDIR", str(scratch))
+        assert in_dispatch_worker() is True
 
 
 class TestUnguardedPaths:
