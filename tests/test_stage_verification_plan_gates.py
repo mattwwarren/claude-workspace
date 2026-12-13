@@ -579,7 +579,7 @@ class TestReemitRejection:
     def test_accepts_a_parenthetical_carried_to_the_canonical_line(self) -> None:
         note = "(15 files, ~1190 lines, forbidden_touched=false)"
         defects = FormatDefects(gates=(SCOPE_TIER_LINE_GATE,), tier="small")
-        original = f"**Scope tier:** small\n**Scope tier:** small {note}\n\n" + _BASE
+        original = f"### Scope tier: small {note}\n\n" + _BASE
         reemit = f"**Scope tier:** small {note}\n\n" + _BASE
         assert reemit_rejection(original, reemit, defects) is None
 
