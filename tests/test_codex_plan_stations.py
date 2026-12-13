@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from datetime import date
@@ -29,6 +30,7 @@ from cw.codex_plan._plan_rules import (
 from cw.codex_plan._plan_schema import (
     PLAN_REVIEWER_OUTPUT_SCHEMA,
     PlanFinding,
+    PlanStationDocument,
     parse_plan_reviewer_output,
 )
 from cw.codex_plan._result import (
@@ -470,6 +472,17 @@ def _reviewer(**plan_fields: object) -> CodexRunResult:
     )
 
 
+def _rewrite_findings(
+    reply: CodexRunResult,
+    rewrite: Callable[[list[dict[str, object]]], list[object]],
+) -> CodexRunResult:
+    """*reply* with its findings replaced by ``rewrite(findings)``."""
+    assert reply.output_file_content is not None
+    document = json.loads(reply.output_file_content)
+    document["findings"] = rewrite(document["findings"])
+    return dataclasses.replace(reply, output_file_content=json.dumps(document))
+
+
 def _downgrades(outcome: StationsOutcome) -> list[str]:
     return [
         t
@@ -594,6 +607,50 @@ class TestPlanReviewerSchema:
         assert document.findings == []
         assert getattr(document, "plan_findings", None) == []
         assert rejected == []
+
+    @pytest.mark.parametrize(
+        "content",
+        [None, "not json", "[]", '{"findings": {}}'],
+        ids=["no-output", "undecodable", "not-an-object", "findings-not-a-list"],
+    )
+    def test_unusable_output_parses_to_none(self, content: str | None) -> None:
+        assert parse_plan_reviewer_output(content) is None
+
+    def test_a_non_json_reply_blocks_the_station(self, tmp_path: Path) -> None:
+        garbled = CodexRunResult(
+            returncode=0, stdout="", stderr="", output_file_content="not json"
+        )
+        runner = _runner(garbled, _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _stations(runner, tmp_path)
+        assert outcome.block is not None
+        assert outcome.block.details.startswith(f"{PLAN_REVIEWER} station failed:")
+        assert outcome.assessments == ()
+        assert len(runner.calls) == 1
+
+    def test_a_non_dict_item_is_rejected_and_keeps_alignment(self) -> None:
+        reply = _rewrite_findings(
+            station_findings_doc(
+                PLAN_REVIEWER,
+                severity="MUST_FIX",
+                severities=("SHOULD_FIX",),
+                plan_fields=_plan_fields(),
+            ),
+            lambda items: [
+                {**items[0], "rule_id": "ARCH-0"},
+                "not a finding",
+                {**items[1], "rule_id": "ARCH-2"},
+            ],
+        )
+        parsed = parse_plan_reviewer_output(reply.output_file_content)
+        assert parsed is not None
+        document, rejected = parsed
+        assert isinstance(document, PlanStationDocument)
+        assert len(rejected) == 1
+        assert [f.severity for f in document.findings] == ["MUST_FIX", "SHOULD_FIX"]
+        assert [(p.severity, p.rule_id) for p in document.plan_findings] == [
+            ("MUST_FIX", "ARCH-0"),
+            ("SHOULD_FIX", "ARCH-2"),
+        ]
 
 
 class TestRuleBoundary:
