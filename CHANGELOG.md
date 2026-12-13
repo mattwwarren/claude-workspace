@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A codex PLAN gets one format re-emit per dispatch for named mechanical gates (#4247, RFC 0024 D-P8).** A plan that fails only `scope_tier_line`, `files_modified_heading` or `working_plan_heading` gets one read-only re-emit turn. cw keeps the re-emit only when its text changes nothing but the named fixes, then reruns every gate on it; a refused re-emit keeps the original block. The budget is shared across revisions, the re-emit is not an unproductive attempt, and its tokens are recorded.
+
 ### Changed
 
 - **The codex IMPL and FINALIZE run modules are split by concern (#4174).** `cw.codex_impl._run` keeps the turn and the flow, with the pre-turn steps in `_pre_turn` and the post-turn gates, commit and push in `_post_turn`; the FINALIZE ship tail (mergeability, Step 4d, the arm and the verification) moves from `cw.codex_finalize._run` to `_ship`. Functions are moved verbatim and the public entry points are unchanged. No behavior change.

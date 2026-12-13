@@ -7,6 +7,9 @@ module. The codex packages import this package, never the reverse. Consumers
 import the submodule they need directly; this ``__init__`` re-exports nothing
 (eager re-exports would re-create the import cycles this layout avoids).
 
+``plan_gates`` also names the three mechanical format gates a codex PLAN
+re-emit may repair (#4247); nothing else in the package changes for them.
+
 Submodules:
 
 - ``baseline``: cycle baseline capture and the touched-path diff.
