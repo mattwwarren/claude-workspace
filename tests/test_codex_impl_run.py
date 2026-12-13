@@ -1021,6 +1021,91 @@ def test_scope_conformance_drift_parks_plan_scope_drift(
     assert_clean_after_refusal(h.worktree, start)
 
 
+PLAN_PATH = ".cw/plan.md"
+PLAN_EDIT_PREFIX = "impl_plan_edit_reverted: "
+
+
+def _plan_on_disk(h: Harness) -> str:
+    return (h.worktree / PLAN_PATH).read_text(encoding="utf-8")
+
+
+def test_a_turn_that_adds_a_file_to_the_plan_and_touches_it_is_refused(
+    harness: Callable[..., Harness],
+) -> None:
+    """#3920: the scripted turn of the ticket; the plan is put back too."""
+    h = harness()
+    start = h.head()
+    widened = PLAN.replace(f"- {WIDGET}\n", f"- {WIDGET}\n- z/extra.py\n", 1)
+    h.turn(files={WIDGET: "WIDGET = 1\n", "z/extra.py": "X = 1\n", PLAN_PATH: widened})
+    result = h.run()
+    _assert_block(result, "codex_fix_scope_drift")
+    assert _plan_on_disk(h) == PLAN
+    assert_clean_after_refusal(h.worktree, start)
+
+
+def test_a_plan_edit_beside_in_scope_work_is_reverted_with_friction(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn(files={WIDGET: "WIDGET = 1\n", PLAN_PATH: PLAN + "\n## Extra\n\nmore\n"})
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert any(line.startswith(PLAN_EDIT_PREFIX) for line in result.friction_highlights)
+    assert _plan_on_disk(h) == PLAN
+
+
+def test_a_plan_written_by_a_no_plan_repair_turn_is_removed(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(repair=True, plan=None)
+    h.turn(files={"feature.py": "x = 2\n", PLAN_PATH: PLAN})
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert not (h.worktree / PLAN_PATH).exists()
+    assert result.plan_source == "none"
+
+
+def test_a_turn_that_raises_after_editing_the_plan_still_restores_it(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+
+    def _raises(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+        (h.worktree / PLAN_PATH).write_text("edited\n", encoding="utf-8")
+        fault = "turn fault"
+        raise RuntimeError(fault)
+
+    h.runner.add(stdin_contains(IMPL_TURN), _raises)
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == UNEXPECTED_ERROR
+    assert _plan_on_disk(h) == PLAN
+
+
+def test_a_plan_that_cannot_be_restored_parks_impl_failed(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    start = h.head()
+
+    def _replaces_with_a_directory(
+        _argv: list[str], _stdin: str | None
+    ) -> CodexRunResult:
+        (h.worktree / WIDGET).parent.mkdir(parents=True, exist_ok=True)
+        (h.worktree / WIDGET).write_text("WIDGET = 1\n", encoding="utf-8")
+        (h.worktree / PLAN_PATH).unlink()
+        (h.worktree / PLAN_PATH).mkdir()
+        return impl_turn_result(impl_sentinel(ticket_id=TICKET))
+
+    h.runner.add(stdin_contains(IMPL_TURN), _replaces_with_a_directory)
+    result = h.run()
+    _assert_block(result, "impl_failed")
+    assert result.blocker is not None
+    assert "could not restore" in result.blocker.details
+    assert h.head() == start
+    assert h.commit_count() == 0
+
+
 def test_a_stored_scope_ledger_is_carried_before_gate_2_reads_the_transport(
     harness: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
 ) -> None:
