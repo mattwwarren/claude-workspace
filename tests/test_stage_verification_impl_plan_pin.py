@@ -7,10 +7,13 @@ plan cw approved. Plain ``tmp_path`` trees, no git.
 
 from __future__ import annotations
 
+import os
 import shutil
 from typing import TYPE_CHECKING
 
 import pytest
+
+from cw.stage_verification.impl_block import IMPL_FAILED
 from cw.stage_verification.impl_plan_pin import (
     PLAN_RELATIVE,
     PLAN_REVERTED_FRICTION_PREFIX,
@@ -19,8 +22,6 @@ from cw.stage_verification.impl_plan_pin import (
     read_plan,
     restore_plan,
 )
-
-from cw.stage_verification.impl_block import IMPL_FAILED
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -157,6 +158,32 @@ class TestRestorePlan:
         assert target.read_text(encoding="utf-8") == "outside\n"
         assert _backups(tmp_path) == []
         assert tokens[0].endswith("(backup=none)")
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+    def test_a_plan_the_turn_made_unreadable_is_restored(self, tmp_path: Path) -> None:
+        tokens: list[str] = []
+        _seed(tmp_path)
+        pinned = pin_plan(tmp_path)
+        _plan(tmp_path).chmod(0)
+
+        assert restore_plan(tmp_path, pinned, tokens) is None
+        assert _plan(tmp_path).read_text(encoding="utf-8") == _PLAN
+        assert len(tokens) == 1
+
+    def test_a_symlink_to_identical_bytes_is_still_a_change(
+        self, tmp_path: Path
+    ) -> None:
+        tokens: list[str] = []
+        _seed(tmp_path)
+        pinned = pin_plan(tmp_path)
+        twin = tmp_path / "twin.md"
+        twin.write_text(_PLAN, encoding="utf-8")
+        _plan(tmp_path).unlink()
+        _plan(tmp_path).symlink_to(twin)
+
+        assert restore_plan(tmp_path, pinned, tokens) is None
+        assert not _plan(tmp_path).is_symlink()
+        assert len(tokens) == 1
 
     def test_a_plan_symlinked_before_the_turn_is_left_alone_until_changed(
         self, tmp_path: Path
