@@ -50,9 +50,10 @@ uv run env XDG_DATA_HOME=<state-copy> cw usage-report --flow --json \
   --orchestrator-rollout <snapshot-dir>/rollout/<rollout-file>.jsonl
 ```
 
-`<state-copy>` is a writable copy of the snapshot's `cw/` directory: reading
-the inbox takes its lock, which creates a lock file, and the frozen copy was
-left untouched. The `env` sits inside `uv run` so uv does not pick up the
+`<state-copy>` is a writable directory that holds a copy of the snapshot's `cw/`
+directory (so `<state-copy>/cw/sessions.json` exists). It must be writable
+because reading the inbox takes its lock, which creates a lock file; the frozen
+copy was left untouched. The `env` sits inside `uv run` so uv does not pick up the
 overridden data directory. The committed `.json` is the `flow` key of the
 output.
 
