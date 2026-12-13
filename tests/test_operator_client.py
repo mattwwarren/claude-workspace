@@ -204,6 +204,37 @@ class TestBadReplies:
         assert raised.value.code == "bad_reply"
 
 
+class TestScheme:
+    @pytest.mark.parametrize(
+        ("scheme", "expected"),
+        [("http", "HTTPConnection"), ("https", "HTTPSConnection")],
+    )
+    def test_the_connection_class_follows_the_url_scheme(
+        self, monkeypatch: pytest.MonkeyPatch, scheme: str, expected: str
+    ) -> None:
+        opened: list[str] = []
+
+        def _recorder(name: str) -> type:
+            class _Refusing:
+                def __init__(self, *_args: object, **_kwargs: object) -> None:
+                    opened.append(name)
+
+                def request(self, *_args: object, **_kwargs: object) -> None:
+                    raise ConnectionRefusedError
+
+                def close(self) -> None:
+                    pass
+
+            return _Refusing
+
+        for name in ("HTTPConnection", "HTTPSConnection"):
+            monkeypatch.setattr(f"http.client.{name}", _recorder(name))
+
+        _error(RegistryClient(f"{scheme}://127.0.0.1:1", _CID), "server_unreachable")
+
+        assert opened == [expected]
+
+
 class TestUnreachable:
     def test_connection_refused_names_the_base_url(self) -> None:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:

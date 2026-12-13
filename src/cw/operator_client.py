@@ -144,7 +144,13 @@ class RegistryClient:
         self, method: str, path: str, body: BaseModel | None, timeout: float
     ) -> tuple[int, bytes]:
         parts = urlsplit(self._base_url)
-        connection = http.client.HTTPConnection(
+        # The SSE stream honours the scheme, so registration must too.
+        connection_class = (
+            http.client.HTTPSConnection
+            if parts.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        connection = connection_class(
             parts.hostname or "127.0.0.1", parts.port, timeout=timeout
         )
         payload = body.model_dump_json().encode() if body is not None else None
