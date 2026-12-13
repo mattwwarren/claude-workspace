@@ -37,8 +37,8 @@ _RULE_FILE: Final = ".claude/review-extras.md"
 # Per-doc ceilings, keyed by repo-relative posix path. Only nonzero docs are
 # listed; a missing key means zero. Measured with ``_TICKET_REF`` on the tree.
 _PINS: Final[dict[str, int]] = {
-    ".claude/commands/auto-dev-finalize-appendix.md": 32,
-    ".claude/commands/auto-dev-finalize.md": 125,
+    ".claude/commands/auto-dev-finalize-appendix.md": 30,
+    ".claude/commands/auto-dev-finalize.md": 120,
     ".claude/commands/auto-dev-impl-appendix.md": 55,
     ".claude/commands/auto-dev-impl.md": 63,
     ".claude/commands/auto-dev-intake-appendix.md": 10,
@@ -47,10 +47,10 @@ _PINS: Final[dict[str, int]] = {
     ".claude/commands/auto-dev-plan.md": 132,
     ".claude/commands/auto-dev-review-appendix.md": 35,
     ".claude/commands/auto-dev-review.md": 131,
-    ".claude/commands/auto-dev.md": 130,
+    ".claude/commands/auto-dev.md": 128,
     ".claude/commands/orchestrate-phase.md": 1,
     ".claude/commands/post-review.md": 1,
-    ".claude/commands/prep-pr.md": 15,
+    ".claude/commands/prep-pr.md": 11,
     ".claude/commands/review-monitor.md": 16,
     ".claude/commands/review-sweep.md": 3,
     ".claude/commands/review.md": 3,

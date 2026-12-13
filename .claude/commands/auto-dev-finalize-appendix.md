@@ -529,7 +529,7 @@ A gate that was not run is not a failure and gets no prompt: tell the user, quot
 
 ---
 
-<!-- el: finalize.sentinel-gate-timeout -->
+<!-- el: finalize.sentinel-gate-not-run -->
 ## Step 4c.6 reuse-path gate not run: the `gate_not_run` sentinel
 
 Reached from Step 4c.6 in the core doc when a reuse-path quality gate was not

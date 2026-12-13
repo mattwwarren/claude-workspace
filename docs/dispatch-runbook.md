@@ -1427,7 +1427,8 @@ common wedge conditions:
   `binding_tool_missing` (RFC 0019 H2b #3744; the legacy `tracker_mcp_gate`
   reads as `binding_unreachable`; #3055: fix the branch settings file or the
   backend's MCP config, then `cw dev-queue requeue`) or
-  `gate_timeout` (#3372: see **Park: `gate_timeout`** below),
+  `gate_not_run` (#4267: see **Park: `gate_not_run`** below),
+  `gate_timeout` (#3372, legacy: see **Park: `gate_timeout`** below),
   `awaiting_ci_evidence` (#3618: see **Park: `awaiting_ci_evidence`** below),
   `dependency_hold` (#2321: reported only when it has no `blocked_on_pr` and
   still holds its slot, since a hold with an id frees its slot; see
@@ -3521,8 +3522,8 @@ GitHub refuses auto-merge on a draft; a failure to mark it ready blocks with
 `agent_block` and never arms. Finalize's reuse path also runs the `/prep-pr`
 Step 7 quality gates before arming (Step 4c.6, #2974); an adopted row whose
 gate fails is covered by the known gap below; that failure is never a ship. A
-gate that times out is not a failure: it parks `gate_timeout` at finalize and
-never regresses (see **Park: `gate_timeout`**).
+gate that was not run is not a failure: it parks `gate_not_run` at finalize and
+never regresses (see **Park: `gate_not_run`**).
 
 **Known gaps (follow-ups, not changed here):**
 
@@ -3535,9 +3536,9 @@ never regresses (see **Park: `gate_timeout`**).
   per-tick cap and fetch timeout.
 - Reuse-path quality gates (#2974): every reuse-path PR, including every adopted
   PR, runs the quality gates before arming auto-merge. A failing gate exits
-  `blocked` / `agent_block` (failures only: a gate the foreground timeout cuts
-  off parks `gate_timeout` at finalize and never regresses; the classification
-  is finalize Step 4c.6 "Headless ceiling"). For an adopted row, a failure
+  `blocked` / `agent_block` (failures only: a gate job that was not run parks
+  `gate_not_run` at finalize and never regresses; the classification is
+  finalize Step 4c.6 "Gate job wait (no time limit)"). For an adopted row, a failure
   regresses to IMPL and
   parks there with `plan_missing`, because an adopted row enters at REVIEW and
   so usually has no `.cw/plan.md`. The park is bounded by
@@ -4677,10 +4678,54 @@ with the rationale "SHOULD_FIX from the independent confirm round after a repo r
   many findings it lists, and the dedupe against open tickets is inconclusive
   when the open-issue listing hits its limit.
 
-**Park: `gate_timeout` (#3372).** On the finalize open-PR reuse path (Step
+**Park: `gate_not_run` (#4267).** A Claude-native finalize worker runs each
+quality gate and each finalize-site `git push` as a gate job
+(`.claude/scripts/gate_job.py`; `auto-dev.md` Worker Execution Discipline
+rule 8): a detached job the worker starts, then polls with a Bash tool
+`timeout` of at least 200000 until it prints `CW_GATE_JOB_DONE`. No gate has a
+time limit, and a gate that ran and failed, whatever its exit code, is an
+`agent_block` failure. The row parks `BLOCKED_ON_USER` at finalize with
+`blocker.reason: "gate_not_run"` and disposition `gate_not_run` when a job was
+not run: it printed `CW_GATE_JOB_NOT_RUN` (three lost jobs for one gate), three
+calls for one gate errored in a row, or, on a host without the job runner, a
+gate call was cut off at its tool `timeout`. Nothing passed or failed, so the
+row is never regressed to impl and charges no attempt. On the reuse path and
+at Step 4c.5 the sentinel carries `pr_info`, the worker ran no `gh pr merge`
+(auto-merge left as found) and `pr_url` is stamped, so if the PR merges on its
+own cw releases the row; Step 4c.5 first reverts its local merge with
+`git reset --hard <PRE_MERGE_SHA>`. On the create path the Create-path
+gate-not-run classifier (and Step 4c.1b) park with `pr: null`, no `pr_info`
+and `blocker.stage: "stage4b_pr_create"`, so only the requeue releases the row.
+Release it (Who: orchestrator):
+
+1. Read the sentinel's `blocker.details` (gate or push, head, job id, gates not
+   run) and, in the row's worktree (`worktree_path` in the sentinel),
+   `.cw/gate-jobs/*/output.log`.
+2. Fix what stopped the run. A `gate_job_unavailable` friction line means the
+   host has no job runner: re-run `scripts/install-skills.sh`. A job still
+   running and hung is ended by hand (see **Hung or slow gate job** below).
+3. `cw dev-queue requeue <T> -c <C>`. The requeue runs the gates again as
+   gate jobs; a stamped gate-pass on the same head and a clean tree is skipped
+   as before.
+
+**Hung or slow gate job (#4267).** Every `CW_GATE_JOB_PENDING` poll line
+carries `elapsed_s=` (seconds since the job started) and `pgid=` (the job's
+process group; `pgid=unknown` until the runner writes `process.json`). Both are
+information only: cw compares `elapsed_s` with nothing, signals nothing and
+kills nothing, and no timer acts. A slow gate is visible on every poll, and the
+worker keeps polling. To end a job you judge hung, in the row's worktree
+confirm what is in the group with `pgrep -a -g <pgid>` (the pgid is also in
+`.cw/gate-jobs/<job id>/process.json`), then stop it with
+`kill -TERM -- -<pgid>`. The runner is in that group, so the job leaves no
+`exit.json` and reads as lost, never as a verdict: the worker starts it again,
+and a third lost job parks `gate_not_run`.
+
+**Park: `gate_timeout` (#3372) — legacy.** No longer produced: gate calls now
+run as gate jobs with no time limit, and a job that was not run parks
+`gate_not_run` (above). This paragraph is kept for rows stored before gate jobs
+existed. On the finalize open-PR reuse path (Step
 4c.6), a quality gate call was cut off at its foreground ceiling (600 s
-at most) and the worktree stayed clean. What counts as a timeout is defined in
-`.claude/commands/auto-dev-finalize.md` Step 4c.6 "Headless ceiling"; a gate
+at most) and the worktree stayed clean; a gate
 that exits non-zero on its own, including 124 or 137, is still an `agent_block`
 failure (an exit 124 from the worker's own ceiling wrapper is a cut-off, not a gate
 exit).
@@ -4737,17 +4782,14 @@ orchestrator):
    and sync gates (`uv sync`, `uv pip install`, `pip install`, `npm|yarn|pnpm
    install|ci`, `poetry install`, `cargo fetch`) report `recorded: false, reason:
    environment-mutating` and cannot be stamped; finalize re-runs them every pass.
-   If one timed out, requeue (it re-runs); if it keeps timing out, raise
-   `quality_gates.timeouts.<gate>` in the repo's `.claude/project-config.yaml`
-   (clamped to the 600 s cap) or fix the host. The requeue keeps the worktree;
+   If one timed out, requeue: it re-runs as a gate job with no time limit
+   (`quality_gates.timeouts` no longer bounds a Claude-native gate run). The requeue keeps the worktree;
    worktree GC keeps an open PR's worktree. If the head moved or the worktree
    was removed, finalize re-runs the gate and may park again; re-record the
    pass. A create-path row has no PR, and worktree GC keeps a worktree with no
    PR too.
    A `Step 8 ship-it` gate has no stamp: record no gate-pass, and requeue once it
-   passes. The requeue runs it again with each call under the same 600 s ceiling
-   (`quality_gates.timeouts` does not apply to it), so if a call cannot finish
-   within that, fix the gate or the host first.
+   passes. The requeue runs it again as a gate job with no time limit.
 
 The create-path classifier promotes only on a clean tree, checked with the
 same filtered `git status --porcelain` that `gate-pass record` uses. An

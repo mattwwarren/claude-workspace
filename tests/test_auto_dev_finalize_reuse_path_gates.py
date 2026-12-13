@@ -49,7 +49,7 @@ _APPENDIX = _appendix("finalize")
 _STEP_4C6_HEADING = "### Step 4c.6: Reuse-Path Quality Gates"
 _APPENDIX_HEADING = "## Step 4c.6 reuse-path gate failure"
 _TIMEOUT_HEADING = "## Step 4c.6 reuse-path gate not run"
-_TIMEOUT_TAG = "<!-- el: finalize.sentinel-gate-timeout -->"
+_TIMEOUT_TAG = "<!-- el: finalize.sentinel-gate-not-run -->"
 _WAIT_LEAD = "**Gate job wait (no time limit).**"
 _NOT_RUN_LEAD = "**Not run.** A gate is not run when"
 _PR_URL = "https://github.com/acme/widgets/pull/7"
@@ -542,17 +542,19 @@ def _s4c6_rows(doc: str) -> list[str]:
 
 class TestGateTimeoutCollapseRows:
     def test_timeout_rows_follow_failure_row(self) -> None:
-        failure, timeout = _s4c6_rows(_HEADLESS_CONTRACT)[:2]
+        failure, not_run = _s4c6_rows(_HEADLESS_CONTRACT)[:2]
         assert "agent_block" in failure
         assert "exceeds its foreground ceiling" not in failure
         for token in (
-            'blocker.reason: "gate_timeout"',
+            'blocker.reason: "gate_not_run"',
+            "`CW_GATE_JOB_NOT_RUN`",
             "pr_info",
             "not regress-eligible",
-            "Headless ceiling",
+            "Gate job wait (no time limit)",
             "no `gh pr merge`",
         ):
-            assert token in timeout, token
+            assert token in not_run, token
+        assert "gate_timeout" not in not_run
 
     def test_auto_dev_not_run_row_follows_failure_row(self) -> None:
         failure, not_run = _s4c6_rows(_AUTO_DEV)[:2]
@@ -577,20 +579,51 @@ class TestGateTimeoutCollapseRows:
             for line in reason_table.splitlines()
             if line.startswith("| `gate_timeout`")
         )
+        assert "Legacy: no longer produced; kept for stored rows" in row
         assert "not regress-eligible" in row
         assert "gate-pass record" in row
         assert "stage4b_pr_create" in row
         assert "no `pr_info`" in row
+        not_run_row = next(
+            line
+            for line in reason_table.splitlines()
+            if line.startswith("| `gate_not_run`")
+        )
+        for token in (
+            "CW_GATE_JOB_NOT_RUN",
+            "not regress-eligible",
+            "stage4b_pr_create",
+            "stage5_post_create",
+            "PRE_MERGE_SHA",
+            ".cw/gate-jobs/*/output.log",
+        ):
+            assert token in not_run_row, token
         create_row = next(
             line
             for line in _HEADLESS_CONTRACT.splitlines()
-            if line.startswith("| S4c create-path quality gate timeout")
+            if line.startswith("| S4c create-path gate not run")
         )
-        assert 'blocker.reason: "gate_timeout"' in create_row
-        assert "#3380" in create_row
+        assert 'blocker.reason: "gate_not_run"' in create_row
+        assert "Create-path gate-not-run classifier" in create_row
+        assert "gate_timeout" not in create_row
         assert "S4c.6" not in create_row
+        not_run_heading = "## The `gate_not_run` Disposition (#4267)"
+        not_run = _section_between(_HEADLESS_CONTRACT, not_run_heading)
+        for token in (
+            "GATE_NOT_RUN_DISPOSITION",
+            "_OPERATOR_GATED_PARK_DISPOSITIONS",
+            "FINALIZE_REGRESS_BLOCKER_REASONS",
+            "Variant A",
+            "pgrep -a -g <pgid>",
+            "kill -TERM -- -<pgid>",
+            "cw result emit refused: gate job",
+            "No session state was modified.",
+            "gate_job_running",
+        ):
+            assert token in not_run, token
         heading = "## The `gate_timeout` Disposition (#3372)"
         section = _section_between(_HEADLESS_CONTRACT, heading)
+        assert "**Legacy.** `gate_timeout` is no longer produced" in section
         for token in (
             "GATE_TIMEOUT_DISPOSITION",
             "_OPERATOR_GATED_PARK_DISPOSITIONS",
@@ -600,6 +633,9 @@ class TestGateTimeoutCollapseRows:
         ):
             assert token in section, token
         assert _HEADLESS_CONTRACT.index("## The Adoption Dispositions") < (
+            _HEADLESS_CONTRACT.index(not_run_heading)
+        )
+        assert _HEADLESS_CONTRACT.index(not_run_heading) < (
             _HEADLESS_CONTRACT.index(heading)
         )
         assert _HEADLESS_CONTRACT.index(heading) < _HEADLESS_CONTRACT.index(
@@ -618,11 +654,34 @@ class TestGateTimeoutCollapseRows:
             _RUNBOOK, "- `wedge/operator-gated-park` (#2739)", "\n- `"
         )
         assert "`gate_timeout`" in doctor
-        start = _RUNBOOK.index("**Park: `gate_timeout` (#3372).**")
+        assert "`gate_not_run`" in doctor
+        start = _RUNBOOK.index("**Park: `gate_not_run` (#4267).**")
+        not_run = _RUNBOOK[start : _RUNBOOK.index("\n\n**", start + 1)]
+        for token in (
+            "CW_GATE_JOB_NOT_RUN",
+            "left as found",
+            "PRE_MERGE_SHA",
+            ".cw/gate-jobs/*/output.log",
+            "scripts/install-skills.sh",
+            "cw dev-queue requeue <T> -c <C>",
+        ):
+            assert token in not_run, token
+        start = _RUNBOOK.index("**Hung or slow gate job (#4267).**")
+        hung = _RUNBOOK[start : _RUNBOOK.index("\n\n", start + 1)]
+        for token in (
+            "elapsed_s=",
+            "pgid=",
+            "pgrep -a -g <pgid>",
+            "kill -TERM -- -<pgid>",
+            "no timer acts",
+        ):
+            assert token in hung, token
+        start = _RUNBOOK.index("**Park: `gate_timeout` (#3372) — legacy.**")
         park = _RUNBOOK[start : _RUNBOOK.index("\n\n**", start + 1)]
+        assert "No longer produced" in park
         for token in (
             "left as found",
-            "Headless ceiling",
+            "foreground ceiling",
             "required CI",
             "no time limit",
             "gate-pass record",

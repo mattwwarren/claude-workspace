@@ -42,7 +42,7 @@ from tests._shared.workflow_text import (
     _template_for,
 )
 
-_CLASSIFIER_TAG = "<!-- el: finalize.create-path-gate-timeout-classifier -->"
+_CLASSIFIER_TAG = "<!-- el: finalize.create-path-gate-not-run-classifier -->"
 _UNAVAILABILITY_END = "<!-- el-end: finalize.unavailability-classifier -->"
 _REVERIFY_TAG = "<!-- el: finalize.main-session-re-verification -->"
 _DENIED_ARM_LEAD = "**Classifier-denied arm (#2625) — checked first.**"
@@ -82,8 +82,8 @@ class TestClassifierParagraph:
     def test_tag_is_unranged_and_appears_once(self) -> None:
         raw = _finalize_raw()
         assert raw.count(_CLASSIFIER_TAG) == 1
-        assert "el-begin: finalize.create-path-gate-timeout-classifier" not in raw
-        assert "el-end: finalize.create-path-gate-timeout-classifier" not in raw
+        assert "el-begin: finalize.create-path-gate-not-run-classifier" not in raw
+        assert "el-end: finalize.create-path-gate-not-run-classifier" not in raw
 
     def test_sits_between_unavailability_and_reverification(self) -> None:
         raw = _finalize_raw()

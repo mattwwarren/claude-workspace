@@ -35,6 +35,8 @@ pr:
 # longest hyphen prefix, so `pre-commit` covers `pre-commit-run` and
 # `pre-commit-run-2` (the full hook suite, whose bundled pytest outran the
 # built-in 480s). Values above the Bash tool's 600s foreground cap are clamped.
+# Gate jobs (#4267) run Claude-native gates with no time limit, so this map no
+# longer bounds them; `gate-timeout` still reads it for callers that ask.
 # Keep this block-style: it is also read without PyYAML. See
 # config/CONFIG_REFERENCE.md "Quality Gate Timeouts".
 quality_gates:
