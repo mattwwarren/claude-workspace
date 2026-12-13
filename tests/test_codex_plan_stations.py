@@ -850,11 +850,16 @@ class TestRecordOnly:
     def test_a_rejected_plan_item_still_blocks_and_keeps_alignment(
         self, tmp_path: Path
     ) -> None:
-        reviewer = station_findings_doc(
-            PLAN_REVIEWER,
-            severity="MUST_FIX",
-            severities=("BOGUS", "SHOULD_FIX"),
-            plan_fields=_plan_fields(rule_id="ARCH-2"),
+        reviewer = _rewrite_findings(
+            station_findings_doc(
+                PLAN_REVIEWER,
+                severity="MUST_FIX",
+                severities=("BOGUS", "MUST_FIX"),
+                plan_fields=_plan_fields(),
+            ),
+            lambda items: [
+                {**item, "rule_id": f"ARCH-{index}"} for index, item in enumerate(items)
+            ],
         )
         outcome = _stations(
             _runner(reviewer, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path
@@ -865,8 +870,9 @@ class TestRecordOnly:
             (a.finding_index, a.severity, a.reason) for a in outcome.assessments
         ] == [
             (0, "MUST_FIX", "unknown"),
-            (1, "SHOULD_FIX", "not_must_fix"),
+            (1, "MUST_FIX", "unknown"),
         ]
+        assert [a.rule_id for a in outcome.assessments] == ["ARCH-0", "ARCH-2"]
 
     def test_a_non_string_rule_id_never_reaches_the_shared_finding(
         self, tmp_path: Path
