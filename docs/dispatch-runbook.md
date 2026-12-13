@@ -2329,6 +2329,12 @@ It applies to dispatch-driven rows too (#2990): the checkout check is one local 
 
 **The conflict-resolution round (#2980).** `cw review converge delta-confirm --ticket-id <T> -c <C>` reviews only what the resolver did in the one default-branch merge after the last clean round that git would not write itself: the diff from the tree `git merge-tree --write-tree` writes for its parents (conflict markers left in) to the merge commit's own tree, with the branch's own hunks in those files as context. It runs one pass on the ledger's confirm backend (codex or Claude, whatever the loop backend), records a `kind=delta` round itself (a worker cannot self-report one) and moves `last_clean_sha` to HEAD on a clean round; findings reopen the loop. Finalize Step 4.0b starts `confirm-job delta` when `verify-tip` reports `delta_confirm_eligible: true`, then re-runs `verify-tip`, which alone decides. It refuses (exit 1, nothing written) with `tolerance_off` (read from the live client config, never the cw-context), `ledger_not_confirmable`, any `default_merge_rejection` span or per-merge reason, `no_resolution`, `multiple_resolutions`, `empty_resolution`, `markers_left` (an added line is a conflict marker) or `git_unreadable`; exit 3 and 4 match `cw review confirm` and record nothing, and the full review round is the fallback. It has no config key; `review.default_merge_tolerance: false` turns it off with the rest of the tolerance.
 
+**Autofix after review.** A commit made after the clean round whose tree is exactly the repo's own ruff autofix output on the clean sha (#3729: `verify-tip` reports `delta_confirm_eligible: true` with `autofix_files` for plain commits with no merge, and `delta-confirm` alone proves it) is reviewed the same way over its clean-to-HEAD diff, as a `kind=delta` round; a head that differs in any byte gets a full round.
+
+The proof reads its commands, `detect-gates` script and tool config from the client's default branch, never the branch, and installs ruff with `uv sync --frozen` from the default branch's `uv.lock`. Refusals are appended to the one-line refusal as `; autofix: <reason>`: `trust_unavailable`, `no_autofix_commands`, `unsupported_autofix_command`, `tool_env_unavailable`, `autofix_unavailable`, `empty_autofix` or `autofix_mismatch`.
+
+Do not rely on `delta_confirm_eligible: true` or an autofix-only commit message alone. Ruff receives an explicit configuration path in the trusted checkout so nested branch settings cannot control the proof.
+
 **Accepted limitations.**
 
 - **Strict-protection repos without a merge queue.** GitHub reports `BEHIND` only when the repo requires up-to-date branches. On such a client without a queue, a `BEHIND` PR cannot merge and auto-merge armed at Step 4d waits. Rule 1 is unconditional (no per-client key). The workaround is the operator's "Update branch" button: a clean merge, which never stales a ledger.
@@ -3576,7 +3582,8 @@ is no epic command group.
   row can still have its PR open under armed auto-merge.
 - The landing PR body cites every completed child. It comes from
   `landing_citations.py`, which the installer links into `~/.claude/scripts/`.
-  Re-run `scripts/install-skills.sh` on this host so that path exists, or run
+  Re-run `scripts/install-skills.sh` (release install: `cw skills install`) on
+  this host so that path exists, or run
   `python3 .claude/scripts/landing_citations.py --children '<ids>'` from the cw
   repo or worktree root.
 - Adopt the landing PR under the parent ticket, per the adoption section linked
@@ -3855,7 +3862,8 @@ has the object, `git push --force-with-lease origin
 - `pr_head_mismatch` — the PR head moved (or is not `<prefix>/<T>`), the PR is
   not `OPEN`, or its base is not the client's default branch (the error names
   the observed `state` and `base`); nothing was pushed.
-- `arm_script_missing` — install the scripts (`scripts/install-skills.sh`);
+- `arm_script_missing` — install the scripts (`scripts/install-skills.sh`;
+  release install: `cw skills install`);
   nothing was touched.
 - `disarm_failed` — the PR could not be unarmed, so nothing was pushed: check
   `gh pr view <n> --json autoMergeRequest`, run `gh pr merge <n> --disable-auto`
@@ -4134,9 +4142,10 @@ the last bullets below.
 
 `cw usage-report` sums the recorded usage into a per-model and a per-stage token
 report. It is read-only: it loads the live `sessions.json`, takes no lock,
-reconciles nothing and writes nothing. It reads `Session.usage` and
-`Session.cost_breakdown` and nothing else, so it never double-counts against
-`TicketTask.total_tokens`.
+reconciles nothing and writes nothing. It reads `Session.usage`,
+`Session.cost_breakdown`, and `Session.stage`, `name` and `client` for the
+pipeline stage cost section, and nothing else, so it never double-counts
+against `TicketTask.total_tokens`.
 
 - **Window.** `--days N` (default 7), or `--since ISO` with an optional
   `--until ISO` (default now); `--days` with `--since` is a usage error. A date
@@ -4155,8 +4164,26 @@ reconciles nothing and writes nothing. It reads `Session.usage` and
   session's recorded tokens are included, and its unreported turns are counted.
   The grand total is the sum of every session's `by_model` totals, so it
   reconciles with `cw session show --json`.
-- **Subagents.** Subagent spend is not included yet (#4103); `--json` carries
-  `includes_subagents: false`.
+- **Subagents.** The token tables (`totals`, `by_model`, `by_stage`) leave out
+  subagent spend, and `--json` carries `includes_subagents: false` for them.
+  The pipeline stage cost section includes it.
+- **Pipeline stage cost (#4103).** One row per pipeline stage (`Session.stage`,
+  in pipeline order, then `unknown` for fix agents and other unstamped
+  sessions) and an `all` row; `--json` carries it as `attribution`, with
+  `by_pipeline_stage` and `total`. Cost is in input-token equivalents, not
+  dollars: `uncached*1 + cache_write*2 + cached*0.1 + output*5`, every cache
+  write at the one-hour 2x. Only Claude transcript records are weighted;
+  codex sessions count as "no ratios" and sessions without usage as "no
+  usage", and neither is summed as zero. A unit sum with no covering session
+  is `null` in JSON and `n/a` in text; counts are always integers. Carry is
+  `start context * (2 + 0.1 * (turns - 1))` over the costed sessions that
+  recorded a start context, and carry share is carry over those sessions'
+  main-session cost. Carry share is an upper-leaning estimate that can exceed
+  100% for a short session that starts on a warm cache; it is not clamped.
+  Sessions per ticket counts every session whose name carries a ticket id,
+  keyed by client and ticket; the `all` row counts a ticket seen in several
+  stages once. The first report-produced baseline is in
+  [start-context-baseline-2026-12.md](start-context-baseline-2026-12.md).
 - **Archives.** Only the hot `sessions.json` is read. When a dated archive file
   could hold in-window sessions, stderr says how many were not read and `--json`
   carries `archived_files_not_shown`. The notice is a conservative bound: it is
@@ -5267,7 +5294,7 @@ cw does every mechanical or ordering-critical step in Python:
 - *Keeping a PR out, bringing one in.* To keep an existing PR out (a pre-upgrade PR, one already enrolled, or a reuse-run gap above), run `~/.claude/scripts/review_monitor.py drop <N> --repo <owner/repo>`. Hand-deleting the marker line is not a lasting control: the next codex FINALIZE reuse run stamps it again. To bring one PR in, run `register <N> ...` (add `--undrop` when it was dropped); a monitored PR is not re-judged by the marker. To bring a whole lane in, use the config opt-in. cw never evicts a monitored PR and never backfills markers. Drops made before this change are not remembered.
 - *A drop sticks.* `drop` records `reason: "dropped"` in the state file's `completed` map, for a never-monitored PR too (it prints `{"dropped": false, ...}`). Plain `register`, `discover`, `recover-reviews` and `consume-pending` then leave the PR alone: `register` prints `{"registered": false, "dropped": true, ...}`, exits 0 and writes nothing, and the pending file of a dropped PR is deleted. Only `register ... --undrop` clears it. `prep_pr_finalize.py verify` reports a dropped PR as a passing, non-required `monitor_dropped` check in place of `monitor-registered`, so `/prep-pr` Step 9 and finalize see no gap. State reads that feed a drop decision are strict: an unreadable state file exits 1 with `Error:` and nothing is enrolled or erased.
 - *Auto-fix and UI evidence.* review-monitor's auto-fix re-arm of an ejected PR now passes `--require-ui-evidence` to `prep_pr_finalize.py arm-automerge`. A PR that changes UI files (per `ui_paths_regex` in the PR worktree's `.claude/project-config.yaml`) with no screenshot or video in its description is refused before any `gh pr merge` call: exit 1, `ui_evidence_missing:`, or `ui_evidence_unreadable:` when the config, file list or description cannot be read. The file list comes from the pull-request files API (`gh api --paginate repos/{owner}/{repo}/pulls/<n>/files`), which returns at most 3000 names, so a PR that returns 3000 is refused as unreadable. It is a hold: an agent never runs `gh pr merge` itself or edits the description to satisfy it. A human attaches evidence, then arms the PR.
-- *After upgrading cw.* Run `scripts/install-skills.sh` again. The new `.claude/scripts/utils/ui_evidence.py` is a new file beside the per-file script links, and an older installed `prep_pr_finalize.py` exits 2 on the new flag, so until then auto-fix re-arms nothing, bot-ejected PRs included.
+- *After upgrading cw.* Run `scripts/install-skills.sh` again (release install: `cw skills install`). The new `.claude/scripts/utils/ui_evidence.py` is a new file beside the per-file script links, and an older installed `prep_pr_finalize.py` exits 2 on the new flag, so until then auto-fix re-arms nothing, bot-ejected PRs included.
 
 **Arm-refusal repairs (#3939).** Codex FINALIZE runs the two arm-time repairs that claude-native Step 4d runs, each at most once per run, through `_arm_repairing` in `src/cw/codex_finalize/_run.py`. A release-cut merge freeze (`changelog_merge_freeze:`) gets one `cw worktree changelog-sync --base <row base>`, on any base. A `pr_conflicting:` refusal on a non-default base gets `git fetch origin <base>`, then `cw worktree changelog-sync --base <base> --union-conflict`. A moved sync is pushed plainly, the approval fence re-runs at the new head, and the arm re-runs; friction `changelog_synced_after_release_cut` or `changelog_union_merged_after_sibling` is recorded. A clean freeze sync re-arms with no push and no token; a clean union sync keeps the block. A refused, conflicting or unavailable sync, a failed fetch, a failed push, or a second refusal of the same kind keeps the `automerge_not_armed` block and its hint; a failed push is local-only (`retry_eligible: false`). A pre-arm conflict merge spends the union repair for the run. A default-base `pr_conflicting:` is not repaired.
 

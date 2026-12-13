@@ -627,6 +627,8 @@ Until then, cw must treat all non-terminal exits as orchestrator-driven recovery
 
 **Note (A17 addendum, #2918, retired by #2979, recorded again by #2980):** A converge ledger round may carry `kind: delta`. #2918 recorded it over a merge of the default branch that overlapped the branch's files; #2979 retired that round (a textually clean merge never stales the tip any more). #2980 records `kind: delta` again: `cw review converge delta-confirm` reviews only the conflict resolution of a default-branch merge and records the round itself (a worker still cannot self-report one through `record-round`). A ledger or friction line that holds one (`review_round_<n>: kind=delta ...`) parses as before. **No version bump** — an open enum keeps the value; nothing a consumer reads was removed.
 
+**Note (A17 addendum, #3729):** `kind: delta` is also recorded by `cw review converge delta-confirm` for plain commits after a clean round whose tree equals the repo's autofix output; `verify-tip` adds the optional `autofix_files` list beside `delta_confirm_eligible`. A worker still cannot self-report a delta round through `record-round`. **No version bump** — an open enum keeps the value and the new key is additive.
+
 **Note (A17 addendum, #4112):** `cw review converge basis` is a read-only command that prints the review basis the next built-in roster `loop` round should record: `mode` (`full` | `delta`), `full_reason` (a closed `BasisFullReason` value on a full basis, else null), `prior_head` and `prior_round` (delta only), `diff_base` (omitted when the ledger pins none), `next_action` and `head`. A `record-round` payload may echo that whole object as an optional `basis` field; cw re-derives it before the ledger transaction and refuses a stale echo, recording nothing. A delta needs the prior round to have echoed its basis too. `RoundRecord` gains optional `basis` and `unread`, absent from dumps when unset; the accessors `round_read_mode` and `round_prior_head` read the basis for built-in and engine rounds alike. The codex lane's built-in loop rounds now store `basis` too (#4114), derived in-process at record time with two extra `full_reason` values, `loop_reentry` and `loop_baseline_mismatch`; the confirm round and engine rounds store none. `RoundView` and `cw review history` are untouched until R4. **Additive, no version bump**; `schema_version` stays 1.
 
 **Note (A17 addendum, #4113):** `cw review converge roster` is a read-only command for a delta loop round on the claude-native lane. It takes the `converge basis` output (a file or `-`; it must be a delta) plus `--base`, `--scope-tier` and the optional `--large-diff`, `--mutates-persisted-state` and `--has-ticket-context` flags, and prints `prior_head`, `head`, `prior_round`, `roster` (the floor `Code Quality Reviewer`, the reviewers the delta's file categories or the mutation flag add, and the spawnable reviewers of still-open findings), `floor`, `categories`, `open_findings` (the prior round's accepted findings with disposition `fixed`), `friction_lines` and `instructions`. A missing or unreadable prior-round verdict file still exits 0, with empty `open_findings` and a `delta_prior_verdict_unavailable` friction line; an invalid basis or a delta git cannot diff exits 1; a usage error exits 2. The sentinel and the ledger schema are unchanged; a delta round's still-open finding re-reported with the same identity stops the loop on the existing oscillation rule (`review_not_converging`). **Additive, no version bump.**
@@ -1894,6 +1896,7 @@ FINALIZE re-run keep it, as they keep the approval.
 | `deferrals` | `[{fingerprint, identity, severity, rule_id, file, line, debt_key, ticket_id, ticket_url}]` \| null | deferred findings |
 | `overrides` | `[{kind, actor, reason, recorded_at}]` | `kind`: `must_fix_override`, `operator_settle`, `finding_disposition` |
 | `findings` | `[{fingerprint, identity, severity, rule_id, file, line, disposition}]` \| null | bounded ledger digest, no evidence text |
+| `rounds` | `{full, delta, confirm}` \| null | read mode of the converged epoch's rounds; `confirm`: `full` \| `delta` \| `none` |
 
 **`verdict`.** No-engine case: always `PASS`, because a non-clean exit writes
 nothing. Engine case: copied from the summary, which must be `PASS`. The
@@ -1938,6 +1941,27 @@ matching record once that record has a ticket. They stay `null` while no record
 matches, including a record still `emitted` with no ticket id yet, and a legacy
 deferral with no `debt_key` stays `null`.
 
+**`rounds`.** How the review rounds read the diff (#4115, RFC 0022 R4).
+`full` and `delta` count the rounds of the current epoch,
+`ledger.rounds[ledger.epoch_start_round:]`, the slice the review basis
+derivation reads. Every round counts whatever its kind, so `full + delta` is
+the epoch's round count. Each round's mode comes from `round_read_mode`, the
+only reader: the echoed basis wins, then the engine basis, then a `delta`
+round kind. A ledger with no basis, no engine basis and no delta-kind round
+reads all-full; a legacy engine-delta round (`kind=loop`,
+`engine_review.basis.mode == "delta"`) and a delta-confirm (`kind=delta`) read
+delta. `confirm` is the read mode of the latest `confirm` or `delta` round:
+`full` (a confirm round, always full by construction), `delta` (the final clean
+round is a delta-confirm) or `none` (no confirm round, including
+`confirm_backend: none`). The read mode is as recorded: a worker that skips the
+basis echo on a delta round still reads full (`verify_round_basis(None)` passes
+through), and RFC 0022 R2 and R3 own making the echo mandatory. `rounds` is
+`null` ("not reported", the convention `deferrals` and `findings` use) for a
+blocking-mode client, when no ledger was read, or on an attestation written
+before this field; it is never read as all-full. It is computed only in the
+clean-exit write and is never added to an existing attestation by a refresh.
+A null `rounds` is omitted from the serialized attestation.
+
 ### 13.3 Ordering and bounds
 
 Lists are sorted once, before the row is stored, so the row, cw-context and a
@@ -1981,6 +2005,12 @@ Help text (the output contract):
 > config and never from the context; a blocking-mode client tolerates no
 > merge. Never writes a ref, the index or a worktree file; it may add
 > unreachable git tree objects.
+>
+> With ``--json`` the object also carries ``rounds`` (``full``, ``delta`` and
+> ``confirm``, or null when the attestation reports none). It is a claim read
+> from the worker-writable context: ``valid`` depends only on the head, and
+> ``rounds`` also appears on an ``invalid:*`` result once the attestation has
+> loaded.
 
 Options: `--ticket` (default: the context's top-level `ticket_id`),
 `--client` (default: the context's top-level `client`; also names the live
@@ -2007,8 +2037,13 @@ Verdict tokens, in check order:
 
 `--json` prints one object with `verdict` (the token), `valid` (bool),
 `detail`, `offending_commit`, `offending_path`, `attestation_head_sha`,
-`head_sha`, `engine`, `reviewer_backend`, `ticket_id` and `client` (`null`
-where unknown). Exit codes: 0 `valid`, 1 any `invalid:*`, 2 usage error.
+`head_sha`, `engine`, `reviewer_backend`, `ticket_id`, `client` and `rounds`
+(`null` where unknown). `rounds` is the attestation's `rounds` object
+(section 13.2), `null` when it reports none and on a load-level invalid
+(`missing`, `unreadable`, `schema_version`, `malformed`). It is a claim: `valid`
+depends only on the head, and `rounds` also appears on any later `invalid:*`
+result. The plain output stays one line. Exit codes: 0 `valid`, 1 any
+`invalid:*`, 2 usage error.
 
 ### 13.5 Tolerated later commits
 
@@ -2189,13 +2224,16 @@ appears only when the PR head differs from the attested head.
     - verdict: PASS
     - outstanding at head: must_fix <n>, should_fix <n>
     - risk: <LOW | MEDIUM | HIGH | not reported>
+    - review rounds: <<F> full, <D> delta (confirm round: <full | delta | none>) | not reported>
     - acceptance: <none | not reported | rows as "  - <id>: <PASS|FAIL|NOT_APPLICABLE>">
     - accepted debt: <none | not reported | rows as "  - <severity> <file> - — <ticket link | ticket pending>">
     - overrides: <none | rows as "  - <kind> by <actor> at <recorded_at>: <reason>">
     <!-- cw-review-signoff:end -->
 
 `debt`, `nit`, `principle`, `found_during_review` and `written_at` are never
-shown. A null list reads `not reported`; an empty list reads `none`; a
+shown. `review rounds` renders the attestation's `rounds` (section 13.2), or
+`not reported` when it is null; its values are ints and a closed enum, so it
+is not sanitized. A null list reads `not reported`; an empty list reads `none`; a
 non-empty list is shown as child rows with no inline value. The accepted-debt
 rows come from the deferred-findings artifact (`.cw/deferred-findings.md`, its
 `DEFERRED` entries and their `ticket:` line, the same links `cw review debt`
@@ -2220,7 +2258,7 @@ Truncation. When the redacted section does not fit one comment body, the lists
 are dropped and the scalar fields kept. The exact list-less form is the block
 above with the `acceptance`, `accepted debt` and `overrides` lines removed (the
 parent lines and their children together), so an absent line cannot read as an
-empty list. That form is reported as `truncated`. If even it does not fit, the
+empty list; the scalar `review rounds` line is kept. That form is reported as `truncated`. If even it does not fit, the
 section is skipped as `truncated`.
 
 Command. `cw review signoff render --body-file <path> --pr-head <sha>

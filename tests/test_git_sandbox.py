@@ -670,6 +670,12 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
     ("tests/_changelog_repair_helpers.py", "ScriptedGit.__call__", "argv-data"): 1,
     ("tests/_git_sandbox.py", "run", "argv-data"): 1,
     ("tests/_review_monitor_helpers.py", "FakeCommands.run_git", "argv-data"): 1,
+    ("tests/test_autofix_only.py", "_git_argvs._record", "comparison"): 1,
+    (
+        "tests/test_autofix_only.py",
+        "TestTrust.test_a_failed_scratch_add_is_trust_unavailable",
+        "exception",
+    ): 1,
     (
         "tests/test_changelog_repair_ledger_remap.py",
         "test_push_precedes_the_ledger_save_which_precedes_the_arm",

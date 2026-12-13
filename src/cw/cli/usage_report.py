@@ -68,7 +68,10 @@ def usage_report(
     completion time, else its start time). Dollars are shown per model only,
     and only where a price was configured: no price is never shown as zero.
     A session whose usage is unavailable or unknown is counted, never summed
-    as zero. Subagent spend is not included.
+    as zero. The token tables leave out subagent spend. The pipeline stage
+    cost section includes it, in input-token equivalents (not dollars) over
+    Claude transcript records only, with start-context carry share, subagent
+    share and sessions per ticket per stage.
 
     The default output carries no client, ticket, session, branch or path. Pass
     --include-identifiers to add per-client and per-ticket sections.

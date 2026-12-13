@@ -23,8 +23,9 @@ from cw.review_findings import ReviewVerdict
 
 GatingSeverity = Literal["MUST_FIX", "SHOULD_FIX"]
 #: Every round kind a ledger can hold. ``delta`` is recorded by
-#: ``cw review converge delta-confirm`` (#2980): a cw-recorded round over only
-#: the conflict resolution of a default-branch merge.
+#: ``cw review converge delta-confirm``: a cw-recorded round over only the
+#: conflict resolution of a default-branch merge (#2980), or over plain commits
+#: proved to be the repo's own autofix output (#3729).
 RoundKind = Literal["loop", "confirm", "delta"]
 #: The kinds a worker may self-report through ``record-round``: never
 #: ``delta``, which only ``cw review converge delta-confirm`` records.
@@ -131,6 +132,9 @@ DEFAULT_MERGE_TOLERATED_KEY: Final = "default_merge_tolerated"
 #: ``delta-confirm`` adds the file list to its round report.
 DELTA_CONFIRM_ELIGIBLE_KEY: Final = "delta_confirm_eligible"
 RESOLUTION_FILES_KEY: Final = "resolution_files"
+#: The file list of an autofix-only move (#3729), emitted instead of
+#: ``resolution_files`` beside ``delta_confirm_eligible`` and in the round report.
+AUTOFIX_FILES_KEY: Final = "autofix_files"
 
 
 class ConvergenceError(CwError):
