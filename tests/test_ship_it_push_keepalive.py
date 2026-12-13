@@ -307,6 +307,13 @@ def test_step2_prose_reads_the_push_job() -> None:
         assert token in section, token
 
 
+def test_step2_job_none_push_does_not_use_an_earlier_calls_variable() -> None:
+    section = _step2_section()
+    prose = section[section.rindex("```") :]
+    assert 'git push -u origin "$(git branch --show-current)" 2>&1' in prose
+    assert '"$BRANCH"' not in prose
+
+
 # ---------------------------------------------------------------------------
 # Group C: documentation prose
 # ---------------------------------------------------------------------------
