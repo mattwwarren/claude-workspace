@@ -659,6 +659,64 @@ def test_a_done_pass_can_be_recorded(
     assert _prep_pr_state(repo, "gate-pass", "record", "smoke")["recorded"] is True
 
 
+# --- The caller's directory -----------------------------------------------------------
+
+
+def _subdir(repo: Path) -> Path:
+    directory = repo / "package"
+    directory.mkdir()
+    return directory
+
+
+def test_the_command_runs_in_the_callers_directory(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    package = _subdir(repo)
+    monkeypatch.chdir(package)
+
+    assert _start("where", "pwd -P", wait="10") == 0
+
+    assert capsys.readouterr().out == f"{package}\n"
+    [job] = (repo / ".cw" / "gate-jobs").glob("*/job.json")
+    assert json.loads(job.read_text())["cwd"] == str(package)
+    assert not (package / ".cw").exists()
+
+
+def test_a_named_gate_is_detected_from_the_callers_directory(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _declare_gate(repo)
+    package = _subdir(repo)
+    (package / "CLAUDE.md").write_text("## Quality Gates\n\n- smoke: echo package\n")
+    monkeypatch.chdir(package)
+
+    assert _gj.main(["run", "--name", "smoke", "--wait-seconds", "10"]) == 0
+
+    assert capsys.readouterr().out == "package\n"
+
+
+def test_a_job_from_another_directory_is_never_attached_or_offered(
+    repo: Path,
+    gate_jobs: GateJobs,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    command = gate_jobs.command("cwd")
+    job = gate_jobs.start(repo, "unit", command)
+    monkeypatch.chdir(_subdir(repo))
+    capsys.readouterr()
+
+    assert _start("unit", command) == 75
+
+    err = capsys.readouterr().err
+    assert "superseded=1" in err
+    assert "--job" not in err
+    assert gate_jobs.job_dirs(repo) == [job]
+    monkeypatch.setattr(_gj, "_tree_state", _raising)
+    assert _start("unit", command) == 75
+    assert "reason=fault job=unknown" in capsys.readouterr().err
+
+
 # --- No clock on the gate -------------------------------------------------------------
 
 

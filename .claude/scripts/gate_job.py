@@ -19,6 +19,9 @@ State lives in <git toplevel>/.cw/gate-jobs/ (gitignored). A job is live while
 its flock is held by the runner. exit.json is written before that lock drops,
 so exit.json present means the job exited. A job whose lock is free with no
 exit.json is lost, unless its process group still has members (orphaned).
+
+The gate runs in the caller's directory, and a job attaches only to a start call
+from that same directory.
 """
 
 from __future__ import annotations
@@ -104,6 +107,10 @@ class Job(NamedTuple):
         return str(self.data["command"])
 
     @property
+    def cwd(self) -> str:
+        return str(self.data.get("cwd"))
+
+    @property
     def head(self) -> str:
         return str(self.data["head"])
 
@@ -114,6 +121,16 @@ class Job(NamedTuple):
     @property
     def started(self) -> float:
         return float(str(self.data["started"]))
+
+
+class _Key(NamedTuple):
+    """What a start call must share with a running job to attach to it."""
+
+    name: str
+    command: str
+    cwd: str
+    head: str
+    tree: str
 
 
 class _Wait(NamedTuple):
@@ -207,12 +224,12 @@ def _tree_state(root: Path) -> str:
     return digest.hexdigest()
 
 
-def _detect_command(root: Path, name: str) -> str | None:
+def _detect_command(cwd: str, name: str) -> str | None:
     """The command `prep_pr_state.py detect-gates` prints for *name*, or None."""
     script = SIBLING_DIR / "prep_pr_state.py"
     result = subprocess.run(
         [sys.executable, str(script), "detect-gates"],
-        cwd=root,
+        cwd=cwd,
         env=_git_env(),
         capture_output=True,
         text=True,
@@ -389,9 +406,7 @@ def _reap() -> None:
 # --- Launch ---------------------------------------------------------------------------
 
 
-def _launch(
-    root: Path, state: Path, name: str, command: str, head: str, tree: str
-) -> Job:
+def _launch(state: Path, key: _Key) -> Job:
     job_id = uuid.uuid4().hex
     directory = state / job_id
     directory.mkdir()
@@ -399,12 +414,12 @@ def _launch(
     fcntl.flock(lock_fd, fcntl.LOCK_EX)
     data: dict[str, object] = {
         "id": job_id,
-        "name": name,
-        "command": command,
-        "cwd": str(root),
+        "name": key.name,
+        "command": key.command,
+        "cwd": key.cwd,
         "script": str(SELF),
-        "head": head,
-        "tree": tree,
+        "head": key.head,
+        "tree": key.tree,
         "started": time.time(),
     }
     _write_json_atomic(directory / "job.json", data)
@@ -412,7 +427,7 @@ def _launch(
     with (directory / "output.log").open("wb") as output:
         child = subprocess.Popen(
             [sys.executable, str(SELF), "_runner", str(directory), str(lock_fd)],
-            cwd=root,
+            cwd=key.cwd,
             stdin=subprocess.DEVNULL,
             stdout=output,
             stderr=subprocess.STDOUT,
@@ -421,7 +436,7 @@ def _launch(
         )
     _CHILDREN.append(child)
     os.close(lock_fd)
-    _say(f"CW_GATE_JOB_STARTED job={job_id} gate={name}")
+    _say(f"CW_GATE_JOB_STARTED job={job_id} gate={key.name}")
     return Job(job_id, directory, data)
 
 
@@ -582,45 +597,43 @@ def _await(wait: _Wait) -> int | None:
         time.sleep(POLL_SECONDS)
 
 
-def _select(
-    root: Path, state: Path, name: str, command: str, head: str, tree: str
-) -> _Choice:
+def _select(state: Path, key: _Key) -> _Choice:
     """Attach to a running job for this key, wait on a superseded one, or launch."""
     running: list[Job] = []
     with _registry(state):
         _CTX["job"] = "unknown"
         for job in _jobs(state):
-            if job.name != name:
+            if job.name != key.name:
                 continue
             status = _observe(job)
             if status == EXITED:
                 continue
             if status == LOST:
                 if _bump_loss(state, job) >= LOST_LIMIT:
-                    _set_loss(state, name, 0)
+                    _set_loss(state, key.name, 0)
                     _CTX["job"] = "none"
-                    _say(f"CW_GATE_JOB_NOT_RUN gate={name} lost={LOST_LIMIT}")
+                    _say(f"CW_GATE_JOB_NOT_RUN gate={key.name} lost={LOST_LIMIT}")
                     return _Choice(None, False, EXIT_PENDING)
                 continue
             running.append(job)
         for job in running:
-            if job.command == command and job.head == head and job.tree == tree:
+            if _Key(job.name, job.command, job.cwd, job.head, job.tree) == key:
                 _CTX["job"] = job.job_id
                 return _Choice(job, False, None)
         if running:
             # Another key's run: its id must not be offered for collection.
             return _Choice(running[0], True, None)
         _CTX["job"] = "none"
-        return _Choice(_launch(root, state, name, command, head, tree), False, None)
+        return _Choice(_launch(state, key), False, None)
 
 
-def _prior_job(root: Path, name: str, command: str) -> str:
+def _prior_job(root: Path, name: str, command: str, cwd: str) -> str:
     """The `job=` field for a fault in a start call that has chosen no job yet.
 
-    The id of a running job of *name* only when that job runs *command*; `none`
-    when no job of *name* runs (or there is no registry); `unknown` when another
-    command runs under the name, or the scan itself fails. A job of another
-    command is never offered, because polling its id would report its verdict.
+    The id of a running job of *name* only when that job runs *command* in *cwd*;
+    `none` when no job of *name* runs (or there is no registry); `unknown` when
+    another command or directory runs under the name, or the scan itself fails.
+    Such a job is never offered, because polling its id would report its verdict.
     """
     state = root / STATE_DIRNAME
     try:
@@ -634,22 +647,21 @@ def _prior_job(root: Path, name: str, command: str) -> str:
         if not running:
             return "none"
         for job in running:
-            if job.command == command:
+            if job.command == command and job.cwd == cwd:
                 return job.job_id
     except (OSError, ValueError, KeyError, TypeError):
         return "unknown"
     return "unknown"
 
 
-def _start(root: Path, name: str, command: str, wait_seconds: float) -> int:
+def _start(root: Path, cwd: str, name: str, command: str, wait_seconds: float) -> int:
     state = _state_dir(root)
     deadline = time.monotonic() + wait_seconds
     start_cmd = _start_cmd(name, command)
     while True:
-        _CTX["job"] = _prior_job(root, name, command)
-        head = _head(root)
-        tree = _tree_state(root)
-        choice = _select(root, state, name, command, head, tree)
+        _CTX["job"] = _prior_job(root, name, command, cwd)
+        key = _Key(name, command, cwd, _head(root), _tree_state(root))
+        choice = _select(state, key)
         if choice.verdict is not None:
             return choice.verdict
         if choice.job is None:
@@ -716,14 +728,17 @@ def _run(args: argparse.Namespace) -> int:
         return _poll(root, args.job, args.wait_seconds, args.wait_only)
     if not (NAME_RE.fullmatch(args.name) and args.name.isprintable()):
         _refuse("bad-name")
+    # Gate detection and `gate-pass` resolve from the caller's directory, so the
+    # gate runs there too; the toplevel only places the state and keys the tree.
+    cwd = str(Path.cwd())
     command = args.command
     if command is None:
         _CTX["job"] = "unknown"
-        command = _detect_command(root, args.name)
-    _CTX["job"] = _prior_job(root, args.name, command or "")
+        command = _detect_command(cwd, args.name)
+    _CTX["job"] = _prior_job(root, args.name, command or "", cwd)
     if not command:
         _refuse("unknown-gate")
-    return _start(root, args.name, command, args.wait_seconds)
+    return _start(root, cwd, args.name, command, args.wait_seconds)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
