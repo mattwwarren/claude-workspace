@@ -360,9 +360,11 @@ def test_record_that_changes_between_the_two_looks_never_bypasses(
     assert "holder_pid=5555" in err
 
 
+# Where a case can express it, the record is older than the limit, so it would be
+# bypassed as stale if the check that rejects it were gone.
 _UNUSABLE: list[tuple[str, str]] = [
     ("empty", ""),
-    ("no_trailing_newline", _record().rstrip("\n")),
+    ("no_trailing_newline", _record(since_monotonic=_NOW - 5000).rstrip("\n")),
     ("invalid_json", "{nope\n"),
     ("non_object", "[1, 2]\n"),
     ("missing_field", json.dumps({"pid": 1, "since_monotonic": _NOW - 5000}) + "\n"),
@@ -373,6 +375,7 @@ _UNUSABLE: list[tuple[str, str]] = [
         '{"pid": 4242, "token": null, "gate": "g", "since": "s", '
         '"since_monotonic": NaN}\n',
     ),
+    ("infinite_start", _record(since_monotonic=float("-inf"))),
     ("string_start", _record(since_monotonic="5")),
     ("future_start", _record(since_monotonic=_NOW + 500)),
     ("zero_pid", _record(pid=0, since_monotonic=_NOW - 5000)),
@@ -397,6 +400,26 @@ def test_unusable_record_is_plain_busy(
     assert _lines(err, "CW_GATE_SLOT_BYPASSED") == []
     assert _lines(err, "CW_GATE_SLOT_ORPHANED") == []
     assert len(_lines(err, "CW_GATE_SLOT_BUSY")) == 1
+    assert clock.sleeps == [BUSY_WAIT]
+
+
+# A NaN or future start is never older than the limit, so only the orphan line can
+# show that the record was used.
+@pytest.mark.parametrize("started", [float("nan"), _NOW + 500], ids=["nan", "future"])
+def test_unusable_start_with_a_dead_launcher_gives_no_orphan_line(
+    tmp_path: Path,
+    clock: _FakeClock,
+    capfd: pytest.CaptureFixture[str],
+    sleeper: Callable[[], subprocess.Popen[bytes]],
+    started: float,
+) -> None:
+    pid, token = _dead_pid_and_token(sleeper)
+    with _hold_flock(_mod.slot_path()):
+        _write_record(_record(pid=pid, token=token, since_monotonic=started))
+        rc = _mod.run(_all_core(tmp_path / "m"), gate=GATE)
+    err = capfd.readouterr().err
+    assert rc == 75
+    assert _lines(err, "CW_GATE_SLOT_ORPHANED") == []
     assert clock.sleeps == [BUSY_WAIT]
 
 
