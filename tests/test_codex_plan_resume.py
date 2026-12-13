@@ -19,6 +19,10 @@ import pytest
 from freezegun import freeze_time
 
 from cw.codex_plan._exits import _Exit
+from cw.codex_plan._plan_record import (
+    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_SPEC_FRICTION_PREFIX,
+)
 from cw.codex_plan._reemit import REEMIT_HEADER
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
@@ -408,6 +412,35 @@ def test_the_round_cap_blocks_unconverged_through_the_consolidated_park(
     assert "### Round blocked" in text
     assert len(h.runner.calls) == 3
     assert _book(h).scan_round == 2
+
+
+def test_a_capped_round_carries_the_station_records(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4246: the consolidated block appends the advisory stations' records."""
+    h = harness()
+    _seed(h, LeadingBlock(scan_round=2, last_evaluated=_NONE_FP, applied="none"))
+    _snap(h)
+    add_stations(
+        add_turn(h.runner, BODY, tier="large", **_PARK_TURN),
+        reviewer=station_findings_doc("Plan Reviewer", severity="MUST_FIX"),
+    )
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "ambiguity_scan_unconverged"
+    specs = [
+        t for t in result.friction_highlights if t.startswith(PLAN_SPEC_FRICTION_PREFIX)
+    ]
+    assert [t.split(" source=")[0] for t in specs] == [
+        f"{PLAN_SPEC_FRICTION_PREFIX}Plan Reviewer",
+        f"{PLAN_SPEC_FRICTION_PREFIX}Plan Soundness Reviewer",
+    ]
+    (downgrade,) = [
+        t
+        for t in result.friction_highlights
+        if t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
+    ]
+    assert "reason=missing MUST_FIX->SHOULD_FIX" in downgrade
 
 
 def test_a_fresh_fingerprint_resets_the_round(harness: Callable[..., Harness]) -> None:
