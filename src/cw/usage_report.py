@@ -1,13 +1,17 @@
 """Pure per-model, per-stage spend report over recorded session usage (#3551).
 
-``cw usage-report`` reads ``Session.usage`` and ``Session.cost_breakdown``, plus
-``Session.stage``, ``name`` and ``client`` for the pipeline stage cost section
-(:mod:`cw.usage_attribution`, #4103), from the hot ``sessions.json`` and
-nothing else: not the dev queue (its totals are
-per-ticket accumulations that double-count against sessions), not the codex
-rollouts, not the archives. This module is pure: no click, no I/O. It takes the
-sessions already selected for a window and returns frozen dataclasses, plus the
-two renderers (text and JSON) that take only the finished :class:`UsageReport`.
+Without ``--flow``, ``cw usage-report`` reads ``Session.usage`` and
+``Session.cost_breakdown``, plus ``Session.stage``, ``name`` and ``client`` for
+the pipeline stage cost section (:mod:`cw.usage_attribution`, #4103), from the
+hot ``sessions.json`` and nothing else: not the dev queue (its totals are
+per-ticket accumulations that double-count against sessions), not the event
+history, not the codex rollouts. With ``--flow`` (#4244) the report also
+carries a flow section that :mod:`cw.usage_flow` builds from the event history
+(the inbox and its dated event archives) and an optional codex rollout, which
+the CLI reads. Session-store archives are never read. This module is pure: no
+click, no I/O. It takes the sessions already selected for a window and returns
+frozen dataclasses, plus the two renderers (text and JSON) that take only the
+finished :class:`UsageReport`.
 
 Privacy (#2842): the default report carries no client, ticket id, session name
 or id, branch, lane or path. Model strings are free text that could embed a
@@ -49,11 +53,13 @@ from cw.usage_attribution import (
     StageCostRow,
     build_attribution,
 )
+from cw.usage_flow_render import flow_lines, flow_to_json
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from cw.models import Session
+    from cw.usage_flow import FlowReport
 
 SCHEMA_VERSION: Final = 1
 
@@ -213,6 +219,8 @@ class UsageReport:
     archived_files_not_shown: int
     identifiers_included: bool
     attribution: Attribution
+    #: The ``--flow`` section (#4244); ``None`` without the flag.
+    flow: FlowReport | None = None
 
 
 def _to_utc(value: datetime) -> datetime:
@@ -257,6 +265,24 @@ def window_anchor(session: Session) -> datetime:
 def select_sessions(sessions: Iterable[Session], window: UsageWindow) -> list[Session]:
     """Sessions whose anchor falls in ``[window.start, window.end)``."""
     return [s for s in sessions if window.start <= window_anchor(s) < window.end]
+
+
+def select_dispatched_sessions(
+    sessions: Iterable[Session], window: UsageWindow
+) -> list[Session]:
+    """The dispatched set: ticketed sessions started in ``[start, end)``.
+
+    A session is in it when its name carries a ticket id
+    (``<client>/auto-dev/<ticket>``) and its ``started_at`` falls in the window,
+    whenever it completed. Interactive and ``fix-<ticket>`` sessions carry no
+    ticket id. The caller filters by client first.
+    """
+    return [
+        s
+        for s in sessions
+        if ticket_id_for_session(s.name) is not None
+        and window.start <= _to_utc(s.started_at) < window.end
+    ]
 
 
 def sum_token_totals(items: Iterable[TokenTotals]) -> TokenTotals:
@@ -432,6 +458,7 @@ def build_usage_report(
     *,
     include_identifiers: bool = False,
     archived_files_not_shown: int = 0,
+    flow: FlowReport | None = None,
 ) -> UsageReport:
     """Fold the already-selected *sessions* into a :class:`UsageReport`.
 
@@ -458,6 +485,7 @@ def build_usage_report(
         archived_files_not_shown=archived_files_not_shown,
         identifiers_included=include_identifiers,
         attribution=build_attribution(selected),
+        flow=flow,
     )
 
 
@@ -600,7 +628,17 @@ def _attribution_lines(report: UsageReport) -> list[str]:
 
 
 def format_report(report: UsageReport) -> str:
-    """Render the report as plain aligned text (no markdown tables)."""
+    """Render the report as plain aligned text (no markdown tables).
+
+    The flow section, when present, ends the text on every path.
+    """
+    lines = _report_lines(report)
+    if report.flow is not None:
+        lines.extend(flow_lines(report.flow))
+    return "\n".join(lines)
+
+
+def _report_lines(report: UsageReport) -> list[str]:
     window = report.window
     lines = [
         "usage report:"
@@ -609,12 +647,12 @@ def format_report(report: UsageReport) -> str:
     ]
     if report.counts.in_window == 0:
         lines.append("no sessions in window")
-        return "\n".join(lines)
+        return lines
     lines.extend(_count_lines(report))
     if report.grand is None:
         lines.append("no recorded usage in window")
         lines.extend(_attribution_lines(report))
-        return "\n".join(lines)
+        return lines
     lines.extend(_model_lines(report))
     if report.stages:
         lines.extend(_stage_lines(report))
@@ -624,7 +662,7 @@ def format_report(report: UsageReport) -> str:
         lines.extend(_group_lines("ticket", report.tickets))
     lines.extend(_attribution_lines(report))
     lines.extend(["", _FOOTER])
-    return "\n".join(lines)
+    return lines
 
 
 def _token_fields(totals: TokenTotals) -> dict[str, object]:
@@ -730,4 +768,6 @@ def report_to_json(report: UsageReport) -> dict[str, object]:
         payload["by_client"] = [_group_json("client", r) for r in report.clients]
     if report.tickets is not None:
         payload["by_ticket"] = [_group_json("ticket", r) for r in report.tickets]
+    if report.flow is not None:
+        payload["flow"] = flow_to_json(report.flow)
     return payload
