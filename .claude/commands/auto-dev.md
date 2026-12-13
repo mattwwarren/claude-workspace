@@ -408,7 +408,7 @@ Bash call. Both are covered by rule 3 below.
    `reason=`): the command still ran and its own exit code is read as usual; add
    `gate_slot_bypassed: <name>` the same way. Exit 75 without the busy line is
    the command's own failure. `gate-run` and `gate_slot.py` report a command's
-   own exit 75 as 1.
+   own exit 75 as 1; a gate job's DONE line keeps it as `exit=75`.
 8. **Gate jobs.** A quality gate, and every `git push`, on these sites runs
    as a gate job: `/prep-pr` Steps 1, 7 and 8, the project ship-it's pre-PR
    gates and pushes, and `auto-dev-finalize.md` Steps 4c.1b, 4c.2 (its
@@ -431,7 +431,7 @@ Bash call. Both are covered by rule 3 below.
    - **Markers.** The runner prints one outcome line per call:
      - `CW_GATE_JOB_DONE job=<id> gate=<name> exit=<N> tree_changed=<0|1>
        log=<path>` is the only verdict. `exit=` is the command's own exit
-       status, read by the site's pass and failure rules. The line is
+       status, 75 included, read by the site's pass and failure rules. The line is
        printed before and after the replayed output, because long output is
        truncated. A call with no DONE line has no verdict, whatever its own
        exit status.
@@ -446,11 +446,12 @@ Bash call. Both are covered by rule 3 below.
      - `CW_GATE_JOB_NOT_RUN gate=<name> lost=3`: nothing passed or failed.
        Take the site's `gate_not_run` disposition.
      - `CW_GATE_JOB_STALE job=<id> gate=<name> changed=<head|tree>
-       exit=<N>`: HEAD or the tree moved while the job ran, so it is not a
-       verdict. A filtered `git status` that is not empty at Step 4c.1b or
+       exit=<N> log=<path>`: HEAD or the tree moved while the job ran, so it
+       is not a verdict. The line is printed before and after the replayed
+       output, as DONE is. A filtered `git status` that is not empty at Step 4c.1b or
        4c.6 takes the site's dirty-tree disposition. At `/prep-pr` Step 7,
-       commit the gate's changes as the autofix path does, then start once
-       more. At Step 4c.5, or on a clean tree, start once more. A second
+       commit only the gate's modifications to tracked files, never an
+       untracked file it created, then start once more. At Step 4c.5, or on a clean tree, start once more. A second
        STALE in a row for the same gate is the site's "gate dirtied the
        tree" outcome.
      - `CW_GATE_JOB_COLLECTED job=<id>`: that result was already collected.

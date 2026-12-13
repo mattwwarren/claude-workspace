@@ -177,6 +177,43 @@ def test_finalize_4c5_reads_pre_merge_sha_from_output() -> None:
     assert "`git reset --hard <PRE_MERGE_SHA>`" in section
 
 
+def _finalize_step_4c5() -> str:
+    return _section_between(
+        _cmd("auto-dev-finalize.md"), "### Step 4c.5", "### Step 4c.6"
+    )
+
+
+def test_finalize_4c5_resolves_the_runner_before_both_merge_paths() -> None:
+    section = _finalize_step_4c5()
+    clean = section.index("**No conflicts** → push as a gate job (step 6)")
+    assert section.index('GATE_JOB=""') < clean
+
+
+@pytest.mark.parametrize(
+    ("lead", "end"),
+    [
+        ("**Step 4c.5 gate not run:**", "**All gates pass**"),
+        ("**Merge push not run**", "**Push-auth-failure check"),
+    ],
+)
+def test_finalize_4c5_never_reverts_under_a_running_job(lead: str, end: str) -> None:
+    bullet = _section_between(_finalize_step_4c5(), lead, end)
+    wait = bullet.index("--wait-only")
+    assert wait < bullet.index("git reset --hard <PRE_MERGE_SHA>")
+    assert "never reset while" in bullet.lower()
+
+
+@pytest.mark.parametrize(
+    ("doc", "lead"),
+    [("prep-pr.md", "2. **Verdict.**"), ("auto-dev.md", "`CW_GATE_JOB_STALE ")],
+)
+def test_a_stale_pass_never_commits_untracked_files(doc: str, lead: str) -> None:
+    text = _cmd(doc)
+    paragraph = _norm(text[text.index(lead) : text.index(lead) + 1200])
+    assert "modifications to tracked files" in paragraph
+    assert "untracked file it created" in paragraph
+
+
 def test_auto_dev_rule_8_names_every_site_and_marker() -> None:
     section = _norm(
         _section_between(

@@ -175,7 +175,7 @@ The fetch comes first, in the same fence: the probe never fetches, and a stale `
 <!-- el: prep-pr.detect-quality-gates -->
 ## Step 2: Detect Quality Gates
 
-Resolve the backing script before anything else. The checked-out repo's copy is the source of truth: the installed `~/.claude/scripts/...` path is current only when claude-workspace's `scripts/install-skills.sh` has linked it there, and a stale copy from any other checkout silently lacks subcommands this file calls (#2090); the fence below treats a copy without the `gate-timeout` subcommand as stale. Probe the repo layouts first and the installed path last, and STOP on a stale hit rather than improvising:
+Resolve the backing script before anything else. The checked-out repo's copy is the source of truth: the installed `~/.claude/scripts/...` path is current only when claude-workspace's `scripts/install-skills.sh` has linked it there, and a stale copy from any other checkout silently lacks subcommands this file calls; the fence below treats a copy without the `gate-timeout` subcommand as stale. Probe the repo layouts first and the installed path last, and STOP on a stale hit rather than improvising:
 
 ```bash
 PREP_PR_STATE=""
@@ -344,7 +344,7 @@ It prints `GATE_JOB=<path>`. Shell variables do not survive between Bash calls, 
 
 For each gate:
 1. **Start or attach:** `python3 <GATE_JOB> run --name <gate-name>`, with `<gate-name>` exactly as `detect-gates` printed it (the runner looks the command up itself). Give this call, and every poll, a Bash tool `timeout` of at least 200000 and no shell `timeout` wrapper. While it prints `CW_GATE_JOB_PENDING`, run the exact command printed after it again. A `CW_GATE_JOB_LOST` or `CW_GATE_JOB_COLLECTED` line means start again without `--job`.
-2. **Verdict.** The `CW_GATE_JOB_DONE` line is the only verdict: its `exit=` is the gate's exit status. A call that printed no DONE line has no verdict, whatever its own exit status. `exit=0` is a pass (record it below); any other exit is a failure (points 5 and 6), `tree_changed=1` included. A `CW_GATE_JOB_STALE` line is not a verdict: HEAD or the tree moved while the gate ran, often from the gate's own formatter. Commit the gate's changes as the autofix path does (point 5), then start the gate once more; a second STALE in a row for the same gate means the gate dirtied the tree, a failure (point 6).
+2. **Verdict.** The `CW_GATE_JOB_DONE` line is the only verdict: its `exit=` is the gate's exit status. A call that printed no DONE line has no verdict, whatever its own exit status. `exit=0` is a pass (record it below); any other exit is a failure (points 5 and 6), `tree_changed=1` included. A `CW_GATE_JOB_STALE` line is not a verdict: HEAD or the tree moved while the gate ran, often from the gate's own formatter. Commit only the gate's modifications to tracked files (`git add -u`, then commit as the autofix path does in point 5) and never add an untracked file it created, then start the gate once more; a second STALE in a row for the same gate means the gate dirtied the tree, a failure (point 6).
 3. **Not run.** `CW_GATE_JOB_NOT_RUN`, three errored calls in a row for this gate (rule 8), or a fallback call cut off at its tool `timeout` (point 4): nothing passed or failed. Run no later gate and do not reach Step 8. Headless: emit this block. Interactive: tell the user the gate was not run, quote the marker line, and stop.
    ```
    <<<PREP_PR_BLOCK

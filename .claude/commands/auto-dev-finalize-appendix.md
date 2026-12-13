@@ -517,7 +517,7 @@ sentinel. A passing run never reads this section.
 **Stale-install variant.** `prep_pr_state.py` absent or stale (no `gate-timeout` subcommand) → `details` begin `Step 4c.6: HEADLESS BLOCK — prep_pr_state.py <cause>`, and every other field is unchanged.
 
 <!-- el: finalize.adopted-row-limitation-agent-block-sentinel -->
-**Adopted-row limitation.** It applies to failures only: a gate that is not run parks `gate_not_run` and never regresses. An adopted row whose reuse-path gate fails regresses to IMPL and parks there with `plan_missing`, because an adopted row enters at REVIEW and so usually has no `.cw/plan.md`. The park is bounded by `FINALIZE_REGRESS_CAP` and never ships. Recovery is the #2944 repair-routing work, or fixing the branch by hand and requeueing (`docs/dispatch-runbook.md`, "Adopt an open human PR").
+**Adopted-row limitation.** It applies to failures only: a gate that is not run parks `gate_not_run` and never regresses. An adopted row whose reuse-path gate fails regresses to IMPL and parks there with `plan_missing`, because an adopted row enters at REVIEW and so usually has no `.cw/plan.md`. The park is bounded by `FINALIZE_REGRESS_CAP` and never ships. Recovery is fixing the branch by hand and requeueing (`docs/dispatch-runbook.md`, "Adopt an open human PR").
 
 **Interactive prompt — Step 4c.6 gate failure.** Ask once, with the failing gate's output:
 
@@ -542,7 +542,7 @@ reuse template after reverting its local merge (see "From Step 4c.5" below).
 The create path reaches this section too, from the Create-path gate-not-run
 classifier in Step 4c of the core doc, when a gate or push that was not run
 is what stopped the run before a PR existed, no gate failed and the worktree
-is clean: its template is the "Create path variant (#3380)" subsection below.
+is clean: its template is the "Create path variant" subsection below.
 
 **Sentinel template — `gate_not_run` blocker (reuse path):**
 

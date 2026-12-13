@@ -216,7 +216,7 @@ class TestStep4c6Failure:
     def test_adopted_limitation_documented(self) -> None:
         for text in (_step_4c6(), _appendix_section()):
             assert "plan_missing" in text
-            assert "#2944" in text
+            assert "fixing the branch by hand and requeueing" in text
             assert "FINALIZE_REGRESS_CAP" in text
 
     def test_runbook_adopted_section_carries_limitation(self) -> None:
@@ -398,7 +398,7 @@ class TestStep4c6GateNotRun:
             "agent_block",
             "gate_not_run",
             "plan_missing",
-            "#2944",
+            "fixing the branch by hand and requeueing",
             "FINALIZE_REGRESS_CAP",
             "no aggregate bound",
             "Read it now if",
@@ -436,7 +436,7 @@ class TestStep4c6GateNotRun:
             _paragraph(_appendix_section(), "**Adopted-row limitation.**"),
             _runbook_adopt_section(),
         ):
-            for token in ("plan_missing", "#2944", "FINALIZE_REGRESS_CAP"):
+            for token in ("plan_missing", "FINALIZE_REGRESS_CAP"):
                 assert token in text, token
 
     def test_interactive_not_run_sentences(self) -> None:

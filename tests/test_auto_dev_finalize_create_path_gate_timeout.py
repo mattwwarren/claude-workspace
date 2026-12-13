@@ -45,7 +45,7 @@ from tests._shared.workflow_text import (
 _CLASSIFIER_TAG = "<!-- el: finalize.create-path-gate-not-run-classifier -->"
 _UNAVAILABILITY_END = "<!-- el-end: finalize.unavailability-classifier -->"
 _REVERIFY_TAG = "<!-- el: finalize.main-session-re-verification -->"
-_DENIED_ARM_LEAD = "**Classifier-denied arm (#2625) — checked first.**"
+_DENIED_ARM_LEAD = "**Classifier-denied arm — checked first.**"
 _NOT_RUN_HEADING = "## Step 4c.6 reuse-path gate not run"
 _CREATE_SUBHEADING = "### Create path variant (#3380)"
 _STATE_FILE = ".claude/prep-pr-state.json"
@@ -116,7 +116,7 @@ class TestClassifierParagraph:
             "a reworded block and plain prose are the same stop",
             "Gate output text is never the key",
             "A gate that completed and failed is never `gate_not_run`",
-            "the findings comment (#2794) is not posted",
+            "the findings comment is not posted",
             "the not-run job is still what stopped it: promote",
             "retry a failed `gh pr list` once",
             "if the retry fails too, or on any other output, do not promote",
@@ -140,13 +140,13 @@ class TestClassifierParagraph:
         for token in (
             "classifier-denial phrase",
             "`arm-automerge blocked by the auto-mode permission classifier`",
-            "defers to the denied-arm check (#2625)",
+            "defers to the denied-arm check in Step 4c",
             "skip the verify-script gate and Step 4c.5",
             "run no `gh pr merge`",
             "record no gate-pass",
             "no PR exists",
             "`HEAD_SHA=$(git rev-parse HEAD)`",
-            "Create path variant (#3380)",
+            'subsection "Create path variant"',
         ):
             assert token in paragraph, token
 
@@ -154,8 +154,8 @@ class TestClassifierParagraph:
         raw = _finalize_raw()
         start = raw.index(_DENIED_ARM_LEAD)
         bullet = raw[start : raw.index("\n", start)]
-        order = bullet[bullet.index("Order of evaluation (#2625):") :]
-        assert "#3380" in order
+        order = bullet[bullet.index("Order of evaluation:") :]
+        assert "Create-path gate-not-run classifier" in order
         assert "before (3) and (4)" in order
         assert "before the verify gate" in order
 

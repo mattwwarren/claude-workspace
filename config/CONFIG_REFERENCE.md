@@ -3442,11 +3442,12 @@ config key sets it.
   call a Bash tool `timeout` of at least 200000 ms and no shell `timeout`
   wrapper. While the job runs the call exits 75 with a `CW_GATE_JOB_PENDING
   job=<id> elapsed_s=<n> pgid=<n>` line naming the poll command,
-  `gate_job.py run --job <id>`, which the caller runs again. Exit 75 is never
-  a verdict.
+  `gate_job.py run --job <id>`, which the caller runs again. A call with no
+  DONE line has no verdict.
 - **Verdict.** `CW_GATE_JOB_DONE ... exit=<code>` is the only verdict; the
-  gate's output is replayed between two DONE lines. `CW_GATE_JOB_STALE` (HEAD
-  or tree moved), `CW_GATE_JOB_LOST`, `CW_GATE_JOB_COLLECTED` and
+  gate's output is replayed between two DONE lines, and `<code>` is the gate's
+  own status, 75 included. `CW_GATE_JOB_STALE` (HEAD or tree moved; same
+  replay and `log=` path), `CW_GATE_JOB_LOST`, `CW_GATE_JOB_COLLECTED` and
   `CW_GATE_JOB_ERROR` are not verdicts. `CW_GATE_JOB_NOT_RUN` (three lost jobs
   for one gate) is the `gate_not_run` park (`docs/headless-contract.md`).
 - **No time limit, no timer.** `elapsed_s` and `pgid` are information only:

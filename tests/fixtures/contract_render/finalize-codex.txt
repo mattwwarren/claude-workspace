@@ -280,7 +280,7 @@ Parse the response. Then:
 | `MERGEABLE` | `BEHIND` | **No action.** Append `behind_default_no_action` to `friction_highlights` and proceed to Step 4d. Never merge, rebase or force-push a branch that is only behind. |
 | anything else | `BLOCKED` | **Proceed to Step 4d.** BLOCKED means required reviews / branch protection — not a code-fixable conflict; the `/review-monitor` cycle handles it from here. |
 
-**One merge of `origin/<base>` (no loops, never a rebase or force-push):** a `CONFLICTING` / `DIRTY` PR goes straight to the **semantic auto-resolve attempt** below. Its step 2 is the one merge; its gates (step 5), plain push (step 6) and re-verify (step 7) apply. If that local merge reports no conflicts (for example GitHub showed `CONFLICTING` for a case the `CHANGELOG.md merge=union` driver resolves), push plainly and re-verify. If the resolver refuses, or resolves but a gate fails, or the PR is still not `MERGEABLE` after the re-verify, emit the structured `blocked` sentinel (template below). Do **not** force, do **not** attempt a second merge, do **not** fall through silently.
+**One merge of `origin/<base>` (no loops, never a rebase or force-push):** a `CONFLICTING` / `DIRTY` PR goes straight to the **semantic auto-resolve attempt** below. Its step 2 is the one merge; its gates (step 5), non-force push (step 6) and re-verify (step 7) apply. If that local merge reports no conflicts (for example GitHub showed `CONFLICTING` for a case the `CHANGELOG.md merge=union` driver resolves), push as a gate job (step 6) and re-verify. If the resolver refuses, or resolves but a gate fails, or the PR is still not `MERGEABLE` after the re-verify, emit the structured `blocked` sentinel (template below). Do **not** force, do **not** attempt a second merge, do **not** fall through silently.
 
 A merge that carries a conflict resolution is a change after the last clean round: in clean mode the Step 4.0b re-check before the Step 4d arm sees `delta_confirm_eligible: true` and runs `cw review converge confirm-job delta` over the resolution alone (#2980); if that round is refused, fails or finds something, it parks as `review_tip_check: stale` and the requeue runs a normal full review round.
 
@@ -290,7 +290,7 @@ A merge that carries a conflict resolution is a change after the last clean roun
 
 The resolution this step applies obeys one CHANGELOG rule. When resolving a CHANGELOG conflict, never edit or remove a released `## [X.Y.Z]` section; your entry goes under `[Unreleased]`. (#2304 — CI's `check_changelog_frozen.py` gate fails a push that breaks it.)
 
-1. **Record the revert anchor.**
+1. **Record the revert anchor and resolve the gate job runner.**
 
    ```bash
    PRE_MERGE_SHA=$(git rev-parse HEAD)
@@ -299,6 +299,19 @@ The resolution this step applies obeys one CHANGELOG rule. When resolving a CHAN
 
    Shell variables do not survive between Bash calls, so keep the printed SHA: every later revert below substitutes it literally.
 
+   Then resolve the gate job runner, repo copy first, in its own call. A merge with no conflicts and a resolved one both push through it, and Step 4c.1b, the Step 4c.2 pushes and Step 4c.6 use this same fence:
+
+   ```bash
+   GATE_JOB=""
+   for candidate in .claude/scripts/gate_job.py scripts/gate_job.py "$HOME/.claude/scripts/gate_job.py"; do
+     if [ -r "$candidate" ]; then GATE_JOB="$candidate"; break; fi
+   done
+   if [ -n "$GATE_JOB" ] && ! python3 "$GATE_JOB" --help >/dev/null 2>&1; then GATE_JOB=""; fi
+   echo "GATE_JOB=$GATE_JOB"
+   ```
+
+   Substitute the printed absolute path literally for `<GATE_JOB>` in every later call.
+
 2. **The one merge** (a genuine merge commit, not a history rewrite — matching `prep-pr.md` Step 1's own recipe):
 
    ```bash
@@ -306,7 +319,7 @@ The resolution this step applies obeys one CHANGELOG rule. When resolving a CHAN
    git merge origin/<base>
    ```
 
-   - **No conflicts** → push plainly (step 6), re-verify mergeability (step 7), proceed to Step 4d.
+   - **No conflicts** → push as a gate job (step 6), re-verify mergeability (step 7), proceed to Step 4d.
    - **Conflicts** → continue to step 3.
 
 3. **Capture the conflicted set:**
@@ -390,18 +403,7 @@ The resolution this step applies obeys one CHANGELOG rule. When resolving a CHAN
    "$PREP_PR_STATE" detect-gates
    ```
 
-   Resolve the gate job runner the same way, repo copy first, in its own call:
-
-   ```bash
-   GATE_JOB=""
-   for candidate in .claude/scripts/gate_job.py scripts/gate_job.py "$HOME/.claude/scripts/gate_job.py"; do
-     if [ -r "$candidate" ]; then GATE_JOB="$candidate"; break; fi
-   done
-   if [ -n "$GATE_JOB" ] && ! python3 "$GATE_JOB" --help >/dev/null 2>&1; then GATE_JOB=""; fi
-   echo "GATE_JOB=$GATE_JOB"
-   ```
-
-   Substitute the printed absolute path literally for `<GATE_JOB>` in every later call. Run each detected gate as a gate job, which has no time limit: `python3 <GATE_JOB> run --name <name>`, one gate at a time in `detect-gates` order, **no autofix, no fix loop, no backgrounding**, fail fast on the first failure. Give the start call and every poll a Bash tool `timeout` of at least 200000 and no shell `timeout` wrapper, and run the printed command again while a call prints `CW_GATE_JOB_PENDING` (`auto-dev.md` Worker Execution Discipline rule 8 reads every marker). The `CW_GATE_JOB_DONE` line is the only verdict: `exit=0` passes, and any other `exit=` is a failed gate. Do NOT reuse `/prep-pr` Step 7's fix-loop machinery. Step 4c.6 uses this same resolver, `detect-gates` order and gate job execution, adding only its reuse-path `gate-pass check` and worktree-snapshot controls.
+   `<GATE_JOB>` is the path the resolver fence in item 1 printed. Run each detected gate as a gate job, which has no time limit: `python3 <GATE_JOB> run --name <name>`, one gate at a time in `detect-gates` order, **no autofix, no fix loop, no backgrounding**, fail fast on the first failure. Give the start call and every poll a Bash tool `timeout` of at least 200000 and no shell `timeout` wrapper, and run the printed command again while a call prints `CW_GATE_JOB_PENDING` (`auto-dev.md` Worker Execution Discipline rule 8 reads every marker). The `CW_GATE_JOB_DONE` line is the only verdict: `exit=0` passes, and any other `exit=` is a failed gate. Do NOT reuse `/prep-pr` Step 7's fix-loop machinery. Step 4c.6 uses this same resolver, `detect-gates` order and gate job execution, adding only its reuse-path `gate-pass check` and worktree-snapshot controls.
 
    - **Step 4c.5 path-specific failure:** any gate fails (a DONE line with a non-zero `exit=`, or a second `CW_GATE_JOB_STALE` in a row for the same gate; after a first STALE, start the gate once more) → revert the whole attempt and park:
 
@@ -410,7 +412,7 @@ The resolution this step applies obeys one CHANGELOG rule. When resolving a CHAN
      ```
 
      The revert is a separate Bash call, so replace `$PRE_MERGE_SHA` with the SHA step 1 printed. Fall through to the unchanged sentinel below, appending to `blocker.details`: `"; semantic auto-resolve resolved conflicts (<categories>) but gate <name> failed: <output tail>; reverted"`. **This park is terminal for this run** — do NOT re-run the resolver, do NOT try a different resolution, do NOT re-run the gate.
-   - **Step 4c.5 gate not run:** `CW_GATE_JOB_NOT_RUN`, three errored calls in a row for one gate, or, on rule 8's fallback path, a call cut off at its tool `timeout` (600000, no shell wrapper): nothing passed or failed. Revert the whole attempt the same way (`git reset --hard <PRE_MERGE_SHA>`, the printed SHA), then park `gate_not_run` at `stage5_post_create` with `pr_info`, `details` naming the gate and `Step 4c.5`: the reuse template in the appendix, "Step 4c.6 reuse-path gate not run". It is never `merge_conflict_post_push`.
+   - **Step 4c.5 gate not run:** `CW_GATE_JOB_NOT_RUN`, three errored calls in a row for one gate, or, on rule 8's fallback path, a call cut off at its tool `timeout` (600000, no shell wrapper): nothing passed or failed. Before reverting, wait out the gate's job: `python3 <GATE_JOB> run --job <id> --wait-only`, again while it prints `CW_GATE_JOB_PENDING`, until `CW_GATE_JOB_FINISHED`, with the `<id>` any earlier line for that gate named. Never reset while a job prints PENDING. Then revert the whole attempt the same way (`git reset --hard <PRE_MERGE_SHA>`, the printed SHA) and park `gate_not_run` at `stage5_post_create` with `pr_info`, `details` naming the gate and `Step 4c.5`: the reuse template in the appendix, "Step 4c.6 reuse-path gate not run". It is never `merge_conflict_post_push`.
    - **All gates pass** → continue to step 6.
 
 6. **Merge push — a plain push, non-force** (a merge commit, so nothing is being rewritten), run as a gate job:
@@ -419,7 +421,7 @@ The resolution this step applies obeys one CHANGELOG rule. When resolving a CHAN
    python3 <GATE_JOB> run --name push --command 'git push origin HEAD:refs/heads/<branch-name>'
    ```
 
-   Give every call a Bash tool `timeout` of at least 200000. The `CW_GATE_JOB_DONE` line is the only verdict; at this push site its `exit=`, or a `CW_GATE_JOB_STALE` line's, is the push's exit status (a STALE with `changed=head` and a mismatch starts one push job for the current HEAD; a second is a failed push). Exit 0 is followed by the fetch-and-compare: `git fetch origin <branch-name>`, then `test "$(git rev-parse origin/<branch-name>)" = "$(git rev-parse HEAD)"`. Before any new push start, and on `CW_GATE_JOB_NOT_RUN` or three errored calls in a row, run the fetch-and-compare first: equal means the push landed, so go on to step 7. **Merge push not run** with `origin/<branch-name>` still behind: `git reset --hard <PRE_MERGE_SHA>` (the SHA step 1 printed), then park `gate_not_run` at `stage5_post_create` with `pr_info`, `details` naming `Step 4c.5 push`. With an empty `GATE_JOB=`, or a start call that printed `CW_GATE_JOB_ERROR ... job=none` with no earlier line naming a job, push plainly instead:
+   Give every call a Bash tool `timeout` of at least 200000. The `CW_GATE_JOB_DONE` line is the only verdict; at this push site its `exit=`, or a `CW_GATE_JOB_STALE` line's, is the push's exit status (a STALE with `changed=head` and a mismatch starts one push job for the current HEAD; a second is a failed push). Exit 0 is followed by the fetch-and-compare: `git fetch origin <branch-name>`, then `test "$(git rev-parse origin/<branch-name>)" = "$(git rev-parse HEAD)"`. Before any new push start, and on `CW_GATE_JOB_NOT_RUN` or three errored calls in a row, run the fetch-and-compare first: equal means the push landed, so go on to step 7. **Merge push not run** with `origin/<branch-name>` still behind: a push still in flight could land the merge after the row says reverted, so first wait out the push's job as the gate-not-run bullet above does (`--wait-only`; never reset while it prints PENDING). Then repeat the fetch-and-compare: equal means the push landed, so go on to step 7. Still behind: `git reset --hard <PRE_MERGE_SHA>` (the SHA step 1 printed), then park `gate_not_run` at `stage5_post_create` with `pr_info`, `details` naming `Step 4c.5 push`. With an empty `GATE_JOB=`, or a start call that printed `CW_GATE_JOB_ERROR ... job=none` with no earlier line naming a job, push plainly instead:
 
    ```bash
    git push origin HEAD:refs/heads/<branch-name>
@@ -427,7 +429,7 @@ The resolution this step applies obeys one CHANGELOG rule. When resolving a CHAN
    test "$(git rev-parse origin/<branch-name>)" = "$(git rev-parse HEAD)"
    ```
 
-   **Push-auth-failure check (#1049):** before re-verifying mergeability, check this push's output (for a job, the output its DONE or STALE call replayed) against the **full signature table under the Step 4c classifier above** — all three families, not just the original 4 auth signatures. On a match, emit the `push_auth_failed` sentinel (same shape as the Step 4c template) with `stage_reached` and `blocker.stage` set to `"stage5_post_create"` and `blocker.details` naming this site and the matched signature, e.g. `"Step 4c.5 semantic-resolve push: Permission denied (publickey)"` (or `"Step 4c.5 merge push: ..."` for a merge that had no conflicts), and stop.
+   **Push-auth-failure check:** before re-verifying mergeability, check this push's output (for a job, the output its DONE or STALE call replayed) against the **full signature table under the Step 4c classifier above** — all three families, not just the original 4 auth signatures. On a match, emit the `push_auth_failed` sentinel (same shape as the Step 4c template) with `stage_reached` and `blocker.stage` set to `"stage5_post_create"` and `blocker.details` naming this site and the matched signature, e.g. `"Step 4c.5 semantic-resolve push: Permission denied (publickey)"` (or `"Step 4c.5 merge push: ..."` for a merge that had no conflicts), and stop.
 
 7. **Re-verify mergeability once:**
 
@@ -485,9 +487,9 @@ Here only `skip: true` skips the gate (the PR is open against `<base>`, local HE
 
 Nothing else is inherited: no autofix, no fix loop, no commit, no push, no backgrounding, and no `gate-pass record`. Fail fast on the first failing gate. At the start of Step 4c.6, run `git status --porcelain -- . ':(exclude).claude/prep-pr-state.json'` and keep its printed output as `START_STATUS`; shell variables do not survive between Bash calls, so compare the printed text, never a variable. After each gate and at the end of the step, run the same command again (`END_STATUS`) and compare its printed output with `START_STATUS`. A gate that dirties the worktree is a failed gate, is never committed, and reports the changed paths in `details`.
 
-**Failure, headless.** Any gate fails or dirties the worktree → EXIT `blocked` with `blocker.reason: "agent_block"`, `pr: null`, and `pr_info` populated (see the appendix). A gate that was not run is not a failure: see Gate job wait. Make no fix commit in finalize: a commit here would land after the last clean review round, would push to a human's branch on an adopted PR, and would be parked as stale by Step 4.0 or 4.0b anyway. `agent_block` is in `FINALIZE_REGRESS_BLOCKER_REASONS` (`src/cw/auto_dev_result/schema/_vocab.py`), so Sub-rule 5a regresses the row to IMPL, bounded by `FINALIZE_REGRESS_CAP`. The IMPL commit then goes through review and the existing review-tip checks. Base-branch-state classification (#2320) still applies first, to failures only: cheap evidence decides whether the failure is an external-state block instead, and exit 126/127 is reported in `details`.
+**Failure, headless.** Any gate fails or dirties the worktree → EXIT `blocked` with `blocker.reason: "agent_block"`, `pr: null`, and `pr_info` populated (see the appendix). A gate that was not run is not a failure: see Gate job wait. Make no fix commit in finalize: a commit here would land after the last clean review round, would push to a human's branch on an adopted PR, and would be parked as stale by Step 4.0 or 4.0b anyway. `agent_block` is in `FINALIZE_REGRESS_BLOCKER_REASONS` (`src/cw/auto_dev_result/schema/_vocab.py`), so Sub-rule 5a regresses the row to IMPL, bounded by `FINALIZE_REGRESS_CAP`. The IMPL commit then goes through review and the existing review-tip checks. Base-branch-state classification still applies first, to failures only: cheap evidence decides whether the failure is an external-state block instead, and exit 126/127 is reported in `details`.
 
-**Adopted-row limitation (known, documented, not designed around).** An adopted row whose reuse-path gate **fails** (a gate that is not run parks `gate_not_run` and never regresses) regresses to IMPL and parks there with `plan_missing`, because an adopted row enters at REVIEW and so usually has no `.cw/plan.md`. It is bounded by `FINALIZE_REGRESS_CAP` and never ships. Recovery is the #2944 repair-routing work, or fixing the branch by hand and requeueing (`docs/dispatch-runbook.md`, "Adopt an open human PR"). No adopted-only `blocker.reason` is added.
+**Adopted-row limitation (known, documented, not designed around).** An adopted row whose reuse-path gate **fails** (a gate that is not run parks `gate_not_run` and never regresses) regresses to IMPL and parks there with `plan_missing`, because an adopted row enters at REVIEW and so usually has no `.cw/plan.md`. It is bounded by `FINALIZE_REGRESS_CAP` and never ships. Recovery is fixing the branch by hand and requeueing (`docs/dispatch-runbook.md`, "Adopt an open human PR"). No adopted-only `blocker.reason` is added.
 
 **Failure, interactive.** Read it now if a gate fails in an interactive run: the appendix section "Step 4c.6 reuse-path gate failure"; it holds the interactive prompt (Fix / Leave open without arming / Abort). There is no ship-anyway option. A gate that was not run is not a failure and gets no prompt: tell the user, quote its marker line, and stop without arming.
 
