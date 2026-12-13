@@ -412,6 +412,20 @@ def test_a_superseded_jobs_exit_restarts_the_loss_count(
     assert "lost=1/3" in capsys.readouterr().err
 
 
+def test_an_unwatched_exit_restarts_the_loss_count(
+    repo: Path, gate_jobs: GateJobs, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert "lost=1/3" in _lose_by_poll(repo, gate_jobs, "a", capsys)
+    assert "lost=2/3" in _lose_by_poll(repo, gate_jobs, "b", capsys)
+    # A run that exits with no call polling it: nothing watches the exit.
+    job = gate_jobs.start(repo, "lost", gate_jobs.command("exit"))
+    _commit(repo, "moved.txt")
+    gate_jobs.release("exit")
+    gate_jobs.wait_exited(repo, job)
+
+    assert "lost=1/3" in _lose_by_poll(repo, gate_jobs, "c", capsys)
+
+
 def test_orphaned_group_waits_instead_of_losing(
     repo: Path,
     tmp_path: Path,
@@ -737,18 +751,22 @@ def test_a_fault_while_attached_names_the_job(
     assert f"reason=fault job={job}" in capsys.readouterr().err
 
 
-def test_a_fault_before_the_scan_still_names_a_running_job(
+def test_a_fault_before_the_scan_names_only_a_job_of_the_same_command(
     repo: Path,
     gate_jobs: GateJobs,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    job = gate_jobs.start(repo, "early", gate_jobs.command("early"))
+    command = gate_jobs.command("early")
+    job = gate_jobs.start(repo, "early", command)
     capsys.readouterr()
     monkeypatch.setattr(_gj, "_tree_state", _raising)
 
-    assert _start("early", "true") == 75
+    assert _start("early", command) == 75
     assert f"reason=fault job={job}" in capsys.readouterr().err
+    # Another command under the same name: its id must not be offered.
+    assert _start("early", "true") == 75
+    assert "reason=fault job=unknown" in capsys.readouterr().err
     assert _start("other", "true") == 75
     assert "reason=fault job=none" in capsys.readouterr().err
 

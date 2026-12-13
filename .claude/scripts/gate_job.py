@@ -446,6 +446,9 @@ def _runner(job_dir: str, lock_arg: str) -> int:
         busy_poll_seconds=RUNNER_BUSY_POLL_SECONDS,
     )
     _write_json_atomic(directory / "exit.json", {"code": code})
+    # Any recorded exit ends the run of losses, including one no poll watched.
+    with _registry(directory.parent):
+        _set_loss(directory.parent, str(data["name"]), 0)
     os.close(lock_fd)
     return 0
 
@@ -609,24 +612,31 @@ def _select(
         return _Choice(_launch(root, state, name, command, head, tree), False, None)
 
 
-def _prior_job(root: Path, name: str) -> str:
+def _prior_job(root: Path, name: str, command: str) -> str:
     """The `job=` field for a fault in a start call that has chosen no job yet.
 
-    `none` only when there is no registry, or a scan of it finds no running job
-    of *name*; `unknown` when the scan itself fails.
+    The id of a running job of *name* only when that job runs *command*; `none`
+    when no job of *name* runs (or there is no registry); `unknown` when another
+    command runs under the name, or the scan itself fails. A job of another
+    command is never offered, because polling its id would report its verdict.
     """
     state = root / STATE_DIRNAME
     try:
         if not state.is_dir():
             return "none"
         running = [
-            job.job_id
+            job
             for job in _jobs(state)
             if job.name == name and _observe(job) in (RUNNING, ORPHANED)
         ]
+        if not running:
+            return "none"
+        for job in running:
+            if job.command == command:
+                return job.job_id
     except (OSError, ValueError, KeyError, TypeError):
         return "unknown"
-    return running[0] if running else "none"
+    return "unknown"
 
 
 def _start(root: Path, name: str, command: str, wait_seconds: float) -> int:
@@ -634,7 +644,7 @@ def _start(root: Path, name: str, command: str, wait_seconds: float) -> int:
     deadline = time.monotonic() + wait_seconds
     start_cmd = _start_cmd(name, command)
     while True:
-        _CTX["job"] = _prior_job(root, name)
+        _CTX["job"] = _prior_job(root, name, command)
         head = _head(root)
         tree = _tree_state(root)
         choice = _select(root, state, name, command, head, tree)
@@ -706,8 +716,9 @@ def _run(args: argparse.Namespace) -> int:
         _refuse("bad-name")
     command = args.command
     if command is None:
-        _CTX["job"] = _prior_job(root, args.name)
+        _CTX["job"] = "unknown"
         command = _detect_command(root, args.name)
+    _CTX["job"] = _prior_job(root, args.name, command or "")
     if not command:
         _refuse("unknown-gate")
     return _start(root, args.name, command, args.wait_seconds)
