@@ -706,6 +706,11 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
     ): 1,
     (
         "tests/test_merge_probe.py",
+        "TestFailureDetail.test_include_output_drops_non_failing_status_lines",
+        "fake-return",
+    ): 1,
+    (
+        "tests/test_merge_probe.py",
         "TestFailureDetail.test_include_output_is_capped_at_the_output_limit",
         "fake-return",
     ): 1,
