@@ -81,7 +81,9 @@ def _records(path: Path) -> list[dict[str, object]]:
     except (OSError, UnicodeDecodeError) as exc:
         raise _UnrecognizedError from exc
     records: list[dict[str, object]] = []
-    for line in text.splitlines():
+    # Not splitlines(): it also splits on U+2028, U+2029 and U+0085, which JSON
+    # allows raw inside a string.
+    for line in text.split("\n"):
         if not line.strip():
             continue
         try:

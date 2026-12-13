@@ -7,6 +7,8 @@ from dataclasses import asdict, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
+import pytest
+
 from cw.orchestrator_rollout import (
     UNKNOWN_ORCHESTRATOR,
     OrchestratorSummary,
@@ -136,6 +138,22 @@ class TestMessages:
         assert summary.typed_messages == 0
         assert summary.question_replies == 1
         assert summary.tokens is None
+
+    @pytest.mark.parametrize(
+        "separator",
+        [chr(0x2028), chr(0x2029), chr(0x85)],
+        ids=["line", "paragraph", "next-line"],
+    )
+    def test_raw_line_separator_inside_a_string(
+        self, tmp_path: Path, separator: str
+    ) -> None:
+        path = write_rollout(
+            tmp_path / "r.jsonl",
+            [rollout_meta(), rollout_user(IN_WINDOW, "u1", f"kick{separator}off")],
+            ensure_ascii=False,
+        )
+
+        assert _read(path).kickoff_messages_excluded == 1
 
     def test_no_message_text_is_retained(self, tmp_path: Path) -> None:
         path = write_rollout(

@@ -290,6 +290,14 @@ def rollout_ask(
     }
 
 
-def write_rollout(path: Path, records: Iterable[dict[str, object]]) -> Path:
-    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+def write_rollout(
+    path: Path,
+    records: Iterable[dict[str, object]],
+    *,
+    ensure_ascii: bool = True,
+) -> Path:
+    path.write_text(
+        "".join(json.dumps(r, ensure_ascii=ensure_ascii) + "\n" for r in records),
+        encoding="utf-8",
+    )
     return path
