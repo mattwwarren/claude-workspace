@@ -76,6 +76,9 @@ def _unchanged(plan: Path, pinned: PlanPin) -> bool:
     if _link_target(plan) != pinned.link:
         return False
     try:
+        # Reading a FIFO with no writer blocks for ever.
+        if plan.exists() and not plan.is_file():
+            return False
         return _read_bytes(plan) == pinned.data
     except OSError:
         return False

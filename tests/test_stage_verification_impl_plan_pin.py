@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 from typing import TYPE_CHECKING
 
 import pytest
@@ -25,6 +26,8 @@ from cw.stage_verification.impl_plan_pin import (
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from cw.stage_verification.impl_block import ImplBlock
 
 _PLAN = "## Files Modified\n\n- src/a.py\n"
 _EDITED = _PLAN + "- src/b.py\n"
@@ -229,6 +232,35 @@ class TestRestorePlan:
         assert block.reason == IMPL_FAILED
         assert "could not restore" in block.details
         assert tokens == []
+
+    @pytest.mark.parametrize("pinned_text", [_PLAN, None])
+    def test_a_fifo_at_the_plan_path_is_replaced_without_blocking(
+        self, tmp_path: Path, pinned_text: str | None
+    ) -> None:
+        tokens: list[str] = []
+        if pinned_text is not None:
+            _seed(tmp_path, pinned_text)
+        pinned = pin_plan(tmp_path)
+        _plan(tmp_path).unlink(missing_ok=True)
+        _plan(tmp_path).parent.mkdir(exist_ok=True)
+        os.mkfifo(_plan(tmp_path))
+        results: list[ImplBlock | None] = []
+        # Reading a FIFO with no writer blocks for ever; a daemon thread lets
+        # a regression fail the test instead of hanging the suite.
+        worker = threading.Thread(
+            target=lambda: results.append(restore_plan(tmp_path, pinned, tokens)),
+            daemon=True,
+        )
+        worker.start()
+        worker.join(timeout=5)
+
+        assert not worker.is_alive()
+        assert results == [None]
+        assert not _plan(tmp_path).is_fifo()
+        assert read_plan(tmp_path) == pinned_text
+        (token,) = tokens
+        assert token.startswith(PLAN_REVERTED_FRICTION_PREFIX)
+        assert token.endswith("(backup=none)")
 
     @pytest.mark.parametrize("pinned_text", [_PLAN, None])
     def test_a_directory_at_the_plan_path_is_impl_failed(
