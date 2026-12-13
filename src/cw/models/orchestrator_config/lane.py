@@ -2,8 +2,9 @@
 
 Also holds ``CODEX_TIER_CLAIM_SUPPRESSION`` and the codex-review-tier key
 validator. Depends on ``cw.models.orchestrator_config.stage``,
-``cw.models.tasks`` (for the shared recipe-key validators) and
-``cw.models.enums``.
+``cw.models.tasks`` (for the shared recipe-key validators),
+``cw.models.enums`` and the ``cw.models.worker_profile`` leaf (for
+``WorkerProfile``).
 """
 
 from __future__ import annotations
@@ -13,12 +14,14 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from cw.models.enums import ReapPolicy
+from cw.models.large_tier_release import LargeTierRelease
 from cw.models.orchestrator_config.stage import StagePipelineConfig
 from cw.models.tasks import (
     _validate_gate_recipe_keys,
     _validate_park_on_abandoned_exit_keys,
     _validate_review_recipe_keys,
 )
+from cw.models.worker_profile import WorkerProfile
 
 #: The one recognised key of :attr:`LaneConfig.codex_review_tiers` (#2210).
 #: A named constant, not a bare literal, because ``cw.codex_background``'s
@@ -96,6 +99,9 @@ class LaneConfig(BaseModel):
     # cw.cli._hook_io.resolve_guard_enabled (a GuardToggle, likewise).
     background_tool_guard_enabled: bool | None = None
     pipeline: StagePipelineConfig | None = None
+    # RFC 0022 P1 (#4104): replaces the client's worker_profile block wholesale;
+    # no per-lane opt-out. A block opts the lane in even when the client has none.
+    worker_profile: WorkerProfile | None = None
     # Lane-level operator-signoff override (RFC 0007 Phase 3). None defers to
     # OrchestratorConfig.default_signoff. See GitHub #990.
     signoff: Literal["operator"] | None = None
@@ -176,6 +182,11 @@ class LaneConfig(BaseModel):
     # defers to the hardcoded default-off. Recognised keys:
     # "claim_suppression". See ADR-0016.
     codex_review_tiers: dict[str, bool] | None = None
+    # Lane-level large-tier release setting (#4209): what clears finalize's
+    # Step 4.0 for a `large` ticket besides a recorded review approval. None
+    # defers to ClientConfig.large_tier_release, then to "approval" (today's
+    # behaviour). Resolved by cw.large_tier_release.resolve_large_tier_release.
+    large_tier_release: LargeTierRelease | None = None
 
     @field_validator("name")
     @classmethod

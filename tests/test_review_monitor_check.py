@@ -18,6 +18,7 @@ import pytest
 from tests import _review_monitor_helpers as helpers
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 _ME = "matt-w"
@@ -438,3 +439,171 @@ def test_derive_check_signals_key_set_and_change_request_source(
     assert signals["change_request_source"] == "inline"
     assert signals["reviewer_count"] == 0
     assert signals["awaiting_rereview"] is False
+
+
+# ---------------------------------------------------------------------------
+# Concurrency: a drop (or any other writer) landing mid-check survives (#3983)
+# ---------------------------------------------------------------------------
+
+_NO_LONGER_MONITORED = "no longer monitored"
+
+
+def _run_on_first_pr_view(
+    monkeypatch: pytest.MonkeyPatch,
+    fake: helpers.FakeCommands,
+    action: Callable[[], object],
+) -> None:
+    """Run *action* the first time ``check`` asks GitHub for the PR view.
+
+    That call sits between ``check``'s snapshot read and its commit, so the
+    action lands exactly in the window the lock-free network phase leaves open.
+    """
+    fired: list[bool] = []
+
+    def _run_gh(args: list[str], repo: str | None = None) -> str:
+        if not fired and args[:2] == ["pr", "view"]:
+            fired.append(True)
+            action()
+        return fake.run_gh(args, repo)
+
+    helpers.patch(monkeypatch, "_run_gh", _run_gh)
+
+
+def _drop_pr() -> None:
+    helpers.get("cmd_drop")(42, helpers.REPO)
+
+
+def _assert_drop_survived() -> None:
+    state = helpers.get("load_state")(helpers.REPO)
+    assert helpers.KEY not in state.monitored
+    assert state.completed[helpers.KEY]["reason"] == "dropped"
+    assert state.is_dropped(helpers.KEY)
+
+
+def test_check_does_not_erase_a_drop_that_lands_mid_check(
+    review_monitor_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _fake(monkeypatch, _pr_view())
+    helpers.seed_prs(helpers.make_pr())
+    _run_on_first_pr_view(monkeypatch, fake, _drop_pr)
+
+    result = helpers.get("cmd_check")(42, helpers.REPO)
+
+    assert set(result) == {"error"}
+    assert _NO_LONGER_MONITORED in result["error"]
+    assert helpers.KEY in result["error"]
+    _assert_drop_survived()
+
+
+def test_check_of_a_merged_pr_does_not_erase_a_drop_that_lands_mid_check(
+    review_monitor_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _fake(monkeypatch, _pr_view(state="MERGED"))
+    helpers.seed_prs(helpers.make_pr())
+    _run_on_first_pr_view(monkeypatch, fake, _drop_pr)
+
+    result = helpers.get("cmd_check")(42, helpers.REPO)
+
+    assert set(result) == {"error"}
+    assert _NO_LONGER_MONITORED in result["error"]
+    _assert_drop_survived()
+
+
+def test_a_drop_after_check_commits_is_unaffected(
+    review_monitor_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake(monkeypatch, _pr_view())
+    helpers.seed_prs(helpers.make_pr())
+
+    result = helpers.get("cmd_check")(42, helpers.REPO)
+    _drop_pr()
+
+    assert set(result) == _RESULT_KEYS
+    _assert_drop_survived()
+
+
+@pytest.mark.parametrize("pr_state", ["OPEN", "MERGED"])
+def test_check_commit_waits_on_the_repo_lock(
+    pr_state: str, review_monitor_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake(monkeypatch, _pr_view(state=pr_state))
+    helpers.seed_prs(helpers.make_pr())
+    state_file = helpers.get("state_path_for_repo")(helpers.REPO)
+    before = state_file.read_bytes()
+    helpers.patch(monkeypatch, "LOCK_TIMEOUT_S", 0.05)
+
+    with helpers.get("locked_state")(helpers.REPO), pytest.raises(TimeoutError):
+        helpers.get("cmd_check")(42, helpers.REPO)
+
+    assert state_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("kind", ["truncated", "wrong_shape", "non_object"])
+def test_check_on_a_corrupt_state_file_raises_before_any_gh_call(
+    kind: str, review_monitor_state_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _fake(monkeypatch, _pr_view())
+    path, payload = helpers.write_corrupt_state(kind)
+
+    with pytest.raises(helpers.get("StateCorruptError")):
+        helpers.get("cmd_check")(42, helpers.REPO)
+
+    assert fake.calls == []
+    assert path.read_bytes() == payload
+
+
+_EXTERNAL_WRITES: list[Any] = [
+    pytest.param(
+        lambda: helpers.get("cmd_record_nudge")(42, helpers.REPO),
+        {"nudge_count": 1},
+        {"last_nudge_at"},
+        id="record-nudge",
+    ),
+    pytest.param(
+        lambda: helpers.get("cmd_mark_notified")(42, helpers.REPO, "ci_failing"),
+        {"last_notified_state": "ci_failing"},
+        {"last_notified_at"},
+        id="mark-notified",
+    ),
+    pytest.param(
+        lambda: helpers.get("cmd_mark_escalated")(42, helpers.REPO),
+        {"escalation_count": 1},
+        {"last_escalated_at"},
+        id="mark-escalated",
+    ),
+    pytest.param(
+        lambda: helpers.get("cmd_record_channel_bump")(42, helpers.REPO),
+        {"channel_bump_count": 1},
+        {"last_channel_bump_at"},
+        id="record-channel-bump",
+    ),
+    pytest.param(
+        lambda: helpers.get("cmd_record_auto_fix")(42, helpers.REPO),
+        {"auto_fix_attempts_today": 1},
+        {"auto_fix_attempt_date", "last_auto_fix_at"},
+        id="record-auto-fix",
+    ),
+]
+
+
+@pytest.mark.parametrize(("write", "exact", "stamped"), _EXTERNAL_WRITES)
+def test_check_commit_keeps_fields_other_commands_wrote_mid_check(
+    write: Callable[[], object],
+    exact: dict[str, object],
+    stamped: set[str],
+    review_monitor_state_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _fake(monkeypatch, _pr_view())
+    helpers.seed_prs(helpers.make_pr(last_checked_at="2026-01-01T00:00:00+00:00"))
+    _run_on_first_pr_view(monkeypatch, fake, write)
+
+    helpers.get("cmd_check")(42, helpers.REPO)
+
+    pr = helpers.stored_pr()
+    for field, value in exact.items():
+        assert getattr(pr, field) == value
+    for field in stamped:
+        assert getattr(pr, field) is not None
+    # check's own commit still landed on top of the mid-check write.
+    assert pr.last_checked_at != "2026-01-01T00:00:00+00:00"

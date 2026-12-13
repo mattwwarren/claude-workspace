@@ -4,9 +4,11 @@ The prose command files cannot own round state (the fix loop hands off across
 sessions), so the converge-to-clean state machine is deterministic Python in
 :mod:`cw.review_convergence`, persisted as a ledger at
 ``<worktree>/.cw/review-convergence.json``. This module defines the
-``converge`` group and its eight ledger subcommands: ``config``, ``init``,
+``converge`` group and its ten ledger subcommands: ``config``, ``init``,
 ``suppress``, ``record-round``, ``confirm-failed``, ``status``,
-``history-comment`` and ``diff-base``. Seven touch only the ledger and its
+``history-comment``, ``diff-base``, ``basis`` (#4112, read-only, in
+:mod:`cw.cli.review.converge_basis`) and ``roster`` (#4113, read-only, in
+:mod:`cw.cli.review.converge_roster`). Seven touch only the ledger and its
 payloads; ``diff-base`` also fetches the default branch and runs ``git
 merge-base`` to pin the review diff base (#2800). The tip commands
 (``verify-tip``, ``finalize``) live in :mod:`cw.cli.review.converge_tip` and the
@@ -86,6 +88,7 @@ from cw.review_convergence import (
     stop_summary,
     suppress_settled,
     tolerance_from_context,
+    verify_round_basis,
 )
 from cw.review_engine.context import engine_from_review_obj
 from cw.review_findings import ReviewVerdict
@@ -389,7 +392,7 @@ def converge_config(context_path: Path, loop_backend: str) -> None:
     fault.
 
     `dispatch_refusal` is non-null only for a clean client whose context has no
-    usable ticket id (an interactive `cw start` session, or `cw spawn
+    usable ticket id (an interactive session, or `cw spawn
     --headless`): clean-mode review needs a ticket dispatched through
     `cw dev-queue`. The run-start guards read it; this command never refuses.
     """
@@ -676,6 +679,11 @@ def converge_record_round(
     becomes fixed. The decided verdict is what round-<n>-verdict.json holds.
     With a findings payload the flag exits 2 and records nothing.
 
+    An optional `basis` echoes the `converge basis` output for a built-in loop
+    round. It is re-derived before anything is written; a mismatch exits 1 with
+    `basis no longer matches the convergence ledger; rerun review` and records
+    nothing (#4112).
+
     A loop round whose verdict came from the repo review engine alone (every
     `agents_run` role is the engine's) is stored with `engine: true` (#3042).
     The confirm round right after such a clean round is decided in code, with
@@ -696,6 +704,15 @@ def converge_record_round(
         payload = _apply_defer_should_fix(payload)
     ledger = require_ledger(ledger_rel)
     payload = prepare_engine_confirm(payload, ledger)
+    engine = round_ran_engine(payload)
+    # #4112: a built-in loop round's echoed basis is re-derived here, before the
+    # transaction (ancestry runs git, and ADR-0019 forbids that under the lock).
+    basis = verify_round_basis(
+        None if payload.kind != "loop" or engine else payload.basis,
+        ledger,
+        worktree=Path(),
+        head=payload.reviewed_sha,
+    )
     findings, unread = round_input_findings(payload)
     frozen = (
         None if payload.verdict is None else frozen_counts_from_verdict(payload.verdict)
@@ -716,8 +733,9 @@ def converge_record_round(
         frozen=frozen,
         shard_count=shard_count,
         shards_reviewed=shards_reviewed,
-        engine=round_ran_engine(payload),
+        engine=engine,
         engine_review=payload.verdict.engine_review if payload.verdict else None,
+        basis=basis,
     )
     out = (
         None

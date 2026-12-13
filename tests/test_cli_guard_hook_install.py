@@ -68,6 +68,16 @@ _REFUSED = [
     "eval 'pre-commit install'",
     "git status\nuv run pre-commit install\necho done",
     "# reinstall the hooks\nuv run pre-commit install",
+    # #4050: pins; a trailing comment must not change the verdict.
+    "pre-commit install # note\necho x",
+    "echo a#b\npre-commit install",
+    "echo $#\npre-commit install",
+    "echo ${#x}\npre-commit install",
+    'bash -c "pre-commit install # c\necho x"',
+    # #4149: a stray quote in a heredoc body must not hide the commands after it.
+    "cat > f <<EOF\ndon't\nEOF\npre-commit install",
+    "bash <<EOF\npre-commit install\nEOF",
+    "bash <<A\npre-commit \\\ninstall\necho don't\nA\necho \\'",
 ]
 
 _ALLOWED = [
@@ -85,6 +95,13 @@ _ALLOWED = [
     "bash -c",
     "bash -e",
     'bash -c "bash -c \\"bash -c \'pre-commit install\'\\""',
+    # #4050: pre-fix this was a false refusal (no false negative was found).
+    "pre-commit --version # note\ninstall",
+    "pre-commit -c a#b\ninstall",
+    "pre-commit -c $#\ninstall",
+    "pre-commit -c ${#x}\ninstall",
+    'bash -c "pre-commit --version # c\ninstall"',
+    "echo hi # pre-commit install\necho x",
 ]
 
 

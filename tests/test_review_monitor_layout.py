@@ -6,7 +6,7 @@ later edit cannot quietly undo it:
 
 - every module stays under the 800-line ceiling, the entry point stays a thin
   shim, and ``__init__.py`` re-exports nothing;
-- ``EXPECTED_DEFS`` is a hardcoded name-to-module table of all 128 top-level
+- ``EXPECTED_DEFS`` is a hardcoded name-to-module table of all 137 top-level
   definitions (deliberately not re-derived from the package, in the style of
   ``tests/test_review_findings_reexports.py``), so a missing, duplicated or
   misplaced name fails;
@@ -52,10 +52,16 @@ EXPECTED_DEFS: dict[str, str] = {
     # state
     "CENTRAL_STATE_DIR": "state",
     "LEGACY_STATE_FILE": "state",
+    "LOCK_TIMEOUT_S": "state",
+    "LOCK_POLL_S": "state",
+    "StateCorruptError": "state",
     "state_path_for_repo": "state",
     "_merge_states": "state",
     "_load_json_state": "state",
+    "_warn_corrupt": "state",
     "load_state": "state",
+    "_flock_exclusive": "state",
+    "locked_state": "state",
     "save_state": "state",
     "cmd_list_repos": "state",
     # threads
@@ -163,7 +169,9 @@ EXPECTED_DEFS: dict[str, str] = {
     "cmd_status_all": "status",
     # check
     "_BLOCKING_MERGE_STATES": "check",
+    "_EXTERNALLY_WRITTEN_FIELDS": "check",
     "_complete_terminal_pr": "check",
+    "_commit_pr_update": "check",
     "_derive_check_signals": "check",
     "cmd_check": "check",
     # cli
@@ -180,6 +188,7 @@ EXPECTED_DEFS: dict[str, str] = {
     "_QUERY_COMMANDS": "cli",
     "_print_repo_list": "cli",
     "_dispatch_status_command": "cli",
+    "_dispatch": "cli",
     "main": "cli",
 }
 
@@ -233,7 +242,6 @@ TYPE_CHECKING_IMPORTS: frozenset[tuple[str, str, str]] = frozenset(
         ("escalation", "models", "MonitoredPR"),
         ("comment_reviews", "models", "MonitoredPR"),
         ("check", "models", "MonitoredPR"),
-        ("check", "models", "MonitorState"),
     }
 )
 
@@ -328,8 +336,8 @@ def test_shim_is_thin_and_imports_only_cli() -> None:
     assert package_imports == [(f"{_PACKAGE_PREFIX}cli", ["main"])]
 
 
-def test_expected_defs_covers_all_128_names() -> None:
-    assert len(EXPECTED_DEFS) == 128
+def test_expected_defs_covers_all_137_names() -> None:
+    assert len(EXPECTED_DEFS) == 137
     assert set(EXPECTED_DEFS.values()) == set(ALLOWED_EDGES)
 
 

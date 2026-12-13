@@ -11,7 +11,7 @@ the ``cw list`` purpose column, ``summarise_session``, and the
 ORCHESTRATE-only exclusions in ``compute_drift``, ``_is_unobservable_session``,
 ``_is_null_liveness_candidate`` and ``routed_marker_rejection``. The consumers
 whose builders live in another test module are tested there instead
-(``test_session.py``, ``test_doctor.py``, ``test_board.py``,
+(``test_doctor.py``, ``test_board.py``,
 ``test_session_inspect.py``, ``test_orchestrate.py``, ``test_codex_executor.py``,
 ``test_executor_core.py``).
 """
@@ -37,7 +37,6 @@ from cw.models import (
     SessionStatus,
 )
 from cw.orchestrate import summarise_session
-from cw.prompts import get_purpose_prompt
 from cw.reconcile._shared._roster import compute_drift
 from cw.reconcile.liveness import _is_unobservable_session
 from cw.reconcile.routed_result_sessions import (
@@ -45,21 +44,12 @@ from cw.reconcile.routed_result_sessions import (
     routed_marker_rejection,
 )
 from cw.reconcile.session_close import record_operator_close
-from cw.session import start_session
-from tests._clients_yaml import write_clients_yaml
 from tests._shared.session_seeding import _make_daemon_session, _seed_sessions
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from cw.models import ClientConfig
-    from cw.native_daemon import FakeNativeDaemonClient
-
 NEW_PURPOSES = (SessionPurpose.PLAN, SessionPurpose.REVIEW, SessionPurpose.FINALIZE)
-
-
-def _noop(*_args: object, **_kwargs: object) -> None:
-    pass
 
 
 @pytest.mark.parametrize("purpose", NEW_PURPOSES)
@@ -90,10 +80,6 @@ def test_impl_lookup_no_longer_matches_codex_review_session(
     assert found.id == "codex-rev"
 
 
-def test_purpose_prompt_is_none_for_review_without_raising() -> None:
-    assert get_purpose_prompt("review") is None
-
-
 def test_auto_purposes_accepts_new_values() -> None:
     _validate_purposes(["review", "plan", "finalize"])
 
@@ -104,42 +90,6 @@ def test_auto_purposes_still_rejects_unknown_value() -> None:
 
 
 # ---- #3253: the remaining #3054 consumers -------------------------------------
-
-
-@pytest.mark.parametrize("purpose", NEW_PURPOSES)
-def test_cw_start_rejects_new_purposes(purpose: SessionPurpose) -> None:
-    """Item 3: codex stage purposes are never a ``cw start --purpose`` choice."""
-    result = CliRunner().invoke(main, ["start", "--purpose", purpose.value, "c"])
-    assert result.exit_code == 2
-
-
-def test_start_session_does_not_resume_a_review_session(
-    tmp_config_dir: Path,
-    sample_client: ClientConfig,
-    mock_native_daemon: FakeNativeDaemonClient,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Item 5: an ACTIVE REVIEW session is not the client's impl session."""
-    write_clients_yaml(sample_client)
-    monkeypatch.setattr("cw.session._write_hook_context", _noop)
-    monkeypatch.setattr("cw.session._attach_session", _noop)
-    review = Session(
-        id="review01",
-        name="test-client/review",
-        client="test-client",
-        purpose=SessionPurpose.REVIEW,
-        status=SessionStatus.ACTIVE,
-        workspace_path=sample_client.workspace_path,
-    )
-    save_state(CwState(sessions=[review]))
-
-    start_session("test-client", "impl", native_daemon=mock_native_daemon)
-
-    assert "already active" not in capsys.readouterr().out.lower()
-    assert len(mock_native_daemon.spawn_calls) == 1
-    purposes = {s.purpose for s in load_state().sessions if s.client == "test-client"}
-    assert purposes == {SessionPurpose.REVIEW, SessionPurpose.IMPL}
 
 
 def test_operator_close_audit_records_the_review_purpose() -> None:

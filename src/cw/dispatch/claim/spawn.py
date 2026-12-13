@@ -25,10 +25,11 @@ from cw.dev_queue import (
     save_dev_queue,
 )
 from cw.dev_queue.lifecycle import _advance_stage
-from cw.dev_queue.stage_entry import enter_stage
+from cw.dev_queue.next_commands import dev_queue_command
+from cw.dev_queue.stage_entry import PlanSignatureHoldError, enter_stage
 from cw.dispatch.claim.claimed_row import _stamp_spawn_success
 from cw.dispatch.claim.events import _emit_worktree_occupied_skip_event
-from cw.dispatch.claim.outcome import _SpawnOutcome
+from cw.dispatch.claim.outcome import _SpawnOutcome, park_before_spawn
 from cw.dispatch.claim.preflight_reach import preflight_before_spawn
 from cw.events import record_event
 from cw.exceptions import (
@@ -47,6 +48,10 @@ from cw.models import (
     QueueItemStatus,
     Stage,
     resolve_feature_branch,
+)
+from cw.models.scope_recovery import (
+    PLAN_SIGNATURE_HOLD_DISPOSITION,
+    awaits_plan_signature,
 )
 from cw.pr_hydrate import _resolve_repo_slug
 from cw.queue_rows import (
@@ -155,7 +160,11 @@ def _apply_plan_bypass_if_available(
     ...)`` builds the IMPL prompt, not PLAN) once the stored row is found and
     persisted.
 
-    Two guards run before the (file-I/O) plan check, cheapest first:
+    A row holding a returned plan awaiting signature (#4042) is never
+    advanced: whatever ``.cw/plan.md`` says, only the operator's signature takes
+    it past PLAN.
+
+    Two further guards run before the (file-I/O) plan check, cheapest first:
 
     - #1286 Fix B: ``task.regressed_into_stage == Stage.PLAN`` means an
       operator explicitly regressed this ticket back to PLAN (``cw dev-queue
@@ -170,6 +179,9 @@ def _apply_plan_bypass_if_available(
       would raise ``ValueError`` out of ``_raise_stage_high_water``'s
       ``stages.index()`` call.
     """
+    if awaits_plan_signature(task):
+        return
+
     if task.regressed_into_stage == Stage.PLAN:
         _log.debug(
             "dispatch: %r's approved-plan auto-bypass skipped -- task was"
@@ -242,6 +254,42 @@ def _apply_plan_bypass_if_available(
             task.ticket_id,
             client.name,
         )
+
+
+def _park_missed_signature_mover(
+    task: TicketTask, client: ClientConfig, exc: PlanSignatureHoldError
+) -> _SpawnOutcome:
+    """Park a claim that tried to move an unsigned plan past PLAN (#4042)."""
+    _log.error(
+        "plan_signature_missed_mover: ticket=%s client=%s stage=%s",
+        task.ticket_id,
+        client.name,
+        exc.refused_stage.value,
+    )
+    requeue = dev_queue_command("requeue", task)
+    return park_before_spawn(
+        task,
+        client,
+        disposition=PLAN_SIGNATURE_HOLD_DISPOSITION,
+        breadcrumbs=(
+            f"unsigned returned plan blocked from stage '{exc.refused_stage.value}';"
+            f" re-run planning: {requeue}"
+        ),
+        count_streak=False,
+    )
+
+
+def _handle_claim_refusal(
+    task: TicketTask,
+    client: ClientConfig,
+    exc: HookContextConflictError | PlanSignatureHoldError,
+    *,
+    emit: Callable[[str], None] | None,
+) -> _SpawnOutcome:
+    """Route the two refusals that must never reach the spawn-error path."""
+    if isinstance(exc, PlanSignatureHoldError):
+        return _park_missed_signature_mover(task, client, exc)
+    return _handle_hook_context_conflict(task, client, exc, emit=emit)
 
 
 def _defer_occupied_claim(
@@ -798,11 +846,12 @@ def _spawn_claimed_task(
         return _SpawnOutcome(
             usage_limit_detected=True, usage_limit_reset_at=exc.reset_at
         )
-    except HookContextConflictError as exc:
-        # Narrow catch ahead of the broad handler below (order matters —
-        # HookContextConflictError is a plain CwError subclass and would
-        # otherwise fall through). See _handle_hook_context_conflict.
-        return _handle_hook_context_conflict(task, client, exc, emit=emit)
+    except (HookContextConflictError, PlanSignatureHoldError) as exc:
+        # Narrow catch ahead of the broad handler below (order matters — both
+        # are plain CwError subclasses and would otherwise fall through). One
+        # handler keeps this function inside its PLR0911 return budget. See
+        # _handle_claim_refusal.
+        return _handle_claim_refusal(task, client, exc, emit=emit)
     except WorktreeOccupiedError as exc:
         # Narrow catch ahead of the broad handler (order matters -- this is a
         # WorktreeError and would otherwise be reverted WITH a spawn-error

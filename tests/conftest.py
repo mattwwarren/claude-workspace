@@ -38,4 +38,5 @@ pytest_plugins = [
     "tests._shared.dispatch_fixtures",
     "tests._shared.step25_gates",
     "tests._shared.engine_round_helpers",
+    "tests._shared.operator_channel_fixtures",
 ]

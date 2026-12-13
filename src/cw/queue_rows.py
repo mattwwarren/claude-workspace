@@ -15,7 +15,9 @@ non-sentinel revert consults, the proactive finalize-hold policy resolver
 (:func:`resolve_hold_finalize`), and the two Rule 5 blocker-reason literals
 reconcile's gate-task predicates match. Every body was moved verbatim from its
 historical ``cw.dispatch`` home, which still re-exports it; docstrings keep
-their original wording.
+their original wording. The one exception is the token accumulation
+(:func:`_add_usage_tokens` over ``_add_optional``, #4101), which was written
+here so ``cw.reconcile`` can add a prepared usage to a row at module scope.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
         OrchestratorConfig,
         TicketTask,
     )
+    from cw.models.usage import SessionUsage
 
 
 _SPAWN_ERROR_BACKOFF_INITIAL_SECONDS: int = 2
@@ -126,6 +129,7 @@ def _revert_claimed_task_to_pending(
     expected_session_id: str | None = None,
     created_at: datetime | None = None,
     unproductive: bool = True,
+    settle_adopted_pin: bool = True,
 ) -> bool:
     """Revert a still-RUNNING claimed task back to PENDING, clearing session_id.
 
@@ -142,6 +146,12 @@ def _revert_claimed_task_to_pending(
     spawn_error_count and sets next_eligible_at to enforce exponential backoff
     before the task is re-claimed.  The usage-limit path passes stamp_backoff=False
     because it has its own fleet-wide backoff mechanism.  See GitHub #868.
+
+    *settle_adopted_pin* False (#4042) is for the release of a claim that ran no
+    session and whose own gate rereads the adopted head: the row is not flagged
+    for the session-end re-pin, so it stays claimable while origin is
+    unreadable. A claim only takes an unflagged row, so this restores the
+    pre-claim state.
 
     *hook_context_conflict_session_id* (GitHub #1674) mirrors *stamp_backoff*'s
     conditional-stamp shape: it is applied only when the caller supplies a
@@ -224,6 +234,8 @@ def _revert_claimed_task_to_pending(
             )
             reverted = True
             stored_task.session_id = None
+            if not settle_adopted_pin:
+                stored_task.adopted_repin_due = False
             if defer_for is not None:
                 stored_task.attempts = max(0, stored_task.attempts - 1)
                 stored_task.next_eligible_at = datetime.now(UTC) + defer_for
@@ -483,3 +495,25 @@ def resolve_hold_finalize(
                 return lane_cfg.finalize_gate
     default = config.default_finalize_gate
     return default if default != "auto" else None
+
+
+def _add_optional(current: int | None, added: int | None) -> int | None:
+    """Add two optional counts; ``None`` only when both are ``None``.
+
+    Mirrors ``codex_review._shard_run._sum_or_none`` for two operands. Not
+    imported from there: dispatch must not depend on the codex_review package.
+    """
+    if added is None:
+        return current
+    return added if current is None else current + added
+
+
+def _add_usage_tokens(task: TicketTask, usage: SessionUsage | None) -> None:
+    """Add *usage*'s token total to ``task.total_tokens``; a pure in-memory write.
+
+    ``None`` usage and an unavailable record (``total_tokens`` is ``None``)
+    leave the task unchanged. Never touches ``cost_usd`` or ``total_cost_usd``.
+    """
+    if usage is None:
+        return
+    task.total_tokens = _add_optional(task.total_tokens, usage.total_tokens)

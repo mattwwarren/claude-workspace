@@ -40,6 +40,7 @@ from cw._git import git_output
 from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
 from cw.backend_mcp_config import declared_server_names
 from cw.bindings_block import bindings_block_for
+from cw.branch_git_facts import GitFacts, git_facts
 from cw.codex_fix_loop.commit import _git_commit, _staged_paths
 from cw.codex_fix_loop.cycle_restore import preserve_and_reset
 from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates
@@ -81,7 +82,6 @@ from cw.codex_usage import NO_USAGE, UsageAccumulator
 from cw.config import load_effective_config
 from cw.contract_manifest import RenderError
 from cw.dev_queue import _PRE_DISPATCH_TRACKER_MCP_REASON
-from cw.local_runner import GitFacts, git_facts
 from cw.models import CODEX_BACKEND, OrchestratorEventType
 from cw.models.bindings import Harness
 from cw.models.branch import resolve_base_branch, resolve_feature_branch
@@ -112,7 +112,7 @@ from cw.stage_verification.impl_feedback import (
     ProbeOutcome,
     merge_default_on_conflict,
     probe_default_branch,
-    verify_review_feedback,
+    verify_entry_bindings,
 )
 from cw.stage_verification.impl_gates import (
     approved_extra,
@@ -454,7 +454,7 @@ def _guards(run: _Run) -> tuple[str | None, GitFacts] | ImplBlock:
             base_branch=run.base_branch,
         )
     if block is None:
-        block = verify_review_feedback(run.task, run.worktree)
+        block = verify_entry_bindings(run.task, run.worktree)
     if block is not None:
         return block
     return plan_text, git_facts(run.worktree, run.base_branch)

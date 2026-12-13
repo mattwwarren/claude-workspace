@@ -122,3 +122,38 @@ def operator_channel_proxy(client_id: str | None) -> None:
     from cw.cw_operator_events_channel import run_proxy
 
     run_proxy(client_id=client_id)
+
+
+@operator_channel.command(name="continuity")
+@click.option("--client-id", required=True)
+@click.option("--ticket", required=True)
+@click.option(
+    "--adapter",
+    type=click.Choice(["tools", "claude"]),
+    default="tools",
+    show_default=True,
+)
+def operator_continuity(client_id: str, ticket: str, adapter: str) -> None:
+    """Serve one granted ticket over MCP stdio with CW_OPERATOR_TOKEN.
+
+    Tools mode supports manual inspection and conditional actions. Idle delivery
+    is unsupported there. Opt into claude only with an enabled Claude channel
+    and the queue-channel server running. Reconnect after a grant changes.
+    """
+    import os
+
+    from cw.exceptions import CwError
+    from cw.operator_continuity import Operator
+
+    try:
+        from cw.operator_mcp import run_proxy
+    except ImportError as exc:
+        msg = "Install cw[mcp] for operator tools."
+        raise click.ClickException(msg) from exc
+    operator = Operator(client_id, ticket, os.environ.pop("CW_OPERATOR_TOKEN", ""))
+    try:
+        operator.view(ticket)
+    except (CwError, ValueError, OSError) as exc:
+        msg = "Operator grant unavailable."
+        raise click.ClickException(msg) from exc
+    run_proxy(operator, adapter=adapter)

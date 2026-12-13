@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-_BACKEND_LITERALS: Final = frozenset({"claude-native", "local", "codex", "opencode"})
+_BACKEND_LITERALS: Final = frozenset({"claude-native", "codex", "opencode"})
 _TRACKER_NAMES: Final = frozenset({"TRACKER_LINEAR", "TRACKER_GITHUB_ISSUES"})
 _TRACKER_LITERALS: Final = frozenset({"linear", "github-issues"})
 _COMPARE_OPS: Final = (ast.Eq, ast.NotEq, ast.In, ast.NotIn, ast.Is, ast.IsNot)
@@ -84,13 +84,12 @@ _ALLOWLIST: Final[dict[str, int]] = {
     "cw/contract_manifest/_check.py": 1,
     "cw/contract_manifest/_stages.py": 1,
     "cw/dev_queue/requeue/review_delivery.py": 2,
-    "cw/dispatch/gating/context_json.py": 1,
     "cw/doctor/codex_fix_loop.py": 1,
     "cw/doctor/review_convergence.py": 2,
     "cw/doctor/review_engine.py": 1,
     "cw/doctor/wedge/orphans.py": 1,
     "cw/executor_diagnostics.py": 1,
-    "cw/models/bindings.py": 2,
+    "cw/models/bindings.py": 1,
     "cw/reconcile/unowned_running_acts.py": 1,
     "cw/review_convergence/_backend.py": 1,
 }
@@ -164,7 +163,7 @@ _TRACKER_ALLOWLIST: Final[dict[str, tuple[int, str]]] = {
 }
 
 #: Cap on the grandfathered backend total, so growth is a visible edit.
-_ALLOWLIST_CEILING: Final = 24
+_ALLOWLIST_CEILING: Final = 18
 
 #: Cap on the grandfathered tracker total, introduced by X1 (#3713); may only shrink.
 _TRACKER_ALLOWLIST_CEILING: Final = 22
@@ -330,8 +329,8 @@ def test_the_collectors_flag_every_detected_shape() -> None:
             "a == CODEX_BACKEND",
             "cfg.backend != m.OPENCODE_BACKEND",
             "b in ('codex', 'x')",
-            "h is Harness.LOCAL",
-            "c in {LOCAL_BACKEND}",
+            "h is Harness.OPENCODE",
+            "c in {CLAUDE_NATIVE_BACKEND}",
             "x == 'claude-native'",
             "y == 'other'",
             "z < CODEX_BACKEND",

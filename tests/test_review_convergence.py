@@ -1675,7 +1675,6 @@ class TestBackendResolver:
             (None, "claude-native", "codex", False),
             (None, "codex", "claude", False),
             (None, "opencode", "claude", False),
-            (None, "local", "codex", False),
             (None, "unknown-loop", "codex", False),
             ("codex", "claude-native", "codex", False),
             ("codex", "codex", "codex", True),
@@ -1708,7 +1707,6 @@ class TestCleanModeSupported:
             ("claude-native", True),
             ("codex", True),
             ("opencode", True),
-            ("local", False),
             ("", False),
         ],
     )
@@ -1721,7 +1719,6 @@ class TestCleanModeSupported:
             ("claude-native", True),
             ("codex", True),
             ("opencode", False),
-            ("local", False),
             ("unknown", False),
         ],
     )

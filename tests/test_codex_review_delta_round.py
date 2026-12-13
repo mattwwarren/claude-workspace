@@ -19,6 +19,7 @@ import pytest
 from cw.claude_review import FakeClaudeRunner, run_claude_review
 from cw.claude_review.core import _CLAUDE_CAPABILITY
 from cw.codex_review import _prepare_review_pass, run_review
+from cw.codex_review._context import _DELTA_MODE_MARKER
 from cw.codex_review._context._prompt_render import (
     _build_reviewer_prompt,
     branch_context_cost,
@@ -36,7 +37,7 @@ from cw.codex_review._shard import (
 )
 from cw.codex_runner import FakeCodexRunner
 from cw.merge_probe import merge_tree
-from cw.review_convergence import ResolutionSpec
+from cw.review_convergence import AUTOFIX_KIND, ResolutionSpec
 from cw.review_findings import CapturedDiff
 from tests import _git_sandbox
 from tests._codex_review_helpers import (
@@ -529,3 +530,76 @@ class TestForwarding:
         # #3038: the real name travels separately from the pinned diff base.
         assert seen["config_branch"] == "main"
         assert seen["backend"] == "claude"
+
+
+def _autofix_spec(make_git_repo: Callable[[str], Path], name: str) -> _Resolved:
+    """A clean commit, then a plain commit formatting it: an autofix spec (#3729)."""
+    repo = make_git_repo(name)
+    commit_tracked_file(repo, "mod.py", "x=1\ny=2\n")
+    clean = git_in(repo, "rev-parse", "HEAD")
+    commit_tracked_file(repo, "mod.py", "x = 1\ny = 2\n")
+    head = git_in(repo, "rev-parse", "HEAD")
+    spec = ResolutionSpec(
+        merge="",
+        conflicted_tree=git_in(repo, "rev-parse", f"{clean}^{{tree}}"),
+        resolved_tree=git_in(repo, "rev-parse", f"{head}^{{tree}}"),
+        reviewed_sha=head,
+        branch_base="",
+        branch_tip="",
+        paths=("mod.py",),
+        kind=AUTOFIX_KIND,
+    )
+    return _Resolved(repo, spec)
+
+
+class TestAutofixKind:
+    """An autofix spec is a delta pass over clean-tree to head-tree, no context."""
+
+    @pytest.mark.parametrize("backend", ["codex", "claude"])
+    def test_the_pass_is_a_delta_with_no_branch_context(
+        self, make_git_repo: Callable[[str], Path], backend: str
+    ) -> None:
+        resolved = _autofix_spec(make_git_repo, f"autofix-{backend}")
+        spec = resolved.spec
+        extra: dict[str, Any] = (
+            {"runner": None, "capability": _CLAUDE_CAPABILITY, "backend": "claude"}
+            if backend == "claude"
+            else {"runner": FakeCodexRunner()}
+        )
+
+        prepared = _prepare_review_pass(
+            _task(),
+            resolved.repo,
+            "main",
+            config_branch="main",
+            session_id=f"autofix-{backend}",
+            resolution=spec,
+            **extra,
+        )
+
+        expected = git_in(
+            resolved.repo,
+            "diff",
+            "--no-color",
+            "--no-renames",
+            spec.conflicted_tree,
+            spec.resolved_tree,
+        )
+        assert prepared.diff.text.strip() == expected
+        assert prepared.reviewed_sha == spec.reviewed_sha
+        assert list(prepared.changed_files) == ["mod.py"]
+        assert dict(prepared.branch_context) == {}
+        assert prepared.prompts_by_role
+        for prompt in prepared.prompts_by_role.values():
+            assert _DELTA_MODE_MARKER in prompt
+            assert _BRANCH_CONTEXT_HEADER not in prompt
+            assert _MERGE_DELTA_INSTRUCTIONS not in prompt
+
+    def test_a_resolution_pass_is_not_a_delta_pass(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        prepared = _prepared(_resolved_repo(make_git_repo, "not-delta"), "not-delta")
+
+        for prompt in prepared.prompts_by_role.values():
+            assert _DELTA_MODE_MARKER not in prompt
+            assert _BRANCH_CONTEXT_HEADER in prompt

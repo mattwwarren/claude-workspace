@@ -44,6 +44,10 @@ each submodule only imports from those above it (no cycles):
   session's inbound mailbox (#2212). Also a DAG root.
 - ``worker_effort`` — ``WorkerEffort``, the closed per-client effort level for
   Claude workers (#2350). A DAG root, re-exported here.
+- ``worker_profile`` — ``WorkerProfile``, the opt-in per-client or per-lane worker
+  profile block (RFC 0022 P1, #4104). A pure-pydantic DAG root that ``client``
+  and ``orchestrator_config.lane`` import; imported by submodule path, not
+  re-exported.
 - ``session`` — ``LocalLivenessBackend``, ``LocalLivenessHandle``, ``Session``.
 - ``bindings`` — ``Bindings`` and the per-role binding models of a client's
   ``bindings`` block (RFC 0019 R1, #3702). Depends only on
@@ -119,7 +123,6 @@ from cw.models.orchestrator_config import (
     DEFAULT_DISK_PRESSURE_MIN_FREE_INODES,
     DEFAULT_GLOBAL_ATTEMPT_CEILING,
     HOOK_CONTEXT_RELATIVE_PATH,
-    LOCAL_BACKEND,
     MONITOR_TOOL_NAME,
     OPENCODE_BACKEND,
     STAGED_EMIT_RESULT_KEY,
@@ -200,7 +203,6 @@ __all__ = [
     "DEFAULT_STAGE",
     "DEV_QUEUE_SCHEMA_VERSION",
     "HOOK_CONTEXT_RELATIVE_PATH",
-    "LOCAL_BACKEND",
     "MONITOR_TOOL_NAME",
     "MUST_FIX_OVERRIDE_KEY",
     "OCCUPIED_LANE_STATUSES",

@@ -18,7 +18,8 @@ Hosted here so no test module keeps a private copy:
 - loader / binding helpers: :func:`load_entry`, :func:`modules`, :func:`get`,
   :func:`patch`, :func:`isolate_state` (the body of the conftest
   ``review_monitor_state_dir`` fixture);
-- builders: :func:`make_pr`, :func:`seed_prs`, :func:`stored_pr`, :func:`ago`,
+- builders: :func:`make_pr`, :func:`seed_prs`, :func:`stored_pr`,
+  :func:`write_corrupt_state` (with :data:`CORRUPT_STATE_PAYLOADS`), :func:`ago`,
   :func:`register_argv`, :data:`REPO`, :data:`KEY`;
 - CLI driver: :func:`run_cli`;
 - the fake ``gh``/``git`` router :class:`FakeCommands`;
@@ -208,6 +209,30 @@ def stored_pr(key: str = KEY) -> Any:
     """Reload state from disk and return the monitored PR under *key*."""
     repo = key.split("#", 1)[0]
     return get("load_state")(repo).monitored[key]
+
+
+CORRUPT_STATE_PAYLOADS: dict[str, bytes] = {
+    "truncated": b"{not json",
+    "wrong_shape": json.dumps({"monitored": {KEY: {}}}).encode(),
+    "non_object": b"[]",
+    "invalid_utf8": b"\xff\xfe{",
+}
+
+
+def write_corrupt_state(
+    kind: str = "truncated", repo: str = REPO
+) -> tuple[Path, bytes]:
+    """Write a corrupt central state file for *repo*; return its path and bytes.
+
+    *kind* picks a payload from :data:`CORRUPT_STATE_PAYLOADS`. Tests compare
+    ``path.read_bytes()`` against the returned bytes to prove a command left
+    the corrupt file untouched.
+    """
+    path = get("state_path_for_repo")(repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = CORRUPT_STATE_PAYLOADS[kind]
+    path.write_bytes(payload)
+    return path, payload
 
 
 def ago(**delta: float) -> str:

@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 from cw import codex_background, codex_stage_completion
 from cw._lock_guard import LockRank, is_rank_held
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_review import (
     _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS,
     _CODEX_PLAN_BLOCKED_NEXT_ACTIONS,
@@ -42,7 +43,6 @@ from cw.config import load_state, save_state
 from cw.dev_queue import add_ticket, load_dev_queue
 from cw.dispatch_state import load_executor_blocked_markers
 from cw.exceptions import CwError
-from cw.local_runner import UNEXPECTED_ERROR
 from cw.models import CwState, QueueItemStatus, SessionStatus, Stage, TicketTask
 from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.usage import (

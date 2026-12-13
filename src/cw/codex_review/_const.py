@@ -364,9 +364,10 @@ CODEX_MUST_FIX_MECHANICALLY_REJECTED = "codex_must_fix_mechanically_rejected"
 CODEX_REVIEWER_FAILURE_DISCARDED_FINDINGS = "codex_reviewer_failure_discarded_findings"
 
 # next_actions label for codex_review's own blocked-result synthesis (#1835)
-# — must NOT borrow local_runner._FIXED_NEXT_ACTIONS
-# ("user_resolve_local_executor_failure"), which mislabels a Codex CLI
-# subprocess failure as a LocalExecutor/aider failure. Kept prefixed
+# — must NOT borrow blocked_result._FIXED_NEXT_ACTIONS
+# ("user_resolve_local_executor_failure", a wire string kept for compatibility),
+# which mislabels a Codex CLI subprocess failure as a local-executor failure.
+# Kept prefixed
 # user_resolve_ so it satisfies schema.USER_DIRECTED_PREFIXES and the
 # blocked+terminal-reject next_actions invariant (see schema.py
 # _check_next_actions_invariants).
@@ -425,8 +426,9 @@ FIX_CYCLE_FLOOR_SECONDS = 2 * _MIN_ROLE_TIMEOUT_SECONDS
 # `elif result.returncode != 0` branch produced for both shapes, so
 # spawn_error's retry-eligibility (excluded from _TRANSIENT_FAILURE_REASONS)
 # is unchanged by this refactor. runtime_error and semantic_validation_failure
-# are unreachable through _classify_codex_failure today (the former is
-# aider-only; the latter is a reserved category with no live producer) — both
+# are unreachable through _classify_codex_failure today (the former was
+# aider-only, and aider is removed; the latter is a reserved category with no
+# live producer) — both
 # get the closest semantically-adjacent reason purely so the dict is total.
 _CATEGORY_TO_REASON: dict[ExecutorFailureCategory, str] = {
     "timeout": CODEX_TIMEOUT,

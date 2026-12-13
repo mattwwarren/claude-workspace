@@ -32,11 +32,13 @@ from cw.dev_queue import (
 )
 from cw.dev_queue.approval import (
     AUDIT_EVENT_RECORDED_KEY,
+    RETURNED_PLAN_UNSIGNED_KEY,
     REVIEW_APPROVED_SHA_KEY,
     REVIEW_APPROVER_KIND_KEY,
     REVIEW_LESS_RELEASE_KEY,
 )
 from cw.dev_queue.next_commands import human_gate_settled_notice, is_human_kept_gate
+from cw.dev_queue.plan_signing import resolve_plan_signer
 from cw.dev_queue.scope_drift_guard import (
     PARK_CHANGED,
     ScopeGrantExpectation,
@@ -198,7 +200,7 @@ def _close_orphans_after_approve(
     )
 
 
-def _grant_repo_slug(client_name: str) -> str | None:
+def client_repo_slug(client_name: str) -> str | None:
     """The origin ``owner/repo`` a scope-drift grant binds to, resolved here.
 
     Resolved in the CLI, before the queue lock: ``cw.dev_queue`` cannot import
@@ -250,7 +252,7 @@ def _approve_scope_drift(
             resolved,
             extra_files,
             bounded=True,
-            repo=_grant_repo_slug(resolved),
+            repo=client_repo_slug(resolved),
             expected=expected,
         )
     except ScopeGrantNotAppliedError as exc:
@@ -621,7 +623,13 @@ def dev_queue_approve(
     # routing the dispatch loop would apply); a timeout here leaves the row
     # parked where the loop would have put it, a clean retry. The routed-orphan
     # close (#2517) runs after the transition.
-    result = approve_ticket(ticket_id, resolved, bounded=True)
+    # #4042: the signer of an adopted plan is resolved before the queue lock.
+    result = approve_ticket(
+        ticket_id,
+        resolved,
+        bounded=True,
+        signer=resolve_plan_signer(ticket_id, resolved),
+    )
     if result.get(REVIEW_LESS_RELEASE_KEY):
         _echo_review_less_release(ticket_id, resolved, result)
         return
@@ -642,7 +650,8 @@ def dev_queue_approve(
         },
     )
     marker_queued = False
-    if post_marker:
+    unsigned = bool(result.get(RETURNED_PLAN_UNSIGNED_KEY))
+    if post_marker and not unsigned:
         marker_queued = _post_plan_approved_marker(
             ticket_id=ticket_id, resolved=resolved, result=result
         )
@@ -651,6 +660,12 @@ def dev_queue_approve(
             f"Approved {ticket_id} ({resolved}): parked at"
             f" {result['from_stage']} awaiting operator signoff before it ships."
             " Run 'approve' again to clear the gate."
+        )
+    elif unsigned:
+        click.echo(
+            f"Re-queued {ticket_id} ({resolved}) at the plan stage: no reviewed"
+            " returned plan to sign, so nothing was signed or approved. Run"
+            " `approve` again once planning parks a reviewed plan."
         )
     elif result["plan_requeued"]:
         click.echo(

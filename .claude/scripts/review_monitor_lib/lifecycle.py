@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from review_monitor_lib.models import MonitoredPR, ThreadStatus
-from review_monitor_lib.state import load_state, save_state
+from review_monitor_lib.state import load_state, locked_state, save_state
 from review_monitor_lib.threads import _apply_status_transitions
 
 logger = logging.getLogger(__name__)
@@ -148,78 +148,81 @@ def cmd_register(
 
     Returns ``{"registered": True, "key": ..., "sha": ..., "updated": bool}``
     once the state is saved; ``updated`` is True when the PR was already
-    monitored (a re-anchor). A state read or write failure raises ``OSError``.
+    monitored (a re-anchor). The read-modify-write runs under the per-repo state
+    lock, so it cannot erase a concurrent ``drop``. A state read or write
+    failure, a lock timeout, or a corrupt state file (``StateCorruptError``)
+    raises ``OSError``.
     """
     threads = _normalize_thread_ids(threads)
     repo_path = _canonical_repo_path(repo, repo_path)
-    state = load_state(repo, strict=True)
     key = f"{repo}#{pr_number}"
-    if state.is_dropped(key):
-        if not undrop:
-            logger.warning(
-                "register: %s was dropped; not registering it. This is not an "
-                "error: leave it dropped (only the operator undoes a drop, "
-                "with --undrop).",
-                key,
-            )
-            return {
-                "registered": False,
-                "dropped": True,
-                "key": key,
-                "sha": sha,
-                "updated": False,
-            }
-        state.forget_drop(key)
-    updated = key in state.monitored
+    with locked_state(repo) as state:
+        if state.is_dropped(key):
+            if not undrop:
+                logger.warning(
+                    "register: %s was dropped; not registering it. This is not an "
+                    "error: leave it dropped (only the operator undoes a drop, "
+                    "with --undrop).",
+                    key,
+                )
+                return {
+                    "registered": False,
+                    "dropped": True,
+                    "key": key,
+                    "sha": sha,
+                    "updated": False,
+                }
+            state.forget_drop(key)
+        updated = key in state.monitored
 
-    if updated:
-        pr = state.monitored[key]
-        # An older registration may still point at a stale worktree — heal it.
-        pr.repo_path = repo_path
-        # Update SHA. Re-registering at a SHA is an explicit re-anchor (e.g. the
-        # Step 0.6 recovery): reset the delta baseline too, so the next delta is
-        # computed from this SHA rather than a stale one.
-        pr.last_seen_sha = sha
-        pr.delta_base_sha = sha
-        # Merge threads (avoid duplicates)
-        for tid in threads or []:
-            if tid not in pr.our_threads:
-                pr.our_threads.append(tid)
-        # Build ThreadStatus for any new thread_details entries
-        for detail in thread_details or []:
-            tid = detail["id"]
-            if tid not in pr.thread_status:
-                pr.thread_status[tid] = ThreadStatus(
+        if updated:
+            pr = state.monitored[key]
+            # An older registration may still point at a stale worktree — heal it.
+            pr.repo_path = repo_path
+            # Update SHA. Re-registering at a SHA is an explicit re-anchor (e.g.
+            # the Step 0.6 recovery): reset the delta baseline too, so the next
+            # delta is computed from this SHA rather than a stale one.
+            pr.last_seen_sha = sha
+            pr.delta_base_sha = sha
+            # Merge threads (avoid duplicates)
+            for tid in threads or []:
+                if tid not in pr.our_threads:
+                    pr.our_threads.append(tid)
+            # Build ThreadStatus for any new thread_details entries
+            for detail in thread_details or []:
+                tid = detail["id"]
+                if tid not in pr.thread_status:
+                    pr.thread_status[tid] = ThreadStatus(
+                        file=detail["file"],
+                        line=detail["line"],
+                    )
+            if slack_channel is not None:
+                pr.slack_channel = slack_channel
+            if slack_ts is not None:
+                pr.slack_ts = slack_ts
+        else:
+            # Build initial thread_status from thread_details
+            thread_status: dict[str, ThreadStatus] = {}
+            for detail in thread_details or []:
+                thread_status[detail["id"]] = ThreadStatus(
                     file=detail["file"],
                     line=detail["line"],
                 )
-        if slack_channel is not None:
-            pr.slack_channel = slack_channel
-        if slack_ts is not None:
-            pr.slack_ts = slack_ts
-    else:
-        # Build initial thread_status from thread_details
-        thread_status: dict[str, ThreadStatus] = {}
-        for detail in thread_details or []:
-            thread_status[detail["id"]] = ThreadStatus(
-                file=detail["file"],
-                line=detail["line"],
+            pr = MonitoredPR(
+                role=role,
+                repo=repo,
+                repo_path=repo_path,
+                pr_number=pr_number,
+                last_seen_sha=sha,
+                our_review_id=review_id,
+                our_threads=list(threads or []),
+                thread_status=thread_status,
+                slack_channel=slack_channel,
+                slack_ts=slack_ts,
             )
-        pr = MonitoredPR(
-            role=role,
-            repo=repo,
-            repo_path=repo_path,
-            pr_number=pr_number,
-            last_seen_sha=sha,
-            our_review_id=review_id,
-            our_threads=list(threads or []),
-            thread_status=thread_status,
-            slack_channel=slack_channel,
-            slack_ts=slack_ts,
-        )
-        state.monitored[key] = pr
+            state.monitored[key] = pr
 
-    save_state(state, repo)
+        save_state(state, repo)
     return {"registered": True, "key": key, "sha": sha, "updated": updated}
 
 
@@ -236,14 +239,14 @@ def cmd_ack_delta(pr_number: int, repo: str, sha: str) -> dict[str, Any]:
 
     Returns a JSON-able status dict; an ``error`` key if the PR is not tracked.
     """
-    state = load_state(repo)
     key = f"{repo}#{pr_number}"
-    if key not in state.monitored:
-        return {"error": f"PR {key} not found in monitored"}
-    pr = state.monitored[key]
-    pr.delta_base_sha = sha
-    pr.last_checked_at = datetime.now(UTC).isoformat()
-    save_state(state, repo)
+    with locked_state(repo) as state:
+        if key not in state.monitored:
+            return {"error": f"PR {key} not found in monitored"}
+        pr = state.monitored[key]
+        pr.delta_base_sha = sha
+        pr.last_checked_at = datetime.now(UTC).isoformat()
+        save_state(state, repo)
     return {"pr_number": pr_number, "delta_base_sha": sha, "acked": True}
 
 
@@ -256,11 +259,15 @@ def cmd_drop(pr_number: int, repo: str) -> dict[str, Any]:
 
     Returns ``{"dropped": bool, "key": ...}``; ``dropped`` is False (not an
     error) when the PR was not monitored, though the drop is still recorded.
+
+    Runs under the per-repo state lock, and a ``check`` in flight reloads under
+    the same lock before it saves, so a drop is never erased. A corrupt state
+    file raises ``OSError`` (``StateCorruptError``) and is left untouched.
     """
-    state = load_state(repo, strict=True)
     key = f"{repo}#{pr_number}"
-    dropped = state.drop_pr(key, repo, pr_number)
-    save_state(state, repo)
+    with locked_state(repo) as state:
+        dropped = state.drop_pr(key, repo, pr_number)
+        save_state(state, repo)
     return {"dropped": dropped, "key": key}
 
 
@@ -270,13 +277,13 @@ def cmd_complete(pr_number: int, repo: str, reason: str) -> dict[str, Any]:
     No-op if not found. Returns ``{"completed": bool, "key": ..., "reason": ...}``;
     ``completed`` is False (not an error) when the PR was not monitored.
     """
-    state = load_state(repo, strict=True)
     key = f"{repo}#{pr_number}"
-    if key not in state.monitored:
-        logger.info("cmd_complete: %r not found in monitored, ignoring", key)
-        return {"completed": False, "key": key, "reason": reason}
-    state.complete_pr(key, reason)
-    save_state(state, repo)
+    with locked_state(repo) as state:
+        if key not in state.monitored:
+            logger.info("cmd_complete: %r not found in monitored, ignoring", key)
+            return {"completed": False, "key": key, "reason": reason}
+        state.complete_pr(key, reason)
+        save_state(state, repo)
     return {"completed": True, "key": key, "reason": reason}
 
 
@@ -301,13 +308,13 @@ def cmd_slack_thread_cursor(pr_number: int, repo: str) -> dict[str, Any]:
 
 def cmd_update_slack_cursor(pr_number: int, repo: str, last_seen_ts: str) -> None:
     """Advance ``slack_last_seen_ts`` after the session surfaces new thread messages."""
-    state = load_state(repo)
     key = f"{repo}#{pr_number}"
-    if key not in state.monitored:
-        logger.warning("cmd_update_slack_cursor: %r not found in monitored", key)
-        return
-    state.monitored[key].slack_last_seen_ts = last_seen_ts
-    save_state(state, repo)
+    with locked_state(repo) as state:
+        if key not in state.monitored:
+            logger.warning("cmd_update_slack_cursor: %r not found in monitored", key)
+            return
+        state.monitored[key].slack_last_seen_ts = last_seen_ts
+        save_state(state, repo)
 
 
 def cmd_set_status(pr_number: int, repo: str, status: str) -> None:
@@ -316,13 +323,13 @@ def cmd_set_status(pr_number: int, repo: str, status: str) -> None:
     Valid values: "watching", "ready_to_approve", "approved".
     Logs a warning and returns without error if the PR is not found.
     """
-    state = load_state(repo)
     key = f"{repo}#{pr_number}"
-    if key not in state.monitored:
-        logger.warning("cmd_set_status: %r not found in monitored", key)
-        return
-    state.monitored[key].status = status
-    save_state(state, repo)
+    with locked_state(repo) as state:
+        if key not in state.monitored:
+            logger.warning("cmd_set_status: %r not found in monitored", key)
+            return
+        state.monitored[key].status = status
+        save_state(state, repo)
 
 
 def cmd_confirm_thread(pr_number: int, repo: str, thread_id: str) -> None:
@@ -337,21 +344,22 @@ def cmd_confirm_thread(pr_number: int, repo: str, thread_id: str) -> None:
 
     Logs a warning and returns without error if the PR or thread is not found.
     """
-    state = load_state(repo)
     key = f"{repo}#{pr_number}"
-    pr = state.monitored.get(key)
-    if pr is None:
-        logger.warning("cmd_confirm_thread: %r not found in monitored", key)
-        return
-    ts = pr.thread_status.get(thread_id)
-    if ts is None:
-        logger.warning(
-            "cmd_confirm_thread: thread %r not tracked on %r", thread_id, key
-        )
-        return
-    ts.code_changed = True
-    _apply_status_transitions(pr, changed=False)
-    save_state(state, repo)
+    with locked_state(repo) as state:
+        pr = state.monitored.get(key)
+        if pr is None:
+            logger.warning("cmd_confirm_thread: %r not found in monitored", key)
+            return
+        ts = pr.thread_status.get(thread_id)
+        if ts is None:
+            logger.warning(
+                "cmd_confirm_thread: thread %r not tracked on %r", thread_id, key
+            )
+            return
+        ts.code_changed = True
+        _apply_status_transitions(pr, changed=False)
+        save_state(state, repo)
+    # The lock is released: the print is not part of the critical section.
     print(
         json.dumps(
             {

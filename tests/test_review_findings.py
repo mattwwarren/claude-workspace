@@ -3753,10 +3753,20 @@ class TestEnclosingDefAnchorRealFileRegression:
         assert rejected[0].reason == "invalid_line_reference"
 
 
+# Frozen verbatim copy of ``src/cw/prompts.py`` at HEAD (RFC 0013 A1 deletes
+# the module; ``get_purpose_prompt`` sits at line 116 and spans the diff's
+# added lines). Stored as ``.py.txt`` so ruff, mypy and pytest collection
+# never touch it.
+_PROMPTS_FROZEN_FIXTURE = (
+    Path(__file__).parent / "fixtures" / "prompts_1703_frozen.py.txt"
+)
+
+
 class TestPromptsGetPurposePromptStructuralFinding:
     """#1764 corroboration: reproduces the ticket's own live #1703 evidence
     (session bf5d88b3) — a structural MUST_FIX anchored on
-    ``get_purpose_prompt``'s real ``def`` line in ``src/cw/prompts.py``,
+    ``get_purpose_prompt``'s ``def`` line in ``src/cw/prompts.py`` (a frozen
+    snapshot of that file, since ``cw.prompts`` is deleted, RFC 0013 A1),
     which is not itself a changed line in the captured #1703 diff. Same
     rejection mode as ``Test9491MustFixCaseReconstruction`` above, on an
     independent function and via the OTHER anchor-resolution sub-path: 9491
@@ -3769,11 +3779,22 @@ class TestPromptsGetPurposePromptStructuralFinding:
         "get_purpose_prompt now spans 54 lines, exceeding the 50-line function limit."
     )
 
-    def _discover_def_line(self, repo_root: Path) -> int:
-        # Discovered dynamically via ast.parse against the real
-        # src/cw/prompts.py, not hardcoded — mirrors
-        # TestEnclosingDefAnchorRealFileRegression's discipline.
-        source_path = repo_root / "src" / "cw" / "prompts.py"
+    @pytest.fixture
+    def frozen_worktree(self, tmp_path: Path) -> Path:
+        # ``cw.prompts`` is deleted (RFC 0013 A1), so the anchor source is a
+        # frozen verbatim copy of its HEAD text, materialized at the path the
+        # diff names (``src/cw/prompts.py``) under a throwaway worktree root.
+        root = tmp_path / "frozen_worktree"
+        target = root / "src" / "cw" / "prompts.py"
+        target.parent.mkdir(parents=True)
+        target.write_text(_PROMPTS_FROZEN_FIXTURE.read_text())
+        return root
+
+    def _discover_def_line(self, worktree: Path) -> int:
+        # Discovered dynamically via ast.parse against the frozen copy, not
+        # hardcoded — mirrors TestEnclosingDefAnchorRealFileRegression's
+        # discipline.
+        source_path = worktree / "src" / "cw" / "prompts.py"
         tree = ast.parse(source_path.read_text())
         return _find_function_node(tree, "get_purpose_prompt").lineno
 
@@ -3790,9 +3811,10 @@ class TestPromptsGetPurposePromptStructuralFinding:
             confidence="HIGH",
         )
 
-    def test_1703_line_reference_invalid_without_worktree(self) -> None:
-        repo_root = Path(__file__).resolve().parents[1]
-        def_line = self._discover_def_line(repo_root)
+    def test_1703_line_reference_invalid_without_worktree(
+        self, frozen_worktree: Path
+    ) -> None:
+        def_line = self._discover_def_line(frozen_worktree)
         diff = _pr1703_captured_diff()
         finding = self._finding(def_line)
         # Nearest added line (122) is 6 away from the claimed def line,
@@ -3800,9 +3822,9 @@ class TestPromptsGetPurposePromptStructuralFinding:
         assert _line_reference_valid(diff, finding, worktree=None) is False
 
     def test_1703_line_reference_valid_via_enclosing_def_with_worktree(
-        self,
+        self, frozen_worktree: Path
     ) -> None:
-        repo_root = Path(__file__).resolve().parents[1]
+        repo_root = frozen_worktree
         def_line = self._discover_def_line(repo_root)
         diff = _pr1703_captured_diff()
         assert _anchor_in_enclosing_def(diff, repo_root, "src/cw/prompts.py", def_line)
@@ -3810,9 +3832,9 @@ class TestPromptsGetPurposePromptStructuralFinding:
         assert _line_reference_valid(diff, finding, worktree=repo_root) is True
 
     def test_1703_classified_evidence_not_in_diff_matching_production(
-        self,
+        self, frozen_worktree: Path
     ) -> None:
-        repo_root = Path(__file__).resolve().parents[1]
+        repo_root = frozen_worktree
         def_line = self._discover_def_line(repo_root)
         diff = _pr1703_captured_diff()
         finding = self._finding(def_line)
@@ -3822,12 +3844,14 @@ class TestPromptsGetPurposePromptStructuralFinding:
             == "evidence_not_in_diff"
         )
 
-    def test_1703_reaches_adjudication_via_consolidate_verdict(self) -> None:
+    def test_1703_reaches_adjudication_via_consolidate_verdict(
+        self, frozen_worktree: Path
+    ) -> None:
         # #2099: the classification above is unchanged (this really is a
         # structural claim with no diff-resident quote); the disposition is
         # not. The MUST_FIX blocks and is adjudicated on its text instead of
         # parking the run through #1714's rejected_must_fix signal.
-        repo_root = Path(__file__).resolve().parents[1]
+        repo_root = frozen_worktree
         def_line = self._discover_def_line(repo_root)
         diff = _pr1703_captured_diff()
         finding = self._finding(def_line)

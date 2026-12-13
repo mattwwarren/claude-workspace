@@ -48,7 +48,6 @@ from cw.reconcile._shared import new_scope_probes
 from cw.reconcile.codex_boot import CleanProbes
 from cw.reconcile.deferred import DeferredReconcileJobs
 from cw.reconcile.dirty_checks import DirtyChecks
-from cw.reconcile.harvest_synthesis import HarvestFacts
 from cw.reconcile.roster_snapshot import RosterSnapshot
 from tests._clients_yaml import write_clients_yaml
 from tests._dirty_check_helpers import fresh_roster_snapshot
@@ -694,7 +693,6 @@ class TestRunPreGuardSweeps:
         )
         deferred = DeferredReconcileJobs()
         codex_probes = CleanProbes()
-        harvest_facts = HarvestFacts()
 
         now_value = datetime(2026, 1, 1, tzinfo=UTC)
         clients_value = {
@@ -709,7 +707,6 @@ class TestRunPreGuardSweeps:
             task_by_ticket={},
             deferred=deferred,
             codex_probes=codex_probes,
-            harvest_facts=harvest_facts,
             drift_probes=None,
         )
 
@@ -726,7 +723,6 @@ class TestRunPreGuardSweeps:
         kwargs = dict(calls)
         harvest_kwargs = kwargs["_act_on_local_harvest_candidates"]
         assert harvest_kwargs["codex_probes"] is codex_probes
-        assert harvest_kwargs["harvest_facts"] is harvest_facts
         assert kwargs["sweep_leaked_daemon_workers"]["daemon"] is daemon
         assert kwargs["sweep_leaked_daemon_workers"]["deferred"] is deferred
         # #2670: the absent-arm evidence (now, clients) reaches the sweep as given.

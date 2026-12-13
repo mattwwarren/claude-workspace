@@ -725,6 +725,12 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
         "fake-return",
     ): 1,
     ("tests/_review_monitor_helpers.py", "FakeCommands.run_git", "argv-data"): 1,
+    ("tests/test_autofix_only.py", "_git_argvs._record", "comparison"): 1,
+    (
+        "tests/test_autofix_only.py",
+        "TestTrust.test_a_failed_scratch_add_is_trust_unavailable",
+        "exception",
+    ): 1,
     (
         "tests/test_changelog_repair_ledger_remap.py",
         "test_push_precedes_the_ledger_save_which_precedes_the_arm",
@@ -883,8 +889,8 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
         "pytest-param",
     ): 1,
     (
-        "tests/test_local_runner.py",
-        "test_build_aiderignore_fails_open_when_git_ls_files_errors",
+        "tests/test_large_tier_release.py",
+        "TestEvaluate.test_a_transient_git_fault_is_not_released._timeout",
         "exception",
     ): 1,
     (
@@ -979,36 +985,6 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
         "tests/test_reconcile_changelog_repair.py",
         "test_third_party_arm_after_push_is_disarmed_when_fence_fails",
         "comparison",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_capture_local_harvest_facts_timeout_defers_and_warns",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_capture_timeout_is_not_stored_and_propagates",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_captured_git_failure_is_replayed_on_lookup",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_synthesize_harvest_sentinel_parks_captured_git_errors",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_harvest_synthesis.py",
-        "test_synthesize_harvest_sentinel_propagates_timeout_and_unavailable",
-        "exception",
-    ): 1,
-    (
-        "tests/test_reconcile_local.py",
-        "test_captured_git_failure_parks_at_row_entry_marker",
-        "exception",
     ): 1,
     (
         "tests/test_review_approval.py",

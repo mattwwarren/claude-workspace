@@ -974,7 +974,7 @@ def test_trampoline_restores_sighup_default_in_a_real_subprocess() -> None:
 
 _REAL_CHILD = """
 import json, os, signal, sys, time
-from cw.local_runner import read_process_start_time_ns
+from cw.process_start_time import read_process_start_time_ns
 lock_path, flag_path, version, commit = sys.argv[1:5]
 with open(flag_path + ".starts", "a") as starts:
     starts.write("start\\n")

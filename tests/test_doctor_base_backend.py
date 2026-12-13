@@ -17,7 +17,6 @@ from cw.doctor.capabilities import _check_base_backend
 from cw.doctor.core import _base_backend_checks
 from cw.models import (
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
     DevQueueStore,
     QueueItemStatus,
@@ -63,7 +62,7 @@ def test_a_based_row_on_a_claude_native_lane_yields_nothing() -> None:
     assert _check_base_backend({_CLIENT: client}, [_row()]) == []
 
 
-@pytest.mark.parametrize("backend", [OPENCODE_BACKEND, LOCAL_BACKEND])
+@pytest.mark.parametrize("backend", [OPENCODE_BACKEND])
 def test_a_based_row_on_a_non_delivering_lane_fails(backend: str) -> None:
     client = make_client(lane_on(backend), name=_CLIENT)
 

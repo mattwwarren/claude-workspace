@@ -1,8 +1,9 @@
 """The Step 4.0b delta-confirm round of the codex FINALIZE fence (#3542).
 
 When ``cw review converge verify-tip`` refuses the tip with
-``commits_after_clean_round`` and ``delta_confirm_eligible: true`` (only
-merge-resolution commits since the clean round), the doc runs one independent
+``commits_after_clean_round`` and ``delta_confirm_eligible: true`` (a
+conflict resolution in a default-branch merge, or plain commits that may be
+autofix output), the doc runs one independent
 delta confirmation instead of parking at once. :func:`confirm_resolution`
 calls ``cw review converge confirm-job delta`` through the caller's
 ``run_cli`` (``finalize_gates.run_cw_cli``), so this module imports no CLI and

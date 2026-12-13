@@ -148,6 +148,15 @@ class TestFormatRow:
         mock_gh.assert_called_once_with(99)
         assert row["pr_state"] == "OPEN"
 
+    def test_verified_pr_state_bypasses_gh_call(self) -> None:
+        task = make_ticket_task()
+        info: dict[str, Any] = {"last_pr_number": 99, "last_pr_state": "OPEN"}
+        with patch("cw.queue_peek.rows.gh_pr_state") as mock_gh:
+            row = queue_peek.format_row(task, info, NOW)
+        mock_gh.assert_not_called()
+        assert row["pr"] == 99
+        assert row["pr_state"] == "OPEN"
+
     def test_stage_high_water_present_in_row(self) -> None:
         task = make_ticket_task(stage_high_water=Stage.REVIEW)
         info: dict[str, Any] = {

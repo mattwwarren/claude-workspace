@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -19,14 +20,21 @@ from click.testing import CliRunner
 from cw.cli import main
 from cw.cli.review import check_approval as check_mod
 from tests import _git_sandbox
+from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._review_approval_helpers import (
     ApprovalRepo,
     approval_task,
     approve_at,
+    attested_context,
     cw_context,
     head,
     make_approval_repo,
     write_context,
+)
+from tests._review_attestation_helpers import (
+    REVIEW_CLIENT,
+    attestation_for,
+    review_row,
 )
 from tests._shared.git_repos import commit_tracked_file, hostile_git_env
 
@@ -339,3 +347,315 @@ def test_guard_root_ignores_a_hook_git_dir(
 
     assert check_mod._guard_root(repo) == repo.resolve()
     assert check_mod._guard_root(repo) != decoy.resolve()
+
+
+# --- large_tier_release (#4209) -----------------------------------------------
+
+_RULE = "REVIEW_APPROVAL_RULE: "
+_ENGINE = "code-review"
+_TICKET = "T-1"
+
+
+def _live_client(
+    worktree: Path,
+    *,
+    lane_release: str | None = "attestation",
+    client_release: str | None = None,
+    engine: str | None = _ENGINE,
+) -> None:
+    """Write the live client config the Step 4.0 command reads the setting from."""
+    review: dict[str, object] = {"convergence": "clean"}
+    if engine is not None:
+        review["engine"] = {"skill": engine}
+    lane: dict[str, object] = {"name": "default"}
+    if lane_release is not None:
+        lane["large_tier_release"] = lane_release
+    extra: dict[str, object] = {"review": review}
+    if client_release is not None:
+        extra["large_tier_release"] = client_release
+    write_clients_yaml(
+        ClientSpec(
+            REVIEW_CLIENT, worktree, default_branch="main", lanes=[lane], extra=extra
+        )
+    )
+
+
+def _attested(repo: ApprovalRepo, **att_fields: object) -> None:
+    """A context holding an engine-backed attestation at HEAD and no approval."""
+    fields: dict[str, object] = {"engine": _ENGINE, "written_at": datetime.now(UTC)}
+    fields.update(att_fields)
+    att = attestation_for(head(repo.worktree), **fields)
+    context = attested_context(
+        repo.worktree,
+        review_row(repo.worktree),
+        att,
+        ticket_id=_TICKET,
+        client=REVIEW_CLIENT,
+        lane="default",
+    )
+    write_context(repo.worktree, context)
+
+
+def _full(worktree: Path, tier: str = "large") -> tuple[str, str]:
+    result = CliRunner().invoke(
+        main, ["review", "check-approval", "--tier", tier, "--worktree", str(worktree)]
+    )
+    assert result.exit_code == 0, result.output
+    assert len(result.stdout.strip().splitlines()) == 1, result.stdout
+    return result.stdout.strip(), result.stderr.strip()
+
+
+class TestLargeTierRelease:
+    def test_attestation_lane_ships_with_no_recorded_approval(
+        self, repo: ApprovalRepo
+    ) -> None:
+        _live_client(repo.worktree)
+        _attested(repo)
+
+        stdout, stderr = _full(repo.worktree)
+
+        assert stdout == _RECORDED
+        assert stderr.startswith(f"{_RULE}attestation_valid ")
+        assert "large_tier_release=attestation, set by lane" in stderr
+
+    @pytest.mark.parametrize(
+        ("context_lane", "released"), [("supervised", True), ("default", False)]
+    )
+    def test_the_contexts_lane_picks_which_lanes_setting_applies(
+        self, repo: ApprovalRepo, context_lane: str, released: bool
+    ) -> None:
+        write_clients_yaml(
+            ClientSpec(
+                REVIEW_CLIENT,
+                repo.worktree,
+                default_branch="main",
+                lanes=[
+                    {"name": "default", "large_tier_release": "approval"},
+                    {"name": "supervised", "large_tier_release": "attestation"},
+                ],
+                extra={
+                    "review": {"convergence": "clean", "engine": {"skill": _ENGINE}}
+                },
+            )
+        )
+        _attested(repo)
+        payload = json.loads(
+            (repo.worktree / ".claude" / "cw-context.json").read_text("utf-8")
+        )
+        payload["lane"] = context_lane
+        write_context(repo.worktree, payload)
+
+        stdout, stderr = _full(repo.worktree)
+
+        if released:
+            assert stdout == _RECORDED
+            assert stderr.startswith(f"{_RULE}attestation_valid ")
+        else:
+            _assert_park(stdout, "missing")
+            assert stderr == ""
+
+    def test_client_level_default_applies_when_the_lane_sets_nothing(
+        self, repo: ApprovalRepo
+    ) -> None:
+        _live_client(repo.worktree, lane_release=None, client_release="attestation")
+        _attested(repo)
+
+        stdout, stderr = _full(repo.worktree)
+
+        assert stdout == _RECORDED
+        assert "set by client" in stderr
+
+    def test_default_lane_still_parks_on_a_valid_attestation(
+        self, repo: ApprovalRepo
+    ) -> None:
+        _live_client(repo.worktree, lane_release=None)
+        _attested(repo)
+
+        stdout, stderr = _full(repo.worktree)
+
+        _assert_park(stdout, "missing")
+        assert "attestation" not in stdout
+        assert stderr == ""
+
+    def test_an_explicit_approval_lane_parks_and_stays_quiet(
+        self, repo: ApprovalRepo
+    ) -> None:
+        _live_client(repo.worktree, lane_release="approval")
+        _attested(repo)
+
+        stdout, stderr = _full(repo.worktree)
+
+        _assert_park(stdout, "missing")
+        assert stderr == ""
+
+    def test_the_setting_is_read_from_the_live_config_not_the_context(
+        self, repo: ApprovalRepo
+    ) -> None:
+        _live_client(repo.worktree, lane_release=None)
+        _attested(repo)
+        payload = json.loads(
+            (repo.worktree / ".claude" / "cw-context.json").read_text("utf-8")
+        )
+        payload["large_tier_release"] = "attestation"
+        payload["review"] = {"large_tier_release": "attestation"}
+        write_context(repo.worktree, payload)
+
+        stdout, _ = _full(repo.worktree)
+
+        _assert_park(stdout, "missing")
+
+    def test_no_live_client_is_the_default(self, repo: ApprovalRepo) -> None:
+        _attested(repo)
+
+        stdout, stderr = _full(repo.worktree)
+
+        _assert_park(stdout, "missing")
+        assert stderr == ""
+
+    @pytest.mark.parametrize(
+        ("label", "fields", "engine", "reason"),
+        [
+            ("null engine", {"engine": None}, _ENGINE, "no review engine"),
+            ("other engine", {"engine": "other"}, _ENGINE, "'other'"),
+            ("no client engine", {}, None, "configures no review engine"),
+            ("failed verdict", {"verdict": "FAIL"}, _ENGINE, "verdict_not_pass"),
+            (
+                "old",
+                {"written_at": datetime.now(UTC) - timedelta(days=15)},
+                _ENGINE,
+                "days ago",
+            ),
+            (
+                "future",
+                {"written_at": datetime.now(UTC) + timedelta(hours=1)},
+                _ENGINE,
+                "future",
+            ),
+        ],
+    )
+    def test_a_failed_condition_parks_exactly_as_before(
+        self,
+        repo: ApprovalRepo,
+        label: str,
+        fields: dict[str, object],
+        engine: str | None,
+        reason: str,
+    ) -> None:
+        _live_client(repo.worktree, engine=engine)
+        _attested(repo, **fields)
+
+        stdout, stderr = _full(repo.worktree)
+
+        _assert_park(stdout, "missing")
+        assert "attestation does not release" in stdout, label
+        assert reason in stdout, label
+        assert stderr.startswith(f"{_RULE}park_missing "), label
+
+    def test_a_stale_head_parks(self, repo: ApprovalRepo) -> None:
+        _live_client(repo.worktree)
+        _attested(repo)
+        commit_tracked_file(repo.worktree, "later.py")
+
+        stdout, _ = _full(repo.worktree)
+
+        _assert_park(stdout, "missing")
+        assert "untolerated_commit" in stdout
+
+    def test_a_non_empty_overrides_list_parks(self, repo: ApprovalRepo) -> None:
+        from cw.models.review_attestation import AttestationOverride
+
+        _live_client(repo.worktree)
+        override = AttestationOverride(
+            kind="must_fix_override",
+            actor="operator",
+            reason="r",
+            recorded_at="2026-11-01T00:00:00Z",
+        )
+        _attested(repo, overrides=[override])
+
+        stdout, _ = _full(repo.worktree)
+
+        _assert_park(stdout, "missing")
+        assert "operator override" in stdout
+
+    def test_unresolved_must_fix_parks(self, repo: ApprovalRepo) -> None:
+        from cw.models.review_attestation import AttestationCounts
+
+        _live_client(repo.worktree)
+        _attested(repo, counts=AttestationCounts(must_fix=1))
+
+        stdout, _ = _full(repo.worktree)
+
+        _assert_park(stdout, "missing")
+        assert "1 unresolved MUST_FIX" in stdout
+
+    def test_a_context_below_the_attestation_schema_parks(
+        self, repo: ApprovalRepo
+    ) -> None:
+        _live_client(repo.worktree)
+        _attested(repo)
+        payload = json.loads(
+            (repo.worktree / ".claude" / "cw-context.json").read_text("utf-8")
+        )
+        payload["schema_version"] = 19
+        write_context(repo.worktree, payload)
+
+        stdout, _ = _full(repo.worktree)
+
+        _assert_park(stdout, "missing")
+        assert "predates the attestation channel" in stdout
+
+    def test_another_tickets_attestation_parks(self, repo: ApprovalRepo) -> None:
+        _live_client(repo.worktree)
+        _attested(repo)
+        payload = json.loads(
+            (repo.worktree / ".claude" / "cw-context.json").read_text("utf-8")
+        )
+        payload["ticket_id"] = "T-other"
+        write_context(repo.worktree, payload)
+
+        stdout, _ = _full(repo.worktree)
+
+        _assert_park(stdout, "missing")
+        assert "wrong_ticket" in stdout
+
+    def test_a_recorded_approval_still_ships_on_an_attestation_lane(
+        self, repo: ApprovalRepo
+    ) -> None:
+        _live_client(repo.worktree)
+        write_context(
+            repo.worktree,
+            cw_context(
+                repo.worktree,
+                approval_task(head(repo.worktree)),
+                client=REVIEW_CLIENT,
+                lane="default",
+            ),
+        )
+
+        stdout, stderr = _full(repo.worktree)
+
+        assert stdout == _RECORDED
+        assert stderr.startswith(f"{_RULE}approval_recorded ")
+
+    def test_off_lets_a_large_tier_through_and_names_the_rule(
+        self, repo: ApprovalRepo
+    ) -> None:
+        _live_client(repo.worktree, lane_release="off")
+        write_context(
+            repo.worktree,
+            cw_context(
+                repo.worktree, review_row(None), client=REVIEW_CLIENT, lane="default"
+            ),
+        )
+
+        stdout, stderr = _full(repo.worktree)
+
+        assert stdout == _NOT_REQUIRED
+        assert stderr.startswith(f"{_RULE}release_off ")
+
+    def test_small_tier_prints_no_rule_line(self, tmp_path: Path) -> None:
+        stdout, stderr = _full(tmp_path, "small")
+
+        assert stdout == _NOT_REQUIRED
+        assert stderr == ""

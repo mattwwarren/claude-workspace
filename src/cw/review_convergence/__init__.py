@@ -63,7 +63,10 @@ Submodules, each importing only the ones above it:
   :class:`ResolutionSpec` / :class:`ResolutionPlan` /
   :class:`ResolutionAssessment` (#2980): whether ``cw review converge
   delta-confirm`` may review only the conflict resolution of a default-branch
-  merge, and the tree diff it reviews.
+  merge, and the tree diff it reviews. The spec's ``kind``
+  (:data:`RESOLUTION_KIND` or :data:`AUTOFIX_KIND`) also describes an
+  autofix-only move, proved outside this package by ``cw.autofix_only``
+  (#3729), whose file list is emitted as :data:`AUTOFIX_FILES_KEY`.
 - ``_release`` -- :func:`reconcile_for_init` (the shared ``init`` entry point,
   which builds the fresh ledger with ``_engine``'s :func:`new_ledger`),
   :func:`reconcile_ledger_for_init`, and the git readers
@@ -85,11 +88,20 @@ one.
 
 from __future__ import annotations
 
+from cw.models.engine_round import BasisFullReason
 from cw.review_convergence._backend import (
     ResolvedBackend,
     clean_mode_supported,
     engine_supported,
     resolve_confirm_backend,
+)
+from cw.review_convergence._basis import (
+    LedgerRead,
+    derive_round_basis,
+    read_ledger_for_basis,
+    round_prior_head,
+    round_read_mode,
+    verify_round_basis,
 )
 from cw.review_convergence._confirm_route import (
     CONFIRM_ENGINE_DEFER_RATIONALE,
@@ -153,6 +165,7 @@ from cw.review_convergence._merge_tolerance import (
     tolerates_review_move,
 )
 from cw.review_convergence._models import (
+    AUTOFIX_FILES_KEY,
     CONFIRM_CAUSE_BACKEND_ERROR,
     CONFIRM_CAUSE_BINARY_MISSING,
     CONFIRM_CAUSE_CRASH,
@@ -233,6 +246,8 @@ from cw.review_convergence._render import (
     stop_summary,
 )
 from cw.review_convergence._resolution import (
+    AUTOFIX_KIND,
+    RESOLUTION_KIND,
     ResolutionAssessment,
     ResolutionPlan,
     ResolutionSpec,
@@ -256,6 +271,8 @@ from cw.review_convergence._store import (
 from cw.review_convergence._tip import demote_for_rereview, evaluate_tip, finalize_ready
 
 __all__ = [
+    "AUTOFIX_FILES_KEY",
+    "AUTOFIX_KIND",
     "CONFIRM_CAUSE_BACKEND_ERROR",
     "CONFIRM_CAUSE_BINARY_MISSING",
     "CONFIRM_CAUSE_CRASH",
@@ -278,6 +295,7 @@ __all__ = [
     "REJECT_GIT_UNREADABLE",
     "REJECT_NOT_TEXTUALLY_CLEAN",
     "RESOLUTION_FILES_KEY",
+    "RESOLUTION_KIND",
     "ROUND_VERDICT_DIR_RELATIVE_PATH",
     "STALL_NOISE_FLOOR",
     "STALL_WINDOW",
@@ -288,6 +306,7 @@ __all__ = [
     "STOP_OPERATOR_ACTION",
     "STOP_OSCILLATION",
     "TIP_CHECK_FETCH_FAILED",
+    "BasisFullReason",
     "CleanShaRemap",
     "ConfirmAction",
     "ConfirmBackend",
@@ -303,6 +322,7 @@ __all__ = [
     "FrozenCounts",
     "GatingSeverity",
     "HeldEntry",
+    "LedgerRead",
     "LedgerStatus",
     "MergeTolerance",
     "NextAction",
@@ -343,6 +363,7 @@ __all__ = [
     "default_merge_only",
     "default_merge_rejection",
     "demote_for_rereview",
+    "derive_round_basis",
     "detect_no_progress",
     "detect_oscillation",
     "engine_pass_precedes",
@@ -371,6 +392,7 @@ __all__ = [
     "operator_settle_event_payload",
     "outstanding_held",
     "override_confirm_round",
+    "read_ledger_for_basis",
     "reconcile_for_init",
     "reconcile_ledger_for_init",
     "record_confirm_failure",
@@ -387,6 +409,8 @@ __all__ = [
     "rev_parse_or_none",
     "review_move_tolerance",
     "round_input_findings",
+    "round_prior_head",
+    "round_read_mode",
     "round_verdict_path",
     "route_engine_confirm",
     "save_ledger",
@@ -405,5 +429,6 @@ __all__ = [
     "unread_from_verdict",
     "verdict_ran_engine",
     "verify_diff_base",
+    "verify_round_basis",
     "worktree_state",
 ]

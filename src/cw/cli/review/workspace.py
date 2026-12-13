@@ -39,6 +39,7 @@ def workspace() -> None:
 def _result_payload(result: WorkspaceResult) -> dict[str, object]:
     return {
         "action": result.action,
+        **({"retry_brief": result.retry_brief} if result.retry_brief else {}),
         "ticket": result.ticket,
         "round_id": result.round_id,
         "pending_roles": list(result.pending_roles),
@@ -59,6 +60,11 @@ def _emit(result: WorkspaceResult | None) -> None:
 @workspace.command(name="init")
 @click.option("--ticket", required=True)
 @click.option("--round-id", required=True)
+@click.option(
+    "--client",
+    "-c",
+    help="Bind loop returns to the client and review inputs for recovery.",
+)
 @click.option("--role", "roles", multiple=True, required=True)
 @click.option(
     "--worktree",
@@ -68,7 +74,11 @@ def _emit(result: WorkspaceResult | None) -> None:
 )
 @handle_errors
 def init_workspace(
-    ticket: str, round_id: str, roles: tuple[str, ...], worktree: Path
+    ticket: str,
+    round_id: str,
+    roles: tuple[str, ...],
+    worktree: Path,
+    client: str | None,
 ) -> None:
     """Initialize a new round or resume its persisted roster.
 
@@ -78,7 +88,7 @@ def init_workspace(
     or recovered result alike, and never when that call raises.
     """
     result = initialize_workspace(
-        worktree, ticket=ticket, round_id=round_id, roles=roles
+        worktree, ticket=ticket, round_id=round_id, roles=roles, client=client
     )
     clear_park_findings(worktree, ticket_id=ticket)
     _emit(result)
@@ -86,15 +96,35 @@ def init_workspace(
 
 @workspace.command(name="reconcile")
 @click.option(
+    "--claim-retry",
+    is_flag=True,
+    help="Claim an authorized retry once before launching its role.",
+)
+@click.option("--client", "-c")
+@click.option("--ticket")
+@click.option("--round-id")
+@click.option(
     "--worktree",
     type=click.Path(path_type=Path, file_okay=False),
     default=Path(),
     show_default=True,
 )
 @handle_errors
-def reconcile(worktree: Path) -> None:
+def reconcile(
+    worktree: Path,
+    claim_retry: bool,
+    client: str | None,
+    ticket: str | None,
+    round_id: str | None,
+) -> None:
     """Reconcile role states with findings artifacts and failures."""
-    _emit(reconcile_workspace(worktree))
+    if claim_retry and client and ticket and round_id:
+        _emit(reconcile_workspace(worktree, claim_retry=(client, ticket, round_id)))
+    elif claim_retry or client or ticket or round_id:
+        msg = "pass --claim-retry, --client, --ticket and --round-id together"
+        raise click.UsageError(msg)
+    else:
+        _emit(reconcile_workspace(worktree))
 
 
 @workspace.command(name="record-document")

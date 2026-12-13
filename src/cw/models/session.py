@@ -26,8 +26,10 @@ from cw.models.enums import (
 )
 from cw.models.usage import SessionUsage
 
-# The fire-and-forget backends that record a LocalLivenessHandle. A narrow
-# subset of cw.executor_diagnostics.ExecutorName, defined here because that
+# The fire-and-forget backends that record a LocalLivenessHandle ("aider" is a
+# legacy persisted value from the removed aider backend, #3995, and the default
+# for handles that predate the field). A narrow subset of
+# cw.executor_diagnostics.ExecutorName, defined here because that
 # module imports cw.config (which imports cw.models) — importing it would
 # break this package's DAG-leaf property. "codex" (RFC 0014 A1, #2387) is
 # harvested by an audited clean-requeue gate, not a result synthesizer.
@@ -171,11 +173,12 @@ class Session(BaseModel):
     # RFC 0005 A1 — dormant; tracks which pipeline stage spawned this session.
     # None for sessions not spawned by the staged pipeline (GitHub #612).
     stage: Stage | None = None
-    # RFC 0005 F3 — process-liveness handle for a fire-and-forget LocalExecutor
-    # aider subprocess. Set when LocalExecutor.spawn() launches aider and leaves
-    # the session ACTIVE; reconcile/local harvest reads it to detect the dead
-    # process and synthesize the git-based completion. None for every non-LOCAL
-    # session (surface_ref-backed sessions use daemon-roster liveness). See #888.
+    # RFC 0005 F3 — process-liveness handle for a fire-and-forget opencode or
+    # codex subprocess (a persisted "aider" backend value is legacy, #3995). Set
+    # when the executor's spawn() launches the process and leaves the session
+    # ACTIVE; reconcile/local harvest reads it to detect the dead process.
+    # None for every session without such a process (surface_ref-backed
+    # sessions use daemon-roster liveness). See #888.
     local_liveness: LocalLivenessHandle | None = None
     # RFC 0008 W2 — latched transcript-staleness bucket, edge-triggered by
     # cw.reconcile.liveness on each crossing (no per-observation counter, unlike
@@ -208,9 +211,10 @@ class Session(BaseModel):
     # stamped a source yet). See GitHub #1456.
     last_result_source: LastResultSource | None = None
     # RFC 0018 C4 (#3063) — per-stage and per-model token totals plus an
-    # availability state, recorded for non-claude stage turns. None for a
-    # session that never recorded usage (every claude-native session, and any
-    # session older than schema v20). Never a stand-in for cost_usd.
+    # availability state, recorded for non-claude stage turns, and for a
+    # claude-native session completed by the Stop hook (#4101, read from its
+    # transcript). None means unknown, not zero: any other completer, or a
+    # session older than schema v20. Never a stand-in for cost_usd.
     usage: SessionUsage | None = None
 
 

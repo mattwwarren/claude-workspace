@@ -61,7 +61,7 @@ _OWNER: dict[str, str] = {
     "find_transcript_for_ticket": _LOCATE,
     "_newest_subagent_ts": _PARSE,
     "_scan_assistant_content": _PARSE,
-    "_tool_result_pr_number": _PARSE,
+    "_pr_create_ref": _PARSE,
     "parse_transcript": _PARSE,
     "parse_opencode_transcript": _PARSE,
     "WAIT_AGE_MIN": _LADDER,

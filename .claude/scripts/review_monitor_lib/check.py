@@ -27,7 +27,7 @@ from review_monitor_lib.escalation import (
     _reset_auto_fix_counter_if_stale,
 )
 from review_monitor_lib.shell import _get_our_username, _run_gh
-from review_monitor_lib.state import load_state, save_state
+from review_monitor_lib.state import load_state, locked_state, save_state
 from review_monitor_lib.threads import (
     _apply_status_transitions,
     _collect_deferred_threads_for_followup,
@@ -35,28 +35,56 @@ from review_monitor_lib.threads import (
 )
 
 if TYPE_CHECKING:
-    from review_monitor_lib.models import MonitoredPR, MonitorState
+    from review_monitor_lib.models import MonitoredPR
 
 
 _BLOCKING_MERGE_STATES: frozenset[str] = frozenset({"DIRTY", "BLOCKED"})
 
+# ``MonitoredPR`` fields that commands other than ``check`` write at drain time
+# (record-nudge, mark-notified, mark-escalated, record-channel-bump,
+# record-auto-fix). ``check`` commits a snapshot taken seconds earlier, so it
+# takes these from the entry it finds under the lock instead of rewinding them.
+# ``check`` writes only the two auto-fix fields, and only to reset them on a
+# date change, which every reader already treats as zero.
+_EXTERNALLY_WRITTEN_FIELDS: tuple[str, ...] = (
+    "last_nudge_at",
+    "nudge_count",
+    "last_notified_state",
+    "last_notified_at",
+    "last_escalated_at",
+    "escalation_count",
+    "last_channel_bump_at",
+    "channel_bump_count",
+    "auto_fix_attempts_today",
+    "auto_fix_attempt_date",
+    "last_auto_fix_at",
+)
+
 
 def _complete_terminal_pr(
-    state: MonitorState,
     key: str,
     pr: MonitoredPR,
     pr_number: int,
     pr_state: str,
     repo: str,
-) -> dict[str, Any]:
-    """Complete a MERGED/CLOSED PR and return its terminal check result."""
+) -> dict[str, Any] | None:
+    """Complete a MERGED/CLOSED PR and return its terminal check result.
+
+    Reloads state under the repo lock and completes the PR only if it is still
+    monitored. Returns ``None`` (nothing written) when it was dropped or
+    completed while ``check`` was talking to GitHub, so a drop is never
+    replaced by a ``MERGED`` record.
+    """
     deferred_threads_out: list[dict[str, Any]] = []
     # Only surface deferred follow-ups for actually-merged PRs. A CLOSED
     # (un-merged) PR is abandoned work — its deferrals went with it.
     if pr_state == "MERGED":
         deferred_threads_out = _collect_deferred_threads_for_followup(pr, pr_number)
-    state.complete_pr(key, pr_state)
-    save_state(state, repo)
+    with locked_state(repo) as fresh:
+        if key not in fresh.monitored:
+            return None
+        fresh.complete_pr(key, pr_state)
+        save_state(fresh, repo)
     return {
         "pr_number": pr_number,
         "pr_state": pr_state,
@@ -64,6 +92,26 @@ def _complete_terminal_pr(
         "reason": pr_state,
         "deferred_threads": deferred_threads_out,
     }
+
+
+def _commit_pr_update(repo: str, key: str, pr: MonitoredPR) -> bool:
+    """Commit *pr* (a snapshot ``check`` mutated) over its stored entry.
+
+    Reloads state under the repo lock. Returns ``False`` without writing when
+    *key* is no longer monitored (dropped or completed while ``check`` ran).
+    Otherwise copies ``_EXTERNALLY_WRITTEN_FIELDS`` from the stored entry onto
+    *pr*, replaces the entry and saves. Every other field stays last-writer-wins
+    on this entry; the lock is held only for the reload and the save.
+    """
+    with locked_state(repo) as fresh:
+        stored = fresh.monitored.get(key)
+        if stored is None:
+            return False
+        for field in _EXTERNALLY_WRITTEN_FIELDS:
+            setattr(pr, field, getattr(stored, field))
+        fresh.monitored[key] = pr
+        save_state(fresh, repo)
+    return True
 
 
 def _derive_check_signals(
@@ -159,12 +207,26 @@ def cmd_check(pr_number: int, repo: str) -> dict[str, Any]:
     Calls GitHub APIs and, when new commits are detected, ``git diff`` to
     update thread and code-change status.
 
-    Returns a structured dict with the check results.
+    Snapshot, then commit: the network and git work runs unlocked on a
+    snapshot of the PR (a ``gh`` call has no timeout, so the lock is never held
+    across one), and one short commit at the end reloads state under the repo
+    lock. If the PR was dropped or completed meanwhile, nothing is written and
+    the result is ``{"error": "... no longer monitored ..."}``. The commit
+    keeps the cooldown and idempotency fields other commands write at drain
+    time (``_EXTERNALLY_WRITTEN_FIELDS``); the fields ``check`` itself owns
+    (threads, SHAs, ``last_checked_at``, comment reviews, ...) remain
+    last-writer-wins on this PR's entry.
+
+    Returns a structured dict with the check results. A corrupt state file
+    raises ``OSError`` (``StateCorruptError``) before any GitHub call.
     """
-    state = load_state(repo)
+    state = load_state(repo, strict=True)
     key = f"{repo}#{pr_number}"
     if key not in state.monitored:
         return {"error": f"PR {key} not found in monitored"}
+    gone = {
+        "error": f"PR {key} no longer monitored (dropped or completed during check)"
+    }
 
     pr = state.monitored[key]
 
@@ -189,7 +251,8 @@ def cmd_check(pr_number: int, repo: str) -> dict[str, Any]:
 
     # 2. Handle terminal states
     if pr_state in ("MERGED", "CLOSED"):
-        return _complete_terminal_pr(state, key, pr, pr_number, pr_state, repo)
+        completed = _complete_terminal_pr(key, pr, pr_number, pr_state, repo)
+        return gone if completed is None else completed
 
     # 3. Detect new commits
     old_sha = pr.last_seen_sha
@@ -216,7 +279,7 @@ def cmd_check(pr_number: int, repo: str) -> dict[str, Any]:
             pr, repo, pr_number, sha_changed=changed, our_username=our_username
         )
 
-    # 9. Persist updated state.
+    # 9. Derive signals, then commit the snapshot once.
     #
     # ``last_seen_sha`` tracks observed HEAD — advance every cycle.
     #
@@ -229,13 +292,13 @@ def cmd_check(pr_number: int, repo: str) -> dict[str, Any]:
     if not (pr.role == "reviewer" and has_delta_diff):
         pr.delta_base_sha = new_sha
     pr.last_checked_at = datetime.now(UTC).isoformat()
-    save_state(state, repo)
-
-    # 10. Build result dict
     signals = _derive_check_signals(
         pr, pr_view, is_draft=is_draft, has_prior_human_review=has_prior_human_review
     )
-    save_state(state, repo)
+    if not _commit_pr_update(repo, key, pr):
+        return gone
+
+    # 10. Build result dict
 
     result: dict[str, Any] = {
         "pr_number": pr_number,
