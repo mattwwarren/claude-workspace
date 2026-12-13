@@ -93,6 +93,8 @@ _REMAINING_CODEX_MODULES = {
         "__init__",
         "_argv",
         "_post",
+        "_post_turn",
+        "_pre_turn",
         "_prompt",
         "_result",
         "_resume",

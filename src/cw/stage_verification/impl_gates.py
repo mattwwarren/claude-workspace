@@ -7,7 +7,8 @@ REVIEW cycle ("requeue REVIEW", ``cw review settle``); :func:`fence_block`
 keeps only a breach's ``reason`` (an existing vocabulary reason) and paths and
 words the rest for IMPL, and no ``recovery_hint`` is ever surfaced.
 
-Gate order, as :mod:`cw.codex_impl._run` calls them: the pre-turn guards
+Gate order, as :mod:`cw.codex_impl._pre_turn` and :mod:`cw.codex_impl._post_turn`
+call them: the pre-turn guards
 (:func:`check_plan_present`, :func:`check_on_branch`; the existing-branch-work
 classification is :func:`cw.stage_verification.impl_resume.plan_reentry`), then
 after the turn gate 1 (:func:`check_empty_diff`), the fence, gate 2

@@ -219,12 +219,12 @@ def test_claude_native_is_not_wired_to_the_preflight() -> None:
 
 
 def test_codex_impl_consumes_review_feedback_directly() -> None:
+    import cw.codex_impl._pre_turn as pre_turn_mod
     import cw.codex_impl._run as run_mod
     from cw.stage_verification.impl_feedback import verify_entry_bindings
 
-    source = inspect.getsource(run_mod)
-    assert "review_feedback" in source
-    assert "verify_entry_bindings" in source
+    assert "review_feedback" in inspect.getsource(run_mod)
+    assert "verify_entry_bindings" in inspect.getsource(pre_turn_mod)
     shared = inspect.getsource(verify_entry_bindings)
     assert "verify_scope_retry" in shared
     assert "verify_review_feedback" in shared
