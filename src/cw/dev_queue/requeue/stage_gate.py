@@ -25,8 +25,10 @@ from cw.dev_queue.requeue.plan_guard import (
     _impl_bypass_plan_available,
     _impl_bypass_worktree_path,
 )
+from cw.dev_queue.stage_entry import UNSIGNED_PLAN_STAGES
 from cw.exceptions import RequeueStageError, RequeueStateError
 from cw.models import QueueItemStatus, Stage
+from cw.models.scope_recovery import awaits_plan_signature
 from cw.worktree import resolve_task_worktree
 
 if TYPE_CHECKING:
@@ -79,6 +81,18 @@ def _validate_requeue_stages(
         raise RequeueStageError(msg) from exc
 
 
+def _refuse_held_past_plan(task: TicketTask, target_stage: Stage) -> None:
+    """No requeue takes an unsigned returned plan past PLAN (#4042)."""
+    if not awaits_plan_signature(task) or target_stage in UNSIGNED_PLAN_STAGES:
+        return
+    msg = (
+        f"Cannot requeue ticket '{task.ticket_id}' to stage '{target_stage.value}':"
+        " the row holds a returned plan awaiting signature. Let plan finish, then"
+        f" run `{dev_queue_command('approve', task)}`."
+    )
+    raise RequeueStageError(msg)
+
+
 def _classify_requeue_move(
     task: TicketTask,
     stages: list[Stage],
@@ -96,9 +110,11 @@ def _classify_requeue_move(
     parked. Shared by :func:`_apply_requeue_stage` and
     :func:`precheck_requeue` so the prediction and the real call cannot drift
     (#2517). "forward" includes the same-stage move. Refusals name the row's
-    legal next command (#2692).
+    legal next command (#2692). A row holding an unsigned returned plan is
+    refused any target past PLAN, in either direction (#4042).
     """
     _validate_requeue_stages(task, stages, target_stage)
+    _refuse_held_past_plan(task, target_stage)
     if stages.index(target_stage) >= stages.index(task.stage):
         return "forward"
     # Both stages are proven in the pipeline: the position needs no config read.
@@ -139,7 +155,9 @@ def _forward_gate_applied(
     OR (opt-in) CANCELLED/FAILED/COMPLETED; otherwise raises
     :class:`RequeueStateError`, naming the row's legal next command and, for a
     PENDING row asked for another *stage_override*, the remove/add route
-    (#2692). Returns ``(from_cancelled_applied, from_failed_applied,
+    (#2692). An admitted row holding an unsigned returned plan is still refused
+    (:class:`RequeueStageError`, #4042) when the stage it would run is past
+    PLAN. Returns ``(from_cancelled_applied, from_failed_applied,
     from_completed_applied)``. Shared with :func:`precheck_requeue` (#2517).
     """
     approvable = task.status in _APPROVABLE_STATUSES
@@ -152,6 +170,9 @@ def _forward_gate_applied(
             f"{refusal_hint(task)}{_pending_restage_hint(task, stage_override)}"
         )
         raise RequeueStateError(msg)
+    _refuse_held_past_plan(
+        task, task.stage if stage_override is None else Stage(stage_override)
+    )
     return cancelled_ok, failed_ok, completed_ok
 
 

@@ -1674,6 +1674,42 @@ def test_codex_impl_reentry_cells_are_implemented_and_resolve(
     assert resolve(cell.ref) is None
 
 
+_CLAIM_GATE_REF = CodeRef(
+    kind="code",
+    path="src/cw/dispatch/claim/scope_recovery_gate.py",
+    symbol="hold_unready_scope_recovery",
+)
+
+
+@pytest.mark.parametrize(
+    ("element_id", "path", "symbol"),
+    [
+        ("plan.returned-plan", "src/cw/codex_plan/_prompt.py", "render_plan_prompt"),
+        (
+            "impl.scope-retry-boundary",
+            "src/cw/stage_verification/impl_feedback.py",
+            "verify_scope_retry",
+        ),
+    ],
+)
+def test_scope_recovery_cells_carry_or_fail_closed(
+    element_id: str, path: str, symbol: str, tmp_path: Path
+) -> None:
+    """#4042: claude and codex carry the rule; the claim gate stops the others."""
+    native = _real_cell(element_id, CLAUDE_NATIVE_BACKEND)
+    assert isinstance(native, ImplementedDisposition)
+    codex = _real_cell(element_id, CODEX_BACKEND)
+    assert isinstance(codex, ImplementedDisposition)
+    assert codex.ref == CodeRef(kind="code", path=path, symbol=symbol)
+    resolve = make_resolver(_REPO_ROOT, _prompt_for_stage(tmp_path))
+    assert resolve(codex.ref) is None
+    assert resolve(_CLAIM_GATE_REF) is None
+    cell = _real_cell(element_id, OPENCODE_BACKEND)
+    assert isinstance(cell, FailsClosedDisposition)
+    assert cell.ref == _CLAIM_GATE_REF
+    assert not cell.guard_pending
+
+
 def test_no_cell_defers_to_the_landed_c3_ticket() -> None:
     for element_id, element in _manifest().elements.items():
         for backend, cell in element.cells.items():
@@ -1948,8 +1984,8 @@ def test_no_codex_cell_defers_to_3542() -> None:
     deferred = [
         element_id
         for element_id, element in _manifest().elements.items()
-        if isinstance(element.cells[CODEX_BACKEND], DeferredDisposition)
-        and element.cells[CODEX_BACKEND].ref.number == 3542
+        if isinstance(cell := element.cells[CODEX_BACKEND], DeferredDisposition)
+        and cell.ref.number == 3542
     ]
     assert deferred == []
 
@@ -1959,8 +1995,8 @@ def test_no_codex_cell_defers_to_3543() -> None:
     deferred = [
         element_id
         for element_id, element in _manifest().elements.items()
-        if isinstance(element.cells[CODEX_BACKEND], DeferredDisposition)
-        and element.cells[CODEX_BACKEND].ref.number == 3543
+        if isinstance(cell := element.cells[CODEX_BACKEND], DeferredDisposition)
+        and cell.ref.number == 3543
     ]
     assert deferred == []
 

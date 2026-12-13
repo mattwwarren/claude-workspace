@@ -17,6 +17,7 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 
 import cw.cli.review.confirm as confirm_cli
+from cw import large_tier_release as release_mod
 from cw.claude_review import core as claude_core
 from cw.cli import main
 from cw.cli.review import attestation as attestation_cli
@@ -1096,7 +1097,7 @@ def _attestation_tolerance(
     client = make_review_client(tmp_path)
     monkeypatch.setattr(attestation_cli, "live_client", lambda _name: client)
     monkeypatch.setattr(
-        attestation_cli, "review_move_tolerance", lambda *_a, **_k: client_tolerance
+        release_mod, "review_move_tolerance", lambda *_a, **_k: client_tolerance
     )
     monkeypatch.setattr(
         attestation_cli, "evaluate_review_attestation", _evaluate_attestation

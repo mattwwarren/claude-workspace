@@ -42,6 +42,11 @@ def _task_to_dict(task: TicketTask) -> dict[str, object]:
     ``blocked_on_pr`` is the int PR number and ``blocked_on_repo`` the
     ``owner/repo`` slug of a cross-repo ref (null for same-repo), mirroring
     ``TicketView`` (#3634).
+
+    The sole exception to the full-field contract is the four recovery-only
+    fields (#4042): ``plan_signature``, ``plan_hold``, ``scope_recoveries`` and
+    ``park_blocker_digest`` are absent while unset or empty, and emitted once
+    populated.
     """
     data = task.model_dump(mode="json")
     ref = task.blocked_on_pr
