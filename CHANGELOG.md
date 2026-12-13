@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Rule 5a no longer runs git under `sessions_lock` (#4053).** The finalize regress measures `MERGE_HEAD` by reading the worktree's git directory, not by launching `git rev-parse`, and resolves its worktree without the verifying branch probe; the IMPL-gate re-check covers the dropped checkout guard. ADR-0019's allowlist stays empty. A lock-discipline test pins the behaviour.
+
 ## [1.122.0] - 2026-12-11
 
 ### Added
@@ -103,7 +107,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **Rule 5a no longer runs git under `sessions_lock` (#4053).** The finalize regress measures `MERGE_HEAD` by reading the worktree's git directory, not by launching `git rev-parse`, and resolves its worktree without the verifying branch probe; the IMPL-gate re-check covers the dropped checkout guard. ADR-0019's allowlist stays empty. A lock-discipline test pins the behaviour.
 - **`cw queue peek` no longer attributes an unrelated PR to a session (#3988).** A PR link in any tool output (a file, issue or log read) was treated as the session's PR, and a merged one could recommend STOP on a healthy worker. A PR now counts only from the sentinel, the row's own `pr_url`, or `gh pr create` output verified on the ticket's branch in the client's repo.
 
 - **Headless finalize runs the quality gates itself, so a gate longer than 180s can finish (#4064).** A subagent's foreground Bash call is moved to the background after 180s, so gates delegated to `/prep-pr` could not complete. Finalize now runs and records them before spawning it, and impl agents leave long gates to the orchestrator. On the headless create path a gate failure now parks `agent_block`, and `/prep-pr`'s fix loop does not run. The one autofix retry applies only where `detect-gates` prints an `autofix` for the gate.
