@@ -389,6 +389,22 @@ class TestStatusView:
         assert view.rows == []
         assert view.note is None
 
+    def test_peer_view_hides_marks_made_under_another_client(self) -> None:
+        registry = SubscriptionRegistry()
+        _connect(registry, _A)
+        _connect(registry, _B, "other")
+        registry.add_mark(_B, ticket="OTH-1", pr=None)
+        registry.replace_scope(_B, client=ACME, lanes=(), tickets=())
+        registry.add_mark(_B, ticket="ACM-2", pr=None)
+        connections = registry.snapshot()
+
+        view = build_status_view(
+            connections[0], connections, DevQueueStore(), now=datetime.now(UTC)
+        )
+
+        (peer,) = view.peers
+        assert [(m.client, m.ticket) for m in peer.marks] == [(ACME, "ACM-2")]
+
     def test_view_carries_the_connections_rows(self) -> None:
         seed_queue([make_blocked()])
         registry = SubscriptionRegistry()

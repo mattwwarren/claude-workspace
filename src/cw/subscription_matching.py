@@ -277,7 +277,8 @@ def _marks_touch(
     for mark in marker.marks:
         if _mark_in_scope(mark, other_scope, rows, store):
             return True
-        if any(
+        # Two marks kept from another client are no overlap in this one.
+        if mark.client == other_scope.client and any(
             theirs.client == mark.client
             and theirs.ticket == mark.ticket
             and theirs.pr == mark.pr

@@ -458,8 +458,13 @@ class TestOverlaps:
         assert not overlaps(a, b, DevQueueStore())
 
     def test_mark_kept_from_another_client_does_not_overlap(self) -> None:
+        # Both clients have the ticket, and the acme row sits in b's lane, so
+        # only the mark's client keeps it out of b's scope.
         store = DevQueueStore(
-            tasks=[make_task(ticket_id=ACME_TICKET, client=_OTHER, lane=_FAST)]
+            tasks=[
+                make_task(ticket_id=ACME_TICKET, client=_OTHER, lane=_FAST),
+                make_task(ticket_id=ACME_TICKET, client=ACME, lane=_FAST),
+            ]
         )
         registry = SubscriptionRegistry()
         _connect(registry, _A, client=_OTHER, lanes=[_FAST])
@@ -469,6 +474,32 @@ class TestOverlaps:
         b = _connect(registry, _B, lanes=[_FAST])
 
         assert not overlaps(a, b, store)
+        assert not overlaps(b, a, store)
+
+    def test_same_ticket_marked_under_different_clients_does_not_overlap(
+        self,
+    ) -> None:
+        registry = SubscriptionRegistry()
+        _connect(registry, _A, lanes=[DEFAULT_LANE])
+        _mark(registry, _A, ticket="ZZ-9")
+        _connect(registry, _B, _OTHER)
+        _mark(registry, _B, ticket="ZZ-9")
+        b = registry.replace_scope(_B, client=ACME, lanes=[_FAST], tickets=())
+        a = _get(registry, _A)
+
+        assert not overlaps(a, b, DevQueueStore())
+        assert not overlaps(b, a, DevQueueStore())
+
+    def test_marks_both_kept_from_another_client_do_not_overlap(self) -> None:
+        registry = SubscriptionRegistry()
+        _connect(registry, _A, _OTHER)
+        _connect(registry, _B, _OTHER)
+        _mark(registry, _A, ticket="ZZ-9")
+        _mark(registry, _B, ticket="ZZ-9")
+        a = registry.replace_scope(_A, client=ACME, lanes=[DEFAULT_LANE], tickets=())
+        b = registry.replace_scope(_B, client=ACME, lanes=[_FAST], tickets=())
+
+        assert not overlaps(a, b, DevQueueStore())
 
     def test_shared_ticket_overlaps(self) -> None:
         registry = SubscriptionRegistry()

@@ -32,7 +32,12 @@ from cw.attention_watch import PARKED_STATUSES, row_in_scope
 from cw.dev_queue.dispositions import HOLD_DISPOSITIONS
 from cw.exceptions import CwError
 from cw.models import QueueItemStatus
-from cw.models.subscription import RowState, StatusRow, StatusView
+from cw.models.subscription import (
+    RowState,
+    StatusRow,
+    StatusView,
+    SubscriptionView,
+)
 from cw.stuck_pending import scan_pending
 from cw.subscription_matching import (
     mark_hits,
@@ -162,6 +167,18 @@ def build_status_rows(
     )
 
 
+def _peer_view(peer: Connection, client: str | None) -> SubscriptionView:
+    """*peer*'s view holding only the marks made in *client*.
+
+    A mark keeps the client it was made in after a later subscribe, so an
+    unfiltered view would show the caller another client's ids
+    (ARCHITECTURE.md §7 principle 12).
+    """
+    view = peer.view()
+    marks = [mark for mark in view.marks if mark.client == client]
+    return view.model_copy(update={"marks": marks})
+
+
 def build_status_view(
     connection: Connection,
     connections: Sequence[Connection],
@@ -171,7 +188,7 @@ def build_status_view(
 ) -> StatusView:
     """*connection*'s subscription, its rows, and the connections it overlaps."""
     peers = [
-        peer.view()
+        _peer_view(peer, connection.client)
         for peer in connections
         if peer.connection_id != connection.connection_id
         and overlaps(connection, peer, store)
