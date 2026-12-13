@@ -588,8 +588,48 @@ _PRE_COMMIT_STDOUT = (
 )
 
 
+#: Captured from ``pre-commit run`` in this repo: the five hooks declared ahead of
+#: ``changelog-frozen``, in order, as they print when they pass or are skipped.
+_PRE_COMMIT_OK_LINES = (
+    "ruff (legacy alias)......................................................Passed\n"
+    "ruff format..............................................................Passed\n"
+    "mypy.....................................................................Passed\n"
+    "Lint GitHub Actions workflow files...................(no files to check)Skipped\n"
+    "uv.lock in sync with pyproject.toml..................(no files to check)Skipped\n"
+)
+_FAILED_STATUS = (
+    "CHANGELOG.md released sections frozen....................................Failed"
+)
+_VIOLATION_ROWS = tuple(
+    f"  [entry_outside_unreleased] v{version}: untagged `## [{version}]` (line {line}):"
+    " more than one untagged version heading (2)"
+    for version, line in (("1.2.0", 9), ("1.1.0", 15))
+)
+
+
 class TestFailureDetail:
     """``failure_detail`` (#4070): the default is unchanged."""
+
+    def test_include_output_drops_non_failing_status_lines(self) -> None:
+        report = "\n".join(
+            [
+                _FAILED_STATUS,
+                "- hook id: changelog-frozen",
+                "- exit code: 1",
+                "",
+                "check_changelog_frozen: 2 violation(s) (since v1.0.0):",
+                *_VIOLATION_ROWS,
+            ]
+        )
+        stderr = f"{_PRE_COMMIT_OK_LINES}{report}\n"
+        result = subprocess.CompletedProcess(["git"], 1, "", stderr)
+
+        detail = merge_probe.failure_detail("commit", result, include_output=True)
+
+        assert detail.splitlines()[0] == f"git commit exited 1: {_FAILED_STATUS}"
+        assert detail.splitlines()[-2:] == list(_VIOLATION_ROWS)
+        assert "Passed" not in detail
+        assert "Skipped" not in detail
 
     def test_default_is_the_first_stderr_line(self) -> None:
         result = subprocess.CompletedProcess(["git"], 1, "", "a\nb\n")

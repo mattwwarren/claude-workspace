@@ -45,6 +45,7 @@ bounded reads of the plan scope drift recovery (#4042),
 
 from __future__ import annotations
 
+import re
 import subprocess
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal
@@ -75,8 +76,13 @@ _DETAIL_LIMIT: Final = 200
 #: ``cw.changelog_sync.DETAIL_LIMIT`` re-exposes it; a hook block is ~430 chars.
 OUTPUT_DETAIL_LIMIT: Final = 800
 
-#: ``git``-style informational stderr prefix that is never a failure reason.
+#: pre-commit's informational line prefix; such a line is never a failure reason.
 _NOISE_PREFIX: Final = "[INFO]"
+
+#: pre-commit's status line for a hook that did not fail (#4070).
+_HOOK_OK_STATUS: Final = re.compile(
+    r"\.{3,}(?:\(no files to check\))?(?:Passed|Skipped)$"
+)
 
 MergeTreeStatus = Literal["clean", "conflict", "unavailable"]
 ProbeState = Literal["up_to_date", "clean", "conflict", "unavailable"]
@@ -130,16 +136,21 @@ def git_bounded(
 
 
 def _output_reason(result: subprocess.CompletedProcess[str]) -> str:
-    """Every non-blank stderr line, then stdout, minus ``[INFO]`` chatter (#4070).
+    """Every stderr line, then stdout, that says something about the failure (#4070).
 
-    A pre-commit hook writes its verdict to stdout and its ``[INFO]`` preamble to
-    stderr, so stdout must count or the verdict is lost.
+    Dropped: blank lines, ``[INFO]`` chatter, and the status lines of hooks that
+    passed or were skipped, which would use up the cap ahead of the failing
+    hook's report. Git runs a hook with its stdout redirected to stderr, so a
+    pre-commit verdict arrives on stderr; stdout is kept for git's own report,
+    such as a failed merge's ``CONFLICT`` lines.
     """
     lines = [
         line
         for stream in ((result.stderr or ""), (result.stdout or ""))
         for line in stream.splitlines()
-        if line.strip() and not line.startswith(_NOISE_PREFIX)
+        if line.strip()
+        and not line.startswith(_NOISE_PREFIX)
+        and not _HOOK_OK_STATUS.search(line)
     ]
     return "\n".join(lines) if lines else "no output"
 
@@ -153,8 +164,9 @@ def failure_detail(
     """``git <argv0> exited <rc>: <reason>``, capped.
 
     The default reason is the first stderr line, capped at 200 characters.
-    ``include_output`` (#4070) keeps every stderr and stdout line instead, up to
-    :data:`OUTPUT_DETAIL_LIMIT`, for a command whose failure is a hook's own report.
+    ``include_output`` (#4070) keeps the stderr and stdout lines instead (see
+    :func:`_output_reason`), up to :data:`OUTPUT_DETAIL_LIMIT`, for a command
+    whose failure is a hook's own report.
     """
     if include_output:
         reason = _output_reason(result)
