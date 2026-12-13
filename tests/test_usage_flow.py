@@ -398,6 +398,18 @@ class TestEventCoverage:
         assert report.totals.accepted_plans is None
         assert report.per_accepted_plan.planning is None
 
+    def test_uncovered_events_add_no_rows(self) -> None:
+        history = EventHistory(
+            events=(requeued("T-9"),),
+            oldest=WINDOW_START + timedelta(seconds=1),
+            spawned_session_ids=frozenset(),
+        )
+
+        report = _build(history=history)
+
+        assert report.tickets == ()
+        assert report.totals.tickets == 0
+
     @pytest.mark.parametrize("oldest", [None, WINDOW_START + timedelta(seconds=1)])
     def test_history_starting_after_the_window_start(self, oldest: object) -> None:
         s = flow_session("s")
