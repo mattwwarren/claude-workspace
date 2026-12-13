@@ -19,13 +19,15 @@ import pytest
 from cw.auto_dev_result import (
     EXTERNAL_STATE_BLOCKER_REASON,
     FINALIZE_REGRESS_CAP,
+    GATE_NOT_RUN_BLOCKER_REASON,
     GATE_TIMEOUT_BLOCKER_REASON,
     OPERATOR_UNAVAILABLE_BLOCKER_REASONS,
     AutoDevResult,
 )
 from cw.auto_dev_result.schema._vocab import FINALIZE_REGRESS_BLOCKER_REASONS
 from cw.claim_evidence import extract_claim_evidence, is_unproductive
-from cw.dev_queue import GATE_TIMEOUT_DISPOSITION
+from cw.dev_queue import GATE_NOT_RUN_DISPOSITION, GATE_TIMEOUT_DISPOSITION
+from cw.dev_queue.park_guidance import PARK_GUIDANCE
 from cw.models import QueueItemStatus, Stage, TicketTask
 from tests._shared.session_seeding import _make_ticket_task, _route_blocked
 from tests._shared.workflow_text import (
@@ -46,10 +48,10 @@ _FINALIZE = _cmd("auto-dev-finalize.md")
 _APPENDIX = _appendix("finalize")
 _STEP_4C6_HEADING = "### Step 4c.6: Reuse-Path Quality Gates"
 _APPENDIX_HEADING = "## Step 4c.6 reuse-path gate failure"
-_TIMEOUT_HEADING = "## Step 4c.6 reuse-path gate timeout"
+_TIMEOUT_HEADING = "## Step 4c.6 reuse-path gate not run"
 _TIMEOUT_TAG = "<!-- el: finalize.sentinel-gate-timeout -->"
-_CLASSIFICATION_LEAD = "**Timeout classification (#3372).**"
-_DEFINING_PHRASE = "per-call foreground timeout"
+_WAIT_LEAD = "**Gate job wait (no time limit).**"
+_NOT_RUN_LEAD = "**Not run.** A gate is not run when"
 _PR_URL = "https://github.com/acme/widgets/pull/7"
 _SKILLS_ROOT = ROOT / ".claude" / "skills"
 _COMMANDS_ROOT = ROOT / ".claude" / "commands"
@@ -68,9 +70,14 @@ def _timeout_section() -> str:
     return _section_between(_APPENDIX, _TIMEOUT_HEADING)
 
 
+def _gate_job_wait() -> str:
+    """The Gate job wait paragraph and its verdict bullets."""
+    return _section_between(_step_4c6(), _WAIT_LEAD, f"\n\n{_NOT_RUN_LEAD}")
+
+
 def _timeout_classification() -> str:
-    """The single timeout-classification definition under Headless ceiling."""
-    return _section_between(_step_4c6(), _CLASSIFICATION_LEAD, "\n\nRead it now if")
+    """The single not-run definition under Gate job wait."""
+    return _section_between(_step_4c6(), _NOT_RUN_LEAD, "\n\nRead it now if")
 
 
 def _template(
@@ -128,17 +135,20 @@ class TestStep4c6Placement:
 class TestStep4c6Runner:
     def test_reuses_prep_pr_state_gate_runner(self) -> None:
         section = _step_4c6()
-        for token in ("detect-gates", "gate-timeout", "gate-pass check", "/prep-pr"):
+        for token in ("detect-gates", "gate-pass check", "/prep-pr", "`GATE_JOB`"):
             assert token in section
+        assert "gate-timeout" not in section
         assert 'PREP_PR_STATE=""' not in section
+        assert 'GATE_JOB=""' not in section
         assert "Step 4c.5 item 5" in section
         assert "Shell state does not persist between Bash tool calls" in section
         assert "unchanged" not in section
 
     def test_inherits_only_listed_step7_pieces(self) -> None:
         section = _step_4c6()
-        assert "start-time" in section
-        assert "foreground-timeout" in section
+        assert "start-time" not in section
+        assert "foreground-timeout" not in section
+        assert "`python3 <GATE_JOB> run --name <name>`" in section
         # #3618: the CI-evidence consult is no longer an inherited-list bullet;
         # it is its own paragraph, one `ci-reuse-plan` call headless and the
         # per-gate `gate-ci-evidence` call interactive.
@@ -148,19 +158,34 @@ class TestStep4c6Runner:
         assert "gate-ci-evidence" not in listed
         assert "ci-reuse-plan" not in listed
 
-    def test_headless_keeps_foreground_ceiling_rules(self) -> None:
+    def test_headless_runs_gates_as_jobs_with_no_time_limit(self) -> None:
         section = _step_4c6()
         for token in (
-            "foreground ceiling",
-            "total budget",
-            "run_in_background",
             "Worker Execution Discipline",
-            "gate_timeout",
+            "rule 8",
+            "at least 200000",
+            "no shell `timeout` wrapper",
+            "`CW_GATE_JOB_PENDING`",
+            "`CW_GATE_JOB_DONE` line is the only verdict",
+            "gate_not_run",
             "git status --porcelain",
         ):
-            assert token in section
-        assert "never" in section.lower()
+            assert token in section, token
+        for gone in (
+            "foreground ceiling",
+            "total budget",
+            "gate_timeout",
+            "gate-elapsed",
+            "run_in_background",
+        ):
+            assert gone not in section, gone
         assert "dirtied" in section or "dirties" in section
+
+    def test_start_status_is_substituted_from_printed_output(self) -> None:
+        section = _step_4c6()
+        assert "START_STATUS=$(" not in section
+        assert "keep its printed output as `START_STATUS`" in section
+        assert "compare the printed text, never a variable" in section
 
     def test_no_aggregate_budget_rule(self) -> None:
         section = _step_4c6()
@@ -259,7 +284,8 @@ class TestSentinelContract:
         assert "Leave open" in section
         assert "Abort" in section
         assert "ship anyway" not in section.lower()
-        assert "foreground ceiling" in section or "ceiling" in section
+        assert "A gate that was not run is not a failure and gets no prompt" in section
+        assert "ceiling" not in section
         assert "normal review path" in section
         assert "Do not re-enter Step 4c.6" in section
 
@@ -302,65 +328,61 @@ def _runbook_adopt_section() -> str:
     return _RUNBOOK[start : _RUNBOOK.index("\n### ", start + 1)]
 
 
-class TestStep4c6GateTimeout:
-    """#3372: the reuse-path timeout is classified once and parks, never regresses."""
+class TestStep4c6GateNotRun:
+    """A reuse-path gate not run is defined once and parks, never regresses."""
 
-    def test_classification_defined_once_executor_neutral(self) -> None:
-        text = _timeout_classification()
+    def test_wait_has_no_time_limit_and_done_is_the_only_verdict(self) -> None:
+        text = _gate_job_wait()
         for token in (
-            _DEFINING_PHRASE,
-            "cut the call off",
-            "exit 124",
-            "137",
-            "`gate-elapsed`",
-            "ADR-0014",
-            "never",
-            "agent_block",
+            "no gate has a ceiling",
+            "there is no aggregate bound",
+            "ADR-0014 Invariant 1 forbids",
+            "`elapsed_s=` on a PENDING line is information only",
+            "`CW_GATE_JOB_DONE` line is the only verdict",
+            "`exit=0` with the filtered status still equal to `START_STATUS`",
+            "124 and 137 included: a failed gate",
+            "`CW_GATE_JOB_STALE`: not a verdict",
+            "a second STALE in a row for the same gate is a failed gate",
         ):
             assert token in text, token
-        assert "Bash tool" not in text
-        assert _FINALIZE.count(_DEFINING_PHRASE) == 1
 
-    def test_other_docs_point_at_headless_ceiling(self) -> None:
-        for doc in (_APPENDIX, _HEADLESS_CONTRACT, _AUTO_DEV, _RUNBOOK):
-            assert _DEFINING_PHRASE not in doc
-            assert "Headless ceiling" in doc
+    def test_not_run_defined_once(self) -> None:
+        text = _timeout_classification()
+        for token in (
+            "`CW_GATE_JOB_NOT_RUN`",
+            "three calls for it errored in a row",
+            "`CW_GATE_JOB_ERROR ... job=none`",
+            "cut off at the tool `timeout` (600000, no shell wrapper)",
+            "That is not a failed gate",
+        ):
+            assert token in text, token
+        assert _FINALIZE.count(_NOT_RUN_LEAD) == 1
 
-    def test_timeout_leaves_auto_merge_as_found_and_stops(self) -> None:
+    def test_not_run_leaves_auto_merge_as_found_and_stops(self) -> None:
         text = _timeout_classification()
         for token in (
             "no `gh pr merge` of any kind",
             "left as found",
             "not armed, not disarmed and not read back",
-            "first timeout",
+            "first gate not run",
             "run no later gate",
             "gates not run",
             "make no fix commit",
-            '`blocker.reason: "gate_timeout"`',
+            '`blocker.reason: "gate_not_run"`',
             "`pr: null`",
             "`pr_info.auto_merge: false`",
             "exactly as `detect-gates` printed it",
             "`HEAD_SHA`",
-            "foreground ceiling",
+            "the job id and its marker line",
         ):
             assert token in text, token
+        assert "gate_timeout" not in text
 
-    def test_caller_wrapper_exit_124_is_a_cut_off(self) -> None:
-        text = _timeout_classification()
-        for token in (
-            "one of two cut-off sources",
-            "`timeout <N>` wrapper",
-            "exited 124",
-            "no more than 30 seconds under the foreground ceiling, or above it",
-            "exits non-zero on its own is a failed gate",
-        ):
-            assert token in text, token
-
-    def test_dirty_worktree_wins_over_timeout(self) -> None:
+    def test_dirty_worktree_wins_over_not_run(self) -> None:
         text = _timeout_classification()
         assert "Dirty tree wins" in text
-        assert "`END_STATUS` differs from `START_STATUS`" in text
-        assert "an `agent_block` failure, not a timeout" in text
+        assert "the filtered status differs from `START_STATUS`" in text
+        assert "it is an `agent_block` failure" in text
 
     def test_no_prompt_or_skill_names_the_disarm_literal(self) -> None:
         paths = [*_COMMANDS_ROOT.glob("*.md"), *_SKILLS_ROOT.rglob("*.md")]
@@ -374,13 +396,13 @@ class TestStep4c6GateTimeout:
         assert "A timeout is a failed gate" not in section
         for token in (
             "agent_block",
-            "gate_timeout",
+            "gate_not_run",
             "plan_missing",
             "#2944",
             "FINALIZE_REGRESS_CAP",
             "no aggregate bound",
             "Read it now if",
-            '"Step 4c.6 reuse-path gate timeout"',
+            '"Step 4c.6 reuse-path gate not run"',
         ):
             assert token in section, token
         assert "unchanged" not in section
@@ -388,70 +410,74 @@ class TestStep4c6GateTimeout:
     def test_failure_paragraph_covers_fails_or_dirties_only(self) -> None:
         paragraph = _paragraph(_step_4c6(), "**Failure, headless.**")
         assert "Any gate fails or dirties the worktree" in paragraph
-        assert "times out," not in paragraph
-        assert "A timed-out gate is not a failure: see Headless ceiling." in paragraph
-        assert "`gate_timeout`" not in paragraph
+        assert "A gate that was not run is not a failure: see Gate job wait." in (
+            paragraph
+        )
+        assert "`gate_not_run`" not in paragraph
         assert "exit 126/127" in paragraph
         assert "to failures only" in paragraph
 
-    def test_inherited_token_bullet_points_at_headless_ceiling(self) -> None:
+    def test_inherited_token_bullet_points_at_gate_job_wait(self) -> None:
         section = _step_4c6()
-        assert "the `gate_timeout` token in failure `details`" not in section
         assert (
-            "the `gate_timeout` token, which on a timeout is the top-level"
-            " `blocker.reason` (see Headless ceiling)"
+            "the `gate_not_run` token, which for a gate that was not run is the"
+            " top-level `blocker.reason` (see Gate job wait)"
         ) in section
 
     def test_adopted_limitation_applies_to_failures_only(self) -> None:
         for text in (
             _paragraph(_step_4c6(), "**Adopted-row limitation"),
             _paragraph(_appendix_section(), "**Adopted-row limitation.**"),
+        ):
+            assert "parks `gate_not_run`" in text
+            assert "never regresses" in text
+        for text in (
+            _paragraph(_step_4c6(), "**Adopted-row limitation"),
+            _paragraph(_appendix_section(), "**Adopted-row limitation.**"),
             _runbook_adopt_section(),
         ):
-            assert "parks `gate_timeout`" in text
-            assert "never regresses" in text
             for token in ("plan_missing", "#2944", "FINALIZE_REGRESS_CAP"):
                 assert token in text, token
 
-    def test_interactive_timeout_sentences_stay(self) -> None:
-        assert "A foreground timeout is treated as a failed gate" in _FINALIZE
-        assert (
-            "A foreground timeout is treated as a failed gate and shows this same"
-            " prompt"
-        ) in _appendix_section()
+    def test_interactive_not_run_sentences(self) -> None:
+        sentence = "A gate that was not run is not a failure and gets no prompt"
+        assert sentence in _step_4c6()
+        assert sentence in _appendix_section()
+        assert "A foreground timeout is treated as a failed gate" not in _FINALIZE
+        assert "A foreground timeout" not in _appendix_section()
 
     def test_create_path_promotes_via_the_classifier(self) -> None:
         for doc in (_HEADLESS_CONTRACT, _AUTO_DEV):
             assert "| Any other agent BLOCK (Plan / prep-pr / etc.) |" in doc
         tail = _timeout_classification_tail()
         assert "still collapses to `agent_block`" not in tail
-        assert "Create-path gate-timeout classifier (#3380)" in tail
-        assert "promoted to the same top-level `gate_timeout` park" in tail
-        assert "Step 8 project ship-it pre-PR gate" in tail
+        assert "Create-path gate-not-run classifier" in tail
+        assert "promoted to the same top-level `gate_not_run` park" in tail
+        assert "Step 8 project ship-it pre-PR gate or push" in tail
         assert "however it was reported" in tail
         assert "falls back to `agent_block`" in tail
 
 
 def _timeout_classification_tail() -> str:
-    """The pointer paragraph that follows the classification bullets."""
+    """The pointer paragraph that follows the not-run bullets."""
     section = _step_4c6()
-    start = section.index("Read it now if a gate times out")
+    start = section.index("Read it now if a gate is not run")
     return section[start : section.index("\n", start)]
 
 
-class TestGateTimeoutSentinel:
-    """#3372: the appendix's own `gate_timeout` sentinel section."""
+class TestGateNotRunSentinel:
+    """The appendix's own `gate_not_run` sentinel section."""
 
     def _result(self) -> AutoDevResult:
         return AutoDevResult.model_validate_json(_template_for(_timeout_section()))
 
-    def test_template_is_valid_blocked_gate_timeout(self) -> None:
+    def test_template_is_valid_blocked_gate_not_run(self) -> None:
         result = self._result()
         assert result.status == "blocked"
         assert result.pr is None
         assert result.stage_reached == "stage5_post_create"
         assert result.blocker is not None
-        assert result.blocker.reason == GATE_TIMEOUT_BLOCKER_REASON
+        assert result.blocker.reason == GATE_NOT_RUN_BLOCKER_REASON
         assert result.blocker.stage == "stage5_post_create"
         assert result.blocker.retry_eligible is False
         assert result.next_actions == []
@@ -460,46 +486,37 @@ class TestGateTimeoutSentinel:
         assert raw["pr_info"]["auto_merge"] is False
 
     def test_reason_is_neither_regress_nor_operator_unavailable(self) -> None:
-        assert GATE_TIMEOUT_BLOCKER_REASON not in FINALIZE_REGRESS_BLOCKER_REASONS
-        assert GATE_TIMEOUT_BLOCKER_REASON not in OPERATOR_UNAVAILABLE_BLOCKER_REASONS
+        for reason in (GATE_NOT_RUN_BLOCKER_REASON, GATE_TIMEOUT_BLOCKER_REASON):
+            assert reason not in FINALIZE_REGRESS_BLOCKER_REASONS
+            assert reason not in OPERATOR_UNAVAILABLE_BLOCKER_REASONS
 
-    def test_details_carry_gate_head_ceiling_and_gates_not_run(self) -> None:
+    def test_details_carry_gate_head_job_and_gates_not_run(self) -> None:
         result = self._result()
         assert result.blocker is not None
         details = result.blocker.details
         assert details.startswith("Step 4c.6")
-        assert "executor's foreground timeout" not in details
+        assert "foreground ceiling" not in details
         for token in (
             "exactly as detect-gates printed it",
             "<head_sha>",
-            "foreground ceiling <N>s",
+            "job <job id or none>",
+            "CW_GATE_JOB_NOT_RUN",
             "Gates not run:",
             "left as found",
         ):
             assert token in details, token
 
-    def test_recovery_hint_names_the_release_and_the_stamp_caveat(self) -> None:
+    def test_recovery_hint_is_the_park_guidance(self) -> None:
         result = self._result()
         assert result.blocker is not None
-        hint = result.blocker.recovery_hint
-        for token in (
-            "required CI",
-            "no time limit",
-            "gate-pass record",
-            "cw dev-queue requeue",
-            "keeps the row's worktree",
-            "only while the head is unchanged and the worktree is not removed",
-            "re-run",
-        ):
-            assert token in hint, token
-        assert hint.index("required CI") < hint.index("gate-pass record")
-        assert hint.index("gate-pass record") < hint.index("cw dev-queue requeue")
+        assert result.blocker.recovery_hint == PARK_GUIDANCE[GATE_NOT_RUN_DISPOSITION]
 
     def test_section_has_no_aggregate_or_ship_anyway(self) -> None:
         section = _timeout_section()
         assert "aggregate" not in section
         assert "ship anyway" not in section.lower()
-        assert "Headless ceiling" in section
+        assert "Gate job wait (no time limit)" in section
+        assert "Headless ceiling" not in section
         assert "FINALIZE_REGRESS_BLOCKER_REASONS" in section
 
     def test_section_is_its_own_tagged_heading(self) -> None:
@@ -525,18 +542,31 @@ def _s4c6_rows(doc: str) -> list[str]:
 
 class TestGateTimeoutCollapseRows:
     def test_timeout_rows_follow_failure_row(self) -> None:
-        for doc in (_HEADLESS_CONTRACT, _AUTO_DEV):
-            failure, timeout = _s4c6_rows(doc)[:2]
-            assert "agent_block" in failure
-            assert "exceeds its foreground ceiling" not in failure
-            for token in (
-                'blocker.reason: "gate_timeout"',
-                "pr_info",
-                "not regress-eligible",
-                "Headless ceiling",
-                "no `gh pr merge`",
-            ):
-                assert token in timeout, token
+        failure, timeout = _s4c6_rows(_HEADLESS_CONTRACT)[:2]
+        assert "agent_block" in failure
+        assert "exceeds its foreground ceiling" not in failure
+        for token in (
+            'blocker.reason: "gate_timeout"',
+            "pr_info",
+            "not regress-eligible",
+            "Headless ceiling",
+            "no `gh pr merge`",
+        ):
+            assert token in timeout, token
+
+    def test_auto_dev_not_run_row_follows_failure_row(self) -> None:
+        failure, not_run = _s4c6_rows(_AUTO_DEV)[:2]
+        assert "agent_block" in failure
+        for token in (
+            'blocker.reason: "gate_not_run"',
+            "`CW_GATE_JOB_NOT_RUN`",
+            "pr_info",
+            "not regress-eligible",
+            "Gate job wait (no time limit)",
+            "no `gh pr merge`",
+        ):
+            assert token in not_run, token
+        assert "gate_timeout" not in not_run
 
     def test_contract_reason_table_and_disposition_section(self) -> None:
         reason_table = _section_between(
@@ -578,7 +608,10 @@ class TestGateTimeoutCollapseRows:
 
     def test_auto_dev_reason_values_row(self) -> None:
         table = _section_between(_AUTO_DEV, "### `blocker.reason` Values", "\n### ")
-        assert any(line.startswith("| `gate_timeout` |") for line in table.splitlines())
+        lines = table.splitlines()
+        assert any(line.startswith("| `gate_not_run` |") for line in lines)
+        legacy = next(line for line in lines if line.startswith("| `gate_timeout` |"))
+        assert "No longer produced; kept for stored rows" in legacy
 
     def test_runbook_park_paragraph_and_doctor_list(self) -> None:
         doctor = _section_between(
@@ -600,8 +633,18 @@ class TestGateTimeoutCollapseRows:
             assert token in park, token
 
 
+def _not_run_template(reason: str = GATE_NOT_RUN_BLOCKER_REASON) -> dict[str, object]:
+    """The appendix reuse template, with *reason* set on its blocker."""
+    last: dict[str, object] = json.loads(_template_for(_timeout_section()))
+    blocker = last["blocker"]
+    assert isinstance(blocker, dict)
+    blocker["reason"] = reason
+    return last
+
+
 class TestGateTimeoutRouting:
-    """#3372: the timeout parks at FINALIZE and never regresses or charges."""
+    """A gate not run, and a stored `gate_timeout` row, park at FINALIZE and
+    never regress or charge."""
 
     def _task(self, *, adopted: bool, attempts: int) -> TicketTask:
         extra = {"adopted_pr_url": _PR_URL}
@@ -612,14 +655,22 @@ class TestGateTimeoutRouting:
             **(extra if adopted else {}),
         )
 
+    @pytest.mark.parametrize(
+        ("reason", "disposition"),
+        [
+            (GATE_NOT_RUN_BLOCKER_REASON, GATE_NOT_RUN_DISPOSITION),
+            (GATE_TIMEOUT_BLOCKER_REASON, GATE_TIMEOUT_DISPOSITION),
+        ],
+        ids=["not_run", "stored_timeout"],
+    )
     @pytest.mark.parametrize("adopted", [False, True], ids=["plain", "adopted"])
     @pytest.mark.parametrize(
         "attempts", [0, FINALIZE_REGRESS_CAP - 1, FINALIZE_REGRESS_CAP]
     )
     def test_parks_at_finalize_without_regress_or_charge(
-        self, adopted: bool, attempts: int
+        self, adopted: bool, attempts: int, reason: str, disposition: str
     ) -> None:
-        last = json.loads(_template_for(_timeout_section()))
+        last = _not_run_template(reason)
         assert is_unproductive(extract_claim_evidence(last)) is True
         task = self._task(adopted=adopted, attempts=attempts)
         unproductive_before = task.unproductive_attempts
@@ -628,8 +679,8 @@ class TestGateTimeoutRouting:
 
         assert task.stage == Stage.FINALIZE
         assert task.status == QueueItemStatus.BLOCKED_ON_USER
-        assert task.disposition == GATE_TIMEOUT_DISPOSITION
-        assert task.blocked_reason == GATE_TIMEOUT_BLOCKER_REASON
+        assert task.disposition == disposition
+        assert task.blocked_reason == reason
         assert task.pr_url == _PR_URL
         assert task.regress_attempts == attempts
         assert task.unproductive_attempts == unproductive_before
@@ -646,14 +697,14 @@ class TestGateTimeoutRouting:
         assert task.unproductive_attempts == unproductive_before + 1
 
     def test_gate_timeout_without_pr_info_leaves_pr_url_none(self) -> None:
-        last = json.loads(_template_for(_timeout_section()))
+        last = _not_run_template(GATE_TIMEOUT_BLOCKER_REASON)
         del last["pr_info"]
         task = _route_blocked(self._task(adopted=False, attempts=0), last)
         assert task.disposition == GATE_TIMEOUT_DISPOSITION
         assert task.pr_url is None
 
     def test_pr_url_stamp_is_keyed_on_the_reason(self) -> None:
-        last = json.loads(_template_for(_timeout_section()))
+        last = _not_run_template()
         blocker = last["blocker"]
         assert isinstance(blocker, dict)
         blocker["reason"] = EXTERNAL_STATE_BLOCKER_REASON

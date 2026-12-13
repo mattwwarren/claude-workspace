@@ -348,6 +348,15 @@ If any signature matches, emit the structured `blocked` sentinel below and stop 
 (3) `/prep-pr`'s own Step 1 sync-with-base push, and (4) the delegated
 project's `ship-it.md` initial `git push -u origin "$BRANCH"` (#1049).
 
+Each of these pushes runs as a gate job (`auto-dev.md` Worker Execution
+Discipline rule 8, `--name push`), with the plain push as its fallback. A
+job's non-zero `exit=` is a failed push and its replayed output is checked
+against the signature list above like any push output. A push job that was not
+run (`CW_GATE_JOB_NOT_RUN`, or three errored calls in a row) with
+`origin/<branch>` still behind is not a signature match: it parks
+`gate_not_run` (the "Step 4c.6 reuse-path gate not run" section's create path
+variant), never `push_auth_failed`.
+
 The signature list above is a PROSE MIRROR of
 `src/cw/unavailability.py`'s `UNAVAILABILITY_SIGNATURES`; keep the two copies in
 sync — `test_unavailability_signatures_mirrored_in_prose` is the drift guard.
@@ -442,8 +451,8 @@ when `prep_pr_finalize.py verify --require-automerge` reported the
 ## Step 4c.6 reuse-path gate failure: the `agent_block` sentinel (#2974)
 
 Reached from Step 4c.6 in the core doc when a quality gate on the reuse path
-failed or dirtied the worktree; a gate cut off by the foreground timeout is the
-next section's sentinel. A passing run never reads this section.
+failed or dirtied the worktree; a gate that was not run is the next section's
+sentinel. A passing run never reads this section.
 
 **Sentinel template — `agent_block` blocker (reuse path):**
 
@@ -503,12 +512,12 @@ next section's sentinel. A passing run never reads this section.
 
 **Why `pr_info` and not `pr`.** `blocked` with a populated `pr` is rewritten to `merge_pending` by the parser's `_coerce_blocked_with_pr` (`docs/headless-contract.md` §6). `pr_info` carries the PR so cw stamps `pr_url` without that coercion. Same convention as the `automerge_not_armed` section above.
 
-**Why `agent_block` and why no fix commit.** Adds no new `blocker.reason`: `agent_block` is regress-eligible (`FINALIZE_REGRESS_BLOCKER_REASONS`, Sub-rule 5a), so the row regresses to IMPL, where the failing gate is fixed, reviewed and pushed through the existing review-tip checks. Finalize does not commit a fix itself: such a commit would land after the last clean review round, and on an adopted PR it would push to a human's branch. A gate cut off by the foreground timeout is not this sentinel: it is the `gate_timeout` sentinel in the next section.
+**Why `agent_block` and why no fix commit.** Adds no new `blocker.reason`: `agent_block` is regress-eligible (`FINALIZE_REGRESS_BLOCKER_REASONS`, Sub-rule 5a), so the row regresses to IMPL, where the failing gate is fixed, reviewed and pushed through the existing review-tip checks. Finalize does not commit a fix itself: such a commit would land after the last clean review round, and on an adopted PR it would push to a human's branch. A gate that was not run is not this sentinel: it is the `gate_not_run` sentinel in the next section.
 
 **Stale-install variant.** `prep_pr_state.py` absent or stale (no `gate-timeout` subcommand) → `details` begin `Step 4c.6: HEADLESS BLOCK — prep_pr_state.py <cause>`, and every other field is unchanged.
 
 <!-- el: finalize.adopted-row-limitation-agent-block-sentinel -->
-**Adopted-row limitation.** It applies to failures only: a gate that times out parks `gate_timeout` and never regresses. An adopted row whose reuse-path gate fails regresses to IMPL and parks there with `plan_missing`, because an adopted row enters at REVIEW and so usually has no `.cw/plan.md`. The park is bounded by `FINALIZE_REGRESS_CAP` and never ships. Recovery is the #2944 repair-routing work, or fixing the branch by hand and requeueing (`docs/dispatch-runbook.md`, "Adopt an open human PR").
+**Adopted-row limitation.** It applies to failures only: a gate that is not run parks `gate_not_run` and never regresses. An adopted row whose reuse-path gate fails regresses to IMPL and parks there with `plan_missing`, because an adopted row enters at REVIEW and so usually has no `.cw/plan.md`. The park is bounded by `FINALIZE_REGRESS_CAP` and never ships. Recovery is the #2944 repair-routing work, or fixing the branch by hand and requeueing (`docs/dispatch-runbook.md`, "Adopt an open human PR").
 
 **Interactive prompt — Step 4c.6 gate failure.** Ask once, with the failing gate's output:
 
@@ -516,25 +525,26 @@ next section's sentinel. A passing run never reads this section.
 - **Leave open without arming:** set `pr.auto_merge` to `false`, do not arm, and continue to Step 4d item 4.
 - **Abort:** stop.
 
-A foreground timeout is treated as a failed gate and shows this same prompt, with the ceiling in the prompt text. There is no ship-anyway option.
+A gate that was not run is not a failure and gets no prompt: tell the user, quote its marker line, and stop without arming. There is no ship-anyway option.
 
 ---
 
 <!-- el: finalize.sentinel-gate-timeout -->
-## Step 4c.6 reuse-path gate timeout: the `gate_timeout` sentinel (#3372)
+## Step 4c.6 reuse-path gate not run: the `gate_not_run` sentinel
 
-Reached from Step 4c.6 in the core doc when a reuse-path quality gate call was
-cut off at its foreground ceiling and the worktree is still
-clean. What counts as a timeout is defined once, under "Headless ceiling" in
-Step 4c.6 of the core doc; this section only builds the sentinel. A gate that
-failed or dirtied the worktree is the previous section's `agent_block`
-sentinel. The create path reaches this section too, from the Create-path
-gate-timeout classifier (#3380) in Step 4c of the core doc, when a cut-off
-gate is what stopped the run before a PR existed, no gate failed and the
-worktree is clean: its template is the "Create path variant (#3380)"
-subsection below.
+Reached from Step 4c.6 in the core doc when a reuse-path quality gate was not
+run and the worktree is still clean. What counts as not run is defined once,
+under "Gate job wait (no time limit)" in Step 4c.6 of the core doc, from the
+gate job markers of `auto-dev.md` Worker Execution Discipline rule 8; this
+section only builds the sentinel. A gate that failed or dirtied the worktree
+is the previous section's `agent_block` sentinel. Step 4c.5 uses the same
+reuse template after reverting its local merge (see "From Step 4c.5" below).
+The create path reaches this section too, from the Create-path gate-not-run
+classifier in Step 4c of the core doc, when a gate or push that was not run
+is what stopped the run before a PR existed, no gate failed and the worktree
+is clean: its template is the "Create path variant (#3380)" subsection below.
 
-**Sentinel template — `gate_timeout` blocker (reuse path):**
+**Sentinel template — `gate_not_run` blocker (reuse path):**
 
 ```json
 {
@@ -570,11 +580,11 @@ subsection below.
   },
   "blocker": {
     "stage": "stage5_post_create",
-    "reason": "gate_timeout",
-    "details": "Step 4c.6 reuse-path quality gate timeout: gate <gate name exactly as detect-gates printed it> was cut off before it finished (foreground ceiling <N>s, started <started>) at head <head_sha> on PR #<pr_number>; not backgrounded (headless); not a gate failure. Gates not run: <names or none>. Auto-merge was left as found (no gh pr merge was run). Last captured output: <tail>",
+    "reason": "gate_not_run",
+    "details": "Step 4c.6 reuse-path quality gate not run: gate <gate name exactly as detect-gates printed it> (job <job id or none>) at head <head_sha> on PR #<pr_number>: <the CW_GATE_JOB_NOT_RUN line, the three errors, or the fallback call cut off at its tool timeout>; not a gate failure. Gates not run: <names or none>. Auto-merge was left as found (no gh pr merge was run).",
     "exception_type": null,
-    "message": "reuse-path quality gate was cut off by the foreground timeout; not a gate failure; auto-merge left as found",
-    "recovery_hint": "Orchestrator: confirm required CI is green at the PR head; in the row's worktree (worktree_path), at that head, run the timed-out gate by hand with no time limit; if it passes on a clean tree, run `prep_pr_state.py gate-pass record <gate>` there; then `cw dev-queue requeue <ticket> -c <client>`. The requeue keeps the row's worktree and its gitignored gate-pass stamp (.claude/prep-pr-state.json), and finalize skips a gate whose stamp matches the same head on a clean tree. The stamp holds only while the head is unchanged and the worktree is not removed (worktree GC keeps an open PR's worktree; it removes only a clean worktree whose PR merged or closed; no other removal path was verified); otherwise finalize will re-run the gate and may park again, and the orchestrator re-records the pass.",
+    "message": "reuse-path quality gate was not run; not a gate failure; auto-merge left as found",
+    "recovery_hint": "A gate job was not run, so nothing passed or failed and nothing was regressed to impl. Either the job was lost or its calls errored three times, or, on a host without the job runner, a gate call was cut off before it returned. Read the sentinel's `details` and, in the row's worktree (the sentinel's `worktree_path`), `.cw/gate-jobs/*/output.log`, and fix what stopped the run (on a host without the runner, run `scripts/install-skills.sh`). cw signals and kills nothing: if a job there is still running and hung, check its process group with `pgrep -a -g <pgid>` (the pgid is on the CW_GATE_JOB_PENDING line and in the job's `process.json`), then stop it with `kill -TERM -- -<pgid>`. Then requeue the row with `cw dev-queue requeue`.",
     "retry_eligible": false,
     "retry_delay_seconds": null
   },
@@ -586,26 +596,32 @@ subsection below.
 Pre-Stage Detector Guard and the read-only `baseRefName` call, `<head_sha>`
 from the `HEAD_SHA` captured at the top of Step 4c.6, the rest from "Resolve
 carried-through context"). The gate name is copied exactly as `detect-gates`
-printed it, so `gate-pass record <gate>` takes it verbatim. Emit with
+printed it. The recovery hint is the operator's park guidance for
+`gate_not_run`, verbatim. Emit with
 `printf '%s' "$JSON" | cw result emit -` and frame it per the Stage 4+5
 Completion section, as above.
 
-**Why not `agent_block`.** A gate cut off at its ceiling did not fail: a fresh
-IMPL session cannot make it faster, and on an adopted PR a regress strands the
-row at `plan_missing`. This holds on both paths. `gate_timeout` routes to the
-generic park: the row parks `BLOCKED_ON_USER` at FINALIZE, is never regressed
-to IMPL and charges no attempt. On the reuse path it also gets `pr_url` stamped
-from `pr_info`, so cw releases the row if the PR merges on its own (auto-merge
-was left as found); the create path has no PR (see below). `retry_eligible:
-false`: a bare retry would time the same gate out again.
+**From Step 4c.5.** The same reuse template, emitted after Step 4c.5 reverts its
+local merge with `git reset --hard <PRE_MERGE_SHA>`. `details` begin
+`Step 4c.5 merge attempt reverted: gate <name> not run` for a gate, or
+`Step 4c.5 push not run` for the merge push, and otherwise read as above.
+
+**Why not `agent_block`.** A gate that was not run did not fail: a fresh IMPL
+session has nothing to fix, and on an adopted PR a regress strands the row at
+`plan_missing`. This holds on every path. `gate_not_run` routes to the generic
+park: the row parks `BLOCKED_ON_USER` at FINALIZE, is never regressed to IMPL
+and charges no attempt. On the reuse path it also gets `pr_url` stamped from
+`pr_info`, so cw releases the row if the PR merges on its own (auto-merge was
+left as found); the create path has no PR (see below). `retry_eligible:
+false`: what stopped the job needs the orchestrator first.
 
 ### Create path variant (#3380)
 
-Emitted by the Create-path gate-timeout classifier in Step 4c of the core doc,
-when a `/prep-pr` Step 7 quality gate or a Step 8 ship-it pre-PR gate command
-cut off at the foreground ceiling is what stopped the run before a PR existed
-and the filtered `git status --porcelain` was empty, however the stop was
-reported. No PR exists: `pr` is `null` and the
+Emitted by the Create-path gate-not-run classifier in Step 4c of the core doc,
+when a `/prep-pr` Step 7 quality gate, a Step 8 ship-it pre-PR gate command, or
+a create-path push, was not run and that is what stopped the run before a PR
+existed, and the filtered `git status --porcelain` was empty, however the stop
+was reported. Step 4c.1b emits it too (see "From Step 4c.1b" below). No PR exists: `pr` is `null` and the
 template carries no `pr_info` key at all (not `pr_info: null`). Both
 `stage_reached` and `blocker.stage` are `stage4b_pr_create`, as in the
 `push_auth_failed` template.
@@ -636,14 +652,14 @@ template carries no `pr_info` key at all (not `pr_info: null`). Both
     "downgrade_applied": false,
     "fix_loop_escalated": false
   },
-  "friction_highlights": ["create_path_gate_timeout: <gate name>"],
+  "friction_highlights": ["create_path_gate_not_run: <gate name>"],
   "blocker": {
     "stage": "stage4b_pr_create",
-    "reason": "gate_timeout",
-    "details": "Step 4c create path: <gate source> timeout: gate <gate name> was cut off at the foreground ceiling at head <head_sha>; not backgrounded (headless); not a gate failure; no PR exists. Evidence: <one line: what showed the cut-off, the /prep-pr report or this session's own rerun>",
+    "reason": "gate_not_run",
+    "details": "Step 4c create path: <gate source> not run: gate <gate name> (job <job id or none>) at head <head_sha>: <the CW_GATE_JOB_NOT_RUN line, the three errors, or the fallback call cut off at its tool timeout>; not a gate failure; no PR exists. Evidence: <one line: what showed it was not run, the /prep-pr report or this session's own rerun>",
     "exception_type": null,
-    "message": "create-path gate was cut off at the foreground ceiling; not a gate failure; no PR exists",
-    "recovery_hint": "Orchestrator: no PR exists yet (the gate was cut off before /prep-pr Step 8 created one), so there is no CI to confirm; in the row's worktree (worktree_path), at the head named in details, run the timed-out gate by hand with no time limit. For a Step 7 gate (named as detect-gates printed it): if it passes on a clean tree, run `prep_pr_state.py gate-pass record <gate>` there; then `cw dev-queue requeue <ticket> -c <client>`. The requeue keeps the row's worktree and its gitignored gate-pass stamp (.claude/prep-pr-state.json), and /prep-pr Step 7 skips a gate whose stamp matches the same head on a clean tree. The stamp holds only while the head is unchanged and the worktree is not removed (worktree GC keeps a worktree that has no PR); otherwise the gate re-runs and may park again, and the orchestrator re-records the pass. If it keeps timing out, raise `quality_gates.timeouts.<gate>` in `.claude/project-config.yaml` (clamped to 600 s). For a Step 8 ship-it gate (details name it `Step 8 ship-it: <name>`): detect-gates did not name it, so record no gate-pass; run it as the project ship-it defines it and, once it passes, requeue. The requeue runs it again with each call under the same 600 s ceiling, so if a call cannot finish within that, fix the gate or the host first. cw never releases this row on its own: with no PR there is no merge event, so only the requeue releases it.",
+    "message": "create-path gate was not run; not a gate failure; no PR exists",
+    "recovery_hint": "A gate job was not run, so nothing passed or failed and nothing was regressed to impl. Either the job was lost or its calls errored three times, or, on a host without the job runner, a gate call was cut off before it returned. Read the sentinel's `details` and, in the row's worktree (the sentinel's `worktree_path`), `.cw/gate-jobs/*/output.log`, and fix what stopped the run (on a host without the runner, run `scripts/install-skills.sh`). cw signals and kills nothing: if a job there is still running and hung, check its process group with `pgrep -a -g <pgid>` (the pgid is on the CW_GATE_JOB_PENDING line and in the job's `process.json`), then stop it with `kill -TERM -- -<pgid>`. Then requeue the row with `cw dev-queue requeue`.",
     "retry_eligible": false,
     "retry_delay_seconds": null
   },
@@ -654,26 +670,29 @@ template carries no `pr_info` key at all (not `pr_info: null`). Both
 **Field sources (create path):** `scope`, `plan_source`, `branch` and
 `worktree_path` come from "Resolve carried-through context"; `<head_sha>` is
 the main session's `git rev-parse HEAD`, captured by the classifier;
-`<gate source>` is `Step 7 quality gate` or `Step 8 ship-it pre-PR gate`;
-`<gate name>` is the cut-off gate: a Step 7 gate copied exactly as
+`<gate source>` is `Step 7 quality gate`, `Step 8 ship-it pre-PR gate`,
+`Step 1 sync-with-base push`, `Step 8 ship-it: push` or `Step 4c.2 push`;
+`<gate name>` is the gate that was not run: a Step 7 gate copied exactly as
 `detect-gates` printed it, a ship-it gate written `Step 8 ship-it: <name>`
-with the name the project ship-it gives it; the `Evidence:` text is your own
-one-line statement of what showed the cut-off, never gate output text. Emit
-and frame it as above.
+with the name the project ship-it gives it, or `push` for a push; the
+`Evidence:` text is your own one-line statement of what showed it was not run,
+never gate output text. Emit and frame it as above.
 
-**From Step 4c.1b.** The same template, emitted when the pre-spawn run is cut off. `details` read `Step 4c create path: Step 4c.1b pre-spawn gate run: gate <name> was cut off by the executor's foreground timeout (foreground ceiling <N>s) at head <head_sha>; not backgrounded (headless); not a gate failure; no PR exists (/prep-pr was not spawned). Gates not run: <names or none>. Last captured output: <tail>`.
+**From Step 4c.1b.** The same template, emitted when the pre-spawn run has a gate or push that was not run. For a gate, `details` read `Step 4c create path: Step 4c.1b pre-spawn gate run: gate <name> not run (job <job id or none>) at head <head_sha>: <the marker line or errors>; not a gate failure; no PR exists (/prep-pr was not spawned). Gates not run: <names or none>.` For a push, `details` begin `Step 4c.1b push not run` and say the local commits were kept.
 
 **Why no `pr_url`: never released by cw, operator-gated.** With no `pr_info`
 the row gets no `pr_url` stamp, so PR hydration never picks it up and no merge
 event ever arrives for it: cw never releases the row on its own. Only the
-operator's `cw dev-queue requeue` releases it, after the hand run and, for a
-gate `detect-gates` names, `gate-pass record`. That is not a timer (ADR-0014), and the doctor's
-`--reap` leaves this operator-gated park alone.
+operator's `cw dev-queue requeue` releases it, after fixing what stopped the
+job. That is not a timer (ADR-0014), and the doctor's `--reap` leaves this
+operator-gated park alone.
 
-**Do not add `gate_timeout` to `FINALIZE_REGRESS_BLOCKER_REASONS`**
+**Do not add `gate_not_run` to `FINALIZE_REGRESS_BLOCKER_REASONS`**
 (`src/cw/auto_dev_result/schema/_vocab.py`, which stays `{"agent_block"}`).
+`gate_timeout` is no longer produced; it stays in the vocabulary for stored
+rows and is not regress-eligible either.
 
-**Producer note:** `gate_timeout` is an open-enum addition to `blocker.reason`
+**Producer note:** `gate_not_run` is an open-enum addition to `blocker.reason`
 (headless-contract.md §4.2): no `schema_version` bump and no parser change.
 
 ---
@@ -790,7 +809,7 @@ The wording is "cw did not arm" because a project ship-it that bypasses the
 arm seam, or a human, could have armed the PR: the claim is about cw's own
 action and needs no read-back.
 
-**Field sources:** the same as the `gate_timeout` section above (`pr_info` from
+**Field sources:** the same as the `gate_not_run` section above (`pr_info` from
 the Pre-Stage Detector Guard or the verify JSON and the read-only `baseRefName`
 call, the rest from "Resolve carried-through context"). Emit with
 `printf '%s' "$JSON" | cw result emit -` and frame it per the Stage 4+5

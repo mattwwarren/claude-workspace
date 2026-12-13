@@ -13,6 +13,7 @@ exact arguments git hands ssh. Group C pins the contributor documentation.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from collections.abc import Callable
@@ -226,6 +227,84 @@ def test_local_path_remote_never_invokes_ssh(
     log = _run_step2(make_git_repo, tmp_path, str(tmp_path / "upstream.git"))
     assert "ServerAlive" not in log
     assert log == ""
+
+
+# Fake gate job runner: `--help` succeeds (so the resolver keeps it); any other
+# call logs its argv and the GIT_SSH_COMMAND it inherited, and pushes nothing.
+FAKE_GATE_JOB = """import json
+import os
+import sys
+
+if sys.argv[1:] == ["--help"]:
+    sys.exit(0)
+with open(os.environ["FAKE_JOB_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(
+        json.dumps(
+            {"argv": sys.argv[1:], "ssh": os.environ.get("GIT_SSH_COMMAND", "")}
+        )
+        + "\\n"
+    )
+"""
+
+
+def _run_step2_with_gate_job(
+    make_git_repo: Callable[..., Path], tmp_path: Path, remote_url: str
+) -> list[dict[str, object]]:
+    """Run the Step 2 fence in a repo that carries a fake gate job runner."""
+    repo = make_git_repo("keepalive-job")
+    git_in(repo, "remote", "add", "origin", remote_url)
+    scripts = repo / ".claude" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "gate_job.py").write_text(FAKE_GATE_JOB, encoding="utf-8")
+    bin_dir = write_bin_stub(tmp_path, "ssh", FAKE_SSH)
+    job_log = tmp_path / "job.log"
+    base = _clean_git_env()
+    base.pop("FAKE_SSH_SAI", None)
+    env = {
+        **base,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "FAKE_SSH_LOG": str(tmp_path / "ssh.log"),
+        "FAKE_JOB_LOG": str(job_log),
+    }
+    subprocess.run(
+        ["/bin/bash", "-c", _step2_script()],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if not job_log.exists():
+        return []
+    return [json.loads(line) for line in job_log.read_text("utf-8").splitlines()]
+
+
+def test_push_runs_as_a_gate_job_with_the_keepalive(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
+    calls = _run_step2_with_gate_job(
+        make_git_repo, tmp_path, "git@example.test:o/r.git"
+    )
+    assert len(calls) == 1
+    argv = calls[0]["argv"]
+    assert isinstance(argv, list)
+    assert argv[:4] == ["run", "--name", "push", "--command"]
+    assert str(argv[4]).startswith("git push -u origin ")
+    assert calls[0]["ssh"] == "ssh -o ServerAliveInterval=20 -o ServerAliveCountMax=6"
+
+
+def test_step2_prose_reads_the_push_job() -> None:
+    section = _step2_section()
+    for token in (
+        "at least 200000",
+        "the job inherits the keepalive export above",
+        "The `CW_GATE_JOB_DONE` line is the only verdict",
+        "`reason: gate_not_run`",
+        '`gate: "Step 8 ship-it: push"`',
+        "with the Bash tool `timeout` 600000",
+    ):
+        assert token in section, token
 
 
 # ---------------------------------------------------------------------------
