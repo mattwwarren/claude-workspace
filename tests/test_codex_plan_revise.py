@@ -288,7 +288,7 @@ def test_a_capacity_failure_in_the_revision_is_retryable(
     add_turn(h.runner, PLAN)
     _stations(h, reviewer=[_must_fix()])
     _revision(h, revise_turn_result("", returncode=1))
-    with patch("cw.codex_plan._revise._is_model_capacity_error", return_value=True):
+    with patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True):
         result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == CODEX_MODEL_CAPACITY
