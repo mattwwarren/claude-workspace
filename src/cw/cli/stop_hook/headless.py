@@ -33,6 +33,7 @@ from cw.cli.stop_hook.staged_emit import (
 )
 from cw.config import save_state
 from cw.models import CompletionReason, SessionStatus
+from cw.models.usage import UsageState
 from cw.reconcile import (
     _apply_sentinel_to_task,
     _has_terminal_sentinel,
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
     from cw.auto_dev_result import AutoDevResult, BlockedResult
     from cw.cli.stop_hook.sentinel import _PreparedSentinel
     from cw.models import CwState, Session
+    from cw.models.usage import SessionUsage
 
 
 class _HeadlessResolution(NamedTuple):
@@ -105,6 +107,44 @@ class _HeadlessResolution(NamedTuple):
     continuation_candidate: bool = False
 
 
+def _usage_to_record(
+    prior: SessionUsage | None, prepared: SessionUsage | None
+) -> SessionUsage | None:
+    """The usage to persist on completion (#4101, never-downgrade on resume).
+
+    A recompute overwrites the prior record, except that an UNAVAILABLE one
+    never replaces a non-UNAVAILABLE record: a resumed session whose transcript
+    has gone missing keeps what it had. A first completion (``prior`` is
+    ``None``) records the UNAVAILABLE result. ``prepared=None`` (not prepared)
+    leaves ``prior`` as it is.
+    """
+    if prepared is None:
+        return prior
+    if (
+        prepared.state is UsageState.UNAVAILABLE
+        and prior is not None
+        and prior.state is not UsageState.UNAVAILABLE
+    ):
+        return prior
+    return prepared
+
+
+def _mark_session_completed(
+    session: Session,
+    *,
+    now: datetime,
+    claude_session_id: object,
+    usage: SessionUsage | None,
+) -> None:
+    """Set the COMPLETED fields and the usage record; the caller saves state."""
+    session.status = SessionStatus.COMPLETED
+    session.completed_at = now
+    session.completed_reason = CompletionReason.NORMAL
+    if isinstance(claude_session_id, str):
+        session.claude_session_id = claude_session_id
+    session.usage = _usage_to_record(session.usage, usage)
+
+
 def _resolve_and_complete_headless_session(
     state: CwState,
     session: Session,
@@ -117,6 +157,7 @@ def _resolve_and_complete_headless_session(
     now: datetime,
     complete_session: bool = True,
     prepared: _PreparedSentinel | None = None,
+    prepared_usage: SessionUsage | None = None,
 ) -> _HeadlessResolution:
     """Resolve the headless sentinel and mark the session COMPLETED (#176, #251).
 
@@ -130,6 +171,14 @@ def _resolve_and_complete_headless_session(
     (a prepared ``None`` defers like any no-sentinel Stop); ``prepared=None``
     (not prepared) parses the transcript here without scope verification. An
     emitted terminal ``last_result`` (#536) still takes precedence over both.
+
+    #4101: *prepared_usage* is the claude-native transcript usage read before
+    the lock by ``locked._prepare_usage_before_lock``. It is assigned to
+    ``session.usage`` in the same ``save_state`` that marks the session
+    COMPLETED (never overwriting a better prior record with an UNAVAILABLE one,
+    see :func:`_usage_to_record`), and the headless route adds it to the
+    matched row's ``total_tokens`` once through ``accumulate_usage``. ``None``
+    means "not prepared": ``session.usage`` is left untouched.
 
     Returns a ``_HeadlessResolution`` with ``rescued=None`` when the caller
     must bail without any further action: either no sentinel was found
@@ -262,7 +311,12 @@ def _resolve_and_complete_headless_session(
     elif (
         is_headless and parsed_sentinel is not None and isinstance(ticket_id_value, str)
     ):
-        outcome = _apply_sentinel_to_task(ticket_id_value, session, parsed_sentinel)
+        outcome = _apply_sentinel_to_task(
+            ticket_id_value,
+            session,
+            parsed_sentinel,
+            accumulate_usage=prepared_usage,
+        )
         rescued = outcome.rescued
         task_already_terminal = outcome.task_already_terminal
         if not outcome.routed and not outcome.task_already_terminal:
@@ -327,11 +381,9 @@ def _resolve_and_complete_headless_session(
             task_already_terminal=task_already_terminal,
         )
 
-    session.status = SessionStatus.COMPLETED
-    session.completed_at = now
-    session.completed_reason = CompletionReason.NORMAL
-    if isinstance(claude_session_id, str):
-        session.claude_session_id = claude_session_id
+    _mark_session_completed(
+        session, now=now, claude_session_id=claude_session_id, usage=prepared_usage
+    )
     # Issue #225: headless DAEMON sessions set last_result via signal_stop,
     # which parses the transcript before save_state so downstream consumers
     # (consume_completed_sessions, /cw-followup) can route by status.

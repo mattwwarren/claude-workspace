@@ -272,7 +272,8 @@ Handle the exit code per the *Exit-code to friction mapping* in the *Tracker pos
 ## Unavailability classifier: signature table, sentinel, and push sites
 
 Reached from Step 4c.2 of the core doc, and only when the `/prep-pr` subagent
-returned text that looks like an unavailability failure. A healthy run never
+returned text that looks like an unavailability failure. Step 4c.1b also
+reaches it, when one of its own pushes fails. A healthy run never
 matches, so this whole block is rare-path. Match any signature below verbatim;
 do not add or remove one from memory.
 
@@ -343,8 +344,8 @@ If any signature matches, emit the structured `blocked` sentinel below and stop 
 **cw-side classification (RFC 0011 A1, #1155):** `push_auth_failed` is retro-classified under `OPERATOR_UNAVAILABLE_BLOCKER_REASONS`, so cw tags its park `paused_status: "awaiting_operator_availability"` rather than generic `"blocked"` — a cw-side (`dispatch/routing/stage_failure.py`) routing change only, no producer change required.
 
 <!-- el: finalize.push-sites-covered -->
-**Push sites covered.** Three, in the order a single run hits them: (1) Step 4c.2's post-merge push (#1414),
-(2) `/prep-pr`'s own Step 1 sync-with-base push (#1414), and (3) the delegated
+**Push sites covered.** Four, in the order a single run hits them: (1) Step 4c.1b's own pushes (the git-refresh ahead push, the post-merge push and the autofix-retry push), run by the main session and all named `Step 4c.1b push`; (2) Step 4c.2's post-merge push,
+(3) `/prep-pr`'s own Step 1 sync-with-base push, and (4) the delegated
 project's `ship-it.md` initial `git push -u origin "$BRANCH"` (#1049).
 
 The signature list above is a PROSE MIRROR of
@@ -418,6 +419,11 @@ when `prep_pr_finalize.py verify --require-automerge` reported the
 }
 ```
 
+**Base-refusal variant.** When the arm's JSON `gh_stderr` begins with `pr_base_mismatch:` or `pr_base_unreadable:` (attempts 0), `blocker.reason` stays `automerge_not_armed` and `blocker.details` carries the stderr verbatim. `recovery_hint` and `retry_eligible` override the template's, whose re-arm or direct-merge hint applies only to non-base refusals:
+
+- `pr_base_mismatch:` → `retry_eligible: false`; `recovery_hint`: "Orchestrator: the PR's base is not the row's base. Retarget the PR to the row's base, then requeue finalize. Do not run `arm-automerge` without `--expect-base` and do not merge the PR directly".
+- `pr_base_unreadable:` → `retry_eligible: true`; `recovery_hint`: "Orchestrator: the PR's base could not be read. Re-check `gh pr view <pr-number> --json baseRefName`, then requeue finalize. Do not arm or merge the PR by hand".
+
 **Variants** — the template above is written for the retries-exhausted path. Fill `blocker.details` and `blocker.message` per the path that emitted the sentinel; every other field is unchanged:
 
 - (a) Retries exhausted (`arm-automerge` exit 1): the template above as written.
@@ -489,7 +495,7 @@ next section's sentinel. A passing run never reads this section.
 
 **Field sources (fill each placeholder from its source, one per field):**
 
-- `pr_info.number` and `pr_info.url`: the Pre-Stage Detector Guard's `gh pr view <branch-name> --json number,state,url` call.
+- `pr_info.number` and `pr_info.url`: the Pre-Stage Detector Guard's `gh pr view <branch-name> --json number,state,url,baseRefName` call.
 - `pr_info.base`: a read-only call in this failure path: `gh pr view <pr_number> --json baseRefName --jq .baseRefName`. Never the literal `"main"`; the reuse path does not otherwise read the base.
 - `<head_sha>` (in `details` only): the `HEAD_SHA` captured at the top of Step 4c.6. No `commits` key is added.
 - `scope`, `plan_source`, `branch`, `worktree_path`: the "Resolve carried-through context" step in the core doc.
@@ -654,6 +660,8 @@ the main session's `git rev-parse HEAD`, captured by the classifier;
 with the name the project ship-it gives it; the `Evidence:` text is your own
 one-line statement of what showed the cut-off, never gate output text. Emit
 and frame it as above.
+
+**From Step 4c.1b.** The same template, emitted when the pre-spawn run is cut off. `details` read `Step 4c create path: Step 4c.1b pre-spawn gate run: gate <name> was cut off by the executor's foreground timeout (foreground ceiling <N>s) at head <head_sha>; not backgrounded (headless); not a gate failure; no PR exists (/prep-pr was not spawned). Gates not run: <names or none>. Last captured output: <tail>`.
 
 **Why no `pr_url`: never released by cw, operator-gated.** With no `pr_info`
 the row gets no `pr_url` stamp, so PR hydration never picks it up and no merge

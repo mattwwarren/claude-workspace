@@ -57,7 +57,7 @@ def test_async_dispatch_notes_disambiguate_agent_tool_scope() -> None:
             _appendix("impl"),
             "## Async dispatch: why never to busy-wait on the impl agent",
         ),
-        (_cmd("auto-dev-review.md"), "**Async dispatch note (verified 2026-08-19).**"),
+        (_cmd("auto-dev-review.md"), "**Async dispatch note.**"),
         (
             _appendix("review"),
             "## Parent turns and subagent turns are not symmetric",

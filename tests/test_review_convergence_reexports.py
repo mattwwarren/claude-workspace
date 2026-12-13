@@ -11,6 +11,12 @@ from __future__ import annotations
 import cw.review_convergence as rc
 
 EXPECTED_EXPORTS = {
+    "BasisFullReason",
+    "derive_round_basis",
+    "read_ledger_for_basis",
+    "round_prior_head",
+    "round_read_mode",
+    "verify_round_basis",
     "DECISION_STOP_OPERATOR_ACTION",
     "HeldEntry",
     "outstanding_held",

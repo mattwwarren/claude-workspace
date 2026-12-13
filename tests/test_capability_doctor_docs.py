@@ -147,3 +147,11 @@ def test_probe_doc_discloses_codex_home_and_the_persistent_thread() -> None:
 
 def test_probe_doc_states_it_never_runs_in_default_ci() -> None:
     assert _norm("It never runs in default CI.") in _text(_PROBE_DOC)
+
+
+def test_profile_clause_is_documented_in_install_and_config() -> None:
+    """RFC 0022 P2 (#4105): both operator docs describe the partly-applied token."""
+    for path in (_INSTALL, _CONFIG):
+        assert "profile partly applied" in _norm(path.read_text(encoding="utf-8")), (
+            path.name
+        )

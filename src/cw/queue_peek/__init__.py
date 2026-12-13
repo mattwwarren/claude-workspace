@@ -75,8 +75,8 @@ from cw.queue_peek.locate import (
 )
 from cw.queue_peek.parse import (
     _newest_subagent_ts,
+    _pr_create_ref,
     _scan_assistant_content,
-    _tool_result_pr_number,
     parse_opencode_transcript,
     parse_transcript,
 )
@@ -136,13 +136,13 @@ __all__ = [
     "_matching_project_dirs",
     "_newest_subagent_ts",
     "_parse_started_at",
+    "_pr_create_ref",
     "_reached_deep_stage",
     "_red_shipped_pr_row",
     "_scan_assistant_content",
     "_score_session",
     "_stage5_rec",
     "_stall_check",
-    "_tool_result_pr_number",
     "build_peek_rows",
     "find_transcript_for_ticket",
     "format_row",

@@ -105,7 +105,7 @@ from cw.review_convergence._tip import finalize_ready, has_independent_confirm
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from cw.models.engine_round import EngineRoundRecord
+    from cw.models.engine_round import EngineRoundBasis, EngineRoundRecord
     from cw.review_convergence._backend import ResolvedBackend
     from cw.review_convergence._confirm_route import ConfirmRoute
     from cw.review_convergence._findings import Classified
@@ -365,6 +365,7 @@ def record_round(
     shards_reviewed: int = 1,
     engine: bool = False,
     engine_review: EngineRoundRecord | None = None,
+    basis: EngineRoundBasis | None = None,
 ) -> tuple[ConvergenceLedger, RoundReport]:
     """Record one review round and decide what happens next.
 
@@ -398,6 +399,9 @@ def record_round(
     MUST_FIX (or never-deferrable SHOULD_FIX) decides
     ``stop_confirm_must_fix`` (above every other stop, no fix cycle charged),
     anything else defers its SHOULD_FIX findings and decides ``clean``.
+
+    *basis* (#4112) is the built-in review basis a worker echoed; it is stored
+    only on a ``loop`` round the engine did not run (see :func:`_apply_round`).
     """
     _require_recordable_kind(kind)
     _require_open_ledger(ledger)
@@ -417,6 +421,7 @@ def record_round(
         shards_reviewed=shards_reviewed,
         engine=engine,
         engine_review=engine_review,
+        basis=basis,
     )
 
 
@@ -458,6 +463,15 @@ def _carried_engine_settlements(
     return carried
 
 
+def _incomplete(unread: UnreadFindings | None) -> bool:
+    """Whether a round lost findings or coverage unread (#4112, R7).
+
+    ``coverage_gap`` implies ``any``, so the explicit disjunction is redundant;
+    it is kept so the bit reads as the R7 wording says.
+    """
+    return unread is not None and (unread.any or unread.coverage_gap)
+
+
 def _apply_round(
     ledger: ConvergenceLedger,
     *,
@@ -473,10 +487,13 @@ def _apply_round(
     shards_reviewed: int,
     engine: bool = False,
     engine_review: EngineRoundRecord | None = None,
+    basis: EngineRoundBasis | None = None,
 ) -> tuple[ConvergenceLedger, RoundReport]:
     """Record the round on an open *ledger* and decide; preconditions already hold."""
     if kind != "loop" or not engine:
         engine_review = None
+    if kind != "loop" or engine:
+        basis = None
     carried_settled = _carried_engine_settlements(ledger, engine_review)
     round_number = len(ledger.rounds) + 1
     route = (
@@ -523,6 +540,8 @@ def _apply_round(
         shards_reviewed=shards_reviewed,
         engine=engine,
         engine_review=engine_review,
+        basis=basis,
+        unread=_incomplete(unread),
     )
     rounds = [*ledger.rounds, record]
     held_ids = [entry.identity for entry in held_after]

@@ -182,6 +182,39 @@ def test_drop_of_an_unmonitored_pr_still_sticks_and_merges_earlier_fields(
     assert "acme/widgets#1" in helpers.get("load_state")(helpers.REPO).monitored
 
 
+@pytest.mark.parametrize(
+    "after_drop",
+    [
+        pytest.param(
+            lambda: helpers.get("cmd_register")(
+                42, "author", helpers.REPO, "/w", "sha2"
+            ),
+            id="register",
+        ),
+        pytest.param(
+            lambda: helpers.get("cmd_complete")(42, helpers.REPO, "merged"),
+            id="complete",
+        ),
+        pytest.param(
+            lambda: helpers.get("cmd_set_status")(42, helpers.REPO, "approved"),
+            id="set-status",
+        ),
+    ],
+)
+def test_a_drop_survives_the_writers_that_run_after_it(
+    after_drop: Any, review_monitor_state_dir: Path
+) -> None:
+    helpers.seed_prs(helpers.make_pr())
+    helpers.get("cmd_drop")(42, helpers.REPO)
+
+    after_drop()
+
+    state = helpers.get("load_state")(helpers.REPO)
+    assert helpers.KEY not in state.monitored
+    assert state.completed[helpers.KEY]["reason"] == "dropped"
+    assert state.is_dropped(helpers.KEY)
+
+
 def test_drop_with_no_state_file_creates_the_record(
     review_monitor_state_dir: Path,
 ) -> None:

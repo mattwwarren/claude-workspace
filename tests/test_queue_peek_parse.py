@@ -17,9 +17,11 @@ from tests._opencode_helpers import (
     write_opencode_log,
 )
 from tests._queue_peek_helpers import (
+    bash_create_use,
     make_transcript,
     sentinel_payload,
     sentinel_text,
+    tool_result_record,
 )
 
 _MALFORMED = "<<<AUTO_DEV_RESULT\n{oops\nAUTO_DEV_RESULT>>>"
@@ -189,41 +191,49 @@ class TestParseTranscript:
         assert result["last_pr_number"] == 77
         assert result["last_sentinel_status"] == "shipped"
 
-    @staticmethod
-    def _tool_result_record(content: object) -> dict[str, Any]:
-        return {
-            "type": "user",
-            "timestamp": "2026-06-01T10:03:00Z",
-            "message": {
-                "content": [
-                    {"type": "tool_result", "tool_use_id": "tu1", "content": content}
-                ]
-            },
-        }
-
-    def test_extracts_pr_number_from_tool_result_when_no_sentinel(
+    def test_gh_pr_create_output_yields_candidate_not_last_pr_number(
         self, tmp_path: Path
     ) -> None:
-        """A session wedged before its finalize sentinel still reports the PR
-        `gh pr create` printed into a tool_result (#2251)."""
+        """`gh pr create` output is an unverified candidate, never an owned PR
+        (#3988)."""
         p = tmp_path / "t.jsonl"
         make_transcript(
             p,
             [
-                self._tool_result_record(
+                bash_create_use("tu1", "gh pr create --fill"),
+                tool_result_record(
                     "Creating pull request\nhttps://github.com/org/repo/pull/456\n"
-                )
+                ),
             ],
         )
         result = queue_peek.parse_transcript(p)
-        assert result["last_pr_number"] == 456
+        assert result["pr_create_ref"] == ("org/repo", 456)
+        assert result["last_pr_number"] is None
         assert result["last_sentinel_status"] is None
 
-    def test_sentinel_pr_number_wins_over_tool_result_pr_url(
+    def test_tool_result_pr_url_from_other_tool_is_ignored(
         self, tmp_path: Path
     ) -> None:
-        """A sentinel's pr.number is authoritative over the tool-output fallback
-        (#2251)."""
+        """A PR link in the output of a non-create tool is not evidence (#3988)."""
+        p = tmp_path / "t.jsonl"
+        make_transcript(
+            p,
+            [
+                bash_create_use("tu1", "cat notes.md"),
+                tool_result_record("see https://github.com/org/repo/pull/920"),
+                tool_result_record(
+                    "https://github.com/org/repo/pull/921", tool_use_id="tu-read"
+                ),
+            ],
+        )
+        result = queue_peek.parse_transcript(p)
+        assert result["pr_create_ref"] is None
+        assert result["last_pr_number"] is None
+
+    def test_sentinel_pr_number_wins_over_pr_create_candidate(
+        self, tmp_path: Path
+    ) -> None:
+        """A sentinel's pr.number stays authoritative (#2251, #3988)."""
         pr = {
             "number": 77,
             "url": "https://github.com/org/repo/pull/77",
@@ -242,44 +252,104 @@ class TestParseTranscript:
                     "timestamp": "2026-06-01T10:05:00Z",
                     "message": {"content": [{"type": "text", "text": text}]},
                 },
-                self._tool_result_record("https://github.com/org/repo/pull/999"),
+                bash_create_use("tu1", "gh pr create"),
+                tool_result_record("https://github.com/org/repo/pull/999"),
             ],
         )
         result = queue_peek.parse_transcript(p)
         assert result["last_pr_number"] == 77
+        assert result["pr_create_ref"] == ("org/repo", 999)
 
-    def test_last_tool_result_pr_url_wins_when_multiple(self, tmp_path: Path) -> None:
-        """Last match in file order wins, matching sentinel semantics (#2251)."""
+    def test_last_pr_create_candidate_wins_when_multiple(self, tmp_path: Path) -> None:
+        """Last create in file order wins; a later create with no URL keeps the
+        earlier candidate (#3988)."""
         p = tmp_path / "t.jsonl"
         make_transcript(
             p,
             [
-                self._tool_result_record("https://github.com/org/repo/pull/100"),
-                self._tool_result_record("https://github.com/org/repo/pull/200"),
+                bash_create_use("tu1", "gh pr create --fill"),
+                tool_result_record("https://github.com/org/repo/pull/100", "tu1"),
+                bash_create_use("tu2", "gh pr create --fill"),
+                tool_result_record("https://github.com/org/repo/pull/200", "tu2"),
+                bash_create_use("tu3", "gh pr create --fill"),
+                tool_result_record("GraphQL: a pull request already exists", "tu3"),
             ],
         )
         result = queue_peek.parse_transcript(p)
-        assert result["last_pr_number"] == 200
+        assert result["pr_create_ref"] == ("org/repo", 200)
 
-    def test_tool_result_content_as_list_of_text_blocks_scanned(
+    def test_tool_result_list_of_text_blocks_scanned_for_pr_create(
         self, tmp_path: Path
     ) -> None:
-        """The list-of-text-sub-blocks tool_result shape is scanned (#2251)."""
+        """The list-of-text-sub-blocks tool_result shape is scanned (#3988)."""
         p = tmp_path / "t.jsonl"
         make_transcript(
             p,
             [
-                self._tool_result_record(
+                bash_create_use("tu1", "gh pr create"),
+                tool_result_record(
                     [{"type": "text", "text": "https://github.com/org/repo/pull/789"}]
-                )
+                ),
             ],
         )
         result = queue_peek.parse_transcript(p)
-        assert result["last_pr_number"] == 789
+        assert result["pr_create_ref"] == ("org/repo", 789)
 
-    def test_assistant_prose_pr_url_not_matched_as_fallback(
+    def test_tool_result_for_unmatched_tool_use_id_ignored(
         self, tmp_path: Path
     ) -> None:
+        """A tool_result whose id is not the `gh pr create` use is ignored (#3988)."""
+        p = tmp_path / "t.jsonl"
+        make_transcript(
+            p,
+            [
+                bash_create_use("tu1", "gh pr create"),
+                tool_result_record("https://github.com/org/repo/pull/5", "other"),
+            ],
+        )
+        result = queue_peek.parse_transcript(p)
+        assert result["pr_create_ref"] is None
+
+    def test_non_create_or_malformed_tool_use_blocks_skipped(
+        self, tmp_path: Path
+    ) -> None:
+        """Non-Bash, non-dict input and non-str command tool_use blocks never
+        register a create id (#3988)."""
+        url = "https://github.com/org/repo/pull/5"
+        blocks: list[object] = [
+            "not-a-dict",
+            {"type": "text", "text": "gh pr create"},
+            {
+                "type": "tool_use",
+                "id": "a",
+                "name": "Read",
+                "input": {"command": "gh pr create"},
+            },
+            {"type": "tool_use", "id": "b", "name": "Bash", "input": "gh pr create"},
+            {"type": "tool_use", "id": "c", "name": "Bash", "input": {"command": 7}},
+            {
+                "type": "tool_use",
+                "id": 9,
+                "name": "Bash",
+                "input": {"command": "gh pr create"},
+            },
+        ]
+        p = tmp_path / "t.jsonl"
+        make_transcript(
+            p,
+            [
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-06-01T10:02:00Z",
+                    "message": {"content": blocks},
+                },
+                *(tool_result_record(url, tid) for tid in ("a", "b", "c", 9)),
+            ],
+        )
+        result = queue_peek.parse_transcript(p)
+        assert result["pr_create_ref"] is None
+
+    def test_assistant_prose_pr_url_not_matched(self, tmp_path: Path) -> None:
         """Only tool output counts as evidence; a PR URL in assistant prose is
         ignored (#2251)."""
         p = tmp_path / "t.jsonl"
@@ -302,10 +372,11 @@ class TestParseTranscript:
         )
         result = queue_peek.parse_transcript(p)
         assert result["last_pr_number"] is None
+        assert result["pr_create_ref"] is None
 
     def test_no_pr_url_anywhere_returns_none(self, tmp_path: Path) -> None:
         """Ordinary transcript, including non-dict message/content shapes → no
-        false-positive PR number (#2251)."""
+        false-positive PR (#2251)."""
         p = tmp_path / "t.jsonl"
         make_transcript(
             p,
@@ -321,11 +392,12 @@ class TestParseTranscript:
                     "timestamp": "2026-06-01T10:02:00Z",
                     "message": {"content": ["not-a-dict", {"type": "text"}]},
                 },
-                self._tool_result_record("12 passed in 3.1s"),
+                tool_result_record("12 passed in 3.1s"),
             ],
         )
         result = queue_peek.parse_transcript(p)
         assert result["last_pr_number"] is None
+        assert result["pr_create_ref"] is None
 
     def test_skips_documented_example_sentinel(self, tmp_path: Path) -> None:
         """Example sentinel (PROJ-1234, pr#42) is skipped; status stays None."""
@@ -824,6 +896,7 @@ def test_parse_opencode_transcript_no_sentinel(tmp_path: Path) -> None:
     assert result["last_sentinel_status"] is None
     assert result["last_sentinel_stage"] is None
     assert result["last_asst_ts"] is not None
+    assert result["pr_create_ref"] is None
 
 
 def test_parse_opencode_transcript_missing_file(tmp_path: Path) -> None:
@@ -832,6 +905,7 @@ def test_parse_opencode_transcript_missing_file(tmp_path: Path) -> None:
     assert result["last_sentinel_status"] is None
     assert result["last_asst_ts"] is None
     assert result["usage_limit_detected"] is False
+    assert result["pr_create_ref"] is None
 
 
 def test_parse_opencode_transcript_stat_oserror(tmp_path: Path) -> None:

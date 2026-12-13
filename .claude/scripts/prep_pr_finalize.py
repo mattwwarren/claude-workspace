@@ -184,6 +184,11 @@ MERGE_FREEZE_TIMEOUT_SECONDS = 30.0
 # `gh pr view` showed and calls the conflict the likely cause, never certain.
 PR_CONFLICTING_PREFIX = "pr_conflicting"
 _CONFLICT_STATES: frozenset[str] = frozenset({"CONFLICTING", "DIRTY"})
+# arm-automerge base guard (#3985, the Claude lane of the reuse gap): the PR's
+# live baseRefName must equal --expect-base before any gh pr merge call. A
+# mismatch and an unreadable base each refuse with their own prefix.
+BASE_MISMATCH_PREFIX = "pr_base_mismatch"
+BASE_UNREADABLE_PREFIX = "pr_base_unreadable"
 MERGE_FREEZE_SCRIPT = Path(".claude") / "scripts" / "check_changelog_frozen.py"
 MERGE_FREEZE_CHANGELOG = "CHANGELOG.md"
 _FREEZE_VIOLATION_RC = 1
@@ -1643,8 +1648,57 @@ def _ui_evidence_refusal(args: argparse.Namespace, repo_path: Path) -> ArmResult
     )
 
 
+def _base_refusal_result(args: argparse.Namespace, prefix: str, text: str) -> ArmResult:
+    """The zero-attempt refusal for a base guard hit (same shape as the UI gate)."""
+    return ArmResult(
+        pr_number=args.pr_number,
+        max_attempts=args.attempts,
+        status=ARM_STATUS_FAILED,
+        attempts=0,
+        gh_stderr=text[:GH_STDERR_LIMIT],
+        detail=f"{prefix}: arm refused before any gh pr merge call",
+    )
+
+
+def _base_refusal(args: argparse.Namespace, repo_path: Path) -> ArmResult | None:
+    """A refusal ArmResult unless the live PR base equals ``--expect-base`` (#3985).
+
+    Absent flag: no read, no refusal (existing callers are unchanged). Fails
+    closed: a timeout, an OS error or an unreadable base refuses.
+    """
+    expected: str | None = getattr(args, "expect_base", None)
+    if expected is None:
+        return None
+    number = args.pr_number
+    try:
+        base, reason = _read_base_ref(number, repo_path)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        base, reason = "", f"gh pr view --json baseRefName did not run: {e}"
+    if reason:
+        return _base_refusal_result(
+            args,
+            BASE_UNREADABLE_PREFIX,
+            f"{BASE_UNREADABLE_PREFIX}: PR #{number} base could not be read "
+            f"({reason}); not arming auto-merge",
+        )
+    if base != expected:
+        return _base_refusal_result(
+            args,
+            BASE_MISMATCH_PREFIX,
+            f"{BASE_MISMATCH_PREFIX}: PR #{number} targets base {base!r} but the "
+            f"expected base is {expected!r}; not arming auto-merge. Retarget the "
+            f"PR to {expected!r}, then requeue finalize",
+        )
+    return None
+
+
 def _pre_arm_refusal(args: argparse.Namespace, repo_path: Path) -> ArmResult | None:
-    """The guard `arm_automerge` runs once: the UI gate if asked, then the freeze."""
+    """The guard `arm_automerge` runs once: the base check if asked, then the UI
+    gate if asked, then the freeze. The base runs first, so a PR on the wrong
+    base never reaches the freeze, which would evaluate against that base."""
+    refusal = _base_refusal(args, repo_path)
+    if refusal is not None:
+        return refusal
     if args.require_ui_evidence is not None:
         refusal = _ui_evidence_refusal(args, repo_path)
         if refusal is not None:
@@ -1799,6 +1853,8 @@ def _report_arm_failure(result: ArmResult) -> None:
         (
             f"{MERGE_FREEZE_PREFIX}:",
             f"{PR_CONFLICTING_PREFIX}:",
+            f"{BASE_MISMATCH_PREFIX}:",
+            f"{BASE_UNREADABLE_PREFIX}:",
             f"{ui_evidence.MISSING}:",
             f"{ui_evidence.UNREADABLE}:",
         )
@@ -2101,6 +2157,17 @@ def build_parser() -> argparse.ArgumentParser:
             "branch's worktree: ui_paths_regex is read from that worktree's "
             ".claude/project-config.yaml, whatever --repo-path says. Refuses "
             "when the config, file list or description cannot be read."
+        ),
+    )
+    arm.add_argument(
+        "--expect-base",
+        metavar="BASE",
+        help=(
+            "Refuse to arm unless the PR's live baseRefName equals BASE, before "
+            "any gh pr merge call (#3985). A mismatch or an unreadable base "
+            "refuses with pr_base_mismatch: / pr_base_unreadable: on gh_stderr. "
+            "Optional: callers that do not pass it read no base. Finalize's "
+            "arm sites pass the row's base."
         ),
     )
     arm.set_defaults(func=cmd_arm_automerge)

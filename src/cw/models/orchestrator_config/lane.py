@@ -2,8 +2,9 @@
 
 Also holds ``CODEX_TIER_CLAIM_SUPPRESSION`` and the codex-review-tier key
 validator. Depends on ``cw.models.orchestrator_config.stage``,
-``cw.models.tasks`` (for the shared recipe-key validators) and
-``cw.models.enums``.
+``cw.models.tasks`` (for the shared recipe-key validators),
+``cw.models.enums`` and the ``cw.models.worker_profile`` leaf (for
+``WorkerProfile``).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from cw.models.tasks import (
     _validate_park_on_abandoned_exit_keys,
     _validate_review_recipe_keys,
 )
+from cw.models.worker_profile import WorkerProfile
 
 #: The one recognised key of :attr:`LaneConfig.codex_review_tiers` (#2210).
 #: A named constant, not a bare literal, because ``cw.codex_background``'s
@@ -96,6 +98,9 @@ class LaneConfig(BaseModel):
     # cw.cli._hook_io.resolve_guard_enabled (a GuardToggle, likewise).
     background_tool_guard_enabled: bool | None = None
     pipeline: StagePipelineConfig | None = None
+    # RFC 0022 P1 (#4104): replaces the client's worker_profile block wholesale;
+    # no per-lane opt-out. A block opts the lane in even when the client has none.
+    worker_profile: WorkerProfile | None = None
     # Lane-level operator-signoff override (RFC 0007 Phase 3). None defers to
     # OrchestratorConfig.default_signoff. See GitHub #990.
     signoff: Literal["operator"] | None = None

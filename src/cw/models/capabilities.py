@@ -43,10 +43,25 @@ class ToolNarrowing(StrEnum):
     NONE = "none"
 
 
+class ContextNarrowing(StrEnum):
+    """Whether a harness can restrict what a session loads (RFC 0022 P2, #4105).
+
+    ``NARROWABLE``: the harness can restrict it (MCP per server; skills by which
+    sources load). ``INHERENT``: it already loads less than any profile could
+    allow. ``NONE``: it cannot restrict it. This is ability, not a record of
+    enforcement: the spawn-time narrowing is RFC 0022 P3 (#4106) and P4 (#4107).
+    """
+
+    NARROWABLE = "narrowable"
+    INHERENT = "inherent"
+    NONE = "none"
+
+
 class UsageSource(StrEnum):
     """Where a harness's usage figures come from.
 
-    ``SIGNAL_STOP`` means a cost figure only, with no token totals.
+    ``SIGNAL_STOP`` means usage is read from the session transcript at the Stop
+    hook: token totals and a start-context figure, no dollar cost.
     """
 
     SIGNAL_STOP = "signal_stop"
@@ -67,7 +82,8 @@ class HarnessCapabilities(BaseModel):
 
     ``sandbox_modes`` empty means "the harness manages its own sandbox", not
     "cannot write". Every field is required except ``schema_version``, so a
-    new harness must declare everything.
+    new harness must declare everything. The two ``*_context_narrowing``
+    fields declare ability only; doctor reads them and no gate does.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -83,6 +99,8 @@ class HarnessCapabilities(BaseModel):
     review_engine: bool
     repair_entry: RepairEntry
     tool_narrowing: ToolNarrowing
+    mcp_context_narrowing: ContextNarrowing
+    skill_context_narrowing: ContextNarrowing
     usage_source: UsageSource
 
 

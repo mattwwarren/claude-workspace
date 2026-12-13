@@ -33,6 +33,7 @@ from cw.models.orchestrator_config import (
 from cw.models.runtime_capabilities import normalize_runtime_capabilities
 from cw.models.tasks import DEFAULT_LANE
 from cw.models.worker_effort import WorkerEffort
+from cw.models.worker_profile import WorkerProfile
 
 # The ceiling of ``outbox.max_entries_per_run`` and of ``cw outbox drain
 # --limit`` (#3706). Lives here, not in ``cw.outbox``: the models layer must
@@ -738,6 +739,10 @@ class ClientConfig(BaseModel):
     # rollout control. Read it only through the resolver accessors
     # (tracker_mcp_server, tickets_plugin_id, tickets_preflight).
     bindings: Bindings = Field(default_factory=Bindings)
+    # RFC 0022 P1 (#4104): opt-in worker profile, a ceiling on what a worker loads.
+    # Presence opts in (``{}`` = no extras); None or an absent key is today's
+    # behavior. A lane's block replaces it wholesale. See cw.worker_profile.
+    worker_profile: WorkerProfile | None = None
     # RFC 0019 O2 (#3706): the outbox drain switch and per-run cap.
     outbox: OutboxConfig = Field(default_factory=OutboxConfig)
     epic: EpicConfig = Field(default_factory=EpicConfig)

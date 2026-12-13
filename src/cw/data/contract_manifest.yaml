@@ -848,6 +848,12 @@ elements:
       codex: {disposition: not-applicable, reason: "cw does this outside the turn (RFC 0018 C2, #3061): the codex IMPL executor runs it in cw.codex_impl, so it is not part of the model prompt"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
       local: {disposition: not-applicable, reason: "aider has no agent turn; result synthesized from git"}
+  impl.subagent-gate-ceiling:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: not-applicable, reason: "no impl subagent: cw runs the repo's gates itself (src/cw/stage_verification/impl_gates.py run_quality_gates)"}
+      opencode: {disposition: not-applicable, reason: "names Claude Code-only machinery (Agent tool, Skill tool, hooks); opencode prompts are self-contained (see the shared-fragment note in src/cw/opencode_runner.py)"}
+      local: {disposition: not-applicable, reason: "aider has no agent turn; result synthesized from git"}
   impl.pre-completion-merge-guard:
     cells:
       claude-native: {disposition: implemented}
@@ -1656,6 +1662,12 @@ elements:
     cells:
       claude-native: {disposition: implemented}
       codex: {disposition: not-applicable, reason: "cw does this in Python: no subagent is spawned, so there is no isolation to require"}
+      opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
+      local: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}, note: "local declares IMPL only; a lane routing this stage to local parks stage_unsupported before spawn (#3219)."}
+  finalize.pre-spawn-gate-run:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: not-applicable, reason: "cw does this in Python: cw runs the create-path gates itself (src/cw/stage_verification/finalize_gates.py), with no subagent"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
       local: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}, note: "local declares IMPL only; a lane routing this stage to local parks stage_unsupported before spawn (#3219)."}
   finalize.prep-pr-invocation-blocked-by-harness-s:
