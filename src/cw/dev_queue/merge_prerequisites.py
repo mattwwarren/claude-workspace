@@ -12,6 +12,11 @@ removal releases or restamps a sessionless ``dependency_hold`` parked on the
 removed PR, so the row does not wait on a prerequisite that no longer exists.
 An operator ``hold`` on the same PR looks the same as a gate park and is
 released the same way (documented in the dispatch runbook).
+
+:func:`bind_scope_blocker` is the declaration that also binds the PR to one
+scope drift park (#4042): it adds the entry or annotates the existing one, and
+``cw.dev_queue.scope_recovery.record_scope_blocker`` owns its checks. A
+removal drops the entry with its bindings.
 """
 
 from __future__ import annotations
@@ -37,13 +42,14 @@ from cw.models.merge_prerequisite import MergePrerequisite, unsatisfied
 if TYPE_CHECKING:
     from cw.models import DevQueueStore, TicketTask
     from cw.models.pr_ref import PrRef
+    from cw.models.scope_recovery import ScopeBlockerBinding
 
 _log = logging.getLogger(__name__)
 
 # A bound on one row's list: a typo loop cannot grow the row without limit.
 MAX_MERGE_PREREQUISITES: Final = 8
 
-PrerequisiteOutcome = Literal["declared", "unchanged", "removed"]
+PrerequisiteOutcome = Literal["declared", "bound", "unchanged", "removed"]
 
 
 @dataclass(frozen=True)
@@ -97,10 +103,31 @@ def check_declarable(task: TicketTask) -> None:
         raise CwError(msg)
 
 
+def _entry_for(task: TicketTask, ref: PrRef) -> MergePrerequisite | None:
+    key = ref.key()
+    return next((e for e in task.merge_prerequisites if e.pr.key() == key), None)
+
+
 def has_prerequisite(task: TicketTask, ref: PrRef) -> bool:
     """True iff *task* already lists *ref* (satisfied or not)."""
-    key = ref.key()
-    return any(entry.pr.key() == key for entry in task.merge_prerequisites)
+    return _entry_for(task, ref) is not None
+
+
+def scope_blocker_bound(
+    task: TicketTask,
+    ref: PrRef,
+    *,
+    session_id: str | None,
+    parked_at: datetime | None,
+    head_sha: str | None,
+) -> bool:
+    """True iff *ref* is already bound to this park episode of *task*."""
+    entry = _entry_for(task, ref)
+    return entry is not None and any(
+        (binding.session_id, binding.parked_at, binding.head_sha)
+        == (session_id, parked_at, head_sha)
+        for binding in entry.scope_blockers
+    )
 
 
 def _is_own_pr(task: TicketTask, ref: PrRef, repo: str) -> bool:
@@ -116,13 +143,10 @@ def _is_own_pr(task: TicketTask, ref: PrRef, repo: str) -> bool:
     return False
 
 
-def _declare_in_row(
-    store: DevQueueStore, task: TicketTask, ref: PrRef, repo: str, actor: str
-) -> PrerequisiteResult:
-    """The check-then-append window of :func:`declare_prerequisite` (lock held)."""
-    check_declarable(task)
-    if has_prerequisite(task, ref):
-        return _result(task, ref, "unchanged")
+def _check_new_entry(
+    store: DevQueueStore, task: TicketTask, ref: PrRef, repo: str
+) -> None:
+    """Raise :class:`CwError` unless *ref* may be added to *task*'s list."""
     if len(task.merge_prerequisites) >= MAX_MERGE_PREREQUISITES:
         msg = (
             f"ticket {task.ticket_id} already has {MAX_MERGE_PREREQUISITES}"
@@ -143,19 +167,60 @@ def _declare_in_row(
             f" {task.ticket_id}"
         )
         raise CwError(msg)
-    task.merge_prerequisites.append(
-        MergePrerequisite(pr=ref, repo=repo, actor=actor, declared_at=datetime.now(UTC))
-    )
+
+
+def _declare_in_row(
+    store: DevQueueStore,
+    task: TicketTask,
+    ref: PrRef,
+    repo: str,
+    actor: str,
+    *,
+    binding: ScopeBlockerBinding | None = None,
+) -> PrerequisiteResult:
+    """The check-then-write window of a declaration (lock held).
+
+    A listed PR is ``unchanged``, unless *binding* annotates it.
+    """
+    check_declarable(task)
+    entry = _entry_for(task, ref)
+    if entry is not None and binding is None:
+        return _result(task, ref, "unchanged")
+    if entry is None:
+        _check_new_entry(store, task, ref, repo)
+        entry = MergePrerequisite(
+            pr=ref, repo=repo, actor=actor, declared_at=datetime.now(UTC)
+        )
+        task.merge_prerequisites.append(entry)
+    if binding is not None:
+        entry.scope_blockers.append(binding)
     save_dev_queue(store)
+    outcome: PrerequisiteOutcome = "declared" if binding is None else "bound"
     _log.info(
-        "merge prerequisite declared ticket=%s client=%s pr=%s repo=%s actor=%s",
+        "merge prerequisite %s ticket=%s client=%s pr=%s repo=%s actor=%s",
+        outcome,
         task.ticket_id,
         task.client,
         ref.label(),
         repo,
         actor,
     )
-    return _result(task, ref, "declared")
+    return _result(task, ref, outcome)
+
+
+def bind_scope_blocker(
+    store: DevQueueStore,
+    task: TicketTask,
+    ref: PrRef,
+    *,
+    repo: str,
+    binding: ScopeBlockerBinding,
+) -> PrerequisiteResult:
+    """Add or annotate *ref*'s entry with *binding*. The caller holds the lock.
+
+    Raises :class:`CwError` when *ref* cannot be declared, before mutating.
+    """
+    return _declare_in_row(store, task, ref, repo, binding.actor, binding=binding)
 
 
 def declare_prerequisite(

@@ -140,7 +140,15 @@ from __future__ import annotations
 #     or null. Derived at spawn by cw.stage_verification.impl_operator_directions,
 #     never persisted on the row; the key is always present. A context below 24
 #     reads as no directions.
-CW_CONTEXT_SCHEMA_VERSION = 24
+# v25: added `queue_metadata.plan_return` and `queue_metadata.scope_retry`
+#     (#4042). `plan_return` is `{transition_id, returned_at, head_sha,
+#     park_extra_files, historical_review_feedback}` while a returned plan waits
+#     for its signature, else null; the feedback is the record the replan
+#     removed, set only while it reviewed the adopted head. `scope_retry` is
+#     `{transition_id, head_sha, base_branch, bound_base_oid, proof_base_oid}`
+#     for an open scope drift retry at IMPL, else null. Both keys are always
+#     present; a context below 25 reads as neither.
+CW_CONTEXT_SCHEMA_VERSION = 25
 
 # Schema version for ``.cw/context.json`` (the ticket context file, not the
 # ``.claude/cw-context.json`` above). History:

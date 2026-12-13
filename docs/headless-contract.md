@@ -285,11 +285,11 @@ Full v3 shape with Phase B and Phase E fields (issue #174):
 
 | Reason | Meaning |
 |---|---|
-| `impl_failed` | Implementation agent returned BLOCK or failed quality gates after 2 attempts. |
+| `impl_failed` | Implementation agent returned BLOCK or failed quality gates after 2 attempts. `details` starting `scope_retry_stale` or `scope_retry_unreadable` is the retry boundary check ("Plan Scope Drift Recovery: Worker Contract (#4042)"). |
 | `review_blocked` | MUST_FIX findings persisted after 5 fix-loop cycles (the hard cap). Also posts the still-unresolved blocking findings as a tracker comment (#1815). In clean mode (`review.convergence: clean`, #2787) it is also the `max_cycles` backstop stop (its `blocker.details` says so); a same-tip `cw dev-queue requeue` releases it once the operator has raised `review.max_cycles`. The posted comment body is also saved to `.cw/review-park-findings.json` so a REVIEW regress into IMPL delivers it (#3762). |
 | `review_not_converging` | **#2787** — a clean-mode review (`review.convergence: clean`) stopped because the new-accepted-finding count failed to fall across the no-progress window (a window whose smallest count is 1 is noise and never stalls) (`no_progress`) or a finding was fixed and came back (`oscillation`). Posts the convergence history comment then `cw signal-park`; `blocker.stage` is `"stage3_review"`, `retry_eligible: false`; routes to BLOCKED_ON_USER. Release per stop: `no_progress` is released only by a commit (`cw dev-queue requeue <T> -c <C> --stage impl --regress`); `oscillation` by `cw review converge operator-settle` for every recurring finding and then a same-tip `cw dev-queue requeue <T> -c <C>`, or by a commit. Open-enum addition. |
 | `confirm_backend_unavailable` | **#2787** — the clean-mode independent confirmation round could not run because its backend is down: codex missing, an auth failure or another non-zero exit the backend itself reported, or a crash (`cw review confirm` exit 3). A member of `OPERATOR_UNAVAILABLE_BLOCKER_REASONS`: an uncharged `awaiting_operator_availability` park with `retry_eligible: true`, so the backend must be restored before the requeue. It means backend-down only: content-level reviewer failures (a partial review, reviewers failing, unparseable output, findings discarded unread, a prompt-size rejection (`input_too_large`, `file_too_large`)) and an interrupted or stale confirmation job are `agent_block`, and the fourth same-cause failure at one sha escalates to `agent_block`. Open-enum addition. On a codex REVIEW lane (#2791) the confirm backend is Claude: `claude` missing from PATH, every reviewer role failing on the backend side (an `is_error` envelope, an auth failure or another non-zero exit), or a crashed call. `blocker.details` then starts with `backend=claude;`. Content-level Claude failures there return the synthesized `codex_*` reason instead, and nothing is recorded against the ledger. |
-| `codex_convergence_ledger_error` | **#2791** — a ledger, git or file step failed after a completed codex review under `review.convergence: clean`: an unreadable, corrupt or foreign convergence ledger (one another loop backend wrote), a `git merge-base` failure, a codex verdict whose `reviewed_sha` is not HEAD, or a failed ledger save. `blocker.stage: "stage3_review"`, `retry_eligible: true`. It parks the row to BLOCKED_ON_USER and the orchestrator may requeue it: dispatch never reads `retry_eligible`, so the flag is advice and nothing auto-retries. The advice is conditional on cause: a failed save is transient, but a foreign or corrupt ledger or a `reviewed_sha` that is not HEAD repeats identically, so triage `blocker.details` before the requeue (`cw dev-queue requeue <T> -c <C> --stage review`). The park is charged; it is not an uncharged operator-availability park. The completed codex review and its verdict are kept, so the verdict comment still posts. Open-enum addition, no version bump (A17 precedent). |
+| `codex_convergence_ledger_error` | **#2791** — a ledger, git or file step failed after a completed codex review under `review.convergence: clean`: an unreadable, corrupt or foreign convergence ledger (one stamped for another loop backend that holds no codex loop round), a `git merge-base` failure, a codex verdict whose `reviewed_sha` is not HEAD, or a failed ledger save. `blocker.stage: "stage3_review"`, `retry_eligible: true`. It parks the row to BLOCKED_ON_USER and the orchestrator may requeue it: dispatch never reads `retry_eligible`, so the flag is advice and nothing auto-retries. The advice is conditional on cause: a failed save is transient, but a foreign or corrupt ledger or a `reviewed_sha` that is not HEAD repeats identically, so triage `blocker.details` before the requeue (`cw dev-queue requeue <T> -c <C> --stage review`). The park is charged; it is not an uncharged operator-availability park. The completed codex review and its verdict are kept, so the verdict comment still posts. Open-enum addition, no version bump (A17 precedent). |
 | `codex_fix_gate_failed` | **#3056** — a codex fix cycle changed files, but a repo quality gate refused it before the commit: a gate (from `prep_pr_state.py detect-gates`, pinned at cycle start) exited non-zero or left the worktree changed, or `prep_pr_state.py` was missing, stale (no `gate-timeout`) or failing. `blocker.stage: "stage3_review"`, `retry_eligible` unset. The cycle's edits are pinned under `refs/cw/refused-cycles/` (named in `recovery_hint`) and the worktree is reset; fix what the gate reports (or install `prep_pr_state.py`), then `cw dev-queue requeue <T> -c <C> --stage review`. A gate with a declared autofix (#3412) is first autofixed and re-checked; it parks only if that re-check still fails, with the original output. Open-enum addition, no version bump. |
 | `plan_missing` (codex IMPL, #3530) | Its `details` may carry `identity_unresolved:` on a non-GitHub tracker when no operator id is configured or a plan-marked comment has no author id, so the plan author could not be checked. Open-enum addition, no version bump. |
 | `impl_failed` (codex IMPL, #3061) | At `stage2_impl` on the codex IMPL executor this reason also covers cw-run checks, named in `blocker.details`: `merge_in_progress` (#3529: a worktree arrived mid-merge with no regress into IMPL, an adopted merge's conflict markers or untouched unmerged path survived the turn, or `MERGE_HEAD` outlived cw's commit), `resume_turn_made_no_change` (#3529: a resumed branch's turn left the tree unchanged), `Pre-Stage Detector Guard: HEADLESS BLOCK` (#3529: the staleness script's marker is missing or stale), `merge_conflict_with_default_branch` (a non-repair row's branch conflicts with `origin/<default>`), `review_feedback_stale` (repair feedback no longer matches the live PR, repo, head or branch, or a lookup failed), `repair_turn_made_no_change`, a failing quality gate (its output follows), a gate 4 ruff, mypy, mypy-baseline or `tests.prepare` failure (#3531, `details` start `Step 2.5 gate 4 failed:`) and a scope-conformance tooling failure. `next_actions: ["user_resolve_codex_impl_failure"]`. Fix the cause, then `cw dev-queue requeue <T> -c <C>`. Reasons reused unchanged, no version bump: `plan_missing`, `plan_scope_drift`, `empty_diff_no_commits` (status `empty_diff_blocked`), `impl_not_pushed`, `codex_fix_scope_drift`, `codex_fix_dirty_start`, `codex_fix_hook_failed`. |
@@ -627,6 +627,8 @@ Until then, cw must treat all non-terminal exits as orchestrator-driven recovery
 
 **Note (A17 addendum, #2918, retired by #2979, recorded again by #2980):** A converge ledger round may carry `kind: delta`. #2918 recorded it over a merge of the default branch that overlapped the branch's files; #2979 retired that round (a textually clean merge never stales the tip any more). #2980 records `kind: delta` again: `cw review converge delta-confirm` reviews only the conflict resolution of a default-branch merge and records the round itself (a worker still cannot self-report one through `record-round`). A ledger or friction line that holds one (`review_round_<n>: kind=delta ...`) parses as before. **No version bump** — an open enum keeps the value; nothing a consumer reads was removed.
 
+**Note (A17 addendum, #3729):** `kind: delta` is also recorded by `cw review converge delta-confirm` for plain commits after a clean round whose tree equals the repo's autofix output; `verify-tip` adds the optional `autofix_files` list beside `delta_confirm_eligible`. A worker still cannot self-report a delta round through `record-round`. **No version bump** — an open enum keeps the value and the new key is additive.
+
 **Note (A17 addendum, #4112):** `cw review converge basis` is a read-only command that prints the review basis the next built-in roster `loop` round should record: `mode` (`full` | `delta`), `full_reason` (a closed `BasisFullReason` value on a full basis, else null), `prior_head` and `prior_round` (delta only), `diff_base` (omitted when the ledger pins none), `next_action` and `head`. A `record-round` payload may echo that whole object as an optional `basis` field; cw re-derives it before the ledger transaction and refuses a stale echo, recording nothing. A delta needs the prior round to have echoed its basis too. `RoundRecord` gains optional `basis` and `unread`, absent from dumps when unset; the accessors `round_read_mode` and `round_prior_head` read the basis for built-in and engine rounds alike. The codex lane's built-in loop rounds now store `basis` too (#4114), derived in-process at record time with two extra `full_reason` values, `loop_reentry` and `loop_baseline_mismatch`; the confirm round and engine rounds store none. `RoundView` and `cw review history` are untouched until R4. **Additive, no version bump**; `schema_version` stays 1.
 
 **Note (A17 addendum, #4113):** `cw review converge roster` is a read-only command for a delta loop round on the claude-native lane. It takes the `converge basis` output (a file or `-`; it must be a delta) plus `--base`, `--scope-tier` and the optional `--large-diff`, `--mutates-persisted-state` and `--has-ticket-context` flags, and prints `prior_head`, `head`, `prior_round`, `roster` (the floor `Code Quality Reviewer`, the reviewers the delta's file categories or the mutation flag add, and the spawnable reviewers of still-open findings), `floor`, `categories`, `open_findings` (the prior round's accepted findings with disposition `fixed`), `friction_lines` and `instructions`. A missing or unreadable prior-round verdict file still exits 0, with empty `open_findings` and a `delta_prior_verdict_unavailable` friction line; an invalid basis or a delta git cannot diff exits 1; a usage error exits 2. The sentinel and the ledger schema are unchanged; a delta round's still-open finding re-reported with the same identity stops the loop on the existing oscillation rule (`review_not_converging`). **Additive, no version bump.**
@@ -954,6 +956,52 @@ false-park auto-requeue recipe would re-dispatch an adopted PR at an
 unreviewed head or while it is still red. Auto callers of `requeue_ticket`
 (`drain`, the concierge recipes, `cw spawn close --requeue`) never pass the
 re-pin or re-check inputs, so they cannot release these parks.
+
+## Plan Scope Drift Recovery: Worker Contract (#4042)
+
+`cw dev-queue recover-plan-scope-drift` recovers an adopted row parked
+`plan_scope_drift` without granting a file (operator view:
+`docs/dispatch-runbook.md`, "Plan scope drift recovery (#4042)"). Two
+`queue_metadata` keys carry it to a worker (cw-context schema v25). Both keys
+are always present, and a context below 25 reads as neither.
+
+`queue_metadata.plan_return` is `null` unless the row holds a returned plan that
+is not yet signed:
+
+- `transition_id`, `returned_at`: the replan transition.
+- `head_sha`: the adopted head the replan was bound to.
+- `park_extra_files`: the files the drift park named. Information, not a grant;
+  `null` means unknown, `[]` means none.
+- `historical_review_feedback`: the review record the replan removed, set only
+  while the head it reviewed is still the adopted head, else `null`. It is
+  untrusted evidence, never a current verdict, and never populates
+  `queue_metadata.review_feedback`.
+
+A PLAN worker on a returned plan never exits `stale_dispatch` or `no_op` for the
+adopted PR, treats any earlier plan as input without approval, and completes
+Step 1g after both review stations reviewed the final text
+(`auto-dev-plan.md`, "Returned plan"). cw parks the finished row
+`approval_gate`; a `no_op`, stage-success or scope-gated result never advances
+or retires it. Markers alone do not make the plan signable: on claude-native cw
+verifies the stations from the harness's subagent records.
+
+`queue_metadata.scope_retry` is `null` unless the row has an open
+`retry-original-plan` at `impl`: `{transition_id, head_sha, base_branch,
+bound_base_oid, proof_base_oid}`. Before its first write the IMPL worker
+requires origin's branch tip and its local `HEAD` to equal `head_sha`, and
+origin's `base_branch` tip to equal `proof_base_oid`. On failure it writes
+nothing and exits `blocked` with `blocker.reason: "impl_failed"` and
+`blocker.details` **starting** with one of:
+
+- `scope_retry_stale`: the values were read and differ, a missing ref included.
+  cw invalidates the retry and restores the drift park.
+- `scope_retry_unreadable`: a command failed. cw returns the row to PENDING,
+  uncharged, for 60 seconds; a 15-minute streak pages once.
+
+Without an open retry on the row, either report is an ordinary `impl_failed`
+block. `claude-native` runs the check from the stage doc
+(`impl.scope-retry-boundary`); `codex` runs it in cw before any merge or turn;
+other backends are refused at the claim gate.
 
 ## The `gate_timeout` Disposition (#3372)
 
@@ -1848,6 +1896,7 @@ FINALIZE re-run keep it, as they keep the approval.
 | `deferrals` | `[{fingerprint, identity, severity, rule_id, file, line, debt_key, ticket_id, ticket_url}]` \| null | deferred findings |
 | `overrides` | `[{kind, actor, reason, recorded_at}]` | `kind`: `must_fix_override`, `operator_settle`, `finding_disposition` |
 | `findings` | `[{fingerprint, identity, severity, rule_id, file, line, disposition}]` \| null | bounded ledger digest, no evidence text |
+| `rounds` | `{full, delta, confirm}` \| null | read mode of the converged epoch's rounds; `confirm`: `full` \| `delta` \| `none` |
 
 **`verdict`.** No-engine case: always `PASS`, because a non-clean exit writes
 nothing. Engine case: copied from the summary, which must be `PASS`. The
@@ -1892,6 +1941,27 @@ matching record once that record has a ticket. They stay `null` while no record
 matches, including a record still `emitted` with no ticket id yet, and a legacy
 deferral with no `debt_key` stays `null`.
 
+**`rounds`.** How the review rounds read the diff (#4115, RFC 0022 R4).
+`full` and `delta` count the rounds of the current epoch,
+`ledger.rounds[ledger.epoch_start_round:]`, the slice the review basis
+derivation reads. Every round counts whatever its kind, so `full + delta` is
+the epoch's round count. Each round's mode comes from `round_read_mode`, the
+only reader: the echoed basis wins, then the engine basis, then a `delta`
+round kind. A ledger with no basis, no engine basis and no delta-kind round
+reads all-full; a legacy engine-delta round (`kind=loop`,
+`engine_review.basis.mode == "delta"`) and a delta-confirm (`kind=delta`) read
+delta. `confirm` is the read mode of the latest `confirm` or `delta` round:
+`full` (a confirm round, always full by construction), `delta` (the final clean
+round is a delta-confirm) or `none` (no confirm round, including
+`confirm_backend: none`). The read mode is as recorded: a worker that skips the
+basis echo on a delta round still reads full (`verify_round_basis(None)` passes
+through), and RFC 0022 R2 and R3 own making the echo mandatory. `rounds` is
+`null` ("not reported", the convention `deferrals` and `findings` use) for a
+blocking-mode client, when no ledger was read, or on an attestation written
+before this field; it is never read as all-full. It is computed only in the
+clean-exit write and is never added to an existing attestation by a refresh.
+A null `rounds` is omitted from the serialized attestation.
+
 ### 13.3 Ordering and bounds
 
 Lists are sorted once, before the row is stored, so the row, cw-context and a
@@ -1935,6 +2005,12 @@ Help text (the output contract):
 > config and never from the context; a blocking-mode client tolerates no
 > merge. Never writes a ref, the index or a worktree file; it may add
 > unreachable git tree objects.
+>
+> With ``--json`` the object also carries ``rounds`` (``full``, ``delta`` and
+> ``confirm``, or null when the attestation reports none). It is a claim read
+> from the worker-writable context: ``valid`` depends only on the head, and
+> ``rounds`` also appears on an ``invalid:*`` result once the attestation has
+> loaded.
 
 Options: `--ticket` (default: the context's top-level `ticket_id`),
 `--client` (default: the context's top-level `client`; also names the live
@@ -1961,8 +2037,13 @@ Verdict tokens, in check order:
 
 `--json` prints one object with `verdict` (the token), `valid` (bool),
 `detail`, `offending_commit`, `offending_path`, `attestation_head_sha`,
-`head_sha`, `engine`, `reviewer_backend`, `ticket_id` and `client` (`null`
-where unknown). Exit codes: 0 `valid`, 1 any `invalid:*`, 2 usage error.
+`head_sha`, `engine`, `reviewer_backend`, `ticket_id`, `client` and `rounds`
+(`null` where unknown). `rounds` is the attestation's `rounds` object
+(section 13.2), `null` when it reports none and on a load-level invalid
+(`missing`, `unreadable`, `schema_version`, `malformed`). It is a claim: `valid`
+depends only on the head, and `rounds` also appears on any later `invalid:*`
+result. The plain output stays one line. Exit codes: 0 `valid`, 1 any
+`invalid:*`, 2 usage error.
 
 ### 13.5 Tolerated later commits
 
@@ -2054,6 +2135,45 @@ never grant. The reconciler never reconciles a MUST_FIX, `coverage.*` or
 `--json` gains the additive `approval.review_attestation` object
 (`head_sha`, `engine`, `reviewer_backend`).
 
+### 13.6a `large_tier_release`: an attestation in place of a recorded approval (#4209)
+
+A `large`-tier ticket ships only when finalize Step 4.0 finds a recorded review
+approval valid for the head. The `large_tier_release` setting names what else may
+clear that check. It is set per lane (`lanes[].large_tier_release`), with a
+client-level default (`large_tier_release`); the lane wins, then the client, then
+`approval`. It is read from the live cw-owned client config, never from the
+context.
+
+- `approval` (default): only a recorded review approval valid for the head.
+  Exactly the behaviour before the setting existed.
+- `attestation`: a review sign-off attestation also clears the check when ALL of
+  these hold; any failure falls back to `approval`, with the reason appended to
+  the park detail:
+  1. `cw review attestation check` is `valid` for the shipping head (a tolerated
+     later commit is valid, section 13.5);
+  2. `engine` is set and equals the client's configured
+     `review.engine.skill`; a `null` engine never counts;
+  3. `verdict` is `PASS` and `counts.must_fix` is `0`;
+  4. `overrides` is empty;
+  5. `written_at` is no more than 14 days old, and not dated in the future
+     beyond five minutes of clock skew.
+- `off`: the tier never blocks finalize for the lane.
+
+Three consumers share one predicate (`cw.large_tier_release`), so they agree:
+`cw review check-approval` (finalize Step 4.0), the dispatch claim gate, and the
+repair fence. The claim gate and the fence read the attestation from the row,
+which only cw writes; `check-approval` reads it from the cw-context claim and
+verifies it, as section 13.6 describes. An attested ticket prints
+`REVIEW_APPROVAL_RECORDED` on stdout, so Step 4.0's continue tokens do not
+change. For a lane that sets the mode away from `approval`, `cw review
+check-approval` also prints `REVIEW_APPROVAL_RULE: <rule> (large_tier_release=<mode>,
+set by <lane|client|default>)` on stderr, where `<rule>` is `attestation_valid`,
+`approval_recorded`, `release_off`, `tier_small` or `park_<token>`; a default lane
+prints nothing extra. The codex finalize path carries it as the friction entry
+`large_tier_rule: <rule>`, and `cw dev-queue show` prints it on its
+`large_tier_release:` line (`--json`: additive `large_tier_release` object with
+`mode`, `source`, `last_rule`).
+
 ### 13.7 PR-body sign-off section (#3043, RFC 0017 II2)
 
 GitHub #3043 (RFC 0017 II2). When the client opts in with
@@ -2104,13 +2224,16 @@ appears only when the PR head differs from the attested head.
     - verdict: PASS
     - outstanding at head: must_fix <n>, should_fix <n>
     - risk: <LOW | MEDIUM | HIGH | not reported>
+    - review rounds: <<F> full, <D> delta (confirm round: <full | delta | none>) | not reported>
     - acceptance: <none | not reported | rows as "  - <id>: <PASS|FAIL|NOT_APPLICABLE>">
     - accepted debt: <none | not reported | rows as "  - <severity> <file> - — <ticket link | ticket pending>">
     - overrides: <none | rows as "  - <kind> by <actor> at <recorded_at>: <reason>">
     <!-- cw-review-signoff:end -->
 
 `debt`, `nit`, `principle`, `found_during_review` and `written_at` are never
-shown. A null list reads `not reported`; an empty list reads `none`; a
+shown. `review rounds` renders the attestation's `rounds` (section 13.2), or
+`not reported` when it is null; its values are ints and a closed enum, so it
+is not sanitized. A null list reads `not reported`; an empty list reads `none`; a
 non-empty list is shown as child rows with no inline value. The accepted-debt
 rows come from the deferred-findings artifact (`.cw/deferred-findings.md`, its
 `DEFERRED` entries and their `ticket:` line, the same links `cw review debt`
@@ -2135,7 +2258,7 @@ Truncation. When the redacted section does not fit one comment body, the lists
 are dropped and the scalar fields kept. The exact list-less form is the block
 above with the `acceptance`, `accepted debt` and `overrides` lines removed (the
 parent lines and their children together), so an absent line cannot read as an
-empty list. That form is reported as `truncated`. If even it does not fit, the
+empty list; the scalar `review rounds` line is kept. That form is reported as `truncated`. If even it does not fit, the
 section is skipped as `truncated`.
 
 Command. `cw review signoff render --body-file <path> --pr-head <sha>

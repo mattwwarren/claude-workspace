@@ -28,12 +28,16 @@ commit the worktree's convergence ledger (``.cw/review-convergence.json``) has
 since reviewed again through a non-codex clean-mode loop and converged. The
 verdict is then ``clean`` with no override, but only when every one of these
 holds, and any failure falls through to the unchanged logic below: the ledger
-is this ticket's, ``converged``, with a hex ``last_clean_sha`` and a loop
-backend other than ``codex``; the verdict's ``reviewed_sha`` is a strict
-ancestor of ``last_clean_sha``; and HEAD equals ``last_clean_sha`` or is past it
-by only commits the finalize tip rule tolerates (#4196): no non-merge commit not
-already on ``origin/<default-branch>``, and every merge after the ledger head has
-its non-first parents on it. ``<default-branch>`` is cw-context ``base_branch``,
+is this ticket's, ``converged``, with a hex ``last_clean_sha`` and a clean round
+backend other than ``codex`` (#4231: the backend of the newest ``loop`` round
+when a ``loop`` or ``delta`` round reviewed ``last_clean_sha``, else the
+ledger's ``loop_backend``; a ``confirm`` or ``delta`` round never decides it, and
+a matched round whose backend is not a string blocks); the verdict's
+``reviewed_sha`` is a strict ancestor of ``last_clean_sha``; and HEAD equals
+``last_clean_sha`` or is past it by only commits the finalize tip rule
+tolerates (#4196): no non-merge commit not already on
+``origin/<default-branch>``, and every merge after the ledger head has its
+non-first parents on it. ``<default-branch>`` is cw-context ``base_branch``,
 else ``world_state_snapshot.origin_main_branch``. The script never fetches, so an
 unfetched or missing ``origin/<default-branch>`` ref fails closed. The superseded
 verdict's findings are not re-checked here.
@@ -109,6 +113,10 @@ _VERDICT_WRITER_BACKEND = "codex"
 _LEDGER_RELATIVE_PATH = Path(".cw") / "review-convergence.json"
 # cw.review_convergence.LEDGER_STATUS_CONVERGED
 _LEDGER_CONVERGED = "converged"
+# cw.review_convergence.RoundKind members: a loop round is a full-diff review; a
+# delta round reads only a resolution diff.
+_LOOP_ROUND_KIND = "loop"
+_DELTA_ROUND_KIND = "delta"
 # Hex-only also rules out option injection into the git argv below.
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 # Full-length only (#4196): an abbreviated sha keeps today's strict-equality behavior.
@@ -383,6 +391,32 @@ def _load_ledger(path: Path) -> dict[str, object] | None:
     return doc if isinstance(doc, dict) else None
 
 
+def _reached(record: dict[str, object], sha: str) -> bool:
+    """True when a loop or delta round *record* reviewed *sha*."""
+    reviewed = record.get("reviewed_sha")
+    return (
+        record.get("kind") in (_LOOP_ROUND_KIND, _DELTA_ROUND_KIND)
+        and isinstance(reviewed, str)
+        and reviewed.lower() == sha.lower()
+    )
+
+
+def _clean_round_backend(ledger: dict[str, object], last_clean: str) -> object:
+    """The newest full-diff round's backend when a round reached *last_clean*.
+
+    A confirm or delta round runs on the confirm backend and a delta reads only a
+    resolution diff, so neither says which loop cleared the branch. With no round
+    reaching *last_clean*, or no loop round, the ledger's field decides.
+    """
+    raw = ledger.get("rounds")
+    rounds = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+    if any(_reached(r, last_clean) for r in rounds):
+        for record in reversed(rounds):
+            if record.get("kind") == _LOOP_ROUND_KIND:
+                return record.get("backend")
+    return ledger.get("loop_backend")
+
+
 def _superseding_ledger(
     verdict_path: Path,
     ticket: str,
@@ -390,29 +424,34 @@ def _superseding_ledger(
     head: str,
     default_branch: str | None,
 ) -> tuple[str, str] | None:
-    """``(last_clean_sha, loop_backend)`` when a converged ledger supersedes.
+    """``(last_clean_sha, clean_round_backend)`` when a converged ledger supersedes.
 
     The verdict was written by the codex lane at ``reviewed_sha``; it is
     superseded only when this ticket's converged ledger reviewed a strict
-    descendant through a non-codex loop, and HEAD either is exactly that commit
-    or is past it by only the commits the tip rule tolerates (#4196). None for
-    every other case, so the caller falls through to the unchanged logic.
+    descendant through a loop round that did not run on codex (#4231: the round
+    that reached ``last_clean_sha`` decides, not the ledger's top-level
+    ``loop_backend``, which a later ``init`` may have restamped), and HEAD either
+    is exactly that commit or is past it by only the commits the tip rule
+    tolerates (#4196). None for every other case, so the caller falls through to
+    the unchanged logic.
     """
     ledger = _load_ledger(verdict_path.parent.parent / _LEDGER_RELATIVE_PATH)
     if ledger is None or ledger.get("ticket_id") != ticket:
         return None
     last_clean = ledger.get("last_clean_sha")
-    backend = ledger.get("loop_backend")
     if (
         ledger.get("status") != _LEDGER_CONVERGED
         or not isinstance(last_clean, str)
         or not _SHA_RE.match(last_clean)
+    ):
+        return None
+    backend = _clean_round_backend(ledger, last_clean)
+    exact = head.lower() == last_clean.lower()
+    if (
+        reviewed_sha.lower() == last_clean.lower()
         or not isinstance(backend, str)
         or backend == _VERDICT_WRITER_BACKEND
     ):
-        return None
-    exact = head.lower() == last_clean.lower()
-    if reviewed_sha.lower() == last_clean.lower():
         return None
     if not _is_ancestor(verdict_path.parent, reviewed_sha, last_clean):
         return None
@@ -559,8 +598,8 @@ def check_must_fix_override(
             "clean",
             (
                 f"saved codex verdict at {reviewed_sha} superseded by converged"
-                f" clean-mode ledger head {last_clean} (loop backend {backend!r},"
-                f" not {_VERDICT_WRITER_BACKEND!r}); its findings were not"
+                f" clean-mode ledger head {last_clean} (clean round backend"
+                f" {backend!r}, not {_VERDICT_WRITER_BACKEND!r}); its findings were not"
                 " re-checked here" + _past_suffix(head, last_clean, default_branch)
             ),
             reviewed_sha=reviewed_sha,

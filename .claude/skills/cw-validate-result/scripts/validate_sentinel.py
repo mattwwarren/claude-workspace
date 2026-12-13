@@ -28,30 +28,16 @@ from typing import Any, get_args
 
 
 def _bootstrap_sys_path() -> None:
-    """Defensive only -- NOT what makes ``cw`` imports work.
-
-    This script's documented invocation (``cw-validate-result/SKILL.md``)
-    runs via ``uv run --project "$(git rev-parse --show-toplevel)" python
-    ...`` -- inside the repo venv, where ``cw`` is editable-installed and
-    its compiled deps (e.g. ``pydantic_core``) are ABI-matched to that
-    interpreter. Under a bare ``/usr/bin/python3`` this bootstrap does NOT
-    make ``cw`` importable: the failure is missing dependencies, not
-    ``sys.path`` reachability (``import pydantic`` fails there too, #1598).
-
-    # Why: this cannot be extracted to a shared module — it must run BEFORE any cw
-    # import, so there is no shared cw path yet to import it from. Each standalone
-    # script that imports cw carries its own copy. Do not deduplicate.
-    """
-    for parent in Path(__file__).resolve().parents:
-        if (parent / "pyproject.toml").exists():
-            src = str(parent / "src")
-            if src not in sys.path:
-                sys.path.insert(0, src)
-            return
-    msg = (
-        f"Could not locate pyproject.toml walking up from {__file__} — bootstrap failed"
-    )
-    raise RuntimeError(msg)
+    """Use the checkout's src tree when present, else the installed package."""
+    # .claude/skills/<skill>/scripts/<script>.py in a source checkout.
+    root = Path(__file__).resolve().parents[4]
+    src = root / "src"
+    if (
+        (root / "pyproject.toml").is_file()
+        and (src / "cw/__init__.py").is_file()
+        and str(src) not in sys.path
+    ):
+        sys.path.insert(0, str(src))
 
 
 _bootstrap_sys_path()
@@ -86,24 +72,11 @@ _SKILL_DIR = Path(__file__).resolve().parents[1]
 # cw-followup's parse_sentinel lives in a sibling skill — it owns transcript
 # resolution + parsing so we don't reimplement either.
 _PARSE_SCRIPT = _SKILL_DIR.parent / "cw-followup" / "scripts" / "parse_sentinel.py"
-_REPO_ROOT = _SKILL_DIR.parents[2]
 
 
 def _run_parser(args: list[str]) -> dict[str, Any]:
-    """Shell out to cw-followup's parse_sentinel.py with the given args.
-
-    Uses ``uv run`` against the cw repo so the parser's import of
-    ``cw.auto_dev_result`` resolves the same way the production code does.
-    """
-    cmd = [
-        "uv",
-        "run",
-        "--project",
-        str(_REPO_ROOT),
-        "python",
-        str(_PARSE_SCRIPT),
-        *args,
-    ]
+    """Launch the sibling parser with the same cw environment as this script."""
+    cmd = [sys.executable, str(_PARSE_SCRIPT), *args]
     completed = subprocess.run(
         cmd,
         capture_output=True,

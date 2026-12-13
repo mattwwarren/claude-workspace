@@ -70,8 +70,8 @@ _FIVE_DOCS = (
     "ship-it.md",
 )
 _RANGE_COUNTS = {
-    "auto-dev-plan.md": 31,
-    "auto-dev-impl.md": 13,
+    "auto-dev-plan.md": 32,
+    "auto-dev-impl.md": 14,
     "auto-dev-finalize.md": 35,
     "prep-pr.md": 5,
     "ship-it.md": 7,

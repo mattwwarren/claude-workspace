@@ -743,7 +743,7 @@ def judge(
     return EXIT_OK, note_both_dead(record.pid, record.shell_pid, owner)
 
 
-def _open_publish_temp(tmp: Path) -> object:
+def _open_publish_temp(tmp: Path) -> TextIO:
     """Create the owner temp file without following a shared-root symlink."""
     try:
         mode = tmp.lstat().st_mode

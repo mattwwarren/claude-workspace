@@ -1,0 +1,157 @@
+{
+ "_source": "Captured from this project's plan-stage session for public issue #4042 (a Plan Reviewer spawn: parent Agent call, subagent meta, one Read result). Strings redacted except structural type names; numbers replaced by examples of the same type; shapes, nulls and booleans unchanged.",
+ "meta": {
+  "agentType": "Plan Reviewer",
+  "description": "<redacted>",
+  "finished": true,
+  "isBuiltIn": false,
+  "model": "<redacted>",
+  "pickedEffortModel": "<redacted>",
+  "requestNonInteractive": true,
+  "requestShape": "<redacted>",
+  "spawnDepth": 1,
+  "toolUseId": "<redacted>"
+ },
+ "parent_record": {
+  "advisorModel": "<redacted>",
+  "apiBlockIndex": 1,
+  "cwd": "<redacted>",
+  "dataFlowOn": true,
+  "effort": "<redacted>",
+  "entrypoint": "<redacted>",
+  "gitBranch": "<redacted>",
+  "isSidechain": false,
+  "madeBy": "<redacted>",
+  "message": {
+   "container": null,
+   "content": [
+    {
+     "caller": {
+      "type": "direct"
+     },
+     "id": "<redacted>",
+     "input": {
+      "description": "<redacted>",
+      "model": "<redacted>",
+      "prompt": "<redacted>",
+      "subagent_type": "Plan Reviewer"
+     },
+     "name": "Agent",
+     "type": "tool_use"
+    }
+   ],
+   "context_management": null,
+   "diagnostics": null,
+   "id": "<redacted>",
+   "input_transformations": [],
+   "model": "<redacted>",
+   "role": "assistant",
+   "stop_details": null,
+   "stop_reason": "<redacted>",
+   "stop_sequence": null,
+   "type": "message",
+   "usage": {
+    "cache_creation": {
+     "ephemeral_1h_input_tokens": 1,
+     "ephemeral_5m_input_tokens": 1
+    },
+    "cache_creation_input_tokens": 1,
+    "cache_read_input_tokens": 1,
+    "fallback_credit": null,
+    "inference_geo": "<redacted>",
+    "input_tokens": 1,
+    "iterations": [
+     {
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 1,
+       "ephemeral_5m_input_tokens": 1
+      },
+      "cache_creation_input_tokens": 1,
+      "cache_read_input_tokens": 1,
+      "input_tokens": 1,
+      "output_tokens": 1,
+      "type": "message"
+     }
+    ],
+    "output_tokens": 1,
+    "output_tokens_details": {
+     "thinking_tokens": 1
+    },
+    "server_tool_use": {
+     "web_fetch_requests": 1,
+     "web_search_requests": 1
+    },
+    "service_tier": "<redacted>",
+    "speed": "<redacted>"
+   }
+  },
+  "parentUuid": "<redacted>",
+  "perTurnEffort": "<redacted>",
+  "promptCacheRequested": "<redacted>",
+  "requestId": "<redacted>",
+  "requestRef": "<redacted>",
+  "requestedModel": "<redacted>",
+  "serverClassifierRequest": "<redacted>",
+  "sessionId": "<redacted>",
+  "sessionKind": "<redacted>",
+  "session_id": "<redacted>",
+  "timestamp": "<redacted>",
+  "toolInputStreamMs": 1,
+  "type": "assistant",
+  "userType": "<redacted>",
+  "uuid": "<redacted>",
+  "version": "<redacted>",
+  "wireToolInputs": {
+   "<redacted>": {
+    "description": "<redacted>",
+    "model": "<redacted>",
+    "prompt": "<redacted>",
+    "subagent_type": "Plan Reviewer"
+   }
+  }
+ },
+ "read_record": {
+  "agentId": "<redacted>",
+  "cwd": "<redacted>",
+  "dataFlowOn": true,
+  "entrypoint": "<redacted>",
+  "gitBranch": "<redacted>",
+  "isSidechain": true,
+  "message": {
+   "content": [
+    {
+     "content": "<redacted>",
+     "tool_use_id": "<redacted>",
+     "type": "tool_result"
+    }
+   ],
+   "role": "user"
+  },
+  "parentUuid": "<redacted>",
+  "permissionDecision": {
+   "decision": "<redacted>",
+   "reasonType": "<redacted>",
+   "source": "<redacted>"
+  },
+  "promptId": "<redacted>",
+  "sessionId": "<redacted>",
+  "sessionKind": "<redacted>",
+  "sourceToolAssistantUUID": "<redacted>",
+  "timestamp": "<redacted>",
+  "toolResultScreened": false,
+  "toolUseResult": {
+   "file": {
+    "content": "<redacted>",
+    "filePath": "<redacted>",
+    "numLines": 1,
+    "startLine": 1,
+    "totalLines": 1
+   },
+   "type": "text"
+  },
+  "type": "user",
+  "userType": "<redacted>",
+  "uuid": "<redacted>",
+  "version": "<redacted>"
+ }
+}
