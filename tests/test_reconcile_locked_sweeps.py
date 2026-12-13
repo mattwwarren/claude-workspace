@@ -57,6 +57,7 @@ from tests._reconcile_helpers import (
 )
 from tests._shared.claude_home_files import write_job_state
 from tests._shared.daemon_fakes import CapturedEvent
+from tests._shared.roster_entries import waiting_agent
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 
 
@@ -611,8 +612,7 @@ class TestReconcileLockedPermissionWait:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         self._seed(tmp_path, monkeypatch)
-        fixture = self._FIXTURES / "claude_agents_waiting_permission.json"
-        agents = json.loads(fixture.read_text(encoding="utf-8"))
+        agents = [waiting_agent()]
 
         [page] = self._tick(fresh_roster_snapshot(agents))
 
@@ -746,6 +746,7 @@ class TestRunPostGuardSweeps:
                 "_stamp_session_id_mismatch_advisories": None,
                 "_detect_idle_candidates": [],
                 "_act_on_idle_candidates": None,
+                "sweep_finished_fix_sessions": [],
                 "record_session_liveness_changes": None,
                 "sweep_permission_waiting_sessions": [],
                 "run_shipped_release": [],
@@ -785,6 +786,7 @@ class TestRunPostGuardSweeps:
             "_stamp_session_id_mismatch_advisories",
             "_detect_idle_candidates",
             "_act_on_idle_candidates",
+            "sweep_finished_fix_sessions",
             "record_session_liveness_changes",
             "sweep_permission_waiting_sessions",
             "run_shipped_release",
@@ -792,6 +794,12 @@ class TestRunPostGuardSweeps:
             "detect_and_park_mid_turn_usage_limits",
         ]
         kwargs = dict(calls)
+        finished = kwargs["sweep_finished_fix_sessions"]
+        assert finished["agents"] is agents
+        assert finished["surface_to_full"] == {"live-ref": "live-ref-full"}
+        assert finished["tasks"] == []
+        assert finished["deferred"] is deferred
+        assert finished["roster_captured_at"] == captured_at
         assert kwargs["sweep_permission_waiting_sessions"]["agents"] is agents
         assert kwargs["sweep_permission_waiting_sessions"]["surface_to_full"] == {
             "live-ref": "live-ref-full"

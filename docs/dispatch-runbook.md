@@ -424,6 +424,14 @@ line in the text table) appears only once the Stop hook has auto-continued a
 no-sentinel turn for the row's current stage (#2348, `session-disposition.md` §6f).
 Absent means none; it is not a stall signal on its own.
 
+A finished fix session is released by reconcile without an operator
+(`session-disposition.md` §6h, #4034): a held row's WAIT line names the fix agent
+(`fix_agent_session`), and the row returns to PENDING on its own once the fix
+session completes. Expect up to about 31 minutes after the session's last
+deferring Stop when that Stop deferred on `background_tasks`, otherwise about 5
+minutes. To see why its Stop hook returned early, read
+`cw event tail --type session.stop_hook_early_return --json`.
+
 ---
 
 ## 3. Dispatch

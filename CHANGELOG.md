@@ -17,6 +17,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **The attention digest is scoped per session (#3992).** Each connection's `session.needs_attention.digest` holds only the entries in its subscription, with `count` and title recomputed; a connection with none gets no digest. A client-scoped session no longer misses the digest entirely.
+- **Stop-hook early returns are visible (#4034).** Every early return of `cw signal-stop` now logs its reason on the `cw.cli.stop_hook` logger, and records the new non-paging `session.stop_hook_early_return` event for a DAEMON session (reasons such as `background_tasks_pending`, `session_settled`, `no_sentinel_deferred`; see `docs/events.md`). A finished fix session is also completed by a reconcile backstop (below), so its row is released without an operator.
+
 ### Fixed
 
 - **Rule 5a no longer runs git under `sessions_lock` (#4053).** The finalize regress measures `MERGE_HEAD` by reading the worktree's git directory, not by launching `git rev-parse`, and resolves its worktree without the verifying branch probe; the IMPL-gate re-check covers the dropped checkout guard. ADR-0019's allowlist stays empty. A lock-discipline test pins the behaviour.
@@ -27,6 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   running it, and the codex lane still refuses a ledger that is neither stamped
   `codex` nor holds a codex loop round. A confirm or delta round never decides
   the backend.
+- **A fix session whose turn ended releases its row without an operator (#4034).** Reconcile now completes a FIX-purpose daemon session when the harness roster reports its `state` as `done`, a RUNNING row still names it as the fix dispatch, no background work is draining and its transcript has been quiet for `sentinel_unrouted_check_seconds`. It records `session.completed` with `reason: "fix_turn_ended"`, queues the worker stop, and the row returns to PENDING on the same tick for a fresh review round. The roster `status` is not read. Recorded as ADR-0014 `Clarification (#4034)` and an ADR-0006 amendment. When the Stop hook deferred on `background_tasks`, expect the release about 31 minutes after its last deferring Stop.
 
 ## [1.122.0] - 2026-12-11
 
