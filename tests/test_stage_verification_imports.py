@@ -89,11 +89,13 @@ _OLD_PATHS = (
 
 #: Codex packages whose surviving submodule sets are pinned.
 _REMAINING_CODEX_MODULES = {
-    "cw.codex_finalize": {"__init__", "_argv", "_post", "_prompt", "_run"},
+    "cw.codex_finalize": {"__init__", "_argv", "_post", "_prompt", "_run", "_ship"},
     "cw.codex_impl": {
         "__init__",
         "_argv",
         "_post",
+        "_post_turn",
+        "_pre_turn",
         "_prompt",
         "_result",
         "_resume",

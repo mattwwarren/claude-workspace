@@ -26,7 +26,7 @@ from cw.auto_dev_result import AutoDevResult
 from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_impl_stage
 from cw.codex_fix_loop.cycle_restore import REF_ROOT
-from cw.codex_impl import _run as impl_run
+from cw.codex_impl import _pre_turn as impl_pre_turn
 from cw.codex_impl._argv import ImplArgvPolicyError
 from cw.codex_plan._argv import PLAN_READ_ONLY_ARGV, build_plan_argv
 from cw.codex_review import _CODEX_IMPL_BLOCKED_NEXT_ACTIONS, _exec_policy_argv
@@ -608,7 +608,7 @@ def test_the_snapshot_refresh_runs_before_the_guards(
     h = harness()
     h.turn()
     order: list[str] = []
-    real_snapshot, real_guards = impl_run.snapshot_for_stage, impl_run._guards
+    real_snapshot, real_guards = impl_pre_turn.snapshot_for_stage, impl_pre_turn._guards
 
     def _snapshot(*args: Any, **kwargs: Any) -> object:
         order.append("snapshot")
@@ -619,8 +619,8 @@ def test_the_snapshot_refresh_runs_before_the_guards(
         return real_guards(run)
 
     with (
-        patch("cw.codex_impl._run.snapshot_for_stage", _snapshot),
-        patch("cw.codex_impl._run._guards", _guards),
+        patch("cw.codex_impl._pre_turn.snapshot_for_stage", _snapshot),
+        patch("cw.codex_impl._pre_turn._guards", _guards),
     ):
         h.run()
     assert order[:2] == ["snapshot", "guards"]
@@ -1128,9 +1128,9 @@ def test_a_stored_scope_ledger_is_carried_before_gate_2_reads_the_transport(
         )
     ]
     save_dev_queue(store)
-    monkeypatch.setattr(impl_run, "_resolve_repo_slug", lambda _path: GRANT_SLUG)
+    monkeypatch.setattr(impl_pre_turn, "_resolve_repo_slug", lambda _path: GRANT_SLUG)
     seen: list[tuple[list[str] | None, str | None]] = []
-    real_approved_extra = impl_run.approved_extra
+    real_approved_extra = impl_pre_turn.approved_extra
 
     def _spy(worktree: Path, task: TicketTask) -> tuple[list[str], list[str]]:
         seen.append(
@@ -1138,7 +1138,7 @@ def test_a_stored_scope_ledger_is_carried_before_gate_2_reads_the_transport(
         )
         return real_approved_extra(worktree, task)
 
-    monkeypatch.setattr(impl_run, "approved_extra", _spy)
+    monkeypatch.setattr(impl_pre_turn, "approved_extra", _spy)
     h.turn()
 
     result = h.run()
@@ -1218,7 +1218,7 @@ def test_tip_mismatch_after_push_parks_impl_not_pushed(
     mismatch = subprocess.CalledProcessError(
         1, "push", output="", stderr=f"{SYNTHETIC_MISMATCH_PREFIX} origin/x=y"
     )
-    with patch("cw.codex_impl._run.push_and_verify_head", side_effect=mismatch):
+    with patch("cw.codex_impl._post_turn.push_and_verify_head", side_effect=mismatch):
         result = h.run()
     _assert_block(result, "impl_not_pushed")
     assert result.blocker is not None
@@ -1264,7 +1264,7 @@ def test_a_no_plan_repair_with_no_validated_files_blocks_before_the_turn(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness(repair=True, plan=None)
-    with patch("cw.codex_impl._run.repair_allowed_files", return_value=None):
+    with patch("cw.codex_impl._pre_turn.repair_allowed_files", return_value=None):
         result = h.run()
     _assert_block(result, "impl_failed")
     assert result.blocker is not None
@@ -1414,7 +1414,9 @@ def test_a_merge_that_cannot_start_blocks_before_the_turn(
     h = harness(repair=True)
     _conflicting_repair(h, tmp_path)
     refused = ImplBlock("impl_failed", "git merge origin/main failed: refused")
-    with patch("cw.codex_impl._run.merge_default_on_conflict", return_value=refused):
+    with patch(
+        "cw.codex_impl._pre_turn.merge_default_on_conflict", return_value=refused
+    ):
         result = h.run()
     _assert_block(result, "impl_failed")
     assert h.runner.calls == []
@@ -1619,7 +1621,7 @@ def test_a_path_the_gates_add_beyond_the_pre_gate_set_trips_the_staged_breach(
     def _gates_add_a_path(*_args: object, **_kwargs: object) -> None:
         (h.worktree / "src/cw/extra.py").write_text("y = 1\n", encoding="utf-8")
 
-    with patch("cw.codex_impl._run.run_quality_gates", _gates_add_a_path):
+    with patch("cw.codex_impl._post_turn.run_quality_gates", _gates_add_a_path):
         result = h.run()
     _assert_block(result, "codex_fix_scope_drift")
     assert_clean_after_refusal(h.worktree, start)
@@ -1694,8 +1696,9 @@ def test_a_refused_turn_still_restores_when_measuring_fails(
     start = h.head()
     h.turn()
     boom = subprocess.CalledProcessError(1, "git")
-    with patch("cw.codex_impl._run.staged_totals", side_effect=boom):
+    with patch("cw.codex_impl._run.staged_totals", side_effect=boom) as spy:
         result = h.run()
+    spy.assert_called()
     _assert_block(result, "impl_failed")
     assert_clean_after_refusal(h.worktree, start)
 
@@ -1738,7 +1741,7 @@ def test_unexpected_error_completes_as_unexpected_error_at_stage2_impl(
     h = harness()
     h.turn()
     with patch(
-        "cw.codex_impl._run._commit",
+        "cw.codex_impl._post_turn._commit",
         side_effect=subprocess.CalledProcessError(1, "git"),
     ):
         result = h.run()
@@ -1888,12 +1891,12 @@ def test_merge_target_reads_take_the_base_and_trust_roots_keep_the_default(
         task_updates={"base_branch": ROW_BASE},
     )
     push_epic_base(h.worktree)
-    on_branch = _spy(monkeypatch, "cw.codex_impl._run", "check_on_branch")
-    facts = _spy(monkeypatch, "cw.codex_impl._run", "git_facts")
+    on_branch = _spy(monkeypatch, "cw.codex_impl._pre_turn", "check_on_branch")
+    facts = _spy(monkeypatch, "cw.codex_impl._pre_turn", "git_facts")
     post_facts = _spy(monkeypatch, "cw.codex_impl._post", "git_facts")
-    probe = _spy(monkeypatch, "cw.codex_impl._run", "probe_default_branch")
-    fence = _spy(monkeypatch, "cw.codex_impl._run", "check_fix_fence")
-    sensitive = _spy(monkeypatch, "cw.codex_impl._run", "no_plan_sensitive_block")
+    probe = _spy(monkeypatch, "cw.codex_impl._pre_turn", "probe_default_branch")
+    fence = _spy(monkeypatch, "cw.codex_impl._post_turn", "check_fix_fence")
+    sensitive = _spy(monkeypatch, "cw.codex_impl._post_turn", "no_plan_sensitive_block")
     violations = _spy(
         monkeypatch, "cw.stage_verification.impl_gates", "scope_violations"
     )
