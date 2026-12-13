@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _IMPL: Final = "cw.codex_impl"
+_FINALIZE: Final = "cw.codex_finalize"
 
 #: For each patched name, the module stems whose function bodies read it.
 _LOOKUP_SITES: Final[dict[str, dict[str, frozenset[str]]]] = {
@@ -57,6 +58,27 @@ _LOOKUP_SITES: Final[dict[str, dict[str, frozenset[str]]]] = {
         "repair_allowed_files": frozenset({"_pre_turn", "_post_turn"}),
         "git_facts": frozenset({"_pre_turn", "_post"}),
     },
+    _FINALIZE: {
+        "git_facts": frozenset({"_run"}),
+        "command_docs_root": frozenset({"_run"}),
+        "render_finalize_prompt": frozenset({"_run"}),
+        "complete_session_through_door": frozenset({"_run"}),
+        "post_pr_link_comment": frozenset({"_run"}),
+        "detect_branch_pr": frozenset({"_run"}),
+        "run_merge_gate": frozenset({"_run"}),
+        "probe_default": frozenset({"_run"}),
+        "push_ahead": frozenset({"_run"}),
+        "create_pr_for": frozenset({"_run"}),
+        "check_mergeability_repairing": frozenset({"_ship"}),
+        "resolve_post_push_conflict": frozenset({"_ship"}),
+        "mark_adopted_ready": frozenset({"_ship"}),
+        "run_approval_fence": frozenset({"_ship"}),
+        "run_review_artifacts": frozenset({"_ship"}),
+        "check_automerge_allowed": frozenset({"_ship"}),
+        "arm": frozenset({"_ship"}),
+        "_context": frozenset({"_run", "_ship"}),
+        "run_finalize_quality_gates": frozenset({"_run", "_ship"}),
+    },
 }
 
 #: Modules that must not import a ``._run`` module at runtime (no cycle).
@@ -65,10 +87,15 @@ _NO_RUNTIME_RUN_IMPORT: Final = (
     "cw.codex_impl._post_turn",
     "cw.codex_impl._post",
     "cw.codex_impl._type_gate",
+    "cw.codex_finalize._ship",
 )
 
 #: The modules the split created.
-_NEW_MODULES: Final = ("cw.codex_impl._pre_turn", "cw.codex_impl._post_turn")
+_NEW_MODULES: Final = (
+    "cw.codex_impl._pre_turn",
+    "cw.codex_impl._post_turn",
+    "cw.codex_finalize._ship",
+)
 
 #: CLAUDE.md's module ceiling.
 _CEILING: Final = 1000
