@@ -443,8 +443,9 @@ class LiveAsgiServer:
     thread). Use as a context manager; ``base_url`` is valid inside it (#3979).
     """
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, *, log_level: str = "warning") -> None:
         self._app = app
+        self._log_level = log_level
         self._server: Any = None
         self._thread: threading.Thread | None = None
         self.port = 0
@@ -462,7 +463,7 @@ class LiveAsgiServer:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.bind(("127.0.0.1", 0))
         self.port = sock.getsockname()[1]
-        config = uvicorn.Config(self._app, log_level="warning", lifespan="off")
+        config = uvicorn.Config(self._app, log_level=self._log_level, lifespan="off")
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(
             target=self._server.run, kwargs={"sockets": [sock]}, daemon=True

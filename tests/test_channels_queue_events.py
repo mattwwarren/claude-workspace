@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import logging
 import queue
 import re
 import threading
@@ -51,6 +53,7 @@ from cw.models import (
     SessionStatus,
     TicketTask,
 )
+from tests._shared.channel_proxy import LiveAsgiServer
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 
 # Captured at module-load time, BEFORE the _no_real_poller_thread autouse
@@ -566,6 +569,52 @@ class TestServeQueueEvents:
         from cw.cw_queue_events_server import DEFAULT_PORT
 
         assert DEFAULT_PORT == 8789
+
+    def test_access_log_never_prints_a_full_connection_id(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        full = "ab12cd34" + "e" * 24
+        requests = [
+            ("GET", f"/operator/subscriptions/{full}"),
+            ("PUT", f"/operator/subscriptions/{full}/marks"),
+            ("GET", f"/sse/operator/?connection_id={full}"),
+            ("GET", f"/sse/operator?connection_id={full}"),
+            ("GET", "/operator/presence?client=acme&lane=fast&ticket=ACM-1"),
+        ]
+        lines: list[str] = []
+
+        class _Capture(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                lines.append(record.getMessage())
+
+        access = logging.getLogger("uvicorn.access")
+        capture = _Capture()
+
+        def _run(app: Any, **_kwargs: object) -> None:
+            with LiveAsgiServer(app, log_level="info") as live:
+                # After the server starts: uvicorn's log setup drops handlers.
+                access.addHandler(capture)
+                for method, path in requests:
+                    connection = http.client.HTTPConnection(
+                        "127.0.0.1", live.port, timeout=5
+                    )
+                    try:
+                        connection.request(method, path)
+                        connection.getresponse()
+                    finally:
+                        connection.close()
+
+        monkeypatch.setattr("uvicorn.run", _run)
+        try:
+            serve()
+        finally:
+            access.removeHandler(capture)
+            access.removeFilter(_server_mod._access_log_filter)
+
+        assert len(lines) == len(requests)
+        assert not [line for line in lines if full in line]
+        assert len([line for line in lines if full[:8] in line]) == 4
+        assert "/operator/presence?client=acme&lane=fast&ticket=ACM-1" in lines[-1]
 
 
 # ---------------------------------------------------------------------------

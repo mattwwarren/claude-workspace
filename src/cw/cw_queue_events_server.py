@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -494,10 +495,33 @@ def make_app() -> Starlette:
     return app
 
 
+# A cw-operator connection id is all a caller needs to change that session's
+# scope or marks, and only its first 8 characters are ever logged (#3979).
+_CONNECTION_ID_IN_URL = re.compile(
+    r"(/operator/subscriptions/|connection_id=)([^/?&]{8})[^/?&]+"
+)
+
+
+class _ShortConnectionIds(logging.Filter):
+    """Cut connection ids to 8 characters in uvicorn's access log lines."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                _CONNECTION_ID_IN_URL.sub(r"\1\2", arg) if isinstance(arg, str) else arg
+                for arg in record.args
+            )
+        return True
+
+
+_access_log_filter = _ShortConnectionIds()
+
+
 def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
     """Start the server. Blocks until interrupted."""
     import uvicorn
 
+    logging.getLogger("uvicorn.access").addFilter(_access_log_filter)
     uvicorn.run(make_app(), host=host, port=port)
 
 
