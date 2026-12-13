@@ -343,10 +343,11 @@ def test_record_that_changes_between_the_two_looks_never_bypasses(
     tmp_path: Path, clock: _FakeClock, capfd: pytest.CaptureFixture[str]
 ) -> None:
     marker = tmp_path / "m"
-    fresh = _record(pid=5555, since_monotonic=_NOW)
+    # Stale on its own, so only the identity check keeps it from being bypassed.
+    replacement = _record(pid=5555, since_monotonic=_NOW - MAX_AGE - 50)
 
     def _swap(_count: int) -> None:
-        _write_record(fresh)
+        _write_record(replacement)
 
     clock._on_sleep = _swap
     with _hold_flock(_mod.slot_path()):
