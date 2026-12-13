@@ -16,7 +16,15 @@ from cw.codex_plan import CODEX_PLAN_GATE_FAILED, PLAN_PENDING_APPROVAL
 from cw.codex_plan._reemit import REEMIT_HEADER
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_review import CODEX_MODEL_CAPACITY
-from tests._tool_fakes import revise_turn_result, stdin_contains
+from cw.config import load_state
+from cw.dev_queue import load_dev_queue
+from cw.models.usage import UsageStage
+from tests._tool_fakes import (
+    plan_sentinel,
+    plan_turn_result,
+    revise_turn_result,
+    stdin_contains,
+)
 from tests.test_codex_plan_revise import (
     PLAN,
     REVISED,
@@ -30,6 +38,9 @@ from tests.test_codex_plan_run import (
     LARGE_PLAN,
     PLAN_TURN,
     SMALL_PLAN,
+    TICKET,
+    _priced_config,
+    _with_usage,
     add_stations,
     add_turn,
     harness,
@@ -285,3 +296,47 @@ def test_a_revision_missing_a_section_gets_no_re_emit(
     assert result.status == "blocked"
     assert len(_revision_calls(h)) == 1
     assert _reemit_calls(h) == []
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(_with_usage(revise_turn_result(SMALL_PLAN)), id="applied"),
+        pytest.param(_with_usage(revise_turn_result("", returncode=3)), id="rejected"),
+    ],
+)
+def test_re_emit_tokens_are_recorded(
+    harness: Callable[..., Harness], reply: CodexRunResult
+) -> None:
+    h = harness()
+    h.runner.add(
+        stdin_contains(PLAN_TURN),
+        _with_usage(
+            plan_turn_result(
+                NO_TIER_SMALL, plan_sentinel(tier="small", ticket_id=TICKET)
+            )
+        ),
+    )
+    h.runner.add(stdin_contains(REEMIT_HEADER), reply)
+    add_stations(h.runner)
+    with patch(
+        "cw.codex_driver.resolve_executor_config", return_value=_priced_config()
+    ):
+        h.run()
+    session = load_state().sessions[0]
+    assert session.usage is not None
+    assert session.usage.by_stage[UsageStage.PLAN].turns == 2
+
+
+def test_a_re_emitted_run_is_not_charged_unproductive(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(h.runner, NO_TIER_SMALL, tier="small")
+    _reemit_reply(h, SMALL_PLAN)
+    add_stations(h.runner)
+    result = h.run()
+    assert result.status == "stage_complete"
+    (task,) = load_dev_queue().tasks
+    assert task.attempts == 0
+    assert task.unproductive_attempts == 0
