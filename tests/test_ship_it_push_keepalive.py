@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from tests._shared.gate_job_fixtures import GATE_JOBS_DIR, GateJobs
 from tests._shared.git_repos import _clean_git_env, git_in
 from tests._tool_fakes import write_bin_stub
 
@@ -76,16 +78,20 @@ def _run_step2(
     *,
     env_extra: dict[str, str] | None = None,
     git_config: dict[str, str] | None = None,
+    prepare: Callable[[Path], None] | None = None,
 ) -> str:
     """Run the Step 2 fence in a temp repo; return what the fake ssh logged.
 
     The push itself fails (the fake ssh exits 255); callers do not assert the
-    return code. Returns "" when ssh was never invoked.
+    return code. Returns "" when ssh was never invoked. *prepare* sets the repo
+    up further before the fence runs.
     """
     repo = make_git_repo("keepalive")
     git_in(repo, "remote", "add", "origin", remote_url)
     for key, value in (git_config or {}).items():
         git_in(repo, "config", key, value)
+    if prepare is not None:
+        prepare(repo)
 
     bin_dir = write_bin_stub(tmp_path, "ssh", FAKE_SSH)
     log = tmp_path / "ssh.log"
@@ -292,6 +298,38 @@ def test_push_runs_as_a_gate_job_with_the_keepalive(
     assert argv[:4] == ["run", "--name", "push", "--command"]
     assert str(argv[4]).startswith("git push -u origin ")
     assert calls[0]["ssh"] == "ssh -o ServerAliveInterval=20 -o ServerAliveCountMax=6"
+
+
+@pytest.mark.platform_sensitive
+def test_push_runs_as_a_job_through_the_real_runner(
+    make_git_repo: Callable[..., Path], tmp_path: Path, gate_jobs: GateJobs
+) -> None:
+    """The real resolver probe and a real push job, not a stand-in runner."""
+    repos: list[Path] = []
+
+    def _install_runner(repo: Path) -> None:
+        scripts = repo / ".claude" / "scripts"
+        scripts.mkdir(parents=True)
+        for name in ("gate_job.py", "gate_slot.py", "gate_key.py"):
+            shutil.copy(ROOT / ".claude" / "scripts" / name, scripts / name)
+        gate_jobs.track(repo)
+        repos.append(repo)
+
+    log = _run_step2(
+        make_git_repo,
+        tmp_path,
+        "git@example.test:o/r.git",
+        # The runner takes the host gate slot under HOME: keep it per test.
+        env_extra={"HOME": os.environ["HOME"]},
+        prepare=_install_runner,
+    )
+
+    [repo] = repos
+    [job_id] = gate_jobs.job_dirs(repo)
+    job = json.loads((repo / GATE_JOBS_DIR / job_id / "job.json").read_text("utf-8"))
+    assert job["name"] == "push"
+    assert job["command"].startswith("git push -u origin ")
+    assert "-o ServerAliveInterval=20 -o ServerAliveCountMax=6" in log
 
 
 def test_step2_prose_reads_the_push_job() -> None:
