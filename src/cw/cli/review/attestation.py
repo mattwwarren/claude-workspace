@@ -10,23 +10,24 @@ contract is ``docs/headless-contract.md`` section 13. Lockless; it may run git.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import click
-import yaml
 
 from cw.cli._base import handle_errors
 from cw.cli.review._group import review
+from cw.cli.review.attestation_context import (
+    MIN_ATTESTATION_CONTEXT_SCHEMA,
+    attestation_schema_ok,
+    live_client,
+    raw_attestation,
+)
 from cw.cli.review.check_approval import _guard_root, _string_field
 from cw.cli.review.converge import read_context
-from cw.config import get_client
 from cw.context_queue_metadata import base_branch_from_context
-from cw.exceptions import CwError
+from cw.large_tier_release import tolerance_resolver
 from cw.models.client import CLIENT_CONTEXT_KEY
-from cw.models.review_attestation import REVIEW_ATTESTATION_KEY
 from cw.review_approval import (
     INVALID_SCHEMA_VERSION,
     INVALID_UNREADABLE,
@@ -34,16 +35,8 @@ from cw.review_approval import (
     evaluate_review_attestation,
     resolve_commit,
 )
-from cw.review_attestation_tolerance import DEFAULT_RENUMBER_PATTERNS
-from cw.review_convergence import review_move_tolerance
+from cw.review_attestation_tolerance import renumber_patterns_for
 
-if TYPE_CHECKING:
-    from cw.models import ClientConfig
-    from cw.models.client import RenumberPattern
-    from cw.review_convergence import MergeTolerance
-
-#: The first cw-context schema carrying ``queue_metadata.review_attestation``.
-MIN_ATTESTATION_CONTEXT_SCHEMA = 20
 CONTEXT_RELATIVE_PATH = Path(".claude") / "cw-context.json"
 _EXIT_INVALID = 1
 
@@ -83,43 +76,6 @@ def attestation() -> None:
     """
 
 
-def live_client(name: str | None) -> ClientConfig | None:
-    """The live client config, or None when unnamed, unknown or unreadable.
-
-    ``yaml.YAMLError`` (a ``clients.yaml`` syntax error) is caught with the
-    config errors, so an unparseable file reads as no client (fail closed)
-    rather than crashing the one-line verdict.
-    """
-    if name is None:
-        return None
-    try:
-        return get_client(name)
-    except (CwError, OSError, ValueError, yaml.YAMLError):
-        return None
-
-
-def _renumber_patterns(client: ClientConfig | None) -> tuple[RenumberPattern, ...]:
-    """The default renumber rules plus the live client's own."""
-    if client is None or client.review.attestation is None:
-        return DEFAULT_RENUMBER_PATTERNS
-    return (*DEFAULT_RENUMBER_PATTERNS, *client.review.attestation.renumber_patterns)
-
-
-def _schema_ok(context: dict[str, object]) -> bool:
-    schema = context.get("schema_version")
-    return (
-        isinstance(schema, int)
-        and not isinstance(schema, bool)
-        and schema >= MIN_ATTESTATION_CONTEXT_SCHEMA
-    )
-
-
-def raw_attestation(context: dict[str, object]) -> object:
-    """The unparsed ``queue_metadata.review_attestation`` value, or None."""
-    metadata = context.get("queue_metadata")
-    return metadata.get(REVIEW_ATTESTATION_KEY) if isinstance(metadata, dict) else None
-
-
 def attestation_verdict(
     root: Path,
     context_path: Path | None,
@@ -131,7 +87,7 @@ def attestation_verdict(
     if context is None:
         detail = f"{ctx_path} is missing, unreadable or not valid JSON"
         return AttestationVerdict(INVALID_UNREADABLE, detail)
-    if not _schema_ok(context):
+    if not attestation_schema_ok(context):
         detail = (
             "cw-context schema_version is below "
             f"{MIN_ATTESTATION_CONTEXT_SCHEMA} or malformed"
@@ -141,16 +97,12 @@ def attestation_verdict(
     expected_client = client_name or _string_field(context, CLIENT_CONTEXT_KEY)
     live = live_client(expected_client)
 
-    ctx_base = base_branch_from_context(context)
-
-    def merge_tolerance_for(sha: str) -> MergeTolerance | None:
-        # No row here: the context's base (the row's, when it has one) names the
-        # merge target (RFC 0020 S3a). Schema and sign-off rules stay on the
-        # client default.
-        tol = review_move_tolerance(live, root, reviewed_sha=sha)
-        if tol is None or ctx_base is None:
-            return tol
-        return dataclasses.replace(tol, base_branch=ctx_base)
+    # No row here: the context's base (the row's, when it has one) names the
+    # merge target (RFC 0020 S3a). Schema and sign-off rules stay on the client
+    # default.
+    merge_tolerance_for = tolerance_resolver(
+        live, root, base_branch_from_context(context)
+    )
 
     return evaluate_review_attestation(
         raw,
@@ -159,7 +111,7 @@ def attestation_verdict(
         repo=root,
         head_sha=resolve_commit(root, "HEAD").sha,
         merge_tolerance_for=merge_tolerance_for,
-        renumber_patterns=_renumber_patterns(live),
+        renumber_patterns=renumber_patterns_for(live),
     )
 
 

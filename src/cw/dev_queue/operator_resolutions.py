@@ -41,17 +41,18 @@ from cw.dev_queue.approval import (
     _raise_if_terminal_stage,
     _raise_stage_not_in_pipeline,
     _record_body_drift,
-    _stamp_plan_approval,
 )
 from cw.dev_queue.crud import _find_ticket
 from cw.dev_queue.lifecycle import _plan_is_reviewed
 from cw.dev_queue.next_commands import dev_queue_command
+from cw.dev_queue.plan_signing import _stamp_plan_approval
 from cw.dev_queue.refusal import refusal_hint
 from cw.dev_queue.storage import _lock, load_dev_queue, save_dev_queue
 from cw.events import record_event
 from cw.exceptions import ApproveGateError
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
 from cw.models.operator_resolution import OperatorResolution
+from cw.models.scope_recovery import awaits_plan_signature
 from cw.operator_identity import resolve_actor_or_empty
 
 if TYPE_CHECKING:
@@ -324,6 +325,14 @@ def _stamp_at_gate(
         msg = (
             f"Cannot use --approve on ticket '{ticket_id}': plan approval must be"
             " operator-initiated. Nothing was recorded."
+        )
+        raise ApproveGateError(msg)
+    if awaits_plan_signature(task):
+        approve = dev_queue_command("approve", task)
+        msg = (
+            f"Cannot use --approve on ticket '{ticket_id}': the row holds a"
+            f" returned plan awaiting signature, which only `{approve}` records."
+            " Nothing was recorded. Record the decisions without --approve."
         )
         raise ApproveGateError(msg)
     # Keep this cycle-breaking import deferred; ``cw.executor`` imports code
