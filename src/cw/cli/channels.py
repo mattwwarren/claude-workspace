@@ -90,7 +90,16 @@ def queue_channel_proxy(client_id: str | None) -> None:
 
 @queue_channel.command(name="serve")
 @click.option("--port", default=8789, type=int, show_default=True)
-@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option(
+    "--host",
+    default="127.0.0.1",
+    show_default=True,
+    help=(
+        "Address to bind. The /operator/ routes carry no authentication and are "
+        "for loopback use: a non-loopback address exposes parked rows and "
+        "presence, as it already exposes /sse/operator events."
+    ),
+)
 def queue_channel_serve(port: int, host: str) -> None:
     """Start the cw-queue-events MCP channel server.
 
@@ -113,15 +122,16 @@ def operator_channel() -> None:
     "--client-id",
     default=None,
     help=(
-        "Client to scope to: forward only events for that client, plus "
-        "pr.registered. CW_OPERATOR_EVENTS_CLIENT_ID is equivalent."
+        "Initial subscription client; default: inferred from the current "
+        "directory. CW_OPERATOR_EVENTS_CLIENT_ID is equivalent."
     ),
 )
 def operator_channel_proxy(client_id: str | None) -> None:
     """Start the MCP stdio proxy for cw-operator (add to .mcp.json)."""
-    from cw.cw_operator_events_channel import run_proxy
+    from cw.cli._worker_guard import in_dispatch_worker
+    from cw.operator_proxy import run_proxy
 
-    run_proxy(client_id=client_id)
+    run_proxy(client_id=client_id, dispatch_worker=in_dispatch_worker())
 
 
 @operator_channel.command(name="continuity")

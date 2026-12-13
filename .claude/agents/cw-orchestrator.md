@@ -32,10 +32,14 @@ rows have been retired from this table.
 
 ## Link notices
 
-The channel proxy pushes two events about its own connection to the channel
-server. Their tag carries `event_type` and `client` only, and the body is
-`{event, client, message}`.
+The channel proxy pushes five events about its own connection and subscription.
+Their tag carries `event_type` and `client` only, and the body holds `event`,
+`client` and `message`.
 
+- `subscription_unsupported`, `subscription_rejected`: nothing is arriving.
+  Relay the `message` in one line and read current state with
+  `cw dev-queue tasks -c <client>`. Do not read the silence as "nothing to do".
+- `subscription_empty`: relay it in one line. Take no action on any row.
 - `upstream_disconnected`: no events are arriving. Say so in one line. Take no
   action on any row, and do not read the silence as "nothing to do".
 - `upstream_reconnected`: events from the gap are not replayed and may not have
