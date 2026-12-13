@@ -324,6 +324,70 @@ def test_a_different_command_under_one_name_waits_instead_of_running(
     assert run_count(other) == 0
 
 
+@pytest.mark.parametrize("collected", [False, True])
+def test_a_start_after_a_finished_job_runs_the_command_again(
+    repo: Path,
+    tmp_path: Path,
+    gate_jobs: GateJobs,
+    capsys: pytest.CaptureFixture[str],
+    collected: bool,
+) -> None:
+    marker = tmp_path / "again-runs.txt"
+    command = gate_jobs.command("again", marker=marker)
+    first = gate_jobs.start(repo, "unit", command)
+    gate_jobs.release("again")
+    gate_jobs.wait_exited(repo, first)
+    if collected:
+        assert _poll(first) == 0
+    capsys.readouterr()
+
+    assert _start("unit", command, wait="10") == 0
+
+    err = capsys.readouterr().err
+    second = _job_id(err)
+    assert second != first
+    assert f"CW_GATE_JOB_DONE job={second}" in err
+    assert run_count(marker) == 2
+
+
+def test_an_uncommitted_edit_supersedes_a_running_job(
+    repo: Path,
+    tmp_path: Path,
+    gate_jobs: GateJobs,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    marker = tmp_path / "dirty-runs.txt"
+    command = gate_jobs.command("dirty", marker=marker)
+    job = gate_jobs.start(repo, "unit", command)
+    wait_until(lambda: run_count(marker) == 1, "the gate to start")
+    capsys.readouterr()
+    (repo / "seed.txt").write_text("edited\n")
+
+    assert _start("unit", command) == 75
+
+    err = capsys.readouterr().err
+    assert "superseded=1" in err
+    assert _printed_args(err) == ["run", "--name", "unit", "--command", command]
+    assert gate_jobs.job_dirs(repo) == [job]
+    assert run_count(marker) == 1
+
+
+def test_an_untracked_file_from_the_gate_is_stale_once_then_converges(
+    repo: Path, gate_jobs: GateJobs, capsys: pytest.CaptureFixture[str]
+) -> None:
+    command = f"echo artefact > {repo / 'out.txt'}; " + gate_jobs.command("art")
+    job = gate_jobs.start(repo, "build", command)
+    gate_jobs.release("art")
+    assert _poll(job) == 75
+    assert "changed=tree exit=0 " in capsys.readouterr().err
+
+    assert _start("build", command, wait="10") == 0
+
+    err = capsys.readouterr().err
+    assert "CW_GATE_JOB_DONE" in err
+    assert "CW_GATE_JOB_STALE" not in err
+
+
 # --- Lost and orphaned ----------------------------------------------------------------
 
 
@@ -517,6 +581,105 @@ def test_a_group_recorded_before_a_reboot_reads_as_lost(
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(leader.pid, signal.SIGKILL)
+
+
+def test_a_start_against_an_orphaned_job_runs_nothing_new(
+    repo: Path,
+    tmp_path: Path,
+    gate_jobs: GateJobs,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    marker = tmp_path / "orphan-start-runs.txt"
+    command = gate_jobs.command("orphan-start", marker=marker)
+    job = gate_jobs.start(repo, "orphan", command)
+    wait_until(lambda: run_count(marker) == 1, "the gate to start")
+    gate_jobs.kill_runner(repo, job)
+    capsys.readouterr()
+
+    assert _start("orphan", command, wait="0.2") == 75
+
+    err = capsys.readouterr().err
+    assert "orphaned=1" in err
+    assert "CW_GATE_JOB_STARTED" not in err
+    assert gate_jobs.job_dirs(repo) == [job]
+    assert run_count(marker) == 1
+
+
+def _losses(repo: Path) -> dict[str, int]:
+    path = repo / ".cw" / "gate-jobs" / "lost.json"
+    if not path.exists():
+        return {}
+    data: dict[str, int] = json.loads(path.read_text())
+    return data
+
+
+def test_a_lost_job_under_wait_only_is_finished_and_not_counted(
+    repo: Path, gate_jobs: GateJobs, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = gate_jobs.start(repo, "lost", gate_jobs.command("waited"))
+    gate_jobs.kill_group(repo, job)
+    capsys.readouterr()
+
+    assert _poll(job, "--wait-only") == 75
+
+    err = capsys.readouterr().err
+    assert f"CW_GATE_JOB_FINISHED job={job}" in err
+    assert "CW_GATE_JOB_LOST" not in err
+    assert _losses(repo) == {}
+    assert not (repo / ".cw" / "gate-jobs" / job / "lost").exists()
+
+
+def test_a_superseded_jobs_loss_is_recorded(
+    repo: Path,
+    gate_jobs: GateJobs,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    old = gate_jobs.start(repo, "lost", gate_jobs.command("lost-old"))
+    capsys.readouterr()
+    killed: list[str] = []
+
+    def kill_the_superseded_job() -> None:
+        if not killed:
+            killed.append(old)
+            gate_jobs.kill_group(repo, old)
+
+    # The superseded job dies inside the call's own wait window.
+    monkeypatch.setattr(_gj, "_reap", kill_the_superseded_job)
+
+    assert _start("lost", gate_jobs.command("lost-new"), wait="3") == 75
+
+    assert killed == [old]
+    assert "CW_GATE_JOB_STARTED" in capsys.readouterr().err
+    assert (repo / ".cw" / "gate-jobs" / old / "lost").exists()
+    assert _losses(repo) == {"lost": 1}
+
+
+@pytest.mark.parametrize("orphaned", [False, True])
+def test_pending_names_the_elapsed_time_and_process_group(
+    repo: Path,
+    tmp_path: Path,
+    gate_jobs: GateJobs,
+    capsys: pytest.CaptureFixture[str],
+    orphaned: bool,
+) -> None:
+    marker = tmp_path / "pending-runs.txt"
+    job = gate_jobs.start(repo, "slow", gate_jobs.command("slow", marker=marker))
+    wait_until(lambda: run_count(marker) == 1, "the gate to start")
+    pgid = gate_jobs.process(repo, job)["pgid"]
+    if orphaned:
+        gate_jobs.kill_runner(repo, job)
+    capsys.readouterr()
+
+    assert _poll(job, wait="0.2") == 75
+
+    [line] = [
+        line
+        for line in capsys.readouterr().err.splitlines()
+        if line.startswith("CW_GATE_JOB_PENDING")
+    ]
+    assert re.search(rf" elapsed_s=\d+ pgid={pgid}( |$)", line)
+    assert ("orphaned=1" in line) is orphaned
 
 
 # --- The detached runner --------------------------------------------------------------
