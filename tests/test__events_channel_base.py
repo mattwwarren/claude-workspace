@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import subprocess
+import sys
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -41,6 +43,32 @@ from tests._shared.channel_proxy import (
     _make_test_config,
     capture_sse_url,
 )
+
+# ---------------------------------------------------------------------------
+# TestImportSurface
+# ---------------------------------------------------------------------------
+
+
+class TestImportSurface:
+    def test_import_loads_no_operator_domain_module(self) -> None:
+        """The pr and queue proxies import the base too (#3979)."""
+        script = (
+            "import sys, cw._events_channel_base; "
+            "print([name for name in "
+            "('cw.models.subscription', 'cw._log_redaction') "
+            "if name in sys.modules])"
+        )
+
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+
+        assert result.stdout.strip() == "[]"
+
 
 # ---------------------------------------------------------------------------
 # TestChannelProxyConfig

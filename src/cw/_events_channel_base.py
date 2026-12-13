@@ -11,10 +11,9 @@ Constraints preserved here:
    cw helpers imported at top level (``cw._util``, ``cw._sse_util``) are safe.
 2. This module has no reference whatsoever to cw_queue_events_server,
    cw_pr_events_server, or cw_operator_events (avoids triggering their
-   module-level I/O at import time) and uses no other cw.* domain model --
-   each shim keeps its own literal constants and, where needed (operator's
-   OrchestratorEventType), its own domain imports. (``cw._log_redaction``
-   reads one length constant from the models.)
+   module-level I/O at import time) and no dependency on any other cw.*
+   domain model -- each shim keeps its own literal constants and, where
+   needed (operator's OrchestratorEventType), its own domain imports.
 
 The proxy supervises one upstream SSE connection: it reconnects with backoff
 (#3975) and exits when the stdio client closes stdin (#3970). Every channel
@@ -36,7 +35,6 @@ import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from cw._log_redaction import short_connection_ids_in_logs
 from cw._sse_util import _send_or_close
 from cw._util import exponential_backoff_seconds
 
@@ -756,7 +754,4 @@ def run_proxy(
             )
             tg.cancel_scope.cancel()
 
-    # An extension's SSE query can carry an id that the HTTP library and the
-    # supervisor would otherwise print in full (#3979).
-    with short_connection_ids_in_logs():
-        anyio.run(_main)
+    anyio.run(_main)

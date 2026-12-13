@@ -38,6 +38,7 @@ from mcp import types
 from pydantic import ValidationError
 
 from cw._events_channel_base import run_proxy as run_channel_proxy
+from cw._log_redaction import short_connection_ids_in_logs
 from cw.client_resolution import ClientInferenceError, infer_client
 from cw.config import load_clients
 from cw.cw_operator_events_channel import CONFIG, resolve_base_url
@@ -515,4 +516,7 @@ def run_proxy(
     session = OperatorProxySession(
         initial, base_url=resolve_base_url(), registry_client=registry_client
     )
-    run_channel_proxy(initial.client, config=CONFIG, extension=session)
+    # The session's SSE query and registry paths carry its connection id, which
+    # the HTTP library and the supervisor would otherwise print in full (#3979).
+    with short_connection_ids_in_logs():
+        run_channel_proxy(initial.client, config=CONFIG, extension=session)
