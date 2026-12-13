@@ -48,6 +48,7 @@ from cw._git import git_output
 from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
 from cw.backend_mcp_config import declared_server_names
 from cw.bindings_block import bindings_block_for
+from cw.branch_git_facts import git_facts
 from cw.codex_finalize._argv import (
     build_finalize_argv,
     require_read_only_finalize_argv,
@@ -82,7 +83,6 @@ from cw.codex_stage_facts import resolve_plan_source
 from cw.codex_usage import NO_USAGE, UsageAccumulator
 from cw.contract_manifest import RenderError
 from cw.gh import fetch_pr_head
-from cw.local_runner import git_facts
 from cw.models import (
     CODEX_BACKEND,
     HOOK_CONTEXT_RELATIVE_PATH,

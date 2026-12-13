@@ -20,7 +20,7 @@ Stage 0 runs first in every pipeline invocation, interactive and headless. It re
 Tracker operations in this pipeline are `tickets` role operations. The active
 tracker and how to call each operation are stated once, in the `Bindings` block:
 the text between `=== BEGIN CW-INJECTED: Bindings ===` and
-`=== END CW-INJECTED: Bindings ===`. In a codex, opencode or local prompt it is
+`=== END CW-INJECTED: Bindings ===`. In a codex or opencode prompt it is
 inlined; in a claude-native session read it from the `bindings_block` key of
 `.claude/cw-context.json`. Where this pipeline says "post to the `tickets` role",
 "fetch the ticket" or "list comments", use the get-issue operation for the fetch
@@ -211,7 +211,7 @@ CWSNAPEOF
 - **MCP-tracker mode (for example `linear`):** the list-comments operation is a **mandatory op that MUST run before Step 0d** — run it explicitly and populate `comments` from its result. Do NOT rely on model initiative to decide whether comments are worth fetching.
 
 <!-- el: intake.key-names-are-reader-contract -->
-**Key names are a reader contract (#2700).** `ticket_title` and `ticket_body` are read by two Python readers (`_load_ticket_context` in `src/cw/codex_review/_context/core.py` and `build_task_message` in `src/cw/local_runner.py`), pinned by `tests/test_auto_dev_intake_context_schema.py`; a rename must change the renderer (`cw.ticket_snapshot._render`), both readers, and that test together. `comments` entries written here are always `{author, created_at, body}` — GitHub's verbatim `createdAt`/`author.login` shape appears only in the live-fetched `.cw/impl-comments.json`.
+**Key names are a reader contract.** `ticket_title` and `ticket_body` are read by `_load_ticket_context` in `src/cw/codex_review/_context/core.py`, pinned by `tests/test_auto_dev_intake_context_schema.py`; a rename must change the renderer (`cw.ticket_snapshot._render`), the reader, and that test together. `comments` entries written here are always `{author, created_at, body}` — GitHub's verbatim `createdAt`/`author.login` shape appears only in the live-fetched `.cw/impl-comments.json`.
 
 **WARN on comments-fetch failure:** a comments fetch that exits non-zero or
 returns malformed JSON is rare — emit an attention signal and continue with

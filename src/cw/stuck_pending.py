@@ -1,9 +1,11 @@
 """Which PENDING tickets are stuck: blocked by something that will not clear itself.
 
-Shared by ``cw orchestrate watch`` (a ``STUCK`` stream line) and ``cw
-dev-queue wait`` (exit 5), both computed watcher-side from the read-only
-ticket view (:func:`cw.ticket_view.build_ticket_view`); no event type is
-emitted (#2693).
+Shared by ``cw orchestrate watch`` (a ``STUCK`` stream line), ``cw
+dev-queue wait`` (exit 5) and the cw-operator channel (an ephemeral
+``task.pending_stuck`` push, #3976, :mod:`cw.operator_attention`), all
+computed watcher-side from the read-only ticket view
+(:func:`cw.ticket_view.build_ticket_view`); no event type is registered or
+written to the inbox (#2693).
 
 Every ``DispatchSkipReason`` is classified, and a test pins that
 :data:`NEEDS_ACTION_SKIP_REASONS` and :data:`SELF_CLEARING_SKIP_REASONS`
@@ -238,6 +240,15 @@ class PendingTracker:
             return None
         self._fired.add(key)
         return age
+
+    def rearm(self, key: str) -> None:
+        """Let *key* alert again on its next :meth:`observe`, keeping its timer.
+
+        For a caller whose alert was never delivered: the age already served
+        stands, so the retry is the next observation, not another threshold
+        later. An unknown or already-armed key is a no-op.
+        """
+        self._fired.discard(key)
 
     def retain(self, keys: set[str]) -> None:
         """Forget every key not in *keys* (its row left PENDING or scope)."""

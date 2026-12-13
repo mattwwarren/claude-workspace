@@ -29,8 +29,8 @@ from cw.codex_review import (
 from cw.codex_review._context._agent_spec import _REVIEWER_ROLE_AGENT_FILES
 from cw.codex_review._context._prompt_text import _OUTPUT_INSTRUCTIONS_CLAUDE
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.local_runner import TICKET_BODY_KEY, TICKET_TITLE_KEY
 from cw.models import CONTEXT_JSON_RELATIVE_PATH
+from cw.models.orchestrator_config.constants import TICKET_BODY_KEY, TICKET_TITLE_KEY
 from tests._claude_review_helpers import (
     RoleAwareClaudeRunner as _RoleAwareRunner,
 )

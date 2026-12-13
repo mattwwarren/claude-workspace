@@ -390,7 +390,7 @@ def _persist_codex_role_diagnostics(
         session_id=session_id,
         # Codex argv is content-free (prompt travels over stdin); the model's
         # own argv_sanitized field_validator leaves it unchanged, kept as raw
-        # here for symmetry with the aider call sites.
+        # here for symmetry with the other executors' call sites.
         argv=argv,
         stdout_excerpt=result.stdout,
         stderr_excerpt=result.stderr,

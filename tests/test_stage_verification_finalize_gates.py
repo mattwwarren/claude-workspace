@@ -22,10 +22,10 @@ from unittest.mock import Mock, patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.branch_git_facts import git_facts
 from cw.codex_fix_loop.gates import GateFailure, GateKind, GatePlan, PlannedGate
 from cw.codex_review import CODEX_FIX_DIRTY_START
 from cw.dev_queue.gates import APPROVAL_PARK_FRICTION_PREFIX, STALE_TIP_FRICTION_PREFIX
-from cw.local_runner import git_facts
 from cw.models import ClientConfig, TicketTask
 from cw.models.branch import resolve_feature_branch
 from cw.stage_verification import finalize_gates as _gates

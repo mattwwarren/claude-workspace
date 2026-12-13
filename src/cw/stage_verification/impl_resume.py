@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from cw.local_runner import GitFacts
+    from cw.branch_git_facts import GitFacts
     from cw.models import TicketTask
     from cw.ticket_snapshot import SnapshotComment
 

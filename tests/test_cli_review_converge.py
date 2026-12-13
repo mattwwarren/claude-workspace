@@ -4920,7 +4920,7 @@ class TestConfigEngine:
         assert report["convergence"] == "clean"
         assert "scripts" not in json.dumps(report)
 
-    @pytest.mark.parametrize("backend", ["opencode", "local", "some-future-backend"])
+    @pytest.mark.parametrize("backend", ["opencode", "some-future-backend"])
     def test_other_loop_backends_report_null(
         self, runner: CliRunner, tmp_path: Path, backend: str
     ) -> None:

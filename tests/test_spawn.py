@@ -1377,6 +1377,109 @@ class TestHookSettingsTemplate:
         assert not pattern.search("AgentOutputStyle")
 
 
+class TestWorkerSkillNarrowingWiring:
+    """The RFC 0022 P4 (#4107) narrowing keys reach ``settings.local.json``."""
+
+    _NARROWING_KEYS = frozenset(
+        {
+            "disableBundledSkills",
+            "syncClaudeAiSkills",
+            "syncClaudeAiPlugins",
+            "skillOverrides",
+            "enabledPlugins",
+        }
+    )
+
+    def _linked(
+        self, make_git_repo: Callable[[str], Path], tmp_path: Path
+    ) -> tuple[Path, Path]:
+        from tests._shared.git_repos import git_in
+
+        main = make_git_repo("main-repo")
+        worktree = tmp_path / "linked"
+        git_in(main, "worktree", "add", "-b", "linked-branch", str(worktree))
+        return main, worktree
+
+    def _spawn(self, client: ClientConfig, worktree: Path) -> dict[str, object]:
+        from cw.spawn import spawn_create_impl
+
+        spawn_create_impl(
+            client=client,
+            worktree=worktree,
+            prompt="/auto-dev 137 --headless",
+            label="auto-dev/137",
+            native_daemon=FakeNativeDaemonClient(),
+            ticket_id="137",
+        )
+        loaded = json.loads((worktree / ".claude" / "settings.local.json").read_text())
+        assert isinstance(loaded, dict)
+        return loaded
+
+    def test_spawn_writes_narrowing_for_profiled_client(
+        self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        from cw.models.worker_profile import WorkerProfile
+        from cw.worker_skill_settings import BUILTIN_PLUGIN_ID
+        from tests._doctor_helpers import make_client
+
+        main, worktree = self._linked(make_git_repo, tmp_path)
+        client = make_client(workspace_path=main, profile=WorkerProfile())
+
+        settings = self._spawn(client, worktree)
+
+        assert set(settings) >= self._NARROWING_KEYS
+        assert settings["enabledPlugins"] == {BUILTIN_PLUGIN_ID: False}
+        assert "hooks" in settings  # cw's own Stop hook stays
+
+    def test_spawn_without_profile_writes_todays_bytes(
+        self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        """No profile: the file is byte-identical to the pre-#4107 dump."""
+        from cw.native_daemon import daemon_worker_tmpdir_env
+        from cw.spawn import _build_hook_settings
+        from tests._doctor_helpers import make_client
+
+        main, worktree = self._linked(make_git_repo, tmp_path)
+
+        self._spawn(make_client(workspace_path=main), worktree)
+
+        expected = {
+            **_build_hook_settings((worktree / HOOK_CONTEXT_RELATIVE_PATH).resolve()),
+            "env": daemon_worker_tmpdir_env(worktree.resolve()),
+        }
+        written = (worktree / ".claude" / "settings.local.json").read_text()
+        assert written == json.dumps(expected, indent=2) + "\n"
+
+    def test_planner_shaped_spawn_on_workspace_path_writes_no_keys(
+        self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        from cw.models.worker_profile import WorkerProfile
+        from tests._doctor_helpers import make_client
+
+        main = make_git_repo("primary")
+        client = make_client(workspace_path=main, profile=WorkerProfile())
+
+        settings = self._spawn(client, main)
+
+        assert not (self._NARROWING_KEYS & set(settings))
+
+    def test_respawn_after_opt_out_removes_keys(
+        self, tmp_config_dir: Path, tmp_path: Path, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        from cw.models.worker_profile import WorkerProfile
+        from tests._doctor_helpers import make_client
+
+        main, worktree = self._linked(make_git_repo, tmp_path)
+        self._spawn(make_client(workspace_path=main, profile=WorkerProfile()), worktree)
+        # The first spawn's context names a session; clear it so the respawn
+        # is not a live-session conflict.
+        (worktree / ".claude" / "cw-context.json").unlink()
+
+        settings = self._spawn(make_client(workspace_path=main), worktree)
+
+        assert not (self._NARROWING_KEYS & set(settings))
+
+
 class TestHookContextInjection:
     """Tests for the Stop-hook + cw-context file injection (issue #147)."""
 

@@ -73,7 +73,6 @@ _MUST_BE_CLEAN: Final = (
     "cw/codex_review/_context/core.py",
     "cw/codex_impl/_run.py",
     "cw/codex_finalize/_run.py",
-    "cw/local_runner.py",
     "cw/codex_fix_loop/_driver.py",
 )
 

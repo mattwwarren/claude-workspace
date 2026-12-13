@@ -23,8 +23,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from cw.models.orchestrator_config.constants import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
+    REMOVED_BACKENDS,
 )
 from cw.tracker import TRACKER_GITHUB_ISSUES, TRACKER_LINEAR
 
@@ -43,7 +43,6 @@ class Harness(StrEnum):
     """The harnesses an ``mcp`` map is keyed by (the backend constants)."""
 
     CLAUDE_NATIVE = CLAUDE_NATIVE_BACKEND
-    LOCAL = LOCAL_BACKEND
     CODEX = CODEX_BACKEND
     OPENCODE = OPENCODE_BACKEND
 
@@ -149,6 +148,17 @@ class RoleBinding(BaseModel):
     mcp: dict[Harness, McpRealization] | None = None
     cli: Literal["gh"] | None = None
 
+    @field_validator("mcp", mode="before")
+    @classmethod
+    def _reject_removed_harness_keys(cls, value: object) -> object:
+        """A removed backend's key gets the removal message, not an enum error."""
+        if isinstance(value, dict):
+            for key in value:
+                removed = REMOVED_BACKENDS.get(key) if isinstance(key, str) else None
+                if removed is not None:
+                    raise ValueError(removed)
+        return value
+
     def check(self, role: Role) -> None:
         """Raise ``ValueError`` naming ``bindings.<role>`` on a role-level rule."""
         where = f"bindings.{role.value}"
@@ -171,12 +181,6 @@ class RoleBinding(BaseModel):
     def _check_realization(
         where: str, role: Role, harness: Harness, realization: McpRealization
     ) -> None:
-        if harness is Harness.LOCAL:
-            msg = (
-                f"{where}.mcp: harness {Harness.LOCAL.value!r} is not allowed"
-                " -- the local backend has no MCP"
-            )
-            raise ValueError(msg)
         if realization.plugin_id is not None and harness is not Harness.CLAUDE_NATIVE:
             msg = (
                 f"{where}.mcp[{harness.value}].plugin_id is only valid under"

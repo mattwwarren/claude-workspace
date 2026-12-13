@@ -34,7 +34,6 @@ from cw.models.client import TrackerMcpGateConfig
 from cw.models.orchestrator_config import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
 )
 from cw.tracker import TRACKER_GITHUB_ISSUES, TRACKER_LINEAR
@@ -146,11 +145,19 @@ class TestRealizationShape:
                 {"knowledge": {"mcp": {"cursor": {"server": "notion"}}}}
             )
 
-    def test_local_harness_is_rejected_with_no_mcp(self) -> None:
-        with pytest.raises(ValidationError, match="local backend has no MCP"):
+    def test_removed_local_harness_gets_the_removal_message(self) -> None:
+        # #3995: the removed backend is named, not reported as an enum error.
+        with pytest.raises(ValidationError, match=r"removed \(#3995"):
             Bindings.model_validate(
                 {"knowledge": {"mcp": {"local": {"server": "notion"}}}}
             )
+
+    def test_local_is_not_a_harness_member(self) -> None:
+        assert "local" not in {harness.value for harness in Harness}
+
+    def test_non_dict_mcp_passes_through_the_before_validator(self) -> None:
+        with pytest.raises(ValidationError, match="mcp"):
+            Bindings.model_validate({"knowledge": {"mcp": ["local"]}})
 
     def test_server_and_plugin_id_together_are_rejected(self) -> None:
         with pytest.raises(ValidationError, match="exactly one of server or plugin_id"):
@@ -367,7 +374,6 @@ class TestSystem:
 class TestHarnessConstants:
     def test_members_track_the_backend_constants(self) -> None:
         assert Harness.CLAUDE_NATIVE == CLAUDE_NATIVE_BACKEND
-        assert Harness.LOCAL == LOCAL_BACKEND
         assert Harness.CODEX == CODEX_BACKEND
         assert Harness.OPENCODE == OPENCODE_BACKEND
 
@@ -561,7 +567,7 @@ class TestResolverAccessors:
         assert client.tracker_mcp_server(CODEX_BACKEND) == "linear-c"
         assert client.tracker_mcp_server(OPENCODE_BACKEND) == "linear-o"
         assert client.tracker_mcp_server(CLAUDE_NATIVE_BACKEND) is None
-        assert client.tracker_mcp_server(LOCAL_BACKEND) is None
+        assert client.tracker_mcp_server("local") is None
         assert client.tracker_mcp_server("bogus") is None
 
     def test_plugin_id_and_preflight(self) -> None:

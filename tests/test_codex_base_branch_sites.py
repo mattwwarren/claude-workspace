@@ -15,11 +15,11 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.branch_git_facts import git_facts
 from cw.codex_fix_loop import _driver, review_pass
 from cw.codex_impl._run import _merge_note
 from cw.codex_review._engine_round import EnginePassOutcome, EngineRoundSpec
 from cw.codex_review._engine_start import engine_round_spec
-from cw.local_runner import git_facts
 from cw.models import ClientConfig
 from cw.models.client import ReviewConfig, ReviewEngineConfig
 from cw.review_convergence import resolve_loop_diff_base

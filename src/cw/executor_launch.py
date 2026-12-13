@@ -1,10 +1,10 @@
 """Shared logged fire-and-forget subprocess launcher (#2369).
 
 A dependency-free leaf module (like ``cw.executor_diagnostics``) so both
-``cw.local_runner`` and ``cw.opencode_runner`` can import it. It cannot live in
+``cw.opencode_runner`` can import it without a cycle. It cannot live in
 ``cw.executor.core``: that module imports ``cw.reconcile``, whose package init
-eagerly imports ``cw.reconcile.local`` → ``cw.local_runner``, so a
-``local_runner → executor.core`` import would close a cycle.
+eagerly imports ``cw.reconcile.local``, which imports the runner modules, so a
+runner → ``executor.core`` import would close a cycle.
 """
 
 from __future__ import annotations

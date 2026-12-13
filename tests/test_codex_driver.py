@@ -20,6 +20,7 @@ import pytest
 
 import cw.codex_driver as driver
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import make_blocked
 from cw.codex_driver import (
     STAGE_FINALIZE,
     STAGE_IMPL,
@@ -36,7 +37,6 @@ from cw.codex_runner import FakeCodexRunner
 from cw.codex_usage import RecordingRunner
 from cw.config import load_state, save_state
 from cw.exceptions import CwError
-from cw.local_runner import make_blocked
 from cw.models import (
     CODEX_BACKEND,
     ClientConfig,

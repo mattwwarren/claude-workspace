@@ -18,10 +18,10 @@ from pydantic import ValidationError
 
 from cw._git import git_output
 from cw.auto_dev_result.parse import BLOCKER_REASON_VALIDATION_FAILED
+from cw.branch_git_facts import git_facts
 from cw.codex_impl._result import stamp_impl_result
 from cw.codex_stage_completion import STAGE_FAULTS
 from cw.codex_stage_facts import resolve_plan_source
-from cw.local_runner import git_facts
 from cw.models import OrchestratorEventType
 from cw.models.enums import StageIdentifier
 from cw.plan_files import resolve_review_scope_tier

@@ -433,18 +433,6 @@
      "title": "Model Prices",
      "type": "object"
     },
-    "endpoint": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Endpoint"
-    },
     "reasoning_effort": {
      "anyOf": [
       {
@@ -573,18 +561,6 @@
        },
        "title": "Model Prices",
        "type": "object"
-      },
-      "endpoint": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Endpoint"
       },
       "reasoning_effort": {
        "anyOf": [
@@ -748,18 +724,6 @@
        },
        "title": "Model Prices",
        "type": "object"
-      },
-      "endpoint": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Endpoint"
       },
       "reasoning_effort": {
        "anyOf": [
@@ -2104,7 +2068,6 @@
      "description": "The harnesses an ``mcp`` map is keyed by (the backend constants).",
      "enum": [
       "claude-native",
-      "local",
       "codex",
       "opencode"
      ],
@@ -2858,18 +2821,6 @@
        },
        "title": "Model Prices",
        "type": "object"
-      },
-      "endpoint": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Endpoint"
       },
       "reasoning_effort": {
        "anyOf": [
@@ -4027,18 +3978,6 @@
        "title": "Model Prices",
        "type": "object"
       },
-      "endpoint": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "default": null,
-       "title": "Endpoint"
-      },
       "reasoning_effort": {
        "anyOf": [
         {
@@ -4490,6 +4429,10 @@
      "review.verdict_comment_skipped",
      "session.liveness_changed",
      "session.needs_attention",
+     "session.phantom_reverted",
+     "session.reap_proposed",
+     "session.stage_timed_out_retried",
+     "session.timed_out",
      "task.deleted",
      "task.transition",
      "ticket.approval_failed",

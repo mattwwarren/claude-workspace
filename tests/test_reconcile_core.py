@@ -51,7 +51,6 @@ from cw.reconcile import (
     SPAWN_GRACE_SECONDS,
     ReconcileReport,
     locked_sweeps,
-    prepasses,
     reconcile,
     revert_timed_out_tasks,
 )
@@ -872,43 +871,6 @@ class TestCodexLiveWriterRepark:
         # No codex_probes handed in: the sweep gets None, an always-miss
         # source, so every git-gated candidate defers (#2563).
         assert repark_mock.call_args.kwargs["probes"] is None
-
-
-class TestHarvestCaptureOrder:
-    """#2565: reconcile() runs the harvest capture last before the lock."""
-
-    def test_harvest_capture_runs_last_before_the_lock(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Its facts age from capture: it is the last git/gh pre-pass, and only
-        the bounded roster refresh (#2550) follows it."""
-        save_state(CwState(sessions=[]))
-        order: list[str] = []
-
-        def _step(name: str, result: object) -> Callable[..., object]:
-            def _record(*_args: object, **_kwargs: object) -> object:
-                order.append(name)
-                return result
-
-            return _record
-
-        monkeypatch.setattr(
-            reconcile_core, "_capture_codex_clean_probes", _step("codex", None)
-        )
-        monkeypatch.setattr(
-            reconcile_core, "capture_review_repo_slugs", _step("slugs", None)
-        )
-        monkeypatch.setattr(
-            reconcile_core, "_capture_dirty_checks", _step("dirty", None)
-        )
-        monkeypatch.setattr(prepasses, "_capture_harvest_facts", _step("harvest", None))
-        monkeypatch.setattr(
-            locked_sweeps, "_act_on_local_harvest_candidates", _step("locked", [])
-        )
-
-        reconcile()
-
-        assert order == ["codex", "slugs", "dirty", "harvest", "locked"]
 
 
 _LIVE_REF = "abcd1234"
