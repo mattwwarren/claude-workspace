@@ -162,15 +162,22 @@ class TestStuckRows:
         )
         write_stuck_lane()
         registry = SubscriptionRegistry()
-        connection = _connect(registry, _A)
+        _connect(registry, _A)
+        _connect(registry, _B)
+        registry.add_mark(_B, ticket=None, pr=42)
 
         (row,) = build_status_rows(
-            connection,
+            _get(registry, _A),
             load_dev_queue(),
             registry.snapshot(),
             now=datetime.now(UTC),
         )
 
+        assert row.ticket_id == ACME_TICKET
+        assert row.client == ACME
+        assert row.lane == DEFAULT_LANE
+        assert row.disposition is None
+        assert row.marked_by == [_B[:8]]
         assert row.state == RowState.STUCK
         assert row.status == QueueItemStatus.PENDING
         assert row.held is False

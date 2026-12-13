@@ -1016,6 +1016,31 @@ class TestShapeQueued:
         assert _CONN[:8] in errors[0].getMessage()
         assert all(_CONN not in r.getMessage() for r in caplog.records)
 
+    def test_unreadable_queue_still_filters_by_client(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def _unreadable() -> None:
+            msg = "queue unreadable"
+            raise OSError(msg)
+
+        monkeypatch.setattr("cw.dev_queue.storage.load_dev_queue", _unreadable)
+        registry = SubscriptionRegistry()
+        token = registry.connect(_CONN)
+        registry.replace_scope(_CONN, client="acme", lanes=("fast",), tickets=())
+        own = _client_record("own-record")
+        other = _client_record("other-record", client="globex")
+
+        with caplog.at_level(logging.WARNING, logger="cw.cw_operator_events"):
+            sent = shape_queued(own, _CONN, token, registry)
+            dropped = shape_queued(other, _CONN, token, registry)
+
+        assert sent == own
+        assert dropped is None
+        assert caplog.records
+        assert {r.levelno for r in caplog.records} == {logging.WARNING}
+        assert all(_CONN[:8] in r.getMessage() for r in caplog.records)
+        assert all(_CONN not in r.getMessage() for r in caplog.records)
+
     def test_stale_token_or_unknown_connection_sends_nothing(self) -> None:
         registry = SubscriptionRegistry()
         old = registry.connect(_CONN)
