@@ -20866,3 +20866,78 @@ def _strict_task(
     return build_queued_task(ticket_id, client, lane=lane, stage=Stage.PLAN).model_copy(
         update={"status": status}
     )
+
+
+class TestGateNotRunParksAtImplAndReview:
+    """#4268: Step 2.5 and Step 3b park ``gate_not_run`` at their own stage.
+
+    The generic Rule 5 park already handles any stage: BLOCKED_ON_USER, the
+    stage kept, disposition ``gate_not_run``, and no unproductive charge.
+    """
+
+    @pytest.mark.parametrize(
+        ("stage", "blocker_stage"),
+        [(Stage.IMPL, "stage2_impl"), (Stage.REVIEW, "stage3_review")],
+    )
+    def test_gate_not_run_parks_and_keeps_the_stage(
+        self, tmp_path: Path, stage: Stage, blocker_stage: str
+    ) -> None:
+        from cw.dispatch import apply_staged_decision
+
+        task = _make_ticket_task(
+            ticket_id="GNR-1",
+            client="test-client",
+            status=QueueItemStatus.RUNNING,
+            stage=stage,
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        clients = {
+            "test-client": ClientConfig(name="test-client", workspace_path=tmp_path)
+        }
+        last_result: dict[str, object] = {
+            "status": "blocked",
+            "pr": None,
+            "blocker": {
+                "stage": blocker_stage,
+                "reason": "gate_not_run",
+                "retry_eligible": False,
+                "details": "Step 2.5 gate not run: gate 3; job none",
+            },
+        }
+
+        apply_staged_decision(task, "blocked", last_result, clients)
+
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
+        assert task.stage == stage
+        assert task.disposition == "gate_not_run"
+        assert task.blocked_reason == "gate_not_run"
+        assert task.unproductive_attempts == 0
+
+    @pytest.mark.parametrize("stage", [Stage.IMPL, Stage.REVIEW])
+    def test_gate_not_run_charges_no_unproductive_attempt(
+        self, tmp_path: Path, stage: Stage
+    ) -> None:
+        from cw.dispatch.routing.stage_failure import _route_stage_failure
+
+        task = _make_ticket_task(
+            ticket_id="GNR-2",
+            client="test-client",
+            status=QueueItemStatus.RUNNING,
+            stage=stage,
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        blocker: dict[str, object] = {"stage": "stage2_impl", "reason": "gate_not_run"}
+        _route_stage_failure(
+            task,
+            {"test-client": ClientConfig(name="test-client", workspace_path=tmp_path)},
+            "blocked",
+            {"status": "blocked", "blocker": blocker},
+            blocker,
+            "gate_not_run",
+            "gate_not_run",
+            claim_unproductive=True,
+        )
+
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
+        assert task.stage == stage
+        assert task.unproductive_attempts == 0

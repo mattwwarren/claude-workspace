@@ -12,12 +12,25 @@ not-run disposition and fetch-and-compare.
 
 from __future__ import annotations
 
+import os
 import re
 import textwrap
+from typing import TYPE_CHECKING
 
 import pytest
 
+from tests._shared.step25_gates import (
+    GateBed,
+    fill_gate_fence,
+    impl_gate_job_body,
+)
 from tests._shared.workflow_text import _cmd, _norm, _section_between
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from tests._shared.gate_job_fixtures import GateJobs
 
 _RESOLVER_FENCE = "\n".join(
     (
@@ -39,6 +52,8 @@ _FENCE_COPIES = {
     "prep-pr.md": 2,
     "auto-dev-finalize.md": 1,
     "ship-it.md": 1,
+    "auto-dev-impl.md": 1,
+    "auto-dev.md": 1,
 }
 _FORBIDDEN = (
     "gate_timeout",
@@ -289,3 +304,48 @@ def test_auto_dev_rule_8_names_every_site_and_marker() -> None:
         "means the push landed, so go on with no second push",
     ):
         assert token in section, token
+
+
+# --- #4268: the Step 2.5 job body, run end to end by the real runner ----------
+
+
+@pytest.mark.usefixtures("clean_gate_env")
+@pytest.mark.platform_sensitive
+def test_step25_job_body_runs_to_done_and_cleans_up(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gate_jobs: GateJobs,
+    make_git_repo_with_origin: Callable[..., tuple[Path, Path]],
+) -> None:
+    """The impl body as a gate job: DONE ``exit=0``, the job state under the
+    session worktree's ``.cw/gate-jobs``, the temp worktree removed and the
+    owner record released, all from the one shell that claimed the path."""
+    bed = GateBed(tmp_path)
+    repo, _ = make_git_repo_with_origin("session")
+    tmpwt, tmpdir, owner = bed.paths(repo)
+    monkeypatch.setenv("HOME", str(bed.home))
+    monkeypatch.setenv("PATH", f"{bed.bin_dir}:{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("CW_GATE_ROOT", str(bed.gate_root))
+    monkeypatch.setenv("CW_RESOLVE_INSTALLED_WAIT_S", "0")
+    marker = tmp_path / "ran"
+    body = fill_gate_fence(impl_gate_job_body(), test_command=f"touch {marker}")
+    gate_jobs.track(repo)
+    monkeypatch.chdir(repo)
+
+    code = gate_jobs.module.main(
+        ["run", "--name", "step25-gates", "--command", body, "--wait-seconds", "120"]
+    )
+
+    assert code == 0, _job_logs(repo)
+    assert marker.exists()
+    [job_id] = gate_jobs.job_dirs(repo)
+    assert (repo / ".cw" / "gate-jobs" / job_id / "exit.json").exists()
+    assert not tmpwt.exists()
+    assert not tmpdir.exists()
+    assert not owner.exists()
+
+
+def _job_logs(repo: Path) -> str:
+    """Every job log under *repo*, for a failing assertion's message."""
+    logs = sorted((repo / ".cw" / "gate-jobs").glob("*/*.log"))
+    return "\n".join(log.read_text(encoding="utf-8", errors="replace") for log in logs)

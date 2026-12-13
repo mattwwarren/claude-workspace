@@ -1301,9 +1301,22 @@ After each stage's spawned agent returns a "done" claim, before advancing to the
 
 #### Stage 2 (Implementation) — after agent claims impl complete
 
-Run these checks from the main session against the pushed branch — not from the impl isolation worktree (inaccessible) and not from bare cwd (no impl changes there):
+Run these checks from the main session against the pushed branch — not from the impl isolation worktree (inaccessible) and not from bare cwd (no impl changes there). The whole check list runs as one gate job (Worker Execution Discipline rule 8), which has no time limit and owns the gate path claim, the temp worktree and its cleanup. Resolve the runner first, in its own call:
 
 ```bash
+GATE_JOB=""
+for candidate in .claude/scripts/gate_job.py scripts/gate_job.py "$HOME/.claude/scripts/gate_job.py"; do
+  if [ -r "$candidate" ]; then GATE_JOB="$candidate"; break; fi
+done
+if [ -n "$GATE_JOB" ] && ! python3 "$GATE_JOB" --help >/dev/null 2>&1; then GATE_JOB=""; fi
+echo "GATE_JOB=$GATE_JOB"
+```
+
+Substitute the printed `GATE_JOB=` path literally for `<GATE_JOB>`, then run this fence as its own call from the session worktree, at column 0, with a Bash tool `timeout` of at least 200000. While it prints `CW_GATE_JOB_PENDING`, run the printed command. The `CW_GATE_JOB_DONE` line is the only verdict; a non-zero `exit=` is read from the last `IMPL_NOT_PUSHED`, `IMPL_FAILED` or `GATE_KEY_HELPER_MISSING` line in its output. A job that was not run is `gate_not_run` (rule 8). With no runner, replace the launch line with `python3 <gate_slot.py> --command "$GATE_BODY"` (resolved with `cw resolve-installed .claude/scripts/gate_slot.py "$HOME/.claude/scripts/gate_slot.py"`), or `bash -c "$GATE_BODY"` when that resolves nothing, with tool `timeout` 600000, and add `gate_job_unavailable: <cause>` to `friction_highlights`.
+
+```bash
+{
+IFS= read -r -d '' GATE_BODY <<'CW_STEP25' || :
 # Disarm first: a trap or flag left armed by an earlier fence in this shell must not
 # fire against the paths below. A leaked earlier path is the safe failure; a deleted
 # live path is not.
@@ -1385,28 +1398,13 @@ comm -23 "$TMPDIR/touched_files-$$" "$TMPDIR/planned_files-$$" | wc -l
 
 # 3. If the plan lists a test command, run it. Column 0, heredoc terminator included.
 export TMPDIR="${CW_GATE_ROOT:-/var/tmp}/cw-gate-tmp-$GATE_KEY"
-SLOT=$(cw resolve-installed "$GUARD_ROOT/.claude/scripts/gate_slot.py" "$HOME/.claude/scripts/gate_slot.py") || SLOT=""
-RUN=(bash -c); [ -n "$SLOT" ] && RUN=(python3 "$SLOT" --command)
 {
 IFS= read -r -d '' TEST_CMD <<'CW_TEST_CMD' || :
 <test_command> --tb=short
 CW_TEST_CMD
-cd "$TMPWT" && timeout 600 "${RUN[@]}" "$TEST_CMD" > "$TMPDIR/test.log-$$" 2>&1
-# Foreground, sized timeout — never accept a background continuation for
-# this call: a timeout here is IMPL_FAILED, not something to resume later
-# (Worker Execution Discipline).
-# The shell-level `timeout 600` above bounds the child process only. Also
-# set the Bash TOOL CALL's own `timeout` parameter to at least 600000ms for
-# this call — its default is 120000ms, which is shorter than the shell
-# wrapper and would time out the call at the harness level first. Mirror
-# /prep-pr: "Run the gate command via the `Bash` tool with `timeout` set to
-# `foreground_ceiling_s * 1000` (ms; the Bash tool accepts up to 600000ms)."
 }
+cd "$TMPWT" && bash -c "$TEST_CMD"
 exit_code=$?
-grep '^CW_GATE_SLOT_' "$TMPDIR/test.log-$$"
-if [ $exit_code -eq 75 ] && grep -q '^CW_GATE_SLOT_BUSY ' "$TMPDIR/test.log-$$"; then
-  exit 75
-fi
 if [ $exit_code -ne 0 ]; then
   echo "IMPL_FAILED: test exited $exit_code"
   exit 1
@@ -1421,14 +1419,17 @@ fi
 commit_count=$(git -C "$TMPWT" log --oneline "$FORK_POINT"..HEAD | wc -l)
 # Must be > 1 for non-trivial changes (>50 lines OR >3 files)
 # Violation: append "impl_no_incremental_commits" to friction_highlights (advisory, not blocking)
+CW_STEP25
+}
+python3 <GATE_JOB> run --name step25-gates --command "$GATE_BODY"
 ```
 
 <!-- el: orch.absent-owner-record -->
-**Absent owner record (#2676).** A gate path that exists while `cw-gate-owner-$GATE_KEY.json` does not is treated as unowned: `--claim` publishes a record and the self-heal then removes the path. This keeps operator resolution R3 on #2436 (a dead or absent owner allows the self-heal), which is the basis for the keep. A record-less path arises from external removal of the record (an operator, a `/var/tmp` age cleaner) and also whenever gates 2-4 use the paths after the setup claim is released, because those fences re-derive the paths and do not claim. Refusing instead would block ordinary re-runs and leave the operator no record to remove, and a recovery subcommand or an mtime/cwd heuristic is mechanism this gate does not carry. Residual risk, accepted: a live run with no record can lose its gate path to a concurrent claim for the same branch; claim coverage for gates 2-4 is filed as follow-up debt (#3210). `--claim` also prints a per-claim generation that the cleanup hands back to `--release`, so a cleanup from an older claim never removes a newer claim's record; the generation protects the record, not the gate paths.
+**Absent owner record (#2676).** A gate path that exists while `cw-gate-owner-$GATE_KEY.json` does not is treated as unowned: `--claim` publishes a record and the self-heal then removes the path. This keeps operator resolution R3 on #2436 (a dead or absent owner allows the self-heal), which is the basis for the keep. A record-less path now arises only from external removal of the record (an operator, a `/var/tmp` age cleaner): every use of the gate paths happens inside the one gate job shell that claimed them. Refusing instead would block ordinary re-runs and leave the operator no record to remove, and a recovery subcommand or an mtime/cwd heuristic is mechanism this gate does not carry. Residual risk, accepted: a live run with no record can lose its gate path to a concurrent claim for the same branch. `--claim` also prints a per-claim generation that the cleanup hands back to `--release`, so a cleanup from an older claim never removes a newer claim's record; the generation protects the record, not the gate paths.
 
-**Headless behavior:** If any check fails (including `IMPL_NOT_PUSHED`, or gate setup itself — e.g. `git worktree add` erroring, the gate path being held by a live run, or `gate_key.py` missing (run scripts/install-skills.sh)), set `status: "blocked"`, use the matching `blocker.reason` (`"impl_not_pushed"` or `"impl_failed"`), and do NOT spawn reviewers. Interactive: AskUserQuestion with the failed check output.
+**Headless behavior:** If any check fails (including `IMPL_NOT_PUSHED`, or gate setup itself — e.g. `git worktree add` erroring, the gate path being held by a live run, or `gate_key.py` missing (run scripts/install-skills.sh)), set `status: "blocked"`, use the matching `blocker.reason` (`"impl_not_pushed"` or `"impl_failed"`), and do NOT spawn reviewers. A gate job that was not run is not a failed check: park `gate_not_run` with the values in the Gate-Collapse row. Interactive: AskUserQuestion with the failed check output.
 
-**Busy slot.** A fence exit 75 after a `CW_GATE_SLOT_BUSY` line is the **Gate-slot busy exit** (Worker Execution Discipline rule 7): re-run the whole fence, never `impl_failed`. The fence's EXIT trap has already removed `$TMPWT`, and the re-run creates it again. A bash syntax error naming `CW_TEST_CMD` means the fence was copied indented and no test ran: copy it again at column 0. Any other `CW_GATE_SLOT_` line the fence printed, at any exit code, is read by rule 7 too.
+**Busy slot.** The gate job waits for the host slot itself, so it hands back no busy exit. On the fallback path only, exit 75 after a `CW_GATE_SLOT_BUSY` line is the **Gate-slot busy exit** (Worker Execution Discipline rule 7): re-run the whole fence, never `impl_failed`. Any other `CW_GATE_SLOT_` line the fence or the job log printed, at any exit code, is read by rule 7 too. A bash syntax error naming `CW_STEP25` or `CW_TEST_CMD` means the fence was copied indented and no test ran: copy it again at column 0.
 
 **Why this works:**
 - Gates run in a checkout of the pushed branch — not the inaccessible impl worktree
