@@ -48,6 +48,7 @@ from cw._git import run_git
 from cw.context_queue_metadata import base_branch_from_context
 from cw.merge_probe import PROBE_TIMEOUT_SECONDS, MergeTreeStatus, merge_tree
 from cw.models import resolve_base_branch
+from cw.review_convergence._models import LEDGER_STATUS_IN_PROGRESS
 from cw.review_convergence._store import LEDGER_RELATIVE_PATH, load_ledger
 from cw.review_convergence._tip import finalize_ready
 
@@ -357,6 +358,42 @@ def checked_span(
     if own is not None:
         return own
     return found
+
+
+def fix_pending_across_base_merges(
+    ledger: ConvergenceLedger,
+    *,
+    worktree: Path,
+    head_sha: str,
+    base_branch: str | None,
+) -> bool:
+    """True while a dirty round's HEAD moved only by merges of *base_branch*.
+
+    A hand-resolved base merge is not a fix: nothing is marked reviewed, so the
+    fix stays pending and the next full round reviews the merge. Textual
+    cleanliness does not matter here, so ``merge_tree`` is never called. Every
+    git failure returns False, which keeps the ordinary ``loop_round``.
+    """
+    if base_branch is None or ledger.status != LEDGER_STATUS_IN_PROGRESS:
+        return False
+    if not ledger.rounds or ledger.rounds[-1].clean:
+        return False
+    last = ledger.rounds[-1]
+    if last.reviewed_sha == head_sha:
+        return False
+    found = checked_span(worktree, last.reviewed_sha, head_sha, base_branch)
+    if isinstance(found, str):
+        return False
+    return all(
+        len(others) == 1 and _is_ancestor(worktree, others[0], found.default_sha)
+        for _merge, others in found.merges
+    )
+
+
+def _is_ancestor(worktree: Path, sha: str, ref_sha: str) -> bool:
+    """True when *sha* is an ancestor of *ref_sha*; every git failure is False."""
+    argv = ["merge-base", "--is-ancestor", sha, ref_sha]
+    return git_stdout_or_none(worktree, argv) is not None
 
 
 def merge_outcomes(

@@ -32,6 +32,7 @@ from cw.review_convergence import (
     default_merge_only,
     default_merge_rejection,
     demote_for_rereview,
+    fix_pending_across_base_merges,
     is_stale_default_ref_symptom,
     review_move_tolerance,
     tolerance_for_client,
@@ -46,10 +47,12 @@ from tests._review_convergence_helpers import (
     branch_with_overlap_merge,
     confirmed_ledger,
     fresh_ledger,
+    ledger_with_rounds,
     make_review_client,
     merge_origin_commit,
     merge_tree_key,
     non_merge_commit_script,
+    round_finding,
     side_branch_commit,
     tolerated_merge_script,
     write_ledger,
@@ -1066,3 +1069,89 @@ class TestClassifyDefaultMerge:
         monkeypatch.setattr(_merge_tolerance, "git_stdout_or_none", _fail_rev_list)
         outcome = classify_default_merge(wt, found.head, TOLERANCE)
         assert outcome == f"git_unreadable {_short(found.head)}"
+
+
+class TestFixPendingAcrossBaseMerges:
+    """A dirty round's fix stays pending across base merges only."""
+
+    @staticmethod
+    def _dirty_at(clean: str) -> ConvergenceLedger:
+        return ledger_with_rounds([round_finding("MUST_FIX", "Bug here")], shas=[clean])
+
+    def test_a_clean_base_merge_keeps_the_fix_pending(
+        self, wt: Path, tmp_path: Path
+    ) -> None:
+        clean = git_in(wt, "rev-parse", "HEAD")
+        merge_origin_commit(wt, tmp_path / "scratch", "main", "main_only.py")
+        head = git_in(wt, "rev-parse", "HEAD")
+        assert head != clean
+        assert fix_pending_across_base_merges(
+            self._dirty_at(clean), worktree=wt, head_sha=head, base_branch="main"
+        )
+
+    def test_a_hand_resolved_base_merge_keeps_the_fix_pending(
+        self, wt: Path, tmp_path: Path
+    ) -> None:
+        clean, merge = _hand_edited_merge(wt, tmp_path / "scratch")
+        assert fix_pending_across_base_merges(
+            self._dirty_at(clean), worktree=wt, head_sha=merge, base_branch="main"
+        )
+
+    def test_an_own_commit_after_a_base_merge_is_a_loop_round(
+        self, wt: Path, tmp_path: Path
+    ) -> None:
+        clean = git_in(wt, "rev-parse", "HEAD")
+        merge_origin_commit(wt, tmp_path / "scratch", "main", "main_only.py")
+        commit_tracked_file(wt, "own_after_merge.py")
+        head = git_in(wt, "rev-parse", "HEAD")
+        assert not fix_pending_across_base_merges(
+            self._dirty_at(clean), worktree=wt, head_sha=head, base_branch="main"
+        )
+
+    def test_no_base_branch_is_never_pending(self, wt: Path, tmp_path: Path) -> None:
+        clean = git_in(wt, "rev-parse", "HEAD")
+        merge_origin_commit(wt, tmp_path / "scratch", "main", "main_only.py")
+        head = git_in(wt, "rev-parse", "HEAD")
+        assert not fix_pending_across_base_merges(
+            self._dirty_at(clean), worktree=wt, head_sha=head, base_branch=None
+        )
+
+    def test_a_clean_last_round_is_never_pending(
+        self, wt: Path, tmp_path: Path
+    ) -> None:
+        merge_origin_commit(wt, tmp_path / "scratch", "main", "main_only.py")
+        head = git_in(wt, "rev-parse", "HEAD")
+        clean_ledger = fresh_ledger()
+        assert not fix_pending_across_base_merges(
+            clean_ledger, worktree=wt, head_sha=head, base_branch="main"
+        )
+
+    def test_head_still_at_the_reviewed_sha_is_not_a_move(self, wt: Path) -> None:
+        clean = git_in(wt, "rev-parse", "HEAD")
+        assert not fix_pending_across_base_merges(
+            self._dirty_at(clean), worktree=wt, head_sha=clean, base_branch="main"
+        )
+
+    def test_a_non_in_progress_ledger_is_never_pending(
+        self, wt: Path, tmp_path: Path
+    ) -> None:
+        clean = git_in(wt, "rev-parse", "HEAD")
+        merge_origin_commit(wt, tmp_path / "scratch", "main", "main_only.py")
+        head = git_in(wt, "rev-parse", "HEAD")
+        converged = self._dirty_at(clean).model_copy(update={"status": "converged"})
+        assert not fix_pending_across_base_merges(
+            converged, worktree=wt, head_sha=head, base_branch="main"
+        )
+
+    def test_an_unresolvable_base_is_never_pending(
+        self, wt: Path, tmp_path: Path
+    ) -> None:
+        clean = git_in(wt, "rev-parse", "HEAD")
+        merge_origin_commit(wt, tmp_path / "scratch", "main", "main_only.py")
+        head = git_in(wt, "rev-parse", "HEAD")
+        assert not fix_pending_across_base_merges(
+            self._dirty_at(clean),
+            worktree=wt,
+            head_sha=head,
+            base_branch="no-such-branch",
+        )

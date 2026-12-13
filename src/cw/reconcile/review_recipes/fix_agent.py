@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from cw.events import record_event
 from cw.exceptions import (
-    CwError,
+    BaseMergeConflictError,
     GitTimeoutError,
     HookContextConflictError,
     RemoteRefUnresolvedError,
@@ -239,8 +239,9 @@ def dispatch_fix_agent(
     ``origin/<default_branch>`` would conflict (#2979). A branch that is merely
     behind, or whose merge would be clean, is NOT merged: a clean merge needs
     no fix agent and never causes a review, and GitHub merges a clean branch
-    itself. A conflict raises :exc:`CwError` naming the conflicting files with
-    nothing merged and the worktree untouched -- never force, never
+    itself. A conflict raises :exc:`BaseMergeConflictError` naming the
+    conflicting files, with nothing merged and the worktree untouched --
+    never force, never
     auto-resolve. A probe that cannot tell (``unavailable``) adds a friction
     note and spawns with the branch left as is.
 
@@ -439,8 +440,9 @@ def _probe_default_merge(
     The base is the row's merge target (``resolve_base_branch``, #3780).
 
     Nothing is merged either way: ``up_to_date`` and ``clean`` return
-    ``None``; ``conflict`` raises :exc:`CwError` naming the conflicted files;
-    ``unavailable`` returns the note the caller prepends to the prompt.
+    ``None``; ``conflict`` raises :exc:`BaseMergeConflictError` naming the
+    conflicted files; ``unavailable`` returns the note the caller prepends to
+    the prompt.
     """
     base = resolve_base_branch(client, task)
     probe = probe_default_merge(worktree, base)
@@ -451,7 +453,7 @@ def _probe_default_merge(
             f"{branch} would conflict; nothing was merged and the worktree is "
             f"untouched. Conflicting files:\n{files}"
         )
-        raise CwError(msg)
+        raise BaseMergeConflictError(msg)
     if probe.state == "unavailable":
         return (
             f"could not check whether origin/{base} conflicts "

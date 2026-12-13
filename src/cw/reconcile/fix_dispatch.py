@@ -61,7 +61,8 @@ stale-handoff drop is the one other path that touches a non-RUNNING row, and it
 only clears ``pending_fix_dispatch`` — never the status — so the same argument
 holds there.
 
-The ONE exception is ``_park_for_unresolved_ref`` (#2209), which does move a row
+The exceptions are the two parks in ``cw.reconcile.fix_dispatch_park``
+(unresolved ref, #2209, and base-merge conflict), which do move a row
 RUNNING->BLOCKED_ON_USER with a disposition that IS in
 ``escalation._ELIGIBLE_DISPOSITIONS``. Because this module now runs after the
 sweep, a row parked on one tick is first observed by ``run_escalation_sweep`` on
@@ -74,9 +75,9 @@ For an ordinary handoff — every path but that one exception — the row's
 ``status`` is left at RUNNING throughout. That is load-bearing, not incidental:
 ``dispatch/claim.py`` only ever claims PENDING rows, so a RUNNING row cannot be
 re-dispatched as a second REVIEW session while the fix agent is still working.
-``_park_for_unresolved_ref`` is the one path that deliberately ends that
-RUNNING tenure early (RUNNING->BLOCKED_ON_USER), and it is safe for the same
-reason: BLOCKED_ON_USER is not claimable either, so the row still cannot be
+The parks are the paths that deliberately end that RUNNING tenure early
+(RUNNING->BLOCKED_ON_USER), and they are safe for the same reason:
+BLOCKED_ON_USER is not claimable either, so the row still cannot be
 re-dispatched — it waits for the operator instead of for a fix agent.
 
 A fix worker that launched but was never recorded (``WorkerLaunchedError``,
@@ -107,6 +108,7 @@ from cw.dev_queue import (
 )
 from cw.events import record_event
 from cw.exceptions import (
+    BaseMergeConflictError,
     CwError,
     HookContextConflictError,
     RemoteRefUnresolvedError,
@@ -121,14 +123,15 @@ from cw.models import (
     resolve_feature_branch,
 )
 from cw.models.enums import StageIdentifier
-from cw.queue_rows import _park_running_task_blocked_on_user
-from cw.reconcile._shared import (
-    _FIX_DISPATCH_REF_UNRESOLVED_REASON,
-    ticket_id_for_session,
-)
+from cw.reconcile._shared import ticket_id_for_session
 from cw.reconcile.fix_dispatch_hold import (
     apply_launched_worker_hold,
     read_live_worker_roster,
+)
+from cw.reconcile.fix_dispatch_park import (
+    is_parked_handoff,
+    park_for_merge_conflict,
+    park_for_unresolved_ref,
 )
 from cw.reconcile.review_recipes.fix_agent import dispatch_fix_agent
 
@@ -237,7 +240,7 @@ def _detect_pending_fix_dispatches(
 ) -> list[_FixDispatchCandidate]:
     """Rows carrying a recorded, not-yet-dispatched fix-loop handoff.
 
-    A row parked by ``_park_for_unresolved_ref`` still carries its handoff on
+    A row parked by ``fix_dispatch_park`` still carries its handoff on
     purpose (#2209), so it must be filtered out HERE rather than later: detect
     runs before ``_act_on_pending_fix_dispatches``'s
     ``_MAX_FIX_DISPATCHES_PER_TICK`` slice, and a parked row left in the
@@ -247,16 +250,8 @@ def _detect_pending_fix_dispatches(
     return [
         _FixDispatchCandidate(ticket_id=t.ticket_id, client=t.client)
         for t in _selected_rows(tasks)
-        if t.pending_fix_dispatch is not None and not _is_parked_for_unresolved_ref(t)
+        if t.pending_fix_dispatch is not None and not is_parked_handoff(t)
     ]
-
-
-def _is_parked_for_unresolved_ref(task: TicketTask) -> bool:
-    """True for a row this module parked on an unresolvable remote ref (#2209)."""
-    return (
-        task.status == QueueItemStatus.BLOCKED_ON_USER
-        and task.disposition == _FIX_DISPATCH_REF_UNRESOLVED_REASON
-    )
 
 
 def _reported_branch(state: CwState, client: str, ticket_id: str) -> str | None:
@@ -332,6 +327,31 @@ class _DispatchJob(NamedTuple):
     task: TicketTask | None = None  # the row, read for its merge base (#3780)
 
 
+def _record_fix_stage_errored(
+    *,
+    session_id: str,
+    ticket_id: str,
+    client: str,
+    error_kind: str,
+    cycle: int,
+) -> None:
+    """Record the fix-loop ``stage.errored`` event (the first half of the pair)."""
+    record_event(
+        OrchestratorEventType.STAGE_ERRORED,
+        {
+            "session_id": session_id,
+            "ticket_id": ticket_id,
+            "client": client,
+            "stage": _STAGE_FIX_LOOP.value,
+            "phase": _PHASE_FIX_LOOP,
+            "cycle": cycle,
+            "started_at": datetime.now(UTC).isoformat(),
+            "error_kind": error_kind,
+        },
+        correlation_id=ticket_id,
+    )
+
+
 def _emit_fix_dispatch_operator_signal(
     *,
     session_id: str,
@@ -348,19 +368,12 @@ def _emit_fix_dispatch_operator_signal(
     ``_stamp_dispatch_failure``, which differ only in *error_kind*,
     *breadcrumbs*, and whether the row also gets unparked.
     """
-    record_event(
-        OrchestratorEventType.STAGE_ERRORED,
-        {
-            "session_id": session_id,
-            "ticket_id": ticket_id,
-            "client": client,
-            "stage": _STAGE_FIX_LOOP.value,
-            "phase": _PHASE_FIX_LOOP,
-            "cycle": cycle,
-            "started_at": datetime.now(UTC).isoformat(),
-            "error_kind": error_kind,
-        },
-        correlation_id=ticket_id,
+    _record_fix_stage_errored(
+        session_id=session_id,
+        ticket_id=ticket_id,
+        client=client,
+        error_kind=error_kind,
+        cycle=cycle,
     )
     record_event(
         OrchestratorEventType.SESSION_NEEDS_ATTENTION,
@@ -605,7 +618,7 @@ def _build_dispatch_jobs(
             task = _find_task(store, candidate.ticket_id, candidate.client)
             if task is None or task.pending_fix_dispatch is None:
                 continue  # concurrently dispatched or removed — silent skip
-            if _is_parked_for_unresolved_ref(task):
+            if is_parked_handoff(task):
                 # Re-checked under the lock, closing the detect-to-build race
                 # (#2209). Silent, and the handoff is retained on purpose: it
                 # is the record of what the REVIEW round already derived, kept
@@ -704,8 +717,8 @@ def _stamp_dispatch_success(
 def _stamp_dispatch_failure(job: _DispatchJob, exc: CwError) -> None:
     """Clear the handoff, unpark the row, and emit the two operator signals.
 
-    Clearing rather than retrying is the point: a hard dispatch failure (a real
-    merge conflict, an unregistered spawn) recurs identically every tick, so
+    Clearing rather than retrying is the point: a hard dispatch failure (an
+    unregistered spawn, for example) recurs identically every tick, so
     keeping the latch would re-fail forever with no session anywhere to carry
     the signal. Reverting to PENDING lets the pipeline re-dispatch a REVIEW
     session that can re-derive the action list.
@@ -741,54 +754,30 @@ def _stamp_dispatch_failure(job: _DispatchJob, exc: CwError) -> None:
         )
 
 
-def _park_for_unresolved_ref(job: _DispatchJob, exc: RemoteRefUnresolvedError) -> None:
-    """Park the row BLOCKED_ON_USER, keeping its action list (#2209).
+def _hold_on_merge_conflict(job: _DispatchJob, exc: BaseMergeConflictError) -> None:
+    """Park the row on a base-merge conflict, keeping its handoff.
 
-    The deliberate opposite of ``_stamp_dispatch_failure``'s clear-and-revert.
-    That path assumes a fresh REVIEW session can re-derive the action list, but
-    an unresolvable remote ref recurs identically for every REVIEW round —
-    and since #2075 the revert charges no attempt, so nothing bounded the
-    review/failed-dispatch/review loop at all. Parking ends it.
-
-    ``pending_fix_dispatch`` is retained as evidence, not as a resume point:
-    it preserves the action list the REVIEW round derived so the operator can
-    read what the fix agent was going to be told. ``cw dev-queue requeue`` does
-    NOT resume it — requeue sets the row PENDING, which no longer matches
-    ``_is_parked_for_unresolved_ref``, so the #2142 stale-handoff drop clears
-    the handoff and the ticket is claimed into a fresh REVIEW session. #2265
-    decides whether requeue should resume it instead.
-
-    ``_park_running_task_blocked_on_user`` (from the ``cw.queue_rows`` leaf,
-    imported at module scope since #2613) matches only a
-    still-RUNNING row under its own lock (so a row already reverted to PENDING
-    is left to the ordinary stale-handoff drop), clears ``session_id`` after
-    reading it for the attention event, and never touches
-    ``pending_fix_dispatch``.
-
-    ``expected_session_id`` is passed because status alone does not identify the
-    claim. The job was built from an unlocked snapshot taken tick-earlier; by the
-    time this park re-acquires the lock the row may have been reverted and
-    re-claimed by a *newer* REVIEW session, which is RUNNING again and matches
-    ``(ticket_id, client, RUNNING)`` just as well. Parking then would file a
-    healthy, unrelated session as blocked on a ref failure that was never its
-    own. ``job.pending.requested_by_session_id`` is that identity: the REVIEW
-    session that recorded the handoff is the session that claimed the row:
-    dispatch stamps ``session_id`` with the spawned ``Session.id``, and
-    ``cw dev-queue record-fix-handoff`` records that same id from
-    ``cw-context.json``. A mismatch skips the park silently and the row is left to
-    the ordinary stale-handoff drop, exactly as the not-RUNNING case is.
-
-    ``unproductive=False`` for the same reason ``_stamp_dispatch_failure``
-    passes it (#2075): the REVIEW round behind this handoff produced a real
-    action list, and the dispatch failure is infra-side.
+    A conflict recurs identically every tick, and the generic revert would loop
+    it. The park needs a RUNNING row this job still owns. When the park is a
+    no-op, fall back to the generic clear-and-revert so the failure is never
+    retried silently.
     """
-    _park_running_task_blocked_on_user(
+    parked = park_for_merge_conflict(
         ticket_id=job.ticket_id,
-        client_name=job.client,
-        disposition=_FIX_DISPATCH_REF_UNRESOLVED_REASON,
-        breadcrumbs=str(exc),
-        expected_session_id=job.pending.requested_by_session_id,
-        unproductive=False,
+        client=job.client,
+        pending=job.pending,
+        push_branch=job.remote_branch or job.branch,
+        detail=str(exc),
+    )
+    if not parked:
+        _stamp_dispatch_failure(job, exc)
+        return
+    _record_fix_stage_errored(
+        session_id=job.pending.requested_by_session_id,
+        ticket_id=job.ticket_id,
+        client=job.client,
+        error_kind=_ERROR_KIND_DISPATCH_FAILED,
+        cycle=job.pending.cycle,
     )
 
 
@@ -884,7 +873,20 @@ def _act_on_pending_fix_dispatches(
             _log.warning(
                 "fix_dispatch_ref_unresolved ticket=%s", job.ticket_id, exc_info=True
             )
-            _park_for_unresolved_ref(job, exc)
+            park_for_unresolved_ref(
+                ticket_id=job.ticket_id,
+                client=job.client,
+                pending=job.pending,
+                detail=str(exc),
+            )
+            continue
+        except BaseMergeConflictError as exc:
+            # Must precede the broad CwError clause below: a conflict parks the
+            # row instead of clearing the handoff (merge-conflict park).
+            _log.warning(
+                "fix_dispatch_merge_conflict ticket=%s", job.ticket_id, exc_info=True
+            )
+            _hold_on_merge_conflict(job, exc)
             continue
         except WorkerLaunchedError as exc:
             # Must precede the broad CwError clause below (#2502): the fix

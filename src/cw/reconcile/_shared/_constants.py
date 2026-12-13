@@ -172,12 +172,17 @@ _UNRESOLVED_SUBAGENT_SPAWN_REASON = "unresolved_subagent_spawn"
 # deliberately NOT in _REAP_ELIGIBLE_DISPOSITIONS_BASE below. A branch cw
 # cannot locate is not a false park to auto-requeue -- the requeue would just
 # re-run the same failing resolution. It is not a hold or drain disposition
-# either. Uniquely among the park dispositions, the row keeps its
-# ``pending_fix_dispatch`` -- as evidence for the operator, not as a resume
-# point: a requeue sets the row PENDING, the retained handoff is dropped by the
-# #2142 stale-handoff sweep, and the ticket is claimed into a fresh REVIEW
-# session (#2265 decides whether requeue should resume it instead).
+# either. Like the merge-conflict park below, and unlike other park dispositions,
+# the row keeps its ``pending_fix_dispatch`` -- as evidence for the operator, not
+# as a resume point: a requeue sets the row PENDING, the retained handoff is
+# dropped by the #2142 stale-handoff sweep, and the ticket is claimed into a
+# fresh REVIEW session (#2265 decides whether requeue should resume it instead).
 _FIX_DISPATCH_REF_UNRESOLVED_REASON = "fix_dispatch_ref_unresolved"
+# Disposition for a fix dispatch whose merge of the base branch would conflict.
+# The row parks BLOCKED_ON_USER on the first failure and keeps its handoff, so
+# the operator can merge the base, commit, push and requeue. Like the
+# ref-unresolved park, it is not a hold, drain or reap disposition.
+_FIX_DISPATCH_MERGE_CONFLICT_REASON = "fix_dispatch_merge_conflict"
 # Disposition stamped (and paused_status written to the SESSION_NEEDS_ATTENTION
 # page) when cw.reconcile.lost_session_rows parks a RUNNING row whose bound
 # session_id resolves to no Session record -- the #2502 shape, where the
