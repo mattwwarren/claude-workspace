@@ -16,6 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   running it, and the codex lane still refuses a ledger that is neither stamped
   `codex` nor holds a codex loop round. A confirm or delta round never decides
   the backend.
+- **The CHANGELOG freeze hook accepts a merge that brings in several releases at once (#4229).** While `MERGE_HEAD` exists, tags reachable from it count as released, so a branch several releases behind merges in one commit. Incoming released sections are now also compared with their tags at that commit.
 
 ## [1.122.0] - 2026-12-11
 
