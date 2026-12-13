@@ -19,6 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   running it, and the codex lane still refuses a ledger that is neither stamped
   `codex` nor holds a codex loop round. A confirm or delta round never decides
   the backend.
+- **A fix session whose turn ended releases its row without an operator (#4034).** Reconcile now completes a FIX-purpose daemon session when the harness roster reports its `state` as `done`, a RUNNING row still names it as the fix dispatch, no background work is draining and its transcript has been quiet for `sentinel_unrouted_check_seconds`. It records `session.completed` with `reason: "fix_turn_ended"`, queues the worker stop, and the row returns to PENDING on the same tick for a fresh review round. The roster `status` is not read. Recorded as ADR-0014 `Clarification (#4034)` and an ADR-0006 amendment. When the Stop hook deferred on `background_tasks`, expect the release about 31 minutes after its last deferring Stop.
 
 ## [1.122.0] - 2026-12-11
 
@@ -54,7 +55,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **Finalize's MUST_FIX override check also supersedes a stale codex verdict when HEAD is past the converged ledger head by only commits finalize's tip rule tolerates (#4196).** `check_must_fix_override.py` now also reports `clean` when HEAD is past the ledger's `last_clean_sha` by merges of `origin/<default-branch>` and work already on it, where `<default-branch>` is cw-context `base_branch`, else `world_state_snapshot.origin_main_branch`. Any other commit, a non-converged or codex-looped ledger, an abbreviated sha, an unresolved or unfetched `origin/<default-branch>` ref, or any git failure blocks exactly as before. Operator note: the script never fetches, so run `git fetch origin <default-branch>` first.
-- **A fix session whose turn ended releases its row without an operator (#4034).** Reconcile now completes a FIX-purpose daemon session when the harness roster reports its `state` as `done`, a RUNNING row still names it as the fix dispatch, no background work is draining and its transcript has been quiet for `sentinel_unrouted_check_seconds`. It records `session.completed` with `reason: "fix_turn_ended"`, queues the worker stop, and the row returns to PENDING on the same tick for a fresh review round. The roster `status` is not read. Recorded as ADR-0014 `Clarification (#4034)` and an ADR-0006 amendment. When the Stop hook deferred on `background_tasks`, expect the release about 31 minutes after its last deferring Stop.
 
 ## [1.120.0] - 2026-12-09
 
