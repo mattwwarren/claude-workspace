@@ -23,6 +23,7 @@ from cw.codex_plan._plan_record import (
     PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
     PLAN_SPEC_FRICTION_PREFIX,
 )
+from cw.codex_plan._reemit import REEMIT_HEADER
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
     RESUME_FRICTION,
@@ -289,9 +290,51 @@ def test_without_the_fast_path_the_scan_turn_runs(
     h = harness(task_updates=updates)
     _seed(h, LeadingBlock(), body)
     _snap(h)
-    add_stations(add_turn(h.runner, body, tier="large"))
+    add_turn(h.runner, body, tier="large")
+    # A tier-less scan is a repairable format defect (#4247): one re-emit that
+    # restores the tier line answers, then the stations see the repaired plan.
+    h.runner.add(stdin_contains(REEMIT_HEADER), revise_turn_result(BODY))
+    add_stations(h.runner)
     h.run()
     assert len(h.plan_calls) == 1
+
+
+@freeze_time(_NOW)
+def test_the_fast_path_draft_gets_no_pre_gate_re_emit(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4247: an approved draft is taken as is. A format defect blocks without the
+    re-emit turn, because the fast path runs no scan to repair."""
+    doubled = BODY.replace(
+        "**Scope tier:** large", "**Scope tier:** large\n\n**Scope tier:** large"
+    )
+    h = harness(task_updates=_approve(doubled))
+    _seed(h, LeadingBlock(scan_round=1, applied="none"), doubled)
+    _snap(h)
+    result = h.run()
+    assert h.plan_calls == []
+    assert [c for c in h.runner.calls if REEMIT_HEADER in str(c["stdin"])] == []
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_plan_gate_failed"
+
+
+def test_a_resolutions_revision_heading_re_emit_spends_the_dispatch_budget(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4247: the budget is one per dispatch, so the tier-less scan that follows a
+    re-emitted resolutions revision blocks."""
+    h = harness(task_updates=_rows("use redis"))
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    _revision(h, REVISED.replace("## Non-Goals", "## Non-goals"))
+    h.runner.add(stdin_contains(REEMIT_HEADER), revise_turn_result(REVISED))
+    add_turn(h.runner, REVISED.replace("**Scope tier:** large", ""), tier="large")
+    result = h.run()
+    assert len([c for c in h.runner.calls if REEMIT_HEADER in str(c["stdin"])]) == 1
+    assert _book(h).attempted == ResolutionsAttempt(_row_source(), "succeeded")
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_plan_gate_failed"
 
 
 def test_fast_path_reason_names_each_case() -> None:
@@ -800,7 +843,7 @@ def test_a_capacity_failure_releases_the_reservation(
     _revision(
         h, revise_turn_result("", returncode=1, stderr="ERROR: model is at capacity")
     )
-    with patch("cw.codex_plan._revise._is_model_capacity_error", return_value=True):
+    with patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True):
         result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == CODEX_MODEL_CAPACITY

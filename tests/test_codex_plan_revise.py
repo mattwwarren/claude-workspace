@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from cw.codex_plan._exits import _Exit
 from cw.codex_plan._plan_record import (
     PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
     PLAN_SPEC_FRICTION_PREFIX,
@@ -300,7 +301,7 @@ def test_a_capacity_failure_in_the_revision_is_retryable(
     add_turn(h.runner, PLAN)
     _stations(h, reviewer=[_must_fix()])
     _revision(h, revise_turn_result("", returncode=1))
-    with patch("cw.codex_plan._revise._is_model_capacity_error", return_value=True):
+    with patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True):
         result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == CODEX_MODEL_CAPACITY
@@ -392,7 +393,7 @@ def _soundness_block(h: Harness) -> AbstractContextManager[object]:
 def _capacity(h: Harness) -> AbstractContextManager[object]:
     _stations(h, reviewer=[_must_fix()])
     _revision(h, revise_turn_result("", returncode=1))
-    return patch("cw.codex_plan._revise._is_model_capacity_error", return_value=True)
+    return patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True)
 
 
 def _invalid_revision(h: Harness) -> AbstractContextManager[object]:
@@ -417,6 +418,16 @@ def _launch_refused(h: Harness) -> AbstractContextManager[object]:
     return patch("cw.codex_plan._revise.revise_plan", side_effect=_refused_revision)
 
 
+def _refused_reemit(run: _Run, *_args: object, **_kwargs: object) -> _Exit:
+    return run.blocked(STAGE_PLAN_REVIEWED, "codex_error", "re-emit refused")
+
+
+def _reemit_exit(h: Harness) -> AbstractContextManager[object]:
+    _stations(h, reviewer=[_must_fix()])
+    _revision(h, revise_turn_result(PLAN))
+    return patch("cw.codex_plan._revise.repair_gate_set_b", side_effect=_refused_reemit)
+
+
 @pytest.mark.parametrize(
     ("script", "downgrades", "roles"),
     [
@@ -425,8 +436,16 @@ def _launch_refused(h: Harness) -> AbstractContextManager[object]:
         (_invalid_revision, 1, [PLAN_REVIEWER]),
         (_gate_failure, 1, [PLAN_REVIEWER]),
         (_launch_refused, 1, [PLAN_REVIEWER]),
+        (_reemit_exit, 1, [PLAN_REVIEWER]),
     ],
-    ids=["soundness", "capacity", "invalid-revision", "gate-b", "revision-exit"],
+    ids=[
+        "soundness",
+        "capacity",
+        "invalid-revision",
+        "gate-b",
+        "revision-exit",
+        "reemit-exit",
+    ],
 )
 def test_every_revision_exit_carries_the_records(
     harness: Callable[..., Harness],
