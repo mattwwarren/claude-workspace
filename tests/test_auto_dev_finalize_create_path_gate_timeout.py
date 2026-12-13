@@ -23,10 +23,12 @@ import pytest
 
 from cw.auto_dev_result import (
     FINALIZE_REGRESS_CAP,
+    GATE_NOT_RUN_BLOCKER_REASON,
     GATE_TIMEOUT_BLOCKER_REASON,
     AutoDevResult,
 )
-from cw.dev_queue import GATE_TIMEOUT_DISPOSITION
+from cw.claim_evidence import extract_claim_evidence, is_unproductive
+from cw.dev_queue import GATE_NOT_RUN_DISPOSITION, GATE_TIMEOUT_DISPOSITION
 from cw.models import QueueItemStatus, Stage, TicketTask
 from tests import _git_sandbox
 from tests._shared.git_repos import commit_tracked_file
@@ -45,6 +47,7 @@ _DENIED_ARM_LEAD = "**Classifier-denied arm (#2625) — checked first.**"
 _TIMEOUT_HEADING = "## Step 4c.6 reuse-path gate timeout"
 _CREATE_SUBHEADING = "### Create path variant (#3380)"
 _STATE_FILE = ".claude/prep-pr-state.json"
+_REUSE_PR_URL = "https://github.com/acme/repo/pull/77"
 
 
 def _finalize_raw() -> str:
@@ -296,6 +299,80 @@ class TestCreatePathRouting:
         task = _route_blocked(self._task(FINALIZE_REGRESS_CAP - 1), last)
         assert task.stage == Stage.IMPL
         assert task.regress_attempts == FINALIZE_REGRESS_CAP
+
+
+class TestGateNotRunRouting:
+    """A `gate_not_run` park routes like `gate_timeout`: it parks at FINALIZE,
+    never regresses to impl, never charges an attempt, and stamps `pr_url` from
+    `pr_info` on the reuse path. The stored `gate_timeout` routing above stays.
+    """
+
+    def _task(self, attempts: int) -> TicketTask:
+        return _make_ticket_task(
+            status=QueueItemStatus.RUNNING,
+            stage=Stage.FINALIZE,
+            regress_attempts=attempts,
+        )
+
+    def _not_run_payload(self, *, with_pr: bool) -> dict[str, object]:
+        last = _create_template()
+        blocker = last["blocker"]
+        assert isinstance(blocker, dict)
+        blocker["reason"] = GATE_NOT_RUN_BLOCKER_REASON
+        blocker["details"] = "Step 4c.6 gate job not run: gate mypy lost=3"
+        if with_pr:
+            last["pr_info"] = {
+                "number": 77,
+                "url": _REUSE_PR_URL,
+                "auto_merge": False,
+                "base": "main",
+            }
+        return last
+
+    @pytest.mark.parametrize(
+        "attempts", [0, FINALIZE_REGRESS_CAP - 1, FINALIZE_REGRESS_CAP]
+    )
+    def test_create_path_parks_at_finalize_without_regress_or_charge(
+        self, attempts: int
+    ) -> None:
+        last = self._not_run_payload(with_pr=False)
+        # The evidence alone would charge: the reason is what exempts it.
+        assert is_unproductive(extract_claim_evidence(last)) is True
+        assert "pr_info" not in last
+        task = self._task(attempts)
+        unproductive_before = task.unproductive_attempts
+
+        _route_blocked(task, last)
+
+        assert task.stage == Stage.FINALIZE
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
+        assert task.disposition == GATE_NOT_RUN_DISPOSITION
+        assert task.blocked_reason == GATE_NOT_RUN_BLOCKER_REASON
+        assert task.pr_url is None
+        assert task.regress_attempts == attempts
+        assert task.unproductive_attempts == unproductive_before
+
+    @pytest.mark.parametrize(
+        "attempts", [0, FINALIZE_REGRESS_CAP - 1, FINALIZE_REGRESS_CAP]
+    )
+    def test_reuse_path_stamps_pr_url_without_regress_or_charge(
+        self, attempts: int
+    ) -> None:
+        last = self._not_run_payload(with_pr=True)
+        # The evidence alone would charge: the reason is what exempts it.
+        assert is_unproductive(extract_claim_evidence(last)) is True
+        task = self._task(attempts)
+        unproductive_before = task.unproductive_attempts
+
+        _route_blocked(task, last)
+
+        assert task.stage == Stage.FINALIZE
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
+        assert task.disposition == GATE_NOT_RUN_DISPOSITION
+        assert task.blocked_reason == GATE_NOT_RUN_BLOCKER_REASON
+        assert task.pr_url == _REUSE_PR_URL
+        assert task.regress_attempts == attempts
+        assert task.unproductive_attempts == unproductive_before
 
 
 class TestSpawnPromptAsksForTheFacts:

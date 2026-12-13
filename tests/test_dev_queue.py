@@ -17199,6 +17199,35 @@ class TestHoldAwareDisposition:
         assert GATE_TIMEOUT_DISPOSITION not in DRAIN_DISPOSITIONS
         assert GATE_TIMEOUT_BLOCKER_REASON not in OPERATOR_UNAVAILABLE_BLOCKER_REASONS
 
+    def test_gate_not_run_reason_returns_its_own_disposition(self) -> None:
+        """A gate job that was not run maps to its own disposition.
+
+        Like gate_timeout: not a hold, not a drain, not an operator-unavailable
+        reason, and distinct from the gate_timeout disposition stored rows keep.
+        """
+        from cw.auto_dev_result import (
+            GATE_NOT_RUN_BLOCKER_REASON,
+            OPERATOR_UNAVAILABLE_BLOCKER_REASONS,
+        )
+        from cw.dev_queue import (
+            DRAIN_DISPOSITIONS,
+            GATE_NOT_RUN_DISPOSITION,
+            GATE_TIMEOUT_DISPOSITION,
+            HOLD_DISPOSITIONS,
+        )
+
+        assert (
+            self._derive("blocked", GATE_NOT_RUN_BLOCKER_REASON)
+            == GATE_NOT_RUN_DISPOSITION
+            == "gate_not_run"
+        )
+        not_run: str = GATE_NOT_RUN_DISPOSITION
+        assert not_run != GATE_TIMEOUT_DISPOSITION
+        assert GATE_NOT_RUN_DISPOSITION not in HOLD_DISPOSITIONS
+        assert len(HOLD_DISPOSITIONS) == 2
+        assert GATE_NOT_RUN_DISPOSITION not in DRAIN_DISPOSITIONS
+        assert GATE_NOT_RUN_BLOCKER_REASON not in OPERATOR_UNAVAILABLE_BLOCKER_REASONS
+
     def test_awaiting_ci_evidence_reason_returns_its_own_disposition(self) -> None:
         """#3618: the CI-evidence park maps to its own disposition.
 

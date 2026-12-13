@@ -146,7 +146,8 @@ _OLD_PATHS = sorted(_OWNER.keys() - _NOT_REEXPORTED)
 # #3618 adds AWAITING_CI_EVIDENCE_DISPOSITION (97).
 # #2321 adds DEPENDENCY_HOLD_DISPOSITION, HoldResult and hold_ticket (100).
 # #3744 adds the three BINDING_*_DISPOSITION constants (103).
-_DEV_QUEUE_ALL_SIZE = 103
+# #4267 adds GATE_NOT_RUN_DISPOSITION (104).
+_DEV_QUEUE_ALL_SIZE = 104
 
 
 def _owner(name: str) -> ModuleType:
