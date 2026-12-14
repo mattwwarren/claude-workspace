@@ -25,10 +25,13 @@ reads the hook JSON from stdin and exits ``2`` (block) on four shapes:
 4. the same command repeated ``repeat_threshold`` times inside a rolling
    ``window_seconds`` window.
 
-A gate job call (#4267) is the one exemption, and only from rule 4: a command
-that is nothing but one ``gate_job.py run`` simple command is a sanctioned
-poll. Rules 2 and 3 also apply to a gate job's ``--command`` string, and rule 1
-sees it through :func:`cw.cli._shell_scan.nested_scripts`.
+Two sanctioned polls are exempt, and only from rule 4: a command that is
+nothing but one ``gate_job.py run`` simple command (a gate job call, #4267),
+and a command that is nothing but one ``cw review converge confirm-job``
+simple command (a confirmation-job start or poll, #4268), whose 20-second
+foreground polls repeat one command by design. Rules 2 and 3 also apply to
+a gate job's ``--command`` string, and rule 1 sees it
+through :func:`cw.cli._shell_scan.nested_scripts`.
 
 Everything else is a best-effort no-op (exit ``0``): a backgrounded call that
 is not such a loop, an unreadable stdin, a missing/malformed context, a
@@ -402,6 +405,21 @@ def _is_single_gate_job_run(command: str) -> bool:
     return len(segments) == 1 and gate_job_run_args(segments[0]) is not None
 
 
+_CONFIRM_JOB_PREFIX = ("cw", "review", "converge", "confirm-job")
+
+
+def _is_single_confirm_job(command: str) -> bool:
+    """Whether *command* is exactly one ``cw review converge confirm-job`` call."""
+    try:
+        segments = line_segments(command)
+    except ValueError:
+        return False
+    return (
+        len(segments) == 1
+        and tuple(segments[0][: len(_CONFIRM_JOB_PREFIX)]) == _CONFIRM_JOB_PREFIX
+    )
+
+
 def _classify_command(
     cwd_value: str,
     command: str,
@@ -450,7 +468,8 @@ def _classify_command(
         return _decision(bare_reason)
     # #4267: polling a gate job repeats one command by design, so a call that
     # is nothing but one ``gate_job.py run`` segment skips the repeat rule only.
-    if _is_single_gate_job_run(command):
+    # #4268: a lone confirm-job start or poll is the same shape.
+    if _is_single_gate_job_run(command) or _is_single_confirm_job(command):
         return None
     if _repeat_threshold_tripped(cwd_value, command_hash, settings):
         return _decision(
@@ -531,11 +550,11 @@ _NOTIFICATION_GUIDANCE = (
 _PROCESS_SCAN_GUIDANCE = (
     "A `pgrep`/`pidof` wait loop matches other worktrees' processes, and "
     "`pgrep -f` also matches this call's own shell, so it may never exit "
-    "(#3029). Do not retry another spelling such as `ps | grep`. Run the "
-    "command in the foreground with `timeout <N>` and a matching tool "
-    "timeout; to wait on something you started, wait on its own pid or "
-    "exit-code file. If you only mention these words in a heredoc, write "
-    "the file with the Write tool.\n"
+    "(#3029). Do not retry another spelling such as `ps | grep`. Run a "
+    "quality gate or a `git push` as a gate job (rule 8), and any other "
+    "command in the foreground; to wait on something you started, wait on "
+    "its own pid or exit-code file. If you only mention these words in a "
+    "heredoc, write the file with the Write tool.\n"
 )
 
 

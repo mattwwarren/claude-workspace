@@ -404,7 +404,8 @@ def _route_stage_failure(
     A FINALIZE ``gate_timeout`` (#3372) is outside the regress set, so it falls
     through to the generic park below: BLOCKED_ON_USER at FINALIZE, ``pr_url``
     stamped from ``pr_info``, no unproductive charge. A ``gate_not_run`` park
-    (a gate job that was not run) is routed the same way.
+    (a gate job that was not run) is routed the same way, and parks at
+    whichever stage emitted it (IMPL, REVIEW or FINALIZE).
     """
     if status == "blocked" and blocker_reason == CODEX_MUST_FIX_MECHANICALLY_REJECTED:
         # #1714: dedicated override -- see

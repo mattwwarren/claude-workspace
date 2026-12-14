@@ -492,6 +492,13 @@ resolver).
 
 Before starting S2 work, run `detect_current_stage()` (see [Resume Detection](#resume-detection)).
 
+**Revalidate S2.5 before every past-S2 advance.** A requeued
+`gate_not_run` park can still have the `impl-complete` trailer, so a
+past-S2 detector result is not sufficient to advance. On every IMPL arrival
+whose detector reports a stage past S2, complete the resume gate revalidation
+below before entering the detected stage, even when the staleness verdict is
+`false`.
+
 - **`pre_flight`, any `s1_*`, or no detector signal** — the common path: proceed
   with fresh implementation as specified below.
 - **Any other verdict** (`s2_implementing`, or a stage past S2: `s3_*`, `s4_*`,
@@ -564,7 +571,8 @@ Stage 2 agent spawn:
 - Instruction to read model/schema definitions before writing code
 - Instruction to use Read/Write tools for file operations, not Bash cp/mv/cat
 - Instruction never to run a bare `git stash`, `git stash pop` or `git stash clear` (the stash stack is shared by every worktree and session): set work aside with a temporary WIP commit; if a stash is unavoidable, use `git stash push -u -m "<unique-tag>"`, record the SHA from `git stash list --format='%H %gs'`, restore with `git stash apply <sha>`, never `pop`
-- Instruction never to wait in a `while` or `until` loop on `pgrep` or `pidof` (they match every process on the host, including other worktrees' identical test runs, so the loop may never exit): run the command in the foreground with `timeout <N>`; to wait on something you started, wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside a loop is fine
+- Instruction never to wait in a `while` or `until` loop on `pgrep` or `pidof` (they match every process on the host, including other worktrees' identical test runs, so the loop may never exit): run a quality gate or a `git push` as a gate job (the gate-job instruction below) and any other command in the foreground; to wait on something you started, wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside a loop is fine
+- Instruction to run every quality gate and every `git push` as a gate job (Worker Execution Discipline rule 8 in `.claude/commands/auto-dev.md`): resolve the runner once with the loop `for candidate in .claude/scripts/gate_job.py scripts/gate_job.py "$HOME/.claude/scripts/gate_job.py"`, which prints `GATE_JOB=<path>`, and substitute that path literally in every later call. Start a gate with `python3 <path> run --name <gate> --command '<command>'` (`--name push` for a push), with a Bash tool `timeout` of at least 200000 and no shell `timeout` wrapper. While it prints `CW_GATE_JOB_PENDING`, run the printed command; the `CW_GATE_JOB_DONE` line is the only verdict, and its `exit=` is the gate's result. Never return while a job you started is pending. A gate or push that was not run (`CW_GATE_JOB_NOT_RUN`, three errored calls in a row, a second STALE, or a fallback call cut off on a host without the runner) is reported as `<command>` → `not_run (gate job): <line>` with the last `CW_GATE_JOB_` line, never `pass` and never a failure
 - Instruction never to improvise a Bash command that can stop on a permission prompt (nobody answers it headless, so it hangs): scratch space is a fresh, uniquely named path under `.cw/tmp/`, made by writing its first file with the Write tool (never `mkdir`); one simple command per Bash call; never `rm` or other destructive command over a variable or a glob; no improvised pipe through `jq` with a filter; read a command's own output instead of reshaping it; commands a stage doc prescribes run as written
 <!-- el: impl.pre-mutation-guard -->
 - **Pre-mutation guard (hard, not prose) — #766:** Before any `git add`, `git commit`,
@@ -618,9 +626,9 @@ Stage 2 agent spawn:
   ```bash
   git push -u origin HEAD:refs/heads/<branch-name>
   ```
-  Do NOT use the short form `git push -u origin <branch-name>`: when the local branch is `agent-<hash>` it either fails or pushes the wrong ref. After pushing, verify with `git rev-parse origin/<branch-name>` and confirm it matches `git rev-parse HEAD`. Subsequent stages (fix loop, PR creation) depend on the branch being on origin rather than locked inside an isolation worktree new subagents cannot reach.
+  Run it as a gate job with `--name push` (the gate-job instruction above); read `exit=` from its DONE line. Do NOT use the short form `git push -u origin <branch-name>`: when the local branch is `agent-<hash>` it either fails or pushes the wrong ref. After pushing, run the fetch-and-compare: `git fetch origin <branch-name>`, then verify with `git rev-parse origin/<branch-name>` and confirm it matches `git rev-parse HEAD`. Subsequent stages (fix loop, PR creation) depend on the branch being on origin rather than locked inside an isolation worktree new subagents cannot reach.
 <!-- el: impl.subagent-gate-ceiling -->
-- **Subagent ceiling:** a foreground command in this subagent is cut at 180s. Never run a gate you expect to exceed that (typically the full test suite): run the test files that cover your change and report that gate's row as `not_run (subagent ceiling): <exact command>`. Defer, with the same row, every gate that consumes an artifact a deferred gate produces (`diff-cover` reads the `coverage.xml` the full suite writes). Handle a command moved to the background the same way: do not wait for it. This also covers the merge guard's "full gate suite". The orchestrator runs it at Step 2.5 gate 3.
+- **Subagent ceiling:** a foreground command in this subagent is cut at 180s. Never run a gate you expect to exceed that (typically the full test suite): run the test files that cover your change and report that gate's row as `not_run (subagent ceiling): <exact command>`. Defer, with the same row, every gate that consumes an artifact a deferred gate produces (`diff-cover` reads the `coverage.xml` the full suite writes). Handle a command moved to the background the same way: do not wait for it. This also covers the merge guard's "full gate suite". The orchestrator runs it at Step 2.5 gate 3. The gates you do run are gate jobs (the gate-job instruction above); each poll returns within 160s, inside the cut.
 <!-- el: impl.pre-completion-merge-guard -->
 - **Pre-completion merge guard (#2421):** Before declaring `stage_complete` (and before the push instruction above, if resolving requires a new commit), check whether a merge is still mid-flight in this worktree: `git rev-parse --verify -q MERGE_HEAD`. If it resolves (exit 0), this is the signature of a FINALIZE pre-push-refresh conflict regressed here for resolution — it is not optional background cleanup. Resolve it, `git commit` the resolved merge (staging alone is insufficient — `git add` without a commit leaves `MERGE_HEAD` set and the branch head unchanged), run the full gate suite again, and push, exactly per the Incremental commits and push instructions above, before reporting `stage_complete`. If, after a genuine attempt, the merge still cannot be concluded, EXIT `blocked` with `blocker.reason: "merge_in_progress"` (an open-enum addition per headless-contract.md §4.2, mirroring `merge_conflict_post_push`'s single-producer, doc-only convention — no Python constant needed) and `blocker.details` naming what remains unresolved. Do NOT report `stage_complete` with `MERGE_HEAD` still set. Dispatch re-verifies this at the IMPL→REVIEW checkpoint (see `auto-dev-impl-appendix.md`, "Regress-into-IMPL merge conclusion: the dispatch backstop (#2421)"), but it catches an omission with less context than you have now.
 - Instruction to include the final pushed commit SHA, the local branch name (from `git branch --show-current`), and the push confirmation (`origin/<branch-name>` SHA) in the friction report
@@ -646,15 +654,17 @@ Stage 2 agent spawn:
   - **git diff line count:** <total lines added + removed>
   - **Quality gate results — one row per gate command** (report every command named in this session's quality-gate sentence as its own row — e.g. `ruff check` and `ruff format --check` are separate gates and MUST be separately reportable, never collapsed into a single "ruff" line): for each configured gate, report `<command>` → `pass` | `<exit code + error output>` | `not_run`. A gate you did not run MUST be reported `not_run` — never omitted, never folded into a sibling gate's result, and never reported `pass` on the strength of a different command.
   ```
-  Hallucinating or paraphrasing these is a discipline failure — the orchestrator parses them. Pasted output contradicting the "done" claim (FAILED in test tail, blocking mypy errors per the type-check gate, empty diff) results in `impl_failed`, and a report missing a row for any gate named in the session's quality-gate sentence draws the same `impl_failed` disposition. A row reading `not_run (subagent ceiling)` is not a contradiction; Step 2.5 gate 3 decides it.
+  Hallucinating or paraphrasing these is a discipline failure — the orchestrator parses them. Pasted output contradicting the "done" claim (FAILED in test tail, blocking mypy errors per the type-check gate, empty diff) results in `impl_failed`, and a report missing a row for any gate named in the session's quality-gate sentence draws the same `impl_failed` disposition. A row reading `not_run (subagent ceiling)` or `not_run (gate job)` is not a contradiction; Step 2.5 gate 3 decides it.
 
 <!-- el-end: impl.following-completion-artifacts-block-verbatim -->
 <!-- el: impl.gate-orchestrator-completion -->
 ### Step 2.5: Orchestrator Completion Gate
 
-After the implementation agent returns (or times out — see Mitigation 4), before logging to Checkpoint 2, the main session runs deterministic gates against the impl by verifying the pushed branch on `origin`. Do NOT trust the prose "done" claim alone; do NOT read from the impl isolation worktree (the orchestrator cannot reach it).
+After the implementation agent returns, before logging to Checkpoint 2, the main session runs deterministic gates against the impl by verifying the pushed branch on `origin`. Do NOT trust the prose "done" claim alone; do NOT read from the impl isolation worktree (the orchestrator cannot reach it).
 
 **Pre-gate: verify branch was pushed**
+
+If the completion artifacts contain `git push` → `not_run (gate job): <line>`, handle that row before the ordinary pushed-branch check. Fetch `origin/<branch-name>` and compare it with the impl agent's reported final SHA. The ref is behind if it is absent, or if its SHA differs and `git merge-base --is-ancestor origin/<branch-name> <reported-final-sha>` succeeds. While it is absent or behind, EXIT `blocked` with `blocker.reason: "gate_not_run"`, `stage_reached` and `blocker.stage` `"stage2_impl"`, `blocker.retry_eligible: false`, `pr: null`, and `blocker.details` beginning `Step 2.5 gate not run: push` and naming the reported SHA, job id or `none`, and `<line>`. Do not classify an absent or stale remote ref as `impl_not_pushed` in this case. Push rows are not gate commands and must never be added to `<more_gate_lines>`.
 
 ```bash
 git fetch origin <base> <branch-name>
@@ -663,9 +673,172 @@ git rev-parse --verify origin/<branch-name> || { echo "IMPL_NOT_PUSHED"; exit 1;
 
 Fetching `<base>` alongside `<branch-name>` ensures `origin/<base>` is current before the `merge-base` call below. If the impl branch ref is absent → EXIT `blocked` with `blocker.reason: "impl_not_pushed"`. The agent claimed done but nothing was pushed; the empty-diff vacuous pass would fire on every subsequent gate.
 
-**Gate setup: create one trap-cleaned temp worktree at `origin/<branch-name>`**
+**Gate order.** Gate 2 runs first as a gate job launched from the session worktree, against refs: its diffs always name both refs (`"$FORK_POINT" origin/<branch-name>`), so they read the pushed branch whatever the session worktree has checked out. Gates 1, 3, 4 and 5 run inside one gate job, launched under gate 3. That job owns the claim on the gate path, the trap-cleaned temp worktree `$TMPWT` at `origin/<branch-name>`, every check run there, and the cleanup when it exits, all in one shell. The gate paths are keyed by `gate_key.py` (clone identity plus branch), never by `$CW_SESSION`. FORK_POINT is recomputed from `origin` refs in each job that uses it; do not trust the impl agent's reported value.
 
+Resolve the runner in its own call from the session worktree:
 ```bash
+GATE_JOB=""
+for candidate in .claude/scripts/gate_job.py scripts/gate_job.py "$HOME/.claude/scripts/gate_job.py"; do
+  if [ -r "$candidate" ]; then GATE_JOB="$candidate"; break; fi
+done
+if [ -n "$GATE_JOB" ] && ! python3 "$GATE_JOB" --help >/dev/null 2>&1; then GATE_JOB=""; fi
+echo "GATE_JOB=$GATE_JOB"
+```
+Substitute the printed path literally in both gate-job launch calls. If `GATE_JOB=` is empty, run each job body, including gate 2, as `bash -c "$GATE_BODY"` with tool `timeout` 600000 and add `gate_job_unavailable: <cause>` to `friction_highlights`. Only a call cut off at that tool timeout is `gate_not_run`.
+
+<!-- el: impl.gate-helper-missing -->
+**Gate helper missing.** A gate job body that cannot resolve `gate_key.py` (after the `cw resolve-installed` poll; its stderr names each candidate's state) prints one line ending `run scripts/install-skills.sh` and exits 1 before touching any gate path; it never falls back to a `$CW_SESSION`- or `$$`-keyed path. In headless mode EXIT `blocked` with `blocker.reason: "impl_failed"` and `blocker.details: "Step 2.5 gate setup: gate_key.py not found — run scripts/install-skills.sh"`, so the orchestrator can self-resolve (ADR-0020) instead of reading a generic implementation failure.
+
+<!-- el-begin: impl.absent-owner-record -->
+<!-- el: impl.absent-owner-record -->
+**Absent owner record.** A gate path that exists while `cw-gate-owner-$GATE_KEY.json` does not is treated as unowned: `--claim` publishes a record and the self-heal then removes the path. A record-less path now arises only from external removal of the record (an operator, a `/var/tmp` age cleaner): every use of the gate paths happens inside the one gate job shell that claimed them. Refusing instead would block ordinary re-runs and leave the operator no record to remove, and a recovery subcommand or an mtime/cwd heuristic is mechanism this gate does not carry. Residual risk, accepted: a live run with no record can lose its gate path to a concurrent claim for the same branch. `--claim` also prints a per-claim generation that the cleanup hands back to `--release`, so a cleanup from an older claim never removes a newer claim's record; the generation protects the record, not the gate paths.
+
+**Gate checks:**
+
+1. **Diff is non-empty** (the gate job's first check after its setup): `git -C "$TMPWT" diff --stat "$FORK_POINT" | grep " changed" || { echo "IMPL_FAILED: empty diff"; exit 1; }`. Empty diff → `impl_failed`. The agent claimed work; no work exists.
+
+   > **Not the only line of defence (#1870)** — why, and where the second check
+   > lives, is in `.claude/commands/auto-dev-impl-appendix.md`, section
+   > "Step 2.5 gate 1: why the empty-diff check is not the only line of defence (#1870)".
+   > Nothing changes here; this gate stays the first and cheapest catch.
+
+<!-- el-end: impl.absent-owner-record -->
+<!-- el: impl.file-set-is-within-plan-s -->
+2. **File set is within the plan's enumeration** (mechanical, not prose — #1779):
+   ```bash
+   {
+   IFS= read -r -d '' GATE_BODY <<'CW_STEP25_GATE2' || :
+   # Self-contained: shell state does not persist between fenced Bash calls, so
+   # every variable used below is derived here. Run it from the session worktree.
+   # Precondition: the cwd is inside a worktree of this repository; from anywhere
+   # else the worktree list is empty and the fence exits 3.
+   # Primary: the worktree whose cw-context.json names this ticket — the handle
+   # that survives a session branch named anything other than <branch-name>.
+   SESSION_WT=""
+   while IFS= read -r wt; do
+     if [ -f "$wt/.claude/cw-context.json" ] && \
+        [ "$(jq -r '.ticket_id // empty' "$wt/.claude/cw-context.json" 2>/dev/null)" = "<ticket-id>" ]; then
+       SESSION_WT="$wt"; break
+     fi
+   done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
+   # Fallback: the branch-keyed lookup, for a worktree carrying no context file.
+   if [ -z "$SESSION_WT" ]; then
+     SESSION_WT=$(git worktree list --porcelain \
+       | awk -v b="branch refs/heads/<branch-name>" '/^worktree /{w=substr($0,10)} $0==b{print w; exit}')
+   fi
+   if [ -z "$SESSION_WT" ]; then
+     echo "IMPL_FAILED: Step 2.5 gate 2: cannot locate cw session worktree for <branch-name>"
+     exit 3  # HARD STOP: EXIT blocked with impl_failed (see bullets below).
+   fi
+   FORK_POINT=$(git -C "$SESSION_WT" merge-base origin/<base> origin/<branch-name>) || {
+     echo "IMPL_FAILED: Step 2.5 gate 2: merge-base failed"; exit 3; }
+   MIN_VERSION=3  # per the script version table in auto-dev-impl.md
+   TOUCHED=$(git -C "$SESSION_WT" diff --name-only "$FORK_POINT" origin/<branch-name>) || {
+     echo "IMPL_FAILED: Step 2.5 gate 2: git diff --name-only failed"; exit 3; }
+   printf '%s\n' "$TOUCHED" | sort > "$SESSION_WT/.cw/touched-files.txt"
+   RESOLVED=""
+   for candidate in "$SESSION_WT/.claude/scripts/check_plan_scope_conformance.py" "$HOME/.claude/scripts/check_plan_scope_conformance.py"; do
+     if [ -f "$candidate" ]; then RESOLVED="$candidate"; break; fi
+   done
+   if [ -n "$RESOLVED" ]; then
+     FOUND_VERSION=$(head -n 5 "$RESOLVED" \
+       | sed -nE 's/^#[[:space:]]*cw-script-version:[[:space:]]*([^[:space:]]*)[[:space:]]*$/\1/p' \
+       | head -n 1)
+     # Bounded to 1-6 digits so an oversized value can never overflow `[ -lt ]`
+     # (which errors, evaluates false, and would fall through to the invocation).
+     if [[ ! "$FOUND_VERSION" =~ ^[0-9]{1,6}$ ]] || [ "$FOUND_VERSION" -lt "$MIN_VERSION" ]; then
+       echo "STALE: $RESOLVED missing/stale cw-script-version marker (need >= $MIN_VERSION)"
+       # HARD STOP: EXIT blocked with impl_failed; never run the script, and never
+       # take the absent-from-both-locations skip path. This is the approved
+       # file-set gate, so the stop lives in the shell, not only in prose.
+       exit 3
+     fi
+     CTX_FILE="$SESSION_WT/.claude/cw-context.json"
+     if [ ! -f "$SESSION_WT/.cw/plan.md" ]; then
+       # Repair entry (#2944): an adopted non-green PR carries feedback and an
+       # adoption branch but no plan. Anything else without a plan hard-stops.
+       if jq -e '(.queue_metadata.review_feedback != null) and (.queue_metadata.branch != null)' "$CTX_FILE" >/dev/null 2>&1; then
+         echo "SCOPE_CONFORMANCE_SKIPPED: repair entry (no plan)"
+         SCOPE_CONFORMANCE_OUTPUT='{"triggered": false, "extra_files": []}'
+         SCOPE_CONFORMANCE_EXIT=0
+       else
+         echo "IMPL_FAILED: Step 2.5 gate 2: $SESSION_WT/.cw/plan.md not found"
+         exit 3
+       fi
+     else
+       # Operator scope-drift approval (#2337): `cw dev-queue approve --scope-drift`
+       # threads it into this session's queue_metadata. Applied only while the
+       # head it was bound to is still an ancestor of the pushed branch.
+       APPROVED_ARGS=()
+       APPROVED_HEAD=$(jq -r '.queue_metadata.scope_drift_approved_head // empty' "$CTX_FILE" 2>/dev/null)
+       APPROVED_FILES=$(jq -r '.queue_metadata.scope_drift_approved_extra_files // empty | .[]' "$CTX_FILE" 2>/dev/null)
+       if [ -n "$APPROVED_HEAD" ] && [ -n "$APPROVED_FILES" ]; then
+         if [[ "$APPROVED_HEAD" =~ ^[0-9a-f]{40,64}$ ]] && \
+            git -C "$SESSION_WT" merge-base --is-ancestor "$APPROVED_HEAD" "origin/<branch-name>" 2>/dev/null; then
+           printf '%s\n' "$APPROVED_FILES" > "$SESSION_WT/.cw/approved-extra.txt"
+           APPROVED_ARGS=(--approved-extra-files "$SESSION_WT/.cw/approved-extra.txt")
+         else
+           echo "scope_drift_approval_stale: approved head $APPROVED_HEAD not an ancestor of origin/<branch-name> — approval not applied"
+         fi
+       fi
+       SCOPE_CONFORMANCE_OUTPUT=$(uv run python "$RESOLVED" \
+         --plan "$SESSION_WT/.cw/plan.md" --touched-files "$SESSION_WT/.cw/touched-files.txt" \
+         "${APPROVED_ARGS[@]}")
+       SCOPE_CONFORMANCE_EXIT=$?
+     fi
+   else
+     echo "SCOPE_CONFORMANCE_SKIPPED: script absent, skipped"
+     SCOPE_CONFORMANCE_OUTPUT='{"triggered": false, "extra_files": []}'
+     SCOPE_CONFORMANCE_EXIT=0
+   fi
+   printf '%s\n' "$SCOPE_CONFORMANCE_OUTPUT"
+   echo "SCOPE_CONFORMANCE_EXIT=$SCOPE_CONFORMANCE_EXIT"
+   exit "${SCOPE_CONFORMANCE_EXIT:-0}"
+CW_STEP25_GATE2
+   }
+   python3 <GATE_JOB> run --name step25-gate2 --command "$GATE_BODY"
+   ```
+   Run this fence as its own call from the session worktree. While the runner prints `CW_GATE_JOB_PENDING`, run its printed poll command; only `CW_GATE_JOB_DONE` is a verdict. Read the printed `SCOPE_CONFORMANCE_OUTPUT` and `SCOPE_CONFORMANCE_EXIT` lines from the job output for the gate 2 dispositions below; a non-zero job `exit=` from a fence hard stop is read from the last `IMPL_FAILED` or `STALE` line. A lost job is started again; a stale job is started once more. If it returns `CW_GATE_JOB_NOT_RUN`, a second STALE, or three errored calls, park `gate_not_run` at `stage2_impl` with `retry_eligible: false`, `pr: null`, and details beginning `Step 2.5 gate not run: ` naming gate 2, the pushed head, job id or `none`, and the marker line.
+
+   Resolution follows "Guard-script path resolution and staleness marker" above for the marker gate, but this job anchors differently: instead of `$GUARD_ROOT` (a `git rev-parse --show-toplevel` / `cw-context.json` derivation from the ambient cwd), it uses `$SESSION_WT`, derived **inside the job** from `git worktree list --porcelain`. The one precondition is that the job runs with its cwd inside some worktree of this repository; from any other cwd the worktree list is empty and it hard-stops with exit 3. The body carries no `$GUARD_ROOT`, no `rev-parse`, and no `$PWD` fallback: shell variables do not persist between gate-job calls, so an anchor captured in an earlier job may simply be unset here, and an ambient re-derivation would resolve to whatever checkout the cwd happens to be. Deriving from the worktree list is correct either way, whether or not the jobs share a shell.
+
+   **The lookup is two-step, and the branch name is only the fallback.** The primary key is `ticket_id` in each candidate worktree's `.claude/cw-context.json` (written by `spawn_create_impl`, `src/cw/spawn.py`) — the one handle that does not depend on what the local branch is called. Keying on `branch refs/heads/<branch-name>` alone was wrong: the impl stage's own branch-discipline bullet says `isolation: "worktree"` provisions the session on an auto-generated `agent-<hash>` branch, and a detached session worktree has no `branch` line at all, so a correct implementation delivered from either shape found nothing and the gate hard-stopped on it. The branch-keyed `awk` stays as the fallback for a worktree carrying no context file (it is gitignored, so a worktree provisioned outside cw has none). No gate worktree is skipped by name: a detached checkout has no `branch` line and carries no `.claude/cw-context.json`. The empty-`$SESSION_WT` hard stop applies when neither step resolves — a second lookup must not soften it, and a context file naming a *different* ticket must not satisfy it.
+
+   `$SESSION_WT` is the **cw session worktree**, deliberately not `$TMPWT`: the script and its `.claude/scripts/` copy belong to the session worktree, so probing a detached gate checkout would read one that may carry a different (or no) copy of the script. The candidate is always an **absolute** path, never a bare relative `.claude/scripts/...` probe and never the operator's cwd.
+
+   Note the script itself also runs against the **cw session worktree**: `.cw/plan.md` is session state that was never committed to the branch. The `--plan` argument is anchored to `$SESSION_WT` for the same reason — a bare relative `.cw/plan.md` resolves against whatever the ambient cwd happens to be. The file-set extraction reads refs, not the session worktree's checkout, so it sees exactly the pushed branch.
+
+   **Script absent from both locations** (no repo-local copy, no global install): the job prints `SCOPE_CONFORMANCE_SKIPPED: script absent, skipped`; log `"check_plan_scope_conformance: script absent, skipped"` in `friction_highlights` and continue to gate 3 — non-blocking. This is the honest label for a condition that previously fell through to the appendix's generic exit-2 "parse error" branch by accident (a missing file also exits 2). It is NOT the tooling-failure disposition (`impl_scope_conformance_unparsed` / `impl_failed`), which stays unchanged and applies only to a script that actually ran.
+
+   **Candidate found but its marker is missing or below minimum:** do NOT run it, and do NOT take the skip-and-continue path above — EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate 2: HEADLESS BLOCK — check_plan_scope_conformance.py at <resolved-path> — missing/stale cw-script-version marker (need >= 3)"`, and STOP.
+
+   **Session worktree not locatable** (or, once a current script has resolved, `$SESSION_WT/.cw/plan.md` is missing, unless `queue_metadata.review_feedback` and `queue_metadata.branch` are both non-null, the repair entry below): EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate 2: HEADLESS BLOCK — cannot locate cw session worktree for <branch-name>"`, and STOP.
+
+   **Merge-base failed / touched-file diff failed:** EXIT `blocked` with `blocker.reason: "impl_failed"` and STOP. The `git diff --name-only` extraction is in this class deliberately: its status is captured into `$TOUCHED` rather than piped into `sort`, because a pipeline reports only its *last* command's status — a failed diff would leave `sort` at 0, write an empty touched-file list, and let the file-set gate pass against zero delivered files. An empty list is never evidence of conformance; it is evidence the extraction did not run.
+
+   The script compares the delivered file set against the plan's `## Files Modified` enumeration and allows `max(SCOPE_DRIFT_ABS_FLOOR, round(plan_files * (SCOPE_DRIFT_RATIO - 1)))` unplanned files (v1: floor 5, ratio 1.5; per-repo override via `[tool.cw.scope_conformance]` in `pyproject.toml`). It prints a JSON verdict — `triggered`, `extra_files`, `allowed_extra`, `plan_file_count`, `delivered_file_count`, `approved_extra_files` — to stdout, captured and printed by the job body as `SCOPE_CONFORMANCE_OUTPUT` together with `SCOPE_CONFORMANCE_EXIT`.
+
+   **Operator scope-drift approval (#2337).** When a prior round parked at `plan_scope_drift` and the operator granted the growth with `cw dev-queue approve <ticket> --scope-drift <paths>`, this session's `.claude/cw-context.json` carries `queue_metadata.scope_drift_approved_extra_files` and `queue_metadata.scope_drift_approved_head`. The fence passes the paths to the script as `--approved-extra-files`, an allowlist removed from `extra_files` (it never raises `allowed_extra`), and the verdict echoes the ones the diff touched as `approved_extra_files`. The binding is **ancestry, not equality**: the approval holds while `git merge-base --is-ancestor <approved-head> origin/<branch-name>` succeeds, because the operator approves at one round's head and this session may legitimately add commits on top before gate 2 runs, so exact-SHA equality would void every approval the moment work resumed. A force-push or history rewrite drops the approved head out of the branch's ancestry, and the approval is not applied. The fence then prints `scope_drift_approval_stale: approved head <sha> not an ancestor of origin/<branch-name> — approval not applied`; record that line in `friction_highlights` and continue with the ordinary disposition below. The gate blocks again rather than trusting a stale approval.
+
+   **Repair entry, no plan (#2944).** The one case in which a missing `.cw/plan.md` does not block: `queue_metadata.review_feedback` and `queue_metadata.branch` are both non-null (an adopted non-green PR; see "Repair entry: no plan" in Stage 2). The fence never calls the script, prints `SCOPE_CONFORMANCE_SKIPPED: repair entry (no plan)` and sets an empty, untriggered verdict with exit 0, which is the common path below. Record `impl_scope_conformance_skipped_repair_entry` in `friction_highlights`. A missing or unreadable context file, or a null `review_feedback` or `branch`, makes the `jq -e` read fail, so a missing plan still exits 3.
+
+   For the appendix disposition below, use the printed `SCOPE_CONFORMANCE_OUTPUT` and `SCOPE_CONFORMANCE_EXIT` values from the gate job output; they are not shell variables in the main session. Disposition: **exit 0 with an empty `extra_files`** — the
+   delivered file set matches the plan's enumeration — is the common path;
+   continue to gate 3. **Every other outcome** (exit 1, exit 2, or exit 0 with a
+   non-empty `extra_files`) is rare — the full disposition, including the
+   JSON-verdict validation that must precede treating exit 1 as genuine drift,
+   lives in `.claude/commands/auto-dev-impl-appendix.md`, section
+   "Step 2.5 gate 2: scope-conformance disposition by exit code (#1779)". Read it
+   now if the script exited non-zero or reported any `extra_files`; do not
+   improvise a blocker reason or a friction key from this summary alone.
+
+   Missing planned files (a planned path absent from the diff) is a separate signal the script deliberately does not fold in → flag as missing work, unchanged.
+
+3. **Test command exit code is 0:** One gate job runs gates 1, 3, 4 and 5 against a fresh checkout of the pushed branch, and has no time limit. Use the runner path printed before gate 2, substituted literally for `<GATE_JOB>`; do not resolve it again. Launch this job as its own call, from the session worktree, never from `$TMPWT`, with `<pushed-head-sha>` filled from `git rev-parse origin/<branch-name>` after the pre-gate fetch. Copy the fence at column 0: indented, its heredoc never ends and bash stops with a syntax error naming `CW_STEP25`, before anything runs.
+```bash
+{
+IFS= read -r -d '' GATE_BODY <<'CW_STEP25' || :
+# Job identity: pushed head <pushed-head-sha>
 # Disarm first: a trap or flag left armed by an earlier fence in this shell must not
 # fire against the paths below. A leaked earlier path is the safe failure; a deleted
 # live path is not.
@@ -730,200 +903,54 @@ rm -rf "$TMPDIR" 2>/dev/null
 mkdir -p "$TMPDIR" || { echo "IMPL_FAILED: unable to create TMPDIR: $TMPDIR"; exit 1; }
 git worktree prune
 git worktree add --detach "$TMPWT" origin/<branch-name> || { echo "IMPL_FAILED: git worktree add exited $?"; exit 1; }
+git -C "$TMPWT" diff --stat "$FORK_POINT" | grep " changed" || { echo "IMPL_FAILED: empty diff"; exit 1; }
+# tests.prepare: the project-declared post-checkout step, read from the pushed head in $TMPWT through cw's one typed reader (cw tests-prepare). The filesystem probe only decides whether the config path is absent or needs the reader; it never inspects YAML text. A missing config path stays compatible with older cw installs, while an existing or inaccessible path, or a missing gate worktree, goes to cw and fails closed on an unreadable or malformed value.
+PREPARE_CMD=""
+CFG="$TMPWT/.claude/project-config.yaml"
+CLAUDE_DIR="$TMPWT/.claude"
+if [ ! -d "$TMPWT" ] || [ -e "$CFG" ] || [ -L "$CFG" ] || ( { [ -e "$CLAUDE_DIR" ] || [ -L "$CLAUDE_DIR" ]; } && [ ! -d "$CLAUDE_DIR" ] ); then
+  PREPARE_CMD=$(cw tests-prepare "$TMPWT"); PREPARE_RC=$?
+  [ "$PREPARE_RC" -eq 0 ] || { echo "IMPL_FAILED: Step 2.5 gate 3: tests.prepare could not be read (tests-prepare exited $PREPARE_RC): the key in $TMPWT/.claude/project-config.yaml is malformed or unreadable, the gate worktree $TMPWT is missing, or the installed cw lacks the tests-prepare command (reinstall cw, e.g. scripts/install.sh)"; exit 3; }
+fi
+if [ -n "$PREPARE_CMD" ]; then
+  (cd "$TMPWT" && bash -c "$PREPARE_CMD"); PREPARE_RC=$?
+  [ "$PREPARE_RC" -eq 0 ] || { echo "IMPL_FAILED: Step 2.5 gate 3: tests.prepare \`$PREPARE_CMD\` exited $PREPARE_RC in $TMPWT before the test command ran"; exit 4; }
+fi
+cd "$TMPWT" && <test_command>
+TEST_RC=$?
+[ "$TEST_RC" -eq 0 ] || { echo "IMPL_FAILED: Step 2.5 gate 3: test command exited $TEST_RC"; exit 1; }
+<more_gate_lines>
+echo "commits since fork: $(git -C "$TMPWT" rev-list --count "$FORK_POINT"..HEAD)"
+CW_STEP25
+}
+python3 <GATE_JOB> run --name step25-gates --command "$GATE_BODY"
 ```
+   **`<more_gate_lines>`.** Each gate 4 command, and the command of each row reported `not_run (subagent ceiling)` or `not_run (gate job)` (Deferred gate rows below), goes there as `cd "$TMPWT" && <command>` followed by the same rc check as the test command's, naming its gate, in declared gate order. With none, delete the placeholder line. Never wrap a gate command in parentheses.
 
-All gates below run their diff/test/lint data operations inside `$TMPWT`. Do NOT run those against the cw session worktree with origin-qualified refs — that cwd confusion is the bug this step fixes. The gate paths are keyed by `gate_key.py` (clone identity plus branch), never by `$CW_SESSION`. Shell state does not persist between fenced Bash calls, so the setup fence's ownership claim, its `EXIT` trap and the `$GATE_KEY`, `$TMPWT`, `$TMPDIR` and `$FORK_POINT` it computes cover the setup call only. Gate 2's fence, gate 3's fence and gate 4's re-runs re-derive the gate key and the paths themselves from `gate_key.py` (gate 2 also re-derives `$FORK_POINT`). FORK_POINT is recomputed from `origin` refs; do not trust the impl agent's reported value. **Exception:** gate 2's guard-script resolver and its `--plan` argument target the cw session worktree, not `$TMPWT` (the detached checkout has no `.claude/cw-context.json` and no uncommitted `.cw/` state). Gate 2 derives that worktree **inside its own fence** from `git worktree list`, keyed on the branch, because shell variables do not persist between fenced Bash calls.
+   **Running the job.** Give the launch, and every poll, a Bash tool `timeout` of at least 200000 and no shell `timeout` wrapper. While it prints `CW_GATE_JOB_PENDING`, run the printed command (for `superseded=1`, rerunning the fence is equivalent). The `CW_GATE_JOB_DONE` line is the only verdict; never end the turn while the job is pending. `exit=0` passes every check in the body; gate 5 and a mypy baseline run are judged from the lines they print. A non-zero `exit=` is read from the last `IMPL_FAILED`, `GATE_KEY_HELPER_MISSING` or prepare line in that output: `impl_failed`, with `retry_eligible: null` for a refused claim, a missing helper or prepare exit 3, as below. `CW_GATE_JOB_LOST`: start again. `CW_GATE_JOB_STALE`: start once more; a second STALE takes `gate_not_run`. `CW_GATE_JOB_NOT_RUN`, or three errored calls in a row, takes `gate_not_run`; a start refused by `cw guard-busy-wait` (the same fence three times within 300s) counts as the third errored call. Every other marker is read by Worker Execution Discipline rule 8 in `.claude/commands/auto-dev.md`.
 
-<!-- el: impl.gate-helper-missing -->
-**Gate helper missing (#2436).** A fence that cannot resolve `gate_key.py` (after the `cw resolve-installed` poll; its stderr names each candidate's state) prints one line ending `run scripts/install-skills.sh` and exits non-zero before touching any gate path; it never falls back to a `$CW_SESSION`- or `$$`-keyed path. In headless mode EXIT `blocked` with `blocker.reason: "impl_failed"` and `blocker.details: "Step 2.5 gate setup: gate_key.py not found — run scripts/install-skills.sh"`, so the orchestrator can self-resolve (ADR-0020) instead of reading a generic implementation failure.
+   **Step 2.5 gate not run.** Headless: EXIT `blocked` with `blocker.reason: "gate_not_run"`, `stage_reached` and `blocker.stage` `"stage2_impl"`, `blocker.retry_eligible: false`, `pr: null`, and `blocker.details` beginning `Step 2.5 gate not run: ` and naming the gate (or `push`), the pushed head, the job id or `none`, and the marker line. Nothing passed or failed, so this is never `impl_failed`. Interactive: say the gate was not run, quote the marker line, and stop.
 
-<!-- el-begin: impl.absent-owner-record -->
-<!-- el: impl.absent-owner-record -->
-**Absent owner record (#2676).** A gate path that exists while `cw-gate-owner-$GATE_KEY.json` does not is treated as unowned: `--claim` publishes a record and the self-heal then removes the path. This keeps operator resolution R3 on #2436 (a dead or absent owner allows the self-heal), which is the basis for the keep. A record-less path arises from external removal of the record (an operator, a `/var/tmp` age cleaner) and also whenever gates 2-4 use the paths after the setup claim is released, because those fences re-derive the paths and do not claim. Refusing instead would block ordinary re-runs and leave the operator no record to remove, and a recovery subcommand or an mtime/cwd heuristic is mechanism this gate does not carry. Residual risk, accepted: a live run with no record can lose its gate path to a concurrent claim for the same branch; claim coverage for gates 2-4 is filed as follow-up debt (#3210). `--claim` also prints a per-claim generation that the cleanup hands back to `--release`, so a cleanup from an older claim never removes a newer claim's record; the generation protects the record, not the gate paths.
+   **Resume gate revalidation.** Before advancing from any past-S2 detector
+   result, run the `git push` as a `push` gate job first, then verify the
+   pushed head, and run gate 2 followed by the Step 2.5 gate 3 job described
+   above (including any deferred gate rows). This applies even when the
+   staleness verdict is `false`: the prior `impl-complete` trailer may predate
+   a `gate_not_run` park, and the operator's requeue must not skip the gates.
+   A push or gate that is not run takes the same `gate_not_run` disposition
+   above; a failed gate takes its existing failure disposition. Advance only
+   after the push and all Step 2.5 gates complete successfully.
 
-**Gate checks (all run in `$TMPWT`):**
+   **No runner.** When the resolver printed an empty `GATE_JOB=`, replace the launch line with `bash -c "$GATE_BODY"`, run it with tool `timeout` 600000, and add `gate_job_unavailable: <cause>` to `friction_highlights`. Its own exit status and output are read as a DONE line's would be. A call cut off at that tool `timeout` has no verdict: `gate_not_run`, never a failed gate.
 
-1. **Diff is non-empty:**
-   ```bash
-   git -C "$TMPWT" diff --stat "$FORK_POINT" | grep " changed" || { echo "IMPL_FAILED: empty diff"; exit 1; }
-   ```
-   Empty diff → `impl_failed`. The agent claimed work; no work exists.
+   `tests.prepare` is optional and absent by default; with no key the gate runs exactly as before. A repo with no `.claude/project-config.yaml` runs no new code at all. A YAML syntax error reads as absent, the shared loader's established behaviour for every consumer; an unreadable file (not merely missing) and a non-string `tests.prepare` are blockers. Exit 3 (value unreadable or malformed, a config file that exists but cannot be read or is not a regular file, or installed `cw` lacks `tests-prepare`) and exit 4 (prepare command failed) are both `impl_failed`, with `blocker.details: "Step 2.5 gate 3 failed: <verbatim fence line>"`. Exit 3 on a repo that declares the key with an older `cw` is environment skew, not an implementation defect: set `blocker.retry_eligible: null`, as for the `gate_key.py`-missing case. Never report a prepare failure as "claim did not reproduce". Prepare runs in the job's shell, under the same exported `TMPDIR`, before the test command; the gate declares no further sandbox. A non-zero exit of the test command itself → `impl_failed`. The agent's pasted tail was either fabricated or stale.
 
-   > **Not the only line of defence (#1870)** — why, and where the second check
-   > lives, is in `.claude/commands/auto-dev-impl-appendix.md`, section
-   > "Step 2.5 gate 1: why the empty-diff check is not the only line of defence (#1870)".
-   > Nothing changes here; this gate stays the first and cheapest catch.
-
-<!-- el-end: impl.absent-owner-record -->
-<!-- el: impl.file-set-is-within-plan-s -->
-2. **File set is within the plan's enumeration** (mechanical, not prose — #1779):
-   ```bash
-   # Self-contained: shell state does not persist between fenced Bash calls, and
-   # the ambient cwd may be $TMPWT. Every variable used below is derived here.
-   # Precondition: the cwd is inside a worktree of this repository (the session
-   # worktree and the detached $TMPWT both qualify); from anywhere else the
-   # worktree list and the gate key cannot be computed and the fence exits 3.
-   # The session worktree is derived FIRST: gate_key.py is resolved from it, and the
-   # key it prints is what names $TMPWT. Primary: the worktree whose
-   # cw-context.json names this ticket — the handle that survives a session
-   # branch named anything other than <branch-name>. Gate worktrees are skipped.
-   SESSION_WT=""
-   while IFS= read -r wt; do
-     case "$wt" in */cw-gate-wt-*) continue ;; esac
-     if [ -f "$wt/.claude/cw-context.json" ] && \
-        [ "$(jq -r '.ticket_id // empty' "$wt/.claude/cw-context.json" 2>/dev/null)" = "<ticket-id>" ]; then
-       SESSION_WT="$wt"; break
-     fi
-   done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
-   # Fallback: the branch-keyed lookup, for a worktree carrying no context file.
-   if [ -z "$SESSION_WT" ]; then
-     SESSION_WT=$(git worktree list --porcelain \
-       | awk -v b="branch refs/heads/<branch-name>" '/^worktree /{w=substr($0,10)} $0==b{print w; exit}')
-   fi
-   KEY_SCRIPT=$(cw resolve-installed ${SESSION_WT:+"$SESSION_WT/.claude/scripts/gate_key.py"} "$HOME/.claude/scripts/gate_key.py") || KEY_SCRIPT=""
-   if [ -z "$KEY_SCRIPT" ]; then
-     echo "GATE_KEY_HELPER_MISSING: Step 2.5 gate 2: gate_key.py not found (session worktree, ~/.claude/scripts); run scripts/install-skills.sh"
-     exit 3
-   fi
-   GATE_KEY=$(python3 "$KEY_SCRIPT" --branch '<branch-name>') && [[ "$GATE_KEY" =~ ^[0-9a-f]{16}$ ]] || {
-     echo "IMPL_FAILED: Step 2.5 gate 2: gate_key.py could not compute the gate key ($KEY_SCRIPT; $(python3 --version 2>&1)); run from inside a worktree of the repo"; exit 3; }
-   TMPWT="${CW_GATE_ROOT:-/var/tmp}/cw-gate-wt-$GATE_KEY"
-   export TMPDIR="${CW_GATE_ROOT:-/var/tmp}/cw-gate-tmp-$GATE_KEY"
-   mkdir -p "$TMPDIR"
-   if [ ! -d "$TMPWT" ]; then
-     echo "IMPL_FAILED: Step 2.5 gate 2: gate worktree $TMPWT missing (run Gate setup first)"
-     exit 3
-   fi
-   FORK_POINT=$(git -C "$TMPWT" merge-base origin/<base> origin/<branch-name>) || {
-     echo "IMPL_FAILED: Step 2.5 gate 2: merge-base failed"; exit 3; }
-   MIN_VERSION=3  # per the script version table in auto-dev-impl.md
-   TOUCHED=$(git -C "$TMPWT" diff --name-only "$FORK_POINT") || {
-     echo "IMPL_FAILED: Step 2.5 gate 2: git diff --name-only failed"; exit 3; }
-   if [ -z "$SESSION_WT" ] || [ "$SESSION_WT" = "$TMPWT" ]; then
-     echo "IMPL_FAILED: Step 2.5 gate 2: cannot locate cw session worktree for <branch-name>"
-     exit 3  # HARD STOP: EXIT blocked with impl_failed (see bullets below).
-   fi
-   printf '%s\n' "$TOUCHED" | sort > "$SESSION_WT/.cw/touched-files.txt"
-   RESOLVED=""
-   for candidate in "$SESSION_WT/.claude/scripts/check_plan_scope_conformance.py" "$HOME/.claude/scripts/check_plan_scope_conformance.py"; do
-     if [ -f "$candidate" ]; then RESOLVED="$candidate"; break; fi
-   done
-   if [ -n "$RESOLVED" ]; then
-     FOUND_VERSION=$(head -n 5 "$RESOLVED" \
-       | sed -nE 's/^#[[:space:]]*cw-script-version:[[:space:]]*([^[:space:]]*)[[:space:]]*$/\1/p' \
-       | head -n 1)
-     # Bounded to 1-6 digits so an oversized value can never overflow `[ -lt ]`
-     # (which errors, evaluates false, and would fall through to the invocation).
-     if [[ ! "$FOUND_VERSION" =~ ^[0-9]{1,6}$ ]] || [ "$FOUND_VERSION" -lt "$MIN_VERSION" ]; then
-       echo "STALE: $RESOLVED missing/stale cw-script-version marker (need >= $MIN_VERSION)"
-       # HARD STOP: EXIT blocked with impl_failed; never run the script, and never
-       # take the absent-from-both-locations skip path. This is the approved
-       # file-set gate, so the stop lives in the shell, not only in prose.
-       exit 3
-     fi
-     CTX_FILE="$SESSION_WT/.claude/cw-context.json"
-     if [ ! -f "$SESSION_WT/.cw/plan.md" ]; then
-       # Repair entry (#2944): an adopted non-green PR carries feedback and an
-       # adoption branch but no plan. Anything else without a plan hard-stops.
-       if jq -e '(.queue_metadata.review_feedback != null) and (.queue_metadata.branch != null)' "$CTX_FILE" >/dev/null 2>&1; then
-         echo "SCOPE_CONFORMANCE_SKIPPED: repair entry (no plan)"
-         SCOPE_CONFORMANCE_OUTPUT='{"triggered": false, "extra_files": []}'
-         SCOPE_CONFORMANCE_EXIT=0
-       else
-         echo "IMPL_FAILED: Step 2.5 gate 2: $SESSION_WT/.cw/plan.md not found"
-         exit 3
-       fi
-     else
-       # Operator scope-drift approval (#2337): `cw dev-queue approve --scope-drift`
-       # threads it into this session's queue_metadata. Applied only while the
-       # head it was bound to is still an ancestor of the pushed branch.
-       APPROVED_ARGS=()
-       APPROVED_HEAD=$(jq -r '.queue_metadata.scope_drift_approved_head // empty' "$CTX_FILE" 2>/dev/null)
-       APPROVED_FILES=$(jq -r '.queue_metadata.scope_drift_approved_extra_files // empty | .[]' "$CTX_FILE" 2>/dev/null)
-       if [ -n "$APPROVED_HEAD" ] && [ -n "$APPROVED_FILES" ]; then
-         if [[ "$APPROVED_HEAD" =~ ^[0-9a-f]{40,64}$ ]] && \
-            git -C "$TMPWT" merge-base --is-ancestor "$APPROVED_HEAD" "origin/<branch-name>" 2>/dev/null; then
-           printf '%s\n' "$APPROVED_FILES" > "$SESSION_WT/.cw/approved-extra.txt"
-           APPROVED_ARGS=(--approved-extra-files "$SESSION_WT/.cw/approved-extra.txt")
-         else
-           echo "scope_drift_approval_stale: approved head $APPROVED_HEAD not an ancestor of origin/<branch-name> — approval not applied"
-         fi
-       fi
-       SCOPE_CONFORMANCE_OUTPUT=$(uv run python "$RESOLVED" \
-         --plan "$SESSION_WT/.cw/plan.md" --touched-files "$SESSION_WT/.cw/touched-files.txt" \
-         "${APPROVED_ARGS[@]}")
-       SCOPE_CONFORMANCE_EXIT=$?
-     fi
-   fi
-   ```
-   Resolution follows "Guard-script path resolution and staleness marker (#2141)" above for the marker gate, but this call site anchors differently: instead of `$GUARD_ROOT` (a `git rev-parse --show-toplevel` / `cw-context.json` derivation from the ambient cwd), it uses `$SESSION_WT`, derived **inside this fence** from `git worktree list --porcelain` before the gate key is computed, because `gate_key.py` is resolved from it and the key it prints is what names `$TMPWT`. The one precondition is that the fence runs with its cwd inside some worktree of this repository (the session worktree and the detached `$TMPWT` both qualify); from any other cwd neither the worktree list nor the key can be computed and the fence hard-stops with exit 3. The fence carries no `$GUARD_ROOT`, no `rev-parse`, and no `$PWD` fallback, for two reasons that both have to hold at once: shell variables do not persist between fenced Bash calls, so an anchor captured in the Gate-setup fence may simply be unset here; and by this point the ambient cwd may already be `$TMPWT`, so any ambient re-derivation resolves to the detached gate worktree — the exact bug this gate had. Deriving from the worktree list is correct either way, whether or not the fences share a shell.
-
-   **The lookup is two-step, and the branch name is only the fallback.** The primary key is `ticket_id` in each candidate worktree's `.claude/cw-context.json` (written by `spawn_create_impl`, `src/cw/spawn.py`) — the one handle that does not depend on what the local branch is called. Keying on `branch refs/heads/<branch-name>` alone was wrong: the impl stage's own branch-discipline bullet says `isolation: "worktree"` provisions the session on an auto-generated `agent-<hash>` branch, and a detached session worktree has no `branch` line at all, so a correct implementation delivered from either shape found nothing and the gate hard-stopped on it. The branch-keyed `awk` stays as the fallback for a worktree carrying no context file (it is gitignored, so a worktree provisioned outside cw has none). `$TMPWT` is skipped explicitly in the primary loop, and the pre-existing empty-or-equals-`$TMPWT` hard stop still applies when neither step resolves — a second lookup must not soften it, and a context file naming a *different* ticket must not satisfy it.
-
-   `$SESSION_WT` is the **cw session worktree**, deliberately not `$TMPWT`: the script and its `.claude/scripts/` copy belong to the session worktree, so probing `$TMPWT` would read a detached checkout that may carry a different (or no) copy of the script. The candidate is always an **absolute** path, never a bare relative `.claude/scripts/...` probe and never the operator's cwd.
-
-   Note the script itself also runs against the **cw session worktree**, not `$TMPWT`: `.cw/plan.md` is session state that was never committed to the branch, so it does not exist inside the detached gate worktree. The `--plan` argument is anchored to `$SESSION_WT` for the same reason — a bare relative `.cw/plan.md` resolves against whatever the ambient cwd happens to be, and only the file-set extraction is deliberately `-C "$TMPWT"`.
-
-   **Script absent from both locations** (no repo-local copy, no global install): log `"check_plan_scope_conformance: script absent, skipped"` in `friction_highlights` and continue to gate 3 — non-blocking. This is the honest label for a condition that previously fell through to the appendix's generic exit-2 "parse error" branch by accident (a missing file also exits 2). It is NOT the tooling-failure disposition (`impl_scope_conformance_unparsed` / `impl_failed`), which stays unchanged and applies only to a script that actually ran.
-
-   **Candidate found but its marker is missing or below minimum:** do NOT run it, and do NOT take the skip-and-continue path above — EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate 2: HEADLESS BLOCK — check_plan_scope_conformance.py at <resolved-path> — missing/stale cw-script-version marker (need >= 3)"`, and STOP.
-
-   **Session worktree not locatable** (or, once a current script has resolved, `$SESSION_WT/.cw/plan.md` is missing, unless `queue_metadata.review_feedback` and `queue_metadata.branch` are both non-null, the repair entry below): EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate 2: HEADLESS BLOCK — cannot locate cw session worktree for <branch-name>"`, and STOP.
-
-   **Gate worktree missing / gate key not computable / merge-base failed / touched-file diff failed:** EXIT `blocked` with `blocker.reason: "impl_failed"` and STOP. A missing `gate_key.py` is the same class: `blocker.details: "Step 2.5 gate 2: gate_key.py not found — run scripts/install-skills.sh"`. The `git diff --name-only` extraction is in this class deliberately: its status is captured into `$TOUCHED` rather than piped into `sort`, because a pipeline reports only its *last* command's status — a failed diff would leave `sort` at 0, write an empty touched-file list, and let the file-set gate pass against zero delivered files. An empty list is never evidence of conformance; it is evidence the extraction did not run.
-
-   The script compares the delivered file set against the plan's `## Files Modified` enumeration and allows `max(SCOPE_DRIFT_ABS_FLOOR, round(plan_files * (SCOPE_DRIFT_RATIO - 1)))` unplanned files (v1: floor 5, ratio 1.5; per-repo override via `[tool.cw.scope_conformance]` in `pyproject.toml`). It prints a JSON verdict — `triggered`, `extra_files`, `allowed_extra`, `plan_file_count`, `delivered_file_count`, `approved_extra_files` — to stdout, captured above in `$SCOPE_CONFORMANCE_OUTPUT`.
-
-   **Operator scope-drift approval (#2337).** When a prior round parked at `plan_scope_drift` and the operator granted the growth with `cw dev-queue approve <ticket> --scope-drift <paths>`, this session's `.claude/cw-context.json` carries `queue_metadata.scope_drift_approved_extra_files` and `queue_metadata.scope_drift_approved_head`. The fence passes the paths to the script as `--approved-extra-files`, an allowlist removed from `extra_files` (it never raises `allowed_extra`), and the verdict echoes the ones the diff touched as `approved_extra_files`. The binding is **ancestry, not equality**: the approval holds while `git merge-base --is-ancestor <approved-head> origin/<branch-name>` succeeds, because the operator approves at one round's head and this session may legitimately add commits on top before gate 2 runs, so exact-SHA equality would void every approval the moment work resumed. A force-push or history rewrite drops the approved head out of the branch's ancestry, and the approval is not applied. The fence then prints `scope_drift_approval_stale: approved head <sha> not an ancestor of origin/<branch-name> — approval not applied`; record that line in `friction_highlights` and continue with the ordinary disposition below. The gate blocks again rather than trusting a stale approval.
-
-   **Repair entry, no plan (#2944).** The one case in which a missing `.cw/plan.md` does not block: `queue_metadata.review_feedback` and `queue_metadata.branch` are both non-null (an adopted non-green PR; see "Repair entry: no plan" in Stage 2). The fence never calls the script, prints `SCOPE_CONFORMANCE_SKIPPED: repair entry (no plan)` and sets an empty, untriggered verdict with exit 0, which is the common path below. Record `impl_scope_conformance_skipped_repair_entry` in `friction_highlights`. A missing or unreadable context file, or a null `review_feedback` or `branch`, makes the `jq -e` read fail, so a missing plan still exits 3.
-
-   Disposition by exit code: **exit 0 with an empty `extra_files`** — the
-   delivered file set matches the plan's enumeration — is the common path;
-   continue to gate 3. **Every other outcome** (exit 1, exit 2, or exit 0 with a
-   non-empty `extra_files`) is rare — the full disposition, including the
-   JSON-verdict validation that must precede treating exit 1 as genuine drift,
-   lives in `.claude/commands/auto-dev-impl-appendix.md`, section
-   "Step 2.5 gate 2: scope-conformance disposition by exit code (#1779)". Read it
-   now if the script exited non-zero or reported any `extra_files`; do not
-   improvise a blocker reason or a friction key from this summary alone.
-
-   Missing planned files (a planned path absent from the diff) is a separate signal the script deliberately does not fold in → flag as missing work, unchanged.
-
-3. **Test command exit code is 0:** Re-run the agent's claimed test command in `$TMPWT`:
-   ```bash
-   # Self-contained: re-derive the gate key; the setup fence's $TMPWT does not persist.
-   GUARD_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")
-   CTX_WORKTREE=$(jq -r '.worktree_path // empty' \
-     "$GUARD_ROOT/.claude/cw-context.json" 2>/dev/null)
-   [ -n "$CTX_WORKTREE" ] && GUARD_ROOT="$CTX_WORKTREE"
-   KEY_SCRIPT=$(cw resolve-installed "$GUARD_ROOT/.claude/scripts/gate_key.py" "$HOME/.claude/scripts/gate_key.py") || KEY_SCRIPT=""
-   [ -n "$KEY_SCRIPT" ] || { echo "GATE_KEY_HELPER_MISSING: Step 2.5 gate 3: gate_key.py not found (\$GUARD_ROOT/.claude/scripts, ~/.claude/scripts); run scripts/install-skills.sh"; exit 3; }
-   GATE_KEY=$(python3 "$KEY_SCRIPT" --branch '<branch-name>') && [[ "$GATE_KEY" =~ ^[0-9a-f]{16}$ ]] || { echo "IMPL_FAILED: Step 2.5 gate 3: gate_key.py could not compute the gate key ($KEY_SCRIPT; $(python3 --version 2>&1))"; exit 3; }
-   TMPWT="${CW_GATE_ROOT:-/var/tmp}/cw-gate-wt-$GATE_KEY"
-   export TMPDIR="${CW_GATE_ROOT:-/var/tmp}/cw-gate-tmp-$GATE_KEY"
-   # tests.prepare (#2179): the project-declared post-checkout step, read from the pushed head in $TMPWT through cw's one typed reader (cw tests-prepare). The filesystem probe only decides whether the config path is absent or needs the reader; it never inspects YAML text. A missing config path stays compatible with older cw installs, while an existing or inaccessible path, or a missing gate worktree, goes to cw and fails closed on an unreadable or malformed value.
-   PREPARE_CMD=""
-   CFG="$TMPWT/.claude/project-config.yaml"
-   CLAUDE_DIR="$TMPWT/.claude"
-   if [ ! -d "$TMPWT" ] || [ -e "$CFG" ] || [ -L "$CFG" ] || ( { [ -e "$CLAUDE_DIR" ] || [ -L "$CLAUDE_DIR" ]; } && [ ! -d "$CLAUDE_DIR" ] ); then
-     PREPARE_CMD=$(cw tests-prepare "$TMPWT"); PREPARE_RC=$?
-     [ "$PREPARE_RC" -eq 0 ] || { echo "IMPL_FAILED: Step 2.5 gate 3: tests.prepare could not be read (tests-prepare exited $PREPARE_RC): the key in $TMPWT/.claude/project-config.yaml is malformed or unreadable, the gate worktree $TMPWT is missing, or the installed cw lacks the tests-prepare command (reinstall cw, e.g. scripts/install.sh)"; exit 3; }
-   fi
-   if [ -n "$PREPARE_CMD" ]; then
-     (cd "$TMPWT" && bash -c "$PREPARE_CMD"); PREPARE_RC=$?
-     [ "$PREPARE_RC" -eq 0 ] || { echo "IMPL_FAILED: Step 2.5 gate 3: tests.prepare \`$PREPARE_CMD\` exited $PREPARE_RC in $TMPWT before the test command ran"; exit 4; }
-   fi
-   cd "$TMPWT" && <test_command>
-   ```
-   `tests.prepare` is optional and absent by default; with no key the gate runs exactly as before. A repo with no `.claude/project-config.yaml` runs no new code at all. A YAML syntax error reads as absent, the shared loader's established behaviour for every consumer; an unreadable file (not merely missing) and a non-string `tests.prepare` are blockers. Exit 3 (value unreadable or malformed, a config file that exists but cannot be read or is not a regular file, gate worktree missing, or installed `cw` lacks `tests-prepare`) and exit 4 (prepare command failed) are both `impl_failed`, with `blocker.details: "Step 2.5 gate 3 failed: <verbatim fence line>"`. Exit 3 on a repo that declares the key with an older `cw` is environment skew, not an implementation defect: set `blocker.retry_eligible: null`, as for the `gate_key.py`-missing case. Never report a prepare failure as "claim did not reproduce". Prepare runs in the foreground under the same shell, exported `TMPDIR` and tool-call timeout as the test command; the gate declares no further sandbox. A non-zero exit of the test command itself → `impl_failed`. The agent's pasted tail was either fabricated or stale.
-
-   **Deferred gate rows.** After `<test_command>`, run each gate reported `not_run (subagent ceiling)` from this session in `$TMPWT`, using the repo's own command for that gate (`CLAUDE.md` Quality Gates), not a substitute, in the repo's declared gate order so a producer runs before its consumer. One foreground call each, wrapped as `timeout 600 bash -c "<command>"` (so an `&&` chain is bounded as one) with tool `timeout: 600000`, re-deriving `GATE_KEY`, `TMPWT` and `TMPDIR` as above. Non-zero or cut off: `impl_failed`. The shell wrapper stays here, as Worker Execution Discipline rule 1 requires: its exit 124 and a tool cut-off both give `impl_failed`, so the Step 4c.1b exception is not needed. Record no stamp here: `$TMPWT` is temporary.
-4. **Mypy/ruff clean on touched files** (if Python): Re-derive `GATE_KEY`, `TMPWT` and `TMPDIR` ahead of both re-runs below exactly as gate 3's fence does (same `gate_key.py` call; shell state does not persist between fenced Bash calls), so ruff/mypy/uv caches also stay off tmpfs. Re-run ruff in `$TMPWT`; non-zero exit → `impl_failed`. Re-run mypy under the Stage 2 type-check gate rule, re-verifying (never trusting) the agent's baseline claim: no baseline, or a strict override applies → plain mypy on touched files, non-zero → `impl_failed`; a baseline applies → independently re-run the appendix's Detection steps against `$FORK_POINT` to derive your own `MYPY_BASELINE_FILE` / `MYPY_BASELINE_CMD` (never copy them from the friction report; a mismatch with the agent's reported values → `impl_failed`), then run that command and the no-growth check per `.claude/commands/auto-dev-impl-appendix.md`, section "Type check gate: mypy baseline detection and comparison" — any blocking error, or a baseline file that gained entries since `$FORK_POINT`, → `impl_failed`. Record baselined pre-existing errors in touched files to `.cw/deferred-findings.md` as that section specifies; they do not fail this gate.
+   **Deferred gate rows.** Run each gate reported `not_run (subagent ceiling)` or `not_run (gate job)` through `<more_gate_lines>` in this job, using the repo's own command for that gate (`CLAUDE.md` Quality Gates), not a substitute, in the repo's declared gate order so a producer runs before its consumer. Its non-zero exit is `impl_failed`; a not-run row is never `impl_failed` by itself. Record no stamp here: `$TMPWT` is temporary.
+4. **Mypy/ruff clean on touched files** (if Python): the ruff and mypy commands run inside the gate 3 job through `<more_gate_lines>`, so their caches also stay off tmpfs. Ruff non-zero → `impl_failed`. Re-run mypy under the Stage 2 type-check gate rule, re-verifying (never trusting) the agent's baseline claim: no baseline, or a strict override applies → plain mypy on touched files, non-zero → `impl_failed`; a baseline applies → independently re-run the appendix's Detection steps from the session worktree against `$FORK_POINT` (computed as gate 2 does) to derive your own `MYPY_BASELINE_FILE` / `MYPY_BASELINE_CMD` (never copy them from the friction report; a mismatch with the agent's reported values → `impl_failed`). Put `cd "$TMPWT" && <MYPY_BASELINE_CMD>; echo "MYPY_BASELINE_CMD exit=$?"` in the job and judge its output, and run the no-growth check from the session worktree as `git diff "$FORK_POINT" origin/<branch-name> -- "$MYPY_BASELINE_FILE"`, per `.claude/commands/auto-dev-impl-appendix.md`, section "Type check gate: mypy baseline detection and comparison" — any blocking error, or a baseline file that gained entries since `$FORK_POINT`, → `impl_failed`. Record baselined pre-existing errors in touched files to `.cw/deferred-findings.md` as that section specifies; they do not fail this gate.
 
    **Gate 4 failure text (interactive and headless).** When the no-baseline or strict-override branch fails, the failure text — the AskUserQuestion body, or `blocker.details` after `Step 2.5 gate 4 failed:` — is the verbatim mypy output, followed by the rule this gate enforces, quoted exactly as the Stage 2 Type check gate states it: "fix every mypy error in touched files, pre-existing ones included — treat those as active bugs, not noise to inherit." It also names the scope: the touched files the re-run covered (list them), because the rule applies to the errors in those files, not only to errors this diff introduced. Never reason from fork-point error-count deltas ("N errors now vs M at the fork point") on this branch, never describe pre-existing errors in a touched file as tolerated, and never tell the worker that fixing pre-existing errors inside a touched file is optional or out of scope: a no-baseline repo's standard is zero mypy errors in every touched file. `$FORK_POINT` is used only for baseline detection and the baseline no-growth check. When a baseline applies instead, the failure text states that rule: the blocking set is what `MYPY_BASELINE_CMD` reports in touched files, and the baseline file may not gain entries since `$FORK_POINT`.
 
-5. **Incremental commit discipline** (Mitigation 3): `git -C "$TMPWT" log --oneline "$FORK_POINT"..HEAD | wc -l` MUST be > 1 for any non-trivial change (>50 lines OR >3 files touched). A single commit on a large change → flag as discipline failure in friction (does NOT block, but compromises OOM recovery for any follow-up fix loop; record `"impl_no_incremental_commits"` in `friction_highlights`).
+5. **Incremental commit discipline** (Mitigation 3): the job prints `commits since fork: <n>` (`git -C "$TMPWT" rev-list --count "$FORK_POINT"..HEAD`); it MUST be > 1 for any non-trivial change (>50 lines OR >3 files touched). A single commit on a large change → flag as discipline failure in friction (does NOT block, but compromises OOM recovery for any follow-up fix loop; record `"impl_no_incremental_commits"` in `friction_highlights`).
 
 **On gate failure (gate setup itself — e.g. `git worktree add` erroring or the gate path being held by a live run — or any of checks 1, 3, 4):**
 - **Interactive:** AskUserQuestion with the failed-check output: "Implementation agent's completion claim failed gate <N>: <details>. Retry impl, abort ticket, or override?"

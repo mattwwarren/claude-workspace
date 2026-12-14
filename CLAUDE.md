@@ -177,9 +177,10 @@ packages, the check prints the exact replacement lines to paste into
 `.pre-commit-config.yaml`. It does not pin transitive dependencies. It fires
 when `.pre-commit-config.yaml` or `uv.lock` is staged, and on `--all-files`.
 
-Gate 10 runs pytest under xdist (`-n auto`, as CI does) (#3070). A serial run
-outgrew the 600s foreground Bash cap that clamps every gate, and headless gates
-cannot be backgrounded, so raising `quality_gates.timeouts` cannot help.
+Gate 10 runs pytest under xdist (`-n auto`, as CI does) (#3070), for speed.
+Headless workers run every gate as a gate job (`.claude/scripts/gate_job.py`),
+which has no time limit, so `quality_gates.timeouts` is a slow-gate signal
+only, never a budget.
 pytest-cov combines worker data, so both per-tree floors and gate 12 still
 compute from one `.coverage` / `coverage.xml`.
 
