@@ -39,6 +39,7 @@ from cw.codex_plan._result import (
 )
 from cw.codex_plan._stations import (
     PLAN_REVIEWER,
+    PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS,
     PLAN_SOUNDNESS_REVIEWER,
     PLAN_STATIONS,
     STATION_BLOCK_REASONS,
@@ -581,6 +582,13 @@ class TestPlanReviewerSchema:
         assert "Finding" not in reviewer_defs
         assert "Finding" in soundness_defs
         assert "PlanFinding" not in soundness_defs
+        soundness_props = schemas[PLAN_SOUNDNESS_REVIEWER]["properties"]
+        reviewer_props = schemas[PLAN_REVIEWER]["properties"]
+        assert isinstance(soundness_props, dict)
+        assert isinstance(reviewer_props, dict)
+        assert {"verdict", "degraded_causes"} <= set(soundness_props)
+        assert "verdict" not in reviewer_props
+        assert "degraded_causes" not in reviewer_props
 
     def test_only_the_plan_reviewer_prompt_lists_the_closed_rules(self) -> None:
         reviewer = build_station_prompt(PLAN_REVIEWER, "SPEC", _PLAN)
@@ -590,7 +598,9 @@ class TestPlanReviewerSchema:
         assert "authoritative" in reviewer
         assert "so Check 5 is N/A." in reviewer
         assert "C1.1" not in soundness
-        assert soundness.endswith(STATION_OUTPUT_INSTRUCTIONS)
+        assert soundness.endswith(PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS)
+        assert "degraded_causes" not in reviewer
+        assert "verdict (MUST_FIX" in soundness
 
     def test_null_findings_parse_to_an_empty_document(self) -> None:
         content = json.dumps(
@@ -1096,3 +1106,96 @@ class TestReviewerRecord:
         assert carried.reviewer_findings == current.reviewer_findings
         assert carried.plan_reviewed is False
         assert carried.spec_records == (*prior.spec_records, *current.spec_records)
+
+
+def _soundness(**document_fields: object) -> CodexRunResult:
+    return station_findings_doc(
+        PLAN_SOUNDNESS_REVIEWER,
+        status="degraded",
+        detail="no ARCHITECTURE.md to check the plan against",
+        document_fields={"verdict": "NO_ISSUES", **document_fields},
+    )
+
+
+_MISSING_ARCHITECTURE = {
+    "degraded_causes": [{"kind": "missing_document", "document": "ARCHITECTURE.md"}]
+}
+
+
+class TestOptionalDocumentWaiver:
+    @pytest.mark.parametrize("binding", [True, False])
+    def test_an_absent_document_passes_with_one_token(
+        self, make_git_repo: Callable[[str], Path], binding: bool
+    ) -> None:
+        repo = make_git_repo(f"waiver-absent-{binding}")
+        runner = _runner(_clean(PLAN_REVIEWER), _soundness(**_MISSING_ARCHITECTURE))
+        outcome = _stations(runner, repo, binding=binding)
+        assert outcome.block is None
+        assert outcome.waived_documents == ("ARCHITECTURE.md",)
+        tokens = [t for t in outcome.friction() if "soundness degraded" in t]
+        assert tokens == [
+            "plan soundness degraded passed (optional document missing): "
+            "ARCHITECTURE.md"
+        ]
+        assert not any("returned status degraded" in line for line in outcome.findings)
+
+    def test_a_present_document_without_sections_blocks_when_binding(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        repo = make_git_repo("waiver-present")
+        (repo / "ARCHITECTURE.md").write_text("no sections\n")
+        runner = _runner(_clean(PLAN_REVIEWER), _soundness(**_MISSING_ARCHITECTURE))
+        outcome = _stations(runner, repo, binding=True)
+        assert outcome.block is not None
+        assert outcome.block.reason == "plan_unsound"
+        assert outcome.waived_documents == ()
+        assert not any("soundness degraded" in t for t in outcome.friction())
+
+    def test_advisory_keeps_the_degraded_line_when_not_waived(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        repo = make_git_repo("waiver-advisory-block")
+        (repo / "ARCHITECTURE.md").write_text("no sections\n")
+        runner = _runner(_clean(PLAN_REVIEWER), _soundness(**_MISSING_ARCHITECTURE))
+        outcome = _stations(runner, repo, binding=False)
+        assert outcome.block is None
+        assert any("returned status degraded" in line for line in outcome.findings)
+        assert outcome.waived_documents == ()
+
+    def test_a_risk_verdict_blocks_when_binding(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        repo = make_git_repo("waiver-risk")
+        runner = _runner(
+            _clean(PLAN_REVIEWER),
+            _soundness(**_MISSING_ARCHITECTURE, verdict="RISK"),
+        )
+        outcome = _stations(runner, repo, binding=True)
+        assert outcome.block is not None
+        assert outcome.block.reason == "plan_unsound"
+
+    def test_a_degraded_plan_reviewer_still_blocks(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        repo = make_git_repo("waiver-reviewer")
+        reviewer = station_findings_doc(
+            PLAN_REVIEWER,
+            status="degraded",
+            detail="could not read the plan",
+            document_fields=_MISSING_ARCHITECTURE,
+        )
+        runner = _runner(reviewer, _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _stations(runner, repo, binding=True)
+        assert outcome.block is not None
+        assert outcome.block.reason == "plan_unreviewable"
+        assert outcome.waived_documents == ()
+
+    def test_carrying_merges_the_waived_documents(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        repo = make_git_repo("waiver-carry")
+        runner = _runner(_clean(PLAN_REVIEWER), _soundness(**_MISSING_ARCHITECTURE))
+        current = _stations(runner, repo, binding=True)
+        prior = dataclasses.replace(current, waived_documents=("CLAUDE.md",))
+        carried = current.carrying(prior)
+        assert carried.waived_documents == ("CLAUDE.md", "ARCHITECTURE.md")

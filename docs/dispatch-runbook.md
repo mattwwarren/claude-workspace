@@ -5038,7 +5038,14 @@ sandbox, does everything else:
   Soundness Reviewer as read-only per-role turns: a `degraded` or `failed`
   document, or a rejected finding, blocks `plan_unreviewable` /
   `plan_unsound` with the findings in `blocker.details`; only a model
-  capacity failure is retry-eligible. A Plan Reviewer `MUST_FIX` first gets
+  capacity failure is retry-eligible. One exception (#4250): the Plan
+  Soundness Reviewer may degrade on a confirmed-missing optional repository
+  document (today only `ARCHITECTURE.md`) when its verdict is `NO_ISSUES`, it
+  has no findings and every cause is a `missing_document` cw confirms (absent
+  from the worktree by `lstat` and untracked at `HEAD`). The plan passes, and
+  `friction_highlights` carries `plan soundness degraded passed (optional
+  document missing): <document>`. A present document, a `RISK` or `MUST_FIX`
+  verdict, a rejected finding or any other cause still blocks. A Plan Reviewer `MUST_FIX` first gets
   one revision turn (a second read-only turn with its own `{plan_markdown}`
   schema, validated by the Working-plan rule), then gate set B, the approval
   check and the stations again; a Plan Soundness `MUST_FIX` blocks
