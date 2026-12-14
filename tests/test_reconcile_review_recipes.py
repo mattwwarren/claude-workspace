@@ -43,6 +43,7 @@ from cw.dev_queue.dispositions import (
 )
 from cw.events import read_events, record_event
 from cw.exceptions import (
+    BaseMergeConflictError,
     CwError,
     CwLockReentrancyError,
     GitTimeoutError,
@@ -5561,7 +5562,7 @@ def test_dispatch_fix_agent_merge_conflict_blocks(
     _advance_origin_main(client, "shared.txt", "main side\n")
     calls = _merge_argv_recorder(monkeypatch)
 
-    with pytest.raises(CwError) as excinfo:
+    with pytest.raises(BaseMergeConflictError) as excinfo:
         dispatch_fix_agent(
             client=client,
             branch=branch,
