@@ -334,6 +334,8 @@ def _pin(
         if added:
             _unstage(worktree, after, added)
         return None, step
+    if added:
+        _unstage(worktree, after, added)
     return ref, None
 
 
@@ -470,6 +472,25 @@ def _restore_locked(request: RestoreRequest, plan: _Plan) -> CycleRestore:
             head=after.head,
             paths=plan.paths,
             failed_step=STEP_AUDIT,
+        )
+    try:
+        current = take_snapshot(worktree, tolerated=request.tolerated)
+    except CwError:
+        current = None
+    # Pinning and auditing can take long enough for another writer to change
+    # the checkout. Never reset over that change; the already-recorded event
+    # and the refusal warning report this ambiguous outcome.
+    if (
+        current is None
+        or current != after
+        or (plan.head_moved and current.tolerated_status != after.tolerated_status)
+    ):
+        return _cycle_restore(
+            False,
+            ref,
+            WHY_CHANGED_BEFORE_RESTORE,
+            head=after.head,
+            paths=plan.paths,
         )
     why_not, failed = _reset(worktree, before, plan)
     if failed is None:
