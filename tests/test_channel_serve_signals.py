@@ -235,21 +235,22 @@ _DOUBLE: tuple[str, tuple[signal.Signals, ...]] = (
     (signal.SIGINT, signal.SIGINT),
 )
 
-# (case id, server args, route or None for no client, client state, signals)
-_Case = tuple[str, tuple[str, ...], _Route | None, str, tuple[signal.Signals, ...]]
+# (case id, server args, route or None for no client, disconnect_before_signal,
+# signals)
+_Case = tuple[str, tuple[str, ...], _Route | None, bool, tuple[signal.Signals, ...]]
 _CASES: list[_Case] = (
     [
-        (f"{name}-noclient-{sig_id}", args, None, "none", sigs)
+        (f"{name}-noclient-{sig_id}", args, None, False, sigs)
         for name, args in _SERVERS
         for sig_id, sigs in _SINGLE
     ]
     + [
-        (f"{name}-connected-{sig_id}", args, route, "connected", sigs)
+        (f"{name}-connected-{sig_id}", args, route, False, sigs)
         for name, args, route in _ROUTES
         for sig_id, sigs in [*_SINGLE, _DOUBLE]
     ]
     + [
-        (f"{name}-departed-{sig_id}", args, route, "departed", sigs)
+        (f"{name}-departed-{sig_id}", args, route, True, sigs)
         for name, args, route in _ROUTES
         for sig_id, sigs in _SINGLE
     ]
@@ -257,13 +258,13 @@ _CASES: list[_Case] = (
 
 
 @pytest.mark.parametrize(
-    ("args", "route", "state", "signals"),
-    [pytest.param(a, r, s, g, id=i) for i, a, r, s, g in _CASES],
+    ("args", "route", "disconnect_before_signal", "signals"),
+    [pytest.param(a, r, d, g, id=i) for i, a, r, d, g in _CASES],
 )
 def test_serve_stops_on_signal(
     args: tuple[str, ...],
     route: _Route | None,
-    state: str,
+    disconnect_before_signal: bool,
     signals: tuple[signal.Signals, ...],
     tmp_path: Path,
 ) -> None:
@@ -281,7 +282,7 @@ def test_serve_stops_on_signal(
                     f"MCP handshake failed: {exc}; "
                     f"server output tail: {_kill_and_collect(proc)}"
                 )
-            if state == "departed":
+            if disconnect_before_signal:
                 client.close()
                 client = None
         _stop(proc, signals)
