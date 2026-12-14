@@ -32,6 +32,10 @@ _HELPER_HOLDING_STDOUT = (
 )
 
 
+# Well under the 60 s sleepers: a missing group kill shows as a long wait.
+_PROMPT_SECONDS = 30
+
+
 def _sigkill_recorded(pid_file: Path) -> None:
     """Best-effort cleanup so a regression never leaks the 60 s sleeper."""
     if pid_file.exists():
@@ -101,6 +105,7 @@ def test_on_start_failure_kills_the_group_and_reraises(tmp_path: Path) -> None:
         message = "command.json unwritable"
         raise OSError(message)
 
+    started = time.monotonic()
     try:
         with pytest.raises(OSError, match=r"command\.json"):
             run_declared_command(
@@ -110,10 +115,13 @@ def test_on_start_failure_kills_the_group_and_reraises(tmp_path: Path) -> None:
                 timeout=None,
                 watch=CommandWatch(on_start=_boom),
             )
+        elapsed = time.monotonic() - started
         died = wait_dead(int(pid_file.read_text(encoding="utf-8")))
     finally:
         _sigkill_recorded(pid_file)
 
+    # Without the group kill, leaving the ``Popen`` block waits out the sleep.
+    assert elapsed < _PROMPT_SECONDS
     assert died
 
 
