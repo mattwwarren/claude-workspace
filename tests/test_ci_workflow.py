@@ -860,30 +860,15 @@ BRANCH_PROBE_SOURCE = (
 SHARD_RUNS = (("1", "a"), ("2", "b"))
 
 
-def test_combine_step_merges_shard_data_into_one_report(
-    make_git_repo: Callable[..., Path],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Run the combine step's own script against real shard coverage data.
-
-    Each shard covers a different branch of a `.claude/scripts` file, so only the
-    combined data can cover every executable line. A job with no `--cov` writes
-    one `<source>`, so the XML must still map the script onto its repo path.
-    """
-    repo = make_git_repo("repo").resolve()
+def _write_shard_data(repo: Path, env: dict[str, str]) -> None:
+    """`shard-data/` as the download leaves it: a report and real data per shard."""
     probe = repo / BRANCH_PROBE_RELPATH
     probe.parent.mkdir(parents=True)
     probe.write_text(BRANCH_PROBE_SOURCE)
     shard_data = repo / "shard-data"
     shard_data.mkdir()
-    # An outer `COVERAGE_FILE` would make the combine write over that database.
-    outer_data = tmp_path / "outer-coverage"
-    outer_data.write_text("outer data")
-    monkeypatch.setenv("COVERAGE_FILE", str(outer_data))
-    env = _clean_git_env()
-    env.pop("COVERAGE_FILE", None)
     for shard, branch in SHARD_RUNS:
+        (shard_data / f"report-{shard}.json").write_text("{}")
         run = subprocess.run(
             [
                 sys.executable,
@@ -902,23 +887,79 @@ def test_combine_step_merges_shard_data_into_one_report(
         )
         assert run.returncode == 0, run.stdout + run.stderr
 
-    # The step's literal script, with `uv run` swapped for this interpreter
-    # (`uv` is a guarded launch in this suite).
+
+def _run_combine_step(
+    repo: Path, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """The step's literal script, with `uv run` swapped for this interpreter
+    (`uv` is a guarded launch in this suite), under the runner's `bash -e`."""
     script = _step(COMBINE_STEP_NAME)["run"].replace(
         "uv run coverage", f"{shlex.quote(sys.executable)} -m coverage"
     )
-    combine = subprocess.run(
-        ["bash", "-c", script],
+    return subprocess.run(
+        ["bash", "-e", "-c", script],
         cwd=repo,
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def test_combine_step_merges_shard_data_into_one_report(
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run the combine step's own script against real shard coverage data.
+
+    Each shard covers a different branch of a `.claude/scripts` file, so only the
+    combined data can cover every executable line. A job with no `--cov` writes
+    one `<source>`, so the XML must still map the script onto its repo path.
+    """
+    repo = make_git_repo("repo").resolve()
+    # An outer `COVERAGE_FILE` would make the combine write over that database.
+    outer_data = tmp_path / "outer-coverage"
+    outer_data.write_text("outer data")
+    monkeypatch.setenv("COVERAGE_FILE", str(outer_data))
+    env = _clean_git_env()
+    env.pop("COVERAGE_FILE", None)
+    _write_shard_data(repo, env)
+
+    combine = _run_combine_step(repo, env)
+
     assert combine.returncode == 0, combine.stdout + combine.stderr
     xml = (repo / "coverage.xml").read_text()
     # Line 5 ran only in shard "b": it is covered only if the data was merged.
     assert 'number="5" hits="1"' in xml, xml
-
     _assert_diff_cover_resolves(repo, "coverage.xml", BRANCH_PROBE_RELPATH, 0)
     assert outer_data.read_bytes() == b"outer data"
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [None, b"", b"not a coverage database"],
+    ids=["missing", "empty", "corrupt"],
+)
+def test_combine_step_fails_when_a_shard_coverage_file_is_unusable(
+    make_git_repo: Callable[..., Path], damage: bytes | None
+) -> None:
+    """One good shard is enough for `coverage combine` to succeed, so the step
+    itself must notice that another shard's data was left out."""
+    repo = make_git_repo("repo").resolve()
+    env = _clean_git_env()
+    env.pop("COVERAGE_FILE", None)
+    _write_shard_data(repo, env)
+    broken = repo / "shard-data" / "coverage-2"
+    if damage is None:
+        broken.unlink()
+    else:
+        broken.write_bytes(damage)
+
+    combine = _run_combine_step(repo, env)
+
+    output = combine.stdout + combine.stderr
+    assert combine.returncode != 0, output
+    assert "::error::" in combine.stdout, output
+    assert "shard-data/coverage-2" in combine.stdout, output
+    assert not (repo / "coverage.xml").exists(), output

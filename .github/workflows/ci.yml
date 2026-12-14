@@ -175,9 +175,25 @@ jobs:
       # would pick up only `.coverage.*` names. This job passes no `--cov`, so
       # the XML is written with a single `<source>` (the repo root) and
       # repo-relative filenames, which diff-cover resolves.
+      # No shard's data may be dropped: every report needs its coverage file,
+      # and `combine` skips an unreadable file (leaving it on disk) yet succeeds.
       - name: Combine shard coverage
         run: |
+          for report in shard-data/report-*.json; do
+            shard="${report##*/report-}"
+            data="shard-data/coverage-${shard%.json}"
+            if [ ! -s "$data" ]; then
+              echo "::error::missing or empty shard coverage file: $data"
+              exit 1
+            fi
+          done
           uv run coverage combine shard-data/coverage-*
+          for data in shard-data/coverage-*; do
+            if [ -e "$data" ]; then
+              echo "::error::shard coverage file was not combined: $data"
+              exit 1
+            fi
+          done
           uv run coverage xml
 
       # One floor per source tree, read from the combined `.coverage` file
