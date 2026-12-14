@@ -69,7 +69,7 @@ from cw.cli._hook_io import _context_str, active_headless_context, resolve_guard
 # because the two reasons say different things about what went wrong.
 _FORK_SUBAGENT_TYPES = frozenset({"", "fork"})
 
-# The tools this hook is wired to (cw.spawn._AGENT_TOOL_MATCHER). Re-checked
+# The tools this hook is wired to (cw.spawn_hooks._AGENT_TOOL_MATCHER). Re-checked
 # here so a future matcher widening cannot silently extend the policy to a
 # tool whose payload shape it was never written against.
 _AGENT_TOOL_NAMES = frozenset({"Agent", "Task"})

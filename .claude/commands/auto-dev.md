@@ -96,7 +96,7 @@ Everything else runs to completion or exits with a structured error.
 **Agent spawn typing rule (#2211):** every spawn at every stage MUST name an explicit `subagent_type` (`"general-purpose"` for real work, `"Read Only Helper"` for an extraction or lookup that must not be able to write). **Never fork.** An unnamed or forked subagent takes no `cw` roster entry, so cw can neither see it start nor stop it (#2017); a fork additionally inherits the parent's tools and its mandate, which is how #2211's read-only helper ended up committing and pushing to a live branch. In a headless worker `cw agent-spawn-pre` refuses an explicit fork outright (exit 2), and refuses an omitted type on the same terms now that every command file's spawn sites are typed (#2253 settled that `review-sweep.md`'s six roles stay prompt-defined `general-purpose` roles, not registered agents).
 
 <!-- el: orch.agent-spawn-rule -->
-**Agent spawn rule:** every agent prompt in headless mode MUST include BOTH the Friction Protocol block AND the Health Check block. Implementation and fix-loop agents MUST additionally include the Completion Artifacts block (see Subagent Reliability Mitigations section). Every spawn MUST set a wall-clock timeout per Mitigation 4 (recommended: 30m for impl, 15m for fix/review, 10m for lightweight); a non-returning task is treated as `agent_block`, not a hang.
+**Agent spawn rule:** every agent prompt in headless mode MUST include BOTH the Friction Protocol block AND the Health Check block. Implementation and fix-loop agents MUST additionally include the Completion Artifacts block (see Subagent Reliability Mitigations section). No spawn has a wall-clock limit: a spawn that returns an error or no result is `agent_block`, and a running agent is never ended because time passed.
 
 **Out of scope in headless mode:**
 - Batch mode (multi-ticket selection) — stays interactive-only; `--headless` with batch filters is undefined behavior
@@ -135,18 +135,19 @@ The rows below define the deterministic headless action for every interactive ga
 | S1 forbidden-area hit | EXIT `forbidden_area` |
 | S2 impl checkpoint (any scope) | AUTO-CONTINUE — never gate |
 | S2 BLOCK or 2x failure | EXIT `blocked` with `blocker.reason: "impl_failed"` |
-| S2.5 branch not pushed (`origin/<branch>` absent after fetch) | EXIT `blocked` with `blocker.reason: "impl_not_pushed"`. Do NOT spawn reviewers |
+| S2.5 branch not pushed (`origin/<branch>` absent after fetch, with no unrun push reported in the impl completion artifacts) | EXIT `blocked` with `blocker.reason: "impl_not_pushed"`. Do NOT spawn reviewers |
 | S2.5 completion gate fails (diff empty, test fail) | EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate <N>: <output>"`. Do NOT spawn reviewers |
 | S2.5 missing planned files | Treat as missing work; route to impl retry (counts against 2x failure budget) |
 | S2.5 files outside plan, within threshold | Append `"impl_scope_growth: <files>"` to `friction_highlights`; continue (routes through existing scope-growth handling) |
 | S2.5 files outside plan, threshold exceeded (`check_plan_scope_conformance.py` exit 1 **with a valid JSON verdict**) | EXIT `blocked` with `blocker.reason: "plan_scope_drift"`, `blocker.details` enumerating the unplanned paths (routes to BLOCKED_ON_USER; not finalize). Do NOT spawn reviewers |
 | S2.5 scope-conformance script exit 1 **without** a valid JSON verdict (tooling failure, not drift) | EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate 2: scope-conformance script exited 1 without producing a valid verdict — treating as tooling failure, not drift: <stderr/stdout excerpt>"`. Do NOT spawn reviewers |
 | S2.5 scope-conformance script exit 2 (plan has no parseable `## Files Modified`) | Append `"impl_scope_conformance_unparsed: <stderr>"` to `friction_highlights`; continue (fail-open — a plan the gate cannot read is not an implementation failure) |
-| S2 / S3b agent timeout (Mitigation 4) | EXIT `blocked` with `blocker.reason: "agent_block"`, `blocker.details: "agent timed out after <N>m"` |
+| S2 / S3b agent returned no result (spawn errored or agent died; Mitigation 4) | EXIT `blocked` with `blocker.reason: "agent_block"`, `blocker.details: "agent returned no result: <error>"` |
 | S2 / S3b single-commit on non-trivial change | Append `"impl_no_incremental_commits"` to `friction_highlights`; continue (advisory only) |
 | S3 review (any scope) | Always run reviewers, then adjudicate every finding into FIX NOW / REJECT / DEFER (Checkpoint 3a) |
 | S3 action list non-empty (post-adjudication) | Run fix loop on the action list (accepted MUST_FIX + SHOULD_FIX); expected 2 cycles, hard-cap at 5 |
 | S3b fix gate fails (test/mypy/diff mismatch / no new commits) | Count as cycle failure; re-spawn within 5-cycle cap; append `"fix_loop_gate_failed_cycle_<N>"` |
+| S2.5 or S3b gate not run (headless): a gate job or push job was not run (Worker Execution Discipline rule 8) and no gate failed | EXIT `blocked` with `blocker.reason: "gate_not_run"`, `retry_eligible: false`, `pr: null`. Step 2.5: `stage_reached` and `blocker.stage` `"stage2_impl"`, `details` beginning `Step 2.5 gate not run: `. Step 3b: `stage_reached` and `blocker.stage` `"stage3_review"`, `details` beginning `Step 3b fix gate not run: `, no fix cycle consumed. Not regress-eligible, charges no attempt. |
 | S3 fix-loop, Small + sparse fix (Step 3b.5 criteria all hold) | Skip re-review → S4. Append `"rereview_skipped_sparse"` to `friction_highlights` |
 | S3 action list empty (every finding fixed / rejected / deferred), small | AUTO-CONTINUE → S4. Rejections recorded in PR body + `friction_highlights`; deferrals ticketed at deferral time by `cw review adjudicate` (Step H3 files only entries still lacking a `ticket:` line); copy `debt_filing*`, `debt_audit_warning: <n>` and `debt_pr_link*` `friction:` lines from `cw review adjudicate` / `cw review debt` verbatim into `friction_highlights` |
 | S3 large scope, action list resolved (clean, or fix loop complete) | EXIT `review_pending_approval` (post-fix-loop diff, branch pushed, no PR); adjudication applies within the human review |
@@ -161,9 +162,9 @@ The rows below define the deterministic headless action for every interactive ga
 | S4c `/prep-pr` BLOCK whose details are review findings (`gate:` begins `Step 8 ship-it` or equals `Step 7 max review cycles`, `details:` carries `MUST_FIX`, not claimed by the unavailability, denied-arm or base-branch-state classifiers) | EXIT `blocked` with `blocker.reason: "agent_block"` (also posts the blocking findings as a tracker comment under `## Blocking Review Findings` / `### Finalize ship-it gate findings`, redacted and never truncated, then `cw signal-park`; still Sub-rule 5a regress-eligible, and on `github-issues` the regressed IMPL run receives the comment as evidence; on a non-GitHub tracker the carve-out delivers it only when the comment's `author_id` is in `bindings.tickets.operator_ids` and otherwise withholds (`identity_unresolved`), so the findings stay in the tracker comment and are not passed to the regressed IMPL run, #2794) |
 | S4c.1b pre-spawn quality gate (headless create path, before the S4c spawn): a gate fails (after one autofix retry, only where `detect-gates` prints an autofix) or dirties the worktree | EXIT `blocked` with `blocker.reason: "agent_block"`, `pr: null`; `/prep-pr` is not spawned, so its fix loop does not run; Sub-rule 5a regress-eligible; the Base-branch-state classifier runs first. Defined in `auto-dev-finalize.md` Step 4c.1b. |
 | S4c.1b pre-spawn git refresh (headless create path, before the S4c spawn): the merge from the git-refresh fence conflicts | EXIT `blocked` with `blocker.reason: "agent_block"`, `stage_reached` and `blocker.stage` `"stage4b_pr_create"`, `pr: null`, `details: "Step 4c.1b: HEADLESS BLOCK — merge conflict: <files>"`; `/prep-pr` is not spawned. Defined in `auto-dev-finalize.md` Step 4c.1b. |
-| S4c create-path quality gate timeout (headless): a `/prep-pr` Step 7 quality gate or Step 8 project ship-it pre-PR gate command cut off at the foreground ceiling, or the Step 4c.1b pre-spawn run cut off at its ceiling, is what stopped the run before a PR existed and no gate ran to completion and failed, however `/prep-pr` reported it (such a run is claimed here, not by the findings row, even when its `gate:` begins `Step 8 ship-it` and its output quotes `MUST_FIX`), not claimed by the unavailability classifier and not deferred to the denied-arm check, and the filtered worktree is clean | EXIT `blocked` with `blocker.reason: "gate_timeout"`, `pr: null` and no `pr_info`; `stage_reached` and `blocker.stage` are `"stage4b_pr_create"`; no verify gate, no `gh pr merge`; not regress-eligible (parks BLOCKED_ON_USER at FINALIZE, no `pr_url`, no attempt charged, released only by the operator's requeue). A dirty worktree falls back to `agent_block`. Defined in `auto-dev-finalize.md` Step 4c "Create-path gate-timeout classifier". |
+| S4c create-path gate not run (headless): a gate job or push job was not run (Worker Execution Discipline rule 8: `CW_GATE_JOB_NOT_RUN`, three errored calls in a row for one gate, or, on a host without the job runner, a gate call cut off at its tool `timeout`) for a `/prep-pr` Step 7 quality gate, a Step 8 project ship-it pre-PR gate, the `/prep-pr` Step 1 or ship-it Step 2 push with `origin/<branch>` still behind, or the Step 4c.1b gates or pushes, and that is what stopped the run before a PR existed, no gate ran to completion and failed, however `/prep-pr` reported it (such a run is claimed here, not by the findings row, even when its `gate:` begins `Step 8 ship-it` and its output quotes `MUST_FIX`), not claimed by the unavailability classifier and not deferred to the denied-arm check, and the filtered worktree is clean | EXIT `blocked` with `blocker.reason: "gate_not_run"`, `pr: null` and no `pr_info`; `stage_reached` and `blocker.stage` are `"stage4b_pr_create"`; no verify gate, no `gh pr merge`; not regress-eligible (parks BLOCKED_ON_USER at FINALIZE, no `pr_url`, no attempt charged, released only by the operator's requeue). A dirty worktree falls back to `agent_block`. Defined in `auto-dev-finalize.md` Step 4c "Create-path gate-not-run classifier". |
 | S4c.6 reuse-path quality gate (headless, open-PR reuse path only, before S4d): a detected gate fails or dirties the worktree | EXIT `blocked` with `blocker.reason: "agent_block"` and `pr_info` set (no arm, no draft flip); Sub-rule 5a regress-eligible; the Base-branch-state classifier (#2320) runs first. |
-| S4c.6 reuse-path quality gate timeout (headless, open-PR reuse path only): a gate call was cut off at its foreground ceiling and the worktree is clean | EXIT `blocked` with `blocker.reason: "gate_timeout"` and `pr_info` set (`auto_merge: false`); no arm, no disarm, no `gh pr merge` (auto-merge left as found); stop at the first timeout; not regress-eligible (parks BLOCKED_ON_USER at FINALIZE, `pr_url` stamped, no attempt charged). The classification is defined in `auto-dev-finalize.md` Step 4c.6 "Headless ceiling" (#3372). |
+| S4c.6 reuse-path quality gate not run (headless, open-PR reuse path only): a gate job printed `CW_GATE_JOB_NOT_RUN`, three calls for one gate errored in a row, or, on a host without the job runner, a gate call was cut off at its tool `timeout`, and the worktree is clean | EXIT `blocked` with `blocker.reason: "gate_not_run"` and `pr_info` set (`auto_merge: false`); no arm, no disarm, no `gh pr merge` (auto-merge left as found); stop at the first gate not run; not regress-eligible (parks BLOCKED_ON_USER at FINALIZE, `pr_url` stamped, no attempt charged). Defined in `auto-dev-finalize.md` Step 4c.6 "Gate job wait (no time limit)". |
 | S4c.6 reuse-path CI-evidence park (headless; `quality_gates.ci_evidence` maps a gate): `ci-reuse-plan` returns a non-null `park` (a mapped check is pending, missing or red at the PR head, or the base branch declares `ci_evidence` but PyYAML is unavailable), or the Step 4c create-path check finds a live `ci-hold`, or `ci-hold status` / `ci-hold release` fails | EXIT `blocked` with `blocker.reason: "awaiting_ci_evidence"` and `pr_info` set (`auto_merge: false`); no arm, no gate run locally; not regress-eligible (parks BLOCKED_ON_USER at FINALIZE, `pr_url` stamped, no attempt charged). The flavor (`deferred`, `pending`, `red`, `hold_error`) is in `blocker.details`. Released by `cw dev-queue requeue` once the checks finish; red follows the `ci_failing` parked-row route. Defined in `auto-dev-finalize.md` Step 4c create-path check and Step 4c.6 (#3618). |
 | Any other agent BLOCK (Plan / prep-pr / etc.) | EXIT `blocked` with `blocker.reason: "agent_block"` |
 | Tool call denied by auto-mode classifier (any stage) | EXIT `blocked` with `blocker.reason: "tool_denied"`, `retry_eligible: true`, `next_actions: ["redispatch_ticket"]` (see Tool-Use Denial Exit section) (except a denied `cw signal-park`, see the *Park-comment stamp rule*; and a denied `prep_pr_finalize.py arm-automerge` on an open PR, see *Exception (#2625)*) |
@@ -291,29 +292,26 @@ the turn ended "waiting for the notification" that never arrives for a raw
 Bash call. Both are covered by rule 3 below.
 
 1. Wrap any Bash call whose result the pipeline's next step depends on —
-   gh/git push-fetch-pull/curl calls, tracker-comment posts, gate/test
-   commands included — in a wall-clock guard: `timeout <N> <cmd>`, sized to
-   the command (a network call gets `120`; a test suite or build gets up to
-   the Bash tool's max, `600` / 10m). An unbounded call in a headless
-   worker has no human to interrupt it. The shell-level `timeout <N> <cmd>`
+   gh/git fetch-pull/curl calls and tracker-comment posts included — in a
+   wall-clock guard: `timeout <N> <cmd>`, sized to the command (a network
+   call gets `120`). An unbounded call in a headless worker has no human to
+   interrupt it. The shell-level `timeout <N> <cmd>`
    wrapper and the Bash **tool call's own** `timeout` parameter (in ms,
    default 120000, max 600000) are independent and both required: the shell
    wrapper bounds the child process, the tool parameter bounds how long the
    harness itself waits before backgrounding or timing out the call. Set
    the tool call's `timeout` to at least `N * 1000` ms — matching or
    exceeding the shell-level `<N>` — or the harness will time out the call
-   at its 120s default regardless of the shell wrapper (this was the
-   ticket's Stage-2 incident: a gate test command with no *tool-level*
-   timeout raise hit the harness default and the turn ended waiting on a
-   notification that never arrives for a raw Bash call). Mirror
-   `/prep-pr`'s pattern: "Run the gate command via the `Bash` tool with
-   `timeout` set to `foreground_ceiling_s * 1000` (ms; the Bash tool
-   accepts up to 600000ms)." Independent confirmation is a cw-managed
+   at its 120s default regardless of the shell wrapper. A quality gate and a
+   `git push` are never wrapped: each runs as a gate job under rule 8, with no
+   shell wrapper and no time limit, and
+   each call that waits on it sets the tool `timeout` to at least 200000.
+   Independent confirmation is a cw-managed
    exception. Use `cw review converge confirm-job` for full and delta rounds.
    Start and status calls run in the foreground, with the status wait bounded
    inside cw. Keep polling the job ID on exit 75. Shell and harness calls
    never own the detached review, which runs to completion without a deadline.
-   **Subagent ceiling.** The 600s maximum is the main session's. Inside a subagent the harness moves a foreground call to the background after 180s, whatever `timeout` it asked for (`Command was moved to the background ... after running for 180s`). That result is a foreground timeout under rule 3. So never hand a subagent a command expected to exceed 180s without saying what to do instead: the main session runs it (`auto-dev-finalize.md` Step 4c.1b; `auto-dev-impl.md` Stage 2 and Step 2.5 gate 3). A one-hour subagent prompt-cache TTL (`CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` / `subagentPromptCacheTtl`) is the other way to lift the limit (read from the Claude Code 2.1.333 binary, not tested live). cw does not set it: it makes cache writes dearer for all subagent traffic, which is the operator's spending decision.
+   **Subagent ceiling.** The 600s maximum is the main session's. Inside a subagent the harness moves a foreground call to the background after 180s, whatever `timeout` it asked for (`Command was moved to the background ... after running for 180s`). That result is a foreground timeout under rule 3. A subagent's gate jobs (rule 8) poll inside that cut, because each call waits at most 160s. A subagent still cannot return while a job it started is pending, so never hand it a gate expected to run long without saying what to do instead: the main session runs it (`auto-dev-finalize.md` Step 4c.1b; `auto-dev-impl.md` Stage 2 and Step 2.5 gate 3). A one-hour subagent prompt-cache TTL (`CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` / `subagentPromptCacheTtl`) is the other way to lift the limit (read from the Claude Code 2.1.333 binary, not tested live). cw does not set it: it makes cache writes dearer for all subagent traffic, which is the operator's spending decision.
 2. WebFetch of external documentation sites is prohibited during
    headless runs (codifying the #930 precedent). Workers must rely on
    local repo context, tracker content already fetched, or ask for
@@ -326,19 +324,23 @@ Bash call. Both are covered by rule 3 below.
    `background_tasks` list actually tracks (ADR-0003) — a backgrounded raw
    Bash call has no such tracking, so a turn that ends "waiting for the
    notification" on one never resumes. If a `confirm-job` call is interrupted,
-   use a fresh foreground call to resume the job. Other calls that reach their
-   sized timeout take the stage's existing failure disposition (gate failure
-   or `agent_block`). The exception is a cut-off at the foreground ceiling of
-   one of four headless FINALIZE gate calls: the create-path `/prep-pr`
-   Step 7 quality gate, the create-path `/prep-pr` Step 8 `ship-it` pre-PR
-   gate, the Step 4c.1b pre-spawn gate call, and the Step 4c.6 reuse-path
-   gate, whether the `/prep-pr` child runs
-   it or this session reruns it. That is not a gate failure, and
-   "Timeout classification (#3372)" under "Headless ceiling" in
-   `auto-dev-finalize.md` Step 4c.6 says what a cut-off is. The exception
-   covers no other call: a Step 4c.5 gate that does not pass for any reason,
-   including a cut-off, still reverts the merge attempt and parks
-   `merge_conflict_post_push`.
+   use a fresh foreground call to resume the job. Other non-gate calls that
+   reach their sized timeout take the stage's existing failure disposition
+   (`agent_block`). The gate and push calls of the impl agent, Step 2.5 and
+   Mitigation 1, the Step 3b fix gate and the fix agent are not such calls:
+   they run as gate jobs too. The gate and push calls of the headless FINALIZE sites
+   are not such calls: they run as gate jobs (rule 8), which have no time
+   limit and so no cut-off to classify. That covers the create-path
+   `/prep-pr` Step 7 quality gate, the create-path `/prep-pr` Step 8
+   `ship-it` pre-PR gate, the Step 4c.1b pre-spawn gate call, the Step 4c.5
+   gate, the Step 4c.6 reuse-path gate and the pushes of those sites,
+   whether the `/prep-pr` child runs it or this session reruns it. A gate
+   job that produces no verdict, and on a host without the job runner a gate
+   call cut off at its tool `timeout`, is not run (`gate_not_run`), never a
+   failed gate. Step 4c.5 keeps one difference: a gate there that runs and
+   fails still reverts the merge attempt and parks
+   `merge_conflict_post_push`, while a gate there that is not run reverts
+   the merge attempt and parks `gate_not_run`.
 4. Never run a bare `git stash`, `git stash pop` or `git stash clear`
    (including `git stash push` with no message, `git stash save`, and a bare
    `git stash apply` or `git stash drop`). The stash stack is shared by every
@@ -353,8 +355,9 @@ Bash call. Both are covered by rule 3 below.
 5. Never wait in a `while` or `until` loop on `pgrep` or `pidof`. Both match
    every process on the host, so another worktree's identical test run keeps
    the loop alive, and `pgrep -f` also matches the loop's own shell, whose
-   command line contains the pattern. Run the command in the foreground with
-   `timeout <N>` (rules 1 and 3). If you must wait on something you started,
+   command line contains the pattern. Run a quality gate or a `git push` as a
+   gate job (rule 8), and any other command in the foreground (rules 1 and
+   3). If you must wait on something you started,
    wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside
    a loop is fine. `cw guard-busy-wait` refuses these loops in a Claude-hosted
    worker's Bash call (#3029).
@@ -381,9 +384,152 @@ Bash call. Both are covered by rule 3 below.
    rule governs only commands you compose yourself. If a call is refused or
    stops on a prompt nobody can answer, do not retry another spelling of it;
    use the Read and Write tools or the prescribed command.
+7. **Gate-slot busy exit.** `prep_pr_state.py gate-run <name>` and
+   `gate_slot.py --command` let one all-core test run use the host at a time.
+   Exit 75 **with** a `CW_GATE_SLOT_BUSY` line means the command did NOT run. It
+   is not a pass, a failure or a timeout, whatever a site says about non-zero
+   exits: revert nothing, fix nothing and emit no blocker. This also overrides
+   rule 3's Step 4c.5 sentence, for a busy exit only: a busy exit at Step 4c.5
+   reverts nothing and parks nothing, while any other way a gate there does not
+   pass, a gate not run included, still does what rule 3 says. Inside a gate
+   job (rule 8) the runner waits for the slot itself, polling every few
+   seconds, so a job never hands its caller a busy exit; this rule applies to
+   the `gate-run` and `gate_slot.py` calls of rule 8's fallback path. Re-issue
+   the identical
+   foreground call (the whole fence when it came from one), with no sleep and no
+   retry limit. The call itself waits 160s, so give it a tool `timeout` of at
+   least 200000ms even when the gate's ceiling is lower, and give any shell
+   `timeout <N>` wrapper under rule 1 an `<N>` of at least 200, so a busy call
+   cannot end in exit 124. Add `gate_slot_wait: <name>` to `friction_highlights`
+   once per gate (`test-command` for `--command`; a delegated child puts it in
+   its friction report; interactive: tell the user). A `CW_GATE_SLOT_ORPHANED`
+   line beside it is diagnostic only. A `CW_GATE_SLOT_BYPASSED` line means the
+   slot gave way (a holder too old, or a fault in the slot's own files, named by
+   `reason=`): the command still ran and its own exit code is read as usual; add
+   `gate_slot_bypassed: <name>` the same way. Exit 75 without the busy line is
+   the command's own failure. `gate-run` and `gate_slot.py` report a command's
+   own exit 75 as 1; a gate job's DONE line keeps it as `exit=75`.
+8. **Gate jobs.** On these sites every quality gate and every `git push`
+   runs as a gate job: the impl agent's gates and pushes, Step 2.5
+   (`auto-dev-impl.md`) and Mitigation 1, the Step 3b fix gate and the fix
+   agent's gates and pushes (`auto-dev-review.md`), `/prep-pr` Steps 1, 7
+   and 8, the project ship-it's pre-PR gates and pushes, and
+   `auto-dev-finalize.md` Steps 4c.1b, 4c.2 (its pushes), 4c.5 and 4c.6. `gate_job.py` starts the command detached, in its
+   own process group, so a gate job has no time limit; each call only waits
+   up to 160s for it and then says what to run next. This rule supersedes
+   rule 1's shell wrapper and rule 3's never-background rule for those
+   sites: the job runs detached, and the call that waits on it is a
+   foreground poll. You still never use `run_in_background` or the Monitor
+   tool.
+   - **Resolve and call.** Each site gives the resolver fence, which probes
+     `.claude/scripts/`, then `scripts/`, then `~/.claude/scripts/` and
+     prints `GATE_JOB=<path>`. Shell variables do not survive between Bash
+     calls, so substitute that absolute path literally in every later call.
+     Start a detected gate with `python3 <path> run --name <gate>`, the name
+     exactly as `detect-gates` printed it; any other command runs with
+     `--command '<command>'` and a name of its own (`--name push` for a
+     push). Give every call, start and poll alike, a Bash tool `timeout` of
+     at least 200000 and no shell `timeout` wrapper.
+   - **Markers.** The runner prints one outcome line per call:
+     - `CW_GATE_JOB_DONE job=<id> gate=<name> exit=<N> tree_changed=<0|1>
+       log=<path>` is the only verdict. `exit=` is the command's own exit
+       status, 75 included, read by the site's pass and failure rules. The line is
+       printed before and after the replayed output, because long output is
+       truncated. A call with no DONE line has no verdict, whatever its own
+       exit status.
+     - `CW_GATE_JOB_PENDING` means the job still runs: run the exact
+       command printed after it, and again while it prints PENDING.
+       `elapsed_s=` and `pgid=` are information only. `superseded=1` (an
+       earlier run of that gate on another head or tree still runs) and
+       `orphaned=1` (a lost job's processes still run) are waited out the
+       same way.
+     - `CW_GATE_JOB_LOST job=<id> gate=<name> lost=<n>/3`: the job died
+       with no result. Start it again, without `--job`.
+     - `CW_GATE_JOB_NOT_RUN gate=<name> lost=3`: nothing passed or failed.
+       Take the site's `gate_not_run` disposition.
+     - `CW_GATE_JOB_STALE job=<id> gate=<name> changed=<head|tree>
+       exit=<N> log=<path>`: HEAD or the tree moved while the job ran, so it
+       is not a verdict. The line is printed before and after the replayed
+       output, as DONE is. A filtered `git status` that is not empty at Step 4c.1b or
+       4c.6 takes the site's dirty-tree disposition. At `/prep-pr` Step 7,
+       commit only the gate's modifications to tracked files, never an
+       untracked file it created, then start once more. At Step 4c.5, or on a clean tree, start once more. A second
+       STALE in a row for the same gate is the site's "gate dirtied the
+       tree" outcome.
+     - `CW_GATE_JOB_COLLECTED job=<id>`: that result was already collected.
+       Start again, without `--job`.
+     - `CW_GATE_JOB_FINISHED` follows `--wait-only` only (below): the job
+       has ended and nothing was collected.
+     - `CW_GATE_JOB_ERROR reason=<reason> job=<id|none|unknown>`: a runner
+       fault (see errored calls and the fallback).
+   - **Not run.** Step 2.5, Mitigation 1 and the Step 3b fix gate run in
+     the main session: a gate or push there that is not run parks
+     `gate_not_run` with the values in the Gate-Collapse row "S2.5 or S3b
+     gate not run". A subagent does not park. It reports the gate's row as
+     `<command>` → `not_run (gate job): <line>`, where `<line>` is the
+     `CW_GATE_JOB_NOT_RUN` line, the last `CW_GATE_JOB_` line after three
+     errored calls or a second STALE, or `fallback call cut off` on a host
+     without the runner. A push that was not run is reported as `git push`
+     → `not_run (gate job): <line>`, and each gate that consumes a not-run
+     gate's artifact is reported the same way. The main session runs those
+     commands. For a push the impl agent reported not run, the main session
+     runs the fetch-and-compare first, then parks `gate_not_run` rather than
+     `impl_not_pushed` while origin is still behind.
+   - **Never leave a job pending.** Never end the turn, and never return
+     from a subagent, while a job you started still prints PENDING. A
+     session whose subagent started a job does not collect it while that
+     subagent runs: it waits with `run --job <id> --wait-only` (PENDING,
+     then FINISHED) and leaves the result to the subagent. Once the subagent
+     has returned without collecting, the session may collect it with
+     `run --job <id>`.
+   - **Errored calls.** A call that printed `CW_GATE_JOB_ERROR` with
+     `job=<id>` or `job=unknown`, or that ended with no `CW_GATE_JOB_`
+     outcome line. Once a job id exists, an errored call never leads to a
+     plain foreground run or a second push: run `run --job <id>` again;
+     with no id, run the identical start call again, which attaches to a
+     running job. Three errored calls in a row for one gate count as three
+     lost jobs: take the site's `gate_not_run` disposition, with `details`
+     quoting the error.
+   - **Fallback.** Only when the resolver printed an empty `GATE_JOB=`, or a
+     start call printed `CW_GATE_JOB_ERROR ... job=none` and no earlier
+     `CW_GATE_JOB_` line in this run named a job for that gate: run the
+     site's plain path (`gate-run` for a `host_slot: true` gate, else the
+     command; a push site runs its plain push) in one foreground call with
+     the tool `timeout` 600000 and no shell wrapper, and add the friction
+     line `gate_job_unavailable: <cause>`. Never park for the absence
+     itself. A fallback gate call cut off at that tool `timeout` has no
+     verdict: take the site's `gate_not_run` disposition. In a subagent the
+     cut comes earlier:
+     `Command was moved to the background ... after running for 180s` is that
+     cut-off on this path, so do not wait for or poll it, stop the moved task
+     if a tool for that is available, and take the same `gate_not_run`
+     disposition.
+   - **Push jobs** (`--name push`). Read `exit=` from DONE, or from STALE:
+     the runner rechecks the tree for a push as for any job, but no push is
+     ever a "gate dirtied the tree" outcome. A non-zero exit is the site's
+     failed-push rule, and the replayed output still goes through
+     push-auth classification. Exit 0: run the site's fetch-and-compare
+     (`git fetch origin <branch>`, then `origin/<branch>` equals `HEAD`).
+     STALE with `changed=head` and a mismatch: start one push job for the
+     current HEAD; a second head STALE is the site's failed push. Before
+     any new start at a push site (after LOST, COLLECTED, STALE or an
+     errored call), and on NOT_RUN, run the fetch-and-compare first: equal
+     means the push landed, so go on with no second push.
+   - **Hung jobs.** cw signals and kills nothing, and nothing here ends a
+     job on elapsed time. A worker never kills a job; an operator who finds
+     one hung checks its process group with `pgrep -a -g <pgid>` and stops
+     it with `kill -TERM -- -<pgid>`, which leaves it LOST.
+9. Never stop a process by name or pattern: `killall`, `pkill` other than
+   `pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or
+   `pidof`. These match processes across the whole host, so another
+   worktree's test run dies with yours. Record `$!` in a file under
+   `$(git rev-parse --show-toplevel)/.cw/` (`mkdir -p` it first) when you start
+   a process, and `kill` that pid. Do not keep that file under `$TMPDIR`, which
+   workers can share. `cw guard-host-kill` refuses `killall` and unscoped
+   `pkill` in a Claude-hosted headless worker's Bash call.
 
 `auto-dev-review.md`'s Step 3a dispatch-shape section carries a sibling
-instance of this rule's principle for reviewer dispatch: a teammate/agent-team
+instance of rule 3's principle for reviewer dispatch: a teammate/agent-team
 message has the same no-completion-notification shape as a backgrounded raw
 Bash call, so review stations must use the Agent tool's subagent spawn only,
 never a teammate (#2156).
@@ -1176,11 +1322,26 @@ Root cause: The pipeline trusts agent self-assessment. A falsely-completing agen
 
 After each stage's spawned agent returns a "done" claim, before advancing to the next stage, the orchestrator runs deterministic, non-LLM verification:
 
+Before Step 2.5 classifies an absent `origin/<branch>` as `impl_not_pushed`, inspect the impl completion artifacts for `git push` → `not_run (gate job): <line>`. If present, run the rule 8 fetch-and-compare first; while origin is still behind, park `gate_not_run` with the Step 2.5 values in the Gate-Collapse row. Otherwise continue with the ordinary Step 2.5 checks.
+
 #### Stage 2 (Implementation) — after agent claims impl complete
 
-Run these checks from the main session against the pushed branch — not from the impl isolation worktree (inaccessible) and not from bare cwd (no impl changes there):
+Run these checks from the main session against the pushed branch — not from the impl isolation worktree (inaccessible) and not from bare cwd (no impl changes there). The whole check list runs as one gate job (Worker Execution Discipline rule 8), which has no time limit and owns the gate path claim, the temp worktree and its cleanup. Resolve the runner first, in its own call:
 
 ```bash
+GATE_JOB=""
+for candidate in .claude/scripts/gate_job.py scripts/gate_job.py "$HOME/.claude/scripts/gate_job.py"; do
+  if [ -r "$candidate" ]; then GATE_JOB="$candidate"; break; fi
+done
+if [ -n "$GATE_JOB" ] && ! python3 "$GATE_JOB" --help >/dev/null 2>&1; then GATE_JOB=""; fi
+echo "GATE_JOB=$GATE_JOB"
+```
+
+Substitute the printed `GATE_JOB=` path literally for `<GATE_JOB>`, then run this fence as its own call from the session worktree, at column 0, with a Bash tool `timeout` of at least 200000. While it prints `CW_GATE_JOB_PENDING`, run the printed command. The `CW_GATE_JOB_DONE` line is the only verdict; a non-zero `exit=` is read from the last `IMPL_NOT_PUSHED`, `IMPL_FAILED` or `GATE_KEY_HELPER_MISSING` line in its output. A job that was not run is `gate_not_run` (rule 8). With no runner, replace the launch line with `python3 <gate_slot.py> --command "$GATE_BODY"` (resolved with `cw resolve-installed .claude/scripts/gate_slot.py "$HOME/.claude/scripts/gate_slot.py"`), or `bash -c "$GATE_BODY"` when that resolves nothing, with tool `timeout` 600000, and add `gate_job_unavailable: <cause>` to `friction_highlights`.
+
+```bash
+{
+IFS= read -r -d '' GATE_BODY <<'CW_STEP25' || :
 # Disarm first: a trap or flag left armed by an earlier fence in this shell must not
 # fire against the paths below. A leaked earlier path is the safe failure; a deleted
 # live path is not.
@@ -1260,18 +1421,14 @@ echo "<files from plan>" | sort > "$TMPDIR/planned_files-$$"
 comm -23 "$TMPDIR/touched_files-$$" "$TMPDIR/planned_files-$$" | wc -l
 # (output must be 0 — no unexpected file touches)
 
-# 3. If the plan lists a test command, run it.
+# 3. If the plan lists a test command, run it. Column 0, heredoc terminator included.
 export TMPDIR="${CW_GATE_ROOT:-/var/tmp}/cw-gate-tmp-$GATE_KEY"
-cd "$TMPWT" && timeout 600 <test_command> --tb=short > "$TMPDIR/test.log-$$" 2>&1
-# Foreground, sized timeout — never accept a background continuation for
-# this call: a timeout here is IMPL_FAILED, not something to resume later
-# (Worker Execution Discipline).
-# The shell-level `timeout 600` above bounds the child process only. Also
-# set the Bash TOOL CALL's own `timeout` parameter to at least 600000ms for
-# this call — its default is 120000ms, which is shorter than the shell
-# wrapper and would time out the call at the harness level first. Mirror
-# /prep-pr: "Run the gate command via the `Bash` tool with `timeout` set to
-# `foreground_ceiling_s * 1000` (ms; the Bash tool accepts up to 600000ms)."
+{
+IFS= read -r -d '' TEST_CMD <<'CW_TEST_CMD' || :
+<test_command> --tb=short
+CW_TEST_CMD
+}
+cd "$TMPWT" && bash -c "$TEST_CMD"
 exit_code=$?
 if [ $exit_code -ne 0 ]; then
   echo "IMPL_FAILED: test exited $exit_code"
@@ -1287,12 +1444,17 @@ fi
 commit_count=$(git -C "$TMPWT" log --oneline "$FORK_POINT"..HEAD | wc -l)
 # Must be > 1 for non-trivial changes (>50 lines OR >3 files)
 # Violation: append "impl_no_incremental_commits" to friction_highlights (advisory, not blocking)
+CW_STEP25
+}
+python3 <GATE_JOB> run --name step25-gates --command "$GATE_BODY"
 ```
 
 <!-- el: orch.absent-owner-record -->
-**Absent owner record (#2676).** A gate path that exists while `cw-gate-owner-$GATE_KEY.json` does not is treated as unowned: `--claim` publishes a record and the self-heal then removes the path. This keeps operator resolution R3 on #2436 (a dead or absent owner allows the self-heal), which is the basis for the keep. A record-less path arises from external removal of the record (an operator, a `/var/tmp` age cleaner) and also whenever gates 2-4 use the paths after the setup claim is released, because those fences re-derive the paths and do not claim. Refusing instead would block ordinary re-runs and leave the operator no record to remove, and a recovery subcommand or an mtime/cwd heuristic is mechanism this gate does not carry. Residual risk, accepted: a live run with no record can lose its gate path to a concurrent claim for the same branch; claim coverage for gates 2-4 is filed as follow-up debt (#3210). `--claim` also prints a per-claim generation that the cleanup hands back to `--release`, so a cleanup from an older claim never removes a newer claim's record; the generation protects the record, not the gate paths.
+**Absent owner record.** A gate path that exists while `cw-gate-owner-$GATE_KEY.json` does not is treated as unowned: `--claim` publishes a record and the self-heal then removes the path. A record-less path now arises only from external removal of the record (an operator, a `/var/tmp` age cleaner): every use of the gate paths happens inside the one gate job shell that claimed them. Refusing instead would block ordinary re-runs and leave the operator no record to remove, and a recovery subcommand or an mtime/cwd heuristic is mechanism this gate does not carry. Residual risk, accepted: a live run with no record can lose its gate path to a concurrent claim for the same branch. `--claim` also prints a per-claim generation that the cleanup hands back to `--release`, so a cleanup from an older claim never removes a newer claim's record; the generation protects the record, not the gate paths.
 
-**Headless behavior:** If any check fails (including `IMPL_NOT_PUSHED`, or gate setup itself — e.g. `git worktree add` erroring, the gate path being held by a live run, or `gate_key.py` missing (run scripts/install-skills.sh)), set `status: "blocked"`, use the matching `blocker.reason` (`"impl_not_pushed"` or `"impl_failed"`), and do NOT spawn reviewers. Interactive: AskUserQuestion with the failed check output.
+**Headless behavior:** If any check fails (including `IMPL_NOT_PUSHED`, or gate setup itself — e.g. `git worktree add` erroring, the gate path being held by a live run, or `gate_key.py` missing (run scripts/install-skills.sh)), set `status: "blocked"`, use the matching `blocker.reason` (`"impl_not_pushed"` or `"impl_failed"`), and do NOT spawn reviewers. A gate job that was not run is not a failed check: park `gate_not_run` with the values in the Gate-Collapse row. Interactive: AskUserQuestion with the failed check output.
+
+**Busy slot.** The gate job waits for the host slot itself, so it hands back no busy exit. On the fallback path only, exit 75 after a `CW_GATE_SLOT_BUSY` line is the **Gate-slot busy exit** (Worker Execution Discipline rule 7): re-run the whole fence, never `impl_failed`. Any other `CW_GATE_SLOT_` line the fence or the job log printed, at any exit code, is read by rule 7 too. A bash syntax error naming `CW_STEP25` or `CW_TEST_CMD` means the fence was copied indented and no test ran: copy it again at column 0.
 
 **Why this works:**
 - Gates run in a checkout of the pushed branch — not the inaccessible impl worktree
@@ -1303,7 +1465,7 @@ commit_count=$(git -C "$TMPWT" log --oneline "$FORK_POINT"..HEAD | wc -l)
 
 #### Stage 3 (Review fix loop) — after agent claims fix complete
 
-Same deterministic gates: re-run the test command, re-run mypy/ruff if touched, compare new diff to prior diff. If the fix claim is false, the test still fails or the linter still complains — the agent's prose adds zero value. The facts speak.
+Same deterministic gates, each run as a gate job (Worker Execution Discipline rule 8; `auto-dev-review.md` Step 3b): re-run the test command, re-run mypy/ruff if touched, compare new diff to prior diff. If the fix claim is false, the test still fails or the linter still complains — the agent's prose adds zero value. The facts speak.
 
 **Note:** This is not a re-review. Reviewers already ran once post-impl and produced MUST_FIX findings. We are verifying the agent's subsequent claim that fixes were applied. The fix is real or it isn't.
 
@@ -1329,7 +1491,7 @@ Add to the required friction report (after `## Friction Report` block):
 **Orchestrator verification:**
 - Parse the pasted test tail; if it contains FAILED, ERROR, or non-zero exit, the claim is false
 - Parse git diff --stat; if it's empty or doesn't match the plan's file list, the claim is false
-- Every gate named in the session's quality-gate sentence must have its own row showing `pass`; a `not_run` row, a non-zero result, or a missing row for any configured gate means the claim is false — same `impl_failed` disposition as a contradicted artifact. The one exception is a row reading `not_run (subagent ceiling)`: the main session runs that command (`auto-dev-impl.md` Step 2.5 gate 3) before accepting the claim
+- Every gate named in the session's quality-gate sentence must have its own row showing `pass`; a `not_run` row, a non-zero result, or a missing row for any configured gate means the claim is false — same `impl_failed` disposition as a contradicted artifact. The two exceptions are a row reading `not_run (subagent ceiling)` and a row reading `not_run (gate job)`: the main session runs that command (`auto-dev-impl.md` Step 2.5 gate 3) before accepting the claim
 
 **Interactive mode:** If any artifact contradicts the "done" claim, call AskUserQuestion: "Artifacts show tests failed / linter errors / no changes. Fix and retry, or abort?"
 
@@ -1375,42 +1537,24 @@ Same discipline. Each MUST_FIX finding from reviewers gets a dedicated commit (o
 
 ### Mitigation 4: Dead-Agent Detection
 
-If a spawned agent's task never returns — it hangs indefinitely, crashes without exiting, or enters an infinite loop — the orchestrator has no way to detect this today. The pipeline suspends forever.
+A spawned agent that crashes, OOMs or dies returns an error or no result to the Agent tool. That return is the evidence the orchestrator acts on; elapsed time is not.
 
-#### Timeout mechanism:
+- A spawn that returns an error or nothing is a BLOCK with `blocker.reason: "agent_block"` and `blocker.details: "agent returned no result: <error>"`.
+- Never terminate or abandon a running agent because time passed. A long run is not a dead one: an impl agent polling a gate job is working.
+- A hang is surfaced by cw's liveness signals (`session.needs_attention`, the transcript idle gap) and by `cw queue-peek`, which the operator or orchestrator reads before stopping anything.
 
-- Every spawned agent gets a wall-clock timeout. Recommended: 30 minutes for implementation, 15 minutes for reviews/fixes, 10 minutes for lightweight tasks.
-- If the agent's task exceeds the timeout, forcibly terminate it and treat as BLOCK with `blocker.reason: "agent_block"` and `blocker.details: "impl agent timed out after 30 minutes; work lost or agent hung"`.
+**Headless:** EXIT `blocked` with `agent_block`.
 
-**Headless:** EXIT `blocked` with the timeout reason.
+**Interactive:** AskUserQuestion: "Agent returned no result. Retry, skip ticket, or abort pipeline?"
 
-**Interactive:** AskUserQuestion: "Agent timed out mid-task. Retry, skip ticket, or abort pipeline?"
-
-#### Implementation:
-
-Use the Agent tool's timeout parameter (if available) or wrap the agent spawn in a background task monitor:
-
-```bash
-# Pseudo-code (actual implementation depends on harness)
-timeout 1800 run_agent(prompt) &
-pid=$!
-wait $pid
-exit_code=$?
-if [ $exit_code -eq 124 ]; then
-  # timeout(1) returns 124 on timeout
-  echo "Agent PID $pid timed out"
-  exit 1
-fi
-```
-
-**Note:** OOM is distinct from timeout. An OOM crash should still return a friction report (BLOCK level). A hung process that never returns is the case this mitigation catches.
+**Note:** OOM is distinct from a hang. An OOM crash should still return a friction report (BLOCK level).
 
 ### Integration into the Pipeline
 
 #### Stage 2 (Impl):
 
 1. Spawn impl agent (existing)
-2. Agent returns (or times out → BLOCK)
+2. Agent returns; an error or no result is `agent_block`
 3. **NEW:** Run orchestrator completion gates (Mitigation 1) + parse artifacts (Mitigation 2) + audit git log (Mitigation 3)
 4. If any gate fails → BLOCK, do NOT spawn reviewers
 5. If all gates pass → proceed to Stage 3
@@ -1419,14 +1563,14 @@ fi
 
 1. Reviewers spawn and return findings (existing)
 2. On MUST_FIX → spawn fix agent (existing)
-3. Fix agent returns (or times out → BLOCK)
+3. Fix agent returns; an error or no result is `agent_block`
 4. **NEW:** Run orchestrator gates + parse artifacts + audit git log
 5. If any gate fails → BLOCK or escalate per existing fix-loop limits
 6. If gates pass → reviewers re-spawn for Stage 3b re-review
 
 #### All spawns:
 
-- **NEW:** Timeout enforcement (Mitigation 4) wraps every agent spawn
+- **NEW:** Dead-agent handling (Mitigation 4): a spawn that errors or returns nothing is `agent_block`; nothing ends a running agent because time passed
 - **NEW:** Agent prompt includes incremental-commit checklist and completion-artifacts template
 
 ### Health Aggregation Rule (revised)
@@ -1435,7 +1579,7 @@ The existing health-aggregation rule (Headless Mode section) is superseded by de
 
 Old rule: "If any agent returns LOW confidence or EXIT_FOR_HUMAN_REVIEW, downgrade the outcome."
 
-New rule: "If any agent fails an orchestrator-run gate (diff missing, test fails, timeout), treat as `impl_failed` and BLOCK — do not proceed. Agent self-assessment is advisory only; facts are binding."
+New rule: "If any agent fails an orchestrator-run gate (diff missing, test fails), treat as `impl_failed` and BLOCK — do not proceed. Agent self-assessment is advisory only; facts are binding."
 
 The Friction/Health checks remain useful for diagnostics and post-mortems, but they no longer gate advancement. **Fact gates advancement.**
 
@@ -1598,9 +1742,10 @@ When `status: "blocked"`, the `blocker.reason` field carries one of:
 | `ambiguity_scan_unconverged` | Step 1c's ambiguity/premise scan parked for 2 consecutive rounds without converging — the round cap (`plan-stage-scan-round`, cap 2, tracked on `.cw/plan-draft.md`'s first line) was reached, so another park round would just re-ask what the operator has already been asked twice. No branch created. `blocker.stage` is `"stage1_plan"` and `retry_eligible: true`; the still-open item(s) and the round count at exhaustion (always 2) are named verbatim in `blocker.details`, folded into the same consolidated `## Pending Verification Scan` comment as any ambiguities, premises, and advisory findings raised that round (#1683) |
 | `deferred_stub_unresolved` | Step 1c's pre-branch stub check found a `## Deferred Premises` entry still marked `PENDING — agent must supply on next scan` after the scan that was required to classify it — the halt-check the plan depends on is un-enforced, so the round blocks instead of proceeding to any Step 4c outcome, AUTO-CONTINUE included. No branch created. `blocker.stage` is `"stage1_plan"` and `retry_eligible: true`; the unresolved stub(s) are named verbatim in `blocker.details` and folded into the same consolidated park comment (#1683) |
 | `scope_tier_stale` | Step 1g.0's tier re-verification, immediately before the `**Scope tier:**` stamp is written, found the tier last computed this invocation differs from the tier freshly recomputed from the plan's current state — a Step 1f.4 revision (or an accumulated resumed round) could otherwise carry an earlier round's stale tier through to the persisted stamp, silently skipping the Large-tier operator-approval gate at Checkpoint 1. No branch created. `blocker.stage` is `"stage1_plan"` and `retry_eligible: true`; `blocker.details` names both tiers, each with its full `(files, lines, forbidden_touched)` tuple. Also posts the mismatch as a tracker comment under `## Blocking Review Findings` (#1815, #1897) |
-| `fix_loop_pending_dispatch` | Step 3b recorded the fix-loop action list on the dev-queue row (`TicketTask.pending_fix_dispatch`) and ended the session so `cw.reconcile.fix_dispatch` can spawn the fix agent from outside the worktree — the only place that spawn can legally happen (#2017). `blocker.stage` is `"stage3_review"`. **Not an operator-facing park:** `dispatch/routing` short-circuits this reason before the generic blocked handling, so the row stays RUNNING (occupying its lane, invisible to claim.py's PENDING-only reclaim) and is unparked to PENDING automatically once the fix session goes terminal. Nothing to action; nothing to requeue |
+| `fix_loop_pending_dispatch` | Step 3b recorded the fix-loop action list on the dev-queue row (`TicketTask.pending_fix_dispatch`) and ended the session so `cw.reconcile.fix_dispatch` can spawn the fix agent from outside the worktree — the only place that spawn can legally happen. `blocker.stage` is `"stage3_review"`. **Not an operator-facing park:** `dispatch/routing` short-circuits this reason before the generic blocked handling, so the row stays RUNNING (occupying its lane, invisible to claim.py's PENDING-only reclaim) and is unparked to PENDING automatically once the fix session goes terminal. Nothing to action; nothing to requeue unless the dispatch parks the row (see *Fix-dispatch failures* below) |
 | `agent_block` | Any other agent returned friction level BLOCK that the pipeline could not auto-resolve. A FINALIZE `/prep-pr` BLOCK whose details are review findings also posts the blocking findings as a tracker comment first (#2794); the reason and `blocker.details` are unchanged |
-| `gate_timeout` | Headless finalize Step 4c.6 (open-PR reuse path): a reuse-path quality gate call was cut off at its foreground ceiling and the worktree stayed clean. The classification is defined once in `auto-dev-finalize.md` Step 4c.6 "Headless ceiling"; a gate that exits non-zero on its own, including 124 or 137, is `agent_block` instead (an exit 124 from the worker's own ceiling wrapper is a cut-off, not a gate exit). No `gh pr merge` runs, so auto-merge is left as found. `pr: null` with `pr_info` set, `blocker.stage` is `"stage5_post_create"`, `retry_eligible: false`; not regress-eligible: the row parks BLOCKED_ON_USER at FINALIZE with no attempt charged, and is released by the orchestrator: confirm required CI is green at the head, run the gate by hand with no time limit, `prep_pr_state.py gate-pass record <gate>` on a clean tree, then `cw dev-queue requeue <T> -c <C>`. Create path: finalize's Create-path gate-timeout classifier in Step 4c emits this same reason when a `/prep-pr` Step 7 quality gate or Step 8 ship-it pre-PR gate cut off at the ceiling is what stopped the run before a PR existed, however it was reported, no gate failed and the worktree is clean (a dirty worktree falls back to `agent_block`); that variant carries `pr: null` and no `pr_info`, `stage_reached` and `blocker.stage` are `"stage4b_pr_create"`, the row has no `pr_url` and no CI to confirm, and only the requeue releases it (record no gate-pass for a `Step 8 ship-it` gate). Step 4c.1b emits the same create-path variant when its own pre-spawn gate run is cut off |
+| `gate_not_run` | Headless impl, review or finalize: a gate job was not run, so nothing passed or failed and nothing is regressed (Worker Execution Discipline rule 8). Impl and review: Step 2.5, Mitigation 1 and the Step 3b fix gate, with the values in the Gate-Collapse row "S2.5 or S3b gate not run"; the row parks BLOCKED_ON_USER at the stage it was in. Finalize: Emitted when a gate or push job printed `CW_GATE_JOB_NOT_RUN` (three lost jobs for one gate), when three calls for one gate errored in a row, or, on a host without the job runner, when a gate call was cut off at its tool `timeout`. Reuse path: Step 4c.6, `pr: null` with `pr_info` set, `blocker.stage` `"stage5_post_create"`, auto-merge left as found. Step 4c.5: after reverting the local merge with `git reset --hard <PRE_MERGE_SHA>`, the same shape. Create path: the Create-path gate-not-run classifier in Step 4c and Step 4c.1b, `pr: null` and no `pr_info`, `stage_reached` and `blocker.stage` `"stage4b_pr_create"`, a dirty worktree falling back to `agent_block`. `retry_eligible: false`; not regress-eligible: the row parks BLOCKED_ON_USER at FINALIZE with no attempt charged (`pr_url` stamped when `pr_info` is set). Released by the orchestrator: read `details` and the job's `.cw/gate-jobs/*/output.log` in the row's worktree, fix what stopped the run, then `cw dev-queue requeue <T> -c <C>`. A gate that ran and failed is never this reason |
+| `gate_timeout` | No longer produced; kept for stored rows. A row parked with it before gate jobs existed had a finalize gate call cut off at the foreground ceiling: on the reuse path with `pr_info` set, on the create path with no PR. It parks BLOCKED_ON_USER at FINALIZE, is not regress-eligible and charges no attempt. Release: if the row has a PR, confirm required CI is green at the PR head; run the gate by hand with no time limit at the head named in `details`; on a clean tree run `prep_pr_state.py gate-pass record <gate>` for a gate `detect-gates` names (record nothing for a `Step 8 ship-it` gate); then `cw dev-queue requeue <T> -c <C>` |
 | `awaiting_ci_evidence` | **#3618** — headless finalize: the repo's `quality_gates.ci_evidence` maps one or more gates to CI checks that have not all finished green at the PR head, so the gates were not run locally and cw did not arm auto-merge. Fires from the Step 4c create-path check (a headless `/prep-pr` Step 7 deferred a gate and left a `ci-hold`) and from Step 4c.6 (`ci-reuse-plan` parked on a pending, missing or red mapped check, or the base branch declares `ci_evidence` but PyYAML is unavailable, or `ci-hold status` / `ci-hold release` failed). `pr: null` with `pr_info` set, `blocker.stage` is `"stage5_post_create"`, and `blocker.details` begins `ci_evidence_deferred:`, `ci_evidence_pending:`, `ci_evidence_red:` or `ci_evidence_hold_error:`. `retry_eligible: true` except `red`. Not regress-eligible: the row parks BLOCKED_ON_USER at FINALIZE with no attempt charged, and is released by `cw dev-queue requeue <T> -c <C>` once the mapped checks have finished; red is a CI failure, not a gate failure, and follows the `ci_failing` parked-row route. Open-enum addition, no version bump |
 | `destructive_directive_requires_operator` | A directive sourced from a tracker comment would delete a remote branch, force-push or rewrite history on a shared branch, discard uncommitted/committed work, or close/reopen a ticket — never actioned headlessly, whatever the comment's provenance (#2097). See the **Comment provenance rule** section. `blocker.details` quotes the directive verbatim and names the comment (author, created timestamp, marked/unmarked); `retry_eligible: false` — a re-dispatch would re-read the same comment and re-park |
 | `external_state_block` | The diagnosed root cause of a FINALIZE-stage gate failure is state on `origin/<base>` (or another external dependency) that predates this branch's own changes -- a corrupted released CHANGELOG section, a required external PR still unmerged, an infrastructure gate -- so nothing on this branch could have avoided or fixed it, and a fresh IMPL session has nothing to change (#2320). Distinct from `agent_block`: that reason stays eligible for dispatch's Sub-rule 5a self-heal regress to IMPL; this one is deliberately excluded from `FINALIZE_REGRESS_BLOCKER_REASONS` because regressing would waste a regress attempt on a ticket IMPL cannot fix. `retry_eligible` is normally `false` unless the external condition (the dependency, the infra gate) is itself expected to clear |
@@ -1612,7 +1757,7 @@ When `status: "blocked"`, the `blocker.reason` field carries one of:
 Other `blocker.reason` values are reserved for future use; consumers should treat unknown reasons as opaque strings and surface them to the user verbatim.
 
 <!-- el: orch.fix-dispatch-failures-carry-no-blocker-reason -->
-**Fix-dispatch failures carry no `blocker.reason` at all** (#2017). Since the fix agent is dispatched asynchronously by a reconcile tick, no session is running when a dispatch fails — there is no sentinel to put a reason in. Those failures surface as events instead: `stage.errored` with `error_kind: "fix_dispatch_failed"` and `session.needs_attention` with `paused_status: "fix_dispatch_failed"` (the error text in `breadcrumbs`). See `docs/events.md`. One class is an exception: when no remote ref's tip matches the worktree's HEAD, the row parks `BLOCKED_ON_USER` with `disposition: fix_dispatch_ref_unresolved` and emits only `session.needs_attention` (no `stage.errored`), keeping `pending_fix_dispatch` as evidence of the action list the REVIEW round derived (#2209). That retention is not a resume point — `cw dev-queue requeue` sets the row PENDING, the handoff is dropped by the #2142 stale-handoff sweep, and the ticket is claimed into a fresh REVIEW session (#2265).
+**Fix-dispatch failures carry no `blocker.reason` at all**. Since the fix agent is dispatched asynchronously by a reconcile tick, no session is running when a dispatch fails — there is no sentinel to put a reason in. Those failures surface as events instead: `stage.errored` with `error_kind: "fix_dispatch_failed"` and `session.needs_attention` with `paused_status: "fix_dispatch_failed"` (the error text in `breadcrumbs`). See `docs/events.md`. Two classes are exceptions. Each parks the row `BLOCKED_ON_USER` and keeps `pending_fix_dispatch` as evidence of the action list the REVIEW round derived. When no remote ref's tip matches the worktree's HEAD, the disposition is `fix_dispatch_ref_unresolved` and only `session.needs_attention` is emitted (no `stage.errored`). When merging the base branch would conflict, the disposition and `paused_status` are `fix_dispatch_merge_conflict`, `stage.errored` is still emitted, and the row parks on the first failure; merge the base branch in the worktree, commit and push before requeuing. That retention is not a resume point — `cw dev-queue requeue` sets the row PENDING, the handoff is dropped by the stale-handoff sweep, and the ticket is claimed into a fresh REVIEW session.
 
 ### Field Notes
 

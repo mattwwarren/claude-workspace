@@ -39,6 +39,7 @@ from cw.stage_verification.fence import (
     scope_violation_breach,
 )
 from cw.stage_verification.growth import LoopGrowthBudget
+from cw.stage_verification.impl_block import RefusalKind
 from tests._codex_review_helpers import (
     _install_pre_commit_hook,
     _measured_from_head,
@@ -46,6 +47,7 @@ from tests._codex_review_helpers import (
     _stage_merge_from_other_branch,
     _write,
     assert_clean_after_refusal,
+    refused_provenance,
 )
 from tests._shared.autofix_repo import (
     AUTOFIXED_SOURCE,
@@ -569,6 +571,29 @@ class TestScopeViolationUsesBaseline:
         assert "git stash apply refs/cw/refused-cycles/" in out.blocker.recovery_hint
         assert git_in(worktree, "status", "--porcelain") == ""
 
+    def test_a_breach_park_records_fix_stage_provenance(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-sv-provenance", manifest=_SENSITIVE)
+        start = git_in(worktree, "rev-parse", "HEAD")
+        runner = _FixLoopRunner(
+            [_MF_DOC],
+            fix_behaviors=[_editor("pyproject.toml", '[project]\nname = "z"\n')],
+        )
+
+        out, _ = _run_loop(runner, worktree, session_id="s-sv-provenance")
+
+        assert _blocker_reason(out) == CODEX_FIX_SCOPE_VIOLATION
+        record = refused_provenance(worktree)
+        assert record.stage == "fix"
+        assert record.refusal.kind is RefusalKind.OTHER
+        assert record.refusal.reason == CODEX_FIX_SCOPE_VIOLATION
+        assert "pyproject.toml" in record.refusal.diagnostics
+        assert record.manifest == ("pyproject.toml",)
+        assert record.source_head == start
+        assert record.repair.attempted is False
+        assert record.first_refusal is None
+
 
 class TestCycleBreachOrder:
     def test_scope_violation_is_checked_before_fence(
@@ -675,6 +700,37 @@ class TestInvocationFailure:
         assert "left uncommitted edits" not in out.blocker.details
         assert "refs/cw/refused-cycles/" in out.blocker.details
         assert_clean_after_refusal(worktree, start)
+
+    def test_a_failed_invocation_records_fix_stage_provenance(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-timeout-provenance")
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[self._timeout_after(True)])
+
+        out, _ = _run_loop(runner, worktree, session_id="s-timeout-provenance")
+
+        assert _blocker_reason(out) == CODEX_TIMEOUT
+        record = refused_provenance(worktree)
+        assert record.stage == "fix"
+        assert record.refusal.kind is RefusalKind.OTHER
+        assert record.refusal.reason == CODEX_TIMEOUT
+        assert record.manifest == ("half.py",)
+
+    def test_a_failed_invocation_records_its_stderr_as_diagnostics(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-stderr-provenance")
+
+        def _explode(path: Path, _argv: list[str]) -> CodexRunResult:
+            _write(path / "half.py", "half = 1\n")
+            return CodexRunResult(returncode=1, stdout="", stderr="codex exploded here")
+
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[_explode])
+
+        _run_loop(runner, worktree, session_id="s-stderr-provenance")
+
+        record = refused_provenance(worktree)
+        assert "codex exploded here" in record.refusal.diagnostics
 
     def test_timeout_with_partial_edits_and_failed_restore_is_not_retry_eligible(
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
@@ -1060,6 +1116,40 @@ class TestScopeViolationsConfigSource:
 
         assert breach.reason == CODEX_FIX_SCOPE_VIOLATION
         assert "while the review configuration is unavailable" in breach.details
+
+
+_HOST_KILL_BULLET = (
+    "- Never stop a process by name or pattern (`killall`, `pkill` other than "
+    "`pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or "
+    "`pidof`): these match processes across the whole host, so they can kill "
+    "another worktree's test run. Signal the pid of what you started instead.\n"
+)
+
+
+class TestFixPromptHostKillRule:
+    """#4062: the host-kill rule rides the fix prompt and the repair prompt."""
+
+    def test_the_rule_sits_before_the_process_wait_bullet(self) -> None:
+        assert f"{_HOST_KILL_BULLET}{_PROCESS_WAIT_BULLET}" in _FIX_SCOPE_RULES
+
+    def test_fix_prompt_carries_it(self) -> None:
+        prompt = _build_fix_prompt(
+            [_make_finding(file="new.py", summary="MFA")],
+            plan_text=None,
+            ticket_text=None,
+            cycle=1,
+        )
+
+        assert _HOST_KILL_BULLET in prompt
+
+    def test_repair_prompt_carries_it(self) -> None:
+        prompt = _build_repair_prompt(
+            "hook said no",
+            cycle=1,
+            standing_sections=_repair_standing_sections(None, None),
+        )
+
+        assert _HOST_KILL_BULLET in prompt
 
 
 def _ruff_gate_plan(*, autofix: bool) -> GatePlan:

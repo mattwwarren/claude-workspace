@@ -48,6 +48,7 @@ from cw.reconcile.emitted_result import route_emitted_result
 from cw.reconcile.session_close import record_operator_close
 from cw.session_event_vocabulary import OPERATOR_CLOSE_DETAIL
 from cw.spawn import spawn_create_impl
+from cw.spawn_hooks import remove_main_checkout_hook_files
 
 if TYPE_CHECKING:
     from cw.models import ReapReason, Session
@@ -172,7 +173,9 @@ def _spawn_close_impl(
     recorded value unchanged.
 
     The session's per-session orchestrator MCP config (#3170), if any, is
-    removed after the lock releases.
+    removed after the lock releases, and so are cw's own hook and context files
+    (#3967) when the session is homed on the client's main checkout and the
+    context file still names it. A dispatch worker's worktree is left alone.
     """
     surface_to_stop: str | None = None
     closed: tuple[Session, SessionStatus] | None = None
@@ -241,6 +244,9 @@ def _spawn_close_impl(
     # is keyed on its cw id. Removed on every close, re-close included; a no-op
     # for any other session, and a failure is logged, never raised.
     remove_orchestrator_mcp_config(resolved_id)
+    # #3967: a legacy session homed on the main checkout left cw's files there,
+    # and they block Bash in that checkout (cw guard-cwd). Runs on re-close too.
+    remove_main_checkout_hook_files(sess)
 
     # daemon.stop is best-effort and slow (up to 10s), so it runs after the lock
     # releases (#2547, mirrors signal_stop / done_session). A raise leaves the

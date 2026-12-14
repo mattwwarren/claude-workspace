@@ -394,6 +394,64 @@ def diverge_origin_default(
     push_commit_to_origin(origin, base, side_dir, filename, theirs)
 
 
+#: The branch the self-origin default-branch fixtures check out (#1823).
+DEFAULT_REPO_BRANCH = "dev/1823"
+#: The file both sides of a :func:`conflicting_default_repo` edit.
+DEFAULT_REPO_SHARED_FILE = "shared.txt"
+#: The file only the branch side of a disjoint-churn fixture edits.
+DEFAULT_REPO_BRANCH_ONLY_FILE = "branch_only.txt"
+
+
+def seed_default_repo(make_git_repo: Callable[..., Path], name: str) -> Path:
+    """Self-origin repo carrying both fixture files on ``main``/``origin/main``.
+
+    ``origin`` points at the repo itself, so ``origin/main`` resolves with no
+    network. Moved from ``test_dispatch_branch_freshness.py``'s ``_seed_repo``.
+    """
+    repo = make_git_repo(name)
+    git_in(repo, "remote", "add", "origin", str(repo))
+    commit_tracked_file(repo, DEFAULT_REPO_SHARED_FILE, "one\ntwo\nthree\nfour\nfive\n")
+    commit_tracked_file(repo, DEFAULT_REPO_BRANCH_ONLY_FILE, "base\n")
+    git_in(repo, "fetch", "origin", "main")
+    return repo
+
+
+def behind_default_repo(
+    make_git_repo: Callable[..., Path],
+    name: str,
+    *,
+    branch_file: str,
+    branch_body: str,
+    main_body: str,
+) -> Path:
+    """Repo whose ``dev/1823`` is behind an ``origin/main`` that moved.
+
+    The branch commits *branch_body* to *branch_file*; ``main`` then commits
+    *main_body* to the shared file. ``dev/1823`` is checked out on return.
+    """
+    repo = seed_default_repo(make_git_repo, name)
+    git_in(repo, "checkout", "-b", DEFAULT_REPO_BRANCH)
+    commit_tracked_file(repo, branch_file, branch_body)
+    git_in(repo, "checkout", "main")
+    commit_tracked_file(repo, DEFAULT_REPO_SHARED_FILE, main_body)
+    git_in(repo, "fetch", "origin", "main")
+    git_in(repo, "checkout", DEFAULT_REPO_BRANCH)
+    return repo
+
+
+def conflicting_default_repo(
+    make_git_repo: Callable[..., Path], name: str = "bf"
+) -> Path:
+    """Repo whose ``dev/1823`` conflicts with ``origin/main`` in the shared file."""
+    return behind_default_repo(
+        make_git_repo,
+        name,
+        branch_file=DEFAULT_REPO_SHARED_FILE,
+        branch_body="BRANCH\ntwo\nthree\nfour\nfive\n",
+        main_body="MAIN\ntwo\nthree\nfour\nfive\n",
+    )
+
+
 def leave_conflicting_merge(worktree: Path, base: str = "main") -> None:
     """Start ``git merge --no-commit --no-ff origin/<base>`` and leave it conflicted.
 

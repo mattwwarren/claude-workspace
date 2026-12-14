@@ -15,6 +15,7 @@ from cw.dev_queue.dispositions import (
     AWAITING_CI_EVIDENCE_DISPOSITION,
     AWAITING_OPERATOR_DISPOSITION,
     BRANCH_STALENESS_GATE_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     REVIEW_CAPABILITY_RELANE_GENERIC,
     REVIEW_CAPABILITY_UNMET_DISPOSITION,
@@ -29,6 +30,7 @@ from cw.dev_queue.gates import (
     MERGE_GATE_BLOCKED_STATUS,
     PREMISES_PENDING_VERIFICATION_STATUS,
 )
+from cw.models import Stage
 from cw.models.enums import DEPENDENCY_HOLD_DISPOSITION
 
 if TYPE_CHECKING:
@@ -94,8 +96,22 @@ PARK_GUIDANCE: dict[str, str] = {
         " the timed-out gate by hand with no time limit. If it passes on a clean"
         " tree, run `prep_pr_state.py gate-pass record <gate>` there only for a"
         " gate `detect-gates` names (for a `Step 8 ship-it` gate record"
-        " nothing: the requeue runs it again under the same ceiling), then"
-        " requeue the row with `cw dev-queue requeue`."
+        " nothing: the requeue runs it again as a gate job with no time"
+        " limit), then requeue the row with `cw dev-queue requeue`."
+    ),
+    GATE_NOT_RUN_DISPOSITION: (
+        "A gate job was not run, so nothing passed or failed and nothing was"
+        " regressed to impl. Either the job was lost or its calls errored three"
+        " times, or, on a host without the job runner, a gate call was cut off"
+        " before it returned. Read the sentinel's `details` and, in the row's"
+        " worktree (the sentinel's `worktree_path`),"
+        " `.cw/gate-jobs/*/output.log`, and fix what stopped the run (on a host"
+        " without the runner, run `scripts/install-skills.sh`). cw signals and"
+        " kills nothing: if a job there is still running and hung, check its"
+        " process group with `pgrep -a -g <pgid>` (the pgid is on the"
+        " CW_GATE_JOB_PENDING line and in the job's `process.json`), then stop"
+        " it with `kill -TERM -- -<pgid>`. Then requeue the row with"
+        " `cw dev-queue requeue`."
     ),
     AWAITING_CI_EVIDENCE_DISPOSITION: (
         "The finalize stage is waiting on CI, not failed. The PR exists and cw"
@@ -166,8 +182,31 @@ BLOCKER_GUIDANCE: dict[str, str] = {
 }
 
 
+# An IMPL ``branch_behind_main`` park (#4145) is released differently from a
+# REVIEW one: a plain re-run hands IMPL the conflicted files to resolve, while a
+# hand merge is released forward, because a codex IMPL re-run over a hand-made
+# merge commit (no impl-complete trailer) makes no change and blocks.
+IMPL_BRANCH_STALENESS_GUIDANCE = (
+    "The branch conflicts with the default branch. For a row with no review"
+    " feedback, re-run IMPL: it is given the conflicted files, then merges and"
+    " resolves them. If you merge by hand instead (a merge, never a rebase or"
+    " force-push), or the row carries review feedback (its re-run blocks"
+    " `review_feedback_stale`), push the merged branch and release it with"
+    " `cw dev-queue requeue <ticket> --stage review` (`--stage finalize` on a"
+    " lane with no review stage); do not re-run IMPL."
+)
+
+
 def guidance_for(task: TicketTask) -> str | None:
-    """The guidance a refusal prepends: the disposition's entry, else the blocker's."""
+    """The guidance a refusal prepends: the disposition's entry, else the blocker's.
+
+    An IMPL ``branch_behind_main`` park gets :data:`IMPL_BRANCH_STALENESS_GUIDANCE`.
+    """
+    if (
+        task.disposition == BRANCH_STALENESS_GATE_DISPOSITION
+        and task.stage == Stage.IMPL
+    ):
+        return IMPL_BRANCH_STALENESS_GUIDANCE
     return PARK_GUIDANCE.get(task.disposition or "") or BLOCKER_GUIDANCE.get(
         task.blocked_reason or ""
     )

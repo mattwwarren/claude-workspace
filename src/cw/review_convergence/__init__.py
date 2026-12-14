@@ -10,7 +10,7 @@ through the ``cw review converge`` subcommands (``cw.cli.review``).
 Every engine function here is pure: it takes a ledger and returns an updated
 copy, and reads no clock (callers pass ``now`` as an ISO-8601 UTC string). The
 I/O is confined to ``_store`` (the ledger file), the two git readers in
-``_release`` (:func:`history_rewritten`, :func:`worktree_state`), the
+``_release`` (:func:`history_rewritten`), the
 default-branch merge tolerance predicate in ``_merge_tolerance`` and the diff
 base helpers in ``_diff_base``. Failure
 direction is always "more review, never a skipped one": an unread finding, a
@@ -69,8 +69,8 @@ Submodules, each importing only the ones above it:
   (#3729), whose file list is emitted as :data:`AUTOFIX_FILES_KEY`.
 - ``_release`` -- :func:`reconcile_for_init` (the shared ``init`` entry point,
   which builds the fresh ledger with ``_engine``'s :func:`new_ledger`),
-  :func:`reconcile_ledger_for_init`, and the git readers
-  :func:`history_rewritten` and :func:`worktree_state` (#2791).
+  :func:`reconcile_ledger_for_init`, and the git reader
+  :func:`history_rewritten` (#2791).
 - ``_diff_base`` -- :func:`resolve_diff_base`, :func:`refresh_diff_base`,
   :func:`verify_diff_base` and :func:`resolve_loop_diff_base` (the codex fix
   loop's non-fetching variant, #2823): the one review diff base the loop
@@ -156,6 +156,7 @@ from cw.review_convergence._merge_tolerance import (
     converged_across_tolerated_merge,
     default_merge_only,
     default_merge_rejection,
+    fix_pending_across_base_merges,
     git_stdout_or_none,
     is_stale_default_ref_symptom,
     rev_parse_or_none,
@@ -231,7 +232,6 @@ from cw.review_convergence._release import (
     history_rewritten,
     reconcile_for_init,
     reconcile_ledger_for_init,
-    worktree_state,
 )
 from cw.review_convergence._remap import remap_clean_sha
 from cw.review_convergence._render import (
@@ -371,6 +371,7 @@ __all__ = [
     "evaluate_tip",
     "finalize_ready",
     "finding_identity",
+    "fix_pending_across_base_merges",
     "friction_lines",
     "from_verdict",
     "frozen_counts_from_verdict",
@@ -430,5 +431,4 @@ __all__ = [
     "verdict_ran_engine",
     "verify_diff_base",
     "verify_round_basis",
-    "worktree_state",
 ]

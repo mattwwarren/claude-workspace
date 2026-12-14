@@ -270,18 +270,35 @@ class TestRelayUpstream:
         count = anyio.run(_run)
         assert count == 0
 
-    def test_pr_registered_always_relayed_even_with_client_id(self) -> None:
-        """pr.registered has no "client" key in its payload (producer gap,
 
-        fixing it is out of scope per #1002) -- the operator proxy must relay
-        it regardless of --client-id scoping.
-        """
+# ---------------------------------------------------------------------------
+# The proxy does not filter: the server filters per connection (#3979)
+# ---------------------------------------------------------------------------
+
+
+class TestProxyForwardsWhatTheServerSends:
+    """Client filtering and the pr.registered exception moved to the server.
+
+    Their cases are ``tests/test_subscription_matching.py``.
+    """
+
+    @pytest.mark.parametrize(
+        ("event", "payload"),
+        [
+            pytest.param("task.deleted", {"client": "acme"}, id="other-client"),
+            pytest.param(
+                OrchestratorEventType.PR_REGISTERED.value,
+                {"pr": 42, "repo": "owner/repo"},
+                id="client-less-pr-registered",
+            ),
+        ],
+    )
+    def test_relayed_whatever_the_client_id(
+        self, event: str, payload: dict[str, Any]
+    ) -> None:
         import anyio
 
-        msg = _make_operator_session_message(
-            OrchestratorEventType.PR_REGISTERED.value,
-            {"pr": 42, "repo": "owner/repo", "branch": "feat/x", "session_id": "s1"},
-        )
+        msg = _make_operator_session_message(event, payload)
 
         async def _run() -> int:
             send_in, recv_in = anyio.create_memory_object_stream[Any](max_buffer_size=5)
@@ -294,94 +311,14 @@ class TestRelayUpstream:
             await _relay_upstream(recv_in, send_out, client_id="some-other-client")
             await send_out.aclose()
 
-            count = 0
-            async for _ in recv_out:
-                count += 1
-            return count
+            return len([item async for item in recv_out])
 
-        count = anyio.run(_run)
-        assert count == 1
+        assert anyio.run(_run) == 1
 
+    def test_config_does_not_filter_by_client(self) -> None:
+        from cw.cw_operator_events_channel import CONFIG
 
-# ---------------------------------------------------------------------------
-# TestClientIdFilter
-# ---------------------------------------------------------------------------
-
-
-class TestClientIdFilter:
-    def test_matching_client_id_relayed(self) -> None:
-        import anyio
-
-        msg = _make_operator_session_message("task.deleted", {"client": "acme"})
-
-        async def _run() -> int:
-            send_in, recv_in = anyio.create_memory_object_stream[Any](max_buffer_size=5)
-            send_out, recv_out = anyio.create_memory_object_stream[Any](
-                max_buffer_size=5
-            )
-            await send_in.send(msg)
-            await send_in.aclose()
-
-            await _relay_upstream(recv_in, send_out, client_id="acme")
-            await send_out.aclose()
-
-            count = 0
-            async for _ in recv_out:
-                count += 1
-            return count
-
-        count = anyio.run(_run)
-        assert count == 1
-
-    def test_non_matching_client_id_suppressed(self) -> None:
-        import anyio
-
-        msg = _make_operator_session_message("task.deleted", {"client": "acme"})
-
-        async def _run() -> int:
-            send_in, recv_in = anyio.create_memory_object_stream[Any](max_buffer_size=5)
-            send_out, recv_out = anyio.create_memory_object_stream[Any](
-                max_buffer_size=5
-            )
-            await send_in.send(msg)
-            await send_in.aclose()
-
-            await _relay_upstream(recv_in, send_out, client_id="other-client")
-            await send_out.aclose()
-
-            count = 0
-            async for _ in recv_out:
-                count += 1
-            return count
-
-        count = anyio.run(_run)
-        assert count == 0
-
-    def test_no_client_id_relays_all(self) -> None:
-        import anyio
-
-        msg1 = _make_operator_session_message("task.deleted", {"client": "acme"})
-        msg2 = _make_operator_session_message("task.deleted", {"client": "other"})
-
-        async def _run() -> int:
-            send_in, recv_in = anyio.create_memory_object_stream[Any](max_buffer_size=5)
-            send_out, recv_out = anyio.create_memory_object_stream[Any](
-                max_buffer_size=5
-            )
-            await send_in.send(msg1)
-            await send_in.send(msg2)
-            await send_in.aclose()
-
-            await _relay_upstream(recv_in, send_out, client_id=None)
-            await send_out.aclose()
-
-            count = 0
-            async for _ in recv_out:
-                count += 1
-            return count
-
-        count = anyio.run(_run)
-        assert count == 2
+        assert CONFIG.filter_by_client is False
 
 
 # ---------------------------------------------------------------------------
@@ -393,15 +330,19 @@ class TestOperatorChannelInstructions:
     """Operator instructions name live-only and every default type (#3977)."""
 
     def test_instructions_name_live_only_and_every_default_type(self) -> None:
-        from cw.cw_operator_events_channel import _CONFIG
+        from cw.cw_operator_events_channel import CONFIG
         from cw.models.orchestrator_config.operator_forward import (
             OperatorChannelForward,
         )
 
-        text = _CONFIG.instructions
+        text = CONFIG.instructions
         assert "Live only:" in text
         assert "cw dev-queue tasks{client_flag}" in text
-        assert "does not receive that digest" in text
+        # A scoped connection now gets a digest filtered to its scope (#3979).
+        assert "does not receive that digest" not in text
+        assert "holds only the entries in your scope" in text
+        for tool in ("subscribe", "status", "mark", "unmark"):
+            assert tool in text
         for event_type in OperatorChannelForward().event_types:
             assert event_type.value in text
         assert "task.pending_stuck" in text
@@ -413,17 +354,27 @@ class TestRunProxyEnvVars:
         self,
         monkeypatch: pytest.MonkeyPatch,
         client_id: str | None = None,
-    ) -> str:
-        """Invoke run_proxy, capturing the SSE URL it dials."""
-        from cw.cw_operator_events_channel import run_proxy
+    ) -> tuple[str, str]:
+        """Invoke run_proxy; return the SSE URL it dials and its connection id."""
+        from cw.operator_proxy import run_proxy
         from tests._shared.channel_proxy import capture_sse_url
+        from tests._shared.operator_registry import FakeRegistryClient
 
-        return capture_sse_url(monkeypatch, lambda: run_proxy(client_id=client_id))
+        fake = FakeRegistryClient()
+        url = capture_sse_url(
+            monkeypatch,
+            lambda: run_proxy(
+                client_id=client_id or "acme",
+                dispatch_worker=False,
+                registry_client=fake.factory,
+            ),
+        )
+        return url, fake.connection_id
 
     def test_default_base_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("CW_OPERATOR_EVENTS_BASE_URL", raising=False)
         monkeypatch.delenv("CW_OPERATOR_EVENTS_CLIENT_ID", raising=False)
-        url = self._invoke_proxy_capture_url(monkeypatch)
+        url, _connection_id = self._invoke_proxy_capture_url(monkeypatch)
         parsed = urllib.parse.urlparse(url)
         assert parsed.scheme + "://" + parsed.netloc == _DEFAULT_BASE_URL
         assert parsed.path == "/sse/operator/"
@@ -431,7 +382,7 @@ class TestRunProxyEnvVars:
     def test_custom_base_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("CW_OPERATOR_EVENTS_BASE_URL", "http://example.com:9999")
         monkeypatch.delenv("CW_OPERATOR_EVENTS_CLIENT_ID", raising=False)
-        url = self._invoke_proxy_capture_url(monkeypatch)
+        url, _connection_id = self._invoke_proxy_capture_url(monkeypatch)
         parsed = urllib.parse.urlparse(url)
         assert parsed.netloc == "example.com:9999"
         assert parsed.path == "/sse/operator/"
@@ -445,21 +396,25 @@ class TestRunProxyEnvVars:
             pytest.param(None, None, id="nothing"),
         ],
     )
-    def test_sse_url_is_base_plus_path_whatever_the_client_id(
+    def test_sse_url_carries_only_the_connection_id(
         self,
         monkeypatch: pytest.MonkeyPatch,
         arg_client_id: str | None,
         env_client_id: str | None,
     ) -> None:
-        """No client id or hostname reaches the SSE URL, so no query (#3972)."""
+        """No client id or hostname reaches the URL; only the connection id (#3979)."""
         monkeypatch.delenv("CW_OPERATOR_EVENTS_BASE_URL", raising=False)
         if env_client_id is None:
             monkeypatch.delenv("CW_OPERATOR_EVENTS_CLIENT_ID", raising=False)
         else:
             monkeypatch.setenv("CW_OPERATOR_EVENTS_CLIENT_ID", env_client_id)
-        url = self._invoke_proxy_capture_url(monkeypatch, client_id=arg_client_id)
-        assert url == _DEFAULT_BASE_URL + "/sse/operator/"
-        assert urllib.parse.urlparse(url).query == ""
+        url, connection_id = self._invoke_proxy_capture_url(
+            monkeypatch, client_id=arg_client_id
+        )
+        assert len(connection_id) == 32
+        assert url == f"{_DEFAULT_BASE_URL}/sse/operator/?connection_id={connection_id}"
+        for client in ("explicit-id", "env-id", "my-custom-id", "acme"):
+            assert client not in url
 
 
 # ---------------------------------------------------------------------------

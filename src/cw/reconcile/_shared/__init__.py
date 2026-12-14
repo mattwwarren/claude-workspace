@@ -55,6 +55,7 @@ from cw.reconcile._shared._constants import (
     _DISPATCH_LOOP_STALE_REASON,
     _EXTERNAL_COUNTERPARTY_IDLE_REASON,
     _FINALIZE_BLOCKED_REASON,
+    _FIX_DISPATCH_MERGE_CONFLICT_REASON,
     _FIX_DISPATCH_REF_UNRESOLVED_REASON,
     _FIX_LOOP_AWAIT_DEADLINE_EXCEEDED_REASON,
     _FRESHNESS_BLOCK_ESCALATED_REASON,
@@ -155,6 +156,7 @@ from cw.reconcile._shared._routing import (
     _route_stopped_without_sentinel,
     _TaskLookupResult,
     find_running_task_for_session,
+    impl_branch_verdicts_for_session,
 )
 from cw.reconcile._shared._scope_probes import (
     ScopeProbes,
@@ -252,6 +254,7 @@ __all__ = [
     "_DISPATCH_LOOP_STALE_REASON",
     "_EXTERNAL_COUNTERPARTY_IDLE_REASON",
     "_FINALIZE_BLOCKED_REASON",
+    "_FIX_DISPATCH_MERGE_CONFLICT_REASON",
     "_FIX_DISPATCH_REF_UNRESOLVED_REASON",
     "_FIX_LOOP_AWAIT_DEADLINE_EXCEEDED_REASON",
     "_FRESHNESS_BLOCK_ESCALATED_REASON",
@@ -374,6 +377,7 @@ __all__ = [
     "find_running_task_for_session",
     "fix_dispatch_row_for_session",
     "holds_staged_emit_result",
+    "impl_branch_verdicts_for_session",
     "new_scope_probes",
     "page_and_latch_stage_refusal",
     "read_unresolved_subagent_spawn",

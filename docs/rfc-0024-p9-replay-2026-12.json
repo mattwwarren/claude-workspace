@@ -1,0 +1,227 @@
+{
+  "assignments_sha256": "7b4bd0ddba34fefecea5a6e58b3bced28525512aa6f5c06d8973fd6f6532b4b2",
+  "basis": "model",
+  "canonical": {
+    "assignments_human": 0,
+    "assignments_required": 224,
+    "outcomes_human": 0,
+    "outcomes_required": 368,
+    "status": "missing"
+  },
+  "cases": [
+    {
+      "basis": "model",
+      "findings": 2,
+      "flagged": 2,
+      "handling": {
+        "not_handled": 0,
+        "unknown": 2,
+        "verified": 0
+      },
+      "label": "media_type_grammar",
+      "material": {
+        "material": 2,
+        "not_material": 0,
+        "unknown": 0
+      },
+      "obligations": 2,
+      "verdicts": {
+        "kept": 0,
+        "not_remapped": 0,
+        "unknown": 0,
+        "would_downgrade": 2
+      }
+    },
+    {
+      "basis": "model",
+      "findings": 1,
+      "flagged": 1,
+      "handling": {
+        "not_handled": 0,
+        "unknown": 1,
+        "verified": 0
+      },
+      "label": "warm_index_after_eviction",
+      "material": {
+        "material": 1,
+        "not_material": 0,
+        "unknown": 0
+      },
+      "obligations": 1,
+      "verdicts": {
+        "kept": 0,
+        "not_remapped": 0,
+        "unknown": 0,
+        "would_downgrade": 1
+      }
+    },
+    {
+      "basis": "model",
+      "findings": 2,
+      "flagged": 2,
+      "handling": {
+        "not_handled": 0,
+        "unknown": 2,
+        "verified": 0
+      },
+      "label": "stranded_lease_after_failed_admission",
+      "material": {
+        "material": 2,
+        "not_material": 0,
+        "unknown": 0
+      },
+      "obligations": 2,
+      "verdicts": {
+        "kept": 0,
+        "not_remapped": 0,
+        "unknown": 0,
+        "would_downgrade": 2
+      }
+    }
+  ],
+  "excluded_findings": 13,
+  "experiment": true,
+  "gate": {
+    "basis": "model",
+    "blocking": [
+      "canonical_set_missing",
+      "material_obligation_unverified"
+    ],
+    "ready": false
+  },
+  "inputs_manifest_sha256": "9c66df6270da65e9a1b4f9017af29c572dc14a30e31fdb701db0f5c726602649",
+  "m0_manifest_sha256": "70fe2c2bdb45d9acff111c02d830a7ebd5ee52efa3a3c27baa91f86cecd26902",
+  "obligations": {
+    "basis": "model",
+    "downgrade": {
+      "evidence_unresolved": 0,
+      "flagged": 177,
+      "handling": {
+        "not_handled": 0,
+        "unknown": 205,
+        "verified": 0
+      },
+      "material": {
+        "material": 130,
+        "not_material": 28,
+        "unknown": 47
+      },
+      "total": 205,
+      "unshipped": 145
+    },
+    "original": {
+      "evidence_unresolved": 0,
+      "flagged": 32,
+      "handling": {
+        "not_handled": 0,
+        "unknown": 144,
+        "verified": 0
+      },
+      "material": {
+        "material": 4,
+        "not_material": 112,
+        "unknown": 28
+      },
+      "total": 144,
+      "unshipped": 99
+    }
+  },
+  "outcomes_sha256": "9b05c3f3c88fac040176c0ea41703585c1e96c432d2b64dbdc20f5803fb13038",
+  "plan_manifest_sha256": "1e7a8390e590263625d017444d7ede4147167a9813c825763875ae6713a7bca7",
+  "rule_list_sha256": "6a0dffacf231a294b8cc29a527897a8b0644fcd0a84d86b632af6e8ab8f3437c",
+  "rule_list_version": 1,
+  "schema_version": 1,
+  "strata": {
+    "earlier_pass": {
+      "findings": 279,
+      "must_fix": 135,
+      "pass": {
+        "earlier": 180,
+        "final": 99
+      },
+      "plan_version": {
+        "paired": 41,
+        "unavailable": 238
+      },
+      "scored": {
+        "basis": "model",
+        "matches": {
+          "real": 7,
+          "spurious": 0,
+          "unknown": 0
+        },
+        "reasons": {
+          "exempt_citation": 7,
+          "missing": 66,
+          "no_evidence": 27,
+          "not_must_fix": 144,
+          "ok": 0,
+          "unknown": 0,
+          "wrong_check": 0
+        },
+        "rule_ids": {
+          "C1.4": 3,
+          "C1.5": 4
+        },
+        "verdicts": {
+          "kept": 7,
+          "not_remapped": 144,
+          "unknown": 35,
+          "would_downgrade": 93
+        }
+      },
+      "shipped_at_freeze": {
+        "shipped": 87,
+        "unshipped": 192
+      },
+      "should_fix": 144
+    },
+    "terminal": {
+      "findings": 89,
+      "must_fix": 89,
+      "pass": {
+        "earlier": 0,
+        "final": 89
+      },
+      "plan_version": {
+        "paired": 27,
+        "unavailable": 62
+      },
+      "scored": {
+        "basis": "model",
+        "matches": {
+          "real": 10,
+          "spurious": 0,
+          "unknown": 2
+        },
+        "reasons": {
+          "exempt_citation": 8,
+          "missing": 59,
+          "no_evidence": 7,
+          "not_must_fix": 0,
+          "ok": 4,
+          "unknown": 0,
+          "wrong_check": 0
+        },
+        "rule_ids": {
+          "C1.3": 1,
+          "C1.4": 2,
+          "C1.5": 5,
+          "C1.6": 2,
+          "C3.2": 2
+        },
+        "verdicts": {
+          "kept": 12,
+          "not_remapped": 0,
+          "unknown": 11,
+          "would_downgrade": 66
+        }
+      },
+      "shipped_at_freeze": {
+        "shipped": 27,
+        "unshipped": 62
+      },
+      "should_fix": 0
+    }
+  }
+}

@@ -101,8 +101,8 @@ class TrackerMcpGateConfig(BaseModel):
         return self
 
 
-# Bounds of the #2917 mechanical repair/verify command timeouts. The post-lock
-# drain runs repair jobs serially, so each declared command is capped.
+# Bounds of the #2917 repair/verify timeout keys. Neither bounds a command
+# (#4269); their sum is the age of the slow-job signal.
 MIN_REPAIR_COMMAND_TIMEOUT_SECONDS = 1
 MAX_REPAIR_COMMAND_TIMEOUT_SECONDS = 600
 DEFAULT_REPAIR_TIMEOUT_SECONDS = 300
@@ -183,7 +183,10 @@ class MechanicalConflictRepairConfig(BaseModel):
     Commands are argv lists run without a shell. A relative ``argv[0]`` that
     contains ``/`` resolves against the client workspace, never the branch
     under repair; arguments and the working directory are the scratch tree
-    (branch content). Each command is bounded by its timeout (1-600 s).
+    (branch content). The two timeout keys are still accepted (1-600 s) but
+    bound nothing: no command is stopped by a clock, and their sum is only the
+    age at which a running repair job is signalled, once, as
+    ``repair_job_slow``.
     """
 
     model_config = ConfigDict(extra="forbid")

@@ -219,7 +219,7 @@ Two consequences worth knowing:
     probes `origin/<default>` against the worktree or spawns: it raises the
     transient hook-context conflict and is retried on a later tick. Unsaved
     work alone is NOT this case and does not stop either.
-- **The row stays RUNNING for the whole handoff.** `dispatch/claim.py` only
+- **The row stays RUNNING for the whole handoff, unless the dispatch parks it (see the Fallback section).** `dispatch/claim.py` only
   claims PENDING rows, so nothing re-dispatches the ticket while the fix agent
   works. `fix_dispatch`'s completion phase reverts it to PENDING once the fix
   session goes terminal, and the fresh REVIEW session resumes at
@@ -238,13 +238,7 @@ sentinel: no session is running when an asynchronous dispatch fails, so there is
 nothing to carry a `blocker.reason`. Slower than delegation but guaranteed to
 work; it is a last resort, not a shortcut past the fix loop.
 
-One failure class does not reach this fallback. When no remote ref can be found
-whose tip matches the worktree's HEAD, the row is parked `BLOCKED_ON_USER` with
-`disposition: fix_dispatch_ref_unresolved` and a single `session.needs_attention`
-(no `stage.errored`, and no repeat per tick). `pending_fix_dispatch` is
-**retained**, so recovery is `cw dev-queue requeue`, which clears the handoff and
-re-runs review — there is nothing further to execute here, because the branch the
-fix would land on is exactly what could not be located (#2209).
+Two failure classes do not reach this fallback. Each parks the row `BLOCKED_ON_USER` on its first failure and **retains** `pending_fix_dispatch`. When no remote ref can be found whose tip matches the worktree's HEAD, the disposition is `fix_dispatch_ref_unresolved`, with a single `session.needs_attention` (no `stage.errored`, and no repeat per tick): there is nothing further to execute here, because the branch the fix would land on is exactly what could not be located. When merging `<base>` into the branch would conflict, the disposition and `paused_status` are `fix_dispatch_merge_conflict`; its `stage.errored` does not count as an observed cycle, and you do not run the fence below. Recovery for both is `cw dev-queue requeue`, which clears the handoff and re-runs review; for a conflict, first merge `<base>` in the worktree, commit and push.
 
 ```bash
 # From the main session's worktree
@@ -260,16 +254,25 @@ else
   echo "PROBE_RC=skipped PROBE_STATE=skipped"
   echo "git fetch origin <base> failed (exit $FETCH_RC): probe skipped, no merge"
 fi
-# apply edits via Read/Edit/Write tools
-# run quality gates
+```
+
+Apply edits via Read/Edit/Write tools, then run each quality gate as its own gate job (auto-dev.md Worker Execution Discipline rule 8). Do not run the commit or push until those jobs finish.
+
+```bash
 git add -- <changed files>
 git commit -m "..."
-git push origin HEAD:refs/heads/<branch-name>        # explicit refspec — robust if local branch was renamed
+```
+
+Run the push separately as a gate job: `python3 <GATE_JOB> run --name push --command 'git push origin HEAD:refs/heads/<branch-name>'`. Resolve `<GATE_JOB>` with the resolver fence in the core doc's Step 3b and substitute its printed path literally. Run the final fence only after the push job prints `CW_GATE_JOB_DONE` with `exit=0`.
+
+```bash
+# From the main session's worktree, after the push job reports DONE with exit=0
+git fetch origin <branch-name>
 test "$(git rev-parse origin/<branch-name>)" = "$(git rev-parse HEAD)"  # verify the push landed
 git checkout <original-branch>   # restore main session state
 ```
 
-The fetch comes first, in the same fence: the probe never fetches, and a stale `origin/<base>` makes it wrongly report `up_to_date` or `clean`. If the fetch fails, do NOT probe: the fence enforces this itself and prints `PROBE_RC=skipped PROBE_STATE=skipped`; log `merge_probe_unavailable` in friction and make no merge.
+Run every gate and the push with a Bash tool `timeout` of at least 200000, and read the `CW_GATE_JOB_DONE` line only. A gate or push that is not run parks `gate_not_run` as the core doc's Step 3b fix gate does. The first fence fetches before probing: the probe never fetches, and a stale `origin/<base>` makes it wrongly report `up_to_date` or `clean`. If the fetch fails, do NOT probe: the fence enforces this itself and prints `PROBE_RC=skipped PROBE_STATE=skipped`; log `merge_probe_unavailable` in friction and make no merge.
 
 The Pre-exit invariant in the core doc still applies after this path runs.
 
@@ -281,7 +284,7 @@ Reached from the Step 3a head of the core doc, and only when `cw review converge
 **What is clean.** A round is clean when, after settled-suppression, it has zero NEW accepted findings. A finding is new-accepted when its adjudicated outcome is `fix` or `operator_action` and its identity (severity, file, whitespace-normalized summary) is not already settled. A new `reject` or `defer` is settled, is recorded and shown, and does not count. NIT, PRINCIPLE and DEBT never count. A re-review is full or delta, per the core doc; the sparse-feedback skip never fires in clean mode.
 
 <!-- el: review.ledger -->
-**The ledger.** Round state lives in `<worktree>/.cw/review-convergence.json` (plus `.cw/review-convergence/round-<n>-verdict.json`), not in session memory, because the fix loop hands off across sessions. It is keyed by `(ticket_id, fork_point)`, and `converge init` reconciles it on every session start: a new fork point resets it, a requeue on the same tip reopens it, and `init` refreshes `max_cycles` from the current config. The fork point is only that identity key (#2800): the ledger's `diff_base`, pinned by `cw review converge diff-base` as the merge-base with the default branch, is the one diff base for loop rounds, `cw review consolidate --base` and `cw review confirm`. `converge status` reports `next_action` (`loop_round`, `confirm`, `fix`, `done`, `stopped`); a resumed session obeys it rather than assuming where it left off.
+**The ledger.** Round state lives in `<worktree>/.cw/review-convergence.json` (plus `.cw/review-convergence/round-<n>-verdict.json`), not in session memory, because the fix loop hands off across sessions. It is keyed by `(ticket_id, fork_point)`, and `converge init` reconciles it on every session start: a new fork point resets it, a requeue on the same tip reopens it, and `init` refreshes `max_cycles` from the current config. The fork point is only that identity key: the ledger's `diff_base`, pinned by `cw review converge diff-base` as the merge-base with the default branch, is the one diff base for loop rounds, `cw review consolidate --base` and `cw review confirm`. `converge status` reports `next_action` (`loop_round`, `confirm`, `fix`, `done`, `stopped`); a resumed session obeys it rather than assuming where it left off. A pending `fix` stays `fix` while HEAD moved only by merges of `<base>`, hand-resolved ones included.
 
 **Settled memory.** Findings the adjudication rejected or deferred, and findings an operator settled with `cw review converge operator-settle`, are suppressed on a re-raise: they count toward neither oscillation nor the new-accepted total. An operator-origin settle records the actor, the reason and the sha, is refused inside a headless worker, and can only name an identity the ledger already recorded (a mis-copied anchor exits 1 with the nearest recorded identity and the `stop.settle_payload` to copy). A voided finding reaches the loop through `check-voided`, which runs before `converge suppress`.
 

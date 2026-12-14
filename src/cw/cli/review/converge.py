@@ -67,6 +67,7 @@ from cw.review_convergence import (
     converged_across_tolerated_merge,
     decide_verdict,
     engine_supported,
+    fix_pending_across_base_merges,
     frozen_counts_from_verdict,
     is_managed_convergence_path,
     ledger_transaction,
@@ -841,6 +842,10 @@ def converge_status(worktree: Path, ledger_rel: Path) -> None:
     whose HEAD moved past `last_clean_sha` by tolerated default-branch merges
     only (the `verify-tip` rule) reports `done` and adds
     `default_merge_tolerated: true`.
+
+    A dirty last round whose HEAD moved past its reviewed sha only by merges of
+    the context's base branch, hand-resolved merges included, still reports
+    `fix`; `default_merge_tolerance` does not affect this.
     """
     ledger = require_ledger(worktree / ledger_rel)
     head_sha = git_stdout(["rev-parse", "HEAD"], worktree)
@@ -850,8 +855,17 @@ def converge_status(worktree: Path, ledger_rel: Path) -> None:
         head_sha=head_sha,
         tolerance=merge_tolerance(worktree),
     )
+    base = base_branch_from_context(read_context(worktree / HOOK_CONTEXT_RELATIVE_PATH))
+    pending = fix_pending_across_base_merges(
+        ledger, worktree=worktree, head_sha=head_sha, base_branch=base
+    )
     emit_json(
-        status_summary(ledger, head_sha=head_sha, default_merge_tolerated=tolerated)
+        status_summary(
+            ledger,
+            head_sha=head_sha,
+            default_merge_tolerated=tolerated,
+            fix_pending_across_merge=pending,
+        )
     )
 
 

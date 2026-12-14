@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import logging
-import queue
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -34,12 +33,14 @@ from cw.models import (
 from cw.models.enums import WATCHED_TYPES
 
 if TYPE_CHECKING:
+    import queue
     from collections.abc import Callable
 
     from starlette.routing import BaseRoute
 
     from cw.attention_watch import Latch
     from cw.models import DevQueueStore, TicketTask
+    from cw.subscription_registry import Connection, SubscriptionRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -282,7 +283,9 @@ def _build_operator_digest_notification(
         "created_at": now.isoformat(),
         "entries": entries,
     }
-    title = f"Operator: {len(entries)} ticket(s) awaiting operator attention"
+    from cw.subscription_matching import digest_title
+
+    title = digest_title(len(entries))
     return {
         "notification_type": _NOTIFICATION_TYPE,
         "message": json.dumps(message),
@@ -459,63 +462,164 @@ def poll_and_forward_operator_channel(
 _event_offset[0] = _load_offset_from_file()
 
 
-def build_operator_routes() -> list[BaseRoute]:
-    """Build the three cw-operator Starlette routes for ``make_app()``.
+def _load_store_for_shaping(connection: Connection) -> DevQueueStore:
+    """The dev queue, or an empty store when it cannot be read.
+
+    An empty store leaves a ticket's lane unknown, so the watch rule fails
+    open inside the connection's client only; the client filter still holds
+    (ARCHITECTURE.md §7 principle 12).
+    """
+    from cw.dev_queue.storage import load_dev_queue
+    from cw.exceptions import CwError
+    from cw.models import DevQueueStore
+
+    try:
+        return load_dev_queue()
+    except (CwError, OSError, ValueError):
+        logger.warning(
+            "cw-operator: dev queue unreadable while shaping for %s (client %r); "
+            "lanes are unknown for this record",
+            connection.short_id,
+            connection.client,
+            exc_info=True,
+        )
+        return DevQueueStore()
+
+
+def shape_queued(
+    notification: dict[str, Any],
+    connection_id: str,
+    token: int,
+    registry: SubscriptionRegistry,
+) -> dict[str, Any] | None:
+    """The record *connection_id* is sent for *notification*, or None to skip.
+
+    The per-record guard (#3975 shape): a shaping failure is logged and the
+    record is skipped, never sent unshaped, because an unshaped record could
+    cross clients. The connection and its registry entry stay. Blocking (it
+    reads the dev queue), so the drain calls it on a worker thread.
+    """
+    from cw.subscription_matching import shape_record
+
+    connection = registry.get(connection_id)
+    if connection is None or connection.token != token or connection.client is None:
+        return None
+    try:
+        store = _load_store_for_shaping(connection)
+        return shape_record(notification, connection, registry.snapshot(), store)
+    except Exception:
+        logger.exception(
+            "cw-operator: skipping a record that could not be shaped for %s "
+            "(client %r)",
+            connection.short_id,
+            connection.client,
+        )
+        return None
+
+
+def _connection_id_of(scope: Any) -> str | None:
+    """The ``connection_id`` query parameter; present-but-blank is ``""``."""
+    from urllib.parse import parse_qs
+
+    raw = scope.get("query_string", b"")
+    query = parse_qs(raw.decode("latin-1"), keep_blank_values=True)
+    values = query.get("connection_id")
+    return values[0] if values else None
+
+
+def _disconnect(registry: SubscriptionRegistry, connection_id: str, token: int) -> None:
+    """Remove a registry connection when its route ends, and log it."""
+    removed = registry.disconnect(connection_id, token)
+    if removed is not None:
+        logger.info(
+            "cw-operator: connection %s closed (client %r, %d mark(s))",
+            removed.short_id,
+            removed.client,
+            len(removed.marks),
+        )
+
+
+def build_operator_routes(registry: SubscriptionRegistry) -> list[BaseRoute]:
+    """Build the two cw-operator Starlette routes for ``make_app()``.
 
     Instantiates its OWN MCP ``Server("cw-operator")`` + ``SseServerTransport``
     -- never reuses ``cw_queue_events_server``'s ``mcp_server``/``sse``
     instances, which would make agent-side ``<channel source="cw-operator">``
     injection silently resolve against the wrong server name. The returned
     routes must be PREPENDED before ``cw_queue_events_server.make_app()``'s
-    existing three -- Starlette resolves routes by first match, and
+    own mounts -- Starlette resolves routes by first match, and
     ``Mount("/sse", ...)`` would otherwise prefix-swallow ``/sse/operator``.
     See GitHub #1002.
+
+    A connection that sends ``?connection_id=`` (the cw-operator proxy, #3979)
+    gets a *registry* entry with an empty scope before the endpoint frame. Its
+    records are held until its first scope PUT is answered, then shaped per
+    connection (:func:`shape_queued`). One without the parameter (an older
+    proxy, the continuity adapter) receives every record, as before. The
+    route ends, and the entry is removed, when the MCP session ends.
     """
-    import anyio
     from mcp.server import Server
     from mcp.server.sse import SseServerTransport
     from starlette.routing import Mount
 
-    from cw._events_channel_base import build_server_notification
-    from cw._sse_util import _send_or_close
+    from cw._sse_util import (
+        _DRAIN_POLL_SECONDS,
+        _next_from_queue,
+        serve_sse_session,
+    )
 
     mcp_server: Server[None] = Server("cw-operator")
     sse = SseServerTransport("/messages/operator")
 
-    async def _sse_asgi(  # pragma: no cover
-        scope: Any, receive: Any, send: Any
-    ) -> None:
-        # Live only (#3972). Register before announcing the endpoint so a
-        # reconnecting operator can safely reconcile after the handshake.
-        q = subscribe()
-        try:
-            async with sse.connect_sse(scope, receive, send) as streams:
-                read_stream, write_stream = streams
-                async with anyio.create_task_group() as tg:
-                    tg.start_soon(
-                        mcp_server.run,
-                        read_stream,
-                        write_stream,
-                        mcp_server.create_initialization_options(),
-                    )
+    async def _sse_asgi(scope: Any, receive: Any, send: Any) -> None:
+        connection_id = _connection_id_of(scope)
+        token = 0
 
-                    async def _drain() -> None:  # pragma: no cover
-                        while True:
-                            try:
-                                notification = q.get_nowait()
-                            except queue.Empty:
-                                await anyio.sleep(0.05)
-                                continue
-                            session_msg = build_server_notification(
-                                "cw-operator", notification
-                            )
-                            if not await _send_or_close(write_stream, session_msg):
-                                logger.debug("drain: peer stream closed, exiting")
-                                return
+        def _open_queue() -> queue.SimpleQueue[dict[str, Any]]:
+            # Live only (#3972). Register before the endpoint frame: the helper
+            # calls this synchronously as soon as the stream opens, so a
+            # reconnecting operator can reconcile after the handshake.
+            nonlocal token
+            q = subscribe()
+            if connection_id is not None:
+                token = registry.connect(connection_id)
+                logger.info("cw-operator: connection %s opened", connection_id[:8])
+            return q
 
-                    tg.start_soon(_drain)
-        finally:
+        async def _next_record(
+            q: queue.SimpleQueue[dict[str, Any]],
+        ) -> dict[str, Any] | None:
+            """The next record to send, None to skip one; holds until registered."""
+            import anyio
+
+            if connection_id is not None and registry.awaiting_registration(
+                connection_id, token
+            ):
+                await anyio.sleep(_DRAIN_POLL_SECONDS)
+                return None
+            notification = await _next_from_queue(q)
+            if notification is None or connection_id is None:
+                return notification
+            shaped: dict[str, Any] | None = await anyio.to_thread.run_sync(
+                shape_queued, notification, connection_id, token, registry
+            )
+            return shaped
+
+        def _close_queue(q: queue.SimpleQueue[dict[str, Any]]) -> None:
             unsubscribe(q)
+            if connection_id is not None:
+                _disconnect(registry, connection_id, token)
+
+        await serve_sse_session(
+            sse,
+            scope,
+            receive,
+            send,
+            mcp_server=mcp_server,
+            open_queue=_open_queue,
+            close_queue=_close_queue,
+            next_record=_next_record,
+        )
 
     return [
         Mount("/sse/operator", app=_sse_asgi),

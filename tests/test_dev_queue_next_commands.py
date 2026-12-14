@@ -32,6 +32,7 @@ from cw.dev_queue import (
     BRANCH_STALENESS_GATE_DISPOSITION,
     DRAIN_DISPOSITIONS,
     FINALIZE_GATE_HELD_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
     REVIEW_STALENESS_GATE_DISPOSITION,
@@ -390,6 +391,7 @@ _GUIDED = {
         "The client sets review.engine, but this REVIEW lane cannot run it"
     ),
     GATE_TIMEOUT_DISPOSITION: ("The gate was cut off at the foreground ceiling"),
+    GATE_NOT_RUN_DISPOSITION: ("A gate job was not run, so nothing passed or failed"),
     AWAITING_CI_EVIDENCE_DISPOSITION: (
         "The finalize stage is waiting on CI, not failed."
     ),
@@ -710,6 +712,28 @@ class TestRefusalSuffix:
         suffix = refusal_suffix(task, session=None)
         assert f"(disposition '{disposition}'). {_GUIDED[disposition]}" in suffix
 
+    def test_impl_branch_park_guidance_names_the_review_release(self) -> None:
+        """#4145: an IMPL ``branch_behind_main`` park has its own release text."""
+        task = make_blocked(stage=Stage.IMPL, disposition="branch_behind_main")
+        suffix = refusal_suffix(task, session=None)
+        assert "re-run IMPL: it is given the conflicted files" in suffix
+        assert "`cw dev-queue requeue <ticket> --stage review`" in suffix
+        assert "`--stage finalize` on a lane with no review stage" in suffix
+        assert "then re-run the stage" not in suffix
+
+    def test_review_branch_park_keeps_the_merge_then_rerun_text(self) -> None:
+        """#4145: only the IMPL park takes the IMPL text."""
+        task = make_blocked(stage=Stage.REVIEW, disposition="branch_behind_main")
+        suffix = refusal_suffix(task, session=None)
+        assert "then re-run the stage" in suffix
+        assert "re-run IMPL" not in suffix
+
+    def test_another_impl_park_keeps_its_own_guidance(self) -> None:
+        task = make_blocked(stage=Stage.IMPL, disposition="awaiting_operator")
+        suffix = refusal_suffix(task, session=None)
+        assert _GUIDED["awaiting_operator"] in suffix
+        assert "re-run IMPL" not in suffix
+
     def test_gate_timeout_guidance_names_ci_gate_pass_and_requeue(self) -> None:
         """#3372: the finalize gate-timeout park names its release steps."""
         task = make_blocked(stage=Stage.FINALIZE, disposition=GATE_TIMEOUT_DISPOSITION)
@@ -724,6 +748,24 @@ class TestRefusalSuffix:
         assert "create path" in suffix
         assert "no PR" in suffix
         assert "If the row has a PR, confirm required CI" in suffix
+        # A requeue now runs the gate as a gate job, not under a ceiling.
+        assert "as a gate job with no time limit" in suffix
+        assert "same ceiling" not in suffix
+
+    def test_gate_not_run_guidance_names_logs_process_group_and_requeue(
+        self,
+    ) -> None:
+        """A not-run gate job names its logs, the manual stop and the requeue."""
+        task = make_blocked(stage=Stage.FINALIZE, disposition=GATE_NOT_RUN_DISPOSITION)
+        suffix = refusal_suffix(task, session=None)
+        assert "nothing was regressed to impl" in suffix
+        assert "`.cw/gate-jobs/*/output.log`" in suffix
+        assert "`scripts/install-skills.sh`" in suffix
+        assert "cw signals and kills nothing" in suffix
+        assert "`pgrep -a -g <pgid>`" in suffix
+        assert "`kill -TERM -- -<pgid>`" in suffix
+        assert suffix.index("pgrep -a -g") < suffix.index("kill -TERM")
+        assert "Then requeue the row with `cw dev-queue requeue`" in suffix
 
     @pytest.mark.parametrize(
         "disposition",

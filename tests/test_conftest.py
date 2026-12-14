@@ -49,13 +49,16 @@ from tests import _git_sandbox
 from tests import _real_cw_guard as real_cw_guard
 from tests._cli_review_helpers import _write_session_context
 from tests._cw_context_isolation import confine_context_discovery
+from tests._doctor_helpers import make_client
 from tests._host_probe_guard import REAL_WHICH, LaunchRecorder, ToolLaunchBlockedError
+from tests._reconcile_helpers import _client_with_lane
 from tests._session_home import REAL_HOME, SESSION_HOME, wants_real_home
 from tests._shared.autouse_isolation import (
     _GUARDED_TOOLS,
     _OPTIONAL_BINARY_DENYLIST,
     _reset_opencode_flag_probe,
 )
+from tests._shared.default_paths import default_path
 from tests._shared.session_guards import _guard_no_real_claude_projects_writes
 from tests._shared.session_seeding import (
     _make_daemon_session,
@@ -121,8 +124,8 @@ class TestMakeDaemonSession:
         assert sess.purpose is SessionPurpose.IMPL
         assert sess.origin is SessionOrigin.DAEMON
         assert sess.status is SessionStatus.ACTIVE
-        assert sess.workspace_path == Path("/tmp/ws")
-        assert sess.worktree_path == Path("/tmp/wt")
+        assert sess.workspace_path == default_path("ws")
+        assert sess.worktree_path == default_path("wt")
         assert sess.surface_ref == "live-ref"
         assert sess.claude_session_id is None
         assert sess.started_at == datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
@@ -147,6 +150,22 @@ class TestMakeDaemonSession:
         """model_validate keeps constructor-strict validation (fix didn't loosen)."""
         with pytest.raises(ValidationError):
             _make_daemon_session(status="not-a-real-status")
+
+
+@requires_home_redirect
+class TestDefaultPath:
+    """``default_path`` stand-ins live under the per-test HOME, not ``/tmp`` (#4202)."""
+
+    def test_is_under_the_test_tmp_path(self, tmp_path: Path) -> None:
+        """The stand-in is built from ``tmp_path`` and is never created."""
+        path = default_path("x")
+        assert path == tmp_path / "_home" / "_cw_default_paths" / "x"
+        assert not path.exists()
+
+    def test_builders_default_under_the_test_tmp_path(self, tmp_path: Path) -> None:
+        """Shared builders no longer default a config path to the host ``/tmp``."""
+        assert make_client().workspace_path.is_relative_to(tmp_path)
+        assert _client_with_lane("c", "l").workspace_path.is_relative_to(tmp_path)
 
 
 class TestMakeTicketTask:

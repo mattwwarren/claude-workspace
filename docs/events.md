@@ -115,6 +115,12 @@ post-lock after the close, #2549) and owns the row's disposition, resuming an
 interrupted act on a later tick. It is at-least-once — a crash
 before the act marks its audit done re-emits it — and every copy of one act
 carries the same `(session_id, act_started_at)`.
+`reason: "fix_turn_ended"` (with `crashed: false`) when reconcile's finished
+fix-session sweep completes a FIX-purpose session whose harness roster entry
+reports `state == "done"` (#4034; `ticket_id` is the row's). The dispatch
+consumer completes no row for it: it matches rows by `session_id`, which holds
+the review session's id, and the fix-dispatch completions phase unparks the
+row instead.
 
 The boot pass over crash-orphaned codex reviews
 (`reap_orphaned_codex_sessions_at_boot` in `cw.reconcile.codex_boot`, #2285)
@@ -601,7 +607,7 @@ operator-forward defaults.
 ### `codex_fix.cycle_preserved`
 
 **Emitter:** `cw.codex_fix_loop.cycle_restore` (`preserve_and_reset`)
-**Payload:** `{"ticket_id": "<str>", "client": "<str>", "cycle": <int>, "reason": "<str>", "ref": "<str>", "paths": ["<str>", ...], "reset_requested": true, "head": "<short sha or empty>"}`
+**Payload:** `{"ticket_id": "<str>", "client": "<str>", "cycle": <int>, "reason": "<str>", "ref": "<str>", "paths": ["<str>", ...], "reset_requested": true, "head": "<short sha or empty>", "stage": "<str or null>", "refusal_kind": "<str or null>", "provenance_version": <int or null>, "provenance_sha256": "<str or null>", "ref_object": "<str>"}`
 **Semantics:** Emitted once for each refused codex fix cycle that pinned its
 edits under `refs/cw/refused-cycles/<ticket>/cycle-<N>-<reason>-<stamp>`, before
 the reset is attempted. The pinned commit holds the cycle's edits; `paths`
@@ -609,6 +615,29 @@ names what the cycle touched. `reset_requested: true` records the authorized
 reset intent, not a completed reset; the final reset and clean-tree outcome is
 reported by the fix-cycle result. Recover the edits with `git stash apply
 <ref>`. Fleet-level audit record, not a page.
+
+The pinned commit's message also carries a versioned provenance record (RFC 0024
+D-I3, #4248): a first line `cw-refused-cycle-provenance v1` and canonical JSON on
+the second (the stage, the base, the plan digest, the file fence, the sorted
+manifest of changed paths, the refusal kind, reason and redacted diagnostics,
+and, when a gate repair turn ran, the first refusal and the repair outcome).
+`stage` is `impl` or `fix`, `refusal_kind` the typed kind, `provenance_version`
+the record's version, `provenance_sha256` the digest of its canonical JSON and
+`ref_object` the pinned commit. The event is pruned with the inbox, so the ref
+object is the durable anchor: re-read the record from the commit, never from the
+event. `stage`, `refusal_kind`, `provenance_version` and `provenance_sha256` are
+`null` when the record could not be built or written; the edits are still pinned
+(the probe commit, with no record) and the ref reads as legacy.
+
+Two further record fields serve the codex IMPL restore (RFC 0024 I2, #4252),
+both optional and `null` on records written before them and on fix refusals:
+`final_kind` is the refusal's kind after any repair turn (a repair that ended
+out of fence, in the secret scanner or failed to launch is `other`, so it is
+never restorable), and `merge_head` is the default-branch commit the attempt was
+merging. The manifest lists the paths `ref^1..ref` changed, so a record stays
+valid after `HEAD` moves. The next codex IMPL attempt on the ticket may re-apply
+the newest such ref before its turn (`docs/dispatch-runbook.md`, "Restoring
+preserved edits"). No event is added and this payload is unchanged.
 
 ```json
 {
@@ -619,7 +648,80 @@ reported by the fix-cycle result. Recover the edits with `git stash apply
   "ref": "refs/cw/refused-cycles/CW-42/cycle-1-codex_fix_growth_budget_exceeded-20261110T010738123456",
   "paths": ["src/app.py"],
   "reset_requested": true,
-  "head": ""
+  "head": "",
+  "stage": "fix",
+  "refusal_kind": "other",
+  "provenance_version": 1,
+  "provenance_sha256": "<sha256 of the canonical record>",
+  "ref_object": "<sha of the pinned commit>"
+}
+```
+
+### `read_only_role.refused`
+
+**Emitter:** `cw.read_only_guard` (`ReadOnlyTurnGuard.verify` / `ScratchTurnGuard.verify`, through `_restore.record_refusal`)
+**Payload:** `{"ticket_id": "<str>", "client": "<str>", "role": "<str>", "head_before": "<sha or empty>", "head_after": "<sha or empty>", "paths": ["<str>", ...], "paths_omitted": <int>, "ref": "<str> | null", "reset_requested": <bool>, "why_not": "<str> | null", "failed_step": "<str> | null"}`
+**Semantics:** A read-only role wrote during its turn (#4249, RFC 0024 S1).
+Every key is always present and `correlation_id` is the ticket id. `role` is
+the raw role name (a reviewer role, a plan station, `engine-aggregator`,
+`codex-plan`, `codex-finalize`, `tracker-courier` or `capability-probe`).
+`head_before` and `head_after` are full shas; both are empty for a scratch-dir
+turn (courier, probe), and `head_after` is empty when the after-state could not
+be read. `paths` is sorted, C-quoted and capped at 100, with `paths_omitted`
+counting the rest.
+
+Emitted exactly once per refusal: a restored write, a preserve-and-stop, a
+failed pin, an unverifiable after-state, an artifact-only change, an
+ignore-source change, and a scratch-dir violation. Not emitted for a failed
+before-snapshot (the role is not launched; the stage parks `codex_error` with
+details `read_only_guard_snapshot_failed`) or for the compare-only checks of
+`cw review confirm` / `delta-confirm`.
+
+- A restorable write (clean before-state with no `assume-unchanged` or
+  `skip-worktree` path, same branch, HEAD unchanged or a
+  descendant, a stable after-state, no pre-existing or tolerated path at risk)
+  is pinned under `refs/cw/read-only-role-writes/<ticket>/<role>-<stamp>`
+  (`ref`), this event is recorded with `reset_requested: true`, and only then is
+  the worktree reset. `reset_requested` records the authorized reset, not its
+  outcome.
+- Anything else is left untouched: `ref: null`, `reset_requested: false`, and
+  `why_not` is one of `before_dirty`, `detached_head`, `branch_changed`,
+  `head_not_descendant`, `unfinished_operation`, `after_state_unstable`,
+  `changed_before_restore`, `ignore_source_changed`, `preexisting_path`,
+  `tolerated_path_at_risk`, `unpinnable_path`, `hidden_paths`, `artifact_only`, `unverifiable`,
+  `pin_failed` or `restore_lock_failed`. A scratch-dir refusal has
+  `why_not: null`.
+- `failed_step` names a failed pin step: `collect paths`, `git add`,
+  `git stash create` or `git update-ref`.
+- When this event itself cannot be recorded, nothing is reset; the ref is kept
+  and only the WARNING log (`read-only role write refused: ...`) carries it,
+  with `failed_step=audit event`. Failures after the reset is authorized
+  (`reset`, `checkout`, `unlink`, `verify restore`) appear only in that WARNING.
+
+Recover a pinned write: `git log <ref>` shows committed work. Uncommitted work
+is pinned as a stash commit, so `git stash apply <ref>` brings it back; its
+first parent is the after-HEAD, so when HEAD had also moved, cherry-pick
+`<head_before>..<ref>^1` first. Neither command touches the shared stash list.
+
+Trade-off (A9): a commit or edit made by someone else while the turn runs on a
+clean tree cannot be told apart from the role's own write, so it is pinned and
+reset too (also when the turn is interrupted). It is recoverable from the ref.
+Fleet-level audit record, not a page; see it with
+`cw event tail --type read_only_role.refused`.
+
+```json
+{
+  "ticket_id": "CW-42",
+  "client": "my-client",
+  "role": "Code Quality Reviewer",
+  "head_before": "0031e1a17c2cc6c6fc5fc4388336022aa693b7e5",
+  "head_after": "0031e1a17c2cc6c6fc5fc4388336022aa693b7e5",
+  "paths": ["src/app.py"],
+  "paths_omitted": 0,
+  "ref": "refs/cw/read-only-role-writes/CW-42/code-quality-reviewer-20261213T010738123456",
+  "reset_requested": true,
+  "why_not": null,
+  "failed_step": null
 }
 ```
 
@@ -1085,6 +1187,8 @@ without task revert).
 
 ### `session.needs_attention`
 
+**Fix-dispatch merge-conflict park.** `cw.reconcile.fix_dispatch` emits it when merging `origin/<base>` into the fix branch would conflict. `paused_status` is `fix_dispatch_merge_conflict`, with `breadcrumbs` carrying the conflict text and the release order (merge, commit, push, `cw dev-queue requeue`). It pages on the escalation timer like `fix_dispatch_ref_unresolved`, and a `stage.errored` with `error_kind: fix_dispatch_failed` is emitted alongside it.
+
 **Permission-wait page (#3957).** `cw.reconcile.permission_wait` emits it when a
 live DAEMON worker's roster entry reads `status: waiting` with `waitingFor:
 permission prompt`. `paused_status` is `permission_prompt_blocked`; the
@@ -1251,6 +1355,17 @@ open enum; consumers MUST tolerate unknown values. Known values:
   after the last clean round (Step 4.0b, `commits_after_clean_round`). Same
   extra keys and release line as `"changelog_repair_unarmed"`; it carries no
   `conflicted_paths` (that key is only on the `pr.action_*` events).
+- `"repair_job_slow"` — a detached conflict-repair job (#4269) of either
+  repair recipe has run longer than its slow age: the sum of the client's
+  `repair_timeout_seconds` and `verify_timeout_seconds` for
+  `repair_mechanical_conflict`, 600 s for `repair_changelog_conflict`. Also
+  sent, at once, for an orphaned job: the job process is gone but the command
+  it was running is still alive. Signal only (ADR-0014): nothing is killed,
+  and it is sent once per job. `correlation_id` is the `ticket_id`. Extra keys
+  beside `client`, `ticket_id`, `recipe`, `session_id` and `lane`: `pid` (the
+  job process), `elapsed_seconds`, `orphaned` (bool), `log` (the job's log
+  path) and `breadcrumbs`, which give `tail -f <slot>/command.log` and
+  `kill -INT <pid>` (orphaned: `kill -TERM -- -<command pgid>`).
 - `"session_unresponsive"` — signal-only distress from the liveness sweep
   (ADR-0014): a roster-present DAEMON session crossed the top staleness
   bucket with no sentinel emitted and no pending subagent at the transcript
@@ -1682,7 +1797,7 @@ open enum; consumers MUST tolerate unknown values. Known values:
   `BREADCRUMB_PAUSED_STATUSES`), so the breadcrumb is visible in
   `cw event tail` only.
 - `"worktree_probe_unavailable"` — the reconcile dirty-check pre-pass (`cw.reconcile.dirty_checks.DirtyChecks.settle_outages`, #2662) could not run a session's worktree dirty check for a host-global or transient reason, so it deferred that session's row to the next tick instead of reading it clean or parking it. **Client-scoped, not session-scoped:** `session_name` is empty, `ticket_id`, `claude_session_id` and `lane` are `null`, `crashed` is `false`, and `session_id` is the synthetic `worktree-probe:<kind>@<iso8601>` (the firing instant is folded in for the same `--dedup-terminal` reason as `dispatch_loop_stale`). `client` is the client of the first session that hit this kind on the tick, deliberately: the cause is host-wide, so one event per kind is emitted and it is attributed to that one client. `breadcrumbs` is exactly `"<kind>: <detail>"`, where `<kind>` is `client` (`clients.yaml` unreadable, unparseable, invalid, or no clients configured) or `git` (a missing or non-running `git`, any `OSError`, an unrecognized non-zero exit of `git branch --show-current` such as a dubious-ownership or bad-config failure, or a stray `CwError` or undecodable git output (`UnicodeDecodeError`) from the unsaved-work probe), and `<detail>` is the original exception type, a colon, then the first line of its message (at most 200 characters; for an unrecognized `git` exit the message is `git branch --show-current exited <rc>: <first stderr line, at most 120 characters>`), for example `git: BranchLookupError: git branch --show-current exited 128: fatal: detected dubious ownership in repository at '/x'`. The number of affected sessions is deliberately not reported. **Edge-triggered, per process:** one event when a kind first appears after a tick without it, silence while it persists, and one more after a tick in which no session hit it. A persistent per-row cause of the `git` kind (for example undecodable git output in one worktree) defers that row every tick while the event fires once per process. A tick whose dirty-check pass stopped at the per-tick cap or budget never ends an episode: it announces a newly seen kind but drops none. A tick whose pre-pass returned early because the state could not be read settles nothing, so it neither ends nor starts an episode. Known residual: when the phantom pre-pass (`prepass_phantom_ids`) yields an empty set because of a roster error or a daemon outage, that pass observes nothing but is not treated as unobserved, so a latched kind can be dropped and the same persistent outage re-announced once the roster recovers; this is event noise only, since nothing is parked or reverted and no push is sent. A short-lived `cw start`/`cw doctor --reap` process emits its own. The event mutates nothing: the deferred row stays RUNNING and bound, and no push notification is sent. `cw orchestrate watch` renders `reason=<breadcrumbs>` for this status, but its dedupe latch keys the page on `(session.needs_attention, client, "*", worktree_probe_unavailable)` and this event carries no `renotify_marker` and nothing clears that key, so the first outage per client pages and every later episode for the same client (including a different `<kind>`) is dropped by the latch; all episodes remain visible in `cw event tail`. `cw board` renders this event as the client-header ATTENTION badge of the attributed client for its 24-hour event-feed window (`_EVENT_FEED_WINDOW` in `cw.board`), because it is a `session.needs_attention` event with `ticket_id: null`. The cause is host-wide and the attributed client is only the first one affected, so do not read the badge as client-specific; `cw event tail` shows the cause in `breadcrumbs`.
-- `"roster_skip_streak"` — `_reconcile_locked` found the tick's lockless roster snapshot stale or missing (`RosterUnavailableError.skips_tick`, #2550) on `ROSTER_SKIP_ATTENTION_THRESHOLD` (3) consecutive ticks, so every roster-dependent sweep (phantom, concierge, terminal backstops) was skipped each time (`cw.reconcile.roster_skip_streak`, #3335). **Fleet-wide, not client- or session-scoped:** `client` and `session_name` are empty, `ticket_id`, `claude_session_id` and `lane` are `null`, `crashed` is `false`, and `session_id` is the synthetic `roster-skip:<count>@<iso8601>`. `breadcrumbs` is `"<count> consecutive ticks skipped the roster-dependent sweeps (last cause: <cause>)"`, where `<cause>` is `missing` or `stale age=<seconds>s`. **Edge-triggered, per process:** fires once on reaching the threshold, stays silent while the streak persists, and re-arms after a tick that used the roster. A failed roster read (`reason="failed"`) is not a skip: it keeps the daemon-outage path and ends the streak. The count is in-process only (not persisted), so a short-lived `cw start`/`cw doctor --reap` holds its own and in practice only the long-lived dispatch loop reaches it. A failed emit (`CwError`/`OSError`) is logged and retried on the next skipped tick. The event mutates nothing and sends no push notification. `cw orchestrate watch` filters it out (its `client` is `""`); `cw event tail` and the operator channel show it.
+- `"roster_skip_streak"` — `_reconcile_locked` found the tick's lockless roster snapshot stale or missing (`RosterUnavailableError.skips_tick`, #2550) on `ROSTER_SKIP_ATTENTION_THRESHOLD` (3) consecutive ticks, so every roster-dependent sweep (phantom, concierge, terminal backstops) was skipped each time (`cw.reconcile.roster_skip_streak`, #3335). **Fleet-wide, not client- or session-scoped:** `client` and `session_name` are empty, `ticket_id`, `claude_session_id` and `lane` are `null`, `crashed` is `false`, and `session_id` is the synthetic `roster-skip:<count>@<iso8601>`. `breadcrumbs` is `"<count> consecutive ticks skipped the roster-dependent sweeps (last cause: <cause>)"`, where `<cause>` is `missing` or `stale age=<seconds>s`. **Edge-triggered, per process:** fires once on reaching the threshold, stays silent while the streak persists, and re-arms after a tick that used the roster. A failed roster read (`reason="failed"`) is not a skip: it keeps the daemon-outage path and ends the streak. The count is in-process only (not persisted), so a short-lived `cw start`/`cw doctor --reap` holds its own and in practice only the long-lived dispatch loop reaches it. A failed emit (`CwError`/`OSError`) is logged and retried on the next skipped tick. The event mutates nothing and sends no push notification. `cw orchestrate watch` filters it out (its `client` is `""`); `cw event tail` shows it, and so do operator-channel connections without a subscription (a subscribed `cw-operator` session does not receive client-less pages, #3979).
 - `"freshness_gate_blocked"` — A client's consecutive freshness-gate-block
   latch (`ClientConcurrencyOverride.consecutive_freshness_blocks`, RFC 0007
   §W2) reached `freshness_block_attention_threshold`. Client-scoped, not
@@ -2806,6 +2921,78 @@ continuation that was never delivered. See `docs/session-disposition.md`
 Non-paging audit record. Deliberately not an operator-forward default
 (`_DEFAULT_OPERATOR_EVENT_TYPES`).
 
+### `session.stop_hook_early_return`
+
+**Emitter:** `record_stop_early_return` (`cw.cli.stop_hook.early_return`),
+called from `signal_stop` (`cw.cli.stop_hook.command`) (#4034)
+**Payload** (closed key set; every key is always present):
+```json
+{
+  "reason": "<str>",
+  "session_id": "<str>",
+  "session_name": "<str | null>",
+  "client": "<str | null>",
+  "ticket_id": "<str | null>",
+  "claude_session_id": "<str | null>",
+  "origin": "daemon | user | null",
+  "session_status": "<str | null>",
+  "background_task_count": 0,
+  "cwd": "<str>"
+}
+```
+- `reason`: one of the reasons below.
+- `session_id`: the cw session id from `cw-context.json`.
+- `session_name`, `origin`, `session_status`: the session as it was when the
+  hook decided; null only for `session_not_found`.
+- `client`, `ticket_id`: from `cw-context.json`; null when absent or not a
+  string.
+- `claude_session_id`: the Stop-hook payload's `session_id`, or null.
+- `background_task_count`: `len(background_tasks)` from the hook payload, 0
+  when it carries none.
+- `cwd`: the hook payload's `cwd`.
+
+`correlation_id` is the `ticket_id`, else the `session_id`.
+
+Reasons (the log level is the pinned logger `cw.cli.stop_hook`'s; "event"
+means persisted for a DAEMON-proven session):
+
+- `gate_job_running` (INFO, event): a headless session with nothing staged
+  still has a live gate job (`.claude/scripts/gate_job.py`) in its worktree,
+  so the hook blocks the turn from ending and names the oldest job's poll
+  command. It is checked before `background_tasks_pending`, whatever
+  `background_task_count` is, and is not capped by the continuation counter
+  (#4267).
+- `background_tasks_pending` (INFO, event): the pre-lock deferral while
+  `background_tasks` is non-empty and nothing is staged. The origin comes from
+  a lockless `sessions.json` read.
+- `session_not_found` (WARNING, event with `origin: null`, whatever the
+  origin): `cw-context.json` names a session that is not in state.
+- `session_settled` (INFO for DAEMON, DEBUG for USER; event for DAEMON): the
+  session is already COMPLETED, TIMED_OUT or IDLE.
+- `stale_claude_session` (INFO, event): the #285 stale-hook guard.
+- `user_origin` (DEBUG, never an event): a USER-origin session, marked IDLE.
+- `routed_background_tasks_pending` (INFO, event): a staged result routed
+  while `background_tasks` was still pending (#2458).
+- `landed_terminal` (INFO, event), `parked_abandoned` (INFO, event),
+  `stage_mismatch_refused` (WARNING, event), `sentinel_unroutable` (WARNING,
+  event), `no_sentinel_deferred` (INFO, event): the `rescued is None` bails,
+  in that precedence. Each keeps its own existing page or daemon stop.
+
+Five identity-less reasons are logged only, never persisted, because no cw
+session id is known yet: `stdin_unreadable`, `cwd_missing`,
+`context_unreadable` and `context_session_id_invalid` (WARNING), and
+`context_missing` (DEBUG, the expected case for a non-cw session).
+
+Volume: at most one row per Stop-hook firing of a DAEMON session, which
+happens once per turn boundary. There is no dedupe; the inbox's own
+auto-prune retention (`event_inbox_retention_bytes` /
+`event_inbox_retention_count`) bounds growth. Recording is fail-open: a
+failed write is logged at WARNING and never blocks the hook or skips its page
+or stop. See `docs/session-disposition.md` §6h.
+
+Non-paging audit record. Deliberately not an operator-forward default
+(`_DEFAULT_OPERATOR_EVENT_TYPES`).
+
 ### `dispatch.scope_routing_decision`
 
 **Emitter:** `_route_scope_gated_approval`, `_route_stage_success`,
@@ -3628,7 +3815,8 @@ The row's status is not changed. Disposition vocabulary
   the `git fetch --tags` before it did (the gate runs `--require-tags`, and only
   when the script is present in the client repo).
 - `push_rejected` — the leased force-push was refused (retried, transient).
-- `push_outcome_unknown` — the push timed out; it may have landed.
+- `push_outcome_unknown` — the push timed out, or the detached repair job
+  ended after reaching the push step (#4269); it may have landed.
 - `rearm_failed` — pushed, but `arm-automerge` failed: repaired, NOT armed.
 - `arm_script_missing` — no `prep_pr_finalize.py`; nothing was touched.
 - `pr_head_mismatch` — the PR head is not the branch at the fetched sha, or the
@@ -3680,7 +3868,7 @@ CHANGELOG recipe, and adds:
 - `merge_failed` — the scratch merge, staging or merge commit failed, or the
   client has no `mechanical_conflict_repair` entry (also the catch-all for an
   unexpected I/O or cw error before the push).
-- `repair_failed` — the repair command exited non-zero, timed out or could not
+- `repair_failed` — the repair command exited non-zero or could not
   launch; `error` carries the command's `argv[0]` (never the full argv) and
   the last 300 characters of its merged stdout and stderr.
 - `repair_incomplete` — conflict markers remain in a formerly conflicted path.
@@ -3696,6 +3884,31 @@ CHANGELOG recipe, and adds:
 Because `repair_failed` and `check_failed` carry tool output, `error` on this
 event (and the `mechanical_repair_parked` log line) may contain whatever the
 operator's commands print.
+
+**The detached repair job (#4269).** Both recipes run their repair in a
+detached job process, so four more values can appear, for either recipe:
+
+- `row_changed` — just before the disarm and push, the job re-read the queue
+  and the row was gone, no longer `COMPLETED`, or its PR or base had changed;
+  or the config, queue or fence inputs could not be re-read (`error` then says
+  `could not reload`). Nothing was disarmed or pushed. Transient: the latch is
+  not saturated, and a later act re-validates the row.
+- `recipe_disabled` — the recipe was switched off while the job ran (the
+  master switch, a lane or ticket `review_recipes` `false`, or, for
+  `repair_mechanical_conflict`, the client's entry removed). Nothing was
+  disarmed or pushed. Transient: re-enabling allows the remaining attempts.
+- `repair_job_lost` — the job ended without a result: killed, crashed, or
+  interrupted by `SIGTERM`/`SIGHUP` (host or cgroup teardown) before the push
+  step. `error` says nothing was disarmed or pushed and names the job's log.
+  Transient.
+- `repair_job_cancelled` — the operator sent the job `SIGINT` before the push
+  step. Not retried.
+
+A job that ends without a result, or is interrupted, AFTER it reached the push
+step emits `push_outcome_unknown` instead: `error` says the push may have
+landed, gives `expected_sha` and the repaired head (both also in
+`evidence_snapshot`), and warns that auto-merge may have been disarmed and is
+NOT re-armed. That one is never retried.
 
 ### `review.finding_voided`
 

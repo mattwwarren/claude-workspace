@@ -31,6 +31,7 @@ import logging
 import platform
 import shutil
 import subprocess
+import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -42,11 +43,18 @@ from cw.codex_review._const import (
 )
 from cw.config import diagnostics_dir, state_dir
 from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
+from cw.read_only_guard import (
+    PROBE_ROLE,
+    READ_ONLY_ROLE_WROTE,
+    SNAPSHOT_FAILED,
+    ReadOnlyTurnRefusedError,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.codex_runner import CodexRunner, CodexRunResult
+    from cw.read_only_guard import ScratchTurnGuard, TurnOwner
 
 _log = logging.getLogger(__name__)
 
@@ -402,29 +410,32 @@ def _persist_capability_diagnostics(
         )
 
 
-def _run_capability_probe(
-    *, runner: CodexRunner, fingerprint: _CodexFingerprint
+#: Guard refusals that degrade one probe and are never cached (#4249).
+_GUARD_REASONS = frozenset({READ_ONLY_ROLE_WROTE, SNAPSHOT_FAILED})
+
+
+def _guarded_probe_run(
+    runner: CodexRunner,
+    scratch: Path,
+    fingerprint: _CodexFingerprint,
+    guard: ScratchTurnGuard,
+) -> CodexRunResult:
+    """Launch the probe between the scratch guard's ``before`` and ``verify``."""
+    guard.before()
+    try:
+        return runner.run(
+            scratch,
+            _build_probe_argv(SandboxMode(fingerprint.sandbox_mode)),
+            _CAPABILITY_PROBE_TIMEOUT_SECONDS,
+            stdin=_PROBE_PROMPT,
+        )
+    finally:
+        guard.verify()
+
+
+def _classify_probe(
+    result: CodexRunResult, fingerprint: _CodexFingerprint
 ) -> _CodexFilesystemCapability:
-    """Drive one live ``codex exec --sandbox <mode>`` sentinel read.
-
-    The mode is the one *fingerprint* records, so the verdict is cached under
-    the mode that was actually probed.
-
-    Success is keyed on the sentinel appearing in **stdout** — never on stderr
-    being clean. A capable run still emits shell-snapshot and xset noise on
-    stderr (R6 capture), so treating stderr as a failure signal would report
-    every healthy runtime as degraded.
-    """
-    scratch = _probe_scratch_dir()
-    (scratch / _PROBE_SENTINEL_FILENAME).write_text(
-        f"{_PROBE_SENTINEL}\n", encoding="utf-8"
-    )
-    result = runner.run(
-        scratch,
-        _build_probe_argv(SandboxMode(fingerprint.sandbox_mode)),
-        _CAPABILITY_PROBE_TIMEOUT_SECONDS,
-        stdin=_PROBE_PROMPT,
-    )
     if _is_probe_error(result):
         _log.warning(
             "codex filesystem-capability probe did not complete "
@@ -446,11 +457,50 @@ def _run_capability_probe(
     )
 
 
+def _run_capability_probe(
+    *, runner: CodexRunner, fingerprint: _CodexFingerprint, owner: TurnOwner
+) -> _CodexFilesystemCapability:
+    """Drive one live ``codex exec --sandbox <mode>`` sentinel read.
+
+    The mode is the one *fingerprint* records, so the verdict is cached under
+    the mode that was actually probed.
+
+    Success is keyed on the sentinel appearing in **stdout** — never on stderr
+    being clean. A capable run still emits shell-snapshot and xset noise on
+    stderr (R6 capture), so treating stderr as a failure signal would report
+    every healthy runtime as degraded.
+
+    The probe runs in its own subdirectory of the probe scratch dir, removed
+    afterwards, under a :class:`~cw.read_only_guard.ScratchTurnGuard` owned by
+    *owner* (#4249, R9). A stray write degrades the run with reason
+    ``read_only_role_wrote``; an unreadable scratch dir does not launch and
+    degrades with ``read_only_guard_snapshot_failed``. Neither is cached.
+    """
+    scratch = _probe_scratch_dir() / uuid.uuid4().hex
+    try:
+        scratch.mkdir(parents=True)
+        (scratch / _PROBE_SENTINEL_FILENAME).write_text(
+            f"{_PROBE_SENTINEL}\n", encoding="utf-8"
+        )
+        guard = owner.scratch_guard(scratch, PROBE_ROLE, exclude=frozenset())
+        result = _guarded_probe_run(runner, scratch, fingerprint, guard)
+    except ReadOnlyTurnRefusedError as exc:
+        reason = SNAPSHOT_FAILED if exc.snapshot_failed else exc.reason
+        _log.warning("codex filesystem-capability probe refused: %s", reason)
+        return _CodexFilesystemCapability(
+            capable=False, reason=reason, fingerprint=fingerprint
+        )
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return _classify_probe(result, fingerprint)
+
+
 def _probe_filesystem_capability(
     *,
     runner: CodexRunner,
     session_id: str,
     sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
+    owner: TurnOwner,
 ) -> _CodexFilesystemCapability:
     """Return this runtime's filesystem capability, probing only on a miss.
 
@@ -460,15 +510,21 @@ def _probe_filesystem_capability(
     a classified reason — is written to disk.
 
     *sandbox_mode* is the resolved reviewer mode (#1767). The cache holds one
-    verdict, so alternating modes re-probe once per switch.
+    verdict, so alternating modes re-probe once per switch. *owner* is the
+    probe's read-only guard identity (#4249); a guard refusal is not cached
+    either, and a cache hit launches nothing and records nothing.
     """
     fingerprint = _compute_fingerprint(sandbox_mode)
     cached = _read_cached_capability(fingerprint)
     if cached is not None:
         _persist_capability_diagnostics(session_id, cached)
         return cached
-    capability = _run_capability_probe(runner=runner, fingerprint=fingerprint)
-    if capability.reason != _REASON_PROBE_ERROR:
+    capability = _run_capability_probe(
+        runner=runner, fingerprint=fingerprint, owner=owner
+    )
+    if capability.reason != _REASON_PROBE_ERROR and capability.reason not in (
+        _GUARD_REASONS
+    ):
         _write_cached_capability(capability)
     _persist_capability_diagnostics(session_id, capability)
     return capability

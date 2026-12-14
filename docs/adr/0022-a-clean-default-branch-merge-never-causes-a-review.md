@@ -263,6 +263,37 @@ every queue writer for minutes.
 
 GitHub's conflict check ignores the `CHANGELOG.md merge=union` driver, so two sibling epic children that each append a bullet to the same `### Fixed` hunk show `DIRTY` on GitHub while `cw worktree merge-probe` is `clean`. `cw worktree changelog-sync --union-conflict` is a second trigger for the same one merge: it fires only when HEAD and `origin/<base>` both changed `CHANGELOG.md` since the merge-base, only for a non-default base, and makes one plain `git merge --no-ff` (git's union output; a released section that would change still takes the rebuild path). There is still at most one merge, merges only (no rebase, no force-push), and the tip rule tolerates the plain merge. The recipe route (`repair_changelog_conflict`) is not used: it requires a completed row and a force-push, and this row is parked at finalize.
 
+## Amendment: the `branch_behind_main` gate also covers IMPL (#4145)
+
+The gate also parks an IMPL completion whose branch conflicts with its base.
+Invariant 3 applies unchanged to IMPL: the consume-path sweep probes RUNNING
+IMPL and REVIEW rows a pending event names, under the same cap and budget, and
+the Stop hook probes the session's RUNNING IMPL row before it takes
+`sessions_lock` and installs the verdict around the locked section, so no probe
+git runs under either lock. Invariant 4 applies to IMPL too: a skipped,
+unavailable or missing probe advances. The #2421 unconcluded-merge gate keeps
+precedence at the IMPL rung. Merges stay merges: the re-run IMPL resolves the
+conflict with one merge of `origin/<base>`, never a rebase or force-push.
+
+A park already made is held. Sentinel routing never rescues a non-RUNNING
+`branch_behind_main` row on a replay from the session that owns it: the row is
+not written and the session still completes. This adds no probe and no gate to
+any reconcile route.
+
+On codex, cw starts that merge for any conflicting IMPL row, repair or not, and
+the turn resolves it; the `merge_conflict_with_default_branch` block is removed.
+An entry that would advance past S2 with no turn resumes instead when its base
+conflicts.
+
+## Amendment: a fix dispatch parks on a base-merge conflict (#4182)
+
+The fix dispatch still merges nothing. When merging `origin/<base>` into the
+fix branch would conflict, the row now parks `BLOCKED_ON_USER` as
+`fix_dispatch_merge_conflict` and keeps its handoff until an operator merges,
+commits, pushes and requeues. The fix-pending rule is not the tip rule: it marks
+nothing reviewed, so it accepts hand-resolved base merges, and the next full
+round reviews the merge.
+
 ## Alternatives considered
 
 - **Review only the conflict resolution.** Deferred from #2979 and adopted in

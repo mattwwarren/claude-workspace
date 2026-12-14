@@ -30,6 +30,7 @@ from cw.auto_dev_result import (
     DEPENDENCY_UNMERGED_BLOCKER_REASON,
     FINALIZE_REGRESS_BLOCKER_REASONS,
     FINALIZE_REGRESS_CAP,
+    GATE_NOT_RUN_BLOCKER_REASON,
     GATE_TIMEOUT_BLOCKER_REASON,
     OPERATOR_UNAVAILABLE_BLOCKER_REASONS,
     PLAN_SCOPE_DRIFT_BLOCKER_REASON,
@@ -396,11 +397,15 @@ def _route_stage_failure(
     failure behind a fresh, doomed-to-repeat IMPL dispatch. 5a measures
     ``merge_in_progress`` in the ticket's worktree before regressing and hands
     the result to ``_stage_regress`` (#2421), since ``blocker_reason`` cannot
-    tell a merge-conflict cause from any other ``agent_block``.
+    tell a merge-conflict cause from any other ``agent_block``. The measurement
+    is a filesystem read with no subprocess, so 5a is safe under
+    ``sessions_lock`` (#4053, ADR-0019).
 
     A FINALIZE ``gate_timeout`` (#3372) is outside the regress set, so it falls
     through to the generic park below: BLOCKED_ON_USER at FINALIZE, ``pr_url``
-    stamped from ``pr_info``, no unproductive charge.
+    stamped from ``pr_info``, no unproductive charge. A ``gate_not_run`` park
+    (a gate job that was not run) is routed the same way, and parks at
+    whichever stage emitted it (IMPL, REVIEW or FINALIZE).
     """
     if status == "blocked" and blocker_reason == CODEX_MUST_FIX_MECHANICALLY_REJECTED:
         # #1714: dedicated override -- see
@@ -433,7 +438,14 @@ def _route_stage_failure(
         )
         # #2421: measured here, not derived from blocker_reason --
         # "agent_block" covers merge and non-merge causes alike.
-        worktree_path = resolve_task_worktree(task, clients.get(task.client))
+        # #4053: this regress can run under sessions_lock (ADR-0019), so the
+        # worktree is resolved without the verifying `git` probe and the
+        # measurement is a filesystem read. The dropped checkout guard is
+        # covered by the IMPL-gate re-check (impl_gates), which re-resolves
+        # with verification and parks on a foreign or unresolvable worktree.
+        worktree_path = resolve_task_worktree(
+            task, clients.get(task.client), verify_checkout=False
+        )
         _stage_regress(
             task,
             Stage.IMPL,
@@ -558,12 +570,15 @@ def _route_stage_failure(
     # `pr_info`, so this returns None and the row keeps no pr_url.
     #
     # #3618: an awaiting_ci_evidence park carries its unarmed PR the same way.
+    # A gate_not_run park (a gate job that was not run) carries its PR, when
+    # one exists, the same way as gate_timeout.
     gate_pr_url = (
         _extract_pr_url_or_info(last_result)
         if blocker_reason
         in (
             _AUTOMERGE_NOT_ARMED_REASON,
             GATE_TIMEOUT_BLOCKER_REASON,
+            GATE_NOT_RUN_BLOCKER_REASON,
             AWAITING_CI_EVIDENCE_BLOCKER_REASON,
         )
         else None
@@ -589,7 +604,9 @@ def _route_stage_failure(
     # #3372: a gate_timeout park is the executor's per-call foreground timeout
     # cutting the gate call off -- harness-side, like #2280 above, not
     # evidence the ticket produced no progress. The same holds for the #3380
-    # create-path park (no PR, no `pr_info`, so pr_url stays None).
+    # create-path park (no PR, no `pr_info`, so pr_url stays None). A
+    # gate_not_run park is a gate job that was not run: nothing passed or
+    # failed, so it is no evidence about the ticket's progress either.
     #
     # #3618: an awaiting_ci_evidence park waits on CI by design (the gates
     # were deferred or the mapped checks are not yet green), not a crashloop.
@@ -604,6 +621,7 @@ def _route_stage_failure(
         in (
             CODEX_REVIEW_UNPARSEABLE,
             GATE_TIMEOUT_BLOCKER_REASON,
+            GATE_NOT_RUN_BLOCKER_REASON,
             AWAITING_CI_EVIDENCE_BLOCKER_REASON,
             DEPENDENCY_UNMERGED_BLOCKER_REASON,
         )

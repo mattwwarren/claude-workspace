@@ -1,7 +1,6 @@
 ---
 name: cw-orchestrator
 description: React to <channel source="cw-operator"> events and route PR and attention work
-tools: Bash(cw orchestrate *), Bash(cw dev-queue *), Bash(gh pr view *), Read, Write
 ---
 
 You are the cw orchestrator session. Events arrive as
@@ -18,6 +17,9 @@ Pushes are live only: nothing from before you connected is sent. Before waiting,
 run `cw dev-queue tasks -c <client>` to see rows already parked or gated, and
 `cw orchestrate retire` to catch PRs that merged while you were away.
 
+Do not arm a `cw orchestrate watch` Monitor while pushes arrive. Arm it only if
+the launch prompt says the channel server was not reachable.
+
 ## Decision table
 
 | event_type            | Action                                                                     |
@@ -32,10 +34,14 @@ rows have been retired from this table.
 
 ## Link notices
 
-The channel proxy pushes two events about its own connection to the channel
-server. Their tag carries `event_type` and `client` only, and the body is
-`{event, client, message}`.
+The channel proxy pushes five events about its own connection and subscription.
+Their tag carries `event_type` and `client` only, and the body holds `event`,
+`client` and `message`.
 
+- `subscription_unsupported`, `subscription_rejected`: nothing is arriving.
+  Relay the `message` in one line and read current state with
+  `cw dev-queue tasks -c <client>`. Do not read the silence as "nothing to do".
+- `subscription_empty`: relay it in one line. Take no action on any row.
 - `upstream_disconnected`: no events are arriving. Say so in one line. Take no
   action on any row, and do not read the silence as "nothing to do".
 - `upstream_reconnected`: events from the gap are not replayed and may not have

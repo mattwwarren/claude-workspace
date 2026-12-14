@@ -139,6 +139,7 @@ EXPECTED_EXPORTS = {
     "max_cycles_exhausted",
     "new_ledger",
     "git_stdout_or_none",
+    "fix_pending_across_base_merges",
     "next_action",
     "one_line",
     "operator_settle",
@@ -178,7 +179,6 @@ EXPECTED_EXPORTS = {
     "unread_from_verdict",
     "verdict_ran_engine",
     "verify_diff_base",
-    "worktree_state",
 }
 
 

@@ -44,8 +44,9 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 import click
 
 from cw._hook_context import _read_cw_context
+from cw.cli._shell_scan import command_matches
 from cw.config import load_clients, load_orchestrator_config
-from cw.models import HOOK_CONTEXT_RELATIVE_PATH
+from cw.models import BASH_TOOL_NAME, HOOK_CONTEXT_RELATIVE_PATH
 from cw.models.client import CLIENT_CONTEXT_KEY
 
 if TYPE_CHECKING:
@@ -230,6 +231,38 @@ def _extract_bash_command(
         warn(f"tool_input.command is {type(command).__name__}, expected str")
         return None, run_in_background
     return command, run_in_background
+
+
+def _ignore_warning(_detail: str) -> None:
+    """A malformed Bash payload is simply not refused; nothing to report."""
+
+
+def classify_headless_bash(
+    payload: dict[str, object] | None,
+    segment_predicate: Callable[[list[str]], bool],
+    reason: str,
+) -> str | None:
+    """*reason* when *segment_predicate* refuses a headless worker's Bash call.
+
+    The shared verdict body of the Bash PreToolUse guards (#4062 extracted it
+    from ``guard_git_stash`` and ``guard_hook_install``). Total over the
+    payload's shape: a missing payload, another tool, a non-dict ``tool_input``,
+    a non-string or missing ``command`` and an unparseable command (unterminated
+    quote) all give no verdict. It does not guard the context-file read inside
+    :func:`active_headless_context`.
+    """
+    if payload is None or payload.get("tool_name") != BASH_TOOL_NAME:
+        return None
+    if active_headless_context(payload) is None:
+        return None
+    command, _run_in_background = _extract_bash_command(payload, _ignore_warning)
+    if command is None:
+        return None
+    try:
+        refused = command_matches(command, segment_predicate)
+    except ValueError:
+        return None
+    return reason if refused else None
 
 
 def find_lane_config(client: str | None, lane: str | None) -> LaneConfig | None:

@@ -26,8 +26,8 @@ from __future__ import annotations
 import copy
 import json
 import logging
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING, NoReturn
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
 from freezegun import freeze_time
@@ -36,21 +36,32 @@ from cw._lock_guard import held_locks
 from cw.auto_dev_result import AutoDevResult
 from cw.cli.stop_hook import headless, locked, sentinel
 from cw.config import load_state, save_state, state_file
+from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.events import read_events
+from cw.exceptions import CwError
 from cw.models import (
     AGENT_SPAWN_LAST_STAMPED_AT_KEY,
     AGENT_SPAWN_STAMP_KEY,
     AGENT_SPAWN_UNRESOLVED_COUNT_KEY,
     HOOK_CONTEXT_RELATIVE_PATH,
+    STAGED_EMIT_RESULT_KEY,
+    ClientConfig,
+    CompletionReason,
     CwState,
+    DevQueueStore,
     LastResultSource,
     OrchestratorEventType,
+    QueueItemStatus,
     SessionOrigin,
     SessionStatus,
+    Stage,
 )
-from cw.reconcile._shared import SentinelRouteOutcome
+from cw.reconcile import reconcile
+from cw.reconcile._shared import SPAWN_GRACE_SECONDS, SentinelRouteOutcome
+from tests._clients_yaml import staged_client, write_clients_yaml
 from tests._reconcile_helpers import LockProbeDaemon, _stage_complete_payload
-from tests._shared.session_seeding import _make_daemon_session
+from tests._shared.git_repos import conflicting_default_repo, seed_default_repo
+from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 from tests._shared.stop_hook_context import (
     _STAMP_ABSENT,
     _invoke_hook_command,
@@ -66,7 +77,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw._lock_guard import HeldLock
-    from cw.models import Session
+    from cw.models import Session, TicketTask
 
 
 def test_signal_stop_defer_snapshots_bg_task_count_to_agent_spawn_stamp(
@@ -495,13 +506,16 @@ def test_signal_stop_skip_arm_does_not_clobber_a_concurrent_increment(
 def test_signal_stop_deferral_touches_no_session_state_and_refreshes_stamp(
     tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ADR-0003 line 3 (#2229): a deferral turn does no session-state I/O, runs
+    """ADR-0003 line 3 (#2229): a deferral turn writes no session state, runs
     before the idempotency check, and keeps refreshing ``last_stamped_at``.
 
     The session is already COMPLETED -- were idempotency checked first, the
-    hook would return before writing the snapshot. ``load_state`` and
-    ``sessions_lock`` are replaced by stubs that raise, so any state I/O on the
-    deferral path fails the exit-code assertion. Two turns with the same
+    hook would return before writing the snapshot. ``sessions_lock`` is
+    replaced by a stub that raises, so any locked state I/O on the deferral
+    path fails the exit-code assertion. Since #4034 the deferral makes exactly
+    one lockless ``load_state`` read per turn (the origin lookup for the
+    early-return record); it is counted, and the session is left unchanged.
+    Two turns with the same
     ``background_tasks`` at different times pin that the unchanged-count
     snapshot is deliberately NOT skipped: ``last_stamped_at`` bounds the #2012
     distress-suppression deadline while the count is above zero.
@@ -521,7 +535,14 @@ def test_signal_stop_deferral_touches_no_session_state_and_refreshes_stamp(
         msg = "the deferral path must not touch session state"
         raise AssertionError(msg)
 
-    monkeypatch.setattr("cw.cli.stop_hook.locked.load_state", _no_state_io)
+    reads: list[None] = []
+    real_load_state = load_state
+
+    def _counting_load_state() -> CwState:
+        reads.append(None)
+        return real_load_state()
+
+    monkeypatch.setattr("cw.cli.stop_hook.locked.load_state", _counting_load_state)
     monkeypatch.setattr("cw.cli.stop_hook.locked.sessions_lock", _no_state_io)
     tasks = [{"id": "task-1", "description": "still running"}]
     stamps = []
@@ -538,6 +559,7 @@ def test_signal_stop_deferral_touches_no_session_state_and_refreshes_stamp(
         "2026-03-01T12:00:00+00:00",
         "2026-03-01T12:00:05+00:00",
     ]
+    assert len(reads) == 2
     after = next(s for s in load_state().sessions if s.id == session.id).model_dump()
     assert after == before
 
@@ -1275,3 +1297,319 @@ def test_signal_stop_prepared_sentinel_discarded_when_session_settles_before_loc
         event_types=[OrchestratorEventType.SESSION_COMPLETED],
     )
     assert not any(e.payload.get("session_id") == session.id for e in events)
+
+
+# ---------------------------------------------------------------------------
+# #4145: an IMPL completion over a conflicting branch parks at the Stop hook
+# ---------------------------------------------------------------------------
+
+_BRANCH_GATE = "branch_behind_main"
+
+
+def _seed_impl_stop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+    *,
+    conflict: bool = True,
+    emitted: bool = True,
+    transcript: bool = True,
+    stage: Stage = Stage.IMPL,
+) -> Path:
+    """A headless DAEMON session on a real repo, its RUNNING row and its result.
+
+    The session's worktree is the repo itself (``tmp_path / "worktree"``), so
+    the row stamps it and the gate probes it. *emitted* records a ``cw result
+    emit`` stage_complete; otherwise *transcript* writes only the transcript
+    sentinel; with neither the Stop defers.
+    """
+    if conflict:
+        conflicting_default_repo(make_git_repo, "worktree")
+    else:
+        seed_default_repo(make_git_repo, "worktree")
+    session = _seed_session(tmp_path)
+    worktree = session.worktree_path
+    assert worktree is not None
+    _write_hook_context_file(
+        worktree, workspace_path=session.workspace_path, headless=True
+    )
+    write_clients_yaml(staged_client("client-a", session.workspace_path))
+    if emitted:
+        state = load_state()
+        target = next(s for s in state.sessions if s.id == session.id)
+        target.last_result = _sentinel_payload_2566()
+        target.last_result_source = LastResultSource.EMIT_CLI
+        save_state(state)
+    elif transcript:
+        home = tmp_path / "home-4145"
+        frame = (
+            "<<<AUTO_DEV_RESULT\n"
+            + json.dumps(_sentinel_payload_2566())
+            + "\nAUTO_DEV_RESULT>>>"
+        )
+        _write_stop_hook_transcript(home, worktree, _CSID_2566, frame)
+        monkeypatch.setattr("cw._util.Path.home", lambda: home)
+    save_dev_queue(
+        DevQueueStore(
+            tasks=[
+                _make_ticket_task(
+                    ticket_id=_TICKET_2566,
+                    client="client-a",
+                    session_id=session.id,
+                    status=QueueItemStatus.RUNNING,
+                    stage=stage,
+                    worktree_path=worktree,
+                )
+            ]
+        )
+    )
+    return worktree
+
+
+def _stop_4145(worktree: Path) -> None:
+    result = _invoke_hook_command(
+        "signal-stop", _stop_payload(worktree, session_id=_CSID_2566)
+    )
+    assert result.exit_code == 0, result.output
+
+
+def _only_row() -> TicketTask:
+    (row,) = load_dev_queue().tasks
+    return row
+
+
+def _record_probes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[HeldLock, ...]]:
+    """Wrap the one-row probe, recording the locks held at each call."""
+    from cw.dispatch import branch_freshness
+
+    held: list[tuple[HeldLock, ...]] = []
+    real = branch_freshness.row_branch_conflicts
+
+    def _recording(*args: Any, **kwargs: Any) -> frozenset[tuple[str, str]]:
+        held.append(held_locks())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(branch_freshness, "row_branch_conflicts", _recording)
+    return held
+
+
+@pytest.mark.parametrize("emitted", [True, False], ids=["emitted", "transcript"])
+def test_a_conflicting_impl_stop_parks_at_impl(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+    emitted: bool,
+) -> None:
+    worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo, emitted=emitted)
+    held = _record_probes(monkeypatch)
+
+    _stop_4145(worktree)
+
+    row = _only_row()
+    assert (row.status, row.stage, row.disposition) == (
+        QueueItemStatus.BLOCKED_ON_USER,
+        Stage.IMPL,
+        _BRANCH_GATE,
+    )
+    assert held == [()]
+
+
+def test_a_clean_impl_stop_advances(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+) -> None:
+    worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo, conflict=False)
+
+    _stop_4145(worktree)
+
+    row = _only_row()
+    assert row.stage == Stage.REVIEW
+    assert row.disposition != _BRANCH_GATE
+
+
+@pytest.mark.parametrize(
+    ("stage", "emitted"),
+    [
+        pytest.param(Stage.IMPL, False, id="deferred"),
+        pytest.param(Stage.REVIEW, True, id="review-row"),
+    ],
+)
+def test_a_deferred_stop_or_a_review_row_is_not_probed(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+    stage: Stage,
+    emitted: bool,
+) -> None:
+    worktree = _seed_impl_stop(
+        tmp_path,
+        monkeypatch,
+        make_git_repo,
+        emitted=emitted,
+        transcript=emitted,
+        stage=stage,
+    )
+    held = _record_probes(monkeypatch)
+    if not emitted:
+        monkeypatch.setattr("cw._util.Path.home", lambda: tmp_path / "no-home")
+
+    _stop_4145(worktree)
+
+    assert held == []
+    assert _only_row().disposition != _BRANCH_GATE
+
+
+_PRE_LOCK_PROBE_FAILED = (
+    "session=sess940g pre-lock branch-conflict probe failed; the IMPL "
+    "branch_behind_main gate will not park on this Stop"
+)
+
+
+def test_a_queue_read_failure_fails_open_and_warns(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The pre-lock read fails inside the queue loader; the routing read that
+    follows succeeds, so the conflicting branch advances."""
+    from cw.reconcile._shared import _routing
+
+    worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo)
+    real = _routing.load_dev_queue
+    reads: list[None] = []
+
+    def _unreadable_once() -> DevQueueStore:
+        reads.append(None)
+        if len(reads) == 1:
+            msg = "queue unreadable"
+            raise OSError(msg)
+        return real()
+
+    monkeypatch.setattr(_routing, "load_dev_queue", _unreadable_once)
+
+    with caplog.at_level(logging.WARNING):
+        _stop_4145(worktree)
+
+    assert len(reads) > 1
+    assert _only_row().stage == Stage.REVIEW
+    assert (
+        f"find_running_task_for_session skipped for ticket {_only_row().ticket_id}: "
+        "dev queue unreadable (OSError)"
+    ) in [r.getMessage() for r in caplog.records]
+
+
+def test_a_client_config_failure_fails_open_and_warns(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from cw.reconcile._shared import _routing
+
+    worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo)
+    real = _routing._deps.load_effective_clients
+    loads: list[None] = []
+
+    def _unloadable_once() -> dict[str, ClientConfig]:
+        loads.append(None)
+        if len(loads) == 1:
+            msg = "clients.yaml unreadable"
+            raise CwError(msg)
+        return real()
+
+    monkeypatch.setattr(_routing._deps, "load_effective_clients", _unloadable_once)
+
+    with caplog.at_level(logging.WARNING):
+        _stop_4145(worktree)
+
+    assert _only_row().stage == Stage.REVIEW
+    assert _PRE_LOCK_PROBE_FAILED in [r.getMessage() for r in caplog.records]
+
+
+def _strand_partial_routed_session(worktree: Path) -> None:
+    """Stamp the staged-emit flag; name the session and give it a surface.
+
+    Reconcile reads the ticket from an ``auto-dev/<ticket>`` session name.
+    """
+    context_path = worktree / HOOK_CONTEXT_RELATIVE_PATH
+    context = json.loads(context_path.read_text(encoding="utf-8"))
+    context[STAGED_EMIT_RESULT_KEY] = True
+    context_path.write_text(json.dumps(context), encoding="utf-8")
+    state = load_state()
+    (session,) = state.sessions
+    session.name = f"client-a/auto-dev/{_TICKET_2566}"
+    session.surface_ref = _CSID_2566[:8]
+    save_state(state)
+
+
+def test_a_reconcile_replay_leaves_the_impl_conflict_park(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    make_git_repo: Callable[..., Path],
+) -> None:
+    """A partial-route park holds when the session leaves the daemon roster."""
+    worktree = _seed_impl_stop(tmp_path, monkeypatch, make_git_repo)
+    _strand_partial_routed_session(worktree)
+
+    result = _invoke_hook_command(
+        "signal-stop",
+        _stop_payload(
+            worktree, session_id=_CSID_2566, background_tasks=[{"id": "task-1"}]
+        ),
+    )
+    assert result.exit_code == 0, result.output
+    parked = _only_row()
+    assert (parked.status, parked.disposition) == (
+        QueueItemStatus.BLOCKED_ON_USER,
+        _BRANCH_GATE,
+    )
+    (session,) = load_state().sessions
+    assert session.status == SessionStatus.ACTIVE
+
+    # A non-empty roster without this session's surface keeps the outage guard
+    # quiet and makes the session a phantom.
+    monkeypatch.setattr(
+        "cw.reconcile.core._claude_agents_json",
+        lambda: [{"sessionId": "live-ref"}],
+    )
+    state = load_state()
+    state.sessions.append(
+        _make_daemon_session(
+            id="alive",
+            name="client-a/alive",
+            client="client-a",
+            workspace_path=session.workspace_path,
+            worktree_path=tmp_path / "alive-worktree",
+            surface_ref="live-ref",
+            started_at=datetime.now(UTC),
+        )
+    )
+    save_state(state)
+    with freeze_time(datetime.now(UTC) + timedelta(seconds=SPAWN_GRACE_SECONDS + 60)):
+        reconcile()
+
+    row = _only_row()
+    assert (row.status, row.stage, row.disposition, row.session_id) == (
+        QueueItemStatus.BLOCKED_ON_USER,
+        Stage.IMPL,
+        _BRANCH_GATE,
+        session.id,
+    )
+    reloaded = _reload(session.id)
+    assert reloaded.status == SessionStatus.COMPLETED
+    assert reloaded.completed_reason == CompletionReason.NORMAL
+    pages = read_events(
+        consumer="test-4145-replay",
+        event_types=[OrchestratorEventType.SENTINEL_STAGE_MISMATCH],
+    )
+    assert pages == []

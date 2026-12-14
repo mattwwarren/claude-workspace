@@ -69,6 +69,7 @@ from cw.tick_snapshot import record_client_tick
 from tests import _git_sandbox
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._reconcile_helpers import probe_sessions_lock_free
+from tests._shared.default_paths import default_path
 from tests._shared.dispatch_fixtures import (
     _seed_inbox_with_cursor,
     _spy_parse_lines,
@@ -3285,7 +3286,7 @@ def run_env(tmp_orchestrate_dirs: Path) -> Path:
     write_clients_yaml(
         ClientSpec(
             "client-a",
-            "/tmp/ws",
+            default_path("ws"),
             lanes=[
                 {"name": name, "reap_policy": ReapPolicy.SIGNAL_ONLY}
                 for name in ("default", "lane-x", "lane-y")
@@ -3730,7 +3731,7 @@ def _idle_client_ticks(client: str = "idle-client") -> OrchestratorEvent:
 
     The client is configured: the overlay only covers clients in clients.yaml.
     """
-    write_clients_yaml(ClientSpec(client, "/tmp/ws-idle-tick"))
+    write_clients_yaml(ClientSpec(client, default_path("ws-idle-tick")))
     payload: dict[str, object] = {
         "client": client,
         "claimed": 0,

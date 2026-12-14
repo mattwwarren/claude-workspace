@@ -310,9 +310,17 @@ session it spawns, and into no other session:
   set to the base URL in effect at launch (the env var, else
   `http://127.0.0.1:8789`).
 - It launches the session with `--agent cw-orchestrator --mcp-config <file>
-  --dangerously-load-development-channels server:cw-operator`.
-  `--strict-mcp-config` is not passed, so the session keeps its normal MCP
-  servers as well. The repo's `.mcp.json` is not touched.
+  --dangerously-load-development-channels=server:cw-operator`. The flag is one
+  `=`-joined token because it is variadic: a separate value token would let it
+  consume the launch prompt that follows. `--strict-mcp-config` is not passed,
+  so the session keeps its normal MCP servers as well. The repo's `.mcp.json`
+  is not touched.
+- `cw orchestrator-start` writes no hook or context files (#3967): no Stop hook
+  to end the session after its first turn, and no `cw-context.json` to make
+  `cw guard-cwd` block Bash in the checkout. Before the spawn it removes cw's
+  own files that a closed or completed session left in the workspace (only
+  cw's entries in `settings.local.json`; your keys stay). Files whose owner is
+  live, or cannot be found, are kept and reported on stderr.
 - It attaches this terminal to the session by default (#3667). When stdin and
   stdout are both a TTY, it runs `claude attach <short id>` and blocks until
   you detach, after a one-line hint: detach with Ctrl+Z; do NOT use Ctrl+D,
@@ -324,9 +332,9 @@ session it spawns, and into no other session:
   non-zero attach) prints the attach command to stderr and never fails or
   removes the session: the command exits 0 whenever the spawn succeeded.
 - `cw spawn close <id>` removes the file, on a first close and on a re-close of
-  an already-completed session. Other completion paths (reconcile, the Stop
-  hook, `cw session done`) leave it behind; it is a small file named by the
-  session id.
+  an already-completed session. Other completion paths (reconcile,
+  `cw spawn complete`, `cw doctor --reap <SESSION>`) leave it behind; it is a
+  small file named by the session id.
 - Before spawning, it probes the base URL's host and port. When nothing
   listens it prints `warning: cw-operator channel server not reachable at
   <url>; start it with: cw queue-channel serve --host <h> --port <p>. ...` on
@@ -337,9 +345,24 @@ session it spawns, and into no other session:
   match refuses with a "pass -c <name>" message; there is no first-client
   fallback. A nested match uses the more specific client and warns.
 
-A resumed orchestrator (`cw resume`) does not get the `--mcp-config` or the
-channel flag back, so it loses `cw-operator` until restarted with
+**Idle stop.** The Claude daemon stops a finished or waiting session that is
+left unattached for about an hour, and its `cw-operator` pushes stop with it.
+Stay attached, or pin the session with Ctrl+T in `claude agents`; otherwise
+pushes stop after about an hour. cw adds no keep-alive and no scheduled wakeup
+(#4309).
+
+**Restart.** A stopped and restarted orchestrator session does not keep the
+`--dangerously-load-development-channels` flag, so it receives no more pushes
+(cw's resume trigger does not apply to orchestrators): start a new one with
 `cw orchestrator-start`.
+
+**Tool surface.** Removing the orchestrator agent's `tools:` line gives the
+unattended orchestrator your full tool surface: every MCP server and connector,
+Skill, Monitor, and unrestricted Bash, subject to your permission settings.
+`acceptEdits` is unchanged and `disallowed_mcp_tools` still applies. The
+session has this while it consumes `cw-operator` events whose content can
+originate outside the machine. `disallowed_mcp_tools` covers MCP tools only and
+is not per client; ADR-0003's #3967 amendment records the acceptance.
 
 ### All sessions via `.mcp.json`
 
@@ -363,13 +386,16 @@ session started in that workspace loads it:
 
 `cw init` does not auto-wire `cw-operator` into `.mcp.json` the way it does
 for `cw-queue-events`/`cw-pr-events`; copy the example in by hand when you want
-this route. The skills and runbook now adopt the channel through
-`cw orchestrator-start` (the per-session route above), which supersedes the
-deferral once tracked in #1003.
+this route. The file loads the server in every session in the workspace. Start
+those sessions with `--dangerously-load-development-channels=server:cw-operator`
+too; whether pushes arrive without the flag is unverified. The skills and
+runbook now adopt the channel through `cw orchestrator-start` (the per-session
+route above), which supersedes the deferral once tracked in #1003.
 
 There is no `operator-channel serve` subcommand — the channel rides the
 existing `cw queue-channel serve` process (`cw_queue_events_server.make_app()`
-mounts the three `cw-operator` routes alongside its own three). Start (or
+mounts the two `cw-operator` SSE routes and the `/operator/` subscription
+routes alongside its own three). Start (or
 keep running) `cw queue-channel serve` as usual; `cw-operator` becomes
 available on the same host/port automatically.
 
@@ -380,25 +406,109 @@ session is connected is not pushed later; it stays in the channel log, and a
 held ticket stays visible in the dev queue. See
 [`event-channel-wire-contract.md`](event-channel-wire-contract.md).
 
-### `--client-id` scoping
+### Attaching one session by hand
 
-Like `cw-queue-events`, the `cw-operator` proxy accepts an optional
-`--client-id` to scope the subscription to one client's events (matched
-against each admitted event's `client` payload field). The
-`CW_OPERATOR_EVENTS_CLIENT_ID` env var is an equivalent alternative
-(`--client-id` wins when both are set). Omitting both relays every admitted
-event across all clients.
+Any `claude` session can subscribe to `cw-operator` without the per-client
+`.mcp.json` entry, because the proxy infers the client from the session's
+working directory (#3979). Pass the server inline, with the dev-channels flag:
 
-**Known gap:** `pr.registered`'s payload has no `client` key (a pre-existing
-producer gap; fixing the producer is out of scope for this channel — see
-GitHub #1002). The `cw-operator` proxy special-cases `pr.registered` to
-always relay it regardless of `--client-id`, since a client-scoped operator
-silently missing PR registrations is worse than rare cross-client noise on
-this one low-volume event type. This is the same trade-off, applied
-one level downstream, that the filter engine itself does not need to make
-(the filter's `event_types`/`task_transition_statuses`/`liveness_min_bucket`
-fields have no notion of `client` at all — client scoping is a proxy-side
-concern only).
+```
+claude --mcp-config '{"mcpServers":{"cw-operator":{"command":"cw","args":["operator-channel","proxy"]}}}' \
+  --dangerously-load-development-channels=server:cw-operator
+```
+
+To override the inferred client, add `"--client-id","<client>"` to `args`. A
+session attached this way is not registered with cw and gets none of the
+orchestrator launch's wiring. It needs no `cw orchestrate watch` Monitor while
+the channel is up, and it is subject to the same idle-stop limit as above.
+
+### Subscriptions (#3979)
+
+The server filters `cw-operator` pushes per connection. Each proxy process
+makes a connection id (`uuid4().hex`), dials
+`/sse/operator/?connection_id=<id>`, and registers a **subscription** for it
+in an in-memory registry on the `cw queue-channel serve` process: one client,
+optionally narrowed to lanes and tickets. The rule is the one
+`cw orchestrate watch --client/--lane/--ticket` applies. A connection without
+the query parameter (an older proxy) still gets the unfiltered stream. The
+registry is not persisted and records no orchestrator event; it changes no
+dev-queue row.
+
+**Initial scope.** At start the proxy subscribes to, in order:
+
+- nothing, in a dispatched worker session (a worker does not subscribe; its
+  `subscribe` tool is refused). Logged and pushed at warning;
+- `--client-id`, else `CW_OPERATOR_EVENTS_CLIENT_ID`;
+- the client inferred from the current directory (its workspace, repo or a
+  dispatch-worktree base), as `cw orchestrator-start` infers it.
+
+When inference fails (two clients claim the directory, no client does, or
+`clients.yaml` cannot be read) the session is subscribed to nothing: the
+proxy logs the reason at ERROR, forwards nothing, and pushes
+`subscription_empty` at error level once. It never falls back to the
+unfiltered stream (ARCHITECTURE.md §7 principle 12). Call `subscribe`.
+
+**Held until registered.** The server holds a connection's records until its
+first registration is answered, then filters them against the result, so
+nothing broadcast between connect and registration is lost on success. An
+empty or rejected scope discards them.
+
+**What a scoped session receives.** Events whose `client` matches, narrowed by
+lane and ticket. Events with no client are not forwarded, except
+`pr.registered`, whose payload has no `client` key (a producer gap, #1002) and
+so goes to every connection that has a client. Client-less pages, such as a
+fleet-wide `session.needs_attention` (`gh_availability_outage`) or the roster
+skip-streak page, reach `cw event tail` and connections without a
+subscription only. The `session.needs_attention.digest` each connection gets
+holds only the entries in its scope, with `count` and `title` recomputed; a
+connection with no matching entry gets no digest.
+
+**Latch gap.** The server keeps one page latch for all connections. A page
+sent while no connected session matched it is not sent again; the row stays
+parked, and `status` shows it.
+
+**Tools.** The proxy serves four MCP tools, each returning JSON text (an
+error sets `is_error`). None changes a dev-queue row:
+
+- `subscribe(client, lanes?, tickets?)`: replace the subscription. An
+  unknown client or lane is refused and the previous scope stays.
+- `status()`: the subscription, the rows in scope that are parked (including
+  held) or stuck right now with their next `cw` command, and other sessions
+  whose scope or marks overlap. An error means the state is unknown, not that
+  nothing is parked.
+- `mark(ticket | pr)` and `unmark(ticket | pr)`: tell other sessions you are
+  working on a ticket or PR. Advisory only. Marks are dropped when the
+  connection drops and are not re-sent after a reconnect.
+
+**`peer_marks`.** When another connection holds a mark in the same client for
+the push's ticket or PR, the push carries
+`peer_marks: [{connection_id, ticket, pr, marked_at}]` (per entry in a
+digest). Connection ids outside the proxy are always the first 8 characters.
+A push with no peer mark is unchanged, and the channel log on disk never is.
+
+**HTTP routes.** On the queue-events server, next to `/sse/operator`:
+
+- `PUT` / `GET /operator/subscriptions/{id}`: set the scope / read `status`;
+- `PUT` / `DELETE /operator/subscriptions/{id}/marks`: add / remove a mark;
+- `GET /operator/presence?client=&lane=&ticket=`: `{"present": bool}`,
+  whether any connected session's subscription matches that row.
+
+Errors are `{"error": <code>, "detail": <text>}`. **These routes carry no
+authentication and are for loopback use**, on the same terms as
+`/sse/operator`: binding `cw queue-channel serve --host` to a non-loopback
+address exposes parked rows and presence, as it already exposes the events.
+
+**Failure behaviour.** On every connect the proxy registers after the client's
+`initialized` and before relaying, then sends `upstream_reconnected` with a
+note that marks were dropped. A rejected registration (400, 422, 503) pushes
+`subscription_rejected`; the server holds an empty scope until `subscribe`. A
+server with no subscription routes (404, an older cw) pushes
+`subscription_unsupported` and the proxy forwards nothing until the server is
+restarted. Unreachable state is always an error, never an empty list.
+
+**Upgrade order.** Restart `cw queue-channel serve` first, then the sessions.
+A new proxy against an old server forwards nothing; an old proxy against a
+new server keeps its unfiltered stream.
 
 ## Degradation contract
 

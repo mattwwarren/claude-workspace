@@ -26,7 +26,8 @@ a sentinel carries one — and they never share values, so always say which.
 - **Task** (queue row, `TicketTask`, "entry") — the dev-queue record for one
   ticket on one client. `cw dev-queue tasks` prints one row per task; a ticket
   that is requeued keeps its row. `add`, `remove`, `cancel`, `clear`, and
-  `prune` all act on tasks, addressed by ticket id.
+  `prune` all act on tasks, addressed by ticket id. A PENDING task changes
+  stage with `requeue --stage`; `remove` discards its recorded state.
 - **Client** (project) — one configured repo in `clients.yaml`, selected with
   `-c <client>`. `cw init` calls it a project; the config calls it a client.
 - **Lane** — a scheduling boundary inside a client: its own `max_parallel`
@@ -477,8 +478,15 @@ running.
 `cw-operator` topic) and `cw pr-channel serve` (default `127.0.0.1:8788`) push events into
 subscribed Claude sessions; wire `cw queue-channel proxy`, `cw pr-channel proxy`, and
 `cw operator-channel proxy` into `.mcp.json` (examples in `config/*.mcp.json.example`).
+`cw orchestrator-start` wires `cw-operator` per session and writes no hook or context
+files; to attach one session by hand, pass the proxy inline with
+`--dangerously-load-development-channels=server:cw-operator` (`docs/operator-channel.md`).
 The `cw-operator` channel is the low-volume "operator should look at this" stream — see
-`docs/operator-channel.md`.
+`docs/operator-channel.md`. The server filters it per session: the proxy subscribes to
+`--client-id` or the client inferred from the working directory, and serves the MCP tools
+`subscribe`, `status` (parked and stuck rows in scope, overlapping sessions), `mark` and
+`unmark` (advisory). A subscribed session gets no client-less pages; read those with
+`cw event tail`. After an upgrade restart `cw queue-channel serve` before the sessions.
 
 **Find a worker's transcript** — `cw peek <session>` covers most reads. For the raw file
 (canonical — do NOT grep the daemon roster by the cw session id; it keys on the daemon

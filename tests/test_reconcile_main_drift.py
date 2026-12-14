@@ -54,6 +54,7 @@ from tests._reconcile_helpers import (
     _mk_daemon_session_with_worktree,
     probe_sessions_lock_free,
 )
+from tests._shared.default_paths import default_path
 from tests._shared.git_repos import commit_tracked_file, git_in
 
 
@@ -385,8 +386,9 @@ def _clean(_c: object) -> bool:
 _CLIENTS = {"client-a": ClientConfig(name="client-a", workspace_path=Path("/tmp/ws"))}
 
 
-def _live(sid: str = "s1", wt: str = "/tmp/wt-a") -> Session:
-    return _mk_daemon_session_with_worktree(sid, SessionStatus.ACTIVE, Path(wt))
+def _live(sid: str = "s1", wt: str | None = None) -> Session:
+    worktree = Path(wt) if wt is not None else default_path("wt-a")
+    return _mk_daemon_session_with_worktree(sid, SessionStatus.ACTIVE, worktree)
 
 
 def _stub_store(payload: str | None) -> MainDriftProbes:

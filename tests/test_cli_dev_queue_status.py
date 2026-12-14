@@ -56,6 +56,7 @@ from tests._dispatch_tick_helpers import (
     seed_dispatch_events,
     skip_tick_events,
 )
+from tests._shared.default_paths import default_path
 from tests._shared.session_seeding import _make_ticket_task, _patch_ticks
 from tests._ticket_view_helpers import bound_session_for, seed_queue
 
@@ -927,7 +928,7 @@ class TestClientsLoadedOnce:
 
 def _write_bad_client_name() -> None:
     """A ``clients.yaml`` that fails validation with a ``CwError``."""
-    write_clients_yaml(ClientSpec("bad;name", "/tmp/does-not-matter"))
+    write_clients_yaml(ClientSpec("bad;name", default_path("does-not-matter")))
 
 
 def _lane_caps_line(output: str, client: str) -> str:

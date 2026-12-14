@@ -20,6 +20,7 @@ from typing import Final
 
 from cw.auto_dev_result import (
     AWAITING_CI_EVIDENCE_BLOCKER_REASON,
+    GATE_NOT_RUN_BLOCKER_REASON,
     GATE_TIMEOUT_BLOCKER_REASON,
     OPERATOR_UNAVAILABLE_BLOCKER_REASONS,
     PAUSED_FOR_USER_INPUT_STATUSES,
@@ -76,6 +77,13 @@ REVIEW_ENGINE_UNSUPPORTED_DISPOSITION: Final = (
 # releases it by running the gate by hand, `prep_pr_state.py gate-pass record`
 # (only for a gate `detect-gates` names, #4049) and `cw dev-queue requeue`.
 GATE_TIMEOUT_DISPOSITION: Final = "gate_timeout"
+# An IMPL, REVIEW or FINALIZE row parked because a gate job was not run: lost
+# three times, its calls errored three times in a row, or (on a host without
+# the job runner) a gate call was cut off. Nothing passed or failed. An
+# operator-gated park routed like GATE_TIMEOUT_DISPOSITION: not a HOLD, not a DRAIN, not
+# escalation-eligible and not reap-eligible. Released by `cw dev-queue requeue`
+# once the operator has fixed what stopped the run.
+GATE_NOT_RUN_DISPOSITION: Final = "gate_not_run"
 # #3618: a FINALIZE row parked because mapped CI checks
 # (`quality_gates.ci_evidence`) have not all finished green at the PR head; cw
 # did not arm auto-merge. An operator-gated park like GATE_TIMEOUT_DISPOSITION:
@@ -449,6 +457,18 @@ def _derive_disposition(status: str | None) -> str | None:
     return "abandoned"
 
 
+# blocker.reason -> its own operator-gated (not hold) park disposition.
+_OPERATOR_GATED_REASON_DISPOSITIONS: Final[dict[str, str]] = {
+    REVIEW_ENGINE_MODIFIED_BLOCKER_REASON: REVIEW_ENGINE_MODIFIED_DISPOSITION,
+    REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON: (
+        REVIEW_ENGINE_UNSUPPORTED_DISPOSITION
+    ),
+    GATE_TIMEOUT_BLOCKER_REASON: GATE_TIMEOUT_DISPOSITION,
+    GATE_NOT_RUN_BLOCKER_REASON: GATE_NOT_RUN_DISPOSITION,
+    AWAITING_CI_EVIDENCE_BLOCKER_REASON: AWAITING_CI_EVIDENCE_DISPOSITION,
+}
+
+
 def _hold_aware_disposition(
     status: str | None, blocker_reason: str | None
 ) -> str | None:
@@ -465,20 +485,17 @@ def _hold_aware_disposition(
     read), while ``disposition`` / ``HOLD_DISPOSITIONS`` is the *selection*
     contract consumers match on to find every hold-class park at once.
 
-    Two reasons get their own operator-gated (not hold) disposition:
-    ``review_engine_modified`` (#3039) and ``gate_timeout`` (#3372 reuse
-    path, #3380 create path).
+    The reasons in ``_OPERATOR_GATED_REASON_DISPOSITIONS`` get their own
+    operator-gated (not hold) disposition, among them
+    ``review_engine_modified`` (#3039), ``gate_timeout`` (#3372 reuse path,
+    #3380 create path) and ``gate_not_run``.
     """
     if blocker_reason in OPERATOR_UNAVAILABLE_BLOCKER_REASONS:
         return AWAITING_OPERATOR_DISPOSITION
-    if blocker_reason == REVIEW_ENGINE_MODIFIED_BLOCKER_REASON:
-        return REVIEW_ENGINE_MODIFIED_DISPOSITION
-    if blocker_reason == REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON:
-        return REVIEW_ENGINE_UNSUPPORTED_DISPOSITION
-    if blocker_reason == GATE_TIMEOUT_BLOCKER_REASON:
-        return GATE_TIMEOUT_DISPOSITION
-    if blocker_reason == AWAITING_CI_EVIDENCE_BLOCKER_REASON:
-        return AWAITING_CI_EVIDENCE_DISPOSITION
+    if blocker_reason is not None:
+        gated = _OPERATOR_GATED_REASON_DISPOSITIONS.get(blocker_reason)
+        if gated is not None:
+            return gated
     return _derive_disposition(status)
 
 

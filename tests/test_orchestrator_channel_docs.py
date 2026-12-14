@@ -9,13 +9,17 @@ started any other way.
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
+from cw.orchestrator_session import ORCHESTRATOR_CHANNEL, ORCHESTRATOR_MCP_SERVER
 from tests._shared.workflow_text import _norm, yaml_fence_containing
 
 ROOT = Path(__file__).parent.parent
 SKILLS = ROOT / ".claude" / "skills"
 OPERATOR_DOC = ROOT / "docs" / "operator-channel.md"
+ORCHESTRATOR_AGENT = ROOT / ".claude" / "agents" / "cw-orchestrator.md"
 
 
 def _read(path: Path) -> str:
@@ -99,3 +103,106 @@ def test_operator_channel_doc_names_stuck_push_and_next_command() -> None:
     assert "task.pending_stuck" in doc
     assert "next_command" in doc
     assert "Parity with `cw orchestrate watch`" in doc
+
+
+def test_orchestrator_agent_handles_the_subscription_notices() -> None:
+    notices = _between(
+        _read(ORCHESTRATOR_AGENT), "## Link notices", "## Other event types"
+    )
+    for name in (
+        "subscription_unsupported",
+        "subscription_rejected",
+        "subscription_empty",
+    ):
+        assert f"`{name}`" in notices
+    assert "nothing is arriving" in notices
+    assert "cw dev-queue tasks -c <client>" in notices
+
+
+def test_operator_channel_doc_documents_subscriptions() -> None:
+    """#3979: the four tools, presence, peer_marks, and the unauthenticated routes."""
+    doc = _norm(_read(OPERATOR_DOC))
+    for tool in ("`subscribe(", "`status()`", "`mark(", "`unmark("):
+        assert tool in doc
+    assert "/operator/presence" in doc
+    assert "peer_marks" in doc
+    assert "carry no authentication and are for loopback use" in doc
+    assert "### `--client-id` scoping" not in doc
+    assert "three `cw-operator` routes" not in doc
+
+
+_ATTACH_HEADING = "Attaching one session by hand"
+_DEV_CHANNELS_FLAG = "--dangerously-load-development-channels"
+
+
+def _attach_section() -> str:
+    """The doc's "Attaching one session by hand" section, raw (fences intact)."""
+    doc = _read(OPERATOR_DOC)
+    match = re.search(rf"^#+ {_ATTACH_HEADING}.*$", doc, flags=re.MULTILINE)
+    assert match is not None, f"{_ATTACH_HEADING!r} heading missing"
+    rest = doc[match.end() :]
+    following = re.search(r"^#{1,3} ", rest, flags=re.MULTILINE)
+    return rest[: following.start()] if following else rest
+
+
+def test_operator_channel_doc_documents_attaching_one_session_by_hand() -> None:
+    section = _attach_section()
+    inline = re.search(r"--mcp-config '(\{.*?\})'", section)
+    assert inline is not None, "inline --mcp-config JSON missing"
+    config = json.loads(inline.group(1))
+    assert list(config["mcpServers"]) == [ORCHESTRATOR_MCP_SERVER]
+    server = config["mcpServers"][ORCHESTRATOR_MCP_SERVER]
+    assert server["command"] == "cw"
+    assert server["args"] == ["operator-channel", "proxy"]
+    assert f"{_DEV_CHANNELS_FLAG}={ORCHESTRATOR_CHANNEL}" in section
+    assert "--client-id" in section
+
+
+def test_operator_channel_doc_uses_the_single_token_channel_flag() -> None:
+    doc = _norm(_read(OPERATOR_DOC))
+    assert f"{_DEV_CHANNELS_FLAG}={ORCHESTRATOR_CHANNEL}" in doc
+    assert f"{_DEV_CHANNELS_FLAG} {ORCHESTRATOR_CHANNEL}" not in doc
+
+
+def test_operator_channel_doc_has_no_cw_resume_or_session_done_command() -> None:
+    doc = _norm(_read(OPERATOR_DOC))
+    assert "cw resume" not in doc
+    assert "cw session done" not in doc
+
+
+def test_operator_channel_doc_pins_the_idle_stop_limit() -> None:
+    doc = _norm(_read(OPERATOR_DOC))
+    for needle in ("about an hour", "Ctrl+T", "claude agents", "#4309"):
+        assert needle in doc, needle
+    assert "adds no keep-alive" in doc
+
+
+def test_operator_channel_doc_pins_the_restart_limit() -> None:
+    """A stopped and restarted orchestrator is not a way to get pushes back."""
+    doc = _norm(_read(OPERATOR_DOC))
+    assert "does not keep the" in doc
+    assert "start a new one with `cw orchestrator-start`" in doc
+    assert "respawn restores" not in doc
+    assert "attach restores" not in doc
+
+
+def test_operator_channel_doc_states_the_tool_surface_disclosure() -> None:
+    doc = _norm(_read(OPERATOR_DOC))
+    assert "your full tool surface" in doc
+    assert "`disallowed_mcp_tools` still applies" in doc
+    assert "`cw orchestrator-start` writes no hook or context files" in doc
+
+
+def test_cw_orchestration_watching_includes_the_by_hand_attach() -> None:
+    content = _read(SKILLS / "cw-orchestration" / "SKILL.md")
+    watching = _between(content, "- **Watching.**", "- **Posting tracker comments.**")
+    assert "claude --mcp-config" in watching
+    assert f"{_DEV_CHANNELS_FLAG}={ORCHESTRATOR_CHANNEL}" in watching
+    assert "operator-channel" in watching
+
+
+def test_orchestrate_sprint_phase4_points_to_the_by_hand_attach() -> None:
+    content = _read(SKILLS / "orchestrate-sprint" / "SKILL.md")
+    phase4 = _between(content, "### Phase 4", "### Phase 5")
+    assert "/cw-orchestration" in phase4
+    assert "attach" in phase4

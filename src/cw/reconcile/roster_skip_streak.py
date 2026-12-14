@@ -13,7 +13,8 @@ stays silent while the streak persists, and re-arms after a tick that used
 the roster. A failed read (``reason="failed"``) is not a skip: it keeps the
 daemon-outage path, so it ends the streak too. The event is fleet-wide
 (``client=""``, like ``gh_availability_outage``), so ``cw orchestrate
-watch`` filters it while ``cw event tail`` and the operator channel show it.
+watch`` filters it while ``cw event tail`` shows it, as do operator-channel
+connections without a subscription (a subscribed session does not, #3979).
 
 State is an in-process edge latch, the ``dirty_checks._ANNOUNCED_OUTAGES``
 precedent (#2662), with two differences. It is settled in-lock, once per

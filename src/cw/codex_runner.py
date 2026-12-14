@@ -26,6 +26,8 @@ from cw.executor_launch import _launch_logged_subprocess
 from cw.worktree import apply_worker_tmpdir
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cw.models.usage import UsageStage
 
 # Per-run output of the detached ``cw codex run`` job. Private: harvest never
@@ -248,7 +250,11 @@ class RealCodexRunner:
 class FakeCodexRunner:
     """Test double: records invocation details; returns configurable results.
 
-    Mirrors FakeFireAndForgetRunner in cw.executor.core.
+    Mirrors FakeFireAndForgetRunner in cw.executor.core. *side_effect*, when
+    set, is called with the run's working directory during each call, before
+    the result is returned: it stands in for whatever the real subprocess
+    might write there (the read-only guard cases, #4249), as
+    ``FakeClaudeRunner`` does.
     """
 
     def __init__(
@@ -260,6 +266,7 @@ class FakeCodexRunner:
         timed_out: bool = False,
         simulate_timeout: bool = False,
         output_file_content: str | None = None,
+        side_effect: Callable[[Path], None] | None = None,
     ) -> None:
         self.returncode = returncode
         self.stdout = stdout
@@ -267,6 +274,7 @@ class FakeCodexRunner:
         self.timed_out = timed_out
         self.simulate_timeout = simulate_timeout
         self.output_file_content = output_file_content
+        self.side_effect = side_effect
         self.calls: list[dict[str, object]] = []
 
     def run(
@@ -285,6 +293,8 @@ class FakeCodexRunner:
                 "stdin": stdin,
             }
         )
+        if self.side_effect is not None:
+            self.side_effect(worktree)
         if self.simulate_timeout:
             return CodexRunResult(returncode=-1, stdout="", stderr="", timed_out=True)
         return CodexRunResult(

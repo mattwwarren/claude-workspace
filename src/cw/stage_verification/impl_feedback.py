@@ -16,14 +16,19 @@ The default-branch merge is two steps, split because
 :func:`cw.stage_verification.baseline.capture_cycle_baseline` refuses a worktree
 with ``MERGE_HEAD`` or unmerged paths: :func:`probe_default_branch` is read-only
 and runs before the baseline; :func:`merge_default_on_conflict` runs after it,
-only when the probe saw a conflict on a repair row, and leaves the conflicts
-in the tree for the turn to resolve.
+only when the probe saw a conflict, merges the commit the probe saw and leaves
+the conflicts in the tree for the turn to resolve. Every conflicting IMPL row
+merges and resolves, repair or not (#4145): a row parked for a conflicting
+branch is re-dispatched to resolve it.
 """
 
 from __future__ import annotations
 
+import logging
+import os
 import subprocess
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final
 
 from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_output, run_git
@@ -36,6 +41,7 @@ from cw.models.scope_recovery import (
 )
 from cw.stage_verification.baseline import unmerged_paths
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
+from cw.stage_verification.impl_merge_conflict import named_paths
 from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
 
 if TYPE_CHECKING:
@@ -44,15 +50,28 @@ if TYPE_CHECKING:
     from cw.models import TicketTask
     from cw.models.review_feedback import ReviewFeedback
 
+_log = logging.getLogger(__name__)
+
 STALE_PREFIX: Final = "review_feedback_stale"
-CONFLICT_PREFIX: Final = "merge_conflict_with_default_branch"
 PROBE_UNAVAILABLE: Final = "merge_probe_unavailable"
 
 _PR_FIELDS: Final = "number,headRefOid,headRefName,url"
 _GH_TIMEOUT_SECONDS: Final = 30
 _MERGE_CONFLICT_RC: Final = 1
 _MERGE_CLEAN_RC: Final = 0
+_NO_MERGE_HEAD_RC: Final = 1
 _ERROR_TAIL_CHARS: Final = 300
+#: The release for the overwrite block of :func:`merge_default_on_conflict`. It
+#: returns before any merge or turn, so HEAD is still a review feedback's
+#: ``reviewed_sha``: a plain re-run applies it, and moving the row out of IMPL by
+#: hand would drop it.
+_OVERWRITE_BLOCK_RELEASE: Final = (
+    "Then a plain `cw dev-queue requeue <T> -c <C>` re-runs IMPL, review feedback"
+    " included. The one exception is a row with no review feedback whose open PR it"
+    " did not adopt and which already reached REVIEW or FINALIZE. Release that row"
+    " by hand: merge the base branch, push, then `cw dev-queue requeue <T> -c <C>"
+    " --stage review` (`--stage finalize` on a lane with no review stage)."
+)
 
 
 def _stale(why: str) -> ImplBlock:
@@ -200,12 +219,19 @@ def verify_entry_bindings(task: TicketTask, worktree: Path) -> ImplBlock | None:
 
 @dataclass(frozen=True)
 class ProbeOutcome:
-    """What the read-only default-branch probe found."""
+    """What the read-only default-branch probe found.
 
-    block: ImplBlock | None = None
+    ``merge_commit`` is the ``origin/<base>`` commit that conflicts, ``None``
+    when nothing does. ``conflicted_files`` are the paths of that commit.
+    """
+
     friction: tuple[str, ...] = ()
-    needs_merge: bool = False
+    merge_commit: str | None = None
     conflicted_files: tuple[str, ...] = ()
+
+    @property
+    def needs_merge(self) -> bool:
+        return self.merge_commit is not None
 
 
 @dataclass(frozen=True)
@@ -240,15 +266,13 @@ def fetch_default_branch(worktree: Path, base_branch: str) -> str | None:
     return None
 
 
-def probe_default_branch(
-    worktree: Path, *, base_branch: str, repair: bool
-) -> ProbeOutcome:
+def probe_default_branch(worktree: Path, *, base_branch: str) -> ProbeOutcome:
     """Would merging ``origin/<base_branch>`` conflict? Read-only; fetches first.
 
     A failed fetch or an unavailable probe is friction
-    (``merge_probe_unavailable: ...``) and no merge. A conflict on a fresh row
-    blocks ``impl_failed`` (``merge_conflict_with_default_branch``); on a repair
-    row it sets ``needs_merge``. It never mutates the tree.
+    (``merge_probe_unavailable: ...``) and no merge. A conflict sets
+    ``merge_commit`` to the probed commit, with the conflicted files. It never
+    mutates the tree.
     """
     failed = fetch_default_branch(worktree, base_branch)
     if failed is not None:
@@ -260,40 +284,115 @@ def probe_default_branch(
         )
     if probe.state != "conflict":
         return ProbeOutcome()
-    if repair:
-        return ProbeOutcome(needs_merge=True, conflicted_files=probe.conflicted_files)
-    files = redact_and_cap(", ".join(probe.conflicted_files))
     return ProbeOutcome(
-        block=ImplBlock(
-            IMPL_FAILED,
-            f"{CONFLICT_PREFIX}: merging origin/{base_branch} into this branch "
-            f"conflicts in {files}; a non-repair IMPL row does not resolve default-"
-            "branch conflicts. Rebase or merge the branch, then requeue.",
-        )
+        merge_commit=probe.base_sha, conflicted_files=probe.conflicted_files
     )
 
 
-def merge_default_on_conflict(
-    worktree: Path, *, base_branch: str
-) -> MergeOutcome | ImplBlock:
-    """Start ``git merge --no-commit --no-ff origin/<base_branch>`` leaving conflicts.
+def _z_paths(worktree: Path, args: list[str]) -> list[str]:
+    """The paths a ``-z`` git read lists, unquoted; non-UTF-8 bytes survive."""
+    out = git_output(args, cwd=worktree, errors="surrogateescape")
+    return [p for p in out.split("\0") if p]
 
-    Call only after the clean-start baseline is captured and only when
-    :func:`probe_default_branch` set ``needs_merge``. Returns the merge-side
-    file set (``git diff --name-only HEAD...origin/<base_branch>``) and the
-    conflicted merge-tree oid, or an ``impl_failed`` block when git cannot
-    start the merge.
+
+def _clobbered(worktree: Path, path: str, tracked: frozenset[str]) -> str | None:
+    """The untracked entry writing *path* would destroy: itself or a parent."""
+    for parent in reversed(PurePosixPath(path).parents[:-1]):
+        name = str(parent)
+        entry = worktree / name
+        blocks = entry.is_symlink() or not entry.is_dir()
+        if name not in tracked and os.path.lexists(entry) and blocks:
+            return name
+    if path not in tracked and os.path.lexists(worktree / path):
+        return path
+    return None
+
+
+def _merge_writes(worktree: Path, theirs: str) -> list[str] | None:
+    """Every path a merge of *theirs* may write; ``None`` if unknown.
+
+    The base side's changes since the merge base, plus every path that differs
+    between HEAD and the tree ``git merge-tree`` says the merge writes. Only the
+    second names a path a directory rename moves a branch-side file to.
+    """
+    diff = ["diff", "-z", "--name-only", "--no-renames"]
+    merged = merge_tree(worktree, "HEAD", theirs)
+    if merged.tree is None:
+        return None
+    changed = _z_paths(worktree, [*diff, f"HEAD...{theirs}"])
+    written = _z_paths(worktree, [*diff, "HEAD", merged.tree])
+    return list(dict.fromkeys([*changed, *written]))
+
+
+def untracked_clobbers(
+    worktree: Path, base_branch: str, *, commit: str | None = None
+) -> list[str] | None:
+    """Untracked (or ignored) entries a merge of ``origin/<base>`` would write over.
+
+    Covers every path :func:`_merge_writes` names, and every parent of it that
+    is not a directory. ``git merge`` silently overwrites an ignored file, and
+    ``merge --abort`` or a later revert would delete it. ``None`` when git could
+    not answer (fail closed). A caller that goes on to merge a resolved *commit*
+    passes it, so the check reads that commit and not wherever the ref is now.
+    """
+    theirs = commit if commit is not None else f"origin/{base_branch}"
+    try:
+        writes = _merge_writes(worktree, theirs)
+        tracked = frozenset(_z_paths(worktree, ["ls-files", "-z"]))
+    except (subprocess.CalledProcessError, OSError):
+        return None
+    if writes is None:
+        return None
+    found = (_clobbered(worktree, path, tracked) for path in writes)
+    return list(dict.fromkeys(name for name in found if name is not None))
+
+
+def printable(text: str) -> str:
+    """*text* with the lone surrogates of non-UTF-8 path bytes escaped."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def merge_default_on_conflict(
+    worktree: Path, *, base_branch: str, commit: str
+) -> MergeOutcome | ImplBlock:
+    """Start ``git merge --no-commit --no-ff <commit>`` leaving conflicts.
+
+    Call only after the clean-start baseline is captured, with the
+    ``merge_commit`` :func:`probe_default_branch` found conflicting;
+    *base_branch* names it in the block text. Returns the merge-side file set
+    (``git diff --name-only HEAD...<commit>``) and the conflicted merge-tree
+    oid, or an ``impl_failed`` block when git cannot start the merge or the
+    merge would overwrite an untracked worktree file (nothing is merged).
+
+    ``origin/<base_branch>`` is not read again: a sibling worktree can fetch a
+    newer base at any moment, and the moved ref may merge cleanly, conflict in
+    other files or write paths the overwrite check never saw.
     """
     ref = f"origin/{base_branch}"
-    tree = merge_tree(worktree, "HEAD", ref)
+    tree = merge_tree(worktree, "HEAD", commit)
     if tree.tree is None:
         return ImplBlock(
             IMPL_FAILED,
             "cannot measure the default-branch merge: "
             + redact_and_cap(tree.detail or tree.status),
         )
+    clobbers = untracked_clobbers(worktree, base_branch, commit=commit)
+    if clobbers is None:
+        return ImplBlock(
+            IMPL_FAILED,
+            f"git merge {ref} was not started: the paths it would write could "
+            "not be listed",
+        )
+    if clobbers:
+        names = named_paths([printable(path) for path in clobbers])
+        return ImplBlock(
+            IMPL_FAILED,
+            f"git merge {ref} was not started: it would overwrite untracked "
+            f"worktree file(s): {names}. Move or remove them first. "
+            f"{_OVERWRITE_BLOCK_RELEASE}",
+        )
     merged = run_git(
-        ["merge", "--no-commit", "--no-ff", ref], cwd=worktree, capture_output=True
+        ["merge", "--no-commit", "--no-ff", commit], cwd=worktree, capture_output=True
     )
     if merged.returncode not in {_MERGE_CLEAN_RC, _MERGE_CONFLICT_RC}:
         tail = redact_and_cap(
@@ -301,10 +400,60 @@ def merge_default_on_conflict(
         )
         return ImplBlock(IMPL_FAILED, f"git merge {ref} failed: {tail}")
     names = git_output(
-        ["diff", "--name-only", "--no-renames", f"HEAD...{ref}"], cwd=worktree
+        ["diff", "--name-only", "--no-renames", f"HEAD...{commit}"], cwd=worktree
     )
     return MergeOutcome(
         merge_files=frozenset(line for line in names.splitlines() if line),
         growth_tree=tree.tree,
         conflicted=frozenset(unmerged_paths(worktree)),
     )
+
+
+def abort_merge(worktree: Path) -> str | None:
+    """``git merge --abort`` when ``MERGE_HEAD`` is set; why it failed, else ``None``.
+
+    The probe has three answers, as
+    :func:`cw.branch_ahead.merge_in_progress` does: exit 0 aborts, exit 1 means
+    there is no merge, and any other exit means git could not say. The last is
+    a failure too, or a refused turn could leave ``MERGE_HEAD`` behind with
+    nothing reported.
+
+    Never raises. The detail is redacted; the caller words its own report.
+    """
+    try:
+        probe = run_git(
+            ["rev-parse", "-q", "--verify", "MERGE_HEAD"],
+            cwd=worktree,
+            capture_output=True,
+            timeout=LOCAL_GIT_TIMEOUT_SECONDS,
+        )
+        if probe.returncode == _NO_MERGE_HEAD_RC:
+            return None
+        if probe.returncode != 0:
+            tail = redacted_tail(probe.stderr or "")
+            return f"git rev-parse MERGE_HEAD exited {probe.returncode}: {tail}"
+        done = run_git(
+            ["merge", "--abort"],
+            cwd=worktree,
+            capture_output=True,
+            timeout=LOCAL_GIT_TIMEOUT_SECONDS,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        return redacted_tail(str(exc))
+    if done.returncode == 0:
+        return None
+    return redacted_tail(f"{done.stdout or ''}\n{done.stderr or ''}")
+
+
+def abort_leftover_merge(worktree: Path) -> None:
+    """Abort a merge a refused turn left after a restore that saw no change.
+
+    A modify/delete conflict can leave HEAD's side in the tree: staging it
+    changes nothing against HEAD, so there is nothing to reset while
+    ``MERGE_HEAD`` stays set, and a later run would adopt it with no conflicted
+    path left to check. Call only when ``preserve_and_reset`` returned ``None``.
+    Never raises; a failed abort is logged.
+    """
+    why = abort_merge(worktree)
+    if why is not None:
+        _log.warning("codex impl: could not abort the leftover merge: %s", why)

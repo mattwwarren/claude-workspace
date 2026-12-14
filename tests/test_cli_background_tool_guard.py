@@ -30,7 +30,7 @@ from cw.cli._background_tool_policy import (
 )
 from cw.events import read_events
 from cw.models import OrchestratorEventType
-from cw.spawn import _BACKGROUND_TOOL_GUARD_COMMAND, _build_hook_settings
+from cw.spawn_hooks import _BACKGROUND_TOOL_GUARD_COMMAND, _build_hook_settings
 from tests._shared.stop_hook_context import (
     _headless_worktree,
     _invoke_hook_command,
@@ -123,8 +123,33 @@ class TestClassifyBackgroundTool:
 
         assert decision is not None
         assert "timeout" in decision.reason
-        assert "#2291" in decision.reason
         assert _FIELD in decision.reason
+        # #4267/#4268: every gate and push is a gate job (rule 8), and any
+        # other long command also runs as one, replacing the setsid pattern.
+        assert "gate job" in decision.reason
+        assert "rule 8" in decision.reason
+        assert "foreground_ceiling_s" not in decision.reason
+        assert "#2291" not in decision.reason
+        assert "setsid" not in decision.reason
+        assert "on a PR or finalize site" not in decision.reason
+
+    def test_gate_job_call_in_background_is_still_refused(self, tmp_path: Path) -> None:
+        """#4267: a gate job is run in the foreground, never backgrounded."""
+        worktree = _headless_worktree(tmp_path)
+        payload = {
+            **_BASH_PRE_PAYLOAD,
+            "cwd": str(worktree),
+            "tool_input": {
+                "command": "python3 /x/.claude/scripts/gate_job.py run --name tests",
+                "run_in_background": True,
+            },
+        }
+
+        decision = classify_background_tool(payload)
+
+        assert isinstance(decision, _RefusalDecision)
+        assert "#2303" in decision.reason
+        assert decision.tool_name == "Bash"
 
     def test_interactive_backgrounded_bash_is_allowed(self, tmp_path: Path) -> None:
         worktree = _interactive_worktree(tmp_path)

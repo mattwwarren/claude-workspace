@@ -78,7 +78,7 @@ _EXEMPT_PREFIXES: Final = frozenset(
 #: Grandfathered backend comparison sites, ``{src-relative path: exact count}``.
 _ALLOWLIST: Final[dict[str, int]] = {
     "cw/cli/review/converge.py": 1,
-    "cw/codex_clean_confirm.py": 2,
+    "cw/codex_clean_confirm.py": 1,
     "cw/codex_confirm_feedback.py": 1,
     "cw/codex_legacy_recovery.py": 1,
     "cw/contract_manifest/_check.py": 1,

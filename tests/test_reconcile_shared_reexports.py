@@ -63,6 +63,7 @@ EXPECTED_EXPORTS = {
     "_DISPATCH_LOOP_STALE_REASON",
     "_EXTERNAL_COUNTERPARTY_IDLE_REASON",
     "_FINALIZE_BLOCKED_REASON",
+    "_FIX_DISPATCH_MERGE_CONFLICT_REASON",
     "_FIX_DISPATCH_REF_UNRESOLVED_REASON",
     "_FIX_LOOP_AWAIT_DEADLINE_EXCEEDED_REASON",
     "_FRESHNESS_BLOCK_ESCALATED_REASON",
@@ -189,6 +190,7 @@ EXPECTED_EXPORTS = {
     "_route_blocked_result_to_task",
     "_route_stopped_without_sentinel",
     "find_running_task_for_session",
+    "impl_branch_verdicts_for_session",
     # Daemon roster, drift and session liveness (_roster)
     "SessionLivenessForTask",
     "_backfill_claude_session_ids",
@@ -225,7 +227,7 @@ class TestPackageExportCompleteness:
     """Guards that ``cw.reconcile._shared`` keeps its full pre-split surface."""
 
     def test_expected_surface_size(self) -> None:
-        assert len(EXPECTED_EXPORTS) == 155
+        assert len(EXPECTED_EXPORTS) == 157
 
     def test_all_matches_full_surface(self) -> None:
         assert set(_shared.__all__) == EXPECTED_EXPORTS

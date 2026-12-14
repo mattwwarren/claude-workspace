@@ -13,7 +13,7 @@ this is the enforcement surface it cited.
 
 Claude Code invokes this before every Bash tool call in a dispatched worker,
 wired as the second command on the existing ``"Bash"`` PreToolUse matcher in
-:func:`cw.spawn._build_hook_settings` (alongside ``cw guard-cwd``). It
+:func:`cw.spawn_hooks._build_hook_settings` (alongside ``cw guard-cwd``). It
 reads the hook JSON from stdin and exits ``2`` (block) on four shapes:
 
 1. a ``while``/``until`` loop that calls ``pgrep``/``pidof`` (#3029), in a
@@ -24,6 +24,14 @@ reads the hook JSON from stdin and exits ``2`` (block) on four shapes:
 3. a bare ``sleep N`` with no follow-on work,
 4. the same command repeated ``repeat_threshold`` times inside a rolling
    ``window_seconds`` window.
+
+Two sanctioned polls are exempt, and only from rule 4: a command that is
+nothing but one ``gate_job.py run`` simple command (a gate job call, #4267),
+and a command that is nothing but one ``cw review converge confirm-job``
+simple command (a confirmation-job start or poll, #4268), whose 20-second
+foreground polls repeat one command by design. Rules 2 and 3 also apply to
+a gate job's ``--command`` string, and rule 1 sees it
+through :func:`cw.cli._shell_scan.nested_scripts`.
 
 Everything else is a best-effort no-op (exit ``0``): a backgrounded call that
 is not such a loop, an unreadable stdin, a missing/malformed context, a
@@ -56,6 +64,9 @@ from cw.cli._shell_scan import (
     MAX_NESTING,
     any_nested_script,
     basename,
+    gate_job_command,
+    gate_job_run_args,
+    is_gate_job_token,
     line_segments,
 )
 from cw.config import load_orchestrator_config
@@ -116,6 +127,9 @@ _LEADING_KEYWORDS = frozenset({"!", "{", "do", "then", "else", "elif", "time"})
 _PROCESS_SCAN_TOOLS = frozenset({"pgrep", "pidof"})
 # `$(pgrep ...)` / backtick forms the tokeniser leaves inside a quoted word.
 _PROCESS_SCAN_SUBSTITUTION_RE = re.compile(r"(\$\(|`)\s*([^\s()`]*/)?(pgrep|pidof)\b")
+# Cheap text prefilters before tokenising for a gate job call (#4267).
+_GATE_JOB_SCRIPT_TEXT = "gate_job.py"
+_GATE_JOB_VARIABLE_TEXT = "GATE_JOB"
 
 
 class _GuardSettings(NamedTuple):
@@ -349,6 +363,63 @@ def _waits_on_process_scan(command: str) -> bool:
         return False
 
 
+def _bare_reason(stripped: str) -> str | None:
+    """The bare no-op or bare sleep reason *stripped* matches, else None."""
+    if _BARE_NOOP_RE.match(stripped):
+        return _REASON_BARE_NOOP
+    if _BARE_SLEEP_RE.match(stripped):
+        return _REASON_BARE_SLEEP
+    return None
+
+
+def _gate_job_inner_bare_reason(command: str) -> str | None:
+    """The bare rule a gate job's ``--command`` string trips (#4267).
+
+    Without it the repeat-rule exemption for gate job polls would let a worker
+    busy-wait through a job whose command is ``sleep 300`` or ``true``. Best
+    effort: an unparseable command gives no verdict here.
+    """
+    if _GATE_JOB_SCRIPT_TEXT not in command and _GATE_JOB_VARIABLE_TEXT not in command:
+        return None
+    try:
+        segments = line_segments(command)
+    except ValueError:
+        return None
+    for segment in segments:
+        for index, token in enumerate(segment):
+            if not is_gate_job_token(token):
+                continue
+            inner = gate_job_command(segment[index + 1 :])
+            reason = None if inner is None else _bare_reason(inner.strip())
+            if reason is not None:
+                return reason
+    return None
+
+
+def _is_single_gate_job_run(command: str) -> bool:
+    """Whether *command* is exactly one ``gate_job.py run`` simple command."""
+    try:
+        segments = line_segments(command)
+    except ValueError:
+        return False
+    return len(segments) == 1 and gate_job_run_args(segments[0]) is not None
+
+
+_CONFIRM_JOB_PREFIX = ("cw", "review", "converge", "confirm-job")
+
+
+def _is_single_confirm_job(command: str) -> bool:
+    """Whether *command* is exactly one ``cw review converge confirm-job`` call."""
+    try:
+        segments = line_segments(command)
+    except ValueError:
+        return False
+    return (
+        len(segments) == 1
+        and tuple(segments[0][: len(_CONFIRM_JOB_PREFIX)]) == _CONFIRM_JOB_PREFIX
+    )
+
+
 def _classify_command(
     cwd_value: str,
     command: str,
@@ -392,10 +463,14 @@ def _classify_command(
         return _decision(_REASON_PROCESS_SCAN_WAIT)
     if run_in_background:
         return None
-    if _BARE_NOOP_RE.match(stripped):
-        return _decision(_REASON_BARE_NOOP)
-    if _BARE_SLEEP_RE.match(stripped):
-        return _decision(_REASON_BARE_SLEEP)
+    bare_reason = _bare_reason(stripped) or _gate_job_inner_bare_reason(command)
+    if bare_reason is not None:
+        return _decision(bare_reason)
+    # #4267: polling a gate job repeats one command by design, so a call that
+    # is nothing but one ``gate_job.py run`` segment skips the repeat rule only.
+    # #4268: a lone confirm-job start or poll is the same shape.
+    if _is_single_gate_job_run(command) or _is_single_confirm_job(command):
+        return None
     if _repeat_threshold_tripped(cwd_value, command_hash, settings):
         return _decision(
             _REASON_REPEAT_THRESHOLD,
@@ -475,11 +550,11 @@ _NOTIFICATION_GUIDANCE = (
 _PROCESS_SCAN_GUIDANCE = (
     "A `pgrep`/`pidof` wait loop matches other worktrees' processes, and "
     "`pgrep -f` also matches this call's own shell, so it may never exit "
-    "(#3029). Do not retry another spelling such as `ps | grep`. Run the "
-    "command in the foreground with `timeout <N>` and a matching tool "
-    "timeout; to wait on something you started, wait on its own pid or "
-    "exit-code file. If you only mention these words in a heredoc, write "
-    "the file with the Write tool.\n"
+    "(#3029). Do not retry another spelling such as `ps | grep`. Run a "
+    "quality gate or a `git push` as a gate job (rule 8), and any other "
+    "command in the foreground; to wait on something you started, wait on "
+    "its own pid or exit-code file. If you only mention these words in a "
+    "heredoc, write the file with the Write tool.\n"
 )
 
 

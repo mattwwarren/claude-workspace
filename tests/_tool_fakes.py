@@ -1665,13 +1665,16 @@ def station_findings_doc(
     severities: Sequence[str] = (),
     status: str = "ok",
     detail: str = "checked the plan against the ticket",
+    plan_fields: Mapping[str, object] | None = None,
+    document_fields: Mapping[str, object] | None = None,
 ) -> CodexRunResult:
     """A plan review station's reply: a ``ReviewerFindingsDocument`` ``-o`` file.
 
     No *severity*: a clean document with a justified ``detail``. A *severity*
     adds one finding of it, and each of *severities* one more (a mixed-severity
     document, #3527); *status* ``degraded``/``failed`` keeps *detail* as the
-    reason.
+    reason. *plan_fields* (#4246) are merged into every finding, for the Plan
+    Reviewer's own schema (``check``, ``rule_id`` and the rest).
     """
     findings = [
         {
@@ -1684,21 +1687,22 @@ def station_findings_doc(
             "suggested_fix": "revise the plan section",
             "evidence": "the plan text",
             "confidence": "HIGH",
+            **(plan_fields or {}),
         }
         for each in ([] if severity is None else [severity]) + list(severities)
     ]
+    document: dict[str, object] = {
+        "reviewer_role": role,
+        "status": status,
+        "detail": detail,
+        "findings": findings,
+        **(document_fields or {}),
+    }
     return CodexRunResult(
         returncode=0,
         stdout="",
         stderr="",
-        output_file_content=json.dumps(
-            {
-                "reviewer_role": role,
-                "status": status,
-                "detail": detail,
-                "findings": findings,
-            }
-        ),
+        output_file_content=json.dumps(document),
     )
 
 

@@ -48,6 +48,7 @@ from cw.dev_queue import (
 from cw.events import record_event
 from cw.models import OrchestratorEventType, QueueItemStatus
 from cw.reconcile._shared import (
+    _FIX_DISPATCH_MERGE_CONFLICT_REASON,
     _FIX_DISPATCH_REF_UNRESOLVED_REASON,
     _REAP_ELIGIBLE_DISPOSITIONS_BASE,
     _SESSION_LOST_REASON,
@@ -160,6 +161,7 @@ _ELIGIBLE_DISPOSITIONS: frozenset[str | None] = frozenset(
         REVIEW_HEALTH_GATE_DISPOSITION,
         REVIEW_MUST_FIX_MECHANICALLY_REJECTED_DISPOSITION,
         REVIEW_STALENESS_GATE_DISPOSITION,
+        _FIX_DISPATCH_MERGE_CONFLICT_REASON,
         _FIX_DISPATCH_REF_UNRESOLVED_REASON,
         _SESSION_LOST_REASON,
         _UNRESOLVED_SUBAGENT_SPAWN_REASON,

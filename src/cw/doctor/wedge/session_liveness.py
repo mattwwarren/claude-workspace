@@ -163,7 +163,7 @@ def _check_wedge_active_daemon_stale_no_sentinel(
             continue
         if session.status is not SessionStatus.ACTIVE:
             continue
-        if session.purpose is SessionPurpose.ORCHESTRATE:
+        if session.purpose is SessionPurpose.ORCHESTRATE or session.is_orchestrator:
             continue
         if session.surface_ref is None or session.surface_ref not in native_live:
             continue

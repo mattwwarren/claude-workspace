@@ -889,6 +889,79 @@ class TestStopRelease:
 
 
 class TestStatus:
+    @staticmethod
+    def _dirty_round_then_hand_resolved_base_merge(
+        runner: CliRunner,
+        wt: Path,
+        origin: Path,
+        tmp_path: Path,
+        *,
+        tolerance: object = _OMIT,
+    ) -> None:
+        """Leave a dirty round behind a pushed, hand-resolved merge of main."""
+        _tip_context(wt, tolerance=tolerance)
+        ctx = wt / HOOK_CONTEXT_RELATIVE_PATH
+        assert _init(runner, wt, ctx).exit_code == 0
+
+        # Make the feature side of an add/add conflict, then record the dirty
+        # review at that exact tip.
+        (wt / "fix-cycle-conflict.txt").write_text("feature side\n", encoding="utf-8")
+        git_in(wt, "add", "fix-cycle-conflict.txt")
+        git_in(wt, "commit", "-m", "feature side of conflict")
+        git_in(wt, "push", "origin", "feature")
+        head = _head(wt)
+        verdict = consolidated_verdict(
+            accepted=[("MUST_FIX", "Finding remains")], sha=head
+        )
+        recorded = _record_verdict(
+            runner, wt, _verdict_round("loop", LOOP_BACKEND, head, verdict)
+        )
+        assert _out(recorded)["decision"] == "continue"
+
+        _push_main(origin, tmp_path, "fix-cycle-conflict.txt", "base side\n")
+        git_in(wt, "fetch", "origin")
+        with pytest.raises(subprocess.CalledProcessError):
+            git_in(wt, "merge", "--no-edit", "origin/main")
+        (wt / "fix-cycle-conflict.txt").write_text(
+            "resolved both sides\n", encoding="utf-8"
+        )
+        git_in(wt, "add", "fix-cycle-conflict.txt")
+        _conclude_merge(wt)
+
+        # init must retain the ledger's fork point after the merge changes
+        # git's live merge-base.
+        fork_point = _stored(wt).fork_point
+        resumed = _init(runner, wt, ctx, fork_point=fork_point)
+        assert resumed.exit_code == 0, resumed.output
+
+    def test_dirty_round_stays_fix_after_hand_resolved_base_merge(
+        self,
+        runner: CliRunner,
+        wt_origin: tuple[Path, Path],
+        tmp_path: Path,
+    ) -> None:
+        wt, origin = wt_origin
+        self._dirty_round_then_hand_resolved_base_merge(runner, wt, origin, tmp_path)
+
+        assert _out(_converge(runner, wt, "status"))["next_action"] == "fix"
+        commit_tracked_file(wt, "fix-agent-commit.py")
+        assert _out(_converge(runner, wt, "status"))["next_action"] == "loop_round"
+
+    def test_dirty_round_stays_fix_after_hand_resolved_merge_with_tolerance_disabled(
+        self,
+        runner: CliRunner,
+        wt_origin: tuple[Path, Path],
+        tmp_path: Path,
+    ) -> None:
+        wt, origin = wt_origin
+        self._dirty_round_then_hand_resolved_base_merge(
+            runner, wt, origin, tmp_path, tolerance=False
+        )
+
+        status = _out(_converge(runner, wt, "status"))
+        assert status["next_action"] == "fix"
+        assert status["next_fix_cycle"] == status["fix_cycles_used"]
+
     def test_recovers_state_across_a_session_boundary(
         self, runner: CliRunner, wt: Path, ctx: Path
     ) -> None:

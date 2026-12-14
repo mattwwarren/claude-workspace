@@ -67,6 +67,7 @@ from cw.codex_plan._prompt import (
     prefetch_ticket,
     render_plan_prompt,
 )
+from cw.codex_plan._reemit import ReemitBudget, repair_gate_set_b
 from cw.codex_plan._result import (
     PARK_STATUSES,
     PLAN_BLOCKED,
@@ -121,12 +122,14 @@ from cw.models import CODEX_BACKEND, OrchestratorEventType
 from cw.models.bindings import Harness, TicketsBinding
 from cw.models.enums import StageIdentifier
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.read_only_guard import PLAN_ROLE, ReadOnlyTurnRefusedError, TurnOwner
 from cw.stage_verification.plan_gates import (
     ApprovalCheck,
     GateFailure,
     check_large_tier_approval,
 )
 from cw.ticket_snapshot import context_for_client, record_snapshot_from_github
+from cw.tolerated_paths import tolerated_paths
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 from cw.tracker_io import TrackerIoConfigError
 from cw.tracker_io._argv import validate_server_name
@@ -201,6 +204,10 @@ class _Run:
     reasoning_effort: str | None
     usage: UsageAccumulator = NO_USAGE
     book: RoundBook = field(default_factory=RoundBook)
+    reemit: ReemitBudget = field(default_factory=ReemitBudget)
+    #: Findings-ledger friction tokens (#4245); shared by every copy of the
+    #: run, so a token survives ``run = gate.run``.
+    ledger_friction: list[str] = field(default_factory=list)
 
     # -- events -------------------------------------------------------------
 
@@ -350,7 +357,8 @@ class _Run:
         """Launch one read-only turn (the scan, or a revision) in a fresh scratch dir.
 
         *schema* is the strict ``-o`` schema: the scan's by default, the
-        revision turn's for :func:`cw.codex_plan._revise.revise_plan`.
+        revision turn's for :func:`cw.codex_plan._revise.revise_plan`. The
+        turn runs under the read-only guard (:meth:`_guarded_run`).
         """
         scratch = _codex_scratch_dir(uuid.uuid4().hex)
         try:
@@ -369,9 +377,31 @@ class _Run:
             except TrackerIoConfigError as exc:
                 return self._mcp_blocked(str(exc))
             require_read_only_argv(argv)
-            return self.runner.run(self.worktree, argv, None, stdin=prompt)
+            return self._guarded_run(argv, prompt)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
+
+    @property
+    def owner(self) -> TurnOwner:
+        """The read-only guard identity of this run's turns (#4249)."""
+        return TurnOwner.for_task(self.task, tolerated=tolerated_paths(self.client))
+
+    def _guarded_run(self, argv: list[str], prompt: str) -> CodexRunResult | _Exit:
+        """Run one turn under the ``codex-plan`` read-only guard (#4249).
+
+        A refusal (a write, an unverifiable after-state, or a before-snapshot
+        that could not be read) is a non-retryable block with the guard's
+        reason and details; nothing the turn wrote is parsed or posted.
+        """
+        guard = self.owner.guard(self.worktree, PLAN_ROLE)
+        try:
+            guard.before()
+            try:
+                return self.runner.run(self.worktree, argv, None, stdin=prompt)
+            finally:
+                guard.verify()
+        except ReadOnlyTurnRefusedError as exc:
+            return self.blocked(STAGE_PLAN_GENERATED, exc.reason, exc.details)
 
     def turn_failure(self, run: CodexRunResult) -> _Exit | None:
         """A failed launch: model capacity (retryable) or ``codex_error``."""
@@ -575,7 +605,16 @@ def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
         prev_stage=STAGE_INTAKE,
     )
     round_ = replace(round_, settlements=parsed.settlements)
-    return _after_turn(run, parsed.plan_markdown, parsed.result, round_)
+    repaired = repair_gate_set_b(
+        run,
+        parsed.result,
+        parsed.plan_markdown,
+        target,
+        stage=STAGE_PLAN_GENERATED,
+    )
+    if isinstance(repaired, _Exit):
+        return repaired
+    return _after_turn(run, repaired, parsed.result, round_)
 
 
 def _plan(run: _Run) -> _Exit:
@@ -613,7 +652,8 @@ def _plan(run: _Run) -> _Exit:
 def _execute(run: _Run) -> None:
     """Plan, complete through the door, post, then emit ``session.completed``."""
     exit_ = _plan(run)
-    payload = with_usage_friction(exit_.result.model_dump(mode="json"), run.usage)
+    result = _with_friction(exit_.result, [*run.reemit.friction, *run.ledger_friction])
+    payload = with_usage_friction(result.model_dump(mode="json"), run.usage)
     complete_session_through_door(run.sid, payload, usage=run.usage)
     if exit_.post_text is not None:
         post_plan_comment(
