@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from cw.autofix_commands import parse_ruff_autofix
 from cw.codex_fix_loop import gate_autofix
 from cw.codex_fix_loop.gate_autofix import (
     changed_paths,
@@ -45,6 +46,7 @@ _EXEC_MODE = 0o755
 _IGNORE_RULES = "keep.log\nnode_modules/\n"
 # revert_to_tree's staged_cycle_tree calls: current, targeted verify, fallback verify.
 _FALLBACK_VERIFY_CALL = 3
+_REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -127,6 +129,21 @@ class TestDeclaredAutofixes:
         monkeypatch.setattr(gate_autofix, "load_project_config_dict", _boom)
 
         assert declared_autofixes(repo) == {}
+
+
+class TestRepoDeclaredAutofixes:
+    """This repo's own declared map (#4300)."""
+
+    def test_declares_lint_and_format(self) -> None:
+        assert declared_autofixes(_REPO_ROOT) == {
+            "ruff-check": "uv run ruff check --fix src/ tests/",
+            "ruff-format": "uv run ruff format src/ tests/",
+        }
+
+    def test_every_command_is_runnable_by_the_autofix_only_proof(self) -> None:
+        declared = declared_autofixes(_REPO_ROOT)
+        assert declared
+        assert all(parse_ruff_autofix(c) is not None for c in declared.values())
 
 
 class TestChangedPaths:
