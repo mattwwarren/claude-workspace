@@ -455,7 +455,10 @@ class TestLoadClients:
             "        skill: repo-review\n"
             "        guarded_paths: ['scripts/**']\n"
         )
-        with pytest.raises(ConfigValidationError, match="guarded_paths"):
+        with pytest.raises(
+            ConfigValidationError,
+            match=r"review\.engine\.guarded_paths\s+Extra inputs are not permitted",
+        ):
             load_clients()
 
     def test_typo_lane_key_raises_config_validation_error(
