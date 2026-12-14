@@ -1345,6 +1345,20 @@ class TestPrCreateEvidence:
         )
         assert queue_peek.parse_transcript(p)["pr_create_ref"] == ("org/repo", 456)
 
+    def test_only_malformed_tool_use_ids_give_no_candidate(
+        self, tmp_path: Path
+    ) -> None:
+        p = tmp_path / "t.jsonl"
+        make_transcript(
+            p,
+            [
+                bash_create_use("tu1", "gh pr create --fill"),
+                tool_result_record(_CREATE_OUTPUT, ["tu1"]),
+                tool_result_record(_CREATE_OUTPUT, {"id": "tu1"}),
+            ],
+        )
+        assert queue_peek.parse_transcript(p)["pr_create_ref"] is None
+
     def test_pr_create_ts_is_the_result_record_timestamp(self, tmp_path: Path) -> None:
         p = tmp_path / "t.jsonl"
         make_transcript(
