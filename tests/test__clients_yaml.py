@@ -29,6 +29,7 @@ from tests._clients_yaml import (
     staged_client,
     write_clients_yaml,
 )
+from tests._shared.default_paths import default_path
 
 _FOUR_STAGES = [Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE]
 
@@ -464,7 +465,7 @@ class TestStagedClient:
 
         assert client.blocked_result_requeue_enabled is True
         assert client.pipeline.stages == _FOUR_STAGES
-        assert client.workspace_path == Path("/tmp/ws-staged")
+        assert client.workspace_path == default_path("ws-staged")
         assert client.default_branch == "main"
         assert client.sentinel_mismatch_veto_enabled is veto
         assert ("sentinel_mismatch_veto_enabled" in _raw_entries()["c"]) is veto
