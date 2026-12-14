@@ -354,8 +354,20 @@ class TestHiddenAndAuthoritativeChanges:
         _refuse(repo, lambda: (repo / "a.py").write_text("hidden\n", "utf-8"))
 
         assert (repo / "a.py").read_text(encoding="utf-8") == "hidden\n"
-        assert events[0]["why_not"] == "unpinnable_path"
-        assert events[0]["paths"] == ["a.py"]
+        assert events[0]["why_not"] == "hidden_paths"
+
+    def test_a_hidden_edit_made_before_the_turn_survives_a_commit(
+        self, repo: Path, events: list[dict[str, Any]]
+    ) -> None:
+        git_in(repo, "update-index", "--assume-unchanged", "a.py")
+        (repo / "a.py").write_text("mine\n", encoding="utf-8")
+        start = git_in(repo, "rev-parse", "HEAD")
+
+        _refuse(repo, lambda: commit_tracked_file(repo, "b.py", "b = 1\n"))
+
+        assert git_in(repo, "rev-parse", "HEAD") != start
+        assert (repo / "a.py").read_text(encoding="utf-8") == "mine\n"
+        assert events[0]["why_not"] == "hidden_paths"
 
     def test_a_committed_artifact_is_never_reset(
         self, repo: Path, events: list[dict[str, Any]]
@@ -390,6 +402,24 @@ class TestHiddenAndAuthoritativeChanges:
         assert not (repo / "b.txt").exists()
         assert (repo / ".cw" / "plan.md").read_text(encoding="utf-8") == "# new\n"
         assert events[0]["paths"] == [".cw/plan.md", "b.txt"]
+
+
+class TestPinsUntrackedPathsThatHeadHas:
+    def test_a_staged_deletion_plus_new_content_is_recoverable(
+        self, repo: Path, events: list[dict[str, Any]]
+    ) -> None:
+        refs: list[str] = []
+
+        def _write() -> None:
+            git_in(repo, "rm", "-q", "--cached", "a.py")
+            (repo / "a.py").write_text("y = 2\n", encoding="utf-8")
+
+        _refuse(repo, _write, refs=refs)
+
+        assert _status(repo) == ""
+        assert (repo / "a.py").read_text(encoding="utf-8") == "x = 1\n"
+        (ref,) = refs
+        assert git_in(repo, "show", f"{ref}:a.py") == "y = 2"
 
 
 class TestFailedPinAndAudit:

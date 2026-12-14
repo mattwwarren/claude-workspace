@@ -649,7 +649,8 @@ before-snapshot (the role is not launched; the stage parks `codex_error` with
 details `read_only_guard_snapshot_failed`) or for the compare-only checks of
 `cw review confirm` / `delta-confirm`.
 
-- A restorable write (clean before-state, same branch, HEAD unchanged or a
+- A restorable write (clean before-state with no `assume-unchanged` or
+  `skip-worktree` path, same branch, HEAD unchanged or a
   descendant, a stable after-state, no pre-existing or tolerated path at risk)
   is pinned under `refs/cw/read-only-role-writes/<ticket>/<role>-<stamp>`
   (`ref`), this event is recorded with `reset_requested: true`, and only then is
@@ -659,7 +660,7 @@ details `read_only_guard_snapshot_failed`) or for the compare-only checks of
   `why_not` is one of `before_dirty`, `detached_head`, `branch_changed`,
   `head_not_descendant`, `unfinished_operation`, `after_state_unstable`,
   `changed_before_restore`, `ignore_source_changed`, `preexisting_path`,
-  `tolerated_path_at_risk`, `unpinnable_path`, `artifact_only`, `unverifiable`,
+  `tolerated_path_at_risk`, `unpinnable_path`, `hidden_paths`, `artifact_only`, `unverifiable`,
   `pin_failed` or `restore_lock_failed`. A scratch-dir refusal has
   `why_not: null`.
 - `failed_step` names a failed pin step: `collect paths`, `git add`,

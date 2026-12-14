@@ -271,8 +271,9 @@ class TestSynthesizeCodexReviewResult:
         assert result.blocker.retry_eligible is False
         assert result.blocker.details == detail
 
+    @pytest.mark.parametrize("prefix", ["", "shard 1/2: "])
     def test_a_guard_snapshot_failure_blocks_as_codex_error(
-        self, make_git_repo: Callable[[str], Path]
+        self, make_git_repo: Callable[[str], Path], prefix: str
     ) -> None:
         """#4249: an unreadable worktree is not an unparseable review."""
         result, verdict = synthesize_codex_review_result(
@@ -283,7 +284,7 @@ class TestSynthesizeCodexReviewResult:
                 ReviewerRunFailure(
                     role="Security Reviewer",
                     reason=CODEX_ERROR,
-                    detail=SNAPSHOT_FAILED,
+                    detail=prefix + SNAPSHOT_FAILED,
                 )
             ],
             diff=_make_diff(),

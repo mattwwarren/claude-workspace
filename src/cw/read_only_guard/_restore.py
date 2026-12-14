@@ -73,6 +73,7 @@ WHY_IGNORE_SOURCE = "ignore_source_changed"
 WHY_PREEXISTING = "preexisting_path"
 WHY_TOLERATED_AT_RISK = "tolerated_path_at_risk"
 WHY_UNPINNABLE = "unpinnable_path"
+WHY_HIDDEN_PATHS = "hidden_paths"
 WHY_ARTIFACT_ONLY = "artifact_only"
 WHY_UNVERIFIABLE = "unverifiable"
 WHY_PIN_FAILED = "pin_failed"
@@ -218,6 +219,8 @@ def _state_refusal(
     """The first ``why_not`` readable from the three snapshots alone."""
     checks = (
         (not before.clean, WHY_BEFORE_DIRTY),
+        # An edit git status hides may predate the turn, so no reset is safe.
+        (bool(before.hidden or after.hidden), WHY_HIDDEN_PATHS),
         (before.branch is None, WHY_DETACHED),
         (after.branch != before.branch, WHY_BRANCH_CHANGED),
         (after != again, WHY_UNSTABLE),
@@ -247,27 +250,14 @@ def _path_refusal(
 ) -> tuple[str | None, _Plan]:
     """Attribute the write's paths; return a ``why_not`` or the restore plan."""
     head_moved = after.head != before.head
-    before_digests, after_digests = dict(before.digests), dict(after.digests)
-    changed_content = {
-        path
-        for path in before_digests.keys() | after_digests.keys()
-        if before_digests.get(path) != after_digests.get(path)
-    }
-    status_paths = set(after.status_paths())
-    touched = status_paths | set(committed) | changed_content
-    # Git may omit an assume-unchanged file from status and stash. Preserve it
-    # for recovery instead of treating an empty pin as proof that it is safe.
-    if changed_content - status_paths - set(committed):
-        return WHY_UNPINNABLE, _Plan(
-            tuple(sorted(touched - tolerated)), frozenset(), head_moved, ()
-        )
+    touched = set(after.status_paths()) | set(committed)
+    after_digests = dict(after.digests)
     if head_moved and (
         touched & tolerated or before.tolerated_status or after.tolerated_status
     ):
         return WHY_TOLERATED_AT_RISK, _Plan((), frozenset(), head_moved, ())
     paths = tuple(sorted(touched - tolerated))
     in_head = _in_tree(worktree, before.head, paths)
-    after_digests = dict(after.digests)
     unlink_digests = tuple(
         (path, after_digests[path])
         for path in paths
@@ -335,7 +325,7 @@ def _pin(
         for code, paths in after.status
         if code in _UNSTAGED_NEW_CODES
         for path in paths
-        if path in plan.paths and path not in tolerated and path not in plan.in_head
+        if path in plan.paths and path not in tolerated
     )
     step = STEP_ADD
     added: list[str] = []

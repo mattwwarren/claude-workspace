@@ -430,7 +430,9 @@ def _no_review_result(
         (
             failure
             for failure in failures
-            if failure.reason == CODEX_ERROR and failure.detail == SNAPSHOT_FAILED
+            if failure.reason
+            == CODEX_ERROR  # A sharded round prefixes the detail with its shard number.
+            and failure.detail.endswith(SNAPSHOT_FAILED)
         ),
         None,
     )
