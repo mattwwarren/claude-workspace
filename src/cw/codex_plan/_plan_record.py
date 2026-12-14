@@ -4,7 +4,9 @@ Two records: one friction token per station's agent spec (its source and a
 short sha256), and one per Plan Reviewer ``MUST_FIX`` that
 :func:`~cw.codex_plan._plan_assess.assess_finding` would downgrade. Both are
 record-only: no token's presence changes a block, a finding line or a comment.
-A friction token carries only cw-shaped values, never free model text.
+The third kind, a waiver token (#4250), records a gate outcome: it names an
+optional document the Soundness station was allowed to find missing. A
+friction token carries only cw-shaped values, never free model text.
 
 The Plan Reviewer station also writes a classification sidecar beside its
 persisted role document, under the session's diagnostics bundle dir. Writing
@@ -39,6 +41,11 @@ _log = logging.getLogger(__name__)
 
 PLAN_SPEC_FRICTION_PREFIX: Final = "plan spec: "
 PLAN_RULE_DOWNGRADE_FRICTION_PREFIX: Final = "plan rule downgrade (record-only): "
+#: A waiver token records a gate outcome (a degraded Soundness station passed on
+#: a confirmed-missing optional document), unlike the record-only tokens above.
+PLAN_SOUNDNESS_WAIVER_FRICTION_PREFIX: Final = (
+    "plan soundness degraded passed (optional document missing): "
+)
 
 #: The sidecar's own shape version.
 SIDECAR_SCHEMA_VERSION: Final = 1
@@ -91,10 +98,15 @@ def _downgrade_token(assessment: PlanFindingAssessment) -> str:
 def station_friction(
     spec_records: Iterable[SpecRecord],
     assessments: Iterable[PlanFindingAssessment],
+    waived_documents: Iterable[str] = (),
 ) -> list[str]:
-    """The stations' friction tokens: spec tokens (deduplicated), then downgrades."""
+    """The stations' friction tokens: spec, downgrade, then waiver tokens."""
     tokens = list(dict.fromkeys(_spec_token(record) for record in spec_records))
     tokens.extend(_downgrade_token(a) for a in assessments if a.downgraded)
+    tokens.extend(
+        f"{PLAN_SOUNDNESS_WAIVER_FRICTION_PREFIX}{name}"
+        for name in dict.fromkeys(waived_documents)
+    )
     return tokens
 
 
@@ -154,6 +166,7 @@ def persist_plan_reviewer_document(
 
 __all__ = [
     "PLAN_RULE_DOWNGRADE_FRICTION_PREFIX",
+    "PLAN_SOUNDNESS_WAIVER_FRICTION_PREFIX",
     "PLAN_SPEC_FRICTION_PREFIX",
     "SpecRecord",
     "persist_plan_reviewer_document",
