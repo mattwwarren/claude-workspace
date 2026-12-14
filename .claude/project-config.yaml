@@ -44,6 +44,7 @@ quality_gates:
     pre-commit: 600
   # Per-gate autofix for the codex fix loop (#3412); exact gate names, as detect-gates prints them.
   autofix:
+    ruff-check: uv run ruff check --fix src/ tests/
     ruff-format: uv run ruff format src/ tests/
   # Headless finalize trusts CI at the PR head for these gates instead of running
   # them locally (#3618). The ubuntu `test` job runs all three; diff-cover reads

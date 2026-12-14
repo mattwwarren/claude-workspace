@@ -4558,6 +4558,12 @@ cannot mint binding input for the lane that reviews it. Exit 0 is success; 1 is
 a missing or unreadable plan, a stale or unknown dispatch loop, a row not at the
 plan stage, or a missing row; 3 means some items were left unrecorded for the
 32 KiB plan sub-budget (under the shared 64 KiB row cap), listed on stderr.
+
+A `### Critical Files` or `### Critical Files for Implementation` block inside one
+of those three sections is not recorded (#4271): the block and its file bullets
+are skipped, and the next decision sub-heading in the same section is still
+read. Entries already on a row from before the fix remain, because entries are
+append-only (#2968).
 Over-cap items are refused whole, never truncated, and operator entries always keep
 32 KiB of headroom. The worker records a `plan_decisions_not_recorded` friction
 note and the stage continues. A plan promoted by `cw dev-queue approve` after a
@@ -6087,14 +6093,21 @@ reason. Wait for the annotation to clear; only a tick line still reading
   left parked here still pages after 45 minutes; it is deliberately excluded
   from concierge's auto-requeue (§11.1) for the same reason the override
   exists.
+- `disposition: fix_dispatch_merge_conflict` means merging `origin/<base>`
+  into the fix branch would conflict. Nothing was merged; the row parks
+  `BLOCKED_ON_USER` on the first failure and keeps `pending_fix_dispatch`
+  (not a resume point). Release: merge the base branch in the ticket worktree,
+  commit, `git push origin HEAD:refs/heads/<branch>`, then
+  `cw dev-queue requeue`. A requeue also raises one `fix_dispatch_stale_row`
+  page when the retained handoff is dropped, as the ref park does.
 - `disposition: fix_dispatch_ref_unresolved` (#2209) means the fix-loop
   dispatcher found **no remote ref whose tip matches the worktree's HEAD**,
   across all three rungs of its ladder: the branch the impl session's sentinel
   reported pushing (`last_result.branch`), the local branch's configured
   `@{u}`, and the templated `origin/<prefix>/<ticket>` guess. Either nothing
   was pushed, or everything that was pushed is behind the worktree.
-  `pending_fix_dispatch` is **retained** on this park — uniquely among the
-  dispositions here — preserving the REVIEW round's action list so you can read
+  `pending_fix_dispatch` is **retained** on this park — as on
+  `fix_dispatch_merge_conflict` and no other disposition here — preserving the REVIEW round's action list so you can read
   what the fix agent was going to be told. It is **not** a resume point:
   `cw dev-queue requeue` sets the row back to PENDING, which stops matching the
   parked-row exemption (that check gates on `BLOCKED_ON_USER`), so the #2142

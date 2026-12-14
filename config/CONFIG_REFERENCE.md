@@ -3704,6 +3704,7 @@ emits for ecosystem-default and bullet-declared gates, a repo can declare one in
 # .claude/project-config.yaml
 quality_gates:
   autofix:
+    ruff-check: uv run ruff check --fix src/ tests/
     ruff-format: uv run ruff format src/ tests/
 ```
 
@@ -3740,12 +3741,17 @@ quality_gates:
   non-mapping `quality_gates` / `autofix`, and a non-string or blank command all
   mean no config-declared autofix; the gate parks as it does without one. It
   never makes the gate plan unavailable.
-- **Scope.** Read by the codex fix loop only (`cw.codex_fix_loop.gate_autofix`),
-  once per cycle. `/prep-pr` and `detect-gates` do not read it.
+- **Scope.** Read by `cw.codex_fix_loop.gate_autofix`, once per gate plan, for
+  the codex fix loop (which also runs each autofix before its gate, #3729), the
+  codex IMPL quality gates, and the autofix-only proof (#3729; read from the
+  default branch, and only plain `ruff check` / `ruff format` commands are
+  runnable). The codex FINALIZE gates drop every autofix. `/prep-pr` and
+  `detect-gates` do not read it.
 
 This key is unrelated to the `quality_gates:` key removed by #1616 (that one was
-never read). `claude-workspace` declares `ruff-format` so a formatting-only
-cycle is fixed and committed instead of parked.
+never read). `claude-workspace` declares `ruff-check` and `ruff-format`, so a
+cycle whose only failure is auto-fixable lint or formatting is fixed and
+committed instead of parked.
 
 ## Quality Gate Hook Rewrite (`quality_gates.accept_hook_rewrite`, #3689)
 

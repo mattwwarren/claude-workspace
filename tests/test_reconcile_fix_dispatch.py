@@ -25,9 +25,9 @@ from cw.dev_queue import dev_queue_lock, load_dev_queue, save_dev_queue
 from cw.events import read_events
 from cw.events import record_event as _real_record_event
 from cw.exceptions import (
+    BaseMergeConflictError,
     CwError,
     HookContextConflictError,
-    RemoteRefUnresolvedError,
     WorkerLaunchedError,
 )
 from cw.models import (
@@ -70,6 +70,7 @@ from tests._shared.git_repos import git_in
 from tests._shared.roster_entries import agent_entry
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 from tests.test_reconcile_review_recipes import (
+    _advance_origin_main,
     _make_fix_client,
     _seed_origin,
     _seed_worktree_with_unpushed_commit,
@@ -301,19 +302,112 @@ def test_act_on_pending_fix_dispatches_escalates_conflict_past_age_bound(
     assert "worktree still held" in attention[0].payload["breadcrumbs"]
 
 
+def test_act_on_pending_fix_dispatches_parks_on_merge_conflict(
+    tmp_config_dir: Path,
+    acme_client: ClientConfig,
+    stub_dispatch: _DispatchRecorder,
+) -> None:
+    """A base-merge conflict parks the row and keeps its handoff (no revert).
+
+    One ``stage.errored`` and one ``session.needs_attention`` carry the
+    ``fix_dispatch_merge_conflict`` disposition. The row is never PENDING, so a
+    second tick cannot re-dispatch it.
+    """
+
+    def _conflict(**_kwargs: Any) -> None:
+        msg = "dispatch_fix_agent: merging origin/main into dev/2017 would conflict"
+        raise BaseMergeConflictError(msg)
+
+    stub_dispatch.side_effect = _conflict
+    _seed_task(pending_fix_dispatch=_pending(), session_id="review-sess")
+
+    acted = fix_dispatch._act_on_pending_fix_dispatches(
+        [fix_dispatch._FixDispatchCandidate(ticket_id=_TICKET, client=_CLIENT)],
+        clients={_CLIENT: acme_client},
+    )
+
+    assert acted == []
+    task = _only_task()
+    assert task.status == QueueItemStatus.BLOCKED_ON_USER
+    assert task.disposition == "fix_dispatch_merge_conflict"
+    assert task.pending_fix_dispatch is not None
+    assert task.session_id is None
+    assert task.unproductive_attempts == 0
+
+    errored = read_events(event_types=[OrchestratorEventType.STAGE_ERRORED])
+    assert len(errored) == 1
+    assert errored[0].payload["error_kind"] == "fix_dispatch_failed"
+
+    attention = read_events(event_types=[OrchestratorEventType.SESSION_NEEDS_ATTENTION])
+    assert len(attention) == 1
+    assert attention[0].payload["paused_status"] == "fix_dispatch_merge_conflict"
+    assert (
+        "git push origin HEAD:refs/heads/dev/2017"
+        in attention[0].payload["breadcrumbs"]
+    )
+
+    # A second tick over the parked row spawns nothing and records nothing new.
+    stub_dispatch.side_effect = None
+    again = fix_dispatch._act_on_pending_fix_dispatches(
+        [fix_dispatch._FixDispatchCandidate(ticket_id=_TICKET, client=_CLIENT)],
+        clients={_CLIENT: acme_client},
+    )
+    assert again == []
+    assert _only_task().status == QueueItemStatus.BLOCKED_ON_USER
+
+
+def test_merge_conflict_park_noop_falls_back_to_clear_and_revert(
+    tmp_config_dir: Path,
+    acme_client: ClientConfig,
+    stub_dispatch: _DispatchRecorder,
+) -> None:
+    """A conflict on a row a newer session owns leaves that session's claim.
+
+    The row is RUNNING under a newer claim (a different ``session_id``), so the
+    park matches nothing. The stale handoff is cleared and the failure is
+    surfaced as ``fix_dispatch_failed``, but the row is not reverted: that
+    would dispatch a second worker beside the live one.
+    """
+    from cw.exceptions import BaseMergeConflictError
+
+    def _conflict(**_kwargs: Any) -> None:
+        msg = "dispatch_fix_agent: merging origin/main into dev/2017 would conflict"
+        raise BaseMergeConflictError(msg)
+
+    stub_dispatch.side_effect = _conflict
+    _seed_task(pending_fix_dispatch=_pending(), session_id="newer-review-sess")
+
+    acted = fix_dispatch._act_on_pending_fix_dispatches(
+        [fix_dispatch._FixDispatchCandidate(ticket_id=_TICKET, client=_CLIENT)],
+        clients={_CLIENT: acme_client},
+    )
+
+    assert acted == []
+    task = _only_task()
+    assert task.pending_fix_dispatch is None
+    assert task.status == QueueItemStatus.RUNNING
+    assert task.session_id == "newer-review-sess"
+    attention = read_events(event_types=[OrchestratorEventType.SESSION_NEEDS_ATTENTION])
+    assert len(attention) == 1
+    assert attention[0].payload["paused_status"] == "fix_dispatch_failed"
+
+
 def test_act_on_pending_fix_dispatches_clears_and_escalates_on_hard_failure(
     tmp_config_dir: Path,
     acme_client: ClientConfig,
     stub_dispatch: _DispatchRecorder,
 ) -> None:
-    """A merge conflict (or any non-conflict CwError) unparks and escalates.
+    """A non-conflict CwError unparks and escalates.
+
+    A base-merge conflict parks the row instead; see
+    ``test_act_on_pending_fix_dispatches_parks_on_merge_conflict``.
 
     No session is running when an async dispatch fails, so the two events ARE
     the operator signal -- there is no sentinel to carry a blocker.reason.
     """
 
     def _boom(**_kwargs: Any) -> None:
-        msg = "merging origin/main into dev/2017 conflicted"
+        msg = "dispatch_fix_agent: git fetch of origin failed"
         raise CwError(msg)
 
     stub_dispatch.side_effect = _boom
@@ -353,7 +447,7 @@ def test_act_on_pending_fix_dispatches_clears_and_escalates_on_hard_failure(
     assert attention[0].payload["client"] == _CLIENT
     assert attention[0].payload["claude_session_id"] is None
     assert attention[0].payload["paused_status"] == "fix_dispatch_failed"
-    assert "conflicted" in attention[0].payload["breadcrumbs"]
+    assert "git fetch of origin failed" in attention[0].payload["breadcrumbs"]
     assert attention[0].payload["crashed"] is False
 
 
@@ -1766,7 +1860,7 @@ def _seed_e2e_fix_row(ticket_id: str, *, with_impl_session: bool) -> None:
     The row carries ``session_id="review-sess"`` — the REVIEW session that
     recorded the handoff is the row's claimant (``auto-dev-review`` writes only
     ``pending_fix_dispatch``, never ``session_id``), and
-    ``_park_for_unresolved_ref``'s ``expected_session_id`` guard matches on that
+    ``park_for_unresolved_ref``'s ``expected_session_id`` guard matches on that
     identity. That session is deliberately NOT seeded into state here: a
     COMPLETED DAEMON session with a RUNNING row is exactly what
     ``revert_completed_silent_tasks`` reverts to PENDING, which would short the
@@ -1790,7 +1884,7 @@ def _seed_e2e_fix_row(ticket_id: str, *, with_impl_session: bool) -> None:
         status=QueueItemStatus.RUNNING,
     )
     # The REVIEW session that recorded the handoff is the row's claimant, as
-    # claim.py stamps it; _park_for_unresolved_ref's expected_session_id guard
+    # claim.py stamps it; park_for_unresolved_ref's expected_session_id guard
     # matches on that identity.
     task.session_id = "review-sess"
     task.pending_fix_dispatch = _pending(label=f"fix-{ticket_id}")
@@ -1865,6 +1959,56 @@ def test_reconcile_parks_row_when_no_impl_branch_and_templated_ref_missing(
     assert task.status == QueueItemStatus.BLOCKED_ON_USER
     assert task.disposition == "fix_dispatch_ref_unresolved"
     assert task.pending_fix_dispatch is not None
+
+
+def test_reconcile_parks_a_real_base_merge_conflict_without_redispatching(
+    tmp_config_dir: Path,
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    mock_native_daemon: FakeNativeDaemonClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pushed worktree commit conflicts with a real origin/main advance."""
+    ticket_id = "4182"
+    branch = f"dev/{ticket_id}"
+    client = _make_fix_client(make_git_repo, tmp_path)
+    worktree = _seed_worktree_with_unpushed_commit(client, branch)
+    (worktree / "shared.txt").write_text("branch side\n", encoding="utf-8")
+    git_in(worktree, "add", "shared.txt")
+    git_in(worktree, "commit", "-m", "branch edits shared file")
+    git_in(worktree, "push", "origin", f"HEAD:refs/heads/{branch}")
+    _advance_origin_main(client, "shared.txt", "main side\n")
+
+    monkeypatch.setattr("cw.spawn.get_native_daemon_client", lambda: mock_native_daemon)
+    monkeypatch.setattr(
+        fix_dispatch, "load_effective_clients", lambda: {_CLIENT: client}
+    )
+    _seed_e2e_fix_row(ticket_id, with_impl_session=False)
+
+    reconcile()
+
+    assert [s for s in load_state().sessions if s.purpose == SessionPurpose.FIX] == []
+    task = _only_task()
+    assert task.status == QueueItemStatus.BLOCKED_ON_USER
+    assert task.disposition == "fix_dispatch_merge_conflict"
+    assert task.pending_fix_dispatch is not None
+    assert task.unproductive_attempts == 0
+    errored = read_events(event_types=[OrchestratorEventType.STAGE_ERRORED])
+    assert len(errored) == 1
+    assert errored[0].payload["error_kind"] == "fix_dispatch_failed"
+    attention = read_events(event_types=[OrchestratorEventType.SESSION_NEEDS_ATTENTION])
+    assert len(attention) == 1
+    assert attention[0].payload["paused_status"] == "fix_dispatch_merge_conflict"
+
+    reconcile()
+
+    assert [s for s in load_state().sessions if s.purpose == SessionPurpose.FIX] == []
+    assert _only_task().status == QueueItemStatus.BLOCKED_ON_USER
+    assert len(read_events(event_types=[OrchestratorEventType.STAGE_ERRORED])) == 1
+    assert (
+        len(read_events(event_types=[OrchestratorEventType.SESSION_NEEDS_ATTENTION]))
+        == 1
+    )
 
 
 # --- unresolvable-ref park (#2209) -------------------------------------------
@@ -1977,71 +2121,6 @@ def test_parked_unresolved_ref_row_survives_stale_handoff_drop(
     assert task.pending_fix_dispatch is not None
     assert task.status == QueueItemStatus.BLOCKED_ON_USER
     assert task.disposition == "fix_dispatch_ref_unresolved"
-    assert read_events() == []
-
-
-def test_park_is_noop_when_row_no_longer_running(
-    tmp_config_dir: Path,
-    acme_client: ClientConfig,
-) -> None:
-    """The shared park helper matches RUNNING rows only.
-
-    A row already reverted to PENDING is left to the ordinary stale-handoff
-    drop rather than being retro-parked out from under it.
-    """
-    _seed_task(status=QueueItemStatus.PENDING, pending_fix_dispatch=_pending())
-    job = fix_dispatch._DispatchJob(
-        client_cfg=acme_client,
-        branch="dev/2017",
-        pending=_pending(),
-        ticket_id=_TICKET,
-        client=_CLIENT,
-        lane="default",
-        stage=Stage.REVIEW,
-    )
-
-    fix_dispatch._park_for_unresolved_ref(job, RemoteRefUnresolvedError("no ref"))
-
-    task = _only_task()
-    assert task.status == QueueItemStatus.PENDING
-    assert task.disposition is None
-    assert task.pending_fix_dispatch is not None
-
-
-def test_park_is_noop_when_row_reclaimed_by_a_newer_session(
-    tmp_config_dir: Path,
-    acme_client: ClientConfig,
-) -> None:
-    """RUNNING alone does not identify the claim this job belongs to.
-
-    The row was reverted and re-claimed by a newer REVIEW session between the
-    unlocked snapshot the job was built from and this park's own lock
-    acquisition. It is RUNNING again, so ``(ticket_id, client, RUNNING)``
-    matches — but the ref failure belongs to the *previous* claim. Parking here
-    would file a healthy, unrelated session as blocked. ``expected_session_id``
-    closes that window.
-    """
-    _seed_task(
-        pending_fix_dispatch=_pending(),
-        session_id="newer-review-sess",
-    )
-    job = fix_dispatch._DispatchJob(
-        client_cfg=acme_client,
-        branch="dev/2017",
-        pending=_pending(),  # requested_by_session_id="review-sess"
-        ticket_id=_TICKET,
-        client=_CLIENT,
-        lane="default",
-        stage=Stage.REVIEW,
-    )
-
-    fix_dispatch._park_for_unresolved_ref(job, RemoteRefUnresolvedError("no ref"))
-
-    task = _only_task()
-    assert task.status == QueueItemStatus.RUNNING
-    assert task.disposition is None
-    assert task.session_id == "newer-review-sess"
-    assert task.pending_fix_dispatch is not None
     assert read_events() == []
 
 
