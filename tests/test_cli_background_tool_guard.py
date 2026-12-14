@@ -123,13 +123,15 @@ class TestClassifyBackgroundTool:
 
         assert decision is not None
         assert "timeout" in decision.reason
-        assert "#2291" in decision.reason
         assert _FIELD in decision.reason
-        # #4267: a gate or push on a PR or finalize site is a gate job (rule 8),
-        # and the removed prep-pr ceiling sentence is no longer quoted.
+        # #4267/#4268: every gate and push is a gate job (rule 8), and any
+        # other long command also runs as one, replacing the setsid pattern.
         assert "gate job" in decision.reason
         assert "rule 8" in decision.reason
         assert "foreground_ceiling_s" not in decision.reason
+        assert "#2291" not in decision.reason
+        assert "setsid" not in decision.reason
+        assert "on a PR or finalize site" not in decision.reason
 
     def test_gate_job_call_in_background_is_still_refused(self, tmp_path: Path) -> None:
         """#4267: a gate job is run in the foreground, never backgrounded."""

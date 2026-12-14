@@ -21,7 +21,7 @@ import subprocess
 import sys
 import types
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -582,7 +582,7 @@ class TestGateNameDisambiguation:
 
 
 # ---------------------------------------------------------------------------
-# #1432: gate-timeout / gate-elapsed liveness helpers
+# #1432: gate-timeout helpers (gate-elapsed removed, #4268)
 # ---------------------------------------------------------------------------
 
 
@@ -628,7 +628,6 @@ class TestGateTimeoutSeconds:
         assert set(out.keys()) == {
             "gate",
             "foreground_ceiling_s",
-            "poll_ceiling_s",
             "source",
             "configured_s",
             "clamped",
@@ -640,56 +639,35 @@ class TestGateTimeoutSeconds:
         assert out["clamped"] is False
         assert out["note"] is None
         assert out["foreground_ceiling_s"] == _mod.gate_timeout_seconds("mypy")
-        assert out["poll_ceiling_s"] == _mod.GATE_POLL_CEILING_SECONDS
+        assert "poll_ceiling_s" not in out
 
 
-class TestGateElapsedExceedsCeiling:
-    def test_not_exceeded_when_elapsed_below_ceiling(self) -> None:
-        started = datetime(2026, 1, 1, tzinfo=UTC)
-        now = datetime(2026, 1, 1, 0, 5, 0, tzinfo=UTC)  # +300s
-        result = _mod.elapsed_exceeds_ceiling(
-            started.isoformat(), ceiling_s=600, now=now
-        )
-        assert result["exceeded"] is False
+class TestGateElapsedRemoved:
+    """#4268: a gate has no poll limit, so ``gate-elapsed`` is gone."""
 
-    def test_exceeded_when_elapsed_above_ceiling(self) -> None:
-        started = datetime(2026, 1, 1, tzinfo=UTC)
-        now = datetime(2026, 1, 1, 0, 15, 0, tzinfo=UTC)  # +900s
-        result = _mod.elapsed_exceeds_ceiling(
-            started.isoformat(), ceiling_s=600, now=now
-        )
-        assert result["exceeded"] is True
-
-    def test_exceeded_at_exact_boundary_is_false(self) -> None:
-        """Strict > comparison: elapsed == ceiling does not count as exceeded."""
-        started = datetime(2026, 1, 1, tzinfo=UTC)
-        now = datetime(2026, 1, 1, 0, 10, 0, tzinfo=UTC)  # +600s exactly
-        result = _mod.elapsed_exceeds_ceiling(
-            started.isoformat(), ceiling_s=600, now=now
-        )
-        assert result["exceeded"] is False
-
-    def test_malformed_timestamp_raises_or_reports_error(self) -> None:
-        with pytest.raises(ValueError, match="not-a-timestamp"):
-            _mod.elapsed_exceeds_ceiling("not-a-timestamp", ceiling_s=600)
-
-    def test_timezone_naive_timestamp_raises_value_error(self) -> None:
-        """A naive timestamp (no offset) must raise ValueError, not an
-        uncaught TypeError from subtracting it against a tz-aware 'now'.
-        """
-        naive = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None).isoformat()
-        with pytest.raises(ValueError, match="timezone-aware"):
-            _mod.elapsed_exceeds_ceiling(naive, ceiling_s=600)
-
-    def test_cli_gate_elapsed_json_shape(
-        self, capsys: pytest.CaptureFixture[str]
+    def test_gate_elapsed_is_rejected_by_argparse(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        started = datetime(2026, 1, 1, tzinfo=UTC).isoformat()
-        _mod.cmd_gate_elapsed(argparse.Namespace(started=started, ceiling_seconds=600))
-        out = json.loads(capsys.readouterr().out)
-        assert set(out.keys()) == {"elapsed_s", "ceiling_s", "exceeded"}
-        assert out["ceiling_s"] == 600
-        assert isinstance(out["exceeded"], bool)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "prep_pr_state.py",
+                "gate-elapsed",
+                "--started",
+                "2026-01-01T00:00:00+00:00",
+                "--ceiling-seconds",
+                "600",
+            ],
+        )
+        with pytest.raises(SystemExit) as excinfo:
+            _mod.main()
+        assert excinfo.value.code == 2
+        assert "invalid choice: 'gate-elapsed'" in capsys.readouterr().err
+
+    def test_module_has_no_poll_limit(self) -> None:
+        assert not hasattr(_mod, "GATE_POLL_CEILING_SECONDS")
+        assert not hasattr(_mod, "elapsed_exceeds_ceiling")
 
 
 # ---------------------------------------------------------------------------
@@ -1102,7 +1080,7 @@ class TestGateTimeoutConfigOverride:
         assert out["configured_s"] is None
         assert out["clamped"] is False
         assert out["gate"] == "mypy"
-        assert out["poll_ceiling_s"] == _mod.GATE_POLL_CEILING_SECONDS
+        assert "poll_ceiling_s" not in out
 
     def test_override_below_default_is_honoured(self, tmp_path: Path) -> None:
         out = _resolve(tmp_path, "pre-commit", _timeouts_yaml("pre-commit: 120"))

@@ -14,10 +14,24 @@ from __future__ import annotations
 
 import re
 import textwrap
+from typing import TYPE_CHECKING
 
 import pytest
 
-from tests._shared.workflow_text import _cmd, _norm, _section_between
+from tests._shared.step25_gates import (
+    GateBed,
+    fill_gate_fence,
+    gate2_launch_fence,
+    impl_gate_job_body,
+)
+from tests._shared.workflow_text import _REPO_ROOT, _cmd, _norm, _section_between
+from tests._tool_fakes import prepend_to_path
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from tests._shared.gate_job_fixtures import GateJobs
 
 _RESOLVER_FENCE = "\n".join(
     (
@@ -39,6 +53,9 @@ _FENCE_COPIES = {
     "prep-pr.md": 2,
     "auto-dev-finalize.md": 1,
     "ship-it.md": 1,
+    "auto-dev-impl.md": 1,
+    "auto-dev.md": 1,
+    "auto-dev-review.md": 1,
 }
 _FORBIDDEN = (
     "gate_timeout",
@@ -97,8 +114,35 @@ def _finalize_gate_sites() -> str:
     )
 
 
+def _impl_gate3() -> str:
+    return _section_between(
+        _cmd("auto-dev-impl.md"),
+        "3. **Test command exit code is 0:**",
+        "4. **Mypy/ruff clean",
+    )
+
+
+def _impl_agent_gate_job_bullet() -> str:
+    return _section_between(
+        _cmd("auto-dev-impl.md"),
+        "- Instruction to run every quality gate and every `git push` as a gate job",
+        "- Instruction never to improvise a Bash command",
+    )
+
+
+def _review_step3b() -> str:
+    return _section_between(
+        _cmd("auto-dev-review.md"),
+        "3b. **Orchestrator fix gate**",
+        "4. **Sparse-feedback gate",
+    )
+
+
 def _in_scope_sections() -> dict[str, str]:
     return {
+        "impl Step 2.5 gate 3": _impl_gate3(),
+        "impl agent gate jobs": _impl_agent_gate_job_bullet(),
+        "review Step 3b": _review_step3b(),
         "prep-pr Step 1": _prep_pr_step(1),
         "prep-pr Step 7": _prep_pr_step7(),
         "prep-pr Step 8": _prep_pr_step(8),
@@ -287,5 +331,176 @@ def test_auto_dev_rule_8_names_every_site_and_marker() -> None:
         "supersedes rule 1's shell wrapper and rule 3's never-background rule",
         "an errored call never leads to a plain foreground run or a second push",
         "means the push landed, so go on with no second push",
+        "every quality gate and every `git push`",
+        "the impl agent",
+        "Step 2.5",
+        "the Step 3b fix gate",
+        "the fix agent",
+        "Mitigation 1",
+        "`not_run (gate job): <line>`",
+        "A subagent does not park",
+        "rather than `impl_not_pushed`",
     ):
         assert token in section, token
+
+
+_IMPL_REVIEW_ROW = "| S2.5 or S3b gate not run (headless)"
+
+
+@pytest.mark.parametrize("doc", ["auto-dev.md", "headless-contract.md"])
+def test_impl_and_review_not_run_row_parks_at_its_own_stage(doc: str) -> None:
+    text = (
+        _cmd(doc, raw=True)
+        if doc == "auto-dev.md"
+        else (_REPO_ROOT / "docs" / doc).read_text(encoding="utf-8")
+    )
+    row = next(line for line in text.splitlines() if line.startswith(_IMPL_REVIEW_ROW))
+    for token in (
+        '"gate_not_run"',
+        '"stage2_impl"',
+        '"stage3_review"',
+        "`retry_eligible: false`",
+        "`pr: null`",
+        "`Step 2.5 gate not run: `",
+        "`Step 3b fix gate not run: `",
+        "no fix cycle consumed",
+    ):
+        assert token in row, (doc, token)
+
+
+def test_review_step3b_runs_three_named_jobs_and_parks_not_run() -> None:
+    section = _norm(_review_step3b())
+    for token in (
+        "--name step3b-tests",
+        "--name step3b-ruff",
+        "--name step3b-mypy",
+        "`Step 3b fix gate not run: `",
+        '"stage3_review"',
+        "consumes no fix cycle",
+    ):
+        assert token in section, token
+
+
+# --- #4268: the Step 2.5 job body, run end to end by the real runner ----------
+
+
+@pytest.mark.usefixtures("clean_gate_env")
+@pytest.mark.platform_sensitive
+def test_step25_job_body_runs_to_done_and_cleans_up(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gate_jobs: GateJobs,
+    make_git_repo_with_origin: Callable[..., tuple[Path, Path]],
+) -> None:
+    """The impl body as a gate job: DONE ``exit=0``, the job state under the
+    session worktree's ``.cw/gate-jobs``, the temp worktree removed and the
+    owner record released, all from the one shell that claimed the path."""
+    bed = GateBed(tmp_path)
+    repo, _ = make_git_repo_with_origin("session")
+    tmpwt, tmpdir, owner = bed.paths(repo)
+    monkeypatch.setenv("HOME", str(bed.home))
+    prepend_to_path(monkeypatch, bed.bin_dir)
+    monkeypatch.setenv("CW_GATE_ROOT", str(bed.gate_root))
+    monkeypatch.setenv("CW_RESOLVE_INSTALLED_WAIT_S", "0")
+    marker = tmp_path / "ran"
+    body = fill_gate_fence(impl_gate_job_body(), test_command=f"touch {marker}")
+    gate_jobs.track(repo)
+    monkeypatch.chdir(repo)
+
+    code = gate_jobs.module.main(
+        ["run", "--name", "step25-gates", "--command", body, "--wait-seconds", "120"]
+    )
+
+    assert code == 0, _job_logs(repo)
+    assert marker.exists()
+    [job_id] = gate_jobs.job_dirs(repo)
+    assert (repo / ".cw" / "gate-jobs" / job_id / "exit.json").exists()
+    assert not tmpwt.exists()
+    assert not tmpdir.exists()
+    assert not owner.exists()
+
+
+def _job_logs(repo: Path) -> str:
+    """Every job log under *repo*, for a failing assertion's message."""
+    logs = sorted((repo / ".cw" / "gate-jobs").glob("*/*.log"))
+    return "\n".join(log.read_text(encoding="utf-8", errors="replace") for log in logs)
+
+
+# --- #4268: the invariant, no path ends a gate because time passed ------------
+
+_GATE_CLOCK = re.compile(r"\btimeout\s+\d")
+_CLOCK_PHRASES = (
+    "test suite or build gets up to",
+    "timeout 600",
+    "timeout 1800",
+    "wall-clock timeout",
+    "agent timed out",
+)
+
+
+def test_no_command_doc_fence_carries_a_shell_clock() -> None:
+    from tests._shared.workflow_text import _bash_fences
+
+    offenders = [
+        path.name
+        for path in sorted((_REPO_ROOT / ".claude" / "commands").glob("*.md"))
+        for fence in _bash_fences(path.read_text(encoding="utf-8"))
+        if _GATE_CLOCK.search(fence)
+    ]
+    assert offenders == []
+
+
+@pytest.mark.parametrize("phrase", _CLOCK_PHRASES)
+def test_no_command_doc_names_a_gate_or_agent_clock(phrase: str) -> None:
+    commands = _REPO_ROOT / ".claude" / "commands"
+    offenders = [
+        path.name
+        for path in sorted(commands.glob("*.md"))
+        if phrase in path.read_text(encoding="utf-8")
+    ]
+    assert offenders == [], phrase
+
+
+@pytest.mark.parametrize("stage", ["plan", "impl", "review", "clean", "finalize"])
+def test_no_opencode_prompt_wraps_a_command_in_a_clock(stage: str) -> None:
+    from pathlib import Path
+
+    from cw.opencode_runner import build_stage_prompt
+
+    prompt = build_stage_prompt(
+        "review" if stage == "clean" else stage,
+        "T-1",
+        Path("/wt"),
+        session_id="abc123",
+        clean_review=stage == "clean",
+    )
+    assert _GATE_CLOCK.search(prompt) is None, stage
+
+
+def test_prep_pr_state_has_no_poll_limit() -> None:
+    from tests._shared.guard_fences import load_guard_script_module
+
+    module = load_guard_script_module(
+        _REPO_ROOT / ".claude" / "scripts" / "prep_pr_state.py", "prep_pr_state"
+    )
+    assert not hasattr(module, "GATE_POLL_CEILING_SECONDS")
+    assert not hasattr(module, "cmd_gate_elapsed")
+
+
+def test_adr_0014_states_the_gate_job_invariant() -> None:
+    adr = _norm(
+        (_REPO_ROOT / "docs" / "adr" / "0014-timers-never-destroy-work.md").read_text(
+            encoding="utf-8"
+        )
+    )
+    start = adr.index("## Clarification (#4268): a quality gate job has no time limit")
+    clarification = adr[start : adr.index("## Alternatives considered")]
+    assert "No path ends a gate job because time passed." in clarification
+    assert "Two cut-offs outside gate jobs remain" in clarification
+
+
+def test_step25_gate2_runs_as_its_own_gate_job() -> None:
+    """Rule 8: gate 2 is a Step 2.5 gate, so it launches as a job (#4268)."""
+    fence = gate2_launch_fence()
+    launch = 'python3 <GATE_JOB> run --name step25-gate2 --command "$GATE_BODY"'
+    assert fence.rstrip().splitlines()[-1].strip() == launch

@@ -10,6 +10,11 @@ closures (Mitigation 1's gate test-command, Step 1g's tracker-comment post),
 and the disambiguation sentence added to every existing Async-dispatch note.
 """
 
+import re
+
+import pytest
+
+from tests._shared.step25_gates import impl_gate_job_fence, monolith_launch_fence
 from tests._shared.workflow_text import _appendix, _cmd
 from tests.test_auto_dev_preflight_resolutions import _after
 
@@ -70,15 +75,14 @@ def test_async_dispatch_notes_disambiguate_agent_tool_scope() -> None:
         assert "Worker Execution Discipline" in window, anchor
 
 
-def test_gate_test_command_never_backgrounds() -> None:
-    """auto-dev.md's Mitigation 1 Stage 2 gate block (the `<test_command>
-    --tb=short` line) must be wrapped in an explicit `timeout` and instruct
-    never accepting a background continuation for this call."""
-    content = _cmd("auto-dev.md")
-    window = _after(content, 'cd "$TMPWT" && ', span=800)
-    assert "timeout" in window
-    assert "never accept a background continuation" in window
-    assert "IMPL_FAILED" in window
+@pytest.mark.parametrize("doc", ["auto-dev.md", "auto-dev-impl.md"])
+def test_gate_test_command_runs_in_a_gate_job_with_no_clock(doc: str) -> None:
+    """#4268: Step 2.5 and Mitigation 1 launch their whole body as one gate job,
+    and neither the launch nor the body wraps a command in a shell `timeout`."""
+    fence = monolith_launch_fence() if doc == "auto-dev.md" else impl_gate_job_fence()
+    assert 'run --name step25-gates --command "$GATE_BODY"' in fence
+    assert re.search(r"\btimeout\s+\d", fence) is None
+    assert "IMPL_FAILED" in fence
 
 
 def test_finalize_gate_job_sites_are_named_in_rule_3() -> None:

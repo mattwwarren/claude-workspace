@@ -955,7 +955,8 @@ def test_process_scan_block_message_gives_foreground_guidance(tmp_path: Path) ->
     assert "#3029" in result.output
     assert "`pgrep`/`pidof` inside a `while`/`until` loop" in result.output
     assert "foreground" in result.output
-    assert "timeout <N>" in result.output
+    assert "gate job" in result.output
+    assert "timeout <N>" not in result.output
     assert "ps | grep" in result.output
     assert "Write tool" in result.output
     assert "completion notification" not in result.output
@@ -1081,6 +1082,76 @@ def test_unparseable_gate_job_command_falls_through_to_the_rules(
 ) -> None:
     worktree = _worktree(tmp_path)
     command = 'python3 /x/gate_job.py run --command "unterminated'
+
+    codes = [_invoke(worktree, command).exit_code for _ in range(3)]
+
+    assert codes == [0, 0, _BLOCK_EXIT]
+
+
+# ---------------------------------------------------------------------------
+# #4268: a lone confirm-job poll is exempt from the repeat rule only
+# ---------------------------------------------------------------------------
+
+_CONFIRM_REDIRECTS = ">.cw/confirm-stdout.json 2>.cw/confirm-stderr.txt"
+_CONFIRM_JOB_POLLS = [
+    pytest.param(
+        "cw review converge confirm-job full --ticket-id T-1 -c c "
+        f"--job-id {_GATE_JOB_ID} {_CONFIRM_REDIRECTS}",
+        id="full-poll",
+    ),
+    pytest.param(
+        "cw review converge confirm-job delta --ticket-id T-1 -c c "
+        f"--job-id {_GATE_JOB_ID} {_CONFIRM_REDIRECTS}",
+        id="delta-poll",
+    ),
+    pytest.param(
+        "cw review converge confirm-job full --ticket-id T-1 -c c "
+        f"{_CONFIRM_REDIRECTS}",
+        id="start",
+    ),
+]
+
+
+@pytest.mark.parametrize("command", _CONFIRM_JOB_POLLS)
+def test_confirm_job_poll_repeated_past_the_threshold_is_allowed(
+    tmp_path: Path, command: str
+) -> None:
+    worktree = _worktree(tmp_path)
+
+    codes = [_invoke(worktree, command).exit_code for _ in range(5)]
+
+    assert codes == [0] * 5
+    assert _blocked_events() == []
+
+
+_CONFIRM_POLL = (
+    "cw review converge confirm-job full --ticket-id T-1 -c c "
+    f"--job-id {_GATE_JOB_ID} {_CONFIRM_REDIRECTS}"
+)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(f"{_CONFIRM_POLL}; echo x", id="then-echo"),
+        pytest.param(f"a && {_CONFIRM_POLL}", id="after-other"),
+        pytest.param(f"bash -c '{_CONFIRM_POLL}'", id="bash-c"),
+        pytest.param("cw review converge status", id="status"),
+    ],
+)
+def test_confirm_job_chained_or_other_converge_is_not_exempt(
+    tmp_path: Path, command: str
+) -> None:
+    worktree = _worktree(tmp_path)
+
+    codes = [_invoke(worktree, command).exit_code for _ in range(3)]
+
+    assert codes == [0, 0, _BLOCK_EXIT]
+
+
+def test_unparseable_confirm_job_command_is_not_exempt(tmp_path: Path) -> None:
+    worktree = _worktree(tmp_path)
+    command = 'cw review converge confirm-job full --ticket-id "unterminated'
 
     codes = [_invoke(worktree, command).exit_code for _ in range(3)]
 

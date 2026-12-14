@@ -1777,9 +1777,9 @@ process on the host, so a sibling worktree's identical test run keeps the loop
 alive, and `pgrep -f` also matches the loop's own shell, whose command line
 contains the pattern. The loop can therefore never exit, even with a single
 worker, and the session strands. This guidance differs from the async-spawn
-case: run the command in the foreground with `timeout <N>` and a matching tool
-timeout, or wait on something you started through its own pid or exit-code
-file. The rule applies to backgrounded calls as well, and it is the one rule a
+case: run a quality gate or a `git push` as a gate job (Worker Execution
+Discipline rule 8), and any other command in the foreground; to wait on
+something you started, wait on its own pid or exit-code file. The rule applies to backgrounded calls as well, and it is the one rule a
 backgrounded call is not exempt from.
 
 Still allowed: a one-off `pgrep -af x` outside a loop, `for` and `select`
@@ -1795,6 +1795,13 @@ repeat rule only. The bare no-op and bare `sleep` rules also apply to the job's
 carry a `sleep` poll or a `pgrep` loop past the guard. The same recogniser lets
 `cw guard-git-stash` and `cw guard-hook-install` check the `--command` string.
 See [Gate jobs](#gate-jobs-4267).
+
+Confirm-job exemption: a call that is nothing but one
+`cw review converge confirm-job ...` simple command (with or without its
+`>`/`2>` redirects into `.cw/`) is the sanctioned poll of the detached
+confirmation round, and is exempt from the repeat rule only. A compound call
+(`; echo x`, `a && ...`), a `bash -c` wrapper, any other `cw review converge`
+subcommand, or a command the tokeniser cannot parse is not exempt.
 
 The matcher is best-effort, not adversarial. It tokenises with `shlex`
 (comment-safe, so a trailing `# note` does not hide the next line) and follows
@@ -1998,18 +2005,16 @@ Interactive sessions are never affected — the Monitor/background guidance for
 interactive orchestrators still applies there — and any cwd with no ancestor
 `.claude/cw-context.json` is structurally exempt.
 
-The refusal text names the sanctioned retry, in the foreground. A quality gate
-or a `git push` on a PR or finalize site runs as a gate job, which has no time
-limit: `python3 <path>/gate_job.py run --name <gate>` with the Bash tool call's
-own `timeout` at least 200000 ms, then the printed command again while it says
+The refusal text names the sanctioned retry, in the foreground. Every quality
+gate and every `git push` runs as a gate job, which has no time limit:
+`python3 <path>/gate_job.py run --name <gate>` with the Bash tool call's own
+`timeout` at least 200000 ms, then the printed command again while it says
 `CW_GATE_JOB_PENDING` (`auto-dev.md` Worker Execution Discipline rule 8; see
-[Gate jobs](#gate-jobs-4267)). Any other command runs under a shell-level
-`timeout <N> <cmd>` with the Bash tool's own `timeout` parameter set to at
-least `N * 1000` ms (up to 600000ms; rule 1). Other work that genuinely exceeds
-600s uses the #2291 pattern instead — a shell-level detached launch
-(`setsid nohup <cmd> > <log> 2>&1; echo $? > <rc>`) followed by bounded
-foreground polls (`timeout <N> bash -c 'until [ -f <rc> ]; do sleep 5; done'`)
-— which never ends a turn waiting on an untracked notification and is not
+[Gate jobs](#gate-jobs-4267)). A short network call keeps a shell-level
+`timeout <N> <cmd>` with the Bash tool call's own `timeout` at least
+`N * 1000` ms (rule 1). Any other long command also runs as a gate job,
+`python3 <path>/gate_job.py run --name <label> --command '<cmd>'`, polled the
+same way; it never ends a turn waiting on an untracked notification and is not
 refused.
 
 Every refusal records a `guard.background_tool_refused` event (see
@@ -3378,9 +3383,12 @@ of RFC 0011 Wave 1 (Sprint 1), Epic #I`.
 
 ## Quality Gate Timeouts (`quality_gates.timeouts`, #2758)
 
-**No longer bounds a Claude-native gate run (#4267).** `/prep-pr`, ship-it and
-finalize now run every quality gate as a gate job with no time limit (see
-[Gate jobs](#gate-jobs-4267) below), so no Claude-native gate reads this key.
+**No longer bounds a Claude-native gate run (#4267).** Every quality gate, at
+the impl, review, PR and finalize sites, now runs as a gate job with no time
+limit (see [Gate jobs](#gate-jobs-4267) below), so no Claude-native gate reads
+this key. The values are a signal threshold only (the codex `gate_slow` signal),
+never a budget, and `prep_pr_state.py` has no poll limit and no `gate-elapsed`
+subcommand.
 `prep_pr_state.py gate-timeout` still answers, and the map is still parsed and
 validated as described below; it only matters to a caller that asks for it,
 such as the fallback path on a host without the job runner.
@@ -3480,8 +3488,10 @@ a command that runs pytest with an all-core flag (on this repo,
 `pytest-not-integration`). Serial gates are never slotted.
 
 - **What is slotted.** `/prep-pr` Step 7, finalize Steps 4c.1b, 4c.5 and 4c.6
-  (each runs `prep_pr_state.py gate-run <name>` for a `host_slot` gate), and the
-  monolith Mitigation 1 fence in `auto-dev.md` (`gate_slot.py --command`).
+  (each runs `prep_pr_state.py gate-run <name>` for a `host_slot` gate), and
+  every gate job whose command runs an all-core test (the runner takes the slot
+  itself, so the Step 2.5 and monolith Mitigation 1 jobs carry no slot call of
+  their own; only their no-runner fallback runs `gate_slot.py --command`).
 - **Busy exit.** When the slot is held, the call waits 160 s, never starts the
   command, and exits 75 with a `CW_GATE_SLOT_BUSY gate=... holder_pid=... --
   did NOT run; re-issue the identical call` line on stderr. The caller re-issues

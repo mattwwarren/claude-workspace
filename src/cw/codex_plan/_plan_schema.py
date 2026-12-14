@@ -168,6 +168,8 @@ def _station(
 
 
 __all__ = [
+    "PLAN_CATEGORIES",
+    "PLAN_KINDS",
     "PLAN_ONLY_KEYS",
     "PLAN_REVIEWER_OUTPUT_SCHEMA",
     "PlanFinding",
