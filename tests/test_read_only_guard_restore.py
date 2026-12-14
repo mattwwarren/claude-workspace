@@ -322,6 +322,24 @@ class TestPreserveAndStop:
         assert (repo / "tol.txt").read_text(encoding="utf-8") == "kept edit\n"
         self._assert_untouched(events[0], "tolerated_path_at_risk")
 
+    def test_a_hidden_tolerated_edit_made_before_the_turn_survives_a_commit(
+        self, repo: Path, events: list[dict[str, Any]]
+    ) -> None:
+        commit_tracked_file(repo, "tol.txt", "before\n")
+        git_in(repo, "update-index", "--assume-unchanged", "tol.txt")
+        (repo / "tol.txt").write_text("mine\n", encoding="utf-8")
+        start = git_in(repo, "rev-parse", "HEAD")
+
+        _refuse(
+            repo,
+            lambda: commit_tracked_file(repo, "b.py", "b = 1\n"),
+            tolerated=frozenset({"tol.txt"}),
+        )
+
+        assert git_in(repo, "rev-parse", "HEAD") != start
+        assert (repo / "tol.txt").read_text(encoding="utf-8") == "mine\n"
+        self._assert_untouched(events[0], "tolerated_path_at_risk")
+
     def test_a_nested_repo_is_unpinnable(
         self,
         repo: Path,

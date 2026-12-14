@@ -254,7 +254,8 @@ def _path_refusal(
         touched & tolerated
         or before.tolerated_status
         or after.tolerated_status
-        or before.tolerated_hidden != after.tolerated_hidden
+        or before.tolerated_hidden
+        or after.tolerated_hidden
     ):
         return WHY_TOLERATED_AT_RISK, _Plan((), frozenset(), head_moved)
     paths = tuple(sorted(touched - tolerated))
