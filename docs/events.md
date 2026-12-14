@@ -1325,6 +1325,17 @@ open enum; consumers MUST tolerate unknown values. Known values:
   after the last clean round (Step 4.0b, `commits_after_clean_round`). Same
   extra keys and release line as `"changelog_repair_unarmed"`; it carries no
   `conflicted_paths` (that key is only on the `pr.action_*` events).
+- `"repair_job_slow"` — a detached conflict-repair job (#4269) of either
+  repair recipe has run longer than its slow age: the sum of the client's
+  `repair_timeout_seconds` and `verify_timeout_seconds` for
+  `repair_mechanical_conflict`, 600 s for `repair_changelog_conflict`. Also
+  sent, at once, for an orphaned job: the job process is gone but the command
+  it was running is still alive. Signal only (ADR-0014): nothing is killed,
+  and it is sent once per job. `correlation_id` is the `ticket_id`. Extra keys
+  beside `client`, `ticket_id`, `recipe`, `session_id` and `lane`: `pid` (the
+  job process), `elapsed_seconds`, `orphaned` (bool), `log` (the job's log
+  path) and `breadcrumbs`, which give `tail -f <slot>/command.log` and
+  `kill -INT <pid>` (orphaned: `kill -TERM -- -<command pgid>`).
 - `"session_unresponsive"` — signal-only distress from the liveness sweep
   (ADR-0014): a roster-present DAEMON session crossed the top staleness
   bucket with no sentinel emitted and no pending subagent at the transcript
@@ -3774,7 +3785,8 @@ The row's status is not changed. Disposition vocabulary
   the `git fetch --tags` before it did (the gate runs `--require-tags`, and only
   when the script is present in the client repo).
 - `push_rejected` — the leased force-push was refused (retried, transient).
-- `push_outcome_unknown` — the push timed out; it may have landed.
+- `push_outcome_unknown` — the push timed out, or the detached repair job
+  ended after reaching the push step (#4269); it may have landed.
 - `rearm_failed` — pushed, but `arm-automerge` failed: repaired, NOT armed.
 - `arm_script_missing` — no `prep_pr_finalize.py`; nothing was touched.
 - `pr_head_mismatch` — the PR head is not the branch at the fetched sha, or the
@@ -3826,7 +3838,7 @@ CHANGELOG recipe, and adds:
 - `merge_failed` — the scratch merge, staging or merge commit failed, or the
   client has no `mechanical_conflict_repair` entry (also the catch-all for an
   unexpected I/O or cw error before the push).
-- `repair_failed` — the repair command exited non-zero, timed out or could not
+- `repair_failed` — the repair command exited non-zero or could not
   launch; `error` carries the command's `argv[0]` (never the full argv) and
   the last 300 characters of its merged stdout and stderr.
 - `repair_incomplete` — conflict markers remain in a formerly conflicted path.
@@ -3842,6 +3854,31 @@ CHANGELOG recipe, and adds:
 Because `repair_failed` and `check_failed` carry tool output, `error` on this
 event (and the `mechanical_repair_parked` log line) may contain whatever the
 operator's commands print.
+
+**The detached repair job (#4269).** Both recipes run their repair in a
+detached job process, so four more values can appear, for either recipe:
+
+- `row_changed` — just before the disarm and push, the job re-read the queue
+  and the row was gone, no longer `COMPLETED`, or its PR or base had changed;
+  or the config, queue or fence inputs could not be re-read (`error` then says
+  `could not reload`). Nothing was disarmed or pushed. Transient: the latch is
+  not saturated, and a later act re-validates the row.
+- `recipe_disabled` — the recipe was switched off while the job ran (the
+  master switch, a lane or ticket `review_recipes` `false`, or, for
+  `repair_mechanical_conflict`, the client's entry removed). Nothing was
+  disarmed or pushed. Transient: re-enabling allows the remaining attempts.
+- `repair_job_lost` — the job ended without a result: killed, crashed, or
+  interrupted by `SIGTERM`/`SIGHUP` (host or cgroup teardown) before the push
+  step. `error` says nothing was disarmed or pushed and names the job's log.
+  Transient.
+- `repair_job_cancelled` — the operator sent the job `SIGINT` before the push
+  step. Not retried.
+
+A job that ends without a result, or is interrupted, AFTER it reached the push
+step emits `push_outcome_unknown` instead: `error` says the push may have
+landed, gives `expected_sha` and the repaired head (both also in
+`evidence_snapshot`), and warns that auto-merge may have been disarmed and is
+NOT re-armed. That one is never retried.
 
 ### `review.finding_voided`
 

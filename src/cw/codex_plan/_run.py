@@ -205,6 +205,9 @@ class _Run:
     usage: UsageAccumulator = NO_USAGE
     book: RoundBook = field(default_factory=RoundBook)
     reemit: ReemitBudget = field(default_factory=ReemitBudget)
+    #: Findings-ledger friction tokens (#4245); shared by every copy of the
+    #: run, so a token survives ``run = gate.run``.
+    ledger_friction: list[str] = field(default_factory=list)
 
     # -- events -------------------------------------------------------------
 
@@ -649,7 +652,7 @@ def _plan(run: _Run) -> _Exit:
 def _execute(run: _Run) -> None:
     """Plan, complete through the door, post, then emit ``session.completed``."""
     exit_ = _plan(run)
-    result = _with_friction(exit_.result, run.reemit.friction)
+    result = _with_friction(exit_.result, [*run.reemit.friction, *run.ledger_friction])
     payload = with_usage_friction(result.model_dump(mode="json"), run.usage)
     complete_session_through_door(run.sid, payload, usage=run.usage)
     if exit_.post_text is not None:

@@ -37,8 +37,8 @@ class TestTicketTaskField:
         names = list(TicketTask.model_fields)
         assert names.index("base_branch") == names.index("branch") + 1
 
-    def test_schema_version_is_67(self) -> None:
-        assert DEV_QUEUE_SCHEMA_VERSION == 67
+    def test_schema_version_is_68(self) -> None:
+        assert DEV_QUEUE_SCHEMA_VERSION == 68
 
 
 class TestBaseBranchValidator:
@@ -69,7 +69,7 @@ class TestMigration:
             "tasks": [{"ticket_id": "ACM-1", "client": "acme"}],
         }
         migrated = migrate_dev_queue(raw)
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
         task = TicketTask.model_validate(migrated["tasks"][0])
         assert task.base_branch is None
 

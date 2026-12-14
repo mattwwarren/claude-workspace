@@ -24,8 +24,13 @@ from cw.codex_plan._plan_record import (
     PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
     PLAN_SPEC_FRICTION_PREFIX,
 )
-from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH
+from cw.codex_plan._plan_rules import PLAN_RULE_LIST_VERSION
+from cw.codex_plan._result import (
+    PLAN_LEDGER_NOT_RECORDED_PREFIX,
+    PLAN_MD_RELATIVE_PATH,
+)
 from cw.codex_plan._revise import REVISION_HEADER
+from cw.codex_plan._settle import DEFERRED_STUB
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_review import _CODEX_PLAN_BLOCKED_NEXT_ACTIONS
 from cw.codex_runner import CodexRunResult
@@ -34,7 +39,7 @@ from cw.contract_manifest import RenderError
 from cw.dev_queue import load_dev_queue
 from cw.dev_queue.lifecycle import _plan_body_signoff_ok
 from cw.events import read_events
-from cw.exceptions import CwError
+from cw.exceptions import CwError, LockTimeoutError
 from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import (
     ClientConfig,
@@ -47,6 +52,7 @@ from cw.models.bindings import Bindings
 from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
+from cw.plan_ledger import PlanLedger, read_ledger
 from cw.tracker import TRACKER_GITHUB_ISSUES, TRACKER_LINEAR
 from tests._backend_mcp_helpers import (
     McpStage,
@@ -76,6 +82,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
+    from cw.models import TicketTask
     from tests._shared.outbox_builders import ProducedEntry
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
@@ -1404,3 +1411,232 @@ def test_an_advisory_station_that_writes_blocks_the_park_and_posts_nothing(
     [(payload, correlation)] = _refusal_events()
     assert correlation == TICKET
     assert payload["role"] == PLAN_REVIEWER
+
+
+# --- findings ledger (#4245) -------------------------------------------------
+
+_UNTRUSTED_DIGEST = "a" * 64
+_PARK_TURN: dict[str, Any] = {
+    "status": "ambiguities_pending_resolution",
+    "ambiguities": [{"question": "Blue or red?"}],
+    "next_actions": ["user_resolve_ambiguities"],
+}
+_STUB_PLAN = SMALL_PLAN + f"\n## Deferred Premises\n\n- X holds — {DEFERRED_STUB}\n"
+
+
+def _ledger_row() -> TicketTask:
+    (task,) = [t for t in load_dev_queue().tasks if t.ticket_id == TICKET]
+    return task
+
+
+def _ledger() -> PlanLedger:
+    ledger = read_ledger(_ledger_row())
+    assert ledger is not None
+    return ledger
+
+
+def _not_recorded(result: AutoDevResult) -> list[str]:
+    return [
+        t
+        for t in result.friction_highlights
+        if t.startswith(PLAN_LEDGER_NOT_RECORDED_PREFIX)
+    ]
+
+
+def _write_fails(*_args: object, **_kwargs: object) -> str:
+    msg = "disk full"
+    raise OSError(msg)
+
+
+def _lock_times_out(*_args: object, **_kwargs: object) -> None:
+    msg = "dev_queue lock timed out"
+    raise LockTimeoutError(
+        msg, lock_name="dev_queue", lock_path=state_dir() / "q.lock", waited_s=1.0
+    )
+
+
+@freeze_time(NOW)
+def test_a_completing_run_records_and_completes_the_ledger(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner),
+        reviewer=station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
+    )
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert _ledger_row().plan_ledger_digest is not None
+    ledger = _ledger()
+    assert ledger.completed
+    assert ledger.reviewed
+    (finding,) = ledger.findings
+    assert finding.station == PLAN_REVIEWER
+    assert not _not_recorded(result)
+
+
+def test_a_park_records_the_reviewer_findings(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
+        soundness=station_findings_doc(PLAN_SOUNDNESS_REVIEWER, severity="NIT"),
+    )
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    assert result.plan_draft_fingerprint is not None
+    ledger = _ledger()
+    assert ledger.covers(result.plan_draft_fingerprint)
+    assert not ledger.completed
+    assert [f.station for f in ledger.findings] == [PLAN_REVIEWER]
+
+
+def test_a_failed_reviewer_turn_writes_no_ledger(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=CodexRunResult(returncode=2, stdout="", stderr="boom"),
+    )
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    assert _ledger_row().plan_ledger_digest is None
+    assert not _not_recorded(result)
+
+
+def test_a_park_records_the_p2_classification(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=station_findings_doc(
+            PLAN_REVIEWER, severity="MUST_FIX", plan_fields={"kind": "decision"}
+        ),
+    )
+    h.run()
+    (finding,) = _ledger().findings
+    assert finding.kind == "decision"
+    assert finding.original_severity == "MUST_FIX"
+    assert finding.effective_severity == "SHOULD_FIX"
+    assert finding.rule_list_version == PLAN_RULE_LIST_VERSION
+
+
+def test_a_binding_must_fix_run_records_its_findings(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner),
+        reviewer=station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+    )
+    _failed_revision(h.runner)
+    result = h.run()
+    assert result.blocker is not None
+    ledger = _ledger()
+    (finding,) = ledger.findings
+    assert finding.original_severity == "MUST_FIX"
+    assert not ledger.completed
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [{}, _PARK_TURN, {"plan": _STUB_PLAN}],
+    ids=["complete", "park", "stub-blocked"],
+)
+def test_an_untrusted_ledger_fails_closed(
+    harness: Callable[..., Harness], turn: dict[str, Any]
+) -> None:
+    h = harness(task_updates={"plan_ledger_digest": _UNTRUSTED_DIGEST})
+    add_stations(add_turn(h.runner, **turn))
+    result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert result.blocker.retry_eligible is False
+    assert result.blocker.details == "plan ledger untrusted: missing"
+    assert _ledger_row().plan_ledger_digest == _UNTRUSTED_DIGEST
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+    errored = [p for t, p, _ in stage_events() if t == "stage.errored"]
+    assert len(errored) == 1
+    assert h.entries() == []
+
+
+@freeze_time(NOW)
+def test_a_ledger_over_a_cap_is_not_recorded_and_does_not_block(
+    harness: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("cw.plan_ledger._models.MAX_LEDGER_FINDINGS", 0)
+    h = harness()
+    add_stations(
+        add_turn(h.runner),
+        reviewer=station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
+    )
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert _not_recorded(result) == [
+        f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}LedgerRefusedError"
+    ]
+    assert _ledger_row().plan_ledger_digest is None
+
+
+@freeze_time(NOW)
+@pytest.mark.parametrize(
+    ("target", "fault", "name"),
+    [
+        ("cw.plan_ledger._record.write_ledger", _write_fails, "OSError"),
+        ("cw.plan_ledger._record.dev_queue_lock", _lock_times_out, "LockTimeoutError"),
+    ],
+    ids=["write", "lock"],
+)
+def test_a_failed_ledger_write_is_a_friction_token(
+    harness: Callable[..., Harness],
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    fault: Callable[..., object],
+    name: str,
+) -> None:
+    monkeypatch.setattr(target, fault)
+    h = harness()
+    add_stations(add_turn(h.runner))
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert _not_recorded(result) == [f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}{name}"]
+    assert _ledger_row().plan_ledger_digest is None
+
+
+@freeze_time(NOW)
+def test_a_failed_lineage_close_still_publishes(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(add_turn(h.runner))
+    with patch(f"{_EXITS}.complete_lineage", side_effect=OSError("disk full")):
+        result = h.run()
+    assert result.status == "stage_complete"
+    assert _plan_body_signoff_ok(h.plan_md())
+    assert _not_recorded(result) == [f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}OSError"]
+    assert not _ledger().completed
+
+
+def test_a_stale_approval_is_not_covered(harness: Callable[..., Harness]) -> None:
+    h = harness(task_updates={"plan_approved_fingerprint": "b" * 64})
+    add_stations(
+        add_turn(
+            h.runner,
+            plan=LARGE_PLAN,
+            tier="large",
+            status="plan_pending_approval",
+            next_actions=["user_decide_plan_approval"],
+        )
+    )
+    result = h.run()
+    assert result.status == "plan_pending_approval"
+    row = _ledger_row()
+    assert row.plan_approved_fingerprint is not None
+    ledger = _ledger()
+    assert ledger.reviewed
+    assert not ledger.covers(row.plan_approved_fingerprint)

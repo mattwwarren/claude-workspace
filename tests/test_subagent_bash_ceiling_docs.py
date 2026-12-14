@@ -276,3 +276,35 @@ def test_both_contract_tables_carry_the_4c1b_merge_conflict_row() -> None:
         assert '"agent_block"' in row
         assert '"stage4b_pr_create"' in row
         assert "`pr: null`" in row
+
+
+def test_impl_and_fix_agents_run_gates_as_gate_jobs() -> None:
+    impl = _norm(_cmd("auto-dev-impl.md"))
+    assert (
+        "Instruction to run every quality gate and every `git push` as a gate job"
+        in impl
+    )
+    ceiling = _section_between(
+        impl, _norm(_IMPL_CEILING_BULLET_START), _norm(_IMPL_CEILING_BULLET_END)
+    )
+    assert "gate job" in ceiling
+    review = _norm(_cmd("auto-dev-review.md"))
+    fix = review[
+        review.index("### Step 3b: Fix Loop") : review.index(
+            "3b. **Orchestrator fix gate**"
+        )
+    ]
+    assert "as a gate job" in fix
+    assert "`not_run (gate job): <line>`" in fix
+
+
+def test_not_run_gate_job_rows_are_decided_by_the_main_session() -> None:
+    mitigation = _norm(_cmd("auto-dev.md"))
+    mitigation_2 = mitigation[mitigation.index("### Mitigation 2") :][:6000]
+    assert "a row reading `not_run (gate job)`" in mitigation_2
+    impl = _norm(_cmd("auto-dev-impl.md"))
+    completion = impl[impl.index("Hallucinating or paraphrasing") :][:700]
+    assert "`not_run (gate job)` is not a contradiction" in completion
+    deferred = impl[impl.index("**Deferred gate rows.**") :][:600]
+    assert "`not_run (gate job)`" in deferred
+    assert "`<more_gate_lines>`" in deferred

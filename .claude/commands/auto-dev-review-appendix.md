@@ -260,16 +260,25 @@ else
   echo "PROBE_RC=skipped PROBE_STATE=skipped"
   echo "git fetch origin <base> failed (exit $FETCH_RC): probe skipped, no merge"
 fi
-# apply edits via Read/Edit/Write tools
-# run quality gates
+```
+
+Apply edits via Read/Edit/Write tools, then run each quality gate as its own gate job (auto-dev.md Worker Execution Discipline rule 8). Do not run the commit or push until those jobs finish.
+
+```bash
 git add -- <changed files>
 git commit -m "..."
-git push origin HEAD:refs/heads/<branch-name>        # explicit refspec — robust if local branch was renamed
+```
+
+Run the push separately as a gate job: `python3 <GATE_JOB> run --name push --command 'git push origin HEAD:refs/heads/<branch-name>'`. Resolve `<GATE_JOB>` with the resolver fence in the core doc's Step 3b and substitute its printed path literally. Run the final fence only after the push job prints `CW_GATE_JOB_DONE` with `exit=0`.
+
+```bash
+# From the main session's worktree, after the push job reports DONE with exit=0
+git fetch origin <branch-name>
 test "$(git rev-parse origin/<branch-name>)" = "$(git rev-parse HEAD)"  # verify the push landed
 git checkout <original-branch>   # restore main session state
 ```
 
-The fetch comes first, in the same fence: the probe never fetches, and a stale `origin/<base>` makes it wrongly report `up_to_date` or `clean`. If the fetch fails, do NOT probe: the fence enforces this itself and prints `PROBE_RC=skipped PROBE_STATE=skipped`; log `merge_probe_unavailable` in friction and make no merge.
+Run every gate and the push with a Bash tool `timeout` of at least 200000, and read the `CW_GATE_JOB_DONE` line only. A gate or push that is not run parks `gate_not_run` as the core doc's Step 3b fix gate does. The first fence fetches before probing: the probe never fetches, and a stale `origin/<base>` makes it wrongly report `up_to_date` or `clean`. If the fetch fails, do NOT probe: the fence enforces this itself and prints `PROBE_RC=skipped PROBE_STATE=skipped`; log `merge_probe_unavailable` in friction and make no merge.
 
 The Pre-exit invariant in the core doc still applies after this path runs.
 

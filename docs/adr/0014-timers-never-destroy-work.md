@@ -248,6 +248,46 @@ general license.
   of any other purpose, any worktree removal, or any `status`-based trigger.
   Any other age-gated disposition still needs a new ADR (invariant 3).
 
+## Clarification (#4268): a quality gate job has no time limit
+
+Every quality gate and every `git push` a worker runs at the impl, review, PR
+and finalize sites runs as a gate job (`.claude/scripts/gate_job.py`): a
+detached process the worker starts, then polls. No path ends a gate job because
+time passed. One cut-off outside gate jobs remains: the fallback call on a host
+without the job runner (`gate_not_run`, never a failed gate). cw's Python
+repair-path deadlines on repo hooks and checks are gone (#4269; see below).
+
+- **Poll waits bound a wait for evidence only.** A poll call waits up to 160s
+  for a gate job, and a `confirm-job` status poll up to 20s, then returns and
+  says what to run next. Neither ends the job, and neither is a verdict.
+- **A lost job is evidence, not a timer.** The runner reports a job lost when
+  its process is dead with no result; three lost jobs for one gate park
+  `gate_not_run`. Nothing passed or failed, so nothing is regressed or charged.
+- **Not on gates.** These bounds remain and are not gate clocks:
+  `completion_check.timeout_seconds` (#3885), network and non-hook `git`/`gh`
+  calls, and CI `timeout-minutes`.
+- **Agents.** No agent spawn has a wall-clock limit either: a spawn that
+  returns an error or no result is `agent_block`, and a hang is surfaced by
+  liveness signals, never ended by elapsed time.
+
+## Clarification (#4269): a repair-path command has no time limit
+
+The conflict-repair recipes run as a detached repair job, one per repository,
+started after the lock and harvested on a later tick. The repair and verify
+commands, the CHANGELOG freeze gate, and `cw worktree changelog-sync`'s hooked
+merges and commit run with no deadline.
+
+- **Slow is a signal.** A job older than the sum of
+  `repair_timeout_seconds` and `verify_timeout_seconds` (600 s for the
+  CHANGELOG recipe), or one whose command group outlived it, pages
+  `session.needs_attention` (`paused_status: repair_job_slow`) once. Nothing is
+  killed; the operator decides (`kill -INT <pid>` cancels it).
+- **A lost job is evidence, not a timer.** A job whose process ended without a
+  result is `repair_job_lost` before its push step and `push_outcome_unknown`
+  after it.
+- **What stays bounded.** Network `git`/`gh` calls and local plumbing keep
+  their deadlines; none runs a repo hook.
+
 ## Alternatives considered
 
 - **Keep timers but route everything through `signal_only`.** Rejected: the
