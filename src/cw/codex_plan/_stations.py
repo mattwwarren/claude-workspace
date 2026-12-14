@@ -63,7 +63,6 @@ from cw.dev_queue.lifecycle import (
     _PLAN_SPEC_MARKER,
     _PLAN_SPEC_MARKER_VERSION,
 )
-from cw.models.enums import SandboxMode
 from cw.models.usage import UsageStage
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 
@@ -365,7 +364,6 @@ def run_plan_stations(
             reasoning_effort=reasoning_effort,
             wall_clock_budget_seconds=None,
             session_id=session_id,
-            reviewer_sandbox_mode=SandboxMode.READ_ONLY,
             # Each station's own schema and parser: the Plan Reviewer's (#4246)
             # and the Soundness station's typed verdict (#4250). One role per
             # call, so neither reaches the other station. Only the Plan

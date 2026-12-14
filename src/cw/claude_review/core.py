@@ -68,7 +68,6 @@ _CLAUDE_CAPABILITY = _CodexFilesystemCapability(
         cli_version=None,
         platform="claude",
         install_type="claude",
-        sandbox_mode="claude-tools",
     ),
 )
 

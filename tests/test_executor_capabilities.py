@@ -300,7 +300,6 @@ def test_codex_mcp_inherent_matches_argv_disablement(tmp_path: Path) -> None:
         output_path=tmp_path / "o.json",
         model=None,
         reasoning_effort=None,
-        sandbox_mode=SandboxMode.WORKSPACE_WRITE,
         other_servers=("notion",),
     )
     assert "mcp_servers.notion.enabled=false" in argv

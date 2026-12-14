@@ -35,7 +35,11 @@ from cw.codex_runner import CodexRunResult
 from cw.stage_verification.fence import LEFT_STAGED_HINT
 from cw.stage_verification.growth import DEFAULT_GROWTH_BUDGET_LINES
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT
-from tests._codex_review_helpers import _install_pre_commit_hook, login_context
+from tests._codex_review_helpers import (
+    _install_pre_commit_hook,
+    _is_fix_argv,
+    login_context,
+)
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests.test_codex_fix_loop import (
     _CLEAN_DOC,
@@ -102,7 +106,7 @@ def _fix_stdins(runner: _FixLoopRunner) -> list[str]:
     stdins: list[str] = []
     for call in runner.calls:
         argv = call["argv"]
-        if isinstance(argv, list) and "workspace-write" in argv:
+        if isinstance(argv, list) and _is_fix_argv(argv):
             stdins.append(str(call["stdin"]))
     return stdins
 

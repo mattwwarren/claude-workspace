@@ -49,7 +49,11 @@ from cw.auto_dev_result.schema._vocab import (
 from cw.backend_mcp_config import McpState, declared_server_names, read_backend_mcp
 from cw.bindings_block import bindings_block_for, effective_tickets_system
 from cw.codex_plan._approval import NO_APPROVAL, ApprovalFacts, approval_facts
-from cw.codex_plan._argv import build_plan_argv, read_tools_for, require_read_only_argv
+from cw.codex_plan._argv import (
+    build_plan_argv,
+    read_tools_for,
+    require_plan_approval_argv,
+)
 from cw.codex_plan._exits import (
     _complete,
     _consolidated_block,
@@ -376,7 +380,7 @@ class _Run:
                 )
             except TrackerIoConfigError as exc:
                 return self._mcp_blocked(str(exc))
-            require_read_only_argv(argv)
+            require_plan_approval_argv(argv)
             return self._guarded_run(argv, prompt)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)

@@ -34,7 +34,7 @@ _FINALIZE: Final = "cw.codex_finalize"
 _LOOKUP_SITES: Final[dict[str, dict[str, frozenset[str]]]] = {
     _IMPL: {
         "uuid": frozenset({"_run"}),
-        "require_impl_sandbox_argv": frozenset({"_run"}),
+        "require_impl_approval_argv": frozenset({"_run"}),
         "declared_server_names": frozenset({"_run"}),
         "render_impl_prompt": frozenset({"_run"}),
         "_resolve_repo_slug": frozenset({"_pre_turn"}),

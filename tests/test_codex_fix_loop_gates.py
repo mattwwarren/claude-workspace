@@ -53,6 +53,7 @@ from tests._codex_review_helpers import (
     _autofix_outcomes,
     _drive_loop,
     _FakeRunner,
+    _is_fix_argv,
     assert_clean_after_refusal,
     rewrite_hook_body,
 )
@@ -2330,7 +2331,7 @@ class _PinRunner:
         *,
         stdin: str | None = None,
     ) -> CodexRunResult:
-        if "workspace-write" in argv:
+        if _is_fix_argv(argv):
             self.fix_calls += 1
             with self._order.open("a", encoding="utf-8") as handle:
                 handle.write("fix\n")

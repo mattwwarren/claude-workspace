@@ -2250,7 +2250,7 @@ class TestPrepareReviewPass:
         """#2791: the Claude confirm supplies its own capability, no runner."""
         repo = self._repo_with_change(make_git_repo, "wt-probe-skip", None)
         capability = _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
+            True, None, _CodexFingerprint(None, "claude", "claude")
         )
         prepared = _prepare_review_pass(
             _task(),
@@ -2270,7 +2270,7 @@ class TestPrepareReviewPass:
         repo = self._repo_with_change(make_git_repo, "wt-probe-unused", None)
         runner = FakeCodexRunner()
         capability = _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
+            True, None, _CodexFingerprint(None, "claude", "claude")
         )
         _prepare_review_pass(
             _task(),
@@ -2326,7 +2326,7 @@ class TestPrepareReviewPass:
     @staticmethod
     def _claude_capability() -> _CodexFilesystemCapability:
         return _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
+            True, None, _CodexFingerprint(None, "claude", "claude")
         )
 
     def test_neither_runner_nor_capability_is_a_value_error(
@@ -2987,7 +2987,7 @@ class TestDecidedScopeInReviewPrompt:
             runner=None,
             session_id="s-2984-claude",
             capability=_CodexFilesystemCapability(
-                True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
+                True, None, _CodexFingerprint(None, "claude", "claude")
             ),
             backend="claude",
         )

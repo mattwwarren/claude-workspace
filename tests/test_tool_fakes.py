@@ -976,8 +976,8 @@ class TestScriptedCodexRunner:
         probe_argv = [
             "codex",
             "exec",
-            "--sandbox",
-            "read-only",
+            "-c",
+            "approval_policy=never",
             "--skip-git-repo-check",
         ]
 

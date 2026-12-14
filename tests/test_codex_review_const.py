@@ -168,8 +168,8 @@ _LEAN_FEATURES = [
     "browser_use_full_cdp_access",
     "computer_use",
 ]
+#: #4253: starts at ``--strict-config``; ``--ignore-user-config`` is gone.
 _LEAN_LITERAL = [
-    "--ignore-user-config",
     "--strict-config",
     "-c",
     "project_doc_max_bytes=0",
@@ -189,6 +189,7 @@ def test_lean_profile_argv_is_the_pinned_literal() -> None:
 def test_lean_profile_argv_never_repeats_the_exec_policy_flags() -> None:
     argv = _lean_profile_argv()
     assert "--sandbox" not in argv
+    assert "--ignore-user-config" not in argv
     assert not any("approval_policy" in token for token in argv)
 
 

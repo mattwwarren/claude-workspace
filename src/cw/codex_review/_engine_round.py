@@ -42,7 +42,6 @@ from cw.codex_review.core import run_prepared_roles
 from cw.codex_runner import relabeled
 from cw.exceptions import CwError
 from cw.models import CODEX_BACKEND
-from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
 from cw.models.usage import UsageStage
 from cw.read_only_guard import (
     READ_ONLY_ROLE_WROTE,
@@ -136,7 +135,6 @@ class EnginePassInputs:
     disposition_drift_check_enabled: bool
     settled_suppression: Callable[[ReviewVerdict], ReviewVerdict] | None
     max_prompt_chars: int | None
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT
     # The fix loop's tolerated paths (#3693), filtered by every role's and the
     # aggregator's read-only guard (#4249).
@@ -401,7 +399,6 @@ def _run_roles(
         wall_clock_budget_seconds=inputs.wall_clock_budget_seconds,
         session_id=inputs.session_id,
         max_prompt_chars=inputs.max_prompt_chars,
-        reviewer_sandbox_mode=inputs.reviewer_sandbox_mode,
         owner=inputs.owner,
     )
     refused = next((f for f in run.failures if f.reason == READ_ONLY_ROLE_WROTE), None)
@@ -515,7 +512,6 @@ def _prepare(inputs: EnginePassInputs, loaded: _Loaded) -> _ReviewPassInputs:
         if loaded.setup is not None
         else None,
         prior_open_findings=inputs.prior_open_findings,
-        reviewer_sandbox_mode=inputs.reviewer_sandbox_mode,
         engine_roster=_engine_roster(loaded),
         snapshots=inputs.snapshots,
     )

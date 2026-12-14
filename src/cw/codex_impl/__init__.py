@@ -35,7 +35,7 @@ from __future__ import annotations
 from cw.codex_impl._argv import (
     ImplArgvPolicyError,
     build_impl_argv,
-    require_impl_sandbox_argv,
+    require_impl_approval_argv,
 )
 from cw.codex_impl._prompt import render_impl_prompt
 from cw.codex_impl._result import (
@@ -62,6 +62,6 @@ __all__ = [
     "ImplArgvPolicyError",
     "build_impl_argv",
     "render_impl_prompt",
-    "require_impl_sandbox_argv",
+    "require_impl_approval_argv",
     "run_impl_stage_and_complete",
 ]

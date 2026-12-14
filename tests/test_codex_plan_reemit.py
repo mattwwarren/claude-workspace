@@ -149,7 +149,10 @@ def test_the_re_emit_turn_is_read_only_and_names_the_fix(
     assert "## Fix" in stdin
     assert "**Scope tier:** small" in stdin
     assert PLAN_TURN not in stdin
-    assert "read-only" in str(call["argv"])
+    argv = call["argv"]
+    assert isinstance(argv, list)
+    assert "--sandbox" not in argv
+    assert argv.count("approval_policy=never") == 1
 
 
 @pytest.mark.parametrize(

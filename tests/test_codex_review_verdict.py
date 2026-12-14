@@ -4220,7 +4220,6 @@ def _capability(*, capable: bool, reason: str | None) -> _CodexFilesystemCapabil
             cli_version="0.147.0",
             platform="Linux",
             install_type="other",
-            sandbox_mode="read-only",
         ),
     )
 

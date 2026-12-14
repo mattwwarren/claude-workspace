@@ -1,17 +1,15 @@
-"""Argv pins, launch-site inventory and static guards for codex sandbox modes (#1767).
+"""Argv pins, launch-site inventory and static guards for the codex exec policy.
 
+#1767 introduced the seam; #4253 (RFC 0024 S2) removed ``--sandbox`` from it.
 A deliberate cross-module static guard: it departs from the one-test-file-per-
 source-module mapping because the property it pins (every cw-launched
-``codex exec`` carries ``--sandbox <mode>`` plus ``-c approval_policy=never``
-from ONE seam, :func:`cw.codex_review._const._exec_policy_argv`) spans three
-builders in two packages.
+``codex exec`` carries ``-c approval_policy=never`` from ONE seam,
+:func:`cw.codex_review._const._exec_policy_argv`, and no ``--sandbox`` or
+``--ignore-user-config``) spans every builder in several packages.
 
-- The default argv of each role is hard-coded as a literal: with no override,
-  it is the pre-#1767 argv plus exactly one ``-c approval_policy=never`` pair
-  directly after the ``--sandbox <mode>`` pair (AC2 as revised by the operator
-  Decision).
+- The default argv of each role is hard-coded as a literal.
 - Every launch site, driven through its production code path against a
-  recording fake runner, carries the override.
+  recording fake runner, carries the override and no sandbox flag.
 - An AST inventory pins which modules hold a ``codex exec`` argv literal, and
   that each of them calls the seam.
 """
@@ -37,7 +35,7 @@ from cw.codex_review._capability import (
 )
 from cw.codex_review._roles import _build_generic_codex_argv, run_codex_roles
 from cw.codex_runner import FakeCodexRunner
-from cw.models import SandboxMode, StageExecutorConfig
+from cw.tracker_io._argv import build_tracker_io_argv
 from tests._codex_review_helpers import (
     TEST_OWNER,
     _doc_json,
@@ -64,53 +62,32 @@ _LAUNCH_SITES = frozenset(
         "codex_finalize/_argv.py",
     }
 )
-_MODE_LITERALS = frozenset({"read-only", "workspace-write", "danger-full-access"})
-_MODE_SCOPED_PACKAGES = (
-    "codex_review",
-    "codex_fix_loop",
-    "tracker_io",
-    "codex_plan",
-    "codex_impl",
-    "codex_finalize",
-)
 _OVERRIDE = ["-c", "approval_policy=never"]
 #: Substrings of the lean-profile flags (#1711) that only the seam may spell.
 _LEAN_FLAG_FRAGMENTS = (
-    "--ignore-user-config",
     "--strict-config",
     "project_doc_max_bytes",
 )
-_LEGAL_MODES = (SandboxMode.READ_ONLY, SandboxMode.WORKSPACE_WRITE)
+#: Flags cw no longer passes (#4253); no src constant may equal either.
+_REMOVED_FLAGS = ("--sandbox", "--ignore-user-config")
 
 _S = Path("/scratch/schema.json")
 _O = Path("/scratch/output.json")
 
 
-def _reviewer_argv(mode: SandboxMode | None = None) -> list[str]:
-    if mode is None:
-        return _build_generic_codex_argv(
-            model="m", reasoning_effort="high", schema_path=_S, output_path=_O
-        )
+def _reviewer_argv() -> list[str]:
     return _build_generic_codex_argv(
-        model="m",
-        reasoning_effort="high",
-        schema_path=_S,
-        output_path=_O,
-        sandbox_mode=mode,
+        model="m", reasoning_effort="high", schema_path=_S, output_path=_O
     )
 
 
-def _fix_argv(mode: SandboxMode | None = None) -> list[str]:
-    if mode is None:
-        return _build_fix_codex_argv(model="m", reasoning_effort="high")
-    return _build_fix_codex_argv(model="m", reasoning_effort="high", sandbox_mode=mode)
+def _fix_argv() -> list[str]:
+    return _build_fix_codex_argv(model="m", reasoning_effort="high")
 
 
 _REVIEWER_LITERAL = [
     "codex",
     "exec",
-    "--sandbox",
-    "read-only",
     "-c",
     "approval_policy=never",
     *_LEAN_LITERAL,
@@ -128,8 +105,6 @@ _REVIEWER_LITERAL = [
 _REVIEWER_UNPINNED_LITERAL = [
     "codex",
     "exec",
-    "--sandbox",
-    "read-only",
     "-c",
     "approval_policy=never",
     *_LEAN_LITERAL,
@@ -143,8 +118,6 @@ _REVIEWER_UNPINNED_LITERAL = [
 _FIX_LITERAL = [
     "codex",
     "exec",
-    "--sandbox",
-    "workspace-write",
     "-c",
     "approval_policy=never",
     "--json",
@@ -156,8 +129,6 @@ _FIX_LITERAL = [
 _PLAN_LITERAL = [
     "codex",
     "exec",
-    "--sandbox",
-    "read-only",
     "-c",
     "approval_policy=never",
     "--json",
@@ -174,8 +145,6 @@ _PLAN_LITERAL = [
 _IMPL_LITERAL = [
     "codex",
     "exec",
-    "--sandbox",
-    "workspace-write",
     "-c",
     "approval_policy=never",
     "--json",
@@ -189,35 +158,32 @@ _IMPL_LITERAL = [
     "-m",
     "m",
 ]
-#: The FINALIZE turn's argv: fixed read-only, like PLAN (#3062).
+#: The FINALIZE turn's argv: the same shape as PLAN (#3062).
 _FINALIZE_LITERAL = _PLAN_LITERAL
 _PROBE_LITERAL = [
     "codex",
     "exec",
-    "--sandbox",
-    "read-only",
     "-c",
     "approval_policy=never",
     "--skip-git-repo-check",
 ]
 
 
-def _impl_argv(mode: SandboxMode) -> list[str]:
+def _impl_argv() -> list[str]:
     return build_impl_argv(
         schema_path=_S,
         output_path=_O,
         model="m",
         reasoning_effort="high",
-        sandbox_mode=mode,
         other_servers=(),
     )
 
 
-def _assert_override_after_sandbox(argv: list[str], mode: str) -> None:
-    idx = argv.index("--sandbox")
-    assert argv[idx : idx + 4] == ["--sandbox", mode, *_OVERRIDE], argv
-    assert argv.count("--sandbox") == 1, argv
+def _assert_exec_policy(argv: list[str]) -> None:
+    assert argv[2:4] == _OVERRIDE, argv
     assert argv.count("approval_policy=never") == 1, argv
+    assert "--sandbox" not in argv, argv
+    assert "--ignore-user-config" not in argv, argv
 
 
 def _argvs(runner: FakeCodexRunner) -> list[list[str]]:
@@ -274,14 +240,10 @@ class TestDefaultArgvLiterals:
         assert argv == _FINALIZE_LITERAL
 
     def test_impl_default_argv(self) -> None:
-        assert _impl_argv(StageExecutorConfig().fix_sandbox_mode) == _IMPL_LITERAL
+        assert _impl_argv() == _IMPL_LITERAL
 
-    def test_config_default_modes_build_the_same_literals(self) -> None:
-        cfg = StageExecutorConfig()
-        assert _impl_argv(cfg.fix_sandbox_mode) == _IMPL_LITERAL
-        assert _reviewer_argv(cfg.reviewer_sandbox_mode) == _REVIEWER_LITERAL
-        assert _fix_argv(cfg.fix_sandbox_mode) == _FIX_LITERAL
-        assert _build_probe_argv(cfg.reviewer_sandbox_mode) == _PROBE_LITERAL
+    def test_probe_builder_matches_the_constant(self) -> None:
+        assert _build_probe_argv() == _PROBE_LITERAL
 
 
 # ---------------------------------------------------------------------------
@@ -290,17 +252,17 @@ class TestDefaultArgvLiterals:
 
 
 class TestFixDiscriminatorPin:
-    """``_is_fix_argv`` must classify the real builders' output, in every mode.
+    """``_is_fix_argv`` must classify the real builders' output.
 
     The fix-loop doubles route calls by it, so a flag change in any builder
     fails here instead of silently misbooking calls in those doubles.
     """
 
-    @pytest.mark.parametrize("mode", _LEGAL_MODES, ids=str)
-    def test_only_the_fix_argv_is_a_fix(self, mode: SandboxMode) -> None:
-        assert _is_fix_argv(_fix_argv(mode)) is True
-        assert _is_fix_argv(_reviewer_argv(mode)) is False
-        assert _is_fix_argv(_build_probe_argv(mode)) is False
+    def test_only_the_fix_argv_is_a_fix(self) -> None:
+        assert _is_fix_argv(_fix_argv()) is True
+        assert _is_fix_argv(_reviewer_argv()) is False
+        assert _is_fix_argv(_build_probe_argv()) is False
+        assert _is_fix_argv(_impl_argv()) is False
 
 
 # ---------------------------------------------------------------------------
@@ -308,15 +270,10 @@ class TestFixDiscriminatorPin:
 # ---------------------------------------------------------------------------
 
 
-def _sandbox_of(argv: list[str]) -> str:
-    return argv[argv.index("--sandbox") + 1]
-
-
 class TestEveryLaunchSiteCarriesTheOverride:
     """Each site's argv, recorded by a fake runner where production builds it."""
 
-    @pytest.mark.parametrize("mode", _LEGAL_MODES, ids=str)
-    def test_reviewer_launch(self, mode: SandboxMode, tmp_path: Path) -> None:
+    def test_reviewer_launch(self, tmp_path: Path) -> None:
         runner = FakeCodexRunner(output_file_content=_doc_json())
         run_codex_roles(
             runner=runner,
@@ -328,25 +285,21 @@ class TestEveryLaunchSiteCarriesTheOverride:
             reasoning_effort=None,
             wall_clock_budget_seconds=None,
             session_id="s-site-reviewer",
-            reviewer_sandbox_mode=mode,
         )
         (argv,) = _argvs(runner)
-        _assert_override_after_sandbox(argv, mode.value)
+        _assert_exec_policy(argv)
 
-    @pytest.mark.parametrize("mode", _LEGAL_MODES, ids=str)
-    def test_probe_launch(self, mode: SandboxMode) -> None:
+    def test_probe_launch(self) -> None:
         runner = FakeCodexRunner(stdout=f"{_PROBE_SENTINEL}\n")
         _probe_filesystem_capability(
             owner=TEST_OWNER,
             runner=runner,
             session_id="s-site-probe",
-            sandbox_mode=mode,
         )
         (argv,) = _argvs(runner)
-        _assert_override_after_sandbox(argv, mode.value)
+        _assert_exec_policy(argv)
 
     def test_plan_launch(self) -> None:
-        # The PLAN turn has no sandbox knob: read-only is the only mode.
         argv = build_plan_argv(
             schema_path=_S,
             output_path=_O,
@@ -356,10 +309,9 @@ class TestEveryLaunchSiteCarriesTheOverride:
             read_tools=None,
             other_servers=(),
         )
-        _assert_override_after_sandbox(argv, "read-only")
+        _assert_exec_policy(argv)
 
     def test_finalize_launch(self) -> None:
-        # The FINALIZE turn has no sandbox knob: read-only is the only mode.
         argv = build_finalize_argv(
             schema_path=_S,
             output_path=_O,
@@ -367,15 +319,22 @@ class TestEveryLaunchSiteCarriesTheOverride:
             reasoning_effort=None,
             other_servers=("linear",),
         )
-        _assert_override_after_sandbox(argv, "read-only")
+        _assert_exec_policy(argv)
 
-    @pytest.mark.parametrize("mode", _LEGAL_MODES, ids=str)
-    def test_impl_launch(self, mode: SandboxMode) -> None:
-        # The IMPL turn takes the lane's resolved fix_sandbox_mode from the seam.
-        _assert_override_after_sandbox(_impl_argv(mode), mode.value)
+    def test_impl_launch(self) -> None:
+        _assert_exec_policy(_impl_argv())
+
+    def test_tracker_io_launch(self) -> None:
+        argv = build_tracker_io_argv(
+            server="linear",
+            tools=("create_comment", "list_comments"),
+            schema_path=_S,
+            output_path=_O,
+            other_servers=("other",),
+        )
+        _assert_exec_policy(argv)
 
     def test_fix_launch(self, make_git_repo: Callable[..., Path]) -> None:
-        # fix_sandbox_mode has one legal config value, so only it is driven.
         worktree = _worktree(make_git_repo, "wt-site-fix")
         runner = FakeCodexRunner(output_file_content=_MF_DOC)
         _run_loop(runner, worktree, session_id="s-site-fix")
@@ -383,9 +342,7 @@ class TestEveryLaunchSiteCarriesTheOverride:
         fix_argvs = [a for a in argvs if _is_fix_argv(a)]
         assert fix_argvs
         for argv in argvs:
-            _assert_override_after_sandbox(argv, _sandbox_of(argv))
-        for argv in fix_argvs:
-            _assert_override_after_sandbox(argv, "workspace-write")
+            _assert_exec_policy(argv)
 
 
 # ---------------------------------------------------------------------------
@@ -465,7 +422,7 @@ class TestLaunchSiteInventory:
     ``["codex"] + ["exec", ...]``, ``["codex", *rest]`` or list
     ``.append``/``.extend`` is NOT detected. The backstops are
     :class:`TestNoSandboxLiteralOutsideTheSeam` (which catches any builder
-    that spells ``--sandbox`` or ``approval_policy=never`` itself) and the
+    that spells ``approval_policy=never`` itself, or either removed flag) and the
     argv-builder grep pasted in the PR body. This inventory is a tripwire for
     the common case, not a proof.
     """
@@ -478,7 +435,7 @@ class TestLaunchSiteInventory:
                 found[rel] = lines
         strays = [
             f"codex exec argv literal at {rel}:{line} is not a known launch site; "
-            "build its --sandbox and `-c approval_policy=never` pair with "
+            "build its `-c approval_policy=never` pair with "
             "cw.codex_review._const._exec_policy_argv and add the module to "
             "this inventory"
             for rel, lines in sorted(found.items())
@@ -492,7 +449,7 @@ class TestLaunchSiteInventory:
         trees = dict(_modules())
         missing = [
             f"codex exec argv literal in {rel} does not call {_SEAM}; build its "
-            "--sandbox and `-c approval_policy=never` pair with "
+            "`-c approval_policy=never` pair with "
             "cw.codex_review._const._exec_policy_argv"
             for rel in sorted(_LAUNCH_SITES)
             if not _calls_seam(trees[rel])
@@ -501,26 +458,26 @@ class TestLaunchSiteInventory:
 
 
 class TestNoSandboxLiteralOutsideTheSeam:
-    def test_no_mode_literal_in_the_codex_packages(self) -> None:
-        strays = [
-            f"{rel}:{node.lineno} spells sandbox mode {node.value!r}; use "
-            "cw.models.enums.SandboxMode / its DEFAULT_* constants"
-            for rel, tree in _modules()
-            if rel.split("/", 1)[0] in _MODE_SCOPED_PACKAGES
-            for node in _str_constants(tree)
-            if node.value in _MODE_LITERALS
-        ]
-        assert not strays, "\n".join(strays)
-
-    @pytest.mark.parametrize("literal", ["--sandbox", "approval_policy=never"])
-    def test_flag_literal_lives_only_in_the_seam_module(self, literal: str) -> None:
+    def test_approval_literal_lives_only_in_the_seam_module(self) -> None:
         holders = {
             rel
             for rel, tree in _modules()
             for node in _str_constants(tree)
-            if node.value == literal
+            if node.value == "approval_policy=never"
         }
         assert holders == {_SEAM_MODULE}
+
+    @pytest.mark.parametrize("flag", _REMOVED_FLAGS)
+    def test_no_src_constant_equals_a_removed_flag(self, flag: str) -> None:
+        # Equality, not containment: the removed-key message names --sandbox
+        # inside a sentence (#4253).
+        holders = [
+            f"{rel}:{node.lineno}"
+            for rel, tree in _modules()
+            for node in _str_constants(tree)
+            if node.value == flag
+        ]
+        assert not holders, holders
 
     @pytest.mark.parametrize("fragment", _LEAN_FLAG_FRAGMENTS)
     def test_lean_flag_literal_lives_only_in_the_seam_module(

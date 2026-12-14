@@ -522,6 +522,25 @@ def _isolate_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _isolate_codex_layers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide the host's ``CODEX_HOME`` and ``/etc/codex`` layers (#4253).
+
+    Lean reviewer launches read the user and system codex layers to disable
+    each declared MCP server by name. ``_isolate_home`` hides ``~/.codex``
+    but not ``CODEX_HOME`` or the system layer, so a host server would leak
+    into every reviewer argv. A test that stages ``CODEX_HOME`` or a system
+    layer runs after this fixture and wins.
+
+    No-op when the session opted out of the HOME redirect, as
+    ``_isolate_home`` is, so a live run keeps the operator's ``CODEX_HOME``.
+    """
+    if tests._session_home.SESSION_HOME is None:
+        return
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setattr("cw.backend_mcp_config._SYSTEM_LAYERS", {})
+
+
+@pytest.fixture(autouse=True)
 def launch_recorder(request: pytest.FixtureRequest) -> Iterator[LaunchRecorder]:
     """Fail a test whose code launched a guarded tool or raw git (#3078).
 

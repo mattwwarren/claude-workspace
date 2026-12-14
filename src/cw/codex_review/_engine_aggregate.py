@@ -7,8 +7,7 @@ other three fields, writes the summary file itself, and leaves validation to the
 shared core (:mod:`cw.review_engine.validate`).
 
 A dedicated small runner, because ``_run_codex_role`` is hard-wired to
-``ReviewerFindingsDocument`` (R13). It reuses the shared argv builder with the
-sandbox pinned ``read-only`` (never the lane's widened reviewer mode), the
+``ReviewerFindingsDocument`` (R13). It reuses the shared argv builder, the
 audit flags and their degrade-and-retry, the snap-safe scratch dir and the
 process-failure mapping.
 """
@@ -32,7 +31,6 @@ from cw.codex_review._roles import (
     _run_codex_with_audit_degrade,
 )
 from cw.codex_review._shard import ReviewInputTooLargeError
-from cw.models.enums import SandboxMode
 from cw.read_only_guard import AGGREGATOR_ROLE
 from cw.review_engine.aggregate import (
     EngineAggregationOutput,
@@ -132,7 +130,6 @@ def _run_turn(
             reasoning_effort=reasoning_effort,
             schema_path=schema_path,
             output_path=scratch / _OUTPUT_FILENAME,
-            sandbox_mode=SandboxMode.READ_ONLY,
         )
         result, _argv = _run_codex_with_audit_degrade(
             runner, worktree, argv, timeout_seconds, envelope, guard=guard
