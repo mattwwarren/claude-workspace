@@ -677,7 +677,7 @@ done
 if [ -n "$GATE_JOB" ] && ! python3 "$GATE_JOB" --help >/dev/null 2>&1; then GATE_JOB=""; fi
 echo "GATE_JOB=$GATE_JOB"
 ```
-Substitute the printed path literally in both gate-job launch calls. If no runner resolves, report `gate_not_run` for the affected gate; never run a gate directly.
+Substitute the printed path literally in both gate-job launch calls. If `GATE_JOB=` is empty, run each job body, including gate 2, as `bash -c "$GATE_BODY"` with tool `timeout` 600000 and add `gate_job_unavailable: <cause>` to `friction_highlights`. Only a call cut off at that tool timeout is `gate_not_run`.
 
 <!-- el: impl.gate-helper-missing -->
 **Gate helper missing.** A gate job body that cannot resolve `gate_key.py` (after the `cw resolve-installed` poll; its stderr names each candidate's state) prints one line ending `run scripts/install-skills.sh` and exits 1 before touching any gate path; it never falls back to a `$CW_SESSION`- or `$$`-keyed path. In headless mode EXIT `blocked` with `blocker.reason: "impl_failed"` and `blocker.details: "Step 2.5 gate setup: gate_key.py not found — run scripts/install-skills.sh"`, so the orchestrator can self-resolve (ADR-0020) instead of reading a generic implementation failure.
@@ -779,12 +779,19 @@ Substitute the printed path literally in both gate-job launch calls. If no runne
          "${APPROVED_ARGS[@]}")
        SCOPE_CONFORMANCE_EXIT=$?
      fi
+   else
+     echo "SCOPE_CONFORMANCE_SKIPPED: script absent, skipped"
+     SCOPE_CONFORMANCE_OUTPUT='{"triggered": false, "extra_files": []}'
+     SCOPE_CONFORMANCE_EXIT=0
    fi
+   printf '%s\n' "$SCOPE_CONFORMANCE_OUTPUT"
+   echo "SCOPE_CONFORMANCE_EXIT=$SCOPE_CONFORMANCE_EXIT"
+   exit "${SCOPE_CONFORMANCE_EXIT:-0}"
 CW_STEP25_GATE2
    }
    python3 <GATE_JOB> run --name step25-gate2 --command "$GATE_BODY"
    ```
-   Run this fence as its own call from the session worktree. While the runner prints `CW_GATE_JOB_PENDING`, run its printed poll command; only `CW_GATE_JOB_DONE` is a verdict. A non-zero `exit=` is read from the last `IMPL_FAILED` or `STALE` line in the job output and follows the gate 2 dispositions below. A lost job is started again; a stale job is started once more. If it returns `CW_GATE_JOB_NOT_RUN`, a second STALE, or three errored calls, park `gate_not_run` at `stage2_impl` with `retry_eligible: false`, `pr: null`, and details beginning `Step 2.5 gate not run: ` naming gate 2, the pushed head, job id or `none`, and the marker line.
+   Run this fence as its own call from the session worktree. While the runner prints `CW_GATE_JOB_PENDING`, run its printed poll command; only `CW_GATE_JOB_DONE` is a verdict. Read the printed `SCOPE_CONFORMANCE_OUTPUT` and `SCOPE_CONFORMANCE_EXIT` lines from the job output for the gate 2 dispositions below; a non-zero job `exit=` from a fence hard stop is read from the last `IMPL_FAILED` or `STALE` line. A lost job is started again; a stale job is started once more. If it returns `CW_GATE_JOB_NOT_RUN`, a second STALE, or three errored calls, park `gate_not_run` at `stage2_impl` with `retry_eligible: false`, `pr: null`, and details beginning `Step 2.5 gate not run: ` naming gate 2, the pushed head, job id or `none`, and the marker line.
 
    Resolution follows "Guard-script path resolution and staleness marker" above for the marker gate, but this job anchors differently: instead of `$GUARD_ROOT` (a `git rev-parse --show-toplevel` / `cw-context.json` derivation from the ambient cwd), it uses `$SESSION_WT`, derived **inside the job** from `git worktree list --porcelain`. The one precondition is that the job runs with its cwd inside some worktree of this repository; from any other cwd the worktree list is empty and it hard-stops with exit 3. The body carries no `$GUARD_ROOT`, no `rev-parse`, and no `$PWD` fallback: shell variables do not persist between gate-job calls, so an anchor captured in an earlier job may simply be unset here, and an ambient re-derivation would resolve to whatever checkout the cwd happens to be. Deriving from the worktree list is correct either way, whether or not the jobs share a shell.
 
@@ -794,7 +801,7 @@ CW_STEP25_GATE2
 
    Note the script itself also runs against the **cw session worktree**: `.cw/plan.md` is session state that was never committed to the branch. The `--plan` argument is anchored to `$SESSION_WT` for the same reason — a bare relative `.cw/plan.md` resolves against whatever the ambient cwd happens to be. The file-set extraction reads refs, not the session worktree's checkout, so it sees exactly the pushed branch.
 
-   **Script absent from both locations** (no repo-local copy, no global install): log `"check_plan_scope_conformance: script absent, skipped"` in `friction_highlights` and continue to gate 3 — non-blocking. This is the honest label for a condition that previously fell through to the appendix's generic exit-2 "parse error" branch by accident (a missing file also exits 2). It is NOT the tooling-failure disposition (`impl_scope_conformance_unparsed` / `impl_failed`), which stays unchanged and applies only to a script that actually ran.
+   **Script absent from both locations** (no repo-local copy, no global install): the job prints `SCOPE_CONFORMANCE_SKIPPED: script absent, skipped`; log `"check_plan_scope_conformance: script absent, skipped"` in `friction_highlights` and continue to gate 3 — non-blocking. This is the honest label for a condition that previously fell through to the appendix's generic exit-2 "parse error" branch by accident (a missing file also exits 2). It is NOT the tooling-failure disposition (`impl_scope_conformance_unparsed` / `impl_failed`), which stays unchanged and applies only to a script that actually ran.
 
    **Candidate found but its marker is missing or below minimum:** do NOT run it, and do NOT take the skip-and-continue path above — EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate 2: HEADLESS BLOCK — check_plan_scope_conformance.py at <resolved-path> — missing/stale cw-script-version marker (need >= 3)"`, and STOP.
 
@@ -802,13 +809,13 @@ CW_STEP25_GATE2
 
    **Merge-base failed / touched-file diff failed:** EXIT `blocked` with `blocker.reason: "impl_failed"` and STOP. The `git diff --name-only` extraction is in this class deliberately: its status is captured into `$TOUCHED` rather than piped into `sort`, because a pipeline reports only its *last* command's status — a failed diff would leave `sort` at 0, write an empty touched-file list, and let the file-set gate pass against zero delivered files. An empty list is never evidence of conformance; it is evidence the extraction did not run.
 
-   The script compares the delivered file set against the plan's `## Files Modified` enumeration and allows `max(SCOPE_DRIFT_ABS_FLOOR, round(plan_files * (SCOPE_DRIFT_RATIO - 1)))` unplanned files (v1: floor 5, ratio 1.5; per-repo override via `[tool.cw.scope_conformance]` in `pyproject.toml`). It prints a JSON verdict — `triggered`, `extra_files`, `allowed_extra`, `plan_file_count`, `delivered_file_count`, `approved_extra_files` — to stdout, captured above in `$SCOPE_CONFORMANCE_OUTPUT`.
+   The script compares the delivered file set against the plan's `## Files Modified` enumeration and allows `max(SCOPE_DRIFT_ABS_FLOOR, round(plan_files * (SCOPE_DRIFT_RATIO - 1)))` unplanned files (v1: floor 5, ratio 1.5; per-repo override via `[tool.cw.scope_conformance]` in `pyproject.toml`). It prints a JSON verdict — `triggered`, `extra_files`, `allowed_extra`, `plan_file_count`, `delivered_file_count`, `approved_extra_files` — to stdout, captured and printed by the job body as `SCOPE_CONFORMANCE_OUTPUT` together with `SCOPE_CONFORMANCE_EXIT`.
 
    **Operator scope-drift approval (#2337).** When a prior round parked at `plan_scope_drift` and the operator granted the growth with `cw dev-queue approve <ticket> --scope-drift <paths>`, this session's `.claude/cw-context.json` carries `queue_metadata.scope_drift_approved_extra_files` and `queue_metadata.scope_drift_approved_head`. The fence passes the paths to the script as `--approved-extra-files`, an allowlist removed from `extra_files` (it never raises `allowed_extra`), and the verdict echoes the ones the diff touched as `approved_extra_files`. The binding is **ancestry, not equality**: the approval holds while `git merge-base --is-ancestor <approved-head> origin/<branch-name>` succeeds, because the operator approves at one round's head and this session may legitimately add commits on top before gate 2 runs, so exact-SHA equality would void every approval the moment work resumed. A force-push or history rewrite drops the approved head out of the branch's ancestry, and the approval is not applied. The fence then prints `scope_drift_approval_stale: approved head <sha> not an ancestor of origin/<branch-name> — approval not applied`; record that line in `friction_highlights` and continue with the ordinary disposition below. The gate blocks again rather than trusting a stale approval.
 
    **Repair entry, no plan (#2944).** The one case in which a missing `.cw/plan.md` does not block: `queue_metadata.review_feedback` and `queue_metadata.branch` are both non-null (an adopted non-green PR; see "Repair entry: no plan" in Stage 2). The fence never calls the script, prints `SCOPE_CONFORMANCE_SKIPPED: repair entry (no plan)` and sets an empty, untriggered verdict with exit 0, which is the common path below. Record `impl_scope_conformance_skipped_repair_entry` in `friction_highlights`. A missing or unreadable context file, or a null `review_feedback` or `branch`, makes the `jq -e` read fail, so a missing plan still exits 3.
 
-   Disposition by exit code: **exit 0 with an empty `extra_files`** — the
+   For the appendix disposition below, use the printed `SCOPE_CONFORMANCE_OUTPUT` and `SCOPE_CONFORMANCE_EXIT` values from the gate job output; they are not shell variables in the main session. Disposition: **exit 0 with an empty `extra_files`** — the
    delivered file set matches the plan's enumeration — is the common path;
    continue to gate 3. **Every other outcome** (exit 1, exit 2, or exit 0 with a
    non-empty `extra_files`) is rare — the full disposition, including the

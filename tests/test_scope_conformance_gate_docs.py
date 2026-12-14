@@ -1174,6 +1174,7 @@ def _run_gate2_fence(
     gate_root: Path | None = None,
     cwd_outside_repo: bool = False,
     omit_cw_session: bool = False,
+    uv_exec: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Execute gate 2's own fence against real worktrees (#2141 round 4/5).
 
@@ -1267,6 +1268,10 @@ def _run_gate2_fence(
     bin_dir = link_cw_shim(
         link_real_python3(write_guard_stub_bin(tmp_path, names=("uv",)))
     )
+    if uv_exec:
+        uv = bin_dir / "uv"
+        uv.write_text('#!/bin/sh\nshift 2\nexec python3 "$@"\n', encoding="utf-8")
+        uv.chmod(0o755)
     if break_git_diff:
         _write_failing_git_diff_stub(bin_dir)
     # Computed the same way the fence itself resolves `$SESSION_WT` (the
@@ -1274,18 +1279,21 @@ def _run_gate2_fence(
     # worktree-scoped, not `$CW_SESSION`-keyed (#2315), so the post-fence echo
     # reads them back from the session worktree, not from `/tmp`.
     session_wt_path = (tmp_path / "session-wt").resolve()
+    fence = substitute_fence_placeholders(
+        gate2_fence(),
+        {
+            "branch-name": _GATE2_BRANCH,
+            "ticket-id": _GATE2_TICKET,
+            "base": "main",
+        },
+    )
+    # A subshell, because the job body ends in `exit`: the scratch files are
+    # still echoed, and the body's exit code is still the result's.
     body = (
-        substitute_fence_placeholders(
-            gate2_fence(),
-            {
-                "branch-name": _GATE2_BRANCH,
-                "ticket-id": _GATE2_TICKET,
-                "base": "main",
-            },
-        )
-        + '\necho "${SCOPE_CONFORMANCE_OUTPUT-}"'
-        + f'\ncat "{session_wt_path}/.cw/touched-files.txt" 2>/dev/null'
-        + f'\ncat "{session_wt_path}/.cw/approved-extra.txt" 2>/dev/null || true\n'
+        f"(\n{fence}\n)\ngate2_exit=$?"
+        f'\ncat "{session_wt_path}/.cw/touched-files.txt" 2>/dev/null'
+        f'\ncat "{session_wt_path}/.cw/approved-extra.txt" 2>/dev/null'
+        "\nexit $gate2_exit\n"
     )
     env = {
         "HOME": str(home),
@@ -1498,6 +1506,24 @@ def test_gate2_fence_runs_the_script_when_a_repair_entry_has_a_plan(
     assert result.returncode == 0, result.stdout + result.stderr
     assert _INVOKED in result.stdout
     assert _REPAIR_SKIP not in result.stdout
+
+
+def test_gate2_job_body_prints_drift_verdict_and_propagates_script_exit(
+    tmp_path: Path,
+) -> None:
+    script = (
+        _GATE2_MARKER_CURRENT
+        + "import json\n"
+        + "print(json.dumps({'triggered': True, 'extra_files': ['src/unplanned.py'], "
+        + "'allowed_extra': 0, 'plan_file_count': 1, 'delivered_file_count': 2, "
+        + "'approved_extra_files': []}))\n"
+        + "raise SystemExit(1)\n"
+    )
+    result = _run_gate2_fence(tmp_path, session_copy=script, uv_exec=True)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert '"triggered": true' in result.stdout
+    assert '"src/unplanned.py"' in result.stdout
+    assert "SCOPE_CONFORMANCE_EXIT=1" in result.stdout
 
 
 def test_gate2_fence_pins_the_repair_entry_skip() -> None:
