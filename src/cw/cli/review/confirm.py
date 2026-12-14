@@ -626,9 +626,11 @@ def verified_verdict(
     extra = _refs_extra(recovery_refs)
     after = take_snapshot(worktree, tolerated=tolerated, log_tolerated=True)
     # Artifacts too: one may change outside every role turn, during the call.
-    if after.git_state() != before.git_state() or _artifacts_beside_ledger(
-        after
-    ) != _artifacts_beside_ledger(before):
+    if (
+        after.git_state() != before.git_state()
+        or after.ignore_sources != before.ignore_sources
+        or _artifacts_beside_ledger(after) != _artifacts_beside_ledger(before)
+    ):
         _round_failed("worktree_mutated", _CALL_MUTATED_DETAIL, backend, extra=extra)
     blocker = outcome.result.blocker
     reason = blocker.reason if blocker is not None else None
