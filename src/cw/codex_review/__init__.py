@@ -148,6 +148,10 @@ from cw.codex_review._diff import (
     _parse_hunk_new_start,
     _parse_unified_diff,
 )
+from cw.codex_review._role_persist import (
+    _persist_codex_role_diagnostics,
+    _persist_codex_role_document,
+)
 from cw.codex_review._roles import (
     _FLAG_REJECTION_MARKERS,
     _TERMINAL_EVENTS,
@@ -157,8 +161,6 @@ from cw.codex_review._roles import (
     _codex_scratch_dir,
     _is_audit_flag_rejection,
     _is_model_capacity_error,
-    _persist_codex_role_diagnostics,
-    _persist_codex_role_document,
     _reasoning_effort_argv,
     _run_codex_role,
     _slug,

@@ -288,7 +288,7 @@ def _present_in_tree(worktree: Path, tree: str, paths: list[str]) -> set[str]:
     return {line for line in out.split("\0") if line}
 
 
-def _is_preserved(path: str, preserve: frozenset[str]) -> bool:
+def is_under_ignored_entry(path: str, preserve: frozenset[str]) -> bool:
     """Whether *path* is a preserved entry or lies under a preserved ``dir/``."""
     return path in preserve or any(
         entry.endswith("/") and path.startswith(entry) for entry in preserve
@@ -330,7 +330,7 @@ def _revert_chunk(
             cwd=worktree,
         )
         for path in added:
-            if _is_preserved(path, preserve):
+            if is_under_ignored_entry(path, preserve):
                 continue
             with contextlib.suppress(OSError):
                 (worktree / path).unlink()

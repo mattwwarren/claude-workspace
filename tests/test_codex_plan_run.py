@@ -67,6 +67,7 @@ from tests._shared.cli_preflight import (
 )
 from tests._shared.outbox_builders import entries_for
 from tests._tool_fakes import (
+    CodexReply,
     FakeGhCli,
     ScriptedCodexRunner,
     codex_usage_stdout,
@@ -210,8 +211,8 @@ def _failed_revision(runner: ScriptedCodexRunner) -> ScriptedCodexRunner:
 def add_stations(
     runner: ScriptedCodexRunner,
     *,
-    reviewer: CodexRunResult | None = None,
-    soundness: CodexRunResult | None = None,
+    reviewer: CodexReply | None = None,
+    soundness: CodexReply | None = None,
 ) -> ScriptedCodexRunner:
     runner.add(
         stdin_contains(f"You are the {PLAN_SOUNDNESS_REVIEWER}"),
@@ -1346,6 +1347,70 @@ def test_a_turn_without_usage_is_unavailable_with_a_friction_token(
     assert session.usage.unavailable_reason is UsageUnavailableReason.NO_OUTPUT
     assert [m for m in caplog.messages if "role=plan " in m]
     assert any(f.startswith("usage_unavailable: ") for f in result.friction_highlights)
+
+
+# --- the read-only turn guard (#4249) ----------------------------------------
+
+
+def _writing(repo: Path, reply: CodexRunResult) -> Callable[..., CodexRunResult]:
+    def _reply(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+        (repo / "stray.txt").write_text("wrote\n", encoding="utf-8")
+        return reply
+
+    return _reply
+
+
+def _refusal_events() -> list[tuple[dict[str, Any], str | None]]:
+    return [
+        (e.payload, e.correlation_id)
+        for e in read_events(event_types=[OrchestratorEventType.READ_ONLY_ROLE_REFUSED])
+    ]
+
+
+def test_a_plan_turn_that_writes_blocks_and_is_restored(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    reply = plan_turn_result(SMALL_PLAN, plan_sentinel(tier="small", ticket_id=TICKET))
+    h.runner.add(stdin_contains(PLAN_TURN), _writing(h.worktree, reply))
+
+    result = h.run()
+
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "read_only_role_wrote"
+    assert result.blocker.retry_eligible is False
+    assert "stray.txt" in result.blocker.details
+    assert not (h.worktree / "stray.txt").exists()
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+    [(payload, correlation)] = _refusal_events()
+    assert correlation == TICKET
+    assert payload["role"] == "codex-plan"
+
+
+def test_an_advisory_station_that_writes_blocks_the_park_and_posts_nothing(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_turn(
+        h.runner,
+        status="ambiguities_pending_resolution",
+        ambiguities=[{"question": "Blue or red?"}],
+        next_actions=["user_resolve_ambiguities"],
+    )
+    add_stations(
+        h.runner, reviewer=_writing(h.worktree, station_findings_doc(PLAN_REVIEWER))
+    )
+
+    result = h.run()
+
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "read_only_role_wrote"
+    assert h.entries() == []
+    [(payload, correlation)] = _refusal_events()
+    assert correlation == TICKET
+    assert payload["role"] == PLAN_REVIEWER
 
 
 # --- findings ledger (#4245) -------------------------------------------------

@@ -19,6 +19,7 @@ from cw.codex_review._shard import plan_prompt_shards
 from cw.codex_review._shard_run import ShardedRun, run_sharded_roles
 from cw.codex_review._verdict import synthesize_codex_review_result
 from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
+from cw.read_only_guard import TurnOwner
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT
 
 if TYPE_CHECKING:
@@ -45,6 +46,7 @@ def run_prepared_roles(
     session_id: str,
     max_prompt_chars: int | None,
     reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
+    owner: TurnOwner,
 ) -> ShardedRun:
     """Run every role of *prepared*, sharded when over *max_prompt_chars* (#2864).
 
@@ -57,8 +59,9 @@ def run_prepared_roles(
     ``None``) the roles run once over the prompts unchanged and ``coverage``
     is empty. A planner that cannot fit the input raises
     :class:`~cw.codex_review._shard.ReviewInputTooLargeError` before any codex
-    call. ``reviewer_sandbox_mode`` (#1767) reaches every role on both paths.
-    Writes the lean-profile diagnostics record once per pass (#1711).
+    call. ``reviewer_sandbox_mode`` (#1767) reaches every role on both paths,
+    and so does *owner*, the read-only guard's identity (#4249). Writes the
+    lean-profile diagnostics record once per pass (#1711).
     """
     _persist_review_profile(
         session_id,
@@ -80,6 +83,7 @@ def run_prepared_roles(
             wall_clock_budget_seconds=wall_clock_budget_seconds,
             session_id=session_id,
             reviewer_sandbox_mode=reviewer_sandbox_mode,
+            owner=owner,
         )
     documents, failures, metrics_by_role, rejected = run_codex_roles(
         runner=runner,
@@ -91,6 +95,7 @@ def run_prepared_roles(
         wall_clock_budget_seconds=wall_clock_budget_seconds,
         session_id=session_id,
         reviewer_sandbox_mode=reviewer_sandbox_mode,
+        owner=owner,
     )
     return ShardedRun(documents, failures, metrics_by_role, rejected, coverage=[])
 
@@ -114,6 +119,8 @@ def run_review(
     reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
     base_branch: str,
+    tolerated: frozenset[str] = frozenset(),
+    recovery_refs: list[str] | None = None,
 ) -> tuple[AutoDevResult, ReviewVerdict | None]:
     """Run the full per-role review pass; return ``(result, verdict)``.
 
@@ -181,6 +188,11 @@ def run_review(
     ``base_branch`` is the merge target the diff and synthesis use (the row's
     base, RFC 0020 S3b). ``default_branch`` stays the trust root the review
     configuration is read from.
+
+    ``tolerated`` (#3693) and ``recovery_refs`` reach every role's read-only
+    guard (#4249), whose owner is *task*. An omitted ``tolerated`` fails
+    closed (nothing is filtered); ``recovery_refs``, when given, receives every
+    ref a guard pins while restoring a reviewer's write.
     """
     prepared = _prepare_review_pass(
         task,
@@ -203,6 +215,9 @@ def run_review(
         session_id=session_id,
         max_prompt_chars=max_prompt_chars,
         reviewer_sandbox_mode=reviewer_sandbox_mode,
+        owner=TurnOwner.for_task(
+            task, tolerated=tolerated, recovery_refs=recovery_refs
+        ),
     )
     result, verdict = synthesize_codex_review_result(
         task=task,

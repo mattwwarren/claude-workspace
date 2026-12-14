@@ -55,6 +55,12 @@ class OrchestratorEventType(StrEnum):
     # cycle, reason, ref, paths, reset_requested, head. Audit record for the
     # destructive reset; fleet-level, not a page.
     CODEX_FIX_CYCLE_PRESERVED = "codex_fix.cycle_preserved"
+    # #4249 -- a read-only role (reviewer, plan station, engine role or
+    # aggregator, PLAN, FINALIZE, courier, capability probe) wrote during its
+    # turn and was refused. Emitted once per refusal, before any reset.
+    # Payload: ticket_id, client, role, head_before, head_after, paths,
+    # paths_omitted, ref, reset_requested, why_not, failed_step. Fleet-level.
+    READ_ONLY_ROLE_REFUSED = "read_only_role.refused"
     # #3056 -- a codex fix-cycle gate subprocess (or the detect-gates /
     # gate-timeout helper that plans it) ran past its ceiling. Signal only:
     # nothing is killed, parked or reset, and the runner keeps waiting for the

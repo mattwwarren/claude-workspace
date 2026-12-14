@@ -28,6 +28,7 @@ from cw.config import save_state
 from cw.dev_queue import save_dev_queue
 from cw.gh import is_agent_authored
 from cw.models import CwState, DevQueueStore, QueueItemStatus, Stage, TicketTask
+from cw.read_only_guard import TurnOwner
 from cw.review_findings import AcceptedFinding, CapturedDiff, ReviewVerdict
 from cw.stage_verification.baseline import CycleBaseline, cycle_touched_paths
 from cw.ticket_snapshot import SnapshotContext
@@ -47,6 +48,28 @@ if TYPE_CHECKING:
     from cw.stage_verification.fence import FenceBreach
     from cw.stage_verification.growth import LoopGrowthBudget
     from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
+
+#: The read-only guard owner for direct role-runner calls (#4249).
+TEST_OWNER = TurnOwner(ticket_id="TEST-1", client="test-client")
+
+
+def guard_repo(tmp_path: Path, name: str = "wt") -> Path:
+    """A clean one-commit git repo under *tmp_path*, idempotent per *name*.
+
+    A guarded role turn needs a worktree the read-only guard can snapshot
+    (#4249); a bare ``tmp_path`` is not a repo, and the scratch and state
+    directories under it would read as the turn's own writes.
+    """
+    repo = tmp_path / name
+    if (repo / ".git").exists():
+        return repo
+    repo.mkdir(parents=True, exist_ok=True)
+    git_in(repo, "init", "-b", "main")
+    git_in(repo, "config", "user.email", "test@example.com")
+    git_in(repo, "config", "user.name", "Test")
+    git_in(repo, "commit", "--allow-empty", "-m", "initial")
+    return repo
+
 
 # The redacted observed `gh issue view 2633 --json comments` payload (#2633).
 _OBSERVED_COMMENTS_FIXTURE = (

@@ -162,6 +162,42 @@ def _blocked_with_draft(
     )
 
 
+def _run_stations(run: _Run, plan_text: str, *, binding: bool) -> StationsOutcome:
+    """Both stations over *plan_text*, guarded as the run's ticket (#4249)."""
+    return run_plan_stations(
+        runner=run.runner,
+        worktree=run.worktree,
+        plan_text=plan_text,
+        model=run.model,
+        reasoning_effort=run.reasoning_effort,
+        session_id=run.sid,
+        binding=binding,
+        owner=run.owner,
+    )
+
+
+def _advisory_refusal(
+    run: _Run, stations: StationsOutcome, fingerprint: str | None
+) -> _Exit | None:
+    """The blocked exit for an advisory run the read-only guard refused.
+
+    An advisory outcome blocks only on a guard refusal (#4249): the exit is
+    blocked with the guard's reason and details, non-retryable, and posts no
+    park comment.
+    """
+    if stations.block is None:
+        return None
+    block = stations.block
+    exit_ = _blocked_with_draft(
+        run,
+        block.reason,
+        block.details,
+        fingerprint=fingerprint,
+        retry_eligible=block.retry_eligible,
+    )
+    return _with_station_record(exit_, stations)
+
+
 def _record_decisions(run: _Run, plan_text: str) -> str | None:
     """Record the plan's decisions on the row; a friction token on any shortfall."""
     if run.task.stage != Stage.PLAN:
@@ -268,17 +304,7 @@ def _advisory_stations(
 ) -> StationsOutcome:
     """The advisory stations, ledgered before *prior*'s records are carried."""
     stations = _ledger_stations(
-        run,
-        plan_text,
-        run_plan_stations(
-            runner=run.runner,
-            worktree=run.worktree,
-            plan_text=plan_text,
-            model=run.model,
-            reasoning_effort=run.reasoning_effort,
-            session_id=run.sid,
-            binding=False,
-        ),
+        run, plan_text, _run_stations(run, plan_text, binding=False)
     )
     return stations if prior is None else stations.carrying(prior)
 
@@ -298,14 +324,9 @@ def _park(
     draft_fingerprint = _write_draft_best_effort(run, plan_text)
     result = _bound(run, check.result, bind_draft=draft_fingerprint is not None)
     stations = _advisory_stations(run, plan_text, prior)
-    if stations.block is not None:
-        exit_ = _blocked_with_draft(
-            run,
-            stations.block.reason,
-            stations.block.details,
-            fingerprint=draft_fingerprint,
-        )
-        return _with_station_record(exit_, stations)
+    refused = _advisory_refusal(run, stations, draft_fingerprint)
+    if refused is not None:
+        return refused
     comment = render_park_comment(
         ticket_id=run.task.ticket_id,
         client_name=run.client.name,
@@ -338,14 +359,9 @@ def _consolidated_block(
     draft_fingerprint = _write_draft_best_effort(run, plan_text)
     parked = _bound(run, check.result, bind_draft=draft_fingerprint is not None)
     stations = _advisory_stations(run, plan_text)
-    if stations.block is not None:
-        exit_ = _blocked_with_draft(
-            run,
-            stations.block.reason,
-            stations.block.details,
-            fingerprint=draft_fingerprint,
-        )
-        return _with_station_record(exit_, stations)
+    refused = _advisory_refusal(run, stations, draft_fingerprint)
+    if refused is not None:
+        return refused
     comment = render_park_comment(
         ticket_id=run.task.ticket_id,
         client_name=run.client.name,
@@ -376,19 +392,7 @@ def binding_stations(run: _Run, plan_text: str) -> StationsOutcome:
     ledger comes back as a ``codex_error`` block with no ``must_fix``, which
     starts no revision turn.
     """
-    return _ledger_stations(
-        run,
-        plan_text,
-        run_plan_stations(
-            runner=run.runner,
-            worktree=run.worktree,
-            plan_text=plan_text,
-            model=run.model,
-            reasoning_effort=run.reasoning_effort,
-            session_id=run.sid,
-            binding=True,
-        ),
-    )
+    return _ledger_stations(run, plan_text, _run_stations(run, plan_text, binding=True))
 
 
 def _complete(

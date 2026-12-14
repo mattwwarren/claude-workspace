@@ -2713,6 +2713,40 @@ H2 on a clean REVIEW lane whose backend wrote no ledger carry
   `cw doctor` that the lane is no longer `[FAIL]`, then `cw dev-queue requeue
   <T> -c <C> --stage review`.
 
+### Park: `read_only_role_wrote` (#4249)
+
+A read-only role (a codex reviewer, plan station, engine role or aggregator,
+the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
+worktree during its own turn. cw compared the worktree before and after the
+turn; when the write was attributable it pinned it, recorded one
+`read_only_role.refused` event, and reset the worktree to its before-state.
+The row is `BLOCKED_ON_USER`, not retry-eligible.
+
+1. Read the refusal. A detached lane job has no terminal, so the ref is only in
+   the WARNING log and the event:
+
+   ```bash
+   cw event tail --type read_only_role.refused
+   ```
+
+   The payload names the role, the paths, `head_before`/`head_after`, the
+   `ref` it pinned, `reset_requested`, and, when nothing was touched,
+   `why_not` (for example `before_dirty`, `branch_changed`,
+   `ignore_source_changed`, `preexisting_path`) and `failed_step`.
+2. Recover anything worth keeping. Committed work: `git log <ref>`.
+   Uncommitted work pinned as a stash commit: `git stash apply <ref>`; when
+   HEAD had also moved, first `git cherry-pick <head_before>..<ref>^1`. Neither
+   command touches the shared stash list. With `reset_requested: false` the
+   worktree was left as found: inspect `git status` and `git log` yourself; a
+   non-null `failed_step` means the pin or the audit failed and nothing was
+   reset.
+3. Remove whatever made the role write (a hook, a skill or a prompt the role
+   loaded), then `cw dev-queue requeue <T> -c <C>`.
+
+A before-snapshot that could not be read never launches the role; the stage
+parks `codex_error` with details `read_only_guard_snapshot_failed`. Fix the
+worktree's git state (a corrupt index, an unreadable path) and requeue.
+
 ### Reviewer returns no findings frame (#3096)
 
 **Symptom:** a review round parks `blocked` / `agent_block`, with a friction
@@ -5011,14 +5045,21 @@ outbox events above):
   or `enabled = false`. Declare or enable it.
 - `mcp_server_unnamed`: no `servers.codex` entry, or an invalid name.
 - `tracker_unsupported`: the tracker has no comment-tool allowlist.
-- `plan_refused`, `scratch_unwritable`, `codex_unavailable`: refused before
-  launch; nothing was posted.
+- `plan_refused`, `scratch_unwritable`, `codex_unavailable`,
+  `read_only_guard_snapshot_failed`: refused before launch; nothing was
+  posted. The last (#4249) means the read-only guard could not hash the turn's
+  scratch directory, so the turn did not launch.
 - `tool_unavailable`, `turn_reported_failure`: the agent says it could not
   post. With no ids this is `NONE`, but it is the agent's word, not proof
   nothing was posted: check the ticket before any re-run.
 - `turn_timeout`, `turn_exit_nonzero`, `result_unparseable`: `POSSIBLE`. A
   config-load abort (a server name no config layer defines) is a likely
   cause of a nonzero exit: check the server name too.
+- `read_only_role_wrote` (#4249): `POSSIBLE`. The turn wrote a file into its
+  scratch directory, so its report was discarded unread; the courier drain
+  settles it `UNVERIFIED` and nothing counts as delivered. Check the ticket
+  before any re-run. A refresh turn maps it to `refused`, and a refresh whose
+  scratch could not be hashed to `courier_unreachable`.
 - `turn_exception`: the tracker-IO turn raised after launch; delivery is
   `POSSIBLE`, so check the ticket before any re-run.
 - `ticket_mismatch`, `ids_count_mismatch`, `ids_out_of_order`,
