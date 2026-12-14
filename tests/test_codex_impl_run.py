@@ -29,7 +29,7 @@ from cw.codex_driver import run_codex_impl_stage
 from cw.codex_fix_loop.cycle_restore import REF_ROOT
 from cw.codex_impl import _pre_turn as impl_pre_turn
 from cw.codex_impl._argv import ImplArgvPolicyError
-from cw.codex_plan._argv import PLAN_READ_ONLY_ARGV, build_plan_argv
+from cw.codex_plan._argv import build_plan_argv
 from cw.codex_review import _CODEX_IMPL_BLOCKED_NEXT_ACTIONS, _exec_policy_argv
 from cw.codex_review._roles import _build_generic_codex_argv
 from cw.codex_runner import CodexRunResult
@@ -45,7 +45,6 @@ from cw.models import (
     LaneConfig,
     OrchestratorEventType,
     QueueItemStatus,
-    SandboxMode,
     Stage,
     StageExecutorConfig,
 )
@@ -417,10 +416,10 @@ def test_the_turn_never_commits_if_the_model_commits_it_parks_staged_set_mismatc
     assert h.origin_tip() == tip
 
 
-# --- sandbox and timeout --------------------------------------------------------
+# --- exec policy and timeout --------------------------------------------------------
 
 
-def test_sandbox_impl_turn_is_workspace_write_everything_else_read_only(
+def test_every_stage_turn_carries_only_the_approval_policy(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
     h = harness()
@@ -429,8 +428,9 @@ def test_sandbox_impl_turn_is_workspace_write_everything_else_read_only(
     (call,) = h.impl_calls
     argv = call["argv"]
     assert isinstance(argv, list)
-    assert argv[2:6] == ["--sandbox", "workspace-write", "-c", "approval_policy=never"]
-    assert argv.count("--sandbox") == 1
+    # #4253: IMPL, PLAN, reviewer and tracker IO carry only the approval pair.
+    assert argv[2:4] == ["-c", "approval_policy=never"]
+    assert "--sandbox" not in argv
     plan_argv = build_plan_argv(
         schema_path=tmp_path / "s",
         output_path=tmp_path / "o",
@@ -440,14 +440,14 @@ def test_sandbox_impl_turn_is_workspace_write_everything_else_read_only(
         read_tools=None,
         other_servers=(),
     )
-    assert tuple(plan_argv[2:6]) == PLAN_READ_ONLY_ARGV
+    assert plan_argv[2:4] == _exec_policy_argv()
     reviewer = _build_generic_codex_argv(
         model=None,
         reasoning_effort=None,
         schema_path=tmp_path / "s",
         output_path=tmp_path / "o",
     )
-    assert reviewer[2:6] == ["--sandbox", "read-only", "-c", "approval_policy=never"]
+    assert reviewer[2:4] == _exec_policy_argv()
     tracker_io = build_tracker_io_argv(
         server="linear",
         tools=comment_tools_for(TRACKER_LINEAR),
@@ -455,9 +455,10 @@ def test_sandbox_impl_turn_is_workspace_write_everything_else_read_only(
         output_path=tmp_path / "o",
         other_servers=(),
     )
-    assert tracker_io[2:6] == ["--sandbox", "read-only", "-c", "approval_policy=never"]
-    assert tracker_io[2:6] != argv[2:6]
-    assert reviewer[2:6] == _exec_policy_argv(SandboxMode.READ_ONLY)
+    assert tracker_io[2:4] == _exec_policy_argv()
+    for turn in (argv, plan_argv, reviewer, tracker_io):
+        assert "--sandbox" not in turn
+        assert turn.count("approval_policy=never") == 1
 
 
 def test_operator_directions_reach_the_impl_turn_prompt(
@@ -501,13 +502,13 @@ def test_impl_turn_has_no_timeout_and_runs_in_the_worktree(
     assert not scratch.exists()
 
 
-def test_a_sandbox_policy_violation_is_a_stage_fault(
+def test_an_approval_policy_violation_is_a_stage_fault(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
     h.turn()
     with patch(
-        "cw.codex_impl._run.require_impl_sandbox_argv",
+        "cw.codex_impl._run.require_impl_approval_argv",
         side_effect=ImplArgvPolicyError("wrong policy"),
     ):
         result = h.run()

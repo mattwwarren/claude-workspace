@@ -111,15 +111,21 @@ def rewrite_hook_body(relpath: str, line: str) -> str:
 def _is_fix_argv(argv: list[str]) -> bool:
     """True when *argv* is a fix-cycle ``codex exec`` invocation (#1767).
 
-    Keyed on flags, never on a sandbox value: a reviewer argv always carries
-    ``--output-schema`` and a capability-probe argv always carries
-    ``--skip-git-repo-check``, while the fix argv carries neither. A sandbox
-    literal stops telling them apart once ``reviewer_sandbox_mode`` or
-    ``fix_sandbox_mode`` leaves its default. A negative predicate: a future
-    fourth builder would classify as a fix, which the discriminator pin in
+    Keyed on flags: a reviewer argv always carries ``--output-schema`` and a
+    capability-probe argv always carries ``--skip-git-repo-check``, while the
+    fix argv carries neither. cw passes no ``--sandbox`` (#4253), so no flag
+    value tells a fix apart. A negative predicate: a future builder without
+    either flag would classify as a fix, which the discriminator pin in
     ``tests/test_codex_sandbox_argv_defaults.py`` exists to catch.
     """
     return "--output-schema" not in argv and "--skip-git-repo-check" not in argv
+
+
+def _is_call_fix(call: dict[str, object]) -> bool:
+    """:func:`_is_fix_argv` over a recorded call's ``argv``."""
+    argv = call["argv"]
+    assert isinstance(argv, list)
+    return _is_fix_argv([str(token) for token in argv])
 
 
 def _mk_codex_proc(
@@ -417,7 +423,7 @@ _FAILED_RUN = CodexRunResult(returncode=1, stdout="", stderr="boom")
 class _EditingRunner:
     """CodexRunner double whose fix calls edit the worktree (#2877).
 
-    A fix call (argv carries ``workspace-write``) runs the next of *fixes*
+    A fix call (:func:`_is_fix_argv`) runs the next of *fixes*
     against the worktree and succeeds; it never consumes *reviews*. Every other
     call pops the next scripted review result. ``calls`` records each call.
     """
@@ -441,7 +447,7 @@ class _EditingRunner:
         self.calls.append(
             {"argv": list(argv), "timeout": timeout_seconds, "stdin": stdin}
         )
-        if "workspace-write" in argv:
+        if _is_fix_argv(argv):
             self._fixes[self.fix_calls](worktree)
             self.fix_calls += 1
             return _FIX_NOOP
@@ -450,7 +456,7 @@ class _EditingRunner:
     @property
     def review_calls(self) -> list[dict[str, object]]:
         """Every non-fix call, in order."""
-        return [call for call in self.calls if "workspace-write" not in call["argv"]]
+        return [call for call in self.calls if not _is_call_fix(call)]
 
 
 def _install_pre_commit_hook(repo: Path, script: str) -> None:
@@ -835,7 +841,7 @@ class _FakeRunner:
         *,
         stdin: str | None = None,
     ) -> CodexRunResult:
-        if "workspace-write" in argv:
+        if _is_fix_argv(argv):
             self.fix_calls += 1
             if self._edit:
                 path = worktree / f"fix_cycle_{self.fix_calls}.py"

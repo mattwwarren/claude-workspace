@@ -1957,12 +1957,9 @@ open enum; consumers MUST tolerate unknown values. Known values:
   `cw dev-queue requeue` (or `cw dev-queue drain`, which selects this
   disposition); `cw dev-queue approve` deliberately fails closed here, because
   there is nothing shippable to authorize until review is re-run. See #1702.
-  As of #1856 (widened by #2174), a `status="degraded"` document from one of
-  the three read-only-sandbox-exempt roles (Test Reviewer, Code Quality
-  Reviewer, SysAdmin Reviewer) — the read-only-sandbox tax (none of these
-  roles can complete their rubric under codex review's read-only sandbox) —
-  no longer triggers this park; see `_derive_health` in
-  `src/cw/codex_review/_verdict/_health.py`.
+  Since #4253 every role's `status="degraded"` document triggers this park;
+  the #1856/#2174 exemption for three roles was removed with cw's
+  `--sandbox` flag.
 - `"codex_must_fix_mechanically_rejected"` — Rule 5: a `blocked` sentinel whose
   `blocker.reason` is `codex_must_fix_mechanically_rejected`. Review produced a
   MUST_FIX finding, but `review_findings`' validation dropped it before

@@ -84,11 +84,8 @@ def test_detail_is_deterministic_across_runs() -> None:
     first = _result_for(CODEX_BACKEND).detail
     second = _result_for(CODEX_BACKEND).detail
     assert first == second
-    assert "sandbox read-only, workspace-write" in first
-
-
-def test_empty_sandbox_renders_as_harness_managed() -> None:
-    assert "sandbox harness-managed" in _result_for(OPENCODE_BACKEND).detail
+    # #4253: the row carries no sandbox segment.
+    assert "sandbox" not in first
 
 
 def test_mixed_lane_yields_one_result_per_backend_in_first_appearance_order() -> None:

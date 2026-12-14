@@ -1,9 +1,9 @@
 """The MCP-allowlisted ``codex exec`` argv for the tracker-IO turn (#3057).
 
-One launch site, built through the shared sandbox and approval seam
-(:func:`cw.codex_review._exec_policy_argv`) with a hard-coded
-``SandboxMode.READ_ONLY``: the turn writes nothing to disk, so no knob widens
-it. Every other choice is fixed too:
+One launch site, built through the shared approval seam
+(:func:`cw.codex_review._exec_policy_argv`). cw passes no ``--sandbox``
+(#4253): the turn runs in the sandbox the developer's codex configuration
+selects. Every other choice is fixed:
 
 * ``--skip-git-repo-check``: the turn runs in a scratch directory, not a repo.
 * ``--ephemeral``: no resumable session file under ``~/.codex/sessions``.
@@ -14,9 +14,9 @@ it. Every other choice is fixed too:
 * ``-c mcp_servers.<other>.enabled=false`` for every other server the
   user and system layers declare.
 
-``--ignore-user-config`` is deliberately absent: the MCP server definition
-(command, url, auth) lives in ``~/.codex/config.toml`` and cw must not learn
-how to start a tracker's server (ADR-0013).
+cw never ignores user config: the MCP server definition (command, url, auth)
+lives in ``~/.codex/config.toml`` and cw must not learn how to start a
+tracker's server (ADR-0013).
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ from cw.codex_review import (
 )
 from cw.models.bindings import TicketOp
 from cw.models.capabilities import ToolNarrowing
-from cw.models.enums import SandboxMode
 from cw.models.orchestrator_config.constants import CODEX_BACKEND
 from cw.tracker import TRACKER_LINEAR
 from cw.tracker_io._verify import TrackerIoReason
@@ -239,7 +238,7 @@ def build_tracker_io_argv(
     return [
         "codex",
         "exec",
-        *_exec_policy_argv(SandboxMode.READ_ONLY),
+        *_exec_policy_argv(),
         "--skip-git-repo-check",
         *_AUDIT_ARGV_FLAGS,
         *_reasoning_effort_argv(TURN_REASONING_EFFORT),

@@ -420,7 +420,8 @@ def test_headless_contract_pins_the_codex_preambles_verbatim() -> None:
     assert _flat(ENGINE_AGGREGATOR_PREAMBLE) in section
     assert "ENGINE_ROLE_PREAMBLE" in section
     assert "ENGINE_AGGREGATOR_PREAMBLE" in section
-    assert "reviewer_sandbox_mode" in section
+    assert "codex configuration" in section
+    assert "reviewer_sandbox_mode" not in section
 
 
 def test_headless_contract_documents_the_manifest() -> None:

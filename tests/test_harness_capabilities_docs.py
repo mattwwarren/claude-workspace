@@ -17,13 +17,12 @@ def test_install_doc_lists_the_check_as_a_declaration_only_row() -> None:
     assert "declared, not enforced" not in text
 
 
-def test_config_reference_describes_check_schema_and_sandbox_rule() -> None:
+def test_config_reference_describes_check_schema() -> None:
     text = _norm(
         (_REPO_ROOT / "config" / "CONFIG_REFERENCE.md").read_text(encoding="utf-8")
     )
     assert "harness-capabilities/<client>/<lane>/<backend>" in text
     assert "cw schema show harness-capabilities" in text
-    assert "harness manages its own sandbox" in text
 
 
 def test_config_reference_names_the_context_narrowing_fields() -> None:

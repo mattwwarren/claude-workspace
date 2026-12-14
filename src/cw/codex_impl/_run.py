@@ -55,7 +55,7 @@ from cw.codex_fix_loop.provenance import (
     digest_plan_text,
     refusal_record,
 )
-from cw.codex_impl._argv import build_impl_argv, require_impl_sandbox_argv
+from cw.codex_impl._argv import build_impl_argv, require_impl_approval_argv
 from cw.codex_impl._post import STAGE_IMPL_STARTED, early_stamp, finish
 from cw.codex_impl._post_turn import _STDERR_TAIL_CHARS, _after_turn, _push
 from cw.codex_impl._pre_turn import (
@@ -119,7 +119,7 @@ if TYPE_CHECKING:
     from cw.codex_impl._gate_repair import GateRepair
     from cw.codex_impl._pre_turn import _Flow, _Pre
     from cw.codex_runner import CodexRunner, CodexRunResult
-    from cw.models import ClientConfig, SandboxMode, TicketTask
+    from cw.models import ClientConfig, TicketTask
     from cw.ticket_snapshot import TicketSnapshot
 
 _log = logging.getLogger(__name__)
@@ -143,7 +143,6 @@ class _Run:
     sess_name: str
     model: str | None
     reasoning_effort: str | None
-    sandbox_mode: SandboxMode
     usage: UsageAccumulator = NO_USAGE
 
     @property
@@ -366,12 +365,11 @@ class _Run:
                 output_path=scratch / _OUTPUT_NAME,
                 model=self.model,
                 reasoning_effort=self.reasoning_effort,
-                sandbox_mode=self.sandbox_mode,
                 other_servers=declared_server_names(CODEX_BACKEND) or (),
             )
         except TrackerIoConfigError as exc:
             return ImplBlock(_PRE_DISPATCH_TRACKER_MCP_REASON, str(exc))
-        require_impl_sandbox_argv(argv, self.sandbox_mode)
+        require_impl_approval_argv(argv)
         return self.runner.run(self.worktree, argv, None, stdin=prompt)
 
     @staticmethod
@@ -520,14 +518,13 @@ def run_impl_stage_and_complete(
     sess_name: str,
     model: str | None,
     reasoning_effort: str | None,
-    sandbox_mode: SandboxMode,
     usage: UsageAccumulator = NO_USAGE,
 ) -> None:
     """Run the codex IMPL stage for *task* and complete session *sid*.
 
-    *model*, *reasoning_effort* and *sandbox_mode* are the IMPL stage's
-    resolved ``StageExecutorConfig`` values; *sandbox_mode* is the lane's
-    ``fix_sandbox_mode`` (the turn edits files). No timeout is read.
+    *model* and *reasoning_effort* are the IMPL stage's resolved
+    ``StageExecutorConfig`` values. cw passes no ``--sandbox`` (#4253), so no
+    sandbox setting is read, and no timeout is read.
     """
     run = _Run(
         runner=runner,
@@ -538,7 +535,6 @@ def run_impl_stage_and_complete(
         sess_name=sess_name,
         model=model,
         reasoning_effort=reasoning_effort,
-        sandbox_mode=sandbox_mode,
         usage=usage,
     )
     run_guarded_stage(

@@ -25,6 +25,7 @@ from cw.codex_review._roles import _AUDIT_ARGV_FLAGS
 from cw.codex_review._shard import ReviewInputTooLargeError
 from cw.codex_runner import CodexRunResult, relabeled
 from cw.codex_usage import UsageAccumulator
+from cw.models import CODEX_BACKEND
 from cw.models.usage import UsageStage
 from cw.review_engine.aggregate import (
     EngineAggregationOutput,
@@ -40,6 +41,7 @@ from cw.review_engine.constants import (
 )
 from cw.review_engine.validate import SummaryFailure
 from cw.review_engine_summary_io import load_review_engine_summary
+from tests._backend_mcp_helpers import stage_mcp_config
 from tests._codex_review_helpers import TEST_OWNER, _doc_json, guard_repo
 from tests._review_engine_helpers import (
     engine_finding,
@@ -110,7 +112,7 @@ def _aggregation_failed(reason: str) -> SummaryFailure:
 
 
 class TestArgvAndEnvelope:
-    def test_argv_is_read_only_with_schema_output_and_audit_flags(
+    def test_argv_carries_the_policy_with_schema_output_and_audit_flags(
         self, tmp_path: Path
     ) -> None:
         runner = _runner(_ok(_REAL_PASS))
@@ -127,8 +129,8 @@ class TestArgvAndEnvelope:
         argv = call["argv"]
         assert isinstance(argv, list)
         assert argv[:2] == ["codex", "exec"]
-        assert argv[argv.index("--sandbox") + 1] == "read-only"
-        assert "workspace-write" not in argv
+        assert argv[2:4] == ["-c", "approval_policy=never"]
+        assert "--sandbox" not in argv
         assert "--output-schema" in argv
         assert "-o" in argv
         assert all(flag in argv for flag in _AUDIT_ARGV_FLAGS)
@@ -143,6 +145,30 @@ class TestArgvAndEnvelope:
         parameters = inspect.signature(run_codex_aggregator).parameters
 
         assert not [name for name in parameters if "sandbox" in name]
+
+    def test_aggregation_argv_disables_a_declared_mcp_server(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # #4253: the aggregator shares the lean builder, so a user-layer
+        # server is disabled by name.
+        stage_mcp_config(monkeypatch, tmp_path, CODEX_BACKEND, "enabled")
+        runner = _runner(_ok(_REAL_PASS))
+
+        _run(
+            runner,
+            guard_repo(tmp_path),
+            tmp_path / "summary.json",
+            model="gpt-x",
+            reasoning_effort="high",
+        )
+
+        (call,) = runner.calls
+        argv = call["argv"]
+        assert isinstance(argv, list)
+        assert "mcp_servers.linear.enabled=false" in argv
+        assert argv.index("mcp_servers={}") < argv.index(
+            "mcp_servers.linear.enabled=false"
+        )
 
     def test_stdin_is_the_envelope_in_manifest_role_order(self, tmp_path: Path) -> None:
         runner = _runner(_ok(_REAL_PASS))

@@ -2,11 +2,12 @@
 
 Wraps :func:`cw.codex_review.run_review` in a bounded fix loop: after an
 initial (cycle 0) review pass that surfaces blocking MUST_FIX findings, cw runs
-up to :data:`_MAX_FIX_CYCLES` cycles of ``codex exec --sandbox workspace-write``
-fix invocations, committing each cycle's real changes and re-running the full
-per-role review pass to see which findings cleared. The loop exits clean the
-moment no MUST_FIX finding remains open, or parks the ticket when the cap (or the
-shared wall-clock budget) is exhausted — or earlier, when the divergence guard in
+up to :data:`_MAX_FIX_CYCLES` cycles of ``codex exec`` fix invocations (in the
+sandbox the developer's codex configuration selects, #4253), committing each
+cycle's real changes and re-running the full per-role review pass to see which
+findings cleared. The loop exits clean the moment no MUST_FIX finding remains
+open, or parks the ticket when the cap (or the shared wall-clock budget) is
+exhausted — or earlier, when the divergence guard in
 :mod:`cw.codex_fix_loop.divergence` sees the loop growing the diff without
 resolving any originally-found MUST_FIX (#2394).
 
@@ -119,11 +120,6 @@ from cw.codex_review import (
 from cw.codex_review._const import FIX_CYCLE_FLOOR_SECONDS
 from cw.codex_review_signals import constraints_source
 from cw.codex_runner import relabeled
-from cw.models.enums import (
-    DEFAULT_FIX_SANDBOX_MODE,
-    DEFAULT_REVIEWER_SANDBOX_MODE,
-    SandboxMode,
-)
 from cw.models.operator_constraint import split_constraints
 from cw.models.usage import UsageStage
 from cw.review_convergence import unread_from_verdict
@@ -548,8 +544,6 @@ def run_review_with_fix_loop(
     cycle_observer: CycleObserver | None = None,
     run_growth: RunGrowth | None = None,
     max_prompt_chars: int | None = None,
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
-    fix_sandbox_mode: SandboxMode = DEFAULT_FIX_SANDBOX_MODE,
     gate_tokens: list[str] | None = None,
     engine: EngineRoundSpec | None = None,
     tolerated: frozenset[str] = frozenset(),
@@ -611,10 +605,6 @@ def run_review_with_fix_loop(
     would otherwise exit clean parks as ``codex_review_partial``
     (:func:`~cw.codex_fix_loop.park._refuse_unread_coverage`).
 
-    ``reviewer_sandbox_mode`` and ``fix_sandbox_mode`` (#1767) are the
-    resolved per-role codex sandbox modes: the first reaches cycle 0 and every
-    re-review (probe and roles), the second every fix invocation.
-
     ``gate_tokens`` (#3056) is the run-level friction list the post-fix quality
     gates append to (``codex_fix_gates_none_detected``); the caller merges it
     into the final result. ``None`` keeps it private to each cycle.
@@ -642,7 +632,6 @@ def run_review_with_fix_loop(
         disposition_drift_check_enabled=disposition_drift_check_enabled,
         settled_suppression=suppression,
         max_prompt_chars=max_prompt_chars,
-        reviewer_sandbox_mode=reviewer_sandbox_mode,
         engine=engine,
         snapshots=_record_cycle0_snapshot(snapshots, cycle0_snapshot),
         tolerated=tolerated,
@@ -776,7 +765,6 @@ def run_review_with_fix_loop(
                 growth_guard_enabled=growth_guard_enabled,
                 constraints=inputs.constraints,
                 loop_growth_budget=loop_growth_budget,
-                fix_sandbox_mode=fix_sandbox_mode,
                 gate_tokens=gate_tokens,
                 tolerated=tolerated,
             )
@@ -802,7 +790,6 @@ def run_review_with_fix_loop(
             disposition_drift_check_enabled=disposition_drift_check_enabled,
             settled_suppression=suppression,
             max_prompt_chars=max_prompt_chars,
-            reviewer_sandbox_mode=reviewer_sandbox_mode,
             engine=engine,
             snapshots=snapshots,
             tolerated=tolerated,

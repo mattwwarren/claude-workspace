@@ -63,7 +63,6 @@ from cw.dev_queue.lifecycle import (
     _PLAN_SPEC_MARKER,
     _PLAN_SPEC_MARKER_VERSION,
 )
-from cw.models.enums import SandboxMode
 from cw.models.usage import UsageStage
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 
@@ -220,7 +219,8 @@ def build_station_prompt(role: str, spec: str, plan_text: str) -> str:
     )
     return (
         f"You are the {role}, reviewing an implementation plan before any code "
-        "is written. This is one read-only turn.\n\n"
+        "is written. This is one turn. Do not write; cw verifies and refuses any "
+        "change.\n\n"
         f"## Agent Specification\n\n{spec_section}\n\n"
         f"## Plan Under Review\n\n{plan_text.rstrip()}\n\n"
         f"{instructions}"
@@ -365,7 +365,6 @@ def run_plan_stations(
             reasoning_effort=reasoning_effort,
             wall_clock_budget_seconds=None,
             session_id=session_id,
-            reviewer_sandbox_mode=SandboxMode.READ_ONLY,
             # Each station's own schema and parser: the Plan Reviewer's (#4246)
             # and the Soundness station's typed verdict (#4250). One role per
             # call, so neither reaches the other station. Only the Plan

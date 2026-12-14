@@ -60,8 +60,7 @@ review (not only on failure).
   "fingerprint": {
     "cli_version": "0.146.0",
     "platform": "Linux",
-    "install_type": "snap",
-    "sandbox_mode": "read-only"
+    "install_type": "snap"
   },
   "recorded_at": "2026-08-07T12:00:00+00:00"
 }
@@ -81,14 +80,16 @@ the review verdict as `capability_mode` / `capability_reason`.
 ```
 
 This file is **not** swept by the retention window below and has **no TTL**. It
-is keyed by the runtime fingerprint above; only a change to one of those four
-fields invalidates it. That is deliberate: the probe is a real `codex exec`
+is keyed by the runtime fingerprint above; only a change to one of those three
+fields invalidates it (#4253 dropped `sandbox_mode`, so an older cache entry
+misses once and is re-probed). That is deliberate: the probe is a real `codex exec`
 round-trip, and the fact it establishes changes only when the codex install
 does — not on a timer.
 
-To force a re-probe (e.g. you just changed how codex is installed and do not
-want to wait for the version/install-type change to be noticed), delete the
-file:
+Changing your codex configuration (its `sandbox_mode`, for example) does not
+invalidate the cache. To force a re-probe after such a change, or after
+changing how codex is installed without a version/install-type change, delete
+the file:
 
 ```bash
 rm ~/.local/share/cw/codex-review/capability-cache.json

@@ -102,7 +102,7 @@ def _completion_failure(reason: str) -> SummaryFailure:
 def _fresh_evidence_dir(worktree: Path, round_dir: Path) -> Path | SummaryFailure:
     """Recreate ``<round dir>/completion`` empty, refusing any redirected ancestor.
 
-    A ``workspace-write`` role could replace ``.cw/review-engine`` (or the round
+    A write-capable role could replace ``.cw/review-engine`` (or the round
     directory, or ``.cw``) with a symlink, so the delete below would run outside
     the worktree. One resolve-and-compare covers every ancestor; a mismatch
     deletes nothing.

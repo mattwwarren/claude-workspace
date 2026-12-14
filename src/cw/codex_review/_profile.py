@@ -25,10 +25,10 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-PROFILE_VERSION: Final = 1
+PROFILE_VERSION: Final = 2
 PROFILE_FILENAME: Final = "codex-review-profile.json"
 
-_MARKERS: Final = ("codex_project_docs=disabled", "codex_user_config=ignored")
+_MARKERS: Final = ("codex_project_docs=disabled", "codex_user_config=loaded")
 # Source labels, in the order of `instruction_sources`' keyword parameters.
 _SOURCE_LABELS: Final = (
     "agent_spec",

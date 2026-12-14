@@ -256,8 +256,9 @@ def _verify(
     ``_after_turn`` commits once, after the last verification.
     """
     # First, before the first staging: cw's `git add -A` (reached through
-    # cycle_touched_paths) marks every unmerged path resolved, and the turn
-    # cannot write the index, so the check is only discriminating until then.
+    # cycle_touched_paths) marks every unmerged path resolved, and the turn is
+    # told not to stage (codex's configured sandbox may or may not prevent it,
+    # #4253, #4335), so the check is only discriminating until then.
     unresolved = _merge_marker_block(run, flow)
     if unresolved is not None:
         return unresolved, set(), TurnScope(frozenset())

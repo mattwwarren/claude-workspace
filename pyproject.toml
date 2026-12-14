@@ -565,6 +565,11 @@ ignore = [
 # (_run_fix_and_commit parks through its builders), so a module-level import of
 # commit here would close that cycle. Inline import is the sanctioned mechanism.
 "src/cw/codex_fix_loop/park.py" = ["PLC0415"]
+# codex_review/_roles.py defers cw.tracker_io._argv (_disable_others,
+# TrackerIoConfigError) inside the reviewer argv builder and _run_codex_role
+# (#4253): cw.tracker_io imports cw.codex_review at module top, so a
+# module-level import here would close that cycle.
+"src/cw/codex_review/_roles.py" = ["PLC0415"]
 # native_daemon defers cw.worktree.apply_worker_tmpdir inside _spawn_clean_env
 # (#2470): cw.worktree's package __init__ imports _lifecycle, which imports
 # get_native_daemon_client from this module at module top, so a module-level

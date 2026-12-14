@@ -1499,9 +1499,10 @@ class TestSelectOutputInstructions:
             # #2292: sandbox baseline, non-degradation, and degraded/failed
             # boundary clarifications -- must appear in both variants.
             assert (
-                "This is a read-only sandbox: running the test suite, `uv`, a "
-                "linter, or a type-checker is not expected of you unless the "
-                "reviewer role's own rubric explicitly mandates that check." in variant
+                "Do not write; cw verifies and refuses any change. This is a review "
+                "turn: running the test suite, `uv`, a linter, or a type-checker "
+                "is not expected of you unless the reviewer role's own rubric "
+                "explicitly mandates that check." in variant
             )
             assert (
                 "Being unable to run a gate the rubric does not mandate is not "
@@ -1529,10 +1530,10 @@ class TestOutputSchemaRulesSandboxClarification:
         from cw.codex_review._context._prompt_text import _OUTPUT_SCHEMA_RULES
 
         assert (
-            "This is a read-only sandbox: running the test suite, `uv`, a "
-            "linter, or a type-checker is not expected of you unless the "
-            "reviewer role's own rubric explicitly mandates that check."
-            in _OUTPUT_SCHEMA_RULES
+            "Do not write; cw verifies and refuses any change. This is a review "
+            "turn: running the test suite, `uv`, a linter, or a type-checker "
+            "is not expected of you unless the reviewer role's own rubric "
+            "explicitly mandates that check." in _OUTPUT_SCHEMA_RULES
         )
         assert (
             "Being unable to run a gate the rubric does not mandate is "
@@ -1627,22 +1628,22 @@ class TestCodexPromptBytesPinned:
     def test_schema_rules_bytes_are_pinned(self) -> None:
         from cw.codex_review._context._prompt_text import _OUTPUT_SCHEMA_RULES
 
-        # re-pinned on purpose by #3996 (severity bar in the shared schema rules)
-        assert len(_OUTPUT_SCHEMA_RULES) == 2600
+        # re-pinned on purpose by #4253 (no read-only sandbox claim)
+        assert len(_OUTPUT_SCHEMA_RULES) == 2644
         assert _sha256(_OUTPUT_SCHEMA_RULES) == (
-            "1156e6375b73ca4df253e1a0652e5f164ec96f5acb1249bab3117215debe5777"
+            "f1010663d49e8d0762a99dfa3c0756e4f27466650d84ea83c16dbe6729e96f57"
         )
 
     def test_capable_variant_bytes_are_pinned(self) -> None:
-        # re-pinned on purpose by #3996 (severity bar in the shared schema rules)
+        # re-pinned on purpose by #4253 (no read-only sandbox claim)
         assert _sha256(_OUTPUT_INSTRUCTIONS_CAPABLE) == (
-            "fc999687ed8f6e56031bb1b5999c816e184545a0ce32338b5486cd8a52a0acbb"
+            "a63a4ec6e935c38e5583c98c819601b8cb847a714b2b5c81a9c1ab31393c4e02"
         )
 
     def test_inlined_only_variant_bytes_are_pinned(self) -> None:
-        # re-pinned on purpose by #3996 (severity bar in the shared schema rules)
+        # re-pinned on purpose by #4253 (no read-only sandbox claim)
         assert _sha256(_OUTPUT_INSTRUCTIONS_INLINED_ONLY) == (
-            "a69ea299705b3d222e299615f9c5f4ae2e578bbe4476a74f3cda9a6f429ef6dc"
+            "17c8165d1f766e5ecdec5d892212ad2ec2828333631bf125ee9c18bd9ea32b89"
         )
 
     @pytest.mark.parametrize(
@@ -2250,7 +2251,7 @@ class TestPrepareReviewPass:
         """#2791: the Claude confirm supplies its own capability, no runner."""
         repo = self._repo_with_change(make_git_repo, "wt-probe-skip", None)
         capability = _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
+            True, None, _CodexFingerprint(None, "claude", "claude")
         )
         prepared = _prepare_review_pass(
             _task(),
@@ -2270,7 +2271,7 @@ class TestPrepareReviewPass:
         repo = self._repo_with_change(make_git_repo, "wt-probe-unused", None)
         runner = FakeCodexRunner()
         capability = _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
+            True, None, _CodexFingerprint(None, "claude", "claude")
         )
         _prepare_review_pass(
             _task(),
@@ -2326,7 +2327,7 @@ class TestPrepareReviewPass:
     @staticmethod
     def _claude_capability() -> _CodexFilesystemCapability:
         return _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
+            True, None, _CodexFingerprint(None, "claude", "claude")
         )
 
     def test_neither_runner_nor_capability_is_a_value_error(
@@ -2987,7 +2988,7 @@ class TestDecidedScopeInReviewPrompt:
             runner=None,
             session_id="s-2984-claude",
             capability=_CodexFilesystemCapability(
-                True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
+                True, None, _CodexFingerprint(None, "claude", "claude")
             ),
             backend="claude",
         )

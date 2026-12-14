@@ -32,6 +32,9 @@ this file pins the things that suite cannot see:
    ``ClientConfig`` validation schema) for the ``worker_profile`` field.
    #4209 re-captured the same four entries for ``large_tier_release``, which
    is on ``LaneConfig`` and, as the client-level default, on ``ClientConfig``.
+   #4253 re-captured the executor-bearing entries: the
+   ``reviewer_sandbox_mode`` and ``fix_sandbox_mode`` properties and the
+   ``SandboxMode`` definition left the schemas.
 2. The import surface is frozen. ``EXPECTED_EXPORTS`` is hard-coded, not
    re-derived from the package, so a dropped re-export fails loudly, and every
    ``cw.models`` re-export is the same object as the package's.

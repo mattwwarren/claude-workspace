@@ -2,9 +2,9 @@
 
 The clean-review ``Health`` derivation and the two failure predicates the
 synthesis disposition table reads: whether any run failure is retry-eligible,
-and how a reviewer's own ``status`` maps onto reduced coverage — including the
-one structurally-forced degradation that must not count as a signal about the
-diff.
+and how a reviewer's own ``status`` maps onto reduced coverage. Every non-``ok``
+document counts: the read-only-sandbox exemption for three roles was removed
+with cw's ``--sandbox`` flag (#4253).
 """
 
 from __future__ import annotations
@@ -20,41 +20,6 @@ if TYPE_CHECKING:
         ReviewerFindingsDocument,
         ReviewerHealthStatus,
         ReviewerRunFailure,
-    )
-
-# #1856, widened by #2174: the codex-review sandbox is unconditionally
-# read-only for every reviewer role (`_roles.py::_build_generic_codex_argv`,
-# MUST_FIX 4 from #1236) and the prompt tells the model outright that write
-# access "is neither offered nor possible"
-# (`_context/_prompt_text.py::_CAPABLE_PREAMBLE`). Three roles' rubrics
-# structurally cannot be satisfied under that posture: Test Reviewer must
-# *run* pytest; Code Quality Reviewer and SysAdmin Reviewer must verify the
-# diff against the repo's configured lint/quality gates, which
-# `_context/core.py`'s `_load_claude_md_quality_gates` injects into every
-# role's prompt as `## Repo Lint Configuration` but which a read-only sandbox
-# cannot execute. Each of these roles self-reports ``status="degraded"`` on
-# every ticket, forever, for a reason that carries no information about this
-# particular diff. `_derive_health` treats this set as a load-bearing
-# conditional (it drives control flow), which is why it is a module constant
-# rather than inlined literals repeated across `_context/`.
-_READ_ONLY_SANDBOX_EXEMPT_ROLES: frozenset[str] = frozenset(
-    {"Test Reviewer", "Code Quality Reviewer", "SysAdmin Reviewer"}
-)
-
-
-def _is_environment_muted_degradation(doc: ReviewerFindingsDocument) -> bool:
-    """True iff *doc* is one of the read-only-sandbox-exempt roles'
-    structurally-forced ``"degraded"``.
-
-    Narrowly scoped to ``(role, status) in (_READ_ONLY_SANDBOX_EXEMPT_ROLES,
-    "degraded")`` (#1856, #2174): an exempt-role document that self-reports
-    ``"failed"`` instead still downgrades health — only the read-only-sandbox
-    "degraded" signal is environment-caused noise, not a stronger failure
-    signal.
-    """
-    return (
-        doc.reviewer_role in _READ_ONLY_SANDBOX_EXEMPT_ROLES
-        and doc.status == "degraded"
     )
 
 
@@ -116,11 +81,8 @@ def _format_degraded_document_highlights(
 
     Empty-case contract: when every document's ``status == "ok"``, this
     returns ``[]`` — no per-document entries and no trailing pointer, so a
-    fully clean pass adds zero new ``friction_highlights`` items. A
-    read-only-sandbox-exempt role's structurally-forced ``"degraded"``
-    document is deliberately NOT excluded here (unlike the aggregate gate in
-    :func:`_derive_health`) — it still reports its real status/detail rather
-    than being masked, per #2094's non-masking decision.
+    fully clean pass adds zero new ``friction_highlights`` items. No document
+    is masked, per #2094's non-masking decision.
     """
     highlights = [
         f"{doc.reviewer_role}: {doc.status} — {doc.detail}"
@@ -154,24 +116,13 @@ def _derive_health(documents: list[ReviewerFindingsDocument]) -> Health:
     (``ReviewerRunRecord.detail``) surfaces on the rendered comment — this
     function only derives the health signal, it does not render anything.
 
-    Exception (#1856, widened by #2174): a document from one of
-    ``_READ_ONLY_SANDBOX_EXEMPT_ROLES`` (Test Reviewer, Code Quality
-    Reviewer, SysAdmin Reviewer) whose ``status`` is specifically
-    ``"degraded"`` is excluded from this computation via
-    :func:`_is_environment_muted_degradation` — that (role, status) pair is
-    the structurally-forced read-only-sandbox tax (none of these roles can
-    complete their rubric under codex review's read-only sandbox, on any
-    ticket), not a signal about this diff's real coverage. A ``"failed"``
-    document from one of these roles is not covered by the exclusion and
-    still downgrades health, as does a ``"degraded"`` document from any
-    other role.
+    No role is exempt (#4253): the Test, Code Quality and SysAdmin Reviewer
+    exemption (#1856, #2174) rested on cw's read-only reviewer sandbox, which
+    cw no longer chooses, so a ``"degraded"`` document from any role
+    downgrades health.
 
     ``agent_health_summary`` (#2094) carries one :class:`AgentHealthEntry`
-    per *document*, unconditionally — the read-only-sandbox exemption above
-    only excludes a document from the aggregate gate computation, it does
-    not mask that document's real status/confidence here; masking it would
-    silently reintroduce the "which reviewer and why" blindness this ticket
-    closes for the one class of degradation that happens on every ticket.
+    per *document*, unconditionally, with its real status/confidence.
     """
     agent_health_summary = [
         AgentHealthEntry(
@@ -180,10 +131,7 @@ def _derive_health(documents: list[ReviewerFindingsDocument]) -> Health:
         )
         for doc in documents
     ]
-    if any(
-        doc.status != "ok" and not _is_environment_muted_degradation(doc)
-        for doc in documents
-    ):
+    if any(doc.status != "ok" for doc in documents):
         return Health(
             lowest_agent_confidence="MEDIUM",
             any_incomplete_risk=True,

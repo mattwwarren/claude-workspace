@@ -16,7 +16,7 @@ Submodules:
   and ``WATCHED_TYPES``, the types the attention watch and operator channel
   page on.
 * ``dispatch`` — ``DispatchSkipReason``.
-* ``codex`` — harvest outcome, reasoning effort and sandbox modes.
+* ``codex`` — harvest outcome and reasoning effort.
 
 This ``__init__`` only re-exports. Import paths ``cw.models.enums.<name>`` are
 unchanged by the split.
@@ -25,11 +25,8 @@ unchanged by the split.
 from __future__ import annotations
 
 from cw.models.enums.codex import (
-    DEFAULT_FIX_SANDBOX_MODE,
-    DEFAULT_REVIEWER_SANDBOX_MODE,
     CodexHarvestOutcome,
     ReasoningEffort,
-    SandboxMode,
 )
 from cw.models.enums.dispatch import DispatchSkipReason
 from cw.models.enums.event_types import WATCHED_TYPES, OrchestratorEventType
@@ -60,8 +57,6 @@ from cw.models.enums.session import (
 )
 
 __all__ = [
-    "DEFAULT_FIX_SANDBOX_MODE",
-    "DEFAULT_REVIEWER_SANDBOX_MODE",
     "DEPENDENCY_HOLD_DISPOSITION",
     "OCCUPIED_LANE_STATUSES",
     "STAGE_IDENTIFIERS",
@@ -81,7 +76,6 @@ __all__ = [
     "ReapPolicy",
     "ReapReason",
     "ReasoningEffort",
-    "SandboxMode",
     "SessionOrigin",
     "SessionPurpose",
     "SessionStatus",
