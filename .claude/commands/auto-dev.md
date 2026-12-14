@@ -96,7 +96,7 @@ Everything else runs to completion or exits with a structured error.
 **Agent spawn typing rule (#2211):** every spawn at every stage MUST name an explicit `subagent_type` (`"general-purpose"` for real work, `"Read Only Helper"` for an extraction or lookup that must not be able to write). **Never fork.** An unnamed or forked subagent takes no `cw` roster entry, so cw can neither see it start nor stop it (#2017); a fork additionally inherits the parent's tools and its mandate, which is how #2211's read-only helper ended up committing and pushing to a live branch. In a headless worker `cw agent-spawn-pre` refuses an explicit fork outright (exit 2), and refuses an omitted type on the same terms now that every command file's spawn sites are typed (#2253 settled that `review-sweep.md`'s six roles stay prompt-defined `general-purpose` roles, not registered agents).
 
 <!-- el: orch.agent-spawn-rule -->
-**Agent spawn rule:** every agent prompt in headless mode MUST include BOTH the Friction Protocol block AND the Health Check block. Implementation and fix-loop agents MUST additionally include the Completion Artifacts block (see Subagent Reliability Mitigations section). No spawn has a wall-clock limit (Mitigation 4): a spawn that returns an error or no result is `agent_block`, and a running agent is never ended because time passed.
+**Agent spawn rule:** every agent prompt in headless mode MUST include BOTH the Friction Protocol block AND the Health Check block. Implementation and fix-loop agents MUST additionally include the Completion Artifacts block (see Subagent Reliability Mitigations section). No spawn has a wall-clock limit: a spawn that returns an error or no result is `agent_block`, and a running agent is never ended because time passed.
 
 **Out of scope in headless mode:**
 - Batch mode (multi-ticket selection) — stays interactive-only; `--headless` with batch filters is undefined behavior
@@ -302,11 +302,9 @@ Bash call. Both are covered by rule 3 below.
    harness itself waits before backgrounding or timing out the call. Set
    the tool call's `timeout` to at least `N * 1000` ms — matching or
    exceeding the shell-level `<N>` — or the harness will time out the call
-   at its 120s default regardless of the shell wrapper (an orchestrator
-   call with no *tool-level* timeout raise once hit the harness default and
-   the turn ended waiting on a notification that never arrives for a raw
-   Bash call). A quality gate and a `git push` are never wrapped: each runs
-   as a gate job under rule 8, with no shell wrapper and no time limit, and
+   at its 120s default regardless of the shell wrapper. A quality gate and a
+   `git push` are never wrapped: each runs as a gate job under rule 8, with no
+   shell wrapper and no time limit, and
    each call that waits on it sets the tool `timeout` to at least 200000.
    Independent confirmation is a cw-managed
    exception. Use `cw review converge confirm-job` for full and delta rounds.
@@ -1442,7 +1440,7 @@ python3 <GATE_JOB> run --name step25-gates --command "$GATE_BODY"
 ```
 
 <!-- el: orch.absent-owner-record -->
-**Absent owner record (#2676).** A gate path that exists while `cw-gate-owner-$GATE_KEY.json` does not is treated as unowned: `--claim` publishes a record and the self-heal then removes the path. This keeps operator resolution R3 on #2436 (a dead or absent owner allows the self-heal), which is the basis for the keep. A record-less path now arises only from external removal of the record (an operator, a `/var/tmp` age cleaner): every use of the gate paths happens inside the one gate job shell that claimed them. Refusing instead would block ordinary re-runs and leave the operator no record to remove, and a recovery subcommand or an mtime/cwd heuristic is mechanism this gate does not carry. Residual risk, accepted: a live run with no record can lose its gate path to a concurrent claim for the same branch. `--claim` also prints a per-claim generation that the cleanup hands back to `--release`, so a cleanup from an older claim never removes a newer claim's record; the generation protects the record, not the gate paths.
+**Absent owner record.** A gate path that exists while `cw-gate-owner-$GATE_KEY.json` does not is treated as unowned: `--claim` publishes a record and the self-heal then removes the path. A record-less path now arises only from external removal of the record (an operator, a `/var/tmp` age cleaner): every use of the gate paths happens inside the one gate job shell that claimed them. Refusing instead would block ordinary re-runs and leave the operator no record to remove, and a recovery subcommand or an mtime/cwd heuristic is mechanism this gate does not carry. Residual risk, accepted: a live run with no record can lose its gate path to a concurrent claim for the same branch. `--claim` also prints a per-claim generation that the cleanup hands back to `--release`, so a cleanup from an older claim never removes a newer claim's record; the generation protects the record, not the gate paths.
 
 **Headless behavior:** If any check fails (including `IMPL_NOT_PUSHED`, or gate setup itself — e.g. `git worktree add` erroring, the gate path being held by a live run, or `gate_key.py` missing (run scripts/install-skills.sh)), set `status: "blocked"`, use the matching `blocker.reason` (`"impl_not_pushed"` or `"impl_failed"`), and do NOT spawn reviewers. A gate job that was not run is not a failed check: park `gate_not_run` with the values in the Gate-Collapse row. Interactive: AskUserQuestion with the failed check output.
 

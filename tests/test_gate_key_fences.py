@@ -627,7 +627,7 @@ def test_stale_generation_release_after_a_same_shell_reentry_keeps_the_newer_rec
 
 
 def test_absent_owner_record_decision_is_recorded_in_all_three_places() -> None:
-    marker = "Absent owner record (#2676)"
+    marker = "Absent owner record"
     module_doc = _mod.__doc__ or ""
     assert marker in module_doc
     paragraphs = []
