@@ -8,11 +8,13 @@ The user-layer config is staged per test (``declared`` = the server is a
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
 from cw.codex_runner import CodexRunResult
+from cw.exceptions import CwError
 from cw.tracker_io import (
     CourierContext,
     CourierDisposition,
@@ -32,8 +34,6 @@ from tests._tool_fakes import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from cw.models import ClientConfig
 
 pytestmark = pytest.mark.usefixtures(
@@ -374,6 +374,46 @@ class TestRefusals:
         assert result.disposition is CourierDisposition.UNREACHABLE
         assert result.reason is TrackerIoReason.TRACKER_UNSUPPORTED
         assert result.turns == 0
+
+    def test_a_turn_that_writes_to_its_scratch_is_unverified_and_counted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#4249: the guard discards the report; nothing is delivered."""
+        stage_mcp_config(monkeypatch, tmp_path, "codex", "missing", server=_SERVER)
+
+        def _writes(argv: list[str], _stdin: str | None) -> CodexRunResult:
+            scratch = Path(argv[argv.index("-o") + 1]).parent
+            (scratch / "stray.txt").write_text("x", encoding="utf-8")
+            return _run(_snapshot())
+
+        runner = ScriptedCodexRunner().add(stdin_contains("snapshot turn"), _writes)
+
+        result = _courier(tmp_path, runner, _parts("alpha"))
+
+        assert result.disposition is CourierDisposition.UNVERIFIED
+        assert result.reason is TrackerIoReason.READ_ONLY_ROLE_WROTE
+        assert result.turns == 1
+        assert result.posted == ()
+        assert len(runner.calls) == 1
+
+    def test_an_unreadable_scratch_is_failed_and_not_counted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stage_mcp_config(monkeypatch, tmp_path, "codex", "missing", server=_SERVER)
+
+        def _unreadable(*_args: object) -> object:
+            msg = "unreadable"
+            raise CwError(msg)
+
+        monkeypatch.setattr("cw.read_only_guard._verify.scratch_snapshot", _unreadable)
+        runner = ScriptedCodexRunner()
+
+        result = _courier(tmp_path, runner, _parts("alpha"))
+
+        assert result.disposition is CourierDisposition.FAILED
+        assert result.reason is TrackerIoReason.SNAPSHOT_FAILED
+        assert result.turns == 0
+        assert runner.calls == []
 
     def test_invalid_ticket_id_is_failed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

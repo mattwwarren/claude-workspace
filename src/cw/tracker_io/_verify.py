@@ -39,6 +39,8 @@ class TrackerIoReason(StrEnum):
     PLAN_REFUSED = "plan_refused"
     SCRATCH_UNWRITABLE = "scratch_unwritable"
     CODEX_UNAVAILABLE = "codex_unavailable"
+    # The read-only guard could not hash the scratch dir; nothing ran (#4249).
+    SNAPSHOT_FAILED = "read_only_guard_snapshot_failed"
     # The agent reported it could not post.
     TOOL_UNAVAILABLE = "tool_unavailable"
     TURN_REPORTED_FAILURE = "turn_reported_failure"
@@ -47,6 +49,8 @@ class TrackerIoReason(StrEnum):
     TURN_EXIT_NONZERO = "turn_exit_nonzero"
     TURN_EXCEPTION = "turn_exception"
     RESULT_UNPARSEABLE = "result_unparseable"
+    # The turn wrote to its scratch dir; its report is discarded (#4249).
+    READ_ONLY_ROLE_WROTE = "read_only_role_wrote"
     # The report does not match what cw emitted.
     TICKET_MISMATCH = "ticket_mismatch"
     IDS_COUNT_MISMATCH = "ids_count_mismatch"
@@ -74,6 +78,7 @@ _PRE_LAUNCH = frozenset(
         TrackerIoReason.PLAN_REFUSED,
         TrackerIoReason.SCRATCH_UNWRITABLE,
         TrackerIoReason.CODEX_UNAVAILABLE,
+        TrackerIoReason.SNAPSHOT_FAILED,
     }
 )
 _AGENT_REPORTED = frozenset(
@@ -85,6 +90,7 @@ _NO_REPORT = frozenset(
         TrackerIoReason.TURN_EXIT_NONZERO,
         TrackerIoReason.TURN_EXCEPTION,
         TrackerIoReason.RESULT_UNPARSEABLE,
+        TrackerIoReason.READ_ONLY_ROLE_WROTE,
     }
 )
 # Exhaustive over TurnStatus (O2b, #3383, R12): adding a status without a row

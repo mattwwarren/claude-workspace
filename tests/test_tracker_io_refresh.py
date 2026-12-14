@@ -569,7 +569,7 @@ class TestExceptionContract:
 
 
 class TestReasonMap:
-    def test_keys_are_the_eight_reasons_the_path_can_see(self) -> None:
+    def test_keys_are_the_ten_reasons_the_path_can_see(self) -> None:
         assert set(REFRESH_REASON_MAP) == {
             TrackerIoReason.TRACKER_UNSUPPORTED,
             TrackerIoReason.MCP_SERVER_UNNAMED,
@@ -579,7 +579,16 @@ class TestReasonMap:
             TrackerIoReason.PLAN_REFUSED,
             TrackerIoReason.TURN_TIMEOUT,
             TrackerIoReason.TURN_EXIT_NONZERO,
+            TrackerIoReason.READ_ONLY_ROLE_WROTE,
+            TrackerIoReason.SNAPSHOT_FAILED,
         }
+
+    def test_guard_refusals_map_to_existing_refresh_reasons(self) -> None:
+        """#4249: a write is ``refused``; an unreadable scratch is unreachable."""
+        assert REFRESH_REASON_MAP[TrackerIoReason.READ_ONLY_ROLE_WROTE] == "refused"
+        assert (
+            REFRESH_REASON_MAP[TrackerIoReason.SNAPSHOT_FAILED] == "courier_unreachable"
+        )
 
     def test_every_value_is_in_the_closed_vocabulary(self) -> None:
         assert set(REFRESH_REASON_MAP.values()) <= set(REFRESH_REASONS)

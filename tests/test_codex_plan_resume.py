@@ -82,6 +82,7 @@ from tests.test_codex_plan_run import (
     PLAN_TURN,
     TICKET,
     Harness,
+    _writing,
     add_stations,
     add_turn,
     harness,
@@ -412,6 +413,25 @@ def test_the_round_cap_blocks_unconverged_through_the_consolidated_park(
     assert "### Round blocked" in text
     assert len(h.runner.calls) == 3
     assert _book(h).scan_round == 2
+
+
+def test_a_capped_round_whose_station_writes_blocks_and_posts_nothing(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4249: the consolidated park checks the advisory run for a guard refusal."""
+    h = harness()
+    _seed(h, LeadingBlock(scan_round=2, last_evaluated=_NONE_FP, applied="none"))
+    _snap(h)
+    add_stations(
+        add_turn(h.runner, BODY, tier="large", **_PARK_TURN),
+        reviewer=_writing(h.worktree, station_findings_doc("Plan Reviewer")),
+    )
+    result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "read_only_role_wrote"
+    assert result.blocker.retry_eligible is False
+    assert h.entries() == []
 
 
 def test_a_capped_round_carries_the_station_records(

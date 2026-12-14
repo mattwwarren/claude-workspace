@@ -122,12 +122,14 @@ from cw.models import CODEX_BACKEND, OrchestratorEventType
 from cw.models.bindings import Harness, TicketsBinding
 from cw.models.enums import StageIdentifier
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.read_only_guard import PLAN_ROLE, ReadOnlyTurnRefusedError, TurnOwner
 from cw.stage_verification.plan_gates import (
     ApprovalCheck,
     GateFailure,
     check_large_tier_approval,
 )
 from cw.ticket_snapshot import context_for_client, record_snapshot_from_github
+from cw.tolerated_paths import tolerated_paths
 from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 from cw.tracker_io import TrackerIoConfigError
 from cw.tracker_io._argv import validate_server_name
@@ -352,7 +354,8 @@ class _Run:
         """Launch one read-only turn (the scan, or a revision) in a fresh scratch dir.
 
         *schema* is the strict ``-o`` schema: the scan's by default, the
-        revision turn's for :func:`cw.codex_plan._revise.revise_plan`.
+        revision turn's for :func:`cw.codex_plan._revise.revise_plan`. The
+        turn runs under the read-only guard (:meth:`_guarded_run`).
         """
         scratch = _codex_scratch_dir(uuid.uuid4().hex)
         try:
@@ -371,9 +374,31 @@ class _Run:
             except TrackerIoConfigError as exc:
                 return self._mcp_blocked(str(exc))
             require_read_only_argv(argv)
-            return self.runner.run(self.worktree, argv, None, stdin=prompt)
+            return self._guarded_run(argv, prompt)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
+
+    @property
+    def owner(self) -> TurnOwner:
+        """The read-only guard identity of this run's turns (#4249)."""
+        return TurnOwner.for_task(self.task, tolerated=tolerated_paths(self.client))
+
+    def _guarded_run(self, argv: list[str], prompt: str) -> CodexRunResult | _Exit:
+        """Run one turn under the ``codex-plan`` read-only guard (#4249).
+
+        A refusal (a write, an unverifiable after-state, or a before-snapshot
+        that could not be read) is a non-retryable block with the guard's
+        reason and details; nothing the turn wrote is parsed or posted.
+        """
+        guard = self.owner.guard(self.worktree, PLAN_ROLE)
+        try:
+            guard.before()
+            try:
+                return self.runner.run(self.worktree, argv, None, stdin=prompt)
+            finally:
+                guard.verify()
+        except ReadOnlyTurnRefusedError as exc:
+            return self.blocked(STAGE_PLAN_GENERATED, exc.reason, exc.details)
 
     def turn_failure(self, run: CodexRunResult) -> _Exit | None:
         """A failed launch: model capacity (retryable) or ``codex_error``."""

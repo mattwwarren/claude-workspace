@@ -1564,6 +1564,29 @@ def test_model_capacity_is_retry_eligible(harness: Callable[..., Harness]) -> No
     assert h.created() == []
 
 
+def test_a_turn_that_writes_creates_no_pr_and_is_restored(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4249: the FINALIZE turn runs under the ``codex-finalize`` guard."""
+    h = harness()
+    reply = finalize_turn_result(finalize_document(pr_title=TITLE, pr_body=BODY))
+
+    def _writes(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+        (h.worktree / "stray.txt").write_text("wrote\n", encoding="utf-8")
+        return reply
+
+    h.runner.add(stdin_contains(FINALIZE_TURN), _writes)
+    result = h.run()
+    _assert_block(result, "read_only_role_wrote", stage="stage4b_pr_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is False
+    _assert_nothing_created(h)
+    assert not (h.worktree / "stray.txt").exists()
+    [event] = _events([OrchestratorEventType.READ_ONLY_ROLE_REFUSED])
+    assert event[1]["role"] == "codex-finalize"
+    assert event[1]["client"] == "test"
+
+
 def test_a_turn_failure_is_codex_error(harness: Callable[..., Harness]) -> None:
     h = harness()
     h.turn(result=CodexRunResult(returncode=2, stdout="", stderr="exploded"))

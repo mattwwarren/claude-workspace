@@ -58,7 +58,7 @@ from cw.codex_review._audit_events import _parse_codex_audit_events
 from cw.codex_runner import CodexRunResult, RealCodexRunner
 from cw.openai_strict_schema import to_openai_strict_schema
 from cw.review_findings import ReviewerFindingsDocument, consolidate_verdict
-from tests._codex_review_helpers import _task
+from tests._codex_review_helpers import TEST_OWNER, _task
 from tests._shared.git_repos import git_in
 from tests.test_codex_contract_secrets import _assert_no_secrets_leaked
 
@@ -192,6 +192,7 @@ class TestCodexContractCleanDiff:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=_reviewer_prompt(_ROLE, diff.text),
             model=None,
@@ -229,6 +230,7 @@ class TestCodexContractSeededDefect:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=_reviewer_prompt(_ROLE, diff.text),
             model=None,
@@ -277,6 +279,7 @@ class TestCodexContractSchemaEnforcement:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=prompt,
             model=None,
@@ -306,6 +309,7 @@ class TestPlanReviewerSchemaLive:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=PLAN_REVIEWER,
             prompt=build_station_prompt(PLAN_REVIEWER, "", plan),
             model=None,
@@ -357,6 +361,7 @@ class TestCodexContractMissingOutput:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=_RecordingCodexRunner(),
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=_reviewer_prompt(_ROLE, diff.text),
             model=None,
@@ -393,6 +398,7 @@ class TestCodexContractSubprocessFailure:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=_reviewer_prompt(_ROLE, diff.text),
             model="definitely-not-a-real-model-xyz",
@@ -431,6 +437,7 @@ class TestCodexContractTimeout:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=prompt,
             model=None,
@@ -470,6 +477,7 @@ class TestCodexContractDiagnostics:
             doc, failure, _metrics, _rejected = _run_codex_role(
                 runner=runner,
                 worktree=repo,
+                owner=TEST_OWNER,
                 role=_ROLE,
                 prompt=_reviewer_prompt(_ROLE, diff.text),
                 model=None,
@@ -551,6 +559,7 @@ class TestCodexContractProductionPromptCanary:
         documents, failures, _metrics_by_role, _pre_rejected = run_codex_roles(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             roles=prepared.roles,
             prompts_by_role=prepared.prompts_by_role,
             model=None,
@@ -618,6 +627,7 @@ class TestCodexContractAuditEvents:
         doc, failure, metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role=_ROLE,
             prompt=_reviewer_prompt(_ROLE, diff.text),
             model=None,

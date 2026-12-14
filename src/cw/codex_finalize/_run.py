@@ -99,6 +99,7 @@ from cw.models import CODEX_BACKEND, OrchestratorEventType
 from cw.models.bindings import Harness
 from cw.models.branch import resolve_base_branch, resolve_feature_branch
 from cw.models.enums import StageIdentifier
+from cw.read_only_guard import FINALIZE_ROLE, ReadOnlyTurnRefusedError, TurnOwner
 from cw.review_adjudication import (
     DEFERRED_FINDINGS_RELATIVE_PATH,
     REVIEW_ADJUDICATION_HEADING,
@@ -253,7 +254,11 @@ class _Run:
         return payload
 
     def turn(self, prompt: str, scratch: Path) -> CodexRunResult:
-        """Launch the one read-only FINALIZE turn, with no timeout (ADR-0014)."""
+        """Launch the one read-only FINALIZE turn, with no timeout (ADR-0014).
+
+        The launch runs under the ``codex-finalize`` read-only guard (#4249);
+        a refusal propagates as ``ReadOnlyTurnRefusedError``.
+        """
         schema = scratch / _SCHEMA_NAME
         schema.write_text(json.dumps(FINALIZE_TURN_SCHEMA), encoding="utf-8")
         argv = build_finalize_argv(
@@ -264,7 +269,13 @@ class _Run:
             other_servers=declared_server_names(CODEX_BACKEND) or (),
         )
         require_read_only_finalize_argv(argv)
-        return self.runner.run(self.worktree, argv, None, stdin=prompt)
+        owner = TurnOwner.for_task(self.task, tolerated=tolerated_paths(self.client))
+        guard = owner.guard(self.worktree, FINALIZE_ROLE)
+        guard.before()
+        try:
+            return self.runner.run(self.worktree, argv, None, stdin=prompt)
+        finally:
+            guard.verify()
 
 
 def _turn_failure(run: CodexRunResult) -> FinalizeBlock | None:
@@ -333,7 +344,10 @@ def _document(
         return FinalizeBlock(
             PLAN_MISSING_CONTEXT_BLOCKER_REASON, f"render failed: {exc}"
         )
-    turn = run.turn(prompt, scratch)
+    try:
+        turn = run.turn(prompt, scratch)
+    except ReadOnlyTurnRefusedError as exc:
+        return FinalizeBlock(exc.reason, exc.details, retry_eligible=False)
     failed = _turn_failure(turn)
     if failed is not None:
         return failed

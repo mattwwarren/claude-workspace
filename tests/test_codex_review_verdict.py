@@ -69,6 +69,7 @@ from cw.codex_review._verdict._synthesis import _empty_diff_recovery_hint
 from cw.events import read_events
 from cw.executor_diagnostics import render_bundle_path
 from cw.models.enums import OrchestratorEventType
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.review_finding_dispositions import (
     FindingDisposition,
     _disposition_key,
@@ -239,6 +240,36 @@ class TestSynthesizeCodexReviewResult:
         assert result.blocker.retry_eligible == expect_retry
         assert "Code Quality Reviewer" in result.blocker.details
         assert reason in result.blocker.details
+
+    def test_a_guard_refusal_outranks_every_document(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        """#4249: blocked, non-retryable, details are the refusal's detail only."""
+        worktree = make_git_repo("wt-synth-refused")
+        detail = "role=Security Reviewer head unchanged paths: x.py"
+        result, verdict = synthesize_codex_review_result(
+            task=_task(),
+            worktree=worktree,
+            documents=[_make_reviewer_doc(_make_finding(severity="MUST_FIX"))],
+            failures=[
+                ReviewerRunFailure(role="R", reason="codex_timeout"),
+                ReviewerRunFailure(
+                    role="Security Reviewer",
+                    reason=READ_ONLY_ROLE_WROTE,
+                    detail=detail,
+                ),
+            ],
+            diff=_make_diff(),
+            reviewed_sha="sha",
+            session_id="s-synth",
+            default_branch="main",
+            fix_loop_enabled=False,
+        )
+        assert verdict is None
+        assert result.blocker is not None
+        assert result.blocker.reason == READ_ONLY_ROLE_WROTE
+        assert result.blocker.retry_eligible is False
+        assert result.blocker.details == detail
 
     def test_blocking_must_fix(self, make_git_repo: Callable[[str], Path]) -> None:
         worktree = make_git_repo("wt-synth-block")

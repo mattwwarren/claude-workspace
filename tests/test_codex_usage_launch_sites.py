@@ -30,7 +30,7 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
     # PLAN, IMPL and FINALIZE turns: the driver hands each stage a runner
     # recording under its own stage; nothing at these lines changes.
     ("codex_plan/_argv.py", "build_plan_argv"): (RECORDED, "PLAN argv"),
-    ("codex_plan/_run.py", "turn"): (RECORDED, "RecordingRunner(PLAN)"),
+    ("codex_plan/_run.py", "_guarded_run"): (RECORDED, "RecordingRunner(PLAN)"),
     ("codex_impl/_argv.py", "build_impl_argv"): (RECORDED, "IMPL argv"),
     ("codex_impl/_run.py", "turn"): (RECORDED, "RecordingRunner(IMPL)"),
     ("codex_finalize/_argv.py", "build_finalize_argv"): (RECORDED, "FINALIZE argv"),
@@ -55,7 +55,7 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
     # One launch site serves the legacy turn and the O2b courier. Legacy turns are
     # recorded through flush_late_usage; courier turns have no owning session and
     # record nothing (ADR-0023, the known usage gap).
-    ("tracker_io/_turn.py", "launch_turn"): (
+    ("tracker_io/_turn.py", "_run_guarded_turn"): (
         RECORDED,
         "TRACKER_IO via flush_late_usage (courier turns unrecorded, ADR-0023)",
     ),
@@ -64,12 +64,12 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
         UNREACHABLE,
         "capability probe argv, not a turn",
     ),
-    ("codex_review/_capability.py", "_run_capability_probe"): (
+    ("codex_review/_capability.py", "_guarded_probe_run"): (
         UNREACHABLE,
         "capability probe run, not a turn; the recorder skips it (no --json)",
     ),
     # Not codex: the claude -p lane records on ReviewerRunMetrics only (R11).
-    ("claude_review/_roles.py", "_run_claude_role"): (
+    ("claude_review/_roles.py", "_guarded_turn"): (
         UNREACHABLE,
         "claude -p lane; tokens land on ReviewerRunMetrics, not Session.usage",
     ),

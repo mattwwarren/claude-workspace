@@ -57,6 +57,7 @@ from cw.plan_files import (
     parse_plan_scope_tier,
     resolve_review_scope_tier,
 )
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.review_adjudication import apply_voided_suppression
 from cw.review_finding_dispositions import suppress_adjudicated_findings
 from cw.review_findings import (
@@ -397,6 +398,44 @@ def _tier_unresolvable_result(
     )
 
 
+def _no_review_result(
+    *,
+    task: TicketTask,
+    worktree: Path,
+    documents: list[ReviewerFindingsDocument],
+    failures: list[ReviewerRunFailure],
+    session_id: str,
+) -> AutoDevResult | None:
+    """The verdict-less block, or ``None`` when the round can be synthesized.
+
+    A role the read-only guard refused (#4249) outranks every document: the
+    round blocks ``read_only_role_wrote``, non-retryable, with that failure's
+    detail only (role, HEAD change, paths). Otherwise zero documents block
+    ``CODEX_REVIEW_UNPARSEABLE`` with the failures folded into the details.
+    """
+    refused = next(
+        (failure for failure in failures if failure.reason == READ_ONLY_ROLE_WROTE),
+        None,
+    )
+    if refused is not None:
+        return make_codex_blocked(
+            ticket_id=task.ticket_id,
+            worktree=worktree,
+            reason=READ_ONLY_ROLE_WROTE,
+            details=refused.detail,
+            retry_eligible=False,
+        )
+    if documents:
+        return None
+    return make_codex_blocked(
+        ticket_id=task.ticket_id,
+        worktree=worktree,
+        reason=CODEX_REVIEW_UNPARSEABLE,
+        details=_format_failures_detail(failures, session_id=session_id),
+        retry_eligible=_has_transient_failure(failures) or None,
+    )
+
+
 def synthesize_codex_review_result(
     *,
     task: TicketTask,
@@ -424,6 +463,8 @@ def synthesize_codex_review_result(
     """Map consolidated review documents to a typed AutoDevResult.
 
     Disposition:
+    - a role the read-only guard refused (#4249) → blocked/read_only_role_wrote,
+      ``retry_eligible=False``, no verdict, whatever documents other roles wrote.
     - zero documents (all roles failed/skipped) → blocked/CODEX_REVIEW_UNPARSEABLE,
       with ``failures`` folded into ``details`` and ``retry_eligible=True`` when
       at least one failure is transient (``codex_timeout``/``budget_exhausted``/
@@ -571,15 +612,15 @@ def synthesize_codex_review_result(
     before the blocking check and the result agrees with what the ledger
     records. ``None`` (every other caller) leaves the verdict unchanged.
     """
-    if not documents:
-        result = make_codex_blocked(
-            ticket_id=task.ticket_id,
-            worktree=worktree,
-            reason=CODEX_REVIEW_UNPARSEABLE,
-            details=_format_failures_detail(failures, session_id=session_id),
-            retry_eligible=_has_transient_failure(failures) or None,
-        )
-        return result, None
+    no_review = _no_review_result(
+        task=task,
+        worktree=worktree,
+        documents=documents,
+        failures=failures,
+        session_id=session_id,
+    )
+    if no_review is not None:
+        return no_review, None
     plan_text, _ticket_text = _load_ticket_context(worktree)
     planned_files = (
         parse_plan_files_modified(plan_text) if plan_text is not None else None

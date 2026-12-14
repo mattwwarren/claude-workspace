@@ -246,6 +246,8 @@ def _run_round(
     reasoning_effort: str | None,
     resolution: ResolutionSpec | None = None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
+    tolerated: frozenset[str] = frozenset(),
+    recovery_refs: list[str] | None = None,
 ) -> RoundOutcome:
     """One codex review pass, no fix loop and no cw-imposed deadline (R20).
 
@@ -292,6 +294,8 @@ def _run_round(
                 max_prompt_chars=CODEX_MAX_PROMPT_CHARS,
                 resolution=resolution,
                 snapshots=snapshots,
+                tolerated=tolerated,
+                recovery_refs=recovery_refs,
             )
     except ReviewInputTooLargeError as exc:
         _round_failed(exc.cause, str(exc), _CODEX, extra=exc.payload())
@@ -574,6 +578,8 @@ def run_backend_round(
         ),
         resolution=resolution,
         snapshots=snapshots,
+        tolerated=tolerated,
+        recovery_refs=recovery_refs,
     )
 
 

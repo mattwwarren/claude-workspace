@@ -56,6 +56,7 @@ from cw.dev_queue.lifecycle import (
 )
 from cw.models.enums import SandboxMode
 from cw.models.usage import UsageStage
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 
 if TYPE_CHECKING:
     from datetime import date
@@ -64,6 +65,7 @@ if TYPE_CHECKING:
     from cw.codex_plan._plan_assess import PlanFindingAssessment
     from cw.codex_plan._plan_record import SpecRecord
     from cw.codex_runner import CodexRunner
+    from cw.read_only_guard import TurnOwner
     from cw.review_findings import (
         Finding,
         RejectedFinding,
@@ -199,6 +201,10 @@ def _format_finding(role: str, finding: Finding) -> str:
 
 
 def _failure_block(failure: ReviewerRunFailure) -> StationBlock:
+    if failure.reason == READ_ONLY_ROLE_WROTE:
+        # The guard's own details (role, HEAD change, paths), never retryable,
+        # and returned by the station loop even on an advisory run (#4249).
+        return StationBlock(READ_ONLY_ROLE_WROTE, failure.detail, retry_eligible=False)
     detail = f" ({failure.detail})" if failure.detail else ""
     details = f"{failure.role} station failed: {failure.reason}{detail}"
     if failure.reason in _RETRYABLE_FAILURES:
@@ -260,12 +266,15 @@ def run_plan_stations(
     reasoning_effort: str | None,
     session_id: str,
     binding: bool,
+    owner: TurnOwner,
 ) -> StationsOutcome:
     """Run both stations over *plan_text*; never mark a plan reviewed otherwise.
 
     *binding* (a completing exit): the first non-clean station returns its
     block and later stations do not run. Advisory (a park exit): every station
-    runs and only its findings are kept; the outcome never blocks.
+    runs and only its findings are kept; the outcome blocks only on a station
+    the read-only guard refused (*owner*, #4249), which stops the loop on
+    either kind of run.
     """
     fallback = _load_agent_spec_fallback_gate(worktree)
     findings: list[str] = []
@@ -305,12 +314,13 @@ def run_plan_stations(
                 if is_reviewer
                 else None
             ),
+            owner=owner,
         )
         for document in documents:
             assessments.extend(assess_document(document, plan_text))
         block, lines = _classify(role, documents, failures, rejected)
         findings.extend(lines)
-        if block is not None and binding:
+        if block is not None and (binding or block.reason == READ_ONLY_ROLE_WROTE):
             return StationsOutcome(
                 block, tuple(findings), tuple(assessments), tuple(records)
             )
