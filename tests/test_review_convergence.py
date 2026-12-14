@@ -84,7 +84,6 @@ from cw.review_convergence import (
     stop_summary,
     suppress_settled,
     unread_from_verdict,
-    worktree_state,
 )
 from cw.review_convergence._backend import _FAMILYLESS_LOOPS, _LOOP_FAMILY
 from cw.review_convergence._tip import has_independent_confirm
@@ -2742,90 +2741,6 @@ class TestToleratedStatus:
             **plain,
             "next_action": "done",
         }
-
-
-class TestWorktreeState:
-    """``worktree_state`` (#2791 G4, moved from ``cw review confirm``)."""
-
-    def test_clean_repo_returns_head_and_empty_status(
-        self, make_git_repo: Callable[..., Path]
-    ) -> None:
-        repo = make_git_repo("state-clean")
-        assert worktree_state(repo) == (git_in(repo, "rev-parse", "HEAD"), "")
-
-    def test_a_file_write_changes_the_status(
-        self, make_git_repo: Callable[..., Path]
-    ) -> None:
-        repo = make_git_repo("state-write")
-        before = worktree_state(repo)
-        (repo / "new.txt").write_text("x\n", encoding="utf-8")
-        after = worktree_state(repo)
-        assert after[0] == before[0]
-        assert "?? new.txt" in after[1]
-
-    def test_a_commit_changes_the_head(
-        self, make_git_repo: Callable[..., Path]
-    ) -> None:
-        repo = make_git_repo("state-commit")
-        before = worktree_state(repo)
-        commit_tracked_file(repo, "a.py")
-        after = worktree_state(repo)
-        assert after[0] != before[0]
-        assert after[1] == ""
-
-    def test_a_git_failure_raises_cw_error(self, tmp_path: Path) -> None:
-        not_a_repo = tmp_path / "plain"
-        not_a_repo.mkdir()
-        with pytest.raises(CwError, match="Cannot read the git state"):
-            worktree_state(not_a_repo)
-
-    def test_tolerated_dirty_path_is_absent_from_status(
-        self, make_git_repo: Callable[..., Path]
-    ) -> None:
-        repo = make_git_repo("state-tol")
-        (repo / "tol.txt").write_text("x\n", encoding="utf-8")
-        before = worktree_state(repo, tolerated=frozenset({"tol.txt"}))
-        (repo / "tol.txt").write_text("y\n", encoding="utf-8")
-        after = worktree_state(repo, tolerated=frozenset({"tol.txt"}))
-        assert after == before
-        assert "tol.txt" not in after[1]
-
-    def test_different_dirty_path_stays_with_tolerance(
-        self, make_git_repo: Callable[..., Path]
-    ) -> None:
-        repo = make_git_repo("state-tol-other")
-        (repo / "other.txt").write_text("x\n", encoding="utf-8")
-        status = worktree_state(repo, tolerated=frozenset({"tol.txt"}))[1]
-        assert "?? other.txt" in status
-
-    def test_head_move_is_still_reported_with_tolerance(
-        self, make_git_repo: Callable[..., Path]
-    ) -> None:
-        repo = make_git_repo("state-tol-head")
-        before = worktree_state(repo, tolerated=frozenset({"tol.txt"}))
-        commit_tracked_file(repo, "a.py")
-        after = worktree_state(repo, tolerated=frozenset({"tol.txt"}))
-        assert after[0] != before[0]
-
-    def test_log_tolerated_warns_once_per_tolerated_path(
-        self, make_git_repo: Callable[..., Path], caplog: pytest.LogCaptureFixture
-    ) -> None:
-        repo = make_git_repo("state-tol-log")
-        (repo / "tol.txt").write_text("x\n", encoding="utf-8")
-        with caplog.at_level("WARNING", logger="cw.tolerated_paths"):
-            worktree_state(repo, tolerated=frozenset({"tol.txt"}), log_tolerated=True)
-        warnings = [r for r in caplog.records if r.name == "cw.tolerated_paths"]
-        assert len(warnings) == 1
-        assert warnings[0].args == ("tol.txt", "post_review_mutation")
-
-    def test_default_call_does_not_log_tolerated(
-        self, make_git_repo: Callable[..., Path], caplog: pytest.LogCaptureFixture
-    ) -> None:
-        repo = make_git_repo("state-tol-nolog")
-        (repo / "tol.txt").write_text("x\n", encoding="utf-8")
-        with caplog.at_level("WARNING", logger="cw.tolerated_paths"):
-            worktree_state(repo, tolerated=frozenset({"tol.txt"}))
-        assert [r for r in caplog.records if r.name == "cw.tolerated_paths"] == []
 
 
 class TestNextActionAndStatus:

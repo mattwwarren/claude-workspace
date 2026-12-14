@@ -38,7 +38,12 @@ from cw.review_convergence import (
     round_verdict_path,
 )
 from tests._claude_review_helpers import review_envelope
-from tests._codex_review_helpers import _doc_json, _finding_payload, _ok_result
+from tests._codex_review_helpers import (
+    _doc_json,
+    _finding_payload,
+    _ok_result,
+    exclude_cw_dir,
+)
 from tests._review_confirm_harness import Harness, make_harness
 from tests._review_convergence_helpers import (
     BRANCH_ONLY_TEXT,
@@ -410,6 +415,10 @@ class TestCodexRound:
     def test_a_ledger_written_during_the_review_is_not_overwritten(
         self, harness: Harness, tmp_path: Path
     ) -> None:
+        # As in a real cw worktree, `.cw/` is excluded: the ledger is then an
+        # authoritative artifact, which the whole-call check leaves to the
+        # ledger's own concurrent-write check (#4249).
+        exclude_cw_dir(harness.repo)
         found = _resolved(harness, tmp_path)
         concurrent = resolution_ledger(clean=found.clean).model_copy(
             update={"fix_cycles_used": 2}
@@ -911,7 +920,7 @@ def test_the_delta_round_diffs_the_rows_base(
         "cw.cli.review.converge_delta.require_backend_binary", lambda _backend: None
     )
     monkeypatch.setattr(
-        "cw.cli.review.converge_delta.worktree_state", lambda *_a, **_k: ("", "")
+        "cw.cli.review.converge_delta.take_snapshot", lambda *_a, **_k: None
     )
     monkeypatch.setattr(
         "cw.cli.review.converge_delta.validate_managed_round", lambda *_a, **_k: None

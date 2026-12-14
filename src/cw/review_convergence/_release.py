@@ -10,14 +10,13 @@ ticket, fork point or rewritten branch), reopened as a new epoch (a stop with
 new commits), released without a commit (the three operator-resolvable stops),
 kept terminal (every other stop), or simply resumed.
 
-Two git-reading functions live here too: :func:`history_rewritten` (the
-``history_rewritten`` input :func:`reconcile_ledger_for_init` takes) and
-:func:`worktree_state` (the ``(HEAD, git status)`` snapshot a confirm round
-compares before and after, #2791 G4). Both were CLI-private; they moved here so
-core code (the codex-lane clean-mode gate, the Claude confirm runner) never
-imports :mod:`cw.cli`. The tolerated default-branch merge check
-:func:`reconcile_for_init` runs when given a tolerance (#2861) lives in
-``_merge_tolerance``.
+One git-reading function lives here too: :func:`history_rewritten` (the
+``history_rewritten`` input :func:`reconcile_ledger_for_init` takes). It was
+CLI-private; it moved here so core code (the codex-lane clean-mode gate) never
+imports :mod:`cw.cli`. The before/after worktree snapshot a confirm round
+compares (#2791 G4) is :func:`cw.read_only_guard.take_snapshot` (#4249). The
+tolerated default-branch merge check :func:`reconcile_for_init` runs when given
+a tolerance (#2861) lives in ``_merge_tolerance``.
 
 Import these names from :mod:`cw.review_convergence`, not from this private
 submodule.
@@ -25,10 +24,9 @@ submodule.
 
 from __future__ import annotations
 
-import subprocess
 from typing import TYPE_CHECKING
 
-from cw._git import git_output, run_git
+from cw._git import run_git
 from cw.exceptions import CwError
 from cw.review_convergence._engine import new_ledger
 from cw.review_convergence._merge_tolerance import converged_across_tolerated_merge
@@ -44,7 +42,6 @@ from cw.review_convergence._models import (
 from cw.review_convergence._policy import release_cause
 from cw.review_convergence._render import one_line
 from cw.review_convergence._tip import demote_for_rereview
-from cw.tolerated_paths import CHECK_POST_REVIEW_MUTATION, split_tolerated
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -96,38 +93,6 @@ def history_rewritten(
         f"{result.returncode}: {one_line(result.stderr)}"
     )
     raise CwError(msg)
-
-
-def worktree_state(
-    worktree: Path,
-    *,
-    tolerated: frozenset[str] = frozenset(),
-    log_tolerated: bool = False,
-) -> tuple[str, str]:
-    """``(HEAD sha, git status --porcelain)`` of *worktree*, or a ``CwError``.
-
-    Compared before and after a confirm round (``cw review confirm``'s
-    whole-call check, and the Claude role runner's per-role check, #2791 G4):
-    a difference means something the reviewer launched wrote to the worktree.
-    Gitignored paths are invisible to it by construction.
-
-    ``tolerated`` (#3693) removes status lines for the operator's exact paths
-    before the comparison; ``log_tolerated`` logs one WARNING per such path.
-    HEAD is never filtered, so a commit during review still counts. The default
-    empty set returns the status byte-identical.
-    """
-    try:
-        head = git_output(["rev-parse", "HEAD"], cwd=worktree).strip()
-        status = git_output(["status", "--porcelain"], cwd=worktree)
-    except (subprocess.CalledProcessError, OSError) as exc:
-        msg = f"Cannot read the git state of worktree '{worktree}': {exc}"
-        raise CwError(msg) from exc
-    split = split_tolerated(
-        status,
-        tolerated,
-        check=CHECK_POST_REVIEW_MUTATION if log_tolerated else None,
-    )
-    return head, split.kept
 
 
 def _reset_reason(

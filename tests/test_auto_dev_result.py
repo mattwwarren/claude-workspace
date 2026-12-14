@@ -70,6 +70,7 @@ from cw.codex_review import (
 )
 from cw.codex_review._verdict._synthesis import _SCOPE_TIER_UNRESOLVABLE
 from cw.models import QueueItemStatus
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.stage_preflight import LEGACY_REASON_ALIASES, PreflightReason
 from cw.stage_verification.finalize_result import (
     MERGE_CONFLICT_POST_PUSH,
@@ -1012,6 +1013,8 @@ class TestKnownBlockerReasons:
         """Same lockstep for cw.codex_review._const's blocker reasons."""
         assert CODEX_MUST_FIX_MECHANICALLY_REJECTED in KNOWN_BLOCKER_REASONS
         assert FIX_LOOP_DIVERGING in KNOWN_BLOCKER_REASONS
+        # #4249: the read-only guard's refusal reason.
+        assert READ_ONLY_ROLE_WROTE in KNOWN_BLOCKER_REASONS
         # #2633: the four new fix-loop guard reasons, plus the sensitive-path
         # park that rendered "(unrecognized)" before it was registered.
         assert {

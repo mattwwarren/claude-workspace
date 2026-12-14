@@ -50,6 +50,7 @@ from cw.config import state_dir
 from cw.gh import agent_marked_body
 from cw.models import CODEX_BACKEND
 from cw.models.capabilities import ToolNarrowing
+from cw.read_only_guard import COURIER_ROLE, ReadOnlyTurnRefusedError, TurnOwner
 from cw.redact_post_text import git_toplevel, redaction_anchors, resolve_home
 from cw.tracker_io._argv import (
     TrackerIoConfigError,
@@ -80,6 +81,7 @@ if TYPE_CHECKING:
 
     from cw.codex_runner import CodexRunner, CodexRunResult
     from cw.models import ClientConfig
+    from cw.read_only_guard import ScratchTurnGuard
 
 _log = logging.getLogger(__name__)
 
@@ -88,6 +90,8 @@ TURN_TIMEOUT_SECONDS = 300
 
 _SCHEMA_NAME = "schema.json"
 _RESULT_NAME = "result.json"
+#: The files cw writes into the scratch dir; the courier guard ignores them.
+_GUARD_EXCLUDED_NAMES = frozenset({_SCHEMA_NAME, _RESULT_NAME})
 
 
 class TrackerIoLayerError(TrackerIoConfigError):
@@ -338,17 +342,61 @@ class TurnLaunch:
     """One launched turn: the runner result, or the refusal that stopped it.
 
     *layers_unreadable* lists the unreadable config layers behind a pre-launch
-    refusal (R22). A refusal before the runner is called costs no turn.
+    refusal (R22). A refusal before the runner is called costs no turn; a
+    read-only guard refusal after it (*ran*) does.
     """
 
     run: CodexRunResult | None
     refusal: TrackerIoOutcome | None
     layers_unreadable: tuple[str, ...] = ()
+    #: The runner ran but the read-only guard refused its result (#4249): no
+    #: ``run`` to honor, yet the turn still counts.
+    ran: bool = False
 
     @property
     def launched(self) -> int:
         """1 when the runner ran (a counted turn), else 0."""
-        return 0 if self.run is None else 1
+        return 1 if self.run is not None or self.ran else 0
+
+
+def _run_guarded_turn(
+    runner: CodexRunner,
+    scratch: Path,
+    argv: list[str],
+    prompt: str,
+    *,
+    guard: ScratchTurnGuard,
+    parts_total: int,
+) -> TurnLaunch:
+    """The runner call between the scratch guard's ``before`` and ``verify``.
+
+    A scratch dir the guard cannot read refuses the launch
+    (``read_only_guard_snapshot_failed``, not counted); a turn that wrote to
+    it is refused ``read_only_role_wrote`` and still counted (#4249). An
+    ``OSError`` from the runner is ``codex_unavailable``.
+    """
+    try:
+        guard.before()
+        try:
+            run = runner.run(scratch, argv, TURN_TIMEOUT_SECONDS, stdin=prompt)
+        except OSError:
+            _log.warning("tracker_io_codex_unavailable", exc_info=True)
+            return TurnLaunch(
+                None, _refused(TrackerIoReason.CODEX_UNAVAILABLE, parts_total)
+            )
+        finally:
+            guard.verify()
+    except ReadOnlyTurnRefusedError as exc:
+        if exc.snapshot_failed:
+            return TurnLaunch(
+                None, _refused(TrackerIoReason.SNAPSHOT_FAILED, parts_total)
+            )
+        return TurnLaunch(
+            None,
+            _refused(TrackerIoReason.READ_ONLY_ROLE_WROTE, parts_total),
+            ran=True,
+        )
+    return TurnLaunch(run, None)
 
 
 def launch_turn(
@@ -360,13 +408,16 @@ def launch_turn(
     allowlist: tuple[str, ...],
     write_capable: bool,
     parts_total: int,
+    owner: TurnOwner,
     narrowing: ToolNarrowing = ToolNarrowing.PER_TOOL,
 ) -> TurnLaunch:
     """Run one tracker-IO turn in a fresh scratch directory, always removed.
 
     The one launch site for the legacy turn and the courier (O2b): argv, the
     scratch-scoped ``other_servers`` disable list, the runner call and the
-    unavailable-codex mapping live here only.
+    unavailable-codex mapping live here only. The turn runs under *owner*'s
+    ``tracker-courier`` scratch guard (#4249), which ignores the schema and
+    result files cw itself places there (:func:`_run_guarded_turn`).
     """
     try:
         with turn_scratch(schema) as scratch:
@@ -387,14 +438,17 @@ def launch_turn(
             except TrackerIoConfigError as exc:
                 _log.warning("tracker_io_config_refused: %s", exc)
                 return TurnLaunch(None, _refused(exc.reason, parts_total))
-            try:
-                run = runner.run(scratch, argv, TURN_TIMEOUT_SECONDS, stdin=prompt)
-            except OSError:
-                _log.warning("tracker_io_codex_unavailable", exc_info=True)
-                return TurnLaunch(
-                    None, _refused(TrackerIoReason.CODEX_UNAVAILABLE, parts_total)
-                )
-            return TurnLaunch(run, None)
+            guard = owner.scratch_guard(
+                scratch, COURIER_ROLE, exclude=_GUARD_EXCLUDED_NAMES
+            )
+            return _run_guarded_turn(
+                runner,
+                scratch,
+                argv,
+                prompt,
+                guard=guard,
+                parts_total=parts_total,
+            )
     except TrackerIoConfigError as exc:
         return TurnLaunch(None, _refused(exc.reason, parts_total))
 
@@ -416,6 +470,7 @@ def _launch(
         allowlist=tools,
         write_capable=True,
         parts_total=len(parts),
+        owner=TurnOwner(ticket_id=ticket_id, client=context.client.name),
     )
     if launch.run is None:
         return launch.refusal or _refused(TrackerIoReason.CODEX_UNAVAILABLE, len(parts))

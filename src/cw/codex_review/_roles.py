@@ -19,10 +19,8 @@ import re
 import shutil
 import time
 import uuid
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from cw.atomic import atomic_write_text
 from cw.codex_review._audit_events import (
     _TURN_COMPLETED,
     _TURN_FAILED,
@@ -46,15 +44,15 @@ from cw.codex_review._context import (
     PLAN_SOUNDNESS_REVIEWER_ROLE,
     _parse_reviewer_document,
 )
+from cw.codex_review._role_persist import (
+    _persist_codex_role_diagnostics,
+    _persist_codex_role_document,
+)
 from cw.codex_runner import relabeled
 from cw.config import state_dir
-from cw.executor_diagnostics import (
-    build_executor_failure,
-    diagnostics_bundle_dir,
-    persist_diagnostics_bundle,
-)
 from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
 from cw.openai_strict_schema import to_openai_strict_schema
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE, ReadOnlyTurnRefusedError
 from cw.review_engine.constants import role_slug
 from cw.review_findings import (
     ReviewerFindingsDocument,
@@ -70,6 +68,7 @@ if TYPE_CHECKING:
 
     from cw.codex_runner import CodexRunner, CodexRunResult
     from cw.executor_diagnostics import ExecutorFailureCategory, ExecutorName
+    from cw.read_only_guard import ReadOnlyTurnGuard, TurnOwner
     from cw.review_findings import RejectedFinding
 
     #: A role-output parser with :func:`_parse_reviewer_document`'s contract.
@@ -387,97 +386,14 @@ def _refined_nonzero_reason(result: CodexRunResult) -> tuple[str | None, str]:
     return None, ""
 
 
-def _persist_codex_role_diagnostics(
-    *,
-    session_id: str,
-    role: str,
-    category: ExecutorFailureCategory,
-    result: CodexRunResult,
-    argv: list[str],
-    duration_seconds: float,
-    schema_path: Path,
-    output_path: Path,
-) -> None:
-    """Build the typed :class:`ExecutorFailure` and write its diagnostics bundle.
-
-    *category* is classified once by the caller (``_run_codex_role``) and
-    threaded through here rather than re-derived via a second
-    ``_classify_codex_failure(result)`` call (#1330 item 5).
-    """
-    failure = build_executor_failure(
-        category=category,
-        executor_name="codex",
-        session_id=session_id,
-        # Codex argv is content-free (prompt travels over stdin); the model's
-        # own argv_sanitized field_validator leaves it unchanged, kept as raw
-        # here for symmetry with the other executors' call sites.
-        argv=argv,
-        stdout_excerpt=result.stdout,
-        stderr_excerpt=result.stderr,
-        reviewer_role=role,
-        duration_seconds=duration_seconds,
-        exit_code=result.returncode,
-        structured_output_excerpt=result.output_file_content,
-    )
-    persist_diagnostics_bundle(
-        session_id=session_id,
-        role_slug=_slug(role),
-        failure=failure,
-        scratch_schema_path=schema_path,
-        scratch_output_path=output_path,
-    )
-
-
-def _persist_codex_role_document(
-    *,
-    session_id: str,
-    role: str,
-    doc: ReviewerFindingsDocument,
-    backend: ExecutorName,
-) -> None:
-    """Persist *doc* (the full parsed reviewer document) on every success.
-
-    Shared by both reviewer backends: the codex loop here and the Claude
-    confirm loop (``cw.claude_review._roles``). *backend* names the caller in
-    the persist-failure log (#2808), so a Claude failure is not reported as a
-    codex one.
-
-    Modeled directly on
-    ``cw.codex_fix_loop.snapshot._persist_cycle_snapshot``'s shape (atomic
-    write, never-raise, same bundle dir): fires for every status
-    (``ok``/``degraded``/``failed``), not just degraded ones, so a
-    degraded/failed reviewer's stated rationale (#2094) survives
-    ``run_codex_roles``'s unconditional scratch-dir cleanup instead of being
-    thrown away with nothing but the coarse status reaching the sentinel.
-
-    ``<timestamp>`` is a fresh microsecond-precision ``datetime.now(UTC)``
-    stamp taken at write time -- the same disambiguation idiom
-    ``persist_diagnostics_bundle`` already uses for
-    ``<role_slug>-<category>-<timestamp>.json`` (#1330 item 7) -- since no
-    cycle number is available on this call path (``_rereview`` calls
-    ``run_codex_roles``/``_run_codex_role`` with no ``cycle`` argument).
-    """
-    bundle = diagnostics_bundle_dir(session_id)
-    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
-    path = bundle / f"{_slug(role)}-document-{timestamp}.json"
-    try:
-        bundle.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(path, doc.model_dump_json(indent=2))
-    except OSError:
-        _log.warning(
-            "%s review role %r (session %r) document persist failed",
-            backend,
-            role,
-            session_id,
-        )
-
-
 def _run_codex_with_audit_degrade(
     runner: CodexRunner,
     worktree: Path,
     argv: list[str],
     timeout_seconds: int | None,
     stdin: str,
+    *,
+    guard: ReadOnlyTurnGuard,
 ) -> tuple[CodexRunResult, list[str]]:
     """Run *argv* once, retried once without the audit flags on a rejection.
 
@@ -486,17 +402,39 @@ def _run_codex_with_audit_degrade(
     final result and the argv that actually ran, so a caller's diagnostics name
     the stripped invocation after a retry. Shared by :func:`_run_codex_role`
     and the engine aggregation turn (#3432).
+
+    *guard* (#4249) brackets both attempts with one before-snapshot, so the
+    retry never sees the first attempt's writes as pre-existing dirt. Its
+    ``verify`` runs in a ``finally``: a refusal outranks the turn's result or
+    exception and propagates as ``ReadOnlyTurnRefusedError``.
     """
-    result = runner.run(worktree, argv, timeout_seconds, stdin=stdin)
-    if (
-        not result.timed_out
-        and result.returncode != 0
-        and _classify_codex_failure(result) == "nonzero_exit"
-        and _is_audit_flag_rejection(result)
-    ):
-        argv = [flag for flag in argv if flag not in _AUDIT_ARGV_FLAGS]
+    guard.before()
+    try:
         result = runner.run(worktree, argv, timeout_seconds, stdin=stdin)
+        if (
+            not result.timed_out
+            and result.returncode != 0
+            and _classify_codex_failure(result) == "nonzero_exit"
+            and _is_audit_flag_rejection(result)
+        ):
+            argv = [flag for flag in argv if flag not in _AUDIT_ARGV_FLAGS]
+            result = runner.run(worktree, argv, timeout_seconds, stdin=stdin)
+    finally:
+        guard.verify()
     return result, argv
+
+
+def _guard_refusal(
+    role: str, exc: ReadOnlyTurnRefusedError, duration: float
+) -> tuple[None, ReviewerRunFailure, ReviewerRunMetrics, list[RejectedFinding]]:
+    """A role the read-only guard refused: nothing parsed, metrics carry duration."""
+    _log.warning("codex review role refused: role=%s reason=%s", role, exc.reason)
+    return (
+        None,
+        ReviewerRunFailure(role=role, reason=exc.reason, detail=exc.details),
+        _parse_codex_audit_events("", duration_seconds=duration),
+        [],
+    )
 
 
 def _run_codex_role(
@@ -514,6 +452,7 @@ def _run_codex_role(
     output_schema: dict[str, Any] | None = None,
     parser: _DocumentParser | None = None,
     persist: _DocumentPersister | None = None,
+    owner: TurnOwner,
 ) -> tuple[
     ReviewerFindingsDocument | None,
     ReviewerRunFailure | None,
@@ -521,6 +460,11 @@ def _run_codex_role(
     list[RejectedFinding],
 ]:
     """Run one role; return ``(document, failure, metrics, rejected)``.
+
+    *owner* (#4249) guards the turn: a write (or an unverifiable after-state)
+    fails the role with ``read_only_role_wrote``, and a before-snapshot that
+    cannot be read fails it with ``codex_error`` before launch. Either failure
+    carries the guard's details; nothing is parsed or persisted.
 
     *output_schema*, *parser* and *persist* (#4246) replace the shared strict
     schema, :func:`_parse_reviewer_document` and
@@ -573,9 +517,17 @@ def _run_codex_role(
         lean_profile=role not in _PLAN_STATION_ROLES,
     )
     start = time.monotonic()
-    result, argv = _run_codex_with_audit_degrade(
-        runner, worktree, argv, timeout_seconds, prompt
-    )
+    try:
+        result, argv = _run_codex_with_audit_degrade(
+            runner,
+            worktree,
+            argv,
+            timeout_seconds,
+            prompt,
+            guard=owner.guard(worktree, role),
+        )
+    except ReadOnlyTurnRefusedError as exc:
+        return _guard_refusal(role, exc, time.monotonic() - start)
     # Exactly two time.monotonic() reads per call, retry or not (a retry is a
     # second subprocess, not a second clock read) — so *duration* is total wall
     # time across both invocations when one happened. The invariant is asserted
@@ -689,6 +641,7 @@ def run_codex_roles(
     output_schema: dict[str, Any] | None = None,
     parser: _DocumentParser | None = None,
     persist: _DocumentPersister | None = None,
+    owner: TurnOwner,
 ) -> tuple[
     list[ReviewerFindingsDocument],
     list[ReviewerRunFailure],
@@ -726,6 +679,9 @@ def run_codex_roles(
     *output_schema*, *parser* and *persist* (#4246) are forwarded to
     :func:`_run_codex_role` and apply to every role in the call; the codex
     Plan Reviewer station runs one role per call for that reason.
+
+    *owner* (#4249) guards every role's turn. After the first
+    ``read_only_role_wrote`` failure no further role starts (R3).
     """
     if reviewer_sandbox_mode != SandboxMode.READ_ONLY:
         _log.warning(
@@ -763,6 +719,7 @@ def run_codex_roles(
                 output_schema=output_schema,
                 parser=parser,
                 persist=persist,
+                owner=owner,
             )
             metrics_by_role[role] = metrics
             pre_validation_rejected.extend(rejected)
@@ -770,6 +727,8 @@ def run_codex_roles(
                 documents.append(doc)
             if failure is not None:
                 failures.append(failure)
+                if failure.reason == READ_ONLY_ROLE_WROTE:
+                    break
         return documents, failures, metrics_by_role, pre_validation_rejected
     finally:
         shutil.rmtree(scratch_dir, ignore_errors=True)

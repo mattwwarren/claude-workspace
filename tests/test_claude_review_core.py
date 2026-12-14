@@ -8,7 +8,7 @@ envelope built from ``tests/_claude_review_helpers``.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -31,6 +31,8 @@ from cw.codex_review._context._prompt_text import _OUTPUT_INSTRUCTIONS_CLAUDE
 from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import CONTEXT_JSON_RELATIVE_PATH
 from cw.models.orchestrator_config.constants import TICKET_BODY_KEY, TICKET_TITLE_KEY
+from cw.read_only_guard import SNAPSHOT_FAILED
+from cw.review_findings import ReviewerRunFailure
 from tests._claude_review_helpers import (
     RoleAwareClaudeRunner as _RoleAwareRunner,
 )
@@ -117,6 +119,7 @@ def _review(
     base_ref: str | None = None,
     budget: int | None = None,
     tolerated: frozenset[str] = frozenset(),
+    recovery_refs: list[str] | None = None,
 ) -> ClaudeReviewRound:
     return run_claude_review(
         runner=runner,
@@ -129,6 +132,7 @@ def _review(
         wall_clock_budget_seconds=budget,
         session_id="confirm-T-1",
         tolerated=tolerated,
+        recovery_refs=recovery_refs,
     )
 
 
@@ -290,8 +294,27 @@ class TestRunClaudeReview:
         assert blocker.details == (
             f"backend=claude; role={runner.roles[0]}; git status changed: ?? hook.txt"
         )
-        # Left as found for the operator to inspect.
-        assert (wt / "hook.txt").exists()
+        # #4249: an attributable write is pinned under a ref and reset.
+        assert not (wt / "hook.txt").exists()
+
+    def test_a_restored_write_reaches_recovery_refs(self, wt: Path) -> None:
+        def _hook_writes(worktree: Path) -> None:
+            (worktree / "hook.txt").write_text("x\n", encoding="utf-8")
+
+        refs: list[str] = []
+        _review(
+            wt, _RoleAwareRunner(_clean, side_effect=_hook_writes), recovery_refs=refs
+        )
+        assert len(refs) == 1
+        assert refs[0].startswith("refs/cw/read-only-role-writes/")
+
+    def test_a_snapshot_failure_is_not_a_backend_outage(self) -> None:
+        failures = [
+            ReviewerRunFailure(role="r", reason=CODEX_ERROR, detail=SNAPSHOT_FAILED)
+        ]
+        assert core._backend_down([], failures) is False
+        plain = [ReviewerRunFailure(role="r", reason=CODEX_ERROR)]
+        assert core._backend_down([], plain) is True
 
 
 class TestToleratedPaths:
@@ -323,8 +346,8 @@ class TestToleratedPaths:
         real = core.run_claude_roles
         seen: list[object] = []
 
-        def _spy(**kwargs: object) -> object:
-            seen.append(kwargs["tolerated"])
+        def _spy(**kwargs: Any) -> object:
+            seen.append(kwargs["owner"].tolerated)
             return real(**kwargs)
 
         monkeypatch.setattr(core, "run_claude_roles", _spy)

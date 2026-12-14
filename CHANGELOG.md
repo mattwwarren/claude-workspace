@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Read-only roles are verified around their own turn (#4249, RFC 0024 S1).** cw snapshots the worktree before and after every codex reviewer role, plan station, engine role and aggregator, codex PLAN and FINALIZE turn, and Claude confirm role: HEAD, branch, index, `git status`, content digests, the authoritative `.cw/` artifacts and every ignore source. A role that wrote is refused with the new blocker reason `read_only_role_wrote` (not retry-eligible) and nothing it produced is used: no document is persisted, no plan stamped, no comment posted, no PR created. An attributable write is pinned under `refs/cw/read-only-role-writes/<ticket>/<role>-<stamp>`, audited by the new `read_only_role.refused` event, and the worktree reset; anything else is left untouched. The tracker courier and the capability probe are checked against their scratch directories (new tracker-IO reasons `read_only_role_wrote` and `read_only_guard_snapshot_failed`). `cw review confirm` and `delta-confirm` exit 4 `worktree_mutated` with any pinned `recovery_refs`. The codex fix loop's cycle 0 and re-reviews now honor `review.tolerated_worktree_paths`. Recovery: `docs/dispatch-runbook.md`, "Park: `read_only_role_wrote`".
+
 ## [1.124.0] - 2026-12-14
 
 ### Added
