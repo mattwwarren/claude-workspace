@@ -116,8 +116,8 @@ class LaneConfig(BaseModel):
     # Resolved by cw.codex_background._resolve_codex_fix_loop_enabled, mirroring
     # resolve_reap_policy's lane-then-global fallthrough shape. A plain bool
     # override (#2541): True opts the lane IN, False opts the lane OUT against a
-    # globally enabled default_codex_fix_loop_enabled (no workspace-write fix
-    # pass ever runs on that lane), and None defers to the global.
+    # globally enabled default_codex_fix_loop_enabled (no fix pass ever runs on
+    # that lane), and None defers to the global.
     codex_fix_loop_enabled: bool | None = None
     # Lane-level override for the fix loop's divergence stall count (#2633).
     # None defers to OrchestratorConfig.codex_fix_loop_stall_cycles (default
