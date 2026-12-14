@@ -12,11 +12,17 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
-from tests._ci_shard_plugin import check_reports, shard_of
+from tests._ci_shard_plugin import (
+    check_reports,
+    pytest_collection_modifyitems,
+    shard_of,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = "tests._ci_shard_plugin"
@@ -272,17 +278,33 @@ def _edit_report(directory: Path, file_index: int, **changes: Any) -> None:
     path.write_text(json.dumps(payload))
 
 
-def test_only_xdist_worker_gw0_writes_the_report() -> None:
-    """Identical content from every worker hides a second writer in a file check,
-    so pin the guard itself: gw1 must not write, gw0 and a plain run must."""
-    from tests._ci_shard_plugin import _writes_report
+@pytest.mark.parametrize(
+    ("workerinput", "writes"),
+    [({"workerid": "gw0"}, True), ({"workerid": "gw1"}, False), (None, True)],
+    ids=["gw0", "gw1", "no-xdist"],
+)
+def test_collection_hook_writes_the_report_from_one_process_only(
+    tmp_path: Path, workerinput: dict[str, str] | None, writes: bool
+) -> None:
+    """Every xdist worker writes identical content to one path, so a second writer
+    is invisible to a `-n 2` run: drive the real hook as each process instead."""
+    report = tmp_path / "report-1.json"
+    options = {
+        "--shard-index": 1,
+        "--num-shards": 2,
+        "--shard-report": str(report),
+    }
+    config: Any = SimpleNamespace(
+        getoption=options.__getitem__,
+        hook=MagicMock(),
+    )
+    if workerinput is not None:
+        config.workerinput = workerinput
+    items: Any = [SimpleNamespace(nodeid=f"test_x.py::test_{n}") for n in range(8)]
 
-    def config(workerinput: dict[str, Any] | None) -> Any:
-        return type("Config", (), {"workerinput": workerinput})()
+    pytest_collection_modifyitems(config, items)
 
-    assert _writes_report(config({"workerid": "gw0"})) is True
-    assert _writes_report(config({"workerid": "gw1"})) is False
-    assert _writes_report(config(None)) is True
+    assert report.exists() is writes
 
 
 def test_check_reports_passes_on_a_consistent_set(tmp_path: Path) -> None:
