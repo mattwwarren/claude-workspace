@@ -272,7 +272,7 @@ differs from the project's `tracking.primary.system`, and a warning when
 either is unset. A client migrated from `tracker_mcp_gate` has no `system` and
 warns until you set it.
 
-`cw doctor` also reports `harness-capabilities/<client>/<lane>/<backend>`, one per lane and backend: the stages the lane routes to that backend beside what the backend declares (RFC 0019 H1, #3708), and the tickets binding's reach for that backend: `reachable`, `unreachable`, `unbound`, `unknown` (a skipped or unreadable read, or the claude-native branch read doctor cannot make) or `not needed`, plus the tool-name check where tools are declared. Since RFC 0019 H2b (#3744) it absorbs the retired `tracker-mcp/<client>/<lane>/<backend>` check. It never warns. It fails when a routed stage is undeclared (the executor stage pre-flight parks such a spawn as `stage_unsupported` before any agent runs, RFC 0019 H2, #3709) or when the client opted into `bindings.tickets.preflight` and the dispatch tick would park the row (`binding_unreachable`, `binding_unbound`, `binding_tool_missing`). Inspect the declaration shape with `cw schema show harness-capabilities`. An empty `sandbox_modes` set means the harness manages its own sandbox, not that it cannot write. When a worker profile resolves for the lane, the row adds a profile clause (RFC 0022 P2, #4105): `profile applied`, `profile partly applied (not narrowed: <categories>)` or `profile not supported`, plus any extras the backend cannot honour. On a harness whose MCP narrowing is `narrowable`, the clause also names each unresolved server or plugin, or says `profile not applied` with the cause, as checked from the main checkout. When the operator settings a claude-native spawn narrows from cannot be read, the clause reads `profile partly applied (not narrowed: skills)` and adds `settings read failed: <path>: <reason>`. It is still not a record of what a spawn narrows, and it never changes the row's OK or FAIL.
+`cw doctor` also reports `harness-capabilities/<client>/<lane>/<backend>`, one per lane and backend: the stages the lane routes to that backend beside what the backend declares (RFC 0019 H1, #3708), and the tickets binding's reach for that backend: `reachable`, `unreachable`, `unbound`, `unknown` (a skipped or unreadable read, or the claude-native branch read doctor cannot make) or `not needed`, plus the tool-name check where tools are declared. Since RFC 0019 H2b (#3744) it absorbs the retired `tracker-mcp/<client>/<lane>/<backend>` check. It never warns. It fails when a routed stage is undeclared (the executor stage pre-flight parks such a spawn as `stage_unsupported` before any agent runs, RFC 0019 H2, #3709) or when the client opted into `bindings.tickets.preflight` and the dispatch tick would park the row (`binding_unreachable`, `binding_unbound`, `binding_tool_missing`). Inspect the declaration shape with `cw schema show harness-capabilities`. When a worker profile resolves for the lane, the row adds a profile clause (RFC 0022 P2, #4105): `profile applied`, `profile partly applied (not narrowed: <categories>)` or `profile not supported`, plus any extras the backend cannot honour. On a harness whose MCP narrowing is `narrowable`, the clause also names each unresolved server or plugin, or says `profile not applied` with the cause, as checked from the main checkout. When the operator settings a claude-native spawn narrows from cannot be read, the clause reads `profile partly applied (not narrowed: skills)` and adds `settings read failed: <path>: <reason>`. It is still not a record of what a spawn narrows, and it never changes the row's OK or FAIL.
 
 GitHub Issues through the GitHub client:
 
@@ -904,8 +904,8 @@ longer depends on the operator's personal codex config.
 - Not every model supports every level (see `~/.codex/models_cache.json`); an
   unsupported level fails at codex runtime, not at config load.
 - Default `high` (#1711): a starting position, not a benchmarked optimum.
-  An explicit `null` emits nothing, so codex's built-in default effort applies
-  (the lean profile below ignores `~/.codex/config.toml`).
+  An explicit `null` emits nothing, so codex's own configuration applies: the
+  developer's `~/.codex/config.toml` value, or codex's built-in default.
 - Codex backend only: explicitly setting a level on any other backend is a
   config error (the `high` default is simply unused there).
 - Cost multiplies: the pin governs every codex call in a review, meaning each
@@ -932,41 +932,46 @@ clients:
 ### Codex Lean Reviewer Profile
 
 Every codex reviewer role (#1711) runs `codex exec` with a fixed, cw-owned lean
-profile, placed right after the `--sandbox` / `approval_policy` pair:
-`--ignore-user-config`, `--strict-config`, `-c project_doc_max_bytes=0`,
-`-c mcp_servers={}` and one `--disable` for each of `hooks`, `memories`,
-`multi_agent`, `multi_agent_v2`, `plugins`, `plugin_sharing`, `browser_use`,
-`browser_use_external`, `browser_use_full_cdp_access` and `computer_use`. It is
-hard-coded: no per-lane override and no opt-out. The reviewer block includes
-`--ignore-user-config`; fix cycles retain the host config so host-level
-mutation-safety policies remain effective. The profile is limited to codex
-review roles and confirm/re-review roles; plan stations, plan,
-impl, finalize, tracker-IO and the capability probe are unchanged.
+profile, placed right after the `-c approval_policy=never` pair:
+`--strict-config`, `-c project_doc_max_bytes=0`, `-c mcp_servers={}` and one
+`--disable` for each of `hooks`, `memories`, `multi_agent`, `multi_agent_v2`,
+`plugins`, `plugin_sharing`, `browser_use`, `browser_use_external`,
+`browser_use_full_cdp_access` and `computer_use`, followed by one
+`-c mcp_servers.<name>.enabled=false` for each MCP server the user and system
+codex layers declare. It is hard-coded: no per-lane override and no opt-out.
+Since #4253 the profile no longer passes `--ignore-user-config`: the
+developer's `config.toml` is loaded, and the `-c` overrides above still win
+over it. The profile is limited to codex review roles and confirm/re-review
+roles; plan stations, plan, impl, finalize, tracker-IO, the fix loop and the
+capability probe are unchanged.
 
 - **What reaches the reviewer:** the agent spec, `.claude/review-extras.md`,
-  and the repo policy cw inlines into the prompt. Review and fix prompts use
-  those cw-owned channels; the operator's personal `config.toml` is ignored.
+  and the repo policy cw inlines into the prompt, plus whatever the developer's
+  codex configuration sets that the profile does not override.
 - **AGENTS.md:** `project_doc_max_bytes=0` drops any `AGENTS.md`-based policy
   of a client repo, because no cw module inlines `AGENTS.md`. Put required
   review policy in `.claude/review-extras.md` or `.claude/review-policy.md`.
-- **`~/.codex/config.toml`:** reviewers do not read it. Auth in `$CODEX_HOME`
-  still works. A host whose credentials or provider are selected by
-  `config.toml` keys fails its reviews loudly (not probed).
-- **Fix cycle:** it retains the host `config.toml`, including
-  `[sandbox_workspace_write]` and `shell_environment_policy`, while keeping its
-  explicit cw-owned sandbox and approval pair. It does not use the reviewer
-  profile's `--ignore-user-config` block.
-- **MCP:** `-c mcp_servers={}` is the blanket switch. Whether it removes a
-  server defined in the system or project layer is not probed.
+- **`~/.codex/config.toml`:** reviewers load it, as every other codex role
+  does. `--strict-config` now also validates it and a repository's
+  `.codex/config.toml`, so a key codex does not recognize fails the reviewer
+  roles as `codex_error`.
+- **MCP:** `-c mcp_servers={}` alone leaves configured servers enabled
+  (codex-cli 0.177.1), so cw also passes `-c mcp_servers.<name>.enabled=false`
+  for every server the user and system layers declare, as PLAN, IMPL and
+  FINALIZE do. A server declared only in a repository's `.codex/config.toml`
+  stays as that file sets it. A declared name outside `[A-Za-z0-9_-]+` fails
+  each reviewer role as `codex_error`, which `cw review confirm` reports as
+  exit 3 (`backend_error`) with the server named in the detail. An unreadable
+  layer contributes no names.
 - **Version skew:** flags were probed on codex-cli 0.167.0 only. A codex that
   rejects one fails the role as `codex_error`: the audit-flag retry strips only
   `--json` and `--ephemeral`, and there is no minimum-version gate.
 - **Diagnostics:** each pass writes `codex-review-profile.json` beside
   `codex-capability.json` in the session diagnostics dir. Fields:
-  `profile_version`, `cli_version`, `configured_model` (`codex-default` when no
-  `-m`), `reasoning_effort`, `instruction_sources` (per role),
-  `disabled_features`, `mcp` and `not_recorded` (`effective_model`,
-  `enabled_tool_classes`).
+  `profile_version` (2 since #4253, which records `codex_user_config=loaded`),
+  `cli_version`, `configured_model` (`codex-default` when no `-m`),
+  `reasoning_effort`, `instruction_sources` (per role), `disabled_features`,
+  `mcp` and `not_recorded` (`effective_model`, `enabled_tool_classes`).
 
 ### Model Prices and Usage Accounting
 
@@ -1030,68 +1035,31 @@ so a price map has nothing to price there.
 `cw usage-report` sums that usage into a per-model and per-stage report; a model
 with no `model_prices` entry shows tokens only (`no price`), never `$0.00`.
 
-### Codex Sandbox Mode
+### Codex Sandbox (inherited)
 
-Two fields on the `review` stage config of a `backend: codex` stage pick the
-`codex exec --sandbox` mode of each codex role (#1767). The reviewer roles and
-the fix loop share the one `review` stage config but default to opposite modes,
-hence two fields.
+cw passes no `--sandbox` to codex (#4253, RFC 0024 S2). The developer's codex
+configuration, including a repository's `.codex/config.toml`, decides the
+sandbox for every codex role: reviewer roles, the fix loop, PLAN and its review
+stations, IMPL, FINALIZE, tracker IO and the capability probe. If the project
+is untrusted, or no `sandbox_mode` is configured, codex applies its own default
+sandbox.
 
-- `reviewer_sandbox_mode`: currently fixed to `read-only`. A configured
-  `workspace-write` reviewer is rejected until reviewer changes have an audit
-  and recovery path; the lower-level mode plumbing remains reserved for that
-  follow-up. The filesystem-capability probe follows the resolved reviewer
-  mode (one probe per mode; the cached verdict records the mode).
-- `fix_sandbox_mode`: default `workspace-write`, which is also its only accepted
-  value. `read-only` fails config load: the fix loop edits files, so a
-  read-only sandbox would silently no-op every fix.
-- `danger-full-access` is not accepted for either field. Neither field can be
-  `null`: an unpinned sandbox would leave the mode to `~/.codex/config.toml`.
-- The codex IMPL turn (#3061) reads `fix_sandbox_mode` (default and only
-  accepted value `workspace-write`: the turn edits files), while PLAN, the review
-  stations and tracker IO stay `read-only`.
-- The codex PLAN turn and its two review stations (#3060) have no sandbox
-  knob: they always run `--sandbox read-only -c approval_policy=never` (cw
-  writes the plan artifacts outside the sandbox). Neither field above is
-  read for PLAN, and setting one on a `plan` stage config changes nothing.
-- The codex FINALIZE turn (#3062) has no sandbox knob either: it always runs
-  `--sandbox read-only -c approval_policy=never` and returns judgement text
-  only (cw does the push, PR and arm outside the sandbox).
-- Codex backend only: an explicit non-default value on any other backend is a
-  config error (the defaults are simply unused there).
-- Like `model` and `reasoning_effort`, a lane's stage config replaces the
-  client's stage config wholesale, so a lane must repeat both fields. A lane
-  that omits them gets the defaults, not the client's values.
-- `cw review confirm` and `cw review converge delta-confirm` have no resolved
-  executor config and always run their reviewers `read-only`.
-- Network access is not controlled by this knob.
-- The capability cache holds one verdict, so lanes that alternate modes pay
-  one extra probe per switch.
-
-**Safety boundary:** `workspace-write` reviewer mode is unavailable until the
-reviewer identity/session, pre/post tree changes, and recovery/approval path
-are recorded durably (see #1763 and #1738). The reviewer prompt and health
-handling therefore continue to assume a read-only reviewer.
-
-```yaml
-clients:
-  my-project:
-    workspace_path: /path/to/repo
-    lanes:
-      - name: default
-        pipeline:
-          executors:
-            review:
-              backend: codex
-              model: gpt-5.6-luna
-              reviewer_sandbox_mode: read-only      # the default
-              fix_sandbox_mode: workspace-write     # the default and only value
-```
+- Read-only roles are told "Do not write; cw verifies and refuses any change."
+  cw's read-only guard (#4249) snapshots the checkout before and after each
+  such turn and refuses a write; it does not see writes outside the checkout.
+- IMPL and fix turns edit files, so the sandbox codex selects must allow
+  writing the worktree. Set `sandbox_mode` in your codex configuration before
+  upgrading if codex's default would not.
+- The removed stage keys `reviewer_sandbox_mode` and `fix_sandbox_mode` fail
+  config load, at client and lane level, with a message naming the removal.
+  Delete them from `clients.yaml`.
+- Network access is not controlled by cw.
 
 #### Headless approval policy
 
-Every `codex exec` cw launches (reviewer roles, fix cycles, the capability
-probe) also carries `-c approval_policy=never`. It is not configurable and
+Every `codex exec` cw launches (reviewer roles, fix cycles, PLAN, IMPL,
+FINALIZE, tracker IO, the capability probe) carries `-c approval_policy=never`,
+and since #4253 that is the only execution-policy flag cw passes. It is not configurable and
 needs no YAML. An escalation request (a write the sandbox blocked, retried with
 a request for permission) is denied instead of answered by the host's own
 approval setup. Without it, a host whose `~/.codex/config.toml` sets
@@ -1292,11 +1260,10 @@ default_codex_fix_loop_enabled: true
 ```yaml
 # clients.yaml lane
 - name: incident-repo
-  codex_fix_loop_enabled: false   # never run the workspace-write fix pass here
+  codex_fix_loop_enabled: false   # never run the codex fix pass here
 ```
 
-With the lane opted out, no `codex exec --sandbox workspace-write` fix
-invocation runs for tickets in that lane, and a blocking cycle-0 review parks
+With the lane opted out, no fix pass runs for tickets in that lane, and a blocking cycle-0 review parks
 on `CODEX_MUST_FIX_FINDINGS`. Before #2541 this value failed validation at
 config load; existing configs are unaffected. The reap and orphan gates in
 `reconcile` follow the same resolver, so an opted-out lane counts as

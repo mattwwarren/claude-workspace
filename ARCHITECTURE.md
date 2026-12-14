@@ -322,6 +322,13 @@ capability probe run in scratch directories under a git-free scratch guard.
 `tests/test_read_only_guard_sites.py` classifies every launch site from the
 shared scan as guarded or a write role, so an unguarded new launch fails CI.
 
+**Codex runs in the sandbox the developer configured (#4253, RFC 0024 S2).**
+cw passes no `--sandbox` to any `codex exec`; the developer's codex
+configuration, a repository's `.codex/config.toml` included, decides. Every
+launch carries `-c approval_policy=never`, so an escalation is denied rather
+than answered. The post-turn verification above covers the checkout only, not
+writes outside it.
+
 **Module size.** Source modules follow the package-split convention described
 in `CLAUDE.md`'s "Module Size" section (`CLAUDE.md:80-101`): keep modules
 under ~1000 lines, treating that as a ceiling rather than a target, and split

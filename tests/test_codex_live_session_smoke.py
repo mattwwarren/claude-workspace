@@ -21,16 +21,16 @@ _VERSION = "codex-cli 0.156.1"
 _MODEL = "gpt-test"
 _CREATE_ARGV_TAIL = [
     "--json",
-    "--sandbox",
-    "read-only",
-    "--ignore-user-config",
+    "-c",
+    "approval_policy=never",
     "--model",
     _MODEL,
     probe.CREATE_PROMPT,
 ]
 _RESUME_ARGV_TAIL = [
     "--json",
-    "--ignore-user-config",
+    "-c",
+    "approval_policy=never",
     "--model",
     _MODEL,
     probe.RESUME_PROMPT,
@@ -41,6 +41,8 @@ _FORBIDDEN = (
     "--approve-for-me",
     "--dangerously-bypass-approvals-and-sandbox",
     "workspace-write",
+    "--sandbox",
+    "--ignore-user-config",
     "-o",
 )
 _OPT_OUT = (

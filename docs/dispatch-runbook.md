@@ -1798,13 +1798,16 @@ the finding. They can be combined.
 
 ### Codex headless approval override
 
-Every `codex exec` cw launches (reviewer roles, fix cycles, the
-filesystem-capability probe) carries `-c approval_policy=never` (#1767). An
-escalation request, a write the sandbox blocked retried with a request for
-permission, is denied rather than answered by the host's approval setup. It
-exists because a host `~/.codex/config.toml` with
-`approvals_reviewer = "auto_review"` auto-approved an escalated write out of a
-`read-only` reviewer sandbox. It is not configurable. cw never edits
+Every `codex exec` cw launches (reviewer roles, fix cycles, PLAN, IMPL,
+FINALIZE, tracker IO, the filesystem-capability probe) carries
+`-c approval_policy=never` (#1767), and since #4253 that is the only
+execution-policy flag: cw passes no `--sandbox`, so the developer's codex
+configuration decides the sandbox. An escalation request, a write the sandbox
+blocked retried with a request for permission, is denied rather than answered
+by the host's approval setup. It exists because a host `~/.codex/config.toml`
+with `approvals_reviewer = "auto_review"` auto-approved an escalated write out
+of a `read-only` reviewer sandbox (observed before #4253, when cw still passed
+`--sandbox read-only`). It is not configurable. cw never edits
 `~/.codex/config.toml`, so an interactive `codex` is unaffected and keeps its
 own `approvals_reviewer`.
 
@@ -5020,7 +5023,8 @@ launches one `codex exec` agent turn whose only callable tools are the
 tracker's comment create and list tools (`create_comment`, `list_comments`
 for Linear), passes it the redacted, marked parts `cw post-comment
 --emit-only` would write, and verifies the JSON the agent returns. The turn
-runs `--sandbox read-only` with `-c approval_policy=never`, `--ephemeral`,
+runs with `-c approval_policy=never` and no `--sandbox` (the developer's codex
+configuration decides, #4253), `--ephemeral`,
 low reasoning effort, in a scratch directory that is removed afterwards, with
 every other MCP server the user and system layers declare disabled. It is best-effort and runs after
 the review result is persisted: no outcome holds the row.
@@ -5113,11 +5117,11 @@ the extra turn per post proves too costly (the probe records its seconds).
 
 **Codex PLAN (#3060, RFC 0018 C1).** A lane whose PLAN stage resolves to
 `codex` runs `cw codex run --stage plan`: one `codex exec` turn with the
-fixed `--sandbox read-only -c approval_policy=never` policy (no knob; the
-REVIEW `reviewer_sandbox_mode` / `fix_sandbox_mode` settings are never
-read) and no cw timer (ADR-0014). The turn writes nothing. It returns
-`{plan_markdown, sentinel, settlements}` in its `-o` document; cw, outside the
-sandbox, does everything else:
+fixed `-c approval_policy=never` policy and no `--sandbox` (no knob; the
+developer's codex configuration decides the sandbox, #4253) and no cw timer
+(ADR-0014). The turn is told not to write, and cw's read-only guard refuses a
+change. It returns `{plan_markdown, sentinel, settlements}` in its `-o`
+document; cw, outside the turn, does everything else:
 
 - **Inputs.** The prompt is A3's plan render plus the codex addendum, then
   the prefetched ticket (GitHub, via `gh`, capped with the oldest comments
@@ -5237,8 +5241,8 @@ sandbox, does everything else:
 
 **Codex IMPL (#3061, RFC 0018 C2).** A lane whose IMPL stage resolves to
 `codex` runs `cw codex run --stage impl`: one `codex exec` turn under the
-lane's `fix_sandbox_mode` (`workspace-write`; the PLAN turn, the review
-stations and tracker IO stay `read-only`) with no cw timer (ADR-0014). The turn
+sandbox the developer's codex configuration selects (cw passes no `--sandbox`,
+#4253; it must allow writing the worktree) with no cw timer (ADR-0014). The turn
 edits the worktree and returns `{sentinel}`; it never stages, commits or
 pushes. cw does everything else:
 
@@ -5487,8 +5491,8 @@ and whether the pre-flight resolutions marker survives on Linear. The tests
 cover the row-delivered and the comment channel and never assert survival.
 
 **Codex FINALIZE (#3062, RFC 0018 C3).** A lane whose FINALIZE stage resolves
-to `codex` runs `cw codex run --stage finalize`: one `read-only` `codex exec`
-turn (a fixed argv, no knob, no cw timer, ADR-0014) that returns only the
+to `codex` runs `cw codex run --stage finalize`: one `codex exec` turn, told
+not to write (a fixed argv with no `--sandbox`, no knob, no cw timer, ADR-0014) that returns only the
 judgement text (PR title, PR body and the operator override section). The turn
 never edits, stages, commits, pushes or runs `gh`.
 cw does every mechanical or ordering-critical step in Python:
@@ -5645,7 +5649,7 @@ cw does every mechanical or ordering-critical step in Python:
 **Arm-refusal repairs (#3939).** Codex FINALIZE runs the two arm-time repairs that claude-native Step 4d runs, each at most once per run, through `_arm_repairing` in `src/cw/codex_finalize/_ship.py`. A release-cut merge freeze (`changelog_merge_freeze:`) gets one `cw worktree changelog-sync --base <row base>`, on any base. A `pr_conflicting:` refusal on a non-default base gets `git fetch origin <base>`, then `cw worktree changelog-sync --base <base> --union-conflict`. A moved sync is pushed plainly, the approval fence re-runs at the new head, and the arm re-runs; friction `changelog_synced_after_release_cut` or `changelog_union_merged_after_sibling` is recorded. A clean freeze sync re-arms with no push and no token; a clean union sync keeps the block. A refused, conflicting or unavailable sync, a failed fetch, a failed push, or a second refusal of the same kind keeps the `automerge_not_armed` block and its hint; a failed push is local-only (`retry_eligible: false`). A pre-arm conflict merge spends the union repair for the run. A default-base `pr_conflicting:` is not repaired.
 
 **Codex FINALIZE conflicts, base-state classifier and adopted rows (#3542).**
-Everything below is cw-run Python; no codex turn gets write access.
+Everything below is cw-run Python; no codex turn is launched.
 
 - **Semantic auto-resolve (Step 4c.5).** Only on a run that created the PR,
   only when the post-push mergeability check parked
@@ -7482,7 +7486,7 @@ or PR, not in this file.
 ### MCP snapshot refresh (RFC 0019 T2b, #3760)
 
 What runs: on a client whose `bindings.tickets` has a codex MCP realization, the
-snapshot refresh is one read-only `codex exec` turn (allowlist: the binding's
+snapshot refresh is one `codex exec` turn that writes nothing (allowlist: the binding's
 `get` and `list_comments` tools only), not a `gh` call. Its result is the ticket
 snapshot document; cw computes `agent_authored` itself. See ADR-0023.
 
