@@ -59,7 +59,7 @@ _CW_REVIEW_ARTIFACT_PATHS = (
     str(REVIEW_VERDICT_JSON_RELATIVE_PATH),
     str(REVIEW_UNPARSEABLE_ARTIFACT_RELATIVE_PATH),
 )
-_CW_REVIEW_ARTIFACTS = frozenset(_CW_REVIEW_ARTIFACT_PATHS)
+CW_REVIEW_ARTIFACTS = frozenset(_CW_REVIEW_ARTIFACT_PATHS)
 _UNTRACKED_PREFIX = "?? "
 # Porcelain v1: a two-character status code and one space precede the path.
 _PORCELAIN_PATH_OFFSET = 3
@@ -132,7 +132,7 @@ def unmerged_paths(worktree: Path) -> tuple[str, ...]:
 
 def _is_review_artifact(line: str) -> bool:
     """Whether a porcelain line is an untracked or modified cw review artifact."""
-    return line[_PORCELAIN_PATH_OFFSET:] in _CW_REVIEW_ARTIFACTS and (
+    return line[_PORCELAIN_PATH_OFFSET:] in CW_REVIEW_ARTIFACTS and (
         line.startswith(_UNTRACKED_PREFIX)
         or line[:_STATUS_CODE_WIDTH] in _MODIFIED_TRACKED_CODES
     )

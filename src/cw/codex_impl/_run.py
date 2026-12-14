@@ -111,6 +111,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_fix_loop.restore_report import CycleRestore
     from cw.codex_impl._gate_repair import GateRepair
     from cw.codex_impl._pre_turn import _Flow, _Pre
     from cw.codex_runner import CodexRunner, CodexRunResult
@@ -251,6 +252,16 @@ class _Run:
             _log.warning(
                 "codex impl: could not measure the refused turn", exc_info=True
             )
+        self.preserve(flow, block, repair)
+        return measured
+
+    def preserve(
+        self, flow: _Flow, block: ImplBlock, repair: GateRepair | None
+    ) -> CycleRestore | None:
+        """Pin the tree's edits under a ref and reset it (never raises).
+
+        ``None`` means the tree held no edits. A leftover merge is aborted then.
+        """
         restored = preserve_and_reset(
             self.worktree,
             review_artifacts=flow.baseline.review_artifacts,
@@ -262,7 +273,7 @@ class _Run:
         )
         if restored is None:
             abort_leftover_merge(self.worktree)
-        return measured
+        return restored
 
     @staticmethod
     def _seed(
