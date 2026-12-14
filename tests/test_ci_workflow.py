@@ -744,6 +744,8 @@ def test_aggregate_step_is_first_and_reads_only_needs_results() -> None:
         ("failure success", False),
         ("success failure", False),
         ("cancelled success", False),
+        ("success cancelled", False),
+        ("skipped success", False),
         ("success skipped", False),
         ("", False),
     ],
