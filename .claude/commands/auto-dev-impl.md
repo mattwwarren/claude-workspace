@@ -657,6 +657,8 @@ After the implementation agent returns, before logging to Checkpoint 2, the main
 
 **Pre-gate: verify branch was pushed**
 
+If the completion artifacts contain `git push` → `not_run (gate job): <line>`, handle that row before the ordinary pushed-branch check. Fetch `origin/<branch-name>` and compare it with the impl agent's reported final SHA. The ref is behind if it is absent, or if its SHA differs and `git merge-base --is-ancestor origin/<branch-name> <reported-final-sha>` succeeds. While it is absent or behind, EXIT `blocked` with `blocker.reason: "gate_not_run"`, `stage_reached` and `blocker.stage` `"stage2_impl"`, `blocker.retry_eligible: false`, `pr: null`, and `blocker.details` beginning `Step 2.5 gate not run: push` and naming the reported SHA, job id or `none`, and `<line>`. Do not classify an absent or stale remote ref as `impl_not_pushed` in this case. Push rows are not gate commands and must never be added to `<more_gate_lines>`.
+
 ```bash
 git fetch origin <base> <branch-name>
 git rev-parse --verify origin/<branch-name> || { echo "IMPL_NOT_PUSHED"; exit 1; }
