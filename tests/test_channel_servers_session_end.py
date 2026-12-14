@@ -23,45 +23,52 @@ from sse_starlette.sse import AppStatus
 from cw import cw_operator_events as _operator_mod
 from cw import cw_pr_events_server as _pr_mod
 from cw import cw_queue_events_server as _queue_mod
+from cw.cw_operator_events_channel import CONFIG as _OPERATOR_CONFIG
+from cw.cw_pr_events_channel import _CONFIG as _PR_CONFIG
+from cw.cw_queue_events_channel import _CONFIG as _QUEUE_CONFIG
 from cw.subscription_registry import SubscriptionRegistry
 from tests._shared.channel_proxy import find_mount_app, spy_on_subscribe
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
+
+    from cw._events_channel_base import ChannelProxyConfig
 
 
-def _pr_app(
+def _pr_routes(
     _monkeypatch: pytest.MonkeyPatch, _registry: SubscriptionRegistry | None
-) -> Any:
-    return find_mount_app(_pr_mod.make_app(allow_unsigned=True).routes, "/sse")
+) -> Sequence[Any]:
+    return _pr_mod.make_app(allow_unsigned=True).routes
 
 
-def _queue_app(
+def _queue_routes(
     monkeypatch: pytest.MonkeyPatch, _registry: SubscriptionRegistry | None
-) -> Any:
+) -> Sequence[Any]:
     monkeypatch.setattr(_queue_mod, "_start_poller", lambda: None)
-    return find_mount_app(_queue_mod.make_app().routes, "/sse")
+    return _queue_mod.make_app().routes
 
 
-def _operator_app(
+def _operator_routes(
     _monkeypatch: pytest.MonkeyPatch, registry: SubscriptionRegistry | None
-) -> Any:
-    operator_routes = _operator_mod.build_operator_routes(
+) -> Sequence[Any]:
+    return _operator_mod.build_operator_routes(
         registry if registry is not None else SubscriptionRegistry()
     )
-    return find_mount_app(operator_routes, "/sse/operator")
 
 
 class _Channel(NamedTuple):
     module: Any
-    app_factory: Callable[[pytest.MonkeyPatch, SubscriptionRegistry | None], Any]
+    config: ChannelProxyConfig
+    routes_factory: Callable[
+        [pytest.MonkeyPatch, SubscriptionRegistry | None], Sequence[Any]
+    ]
 
 
 _OPERATOR = "operator"
 _CHANNELS = {
-    "pr": _Channel(_pr_mod, _pr_app),
-    "queue": _Channel(_queue_mod, _queue_app),
-    _OPERATOR: _Channel(_operator_mod, _operator_app),
+    "pr": _Channel(_pr_mod, _PR_CONFIG, _pr_routes),
+    "queue": _Channel(_queue_mod, _QUEUE_CONFIG, _queue_routes),
+    _OPERATOR: _Channel(_operator_mod, _OPERATOR_CONFIG, _operator_routes),
 }
 
 
@@ -75,7 +82,12 @@ def _sse_app(
     *registry* is the operator route's connection registry; the other channels
     ignore it.
     """
-    return _CHANNELS[channel].app_factory(monkeypatch, registry)
+    entry = _CHANNELS[channel]
+    # The proxy dials ``sse_path`` with a trailing slash; a ``Mount`` has none.
+    return find_mount_app(
+        entry.routes_factory(monkeypatch, registry),
+        entry.config.sse_path.rstrip("/"),
+    )
 
 
 def _scope(path: str) -> dict[str, Any]:
