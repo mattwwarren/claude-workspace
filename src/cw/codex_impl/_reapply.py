@@ -224,14 +224,13 @@ def _apply(
 ) -> tuple[str, ...] | None:
     """Apply *ref*'s edits to the index and tree; the paths restored, or ``None``.
 
-    cw's own review artifacts and the client's tolerated paths never come back.
+    cw's own review artifacts and the client's tolerated paths never come back;
+    a ref holding only those yields an empty patch, which ``git apply`` refuses.
     ``git apply`` checks the whole patch before writing, so a refusal changes
     nothing; a failure partway is handled by the caller.
     """
     excluded = CW_REVIEW_ARTIFACTS | tolerated_paths(run.client)
     files = tuple(path for path in manifest if path not in excluded)
-    if not files:
-        return None
     patch = scratch / _PATCH_NAME
     try:
         git_output(_diff_argv(ref, patch, excluded), cwd=run.worktree)
