@@ -18,7 +18,6 @@ so the module imports without the ``[mcp]`` extra.
   and restarted on the same port, framed the way mcp's server frames events, and
   sending a new connection only what is published after it connects (live only,
   #3972).
-- ``spy_on_subscribe``: sets an event once a channel server's route subscribes.
 - ``find_mount_app``, ``drive_sse_route``: drive one channel server's real SSE
   route (the ASGI app of its ``/sse`` ``Mount``) and return the body it sent;
   ``disconnect=True`` has the client go at once and waits for the route to end.
@@ -29,7 +28,6 @@ so the module imports without the ``[mcp]`` extra.
 from __future__ import annotations
 
 import json
-import queue
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -42,7 +40,6 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from types import ModuleType
 
-    import anyio
     import pytest
 
     from cw._events_channel_base import ChannelProxyConfig
@@ -497,26 +494,6 @@ def find_mount_app(routes: Sequence[Any], path: str) -> Callable[..., Awaitable[
     raise AssertionError(msg)
 
 
-def spy_on_subscribe(
-    module: ModuleType, subscribed: anyio.Event, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Set *subscribed* once a route of the server *module* subscribes.
-
-    Both the module's ``subscribe`` and its ``_bus.subscribe`` are wrapped, so a
-    route that went back to replaying (which calls the bus's own subscribe)
-    still fires it.
-    """
-    real_subscribe = module._bus.subscribe
-
-    def _subscribe() -> queue.SimpleQueue[dict[str, Any]]:
-        q = real_subscribe()
-        subscribed.set()
-        return q
-
-    monkeypatch.setattr(module, "subscribe", _subscribe)
-    monkeypatch.setattr(module._bus, "subscribe", _subscribe)
-
-
 def drive_sse_route(
     route_app: Callable[..., Awaitable[None]],
     *,
@@ -535,11 +512,15 @@ def drive_sse_route(
 
     ``route_app`` is the ASGI app of the server's ``/sse`` ``Mount`` (the real
     ``_sse_asgi``, through ``connect_sse``). ``patch_subscribe`` is the server
-    module, watched with ``spy_on_subscribe``, so a route that went back to
-    replaying still reaches the caller's history assertion instead of timing
-    out. ``broadcast_after_subscribe`` broadcasts one event and returns a marker
-    the body must contain; the helper waits for it, then cancels the route.
+    module: its ``subscribe`` and its ``_bus.subscribe`` are both wrapped in a
+    spy that fires once the route has subscribed, so a route that went back to
+    replaying (which calls the bus's own subscribe) still reaches the caller's
+    history assertion instead of timing out. ``broadcast_after_subscribe``
+    broadcasts one event and returns a marker the body must contain; the helper
+    waits for it, then cancels the route.
     """
+    import queue
+
     import anyio
 
     body: list[bytes] = []
@@ -547,7 +528,15 @@ def drive_sse_route(
     delivered = anyio.Event()
     marker: list[bytes] = []
 
-    spy_on_subscribe(patch_subscribe, subscribed, monkeypatch)
+    real_subscribe = patch_subscribe._bus.subscribe
+
+    def _subscribe() -> queue.SimpleQueue[dict[str, Any]]:
+        q = real_subscribe()
+        subscribed.set()
+        return q
+
+    monkeypatch.setattr(patch_subscribe, "subscribe", _subscribe)
+    monkeypatch.setattr(patch_subscribe._bus, "subscribe", _subscribe)
 
     scope = {
         "type": "http",

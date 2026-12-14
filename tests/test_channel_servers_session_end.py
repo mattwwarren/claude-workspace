@@ -27,7 +27,7 @@ from cw.cw_operator_events_channel import CONFIG as _OPERATOR_CONFIG
 from cw.cw_pr_events_channel import _CONFIG as _PR_CONFIG
 from cw.cw_queue_events_channel import _CONFIG as _QUEUE_CONFIG
 from cw.subscription_registry import SubscriptionRegistry
-from tests._shared.channel_proxy import find_mount_app, spy_on_subscribe
+from tests._shared.channel_proxy import find_mount_app
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -114,10 +114,6 @@ def _reset_state() -> Any:
             entry.module._subscribers.clear()
 
 
-async def _discard(_message: dict[str, Any]) -> None:
-    return None
-
-
 def _signal_on_endpoint(
     established: anyio.Event,
 ) -> Callable[[dict[str, Any]], Awaitable[None]]:
@@ -142,18 +138,22 @@ class TestSessionEndsOnDeparture:
     ) -> None:
         app = _sse_app(channel, monkeypatch)
         mod = _CHANNELS[channel].module
-        subscribed = anyio.Event()
-        spy_on_subscribe(mod, subscribed, monkeypatch)
+        established = anyio.Event()
+        subscriber_counts: list[int] = []
 
         async def _receive() -> dict[str, Any]:
-            await subscribed.wait()
+            await established.wait()
+            subscriber_counts.append(len(mod._subscribers))
             return {"type": "http.disconnect"}
 
         async def _run() -> None:
             with anyio.fail_after(5):
-                await app(_scope(f"/{channel}"), _receive, _discard)
+                await app(
+                    _scope(f"/{channel}"), _receive, _signal_on_endpoint(established)
+                )
 
         anyio.run(_run)
+        assert subscriber_counts == [1]
         assert len(mod._subscribers) == 0
 
 
