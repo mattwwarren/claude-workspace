@@ -478,8 +478,9 @@ class TestParsePreview:
         assert "Note: no sentence matched a prohibition pattern" in stderr
         assert "the fix-loop guard has nothing to enforce" in stderr
         assert (
-            "the fix prompt and IMPL operator directions (impl on the claude and"
-            " codex lanes)."
+            "still delivered verbatim to the codex review prompt and the fix"
+            " prompt, and to IMPL as redacted, bounded operator directions"
+            " (claude and codex lanes)."
         ) in stderr
 
 

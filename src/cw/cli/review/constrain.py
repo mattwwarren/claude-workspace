@@ -86,8 +86,9 @@ _NO_PROHIBITION_NOTE = (
     "Note: no sentence matched a prohibition pattern (`do not add`, "
     "`don't introduce`, `must not create`, `never add`, `no new`, ...), so the "
     "fix-loop guard has nothing to enforce for this constraint; the text is "
-    "still delivered verbatim to the codex review prompt, the fix prompt and "
-    "IMPL operator directions (impl on the claude and codex lanes)."
+    "still delivered verbatim to the codex review prompt and the fix prompt, "
+    "and to IMPL as redacted, bounded operator directions (claude and codex "
+    "lanes)."
 )
 _SENTENCE_RULE_HINT = (
     "Only backticked names after a prohibition phrase and before the next ';',"
