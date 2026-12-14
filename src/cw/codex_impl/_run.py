@@ -318,29 +318,28 @@ class _Run:
         tail = redact_and_cap(run.stderr.strip()[-_STDERR_TAIL_CHARS:])
         return ImplBlock(CODEX_ERROR, f"the IMPL turn exited {run.returncode}: {tail}")
 
-
-def _turn_head_block(run: _Run, flow: _Flow) -> ImplBlock | None:
-    """Refuse a turn that moved HEAD before cw could stage its changes."""
-    try:
-        head = git_output(["rev-parse", "HEAD"], cwd=run.worktree).strip()
-    except (subprocess.CalledProcessError, OSError) as exc:
-        return ImplBlock(
-            IMPL_FAILED,
-            "cw could not verify HEAD after the IMPL turn; no commit or push "
-            f"was attempted: {redact_and_cap(str(exc))}",
+    def head_block(self, flow: _Flow) -> ImplBlock | None:
+        """Refuse a turn that moved HEAD before cw could stage its changes."""
+        try:
+            head = git_output(["rev-parse", "HEAD"], cwd=self.worktree).strip()
+        except (subprocess.CalledProcessError, OSError) as exc:
+            return ImplBlock(
+                IMPL_FAILED,
+                "cw could not verify HEAD after the IMPL turn; no commit or push "
+                f"was attempted: {redact_and_cap(str(exc))}",
+            )
+        if head == flow.baseline.head_sha:
+            return None
+        # A model-created commit (or any other HEAD movement) cannot be safely
+        # restored by the cycle ref; preserve the non-restorable staged-set breach
+        # wording and leave the branch for operator inspection.
+        breach = staged_set_breach(
+            frozenset({"HEAD"}),
+            frozenset(),
+            _CYCLE,
+            start_head=flow.baseline.head_sha,
         )
-    if head == flow.baseline.head_sha:
-        return None
-    # A model-created commit (or any other HEAD movement) cannot be safely
-    # restored by the cycle ref; preserve the non-restorable staged-set breach
-    # wording and leave the branch for operator inspection.
-    breach = staged_set_breach(
-        frozenset({"HEAD"}),
-        frozenset(),
-        _CYCLE,
-        start_head=flow.baseline.head_sha,
-    )
-    return fence_block(breach)
+        return fence_block(breach)
 
 
 def _run_turn(run: _Run, flow: _Flow, scratch: Path) -> AutoDevResult:
@@ -358,7 +357,7 @@ def _run_turn(run: _Run, flow: _Flow, scratch: Path) -> AutoDevResult:
         plan_block = restore_plan(run.worktree, pinned, flow.tokens)
     if isinstance(turn, ImplBlock):
         return run.blocked(turn)
-    head_block = _turn_head_block(run, flow)
+    head_block = run.head_block(flow)
     if head_block is not None:
         return run.blocked(head_block)
     failed = plan_block or run.turn_failure(turn)

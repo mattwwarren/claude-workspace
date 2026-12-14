@@ -33,6 +33,17 @@ _SECRET_ASSIGNMENT = re.compile(
     r"[\w.]*[\"']?\s*(?::\s*\w+\s*)?[:=]"
 )
 _AWS_KEY_ID = re.compile(r"\bA(?:KIA|SIA)[0-9A-Z]{16}\b")
+_SECRET_SCANNER = re.compile(
+    r"(?i)gitleaks|detect-secrets|detect_secrets|trufflehog|secretlint|git-secrets"
+    r"|ggshield|detect-private-key|detect-aws-credentials"
+    r"|(?:secret|credential|token|password|api[-_ ]?key)s?[-_ ]?"
+    r"(?:scan|check|detect|lint|leak)"
+)
+
+
+def is_secret_scanner(output: str, hook_names: str) -> bool:
+    """Whether the output or the hook/gate's name points at a secret scanner."""
+    return bool(_SECRET_SCANNER.search(output) or _SECRET_SCANNER.search(hook_names))
 
 
 def looks_like_secret(line: str) -> bool:

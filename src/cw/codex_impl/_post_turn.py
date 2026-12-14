@@ -14,7 +14,7 @@ from cw._git import git_output
 from cw.codex_fix_loop.commit import _git_commit, _staged_paths
 from cw.codex_fix_loop.hook_failure import as_hook_failure
 from cw.codex_impl._post import finish
-from cw.codex_impl._pre_turn import _CYCLE
+from cw.codex_impl._pre_turn import _CYCLE, fence_allowlist, merge_files
 from cw.codex_impl._result import IMPL_NOT_PUSHED, impl_commit_message
 from cw.codex_impl._type_gate import run_type_check_gate
 from cw.codex_lane_config import _resolve_codex_fix_loop_growth_guard_enabled
@@ -25,11 +25,7 @@ from cw.stage_verification.baseline import (
     cycle_touched_paths,
     stage_cycle,
 )
-from cw.stage_verification.fence import (
-    check_fix_fence,
-    fix_scope_allowlist,
-    staged_set_breach,
-)
+from cw.stage_verification.fence import check_fix_fence, staged_set_breach
 from cw.stage_verification.growth import check_growth_budget
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
 from cw.stage_verification.impl_gates import (
@@ -89,10 +85,6 @@ def _growth_block(run: _Run, flow: _Flow) -> ImplBlock | None:
     return fence_block(breach) if breach is not None else None
 
 
-def _merge_files(flow: _Flow) -> frozenset[str]:
-    return flow.merge.merge_files if flow.merge is not None else frozenset()
-
-
 def _no_change_block(run: _Run) -> ImplBlock:
     """The turn changed nothing: a repair row's wording, else the resume's."""
     details = _NO_CHANGE_DETAILS if run.repair else _RESUME_NO_CHANGE_DETAILS
@@ -119,21 +111,16 @@ def _fence_blocks(run: _Run, flow: _Flow, touched: set[str]) -> ImplBlock | None
         block = no_plan_sensitive_block(
             run.worktree,
             touched=touched,
-            allowed_files=flow.pre.allowed | _merge_files(flow),
+            allowed_files=flow.pre.allowed | merge_files(flow),
             scope_tier=tier,
             default_branch=run.client.default_branch,
         )
         if block is not None:
             return block
-    allowed = fix_scope_allowlist(
-        flow.pre.plan_text, flow.pre.approved | _merge_files(flow)
-    )
-    if flow.pre.plan_text is None:
-        allowed = flow.pre.allowed | _merge_files(flow)
     breach = check_fix_fence(
         run.worktree,
         base_branch=run.base_branch,
-        allowed_files=allowed,
+        allowed_files=fence_allowlist(flow),
         finding_files=frozenset(),
         cycle=_CYCLE,
         touched=touched,
@@ -153,7 +140,7 @@ def _gate_blocks(
     and the growth guard still cover them). A resumed run adds the files of the
     commits already on the branch.
     """
-    scoped = touched - _merge_files(flow)
+    scoped = touched - merge_files(flow)
     if flow.pre.resume is not None:
         # The earlier commits are scope-checked too (#3529).
         scoped |= (
@@ -237,24 +224,23 @@ def _merge_marker_block(run: _Run, flow: _Flow) -> ImplBlock | None:
     )
 
 
-def _after_turn(
-    run: _Run, flow: _Flow, payload: dict[str, Any], scratch: Path
-) -> AutoDevResult:
-    """Steps 4-5 for a parsed, schema-valid, completing turn."""
+def _verify(run: _Run, flow: _Flow, scratch: Path) -> tuple[ImplBlock | None, set[str]]:
+    """Measure the turn and run every pre-commit check: ``(block, touched)``."""
     # First, before the first staging: cw's `git add -A` (reached through
     # cycle_touched_paths) marks every unmerged path resolved, and the turn
     # cannot write the index, so the check is only discriminating until then.
     unresolved = _merge_marker_block(run, flow)
     if unresolved is not None:
-        return run.refused(unresolved, flow)
+        return unresolved, set()
     touched = cycle_touched_paths(run.worktree, flow.baseline)
-    block = (
-        _fence_blocks(run, flow, touched)
-        or _gate_blocks(run, flow, touched, scratch)
-        or _commit(run, flow, touched)
+    block = _fence_blocks(run, flow, touched) or _gate_blocks(
+        run, flow, touched, scratch
     )
-    if block is not None:
-        return run.refused(block, flow)
+    return block, touched
+
+
+def _deliver(run: _Run, flow: _Flow, payload: dict[str, Any]) -> AutoDevResult:
+    """The unconcluded-merge check, the verified push and the stamped result."""
     # The commit exists, so `blocked` (never `refused`, which would reset it).
     unconcluded = merge_unconcluded_block(run.worktree)
     if unconcluded is not None:
@@ -263,3 +249,15 @@ def _after_turn(
     if pushed is not None:
         return run.blocked(pushed)
     return finish(run, flow.pre, flow.tokens, payload)
+
+
+def _after_turn(
+    run: _Run, flow: _Flow, payload: dict[str, Any], scratch: Path
+) -> AutoDevResult:
+    """Steps 4-5 for a parsed, schema-valid, completing turn."""
+    block, touched = _verify(run, flow, scratch)
+    if block is None:
+        block = _commit(run, flow, touched)
+    if block is not None:
+        return run.refused(block, flow)
+    return _deliver(run, flow, payload)

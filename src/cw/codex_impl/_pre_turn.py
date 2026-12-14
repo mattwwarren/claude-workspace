@@ -94,6 +94,20 @@ class _Flow:
     conflict_before: dict[str, str] = field(default_factory=dict)
 
 
+def merge_files(flow: _Flow) -> frozenset[str]:
+    """The conflict merge's merge-side files, empty when no merge ran."""
+    return flow.merge.merge_files if flow.merge is not None else frozenset()
+
+
+def fence_allowlist(flow: _Flow) -> frozenset[str] | None:
+    """The file fence's allowlist; ``None`` for a plan with no manifest entries."""
+    if flow.pre.plan_text is None:
+        return flow.pre.allowed | merge_files(flow)
+    return fix_scope_allowlist(
+        flow.pre.plan_text, flow.pre.approved | merge_files(flow)
+    )
+
+
 def _merge_note(files: tuple[str, ...], row_base: str | None) -> str | None:
     """The merge-conflict note; names ``origin/<base>`` only for a based row."""
     if not files:
