@@ -23,6 +23,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The channel servers stop on SIGTERM and SIGINT with a client connected (#4030).** `cw queue-channel serve` (including its `/sse/operator/` route) and `cw pr-channel serve` previously ignored SIGTERM and SIGINT once any SSE client had connected, and needed `SIGKILL`. A departed client's handler now ends without waiting for the next event, and the session end cancels the drain, so uvicorn's graceful shutdown completes.
+
 - **Codex IMPL no longer lets a turn edit its own scope allowance (#3920).** cw pins `.cw/plan.md` before the turn and restores it right after, even when the turn raised, so an edited plan can neither widen gate 2 nor persist for the next run (`.cw/` is git-excluded, so it was invisible to the diff). A changed plan adds the `impl_plan_edit_reverted:` friction token and keeps the turn's version as `.cw/plan.md.bak-<ns>`; a restore that fails parks `impl_failed`. Gate 2 now measures a scratch copy of the plan text with the worktree's `pyproject.toml` thresholds beside it, so a `.cw/pyproject.toml` cannot raise the allowance either. The claude-native gate 2 is unchanged (#4262).
 - **A lone `cw review converge confirm-job` poll is exempt from the busy-wait repeat rule (#4268).** Polling a detached confirmation round by its job id no longer trips the third-identical-call refusal; a compound or wrapped call is still checked.
 - **Step 2.5's temp worktree is no longer removed before the gates that use it (#4268).** The setup fence's EXIT trap removed `$TMPWT` when its own call ended; the claim, the worktree, every check and the cleanup now live in one gate job shell, and gate 2 diffs refs from the session worktree.

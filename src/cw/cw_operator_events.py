@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import logging
-import queue
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -34,6 +33,7 @@ from cw.models import (
 from cw.models.enums import WATCHED_TYPES
 
 if TYPE_CHECKING:
+    import queue
     from collections.abc import Callable
 
     from starlette.routing import BaseRoute
@@ -558,83 +558,68 @@ def build_operator_routes(registry: SubscriptionRegistry) -> list[BaseRoute]:
     proxy, the continuity adapter) receives every record, as before. The
     route ends, and the entry is removed, when the MCP session ends.
     """
-    import anyio
     from mcp.server import Server
     from mcp.server.sse import SseServerTransport
     from starlette.routing import Mount
 
-    from cw._events_channel_base import build_server_notification
-    from cw._sse_util import _send_or_close
+    from cw._sse_util import (
+        _DRAIN_POLL_SECONDS,
+        _next_from_queue,
+        serve_sse_session,
+    )
 
     mcp_server: Server[None] = Server("cw-operator")
     sse = SseServerTransport("/messages/operator")
 
-    async def _next_record(
-        q: queue.SimpleQueue[dict[str, Any]],
-        connection_id: str | None,
-        token: int,
-    ) -> dict[str, Any] | None:
-        """The next record to send, None to skip one; holds until registered."""
-        if connection_id is not None and registry.awaiting_registration(
-            connection_id, token
-        ):
-            await anyio.sleep(0.05)
-            return None
-        try:
-            notification = q.get_nowait()
-        except queue.Empty:
-            await anyio.sleep(0.05)
-            return None
-        if connection_id is None:
-            return notification
-        shaped: dict[str, Any] | None = await anyio.to_thread.run_sync(
-            shape_queued, notification, connection_id, token, registry
-        )
-        return shaped
-
     async def _sse_asgi(scope: Any, receive: Any, send: Any) -> None:
         connection_id = _connection_id_of(scope)
         token = 0
-        # Live only (#3972). Register before announcing the endpoint so a
-        # reconnecting operator can safely reconcile after the handshake.
-        q = subscribe()
-        if connection_id is not None:
-            token = registry.connect(connection_id)
-            logger.info("cw-operator: connection %s opened", connection_id[:8])
-        try:
-            async with sse.connect_sse(scope, receive, send) as streams:
-                read_stream, write_stream = streams
-                async with anyio.create_task_group() as tg:
 
-                    async def _serve() -> None:
-                        await mcp_server.run(
-                            read_stream,
-                            write_stream,
-                            mcp_server.create_initialization_options(),
-                        )
-                        # The session ended (the client went): stop draining,
-                        # or a connection sent nothing would never notice.
-                        tg.cancel_scope.cancel()
+        def _open_queue() -> queue.SimpleQueue[dict[str, Any]]:
+            # Live only (#3972). Register before the endpoint frame: the helper
+            # calls this synchronously as soon as the stream opens, so a
+            # reconnecting operator can reconcile after the handshake.
+            nonlocal token
+            q = subscribe()
+            if connection_id is not None:
+                token = registry.connect(connection_id)
+                logger.info("cw-operator: connection %s opened", connection_id[:8])
+            return q
 
-                    async def _drain() -> None:
-                        while True:
-                            record = await _next_record(q, connection_id, token)
-                            if record is None:
-                                continue
-                            session_msg = build_server_notification(
-                                "cw-operator", record
-                            )
-                            if not await _send_or_close(write_stream, session_msg):
-                                logger.debug("drain: peer stream closed, exiting")
-                                tg.cancel_scope.cancel()
-                                return
+        async def _next_record(
+            q: queue.SimpleQueue[dict[str, Any]],
+        ) -> dict[str, Any] | None:
+            """The next record to send, None to skip one; holds until registered."""
+            import anyio
 
-                    tg.start_soon(_serve)
-                    tg.start_soon(_drain)
-        finally:
+            if connection_id is not None and registry.awaiting_registration(
+                connection_id, token
+            ):
+                await anyio.sleep(_DRAIN_POLL_SECONDS)
+                return None
+            notification = await _next_from_queue(q)
+            if notification is None or connection_id is None:
+                return notification
+            shaped: dict[str, Any] | None = await anyio.to_thread.run_sync(
+                shape_queued, notification, connection_id, token, registry
+            )
+            return shaped
+
+        def _close_queue(q: queue.SimpleQueue[dict[str, Any]]) -> None:
             unsubscribe(q)
             if connection_id is not None:
                 _disconnect(registry, connection_id, token)
+
+        await serve_sse_session(
+            sse,
+            scope,
+            receive,
+            send,
+            mcp_server=mcp_server,
+            open_queue=_open_queue,
+            close_queue=_close_queue,
+            next_record=_next_record,
+        )
 
     return [
         Mount("/sse/operator", app=_sse_asgi),
