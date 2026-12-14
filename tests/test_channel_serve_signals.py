@@ -3,8 +3,13 @@
 Before the fix, once an SSE client had connected (or departed), uvicorn's
 graceful shutdown waited forever on the stuck ASGI call and the process ignored
 the signal. Each case starts a real ``cw ... serve`` process, drives an SSE
-client to a known-live state, sends the signal(s), and asserts the process
-exits within ``STOP_TIMEOUT``.
+client through an MCP ``initialize`` round trip (so the session is known to be
+running), sends the signal(s), and asserts the process exits within
+``STOP_TIMEOUT``.
+
+The client POSTs to the ``/messages/`` route that is actually mounted, not to
+the advertised endpoint: on the pr and queue streams the advertised
+``/sse/messages`` path is swallowed by ``Mount("/sse")`` (#4144).
 
 Marked ``integration``: it launches real ``cw`` servers, so it is excluded from
 unit runs (``addopts = -m 'not integration'``) and runs in CI gate 11.
@@ -12,6 +17,8 @@ unit runs (``addopts = -m 'not integration'``) and runs in CI gate 11.
 
 from __future__ import annotations
 
+import http.client
+import json
 import os
 import re
 import signal
@@ -19,6 +26,7 @@ import socket
 import subprocess
 import sys
 import time
+from http import HTTPStatus
 from pathlib import Path
 
 import pytest
@@ -32,8 +40,21 @@ pytestmark = pytest.mark.integration
 _SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 _STARTUP_TIMEOUT = 30.0
 _STOP_TIMEOUT = 10.0
-_ENDPOINT_RE = re.compile(rb"event: endpoint\r?\ndata: ([^\r\n]+)\r?\n")
-_SETTLE_SECONDS = 0.5
+_HANDSHAKE_TIMEOUT = 10.0
+_ENDPOINT_RE = re.compile(
+    rb"event: endpoint\r?\ndata: [^\r\n]*session_id=([0-9a-f]+)\r?\n"
+)
+_DATA_RE = re.compile(rb"data: (\{[^\r\n]*\})\r?\n")
+_INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "cw-signal-test", "version": "0"},
+    },
+}
 
 _PR = ("pr-channel", "serve", "--allow-unsigned")
 _QUEUE = ("queue-channel", "serve")
@@ -50,6 +71,9 @@ class _SseClient:
 
     def __init__(self, port: int, path: str) -> None:
         self._port = port
+        self._messages_path = (
+            "/messages/operator/" if path.startswith("/sse/operator/") else "/messages/"
+        )
         self._buf = b""
         self._sock = socket.create_connection(("127.0.0.1", port), timeout=10)
         self._sock.sendall(
@@ -59,30 +83,55 @@ class _SseClient:
             ).encode()
         )
 
-    def _read_until(self, pattern: bytes | re.Pattern[bytes]) -> re.Match[bytes]:
+    def _read_until(
+        self, pattern: re.Pattern[bytes], deadline: float
+    ) -> re.Match[bytes]:
         while True:
-            if isinstance(pattern, bytes):
-                found = re.search(re.escape(pattern), self._buf)
-            else:
-                found = pattern.search(self._buf)
+            found = pattern.search(self._buf)
             if found is not None:
                 return found
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                message = f"timed out waiting on the SSE stream: {self._buf!r}"
+                raise AssertionError(message)
+            self._sock.settimeout(remaining)
             chunk = self._sock.recv(4096)
             if not chunk:
                 message = f"SSE stream closed early: {self._buf!r}"
                 raise AssertionError(message)
             self._buf += chunk
 
-    def wait_subscribed(self) -> None:
-        """Wait for the stream's endpoint event, then settle so the handler subscribes.
+    def _post_initialize(self, session_id: str) -> None:
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self._port, timeout=_HANDSHAKE_TIMEOUT
+        )
+        try:
+            connection.request(
+                "POST",
+                f"{self._messages_path}?session_id={session_id}",
+                body=json.dumps(_INITIALIZE),
+                headers={"Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            if response.status != HTTPStatus.ACCEPTED:
+                message = (
+                    f"initialize POST returned {response.status}: {response.read()!r}"
+                )
+                raise AssertionError(message)
+        finally:
+            connection.close()
 
-        The MCP handshake (POST to the advertised endpoint) is not used: on the
-        pr/queue servers the advertised ``/sse/messages`` path is swallowed by
-        ``Mount("/sse")`` and the POST never completes. The handler subscribes
-        right after the stream opens, so the settle is the readiness barrier.
-        """
-        self._read_until(_ENDPOINT_RE)
-        time.sleep(_SETTLE_SECONDS)
+    def handshake(self) -> None:
+        """Run the MCP ``initialize`` round trip; return once its result arrives."""
+        deadline = time.monotonic() + _HANDSHAKE_TIMEOUT
+        session_id = self._read_until(_ENDPOINT_RE, deadline).group(1).decode()
+        self._post_initialize(session_id)
+        while True:
+            found = self._read_until(_DATA_RE, deadline)
+            reply = json.loads(found.group(1))
+            if reply.get("id") == _INITIALIZE["id"] and "result" in reply:
+                return
+            self._buf = self._buf[found.end() :]
 
     def close(self) -> None:
         self._sock.close()
@@ -123,19 +172,23 @@ def _wait_listening(proc: subprocess.Popen[bytes], port: int) -> None:
             return
 
 
+def _kill_and_collect(proc: subprocess.Popen[bytes]) -> str:
+    """Kill *proc* if it is still running and return the tail of its output."""
+    proc.kill()
+    out, _ = proc.communicate()
+    return out.decode(errors="replace")[-2000:]
+
+
 def _stop(proc: subprocess.Popen[bytes], signals: tuple[signal.Signals, ...]) -> None:
     for sig in signals:
         if proc.poll() is None:
             proc.send_signal(sig)
     try:
-        out, _ = proc.communicate(timeout=_STOP_TIMEOUT)
+        proc.communicate(timeout=_STOP_TIMEOUT)
     except subprocess.TimeoutExpired:
-        proc.kill()
-        out, _ = proc.communicate()
         pytest.fail(
             "server ignored the stop signal(s) "
-            f"{[s.name for s in signals]}; output tail: "
-            f"{out.decode(errors='replace')[-2000:]}"
+            f"{[s.name for s in signals]}; output tail: {_kill_and_collect(proc)}"
         )
 
 
@@ -196,7 +249,13 @@ def test_serve_stops_on_signal(
         _wait_listening(proc, port)
         if path is not None:
             client = _SseClient(port, path)
-            client.wait_subscribed()
+            try:
+                client.handshake()
+            except (AssertionError, OSError, http.client.HTTPException) as exc:
+                pytest.fail(
+                    f"MCP handshake failed: {exc}; "
+                    f"server output tail: {_kill_and_collect(proc)}"
+                )
             if state == "departed":
                 client.close()
                 client = None
