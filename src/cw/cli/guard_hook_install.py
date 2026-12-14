@@ -9,7 +9,7 @@ cleaned up, and every other worktree's git runs the worker's hook until then.
 ``cw`` cannot guard a third-party binary from inside its own CLI
 (:func:`cw.cli._worker_guard.refuse_inside_dispatch_worker` covers ``cw``
 subcommands only), so the guard is the fourth command on the ``"Bash"``
-PreToolUse matcher :func:`cw.spawn._build_hook_settings` writes into every
+PreToolUse matcher :func:`cw.spawn_hooks._build_hook_settings` writes into every
 Claude-hosted worker's ``settings.local.json``. Codex and opencode runners
 write no such file and are not covered.
 

@@ -180,7 +180,9 @@ def _detect_idle_candidates(
     """
     candidates: list[ReapCandidate] = []
     for session in state.sessions:
-        if session.origin is not SessionOrigin.DAEMON:
+        # A sentinel quoted in an orchestrator's transcript is not its result
+        # (#3967).
+        if session.origin is not SessionOrigin.DAEMON or session.is_orchestrator:
             continue
         if session.status not in _LIVE_STATUSES:
             continue

@@ -18,9 +18,16 @@ from click.testing import CliRunner, Result
 from cw.cli import main
 from cw.config import load_state, state_dir
 from cw.exceptions import CwError, SpawnUnregisteredError, WorkerLaunchedError
+from cw.models import HOOK_CONTEXT_RELATIVE_PATH, SessionStatus
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.orchestrator_session import orchestrator_mcp_config_path
 from tests._clients_yaml import ClientSpec, write_clients_yaml
+from tests._shared.session_seeding import _make_daemon_session, _seed_sessions
+from tests._shared.stop_hook_context import (
+    _invoke_hook_command,
+    _stop_payload,
+    _write_hook_context_file,
+)
 
 _SPAWNED_RE = re.compile(r"Spawned orchestrator session: (\S+)")
 
@@ -99,13 +106,14 @@ def test_launch_argv_loads_cw_operator_via_per_session_mcp_config(
     sid = _spawned_id(result)
     extra = daemon.spawn_extra_args[0]
     assert extra is not None
-    assert extra[-6:] == [
+    # One =-joined token: the flag is variadic, so a separate value token
+    # would let it consume the launch prompt that follows.
+    assert extra[-5:] == [
         "--agent",
         "cw-orchestrator",
         "--mcp-config",
         str(orchestrator_mcp_config_path(sid)),
-        "--dangerously-load-development-channels",
-        "server:cw-operator",
+        "--dangerously-load-development-channels=server:cw-operator",
     ]
     assert "--strict-mcp-config" not in extra
     assert "server:cw-pr-events" not in extra
@@ -176,8 +184,8 @@ def test_repo_mcp_json_untouched(
 
     assert result.exit_code == 0, result.output
     assert not (ws / ".mcp.json").exists()
-    # spawn_create_impl writes its Stop-hook files under <ws>/.claude/; no MCP
-    # config may land there.
+    # An orchestrator spawn writes no files under <ws>/.claude/ (#3967), and no
+    # MCP config may land there either.
     assert list(ws.rglob("*.mcp.json")) == []
     assert daemon.spawn_calls
 
@@ -585,3 +593,164 @@ def test_registers_session_as_orchestrator_with_impl_purpose(
     assert sess is not None
     assert sess.is_orchestrator is True
     assert sess.purpose is SessionPurpose.IMPL
+
+
+# ---------------------------------------------------------------------------
+# No hook or context files for an orchestrator session (#3967)
+# ---------------------------------------------------------------------------
+
+
+def _cw_files(ws: Path) -> list[Path]:
+    """The two files cw's worker spawn writes under ``<ws>/.claude/``."""
+    context = ws / HOOK_CONTEXT_RELATIVE_PATH
+    return [context, context.with_name("settings.local.json")]
+
+
+def _whitespace_collapsed(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_first_stop_does_not_complete_the_orchestrator(
+    daemon: FakeNativeDaemonClient,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduction: with the worker hooks written, its own first Stop completed it.
+
+    The daemon fixture patches only ``cw.spawn``'s client; the Stop hook reads
+    its own seam, so without this patch ``stop_calls == []`` would pass whether
+    or not the hook stopped anything.
+    """
+    monkeypatch.setattr(
+        "cw.cli.stop_hook.command.get_native_daemon_client", lambda: daemon
+    )
+    ws = make_git_repo("ws-first-stop")
+    write_clients_yaml(ClientSpec("stop-client", ws))
+    result = _invoke("-c", "stop-client")
+    assert result.exit_code == 0, result.output
+    sess = load_state().find_by_name_or_id(_spawned_id(result))
+    assert sess is not None
+    assert sess.surface_ref is not None
+
+    hook = _invoke_hook_command(
+        "signal-stop",
+        _stop_payload(ws, session_id=f"{sess.surface_ref}-0000-0000-0000-000000000000"),
+    )
+
+    assert hook.exit_code == 0, hook.output
+    after = load_state().find_by_name_or_id(sess.id)
+    assert after is not None
+    assert after.status is SessionStatus.ACTIVE
+    assert daemon.stop_calls == []
+
+
+def test_writes_no_hook_or_context_files(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-no-files")
+    write_clients_yaml(ClientSpec("nf-client", ws))
+
+    result = _invoke("-c", "nf-client")
+
+    assert result.exit_code == 0, result.output
+    assert [p.exists() for p in _cw_files(ws)] == [False, False]
+    assert daemon.spawn_calls
+
+
+def test_operator_settings_local_json_is_left_byte_identical(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-operator-settings")
+    write_clients_yaml(ClientSpec("op-client", ws))
+    settings = ws / ".claude" / "settings.local.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_bytes(b'{"permissions": {"allow": ["Bash(ls)"]}}\n')
+
+    result = _invoke("-c", "op-client")
+
+    assert result.exit_code == 0, result.output
+    assert settings.read_bytes() == b'{"permissions": {"allow": ["Bash(ls)"]}}\n'
+
+
+def test_guard_cwd_allows_bash_in_the_workspace(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-guard")
+    write_clients_yaml(ClientSpec("guard-client", ws))
+    assert _invoke("-c", "guard-client").exit_code == 0
+
+    hook = _invoke_hook_command("guard-cwd", {"cwd": str(ws), "tool_name": "Bash"})
+
+    assert hook.exit_code == 0, hook.output
+
+
+def test_stale_files_of_a_terminal_session_are_removed_at_start(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-stale")
+    write_clients_yaml(ClientSpec("stale-client", ws))
+    _write_hook_context_file(ws, workspace_path=ws, session_id="old00001")
+    _seed_sessions(_make_daemon_session(id="old00001", status=SessionStatus.COMPLETED))
+
+    result = _invoke("-c", "stale-client")
+
+    assert result.exit_code == 0, result.output
+    assert [p.exists() for p in _cw_files(ws)] == [False, False]
+    assert "warning:" not in result.stderr
+
+
+def test_files_of_an_unknown_session_are_kept_and_named(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-unknown-owner")
+    write_clients_yaml(ClientSpec("unk-client", ws))
+    _write_hook_context_file(ws, workspace_path=ws, session_id="ghost001")
+    before = [p.read_bytes() for p in _cw_files(ws)]
+
+    result = _invoke("-c", "unk-client")
+
+    assert result.exit_code == 0, result.output
+    assert [p.read_bytes() for p in _cw_files(ws)] == before
+    stderr = _whitespace_collapsed(result.stderr)
+    assert "ghost001" in stderr
+    assert str(_cw_files(ws)[0]) in stderr
+    assert str(_cw_files(ws)[1]) in stderr
+    assert len(daemon.spawn_calls) == 1
+
+
+def test_files_of_a_live_session_are_kept_and_named(
+    daemon: FakeNativeDaemonClient, make_git_repo: Callable[..., Path]
+) -> None:
+    ws = make_git_repo("ws-live-owner")
+    write_clients_yaml(ClientSpec("live-client", ws))
+    _write_hook_context_file(ws, workspace_path=ws, session_id="live0001")
+    _seed_sessions(_make_daemon_session(id="live0001", status=SessionStatus.ACTIVE))
+    before = [p.read_bytes() for p in _cw_files(ws)]
+
+    result = _invoke("-c", "live-client")
+
+    assert result.exit_code == 0, result.output
+    assert [p.read_bytes() for p in _cw_files(ws)] == before
+    stderr = _whitespace_collapsed(result.stderr)
+    assert "live0001" in stderr
+    assert "cw spawn close live0001" in stderr
+    assert len(daemon.spawn_calls) == 1
+
+
+def test_help_states_the_idle_stop_limit_and_the_file_policy() -> None:
+    result = CliRunner().invoke(main, ["orchestrator-start", "--help"])
+
+    assert result.exit_code == 0, result.output
+    text = _whitespace_collapsed(result.output)
+    for needle in (
+        "about an hour",
+        "Ctrl+T",
+        "claude agents",
+        "#4309",
+        "No Stop hook or context file is written",
+        "does NOT keep the",
+        "dangerously-load-development-channels",
+        "start a new one with",
+    ):
+        assert needle in text, needle
+    assert "respawn" not in text

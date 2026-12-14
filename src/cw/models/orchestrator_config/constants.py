@@ -125,7 +125,7 @@ AGENT_SPAWN_SESSION_ID_KEY = "session_id"
 STAGED_EMIT_RESULT_KEY = "staged_emit_result"
 
 # Tool names the ``cw background-tool-guard-pre`` hook (#2303) is both wired to
-# and branches on: ``cw.spawn._build_hook_settings`` writes them as PreToolUse
+# and branches on: ``cw.spawn_hooks._build_hook_settings`` writes them as PreToolUse
 # matchers, and ``cw.cli._background_tool_policy`` compares the payload's
 # ``tool_name`` against them. One spelling for both sides, so a matcher the
 # classifier does not recognise cannot ship as a silent no-op. Here rather than
