@@ -714,7 +714,9 @@ def _stamp_dispatch_success(
         save_dev_queue(store)
 
 
-def _stamp_dispatch_failure(job: _DispatchJob, exc: CwError) -> None:
+def _stamp_dispatch_failure(
+    job: _DispatchJob, exc: CwError, *, owner_session_id: str | None = None
+) -> None:
     """Clear the handoff, unpark the row, and emit the two operator signals.
 
     Clearing rather than retrying is the point: a hard dispatch failure (an
@@ -722,6 +724,9 @@ def _stamp_dispatch_failure(job: _DispatchJob, exc: CwError) -> None:
     keeping the latch would re-fail forever with no session anywhere to carry
     the signal. Reverting to PENDING lets the pipeline re-dispatch a REVIEW
     session that can re-derive the action list.
+
+    With *owner_session_id*, a row another session has claimed is not reverted
+    (that would put a second worker beside the live one).
     """
     with dev_queue_lock():
         store = load_dev_queue()
@@ -729,7 +734,8 @@ def _stamp_dispatch_failure(job: _DispatchJob, exc: CwError) -> None:
         if task is None:
             return
         task.pending_fix_dispatch = None
-        if task.status == QueueItemStatus.RUNNING:
+        owned = owner_session_id is None or task.session_id in (None, owner_session_id)
+        if task.status == QueueItemStatus.RUNNING and owned:
             # unproductive=False (#2075): the REVIEW round behind this handoff
             # completed and consolidated a real action list — the dispatch
             # failure is infra-side, not evidence the ticket is churning.
@@ -758,9 +764,8 @@ def _hold_on_merge_conflict(job: _DispatchJob, exc: BaseMergeConflictError) -> N
     """Park the row on a base-merge conflict, keeping its handoff.
 
     A conflict recurs identically every tick, and the generic revert would loop
-    it. The park needs a RUNNING row this job still owns. When the park is a
-    no-op, fall back to the generic clear-and-revert so the failure is never
-    retried silently.
+    it. The park needs a RUNNING row this job still owns; a no-op park clears
+    the handoff and pages, so the failure is never retried silently.
     """
     parked = park_for_merge_conflict(
         ticket_id=job.ticket_id,
@@ -770,7 +775,9 @@ def _hold_on_merge_conflict(job: _DispatchJob, exc: BaseMergeConflictError) -> N
         detail=str(exc),
     )
     if not parked:
-        _stamp_dispatch_failure(job, exc)
+        _stamp_dispatch_failure(
+            job, exc, owner_session_id=job.pending.requested_by_session_id
+        )
         return
     _record_fix_stage_errored(
         session_id=job.pending.requested_by_session_id,

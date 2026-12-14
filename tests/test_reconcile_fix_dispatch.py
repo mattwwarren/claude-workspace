@@ -360,11 +360,12 @@ def test_merge_conflict_park_noop_falls_back_to_clear_and_revert(
     acme_client: ClientConfig,
     stub_dispatch: _DispatchRecorder,
 ) -> None:
-    """A conflict whose park is a no-op takes the generic clear-and-revert.
+    """A conflict on a row a newer session owns leaves that session's claim.
 
     The row is RUNNING under a newer claim (a different ``session_id``), so the
-    park matches nothing. The handoff is cleared and the failure is surfaced as
-    ``fix_dispatch_failed``, never retried silently.
+    park matches nothing. The stale handoff is cleared and the failure is
+    surfaced as ``fix_dispatch_failed``, but the row is not reverted: that
+    would dispatch a second worker beside the live one.
     """
     from cw.exceptions import BaseMergeConflictError
 
@@ -383,7 +384,8 @@ def test_merge_conflict_park_noop_falls_back_to_clear_and_revert(
     assert acted == []
     task = _only_task()
     assert task.pending_fix_dispatch is None
-    assert task.status == QueueItemStatus.PENDING
+    assert task.status == QueueItemStatus.RUNNING
+    assert task.session_id == "newer-review-sess"
     attention = read_events(event_types=[OrchestratorEventType.SESSION_NEEDS_ATTENTION])
     assert len(attention) == 1
     assert attention[0].payload["paused_status"] == "fix_dispatch_failed"
