@@ -206,15 +206,16 @@ class TestServeSseSession:
         closed: list[Any] = []
 
         async def _run() -> None:
-            await serve_sse_session(
-                _FakeSse(),
-                {},
-                None,
-                None,
-                mcp_server=_FakeMcpServer(run_error=RuntimeError("boom")),
-                open_queue=lambda: q,
-                close_queue=closed.append,
-            )
+            with anyio.fail_after(5):
+                await serve_sse_session(
+                    _FakeSse(),
+                    {},
+                    None,
+                    None,
+                    mcp_server=_FakeMcpServer(run_error=RuntimeError("boom")),
+                    open_queue=lambda: q,
+                    close_queue=closed.append,
+                )
 
         with pytest.raises(BaseExceptionGroup):
             anyio.run(_run)
@@ -229,15 +230,16 @@ class TestServeSseSession:
             return queue.SimpleQueue()
 
         async def _run() -> None:
-            await serve_sse_session(
-                _FakeSse(connect_error=ValueError("no connect")),
-                {},
-                None,
-                None,
-                mcp_server=_FakeMcpServer(),
-                open_queue=open_queue,
-                close_queue=closed.append,
-            )
+            with anyio.fail_after(5):
+                await serve_sse_session(
+                    _FakeSse(connect_error=ValueError("no connect")),
+                    {},
+                    None,
+                    None,
+                    mcp_server=_FakeMcpServer(),
+                    open_queue=open_queue,
+                    close_queue=closed.append,
+                )
 
         with pytest.raises(ValueError, match="no connect"):
             anyio.run(_run)
@@ -252,14 +254,16 @@ class TestDrainToPeer:
         async def _run() -> Any:
             send, recv = anyio.create_memory_object_stream[Any](8)
             q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
-            async with anyio.create_task_group() as tg:
-                tg.start_soon(_drain_to_peer, q, send, "t")
-                await anyio.sleep(0)
-                q.put({"n": 1})
-                first = await recv.receive()
-                await recv.aclose()
-                q.put({"n": 2})
-                # Drain's next send hits a closed peer and returns, ending the group.
+            with anyio.fail_after(5):
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(_drain_to_peer, q, send, "t")
+                    await anyio.sleep(0)
+                    q.put({"n": 1})
+                    first = await recv.receive()
+                    await recv.aclose()
+                    q.put({"n": 2})
+                    # The drain's next send hits a closed peer and it returns,
+                    # ending the group.
             return first
 
         first = anyio.run(_run)
