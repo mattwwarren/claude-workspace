@@ -1110,6 +1110,13 @@ class TestPrCreateEvidence:
             # The body of a quoted ``cat`` heredoc is data, quotes and all.
             'echo "$(cat <<\'EOF\'\n"; gh pr create\nEOF\n)"',
             'gh pr create --body "$(cat <<\'EOF\'\nsay "hi"\nEOF\n)" --dry-run',
+            # ``deploy.sh`` is what runs; ``-c`` is only its argument.
+            "bash deploy.sh -c 'gh pr create'",
+            # Without ``-c`` the shell runs no script from its arguments.
+            "echo gh pr create | bash -l",
+            # A quoted substitution that never closes. The ``"`` sits in single
+            # quotes, so reading past the check would expose the words after it.
+            "echo \"$(x '\"; gh pr create #'",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
