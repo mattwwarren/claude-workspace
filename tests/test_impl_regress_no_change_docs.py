@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from tests._shared.git_repos import _clean_git_env, git_in
+from tests._shared.skip_markers import requires_jq
 from tests._shared.workflow_text import _bash_fences, _cmd, _norm, _section_between
 
 if TYPE_CHECKING:
@@ -203,6 +204,8 @@ def _run_fence(
     return result.stdout.strip()
 
 
+@requires_jq
+@pytest.mark.platform_sensitive
 def test_fence_records_the_arrival_head_by_default(worktree: Path) -> None:
     head = git_in(worktree, "rev-parse", "HEAD")
 
@@ -211,6 +214,8 @@ def test_fence_records_the_arrival_head_by_default(worktree: Path) -> None:
     assert recorded == f"{_SESSION} {head}\n"
 
 
+@requires_jq
+@pytest.mark.platform_sensitive
 @pytest.mark.parametrize(
     "exported",
     [{"MODE": "production"}, {"MODE": "completion"}, {_MODE_VAR: "production"}],
@@ -226,6 +231,8 @@ def test_fence_captures_the_arrival_head_despite_other_values(
     assert recorded == f"{_SESSION} {head}\n"
 
 
+@requires_jq
+@pytest.mark.platform_sensitive
 def test_completion_run_reports_no_code_change(worktree: Path) -> None:
     _run_fence(worktree)
     git_in(worktree, "commit", "--allow-empty", "-m", "marker only")
@@ -233,6 +240,8 @@ def test_completion_run_reports_no_code_change(worktree: Path) -> None:
     assert _run_fence(worktree, "completion") == "no code change"
 
 
+@requires_jq
+@pytest.mark.platform_sensitive
 def test_completion_run_reports_code_changed(worktree: Path) -> None:
     _run_fence(worktree)
     (worktree / "module.py").write_text("x = 1\n", encoding="utf-8")
@@ -242,6 +251,8 @@ def test_completion_run_reports_code_changed(worktree: Path) -> None:
     assert _run_fence(worktree, "completion") == "code changed"
 
 
+@requires_jq
+@pytest.mark.platform_sensitive
 @pytest.mark.parametrize(
     "record",
     [f"{_SESSION} \n", f"{_SESSION}\n", f"{_SESSION} {'0' * 40}\n"],

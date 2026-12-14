@@ -13,7 +13,6 @@ from __future__ import annotations
 import ast
 import json
 import os
-import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -26,17 +25,12 @@ from cw.review_convergence._merge_tolerance import TIP_CHECK_BUDGET_SECONDS
 from tests import _review_monitor_helpers as rm_helpers
 from tests._shared.git_repos import _clean_git_env
 from tests._shared.guard_fences import substitute_fence_placeholders
+from tests._shared.skip_markers import requires_jq
 from tests._shared.workflow_text import _appendix, _cmd
 from tests.test_auto_dev_preflight_resolutions import _after
 
 _ROOT = Path(__file__).resolve().parent.parent
 _PROBE = "cw worktree merge-probe"
-
-# Skip only off CI: a CI runner without jq must fail, not silently pass unrun.
-requires_jq = pytest.mark.skipif(
-    shutil.which("jq") is None and not os.environ.get("CI"),
-    reason="jq not installed",
-)
 
 #: Every source file that really spawns ``git merge-tree``: path ->
 #: (the name ADR-0022 must carry, why it is allowlisted).
