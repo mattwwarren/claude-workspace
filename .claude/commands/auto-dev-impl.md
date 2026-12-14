@@ -897,7 +897,7 @@ cd "$TMPWT" && <test_command>
 TEST_RC=$?
 [ "$TEST_RC" -eq 0 ] || { echo "IMPL_FAILED: Step 2.5 gate 3: test command exited $TEST_RC"; exit 1; }
 <more_gate_lines>
-echo "commits since fork: $(git -C "$TMPWT" log --oneline "$FORK_POINT"..HEAD | wc -l)"
+echo "commits since fork: $(git -C "$TMPWT" rev-list --count "$FORK_POINT"..HEAD)"
 CW_STEP25
 }
 python3 <GATE_JOB> run --name step25-gates --command "$GATE_BODY"
@@ -917,7 +917,7 @@ python3 <GATE_JOB> run --name step25-gates --command "$GATE_BODY"
 
    **Gate 4 failure text (interactive and headless).** When the no-baseline or strict-override branch fails, the failure text — the AskUserQuestion body, or `blocker.details` after `Step 2.5 gate 4 failed:` — is the verbatim mypy output, followed by the rule this gate enforces, quoted exactly as the Stage 2 Type check gate states it: "fix every mypy error in touched files, pre-existing ones included — treat those as active bugs, not noise to inherit." It also names the scope: the touched files the re-run covered (list them), because the rule applies to the errors in those files, not only to errors this diff introduced. Never reason from fork-point error-count deltas ("N errors now vs M at the fork point") on this branch, never describe pre-existing errors in a touched file as tolerated, and never tell the worker that fixing pre-existing errors inside a touched file is optional or out of scope: a no-baseline repo's standard is zero mypy errors in every touched file. `$FORK_POINT` is used only for baseline detection and the baseline no-growth check. When a baseline applies instead, the failure text states that rule: the blocking set is what `MYPY_BASELINE_CMD` reports in touched files, and the baseline file may not gain entries since `$FORK_POINT`.
 
-5. **Incremental commit discipline** (Mitigation 3): the job prints `commits since fork: <n>` (`git -C "$TMPWT" log --oneline "$FORK_POINT"..HEAD | wc -l`); it MUST be > 1 for any non-trivial change (>50 lines OR >3 files touched). A single commit on a large change → flag as discipline failure in friction (does NOT block, but compromises OOM recovery for any follow-up fix loop; record `"impl_no_incremental_commits"` in `friction_highlights`).
+5. **Incremental commit discipline** (Mitigation 3): the job prints `commits since fork: <n>` (`git -C "$TMPWT" rev-list --count "$FORK_POINT"..HEAD`); it MUST be > 1 for any non-trivial change (>50 lines OR >3 files touched). A single commit on a large change → flag as discipline failure in friction (does NOT block, but compromises OOM recovery for any follow-up fix loop; record `"impl_no_incremental_commits"` in `friction_highlights`).
 
 **On gate failure (gate setup itself — e.g. `git worktree add` erroring or the gate path being held by a live run — or any of checks 1, 3, 4):**
 - **Interactive:** AskUserQuestion with the failed-check output: "Implementation agent's completion claim failed gate <N>: <details>. Retry impl, abort ticket, or override?"
