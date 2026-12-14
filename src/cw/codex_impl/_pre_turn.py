@@ -69,7 +69,7 @@ class _Pre:
     plan_text: str | None
     facts: GitFacts
     prompt: str
-    needs_merge: bool
+    merge_commit: str | None
     allowed: frozenset[str]
     approved: frozenset[str]
     friction: list[str]
@@ -204,7 +204,7 @@ def _assemble(
         plan_text,
         facts,
         prompt,
-        probe.needs_merge,
+        probe.merge_commit,
         allowed or frozenset(),
         frozenset(approved),
         friction,
@@ -244,7 +244,7 @@ def _prepare(run: _Run, scratch: Path) -> _Pre | ImplBlock:
     if reentry is not None and reentry.disposition is Disposition.ADVANCE:
         friction = [*recovered, *reentry.friction]
         return _Pre(
-            plan_text, facts, "", False, frozenset(), frozenset(), friction, reentry
+            plan_text, facts, "", None, frozenset(), frozenset(), friction, reentry
         )
     return _assemble(run, snapshot, recovered, guarded, reentry)
 
@@ -253,9 +253,11 @@ def _begin_merge(run: _Run, pre: _Pre) -> MergeOutcome | ImplBlock | None:
     """The adopted merge, else the conflict merge cw starts (a conflicting base)."""
     if pre.resume is not None and pre.resume.merge is not None:
         return pre.resume.merge.outcome
-    if not pre.needs_merge:
+    if pre.merge_commit is None:
         return None
-    return merge_default_on_conflict(run.worktree, base_branch=run.base_branch)
+    return merge_default_on_conflict(
+        run.worktree, base_branch=run.base_branch, commit=pre.merge_commit
+    )
 
 
 def _start(run: _Run, pre: _Pre) -> _Flow | ImplBlock:

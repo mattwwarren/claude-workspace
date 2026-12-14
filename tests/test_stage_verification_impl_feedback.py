@@ -16,12 +16,13 @@ from unittest.mock import patch
 
 import pytest
 
-from cw.merge_probe import GitFailedError, MergeProbe, MergeTreeResult
+from cw.merge_probe import MergeProbe, MergeTreeResult
 from cw.models import TicketTask
 from cw.models.review_feedback import ReviewFeedback
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
 from cw.stage_verification.impl_feedback import (
     STALE_PREFIX,
+    MergeOutcome,
     abort_merge,
     merge_default_on_conflict,
     probe_default_branch,
@@ -205,6 +206,13 @@ def _origin_default_moves(
     push_commit_to_origin(Path(origin), "main", tmp_path / "side", filename, content)
 
 
+def _merge_probed(repo: Path) -> MergeOutcome | ImplBlock:
+    """Probe ``main``, then merge the commit the probe saw, as the codex turn does."""
+    commit = probe_default_branch(repo, base_branch="main").merge_commit
+    assert commit is not None
+    return merge_default_on_conflict(repo, base_branch="main", commit=commit)
+
+
 class TestProbeDefaultBranch:
     def test_fetch_failure_is_friction_and_no_merge(
         self, repo: Path, tmp_path: Path
@@ -293,9 +301,7 @@ class TestMergeDefaultOnConflict:
         commit_tracked_file(repo, "clash.py", "mine\n")
         _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
         _origin_default_moves(repo, tmp_path, "other.py", "other\n")
-        probe = probe_default_branch(repo, base_branch="main")
-        assert probe.needs_merge
-        outcome = merge_default_on_conflict(repo, base_branch="main")
+        outcome = _merge_probed(repo)
         assert not isinstance(outcome, ImplBlock)
         assert outcome.merge_files == frozenset({"clash.py", "other.py"})
         assert outcome.conflicted == frozenset({"clash.py"})
@@ -310,8 +316,7 @@ class TestMergeDefaultOnConflict:
         commit_tracked_file(repo, "clash.py", "mine\n")
         _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
         _origin_default_moves(repo, tmp_path, "café.txt", "accent\n")
-        assert probe_default_branch(repo, base_branch="main").needs_merge
-        outcome = merge_default_on_conflict(repo, base_branch="main")
+        outcome = _merge_probed(repo)
         assert not isinstance(outcome, ImplBlock)
         assert outcome.merge_files == frozenset({"clash.py", '"caf\\303\\251.txt"'})
 
@@ -322,7 +327,9 @@ class TestMergeDefaultOnConflict:
         with patch(
             "cw.stage_verification.impl_feedback.merge_tree", return_value=unavailable
         ):
-            outcome = merge_default_on_conflict(repo, base_branch="main")
+            outcome = merge_default_on_conflict(
+                repo, base_branch="main", commit=git_in(repo, "rev-parse", "HEAD")
+            )
         assert isinstance(outcome, ImplBlock)
         assert "too old" in outcome.details
         assert not (repo / ".git" / "MERGE_HEAD").exists()
@@ -334,7 +341,8 @@ class TestMergeDefaultOnConflict:
         _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
         git_in(repo, "fetch", "origin", "main")
         (repo / "clash.py").write_text("uncommitted local\n", encoding="utf-8")
-        outcome = merge_default_on_conflict(repo, base_branch="main")
+        theirs = git_in(repo, "rev-parse", "origin/main")
+        outcome = merge_default_on_conflict(repo, base_branch="main", commit=theirs)
         assert isinstance(outcome, ImplBlock)
         assert outcome.details.startswith("git merge origin/main failed")
 
@@ -357,8 +365,7 @@ class TestMergeDefaultOnConflict:
         (side / incoming).parent.mkdir(parents=True, exist_ok=True)
         commit_tracked_file(side, incoming, "theirs\n")
         git_in(side, "push", "origin", "main")
-        assert probe_default_branch(repo, base_branch="main").needs_merge
-        outcome = merge_default_on_conflict(repo, base_branch="main")
+        outcome = _merge_probed(repo)
         assert isinstance(outcome, ImplBlock)
         assert outcome.reason == IMPL_FAILED
         assert f"untracked worktree file(s): {ignored}." in outcome.details
@@ -384,8 +391,7 @@ class TestMergeDefaultOnConflict:
         git_in(side, "mv", "env.example", ".env")
         git_in(side, "commit", "-m", "rename")
         git_in(side, "push", "origin", "main")
-        assert probe_default_branch(repo, base_branch="main").needs_merge
-        outcome = merge_default_on_conflict(repo, base_branch="main")
+        outcome = _merge_probed(repo)
         assert isinstance(outcome, ImplBlock)
         assert (repo / ".env").read_bytes() == _LOCAL_BYTES
         assert not (repo / ".git" / "MERGE_HEAD").exists()
@@ -400,8 +406,8 @@ class TestMergeDefaultOnConflict:
         self._ignore_and_write(repo, ".env")
         commit_tracked_file(repo, "clash.py", "mine\n")
         _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
-        assert probe_default_branch(repo, base_branch="main").needs_merge
-        checked = git_in(repo, "rev-parse", "origin/main")
+        checked = probe_default_branch(repo, base_branch="main").merge_commit
+        assert checked is not None
 
         def _check_then_advance(*args: Any, **kwargs: Any) -> list[str] | None:
             found = untracked_clobbers(*args, **kwargs)
@@ -415,7 +421,9 @@ class TestMergeDefaultOnConflict:
             "cw.stage_verification.impl_feedback.untracked_clobbers",
             side_effect=_check_then_advance,
         ):
-            outcome = merge_default_on_conflict(repo, base_branch="main")
+            outcome = merge_default_on_conflict(
+                repo, base_branch="main", commit=checked
+            )
 
         assert not isinstance(outcome, ImplBlock)
         assert git_in(repo, "rev-parse", "origin/main") != checked
@@ -434,35 +442,56 @@ class TestMergeDefaultOnConflict:
     ) -> None:
         commit_tracked_file(repo, "clash.py", "mine\n")
         _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
-        assert probe_default_branch(repo, base_branch="main").needs_merge
         with patch(
             "cw.stage_verification.impl_feedback.untracked_clobbers",
             return_value=None,
         ):
-            outcome = merge_default_on_conflict(repo, base_branch="main")
+            outcome = _merge_probed(repo)
         assert isinstance(outcome, ImplBlock)
         assert outcome.details.endswith("could not be listed")
         assert not (repo / ".git" / "MERGE_HEAD").exists()
 
-    def test_a_failed_merge_is_an_impl_block(self, repo: Path) -> None:
-        outcome = merge_default_on_conflict(repo, base_branch="no-such-branch")
+    def test_a_commit_git_cannot_read_is_an_impl_block(self, repo: Path) -> None:
+        outcome = merge_default_on_conflict(repo, base_branch="main", commit="0" * 40)
         assert isinstance(outcome, ImplBlock)
         assert outcome.reason == IMPL_FAILED
         assert outcome.details.startswith("cannot measure the default-branch merge:")
-        assert "origin/no-such-branch does not resolve" in outcome.details
-
-    def test_a_base_resolution_that_times_out_names_the_ref(self, repo: Path) -> None:
-        timed_out = GitFailedError("git rev-parse timed out after 30s")
-        with patch(
-            "cw.stage_verification.impl_feedback.resolve_base", side_effect=timed_out
-        ):
-            outcome = merge_default_on_conflict(repo, base_branch="main")
-        assert isinstance(outcome, ImplBlock)
-        assert outcome.reason == IMPL_FAILED
-        assert outcome.details.startswith("cannot measure the default-branch merge:")
-        assert "origin/main" in outcome.details
-        assert "timed out after 30s" in outcome.details
         assert not (repo / ".git" / "MERGE_HEAD").exists()
+
+    @pytest.mark.parametrize(
+        "later",
+        [
+            pytest.param({"clash.py": "mine\n"}, id="merges-cleanly"),
+            pytest.param(
+                {"clash.py": "mine\n", "second.py": "theirs\n"},
+                id="conflicts-elsewhere",
+            ),
+        ],
+    )
+    def test_a_base_that_moves_after_the_probe_is_not_merged(
+        self, repo: Path, tmp_path: Path, later: dict[str, str]
+    ) -> None:
+        """#4145: the merge takes the commit that gave the conflict verdict.
+
+        A sibling worktree may fetch a newer ``origin/main`` between the two.
+        """
+        commit_tracked_file(repo, "second.py", "mine\n")
+        commit_tracked_file(repo, "clash.py", "mine\n")
+        _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
+        probe = probe_default_branch(repo, base_branch="main")
+        probed = probe.merge_commit
+        assert probed is not None
+        for name, content in later.items():
+            _origin_default_moves(repo, tmp_path, name, content)
+        git_in(repo, "fetch", "origin", "main")
+
+        outcome = merge_default_on_conflict(repo, base_branch="main", commit=probed)
+
+        assert not isinstance(outcome, ImplBlock)
+        assert git_in(repo, "rev-parse", "origin/main") != probed
+        assert git_in(repo, "rev-parse", "MERGE_HEAD") == probed
+        assert outcome.conflicted == frozenset(probe.conflicted_files)
+        assert outcome.merge_files == frozenset({"clash.py"})
 
 
 class TestAbortMerge:

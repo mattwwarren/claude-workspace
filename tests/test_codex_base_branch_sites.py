@@ -182,9 +182,11 @@ def test_a_conflicting_row_merges_the_target_and_reports_its_files(
 ) -> None:
     _conflict_on(epic, tmp_path, target)
     probe = probe_default_branch(epic, base_branch=target)
-    assert probe.needs_merge
+    assert probe.merge_commit is not None
     assert probe.conflicted_files == ("feature.py",)
-    merged = merge_default_on_conflict(epic, base_branch=target)
+    merged = merge_default_on_conflict(
+        epic, base_branch=target, commit=probe.merge_commit
+    )
     assert isinstance(merged, MergeOutcome)
     assert "feature.py" in merged.merge_files
     assert git_in(epic, "rev-parse", "MERGE_HEAD") == git_in(

@@ -16,10 +16,10 @@ The default-branch merge is two steps, split because
 :func:`cw.stage_verification.baseline.capture_cycle_baseline` refuses a worktree
 with ``MERGE_HEAD`` or unmerged paths: :func:`probe_default_branch` is read-only
 and runs before the baseline; :func:`merge_default_on_conflict` runs after it,
-only when the probe saw a conflict, and leaves the conflicts in the tree for
-the turn to resolve. Every conflicting IMPL row merges and resolves, repair or
-not (#4145): a row parked for a conflicting branch is re-dispatched to resolve
-it.
+only when the probe saw a conflict, merges the commit the probe saw and leaves
+the conflicts in the tree for the turn to resolve. Every conflicting IMPL row
+merges and resolves, repair or not (#4145): a row parked for a conflicting
+branch is re-dispatched to resolve it.
 """
 
 from __future__ import annotations
@@ -33,12 +33,7 @@ from typing import TYPE_CHECKING, Final
 
 from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_output, run_git
 from cw.gh import fetch_pr_view, fetch_repo_name_with_owner, github_pr_url
-from cw.merge_probe import (
-    GitFailedError,
-    merge_tree,
-    probe_default_merge,
-    resolve_base,
-)
+from cw.merge_probe import merge_tree, probe_default_merge
 from cw.models.scope_recovery import (
     SCOPE_RETRY_STALE_PREFIX,
     SCOPE_RETRY_UNREADABLE_PREFIX,
@@ -224,11 +219,19 @@ def verify_entry_bindings(task: TicketTask, worktree: Path) -> ImplBlock | None:
 
 @dataclass(frozen=True)
 class ProbeOutcome:
-    """What the read-only default-branch probe found."""
+    """What the read-only default-branch probe found.
+
+    ``merge_commit`` is the ``origin/<base>`` commit that conflicts, ``None``
+    when nothing does. ``conflicted_files`` are the paths of that commit.
+    """
 
     friction: tuple[str, ...] = ()
-    needs_merge: bool = False
+    merge_commit: str | None = None
     conflicted_files: tuple[str, ...] = ()
+
+    @property
+    def needs_merge(self) -> bool:
+        return self.merge_commit is not None
 
 
 @dataclass(frozen=True)
@@ -268,7 +271,8 @@ def probe_default_branch(worktree: Path, *, base_branch: str) -> ProbeOutcome:
 
     A failed fetch or an unavailable probe is friction
     (``merge_probe_unavailable: ...``) and no merge. A conflict sets
-    ``needs_merge`` with the conflicted files. It never mutates the tree.
+    ``merge_commit`` to the probed commit, with the conflicted files. It never
+    mutates the tree.
     """
     failed = fetch_default_branch(worktree, base_branch)
     if failed is not None:
@@ -280,7 +284,9 @@ def probe_default_branch(worktree: Path, *, base_branch: str) -> ProbeOutcome:
         )
     if probe.state != "conflict":
         return ProbeOutcome()
-    return ProbeOutcome(needs_merge=True, conflicted_files=probe.conflicted_files)
+    return ProbeOutcome(
+        merge_commit=probe.base_sha, conflicted_files=probe.conflicted_files
+    )
 
 
 def _z_paths(worktree: Path, args: list[str]) -> list[str]:
@@ -347,30 +353,22 @@ def printable(text: str) -> str:
 
 
 def merge_default_on_conflict(
-    worktree: Path, *, base_branch: str
+    worktree: Path, *, base_branch: str, commit: str
 ) -> MergeOutcome | ImplBlock:
-    """Start ``git merge --no-commit --no-ff origin/<base_branch>`` leaving conflicts.
+    """Start ``git merge --no-commit --no-ff <commit>`` leaving conflicts.
 
-    Call only after the clean-start baseline is captured and only when
-    :func:`probe_default_branch` set ``needs_merge``. Returns the merge-side
-    file set (``git diff --name-only HEAD...origin/<base_branch>``) and the
-    conflicted merge-tree oid, or an ``impl_failed`` block when git cannot
-    start the merge or the merge would overwrite an untracked worktree file
-    (nothing is merged).
+    Call only after the clean-start baseline is captured, with the
+    ``merge_commit`` :func:`probe_default_branch` found conflicting;
+    *base_branch* names it in the block text. Returns the merge-side file set
+    (``git diff --name-only HEAD...<commit>``) and the conflicted merge-tree
+    oid, or an ``impl_failed`` block when git cannot start the merge or the
+    merge would overwrite an untracked worktree file (nothing is merged).
 
-    ``origin/<base_branch>`` is resolved to one commit id first, and every step
-    reads that id: a sibling worktree can fetch a newer base at any moment, and
-    a merge of the moved ref would write paths the overwrite check never saw.
+    ``origin/<base_branch>`` is not read again: a sibling worktree can fetch a
+    newer base at any moment, and the moved ref may merge cleanly, conflict in
+    other files or write paths the overwrite check never saw.
     """
     ref = f"origin/{base_branch}"
-    try:
-        commit = resolve_base(worktree, base_branch, LOCAL_GIT_TIMEOUT_SECONDS)
-    except GitFailedError as exc:
-        return ImplBlock(
-            IMPL_FAILED,
-            f"cannot measure the default-branch merge: {ref} was not resolved: "
-            + redact_and_cap(str(exc)),
-        )
     tree = merge_tree(worktree, "HEAD", commit)
     if tree.tree is None:
         return ImplBlock(

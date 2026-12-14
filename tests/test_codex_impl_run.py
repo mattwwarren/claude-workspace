@@ -55,6 +55,7 @@ from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.outbox import OutboxRole
 from cw.scope_grants import review_policy_fingerprint
 from cw.stage_verification.impl_block import ImplBlock
+from cw.stage_verification.impl_feedback import ProbeOutcome, probe_default_branch
 from cw.stage_verification.push import SYNTHETIC_MISMATCH_PREFIX
 from cw.ticket_snapshot import TicketSnapshot, normalize_ticket_id, write_snapshot
 from cw.tracker import TRACKER_LINEAR
@@ -1391,6 +1392,38 @@ def test_repair_conflict_merges_default_then_commit_concludes_the_merge(
     (call,) = h.impl_calls
     assert "clash.py" in str(call["stdin"]).split("Default-branch merge")[1]
     assert not [f for f in result.friction_highlights if "dirty_start" in f]
+
+
+def test_the_merge_takes_the_commit_the_probe_saw(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    """#4145: the base moves to a commit that merges cleanly between the probe and
+    the merge; the turn still gets the merge its prompt describes."""
+    h = harness(repair=True)
+    _conflicting_repair(h, tmp_path)
+    probed: list[str] = []
+
+    def _probe_then_base_moves(worktree: Path, *, base_branch: str) -> ProbeOutcome:
+        outcome = probe_default_branch(worktree, base_branch=base_branch)
+        probed.append(git_in(worktree, "rev-parse", "origin/main"))
+        push_commit_to_origin(h.origin, "main", tmp_path / "side", "clash.py", "mine\n")
+        # A sibling worktree's fetch updates the shared tracking ref.
+        git_in(worktree, "fetch", "origin", "main")
+        return outcome
+
+    # The base's side, so the moved base still merges and the run can complete.
+    h.turn(files={"clash.py": "theirs\n"})
+    with patch(
+        "cw.codex_impl._pre_turn.probe_default_branch",
+        side_effect=_probe_then_base_moves,
+    ):
+        result = h.run()
+
+    assert result.status == "stage_complete"
+    parents = git_in(h.worktree, "rev-list", "--parents", "-n", "1", "HEAD").split()
+    assert parents[2:] == probed
+    (call,) = h.impl_calls
+    assert "- clash.py" in str(call["stdin"]).split("Default-branch merge")[1]
 
 
 def test_a_merge_that_cannot_start_blocks_before_the_turn(
