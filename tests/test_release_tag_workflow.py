@@ -1315,8 +1315,9 @@ def test_dry_run_summary_would_not_tag_when_ci_is_not_green(tmp_path: Path) -> N
         fake_bin, tag_exists="false", release_exists="false", ci_green="false"
     )
     assert result.returncode == 0, result.stderr
-    assert "WOULD create and push tag" not in result.stdout
+    assert "WOULD create" not in result.stdout
     assert "CI has not succeeded for this commit" in result.stdout
+    assert "would NOT create a release" in result.stdout
 
 
 def test_dry_run_summary_would_tag_when_ci_check_was_skipped(tmp_path: Path) -> None:
