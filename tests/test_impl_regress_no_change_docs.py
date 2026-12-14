@@ -6,7 +6,7 @@ records that it changed no code, and it changes no gate.
 
 from __future__ import annotations
 
-from tests._shared.workflow_text import _bash_fences, _cmd, _norm
+from tests._shared.workflow_text import _bash_fences, _cmd, _norm, _section_between
 
 _HEADING = "### Regress that ends with no code change"
 _REVIEW_TAG = "<!-- el: impl.regress-review-findings -->"
@@ -36,9 +36,7 @@ def _raw_content() -> str:
 
 
 def _raw_section() -> str:
-    content = _raw_content()
-    start = content.index(_HEADING)
-    return content[start : content.index(_NEXT_TAG, start)]
+    return _section_between(_raw_content(), _HEADING, _NEXT_TAG)
 
 
 def _section() -> str:
