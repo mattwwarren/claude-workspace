@@ -10,16 +10,20 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import patch
 
 import pytest
 
+from cw._git import git_output
 from cw.codex_fix_loop.cycle_restore import REF_ROOT, latest_preserved_ref
 from cw.codex_fix_loop.provenance import (
     PROVENANCE_SENTINEL,
     RefusalRecord,
+    RefusedProvenance,
+    RepairRecord,
     ValidProvenance,
     canonical_record,
     digest_plan_text,
@@ -28,6 +32,7 @@ from cw.codex_fix_loop.provenance import (
     read_provenance,
 )
 from cw.codex_fix_loop.restore_report import CycleRestore
+from cw.codex_impl import _reapply
 from cw.codex_impl._pre_turn import merge_head
 from cw.codex_runner import CodexRunResult
 from cw.dev_queue import load_dev_queue
@@ -66,7 +71,6 @@ from tests.test_codex_impl_run import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 __all__ = ["harness"]
@@ -806,3 +810,95 @@ def test_a_discard_that_cannot_reset_is_logged(
         h.run()
 
     assert "discard-stuck" in caplog.text
+
+
+def test_a_record_without_a_plan_digest_never_matches_a_run_without_a_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two missing digests are not a match: no plan means nothing to compare."""
+    gate = RefusalRecord(kind=RefusalKind.QUALITY_GATE_RED, reason="r", diagnostics="d")
+    record = RefusedProvenance(
+        version=1,
+        repository=None,
+        client="test",
+        ticket=TICKET,
+        stage="impl",
+        source_head="a" * 40,
+        base="a" * 40,
+        plan_digest=None,
+        fence=None,
+        manifest=(),
+        refusal=gate,
+        first_refusal=None,
+        repair=RepairRecord(),
+        final_kind=RefusalKind.QUALITY_GATE_RED,
+    )
+    run = cast(
+        "Any",
+        SimpleNamespace(
+            client=SimpleNamespace(name="test"),
+            task=SimpleNamespace(ticket_id=TICKET),
+            worktree=Path(),
+        ),
+    )
+    flow = _flow(merge=None, resume=None, merge_commit=None)
+    flow.pre.plan_text = None
+    monkeypatch.setattr(_reapply, "_resolve_repo_slug", lambda _worktree: None)
+    monkeypatch.setattr(_reapply, "_stale", lambda *_args: False)
+
+    assert (
+        _reapply._mismatch(run, flow, "ref", record)
+        is _reapply.ReapplyOutcome.PLAN_MISMATCH
+    )
+
+
+@pytest.mark.parametrize("repo", ["not-a-repo", "missing"])
+def test_a_ref_git_cannot_resolve_is_stale(tmp_path: Path, repo: str) -> None:
+    worktree = tmp_path / repo
+    if repo == "not-a-repo":
+        worktree.mkdir()
+    run = cast("Any", SimpleNamespace(worktree=worktree))
+    flow = cast("Any", SimpleNamespace(baseline=SimpleNamespace(head_sha="a" * 40)))
+
+    assert _reapply._stale(run, flow, "refs/none", cast("Any", None)) is True
+
+
+def test_a_diff_that_fails_is_an_apply_failure(
+    harness: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness()
+    _pin(h)
+
+    def _fail(argv: list[str], **kwargs: Any) -> str:
+        if argv[0] == "diff":
+            raise subprocess.CalledProcessError(1, "diff")
+        return git_output(argv, **kwargs)
+
+    monkeypatch.setattr(_reapply, "git_output", _fail)
+    h.turn()
+
+    result = h.run()
+
+    assert result.status == "stage_complete"
+    assert "impl_restore:apply_failed" in result.friction_highlights
+    assert SECTION not in _prompt(h)
+
+
+def test_an_outcome_that_applied_nothing_discards_nothing(
+    harness: Callable[..., Harness],
+) -> None:
+    """Only a restored attempt gets the cleanup; every other exit is unchanged."""
+    h = harness()
+    ref = _pin(h)
+    _forged(h, ref, stage="fix")
+
+    def _writes_then_raises(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+        (h.worktree / "stray.txt").write_text("x\n", encoding="utf-8")
+        fault = "turn fault"
+        raise OSError(fault)
+
+    h.runner.add(stdin_contains(IMPL_TURN), _writes_then_raises)
+
+    h.run()
+
+    assert (h.worktree / "stray.txt").exists()
