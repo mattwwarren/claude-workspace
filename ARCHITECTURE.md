@@ -456,6 +456,13 @@ cites one of these.
     verdict-key miss or an unreadable sweep, because the router cannot defer
     from inside the gate. The fallback is observable by a WARNING and pinned at
     zero misses on the normal path.
+17. Trust the harness: cw calls out to a harness and trusts its tools,
+    configuration and skills, so a change adds no cw-side sandbox, guard or
+    hardening layer that restricts what a harness can do; a problem that only
+    arises because this repository develops cw is solved in this repository (a
+    reviewer, review extras, repository config), not in cw. Extending a guard
+    that this repository's tests already require to a new launch site is not a
+    new layer. It does not change the operator gates. — Source: GitHub #4328
 
 ## §8 Anti-patterns
 
@@ -549,6 +556,14 @@ principle, grounded in the same source document.
     every tick), or one with no per-tick cap or no wall-clock budget. —
     Source: `src/cw/reconcile/gate_plan_probes.py`,
     `src/cw/reconcile/dirty_checks.py`; GitHub #1232
+17. Restricting the harness from inside cw — a new or widened cw-side sandbox,
+    guard, tool or permission deny, stripped configuration or skills, or other
+    hardening layer that narrows what a harness can do; or a change under
+    `src/cw/` whose only motivating problem arises because this repository
+    develops cw, where a reviewer, review extras or repository config would
+    have solved it. Extending a guard that this repository's tests already
+    require to a new launch site is not a new layer. The operator gates are not
+    an instance of this. — Source: GitHub #4328
 
 ## Reference Table
 
