@@ -23,8 +23,8 @@ from tests._ci_shard_plugin import (
     pytest_collection_modifyitems,
     shard_of,
 )
+from tests._shared.workflow_text import _REPO_ROOT
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = "tests._ci_shard_plugin"
 INNER_TIMEOUT_S = 300
 FLAGS_TOGETHER_MESSAGE = "--shard-index and --num-shards must be given together"
