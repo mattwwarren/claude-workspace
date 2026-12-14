@@ -345,6 +345,8 @@ def test_a_repair_that_moves_head_blocks_without_a_ref(
     def _commit(worktree: Path) -> None:
         git_in(worktree, "add", "-A")
         git_in(worktree, "commit", "-m", "the repair committed on its own")
+        # Dirty edits that a preserving refusal would pin under a ref.
+        (worktree / WIDGET).write_text("WIDGET = 3\n", encoding="utf-8")
 
     h = harness(gates=_NEEDS_FIXED)
     h.turn()
