@@ -47,9 +47,9 @@ from cw.codex_fix_loop.provenance import (
     read_provenance,
 )
 from cw.codex_impl._gate_repair import repair_diagnostics
+from cw.codex_impl._pre_turn import repo_slug
 from cw.codex_impl._prompt import _escape_injected_fences
 from cw.codex_plan._prompt import _section
-from cw.pr_hydrate import _resolve_repo_slug
 from cw.stage_verification.baseline import CW_REVIEW_ARTIFACTS
 from cw.stage_verification.impl_block import IMPL_FAILED, REPAIRABLE_KINDS, ImplBlock
 from cw.stage_verification.posted_text import redact_and_cap
@@ -175,7 +175,7 @@ def _mismatch(
     identity = (record.client, record.ticket, record.repository) != (
         run.client.name,
         run.task.ticket_id,
-        _resolve_repo_slug(run.worktree),
+        repo_slug(run.worktree),
     )
     checks = (
         (record.stage != "impl", ReapplyOutcome.OTHER_STAGE),

@@ -533,7 +533,7 @@ def test_another_repository_is_an_identity_mismatch(
     h = harness()
     _pin(h)
     monkeypatch.setattr(
-        "cw.codex_impl._reapply._resolve_repo_slug", lambda _worktree: "acme/other"
+        "cw.codex_impl._pre_turn._resolve_repo_slug", lambda _worktree: "acme/other"
     )
     h.turn(files={})
 
@@ -843,7 +843,7 @@ def test_a_record_without_a_plan_digest_never_matches_a_run_without_a_plan(
     )
     flow = _flow(merge=None, resume=None, merge_commit=None)
     flow.pre.plan_text = None
-    monkeypatch.setattr(_reapply, "_resolve_repo_slug", lambda _worktree: None)
+    monkeypatch.setattr(_reapply, "repo_slug", lambda _worktree: None)
     monkeypatch.setattr(_reapply, "_stale", lambda *_args: False)
 
     assert (
