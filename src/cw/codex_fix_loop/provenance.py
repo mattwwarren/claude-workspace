@@ -10,8 +10,9 @@ preserved`` event only mirrors a few of its fields and is pruned with the inbox.
 :func:`read_provenance` reads a ref back as one of three outcomes: a valid
 record, a legacy ref (a plain ``git stash create`` message, written before this
 module existed), or a malformed one (anything that carries the sentinel but is
-not a record that matches its own tree). It never raises. Nothing restores from
-a ref yet; the reader exists so the restore (I2) has one place to ask.
+not a record that matches its own tree). It never raises. The one automatic
+reader is the codex IMPL restore (:mod:`cw.codex_impl._reapply`, RFC 0024 I2,
+#4252), which asks here before re-applying a ref's edits.
 
 Diagnostics are redacted (secret-looking lines withheld first, then the text
 redacted and capped) before they reach a record, through the one constructor
@@ -85,6 +86,10 @@ class RefusedProvenance(BaseModel):
     refusal: RefusalRecord
     first_refusal: RefusalRecord | None
     repair: RepairRecord
+    #: The refusal's kind after any repair turn; ``None`` is not restorable.
+    final_kind: RefusalKind | None = None
+    #: The default-branch commit the attempt was merging; ``None``: no merge.
+    merge_head: str | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +104,8 @@ class ProvenanceSeed:
     diagnostics: str
     first_refusal: RefusalRecord | None = None
     repair: RepairRecord = field(default_factory=RepairRecord)
+    final_kind: RefusalKind | None = None
+    merge_head: str | None = None
 
 
 @dataclass(frozen=True)
@@ -137,13 +144,15 @@ def digest_plan_text(text: str | None) -> str | None:
 
 
 def manifest_of(worktree: Path, rev: str) -> tuple[str, ...]:
-    """The sorted paths *rev*'s tree differs from ``HEAD`` in, both sides of a rename.
+    """The sorted paths *rev*'s tree differs from ``rev^1`` in, both sides of a rename.
 
-    The writer and the reader share this, so a record is checked against the
-    stash tree it rode in on and never against a dirty-path list.
+    ``rev^1`` is the ``HEAD`` the stash was made on, so the manifest stays true
+    after ``HEAD`` moves. The writer and the reader share this, so a record is
+    checked against the stash tree it rode in on and never against a dirty-path
+    list.
     """
     out = git_output(
-        ["diff", "--name-only", "--no-renames", "-z", "HEAD", rev],
+        ["diff", "--name-only", "--no-renames", "-z", f"{rev}^1", rev],
         cwd=worktree,
         errors="replace",
     )
@@ -175,6 +184,8 @@ def build_record(
         refusal=refusal_record(seed.kind, reason, seed.diagnostics),
         first_refusal=seed.first_refusal,
         repair=seed.repair,
+        final_kind=seed.final_kind,
+        merge_head=seed.merge_head,
     )
 
 

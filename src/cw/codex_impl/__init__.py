@@ -24,8 +24,9 @@ in :mod:`cw.stage_verification.impl_type_gate`), :mod:`._pre_turn` (the guards,
 the file fence, the prompt assembly, the baseline and the conflict merge),
 :mod:`._post_turn` (the post-turn gates, the commit and the push),
 :mod:`._gate_repair` (the one repair turn after a repairable gate refusal,
-RFC 0024 D-I2, #4248) and :mod:`._run` (the turn and the ordered flow,
-:func:`run_impl_stage_and_complete`).
+RFC 0024 D-I2, #4248), :mod:`._reapply` (the re-apply of a refused attempt's
+preserved edits before the turn, RFC 0024 I2, #4252) and :mod:`._run` (the
+turn and the ordered flow, :func:`run_impl_stage_and_complete`).
 It composes the stage-neutral :mod:`cw.codex_fix_loop` primitives and calls
 neither ``_run_fix_and_commit`` nor ``_commit_fix_cycle``.
 """

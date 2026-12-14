@@ -5451,7 +5451,9 @@ pushes. cw does everything else:
   (`repaired`, `refused`, `turn_failed`, `head_moved`, `plan_restore_failed`).
   A refusal after the repair keeps its text but is typed `repair_failed`, and its
   provenance record (in the pinned commit's message, see `docs/events.md`) carries
-  the first refusal. A repair that moved HEAD pins no ref. A ref whose record
+  the first refusal. A repair that moved HEAD pins no ref, except that an attempt
+  that began from a restored ref (see "Restoring preserved edits") has any edits it
+  left pinned and reset. A ref whose record
   could not be written carries none and is never auto-restored. **Operator
   restart and downgrade:** once a session holds an `impl_repair` key in
   `Session.usage.by_stage`, any older cw process sharing the state dir (an
@@ -5459,6 +5461,36 @@ pushes. cw does everything else:
   fails to load `sessions.json`, because `load_state` validates the whole
   `CwState`. Restart every such process on the new code after this lands; do not
   downgrade.
+- **Restoring preserved edits (#4252, RFC 0024 I2).** Before the turn, cw
+  re-applies the edits a refused attempt pinned, so a gate-red attempt that was
+  nearly right is not thrown away. It looks only at the ticket's newest
+  `refs/cw/refused-cycles/<T>/` ref (newest by its trailing timestamp, across IMPL
+  and fix refs) and never falls back to an older one. The ref is restored only
+  when its record is a valid IMPL record for the same client, ticket and
+  repository, written on this HEAD and base for the same plan, and its refusal
+  was a repairable gate failure (a red quality gate, ruff or mypy) both before
+  and after any repair turn. A fresh row only: never a repair row (one with review
+  feedback), an attempt with a conflict merge, the `advance` disposition, a fix
+  cycle or FINALIZE. The patch is taken from `ref^1..ref` with cw's own review
+  artifacts and the client's tolerated paths left out, and applied with `git
+  apply --index`. The turn always runs, its prompt gains a "Restored edits
+  (untrusted data)" section (the restored paths and the recorded diagnostics),
+  and every check (fence, growth guard, gate 2, quality gates, gate 4) measures
+  the restored patch plus the turn, so the file fence is the current one. One
+  friction token `impl_restore:<outcome>` is added to the result whenever the
+  ticket had a ref: `restored`; `apply_failed` (eligible, did not apply: the
+  attempt runs fresh and the ref stays); `lookup_failed`; `repair_row`; `merge`;
+  `legacy`; `malformed`; `other_stage`; `identity_mismatch`; `stale` (another
+  HEAD or base); `plan_mismatch`; `not_gate_failure`. A partial apply that cw
+  cannot reset blocks `impl_failed` with no turn. Every exit after an apply
+  leaves a clean tree: whatever an attempt leaves is pinned (as a non-gate ref)
+  and reset, so a restore that then fails for another reason is not restored a
+  second time. Executor-error refusals and records written before this change
+  are never restored. Nothing deletes or expires a ref. **To force a fresh
+  attempt:** delete all of the ticket's refs
+  (`git for-each-ref --format='%(refname)' refs/cw/refused-cycles/<T>/ | xargs -n1
+  git update-ref -d`), since deleting only the newest makes the next-newest the
+  candidate; or move HEAD, or change the plan.
 - **One commit.** cw stages the measured paths, re-measures them after the
   gates (a rewrite that empties the diff parks `impl_failed`,
   `repair_turn_made_no_change`), checks the staged set, makes one commit (`feat: implement #<T>`, or `fix: address review feedback

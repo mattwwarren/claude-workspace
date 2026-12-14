@@ -28,10 +28,11 @@ later failure (the reset, the rev-parse, or the clean re-check, as a
 ``CalledProcessError`` or an ``OSError``) is handled without raising and keeps
 the preserved ref and dirty paths.
 
-Only :mod:`cw.codex_fix_loop.commit` and :mod:`cw.codex_impl._run` call this
-module; :mod:`fence` and :mod:`baseline` must not import it. The outcome record
-and park text live in :mod:`restore_report`, re-exported here. The park text
-carries the ref name and the dirty path names, never diff text or hook output.
+Only :mod:`cw.codex_fix_loop.commit`, :mod:`cw.codex_impl._run` and
+:mod:`cw.codex_impl._reapply` call this module; :mod:`fence` and
+:mod:`baseline` must not import it. The outcome record and park text live in
+:mod:`restore_report`, re-exported here. The park text carries the ref name and
+the dirty path names, never diff text or hook output.
 """
 
 from __future__ import annotations
@@ -77,6 +78,7 @@ __all__ = [
     "CycleRestore",
     "apply_to_breach",
     "failure_note",
+    "latest_preserved_ref",
     "preserve_and_reset",
     "worktree_restore_lock",
 ]
@@ -87,6 +89,8 @@ REF_ROOT = "refs/cw/refused-cycles"
 _SHORT_SHA_LENGTH = 12
 _STAMP_FORMAT = "%Y%m%dT%H%M%S%f"
 _UNSAFE_REF_CHARS = re.compile(r"[^A-Za-z0-9_.-]")
+# The trailing stamp `_ref_name` writes; a ref without one is not cw's own.
+_STAMP_SUFFIX = re.compile(r"-(\d{8}T\d{12})$")
 _CLEAN_WHY = "the worktree was still not clean after the reset"
 _NO_STASH_WHY = "git stash create saved nothing for a non-empty diff"
 _RESET_PENDING_WHY = "reset pending after ref pin"
@@ -134,11 +138,36 @@ def _cycle_paths(worktree: Path, review_artifacts: frozenset[str]) -> tuple[str,
     return tuple(sorted(line for line in out.splitlines() if line))
 
 
+def _ticket_prefix(ticket: str) -> str:
+    """The ref directory (with its trailing slash) holding *ticket*'s refs."""
+    safe_ticket = _UNSAFE_REF_CHARS.sub("-", ticket) or "ticket"
+    return f"{REF_ROOT}/{safe_ticket}/"
+
+
 def _ref_name(ticket: str, cycle: int, reason: str) -> str:
     stamp = datetime.now(UTC).strftime(_STAMP_FORMAT)
-    safe_ticket = _UNSAFE_REF_CHARS.sub("-", ticket) or "ticket"
     safe_reason = _UNSAFE_REF_CHARS.sub("-", reason)
-    return f"{REF_ROOT}/{safe_ticket}/cycle-{cycle}-{safe_reason}-{stamp}"
+    return f"{_ticket_prefix(ticket)}cycle-{cycle}-{safe_reason}-{stamp}"
+
+
+def latest_preserved_ref(worktree: Path, ticket: str) -> str | None:
+    """The newest ref cw pinned for *ticket*, ``None`` when it has none.
+
+    Newest is the largest trailing stamp, across the IMPL and fix refs alike:
+    the reason segment before the stamp does not order them. A ref with no
+    stamp is not one :func:`preserve_and_reset` wrote and is ignored. A git
+    failure propagates (``CalledProcessError``, ``OSError``).
+    """
+    out = git_output(
+        ["for-each-ref", "--format=%(refname)", _ticket_prefix(ticket)],
+        cwd=worktree,
+    )
+    stamped = [
+        (match.group(1), name)
+        for name in out.splitlines()
+        if (match := _STAMP_SUFFIX.search(name)) is not None
+    ]
+    return max(stamped)[1] if stamped else None
 
 
 def _failure_why(exc: Exception) -> str:
