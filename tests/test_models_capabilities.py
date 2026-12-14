@@ -24,7 +24,7 @@ from cw.models.capabilities import (
     UsageSource,
     in_enum_order,
 )
-from cw.models.enums import SandboxMode, Stage
+from cw.models.enums import Stage
 from cw.schema import format_tldr
 
 _FIELDS = {
@@ -34,7 +34,6 @@ _FIELDS = {
     "skills",
     "subagents",
     "binding_probe",
-    "sandbox_modes",
     "clean_mode_review",
     "review_engine",
     "repair_entry",
@@ -52,7 +51,6 @@ def _valid(**overrides: object) -> dict[str, object]:
         "skills": False,
         "subagents": False,
         "binding_probe": BindingProbeKind.NONE,
-        "sandbox_modes": frozenset(),
         "clean_mode_review": False,
         "review_engine": False,
         "repair_entry": RepairEntry.BLOCKS_ADOPTED,
@@ -74,8 +72,9 @@ def test_model_config_is_frozen_and_forbids_extra() -> None:
     assert HarnessCapabilities.model_config.get("extra") == "forbid"
 
 
-def test_schema_version_defaults_to_one() -> None:
-    assert HarnessCapabilities.model_validate(_valid()).schema_version == 1
+def test_schema_version_defaults_to_two() -> None:
+    # #4253: 2 since sandbox_modes was removed.
+    assert HarnessCapabilities.model_validate(_valid()).schema_version == 2
 
 
 def test_no_dict_or_callable_annotations() -> None:
@@ -122,7 +121,6 @@ def test_empty_declaration_builds() -> None:
         )
     )
     assert caps.stages == frozenset()
-    assert caps.sandbox_modes == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -150,9 +148,6 @@ def test_round_trip_through_json() -> None:
         _valid(
             harness=Harness.CODEX,
             stages=frozenset({Stage.PLAN, Stage.IMPL}),
-            sandbox_modes=frozenset(
-                {SandboxMode.READ_ONLY, SandboxMode.WORKSPACE_WRITE}
-            ),
         )
     )
     dumped = json.loads(caps.model_dump_json())

@@ -117,12 +117,6 @@ def _names(members: Iterable[StrEnum]) -> str:
     return ", ".join(m.value for m in in_enum_order(members))
 
 
-def _sandbox(caps: HarnessCapabilities) -> str:
-    if not caps.sandbox_modes:
-        return "harness-managed"
-    return _names(caps.sandbox_modes)
-
-
 def _mismatch_note(routed: list[Stage], caps: HarnessCapabilities) -> str:
     """Plain-text note for routed stages the backend does not declare."""
     undeclared = [s for s in routed if s not in caps.stages]
@@ -311,7 +305,6 @@ def _detail(backend: str, routed: list[Stage], caps: HarnessCapabilities | None)
         f"clean-review {'yes' if caps.clean_mode_review else 'no'}",
         f"engine {'yes' if caps.review_engine else 'no'}",
         f"repair-entry {caps.repair_entry.value}",
-        f"sandbox {_sandbox(caps)}",
         f"narrowing {caps.tool_narrowing.value}",
         f"usage {caps.usage_source.value}",
         f"probe {caps.binding_probe.value}",
