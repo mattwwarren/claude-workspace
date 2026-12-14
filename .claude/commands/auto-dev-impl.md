@@ -492,6 +492,13 @@ resolver).
 
 Before starting S2 work, run `detect_current_stage()` (see [Resume Detection](#resume-detection)).
 
+**Revalidate S2.5 before every past-S2 advance.** A requeued
+`gate_not_run` park can still have the `impl-complete` trailer, so a
+past-S2 detector result is not sufficient to advance. On every IMPL arrival
+whose detector reports a stage past S2, complete the resume gate revalidation
+below before entering the detected stage, even when the staleness verdict is
+`false`.
+
 - **`pre_flight`, any `s1_*`, or no detector signal** — the common path: proceed
   with fresh implementation as specified below.
 - **Any other verdict** (`s2_implementing`, or a stage past S2: `s3_*`, `s4_*`,
@@ -923,6 +930,16 @@ python3 <GATE_JOB> run --name step25-gates --command "$GATE_BODY"
    **Running the job.** Give the launch, and every poll, a Bash tool `timeout` of at least 200000 and no shell `timeout` wrapper. While it prints `CW_GATE_JOB_PENDING`, run the printed command (for `superseded=1`, rerunning the fence is equivalent). The `CW_GATE_JOB_DONE` line is the only verdict; never end the turn while the job is pending. `exit=0` passes every check in the body; gate 5 and a mypy baseline run are judged from the lines they print. A non-zero `exit=` is read from the last `IMPL_FAILED`, `GATE_KEY_HELPER_MISSING` or prepare line in that output: `impl_failed`, with `retry_eligible: null` for a refused claim, a missing helper or prepare exit 3, as below. `CW_GATE_JOB_LOST`: start again. `CW_GATE_JOB_STALE`: start once more; a second STALE takes `gate_not_run`. `CW_GATE_JOB_NOT_RUN`, or three errored calls in a row, takes `gate_not_run`; a start refused by `cw guard-busy-wait` (the same fence three times within 300s) counts as the third errored call. Every other marker is read by Worker Execution Discipline rule 8 in `.claude/commands/auto-dev.md`.
 
    **Step 2.5 gate not run.** Headless: EXIT `blocked` with `blocker.reason: "gate_not_run"`, `stage_reached` and `blocker.stage` `"stage2_impl"`, `blocker.retry_eligible: false`, `pr: null`, and `blocker.details` beginning `Step 2.5 gate not run: ` and naming the gate (or `push`), the pushed head, the job id or `none`, and the marker line. Nothing passed or failed, so this is never `impl_failed`. Interactive: say the gate was not run, quote the marker line, and stop.
+
+   **Resume gate revalidation.** Before advancing from any past-S2 detector
+   result, run the `git push` as a `push` gate job first, then verify the
+   pushed head, and run gate 2 followed by the Step 2.5 gate 3 job described
+   above (including any deferred gate rows). This applies even when the
+   staleness verdict is `false`: the prior `impl-complete` trailer may predate
+   a `gate_not_run` park, and the operator's requeue must not skip the gates.
+   A push or gate that is not run takes the same `gate_not_run` disposition
+   above; a failed gate takes its existing failure disposition. Advance only
+   after the push and all Step 2.5 gates complete successfully.
 
    **No runner.** When the resolver printed an empty `GATE_JOB=`, replace the launch line with `bash -c "$GATE_BODY"`, run it with tool `timeout` 600000, and add `gate_job_unavailable: <cause>` to `friction_highlights`. Its own exit status and output are read as a DONE line's would be. A call cut off at that tool `timeout` has no verdict: `gate_not_run`, never a failed gate.
 
