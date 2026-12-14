@@ -20,12 +20,12 @@ pytest.importorskip("sse_starlette", reason="requires mcp extras")
 
 import anyio
 from sse_starlette.sse import AppStatus
-from starlette.routing import Mount
 
 from cw import cw_operator_events as _operator_mod
 from cw import cw_pr_events_server as _pr_mod
 from cw import cw_queue_events_server as _queue_mod
 from cw.subscription_registry import SubscriptionRegistry
+from tests._shared.channel_proxy import find_mount_app
 
 _CHANNELS = ("pr", "queue", "operator")
 _MODULES: dict[str, Any] = {
@@ -35,25 +35,25 @@ _MODULES: dict[str, Any] = {
 }
 
 
-def _sse_app(channel: str, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Return the ASGI SSE app for *channel*, narrowed by ``isinstance(Mount)``."""
+def _sse_app(
+    channel: str,
+    monkeypatch: pytest.MonkeyPatch,
+    registry: SubscriptionRegistry | None = None,
+) -> Any:
+    """Return the ASGI SSE app for *channel*.
+
+    *registry* is the operator route's connection registry; the other channels
+    ignore it.
+    """
     if channel == "operator":
-        routes: list[Any] = list(
-            _operator_mod.build_operator_routes(SubscriptionRegistry())
+        operator_routes = _operator_mod.build_operator_routes(
+            registry if registry is not None else SubscriptionRegistry()
         )
-        path = "/sse/operator"
-    elif channel == "queue":
+        return find_mount_app(operator_routes, "/sse/operator")
+    if channel == "queue":
         monkeypatch.setattr(_queue_mod, "_start_poller", lambda: None)
-        routes = list(_queue_mod.make_app().routes)
-        path = "/sse"
-    else:
-        routes = list(_pr_mod.make_app(allow_unsigned=True).routes)
-        path = "/sse"
-    for route in routes:
-        if isinstance(route, Mount) and route.path == path:
-            return route.app
-    message = f"no Mount at {path} for {channel}"
-    raise AssertionError(message)
+        return find_mount_app(_queue_mod.make_app().routes, "/sse")
+    return find_mount_app(_pr_mod.make_app(allow_unsigned=True).routes, "/sse")
 
 
 def _scope(path: str) -> dict[str, Any]:
@@ -155,14 +155,6 @@ class TestOperatorConnectionEndsSession:
 
     _CONNECTION_ID = "conn-4030abcd"
 
-    def _app(self, registry: SubscriptionRegistry) -> Any:
-        routes = list(_operator_mod.build_operator_routes(registry))
-        for route in routes:
-            if isinstance(route, Mount) and route.path == "/sse/operator":
-                return route.app
-        message = "no Mount at /sse/operator"
-        raise AssertionError(message)
-
     def _connection_scope(self) -> dict[str, Any]:
         scope = _scope("/operator")
         scope["query_string"] = f"connection_id={self._CONNECTION_ID}".encode()
@@ -172,7 +164,7 @@ class TestOperatorConnectionEndsSession:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         registry = SubscriptionRegistry()
-        app = self._app(registry)
+        app = _sse_app("operator", monkeypatch, registry)
         mod = _operator_mod
         subscribed = anyio.Event()
         _instrument_subscribe(mod, subscribed, monkeypatch)
@@ -193,7 +185,7 @@ class TestOperatorConnectionEndsSession:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         registry = SubscriptionRegistry()
-        app = self._app(registry)
+        app = _sse_app("operator", monkeypatch, registry)
         mod = _operator_mod
         subscribed = anyio.Event()
         _instrument_subscribe(mod, subscribed, monkeypatch)
