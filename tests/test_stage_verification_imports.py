@@ -123,6 +123,8 @@ _REMAINING_CODEX_MODULES = {
         "_revise",
         "_run",
         "_settle",
+        "_soundness_schema",
+        "_soundness_waiver",
         "_stations",
         "_text_turn",
         "_tracker",

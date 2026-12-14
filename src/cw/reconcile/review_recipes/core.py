@@ -50,7 +50,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic import ValidationError
 
@@ -90,6 +90,7 @@ from cw.reconcile.review_recipes.auto_fix_ci import (
     _RedispatchJob,
 )
 from cw.reconcile.review_recipes.changelog_repair import (
+    CHANGELOG_SPEC,
     _act_repair_changelog_conflict,
     _detect_repair_changelog_conflict,
 )
@@ -98,10 +99,15 @@ from cw.reconcile.review_recipes.escalate_merge_block import (
     _detect_escalate_merge_block,
 )
 from cw.reconcile.review_recipes.mechanical_repair import (
+    MECHANICAL_SPEC,
     _act_repair_mechanical_conflict,
     _detect_repair_mechanical_conflict,
 )
-from cw.reconcile.review_recipes.repair_engine import RepairJob, dispatch_repair
+from cw.reconcile.review_recipes.repair_job import (
+    harvest_repair_jobs,
+    launch_repair_job,
+    slot_key,
+)
 from cw.reconcile.review_recipes.request_reviewer import (
     _act_request_reviewer,
     _detect_request_reviewer,
@@ -115,8 +121,15 @@ if TYPE_CHECKING:
 
     from cw.models import ClientConfig, DevQueueStore, OrchestratorConfig
     from cw.reconcile.deferred import DeferredReconcileJobs
+    from cw.reconcile.review_recipes.repair_engine import RepairJob, RepairSpec
 
 _log = logging.getLogger("cw.reconcile.review_recipes")
+
+#: Every conflict-repair recipe by name: the detached job rebuilds its
+#: ``RepairJob`` from one, and harvest feeds each one's latch (#4269).
+REPAIR_SPECS: dict[str, RepairSpec[Any]] = {
+    spec.recipe: spec for spec in (CHANGELOG_SPEC, MECHANICAL_SPEC)
+}
 
 # Wall-clock cap on reconcile()'s lockless repo-slug pre-pass (#2564): each
 # capture is one `git remote get-url` (5 s timeout); a dir the budget leaves
@@ -353,15 +366,16 @@ def _repair_job(job: RepairJob) -> PostLockJob:
     """Wrap one prepared conflict repair as a post-lock job (#2771, #2917).
 
     Labelled ``<spec.label>:<client>:<ticket_id>`` (``changelog_repair:...``
-    for the CHANGELOG recipe). Runs through :func:`_run_isolated`, so a crash
-    is logged and corrected with ``PR_ACTION_FAILED`` while sibling jobs
-    still run.
+    for the CHANGELOG recipe). The job only LAUNCHES the repair as a detached
+    process (#4269); a later tick harvests it. Runs through
+    :func:`_run_isolated`, so a launch failure is logged and corrected with
+    ``PR_ACTION_FAILED`` while sibling jobs still run.
     """
     return PostLockJob(
         label=f"{job.spec.label}:{job.client}:{job.ticket_id}",
         run=partial(
             _run_isolated,
-            partial(dispatch_repair, job),
+            partial(launch_repair_job, job),
             ticket_id=job.ticket_id,
             payload_base=job.payload_base,
         ),
@@ -523,6 +537,13 @@ def run_review_recipes(
     means nothing was captured, so every candidate that needs a slug defers
     to the next tick (fail closed).
     """
+    if jobs.review is not None:
+        # Before the master switch: a job launched while it was on must still
+        # be harvested. Only the live loop (the review sink's owner) harvests,
+        # so ``cw start`` / ``cw doctor --reap`` never consume its results.
+        jobs.post_lock.extend(
+            harvest_repair_jobs({r: spec.latch for r, spec in REPAIR_SPECS.items()})
+        )
     if not config.review_recipes_enabled:
         return []
     tasks = load_dev_queue().tasks
@@ -571,8 +592,8 @@ def run_review_recipes(
                 guard_target=_auto_fix_ci_guard_target,
                 config=config,
                 repeat_fire_counts=repeat_fire_counts,
-                exclude=frozenset(
-                    (job.client, job.ticket_id) for job in changelog_jobs
+                claimed_slots=frozenset(
+                    slot_key(job.client_cfg) for job in changelog_jobs
                 ),
             )
         )
