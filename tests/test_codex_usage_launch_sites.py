@@ -2,8 +2,9 @@
 
 The accumulator rides inside the one ``runner`` handed to every launch site, so
 a *new* launch that is not classified here would silently record nothing. This
-test scans ``src/cw`` with ``ast`` for the two shapes a launch takes (a string
-literal ``"exec"`` in an argv builder, and ``<...runner>.run(...)``) and fails
+test scans ``src/cw`` with the shared :mod:`tests._launch_site_scan` for the two
+shapes a launch takes (a string literal ``"exec"`` in an argv builder, and
+``<...runner>.run(...)``) and fails
 until each match is listed in :data:`_SITES` as RECORDED (with the stage and the
 wiring expression that makes it so) or UNREACHABLE (with the reason). It is the
 same style as ``tests/test_ambiguous_session_lookup_guard.py``.
@@ -14,13 +15,12 @@ unrelated edit does not break the table.
 
 from __future__ import annotations
 
-import ast
-from pathlib import Path
 from typing import Final
 
 import pytest
 
-_SRC = Path(__file__).resolve().parents[1] / "src" / "cw"
+from tests._launch_site_scan import SRC as _SRC
+from tests._launch_site_scan import scan_launch_sites
 
 RECORDED: Final = "recorded"
 UNREACHABLE: Final = "unreachable"
@@ -91,46 +91,8 @@ _WIRING: Final[list[tuple[str, str]]] = [
 ]
 
 
-def _enclosing_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> str:
-    while node in parents:
-        node = parents[node]
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            return node.name
-    return "<module>"
-
-
-def _runner_name(call: ast.Call) -> str | None:
-    func = call.func
-    if not (isinstance(func, ast.Attribute) and func.attr == "run"):
-        return None
-    value = func.value
-    if isinstance(value, ast.Name):
-        return value.id
-    if isinstance(value, ast.Attribute):
-        return value.attr
-    return None
-
-
-def _scan() -> set[tuple[str, str]]:
-    found: set[tuple[str, str]] = set()
-    for path in sorted(_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        parents = {
-            child: parent
-            for parent in ast.walk(tree)
-            for child in ast.iter_child_nodes(parent)
-        }
-        relative = path.relative_to(_SRC).as_posix()
-        for node in ast.walk(tree):
-            is_exec = isinstance(node, ast.Constant) and node.value == "exec"
-            name = _runner_name(node) if isinstance(node, ast.Call) else None
-            if is_exec or (name is not None and name.endswith("runner")):
-                found.add((relative, _enclosing_function(node, parents)))
-    return found
-
-
 def test_every_launch_site_is_classified() -> None:
-    unclassified = sorted(_scan() - set(_SITES))
+    unclassified = sorted(scan_launch_sites() - set(_SITES))
 
     assert not unclassified, (
         "new codex launch site(s) not classified for usage accounting; add each "
@@ -140,7 +102,7 @@ def test_every_launch_site_is_classified() -> None:
 
 
 def test_the_table_has_no_stale_entries() -> None:
-    stale = sorted(set(_SITES) - _scan())
+    stale = sorted(set(_SITES) - scan_launch_sites())
 
     assert not stale, f"classified launch site(s) no longer exist: {stale}"
 
