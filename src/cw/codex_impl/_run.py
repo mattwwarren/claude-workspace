@@ -47,7 +47,12 @@ from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
 from cw.backend_mcp_config import declared_server_names
 from cw.bindings_block import bindings_block_for
 from cw.codex_fix_loop.cycle_restore import preserve_and_reset
-from cw.codex_fix_loop.provenance import ProvenanceSeed, digest_plan_text
+from cw.codex_fix_loop.provenance import (
+    ProvenanceSeed,
+    RepairRecord,
+    digest_plan_text,
+    refusal_record,
+)
 from cw.codex_impl._argv import build_impl_argv, require_impl_sandbox_argv
 from cw.codex_impl._post import STAGE_IMPL_STARTED, early_stamp, finish
 from cw.codex_impl._post_turn import _STDERR_TAIL_CHARS, _after_turn, _push
@@ -99,6 +104,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_impl._gate_repair import GateRepair
     from cw.codex_impl._pre_turn import _Flow, _Pre
     from cw.codex_runner import CodexRunner, CodexRunResult
     from cw.models import ClientConfig, SandboxMode, TicketTask
@@ -164,16 +170,23 @@ class _Run:
 
     # -- blocks -------------------------------------------------------------
 
-    def blocked(self, block: ImplBlock, *, flow: _Flow | None = None) -> AutoDevResult:
+    def blocked(
+        self,
+        block: ImplBlock,
+        *,
+        flow: _Flow | None = None,
+        repair: GateRepair | None = None,
+    ) -> AutoDevResult:
         """A cw-built blocked exit; emits its one ``stage.errored``.
 
         With *flow* the refused turn's edits are measured against the flow's
         base, pinned under ``refs/cw/refused-cycles/`` (with a provenance
-        record) and the worktree is reset, so the next run starts clean.
+        record, which names *repair* when a gate repair turn ran) and the
+        worktree is reset, so the next run starts clean.
         """
         measured = None
         if flow is not None:
-            measured = self._measure_and_restore(flow, block)
+            measured = self._measure_and_restore(flow, block, repair)
         if block.status == IMPL_BLOCKED:
             result = impl_blocked(
                 ticket_id=self.task.ticket_id,
@@ -193,9 +206,11 @@ class _Run:
         self._errored(block.reason)
         return result
 
-    def refused(self, block: ImplBlock, flow: _Flow) -> AutoDevResult:
+    def refused(
+        self, block: ImplBlock, flow: _Flow, *, repair: GateRepair | None = None
+    ) -> AutoDevResult:
         """A block after the turn ran: measure, preserve under a ref and restore."""
-        return self.blocked(block, flow=flow)
+        return self.blocked(block, flow=flow, repair=repair)
 
     def pass_through(self, result: AutoDevResult, flow: _Flow) -> AutoDevResult:
         """A model-reported ``blocked`` result: restore the tree, keep its reason."""
@@ -205,7 +220,7 @@ class _Run:
             if blocker is not None
             else ImplBlock(IMPL_FAILED, "")
         )
-        self._measure_and_restore(flow, block)
+        self._measure_and_restore(flow, block, None)
         self._errored(block.reason)
         return result
 
@@ -218,7 +233,7 @@ class _Run:
         )
 
     def _measure_and_restore(
-        self, flow: _Flow, block: ImplBlock
+        self, flow: _Flow, block: ImplBlock, repair: GateRepair | None
     ) -> tuple[int, int] | None:
         """Measure the staged edits, then preserve and reset (never raises)."""
         measured = None
@@ -236,13 +251,24 @@ class _Run:
             client=self.client.name,
             cycle=_CYCLE,
             reason=block.reason,
-            provenance=functools.partial(self._seed, block, flow),
+            provenance=functools.partial(self._seed, block, flow, repair),
         )
         return measured
 
     @staticmethod
-    def _seed(block: ImplBlock, flow: _Flow) -> ProvenanceSeed:
+    def _seed(
+        block: ImplBlock, flow: _Flow, repair: GateRepair | None
+    ) -> ProvenanceSeed:
         """The refusal's provenance seed (RFC 0024 D-I3); built inside the pin."""
+        first = None
+        record = RepairRecord()
+        if repair is not None:
+            first = refusal_record(
+                repair.first_refusal.kind,
+                repair.first_refusal.reason,
+                repair.first_refusal.details,
+            )
+            record = RepairRecord(attempted=True, outcome=repair.outcome.value)
         return ProvenanceSeed(
             stage="impl",
             base=flow.base,
@@ -250,6 +276,8 @@ class _Run:
             fence=fence_allowlist(flow),
             kind=block.kind,
             diagnostics=block.details,
+            first_refusal=first,
+            repair=record,
         )
 
     # -- steps --------------------------------------------------------------

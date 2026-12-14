@@ -88,6 +88,7 @@ _WIRING: Final[list[tuple[str, str]]] = [
         "relabeled(inputs.runner, UsageStage.ENGINE_AGGREGATE)",
     ),
     ("codex_fix_loop/_driver.py", "relabeled(runner, UsageStage.FIX)"),
+    ("codex_impl/_gate_repair.py", "relabeled(run.runner, UsageStage.IMPL_REPAIR)"),
 ]
 
 

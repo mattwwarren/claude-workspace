@@ -120,6 +120,8 @@ pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 NOW = "2026-11-10 12:00:00"
 STARTED_AT = "2026-11-10T12:00:00Z"
 IMPL_TURN = "Codex IMPL addendum"
+REPAIR_TURN = "# Codex IMPL gate repair"
+_NOOP_REPAIR = CodexRunResult(returncode=0, stdout="", stderr="")
 BRANCH = f"dev/{TICKET}"
 WIDGET = "src/cw/widget.py"
 PLAN = (
@@ -154,6 +156,9 @@ class Harness:
     state: Path = field(default_factory=Path)
 
     def run(self) -> AutoDevResult:
+        # The last, lowest-priority rule: a red-gate test that scripts no
+        # repair still gets a no-op repair turn rather than "no rule answers".
+        self.runner.add(stdin_contains(REPAIR_TURN), _NOOP_REPAIR)
         if self.client is None:
             run_codex_impl_stage(
                 ticket_id=TICKET,
@@ -174,6 +179,30 @@ class Harness:
     @property
     def impl_calls(self) -> list[dict[str, object]]:
         return [c for c in self.runner.calls if IMPL_TURN in str(c["stdin"])]
+
+    @property
+    def repair_calls(self) -> list[dict[str, object]]:
+        return [c for c in self.runner.calls if REPAIR_TURN in str(c["stdin"])]
+
+    def repair_turn(
+        self,
+        files: Mapping[str, str] | None = None,
+        *,
+        result: CodexRunResult | None = None,
+        action: Callable[[Path], None] | None = None,
+    ) -> Harness:
+        """Script the gate repair turn: write *files*, run *action*, answer *result*."""
+        reply = result or CodexRunResult(returncode=0, stdout="", stderr="")
+        written = dict(files or {})
+
+        def _answer(argv: list[str], stdin: str | None) -> CodexRunResult:
+            editing_reply(self.worktree, written, reply)(argv, stdin)
+            if action is not None:
+                action(self.worktree)
+            return reply
+
+        self.runner.add(stdin_contains(REPAIR_TURN), _answer)
+        return self
 
     def turn(
         self,
@@ -285,6 +314,14 @@ def harness(
         )
 
     return _build
+
+
+@pytest.fixture
+def no_gate_repair(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn the RFC 0024 gate repair turn off for a test of the first pass only."""
+    monkeypatch.setattr(
+        "cw.codex_impl._post_turn.run_gate_repair", lambda *_a, **_k: None
+    )
 
 
 def _assert_block(result: AutoDevResult, reason: str) -> None:
@@ -1549,6 +1586,7 @@ def test_a_hook_rewrite_of_touched_files_is_accepted_and_committed(
     assert h.commit_count() == 1
 
 
+@pytest.mark.usefixtures("no_gate_repair")
 def test_a_rewrite_outside_the_touched_set_parks_with_the_original_failure(
     harness: Callable[..., Harness], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1576,6 +1614,7 @@ def test_a_rewrite_that_deletes_a_touched_path_parks(
     _assert_rewrite_rejected(h, result, caplog, start, "rewrite_rejected_scope")
 
 
+@pytest.mark.usefixtures("no_gate_repair")
 def test_a_rewrite_that_renames_a_touched_path_parks(
     harness: Callable[..., Harness], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1587,6 +1626,7 @@ def test_a_rewrite_that_renames_a_touched_path_parks(
     _assert_rewrite_rejected(h, result, caplog, start, "rewrite_rejected_scope")
 
 
+@pytest.mark.usefixtures("no_gate_repair")
 def test_a_rewrite_whose_recheck_is_still_red_parks_with_the_first_failure(
     harness: Callable[..., Harness],
     caplog: pytest.LogCaptureFixture,
@@ -1603,6 +1643,7 @@ def test_a_rewrite_whose_recheck_is_still_red_parks_with_the_first_failure(
     assert "exit code 3" not in result.blocker.details
 
 
+@pytest.mark.usefixtures("no_gate_repair")
 def test_a_rewrite_whose_green_recheck_dirties_the_tree_parks(
     harness: Callable[..., Harness],
     caplog: pytest.LogCaptureFixture,

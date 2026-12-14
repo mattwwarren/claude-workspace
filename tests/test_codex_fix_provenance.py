@@ -440,7 +440,7 @@ def test_a_manifest_listing_failure_reads_malformed(
     ref = _preserve(repo)
 
     def _fail(_worktree: Path, _rev: str) -> tuple[str, ...]:
-        raise subprocess.CalledProcessError(1, ["git", "diff"])
+        raise subprocess.CalledProcessError(1, "diff")
 
     monkeypatch.setattr(provenance, "manifest_of", _fail)
 

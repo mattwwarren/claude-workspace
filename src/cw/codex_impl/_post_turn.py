@@ -7,17 +7,21 @@ gate 4, then cw's one commit and the verified push.
 
 from __future__ import annotations
 
+import dataclasses
 import subprocess
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 
 from cw._git import git_output
 from cw.codex_fix_loop.commit import _git_commit, _staged_paths
 from cw.codex_fix_loop.hook_failure import as_hook_failure
+from cw.codex_impl._gate_repair import run_gate_repair, with_repair_friction
 from cw.codex_impl._post import finish
 from cw.codex_impl._pre_turn import _CYCLE, fence_allowlist, merge_files
 from cw.codex_impl._result import IMPL_NOT_PUSHED, impl_commit_message
 from cw.codex_impl._type_gate import run_type_check_gate
 from cw.codex_lane_config import _resolve_codex_fix_loop_growth_guard_enabled
+from cw.codex_review import CODEX_FIX_SCOPE_DRIFT
 from cw.config import load_effective_config
 from cw.plan_files import resolve_review_scope_tier
 from cw.stage_verification.baseline import (
@@ -25,9 +29,9 @@ from cw.stage_verification.baseline import (
     cycle_touched_paths,
     stage_cycle,
 )
-from cw.stage_verification.fence import check_fix_fence, staged_set_breach
+from cw.stage_verification.fence import FenceBreach, check_fix_fence, staged_set_breach
 from cw.stage_verification.growth import check_growth_budget
-from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
+from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock, RefusalKind
 from cw.stage_verification.impl_gates import (
     check_empty_diff,
     commit_failure_block,
@@ -49,6 +53,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_impl._gate_repair import GateRepair
     from cw.codex_impl._pre_turn import _Flow
     from cw.codex_impl._run import _Run
 
@@ -224,8 +229,24 @@ def _merge_marker_block(run: _Run, flow: _Flow) -> ImplBlock | None:
     )
 
 
-def _verify(run: _Run, flow: _Flow, scratch: Path) -> tuple[ImplBlock | None, set[str]]:
-    """Measure the turn and run every pre-commit check: ``(block, touched)``."""
+def _ceiling_block(
+    touched: set[str], ceiling: frozenset[str] | None
+) -> ImplBlock | None:
+    """A path outside the repair's ceiling: refused before any gate runs."""
+    extra = touched - ceiling if ceiling is not None else set()
+    if not extra:
+        return None
+    return fence_block(FenceBreach(CODEX_FIX_SCOPE_DRIFT, tuple(sorted(extra)), "", ""))
+
+
+def _verify(
+    run: _Run, flow: _Flow, scratch: Path, ceiling: frozenset[str] | None
+) -> tuple[ImplBlock | None, set[str]]:
+    """Measure the tree and run every pre-commit check: ``(block, touched)``.
+
+    *ceiling* bounds a repair turn's paths when the plan has no manifest to
+    fence it; the first pass passes ``None``.
+    """
     # First, before the first staging: cw's `git add -A` (reached through
     # cycle_touched_paths) marks every unmerged path resolved, and the turn
     # cannot write the index, so the check is only discriminating until then.
@@ -233,8 +254,10 @@ def _verify(run: _Run, flow: _Flow, scratch: Path) -> tuple[ImplBlock | None, se
     if unresolved is not None:
         return unresolved, set()
     touched = cycle_touched_paths(run.worktree, flow.baseline)
-    block = _fence_blocks(run, flow, touched) or _gate_blocks(
-        run, flow, touched, scratch
+    block = (
+        _ceiling_block(touched, ceiling)
+        or _fence_blocks(run, flow, touched)
+        or _gate_blocks(run, flow, touched, scratch)
     )
     return block, touched
 
@@ -251,13 +274,42 @@ def _deliver(run: _Run, flow: _Flow, payload: dict[str, Any]) -> AutoDevResult:
     return finish(run, flow.pre, flow.tokens, payload)
 
 
+def _refuse(
+    run: _Run, flow: _Flow, block: ImplBlock, repair: GateRepair | None
+) -> AutoDevResult:
+    """Park *block*; a refusal after a repair is ``REPAIR_FAILED`` and says so."""
+    if repair is None:
+        return run.refused(block, flow)
+    failed = dataclasses.replace(block, kind=RefusalKind.REPAIR_FAILED)
+    # A repair that moved HEAD is never preserved under a ref (as for the first turn).
+    if repair.preserve:
+        result = run.refused(failed, flow, repair=repair)
+    else:
+        result = run.blocked(failed)
+    return with_repair_friction(result, repair)
+
+
 def _after_turn(
     run: _Run, flow: _Flow, payload: dict[str, Any], scratch: Path
 ) -> AutoDevResult:
     """Steps 4-5 for a parsed, schema-valid, completing turn."""
-    block, touched = _verify(run, flow, scratch)
+    block, touched = _verify(run, flow, scratch, None)
+    repair = None
+    if block is not None:
+        repair = run_gate_repair(
+            run,
+            flow,
+            block,
+            scratch,
+            partial(_verify, run, flow, scratch),
+            turn_touched=frozenset(touched),
+        )
+        if repair is not None:
+            block, touched = repair.block, set(repair.touched)
     if block is None:
         block = _commit(run, flow, touched)
+        if block is not None and repair is not None:
+            repair = repair.refused_at_commit(block)
     if block is not None:
-        return run.refused(block, flow)
-    return _deliver(run, flow, payload)
+        return _refuse(run, flow, block, repair)
+    return with_repair_friction(_deliver(run, flow, payload), repair)

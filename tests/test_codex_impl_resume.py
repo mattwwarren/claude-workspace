@@ -55,6 +55,7 @@ from tests.test_codex_impl_run import (
     Harness,
     _assert_block,
     _courier_client,
+    _once,
     _refresh_reply,
     _repin,
     _tracked_client,
@@ -472,6 +473,24 @@ def test_an_unconcluded_merge_is_adopted_resolved_and_concluded(
         for line in result.friction_highlights
     )
     assert _should_gate_for_unconcluded_finalize_regress_merge(backstop, {}) is False
+
+
+def test_a_resume_row_repair_keeps_the_merge_files_in_the_fence(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    body = _once(tmp_path / "ran-once", "exit 1")
+    h = harness(gates=(("lint", body, 5.0),))
+    _arrive_mid_merge(h, tmp_path)
+    _seed_marker(h)
+    h.turn(files={"clash.py": "merged\n"})
+    # clash.py is a merge file, not in the plan manifest: the repair may edit it.
+    h.repair_turn({"clash.py": "merged, repaired\n"})
+    result = h.run()
+    assert result.status == "stage_complete", result.blocker and result.blocker.details
+    assert len(h.repair_calls) == 1
+    assert len(_parents(h)) == 2
+    assert git_in(h.worktree, "show", "HEAD:clash.py") + "\n" == "merged, repaired\n"
+    assert "impl_gate_repair:repaired" in result.friction_highlights
 
 
 def test_an_unconcluded_merge_with_a_base_side_rename_is_adopted(

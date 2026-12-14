@@ -87,6 +87,7 @@ _NO_RUNTIME_RUN_IMPORT: Final = (
     "cw.codex_impl._post_turn",
     "cw.codex_impl._post",
     "cw.codex_impl._type_gate",
+    "cw.codex_impl._gate_repair",
     "cw.codex_finalize._ship",
 )
 

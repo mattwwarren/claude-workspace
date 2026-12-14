@@ -13,6 +13,7 @@ from cw.stage_verification.posted_text import (
     TRUNCATION_MARKER,
     WITHHELD,
     describe_added_line,
+    is_secret_scanner,
     redact_and_cap,
     redact_and_cap_bytes,
     redacted_tail,
@@ -154,3 +155,19 @@ class TestRedactAndCapIsTheOnlyPostedPath:
 
         assert "posted_text" in source
         assert "cw._text" not in source
+
+
+@pytest.mark.parametrize(
+    ("output", "hook_names", "expected"),
+    [
+        ("gitleaks found 1 leak", "", True),
+        ("", "detect-secrets", True),
+        ("", "secret-scan", True),
+        ("E501 line too long", "ruff", False),
+        ("error: incompatible types", "mypy", False),
+    ],
+)
+def test_is_secret_scanner_matches_output_or_hook_name(
+    output: str, hook_names: str, expected: bool
+) -> None:
+    assert is_secret_scanner(output, hook_names) is expected

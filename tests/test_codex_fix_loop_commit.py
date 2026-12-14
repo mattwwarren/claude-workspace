@@ -716,6 +716,22 @@ class TestInvocationFailure:
         assert record.refusal.reason == CODEX_TIMEOUT
         assert record.manifest == ("half.py",)
 
+    def test_a_failed_invocation_records_its_stderr_as_diagnostics(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-stderr-provenance")
+
+        def _explode(path: Path, _argv: list[str]) -> CodexRunResult:
+            _write(path / "half.py", "half = 1\n")
+            return CodexRunResult(returncode=1, stdout="", stderr="codex exploded here")
+
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[_explode])
+
+        _run_loop(runner, worktree, session_id="s-stderr-provenance")
+
+        record = refused_provenance(worktree)
+        assert "codex exploded here" in record.refusal.diagnostics
+
     def test_timeout_with_partial_edits_and_failed_restore_is_not_retry_eligible(
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:

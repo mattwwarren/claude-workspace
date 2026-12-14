@@ -45,7 +45,8 @@ if TYPE_CHECKING:
 
 # --- the Output schema, written out independently of the code ----------------
 
-STAGE_KEYS = {
+#: The stage keys the committed RFC 0024 M0 baseline was frozen with.
+M0_STAGE_KEYS = {
     "plan",
     "plan_station",
     "impl",
@@ -56,6 +57,7 @@ STAGE_KEYS = {
     "tracker_io",
     "session",
 }
+STAGE_KEYS = M0_STAGE_KEYS | {"impl_repair"}
 TOKEN_KEYS = {"uncached_input_tokens", "output_tokens", "cached_input_tokens"}
 TICKET_KEYS = {
     "ticket",
@@ -130,14 +132,14 @@ def _check_tokens(value: object) -> None:
         assert set(value) == TOKEN_KEYS
 
 
-def _check_stages(value: object) -> None:
+def _check_stages(value: object, stage_keys: set[str] = STAGE_KEYS) -> None:
     assert isinstance(value, dict)
-    assert set(value) == STAGE_KEYS
+    assert set(value) == stage_keys
     for item in value.values():
         _check_tokens(item)
 
 
-def assert_flow_schema(payload: object) -> None:
+def assert_flow_schema(payload: object, stage_keys: set[str] = STAGE_KEYS) -> None:
     """Every Output-schema key at every level, and no other key."""
     assert isinstance(payload, dict)
     assert set(payload) == TOP_KEYS
@@ -145,12 +147,12 @@ def assert_flow_schema(payload: object) -> None:
     assert set(payload["window"]) == {"start", "end"}
     for row in payload["tickets"]:
         assert set(row) == TICKET_KEYS
-        _check_stages(row["stages"])
+        _check_stages(row["stages"], stage_keys)
         _check_tokens(row["tokens"])
     assert set(payload["totals"]) == TOTALS_KEYS
-    _check_stages(payload["totals"]["stages"])
+    _check_stages(payload["totals"]["stages"], stage_keys)
     assert set(payload["unattributed"]) == UNATTRIBUTED_KEYS
-    _check_stages(payload["unattributed"]["stages"])
+    _check_stages(payload["unattributed"]["stages"], stage_keys)
     assert set(payload["per_accepted_plan"]) == {"planning", "all_stages"}
     for value in payload["per_accepted_plan"].values():
         _check_tokens(value)
@@ -749,7 +751,7 @@ class TestCommittedBaseline:
         return payload
 
     def test_schema(self, baseline: dict[str, object]) -> None:
-        assert_flow_schema(baseline)
+        assert_flow_schema(baseline, M0_STAGE_KEYS)
 
     def test_labels_are_opaque(self, baseline: dict[str, object]) -> None:
         tickets = baseline["tickets"]
@@ -782,7 +784,7 @@ class TestCommittedBaseline:
             assert totals[key] == sum(r[key] for r in tickets) + unattributed[key]
         rows = [*tickets, unattributed]
         assert totals["tokens"] == _total_tokens(r["tokens"] for r in rows)
-        for stage in STAGE_KEYS:
+        for stage in M0_STAGE_KEYS:
             parts = (r["stages"][stage] for r in rows)
             assert totals["stages"][stage] == _total_tokens(parts), stage
         assert totals["accepted_plans"] == sum(1 for r in tickets if r["accepted_plan"])

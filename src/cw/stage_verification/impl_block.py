@@ -33,6 +33,19 @@ class RefusalKind(StrEnum):
     REPAIR_FAILED = "repair_failed"
 
 
+#: The kinds one repair turn may follow (RFC 0024 D-I2); everything else is
+#: parked as before. A secret-scanner red is ``OTHER``: its output must never
+#: reach a model.
+REPAIRABLE_KINDS: Final[frozenset[RefusalKind]] = frozenset(
+    {
+        RefusalKind.QUALITY_GATE_RED,
+        RefusalKind.RUFF,
+        RefusalKind.MYPY_TOUCHED,
+        RefusalKind.MYPY_BASELINE,
+    }
+)
+
+
 @dataclass(frozen=True)
 class ImplBlock:
     """A cw-decided IMPL park: the reason, details and status.
