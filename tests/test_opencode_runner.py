@@ -28,6 +28,7 @@ from cw.contract_manifest._render import CLAUDE_ONLY_DENYLIST
 from cw.executor_diagnostics import diagnostics_bundle_dir, render_bundle_path
 from cw.models import Stage
 from cw.models.bindings import Bindings, Harness
+from cw.models.gate_job_rule import GATE_JOB_RULE
 from cw.models.review_severity_bar import REVIEW_SEVERITY_BAR
 from cw.opencode_clean_review import REVIEW_CONFIG_INSTRUCTION
 from cw.opencode_runner import (
@@ -1377,12 +1378,13 @@ def test_build_stage_prompt_unsupported_stage_raises(tmp_path: Path) -> None:
 #: Re-pinned ON PURPOSE by #3029: the shared preamble gains ``PROCESS_WAIT_RULE``
 #: right after ``GIT_STASH_RULE``. Removing that one sentence as well restores
 #: the pre-#3055 digests below.
-#: Re-pinned ON PURPOSE by #4062: the shared preamble gains ``HOST_KILL_RULE``
-#: right after ``PROCESS_WAIT_RULE``. Removing that one sentence as well restores
-#: the pre-#3055 digests below.
+#: Re-pinned ON PURPOSE by #4062 and #4268: the shared preamble gains
+#: ``HOST_KILL_RULE`` after ``PROCESS_WAIT_RULE``, and the blocking prompt gains
+#: ``GATE_JOB_RULE`` after ``REVIEW_SEVERITY_BAR``. Removing both sentences
+#: restores the pre-#3055 digests below.
 _BLOCKING_REVIEW_PROMPT_SHA256 = {
-    None: "b51273343e46ff22fff7155fe941171f45dfadffc51fe640e0776b161d781aa2",
-    "abc123": "22352fc591a2f704128ce3f6b6d6d7341b7a66770c312db2b1902eb285a37a6f",
+    None: "0343ddc0535394306701b84f048c739aa227b6017558249d0f3481c7841fcdea",
+    "abc123": "87a1e7160980d3681cd9d93236c5b20dc2708981bdf626299812abd0c79660f0",
 }
 _PRE_3055_REVIEW_PROMPT_SHA256 = {
     None: "d6f3195f494af63e2dac66d20acbdf6a9da9bfbbff401153a577a3f2aea56f7a",
@@ -1409,6 +1411,7 @@ def test_review_prompt_differs_from_3038_by_the_tracker_and_stash_lines_only(
         .replace(f"{PROCESS_WAIT_RULE} ", "", 1)
         .replace(f"{GIT_STASH_RULE} ", "", 1)
         .replace(f"{REVIEW_SEVERITY_BAR}\n", "", 1)
+        .replace(GATE_JOB_RULE, "", 1)
     )
     digest = hashlib.sha256(without.encode()).hexdigest()
     assert digest == _PRE_3055_REVIEW_PROMPT_SHA256[session_id]
@@ -1837,3 +1840,49 @@ _HOST_KILL_RULE_LITERAL = (
     "`pidof`): these match processes across the whole host, so they can kill "
     "another worktree's test run. Signal the pid of what you started instead."
 )
+
+
+_GATE_JOB_CANDIDATES = (
+    ".claude/scripts/gate_job.py",
+    "scripts/gate_job.py",
+    '"$HOME/.claude/scripts/gate_job.py"',
+)
+
+
+class TestGateJobRule:
+    """#4268: opencode IMPL and REVIEW run every gate and push as a gate job."""
+
+    @pytest.mark.parametrize("stage", ["impl", "review"])
+    def test_impl_and_review_prompts_carry_it_once(self, stage: str) -> None:
+        prompt = build_stage_prompt(stage, "T-1", Path("/wt"), session_id="abc123")
+        assert prompt.count(GATE_JOB_RULE) == 1
+
+    @pytest.mark.parametrize("stage", ["plan", "impl", "review", "finalize"])
+    def test_the_shared_preamble_and_plan_prompt_do_not(self, stage: str) -> None:
+        assert GATE_JOB_RULE not in _stage_preamble(stage, "T-1")
+        plan = build_stage_prompt("plan", "T-1", Path("/wt"), session_id="abc123")
+        assert GATE_JOB_RULE not in plan
+
+    def test_the_rule_reads_done_only_and_parks_a_cut_off_call(self) -> None:
+        for token in (
+            "every quality gate and every `git push` as a gate job",
+            "run --name <gate>",
+            "--command",
+            "at least 200000",
+            "never `background`",
+            "`CW_GATE_JOB_PENDING`",
+            "only the `CW_GATE_JOB_DONE` line is a verdict",
+            "`CW_GATE_JOB_NOT_RUN`",
+            'blocker.reason "gate_not_run"',
+            "Never finish while a job you started is pending",
+            "gate_job_unavailable",
+            "cuts off at its timeout has no verdict",
+            "never a failed gate",
+        ):
+            assert token in GATE_JOB_RULE, token
+        assert not any(token in GATE_JOB_RULE for token in CLAUDE_ONLY_DENYLIST)
+
+    def test_the_resolver_matches_the_command_doc_fence_order(self) -> None:
+        positions = [GATE_JOB_RULE.index(c) for c in _GATE_JOB_CANDIDATES]
+        assert positions == sorted(positions)
+        assert "/home/" not in GATE_JOB_RULE

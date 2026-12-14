@@ -50,13 +50,15 @@ def test_auto_dev_discipline_rule_5_follows_rule_4_and_carries_the_recipe() -> N
         "`pgrep` or `pidof`",
         "match every process on the host",
         "`pgrep -f` also matches the loop's own shell",
-        "`timeout <N>`",
+        "Run a quality gate or a `git push` as a gate job (rule 8)",
+        "any other command in the foreground",
         "its own pid or exit-code file",
         _ONE_OFF,
         "`cw guard-busy-wait`",
         "(#3029)",
     ):
         assert literal in rule, literal
+    assert "`timeout <N>`" not in rule[: rule.index(_ONE_OFF)]
 
 
 def test_impl_prompt_list_carries_the_process_wait_bullet() -> None:
@@ -69,7 +71,8 @@ def test_impl_prompt_list_carries_the_process_wait_bullet() -> None:
     next_bullet = content.index("- **Pre-mutation guard (hard, not prose)")
     assert stash < bullet < next_bullet
     window = content[bullet:next_bullet]
-    assert "`timeout <N>`" in window
+    assert "run a quality gate or a `git push` as a gate job" in window
+    assert "`timeout <N>`" not in window
     assert "its own pid or exit-code file" in window
     assert _ONE_OFF in window
 
@@ -84,7 +87,8 @@ def test_review_fix_loop_prompt_carries_the_process_wait_instruction() -> None:
     end = content.index("3b. **Orchestrator fix gate**")
     assert stash < anchor < end
     window = content[anchor:end]
-    assert "`timeout <N>`" in window
+    assert "Run a quality gate or a `git push` as a gate job" in window
+    assert "`timeout <N>`" not in window
     assert "its own pid or exit-code file" in window
     assert _ONE_OFF in window
 

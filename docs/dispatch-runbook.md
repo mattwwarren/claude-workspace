@@ -3522,8 +3522,8 @@ GitHub refuses auto-merge on a draft; a failure to mark it ready blocks with
 `agent_block` and never arms. Finalize's reuse path also runs the `/prep-pr`
 Step 7 quality gates before arming (Step 4c.6, #2974); an adopted row whose
 gate fails is covered by the known gap below; that failure is never a ship. A
-gate that was not run is not a failure: it parks `gate_not_run` at finalize and
-never regresses (see **Park: `gate_not_run`**).
+gate that was not run is not a failure: it parks `gate_not_run` at the stage
+that ran it (impl, review or finalize) and never regresses (see **Park: `gate_not_run`**).
 
 **Known gaps (follow-ups, not changed here):**
 
@@ -4678,13 +4678,14 @@ with the rationale "SHOULD_FIX from the independent confirm round after a repo r
   many findings it lists, and the dedupe against open tickets is inconclusive
   when the open-issue listing hits its limit.
 
-**Park: `gate_not_run` (#4267).** A Claude-native finalize worker runs each
-quality gate and each finalize-site `git push` as a gate job
+**Park: `gate_not_run` (#4267).** A Claude-native worker runs each quality
+gate and each `git push` of the impl, review and finalize sites as a gate job
 (`.claude/scripts/gate_job.py`; `auto-dev.md` Worker Execution Discipline
 rule 8): a detached job the worker starts, then polls with a Bash tool
 `timeout` of at least 200000 until it prints `CW_GATE_JOB_DONE`. No gate has a
 time limit, and a gate that ran and failed, whatever its exit code, is an
-`agent_block` failure. The row parks `BLOCKED_ON_USER` at finalize with
+`agent_block` failure (at Step 2.5 `impl_failed`, at Step 3b a fix-cycle
+failure). The row parks `BLOCKED_ON_USER` at the stage it was in with
 `blocker.reason: "gate_not_run"` and disposition `gate_not_run` when a job was
 not run: it printed `CW_GATE_JOB_NOT_RUN` (three lost jobs for one gate), three
 calls for one gate errored in a row, or, on a host without the job runner, a
@@ -5046,6 +5047,23 @@ sandbox, does everything else:
   revision ran). cw stamps both sign-off markers into
   `.cw/plan.md` from clean verdicts only. On a park the stations are advisory
   and their findings ride in the park comment.
+- **Findings ledger (#4245, RFC 0024 P1).** Every codex PLAN exit that ran
+  the stations records the Plan Reviewer's findings (never Plan Soundness's)
+  in `state_dir()/plan_ledgers/<client>/<ticket>/<sha256>.json`; the row's
+  `plan_ledger_digest` names the current file. A file that is missing,
+  tampered with or unreadable blocks the stage `codex_error` with details
+  `plan ledger untrusted: <missing|mismatch|invalid|too_new>`
+  (`retry_eligible: false`), before any park comment, revision turn or
+  `.cw/plan.md` write; requeueing hits the same block. A write that is
+  refused (over a size or count cap) or fails (disk error, lock timeout, the
+  row moved underneath it) never blocks: the previous ledger and digest stay,
+  nothing is truncated, and the result carries
+  `plan_ledger_not_recorded: <error class>`. A published plan completes the
+  lineage; the next PLAN starts a new one that carries every unresolved
+  `SHOULD_FIX` and `decision` finding forward as `carried_obligations`.
+  There is no recovery command yet (#4291): the only supported manual recovery for
+  an untrusted ledger is `cw dev-queue remove <T> -c <C>` and re-adding the
+  ticket, which discards the row's other state too.
 - **Format re-emit (#4247, RFC 0024 D-P8).** A codex PLAN whose text fails only one of `scope_tier_line`, `files_modified_heading` or `working_plan_heading` gets one read-only re-emit turn per dispatch, shared across revisions. cw accepts the re-emit only when it keeps every line but the named fixes and every gate passes on it; otherwise the original text and its block stand. The re-emit is not charged as an unproductive attempt, and its tokens are recorded under the PLAN stage.
 - **Artifacts and resume (#3464).** cw owns the leading bookkeeping block of
   `.cw/plan-draft.md` and renders it in grammar order on every write (a fresh
@@ -6163,8 +6181,11 @@ review needs another PR merged first), and it does not park the row now.
 
 Operator notes:
 
-- **Downgrades.** The dev-queue schema is v67; read "Plan scope drift recovery
-  (#4042)" below before any downgrade. The merge-prerequisite field
+- **Downgrades.** The dev-queue schema is v68; read "Plan scope drift recovery
+  (#4042)" below before any downgrade. The v68 `plan_ledger_digest` field
+  (#4245) is dropped by an older cw that resaves the queue, and the next
+  codex PLAN then starts a new findings-ledger lineage, silently losing the
+  open decisions and carried obligations the old ledger held. The merge-prerequisite field
   arrived at v65: an older cw that loads and resaves `dev_queue.json` drops
   `merge_prerequisites`, and the gate stops applying (fail-open on downgrade
   only). After any downgrade, re-declare the prerequisites. The v66

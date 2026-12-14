@@ -362,7 +362,8 @@ def test_the_advised_form_runs_before_the_pid_directory_exists(
         check=False,
     )
 
-    assert done.stderr == ""
+    # macOS ships bash 3.2, which reports the signalled job on stderr.
+    assert [ln for ln in done.stderr.splitlines() if "Terminated" not in ln] == []
     assert done.stdout.strip() == str(128 + signal.SIGTERM)
     assert (repo / ".cw" / "server.pid").is_file()
 

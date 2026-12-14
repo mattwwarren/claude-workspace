@@ -289,13 +289,13 @@ REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON: Literal[
 # run is cut off. No longer produced; kept for stored rows: gate calls now run
 # as gate jobs, which have no time limit, and park GATE_NOT_RUN_BLOCKER_REASON.
 GATE_TIMEOUT_BLOCKER_REASON: Literal["gate_timeout"] = "gate_timeout"
-# blocker.reason a PR or finalize site emits when a gate job was not run: the
-# job was lost three times, or its calls errored three times in a row, or (on
-# a host without the job runner) a gate call was cut off before it returned.
-# Nothing passed or failed. Routed like GATE_TIMEOUT_BLOCKER_REASON: the row
-# parks BLOCKED_ON_USER at FINALIZE with no regress and no retry charge, and a
-# reuse-path park carries its PR. Absent from FINALIZE_REGRESS_BLOCKER_REASONS
-# and from OPERATOR_UNAVAILABLE_BLOCKER_REASONS.
+# blocker.reason an impl, review, PR or finalize site emits when a gate job was
+# not run: the job was lost three times, or its calls errored three times in a
+# row, or (on a host without the job runner) a gate call was cut off before it
+# returned. Nothing passed or failed. Routed like GATE_TIMEOUT_BLOCKER_REASON:
+# the row parks BLOCKED_ON_USER at the stage it was in with no regress and no
+# retry charge, and a reuse-path park carries its PR. Absent from
+# FINALIZE_REGRESS_BLOCKER_REASONS and from OPERATOR_UNAVAILABLE_BLOCKER_REASONS.
 GATE_NOT_RUN_BLOCKER_REASON: Literal["gate_not_run"] = "gate_not_run"
 # blocker.reason headless finalize emits when the base branch's
 # `quality_gates.ci_evidence` maps a gate to CI checks that have not all

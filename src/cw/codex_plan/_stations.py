@@ -18,6 +18,7 @@ advisory, and their findings ride in the park comment.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
@@ -148,12 +149,19 @@ class StationsOutcome:
     *spec_records* (one per station launched) are record-only (#4246): they
     reach ``friction_highlights`` through :meth:`friction` and never change
     the block or the finding lines.
+
+    *reviewer_findings* are the Plan Reviewer's typed findings (never the
+    Soundness station's), and *plan_reviewed* is True only when the Plan
+    Reviewer returned exactly one document of its own role with status
+    ``ok`` and no rejected item. Both feed the findings ledger (#4245).
     """
 
     block: StationBlock | None
     findings: tuple[str, ...] = field(default=())
     assessments: tuple[PlanFindingAssessment, ...] = ()
     spec_records: tuple[SpecRecord, ...] = ()
+    reviewer_findings: tuple[Finding, ...] = ()
+    plan_reviewed: bool = False
 
     @property
     def clean(self) -> bool:
@@ -165,10 +173,9 @@ class StationsOutcome:
         return station_friction(self.spec_records, self.assessments)
 
     def carrying(self, prior: StationsOutcome) -> StationsOutcome:
-        """This outcome with *prior*'s records first; its own block and findings."""
-        return StationsOutcome(
-            block=self.block,
-            findings=self.findings,
+        """This outcome with *prior*'s records first; everything else its own."""
+        return dataclasses.replace(
+            self,
             assessments=(*prior.assessments, *self.assessments),
             spec_records=(*prior.spec_records, *self.spec_records),
         )
@@ -204,6 +211,25 @@ def _failure_block(failure: ReviewerRunFailure) -> StationBlock:
     if failure.reason in _RETRYABLE_FAILURES:
         return StationBlock(CODEX_MODEL_CAPACITY, details, retry_eligible=True)
     return StationBlock(CODEX_ERROR, details, retry_eligible=False)
+
+
+def _reviewer_record(
+    documents: list[ReviewerFindingsDocument],
+    failures: list[ReviewerRunFailure],
+    rejected: list[RejectedFinding],
+) -> tuple[tuple[Finding, ...], bool]:
+    """The Plan Reviewer's typed findings and whether it reviewed the plan.
+
+    ``((), False)`` on a failure, a document count other than one, or a
+    document of another role; otherwise its findings, reviewed only when
+    its status is ``ok`` and no item was rejected.
+    """
+    if failures or len(documents) != 1:
+        return (), False
+    document = documents[0]
+    if document.reviewer_role != PLAN_REVIEWER:
+        return (), False
+    return tuple(document.findings), document.status == "ok" and not rejected
 
 
 def _classify(
@@ -271,6 +297,8 @@ def run_plan_stations(
     findings: list[str] = []
     assessments: list[PlanFindingAssessment] = []
     records: list[SpecRecord] = []
+    reviewer_findings: tuple[Finding, ...] = ()
+    plan_reviewed = False
     for role in PLAN_STATIONS:
         resolution = _resolve_agent_spec(
             worktree,
@@ -308,15 +336,31 @@ def run_plan_stations(
         )
         for document in documents:
             assessments.extend(assess_document(document, plan_text))
+        if is_reviewer:
+            reviewer_findings, plan_reviewed = _reviewer_record(
+                documents, failures, rejected
+            )
         block, lines = _classify(role, documents, failures, rejected)
         findings.extend(lines)
         if block is not None and binding:
             return StationsOutcome(
-                block, tuple(findings), tuple(assessments), tuple(records)
+                block,
+                tuple(findings),
+                tuple(assessments),
+                tuple(records),
+                reviewer_findings=reviewer_findings,
+                plan_reviewed=plan_reviewed,
             )
         if block is not None and not binding and not block.restates_findings:
             findings.append(f"- {block.details}")
-    return StationsOutcome(None, tuple(findings), tuple(assessments), tuple(records))
+    return StationsOutcome(
+        None,
+        tuple(findings),
+        tuple(assessments),
+        tuple(records),
+        reviewer_findings=reviewer_findings,
+        plan_reviewed=plan_reviewed,
+    )
 
 
 def stamp_markers(plan_text: str, *, today: date) -> str:

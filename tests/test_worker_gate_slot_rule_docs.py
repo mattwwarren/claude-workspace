@@ -3,11 +3,11 @@
 Worker Execution Discipline rule 7, **Gate-slot busy exit**, is the single
 definition of what a slotted gate call's exit 75 means. Every site that runs a
 slotted test run cites it by that name, and none restates it. The monolith's
-Mitigation 1 fence is the one new heredoc fence: it is executed here, verbatim,
-with failing commands, so a busy slot, a command's own failure and an indented
-copy each take the disposition the prose gives them.
-
-Not ``platform_sensitive``: the monolith fence calls GNU ``timeout``.
+Mitigation 1 fence holds its gate job body in a heredoc (#4268): the body is
+executed here, verbatim, with a failing command, and the whole launch fence is
+executed indented, so a command's own failure and an indented copy each take
+the disposition the prose gives them. The host slot comes from the job runner,
+which sees the body's all-core test line.
 """
 
 from __future__ import annotations
@@ -19,11 +19,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests._shared.guard_fences import load_guard_script_module
 from tests._shared.step25_gates import (
+    GATE_SLOT_SCRIPT,
     GateBed,
     fill_gate_fence,
-    install_gate_slot,
+    impl_gate_job_body,
     monolith_gate_fence,
+    monolith_launch_fence,
 )
 from tests._shared.workflow_text import _cmd, _norm, _section_between
 
@@ -37,12 +40,7 @@ _RULE_NAME = "Gate-slot busy exit"
 _COMMANDS = Path(__file__).resolve().parents[1] / ".claude" / "commands"
 _TICKET_REF = re.compile(r"#\d{3,}")
 
-_BUSY_STUB = (
-    "import sys\n"
-    "print('CW_GATE_SLOT_BUSY gate=test-command holder_pid=1 holder_gate=x "
-    "holder_since=unknown waited_s=160 -- did NOT run; re-issue the identical call')\n"
-    "sys.exit(75)\n"
-)
+_GATE_SLOT = load_guard_script_module(GATE_SLOT_SCRIPT, "gate_slot")
 
 
 def _paragraph(doc: str, opener: str) -> str:
@@ -182,14 +180,25 @@ def test_untouched_stage_docs_do_not_mention_the_slot() -> None:
         assert "gate-run" not in _cmd(name)
 
 
-def test_monolith_fence_runs_the_command_through_the_slot_form() -> None:
-    fence = monolith_gate_fence()
-    assert "CW_TEST_CMD" in fence
-    assert "gate_slot.py" in fence
-    assert '"${RUN[@]}" "$TEST_CMD"' in fence
-    assert "CW_GATE_SLOT_BUSY" in fence
+def test_monolith_body_runs_the_command_with_no_slot_and_no_clock() -> None:
+    """#4268: the job runner holds the slot; an inner slot would only see it busy."""
+    body = monolith_gate_fence()
+    assert "CW_TEST_CMD" in body
+    assert 'bash -c "$TEST_CMD"' in body
+    assert "gate_slot.py" not in body
+    assert "SLOT" not in body
+    assert "timeout " not in body
     # Terminator at column 0: an indented copy must fail closed.
-    assert "\nCW_TEST_CMD\n" in fence
+    assert "\nCW_TEST_CMD\n" in body
+
+
+@pytest.mark.parametrize("body", [impl_gate_job_body, monolith_gate_fence])
+def test_the_runner_sees_an_all_core_test_line_in_each_body(
+    body: Callable[[], str],
+) -> None:
+    filled = fill_gate_fence(body(), test_command="uv run pytest -n auto")
+    assert _GATE_SLOT.uses_all_cores(filled)
+    assert not _GATE_SLOT.uses_all_cores(fill_gate_fence(body(), test_command="true"))
 
 
 def test_fill_gate_fence_fills_the_command_placeholder() -> None:
@@ -221,15 +230,11 @@ def _run(
     return bed.run(body, repo)
 
 
-@pytest.mark.parametrize("slot_installed", [False, True])
 def test_the_commands_own_status_survives_the_fence(
-    bed_and_repo: tuple[GateBed, Path], slot_installed: bool
+    bed_and_repo: tuple[GateBed, Path],
 ) -> None:
     bed, repo = bed_and_repo
-    if slot_installed:
-        install_gate_slot(bed.home)
-    # `pytest -n auto` are only arguments to `bash -c`, so no test runs, and they
-    # make an installed slot take its locked path.
+    # `pytest -n auto` are only arguments to the inner `bash -c`, so no test runs.
     result = _run(bed, repo, "bash -c 'exit 7' pytest -n auto")
     assert result.returncode == 1, result.stdout + result.stderr
     assert "IMPL_FAILED: test exited 7" in result.stdout
@@ -240,44 +245,11 @@ def test_an_indented_copy_fails_closed_without_running_the_test(
 ) -> None:
     bed, repo = bed_and_repo
     marker = tmp_path / "ran"
-    body = fill_gate_fence(monolith_gate_fence(), test_command=f"touch {marker}")
-    result = bed.run(textwrap.indent(body, "   "), repo)
+    fence = fill_gate_fence(monolith_launch_fence(), test_command=f"touch {marker}")
+    result = bed.run(textwrap.indent(fence, "   "), repo)
     assert result.returncode == 2, result.stdout + result.stderr
     assert "syntax error" in result.stderr
     assert not marker.exists()
-
-
-def test_a_busy_slot_exits_75_without_impl_failed_and_removes_the_worktree(
-    bed_and_repo: tuple[GateBed, Path],
-) -> None:
-    bed, repo = bed_and_repo
-    install_gate_slot(bed.home, body=_BUSY_STUB)
-    result = _run(bed, repo, "true")
-    assert result.returncode == 75, result.stdout + result.stderr
-    assert "CW_GATE_SLOT_BUSY" in result.stdout
-    assert "IMPL_FAILED" not in result.stdout
-    tmpwt, _, _ = bed.paths(repo)
-    assert not tmpwt.exists()
-
-
-def test_a_busy_line_with_exit_1_is_the_commands_failure(
-    bed_and_repo: tuple[GateBed, Path],
-) -> None:
-    bed, repo = bed_and_repo
-    install_gate_slot(bed.home, body=_BUSY_STUB.replace("sys.exit(75)", "sys.exit(1)"))
-    result = _run(bed, repo, "true")
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "IMPL_FAILED: test exited 1" in result.stdout
-
-
-def test_exit_75_without_the_busy_line_is_the_commands_failure(
-    bed_and_repo: tuple[GateBed, Path],
-) -> None:
-    bed, repo = bed_and_repo
-    install_gate_slot(bed.home, body="import sys\nsys.exit(75)\n")
-    result = _run(bed, repo, "true")
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "IMPL_FAILED: test exited 75" in result.stdout
 
 
 def test_the_section_helper_still_finds_the_discipline_section() -> None:

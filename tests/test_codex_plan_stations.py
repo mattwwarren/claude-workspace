@@ -1016,3 +1016,83 @@ class TestClassificationSidecar:
             for r in caplog.records
         )
         assert _bundle_files("plan-reviewer-classification-*.json") == []
+
+
+class TestReviewerRecord:
+    """The Plan Reviewer's typed findings for the findings ledger (#4245)."""
+
+    @pytest.mark.parametrize("binding", [True, False])
+    def test_only_the_plan_reviewers_findings_are_carried(
+        self, tmp_path: Path, binding: bool
+    ) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
+            station_findings_doc(PLAN_SOUNDNESS_REVIEWER, severity="SHOULD_FIX"),
+        )
+        outcome = _stations(runner, tmp_path, binding=binding)
+        (finding,) = outcome.reviewer_findings
+        assert finding.summary == f"SHOULD_FIX finding from {PLAN_REVIEWER}"
+        assert outcome.plan_reviewed is True
+
+    def test_a_binding_must_fix_return_carries_the_fields(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _stations(runner, tmp_path)
+        assert outcome.block is not None
+        (finding,) = outcome.reviewer_findings
+        assert finding.severity == "MUST_FIX"
+        assert outcome.plan_reviewed is True
+
+    def test_degraded_keeps_findings_but_is_not_reviewed(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severity="NIT", status="degraded"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _stations(runner, tmp_path, binding=False)
+        assert len(outcome.reviewer_findings) == 1
+        assert outcome.plan_reviewed is False
+
+    def test_a_rejected_item_is_not_reviewed(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severities=["NIT", "BOGUS"]),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _stations(runner, tmp_path, binding=False)
+        assert len(outcome.reviewer_findings) == 1
+        assert outcome.plan_reviewed is False
+
+    def test_a_wrong_role_is_not_recorded(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_SOUNDNESS_REVIEWER, severity="NIT"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _stations(runner, tmp_path, binding=False)
+        assert outcome.reviewer_findings == ()
+        assert outcome.plan_reviewed is False
+
+    def test_a_failed_turn_is_not_recorded(self, tmp_path: Path) -> None:
+        crash = CodexRunResult(returncode=2, stdout="", stderr="boom")
+        outcome = _stations(
+            _runner(crash, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path, binding=False
+        )
+        assert outcome.reviewer_findings == ()
+        assert outcome.plan_reviewed is False
+
+    def test_carrying_keeps_this_runs_reviewer_fields(self, tmp_path: Path) -> None:
+        prior = _stations(
+            _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path
+        )
+        current = _stations(
+            _runner(
+                station_findings_doc(PLAN_REVIEWER, severity="NIT", status="degraded"),
+                _clean(PLAN_SOUNDNESS_REVIEWER),
+            ),
+            tmp_path,
+            binding=False,
+        )
+        carried = current.carrying(prior)
+        assert carried.reviewer_findings == current.reviewer_findings
+        assert carried.plan_reviewed is False
+        assert carried.spec_records == (*prior.spec_records, *current.spec_records)
