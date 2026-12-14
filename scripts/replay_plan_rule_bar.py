@@ -552,6 +552,8 @@ def _exact(row: dict[str, Any], keys: frozenset[str], what: str) -> None:
 def _check_assignment(key: str, entry: object) -> bool:
     """Validate one assignment. Return False for an unfilled skeleton entry."""
     row = _mapping(entry, f"assignment {key}")
+    for field in ("rule_id", "rule_evidence", "fit"):
+        row.setdefault(field, None)
     _exact(row, ASSIGNMENT_KEYS, f"assignment {key}")
     if row["assigner"] not in ASSIGNERS:
         _message = f"assignment {key}: assigner missing or invalid"
@@ -584,16 +586,19 @@ def _check_assignment(key: str, entry: object) -> bool:
 
 
 def _check_rule(key: str, row: dict[str, Any]) -> None:
-    """Validate the rule fields of an assigned entry (rule_id may be null)."""
+    """Normalize unknown rules, then validate any remaining rule fields."""
     rule = row["rule_id"]
     if rule is None:
-        if row["rule_evidence"] is not None or row["fit"] is not None:
-            _message = f"assignment {key}: rule_evidence and fit need a rule_id"
-            raise _input_error(_message)
+        row["rule_evidence"] = row["fit"] = None
         return
-    if not isinstance(rule, str) or rule not in PLAN_RULES:
-        _message = f"assignment {key}: unknown rule_id"
+    if not isinstance(rule, str):
+        _message = f"assignment {key}: rule_id must be a string or null"
         raise _input_error(_message)
+    if rule not in PLAN_RULES:
+        # D-P5: an unknown id is a downgrade. It is kept so that the report
+        # counts it as `unknown`, apart from `missing`, and a typo shows.
+        row["rule_evidence"] = row["fit"] = None
+        return
     if row["rule_evidence"] is not None and not isinstance(row["rule_evidence"], str):
         _message = f"assignment {key}: rule_evidence must be a string or null"
         raise _input_error(_message)
@@ -692,6 +697,9 @@ def _load_inputs(root: Path) -> Inputs:
     manifest = root / "MANIFEST.sha256"
     manifest_digest = _sha256_file(manifest)
     entries = _read_manifest(manifest)
+    if "corpus.json" not in entries:
+        _message = "input manifest does not list corpus.json"
+        raise _input_error(_message)
     _verify_listed(root, entries)
     for path in sorted((root / "plans").glob("*.md")):
         if f"plans/{path.name}" not in entries:

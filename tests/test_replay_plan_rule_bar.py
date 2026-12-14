@@ -16,6 +16,7 @@ import yaml
 
 from cw.codex_plan import PLAN_CATEGORIES, PLAN_CHECKS, PLAN_KINDS, draft_body
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from tests._shared.git_repos import git_in
 from tests._shared.guard_fences import load_guard_script_module
 from tests._shared.json_walk import json_strings
 from tests._shared.workflow_text import _REPO_ROOT
@@ -447,18 +448,50 @@ class TestValidate:
         (out / "assignments.yaml").write_text(yaml.safe_dump(a), encoding="utf-8")
         assert _replay(out, tmp_path) == 2
 
-    def test_unknown_rule_id_is_input_error(
+    @pytest.mark.parametrize("rule_id", ["not-a-rule", None, "missing"])
+    def test_unknown_or_null_rule_id_is_normalized_and_downgraded(
+        self, frozen: dict[str, Path | str], tmp_path: Path, rule_id: object
+    ) -> None:
+        out = Path(frozen["out"])
+        _fill(out)
+        a = yaml.safe_load((out / "assignments.yaml").read_text(encoding="utf-8"))
+        invalid: dict[str, Any] = {
+            # Citation findings are exempt from the bar, so use another category.
+            "category": "Other",
+            "rule_evidence": "stale evidence beside an invalid id",
+            "fit": "real",
+        }
+        if rule_id == "missing":
+            del a["entries"]["f0001"]["rule_id"]
+        else:
+            invalid["rule_id"] = rule_id
+        a["entries"]["f0001"] |= invalid
+        (out / "assignments.yaml").write_text(yaml.safe_dump(a), encoding="utf-8")
+        assert _replay(out, tmp_path) == 0
+        report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+        assert (
+            report["strata"]["earlier_pass"]["scored"]["verdicts"]["would_downgrade"]
+            == 1
+        )
+        reason = "unknown" if rule_id == "not-a-rule" else "missing"
+        assert report["strata"]["earlier_pass"]["scored"]["reasons"][reason] == 1
+
+    def test_non_string_rule_id_is_input_error(
         self, frozen: dict[str, Path | str], tmp_path: Path
     ) -> None:
         out = Path(frozen["out"])
         _fill(out)
         a = yaml.safe_load((out / "assignments.yaml").read_text(encoding="utf-8"))
-        a["entries"]["f0001"] |= {
-            "rule_id": "not-a-rule",
-            "rule_evidence": None,
-            "fit": "real",
-        }
+        a["entries"]["f0001"]["rule_id"] = 5
         (out / "assignments.yaml").write_text(yaml.safe_dump(a), encoding="utf-8")
+        assert _replay(out, tmp_path) == 2
+
+    def test_manifest_must_list_corpus(
+        self, frozen: dict[str, Path | str], tmp_path: Path
+    ) -> None:
+        out = Path(frozen["out"])
+        _fill(out)
+        _manifest(out, skip=("corpus.json",))
         assert _replay(out, tmp_path) == 2
 
     def test_unquoted_check_is_input_error(
@@ -544,6 +577,129 @@ class TestReplay:
         assert "canonical_set_missing" in report["gate"]["blocking"]
         assert "material_obligation_unverified" in report["gate"]["blocking"]
         assert "named_case_missing" in report["gate"]["blocking"]
+
+
+class TestReplayFixtures:
+    def test_scenarios_keep_expected_verdicts_and_obligation_handling(self) -> None:
+        fixture = yaml.safe_load(
+            (_REPO_ROOT / "tests/fixtures/plan_rule_replay.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        for scenario in fixture["scenarios"]:
+            assignment = {
+                "determination": "assigned",
+                "check": scenario["check"],
+                "category": "Other",
+                "kind": "gap",
+                "rule_id": scenario["rule_id"],
+                "rule_evidence": scenario["evidence"],
+            }
+            shared = _finding(scenario["label"])
+            if "before" in scenario:
+                before = _mod._verdict(
+                    "MUST_FIX", shared, assignment, scenario["plan_v1"]
+                )[:2]
+                after = _mod._verdict(
+                    "MUST_FIX", shared, assignment, scenario["plan_v2"]
+                )[:2]
+                assert before == tuple(scenario["before"])
+                assert after == tuple(scenario["after"])
+                if "obligation" in scenario:
+                    obligation = after[0] in ("would_downgrade", "unknown")
+                    assert obligation is scenario["obligation"]
+                    assert (
+                        obligation
+                        and scenario["material"] in ("material", "unknown")
+                        and scenario["handling"] != "verified"
+                    ) is scenario["flagged"]
+                continue
+            verdict, reason, _rule = _mod._verdict(
+                "MUST_FIX",
+                shared,
+                assignment,
+                scenario["plan_v2"],
+            )
+            assert (verdict, reason) == tuple(scenario["after"])
+            assert scenario["case"] in _mod.CASE_LABELS
+            obligation = verdict in ("would_downgrade", "unknown")
+            assert obligation is scenario["obligation"]
+            row = _mod.Row(
+                stratum="earlier_pass",
+                doc_phase="final",
+                severity="MUST_FIX",
+                plan=None,
+                shipped=False,
+                verdict=verdict,
+                reason=reason,
+                rule_id=scenario["rule_id"],
+                fit=None,
+                case=scenario["case"],
+                material=scenario["material"],
+                handling=scenario["handling"],
+                origin="downgrade" if obligation else None,
+                evidence_unresolved=False,
+            )
+            assert row.flagged is scenario["flagged"]
+
+
+class TestEvidenceResolution:
+    def test_evidence_resolves_and_fails_closed(self, tmp_path: Path) -> None:
+        repo = tmp_path / "evidence"
+        repo.mkdir()
+        git_in(repo, "init", "-b", "main")
+        git_in(repo, "config", "user.email", "test@example.invalid")
+        git_in(repo, "config", "user.name", "Test")
+        (repo / "code.py").write_text("pass\n", encoding="utf-8")
+        (repo / "test_code.py").write_text("assert True\n", encoding="utf-8")
+        git_in(repo, "add", "code.py", "test_code.py")
+        git_in(repo, "commit", "-m", "handling")
+        commit = git_in(repo, "rev-parse", "HEAD")
+        git_in(repo, "update-ref", "refs/remotes/origin/main", commit)
+        git_in(
+            repo,
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        )
+        evidence = {
+            "repo": str(repo),
+            "commit": commit,
+            "code_path": "code.py",
+            "test_path": "test_code.py",
+        }
+        assert _mod._evidence_resolves(evidence)
+        assert not _mod._evidence_resolves(evidence | {"test_path": "missing.py"})
+        git_in(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+        assert not _mod._evidence_resolves(evidence)
+
+    def test_side_branch_commit_is_not_verified(self, tmp_path: Path) -> None:
+        repo = tmp_path / "side"
+        repo.mkdir()
+        git_in(repo, "init", "-b", "main")
+        git_in(repo, "config", "user.email", "test@example.invalid")
+        git_in(repo, "config", "user.name", "Test")
+        git_in(repo, "commit", "--allow-empty", "-m", "base")
+        base = git_in(repo, "rev-parse", "HEAD")
+        git_in(repo, "update-ref", "refs/remotes/origin/main", base)
+        git_in(
+            repo,
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        )
+        git_in(repo, "checkout", "-b", "side")
+        (repo / "code.py").write_text("pass\n", encoding="utf-8")
+        (repo / "test_code.py").write_text("assert True\n", encoding="utf-8")
+        git_in(repo, "add", "code.py", "test_code.py")
+        git_in(repo, "commit", "-m", "side handling")
+        evidence = {
+            "repo": str(repo),
+            "commit": git_in(repo, "rev-parse", "HEAD"),
+            "code_path": "code.py",
+            "test_path": "test_code.py",
+        }
+        assert not _mod._evidence_resolves(evidence)
 
     def test_markdown_carries_basis_and_caveat(
         self, frozen: dict[str, Path | str], tmp_path: Path
