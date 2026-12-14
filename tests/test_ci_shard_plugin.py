@@ -21,6 +21,7 @@ from tests._ci_shard_plugin import check_reports, shard_of
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = "tests._ci_shard_plugin"
 INNER_TIMEOUT_S = 300
+FLAGS_TOGETHER_MESSAGE = "--shard-index and --num-shards must be given together"
 
 _INNER_CONFTEST = f'pytest_plugins = ["{PLUGIN}"]\n'
 _INNER_INI = "[pytest]\nmarkers =\n    slow: deselected by -m in these tests\n"
@@ -210,20 +211,28 @@ def test_report_path_in_a_directory_that_does_not_exist_yet(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
-    "extra",
+    ("extra", "message"),
     [
-        ["--shard-index", "1"],
-        ["--num-shards", "2"],
-        ["--shard-index", "0", "--num-shards", "2"],
-        ["--shard-index", "3", "--num-shards", "2"],
+        (["--shard-index", "1"], FLAGS_TOGETHER_MESSAGE),
+        (["--num-shards", "2"], FLAGS_TOGETHER_MESSAGE),
+        (
+            ["--shard-index", "0", "--num-shards", "2"],
+            "shard index 0 is outside 1..2",
+        ),
+        (
+            ["--shard-index", "3", "--num-shards", "2"],
+            "shard index 3 is outside 1..2",
+        ),
     ],
 )
-def test_bad_shard_flags_are_usage_errors(tmp_path: Path, extra: list[str]) -> None:
+def test_bad_shard_flags_are_usage_errors(
+    tmp_path: Path, extra: list[str], message: str
+) -> None:
     inner = _inner_project(tmp_path)
     result = _pytest(inner, *extra)
     output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert "shard" in output.lower(), output
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, output
+    assert message in output, output
 
 
 # ---------------------------------------------------------------------------
