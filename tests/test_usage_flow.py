@@ -35,11 +35,12 @@ from tests._shared.flow_builders import (
     spawned,
     stage_changed,
 )
+from tests._shared.json_walk import json_strings
 from tests._shared.session_seeding import _make_claude_usage, _make_usage, _tot
 from tests._shared.workflow_text import _REPO_ROOT
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Sequence
+    from collections.abc import Iterable, Sequence
 
     from cw.models import OrchestratorEvent, Session
 
@@ -727,18 +728,6 @@ def _total_tokens(parts: Iterable[dict[str, int] | None]) -> dict[str, int] | No
     return {key: sum(p[key] for p in present) for key in TOKEN_KEYS}
 
 
-def _strings(value: object) -> Iterator[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for key, item in value.items():
-            yield key
-            yield from _strings(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _strings(item)
-
-
 class TestCommittedBaseline:
     """The committed RFC 0024 M0 baseline (#4244)."""
 
@@ -796,7 +785,7 @@ class TestCommittedBaseline:
     def test_no_path_home_or_address_characters(
         self, baseline: dict[str, object]
     ) -> None:
-        offending = [s for s in _strings(baseline) if set(s) & {"/", "~", "@"}]
+        offending = [s for s in json_strings(baseline) if set(s) & {"/", "~", "@"}]
 
         assert offending == []
 
