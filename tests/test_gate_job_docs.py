@@ -423,3 +423,76 @@ def _job_logs(repo: Path) -> str:
     """Every job log under *repo*, for a failing assertion's message."""
     logs = sorted((repo / ".cw" / "gate-jobs").glob("*/*.log"))
     return "\n".join(log.read_text(encoding="utf-8", errors="replace") for log in logs)
+
+
+# --- #4268: the invariant, no path ends a gate because time passed ------------
+
+_GATE_CLOCK = re.compile(r"\btimeout\s+\d")
+_CLOCK_PHRASES = (
+    "test suite or build gets up to",
+    "timeout 600",
+    "timeout 1800",
+    "wall-clock timeout",
+    "agent timed out",
+)
+
+
+def test_no_command_doc_fence_carries_a_shell_clock() -> None:
+    from tests._shared.workflow_text import _bash_fences
+
+    offenders = [
+        path.name
+        for path in sorted((_REPO_ROOT / ".claude" / "commands").glob("*.md"))
+        for fence in _bash_fences(path.read_text(encoding="utf-8"))
+        if _GATE_CLOCK.search(fence)
+    ]
+    assert offenders == []
+
+
+@pytest.mark.parametrize("phrase", _CLOCK_PHRASES)
+def test_no_command_doc_names_a_gate_or_agent_clock(phrase: str) -> None:
+    commands = _REPO_ROOT / ".claude" / "commands"
+    offenders = [
+        path.name
+        for path in sorted(commands.glob("*.md"))
+        if phrase in path.read_text(encoding="utf-8")
+    ]
+    assert offenders == [], phrase
+
+
+@pytest.mark.parametrize("stage", ["plan", "impl", "review", "clean", "finalize"])
+def test_no_opencode_prompt_wraps_a_command_in_a_clock(stage: str) -> None:
+    from pathlib import Path
+
+    from cw.opencode_runner import build_stage_prompt
+
+    prompt = build_stage_prompt(
+        "review" if stage == "clean" else stage,
+        "T-1",
+        Path("/wt"),
+        session_id="abc123",
+        clean_review=stage == "clean",
+    )
+    assert _GATE_CLOCK.search(prompt) is None, stage
+
+
+def test_prep_pr_state_has_no_poll_limit() -> None:
+    from tests._shared.guard_fences import load_guard_script_module
+
+    module = load_guard_script_module(
+        _REPO_ROOT / ".claude" / "scripts" / "prep_pr_state.py", "prep_pr_state"
+    )
+    assert not hasattr(module, "GATE_POLL_CEILING_SECONDS")
+    assert not hasattr(module, "cmd_gate_elapsed")
+
+
+def test_adr_0014_states_the_gate_job_invariant() -> None:
+    adr = _norm(
+        (_REPO_ROOT / "docs" / "adr" / "0014-timers-never-destroy-work.md").read_text(
+            encoding="utf-8"
+        )
+    )
+    start = adr.index("## Clarification (#4268): a quality gate job has no time limit")
+    clarification = adr[start : adr.index("## Alternatives considered")]
+    assert "No path ends a gate job because time passed." in clarification
+    assert "Two cut-offs outside gate jobs remain" in clarification

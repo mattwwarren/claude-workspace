@@ -248,6 +248,28 @@ general license.
   of any other purpose, any worktree removal, or any `status`-based trigger.
   Any other age-gated disposition still needs a new ADR (invariant 3).
 
+## Clarification (#4268): a quality gate job has no time limit
+
+Every quality gate and every `git push` a worker runs at the impl, review, PR
+and finalize sites runs as a gate job (`.claude/scripts/gate_job.py`): a
+detached process the worker starts, then polls. No path ends a gate job because
+time passed. Two cut-offs outside gate jobs remain: the fallback call on a host
+without the job runner (`gate_not_run`, never a failed gate), and cw's Python
+repair-path deadlines on repo hooks and checks (ticket 3).
+
+- **Poll waits bound a wait for evidence only.** A poll call waits up to 160s
+  for a gate job, and a `confirm-job` status poll up to 20s, then returns and
+  says what to run next. Neither ends the job, and neither is a verdict.
+- **A lost job is evidence, not a timer.** The runner reports a job lost when
+  its process is dead with no result; three lost jobs for one gate park
+  `gate_not_run`. Nothing passed or failed, so nothing is regressed or charged.
+- **Not on gates.** These bounds remain and are not gate clocks:
+  `completion_check.timeout_seconds` (#3885), network and non-hook `git`/`gh`
+  calls, and CI `timeout-minutes`.
+- **Agents.** No agent spawn has a wall-clock limit either: a spawn that
+  returns an error or no result is `agent_block`, and a hang is surfaced by
+  liveness signals, never ended by elapsed time.
+
 ## Alternatives considered
 
 - **Keep timers but route everything through `signal_only`.** Rejected: the
