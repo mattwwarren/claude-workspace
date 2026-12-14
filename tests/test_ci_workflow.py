@@ -490,16 +490,6 @@ def test_pre_push_diff_cover_hook_measures_scripts_tree() -> None:
 
 PROBE_RELPATH = ".claude/scripts/probe_script.py"
 PROBE_SOURCE = "x = 1\ny = 2\n"
-PROBE_DIFF = f"""\
-diff --git a/{PROBE_RELPATH} b/{PROBE_RELPATH}
-new file mode 100644
-index 0000000..1111111
---- /dev/null
-+++ b/{PROBE_RELPATH}
-@@ -0,0 +1,2 @@
-+x = 1
-+y = 2
-"""
 DIFF_COVER_FAIL_EXIT = 1
 
 
@@ -522,6 +512,51 @@ def _two_source_cobertura(repo: Path, hits: int) -> str:
     )
 
 
+def _new_file_diff(relpath: str, source: str) -> str:
+    lines = source.splitlines()
+    body = "".join(f"+{line}\n" for line in lines)
+    return (
+        f"diff --git a/{relpath} b/{relpath}\n"
+        "new file mode 100644\n"
+        "index 0000000..1111111\n"
+        "--- /dev/null\n"
+        f"+++ b/{relpath}\n"
+        f"@@ -0,0 +1,{len(lines)} @@\n"
+        f"{body}"
+    )
+
+
+def _assert_diff_cover_resolves(
+    repo: Path, xml_name: str, relpath: str, expected_exit: int
+) -> None:
+    """Patch-gate *relpath*, as a wholly new file, against *xml_name*."""
+    (repo / "change.diff").write_text(
+        _new_file_diff(relpath, (repo / relpath).read_text())
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "diff_cover.diff_cover_tool",
+            xml_name,
+            "--diff-file",
+            "change.diff",
+            "--fail-under=90",
+        ],
+        cwd=repo,
+        env=_clean_git_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == expected_exit, output
+    # Listed by path (covered or not), so the class resolved: not a vacuous pass.
+    assert relpath in result.stdout, output
+    assert "No lines with coverage information" not in output, output
+
+
 @pytest.mark.parametrize(("hits", "expected_exit"), [(1, 0), (0, DIFF_COVER_FAIL_EXIT)])
 def test_diff_cover_resolves_scripts_tree_path_from_two_source_xml(
     make_git_repo: Callable[..., Path], hits: int, expected_exit: int
@@ -537,30 +572,8 @@ def test_diff_cover_resolves_scripts_tree_path_from_two_source_xml(
     probe.parent.mkdir(parents=True)
     probe.write_text(PROBE_SOURCE)
     (repo / "cov.xml").write_text(_two_source_cobertura(repo, hits))
-    (repo / "change.diff").write_text(PROBE_DIFF)
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "diff_cover.diff_cover_tool",
-            "cov.xml",
-            "--diff-file",
-            "change.diff",
-            "--fail-under=90",
-        ],
-        cwd=repo,
-        env=_clean_git_env(),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    output = result.stdout + result.stderr
-    assert result.returncode == expected_exit, output
-    # Listed by path (covered or not), so the class resolved: not a vacuous pass.
-    assert PROBE_RELPATH in result.stdout, output
-    assert "No lines with coverage information" not in output, output
+    _assert_diff_cover_resolves(repo, "cov.xml", PROBE_RELPATH, expected_exit)
 
 
 # ---------------------------------------------------------------------------
@@ -847,20 +860,6 @@ BRANCH_PROBE_SOURCE = (
 SHARD_RUNS = (("1", "a"), ("2", "b"))
 
 
-def _new_file_diff(relpath: str, source: str) -> str:
-    lines = source.splitlines()
-    body = "".join(f"+{line}\n" for line in lines)
-    return (
-        f"diff --git a/{relpath} b/{relpath}\n"
-        "new file mode 100644\n"
-        "index 0000000..1111111\n"
-        "--- /dev/null\n"
-        f"+++ b/{relpath}\n"
-        f"@@ -0,0 +1,{len(lines)} @@\n"
-        f"{body}"
-    )
-
-
 def test_combine_step_merges_shard_data_into_one_report(
     make_git_repo: Callable[..., Path],
 ) -> None:
@@ -914,26 +913,4 @@ def test_combine_step_merges_shard_data_into_one_report(
     # Line 5 ran only in shard "b": it is covered only if the data was merged.
     assert 'number="5" hits="1"' in xml, xml
 
-    (repo / "change.diff").write_text(
-        _new_file_diff(BRANCH_PROBE_RELPATH, BRANCH_PROBE_SOURCE)
-    )
-    report = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "diff_cover.diff_cover_tool",
-            "coverage.xml",
-            "--diff-file",
-            "change.diff",
-            "--fail-under=90",
-        ],
-        cwd=repo,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    output = report.stdout + report.stderr
-    assert report.returncode == 0, output
-    assert BRANCH_PROBE_RELPATH in report.stdout, output
-    assert "No lines with coverage information" not in output, output
+    _assert_diff_cover_resolves(repo, "coverage.xml", BRANCH_PROBE_RELPATH, 0)
