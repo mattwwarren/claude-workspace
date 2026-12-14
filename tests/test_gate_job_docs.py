@@ -12,7 +12,6 @@ not-run disposition and fetch-and-compare.
 
 from __future__ import annotations
 
-import os
 import re
 import textwrap
 from typing import TYPE_CHECKING
@@ -25,6 +24,7 @@ from tests._shared.step25_gates import (
     impl_gate_job_body,
 )
 from tests._shared.workflow_text import _REPO_ROOT, _cmd, _norm, _section_between
+from tests._tool_fakes import prepend_to_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -398,7 +398,7 @@ def test_step25_job_body_runs_to_done_and_cleans_up(
     repo, _ = make_git_repo_with_origin("session")
     tmpwt, tmpdir, owner = bed.paths(repo)
     monkeypatch.setenv("HOME", str(bed.home))
-    monkeypatch.setenv("PATH", f"{bed.bin_dir}:{os.environ.get('PATH', '')}")
+    prepend_to_path(monkeypatch, bed.bin_dir)
     monkeypatch.setenv("CW_GATE_ROOT", str(bed.gate_root))
     monkeypatch.setenv("CW_RESOLVE_INSTALLED_WAIT_S", "0")
     marker = tmp_path / "ran"
