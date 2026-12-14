@@ -81,6 +81,7 @@ _HOME = "tests/_tool_fakes.py"
 _SHARED_NAMES = frozenset(
     {
         "FakeGh",
+        "stub_gh_api",
         "_FakeGh",
         "_ReadyGh",
         "ReadyGh",
@@ -312,6 +313,7 @@ class TestShellShims:
             "stub_gh_ci",
             "stub_gh_issue_create",
             "stub_gh_issue_list",
+            "stub_gh_api",
             "__init__",
         } <= set(writers)
         assert [name for name, records in writers.items() if not records] == []
@@ -1302,3 +1304,45 @@ def test_stub_prep_pr_finalize_refuses_the_first_arms_then_answers(
     assert json.loads(replies[0][1])["gh_stderr"] == first
     assert json.loads(replies[1][1])["gh_stderr"] == second
     assert len(stub.calls()) == 3
+
+
+class TestStubGhApi:
+    def test_records_argv_applies_jq_and_passes_exit_through(
+        self, tmp_path: Path
+    ) -> None:
+        body = '{"workflow_runs":[{"conclusion":"success"}]}'
+        _tool_fakes.stub_gh_api(tmp_path, response=body)
+        env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+        result = subprocess.run(
+            ["gh", "api", "repos/o/r/actions", "--jq", ".workflow_runs[0].conclusion"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert (result.returncode, result.stdout.strip()) == (0, "success")
+
+        rejected = subprocess.run(
+            ["gh", "issue", "list"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert rejected.returncode == 2
+
+        failing_dir = tmp_path / "failing"
+        failing_dir.mkdir()
+        _tool_fakes.stub_gh_api(failing_dir, response="", exit_code=4)
+        failing_env = {
+            **os.environ,
+            "PATH": f"{failing_dir / 'bin'}:{os.environ['PATH']}",
+        }
+        failed = subprocess.run(
+            ["gh", "api", "x"],
+            env=failing_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert failed.returncode == 4

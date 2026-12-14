@@ -28,6 +28,7 @@ store cannot represent.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -38,10 +39,12 @@ import pytest
 import yaml
 
 from tests._shared.git_repos import _clean_git_env, git_in
+from tests._shared.workflow_text import _norm, _on_block
 from tests._tool_fakes import (
     assert_gh_calls,
     gh_calls,
     shim_env,
+    stub_gh_api,
     stub_gh_issue_list,
     stub_gh_recording,
 )
@@ -597,9 +600,11 @@ def test_close_drift_step_tags_release_from_guard_output_not_ref_name() -> None:
 
 
 def test_permissions_grant_issues_write_alongside_contents_write() -> None:
-    # Closing an issue needs `issues: write`; the workflow-level block stays
-    # at `contents: read` and only this job widens it.
+    # Closing an issue needs `issues: write`, and a manual dispatch reads the CI
+    # result with `actions: read` (#4349). The workflow-level block stays at
+    # `contents: read` and only this job widens it.
     assert _workflow()["jobs"][JOB]["permissions"] == {
+        "actions": "read",
         "contents": "write",
         "issues": "write",
     }
@@ -747,6 +752,7 @@ def _render_dry_run_summary(
     tag_exists: str,
     release_exists: str,
     notes_found: str,
+    ci_green: str = "true",
 ) -> str:
     """Substitute the step's `${{ }}` tokens with literal values.
 
@@ -754,7 +760,8 @@ def _render_dry_run_summary(
     its inputs through inline `${{ steps.X.outputs.Y }}` interpolation, which
     GitHub Actions replaces server-side *before* bash ever sees the script.
     Plain bash would choke on the literal tokens ("bad substitution"), so the
-    substitution has to be reproduced here.
+    substitution has to be reproduced here. `ci_green` is the `ci-status`
+    output; a dispatch that never reached that step reads as an empty string.
     """
     script = _dry_run_summary_script()
     for token, value in (
@@ -763,6 +770,7 @@ def _render_dry_run_summary(
         ("${{ steps.tag.outputs.exists }}", tag_exists),
         ("${{ steps.release.outputs.exists }}", release_exists),
         ("${{ steps.changelog.outputs.notes_found }}", notes_found),
+        ("${{ steps.ci-status.outputs.green }}", ci_green),
     ):
         script = script.replace(token, value)
     assert "${{" not in script, f"unsubstituted expression left in script: {script}"
@@ -770,14 +778,20 @@ def _render_dry_run_summary(
 
 
 def _run_dry_run_summary(
-    fake_bin: Path, *, match: str = "true"
+    fake_bin: Path,
+    *,
+    match: str = "true",
+    tag_exists: str = "true",
+    release_exists: str = "true",
+    ci_green: str = "true",
 ) -> subprocess.CompletedProcess[str]:
     script = _render_dry_run_summary(
         match=match,
         version="1.33.0",
-        tag_exists="true",
-        release_exists="true",
+        tag_exists=tag_exists,
+        release_exists=release_exists,
         notes_found="true",
+        ci_green=ci_green,
     )
     return subprocess.run(
         ["/bin/bash", "-eo", "pipefail", "-c", script],
@@ -900,129 +914,10 @@ def test_dry_run_summary_skips_drift_report_when_subject_did_not_match(
     assert "no action would be taken" in result.stdout
 
 
-# --- Group E: quality gates ported from release.yml (#1841) ---
-#
-# `release.yml`'s `verify` job held the only ruff/format/mypy/pytest gate on
-# any release path, and that workflow fires solely on a `push: tags: ['v*']`
-# event. Tags this workflow pushes are GITHUB_TOKEN-authored, so they never
-# retrigger it — the automated release path reached zero quality gates
-# (#1841, same anti-recursion class as #1799). The gates now live here, ahead
-# of tag creation, and `verify` is deleted (see test_release_workflow.py).
-
-QUALITY_GATES_STEP_ID = "quality-gates"
 TAG_CHECK_STEP_ID = "tag"
 CREATE_TAG_STEP_NAME = "Create and push tag"
-INSTALL_DEPS_STEP_NAME = "Install dependencies"
 MATCH_TRUE_GATE = "steps.guard.outputs.match == 'true'"
 TAG_NOT_EXISTS_GATE = "steps.tag.outputs.exists == 'false'"
-CI_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ci.yml"
-SETUP_UV_PIN = "astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b"
-# The first three commands are byte-identical to the deleted `verify` job's
-# "Run quality gates" step -- ported, not re-specified. pytest gains `-n auto`
-# (#3088): the serial run outgrew the 15 min job bound on v1.90.0. Notably NO
-# coverage flags: `ci.yml`'s pytest step adds them, `verify`'s did not.
-PORTED_GATE_COMMANDS = (
-    "uv run ruff check src/ tests/",
-    "uv run ruff format --check src/ tests/",
-    "uv run mypy --strict src/",
-    "uv run pytest tests/ -n auto -v",
-)
-
-
-def _step_index_by_uses_prefix(prefix: str) -> int:
-    for index, step in enumerate(_steps()):
-        if step.get("uses", "").startswith(prefix):
-            return index
-    msg = f"No step using {prefix!r} in {WORKFLOW_PATH}"
-    raise AssertionError(msg)
-
-
-def test_quality_gates_step_sits_between_tag_check_and_tag_creation() -> None:
-    """Placement is the whole point: gates must run before the tag is pushed.
-
-    A gate landing after "Create and push tag" would fail a release that has
-    already shipped its tag, which is strictly worse than not gating at all.
-    """
-    assert _step_index(TAG_CHECK_STEP_ID) < _step_index(QUALITY_GATES_STEP_ID)
-    assert _step_index(QUALITY_GATES_STEP_ID) < _step_index_by_name(
-        CREATE_TAG_STEP_NAME
-    )
-
-
-def test_quality_gates_step_gated_on_match_true() -> None:
-    """This job runs on every push to `main`, not just release commits."""
-    assert MATCH_TRUE_GATE in _step(QUALITY_GATES_STEP_ID)["if"]
-
-
-def test_quality_gates_step_runs_the_four_ported_commands_verbatim() -> None:
-    script = _script(QUALITY_GATES_STEP_ID)
-    for command in PORTED_GATE_COMMANDS:
-        assert command in script
-    # `verify` ran a bare pytest; the coverage flags are `ci.yml`'s, and
-    # porting must not quietly expand the gate's scope.
-    assert "--cov" not in script
-
-
-def test_quality_gates_step_has_no_continue_on_error() -> None:
-    """Steps run sequentially in a job, so a hard failure here is what stops
-    "Create and push tag" from running — `continue-on-error` would silently
-    restore the unverified-release hole this ticket closes."""
-    assert "continue-on-error" not in _step(QUALITY_GATES_STEP_ID)
-
-
-def test_installer_steps_precede_quality_gates_and_share_its_gate() -> None:
-    gates_index = _step_index(QUALITY_GATES_STEP_ID)
-    setup_uv_index = _step_index_by_uses_prefix(SETUP_UV_PIN)
-    deps_index = _step_index_by_name(INSTALL_DEPS_STEP_NAME)
-
-    assert setup_uv_index < gates_index
-    assert deps_index < gates_index
-
-    steps = _steps()
-    for index in (setup_uv_index, deps_index):
-        assert MATCH_TRUE_GATE in steps[index]["if"]
-
-
-def test_quality_gates_and_installer_steps_skip_on_idempotent_re_run() -> None:
-    """A re-run after the tag already shipped must not re-pay for the full
-    toolchain install and quality-gate suite -- match "Create and push tag"'s
-    own tag.outputs.exists == 'false' gate, not just the match=='true' guard."""
-    gates_index = _step_index(QUALITY_GATES_STEP_ID)
-    setup_uv_index = _step_index_by_uses_prefix(SETUP_UV_PIN)
-    deps_index = _step_index_by_name(INSTALL_DEPS_STEP_NAME)
-
-    steps = _steps()
-    for index in (setup_uv_index, deps_index, gates_index):
-        assert TAG_NOT_EXISTS_GATE in steps[index]["if"]
-
-
-def test_installer_steps_land_after_the_tag_existence_check() -> None:
-    """The installers are part of the ported block, not preamble — they must
-    not burn runner time ahead of the cheap guard/version/tag checks."""
-    tag_index = _step_index(TAG_CHECK_STEP_ID)
-    assert tag_index < _step_index_by_uses_prefix(SETUP_UV_PIN)
-    assert tag_index < _step_index_by_name(INSTALL_DEPS_STEP_NAME)
-
-
-def test_install_dependencies_step_syncs_dev_and_mcp_extras() -> None:
-    """Matches `verify`'s sync exactly — `mypy --strict` and the MCP tests
-    both need the `mcp` extra present."""
-    step = _steps()[_step_index_by_name(INSTALL_DEPS_STEP_NAME)]
-    assert step["run"] == "uv sync --dev --extra mcp"
-
-
-def test_setup_uv_pin_matches_the_ci_workflow_pin() -> None:
-    """Ported verbatim from `ci.yml` / the deleted `verify` job — a drifting
-    pin here would mean the release path installs a different uv than CI."""
-    ci_workflow: dict[Any, Any] = yaml.safe_load(CI_WORKFLOW_PATH.read_text())
-    ci_pins = {
-        step["uses"]
-        for job in ci_workflow["jobs"].values()
-        for step in job["steps"]
-        if step.get("uses", "").startswith("astral-sh/setup-uv@")
-    }
-    ported_pin = _steps()[_step_index_by_uses_prefix(SETUP_UV_PIN)]["uses"]
-    assert ci_pins == {ported_pin}
 
 
 # --- Group F: `gh`-calling release steps (#1626) ---
@@ -1175,9 +1070,9 @@ def test_create_release_reads_the_notes_file_the_extract_step_writes() -> None:
 # defense in depth (per-commit key, explicit `cancel-in-progress: false`); the
 # pins below stop either the timeout or the concurrency shape from regressing.
 
-RELEASE_CONCURRENCY_GROUP = "release-tag-${{ github.sha }}"
-RELEASE_JOB_TIMEOUT_MINUTES = 30
-RELEASE_JOB_TIMEOUT_FLOOR_MINUTES = 20
+RELEASE_CONCURRENCY_GROUP = (
+    "release-tag-${{ github.event.workflow_run.head_sha || github.sha }}"
+)
 
 
 def test_concurrency_group_is_keyed_on_the_commit_sha() -> None:
@@ -1196,15 +1091,238 @@ def test_concurrency_cancel_in_progress_is_explicitly_false() -> None:
     assert _workflow()["concurrency"]["cancel-in-progress"] is False
 
 
-def test_job_timeout_covers_the_xdist_gate_and_respects_the_ci_cap() -> None:
-    timeout = _workflow()["jobs"][JOB]["timeout-minutes"]
-    assert isinstance(timeout, int)
-    assert not isinstance(timeout, bool)
-    assert timeout == RELEASE_JOB_TIMEOUT_MINUTES
-    assert timeout >= RELEASE_JOB_TIMEOUT_FLOOR_MINUTES
+# --- Group H: tag only a commit whose CI run succeeded (#4349) ---
+#
+# Release Tag runs when CI completes on `main` (`workflow_run`), so it runs no
+# tests or gates. A fork PR whose branch is named `main` also matches the
+# trigger's branch filter, so the job and step conditions are the security
+# boundary; the pins below hold them exact.
+
+CI_STATUS_STEP_ID = "ci-status"
+CI_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ci.yml"
+CI_STATUS_STEP_NAME = "Require a successful CI run for this commit"
+DECLINE_JOB = "release-not-tagged"
+RUN_NAME_EXPRESSION = "${{ github.event.workflow_run.head_sha || github.sha }}"
+TAG_JOB_IF = (
+    "github.event_name == 'workflow_dispatch' || "
+    "(github.event.workflow_run.conclusion == 'success' && "
+    "github.event.workflow_run.event == 'push' && "
+    "github.event.workflow_run.head_branch == 'main' && "
+    "github.event.workflow_run.head_repository.full_name == github.repository)"
+)
+DECLINE_JOB_IF = (
+    "github.event_name == 'workflow_run' && "
+    "github.event.workflow_run.conclusion != 'success' && "
+    "github.event.workflow_run.event == 'push' && "
+    "github.event.workflow_run.head_branch == 'main' && "
+    "github.event.workflow_run.head_repository.full_name == github.repository && "
+    "startsWith(github.event.workflow_run.head_commit.message, 'chore(release):')"
+)
+FIXTURES_DIR = ROOT / "tests" / "fixtures"
+SUCCESS_RUNS = (FIXTURES_DIR / "gh_api_ci_runs_success.json").read_text(
+    encoding="utf-8"
+)
+CANCELLED_RUNS = (FIXTURES_DIR / "gh_api_ci_runs_cancelled.json").read_text(
+    encoding="utf-8"
+)
+EMPTY_RUNS = (FIXTURES_DIR / "gh_api_ci_runs_empty.json").read_text(encoding="utf-8")
 
 
-def test_quality_gates_pytest_runs_under_xdist() -> None:
-    script = _script(QUALITY_GATES_STEP_ID)
-    assert "uv run pytest tests/ -n auto" in script
-    assert all("-n auto" in line for line in script.splitlines() if "pytest" in line)
+def test_triggers_are_completed_ci_runs_on_main_and_manual_dispatch() -> None:
+    triggers = _on_block(_workflow())
+    assert set(triggers) == {"workflow_run", "workflow_dispatch"}
+    assert triggers["workflow_run"] == {
+        "workflows": ["CI"],
+        "types": ["completed"],
+        "branches": ["main"],
+    }
+    assert triggers["workflow_dispatch"]["inputs"]["dry_run"]["default"] is True
+
+
+def test_workflow_run_trigger_names_the_ci_workflow() -> None:
+    ci_name = yaml.safe_load(CI_WORKFLOW_PATH.read_text())["name"]
+    assert ci_name in _on_block(_workflow())["workflow_run"]["workflows"]
+
+
+def test_tag_job_requires_a_successful_push_run_from_this_repo() -> None:
+    assert _norm(_workflow()["jobs"][JOB]["if"]) == _norm(TAG_JOB_IF)
+
+
+def test_checkout_takes_the_tested_commit() -> None:
+    assert _steps()[0]["with"]["ref"] == RUN_NAME_EXPRESSION
+
+
+def test_run_name_carries_the_tested_commit() -> None:
+    assert _workflow()["run-name"] == f"Release Tag for {RUN_NAME_EXPRESSION}"
+
+
+def test_release_tag_runs_no_tests_or_gates() -> None:
+    for job in _workflow()["jobs"].values():
+        assert "setup-uv" not in " ".join(step.get("uses", "") for step in job["steps"])
+        for step in job["steps"]:
+            run = step.get("run", "")
+            for tool in ("pytest", "ruff", "mypy", "pre-commit", "uv "):
+                assert tool not in run, f"{tool!r} in step {step.get('name')!r}"
+
+
+def test_job_timeout_fits_a_gate_free_release() -> None:
+    assert _workflow()["jobs"][JOB]["timeout-minutes"] == 10
+
+
+def test_ci_status_step_precedes_tag_and_release_creation() -> None:
+    ci_index = _step_index(CI_STATUS_STEP_ID)
+    assert _step_index(TAG_CHECK_STEP_ID) < ci_index
+    assert ci_index < _step_index_by_name(CREATE_TAG_STEP_NAME)
+    assert ci_index < _step_index_by_name(CREATE_RELEASE_STEP_NAME)
+    assert "continue-on-error" not in _step(CI_STATUS_STEP_ID)
+    for step in _steps():
+        condition = str(step.get("if", ""))
+        for function in ("always()", "failure()", "!cancelled()"):
+            assert function not in condition, step.get("name")
+
+
+def test_ci_status_step_runs_only_for_dispatch_of_an_untagged_release() -> None:
+    condition = _norm(_step(CI_STATUS_STEP_ID)["if"])
+    assert MATCH_TRUE_GATE in condition
+    assert TAG_NOT_EXISTS_GATE in condition
+    assert "github.event_name == 'workflow_dispatch'" in condition
+
+
+def test_decline_job_reports_only_unsuccessful_release_commit_runs() -> None:
+    job = _workflow()["jobs"][DECLINE_JOB]
+    assert _norm(job["if"]) == _norm(DECLINE_JOB_IF)
+    assert job["permissions"] == {}
+
+
+def test_decline_job_fails_loudly_with_the_rerun_command(tmp_path: Path) -> None:
+    run_script: str = _workflow()["jobs"][DECLINE_JOB]["steps"][0]["run"]
+    assert "${{" not in run_script
+    summary = tmp_path / "summary.md"
+    result = subprocess.run(
+        ["/bin/bash", "-eo", "pipefail", "-c", run_script],
+        env={
+            **_clean_git_env(),
+            "CONCLUSION": "cancelled",
+            "HEAD_SHA": "abc123",
+            "RUN_ID": "4242",
+            "RUN_URL": "https://example.invalid/run/4242",
+            "GITHUB_STEP_SUMMARY": str(summary),
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "::error::" in result.stdout
+    text = summary.read_text(encoding="utf-8")
+    for needle in (
+        "cancelled",
+        "abc123",
+        "gh run rerun 4242",
+        "https://example.invalid/run/4242",
+    ):
+        assert needle in text
+
+
+def _run_ci_status(
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    *,
+    response: str,
+    dry_run: str,
+    exit_code: int = 0,
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str], Path, str, Path]:
+    repo = _repo_with_remote(
+        make_git_repo,
+        tmp_path,
+        head_subject="chore(release): v1.33.0",
+        pyproject_version="1.33.0",
+        remote_tags=[],
+    )
+    head = git_in(repo, "rev-parse", "HEAD")
+    fake_bin = stub_gh_api(tmp_path, response=response, exit_code=exit_code)
+    summary = tmp_path / "summary.md"
+    summary.write_text("", encoding="utf-8")
+    result, outputs = _run_script(
+        _script(CI_STATUS_STEP_ID),
+        repo,
+        {
+            "DRY_RUN": dry_run,
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        },
+    )
+    return result, outputs, fake_bin, head, summary
+
+
+def test_ci_status_green_run_passes(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
+    result, outputs, fake_bin, head, _ = _run_ci_status(
+        make_git_repo, tmp_path, response=SUCCESS_RUNS, dry_run="false"
+    )
+    assert result.returncode == 0, result.stderr
+    assert outputs["green"] == "true"
+    [call] = gh_calls(fake_bin)
+    endpoint = call[1]
+    assert "actions/workflows/ci.yml/runs" in endpoint
+    assert f"head_sha={head}" in endpoint
+    assert "event=push" in endpoint
+    assert "branch=main" in endpoint
+
+
+@pytest.mark.parametrize(
+    "response", [CANCELLED_RUNS, EMPTY_RUNS], ids=["cancelled", "empty"]
+)
+def test_ci_status_without_success_fails_a_real_dispatch(
+    make_git_repo: Callable[..., Path], tmp_path: Path, response: str
+) -> None:
+    result, outputs, _, head, summary = _run_ci_status(
+        make_git_repo, tmp_path, response=response, dry_run="false"
+    )
+    assert result.returncode == 1
+    assert "::error::" in result.stdout
+    assert outputs["green"] == "false"
+    assert head in summary.read_text(encoding="utf-8")
+
+
+def test_ci_status_without_success_only_warns_in_dry_run(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
+    result, outputs, _, _, _ = _run_ci_status(
+        make_git_repo, tmp_path, response=CANCELLED_RUNS, dry_run="true"
+    )
+    assert result.returncode == 0, result.stderr
+    assert outputs["green"] == "false"
+    assert "::warning::" in result.stdout
+
+
+def test_ci_status_api_failure_fails_the_step(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
+    result, outputs, _, _, _ = _run_ci_status(
+        make_git_repo, tmp_path, response="", dry_run="false", exit_code=4
+    )
+    assert result.returncode != 0
+    assert outputs.get("green") != "true"
+
+
+def test_dry_run_summary_would_not_tag_when_ci_is_not_green(tmp_path: Path) -> None:
+    fake_bin = stub_gh_issue_list(tmp_path, list_json="[]")
+    result = _run_dry_run_summary(
+        fake_bin, tag_exists="false", release_exists="false", ci_green="false"
+    )
+    assert result.returncode == 0, result.stderr
+    assert "WOULD create and push tag" not in result.stdout
+    assert "CI has not succeeded for this commit" in result.stdout
+
+
+def test_dry_run_summary_would_tag_when_ci_check_was_skipped(tmp_path: Path) -> None:
+    fake_bin = stub_gh_issue_list(tmp_path, list_json="[]")
+    result = _run_dry_run_summary(
+        fake_bin, tag_exists="false", release_exists="false", ci_green=""
+    )
+    assert result.returncode == 0, result.stderr
+    assert "WOULD create and push tag v1.33.0" in result.stdout

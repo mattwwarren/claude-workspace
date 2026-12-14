@@ -1994,3 +1994,42 @@ def codex_usage_stdout(
     else:
         lines.append({"type": "turn.failed", "error": {"message": "turn failed"}})
     return "".join(json.dumps(line) + "\n" for line in lines)
+
+
+def stub_gh_api(tmp_path: Path, *, response: str, exit_code: int = 0) -> Path:
+    """``gh`` stub for ``gh api`` that applies the caller's real ``--jq`` filter.
+
+    *response* is the captured API body. The stub writes it to
+    ``tmp_path/gh-api-response.json``, runs the ``--jq`` filter the step passes
+    over it with ``/usr/bin/jq -r``, and exits with *exit_code* so a failed API
+    call can be simulated. Any other subcommand is rejected with exit 2. The
+    argv is recorded to ``gh.calls`` like every other stub here.
+    """
+    (tmp_path / "gh-api-response.json").write_text(response, encoding="utf-8")
+    return write_bin_stub(
+        tmp_path,
+        "gh",
+        "#!/bin/sh\n"
+        f"{_recording_prelude()}"
+        'if [ "$1" != "api" ]; then\n'
+        '  echo "unexpected gh invocation: $@" >&2\n'
+        "  exit 2\n"
+        "fi\n"
+        "jq_filter=\n"
+        "previous=\n"
+        'for arg in "$@"; do\n'
+        '  if [ "$previous" = "--jq" ]; then\n'
+        '    jq_filter="$arg"\n'
+        "    break\n"
+        "  fi\n"
+        '  previous="$arg"\n'
+        "done\n"
+        f"if [ {exit_code} -ne 0 ]; then\n"
+        f"  exit {exit_code}\n"
+        "fi\n"
+        'if [ -n "$jq_filter" ]; then\n'
+        '  /usr/bin/jq -r "$jq_filter" < "$(dirname "$0")/../gh-api-response.json"\n'
+        "else\n"
+        '  cat "$(dirname "$0")/../gh-api-response.json"\n'
+        "fi\n",
+    )

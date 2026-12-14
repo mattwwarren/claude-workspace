@@ -17,7 +17,12 @@ figure), and CI, the pre-push hook and CLAUDE.md gate 10 agree on both.
 It also pins the platform split: the full gate suite runs on Linux only, and
 the `test-macos` job runs just the `platform_sensitive` subset plus the
 integration tests, without coverage, on pull requests only. A new PR push
-cancels the PR's in-flight run; runs on `main` are never cancelled.
+cancels the PR's in-flight run. Runs on `main` get one concurrency group per
+commit (#4349): a shared group would let a newer merge cancel a pending run,
+and Release Tag tags only a commit whose CI run succeeded.
+
+The unit step writes only the XML report (#4349). The floors step prints the
+one coverage table per source tree, listing only files below 100%.
 """
 
 from __future__ import annotations
@@ -62,6 +67,7 @@ COMMIT_STAGES = {"pre-commit", "commit"}
 # `uv run --extra mcp pytest ...`: the tokens right after `uv run`.
 MCP_PYTEST_PREFIX = ["--extra", "mcp", "pytest"]
 UNIT_STEP_NAME = "Test (unit) with coverage"
+INTEGRATION_STEP_NAME = "Test (integration)"
 FLOORS_STEP_NAME = "Coverage floors (per source tree)"
 UBUNTU = "ubuntu-latest"
 MACOS_JOB_ID = "test-macos"
@@ -72,7 +78,9 @@ PLATFORM_MARKER = "platform_sensitive"
 MACOS_MARKER_EXPR = f"{PLATFORM_MARKER} or integration"
 PYPROJECT = ROOT / "pyproject.toml"
 PR_ONLY_IF = "github.event_name == 'pull_request'"
-CONCURRENCY_GROUP = "ci-${{ github.ref }}"
+CONCURRENCY_GROUP = (
+    "ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}"
+)
 CANCEL_PR_ONLY = "${{ github.event_name == 'pull_request' }}"
 TESTS_DIR = ROOT / "tests"
 PATCH_STEP_NAME = "Patch coverage (diff-cover vs origin/main)"
@@ -445,9 +453,9 @@ def test_unit_runs_use_xdist_in_ci_hook_and_claude_md() -> None:
         _xdist_workers(ci_argv)
         == _xdist_workers(hook_argv)
         == _xdist_workers(claude_argv)
-        == "auto"
+        == "logical"
     ), (ci_argv, hook_argv, claude_argv)
-    integration_argv = shlex.split(_step("Test (integration)")["run"])
+    integration_argv = shlex.split(_step(INTEGRATION_STEP_NAME)["run"])
     assert _xdist_workers(integration_argv) is None, integration_argv
 
 
@@ -587,10 +595,42 @@ def test_macos_job_runs_on_pull_requests_only() -> None:
     assert "if" not in _job(JOB_ID)
 
 
-def test_ci_cancels_superseded_pr_runs_but_never_main() -> None:
+def test_ci_cancels_superseded_pr_runs_and_keys_main_runs_per_commit() -> None:
+    """A shared `main` group lets a newer merge cancel a pending run, even with
+    `cancel-in-progress: false` (#4349), so `main` gets one group per SHA."""
     concurrency = _load_workflow(CI_WORKFLOW)["concurrency"]
     assert concurrency["group"] == CONCURRENCY_GROUP
     assert concurrency["cancel-in-progress"] == CANCEL_PR_ONLY
+
+
+def test_unit_step_prints_no_coverage_table() -> None:
+    """The floors step prints the only tables (#4349); the unit step keeps the
+    XML report and drops the terminal one, which would print the whole tree."""
+    argv = shlex.split(_step(UNIT_STEP_NAME)["run"])
+    assert _flag_values(argv, "--cov-report=") == ["xml"]
+    assert "--cov-report" not in argv
+
+
+def test_coverage_report_skips_fully_covered_files() -> None:
+    pyproject = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    assert pyproject["tool"]["coverage"]["report"]["skip_covered"] is True
+
+
+def test_integration_step_is_not_verbose() -> None:
+    """`addopts` adds no verbosity, so no `-v` in the step or in the config
+    means no per-test PASSED lines in the log (#4349)."""
+    pyproject = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    argv = shlex.split(_step(INTEGRATION_STEP_NAME)["run"])
+    flags = [*argv, *pyproject["tool"]["pytest"]["ini_options"].get("addopts", [])]
+    verbose = [
+        flag for flag in flags if flag == "--verbose" or re.fullmatch(r"-v+", flag)
+    ]
+    assert verbose == []
+    assert argv[argv.index("-m") + 1] == "integration"
+
+
+def test_macos_test_step_uses_logical_workers() -> None:
+    assert _xdist_workers(_macos_pytest_argv()) == "logical"
 
 
 def test_macos_job_installs_from_the_locked_lockfile() -> None:
