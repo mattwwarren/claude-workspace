@@ -19,6 +19,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests._ci_shard_plugin import (
+    NUM_SHARDS_OPT,
+    REPORT_OPT,
+    SHARD_INDEX_OPT,
     check_reports,
     pytest_collection_modifyitems,
     shard_of,
@@ -168,11 +171,11 @@ def test_each_shard_runs_a_disjoint_part_and_the_union_is_the_suite(
         ids = _passed_ids(
             inner,
             *xdist_args,
-            "--shard-index",
+            SHARD_INDEX_OPT,
             str(shard),
-            "--num-shards",
+            NUM_SHARDS_OPT,
             str(num_shards),
-            f"--shard-report={report}",
+            f"{REPORT_OPT}={report}",
         )
         union.extend(ids)
         assert json.loads(report.read_text())["shard"] == shard
@@ -188,11 +191,11 @@ def test_xdist_writes_one_report_and_collects_the_same_tests(tmp_path: Path) -> 
         inner,
         "-n",
         "2",
-        "--shard-index",
+        SHARD_INDEX_OPT,
         "1",
-        "--num-shards",
+        NUM_SHARDS_OPT,
         "2",
-        f"--shard-report={report}",
+        f"{REPORT_OPT}={report}",
     )
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
@@ -204,18 +207,17 @@ def test_xdist_writes_one_report_and_collects_the_same_tests(tmp_path: Path) -> 
 def test_report_path_in_a_directory_that_does_not_exist_yet(tmp_path: Path) -> None:
     inner = _inner_project(tmp_path)
     report = tmp_path / "not" / "yet" / "there" / "report-1.json"
-    _collected_ids(
-        inner, "--shard-index", "1", "--num-shards", "2", f"--shard-report={report}"
-    )
+    shard_args = (SHARD_INDEX_OPT, "1", NUM_SHARDS_OPT, "2")
+    _collected_ids(inner, *shard_args, f"{REPORT_OPT}={report}")
     payload = json.loads(report.read_text())
     assert payload["num_shards"] == 2
     assert payload["shard"] == 1
     assert payload["total"] == 14
-    assert payload["selected"] == len(
-        _collected_ids(inner, "--shard-index", "1", "--num-shards", "2")
-    )
+    assert payload["selected"] == len(_collected_ids(inner, *shard_args))
 
 
+# Literal flag names on purpose: these cases pin the public spelling that `ci.yml`
+# passes, alongside the message text that names the flags.
 @pytest.mark.parametrize(
     ("extra", "message"),
     [
@@ -290,9 +292,9 @@ def test_collection_hook_writes_the_report_from_one_process_only(
     is invisible to a `-n 2` run: drive the real hook as each process instead."""
     report = tmp_path / "report-1.json"
     options = {
-        "--shard-index": 1,
-        "--num-shards": 2,
-        "--shard-report": str(report),
+        SHARD_INDEX_OPT: 1,
+        NUM_SHARDS_OPT: 2,
+        REPORT_OPT: str(report),
     }
     config: Any = SimpleNamespace(
         getoption=options.__getitem__,

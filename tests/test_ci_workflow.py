@@ -40,6 +40,7 @@ import pytest
 import yaml
 
 from cw.codex_review._context import _load_claude_md_quality_gates
+from tests._ci_shard_plugin import NUM_SHARDS_OPT, REPORT_OPT, SHARD_INDEX_OPT
 from tests._shared.git_repos import _clean_git_env
 from tests._shared.workflow_text import _bash_fences, _load_workflow
 
@@ -731,7 +732,10 @@ DOWNLOAD_STEP_NAME = "Download unit shard data"
 UPLOAD_STEP_NAME = "Upload shard data"
 # GitHub expressions in a `run:` are not shell; a stand-in keeps shlex honest.
 GITHUB_EXPR = re.compile(r"\$\{\{[^}]*\}\}")
-SHARD_FLAGS = ("--shard-index", "--num-shards")
+# Flags the unit step passes as `--flag value`, so each consumes the next token.
+SHARD_VALUE_FLAGS = (SHARD_INDEX_OPT, NUM_SHARDS_OPT)
+# Every option the shard plugin registers: none belongs outside the unit job.
+SHARD_FLAGS = (*SHARD_VALUE_FLAGS, REPORT_OPT)
 
 
 def test_test_job_needs_every_ubuntu_job() -> None:
@@ -799,10 +803,10 @@ def test_unit_argv_without_shard_and_coverage_flags_is_the_plain_suite() -> None
         if skip_next:
             skip_next = False
             continue
-        if arg in SHARD_FLAGS:
+        if arg in SHARD_VALUE_FLAGS:
             skip_next = True
             continue
-        if arg.startswith(("--shard-report", "--cov")):
+        if arg.startswith((REPORT_OPT, "--cov")):
             continue
         plain.append(arg)
     assert plain == [
