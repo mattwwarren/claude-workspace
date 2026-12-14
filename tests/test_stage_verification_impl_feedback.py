@@ -22,6 +22,7 @@ from cw.models.review_feedback import ReviewFeedback
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
 from cw.stage_verification.impl_feedback import (
     STALE_PREFIX,
+    abort_merge,
     merge_default_on_conflict,
     probe_default_branch,
     untracked_clobbers,
@@ -439,6 +440,42 @@ class TestMergeDefaultOnConflict:
         outcome = merge_default_on_conflict(repo, base_branch="no-such-branch")
         assert isinstance(outcome, ImplBlock)
         assert outcome.reason == IMPL_FAILED
+
+
+class TestAbortMerge:
+    """#4145: only exit 1 means "no merge"; any other answer is reported."""
+
+    def _probe_exits(
+        self, monkeypatch: pytest.MonkeyPatch, returncode: int, stderr: str
+    ) -> list[list[str]]:
+        calls: list[list[str]] = []
+
+        def _fake(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, returncode, "", stderr)
+
+        monkeypatch.setattr("cw.stage_verification.impl_feedback.run_git", _fake)
+        return calls
+
+    def test_no_merge_head_is_none_and_aborts_nothing(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = self._probe_exits(monkeypatch, 1, "")
+        assert abort_merge(repo) is None
+        assert ["merge", "--abort"] not in calls
+
+    @pytest.mark.parametrize("returncode", [128, -9])
+    def test_an_unanswered_probe_is_a_redacted_failure(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, returncode: int
+    ) -> None:
+        secret = "ghp_" + "a" * 36
+        calls = self._probe_exits(monkeypatch, returncode, f"fatal: {secret}\n")
+        why = abort_merge(repo)
+        assert why is not None
+        assert f"exited {returncode}" in why
+        assert "MERGE_HEAD" in why
+        assert secret not in why
+        assert ["merge", "--abort"] not in calls
 
 
 @pytest.fixture

@@ -59,6 +59,7 @@ _PR_FIELDS: Final = "number,headRefOid,headRefName,url"
 _GH_TIMEOUT_SECONDS: Final = 30
 _MERGE_CONFLICT_RC: Final = 1
 _MERGE_CLEAN_RC: Final = 0
+_NO_MERGE_HEAD_RC: Final = 1
 _ERROR_TAIL_CHARS: Final = 300
 
 
@@ -403,6 +404,12 @@ def merge_default_on_conflict(
 def abort_merge(worktree: Path) -> str | None:
     """``git merge --abort`` when ``MERGE_HEAD`` is set; why it failed, else ``None``.
 
+    The probe has three answers, as
+    :func:`cw.branch_ahead.merge_in_progress` does: exit 0 aborts, exit 1 means
+    there is no merge, and any other exit means git could not say. The last is
+    a failure too, or a refused turn could leave ``MERGE_HEAD`` behind with
+    nothing reported.
+
     Never raises. The detail is redacted; the caller words its own report.
     """
     try:
@@ -412,8 +419,11 @@ def abort_merge(worktree: Path) -> str | None:
             capture_output=True,
             timeout=LOCAL_GIT_TIMEOUT_SECONDS,
         )
-        if probe.returncode != 0:
+        if probe.returncode == _NO_MERGE_HEAD_RC:
             return None
+        if probe.returncode != 0:
+            tail = redacted_tail(probe.stderr or "")
+            return f"git rev-parse MERGE_HEAD exited {probe.returncode}: {tail}"
         done = run_git(
             ["merge", "--abort"],
             cwd=worktree,
