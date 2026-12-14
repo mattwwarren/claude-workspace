@@ -23,6 +23,10 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("starlette", reason="requires mcp extras")
+pytest.importorskip("mcp", reason="requires mcp extras")
+pytest.importorskip("sse_starlette", reason="requires mcp extras")
+
 pytestmark = pytest.mark.integration
 
 _SRC_ROOT = Path(__file__).resolve().parents[1] / "src"

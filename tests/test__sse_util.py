@@ -122,6 +122,8 @@ class TestServeSseSession:
         assert closed[0] is q
 
     def test_delivers_queued_event_then_ends(self) -> None:
+        pytest.importorskip("mcp", reason="requires mcp extras")
+
         async def _run() -> tuple[Any, list[Any], list[Any]]:
             sse = _FakeSse()
             subscribed = anyio.Event()
@@ -161,6 +163,8 @@ class TestServeSseSession:
         assert len(closed) == 1
 
     def test_ends_when_write_peer_is_gone(self) -> None:
+        pytest.importorskip("mcp", reason="requires mcp extras")
+
         async def _run() -> list[Any]:
             sse = _FakeSse()
             subscribed = anyio.Event()
@@ -243,6 +247,8 @@ class TestServeSseSession:
 
 class TestDrainToPeer:
     def test_sleeps_while_empty_then_sends_then_exits_on_closed_peer(self) -> None:
+        pytest.importorskip("mcp", reason="requires mcp extras")
+
         async def _run() -> Any:
             send, recv = anyio.create_memory_object_stream[Any](8)
             q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
@@ -264,6 +270,8 @@ class TestNextRecordHook:
     """A route's ``next_record`` hook replaces the default queue read (#3979)."""
 
     def test_hook_records_are_sent_and_hook_none_skips(self) -> None:
+        pytest.importorskip("mcp", reason="requires mcp extras")
+
         async def _run() -> tuple[Any, list[Any]]:
             sse = _FakeSse()
             subscribed = anyio.Event()
@@ -308,6 +316,8 @@ class TestNextRecordHook:
         assert len(closed) == 1
 
     def test_closed_peer_under_hook_ends_session(self) -> None:
+        pytest.importorskip("mcp", reason="requires mcp extras")
+
         async def _run() -> list[Any]:
             sse = _FakeSse()
             subscribed = anyio.Event()
