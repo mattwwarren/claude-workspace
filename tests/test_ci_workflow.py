@@ -862,6 +862,8 @@ SHARD_RUNS = (("1", "a"), ("2", "b"))
 
 def test_combine_step_merges_shard_data_into_one_report(
     make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Run the combine step's own script against real shard coverage data.
 
@@ -875,7 +877,12 @@ def test_combine_step_merges_shard_data_into_one_report(
     probe.write_text(BRANCH_PROBE_SOURCE)
     shard_data = repo / "shard-data"
     shard_data.mkdir()
+    # An outer `COVERAGE_FILE` would make the combine write over that database.
+    outer_data = tmp_path / "outer-coverage"
+    outer_data.write_text("outer data")
+    monkeypatch.setenv("COVERAGE_FILE", str(outer_data))
     env = _clean_git_env()
+    env.pop("COVERAGE_FILE", None)
     for shard, branch in SHARD_RUNS:
         run = subprocess.run(
             [
@@ -898,7 +905,7 @@ def test_combine_step_merges_shard_data_into_one_report(
     # The step's literal script, with `uv run` swapped for this interpreter
     # (`uv` is a guarded launch in this suite).
     script = _step(COMBINE_STEP_NAME)["run"].replace(
-        "uv run coverage", f"{sys.executable} -m coverage"
+        "uv run coverage", f"{shlex.quote(sys.executable)} -m coverage"
     )
     combine = subprocess.run(
         ["bash", "-c", script],
@@ -914,3 +921,4 @@ def test_combine_step_merges_shard_data_into_one_report(
     assert 'number="5" hits="1"' in xml, xml
 
     _assert_diff_cover_resolves(repo, "coverage.xml", BRANCH_PROBE_RELPATH, 0)
+    assert outer_data.read_bytes() == b"outer data"
