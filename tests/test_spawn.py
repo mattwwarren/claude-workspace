@@ -1281,6 +1281,7 @@ class TestHookSettingsTemplate:
             "cw background-tool-guard-pre",
             "cw guard-hook-install",
             "cw guard-git-stash",
+            "cw guard-host-kill",
         ]
 
     def test_pretooluse_commands_stay_unguarded_literals(self) -> None:
@@ -1303,6 +1304,7 @@ class TestHookSettingsTemplate:
             "cw background-tool-guard-pre",
             "cw guard-hook-install",
             "cw guard-git-stash",
+            "cw guard-host-kill",
             "cw agent-spawn-pre",
             "cw background-tool-guard-pre",
         ]
