@@ -3522,8 +3522,8 @@ GitHub refuses auto-merge on a draft; a failure to mark it ready blocks with
 `agent_block` and never arms. Finalize's reuse path also runs the `/prep-pr`
 Step 7 quality gates before arming (Step 4c.6, #2974); an adopted row whose
 gate fails is covered by the known gap below; that failure is never a ship. A
-gate that was not run is not a failure: it parks `gate_not_run` at finalize and
-never regresses (see **Park: `gate_not_run`**).
+gate that was not run is not a failure: it parks `gate_not_run` at the stage
+that ran it (impl, review or finalize) and never regresses (see **Park: `gate_not_run`**).
 
 **Known gaps (follow-ups, not changed here):**
 
@@ -4678,13 +4678,14 @@ with the rationale "SHOULD_FIX from the independent confirm round after a repo r
   many findings it lists, and the dedupe against open tickets is inconclusive
   when the open-issue listing hits its limit.
 
-**Park: `gate_not_run` (#4267).** A Claude-native finalize worker runs each
-quality gate and each finalize-site `git push` as a gate job
+**Park: `gate_not_run` (#4267).** A Claude-native worker runs each quality
+gate and each `git push` of the impl, review and finalize sites as a gate job
 (`.claude/scripts/gate_job.py`; `auto-dev.md` Worker Execution Discipline
 rule 8): a detached job the worker starts, then polls with a Bash tool
 `timeout` of at least 200000 until it prints `CW_GATE_JOB_DONE`. No gate has a
 time limit, and a gate that ran and failed, whatever its exit code, is an
-`agent_block` failure. The row parks `BLOCKED_ON_USER` at finalize with
+`agent_block` failure (at Step 2.5 `impl_failed`, at Step 3b a fix-cycle
+failure). The row parks `BLOCKED_ON_USER` at the stage it was in with
 `blocker.reason: "gate_not_run"` and disposition `gate_not_run` when a job was
 not run: it printed `CW_GATE_JOB_NOT_RUN` (three lost jobs for one gate), three
 calls for one gate errored in a row, or, on a host without the job runner, a

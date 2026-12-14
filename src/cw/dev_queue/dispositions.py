@@ -77,10 +77,10 @@ REVIEW_ENGINE_UNSUPPORTED_DISPOSITION: Final = (
 # releases it by running the gate by hand, `prep_pr_state.py gate-pass record`
 # (only for a gate `detect-gates` names, #4049) and `cw dev-queue requeue`.
 GATE_TIMEOUT_DISPOSITION: Final = "gate_timeout"
-# A FINALIZE row parked because a gate job was not run: lost three times, its
-# calls errored three times in a row, or (on a host without the job runner) a
-# gate call was cut off. Nothing passed or failed. An operator-gated park
-# routed like GATE_TIMEOUT_DISPOSITION: not a HOLD, not a DRAIN, not
+# An IMPL, REVIEW or FINALIZE row parked because a gate job was not run: lost
+# three times, its calls errored three times in a row, or (on a host without
+# the job runner) a gate call was cut off. Nothing passed or failed. An
+# operator-gated park routed like GATE_TIMEOUT_DISPOSITION: not a HOLD, not a DRAIN, not
 # escalation-eligible and not reap-eligible. Released by `cw dev-queue requeue`
 # once the operator has fixed what stopped the run.
 GATE_NOT_RUN_DISPOSITION: Final = "gate_not_run"
