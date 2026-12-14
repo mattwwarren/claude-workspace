@@ -14,20 +14,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The full gate suite runs on Linux only. macOS runners bill at 10x and the
-  # full unit suite took ~10 min there, so `test-macos` below runs just the
-  # `platform_sensitive` subset. The one-entry `os` matrix keeps this job's
-  # check name `test (ubuntu-latest, 3.13)` stable for branch protection.
-  test:
-    runs-on: ${{ matrix.os }}
-    # Pre-xdist green ubuntu runs: ~5-7 min; default is 360 (#1937)
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-        python-version: ["3.13"]
-
+  # Lint, types, the freeze and pre-commit wiring, and the integration tests
+  # run once, here, in parallel with the Ubuntu unit shards below. Nothing in
+  # this job is sharded: these checks are fast and carry no coverage data.
+  test-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
         with:
@@ -39,8 +31,8 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
 
-      - name: Set up Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
+      - name: Set up Python 3.13
+        run: uv python install 3.13
 
       # Must run BEFORE `uv sync`: sync without --locked/--frozen silently
       # rewrites a stale uv.lock on disk, which would make this check a no-op.
@@ -76,26 +68,124 @@ jobs:
       - name: Validate pre-commit hook config
         run: uv run pre-commit run --all-files --show-diff-on-failure
 
-      # Measures both worker-loaded source trees so the diff-cover step below
-      # sees `.claude/scripts` diffs too (#2249). No --cov-fail-under here: one
-      # blended figure would let src/cw regress behind the scripts tree.
-      # `-n auto` parallelises across the runner's cores; COVERAGE_CORE=sysmon
-      # (3.12+) removes the default tracer's ~33% overhead.
+      - name: Test (integration)
+        run: uv run pytest tests/ -v --tb=short -m integration
+
+  # The unit suite, split into six shards (#4327). Each shard runs
+  # `-m 'not integration'` under xdist, measures both source trees, and writes
+  # its coverage data plus a partition report. The `test` job below combines
+  # them. `-n auto` parallelises across the runner's cores; COVERAGE_CORE=sysmon
+  # (3.12+) removes the default tracer's ~33% overhead.
+  test-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          # Same history and tags as `test-gates`: the tests read git state.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --locked --dev --extra mcp
+
+      # Measures both worker-loaded source trees (#2249). No --cov-fail-under
+      # and no XML here: `test` combines the shard data, then applies one floor
+      # per tree. `--shard-report` writes this shard's partition report, which
+      # `test` checks against the other five.
       - name: Test (unit) with coverage
         env:
           COVERAGE_CORE: sysmon
-        run: uv run pytest tests/ -n auto --tb=short -m 'not integration' --cov=cw --cov=.claude/scripts --cov-report=term --cov-report=xml
+        run: uv run pytest tests/ -n auto --tb=short -m 'not integration' --cov=cw --cov=.claude/scripts --cov-report= --shard-index ${{ matrix.shard }} --num-shards ${{ strategy.job-total }} --shard-report=shard-data/report-${{ matrix.shard }}.json
 
-      # One floor per source tree, read from the `.coverage` file the unit step
-      # just wrote (#2249). Ratchet: when a PR lifts `.claude/scripts` coverage,
-      # raise its floor in the same PR to floor(measured) - 2; never lower it.
+      - name: Collect shard coverage
+        run: mv .coverage shard-data/coverage-${{ matrix.shard }}
+
+      - name: Upload shard data
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: unit-shard-${{ matrix.shard }}
+          path: shard-data/
+          if-no-files-found: error
+          overwrite: true
+
+  # The required Ubuntu check, and the only one that gates on the unit suite
+  # (#4327). `if: always()` makes it run even when a needed job failed or was
+  # skipped, so it reports red rather than skipped. The first step fails unless
+  # every needed job succeeded. The name is the branch-protection context.
+  test:
+    name: test (ubuntu-latest, 3.13)
+    needs: [test-gates, test-unit]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require every Ubuntu job to have succeeded
+        env:
+          NEEDS_RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          [ -n "$NEEDS_RESULTS" ] || exit 1
+          for result in $NEEDS_RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::a required Ubuntu job ended: $NEEDS_RESULTS"
+              exit 1
+            fi
+          done
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          # diff-cover needs main's history to compute the patch diff
+          fetch-depth: 0
+          # check_changelog_frozen.py diffs CHANGELOG.md against release tags
+          fetch-tags: true
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --locked --dev --extra mcp
+
+      - name: Download unit shard data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          pattern: unit-shard-*
+          path: shard-data
+          merge-multiple: true
+
+      # Equal digests, a pure assignment function and sum(selected) == total
+      # prove the shards partitioned the same suite (tests/_ci_shard_plugin.py).
+      - name: Check the shards partition the unit suite
+        run: uv run python -m tests._ci_shard_plugin shard-data
+
+      # `coverage combine` takes the explicit file paths: a directory argument
+      # would pick up only `.coverage.*` names. The XML is written with one
+      # `<source>` per measured root, as the single-run step used to write.
+      - name: Combine shard coverage
+        run: |
+          uv run coverage combine shard-data/coverage-*
+          uv run coverage xml
+
+      # One floor per source tree, read from the combined `.coverage` file
+      # (#2249). Ratchet: when a PR lifts `.claude/scripts` coverage, raise its
+      # floor in the same PR to floor(measured) - 2; never lower it.
       - name: Coverage floors (per source tree)
         run: |
           uv run coverage report --include='src/cw/*' --fail-under=88
           uv run coverage report --include='.claude/scripts/*' --fail-under=84
-
-      - name: Test (integration)
-        run: uv run pytest tests/ -v --tb=short -m integration
 
       - name: Patch coverage (diff-cover vs origin/main)
         if: github.event_name == 'pull_request'
@@ -109,6 +199,7 @@ jobs:
           name: coverage-xml
           path: coverage.xml
           if-no-files-found: error
+          overwrite: true
 
       # Merge-time re-check (#3190). The checkout above is GitHub's merge ref as of the
       # last push, so a release cut that landed since is invisible to the freeze step.
@@ -129,12 +220,13 @@ jobs:
           fi
 
   # Portability check only: lint, types, coverage and the bulk of the unit
-  # suite are platform-independent and run once, in `test` above. This job runs
-  # the tests marked `platform_sensitive` (flock, fork, the process table, BSD
-  # shell userland) plus the integration tests. Mark a test file
-  # `platform_sensitive` when it exercises real OS behaviour that can differ
-  # on macOS; a mocked `platform.system()` does not count. PR-only: the squash
-  # merge's push to `main` carries the code this job already ran on the PR.
+  # suite are platform-independent and run once, in `test-gates` and
+  # `test-unit` above. This job runs the tests marked `platform_sensitive`
+  # (flock, fork, the process table, BSD shell userland) plus the integration
+  # tests. Mark a test file `platform_sensitive` when it exercises real OS
+  # behaviour that can differ on macOS; a mocked `platform.system()` does not
+  # count. PR-only: the squash merge's push to `main` carries the code this job
+  # already ran on the PR.
   # `name` keeps the check name the old matrix leg reported, which branch
   # protection requires.
   test-macos:

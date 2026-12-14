@@ -18,10 +18,16 @@ It also pins the platform split: the full gate suite runs on Linux only, and
 the `test-macos` job runs just the `platform_sensitive` subset plus the
 integration tests, without coverage, on pull requests only. A new PR push
 cancels the PR's in-flight run; runs on `main` are never cancelled.
+
+The Ubuntu unit suite runs as six shards (#4327). `test` must fail unless every
+Ubuntu job succeeded, the shards partition the suite, and the combined coverage
+gets the same floors and patch gate as the single run it replaced.
 """
 
 from __future__ import annotations
 
+import fnmatch
+import os
 import re
 import shlex
 import subprocess
@@ -46,6 +52,9 @@ WORKFLOWS_DIR = ROOT / ".github" / "workflows"
 PRE_COMMIT_CONFIG = ROOT / ".pre-commit-config.yaml"
 
 JOB_ID = "test"
+GATES_JOB_ID = "test-gates"
+UNIT_JOB_ID = "test-unit"
+COMBINE_STEP_NAME = "Combine shard coverage"
 # The nightly ceiling, far below GitHub's 360-minute default.
 MAX_JOB_TIMEOUT_MINUTES = 30
 FREEZE_STEP_NAME = "Freeze released CHANGELOG sections"
@@ -94,13 +103,13 @@ FENCE_COV_TARGET = re.compile(r"--cov=(\S+)")
 DEV_BLOCK_COVERAGE_PREFIX = "uv run pytest tests/ --cov="
 
 
-def _steps() -> list[dict[str, Any]]:
-    steps: list[dict[str, Any]] = _load_workflow(CI_WORKFLOW)["jobs"][JOB_ID]["steps"]
+def _steps(job_id: str = JOB_ID) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = _load_workflow(CI_WORKFLOW)["jobs"][job_id]["steps"]
     return steps
 
 
-def _checkout_step() -> dict[str, Any]:
-    for step in _steps():
+def _checkout_step(job_id: str = JOB_ID) -> dict[str, Any]:
+    for step in _steps(job_id):
         if str(step.get("uses", "")).startswith("actions/checkout@"):
             return step
     message = "ci.yml has no actions/checkout step"
@@ -132,11 +141,15 @@ def _all_hooks() -> list[dict[str, Any]]:
 
 
 def test_ci_workflow_fetches_tags_and_requires_flag() -> None:
-    with_block = _checkout_step()["with"]
-    assert with_block["fetch-depth"] == 0
-    assert with_block["fetch-tags"] is True
+    # Every job that reads git history or tags needs them, the shards included.
+    for job_id in (GATES_JOB_ID, UNIT_JOB_ID, JOB_ID):
+        with_block = _checkout_step(job_id)["with"]
+        assert with_block["fetch-depth"] == 0, job_id
+        assert with_block["fetch-tags"] is True, job_id
 
-    freeze = [step for step in _steps() if step.get("name") == FREEZE_STEP_NAME]
+    freeze = [
+        step for step in _steps(GATES_JOB_ID) if step.get("name") == FREEZE_STEP_NAME
+    ]
     assert len(freeze) == 1, f"expected one {FREEZE_STEP_NAME!r} step in ci.yml"
     run = freeze[0]["run"]
     assert SCRIPT in run
@@ -190,6 +203,8 @@ def test_every_ci_job_has_a_bounded_timeout() -> None:
                 violations.append(f"{path.name}:{job_id} timeout-minutes={timeout!r}")
 
     required = {
+        ("ci.yml", GATES_JOB_ID),
+        ("ci.yml", UNIT_JOB_ID),
         ("ci.yml", "test"),
         ("ci.yml", MACOS_JOB_ID),
         ("ci.yml", "package-smoke"),
@@ -215,7 +230,11 @@ def test_ci_pre_commit_step_runs_actionlint() -> None:
     """CI has no dedicated actionlint step: the all-hooks pre-commit step runs
     it. Pin that the step still runs every hook and never skips this one."""
     assert _hook(ACTIONLINT_HOOK_ID)
-    steps = [step for step in _steps() if step.get("name") == PRE_COMMIT_STEP_NAME]
+    steps = [
+        step
+        for step in _steps(GATES_JOB_ID)
+        if step.get("name") == PRE_COMMIT_STEP_NAME
+    ]
     assert len(steps) == 1, f"expected one {PRE_COMMIT_STEP_NAME!r} step in ci.yml"
     argv = steps[0]["run"].split()
     # `uv run pre-commit run ...`: the first `run` is uv's, so anchor on pre-commit.
@@ -324,10 +343,10 @@ def test_claude_md_pre_push_is_opt_in() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _step(name: str) -> dict[str, Any]:
-    """The single ci.yml `test` job step named *name*."""
-    matches = [step for step in _steps() if step.get("name") == name]
-    assert len(matches) == 1, f"expected one {name!r} step in ci.yml, got {matches}"
+def _step(name: str, job_id: str = JOB_ID) -> dict[str, Any]:
+    """The single ci.yml step named *name* in *job_id* (default: `test`)."""
+    matches = [step for step in _steps(job_id) if step.get("name") == name]
+    assert len(matches) == 1, f"expected one {name!r} step in {job_id}, got {matches}"
     return matches[0]
 
 
@@ -364,9 +383,16 @@ def _claude_md_gate_fence() -> str:
 
 
 def test_unit_step_measures_both_trees_without_blended_floor() -> None:
-    argv = shlex.split(_step(UNIT_STEP_NAME)["run"])
+    argv = shlex.split(_step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"])
     assert _cov_targets(argv) == COV_TARGETS, argv
-    assert "--cov-report=xml" in argv
+    # Each shard writes data only: the XML and the floors come from the combined
+    # file in `test`, so the shard step suppresses every report (#4327).
+    assert "--cov-report=" in argv, argv
+    assert not [
+        arg
+        for arg in argv
+        if arg.startswith("--cov-report=") and arg != "--cov-report="
+    ], argv
     assert not [arg for arg in argv if arg.startswith("--cov-fail-under")], (
         "a blended --cov-fail-under hides a src/cw regression behind the scripts "
         "tree; per-tree floors live in the floors step (#2249)"
@@ -379,14 +405,14 @@ def test_ci_has_per_tree_coverage_floors_step() -> None:
     names = [step.get("name") for step in _steps()]
     assert names.count(FLOORS_STEP_NAME) == 1, names
     floors_at = names.index(FLOORS_STEP_NAME)
-    assert floors_at == names.index(UNIT_STEP_NAME) + 1, (
-        "the floors step must read `.coverage` right after the unit step"
+    assert floors_at == names.index(COMBINE_STEP_NAME) + 1, (
+        "the floors step must read the combined `.coverage` after the combine step"
     )
     assert floors_at < names.index(PATCH_STEP_NAME), names
     # The job is ubuntu-only, so no step needs an OS gate; one left behind
     # would mean the job grew a second OS again.
     assert "if" not in _step(FLOORS_STEP_NAME)
-    assert "if" not in _step(UNIT_STEP_NAME)
+    assert "if" not in _step(UNIT_STEP_NAME, UNIT_JOB_ID)
     assert _ci_floors() == EXPECTED_FLOORS
 
 
@@ -395,7 +421,7 @@ def test_ci_diff_cover_invocation_unchanged() -> None:
 
 
 def test_cov_targets_and_floors_agree_across_ci_hook_and_claude_md() -> None:
-    ci_targets = _cov_targets(shlex.split(_step(UNIT_STEP_NAME)["run"]))
+    ci_targets = _cov_targets(shlex.split(_step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"]))
     hook_invocations = _uv_run_pytest_argvs(_hook(DIFF_COVER_HOOK_ID)["entry"])
     assert len(hook_invocations) == 1, hook_invocations
     hook_targets = _cov_targets(hook_invocations[0])
@@ -432,7 +458,7 @@ def test_unit_runs_use_xdist_in_ci_hook_and_claude_md() -> None:
     # #3070: a serial unit run outgrew the 600s foreground cap that clamps every
     # gate. CI, the pre-push diff-cover hook and CLAUDE.md gate 10 must all run the
     # non-integration suite under xdist. Gate 11 (integration) stays serial.
-    ci_argv = shlex.split(_step(UNIT_STEP_NAME)["run"])
+    ci_argv = shlex.split(_step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"])
     hook_invocations = _uv_run_pytest_argvs(_hook(DIFF_COVER_HOOK_ID)["entry"])
     assert len(hook_invocations) == 1, hook_invocations
     fence = _claude_md_gate_fence().replace("\\\n", " ")
@@ -447,7 +473,7 @@ def test_unit_runs_use_xdist_in_ci_hook_and_claude_md() -> None:
         == _xdist_workers(claude_argv)
         == "auto"
     ), (ci_argv, hook_argv, claude_argv)
-    integration_argv = shlex.split(_step("Test (integration)")["run"])
+    integration_argv = shlex.split(_step("Test (integration)", GATES_JOB_ID)["run"])
     assert _xdist_workers(integration_argv) is None, integration_argv
 
 
@@ -558,15 +584,17 @@ def _macos_pytest_argv() -> list[str]:
     return runs[0]
 
 
-def test_full_suite_job_runs_on_ubuntu_only() -> None:
+UBUNTU_JOB_IDS = (GATES_JOB_ID, UNIT_JOB_ID, JOB_ID)
+
+
+def test_full_suite_jobs_run_on_ubuntu_only() -> None:
     """The 10x-billed macOS runner must not re-run the platform-independent
-    gates; the one-entry matrix keeps the `test (ubuntu-latest, 3.13)` check
-    name that branch protection may require."""
-    matrix = _job(JOB_ID)["strategy"]["matrix"]
-    assert matrix["os"] == [UBUNTU]
-    assert "matrix.os" not in CI_WORKFLOW.read_text().replace(
-        "runs-on: ${{ matrix.os }}", ""
-    ), "a step still branches on matrix.os"
+    gates. The required `test (ubuntu-latest, 3.13)` check is a plain job with
+    an explicit name, not a matrix leg that could be renamed by a new entry."""
+    for job_id in UBUNTU_JOB_IDS:
+        assert _job(job_id)["runs-on"] == UBUNTU, job_id
+    assert "strategy" not in _job(JOB_ID)
+    assert _job(JOB_ID)["name"] == "test (ubuntu-latest, 3.13)"
 
 
 def test_macos_job_runs_only_the_platform_subset_without_coverage() -> None:
@@ -582,9 +610,13 @@ def test_macos_job_runs_only_the_platform_subset_without_coverage() -> None:
 def test_macos_job_runs_on_pull_requests_only() -> None:
     """The squash merge's push to `main` carries code the PR already ran here."""
     assert _job(MACOS_JOB_ID)["if"] == PR_ONLY_IF
-    # The full Linux job still runs on `main`: it is the only check of the
-    # merged result when the branch was behind `main` at merge time.
-    assert "if" not in _job(JOB_ID)
+    # The Linux jobs still run on `main`: they are the only check of the merged
+    # result when the branch was behind `main` at merge time.
+    for job_id in (GATES_JOB_ID, UNIT_JOB_ID):
+        assert "if" not in _job(job_id), job_id
+    # `test` runs even when a needed job failed (`always()`), so it reports red
+    # instead of being skipped; the explicit result check makes that red.
+    assert _job(JOB_ID)["if"] == "always()"
 
 
 def test_ci_cancels_superseded_pr_runs_but_never_main() -> None:
@@ -662,7 +694,7 @@ def test_merge_freeze_step_run_is_injection_free_and_fails_open() -> None:
 
 
 def test_existing_freeze_step_keeps_require_tags_without_merge_into() -> None:
-    freeze = [s for s in _steps() if s.get("name") == FREEZE_STEP_NAME]
+    freeze = [s for s in _steps(GATES_JOB_ID) if s.get("name") == FREEZE_STEP_NAME]
     assert len(freeze) == 1
     tokens = freeze[0]["run"].split()
 
@@ -674,3 +706,232 @@ def test_macos_job_has_no_merge_freeze_step() -> None:
     names = [s.get("name") for s in _job(MACOS_JOB_ID)["steps"]]
 
     assert MERGE_FREEZE_STEP_NAME not in names
+
+
+# ---------------------------------------------------------------------------
+# Unit suite sharded across six runners, combined in `test` (#4327)
+# ---------------------------------------------------------------------------
+
+AGGREGATE_STEP_NAME = "Require every Ubuntu job to have succeeded"
+PARTITION_STEP_NAME = "Check the shards partition the unit suite"
+DOWNLOAD_STEP_NAME = "Download unit shard data"
+UPLOAD_STEP_NAME = "Upload shard data"
+SHARD_COUNT = 6
+# GitHub expressions in a `run:` are not shell; a stand-in keeps shlex honest.
+GITHUB_EXPR = re.compile(r"\$\{\{[^}]*\}\}")
+SHARD_FLAGS = ("--shard-index", "--num-shards")
+
+
+def test_test_job_needs_every_ubuntu_job() -> None:
+    """A future Ubuntu job must not be left out of the required check's `needs`."""
+    needs = set(_job(JOB_ID)["needs"])
+    all_job_ids = set(_load_workflow(CI_WORKFLOW)["jobs"])
+    others = all_job_ids - {JOB_ID, MACOS_JOB_ID, "package-smoke"}
+    assert needs == {GATES_JOB_ID, UNIT_JOB_ID}, needs
+    assert others <= needs, sorted(others - needs)
+
+
+def test_aggregate_step_is_first_and_reads_only_needs_results() -> None:
+    steps = _steps()
+    assert steps[0]["name"] == AGGREGATE_STEP_NAME
+    assert steps[0]["env"] == {"NEEDS_RESULTS": "${{ join(needs.*.result, ' ') }}"}
+
+
+@pytest.mark.parametrize(
+    ("results", "should_pass"),
+    [
+        ("success success", True),
+        ("failure success", False),
+        ("success failure", False),
+        ("cancelled success", False),
+        ("success skipped", False),
+        ("", False),
+    ],
+)
+def test_aggregate_step_exit_status(results: str, should_pass: bool) -> None:
+    """Runs the literal step body, so a skipped or cancelled needed job is red."""
+    script = _steps()[0]["run"]
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env={"PATH": os.environ.get("PATH", ""), "NEEDS_RESULTS": results},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is should_pass, result.stdout + result.stderr
+
+
+def test_unit_matrix_is_six_shards_that_all_run() -> None:
+    strategy = _job(UNIT_JOB_ID)["strategy"]
+    assert strategy["fail-fast"] is False
+    shards = strategy["matrix"]["shard"]
+    assert shards == list(range(1, SHARD_COUNT + 1)), shards
+    run = _step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"]
+    assert "${{ strategy.job-total }}" in run
+    assert "${{ matrix.shard }}" in run
+
+
+def _resolved_argv(run: str) -> list[str]:
+    """Shell tokens of a `run:` with GitHub expressions replaced by a stand-in."""
+    return shlex.split(GITHUB_EXPR.sub("N", run))
+
+
+def test_unit_argv_without_shard_and_coverage_flags_is_the_plain_suite() -> None:
+    argv = _resolved_argv(_step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"])
+    plain: list[str] = []
+    skip_next = False
+    for arg in argv:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in SHARD_FLAGS:
+            skip_next = True
+            continue
+        if arg.startswith(("--shard-report", "--cov")):
+            continue
+        plain.append(arg)
+    assert plain == [
+        "uv",
+        "run",
+        "pytest",
+        "tests/",
+        "-n",
+        "auto",
+        "--tb=short",
+        "-m",
+        "not integration",
+    ], plain
+
+
+def test_shard_flags_appear_only_in_the_unit_job() -> None:
+    for job_id, step_name in (
+        (GATES_JOB_ID, "Test (integration)"),
+        (JOB_ID, PARTITION_STEP_NAME),
+    ):
+        run = _step(step_name, job_id)["run"]
+        assert not any(flag in run for flag in SHARD_FLAGS), (job_id, run)
+    macos_run = _macos_pytest_argv()
+    assert not [arg for arg in macos_run if arg.startswith("--shard")], macos_run
+
+
+def test_shard_upload_is_strict_and_the_download_pattern_matches_it() -> None:
+    upload = _step(UPLOAD_STEP_NAME, UNIT_JOB_ID)
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["with"]["overwrite"] is True
+    artifact = str(upload["with"]["name"])
+    assert "${{ matrix.shard }}" in artifact
+
+    download = _step(DOWNLOAD_STEP_NAME, JOB_ID)
+    assert download["with"]["merge-multiple"] is True
+    pattern = str(download["with"]["pattern"])
+    for shard in range(1, SHARD_COUNT + 1):
+        name = artifact.replace("${{ matrix.shard }}", str(shard))
+        assert fnmatch.fnmatch(name, pattern), (name, pattern)
+
+
+def test_partition_check_runs_before_the_combine_and_floors() -> None:
+    names = [step.get("name") for step in _steps()]
+    partition_at = names.index(PARTITION_STEP_NAME)
+    assert partition_at < names.index(COMBINE_STEP_NAME) < names.index(FLOORS_STEP_NAME)
+    run = _step(PARTITION_STEP_NAME)["run"]
+    assert run.strip() == "uv run python -m tests._ci_shard_plugin shard-data"
+
+
+BRANCH_PROBE_RELPATH = ".claude/scripts/branch_probe.py"
+BRANCH_PROBE_SOURCE = (
+    "import sys\nif sys.argv[1] == 'a':\n    x = 1\nelse:\n    x = 2\n"
+)
+# Shard "a" executes lines 1-3 of the probe, shard "b" lines 1-2 and 5.
+SHARD_RUNS = (("1", "a"), ("2", "b"))
+
+
+def _new_file_diff(relpath: str, source: str) -> str:
+    lines = source.splitlines()
+    body = "".join(f"+{line}\n" for line in lines)
+    return (
+        f"diff --git a/{relpath} b/{relpath}\n"
+        "new file mode 100644\n"
+        "index 0000000..1111111\n"
+        "--- /dev/null\n"
+        f"+++ b/{relpath}\n"
+        f"@@ -0,0 +1,{len(lines)} @@\n"
+        f"{body}"
+    )
+
+
+def test_combine_step_merges_shard_data_into_one_report(
+    make_git_repo: Callable[..., Path],
+) -> None:
+    """Run the combine step's own script against real shard coverage data.
+
+    Each shard covers a different branch of a `.claude/scripts` file, so only the
+    combined data can cover every executable line. A job with no `--cov` writes
+    one `<source>`, so the XML must still map the script onto its repo path.
+    """
+    repo = make_git_repo("repo").resolve()
+    probe = repo / BRANCH_PROBE_RELPATH
+    probe.parent.mkdir(parents=True)
+    probe.write_text(BRANCH_PROBE_SOURCE)
+    shard_data = repo / "shard-data"
+    shard_data.mkdir()
+    env = _clean_git_env()
+    for shard, branch in SHARD_RUNS:
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "coverage",
+                "run",
+                f"--data-file=shard-data/coverage-{shard}",
+                BRANCH_PROBE_RELPATH,
+                branch,
+            ],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
+
+    # The step's literal script, with `uv run` swapped for this interpreter
+    # (`uv` is a guarded launch in this suite).
+    script = _step(COMBINE_STEP_NAME)["run"].replace(
+        "uv run coverage", f"{sys.executable} -m coverage"
+    )
+    combine = subprocess.run(
+        ["bash", "-c", script],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert combine.returncode == 0, combine.stdout + combine.stderr
+    xml = (repo / "coverage.xml").read_text()
+    # Line 5 ran only in shard "b": it is covered only if the data was merged.
+    assert 'number="5" hits="1"' in xml, xml
+
+    (repo / "change.diff").write_text(
+        _new_file_diff(BRANCH_PROBE_RELPATH, BRANCH_PROBE_SOURCE)
+    )
+    report = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "diff_cover.diff_cover_tool",
+            "coverage.xml",
+            "--diff-file",
+            "change.diff",
+            "--fail-under=90",
+        ],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    output = report.stdout + report.stderr
+    assert report.returncode == 0, output
+    assert BRANCH_PROBE_RELPATH in report.stdout, output
+    assert "No lines with coverage information" not in output, output

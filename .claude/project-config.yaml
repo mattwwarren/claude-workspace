@@ -47,7 +47,8 @@ quality_gates:
     ruff-check: uv run ruff check --fix src/ tests/
     ruff-format: uv run ruff format src/ tests/
   # Headless finalize trusts CI at the PR head for these gates instead of running
-  # them locally (#3618). The ubuntu `test` job runs all three; diff-cover reads
+  # them locally (#3618). The ubuntu `test` job runs all three, with its unit
+  # coverage combined from the sharded `test-unit` jobs (#4327); diff-cover reads
   # the coverage.xml the unit gate writes, so those two move together. Lint and
   # type gates are fast and stay local. See config/CONFIG_REFERENCE.md "Quality
   # Gate CI Evidence".

@@ -91,7 +91,11 @@ uv run diff-cover coverage.xml --compare-branch=origin/main \
 
 (CI additionally runs a separate `package-smoke` job — wheel build +
 `cw --version` / `cw guide` / a local-clone `scripts/install.sh` smoke test —
-that has no local equivalent in this list. Every gate above runs on Linux only;
+that has no local equivalent in this list. CI runs gates 1 to 9 and 11 in the
+`test-gates` job, and gate 10 in six `test-unit` shards that split the suite by
+node id (#4327). The `test (ubuntu-latest, 3.13)` job combines the shard
+coverage, applies the floors and gate 12, and fails unless every Ubuntu job
+succeeded. Every gate above runs on Linux only;
 a `test-macos` job runs just the tests marked `platform_sensitive` plus the
 integration tests. Mark a test file `platform_sensitive` when it exercises real
 OS behaviour that can differ on macOS — flock, fork, the process table, BSD
@@ -182,7 +186,9 @@ Headless workers run every gate as a gate job (`.claude/scripts/gate_job.py`),
 which has no time limit, so `quality_gates.timeouts` is a slow-gate signal
 only, never a budget.
 pytest-cov combines worker data, so both per-tree floors and gate 12 still
-compute from one `.coverage` / `coverage.xml`.
+compute from one `.coverage` / `coverage.xml` locally. In CI each shard writes
+its own `.coverage` and the aggregate `test` job combines them into that same
+single file before the floors and gate 12 read it.
 
 Gate 10 measures both worker-loaded source trees, `src/cw` and
 `.claude/scripts`, and holds each to its own floor (#2249): one blended figure
