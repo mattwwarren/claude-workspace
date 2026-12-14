@@ -9,7 +9,7 @@ be released in the ``finally``.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
 
@@ -29,11 +29,39 @@ from tests._shared.channel_proxy import find_mount_app, spy_on_subscribe
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-_CHANNELS = ("pr", "queue", "operator")
-_MODULES: dict[str, Any] = {
-    "pr": _pr_mod,
-    "queue": _queue_mod,
-    "operator": _operator_mod,
+
+def _pr_app(
+    _monkeypatch: pytest.MonkeyPatch, _registry: SubscriptionRegistry | None
+) -> Any:
+    return find_mount_app(_pr_mod.make_app(allow_unsigned=True).routes, "/sse")
+
+
+def _queue_app(
+    monkeypatch: pytest.MonkeyPatch, _registry: SubscriptionRegistry | None
+) -> Any:
+    monkeypatch.setattr(_queue_mod, "_start_poller", lambda: None)
+    return find_mount_app(_queue_mod.make_app().routes, "/sse")
+
+
+def _operator_app(
+    _monkeypatch: pytest.MonkeyPatch, registry: SubscriptionRegistry | None
+) -> Any:
+    operator_routes = _operator_mod.build_operator_routes(
+        registry if registry is not None else SubscriptionRegistry()
+    )
+    return find_mount_app(operator_routes, "/sse/operator")
+
+
+class _Channel(NamedTuple):
+    module: Any
+    app_factory: Callable[[pytest.MonkeyPatch, SubscriptionRegistry | None], Any]
+
+
+_OPERATOR = "operator"
+_CHANNELS = {
+    "pr": _Channel(_pr_mod, _pr_app),
+    "queue": _Channel(_queue_mod, _queue_app),
+    _OPERATOR: _Channel(_operator_mod, _operator_app),
 }
 
 
@@ -42,20 +70,12 @@ def _sse_app(
     monkeypatch: pytest.MonkeyPatch,
     registry: SubscriptionRegistry | None = None,
 ) -> Any:
-    """Return the ASGI SSE app for *channel*.
+    """Return the ASGI SSE app for *channel*; an unknown name raises.
 
     *registry* is the operator route's connection registry; the other channels
     ignore it.
     """
-    if channel == "operator":
-        operator_routes = _operator_mod.build_operator_routes(
-            registry if registry is not None else SubscriptionRegistry()
-        )
-        return find_mount_app(operator_routes, "/sse/operator")
-    if channel == "queue":
-        monkeypatch.setattr(_queue_mod, "_start_poller", lambda: None)
-        return find_mount_app(_queue_mod.make_app().routes, "/sse")
-    return find_mount_app(_pr_mod.make_app(allow_unsigned=True).routes, "/sse")
+    return _CHANNELS[channel].app_factory(monkeypatch, registry)
 
 
 def _scope(path: str) -> dict[str, Any]:
@@ -72,14 +92,14 @@ def _scope(path: str) -> dict[str, Any]:
 @pytest.fixture(autouse=True)
 def _reset_state() -> Any:
     AppStatus.should_exit = False
-    for mod in _MODULES.values():
-        with mod._lock:
-            mod._subscribers.clear()
+    for entry in _CHANNELS.values():
+        with entry.module._lock:
+            entry.module._subscribers.clear()
     yield
     AppStatus.should_exit = False
-    for mod in _MODULES.values():
-        with mod._lock:
-            mod._subscribers.clear()
+    for entry in _CHANNELS.values():
+        with entry.module._lock:
+            entry.module._subscribers.clear()
 
 
 async def _discard(_message: dict[str, Any]) -> None:
@@ -109,7 +129,7 @@ class TestSessionEndsOnDeparture:
         self, channel: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         app = _sse_app(channel, monkeypatch)
-        mod = _MODULES[channel]
+        mod = _CHANNELS[channel].module
         subscribed = anyio.Event()
         spy_on_subscribe(mod, subscribed, monkeypatch)
 
@@ -131,7 +151,7 @@ class TestSessionEndsOnExitSignal:
         self, channel: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         app = _sse_app(channel, monkeypatch)
-        mod = _MODULES[channel]
+        mod = _CHANNELS[channel].module
         established = anyio.Event()
         send = _signal_on_endpoint(established)
 
@@ -160,7 +180,7 @@ class TestOperatorConnectionEndsSession:
     _CONNECTION_ID = "conn-4030abcd"
 
     def _connection_scope(self) -> dict[str, Any]:
-        scope = _scope("/operator")
+        scope = _scope(f"/{_OPERATOR}")
         scope["query_string"] = f"connection_id={self._CONNECTION_ID}".encode()
         return scope
 
@@ -168,8 +188,8 @@ class TestOperatorConnectionEndsSession:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         registry = SubscriptionRegistry()
-        app = _sse_app("operator", monkeypatch, registry)
-        mod = _operator_mod
+        app = _sse_app(_OPERATOR, monkeypatch, registry)
+        mod = _CHANNELS[_OPERATOR].module
         established = anyio.Event()
         registered: list[bool] = []
 
@@ -195,8 +215,8 @@ class TestOperatorConnectionEndsSession:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         registry = SubscriptionRegistry()
-        app = _sse_app("operator", monkeypatch, registry)
-        mod = _operator_mod
+        app = _sse_app(_OPERATOR, monkeypatch, registry)
+        mod = _CHANNELS[_OPERATOR].module
         established = anyio.Event()
         send = _signal_on_endpoint(established)
         registered: list[bool] = []
