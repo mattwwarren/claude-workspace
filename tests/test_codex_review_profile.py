@@ -40,6 +40,7 @@ from cw.codex_runner import FakeCodexRunner
 from cw.config import diagnostics_dir
 from cw.models.enums import ReasoningEffort
 from tests._codex_review_helpers import (
+    TEST_OWNER,
     _all_ok,
     _large_diff_repo,
     _ok_result,
@@ -248,6 +249,7 @@ class TestPersistedOncePerPass:
             setup.prepared,
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             model=None,
             reasoning_effort=None,
             wall_clock_budget_seconds=None,
@@ -260,6 +262,7 @@ class TestPersistedOncePerPass:
         run_codex_roles(
             runner=_SequencedRunner([_ok_result()]),
             worktree=repo,
+            owner=TEST_OWNER,
             roles=[_ROLE],
             prompts_by_role={_ROLE: "p"},
             model=None,

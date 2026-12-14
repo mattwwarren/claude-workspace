@@ -2094,7 +2094,7 @@ class TestMigrateCwState:
             raise disk_full
 
         with monkeypatch.context() as patched:
-            patched.setattr(cw._state_backup.shutil, "copy2", _partial_then_fail)
+            patched.setattr("cw._state_backup.shutil.copy2", _partial_then_fail)
             with pytest.raises(OSError, match="disk full"):
                 save_state(load_state())
         assert sf.read_bytes() == original
@@ -2540,6 +2540,10 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     # gh fetch and the content-addressed store write precede the lock; an orphan
     # store file is harmless. Never reached from dispatch_tick (no cw/dispatch entry).
     ("cw/ticket_snapshot/_record.py", "record_snapshot"): 1,
+    # codex PLAN findings ledger (RFC 0024 P1, #4245): reached from the codex
+    # PLAN subprocess only; only a content-addressed store write precedes the
+    # lock, and a LockTimeoutError there becomes a friction token.
+    ("cw/plan_ledger/_record.py", "commit_ledger"): 1,
     # `cw dev-queue ...` operator commands, dev_queue lock (#2501)
     ("cw/cli/dev_queue/crud.py", "dev_queue_add"): 1,
     # `cw dev-queue add --adopt-pr` (#2943): only lock-free gh reads precede it
@@ -2563,6 +2567,11 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     ("cw/cli/dev_queue/approve.py", "_approve_scope_drift"): 1,
     ("cw/cli/dev_queue/approve.py", "_approve_must_fix_override"): 1,
     ("cw/cli/dev_queue/approve.py", "dev_queue_approve"): 1,
+    # Plan scope drift recovery and blocker binding (#4042): operator CLI verbs,
+    # never reached from dispatch_tick; the lock is taken before any write, and
+    # a timeout after the first save is finished by re-running the command.
+    ("cw/cli/dev_queue/recover.py", "_recover"): 1,
+    ("cw/cli/dev_queue/prerequisite.py", "_run_bind"): 1,
     # `cw dev-queue resolve` (#2702): only the worker guard and the row-lag
     # settle precede the lock, so a timeout records nothing; the composed
     # requeue then takes its own bounded lock in dev_queue_requeue.
@@ -2659,6 +2668,9 @@ _BOUNDED_FORWARDERS_ALLOWLIST: dict[tuple[str, str], int] = {
     ("cw/dev_queue/approval.py", "approve_ticket"): 1,
     ("cw/dev_queue/approval.py", "revoke_plan_approval"): 1,
     ("cw/dev_queue/scope_drift.py", "approve_scope_drift_ticket"): 1,
+    ("cw/dev_queue/scope_recovery.py", "recover_plan_scope_drift"): 3,
+    ("cw/dev_queue/scope_recovery.py", "_replay_if_applied"): 1,
+    ("cw/dev_queue/scope_recovery.py", "record_scope_blocker"): 1,
     ("cw/dev_queue/must_fix_override.py", "approve_must_fix_override_ticket"): 1,
     ("cw/dev_queue/operator_resolutions.py", "record_operator_resolution"): 1,
     ("cw/dev_queue/operator_constraints.py", "record_operator_constraint"): 1,

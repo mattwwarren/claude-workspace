@@ -39,6 +39,7 @@ from cw.codex_review import (
     CODEX_MUST_FIX_MECHANICALLY_REJECTED,
 )
 from cw.models import OPENCODE_BACKEND
+from cw.models.gate_job_rule import GATE_JOB_RULE
 from cw.opencode_clean_review import (
     CLEAN_REVIEW_SENTINEL_TEMPLATE,
     CONFIRM_RECORD_JQ,
@@ -991,3 +992,9 @@ class TestEngineContextLeavesOpencodeUntouched:
         )
 
         assert again == prompt
+
+
+def test_the_clean_review_body_carries_the_gate_job_rule_once(prompt: str) -> None:
+    """#4268: a clean-mode REVIEW runs its gates and pushes as gate jobs."""
+    assert clean_review_body(TICKET).count(GATE_JOB_RULE) == 1
+    assert prompt.count(GATE_JOB_RULE) == 1

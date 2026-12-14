@@ -13,15 +13,27 @@ import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
 import pytest
 
 from cw import review_debt
+from cw.context_queue_metadata import base_branch_from_context
 from cw.models import MustFixOverride
 from cw.models.orchestrator_config.constants import CODEX_BACKEND
-from cw.review_convergence import LEDGER_RELATIVE_PATH, LEDGER_STATUS_CONVERGED
-from tests._review_convergence_helpers import confirmed_ledger, write_ledger
+from cw.review_convergence import (
+    LEDGER_RELATIVE_PATH,
+    LEDGER_STATUS_CONVERGED,
+    RoundKind,
+    record_delta_round,
+)
+from tests._review_convergence_helpers import (
+    NOW,
+    ROSTER,
+    confirmed_ledger,
+    rewind_origin_main,
+    write_ledger,
+)
 from tests._shared.git_repos import git_in
 from tests._shared.guard_fences import load_guard_script_module, run_guard_script_cli
 from tests._shared.review_builders import _make_finding, write_review_verdict_envelope
@@ -29,7 +41,7 @@ from tests._shared.review_builders import _make_finding, write_review_verdict_en
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from cw.review_convergence import ConvergenceLedger
+    from cw.review_convergence import ConfirmBackend, ConvergenceLedger
     from cw.review_findings import Finding
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +90,7 @@ def _setup(
     write_context: bool = True,
     reviewed_sha: str = _SHA,
     worktree: Path | None = None,
+    context_extra: dict[str, object] | None = None,
 ) -> tuple[Path, Path]:
     if worktree is None:
         worktree = tmp_path / "wt"
@@ -98,6 +111,7 @@ def _setup(
                 {
                     "ticket_id": context_ticket,
                     "queue_metadata": {"must_fix_override": override},
+                    **(context_extra or {}),
                 }
             ),
             encoding="utf-8",
@@ -400,6 +414,7 @@ def _check(
     ledger: ConvergenceLedger | None = None,
     must_fix: list[Finding] | None = None,
     override: dict[str, object] | None = None,
+    context_extra: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Run the gate for a verdict at A (a codex review), HEAD at *head*."""
     verdict, context = _setup(
@@ -408,6 +423,7 @@ def _check(
         reviewed_sha=repo.a,
         must_fix=must_fix,
         override=override,
+        context_extra=context_extra,
     )
     if ledger is not None:
         write_ledger(repo.worktree, ledger)
@@ -484,7 +500,15 @@ def _sha_case(name: str) -> Callable[[_Repo], tuple[dict[str, object], str]]:
 
     def build(repo: _Repo) -> tuple[dict[str, object], str]:
         cases: dict[str, tuple[dict[str, object], str]] = {
-            "codex_loop": ({"loop_backend": "codex"}, repo.b),
+            "codex_loop": (
+                {
+                    "loop_backend": "codex",
+                    "rounds": confirmed_ledger(
+                        sha=repo.b, loop_backend="codex", ticket_id=_TICKET
+                    ).rounds,
+                },
+                repo.b,
+            ),
             "in_progress": ({"status": "in_progress"}, repo.b),
             "awaiting_confirm": ({"status": "awaiting_confirm"}, repo.b),
             "stopped": ({"status": "stopped"}, repo.b),
@@ -549,9 +573,32 @@ def _ledger_doc(repo: _Repo, **update: object) -> dict[str, object]:
     return doc
 
 
+def _round_doc(
+    repo: _Repo, kind: str, backend: object, sha: object
+) -> dict[str, object]:
+    """A raw round record; a ``None`` *backend* drops the key (a malformed record)."""
+    rounds = _ledger_doc(repo)["rounds"]
+    assert isinstance(rounds, list)
+    record: dict[str, object] = dict(rounds[0])
+    record.update({"kind": kind, "reviewed_sha": sha})
+    if backend is None:
+        record.pop("backend")
+    else:
+        record["backend"] = backend
+    return record
+
+
 @pytest.mark.parametrize(
     "variant",
-    ["not_json", "not_object", "loop_backend_int", "ticket_int", "status_missing"],
+    [
+        "not_json",
+        "not_object",
+        "loop_backend_int",
+        "round_backend_int",
+        "round_backend_missing",
+        "ticket_int",
+        "status_missing",
+    ],
 )
 def test_unusable_ledger_blocks_exactly_as_today(
     tmp_path: Path, make_git_repo: Callable[..., Path], variant: str
@@ -561,7 +608,15 @@ def test_unusable_ledger_blocks_exactly_as_today(
     docs: dict[str, str] = {
         "not_json": "{not json",
         "not_object": "[]",
-        "loop_backend_int": json.dumps(_ledger_doc(repo, loop_backend=7)),
+        "loop_backend_int": json.dumps(_ledger_doc(repo, loop_backend=7, rounds=[])),
+        # a loop round matches the clean sha, so its bad backend must block rather
+        # than fall back to the (claude-native) top-level field
+        "round_backend_int": json.dumps(
+            _ledger_doc(repo, rounds=[_round_doc(repo, "loop", 7, repo.b)])
+        ),
+        "round_backend_missing": json.dumps(
+            _ledger_doc(repo, rounds=[_round_doc(repo, "loop", None, repo.b)])
+        ),
         "ticket_int": json.dumps(_ledger_doc(repo, ticket_id=7)),
         "status_missing": json.dumps(
             {k: v for k, v in _ledger_doc(repo).items() if k != "status"}
@@ -633,3 +688,576 @@ def test_ledger_literals_match_cw() -> None:
     assert _mod._LEDGER_CONVERGED == LEDGER_STATUS_CONVERGED
     assert _mod._VERDICT_WRITER_BACKEND == CODEX_BACKEND
     assert _mod._LEDGER_RELATIVE_PATH == LEDGER_RELATIVE_PATH
+    assert {_mod._LOOP_ROUND_KIND, _mod._DELTA_ROUND_KIND} <= set(get_args(RoundKind))
+
+
+# --- #4231: the clean round's backend, not the ledger's top-level field, decides ---
+
+
+def test_native_clean_round_supersedes_a_codex_top_level_field(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    ledger = _converged(repo, loop_backend="codex")
+    # the confirm round (codex) shares the loop sha, so it must be skipped
+    assert [(r.kind, r.backend) for r in ledger.rounds] == [
+        ("loop", "claude-native"),
+        ("confirm", "codex"),
+    ]
+    out = _check(tmp_path, repo, repo.b, ledger=ledger)
+    assert out["status"] == "clean"
+    assert "claude-native" in str(out["detail"])
+
+
+def test_codex_clean_round_blocks_despite_a_native_top_level_field(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    baseline = _blocked_detail(tmp_path, repo)
+    ledger = confirmed_ledger(
+        sha=repo.b, loop_backend="codex", confirm="claude", ticket_id=_TICKET
+    )
+    assert [(r.kind, r.backend) for r in ledger.rounds] == [
+        ("loop", "codex"),
+        ("confirm", "claude"),
+    ]
+    ledger = ledger.model_copy(update={"loop_backend": "claude-native"})
+    out = _check(tmp_path, repo, repo.b, ledger=ledger)
+    assert out["status"] == "blocked"
+    assert out["detail"] == baseline
+
+
+def _fallback_rounds(repo: _Repo, case: str, flipped: str) -> object:
+    """``rounds`` values with no round that reached the ledger head."""
+    cases: dict[str, object] = {
+        "empty": [],
+        "not_a_list": "x",
+        "junk_entries": ["junk", 7],
+        "other_sha": [_round_doc(repo, "loop", flipped, repo.a)],
+        "non_string_sha": [_round_doc(repo, "loop", flipped, 7)],
+    }
+    return cases[case]
+
+
+@pytest.mark.parametrize(
+    "case", ["empty", "not_a_list", "junk_entries", "other_sha", "non_string_sha"]
+)
+@pytest.mark.parametrize(
+    ("top", "status"), [("claude-native", "clean"), ("codex", "blocked")]
+)
+def test_no_matching_round_falls_back_to_the_top_level_field(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    case: str,
+    top: str,
+    status: str,
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    flipped = "codex" if top == "claude-native" else "claude-native"
+    rounds = _fallback_rounds(repo, case, flipped)
+    _write_raw_ledger(
+        repo, json.dumps(_ledger_doc(repo, loop_backend=top, rounds=rounds))
+    )
+    verdict, context = _setup(tmp_path, worktree=repo.worktree, reviewed_sha=repo.a)
+    out = _mod.check_must_fix_override(verdict, context, repo.b)
+    assert out["status"] == status
+
+
+def test_round_sha_match_is_case_insensitive(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    ledger = _converged(repo, loop_backend="codex", last_clean_sha=repo.b.upper())
+    out = _check(tmp_path, repo, repo.b, ledger=ledger)
+    assert out["status"] == "clean"
+
+
+@pytest.mark.parametrize(
+    ("backends", "status"),
+    [(("codex", "claude-native"), "clean"), (("claude-native", "codex"), "blocked")],
+)
+def test_newest_loop_round_decides(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    backends: tuple[str, str],
+    status: str,
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    rounds = [_round_doc(repo, "loop", backend, repo.b) for backend in backends]
+    _write_raw_ledger(repo, json.dumps(_ledger_doc(repo, rounds=rounds)))
+    verdict, context = _setup(tmp_path, worktree=repo.worktree, reviewed_sha=repo.a)
+    out = _mod.check_must_fix_override(verdict, context, repo.b)
+    assert out["status"] == status
+
+
+def _delta_ledger(
+    repo: _Repo, *, loop_backend: str, confirm: ConfirmBackend, delta_backend: str
+) -> ConvergenceLedger:
+    """A ledger cleared at A by *loop_backend*, then at B by a delta round."""
+    ledger = confirmed_ledger(
+        sha=repo.a, loop_backend=loop_backend, confirm=confirm, ticket_id=_TICKET
+    )
+    ledger, report = record_delta_round(
+        ledger,
+        backend=delta_backend,
+        reviewed_sha=repo.b,
+        findings=[],
+        roster=ROSTER,
+        now=NOW,
+    )
+    assert report.decision == "clean"
+    assert ledger.last_clean_sha == repo.b
+    return ledger
+
+
+@pytest.mark.parametrize(
+    ("loop_backend", "confirm", "delta_backend", "top", "status"),
+    [
+        ("codex", "claude", "claude", None, "blocked"),
+        ("claude-native", "codex", "codex", None, "clean"),
+        ("claude-native", "codex", "codex", "codex", "clean"),
+    ],
+    ids=["codex_loop_claude_delta", "native_loop_codex_delta", "native_loop_top_codex"],
+)
+def test_a_delta_round_never_decides_the_backend(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    loop_backend: str,
+    confirm: ConfirmBackend,
+    delta_backend: str,
+    top: str | None,
+    status: str,
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    ledger = _delta_ledger(
+        repo, loop_backend=loop_backend, confirm=confirm, delta_backend=delta_backend
+    )
+    if top is not None:
+        ledger = ledger.model_copy(update={"loop_backend": top})
+    out = _check(tmp_path, repo, repo.b, ledger=ledger)
+    assert out["status"] == status
+
+
+# --- #4196: a converged ledger also supersedes when HEAD is past it by only the
+# commits finalize's tip rule tolerates (merges of origin/<default-branch>) ---
+
+_MAIN_CONTEXT: dict[str, object] = {
+    "world_state_snapshot": {"origin_main_branch": "main"}
+}
+
+
+def _set_origin(repo: _Repo, sha: str, branch: str) -> None:
+    """Point ``refs/remotes/origin/<branch>`` at *sha*, for non-``main`` branches.
+
+    For ``main`` use ``rewind_origin_main``; that shared helper is hard-wired to it.
+    """
+    git_in(repo.worktree, "update-ref", f"refs/remotes/origin/{branch}", sha)
+
+
+def _merge_onto(repo: _Repo, base: str, other: str, branch: str) -> str:
+    """Create *branch* at *base*, ``--no-ff`` merge *other* into it; return its HEAD."""
+    git_in(repo.worktree, "checkout", "-q", "-b", branch, base)
+    git_in(repo.worktree, "merge", "--no-ff", "-m", "m", other)
+    return git_in(repo.worktree, "rev-parse", "HEAD")
+
+
+def _commit_onto(repo: _Repo, base: str, branch: str) -> str:
+    """Create *branch* at *base* with one ordinary empty commit; return its HEAD."""
+    git_in(repo.worktree, "checkout", "-q", "-b", branch, base)
+    git_in(repo.worktree, "commit", "--allow-empty", "-m", "d")
+    return git_in(repo.worktree, "rev-parse", "HEAD")
+
+
+def test_exact_head_makes_no_new_git_calls(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    rewind_origin_main(repo.worktree, repo.c)
+    verdict, context = _setup(
+        tmp_path,
+        worktree=repo.worktree,
+        reviewed_sha=repo.a,
+        context_extra=_MAIN_CONTEXT,
+    )
+    write_ledger(repo.worktree, _converged(repo))
+    real_run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+    subcommands: list[str] = []
+
+    def recording_run(argv: list[str], *args: object, **kwargs: object) -> object:
+        if argv and argv[0] == "git":
+            subcommands.append(argv[3])
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(_mod.subprocess, "run", recording_run)
+    out = _mod.check_must_fix_override(verdict, context, repo.b)
+    assert out["status"] == "clean"
+    assert subcommands == ["merge-base"]
+
+
+def test_tolerated_default_branch_merge_past_ledger_head_is_superseded(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    merged = _merge_onto(repo, repo.b, repo.c, "feat")
+    rewind_origin_main(repo.worktree, repo.c)
+    out = _check(
+        tmp_path,
+        repo,
+        merged,
+        ledger=_converged(repo),
+        context_extra=_MAIN_CONTEXT,
+    )
+    assert out["status"] == "clean"
+    assert out["reviewed_sha"] == repo.a
+    detail = str(out["detail"])
+    assert "superseded" in detail
+    assert repo.b in detail
+    assert "claude-native" in detail
+    assert "origin/main" in detail
+    assert "no operator override" not in detail
+
+
+def test_tolerated_merge_cli_exits_zero(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    merged = _merge_onto(repo, repo.b, repo.c, "feat")
+    rewind_origin_main(repo.worktree, repo.c)
+    verdict, context = _setup(
+        tmp_path,
+        worktree=repo.worktree,
+        reviewed_sha=repo.a,
+        context_extra=_MAIN_CONTEXT,
+    )
+    write_ledger(repo.worktree, _converged(repo))
+    result = _run(verdict, context, head=merged)
+    assert result.returncode == 0, result.stderr
+    assert _verdict_of(result)["status"] == "clean"
+
+
+def test_merge_of_non_default_branch_blocks_as_today(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    baseline = _blocked_detail(tmp_path, repo)
+    merged = _merge_onto(repo, repo.b, "other", "feat")
+    rewind_origin_main(repo.worktree, repo.c)
+    out = _check(
+        tmp_path,
+        repo,
+        merged,
+        ledger=_converged(repo),
+        context_extra=_MAIN_CONTEXT,
+    )
+    assert out["status"] == "blocked"
+    assert out["detail"] == baseline
+
+
+@pytest.mark.parametrize(
+    ("origin_at", "expected"),
+    [("C", "blocked"), ("X", "clean")],
+    ids=["origin_not_past_parent", "origin_at_parent"],
+)
+def test_merge_parent_rule_is_decisive(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    origin_at: str,
+    expected: str,
+) -> None:
+    """Range B..M2 has no non-merge commit, so only the merge-parent rule decides."""
+    repo = _superseded_repo(make_git_repo)
+    baseline = _blocked_detail(tmp_path, repo)
+    x = _merge_onto(repo, repo.a, repo.b, "xb")
+    merged = _merge_onto(repo, repo.b, "xb", "feat")
+    rewind_origin_main(repo.worktree, repo.c if origin_at == "C" else x)
+    out = _check(
+        tmp_path,
+        repo,
+        merged,
+        ledger=_converged(repo),
+        context_extra=_MAIN_CONTEXT,
+    )
+    assert out["status"] == expected
+    if expected == "blocked":
+        assert out["detail"] == baseline
+
+
+def test_ordinary_commit_past_ledger_blocks_as_today(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    baseline = _blocked_detail(tmp_path, repo)
+    commit = _commit_onto(repo, repo.b, "feat")
+    rewind_origin_main(repo.worktree, repo.c)
+    out = _check(
+        tmp_path,
+        repo,
+        commit,
+        ledger=_converged(repo),
+        context_extra=_MAIN_CONTEXT,
+    )
+    assert out["status"] == "blocked"
+    assert out["detail"] == baseline
+
+
+@pytest.mark.parametrize(
+    ("origin_at", "expected"),
+    [("C", "clean"), ("B", "blocked")],
+    ids=["commit_on_origin", "commit_not_on_origin"],
+)
+def test_ordinary_commit_on_default_branch(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    origin_at: str,
+    expected: str,
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    rewind_origin_main(repo.worktree, repo.c if origin_at == "C" else repo.b)
+    out = _check(
+        tmp_path,
+        repo,
+        repo.c,
+        ledger=_converged(repo),
+        context_extra=_MAIN_CONTEXT,
+    )
+    assert out["status"] == expected
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "no_default_branch_in_context",
+        "origin_ref_unresolvable",
+        "origin_ref_under_other_branch",
+        "branch_leading_dash",
+        "branch_dotdot",
+        "branch_empty",
+        "branch_non_string",
+        "head_abbreviated",
+        "ledger_sha_abbreviated",
+        "head_not_descendant",
+    ],
+)
+def test_tolerated_shape_fails_closed_when_inputs_unmet(
+    tmp_path: Path, make_git_repo: Callable[..., Path], variant: str
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    baseline = _blocked_detail(tmp_path, repo)
+    merged = _merge_onto(repo, repo.b, repo.c, "feat")
+    context_extra: dict[str, object] | None = _MAIN_CONTEXT
+    origin_ref: str | None = "main"
+    head = merged
+    ledger_update: dict[str, object] = {}
+    if variant == "no_default_branch_in_context":
+        context_extra = None
+    elif variant == "origin_ref_unresolvable":
+        origin_ref = None
+    elif variant == "origin_ref_under_other_branch":
+        origin_ref = "develop"
+    elif variant == "branch_leading_dash":
+        context_extra = {"base_branch": "--upload-pack=x"}
+    elif variant == "branch_dotdot":
+        context_extra = {"base_branch": "main..x"}
+    elif variant == "branch_empty":
+        context_extra = {"base_branch": ""}
+    elif variant == "branch_non_string":
+        context_extra = {"base_branch": 123}
+    elif variant == "head_abbreviated":
+        head = merged[:12]
+    elif variant == "ledger_sha_abbreviated":
+        ledger_update = {"last_clean_sha": repo.b[:12]}
+    elif variant == "head_not_descendant":
+        head = repo.u
+    if origin_ref == "main":
+        rewind_origin_main(repo.worktree, repo.c)
+    elif origin_ref is not None:
+        _set_origin(repo, repo.c, origin_ref)
+    out = _check(
+        tmp_path,
+        repo,
+        head,
+        ledger=_converged(repo, **ledger_update),
+        context_extra=context_extra,
+    )
+    assert out["status"] == "blocked"
+    assert out["detail"] == baseline
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["head_diverged", "abbreviated_sha", "same_sha_as_verdict", "unrelated_branch"],
+)
+def test_head_cases_stay_blocked_with_origin_present(
+    tmp_path: Path, make_git_repo: Callable[..., Path], case: str
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    baseline = _blocked_detail(tmp_path, repo)
+    rewind_origin_main(repo.worktree, repo.c)
+    update, head = _sha_case(case)(repo)
+    out = _check(
+        tmp_path,
+        repo,
+        head,
+        ledger=_converged(repo, **update),
+        context_extra=_MAIN_CONTEXT,
+    )
+    assert out["status"] == "blocked"
+    assert out["detail"] == baseline
+
+
+@pytest.mark.parametrize(
+    ("context_extra", "origin_branch", "origin_sha_key"),
+    [
+        (
+            {
+                "base_branch": "develop",
+                "world_state_snapshot": {"origin_main_branch": "main"},
+            },
+            "develop",
+            "C",
+        ),
+        (
+            {"base_branch": "", "world_state_snapshot": {"origin_main_branch": "main"}},
+            "main",
+            "C",
+        ),
+        (
+            {
+                "base_branch": 123,
+                "world_state_snapshot": {"origin_main_branch": "main"},
+            },
+            "main",
+            "C",
+        ),
+    ],
+    ids=["base_branch_outranks", "empty_base_falls_back", "non_string_base_falls_back"],
+)
+def test_default_branch_key_precedence(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    context_extra: dict[str, object],
+    origin_branch: str,
+    origin_sha_key: str,
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    merged = _merge_onto(repo, repo.b, repo.c, "feat")
+    if origin_branch == "main":
+        rewind_origin_main(repo.worktree, repo.c)
+    else:
+        rewind_origin_main(repo.worktree, repo.b)
+        _set_origin(repo, repo.c, origin_branch)
+    out = _check(
+        tmp_path,
+        repo,
+        merged,
+        ledger=_converged(repo),
+        context_extra=context_extra,
+    )
+    assert out["status"] == "clean"
+
+
+_FAIL_SITES = (
+    "head_ancestry",
+    "resolve_origin",
+    "no_merges",
+    "merge_list",
+    "parent_ancestry",
+)
+_FAIL_MODES = ("oserror", "timeout", "rc128")
+
+
+@pytest.mark.parametrize(
+    ("site", "mode"),
+    [(s, m) for s in _FAIL_SITES for m in _FAIL_MODES]
+    + [("resolve_origin", "garbage")],
+)
+def test_tolerated_check_git_failure_blocks_as_today(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    site: str,
+    mode: str,
+) -> None:
+    repo = _superseded_repo(make_git_repo)
+    baseline = _blocked_detail(tmp_path, repo)
+    merged = _merge_onto(repo, repo.b, repo.c, "feat")
+    rewind_origin_main(repo.worktree, repo.c)
+    verdict, context = _setup(
+        tmp_path,
+        worktree=repo.worktree,
+        reviewed_sha=repo.a,
+        context_extra=_MAIN_CONTEXT,
+    )
+    write_ledger(repo.worktree, _converged(repo))
+    predicates: dict[str, Callable[[list[str]], bool]] = {
+        "head_ancestry": lambda argv: "merge-base" in argv and argv[-1] == merged,
+        "resolve_origin": lambda argv: "rev-parse" in argv,
+        "no_merges": lambda argv: "--no-merges" in argv,
+        "merge_list": lambda argv: "--merges" in argv,
+        "parent_ancestry": lambda argv: "merge-base" in argv and argv[-1] == repo.c,
+    }
+    real_run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
+    fired: list[list[str]] = []
+
+    def failing_run(argv: list[str], *args: object, **kwargs: object) -> object:
+        if predicates[site](list(argv)):
+            fired.append(list(argv))
+            if mode == "oserror":
+                missing = "git missing"
+                raise OSError(missing)
+            if mode == "timeout":
+                raise subprocess.TimeoutExpired(cmd="git", timeout=1)
+            if mode == "garbage":
+                return subprocess.CompletedProcess(argv, 0, "not-a-sha\n", "")
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: injected")
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(_mod.subprocess, "run", failing_run)
+    out = _mod.check_must_fix_override(verdict, context, merged)
+    assert len(fired) == 1
+    assert out["status"] == "blocked"
+    assert out["detail"] == baseline
+
+
+_READER_CONTEXTS: list[dict[str, object]] = [
+    {},
+    {"base_branch": "develop"},
+    {"world_state_snapshot": {"origin_main_branch": "main"}},
+    {
+        "base_branch": "develop",
+        "world_state_snapshot": {"origin_main_branch": "main"},
+    },
+    {"base_branch": ""},
+    {"base_branch": 5},
+    {"world_state_snapshot": "main"},
+    {"world_state_snapshot": {"origin_main_branch": ""}},
+    {"world_state_snapshot": {"origin_main_branch": 3}},
+    {"world_state_snapshot": {"other": "x"}},
+]
+
+
+@pytest.mark.parametrize("context", _READER_CONTEXTS)
+def test_inline_base_branch_reader_matches_cw(context: dict[str, object]) -> None:
+    assert _mod.base_branch_from_context(context) == base_branch_from_context(context)
+
+
+def test_inline_base_branch_keys_are_pinned() -> None:
+    assert _mod._BASE_BRANCH_KEY == "base_branch"
+    assert _mod._WORLD_STATE_KEY == "world_state_snapshot"
+    assert _mod._ORIGIN_MAIN_KEY == "origin_main_branch"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", "--upload-pack=x", "main..x", "a/../b", "@{u}", "-x", "has space"],
+)
+def test_branch_re_rejects_unsafe_names(name: str) -> None:
+    """Git's own rev-parse rejects these too; this pins the fail-closed belt."""
+    assert _mod._BRANCH_RE.match(name) is None
+
+
+@pytest.mark.parametrize("name", ["main", "develop", "release/1.2", "dev_x-y"])
+def test_branch_re_accepts_plain_names(name: str) -> None:
+    assert _mod._BRANCH_RE.match(name) is not None

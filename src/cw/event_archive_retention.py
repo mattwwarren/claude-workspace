@@ -1,10 +1,11 @@
 """Retention sweep for the dated event-inbox archives (#4026).
 
 The inbox auto-prune (#1980) moves the events it trims into
-``events/inbox.<UTC date>.jsonl``. No code reads those files back, and nothing
-removed them, so they grew without bound. This module deletes archives whose
-filename date is more than ``event_archive_retention_days`` before today (UTC);
-``0`` keeps them forever.
+``events/inbox.<UTC date>.jsonl``. The only code that reads those files back is
+:func:`read_event_history` (``cw usage-report --flow``, #4244), which never
+changes them. Nothing removed them, so they grew without bound. This module
+deletes archives whose filename date is more than
+``event_archive_retention_days`` before today (UTC); ``0`` keeps them forever.
 
 Only names matching :data:`ARCHIVE_NAME_RE` with a valid date, that are regular
 files and not symlinks, are ever touched. The live ``inbox.jsonl``, its lock,
@@ -37,13 +38,15 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 from pydantic import BaseModel
 
 from cw.config import events_dir
+from cw.events import _parse_lines, read_events
+from cw.models import OrchestratorEventType
 from cw.sidecar_status import is_due, read_sidecar, write_sidecar
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-    from cw.models import OrchestratorConfig
+    from cw.models import OrchestratorConfig, OrchestratorEvent
 
 _log = logging.getLogger("cw.event_archive_retention")
 
@@ -255,3 +258,74 @@ def auto_sweep_event_archives(
             result.freed_bytes,
         )
     return result
+
+
+@dataclass(frozen=True)
+class EventHistory:
+    """Events read back for ``cw usage-report --flow`` (#4244).
+
+    ``events`` holds the in-window events of the selected clients, oldest first.
+    ``oldest`` is the earliest ``created_at`` over every parsed event, taken
+    before the window and client filters, so a caller can tell whether the
+    history reaches back to the window start. ``spawned_session_ids`` holds the
+    ``session_id`` of every ``session.spawned`` event of the selected clients,
+    whatever its time, so a spawn recorded just after the window end still
+    matches its session.
+    """
+
+    events: tuple[OrchestratorEvent, ...]
+    oldest: datetime | None
+    spawned_session_ids: frozenset[str]
+
+
+def _utc(value: datetime) -> datetime:
+    """UTC form of *value*; a naive value is read as UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def read_event_history(
+    *,
+    since: datetime,
+    until: datetime,
+    client_names: frozenset[str] | None,
+) -> EventHistory:
+    """Read the live inbox, then the dated archives from ``since``'s date on.
+
+    The inbox is read first, under its lock, so an event the auto-prune moves
+    into today's archive meanwhile is still found in that archive. Events are
+    deduplicated by id. Archives dated before ``since`` hold only events pruned
+    before that day, so they are skipped. *client_names* ``None`` keeps every
+    client. A torn trailing line is skipped; interior corruption raises
+    ``ValueError``, as :func:`cw.events.read_events` does.
+    """
+    start, end = _utc(since), _utc(until)
+    by_id: dict[str, OrchestratorEvent] = {}
+    for event in read_events():
+        by_id.setdefault(event.id, event)
+    for archive in _archives(events_dir()):
+        if archive.day < start.date():
+            continue
+        for event in _parse_lines(archive.path.read_text().splitlines()):
+            by_id.setdefault(event.id, event)
+    parsed = list(by_id.values())
+
+    def selected(event: OrchestratorEvent) -> bool:
+        return client_names is None or event.payload.get("client") in client_names
+
+    spawned = frozenset(
+        sid
+        for event in parsed
+        if event.type is OrchestratorEventType.SESSION_SPAWNED and selected(event)
+        if isinstance(sid := event.payload.get("session_id"), str)
+    )
+    in_window = sorted(
+        (e for e in parsed if selected(e) and start <= _utc(e.created_at) < end),
+        key=lambda e: _utc(e.created_at),
+    )
+    return EventHistory(
+        events=tuple(in_window),
+        oldest=min((_utc(e.created_at) for e in parsed), default=None),
+        spawned_session_ids=spawned,
+    )

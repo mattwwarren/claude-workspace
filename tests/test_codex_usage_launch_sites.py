@@ -2,8 +2,9 @@
 
 The accumulator rides inside the one ``runner`` handed to every launch site, so
 a *new* launch that is not classified here would silently record nothing. This
-test scans ``src/cw`` with ``ast`` for the two shapes a launch takes (a string
-literal ``"exec"`` in an argv builder, and ``<...runner>.run(...)``) and fails
+test scans ``src/cw`` with the shared :mod:`tests._launch_site_scan` for the two
+shapes a launch takes (a string literal ``"exec"`` in an argv builder, and
+``<...runner>.run(...)``) and fails
 until each match is listed in :data:`_SITES` as RECORDED (with the stage and the
 wiring expression that makes it so) or UNREACHABLE (with the reason). It is the
 same style as ``tests/test_ambiguous_session_lookup_guard.py``.
@@ -14,13 +15,12 @@ unrelated edit does not break the table.
 
 from __future__ import annotations
 
-import ast
-from pathlib import Path
 from typing import Final
 
 import pytest
 
-_SRC = Path(__file__).resolve().parents[1] / "src" / "cw"
+from tests._launch_site_scan import SRC as _SRC
+from tests._launch_site_scan import scan_launch_sites
 
 RECORDED: Final = "recorded"
 UNREACHABLE: Final = "unreachable"
@@ -30,7 +30,7 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
     # PLAN, IMPL and FINALIZE turns: the driver hands each stage a runner
     # recording under its own stage; nothing at these lines changes.
     ("codex_plan/_argv.py", "build_plan_argv"): (RECORDED, "PLAN argv"),
-    ("codex_plan/_run.py", "turn"): (RECORDED, "RecordingRunner(PLAN)"),
+    ("codex_plan/_run.py", "_guarded_run"): (RECORDED, "RecordingRunner(PLAN)"),
     ("codex_impl/_argv.py", "build_impl_argv"): (RECORDED, "IMPL argv"),
     ("codex_impl/_run.py", "turn"): (RECORDED, "RecordingRunner(IMPL)"),
     ("codex_finalize/_argv.py", "build_finalize_argv"): (RECORDED, "FINALIZE argv"),
@@ -55,7 +55,7 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
     # One launch site serves the legacy turn and the O2b courier. Legacy turns are
     # recorded through flush_late_usage; courier turns have no owning session and
     # record nothing (ADR-0023, the known usage gap).
-    ("tracker_io/_turn.py", "launch_turn"): (
+    ("tracker_io/_turn.py", "_run_guarded_turn"): (
         RECORDED,
         "TRACKER_IO via flush_late_usage (courier turns unrecorded, ADR-0023)",
     ),
@@ -64,14 +64,22 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
         UNREACHABLE,
         "capability probe argv, not a turn",
     ),
-    ("codex_review/_capability.py", "_run_capability_probe"): (
+    ("codex_review/_capability.py", "_guarded_probe_run"): (
         UNREACHABLE,
         "capability probe run, not a turn; the recorder skips it (no --json)",
     ),
     # Not codex: the claude -p lane records on ReviewerRunMetrics only (R11).
-    ("claude_review/_roles.py", "_run_claude_role"): (
+    ("claude_review/_roles.py", "_guarded_turn"): (
         UNREACHABLE,
         "claude -p lane; tokens land on ReviewerRunMetrics, not Session.usage",
+    ),
+    # Not a launch (#4062): the module-level "exec" key of the guard's wrapper
+    # table names the shell builtin a Bash command may use. The guard classifies
+    # a command string and never runs one.
+    ("cli/guard_host_kill.py", "<module>"): (
+        UNREACHABLE,
+        "wrapper-name table key (shell builtin 'exec'), not a launch; the guard "
+        "classifies a Bash string and runs nothing",
     ),
 }
 
@@ -91,46 +99,8 @@ _WIRING: Final[list[tuple[str, str]]] = [
 ]
 
 
-def _enclosing_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> str:
-    while node in parents:
-        node = parents[node]
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            return node.name
-    return "<module>"
-
-
-def _runner_name(call: ast.Call) -> str | None:
-    func = call.func
-    if not (isinstance(func, ast.Attribute) and func.attr == "run"):
-        return None
-    value = func.value
-    if isinstance(value, ast.Name):
-        return value.id
-    if isinstance(value, ast.Attribute):
-        return value.attr
-    return None
-
-
-def _scan() -> set[tuple[str, str]]:
-    found: set[tuple[str, str]] = set()
-    for path in sorted(_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        parents = {
-            child: parent
-            for parent in ast.walk(tree)
-            for child in ast.iter_child_nodes(parent)
-        }
-        relative = path.relative_to(_SRC).as_posix()
-        for node in ast.walk(tree):
-            is_exec = isinstance(node, ast.Constant) and node.value == "exec"
-            name = _runner_name(node) if isinstance(node, ast.Call) else None
-            if is_exec or (name is not None and name.endswith("runner")):
-                found.add((relative, _enclosing_function(node, parents)))
-    return found
-
-
 def test_every_launch_site_is_classified() -> None:
-    unclassified = sorted(_scan() - set(_SITES))
+    unclassified = sorted(scan_launch_sites() - set(_SITES))
 
     assert not unclassified, (
         "new codex launch site(s) not classified for usage accounting; add each "
@@ -140,7 +110,7 @@ def test_every_launch_site_is_classified() -> None:
 
 
 def test_the_table_has_no_stale_entries() -> None:
-    stale = sorted(set(_SITES) - _scan())
+    stale = sorted(set(_SITES) - scan_launch_sites())
 
     assert not stale, f"classified launch site(s) no longer exist: {stale}"
 

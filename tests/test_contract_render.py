@@ -49,6 +49,7 @@ from cw.opencode_runner import (
     _IMPL_SENTINEL_TEMPLATE,
     _PLAN_SENTINEL_TEMPLATE,
     GIT_STASH_RULE,
+    HOST_KILL_RULE,
     PROCESS_WAIT_RULE,
     _sentinel_rules,
     _stage_preamble,
@@ -70,8 +71,8 @@ _FIVE_DOCS = (
     "ship-it.md",
 )
 _RANGE_COUNTS = {
-    "auto-dev-plan.md": 31,
-    "auto-dev-impl.md": 13,
+    "auto-dev-plan.md": 32,
+    "auto-dev-impl.md": 14,
     "auto-dev-finalize.md": 35,
     "prep-pr.md": 5,
     "ship-it.md": 7,
@@ -810,6 +811,13 @@ def test_plan_and_impl_carry_the_imported_sentinel_fragments() -> None:
     impl = _render("impl")
     assert _sentinel_rules(None) + _IMPL_SENTINEL_TEMPLATE in impl
     assert _stage_preamble("impl", TICKET_PLACEHOLDER) in impl
+
+
+@pytest.mark.parametrize("stage", _STAGES)
+def test_every_codex_render_carries_the_host_kill_rule(stage: str) -> None:
+    """#4062: the shared preamble carries the host-kill rule into every render."""
+    assert HOST_KILL_RULE in _stage_preamble("impl", TICKET_PLACEHOLDER)
+    assert HOST_KILL_RULE in _render(stage)
 
 
 @pytest.mark.parametrize("stage", _STAGES)

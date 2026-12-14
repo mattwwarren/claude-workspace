@@ -38,6 +38,7 @@ from cw.codex_runner import CodexRunResult
 from cw.events import read_events
 from cw.models import CODEX_BACKEND
 from cw.models.engine_round import EngineRoundInput
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.review_adjudication import VoidedFinding
 from cw.review_convergence import (
     LEDGER_RELATIVE_PATH,
@@ -595,9 +596,11 @@ class TestAggregatorFailures:
             == "engine_aggregation_failed: codex_input_too_large"
         )
 
-    def test_a_head_that_moved_during_the_round_is_a_head_mismatch(
+    def test_a_role_that_commits_is_refused_and_head_restored(
         self, engine_repo: EngineRepo
     ) -> None:
+        """#4249: a role's own commit is refused by its guard, not a head mismatch."""
+
         def _commit_in_a_role(_argv: list[str], _stdin: str | None) -> CodexRunResult:
             commit_tracked_file(engine_repo.worktree, "src/moved.py", "y = 2\n")
             return _ok_result("security")
@@ -606,13 +609,16 @@ class TestAggregatorFailures:
 
         outcome = run_pass(engine_repo, runner)
 
-        assert blocked_details(outcome, retry=True).startswith(
-            "engine_head_mismatch: summary=-"
-        )
+        details = blocked_details(outcome, reason=READ_ONLY_ROLE_WROTE, retry=False)
+        assert "security" in details
+        assert git_in(engine_repo.worktree, "rev-parse", "HEAD") == engine_repo.head
+        assert not (engine_repo.worktree / "src" / "moved.py").exists()
 
-    def test_a_role_that_dirties_the_tree_is_a_worktree_mutation(
+    def test_a_role_that_dirties_the_tree_is_refused_and_restored(
         self, engine_repo: EngineRepo
     ) -> None:
+        """#4249: the role's guard restores the edit and parks the round."""
+
         def _edit_in_a_role(_argv: list[str], _stdin: str | None) -> CodexRunResult:
             (engine_repo.worktree / "src" / "a.py").write_text(
                 "x = 99\n", encoding="utf-8"
@@ -623,10 +629,30 @@ class TestAggregatorFailures:
 
         outcome = run_pass(engine_repo, runner)
 
-        assert (
-            blocked_details(outcome, retry=False)
-            == FRICTION[EngineRoundFailure.ENGINE_WORKTREE_MUTATED]
-        )
+        details = blocked_details(outcome, reason=READ_ONLY_ROLE_WROTE, retry=False)
+        assert "src/a.py" in details
+        assert git_in(engine_repo.worktree, "status", "--porcelain") == ""
+
+    def test_an_aggregator_that_writes_is_refused(
+        self, engine_repo: EngineRepo
+    ) -> None:
+        """#4249: the aggregation turn runs under the ``engine-aggregator`` guard."""
+
+        def _edit_in_aggregation(
+            _argv: list[str], _stdin: str | None
+        ) -> CodexRunResult:
+            (engine_repo.worktree / "src" / "a.py").write_text(
+                "x = 7\n", encoding="utf-8"
+            )
+            return _aggregation()
+
+        runner = engine_runner(aggregation=_edit_in_aggregation)
+
+        outcome = run_pass(engine_repo, runner)
+
+        details = blocked_details(outcome, reason=READ_ONLY_ROLE_WROTE, retry=False)
+        assert "engine-aggregator" in details
+        assert git_in(engine_repo.worktree, "status", "--porcelain") == ""
 
     def test_a_summary_write_failure_is_engine_no_summary_and_not_retryable(
         self, engine_repo: EngineRepo

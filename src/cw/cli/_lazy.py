@@ -38,6 +38,8 @@ GUARD_HOOK_INSTALL_NAME: Final = "guard-hook-install"
 GUARD_HOOK_INSTALL_COMMAND: Final = f"cw {GUARD_HOOK_INSTALL_NAME}"
 GUARD_GIT_STASH_NAME: Final = "guard-git-stash"
 GUARD_GIT_STASH_COMMAND: Final = f"cw {GUARD_GIT_STASH_NAME}"
+GUARD_HOST_KILL_NAME: Final = "guard-host-kill"
+GUARD_HOST_KILL_COMMAND: Final = f"cw {GUARD_HOST_KILL_NAME}"
 
 
 def truncate_short_help(text: str, limit: int) -> str:
@@ -149,6 +151,12 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.guard_hook_install",
         "guard_hook_install",
         "Refuse pre-commit install or uninstall from a headless worker's Bash call.",
+    ),
+    GUARD_HOST_KILL_NAME: LazyCommand(
+        "cw.cli.guard_host_kill",
+        "guard_host_kill",
+        "Refuse pkill and killall by name or pattern from a headless worker's Bash "
+        "call.",
     ),
     "guide": LazyCommand(
         "cw.cli.sessions",
@@ -266,6 +274,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.stop_hook",
         "signal_stop",
         "Emit SESSION_COMPLETED on a Stop hook fire.",
+    ),
+    "skills": LazyCommand(
+        "cw.cli.skills",
+        "skills_group",
+        "Install cw's bundled skills into ~/.claude.",
     ),
     "spawn": LazyCommand(
         "cw.cli.spawn",

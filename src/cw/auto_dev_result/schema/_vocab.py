@@ -286,8 +286,17 @@ REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON: Literal[
 # before a PR existed, no gate failed and the worktree is clean, however the
 # stop was reported (#4049). Otherwise the run keeps its `agent_block`. Finalize
 # Step 4c.1b (#4064) emits the same create-path form when its own pre-spawn gate
-# run is cut off.
+# run is cut off. No longer produced; kept for stored rows: gate calls now run
+# as gate jobs, which have no time limit, and park GATE_NOT_RUN_BLOCKER_REASON.
 GATE_TIMEOUT_BLOCKER_REASON: Literal["gate_timeout"] = "gate_timeout"
+# blocker.reason an impl, review, PR or finalize site emits when a gate job was
+# not run: the job was lost three times, or its calls errored three times in a
+# row, or (on a host without the job runner) a gate call was cut off before it
+# returned. Nothing passed or failed. Routed like GATE_TIMEOUT_BLOCKER_REASON:
+# the row parks BLOCKED_ON_USER at the stage it was in with no regress and no
+# retry charge, and a reuse-path park carries its PR. Absent from
+# FINALIZE_REGRESS_BLOCKER_REASONS and from OPERATOR_UNAVAILABLE_BLOCKER_REASONS.
+GATE_NOT_RUN_BLOCKER_REASON: Literal["gate_not_run"] = "gate_not_run"
 # blocker.reason headless finalize emits when the base branch's
 # `quality_gates.ci_evidence` maps a gate to CI checks that have not all
 # finished green at the PR head (#3618): the create path deferred the gate to
@@ -348,6 +357,7 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             REVIEW_ENGINE_MODIFIED_BLOCKER_REASON,
             REVIEW_CONFIRM_MUST_FIX_BLOCKER_REASON,
             GATE_TIMEOUT_BLOCKER_REASON,
+            GATE_NOT_RUN_BLOCKER_REASON,
             AWAITING_CI_EVIDENCE_BLOCKER_REASON,
             PLAN_UNREVIEWABLE_BLOCKER_REASON,
             PLAN_UNSOUND_BLOCKER_REASON,
@@ -429,6 +439,10 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             "multiple_result_blocks",
             "no_result_emitted",
             "pr_already_open_pre_dispatch",
+            # #4249 (RFC 0024 S1): a read-only role wrote during its turn;
+            # owned by cw.read_only_guard (lockstep-pinned in
+            # tests/test_auto_dev_result.py).
+            "read_only_role_wrote",
             # #3062 (RFC 0018 C3): the codex FINALIZE executor's own reasons;
             # owned by cw.stage_verification.finalize_result (lockstep-pinned in
             # tests/test_auto_dev_result.py).

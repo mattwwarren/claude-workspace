@@ -214,7 +214,7 @@ elements:
       codex: {disposition: deferred, ref: {kind: ticket, number: 3318}, note: "not carried by the codex REVIEW lane; tracked in #3318"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   orch.blocker-reason-table:
-    covers: [agent_block, ambiguity_scan_unconverged, base_unsupported_backend, binding_blocked, binding_tool_missing, binding_unbound, binding_unreachable, clean_review_unsupported_backend, codex_convergence_ledger_error, codex_fix_constraint_violation, codex_fix_dirty_start, codex_fix_gate_failed, codex_fix_growth_budget_exceeded, codex_fix_hook_failed, codex_fix_reverted_branch, codex_fix_scope_drift, codex_fix_scope_violation, codex_must_fix_findings, codex_must_fix_mechanically_rejected, codex_plan_artifact_missing, codex_plan_gate_failed, codex_review_partial, codex_review_unparseable, codex_review_worktree_mutated, confirm_backend_unavailable, deferred_stub_unresolved, external_state_block, fix_loop_diverging, fix_loop_pending_dispatch, impl_comments_unreadable_after_regress, impl_failed, impl_not_pushed, local_main_diverged_from_origin, multiple_result_blocks, no_result_emitted, operator_unavailable, plan_ambiguous, plan_deviation, plan_missing, plan_missing_context, plan_scope_drift, plan_unreviewable, plan_unsound, pr_already_open, pr_already_open_pre_dispatch, prior_pipeline_pr_open, review_blocked, review_debt_unfiled, review_not_converging, review_operator_actionable, schema_version_unsupported, stage_unsupported, status_unknown, tracker_mcp_unavailable_pre_dispatch, tracker_tool_unavailable, validation_failed]
+    covers: [agent_block, ambiguity_scan_unconverged, base_unsupported_backend, binding_blocked, binding_tool_missing, binding_unbound, binding_unreachable, clean_review_unsupported_backend, codex_convergence_ledger_error, codex_fix_constraint_violation, codex_fix_dirty_start, codex_fix_gate_failed, codex_fix_growth_budget_exceeded, codex_fix_hook_failed, codex_fix_reverted_branch, codex_fix_scope_drift, codex_fix_scope_violation, codex_must_fix_findings, codex_must_fix_mechanically_rejected, codex_plan_artifact_missing, codex_plan_gate_failed, codex_review_partial, codex_review_unparseable, codex_review_worktree_mutated, confirm_backend_unavailable, deferred_stub_unresolved, external_state_block, fix_loop_diverging, fix_loop_pending_dispatch, gate_timeout, impl_comments_unreadable_after_regress, impl_failed, impl_not_pushed, local_main_diverged_from_origin, multiple_result_blocks, no_result_emitted, operator_unavailable, plan_ambiguous, plan_deviation, plan_missing, plan_missing_context, plan_scope_drift, plan_unreviewable, plan_unsound, pr_already_open, pr_already_open_pre_dispatch, prior_pipeline_pr_open, read_only_role_wrote, review_blocked, review_debt_unfiled, review_not_converging, review_operator_actionable, schema_version_unsupported, stage_unsupported, status_unknown, tracker_mcp_unavailable_pre_dispatch, tracker_tool_unavailable, validation_failed]
     # Reasons no specific element claims, including the 21 that
     # appear in none of the 13 docs: see headless-contract §4.2.
     cells:
@@ -357,6 +357,11 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "cw prefetches the ticket body and comments on GitHub; on any other tracker the turn reads them through the MCP read allowlist (_argv.py::build_plan_argv)"}
       opencode: {disposition: implemented, ref: {kind: prompt, stage: plan, needle: "body and ALL comments"}}
+  plan.returned-plan:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}, note: "the rendered plan prompt carries the rules; cw runs both review stations on the answer, writes .cw/plan.md and stamps the markers"}
+      opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/dispatch/claim/scope_recovery_gate.py, symbol: hold_unready_scope_recovery}, note: "a returned plan on a backend that runs no review station parks backend_unsupported at the claim gate, before spawn (#4042)"}
   plan.check-for-existing-plan:
     cells:
       claude-native: {disposition: implemented}
@@ -623,6 +628,11 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_impl/_run.py, symbol: _Run.prompt}, note: "reads the refreshed snapshot on every run"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
+  impl.scope-retry-boundary:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_feedback.py, symbol: verify_scope_retry}, note: "cw binds the open retry to origin's branch and base tips and the local HEAD before any merge or turn, and fails closed with scope_retry_stale or scope_retry_unreadable"}
+      opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/dispatch/claim/scope_recovery_gate.py, symbol: hold_unready_scope_recovery}, note: "an open retry on an IMPL backend that does not check the boundary parks backend_unsupported at the dispatch gate, before spawn (#4042)"}
   impl.review-feedback-guard:
     cells:
       claude-native: {disposition: implemented}
@@ -649,6 +659,11 @@ elements:
       claude-native: {disposition: implemented, note: "queue_metadata.operator_directions, derived at spawn (#3761)"}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_operator_directions.py, symbol: operator_directions}, note: "the rendered prompt carries the row's resolutions and operator constraints as untrusted data"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "receives nothing, RFC 0018 D-4: the operator directions are not delivered to opencode IMPL runs"}
+  impl.merge-conflict:
+    cells:
+      claude-native: {disposition: implemented, note: "queue_metadata.merge_conflict, derived at spawn from a live probe; cw result emit refuses a conflicting stage_complete and dispatch parks a conflicting IMPL completion branch_behind_main"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_feedback.py, symbol: probe_default_branch}, note: "cw fetches and probes; on any conflict it starts the merge and the turn resolves it, and a past_s2 advance over a conflicting base resumes instead"}
+      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "receives nothing: the conflict cause is not delivered to opencode IMPL runs; the cw result emit refusal still applies on the push path"}
   impl.dispatch-detection:
     cells:
       claude-native: {disposition: implemented}
@@ -697,7 +712,7 @@ elements:
   impl.branch-freshness:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_feedback.py, symbol: probe_default_branch}, note: "S3b fetches, probes read-only and merges only on conflict; a conflict on a non-repair or resumed row blocks merge_conflict_with_default_branch, matching the contract's BLOCK"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_feedback.py, symbol: probe_default_branch}, note: "S3b fetches, probes read-only and merges only on conflict; every conflicting row merges and the turn resolves it, matching the contract's IMPL-conflict exception"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the IMPL prompt always merges the default branch and records the fork point; the merge-only-on-conflict probe is not carried"}
   impl.gate-type-check:
     cells:
@@ -1420,10 +1435,10 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/finalize_result.py, symbol: classify_unavailability}}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
-  finalize.create-path-gate-timeout-classifier:
+  finalize.create-path-gate-not-run-classifier:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw runs every step in Python with no foreground tool ceiling and no nested /prep-pr block (ADR-0014)"}
+      codex: {disposition: not-applicable, reason: "cw runs every step in Python with no tool ceiling and no nested /prep-pr block, so no gate job is ever left not run (ADR-0014)"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   finalize.main-session-re-verification:
     cells:
@@ -1475,10 +1490,10 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_finalize/_run.py, symbol: run_finalize_stage_and_complete}}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
-  finalize.headless-ceiling:
+  finalize.gate-job-wait:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "cw runs every step in Python with no foreground tool ceiling (ADR-0014)"}
+      codex: {disposition: not-applicable, reason: "cw runs every step in Python with no tool ceiling, so no gate runs as a gate job (ADR-0014)"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   finalize.failure-headless:
     cells:
@@ -1493,7 +1508,7 @@ elements:
   finalize.post-ship-pipeline-bookkeeping:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_finalize/_run.py, symbol: _arm_and_ship}, note: "ship-tail work in _arm_and_ship (review artifacts, arm, verification); PR-link comment: src/cw/codex_finalize/_post.py::post_pr_link_comment; arm-refusal repairs run in _arm_repairing (#3939); cw does not move the shipped ticket's state, by operator ruling (#3938)"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_finalize/_ship.py, symbol: _arm_and_ship}, note: "ship-tail work in _arm_and_ship (review artifacts, arm, verification); PR-link comment: src/cw/codex_finalize/_post.py::post_pr_link_comment; arm-refusal repairs run in _arm_repairing (#3939); cw does not move the shipped ticket's state, by operator ruling (#3938)"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   finalize.gate-ui-evidence:
     cells:
@@ -1628,11 +1643,11 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/finalize_arm.py, symbol: arm}}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
-  finalize.sentinel-gate-timeout:
-    covers: [gate_timeout]
+  finalize.sentinel-gate-not-run:
+    covers: [gate_not_run]
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "no cw timer bounds a FINALIZE gate (ADR-0014), so gate_timeout is never produced"}
+      codex: {disposition: not-applicable, reason: "cw runs every FINALIZE step in Python with no tool ceiling and no gate job (ADR-0014), so gate_not_run is never produced"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   finalize.sentinel-awaiting-ci-evidence:
     covers: [awaiting_ci_evidence]

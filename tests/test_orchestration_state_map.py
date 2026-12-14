@@ -599,6 +599,32 @@ def test_gate_timeout_entry_runs_gate_records_pass_then_requeues() -> None:
     assert "create path" in entry.text
     assert "no PR" in entry.text
     assert "If the row has a PR, confirm required CI" in entry.text
+    # Gate jobs replaced the ceiling: the entry is legacy, for stored rows.
+    assert "No longer produced" in entry.text
+    assert "as a gate job with no time limit" in entry.text
+    assert "under the same ceiling" not in entry.text
+
+
+def test_gate_not_run_entry_reads_the_job_log_then_requeues() -> None:
+    entry = _entry_for("gate_not_run")
+    text = _norm(entry.text)
+    assert _WHO_RE.findall(entry.text) == [WHO_ORCHESTRATOR], entry.text
+    for token in (
+        "nothing passed or failed",
+        "not regressed",
+        "no attempt charged",
+        "`.cw/gate-jobs/*/output.log`",
+        "`scripts/install-skills.sh`",
+        "cw signals and kills nothing",
+        "`pgrep -a -g <pgid>`",
+        "`kill -TERM -- -<pgid>`",
+        "create path has no PR",
+        "Step 4c.5",
+    ):
+        assert token in text, token
+    assert f"`{REQUEUE_COMMAND}`" in text
+    assert text.index("`pgrep -a -g <pgid>`") < text.index(REQUEUE_COMMAND)
+    assert all(_ALTERNATION not in command for command in entry.commands)
 
 
 def test_awaiting_ci_evidence_entry_routes_each_flavor_and_both_escapes() -> None:

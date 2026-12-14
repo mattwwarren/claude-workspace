@@ -16,6 +16,7 @@ from tests._shared.workflow_text import _norm, yaml_fence_containing
 ROOT = Path(__file__).parent.parent
 SKILLS = ROOT / ".claude" / "skills"
 OPERATOR_DOC = ROOT / "docs" / "operator-channel.md"
+ORCHESTRATOR_AGENT = ROOT / ".claude" / "agents" / "cw-orchestrator.md"
 
 
 def _read(path: Path) -> str:
@@ -99,3 +100,29 @@ def test_operator_channel_doc_names_stuck_push_and_next_command() -> None:
     assert "task.pending_stuck" in doc
     assert "next_command" in doc
     assert "Parity with `cw orchestrate watch`" in doc
+
+
+def test_orchestrator_agent_handles_the_subscription_notices() -> None:
+    notices = _between(
+        _read(ORCHESTRATOR_AGENT), "## Link notices", "## Other event types"
+    )
+    for name in (
+        "subscription_unsupported",
+        "subscription_rejected",
+        "subscription_empty",
+    ):
+        assert f"`{name}`" in notices
+    assert "nothing is arriving" in notices
+    assert "cw dev-queue tasks -c <client>" in notices
+
+
+def test_operator_channel_doc_documents_subscriptions() -> None:
+    """#3979: the four tools, presence, peer_marks, and the unauthenticated routes."""
+    doc = _norm(_read(OPERATOR_DOC))
+    for tool in ("`subscribe(", "`status()`", "`mark(", "`unmark("):
+        assert tool in doc
+    assert "/operator/presence" in doc
+    assert "peer_marks" in doc
+    assert "carry no authentication and are for loopback use" in doc
+    assert "### `--client-id` scoping" not in doc
+    assert "three `cw-operator` routes" not in doc

@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from cw.dev_queue import _find_ticket
+from cw.dev_queue import APPROVAL_GATE_REASON, _find_ticket
 from cw.dev_queue.next_commands import (
     human_gate_attention_command,
     is_human_gate_command,
@@ -55,20 +55,28 @@ from cw.exceptions import CwError
 from cw.focus import get_focus
 from cw.models import (
     OCCUPIED_LANE_STATUSES,
+    DispatchSkipReason,
     LivenessBucket,
     OrchestratorEventType,
     QueueItemStatus,
 )
 from cw.models.enums import PipelinePosition
+from cw.models.scope_recovery import (
+    PLAN_SIGNATURE_HOLD_DISPOSITION,
+    SCOPE_ARCHIVE_INCOMPLETE_DISPOSITION,
+    SCOPE_RETRY_STALE_PREFIX,
+    STAGE_UNAVAILABLE_DISPOSITION,
+)
 from cw.reconcile._shared import (
     SENTINEL_STAGE_MISMATCH_DEAD_SESSION_REASON,
     SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,
 )
 from cw.reconcile.dirty_checks import WORKTREE_PROBE_UNAVAILABLE_STATUS
 from cw.reconcile.permission_wait import PERMISSION_PROMPT_BLOCKED_REASON
+from cw.review_engine.constants import CAUSE_BACKEND_UNSUPPORTED
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
     from datetime import datetime
 
     from cw.models import DevQueueStore, OrchestratorEvent, Session, TicketTask
@@ -92,7 +100,7 @@ LATCH_INPUT_TYPES: frozenset[OrchestratorEventType] = CLEAR_TYPES | {
 # park transition follows its own page in the inbox. It must not clear that
 # page, or every park would re-arm its own latch entry. Parked = the occupied
 # lane statuses that are not running (the same set as the lane-occupancy code).
-_PARKED_STATUSES: frozenset[str] = frozenset(
+PARKED_STATUSES: frozenset[str] = frozenset(
     status.value for status in OCCUPIED_LANE_STATUSES - {QueueItemStatus.RUNNING}
 )
 # Only these buckets page (#2004): "live"/"stale_15m" flap during a legitimate
@@ -103,8 +111,9 @@ SURFACED_LIVENESS: frozenset[str] = frozenset(
 )
 # paused_status values whose breadcrumbs are rendered: the blocker.reason
 # carriers (#1597) plus four diagnostics whose breadcrumbs are always
-# actionable (#1717, #2490, #2513, #2662). Every other producer's breadcrumbs
-# are polymorphic (paths, fixed strings), so this is an allowlist.
+# actionable (#1717, #2490, #2513, #2662), plus the scope recovery pages
+# below. Every other producer's breadcrumbs are polymorphic (paths, fixed
+# strings), so this is an allowlist.
 BREADCRUMB_PAUSED_STATUSES: frozenset[str] = BREADCRUMB_ELIGIBLE_PAUSED_STATUSES | {
     _FINALIZE_REGRESS_REPEAT_REASON,
     SENTINEL_STAGE_MISMATCH_DEAD_SESSION_REASON,
@@ -114,6 +123,18 @@ BREADCRUMB_PAUSED_STATUSES: frozenset[str] = BREADCRUMB_ELIGIBLE_PAUSED_STATUSES
     # #3957: its breadcrumb is the redacted request plus the attach and close
     # commands, which are always actionable.
     PERMISSION_PROMPT_BLOCKED_REASON,
+    # #4042: the scope recovery pages carry their only actionable text (which
+    # source to restore, the exit command, whether a plan awaits a signature)
+    # in the breadcrumb. Each value is produced only by that code with a fixed
+    # string, except ``approval_gate``: its other producers (review_gates,
+    # routing) stamp an empty breadcrumb, which never renders.
+    DispatchSkipReason.SCOPE_RETRY_UNVERIFIED.value,
+    SCOPE_RETRY_STALE_PREFIX,
+    PLAN_SIGNATURE_HOLD_DISPOSITION,
+    SCOPE_ARCHIVE_INCOMPLETE_DISPOSITION,
+    STAGE_UNAVAILABLE_DISPOSITION,
+    CAUSE_BACKEND_UNSUPPORTED,
+    APPROVAL_GATE_REASON,
 }
 LATCH_MAX_KEYS = 512
 CONSUMER_PREFIX = "attention"
@@ -256,14 +277,28 @@ class RowIndex:
         return {row.lane for t in ticket_ids if (row := self.row(t)) is not None}
 
 
-def _text(payload: dict[str, object], key: str) -> str | None:
+def _text(payload: Mapping[str, object], key: str) -> str | None:
     value = payload.get(key)
     return value if isinstance(value, str) and value else None
 
 
 def in_scope(event: OrchestratorEvent, scope: WatchScope, rows: RowIndex) -> bool:
     """Whether *event* belongs to *scope*; see the module docstring for the rule."""
-    payload = event.payload
+    return payload_in_scope(event.payload, scope, rows)
+
+
+def row_in_scope(row: TicketTask, scope: WatchScope) -> bool:
+    """Whether a dev-queue *row* of ``scope.client`` sits in *scope*.
+
+    The caller selects the client's rows; this judges lane and ticket only.
+    """
+    return scope.everything or row.ticket_id in scope.tickets or row.lane in scope.lanes
+
+
+def payload_in_scope(
+    payload: Mapping[str, object], scope: WatchScope, rows: RowIndex
+) -> bool:
+    """The :func:`in_scope` rule over a bare payload, for any event type (R3)."""
     if payload.get("client") != scope.client:
         return False
     if scope.everything:
@@ -304,7 +339,7 @@ def _enters_park(event: OrchestratorEvent) -> bool:
         return False
     old = _text(event.payload, "old_status")
     new = _text(event.payload, "new_status")
-    return new in _PARKED_STATUSES and old not in _PARKED_STATUSES
+    return new in PARKED_STATUSES and old not in PARKED_STATUSES
 
 
 def _slot(payload: dict[str, object]) -> str:

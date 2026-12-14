@@ -100,6 +100,50 @@ def refusal_suffix_for_stages(
     )
 
 
+def _counted(count: int, noun: str) -> str:
+    """``"1 noun"`` or ``"N nouns"``."""
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def removal_loss_summary(task: TicketTask) -> str:
+    """What ``cw dev-queue remove`` discards for *task*, as a noun-phrase list (#4051).
+
+    Pure: reads only the row. Components come in a fixed order joined by
+    ``", "``: operator constraints and resolutions (only when non-empty), then
+    priority, attempt counts, stage high-water and plan approval (always).
+    """
+    parts: list[str] = []
+    if task.operator_constraints:
+        parts.append(_counted(len(task.operator_constraints), "operator constraint"))
+    if task.operator_resolutions:
+        parts.append(_counted(len(task.operator_resolutions), "operator resolution"))
+    high_water = (
+        "unset" if task.stage_high_water is None else task.stage_high_water.value
+    )
+    # Scope grants are named only on the approved form: a regress into PLAN
+    # clears both with the approval, so they are one loss.
+    plan_approval = (
+        "plan approval (not approved)"
+        if task.plan_approved_at is None
+        else "plan approval and scope grants"
+    )
+    parts += [
+        f"priority {task.priority}",
+        f"attempt counts (attempts {task.attempts},"
+        f" unproductive {task.unproductive_attempts},"
+        f" regress {task.regress_attempts})",
+        f"stage high-water {high_water}",
+        plan_approval,
+    ]
+    return ", ".join(parts)
+
+
+def removal_loss_sentence(task: TicketTask) -> str:
+    """The sentence a refusal appends after naming ``remove`` as the way out."""
+    summary = removal_loss_summary(task)
+    return f"Removing the row discards {summary}; a re-added row starts fresh."
+
+
 def refusal_hint(task: TicketTask, *, skip: str | None = None) -> str:
     """``refusal_suffix`` for *task*, with its session, position and finalize fact."""
     return refusal_suffix(

@@ -47,6 +47,8 @@ details: <verbatim cause — failing gate output, conflicting files, or "no proj
 PREP_PR_BLOCK>>>
 ```
 
+`reason:` has one other value: `gate_not_run`, for a gate or push that ran as a gate job and was not run (Steps 1, 7 and 8). Every other block uses `agent_block`.
+
 Do NOT fall back to shipping-anyway, reverting work, or inventing a PR yourself
 to route around a block. Emitting the block and halting IS the correct headless
 behavior — the orchestrator reads the block and resolves it (escalating to the human only for a genuine product/scope fork).
@@ -122,14 +124,35 @@ The fetch comes first, in the same fence: the probe never fetches, and a stale `
   ```
   then follow the two branches below.
 
-- **If merge succeeds cleanly** → push and verify:
+- **If merge succeeds cleanly** → push as a gate job and verify. Resolve the runner in its own call:
+  ```bash
+  GATE_JOB=""
+  for candidate in .claude/scripts/gate_job.py scripts/gate_job.py "$HOME/.claude/scripts/gate_job.py"; do
+    if [ -r "$candidate" ]; then GATE_JOB="$candidate"; break; fi
+  done
+  if [ -n "$GATE_JOB" ] && ! python3 "$GATE_JOB" --help >/dev/null 2>&1; then GATE_JOB=""; fi
+  echo "GATE_JOB=$GATE_JOB"
+  ```
+  Shell variables do not survive between Bash calls, so substitute the printed absolute path literally for `<GATE_JOB>` below. Start the push:
+  ```bash
+  BRANCH=$(git branch --show-current)
+  python3 <GATE_JOB> run --name push --command "git push origin HEAD:refs/heads/$(printf '%q' "$BRANCH")"
+  ```
+  Give that call, and every poll it asks for, a Bash tool `timeout` of at least 200000 and no shell `timeout` wrapper, and read every marker line by Worker Execution Discipline rule 8 in `.claude/commands/auto-dev.md` (exit 75 is not a failed push). The `CW_GATE_JOB_DONE` line is the only verdict; at this push site its `exit=`, or a `CW_GATE_JOB_STALE` line's, is the push's exit status. On exit 0, verify:
+  ```bash
+  BRANCH=$(git branch --show-current)
+  git fetch origin "$BRANCH"
+  test "$(git rev-parse origin/"$BRANCH")" = "$(git rev-parse HEAD)"
+  ```
+  Before any new push start (after a LOST, COLLECTED or STALE line or an errored call), and on `CW_GATE_JOB_NOT_RUN`, run that same fetch-and-compare first: equal means the push landed, so proceed to Step 2 with no second push. **Not run:** `CW_GATE_JOB_NOT_RUN`, or three errored calls in a row, with `origin/<branch>` still behind: headless, emit a `HEADLESS BLOCK` with `reason: gate_not_run`, `gate: "Step 1 sync-with-base push"` and `details:` the marker line, and do NOT proceed to Step 2; interactive, tell the user the push was not run and stop.
+
+  Only when the resolver printed an empty `GATE_JOB=`, or the start call printed `CW_GATE_JOB_ERROR ... job=none` with no earlier line naming a job, push plainly instead (tool `timeout` 600000, and add `gate_job_unavailable: <cause>` to the friction report):
   ```bash
   BRANCH=$(git branch --show-current)
   git push origin HEAD:refs/heads/"$BRANCH"
   git fetch origin "$BRANCH"
   test "$(git rev-parse origin/"$BRANCH")" = "$(git rev-parse HEAD)"
   ```
-  This `git push` has no `timeout` wrapper — no push site in this file family does (#1414 R9: accepted residual risk, consistent with `ship-it.md`'s existing push and `auto-dev-finalize.md`'s Step 4c.2 push).
   - **On success** → proceed to Step 2.
   - **On push failure or verify mismatch**: ask the user:
     > "Failed to push the merged branch to origin (<error>). Retry the push, or abort /prep-pr?"
@@ -152,7 +175,7 @@ The fetch comes first, in the same fence: the probe never fetches, and a stale `
 <!-- el: prep-pr.detect-quality-gates -->
 ## Step 2: Detect Quality Gates
 
-Resolve the backing script before anything else. The checked-out repo's copy is the source of truth: the installed `~/.claude/scripts/...` path is current only when claude-workspace's `scripts/install-skills.sh` has linked it there, and a stale copy from any other checkout silently lacks Step 7's `gate-timeout` / `gate-elapsed` subcommands (#2090). Probe the repo layouts first and the installed path last, and STOP on a stale hit rather than improvising:
+Resolve the backing script before anything else. The checked-out repo's copy is the source of truth: the installed `~/.claude/scripts/...` path is current only when claude-workspace's `scripts/install-skills.sh` has linked it there, and a stale copy from any other checkout silently lacks subcommands this file calls; the fence below treats a copy without the `gate-timeout` subcommand as stale. Probe the repo layouts first and the installed path last, and STOP on a stale hit rather than improvising:
 
 ```bash
 PREP_PR_STATE=""
@@ -168,7 +191,7 @@ fi
 echo "PREP_PR_STATE=$PREP_PR_STATE"
 ```
 
-Shell state does not persist between `Bash` tool calls: every later `"$PREP_PR_STATE"` invocation in this file means the path printed here — substitute it literally, or re-run the resolver at the top of the same call. Never fall back to a bare `~/.claude/scripts/prep_pr_state.py`; if the resolver reports STALE, surface that verbatim (headless: `HEADLESS BLOCK`, `gate: "Step 2 script resolution"`) instead of picking timeouts yourself.
+Shell state does not persist between `Bash` tool calls: every later `"$PREP_PR_STATE"` invocation in this file means the path printed here — substitute it literally, or re-run the resolver at the top of the same call. Never fall back to a bare `~/.claude/scripts/prep_pr_state.py`; if the resolver reports STALE, surface that verbatim (headless: `HEADLESS BLOCK`, `gate: "Step 2 script resolution"`) instead of improvising the gates yourself.
 
 Run the resolved script to auto-detect quality gates:
 
@@ -303,43 +326,40 @@ For each gate, first check whether it already passed at this exact commit:
 ```bash
 "$PREP_PR_STATE" gate-pass check <gate-name>
 ```
-`<gate-name>` is the name exactly as `detect-gates` printed it; the script looks the gate's command up itself, so do not pass the command. If the JSON has `skip: true`, do not run the gate and do not fetch its ceiling: treat it as passed, quote the printed `message` (it carries the SHA the skip relied on) in your reply, and go to the next gate; the script has already recorded the skip in `.claude/prep-pr-state.json` and Step 10 reports it. If `skip` is `false` (any `reason`), or the subcommand errors (for example a stale installed script without `gate-pass`), run the gate normally as described below.
+`<gate-name>` is the name exactly as `detect-gates` printed it; the script looks the gate's command up itself, so do not pass the command. If the JSON has `skip: true`, do not run the gate and do not start its job: treat it as passed, quote the printed `message` (it carries the SHA the skip relied on) in your reply, and go to the next gate; the script has already recorded the skip in `.claude/prep-pr-state.json` and Step 10 reports it. If `skip` is `false` (any `reason`), or the subcommand errors (for example a stale installed script without `gate-pass`), run the gate normally as described below.
 Install and sync gates that mutate the environment (for example `uv sync`, `pip install`) are never eligible for a skip; the script reports `reason: "environment-mutating"` for them, so run them normally. A `uv run` gate (for example `uv run mypy`) is not environment-mutating and stamps like any other gate.
 
-Before running each gate, fetch its timeout ceiling:
+**Gate jobs, headless and interactive alike.** Every gate runs as a gate job, which has no time limit: nothing in this step ends a gate on elapsed time, and nothing here is ever backgrounded. Resolve the runner once, in its own call (the probe order matches Step 2):
 ```bash
-"$PREP_PR_STATE" gate-timeout <gate-name>
+GATE_JOB=""
+for candidate in .claude/scripts/gate_job.py scripts/gate_job.py "$HOME/.claude/scripts/gate_job.py"; do
+  if [ -r "$candidate" ]; then GATE_JOB="$candidate"; break; fi
+done
+if [ -n "$GATE_JOB" ] && ! python3 "$GATE_JOB" --help >/dev/null 2>&1; then GATE_JOB=""; fi
+echo "GATE_JOB=$GATE_JOB"
 ```
-Pass `<gate-name>` exactly as `detect-gates` printed it; names derived from a shared executable (e.g. `pytest-integration`) resolve to the base tool's ceiling by longest hyphen-delimited prefix. This returns `foreground_ceiling_s` (when to switch this gate to background interactively; in headless mode, the gate's total budget) and `poll_ceiling_s` (interactive only: total wall-clock budget once backgrounded before declaring the result lost). The call also returns `source` (`project-config` or `default`), `configured_s`, `clamped` and `note`. A repo can raise a gate's ceiling with `quality_gates.timeouts.<gate-name>: <seconds>` in `.claude/project-config.yaml` (longest hyphen-prefix match, like the defaults), but never above the Bash tool's 600 s cap: if `clamped` is `true`, `foreground_ceiling_s` is already 600 and `note` says why. Headless: include `note` in the friction report; interactive: tell the user.
+It prints `GATE_JOB=<path>`. Shell variables do not survive between Bash calls, so substitute that absolute path literally for `<GATE_JOB>` in every later call. Every marker the runner prints is read by Worker Execution Discipline rule 8 in `.claude/commands/auto-dev.md`; read it before the first gate.
+
+**Host gate slot.** A gate job needs nothing here: its runner waits for the host gate slot itself. Only on the fallback path (point 4), a gate marked `host_slot: true` runs as `"$PREP_PR_STATE" gate-run <gate-name>` instead of its `command`, with the same tool `timeout` (never under 200000ms) and no shell wrapper. Exit 75 with a `CW_GATE_SLOT_BUSY` line follows **Gate-slot busy exit** (`.claude/commands/auto-dev.md`, Worker Execution Discipline rule 7; read it on a busy exit, or on any other `CW_GATE_SLOT_` line at any exit code, and follow it for that line): re-issue the identical call. It is never `gate_not_run` and never a failed gate, so skip points 5 and 6 and emit no block. Before the first such gate, probe the resolved script once with `"$PREP_PR_STATE" gate-run --help >/dev/null 2>&1`. A non-zero exit means a stale install that predates `gate-run`: run that gate's `command` unslotted, add the friction line `gate_slot_unavailable: prep_pr_state.py has no gate-run (stale install)`, and never park for it.
 
 For each gate:
-1. Record the start time: capture `date -u +%Y-%m-%dT%H:%M:%SZ` as `<started>`.
-2. Run the gate command via the `Bash` tool with `timeout` set to `foreground_ceiling_s * 1000` (ms; the Bash tool accepts up to 600000ms).
-   - **If it completes within the ceiling** (and it is not a cut-off as defined below) → proceed with the existing pass/fail handling (autofix retry, or ask/HEADLESS-BLOCK below).
-   - **If the foreground call itself times out** (the call's own `timeout` expired, or, headless, it exited 124 from a `timeout <N>` wrapper you added as your own ceiling guard, with `<N>` no more than 30 seconds under `foreground_ceiling_s`, or above it):
-     - **Headless:** the foreground ceiling is this gate's *total* budget. Never re-issue the command with `run_in_background: true` and never accept a harness-offered background continuation — see `## Worker Execution Discipline` in `.claude/commands/auto-dev.md` (rule 3) for why: a backgrounded raw Bash call has no completion-notification path for a headless DAEMON session, so its completion lands as an unconsumed `queue-operation` record and the turn that ended "waiting on it" never resumes. Skip the background switch and skip points 3–4 entirely: emit the `gate_timeout` block defined in point 4 **immediately**, with `details: foreground ceiling <foreground_ceiling_s>s exceeded at <started>; not backgrounded (headless). Last captured output: <tail of the timed-out call's output>`. **In a subagent the cut comes earlier:** the harness moves the call to the background after 180s, whatever `timeout` was asked (`Command was moved to the background ... after running for 180s`). That result is this foreground timeout: do not wait for or poll it, stop the moved task if a tool for that is available, and emit the same block with `details: foreground ceiling 180s exceeded at <started>; not backgrounded (headless). Last captured output: <tail>`.
-     - **Interactive (no `--headless`):** this is the deliberate "switch to background" trigger. Re-issue the *same* command via `Bash` with `run_in_background: true`. The tool returns immediately with a shell id and an output-file path; record `<output_file>`.
-3. **Interactive only.** Once backgrounded, the harness passively notifies this session when the command exits (success, failure, or crash) — this is the primary detection path. Do not idle-wait; continue other Step-7 work if any, and let the notification arrive.
-4. **Interactive only — liveness / early-block check** (bounded re-checks, not a dedicated poll tool): at intervals (e.g. every few minutes of elapsed session time), `Read` `<output_file>` to confirm the gate is still producing output (progress = alive), and call:
-   ```bash
-   "$PREP_PR_STATE" gate-elapsed --started <started> --ceiling-seconds <poll_ceiling_s>
+1. **Start or attach:** `python3 <GATE_JOB> run --name <gate-name>`, with `<gate-name>` exactly as `detect-gates` printed it (the runner looks the command up itself). Give this call, and every poll, a Bash tool `timeout` of at least 200000 and no shell `timeout` wrapper. While it prints `CW_GATE_JOB_PENDING`, run the exact command printed after it again. A `CW_GATE_JOB_LOST` or `CW_GATE_JOB_COLLECTED` line means start again without `--job`.
+2. **Verdict.** The `CW_GATE_JOB_DONE` line is the only verdict: its `exit=` is the gate's exit status. A call that printed no DONE line has no verdict, whatever its own exit status. `exit=0` is a pass (record it below); any other exit is a failure (points 5 and 6), `tree_changed=1` included. A `CW_GATE_JOB_STALE` line is not a verdict: HEAD or the tree moved while the gate ran, often from the gate's own formatter. Commit only the gate's modifications to tracked files (`git add -u`, then commit as the autofix path does in point 5) and never add an untracked file it created, then start the gate once more; a second STALE in a row for the same gate means the gate dirtied the tree, a failure (point 6).
+3. **Not run.** `CW_GATE_JOB_NOT_RUN`, three errored calls in a row for this gate (rule 8), or a fallback call cut off at its tool `timeout` (point 4): nothing passed or failed. Run no later gate and do not reach Step 8. Headless: emit this block. Interactive: tell the user the gate was not run, quote the marker line, and stop.
    ```
-   - **If a completion notification arrives before the ceiling is exceeded** → treat as authoritative: read the final output/exit code and apply the existing pass/fail handling (autofix retry, or ask/HEADLESS-BLOCK below).
-   - **If `exceeded: true` and no completion notification has arrived** → the backgrounded command's result is lost or stalled (dead backgrounding path, not merely slow). Emit the `gate_timeout` block below **immediately** — do not wait for the remaining stage budget. Note: unlike every other block in this file, `reason:` here is `gate_timeout`, not the fixed `agent_block` literal — this is a deliberate, nested-only marker; on the create path headless `/auto-dev-finalize` runs `/prep-pr`, and its create-path gate-timeout classifier (#3380) promotes the marker to the sentinel's top-level `blocker.reason: "gate_timeout"` when the cut-off is what stopped the run, no gate ran to completion and failed and the worktree is clean (it decides from those facts, not from this block's shape), and otherwise collapses it to `agent_block` per the existing gate-collapse rule (the reuse-path timeout in `auto-dev-finalize.md` Step 4c.6 is the other top-level source, #3372); `gate_timeout` and the gate name survive verbatim inside `blocker.details`:
-     ```
-     <<<PREP_PR_BLOCK
-     reason: gate_timeout
-     gate: <gate name, e.g. "mypy">
-     details: foreground ceiling <foreground_ceiling_s>s exceeded at <started>; backgrounded; poll ceiling <poll_ceiling_s>s elapsed with no completion notification and no output growth in <output_file> since <last-observed-timestamp>. Last captured output: <tail of output_file>
-     PREP_PR_BLOCK>>>
-     ```
-     This applies uniformly to every gate detected by Step 2/`detect-gates`, not only mypy/pytest/pre-commit. `<gate name>` is the name exactly as `detect-gates` printed it; gates that share an executable already carry a distinguishing qualifier (e.g. `pytest-not-integration` vs `pytest-integration`), so the block identifies which of them stalled.
-   - This is an **interactive-mode override too**: outside `--headless`, surface the same block content as a friction BLOCK to the user rather than silently parking — a lost gate result is never something to wait out quietly.
-5. If it **fails** (not timed out) and has an autofix command (e.g., ruff, eslint):
+   <<<PREP_PR_BLOCK
+   reason: gate_not_run
+   gate: <gate name exactly as detect-gates printed it>
+   details: <the CW_GATE_JOB_NOT_RUN line, the three errors, or the fallback cut-off>; job <job id or none>; log <the log path from the last marker line, if any>
+   PREP_PR_BLOCK>>>
+   ```
+   On the create path headless `/auto-dev-finalize` runs `/prep-pr`, and its Create-path gate-not-run classifier promotes this block to the sentinel's top-level `blocker.reason: "gate_not_run"` when the gate not being run is what stopped the run, no gate ran to completion and failed, no PR exists and the worktree is clean (it decides from those facts, not from this block's shape); otherwise it collapses to `agent_block`.
+4. **Fallback.** Only when the resolver printed an empty `GATE_JOB=`, or a start call printed `CW_GATE_JOB_ERROR ... job=none` and no earlier `CW_GATE_JOB_` line in this run named a job for that gate: run the gate's `command` (a `host_slot: true` gate: **Host gate slot** above) in one foreground Bash call with the tool `timeout` 600000 and no shell wrapper, and add `gate_job_unavailable: <cause>` to the friction report (interactive: tell the user). Never park for the absence itself. Its own exit status is the verdict; a call cut off at that tool `timeout` has none and is point 3. In a subagent the cut comes earlier: `Command was moved to the background ... after running for 180s` is that cut-off on this path, so do not wait for or poll it, stop the moved task if a tool for that is available, and take point 3 (`gate_not_run`).
+5. If it **fails** and has an autofix command (e.g., ruff, eslint):
    - Run the autofix command
-   - Re-run the original check to verify it passes
+   - Re-run the original check as a gate job to verify it passes
    - Commit autofix changes
-6. If it **fails** (not timed out) without autofix (e.g., mypy, tsc, pytest):
+6. If it **fails** without autofix (e.g., mypy, tsc, pytest):
    - Report the failure output
    - Ask: "Gate [name] failed. Attempt to fix, or ship anyway?"
 
@@ -349,11 +369,11 @@ For each gate:
    NEVER "ship anyway" — shipping past a failing quality gate violates the
    quality floor and is exactly the silent-degradation this mode forbids.
 
-**Recording a pass.** When a gate passes (exit 0; for an autofix gate, after the autofix commit leaves the tree clean), immediately run:
+**Recording a pass.** When a gate passes (`exit=0` on its DONE line; for an autofix gate, after the autofix commit leaves the tree clean), immediately run:
 ```bash
 "$PREP_PR_STATE" gate-pass record <gate-name>
 ```
-It stamps the gate as passed at the current `HEAD` only if the worktree is clean; `recorded: false` is not a failure, just continue. Environment-mutating install and sync gates such as `uv sync` are never stamped, so they run on every pass; `uv run` gates are stampable. Record only a gate that actually exited 0 in this step. Never record a failed or timed-out gate, and do not re-record a gate you skipped via `gate-pass check` (it is already stamped).
+It stamps the gate as passed at the current `HEAD` only if the worktree is clean; `recorded: false` is not a failure, just continue. Environment-mutating install and sync gates such as `uv sync` are never stamped, so they run on every pass; `uv run` gates are stampable. Record only a gate that actually exited 0 in this step. Never record a failed or not-run gate, and do not re-record a gate you skipped via `gate-pass check` (it is already stamped).
 
 ### Loop Control
 
@@ -418,21 +438,38 @@ Only when `cw review converge config` reports `clean`; when it reports `blocking
    never fill in a value the ship-it copies from a gate that did not run
    (for example a risk label).
 
-   **Headless: a gate command is held to the foreground ceiling (#4049).**
-   Precedence over "exactly as it says" above: on how long a call may run, this
-   paragraph wins; on the gate's commands, arguments, retries, polling protocol
-   and exit-code meanings, the project ship-it takes precedence. Run every
-   `Bash` call a project ship-it pre-PR gate needs in the foreground with
-   `timeout` set to 600000 (a 600 s ceiling: `detect-gates` does not name these
-   gates, so there is no `gate-timeout` value for them). Never background it
-   (`## Worker Execution Discipline` rule 3 in `.claude/commands/auto-dev.md`),
-   and no call may run over that ceiling. A call is cut off at the ceiling when
-   that `timeout` expired, or when it exited 124 from a `timeout <N>` wrapper
-   you added as your own ceiling guard with `<N>` at 570 or more. A cut-off is
-   not a failed gate. When a call was cut off, the gate has not passed and the
-   project ship-it gives no further step to take, stop as above without creating
-   the PR, and say in `details:` that the call was cut off at the ceiling,
-   followed by the output tail.
+   **Ship-it gates and pushes run as gate jobs, in every mode.** Precedence
+   over "exactly as it says" above: on how a call waits, this paragraph wins;
+   on the gate's commands, arguments, retries, polling protocol and exit-code
+   meanings, the project ship-it takes precedence. Resolve the runner with the
+   Step 7 resolver fence and substitute the printed `GATE_JOB=` path
+   literally. Run every `Bash` call a project ship-it pre-PR gate needs as
+   `python3 <GATE_JOB> run --name ship-it-<gate> --command '<the call>'`,
+   where `<gate>` is a short name for that gate (letters, digits, `.`, `_`,
+   `-`). The command must be self-contained: only exported variables reach
+   it, so write any value an earlier call computed into it literally. Run
+   every `git push` the ship-it makes the same way with `--name push` (a
+   ship-it that gives its own job form for a push, as this repo's
+   `ship-it.md` Step 2 does, already follows this). Give each call and each
+   poll a Bash tool `timeout` of at least 200000 and no shell `timeout`
+   wrapper, never background it, and read every marker by Worker Execution
+   Discipline rule 8 in `.claude/commands/auto-dev.md`. The
+   `CW_GATE_JOB_DONE` line is the only verdict: its `exit=` is the call's
+   exit status, which the project ship-it interprets. `CW_GATE_JOB_NOT_RUN`,
+   or three errored calls in a row for one gate, means the gate was not run,
+   which is not a failed gate: stop as above without creating the PR, with
+   `reason: gate_not_run` and `details:` the marker line (headless:
+   `HEADLESS BLOCK`, `gate: "Step 8 ship-it: <gate name>"`). For a push, first
+   run the fetch-and-compare (`git fetch origin <branch>`, then
+   `test "$(git rev-parse origin/<branch>)" = "$(git rev-parse HEAD)"`):
+   equal means the push landed, so go on; otherwise block the same way with
+   `gate: "Step 8 ship-it: push"`. Rule 8's fallback applies here too: a
+   call run plainly with the tool `timeout` 600000 that is cut off there has
+   no verdict and is not run, as above. In a subagent the cut comes earlier:
+   `Command was moved to the background ... after running for 180s` is that
+   cut-off on this path, so do not wait for or poll it, stop the moved task if
+   a tool for that is available, and take the not-run outcome
+   (`gate_not_run`).
 
    - **If a command file was found** (`.claude/commands/ship-it.md`): Read it and follow those instructions step-by-step. Execute every step that produces side effects (push, gh pr create, slack post, monitor register). Reading the file is not the same as running it.
    - **If a skill was found** (`…/skills/ship-it/SKILL.md`): invoke it with the

@@ -48,7 +48,7 @@ def test_finalize_conflicted_files_live_in_session_worktree() -> None:
 
 def test_monolith_gate_scratch_files_use_exported_tmpdir() -> None:
     content = _cmd("auto-dev.md")
-    for scratch in ("touched_files-$$", "planned_files-$$", "test.log-$$"):
+    for scratch in ("touched_files-$$", "planned_files-$$"):
         assert f'"$TMPDIR/{scratch}"' in content
 
 

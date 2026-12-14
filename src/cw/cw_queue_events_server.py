@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-import queue
 import threading
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
+from cw._log_redaction import shorten_arg
 from cw._util import MCP_EXTRA_MSG
 from cw.atomic import atomic_write_text
 from cw.config import state_dir
@@ -18,6 +18,7 @@ from cw.event_bus import EventBus
 from cw.models import OrchestratorConfig, QueueItemStatus, SessionStatus
 
 if TYPE_CHECKING:
+    import queue
     from pathlib import Path
 
     from starlette.applications import Starlette
@@ -424,52 +425,38 @@ def make_app() -> Starlette:
         from starlette.routing import Mount
     except ImportError as exc:
         raise ImportError(MCP_EXTRA_MSG) from exc
-    import anyio
     from mcp.server import Server
     from mcp.server.sse import SseServerTransport
 
-    from cw._events_channel_base import build_server_notification
-    from cw._sse_util import _send_or_close
+    from cw._sse_util import serve_sse_session
     from cw.cw_operator_events import build_operator_routes
+    from cw.operator_subscription_routes import build_subscription_routes
+    from cw.subscription_registry import SubscriptionRegistry
 
     mcp_server: Server[None] = Server("cw-queue-events")
     sse = SseServerTransport("/messages")
 
-    operator_routes = build_operator_routes()
+    # One registry per app (#3979): the operator SSE route fills it, the
+    # /operator/ routes read and change it.
+    registry = SubscriptionRegistry()
+    operator_routes = build_operator_routes(registry)
 
     _start_poller()
 
     async def _sse_asgi(scope: Any, receive: Any, send: Any) -> None:
-        async with sse.connect_sse(scope, receive, send) as streams:
-            read_stream, write_stream = streams
+        def _open_queue() -> queue.SimpleQueue[dict[str, Any]]:
             # Live only (#3972): no replay, whatever client_id the URL carries.
-            q = subscribe()
-            try:
-                async with anyio.create_task_group() as tg:
-                    tg.start_soon(
-                        mcp_server.run,
-                        read_stream,
-                        write_stream,
-                        mcp_server.create_initialization_options(),
-                    )
+            return subscribe()
 
-                    async def _drain() -> None:
-                        while True:
-                            try:
-                                notification = q.get_nowait()
-                            except queue.Empty:
-                                await anyio.sleep(0.05)
-                                continue
-                            session_msg = build_server_notification(
-                                "cw-queue-events", notification
-                            )
-                            if not await _send_or_close(write_stream, session_msg):
-                                logger.debug("drain: peer stream closed, exiting")
-                                return
-
-                    tg.start_soon(_drain)
-            finally:
-                unsubscribe(q)
+        await serve_sse_session(
+            sse,
+            scope,
+            receive,
+            send,
+            mcp_server=mcp_server,
+            open_queue=_open_queue,
+            close_queue=unsubscribe,
+        )
 
     app = Starlette(
         routes=[
@@ -479,6 +466,9 @@ def make_app() -> Starlette:
             *operator_routes,
             Mount("/sse", app=_sse_asgi),
             Mount("/messages", app=sse.handle_post_message),
+            # cw-operator subscription registry (#3979); unauthenticated,
+            # for loopback use like /sse/operator.
+            *build_subscription_routes(registry),
         ],
         middleware=[Middleware(_SSESlashMiddleware)],
     )
@@ -486,10 +476,24 @@ def make_app() -> Starlette:
     return app
 
 
+class _ShortConnectionIds(logging.Filter):
+    """Cut connection ids to 8 characters in uvicorn's access log lines."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Arguments only: uvicorn's formatter unpacks them, so keep the tuple.
+        if isinstance(record.args, tuple):
+            record.args = tuple(shorten_arg(arg) for arg in record.args)
+        return True
+
+
+_access_log_filter = _ShortConnectionIds()
+
+
 def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
     """Start the server. Blocks until interrupted."""
     import uvicorn
 
+    logging.getLogger("uvicorn.access").addFilter(_access_log_filter)
     uvicorn.run(make_app(), host=host, port=port)
 
 

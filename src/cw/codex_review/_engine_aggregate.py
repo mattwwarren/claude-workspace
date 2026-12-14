@@ -33,6 +33,7 @@ from cw.codex_review._roles import (
 )
 from cw.codex_review._shard import ReviewInputTooLargeError
 from cw.models.enums import SandboxMode
+from cw.read_only_guard import AGGREGATOR_ROLE
 from cw.review_engine.aggregate import (
     EngineAggregationOutput,
     assemble_summary,
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.codex_runner import CodexRunner, CodexRunResult
+    from cw.read_only_guard import ReadOnlyTurnGuard, TurnOwner
 
 _log = logging.getLogger(__name__)
 
@@ -100,12 +102,14 @@ def _run_turn(
     model: str | None,
     reasoning_effort: str | None,
     timeout_seconds: int | None,
+    guard: ReadOnlyTurnGuard,
 ) -> CodexRunResult | SummaryFailure:
     """Write the schema to a fresh scratch dir and run the aggregation turn.
 
     A scratch-dir or schema-write ``OSError`` is ``engine_no_summary`` before
     any codex call (#3436): cw cannot produce the summary, and a plain requeue
-    would hit the same unwritable state dir.
+    would hit the same unwritable state dir. *guard* (#4249) brackets the turn;
+    its refusal propagates as ``ReadOnlyTurnRefusedError``.
     """
     try:
         scratch = _codex_scratch_dir(uuid.uuid4().hex)
@@ -131,7 +135,7 @@ def _run_turn(
             sandbox_mode=SandboxMode.READ_ONLY,
         )
         result, _argv = _run_codex_with_audit_degrade(
-            runner, worktree, argv, timeout_seconds, envelope
+            runner, worktree, argv, timeout_seconds, envelope, guard=guard
         )
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -150,6 +154,7 @@ def run_codex_aggregator(
     reasoning_effort: str | None,
     timeout_seconds: int | None,
     max_prompt_chars: int | None,
+    owner: TurnOwner,
 ) -> SummaryFailure | None:
     """Run the aggregation turn and write the summary to *summary_path*.
 
@@ -158,6 +163,8 @@ def run_codex_aggregator(
     ``engine_aggregation_failed`` failure (``engine_no_summary`` when the write
     itself fails). An envelope over *max_prompt_chars* raises
     :class:`~cw.codex_review.ReviewInputTooLargeError` before any codex call.
+    The turn runs under *owner*'s read-only guard as ``engine-aggregator``
+    (#4249); a refusal raises ``ReadOnlyTurnRefusedError`` to the caller.
     """
     envelope = render_aggregation_envelope(
         head_sha=head_sha,
@@ -176,6 +183,7 @@ def run_codex_aggregator(
         model=model,
         reasoning_effort=reasoning_effort,
         timeout_seconds=timeout_seconds,
+        guard=owner.guard(worktree, AGGREGATOR_ROLE),
     )
     if isinstance(result, SummaryFailure):
         return result

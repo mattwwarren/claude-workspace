@@ -670,6 +670,12 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
     ("tests/_changelog_repair_helpers.py", "ScriptedGit.__call__", "argv-data"): 1,
     ("tests/_git_sandbox.py", "run", "argv-data"): 1,
     ("tests/_review_monitor_helpers.py", "FakeCommands.run_git", "argv-data"): 1,
+    ("tests/test_autofix_only.py", "_git_argvs._record", "comparison"): 1,
+    (
+        "tests/test_autofix_only.py",
+        "TestTrust.test_a_failed_scratch_add_is_trust_unavailable",
+        "exception",
+    ): 1,
     (
         "tests/test_changelog_repair_ledger_remap.py",
         "test_push_precedes_the_ledger_save_which_precedes_the_arm",
@@ -802,6 +808,11 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
     ): 1,
     (
         "tests/test_git.py",
+        "TestRunGitUnbounded.test_stdout_and_stderr_are_kept_apart",
+        "comparison",
+    ): 1,
+    (
+        "tests/test_git.py",
         "TestRunGit.test_kwargs_are_forwarded_with_a_clean_env",
         "comparison",
     ): 1,
@@ -828,8 +839,18 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
         "pytest-param",
     ): 1,
     (
+        "tests/test_large_tier_release.py",
+        "TestEvaluate.test_a_transient_git_fault_is_not_released._timeout",
+        "exception",
+    ): 1,
+    (
         "tests/test_mechanical_repair.py",
         "test_success_small_tier_pushes_with_lease_and_arms_pinned_to_new_sha",
+        "comparison",
+    ): 1,
+    (
+        "tests/test_mechanical_repair.py",
+        "test_before_push_snapshot_is_the_fence_that_decides_the_arm",
         "comparison",
     ): 1,
     ("tests/test_mechanical_repair_real_git.py", "_logged_git._logged", "argv-data"): 1,

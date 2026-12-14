@@ -17,12 +17,13 @@ passed before any source moved:
    it, so re-importing a moved consumer would silently decouple the patch (the
    ``cw.dispatch.routing`` trap, pinned the same way in
    ``tests/test_dispatch_routing_package.py``).
-4. The ``next_commands`` rule table keeps its 18 entries in first-match order.
+4. The ``next_commands`` rule table keeps its 24 entries in first-match order.
 5. The ``cw.models.tasks`` JSON schemas are byte-for-byte unchanged against
    ``tests/fixtures/models_tasks_schemas.json``, captured from the unsplit
    module and regenerated (``json.dumps(..., indent=1)`` plus a newline) only
    by a deliberate schema change, such as v57's ``TicketTask.review_debt``
-   (#3041) and v66's ``TicketTask.base_branch`` description (#3781).
+   (#3041), v66's ``TicketTask.base_branch`` description (#3781) and v67's
+   scope recovery records (#4042).
    Serialization field order drives the ``dev_queue.json`` layout.
 6. Each old path imports cleanly in a cold interpreter.
 7. Logger names are unchanged.
@@ -246,12 +247,14 @@ _EXPECTED_RULES = (
     ("_running", "_running_commands"),
     ("_red_shipped", "_red_shipped_commands"),
     ("_terminal", "_terminal_commands"),
+    ("_restored_park", "_restored_park_commands"),
     ("_scope_drift", "_scope_drift_commands"),
     ("_confirm_must_fix_overridden", "_confirm_must_fix_overridden_commands"),
     ("_confirm_must_fix", "_confirm_must_fix_commands"),
     ("_must_fix_overridden", "_must_fix_overridden_commands"),
     ("_must_fix", "_must_fix_commands"),
     ("_review_held", "_review_held_commands"),
+    ("_recovery_held", "_recovery_hold_commands"),
     ("_attempt_capped", "_attempt_capped_commands"),
     ("_salvage_parked", "_salvage_commands"),
     ("_drain_held", "_drain_commands"),

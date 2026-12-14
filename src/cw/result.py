@@ -6,6 +6,7 @@ import getpass
 import hashlib
 import json
 import logging
+import shlex
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -25,6 +26,7 @@ from cw.exceptions import (
     EmitValidationError,
     PlanDraftBindingError,
 )
+from cw.gate_job_marker import live_gate_jobs
 from cw.models import (
     HOOK_CONTEXT_RELATIVE_PATH,
     PLAN_DRAFT_FINGERPRINT_KEY,
@@ -38,6 +40,7 @@ from cw.plan_fingerprint import (
     bind_claimed_fingerprint,
     sanitize_persisted_fingerprint,
 )
+from cw.stage_verification.impl_merge_conflict import impl_completion_refusal
 
 if TYPE_CHECKING:
     from cw.models import Session
@@ -602,6 +605,27 @@ def _fail_no_mutation(message: str | None) -> click.exceptions.Exit:
     return click.exceptions.Exit(1)
 
 
+def _live_gate_job_message(session: Session) -> str | None:
+    """The refusal text when *session*'s worktree has a live gate job (#4267).
+
+    None when the session has no recorded worktree or no job is live. The
+    oldest live job is named.
+    """
+    if session.worktree_path is None:
+        return None
+    jobs = live_gate_jobs(Path(session.worktree_path))
+    if not jobs:
+        return None
+    job = jobs[0]
+    script = shlex.quote(job.script)
+    return (
+        f"cw result emit refused: gate job '{job.name}' ({job.job_id}) is still "
+        "running in this session's worktree. Wait for it with "
+        f"`python3 {script} run --job {job.job_id}` (add `--wait-only` if a "
+        "subagent of yours started it), then emit again."
+    )
+
+
 def _stamp_staged_emit_result(session_id: str) -> None:
     """Best-effort: flag this worktree's cw-context.json after a successful emit.
 
@@ -674,6 +698,12 @@ def result_emit(path: str, session_id: str | None, plan_draft: Path | None) -> N
     never copied from the payload. A claim with no draft file exits 1 with no
     state modified.
 
+    A ``stage_complete`` payload at ``stage_reached`` ``stage2_impl`` is refused
+    while the session worktree's HEAD conflicts with ``origin/<base>`` (the base
+    read from that worktree's ``cw-context.json``): exit 1, the conflicted files
+    on stderr, no state modified. The check never fetches. A missing worktree or
+    base, or a probe that cannot answer, logs a warning and records the result.
+
     On success: exits 0, prints
     'Recorded result for session <short_id>: status=<status>'.
     On validation failure: exits 1, prints 'field.path: message' lines plus a
@@ -682,6 +712,10 @@ def result_emit(path: str, session_id: str | None, plan_draft: Path | None) -> N
     'Result already recorded for session <id> (source=<source>); not
     overwritten.'
     On ambiguous ``--session-id``: exits 1, prints the candidate listing and
+    'No session state was modified.' to stderr.
+    While a gate job is still running in the session's recorded worktree
+    (#4267), after the already-recorded short-circuit: exits 1, prints the
+    'cw result emit refused: gate job ...' line naming the wait command and
     'No session state was modified.' to stderr.
     """
     payload = _read_json_payload(path)
@@ -692,6 +726,9 @@ def result_emit(path: str, session_id: str | None, plan_draft: Path | None) -> N
         if has_terminal_result(session.last_result):
             _echo_refusal(session.id, session.last_result_source)
             return
+        live_job = _live_gate_job_message(session)
+        if live_job is not None:
+            raise _fail_no_mutation(live_job)
         draft_path = (
             plan_draft
             if plan_draft is not None
@@ -703,7 +740,11 @@ def result_emit(path: str, session_id: str | None, plan_draft: Path | None) -> N
         # harvest write), but `cw result emit`'s CLI contract must not change
         # alongside it -- strictly re-validate against AutoDevResult only,
         # byte-compatible with the pre-#1457 behavior, before mutating state.
-        _validate_or_exit(payload, extra_stderr_line=_NO_STATE_MODIFIED)
+        validated = _validate_or_exit(payload, extra_stderr_line=_NO_STATE_MODIFIED)
+        # #4145: outside any lock; the probe runs git and never fetches.
+        refusal = impl_completion_refusal(validated, session.worktree_path)
+        if refusal is not None:
+            raise _fail_no_mutation(refusal)
         outcome = emit_result(payload, resolved_id, source=LastResultSource.EMIT_CLI)
     except PlanDraftBindingError as exc:
         raise _fail_no_mutation(str(exc)) from exc

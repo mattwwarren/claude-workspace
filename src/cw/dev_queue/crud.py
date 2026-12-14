@@ -451,8 +451,11 @@ def remove_ticket(
     status: QueueItemStatus | None = None,
     disposition: str | None = None,
     bounded: bool = False,
-) -> None:
-    """Remove one (or all) matching TicketTask(s) from the dev queue.
+) -> list[TicketTask]:
+    """Remove one (or all) matching TicketTask(s); return the removed rows.
+
+    The rows come back in queue order so the CLI can name what the removal
+    discarded (#4051); they are only known under the lock.
 
     *status*/*disposition* (GitHub #2100), when given, narrow the
     (ticket_id, client) match set before the multi-match gate below is
@@ -505,6 +508,7 @@ def remove_ticket(
         save_dev_queue(store)
         for removed in matches:
             _emit_task_deleted(removed, "operator_remove")
+        return matches
 
 
 def cancel_ticket(

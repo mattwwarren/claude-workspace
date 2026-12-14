@@ -23,8 +23,9 @@ from cw.review_findings import ReviewVerdict
 
 GatingSeverity = Literal["MUST_FIX", "SHOULD_FIX"]
 #: Every round kind a ledger can hold. ``delta`` is recorded by
-#: ``cw review converge delta-confirm`` (#2980): a cw-recorded round over only
-#: the conflict resolution of a default-branch merge.
+#: ``cw review converge delta-confirm``: a cw-recorded round over only the
+#: conflict resolution of a default-branch merge (#2980), or over plain commits
+#: proved to be the repo's own autofix output (#3729).
 RoundKind = Literal["loop", "confirm", "delta"]
 #: The kinds a worker may self-report through ``record-round``: never
 #: ``delta``, which only ``cw review converge delta-confirm`` records.
@@ -131,6 +132,9 @@ DEFAULT_MERGE_TOLERATED_KEY: Final = "default_merge_tolerated"
 #: ``delta-confirm`` adds the file list to its round report.
 DELTA_CONFIRM_ELIGIBLE_KEY: Final = "delta_confirm_eligible"
 RESOLUTION_FILES_KEY: Final = "resolution_files"
+#: The file list of an autofix-only move (#3729), emitted instead of
+#: ``resolution_files`` beside ``delta_confirm_eligible`` and in the round report.
+AUTOFIX_FILES_KEY: Final = "autofix_files"
 
 
 class ConvergenceError(CwError):
@@ -468,6 +472,11 @@ class ConvergenceLedger(BaseModel):
     engine ran; a confirm round recorded right after such a clean round is
     routed by ``route_engine_confirm`` (park, defer or clean) instead of the
     fix loop. The flag is additive, so ``schema_version`` stays 1.
+
+    ``loop_backend`` is the backend of the lane that last ran ``init`` on the
+    ledger: a later ``init`` from another lane restamps it (#4231), so it names
+    the current lane, not necessarily the one that ran every round. Ask
+    :meth:`ran_loop_backend` whether a backend ran a loop round.
     """
 
     schema_version: Literal[1] = 1
@@ -503,6 +512,12 @@ class ConvergenceLedger(BaseModel):
     stop_identities: list[FindingIdentity] = Field(default_factory=list)
     releases: list[StopRelease] = Field(default_factory=list)
     reset_history: list[LedgerReset] = Field(default_factory=list)
+
+    def ran_loop_backend(self, backend: str) -> bool:
+        """True when *backend* is the stamped loop backend or ran a ``loop`` round."""
+        return self.loop_backend == backend or any(
+            r.kind == "loop" and r.backend == backend for r in self.rounds
+        )
 
 
 class RoundInput(BaseModel):

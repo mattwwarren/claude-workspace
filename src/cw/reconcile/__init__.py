@@ -63,6 +63,10 @@ re-exports. Submodules:
 - ``_shared`` — constants, dataclasses/enums, and cross-cutting leaf helpers.
 - ``stalled`` — foreign-result completion sweep for headless sessions.
 - ``idle`` — emitted-sentinel router (#578).
+- ``fix_session_finished`` — completes a live FIX-purpose DAEMON session
+  whose harness roster entry reports ``state == "done"`` and whose row still
+  names it, after settle delays (#4034, ADR-0014 Clarification (#4034)); the
+  existing fix-dispatch completions phase then unparks the row.
 - ``liveness`` — transcript-staleness bucket sweep + operator distress
   signal (RFC 0008 W2; signal-only, no disposition).
 - ``liveness_page`` — leaf helpers for that signal's once-per-evidence-key
@@ -185,6 +189,7 @@ from cw.reconcile._shared import (
     find_live_sessions_for_ticket,
     find_running_task_for_session,
     holds_staged_emit_result,
+    impl_branch_verdicts_for_session,
     resolve_attempt_ceiling,
     resolve_reap_policy,
     ticket_id_for_session,
@@ -340,6 +345,7 @@ __all__ = [
     "find_live_sessions_for_ticket",
     "find_running_task_for_session",
     "holds_staged_emit_result",
+    "impl_branch_verdicts_for_session",
     "park_gate_open",
     "park_on_abandoned_exit_open",
     "park_terminal_sibling_tasks",

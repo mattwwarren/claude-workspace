@@ -19,6 +19,11 @@ import pytest
 from freezegun import freeze_time
 
 from cw.codex_plan._exits import _Exit
+from cw.codex_plan._plan_record import (
+    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_SPEC_FRICTION_PREFIX,
+)
+from cw.codex_plan._reemit import REEMIT_HEADER
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
     RESUME_FRICTION,
@@ -77,6 +82,7 @@ from tests.test_codex_plan_run import (
     PLAN_TURN,
     TICKET,
     Harness,
+    _writing,
     add_stations,
     add_turn,
     harness,
@@ -285,9 +291,51 @@ def test_without_the_fast_path_the_scan_turn_runs(
     h = harness(task_updates=updates)
     _seed(h, LeadingBlock(), body)
     _snap(h)
-    add_stations(add_turn(h.runner, body, tier="large"))
+    add_turn(h.runner, body, tier="large")
+    # A tier-less scan is a repairable format defect (#4247): one re-emit that
+    # restores the tier line answers, then the stations see the repaired plan.
+    h.runner.add(stdin_contains(REEMIT_HEADER), revise_turn_result(BODY))
+    add_stations(h.runner)
     h.run()
     assert len(h.plan_calls) == 1
+
+
+@freeze_time(_NOW)
+def test_the_fast_path_draft_gets_no_pre_gate_re_emit(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4247: an approved draft is taken as is. A format defect blocks without the
+    re-emit turn, because the fast path runs no scan to repair."""
+    doubled = BODY.replace(
+        "**Scope tier:** large", "**Scope tier:** large\n\n**Scope tier:** large"
+    )
+    h = harness(task_updates=_approve(doubled))
+    _seed(h, LeadingBlock(scan_round=1, applied="none"), doubled)
+    _snap(h)
+    result = h.run()
+    assert h.plan_calls == []
+    assert [c for c in h.runner.calls if REEMIT_HEADER in str(c["stdin"])] == []
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_plan_gate_failed"
+
+
+def test_a_resolutions_revision_heading_re_emit_spends_the_dispatch_budget(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4247: the budget is one per dispatch, so the tier-less scan that follows a
+    re-emitted resolutions revision blocks."""
+    h = harness(task_updates=_rows("use redis"))
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    _revision(h, REVISED.replace("## Non-Goals", "## Non-goals"))
+    h.runner.add(stdin_contains(REEMIT_HEADER), revise_turn_result(REVISED))
+    add_turn(h.runner, REVISED.replace("**Scope tier:** large", ""), tier="large")
+    result = h.run()
+    assert len([c for c in h.runner.calls if REEMIT_HEADER in str(c["stdin"])]) == 1
+    assert _book(h).attempted == ResolutionsAttempt(_row_source(), "succeeded")
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_plan_gate_failed"
 
 
 def test_fast_path_reason_names_each_case() -> None:
@@ -365,6 +413,54 @@ def test_the_round_cap_blocks_unconverged_through_the_consolidated_park(
     assert "### Round blocked" in text
     assert len(h.runner.calls) == 3
     assert _book(h).scan_round == 2
+
+
+def test_a_capped_round_whose_station_writes_blocks_and_posts_nothing(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4249: the consolidated park checks the advisory run for a guard refusal."""
+    h = harness()
+    _seed(h, LeadingBlock(scan_round=2, last_evaluated=_NONE_FP, applied="none"))
+    _snap(h)
+    add_stations(
+        add_turn(h.runner, BODY, tier="large", **_PARK_TURN),
+        reviewer=_writing(h.worktree, station_findings_doc("Plan Reviewer")),
+    )
+    result = h.run()
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "read_only_role_wrote"
+    assert result.blocker.retry_eligible is False
+    assert h.entries() == []
+
+
+def test_a_capped_round_carries_the_station_records(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4246: the consolidated block appends the advisory stations' records."""
+    h = harness()
+    _seed(h, LeadingBlock(scan_round=2, last_evaluated=_NONE_FP, applied="none"))
+    _snap(h)
+    add_stations(
+        add_turn(h.runner, BODY, tier="large", **_PARK_TURN),
+        reviewer=station_findings_doc("Plan Reviewer", severity="MUST_FIX"),
+    )
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "ambiguity_scan_unconverged"
+    specs = [
+        t for t in result.friction_highlights if t.startswith(PLAN_SPEC_FRICTION_PREFIX)
+    ]
+    assert [t.split(" source=")[0] for t in specs] == [
+        f"{PLAN_SPEC_FRICTION_PREFIX}Plan Reviewer",
+        f"{PLAN_SPEC_FRICTION_PREFIX}Plan Soundness Reviewer",
+    ]
+    (downgrade,) = [
+        t
+        for t in result.friction_highlights
+        if t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
+    ]
+    assert "reason=missing MUST_FIX->SHOULD_FIX" in downgrade
 
 
 def test_a_fresh_fingerprint_resets_the_round(harness: Callable[..., Harness]) -> None:
@@ -767,7 +863,7 @@ def test_a_capacity_failure_releases_the_reservation(
     _revision(
         h, revise_turn_result("", returncode=1, stderr="ERROR: model is at capacity")
     )
-    with patch("cw.codex_plan._revise._is_model_capacity_error", return_value=True):
+    with patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True):
         result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == CODEX_MODEL_CAPACITY

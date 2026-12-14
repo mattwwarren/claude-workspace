@@ -266,9 +266,11 @@ class TestCliShape:
             "reviewer_backend",
             "ticket_id",
             "client",
+            "rounds",
         ]
         assert payload["valid"] is True
         assert payload["client"] == CLIENT
+        assert payload["rounds"] is None
 
     def test_usage_error_exits_2(self, setup: Setup) -> None:
         assert setup.run("--bogus").exit_code == 2

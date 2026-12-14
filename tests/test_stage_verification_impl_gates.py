@@ -25,7 +25,7 @@ from cw.auto_dev_result.schema._vocab import (
 from cw.branch_git_facts import git_facts
 from cw.codex_fix_loop.commit import _git_commit
 from cw.codex_fix_loop.gate_autofix import HookRewritePolicy
-from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates
+from cw.codex_fix_loop.gates import GateScope, plan_cycle_gates, run_cycle_gates
 from cw.codex_fix_loop.hook_failure import as_hook_failure
 from cw.codex_review import (
     CODEX_ERROR,
@@ -54,6 +54,7 @@ from cw.stage_verification.impl_gates import (
     commit_failure_block,
     dirty_start_block,
     fence_block,
+    measure_installed_scope,
     no_plan_sensitive_block,
     resolve_guard_script,
     run_quality_gates,
@@ -68,6 +69,8 @@ from tests._codex_review_helpers import (
     install_home_scope_script,
 )
 from tests._shared.git_repos import commit_tracked_file, git_in
+from tests._shared.scope_grant_builders import install_real_guard_script
+from tests._shared.workflow_text import _REPO_ROOT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -125,10 +128,59 @@ def _scope(
         repo,
         task=task or _task(),
         plan_text=plan_text,
-        plan_path=repo / ".cw" / "plan.md",
         touched=touched,
         scratch=tmp_path / "scratch",
     )
+
+
+_EXTRAS = tuple(f"z/extra_{n}.py" for n in range(6))
+_WIDENED = _PLAN + "".join(f"- {path}\n" for path in _EXTRAS)
+
+
+def _write_cw(repo: Path, name: str, text: str) -> None:
+    target = repo / ".cw" / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+
+class TestGate2MeasuresAScratchCopy:
+    """#3920: the real script, fed the plan text and never a live file."""
+
+    def test_gate_2_measures_the_given_text_not_the_file_on_disk(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        install_real_guard_script()
+        _write_cw(repo, "plan.md", _WIDENED)
+        block, _ = _scope(repo, tmp_path, touched=("src/a.py", *_EXTRAS))
+        assert block is not None
+        assert block.reason == PLAN_SCOPE_DRIFT_BLOCKER_REASON
+        for path in _EXTRAS:
+            assert f"- {path}" in block.details
+
+    def test_a_pyproject_under_cw_cannot_raise_the_allowance(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        install_real_guard_script()
+        _write_cw(repo, "plan.md", _PLAN)
+        _write_cw(
+            repo, "pyproject.toml", "[tool.cw.scope_conformance]\nabs_floor = 999\n"
+        )
+        block, _ = _scope(repo, tmp_path, touched=("src/a.py", *_EXTRAS))
+        assert block is not None
+        assert block.reason == PLAN_SCOPE_DRIFT_BLOCKER_REASON
+
+    def test_the_worktree_thresholds_still_apply(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        install_real_guard_script()
+        touched = ("src/a.py", "z/one.py")
+        assert _scope(repo, tmp_path / "default", touched=touched)[0] is None
+        (repo / "pyproject.toml").write_text(
+            "[tool.cw.scope_conformance]\nabs_floor = 0\n", encoding="utf-8"
+        )
+        block, _ = _scope(repo, tmp_path / "tuned", touched=touched)
+        assert block is not None
+        assert block.reason == PLAN_SCOPE_DRIFT_BLOCKER_REASON
 
 
 class TestNoPlanSensitiveBlock:
@@ -432,8 +484,10 @@ class TestGate2:
         script.write_text(
             "# cw-script-version: 3\n"
             "import json, os, sys\n"
+            "plan = sys.argv[sys.argv.index('--plan') + 1]\n"
             "seen = {'argv': sys.argv, 'exe': sys.executable, 'cwd': os.getcwd(),\n"
-            "        'git_dir': 'GIT_DIR' in os.environ}\n"
+            "        'git_dir': 'GIT_DIR' in os.environ,\n"
+            "        'plan_text': open(plan).read()}\n"
             f"json.dump(seen, open({str(log)!r}, 'w'))\n"
             "print(json.dumps({'triggered': False, 'extra_files': []}))\n",
             encoding="utf-8",
@@ -447,8 +501,21 @@ class TestGate2:
         touched_file = Path(argv[argv.index("--touched-files") + 1])
         assert touched_file.read_text(encoding="utf-8").splitlines() == ["a.py", "b.py"]
         assert repo not in touched_file.parents
-        assert argv[argv.index("--plan") + 1] == str(repo / ".cw" / "plan.md")
+        plan_copy = Path(argv[argv.index("--plan") + 1])
+        assert plan_copy == tmp_path / "scratch" / "plan.md"
+        assert seen["plan_text"] == _PLAN
+        assert repo not in plan_copy.parents
         assert "--approved-extra-files" not in argv
+
+    def test_an_unusable_scratch_directory_is_impl_failed(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        install_home_scope_script(0, "{}", "")
+        (tmp_path / "scratch").write_text("not a directory", encoding="utf-8")
+        block, _ = _scope(repo, tmp_path)
+        assert block is not None
+        assert block.reason == IMPL_FAILED
+        assert "the scope-conformance script did not run" in block.details
 
     def test_approved_extra_files_bound_by_ancestry(
         self, repo: Path, tmp_path: Path
@@ -703,7 +770,7 @@ class TestHookRewritePinned:
         _stage(repo)
         tokens: list[str] = []
         with patch.object(
-            _gates_module, "run_cycle_gates", wraps=_gates_module.run_cycle_gates
+            _gates_module, "run_cycle_gates", wraps=run_cycle_gates
         ) as spy:
             block = run_quality_gates(
                 plan,
@@ -765,7 +832,7 @@ class TestHookRewritePinned:
         _stage(repo)
         tokens: list[str] = []
         with patch.object(
-            _gates_module, "run_cycle_gates", wraps=_gates_module.run_cycle_gates
+            _gates_module, "run_cycle_gates", wraps=run_cycle_gates
         ) as spy:
             block = run_quality_gates(
                 plan,
@@ -838,3 +905,100 @@ class TestPlanIdentityNote:
 
         other = ImplBlock(IMPL_FAILED, "boom")
         assert note_plan_identity(other, unresolved=True) is other
+
+
+class TestMeasureInstalledScope:
+    """The recovery proof's measurement (#4042): the real published script."""
+
+    _TOUCHED = ("src/a.py", "src/b.py")
+    _STRICT = "[tool.cw.scope_conformance]\nabs_floor = 0\nratio = 1.0\n"
+
+    @pytest.fixture
+    def installed(self) -> Path:
+        script = Path.home() / ".claude" / "scripts" / _gates_module.SCOPE_SCRIPT_NAME
+        script.parent.mkdir(parents=True, exist_ok=True)
+        real = _REPO_ROOT / ".claude" / "scripts" / script.name
+        script.write_bytes(real.read_bytes())
+        return script
+
+    @pytest.fixture
+    def tree(self, tmp_path: Path) -> Path:
+        path = tmp_path / "tree"
+        path.mkdir()
+        return path
+
+    def test_passes_within_the_shipped_allowance(
+        self, installed: Path, tree: Path
+    ) -> None:
+        verdict = measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree)
+
+        assert installed.is_file()
+        assert verdict == (False, ("src/b.py",))
+        assert list(tree.iterdir()) == []
+
+    def test_applies_the_worktree_thresholds(self, installed: Path, tree: Path) -> None:
+        (tree / "pyproject.toml").write_text(self._STRICT, encoding="utf-8")
+
+        verdict = measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree)
+
+        assert installed.is_file()
+        assert verdict == (True, ("src/b.py",))
+
+    def test_ignores_thresholds_above_the_scratch_directory(
+        self,
+        installed: Path,
+        tree: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        (tmp_path / "pyproject.toml").write_text(self._STRICT, encoding="utf-8")
+        monkeypatch.setattr("tempfile.tempdir", str(scratch))
+
+        verdict = measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree)
+
+        assert installed.is_file()
+        assert verdict is not None
+        assert verdict.triggered is False
+
+    def test_no_installed_script(self, tree: Path) -> None:
+        assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None
+
+    def test_a_differing_repo_local_copy(self, installed: Path, tree: Path) -> None:
+        local = tree / ".claude" / "scripts" / installed.name
+        local.parent.mkdir(parents=True)
+        local.write_text("# cw-script-version: 3\nraise SystemExit(0)\n")
+
+        assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None
+
+    def test_a_plan_with_no_file_list(self, installed: Path, tree: Path) -> None:
+        assert installed.is_file()
+        assert measure_installed_scope("# Plan\n", self._TOUCHED, worktree=tree) is None
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "print('not json')",
+            'print(\'{"triggered": true, "extra_files": []}\')',
+            "print('{\"triggered\": false}')",
+            "raise SystemExit(3)",
+        ],
+        ids=["not-json", "exit-disagrees", "no-extras", "other-exit"],
+    )
+    def test_an_unusable_verdict(self, installed: Path, tree: Path, body: str) -> None:
+        installed.write_text(f"# cw-script-version: 3\n{body}\n", encoding="utf-8")
+
+        assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None
+
+    def test_a_script_that_times_out(
+        self, installed: Path, tree: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert installed.is_file()
+
+        def _timeout(argv: list[str], **_kw: object) -> None:
+            raise subprocess.TimeoutExpired(argv, 30)
+
+        monkeypatch.setattr("cw.stage_verification.impl_gates.subprocess.run", _timeout)
+
+        assert measure_installed_scope(_PLAN, self._TOUCHED, worktree=tree) is None

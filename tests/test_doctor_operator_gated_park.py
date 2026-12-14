@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 import pytest
 from click.testing import CliRunner
 
-from cw.auto_dev_result import GATE_TIMEOUT_BLOCKER_REASON
+from cw.auto_dev_result import GATE_NOT_RUN_BLOCKER_REASON, GATE_TIMEOUT_BLOCKER_REASON
 from cw.cli import main
 from cw.codex_review import _const as codex_const
 from cw.config import load_state, state_file
@@ -28,6 +28,7 @@ from cw.dev_queue.dispositions import (
     ADOPTED_HEAD_DRIFT_DISPOSITION,
     AWAITING_CI_EVIDENCE_DISPOSITION,
     FINALIZE_GATE_HELD_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     HOLD_DISPOSITIONS,
     LEGACY_ADOPT_PR_NOT_GREEN_DISPOSITION,
@@ -136,6 +137,8 @@ _GATED: list[tuple[str, str | None]] = [
     # #3372: a reuse-path gate cut off by the foreground timeout waits on the
     # orchestrator's hand-run gate, `gate-pass record` and requeue.
     (GATE_TIMEOUT_DISPOSITION, None),
+    # A gate job that was not run waits on the operator's fix and requeue.
+    (GATE_NOT_RUN_DISPOSITION, None),
     # #3618: a finalize run parked waiting on mapped CI checks waits on the
     # orchestrator's requeue; a reap revert would re-run finalize.
     (AWAITING_CI_EVIDENCE_DISPOSITION, None),
@@ -896,6 +899,22 @@ def test_gate_timeout_is_an_operator_gated_park(tmp_config_dir: Path) -> None:
     )
 
 
+def test_gate_not_run_is_an_operator_gated_park(tmp_config_dir: Path) -> None:
+    """A not-run gate job park is reported, never reaped, never paged."""
+    disposition = GATE_NOT_RUN_DISPOSITION
+    assert disposition == "gate_not_run"
+    assert disposition in _OPERATOR_GATED_PARK_DISPOSITIONS
+    assert disposition not in _HUMAN_GATED_PARK_DISPOSITIONS
+    assert _is_operator_gated_park(_held_row(disposition, None))
+    assert len(_detect([_held_row(disposition, None)])) == 1
+    assert disposition not in HOLD_DISPOSITIONS
+    assert disposition not in DRAIN_DISPOSITIONS
+    assert disposition not in _REAP_ELIGIBLE_DISPOSITIONS_BASE
+    assert (
+        _is_escalation_eligible(QueueItemStatus.BLOCKED_ON_USER, disposition) is False
+    )
+
+
 def test_awaiting_ci_evidence_is_an_operator_gated_park(
     tmp_config_dir: Path,
 ) -> None:
@@ -919,6 +938,13 @@ def test_doctor_help_lists_the_gate_timeout_park() -> None:
 
     assert result.exit_code == 0
     assert "gate_timeout" in result.output
+
+
+def test_doctor_help_lists_the_gate_not_run_park() -> None:
+    result = CliRunner().invoke(main, ["doctor", "--help"])
+
+    assert result.exit_code == 0
+    assert "gate_not_run" in result.output
 
 
 def test_tracker_mcp_gate_is_an_operator_gated_park(
@@ -952,6 +978,26 @@ def test_gate_timeout_park_without_pr_survives_reap(
     It is still an operator-gated park: reported once, never reverted by --reap.
     """
     task = _held_row(GATE_TIMEOUT_DISPOSITION, GATE_TIMEOUT_BLOCKER_REASON, pr_url=None)
+    assert task.pr_url is None
+    assert _is_operator_gated_park(task)
+    stub_daemon_roster(tmp_path, monkeypatch)
+    seed_queue([task])
+    before = _row_state()
+
+    report = run_doctor(reap=True)
+
+    assert _row_state() == before
+    assert len(_advisory(report.wedge_findings)) == 1
+
+
+def test_gate_not_run_park_without_pr_survives_reap(
+    tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A create-path `gate_not_run` park has no PR and no `pr_url`.
+
+    It is still an operator-gated park: reported once, never reverted by --reap.
+    """
+    task = _held_row(GATE_NOT_RUN_DISPOSITION, GATE_NOT_RUN_BLOCKER_REASON, pr_url=None)
     assert task.pr_url is None
     assert _is_operator_gated_park(task)
     stub_daemon_roster(tmp_path, monkeypatch)

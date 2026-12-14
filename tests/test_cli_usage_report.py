@@ -7,24 +7,42 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import click
 import pytest
 from click.testing import CliRunner, Result
 from freezegun import freeze_time
 
 from cw.cli import main
-from cw.config import state_dir, state_file
-from cw.models import Session, SessionStatus
+from cw.config import events_dir, state_dir, state_file
+from cw.models import Stage
 from cw.models.usage import (
-    SessionUsage,
-    TokenTotals,
     UsageStage,
     UsageState,
     UsageUnavailableReason,
 )
+from tests._shared.flow_builders import (
+    BEFORE_WINDOW,
+    IN_WINDOW,
+    WINDOW_END,
+    WINDOW_START,
+    _archive,
+    flow_session,
+    jsonl,
+    requeued,
+    resolution,
+    rollout_meta,
+    rollout_reply,
+    rollout_user,
+    sentinel,
+    spawned,
+    write_rollout,
+)
 from tests._shared.session_seeding import (
-    _make_daemon_session,
+    _make_claude_usage,
     _make_usage,
     _seed_sessions,
+    _sess,
+    _tot,
 )
 
 if TYPE_CHECKING:
@@ -32,31 +50,7 @@ if TYPE_CHECKING:
 
 _NOW = datetime(2026, 12, 6, 12, tzinfo=UTC)
 _FROZEN = "2026-12-06T12:00:00Z"
-_RECENT = _NOW - timedelta(days=2)
 _OLD = _NOW - timedelta(days=20)
-
-
-def _tot(inp: int, out: int, turns: int = 1) -> TokenTotals:
-    return TokenTotals(input_tokens=inp, output_tokens=out, turns=turns)
-
-
-def _sess(
-    sid: str,
-    usage: SessionUsage | None,
-    *,
-    anchor: datetime = _RECENT,
-    **overrides: object,
-) -> Session:
-    kwargs: dict[str, object] = {
-        "id": sid,
-        "name": f"client-a/auto-dev/T-{sid}",
-        "status": SessionStatus.COMPLETED,
-        "started_at": anchor,
-        "completed_at": anchor,
-        "usage": usage,
-    }
-    kwargs.update(overrides)
-    return _make_daemon_session(**kwargs)
 
 
 def _run(*args: str) -> Result:
@@ -273,6 +267,80 @@ class TestOutput:
         assert result.exit_code == 0, result.output
         assert "no sessions in window" in result.stdout
 
+    def test_pipeline_stage_cost_end_to_end(self, tmp_config_dir: Path) -> None:
+        _seed_sessions(
+            _sess(
+                "c",
+                _make_claude_usage(
+                    _tot(1000, 0), start_context_tokens=100, subagent_transcripts=1
+                ),
+                stage=Stage.REVIEW,
+                anchor=_NOW - timedelta(days=1),
+            ),
+            _sess(
+                "x",
+                _make_usage(by_model={"gpt-5": _tot(400, 4)}),
+                stage=Stage.REVIEW,
+                anchor=_NOW - timedelta(days=1),
+            ),
+            _sess(
+                "u",
+                _make_usage(state=UsageState.UNAVAILABLE),
+                stage=Stage.REVIEW,
+                anchor=_NOW - timedelta(days=1),
+            ),
+            _sess(
+                "old",
+                _make_claude_usage(_tot(9999, 0)),
+                stage=Stage.REVIEW,
+                anchor=_NOW - timedelta(days=10),
+            ),
+        )
+
+        attribution = _obj(_json("--days", "3")["attribution"])
+
+        rows = attribution["by_pipeline_stage"]
+        assert isinstance(rows, list)
+        (review,) = (_obj(r) for r in rows)
+        assert review["stage"] == "review"
+        assert (
+            review["sessions"],
+            review["costed_sessions"],
+            review["unweighted_sessions"],
+            review["no_usage_sessions"],
+            review["tickets"],
+        ) == (3, 1, 1, 1, 3)
+        assert review["cost_units"] == pytest.approx(1000)
+        assert review["carry_cost_units"] == pytest.approx(200)
+        assert review["carry_share"] == pytest.approx(0.2)
+        assert _obj(attribution["total"])["stage"] == "all"
+
+        result = _run("--days", "3")
+        assert result.exit_code == 0, result.output
+        assert (
+            "Pipeline stage cost (input-token equivalents, not dollars):"
+            in result.stdout
+        )
+        assert "estimated for 1 of 1 costed sessions" in result.stdout
+        assert "  all " in result.stdout
+
+    def test_help_paragraph_names_the_pipeline_stage_cost(self) -> None:
+        command = main.get_command(click.Context(main), "usage-report")
+        assert command is not None
+        assert command.help is not None
+        collapsed = " ".join(command.help.split())
+        assert (
+            "Sums the usage recorded on each session in the window (placed by its"
+            " completion time, else its start time). Dollars are shown per model"
+            " only, and only where a price was configured: no price is never shown"
+            " as zero. A session whose usage is unavailable or unknown is counted,"
+            " never summed as zero. The token tables leave out subagent spend. The"
+            " pipeline stage cost section includes it, in input-token equivalents"
+            " (not dollars) over Claude transcript records only, with start-context"
+            " carry share, subagent share and sessions per ticket per stage."
+        ) in collapsed
+        assert "Subagent spend is not included." not in collapsed
+
     def test_usage_report_resolves_from_main_help(self) -> None:
         result = CliRunner().invoke(main, ["--help"])
         assert result.exit_code == 0
@@ -294,6 +362,7 @@ class TestPrivacyContract:
                 workspace_path=Path("/home/secret/workspace"),
                 worktree_path=Path("/home/secret/worktree"),
                 lane="secret-lane",
+                stage=Stage.REVIEW,
             )
         )
 
@@ -446,3 +515,152 @@ class TestReadOnly:
         assert result.exit_code == 1
         assert "cannot read cw state" in result.output
         assert str(tmp_config_dir) not in result.output
+
+
+_FLOW_WINDOW = (
+    "--since",
+    WINDOW_START.isoformat(),
+    "--until",
+    WINDOW_END.isoformat(),
+)
+
+
+def _seed_flow_state() -> None:
+    usage = _make_usage(
+        by_model={"m": _tot(100, 10, cached=40)},
+        by_stage={
+            UsageStage.PLAN: _tot(60, 6, cached=20, turns=2),
+            UsageStage.PLAN_STATION: _tot(40, 4, cached=20, turns=3),
+        },
+    )
+    _seed_sessions(
+        flow_session(
+            "flow-a",
+            client="client-a",
+            usage=usage,
+            last_result=sentinel("stage_complete"),
+        ),
+        flow_session("flow-b", client="client-b", ticket="T-2", usage=usage),
+        flow_session("flow-run", ticket="T-3", completed_at=None, usage=usage),
+    )
+    events_dir().mkdir(parents=True, exist_ok=True)
+    (events_dir() / "inbox.jsonl").write_text(
+        jsonl(
+            [
+                requeued(at=BEFORE_WINDOW),
+                spawned("flow-a"),
+                spawned("flow-b", "T-2", client="client-b"),
+                spawned("flow-run", "T-3"),
+                requeued(),
+                requeued("T-2", client="client-b"),
+            ]
+        )
+    )
+    _archive(events_dir(), "2026-12-02", jsonl([resolution(), resolution()]))
+
+
+class TestClientFilter:
+    def test_client_filters_the_whole_report(self, tmp_config_dir: Path) -> None:
+        _seed_sessions(
+            _sess("a", _make_usage(by_model={"m": _tot(10, 1)}), client="client-a"),
+            _sess("b", _make_usage(by_model={"m": _tot(20, 2)}), client="client-b"),
+        )
+
+        payload = _json("--client", "client-a")
+
+        assert _obj(payload["sessions"])["in_window"] == 1
+        assert _obj(payload["totals"])["input_tokens"] == 10
+        assert "client-a" not in json.dumps(payload)
+
+
+class TestFlow:
+    def test_flow_end_to_end(self, tmp_config_dir: Path) -> None:
+        _seed_flow_state()
+
+        payload = _json("--flow", "--client", "client-a", *_FLOW_WINDOW)
+
+        flow = _obj(payload["flow"])
+        assert flow["events_covered"] is True
+        totals = _obj(flow["totals"])
+        # T-1 completed; T-3 is in flight and adds no usage. client-b is
+        # filtered out of sessions and events alike.
+        assert totals["tickets"] == 2
+        assert totals["dispatches"] == 2
+        assert totals["in_flight"] == 1
+        assert totals["completed_sessions"] == 1
+        assert totals["station_calls"] == 3
+        assert totals["plan_revisions_proxy"] == 1
+        assert totals["automated_requeues_proxy"] == 1
+        assert totals["recorded_resolutions_proxy"] == 1
+        assert totals["accepted_plans"] == 1
+        assert _obj(flow["per_accepted_plan"])["planning"] == {
+            "uncached_input_tokens": 60,
+            "output_tokens": 10,
+            "cached_input_tokens": 40,
+        }
+        assert _obj(flow["orchestrator"])["question_replies"] is None
+        text = json.dumps(payload)
+        assert "client-a" not in text
+        assert "flow-a" not in text
+        assert "T-1" not in text
+
+    def test_flow_text_section(self, tmp_config_dir: Path) -> None:
+        _seed_flow_state()
+
+        result = _run("--flow", *_FLOW_WINDOW)
+
+        assert result.exit_code == 0, result.output
+        assert "Flow (" in result.stdout
+        assert "  T02" in result.stdout
+
+    def test_orchestrator_rollout_counts_without_the_path(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        _seed_flow_state()
+        rollout = write_rollout(
+            tmp_path / "rollout-private-name.jsonl",
+            [
+                rollout_meta(),
+                rollout_user(IN_WINDOW, "u1", "kickoff"),
+                rollout_reply(IN_WINDOW + timedelta(minutes=1), "u2"),
+            ],
+        )
+
+        payload = _json("--flow", *_FLOW_WINDOW, "--orchestrator-rollout", str(rollout))
+
+        orchestrator = _obj(_obj(payload["flow"])["orchestrator"])
+        assert orchestrator["question_replies"] == 1
+        assert orchestrator["kickoff_messages_excluded"] == 1
+        assert "rollout-private-name" not in json.dumps(payload)
+
+    def test_rollout_without_flow_is_a_usage_error(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        result = _run("--orchestrator-rollout", str(tmp_path / "r.jsonl"))
+
+        assert result.exit_code == 2
+        assert "--orchestrator-rollout needs --flow." in result.output
+
+    def test_no_flow_reads_without_flow(
+        self, tmp_config_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _seed_flow_state()
+
+        def _fail(*_a: object, **_k: object) -> None:
+            pytest.fail("flow inputs must not be read without --flow")
+
+        monkeypatch.setattr("cw.cli.usage_report.read_event_history", _fail)
+        monkeypatch.setattr("cw.cli.usage_report.read_orchestrator_rollout", _fail)
+
+        payload = _json(*_FLOW_WINDOW)
+
+        assert "flow" not in payload
+
+    def test_corrupt_event_archive_is_a_cwerror(self, tmp_config_dir: Path) -> None:
+        _seed_flow_state()
+        _archive(events_dir(), "2026-12-01", "{bad\n" + jsonl([requeued()]))
+
+        result = _run("--flow", *_FLOW_WINDOW)
+
+        assert result.exit_code == 1
+        assert "cannot read cw state (JSONDecodeError)" in result.output

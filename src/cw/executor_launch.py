@@ -21,6 +21,7 @@ def _launch_logged_subprocess(
     argv: list[str],
     env: dict[str, str],
     log_relative_path: Path,
+    pass_fds: tuple[int, ...] = (),
 ) -> subprocess.Popen[bytes]:
     """Launch *argv* detached in *worktree*, output to a per-run log file.
 
@@ -34,6 +35,9 @@ def _launch_logged_subprocess(
     stdin is ``/dev/null``: nothing writes to the child's stdin on this path,
     and an inherited open non-TTY stdin can hang a child such as ``opencode run``
     (#3696).
+
+    *pass_fds* are kept open in the child (the repair job's slot lock, #4269);
+    every other descriptor is closed, as by default.
     """
     log_path = worktree / log_relative_path
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -46,4 +50,5 @@ def _launch_logged_subprocess(
             stdout=log_file,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            pass_fds=pass_fds,
         )

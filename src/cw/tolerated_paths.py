@@ -2,10 +2,11 @@
 
 ``ReviewConfig.tolerated_worktree_paths`` lists exact repo-relative paths that a
 per-client operator has chosen to tolerate. Two checks consume it through the
-one helper here: the post-review mutation snapshot (``worktree_state``) and the
+one helper here: the read-only turn snapshot (``cw.read_only_guard.take_snapshot``,
+#4249, which also drops a tolerated path from its content digests) and the
 stage dirty-start check (``capture_cycle_baseline``). A listed path is matched
 bare and exact against the ``git status --porcelain`` path field, whatever the
-status. Nothing reads file content. A WARNING names the path and the check, so
+status. Nothing here reads file content. A WARNING names the path and the check, so
 the tolerance stays visible.
 
 This is a leaf module: it imports nothing from ``cw`` at module scope, so the

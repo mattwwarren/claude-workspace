@@ -144,7 +144,7 @@ escalated to only for a genuine product/scope fork or a gate they opted into (`s
 | `merge_gate_blocked` | Prior pipeline PR still open; the orchestrator merges or closes it, then re-dispatches. A client with `merge_gate_enabled: false` (#2851, set by the operator in `clients.yaml`) never produces this status: its sentinel instead carries `merge gate disabled by client config` in `friction_highlights`, and a conflicting sibling PR then needs a manual rebase by whichever merges second. |
 | `scope_exceeded` | Scope rejection; the orchestrator relaxes the constraint, or closes the ticket only when its acceptance criteria are verified satisfied (cite the merged PR/commit in the close comment) or it is verified duplicate/obsolete (cite the superseding ticket). |
 | `forbidden_area` | Forbidden-area rejection; the orchestrator updates constraints or reroutes. |
-| `blocked` | Triage `blocker.reason`, `blocker.retry_eligible`, `blocker.recovery_hint`. At FINALIZE, `blocker.reason: "agent_block"` auto-regresses the ticket to IMPL for self-heal (up to 2 times, #770). A codex PLAN block (#3060) carries `stage_reached: "stage1_plan"` and `next_actions: ["user_resolve_codex_plan_failure"]`; its own reasons are `codex_plan_artifact_missing` (no plan to write) and `codex_plan_gate_failed` (a gate-set-B check, named in `details`), and it otherwise reuses `plan_unreviewable`, `plan_unsound`, `plan_missing_context`, `tracker_mcp_unavailable_pre_dispatch`, `codex_error`, `no_result_emitted` and `validation_failed`. Only `codex_model_capacity` is retry-eligible. A codex IMPL block (#3061) carries `stage_reached: "stage2_impl"` and `next_actions: ["user_resolve_codex_impl_failure"]`; it reuses `impl_failed` (`details` name `merge_in_progress`, `resume_turn_made_no_change`, `merge_conflict_with_default_branch`, `review_feedback_stale`, `repair_turn_made_no_change`, the failing gate, or `Step 2.5 gate 4 failed:` for a ruff, mypy or `tests.prepare` failure, #3531), `plan_missing`, `plan_scope_drift`, `impl_not_pushed`, `codex_fix_scope_drift`, `codex_fix_dirty_start`, `codex_fix_hook_failed` and `empty_diff_blocked`/`empty_diff_no_commits`, and a refused turn's edits are pinned under `refs/cw/refused-cycles/<ticket>/cycle-0-<reason>-<stamp>` with the tree reset. A codex FINALIZE block (#3062) carries `next_actions: ["user_resolve_codex_finalize_failure"]` at `stage4a_merge_gate`, `stage4b_pr_create` or `stage5_post_create`; its own reasons are `pr_already_terminal`, `merge_conflict_post_push` and `scope_tier_unresolvable`, and it otherwise reuses `agent_block`, `external_state_block`, `impl_not_pushed`, `push_auth_failed`, `automerge_not_armed`, `operator_unavailable`, `codex_must_fix_findings` and `review_debt_unfiled`. Fix the cause in `details`, then `cw dev-queue requeue <T> -c <C>`. |
+| `blocked` | Triage `blocker.reason`, `blocker.retry_eligible`, `blocker.recovery_hint`. At FINALIZE, `blocker.reason: "agent_block"` auto-regresses the ticket to IMPL for self-heal (up to 2 times, #770). A codex PLAN block (#3060) carries `stage_reached: "stage1_plan"` and `next_actions: ["user_resolve_codex_plan_failure"]`; its own reasons are `codex_plan_artifact_missing` (no plan to write) and `codex_plan_gate_failed` (a gate-set-B check, named in `details`), and it otherwise reuses `plan_unreviewable`, `plan_unsound`, `plan_missing_context`, `tracker_mcp_unavailable_pre_dispatch`, `codex_error`, `no_result_emitted` and `validation_failed`. Only `codex_model_capacity` is retry-eligible. A codex IMPL block (#3061) carries `stage_reached: "stage2_impl"` and `next_actions: ["user_resolve_codex_impl_failure"]`; it reuses `impl_failed` (`details` name `merge_in_progress`, `resume_turn_made_no_change`, `review_feedback_stale`, `repair_turn_made_no_change`, the failing gate, or `Step 2.5 gate 4 failed:` for a ruff, mypy or `tests.prepare` failure, #3531), `plan_missing`, `plan_scope_drift`, `impl_not_pushed`, `codex_fix_scope_drift`, `codex_fix_dirty_start`, `codex_fix_hook_failed` and `empty_diff_blocked`/`empty_diff_no_commits`, and a refused turn's edits are pinned under `refs/cw/refused-cycles/<ticket>/cycle-0-<reason>-<stamp>` with the tree reset. A codex FINALIZE block (#3062) carries `next_actions: ["user_resolve_codex_finalize_failure"]` at `stage4a_merge_gate`, `stage4b_pr_create` or `stage5_post_create`; its own reasons are `pr_already_terminal`, `merge_conflict_post_push` and `scope_tier_unresolvable`, and it otherwise reuses `agent_block`, `external_state_block`, `impl_not_pushed`, `push_auth_failed`, `automerge_not_armed`, `operator_unavailable`, `codex_must_fix_findings` and `review_debt_unfiled`. Fix the cause in `details`, then `cw dev-queue requeue <T> -c <C>`. |
 | `stale_dispatch` | This ticket already has an open, unmerged PR from an earlier dispatch — the session found it and refused rather than duplicating work already in review (#1862). `blocker.details` names the PR. The orchestrator lands or closes that PR, then runs `cw dev-queue requeue <T> -c <client>`. Do **not** re-dispatch first: it will just get the same refusal. |
 
 Since #1927 the `stale_dispatch` park carries its own PR-state source, so the
@@ -650,7 +650,14 @@ authorities can route that staged result to the dev-queue row:
 - **The Stop hook.** `signal_stop` routes a staged emit_cli result on the next
   Stop, **including one whose `background_tasks` is still non-empty**. A
   lock-free peek at the session decides whether anything is staged. With
-  nothing staged, the hook defers exactly as it always has (issue #151). With
+  nothing staged, a running gate job blocks first (#4267): when the headless
+  session's worktree has a live gate job (`.claude/scripts/gate_job.py`),
+  the hook prints a `{"decision": "block"}` naming the oldest job's poll
+  command, whatever `background_tasks` holds, and records the early return
+  `gate_job_running`. With no live job, the deferral decision is unchanged
+  (issue #151), but it now
+  leaves an audit record: a log line, plus a `session.stop_hook_early_return`
+  event for a DAEMON session (ADR-0003, Amendment (#4034)). With
   a staged result, the task is routed immediately, but the session's own
   completion (`SESSION_COMPLETED`, daemon stop) waits until the background work
   drains. The one exception is a `BlockedResult` that lands the row
@@ -856,6 +863,44 @@ the work is abandoned. The sweep never approves, stops, parks or requeues a
 session, and a session that leaves the wait clears the latch so a later block
 pages again.
 
+### 6h. Finished fix-session completion (#4034)
+
+A fix session (`purpose: fix`, spawned `headless=False`) emits no sentinel, so
+only its own Stop hook completes it. If that Stop returns early, the session
+stays ACTIVE and its review row stays RUNNING with `fix_dispatch_session_id`
+set. The reconcile sweep `cw.reconcile.fix_session_finished` is the backstop.
+It completes the session (COMPLETED/NORMAL, `session.completed` with `reason:
+"fix_turn_ended"`) and queues its surface stop when all of these hold:
+
+- the harness roster entry for the session reports `state == "done"` with no
+  `waitingFor` (the roster `status` is not read; a real finished job reads
+  `status: "busy"`);
+- a RUNNING row names the session in `fix_dispatch_session_id`;
+- no `agent_spawn_stamp` is still draining (an outstanding stamp younger than
+  `fix_loop_await_deadline_minutes`);
+- the transcript has been quiet for `sentinel_unrouted_check_seconds` (300 s);
+- the session is not newer than the roster capture.
+
+Anything unevidenced (no roster entry, missing `state`, unknown transcript
+age) spares the session. The existing fix-dispatch completions phase then
+moves the row to PENDING on the same tick and a fresh REVIEW round runs. The
+authority is ADR-0014 `Clarification (#4034)`.
+
+**Expected latency.** If the Stop hook deferred on `background_tasks`, its
+stamp holds the sweep off until the stamp is older than
+`fix_loop_await_deadline_minutes` (30 min): a release about 31 minutes after
+the last deferring Stop is expected, not a miss. With the stamp in the cleared
+shape, the release comes after the 300 s settle delay.
+
+**Why did the Stop hook not complete it?** Every early return of
+`cw signal-stop` now leaves a `session.stop_hook_early_return` event for a
+DAEMON session (`reason` names the branch: `gate_job_running`, `background_tasks_pending`,
+`no_sentinel_deferred`, `session_settled` and so on) and a line on the
+`cw.cli.stop_hook` logger. Read them with
+`cw event tail --type session.stop_hook_early_return --json` (filter on the
+`session_id`). The full reason list is in
+[`docs/events.md`](events.md#sessionstop_hook_early_return).
+
 ## 7. Cross-references
 
 - [`docs/dispatch-runbook.md`](dispatch-runbook.md) — full end-to-end dispatch procedure.
@@ -867,6 +912,7 @@ pages again.
 - `src/cw/cli/signal_park.py` — `cw signal-park`, the §6c park-marker writer.
 - `src/cw/cli/stop_hook/command.py:_page_sentinel_unroutable` — the §6d page; `src/cw/cli/stop_hook/staged_emit.py:_peek_staged_emit_result` — the lock-free staged-result peek on the `background_tasks` path.
 - `src/cw/reconcile/idle/_detect.py:_staged_emit_candidate` — the §6d idle-sweep backstop producer.
+- `src/cw/reconcile/fix_session_finished.py:sweep_finished_fix_sessions` — the §6h finished fix-session completion; `src/cw/cli/stop_hook/early_return.py:record_stop_early_return` — the §6h Stop-hook early-return trail.
 - `src/cw/reconcile/emitted_result.py:route_emitted_result` — the shared staged-result router (#2704); `src/cw/cli/spawn.py:_route_staged_emit_result` is `cw spawn close`'s caller of it.
 - `src/cw/models/park_comment_marker.py` — the marker model and its reader.
 - `src/cw/reconcile/_shared/_transcripts.py:_locate_session_transcript` — transcript path resolver.

@@ -10,7 +10,7 @@ from tests._shared.workflow_text import _bash_fences, _cmd, _norm
 
 _HEADING = "### Regress that ends with no code change"
 _REVIEW_TAG = "<!-- el: impl.regress-review-findings -->"
-_NEXT_TAG = "<!-- el-begin: impl.dispatch-detection -->"
+_NEXT_TAG = "<!-- el: impl.merge-conflict -->"
 _FENCE = r"""
 # MODE=arrival: first action of the stage, before the branch-freshness merge.
 # MODE=completion: after the final commit and push; only this mode prints a verdict.
