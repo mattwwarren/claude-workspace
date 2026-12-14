@@ -9,7 +9,6 @@ be released in the ``finally``.
 
 from __future__ import annotations
 
-import queue
 from typing import Any
 
 import pytest
@@ -25,7 +24,7 @@ from cw import cw_operator_events as _operator_mod
 from cw import cw_pr_events_server as _pr_mod
 from cw import cw_queue_events_server as _queue_mod
 from cw.subscription_registry import SubscriptionRegistry
-from tests._shared.channel_proxy import find_mount_app
+from tests._shared.channel_proxy import find_mount_app, spy_on_subscribe
 
 _CHANNELS = ("pr", "queue", "operator")
 _MODULES: dict[str, Any] = {
@@ -80,21 +79,6 @@ def _reset_state() -> Any:
             mod._subscribers.clear()
 
 
-def _instrument_subscribe(
-    mod: Any, subscribed: anyio.Event, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Set *subscribed* once the route subscribes, via both spellings (#3972 style)."""
-    real_subscribe = mod._bus.subscribe
-
-    def _subscribe() -> queue.SimpleQueue[dict[str, Any]]:
-        q = real_subscribe()
-        subscribed.set()
-        return q
-
-    monkeypatch.setattr(mod, "subscribe", _subscribe)
-    monkeypatch.setattr(mod._bus, "subscribe", _subscribe)
-
-
 async def _discard(_message: dict[str, Any]) -> None:
     return None
 
@@ -107,7 +91,7 @@ class TestSessionEndsOnDeparture:
         app = _sse_app(channel, monkeypatch)
         mod = _MODULES[channel]
         subscribed = anyio.Event()
-        _instrument_subscribe(mod, subscribed, monkeypatch)
+        spy_on_subscribe(mod, subscribed, monkeypatch)
 
         async def _receive() -> dict[str, Any]:
             await subscribed.wait()
@@ -129,7 +113,7 @@ class TestSessionEndsOnExitSignal:
         app = _sse_app(channel, monkeypatch)
         mod = _MODULES[channel]
         subscribed = anyio.Event()
-        _instrument_subscribe(mod, subscribed, monkeypatch)
+        spy_on_subscribe(mod, subscribed, monkeypatch)
 
         async def _receive() -> dict[str, Any]:
             await anyio.sleep_forever()
@@ -167,7 +151,7 @@ class TestOperatorConnectionEndsSession:
         app = _sse_app("operator", monkeypatch, registry)
         mod = _operator_mod
         subscribed = anyio.Event()
-        _instrument_subscribe(mod, subscribed, monkeypatch)
+        spy_on_subscribe(mod, subscribed, monkeypatch)
 
         async def _receive() -> dict[str, Any]:
             await subscribed.wait()
@@ -188,7 +172,7 @@ class TestOperatorConnectionEndsSession:
         app = _sse_app("operator", monkeypatch, registry)
         mod = _operator_mod
         subscribed = anyio.Event()
-        _instrument_subscribe(mod, subscribed, monkeypatch)
+        spy_on_subscribe(mod, subscribed, monkeypatch)
 
         async def _receive() -> dict[str, Any]:
             await anyio.sleep_forever()
