@@ -40,7 +40,7 @@ from cw.review_engine.constants import (
 )
 from cw.review_engine.validate import SummaryFailure
 from cw.review_engine_summary_io import load_review_engine_summary
-from tests._codex_review_helpers import _doc_json
+from tests._codex_review_helpers import TEST_OWNER, _doc_json, guard_repo
 from tests._review_engine_helpers import (
     engine_finding,
     make_aggregation_output,
@@ -73,6 +73,7 @@ def _runner(reply: CodexRunResult) -> ScriptedCodexRunner:
 
 def _run(
     runner: ScriptedCodexRunner,
+    worktree: Path,
     summary_path: Path,
     *,
     max_prompt_chars: int | None = None,
@@ -82,7 +83,7 @@ def _run(
 ) -> object:
     return run_codex_aggregator(
         runner=runner,
-        worktree=summary_path.parent,
+        worktree=worktree,
         head_sha=_HEAD,
         aggregation_prompt=_AGG_PROMPT,
         role_documents=_ROLE_DOCS,
@@ -91,6 +92,7 @@ def _run(
         reasoning_effort=reasoning_effort,
         timeout_seconds=timeout_seconds,
         max_prompt_chars=max_prompt_chars,
+        owner=TEST_OWNER,
     )
 
 
@@ -113,7 +115,13 @@ class TestArgvAndEnvelope:
     ) -> None:
         runner = _runner(_ok(_REAL_PASS))
 
-        _run(runner, tmp_path / "summary.json", model="gpt-x", reasoning_effort="high")
+        _run(
+            runner,
+            guard_repo(tmp_path),
+            tmp_path / "summary.json",
+            model="gpt-x",
+            reasoning_effort="high",
+        )
 
         (call,) = runner.calls
         argv = call["argv"]
@@ -127,7 +135,7 @@ class TestArgvAndEnvelope:
         assert argv[argv.index("-m") + 1] == "gpt-x"
         assert "model_reasoning_effort=high" in argv
         assert call["timeout"] == 90
-        assert call["cwd"] == tmp_path
+        assert call["cwd"] == guard_repo(tmp_path)
 
     def test_the_sandbox_is_not_a_parameter_so_a_widened_lane_cannot_reach_it(
         self,
@@ -139,7 +147,7 @@ class TestArgvAndEnvelope:
     def test_stdin_is_the_envelope_in_manifest_role_order(self, tmp_path: Path) -> None:
         runner = _runner(_ok(_REAL_PASS))
 
-        _run(runner, tmp_path / "summary.json")
+        _run(runner, guard_repo(tmp_path), tmp_path / "summary.json")
 
         (call,) = runner.calls
         stdin = call["stdin"]
@@ -167,7 +175,7 @@ class TestArgvAndEnvelope:
 
         runner = ScriptedCodexRunner().add(any_call, _read_schema)
 
-        _run(runner, tmp_path / "summary.json")
+        _run(runner, guard_repo(tmp_path), tmp_path / "summary.json")
 
         golden = json.loads(
             (_FIXTURES / "review_engine_aggregation_schema.json").read_text()
@@ -180,7 +188,7 @@ class TestArgvAndEnvelope:
         for index, reply in enumerate((_ok(_REAL_PASS), CodexRunResult(2, "", "boom"))):
             runner = _runner(reply)
 
-            _run(runner, tmp_path / f"summary-{index}.json")
+            _run(runner, guard_repo(tmp_path), tmp_path / f"summary-{index}.json")
 
             argv = runner.calls[0]["argv"]
             assert isinstance(argv, list)
@@ -200,7 +208,7 @@ class TestSuccess:
         summary_path = tmp_path / "round" / "summary.json"
         runner = _runner(_ok(recorded))
 
-        failure = _run(runner, summary_path)
+        failure = _run(runner, guard_repo(tmp_path), summary_path)
 
         assert failure is None
         expected = assemble_summary(
@@ -221,7 +229,9 @@ class TestSuccess:
         )
         summary_path = tmp_path / "summary.json"
 
-        failure = _run(_runner(_ok(json.dumps(output))), summary_path)
+        failure = _run(
+            _runner(_ok(json.dumps(output))), guard_repo(tmp_path), summary_path
+        )
 
         assert failure is None
         assert load_review_engine_summary(summary_path).counts.must_fix == 1
@@ -234,7 +244,7 @@ class TestFailures:
         summary_path = tmp_path / "summary.json"
         runner = _runner(CodexRunResult(-1, "", "", timed_out=True))
 
-        failure = _run(runner, summary_path)
+        failure = _run(runner, guard_repo(tmp_path), summary_path)
 
         assert failure == _aggregation_failed("codex_timeout")
         assert not summary_path.exists()
@@ -242,14 +252,14 @@ class TestFailures:
     def test_a_nonzero_exit_is_codex_error(self, tmp_path: Path) -> None:
         runner = _runner(CodexRunResult(1, "", "boom"))
 
-        failure = _run(runner, tmp_path / "summary.json")
+        failure = _run(runner, guard_repo(tmp_path), tmp_path / "summary.json")
 
         assert failure == _aggregation_failed("codex_error")
 
     def test_a_missing_runner_binary_is_codex_error(self, tmp_path: Path) -> None:
         runner = _runner(CodexRunResult(127, "", "codex: command not found"))
 
-        failure = _run(runner, tmp_path / "summary.json")
+        failure = _run(runner, guard_repo(tmp_path), tmp_path / "summary.json")
 
         assert failure == _aggregation_failed("codex_error")
 
@@ -277,7 +287,7 @@ class TestFailures:
     ) -> None:
         summary_path = tmp_path / "summary.json"
 
-        failure = _run(_runner(_ok(content)), summary_path)
+        failure = _run(_runner(_ok(content)), guard_repo(tmp_path), summary_path)
 
         assert failure == _aggregation_failed(reason)
         assert not summary_path.exists()
@@ -285,7 +295,9 @@ class TestFailures:
     def test_deeply_nested_json_is_invalid_json(self, tmp_path: Path) -> None:
         content = "[" * 10_000 + "0" + "]" * 10_000
 
-        failure = _run(_runner(_ok(content)), tmp_path / "summary.json")
+        failure = _run(
+            _runner(_ok(content)), guard_repo(tmp_path), tmp_path / "summary.json"
+        )
 
         assert failure == _aggregation_failed("invalid_json")
 
@@ -294,7 +306,7 @@ class TestFailures:
         blocker.write_text("a file where the round directory must go")
         summary_path = blocker / "summary.json"
 
-        failure = _run(_runner(_ok(_REAL_PASS)), summary_path)
+        failure = _run(_runner(_ok(_REAL_PASS)), guard_repo(tmp_path), summary_path)
 
         assert failure == SummaryFailure(
             EngineRoundFailure.ENGINE_NO_SUMMARY,
@@ -353,7 +365,7 @@ class TestReasonVocabulary:
     def test_every_reachable_producer_emits_a_known_reason(
         self, tmp_path: Path, reply: CodexRunResult, reason: str
     ) -> None:
-        failure = _run(_runner(reply), tmp_path / "summary.json")
+        failure = _run(_runner(reply), guard_repo(tmp_path), tmp_path / "summary.json")
 
         assert isinstance(failure, SummaryFailure)
         assert failure.reason is EngineRoundFailure.ENGINE_AGGREGATION_FAILED
@@ -381,7 +393,7 @@ class TestScratchFailures:
         summary_path = tmp_path / "summary.json"
         runner = _runner(_ok(_REAL_PASS))
 
-        failure = _run(runner, summary_path)
+        failure = _run(runner, guard_repo(tmp_path), summary_path)
 
         assert failure == self._no_summary(summary_path)
         assert runner.calls == []
@@ -398,7 +410,7 @@ class TestScratchFailures:
         summary_path = tmp_path / "summary.json"
         runner = _runner(_ok(_REAL_PASS))
 
-        failure = _run(runner, summary_path)
+        failure = _run(runner, guard_repo(tmp_path), summary_path)
 
         assert failure == self._no_summary(summary_path)
         assert runner.calls == []
@@ -417,7 +429,7 @@ class TestAuditFlagDegrade:
         )
         runner.add(any_call, _ok(_REAL_PASS))
 
-        failure = _run(runner, summary_path)
+        failure = _run(runner, guard_repo(tmp_path), summary_path)
 
         assert failure is None
         first, second = (call["argv"] for call in runner.calls)
@@ -432,7 +444,7 @@ class TestAuditFlagDegrade:
     def test_a_second_rejection_is_not_retried_again(self, tmp_path: Path) -> None:
         runner = _runner(CodexRunResult(2, "", _AUDIT_REJECTION))
 
-        failure = _run(runner, tmp_path / "summary.json")
+        failure = _run(runner, guard_repo(tmp_path), tmp_path / "summary.json")
 
         assert len(runner.calls) == 2
         assert failure == _aggregation_failed("codex_error")
@@ -440,7 +452,7 @@ class TestAuditFlagDegrade:
     def test_an_ordinary_nonzero_exit_is_not_retried(self, tmp_path: Path) -> None:
         runner = _runner(CodexRunResult(2, "", "error: model unavailable"))
 
-        _run(runner, tmp_path / "summary.json")
+        _run(runner, guard_repo(tmp_path), tmp_path / "summary.json")
 
         assert len(runner.calls) == 1
 
@@ -452,7 +464,7 @@ class TestAuditFlagDegrade:
             CodexRunResult(127, "", "codex: command not found; " + _AUDIT_REJECTION)
         )
 
-        failure = _run(runner, tmp_path / "summary.json")
+        failure = _run(runner, guard_repo(tmp_path), tmp_path / "summary.json")
 
         assert len(runner.calls) == 1
         assert failure == _aggregation_failed("codex_error")
@@ -473,7 +485,7 @@ class TestParseOnce:
         monkeypatch.setattr(EngineAggregationOutput, "model_validate_json", _counting)
         summary_path = tmp_path / "summary.json"
 
-        failure = _run(_runner(_ok(_REAL_PASS)), summary_path)
+        failure = _run(_runner(_ok(_REAL_PASS)), guard_repo(tmp_path), summary_path)
 
         assert failure is None
         assert calls == []
@@ -490,7 +502,12 @@ class TestPromptLimit:
         runner = _runner(_ok(_REAL_PASS))
 
         with pytest.raises(ReviewInputTooLargeError) as raised:
-            _run(runner, tmp_path / "summary.json", max_prompt_chars=len(envelope) - 1)
+            _run(
+                runner,
+                guard_repo(tmp_path),
+                tmp_path / "summary.json",
+                max_prompt_chars=len(envelope) - 1,
+            )
 
         assert raised.value.actual_chars == len(envelope)
         assert raised.value.max_chars == len(envelope) - 1
@@ -504,7 +521,10 @@ class TestPromptLimit:
         runner = _runner(_ok(_REAL_PASS))
 
         failure = _run(
-            runner, tmp_path / "summary.json", max_prompt_chars=len(envelope)
+            runner,
+            guard_repo(tmp_path),
+            tmp_path / "summary.json",
+            max_prompt_chars=len(envelope),
         )
 
         assert failure is None
@@ -527,7 +547,7 @@ class TestUsageRecording:
             UsageStage.ENGINE_AGGREGATE,
         )
 
-        assert _run(runner, tmp_path / "summary.json") is None
+        assert _run(runner, guard_repo(tmp_path), tmp_path / "summary.json") is None
 
         snapshot = acc.snapshot()
         assert snapshot is not None
@@ -550,7 +570,7 @@ class TestUsageRecording:
         )
 
         with caplog.at_level("WARNING", logger="cw.codex_usage"):
-            assert _run(runner, tmp_path / "summary.json") is None
+            assert _run(runner, guard_repo(tmp_path), tmp_path / "summary.json") is None
 
         assert acc.snapshot() is None
         assert not caplog.records

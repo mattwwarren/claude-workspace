@@ -14,18 +14,18 @@ from cw._text import redact
 from cw.atomic import atomic_write_text
 from cw.auto_dev_result import AUTO_DEV_RESULT_CURRENT_SCHEMA_VERSION
 from cw.bindings_block import bindings_block_for
-from cw.cli._lazy import GUARD_GIT_STASH_COMMAND, GUARD_HOOK_INSTALL_COMMAND
+from cw.cli._lazy import (
+    GUARD_GIT_STASH_COMMAND,
+    GUARD_HOOK_INSTALL_COMMAND,
+    GUARD_HOST_KILL_COMMAND,
+)
 from cw.config import (
     load_orchestrator_config,
     load_state,
     save_state,
     sessions_lock,
 )
-from cw.context_queue_metadata import (
-    BASE_BRANCH_KEY,
-    build_queue_metadata,
-    context_base_branch,
-)
+from cw.context_queue_metadata import BASE_BRANCH_KEY, context_base_branch
 from cw.context_schema import CW_CONTEXT_SCHEMA_VERSION
 from cw.events import record_event
 from cw.exceptions import (
@@ -60,8 +60,7 @@ from cw.native_daemon import (
 )
 from cw.reconcile import _csid_from_transcript, ticket_id_for_session
 from cw.session_retention import find_session_by_id
-from cw.stage_verification.impl_operator_directions import with_operator_directions
-from cw.stage_verification.impl_regress_findings import with_regress_findings
+from cw.stage_verification.spawn_queue_metadata import queue_metadata_for_spawn
 from cw.worker_effort import resolve_worker_effort_args
 from cw.worker_profile_launch import worker_profile_args
 from cw.worker_skill_settings import worker_skill_settings
@@ -546,6 +545,9 @@ def _build_hook_settings(context_path: Path) -> dict[str, dict[str, list[object]
                         # #1418: refuses bare `git stash`/`stash pop`, which act
                         # on the stash stack every worktree shares.
                         {"type": "command", "command": GUARD_GIT_STASH_COMMAND},
+                        # #4062: refuses pkill/killall, which match processes
+                        # across the whole host, not this worktree.
+                        {"type": "command", "command": GUARD_HOST_KILL_COMMAND},
                     ],
                 },
                 # #1646: stamp an unresolved-subagent-spawn marker before the
@@ -796,9 +798,10 @@ def _write_hook_context(
                     "model": "AutoDevResult",
                     "version": AUTO_DEV_RESULT_CURRENT_SCHEMA_VERSION,
                 },
-                "queue_metadata": with_operator_directions(
-                    with_regress_findings(build_queue_metadata(task), task, worktree),
+                "queue_metadata": queue_metadata_for_spawn(
                     task,
+                    worktree=worktree,
+                    base_branch=context_base_branch(base_branch, default_branch),
                 ),
                 "world_state_snapshot": {
                     "origin_main_sha_at_spawn": origin_sha,

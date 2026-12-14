@@ -19,14 +19,13 @@ the copy each release tag captured. It reads no commit subject, PR title, or
 event context — only tags, the file, and `pyproject.toml`.
 
 Invariants:
-    Rule 1 — tagged sections are frozen. For every `vX.Y.Z` tag reachable from
-        HEAD, or from `MERGE_HEAD` while a merge is in progress (#4070), at/after
-        `since_tag`, `## [X.Y.Z]` appears exactly once and its
-        section is byte-identical to the one in `git show vX.Y.Z:CHANGELOG.md`
+    Rule 1 — tagged sections are frozen. For every `vX.Y.Z` tag reachable
+        (see "Reachable tags") at/after `since_tag`, `## [X.Y.Z]` appears
+        exactly once and its section is byte-identical to the one in
+        `git show vX.Y.Z:CHANGELOG.md`
         (trailing blank lines excepted — they separate sections, they are not
         content). Kinds: `missing_heading`, `section_changed`.
-    Rule 2 — at most one untagged version heading (a tag reachable from HEAD
-        or, mid-merge, from `MERGE_HEAD` counts as tagged), and it is the release in
+    Rule 2 — at most one untagged version heading, and it is the release in
         progress: first heading after `## [Unreleased]`, equal to
         `pyproject.toml`'s `[project].version`. Untagged headings older than
         `since_tag` are accepted history. Kind: `entry_outside_unreleased`.
@@ -47,6 +46,12 @@ Invariants:
         tag. A tag that is missing or unreadable forgives nothing, and a
         change away from the tag, a partial restoration, a `removed` or a
         `duplicated` section still fails.
+
+Reachable tags: rules 1 and 2 count a tag reachable from `HEAD` or, while
+`MERGE_HEAD` exists, from a commit named there (#4229). The hook runs before
+the merge commit exists, so `HEAD` alone would see only the branch's own
+history and reject a branch that merges several releases at once. Outside a
+merge the set is `HEAD`'s, unchanged. `--merge-into` does not use it.
 
 Configuration: `[tool.cw.changelog_freeze].since_tag` in the repo-root
 `pyproject.toml` (a `vX.Y.Z` tag). Absent table or key means beginning of
@@ -119,6 +124,7 @@ _TAG_PREFIX = "v"
 _UNRELEASED = "Unreleased"
 _CONFIG_KEYS = ("tool", "cw", "changelog_freeze")
 _ORIGIN_PREFIX = "origin/"
+_MERGE_HEAD = "MERGE_HEAD"
 # `git merge-tree --write-tree` exit codes: 0 clean, 1 conflict; anything else
 # (129 for an unknown option on git < 2.38) is an error.
 _MERGE_TREE_CLEAN = 0
@@ -217,32 +223,36 @@ def _repo_root(changelog: Path) -> Path:
     return Path(result.stdout.strip())
 
 
-def _merged_tag_names(root: Path, rev: str) -> list[str]:
-    result = _git(root, "tag", "--merged", rev)
-    if result.returncode != 0:
-        message = f"git tag --merged {rev} failed: {result.stderr.strip()}"
-        raise FreezeCheckError(message)
-    return result.stdout.split()
+def _merge_heads(root: Path) -> list[str]:
+    """The commits a merge in progress is bringing in; [] outside a merge.
 
-
-def _merge_in_progress(root: Path) -> bool:
-    """Whether a merge is in progress in this worktree (#4070).
-
-    Any non-zero exit reads as "no merge": the stricter, HEAD-only behaviour.
+    Reads the file itself: it lists one commit per line (an octopus merge has
+    several). `--git-path` finds a linked worktree's own copy.
     """
-    return _git(root, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").returncode == 0
+    result = _git(root, "rev-parse", "--git-path", _MERGE_HEAD)
+    if result.returncode != 0:
+        stderr = result.stderr.strip()
+        message = f"git rev-parse --git-path {_MERGE_HEAD} failed: {stderr}"
+        raise FreezeCheckError(message)
+    path = root / result.stdout.strip()  # an absolute answer replaces root
+    try:
+        return path.read_text(encoding="utf-8").split()
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError) as exc:
+        message = f"could not read {path}: {exc}"
+        raise FreezeCheckError(message) from exc
 
 
 def _reachable_tags(root: Path) -> dict[str, Version]:
-    # While a merge is in progress the pre-commit hook runs before HEAD moves,
-    # so the tags that merge brings in are reachable from MERGE_HEAD (#4070).
-    # An octopus MERGE_HEAD resolves to its first sha only; the sync never
-    # creates one.
-    names = set(_merged_tag_names(root, "HEAD"))
-    if _merge_in_progress(root):
-        names.update(_merged_tag_names(root, "MERGE_HEAD"))
+    revs = ["HEAD", *_merge_heads(root)]
+    args = ["tag", *(arg for rev in revs for arg in ("--merged", rev))]
+    result = _git(root, *args)
+    if result.returncode != 0:
+        message = f"git {' '.join(args)} failed: {result.stderr.strip()}"
+        raise FreezeCheckError(message)
     tags: dict[str, Version] = {}
-    for tag in sorted(names):
+    for tag in result.stdout.split():
         version = parse_tag(tag)
         if version is not None:
             tags[tag] = version

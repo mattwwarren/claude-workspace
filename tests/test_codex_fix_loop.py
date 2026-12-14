@@ -8,7 +8,7 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -49,6 +49,7 @@ from cw.codex_review import (
     run_review,
     synthesize_codex_review_result,
 )
+from cw.codex_review import _roles as codex_roles
 from cw.codex_review import core as codex_review_core
 from cw.codex_review._capability import _PROBE_ARGV
 from cw.codex_review._engine_round import EngineRoundSpec
@@ -4293,6 +4294,30 @@ def test_driver_threads_tolerated_to_the_cycle(
     )
 
     assert seen["tolerated"] == frozenset({"tol.py"})
+
+
+def test_driver_threads_tolerated_to_every_role_guard(
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4249: cycle 0 and every re-review guard their roles with the paths."""
+    worktree = _worktree(make_git_repo, "wt-thread-tolerated-guard")
+    tolerated: list[frozenset[str]] = []
+    real_role = codex_roles._run_codex_role
+
+    def _spy_role(**kwargs: Any) -> Any:
+        tolerated.append(kwargs["owner"].tolerated)
+        return real_role(**kwargs)
+
+    monkeypatch.setattr(codex_roles, "_run_codex_role", _spy_role)
+
+    _run_loop(
+        _FixLoopRunner([_MF_DOC, _CLEAN_DOC]),
+        worktree,
+        tolerated=frozenset({"tol.py"}),
+    )
+
+    assert len(tolerated) >= 2
+    assert set(tolerated) == {frozenset({"tol.py"})}
 
 
 def test_driver_defaults_tolerated_to_the_empty_set(

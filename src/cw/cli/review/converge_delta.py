@@ -72,6 +72,7 @@ from cw.cli.review.converge import (
 from cw.config import get_client
 from cw.confirmation_jobs import ledger_digest, validate_managed_round
 from cw.exceptions import CwError
+from cw.read_only_guard import TurnSnapshot, take_snapshot
 from cw.review_convergence import (
     AUTOFIX_FILES_KEY,
     AUTOFIX_KIND,
@@ -89,7 +90,6 @@ from cw.review_convergence import (
     shard_tally_from_verdict,
     suppress_settled,
     tolerance_for_client,
-    worktree_state,
 )
 from cw.tolerated_paths import tolerated_paths
 
@@ -203,18 +203,22 @@ def _validated(
     worktree: Path,
     head: str,
     backend: str,
-    before: tuple[str, str],
+    before: TurnSnapshot,
     outcome: RoundOutcome,
     tolerated: frozenset[str],
+    recovery_refs: list[str],
 ) -> ReviewVerdict:
     """The verdict to record, after the G4 and sha checks (exit 1/3/4 otherwise).
 
     HEAD moving during the review is a ``CwError`` checked first, so it is
     never reported as a content failure; any other worktree change is exit 4.
-    *tolerated* (#3693) must match the one the *before* snapshot used.
+    *tolerated* (#3693) must match the one the *before* snapshot used. A ref a
+    read-only guard pinned (#4249) is named in the moved-HEAD message.
     """
     if rev_parse_or_none(worktree, "HEAD") != head:
         moved = f"HEAD moved during the review (was {head}); nothing recorded"
+        if recovery_refs:
+            moved += f"; reviewer write pinned at {', '.join(recovery_refs)}"
         raise DeltaRefusedError(moved)
     verdict, _reason = verified_verdict(
         backend=backend,
@@ -222,6 +226,7 @@ def _validated(
         before=before,
         outcome=outcome,
         tolerated=tolerated,
+        recovery_refs=recovery_refs,
     )
     if verdict.reviewed_sha != head:
         other = (
@@ -388,8 +393,9 @@ def converge_delta_confirm(
     backend = ledger.confirm_backend
     require_backend_binary(backend)
     tolerated = tolerated_paths(get_client(client))
-    before = worktree_state(worktree, tolerated=tolerated)
+    before = take_snapshot(worktree, tolerated=tolerated)
     managed = validate_managed_round(worktree, head=head, backend=backend)
+    recovery_refs: list[str] = []
     outcome = run_backend_round(
         backend=backend,
         task=task,
@@ -400,6 +406,7 @@ def converge_delta_confirm(
         reasoning_effort=reasoning_effort,
         resolution=plan.spec,
         tolerated=tolerated,
+        recovery_refs=recovery_refs,
     )
     verdict = _validated(
         worktree=worktree,
@@ -408,6 +415,7 @@ def converge_delta_confirm(
         before=before,
         outcome=outcome,
         tolerated=tolerated,
+        recovery_refs=recovery_refs,
     )
     if managed is not None:
         managed.pin.check(worktree)

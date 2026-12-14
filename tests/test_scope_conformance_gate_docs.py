@@ -27,7 +27,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import TypedDict
 
 import pytest
 
@@ -36,7 +36,6 @@ from cw.models import (
     SCOPE_DRIFT_APPROVED_HEAD_KEY,
 )
 from cw.models.review_feedback import REVIEW_FEEDBACK_KEY
-from tests import _git_sandbox
 from tests._shared.git_repos import git_in
 from tests._shared.guard_fences import (
     GUARD_FENCE_INVOKED,
@@ -52,11 +51,8 @@ from tests._shared.guard_fences import (
 )
 from tests._shared.step25_gates import (
     RESOLVE_INSTALLED_NO_WAIT_ENV,
-    assert_gate_key_helper_missing,
     gate2_fence,
     gate2_section,
-    gate_key_for,
-    install_gate_key,
     link_cw_shim,
     link_real_python3,
 )
@@ -423,7 +419,9 @@ def test_gate2_fence_defines_tmpwt_and_fork_point_before_using_them() -> None:
     the executable test alone.
     """
     fence = gate2_fence()
-    for name in ("TMPWT", "FORK_POINT"):
+    # #4268: gate 2 diffs refs from the session worktree; it has no $TMPWT.
+    assert "TMPWT" not in fence
+    for name in ("FORK_POINT",):
         assignment = f"{name}="
         use = f'"${name}"'
         assert assignment in fence, (
@@ -1144,18 +1142,6 @@ def _init_gate2_repo(repo: Path) -> None:
     git_in(repo, "fetch", "origin")
 
 
-def _plant_gate2_key_script(
-    key_script: Literal["home", "session", "both"] | None,
-    home: Path,
-    session_wt: Path,
-) -> None:
-    """Install the real gate_key.py where gate 2's resolver probes (#2436)."""
-    if key_script in {"home", "both"}:
-        install_gate_key(home)
-    if key_script in {"session", "both"}:
-        install_gate_key(session_wt)
-
-
 def _scope_drift_metadata(
     repo: Path, approval: tuple[list[str], str] | None
 ) -> dict[str, object] | None:
@@ -1178,7 +1164,6 @@ def _run_gate2_fence(
     global_copy: str | None = None,
     plan: bool = True,
     session_worktree: bool = True,
-    gate_worktree: bool = True,
     break_git_diff: bool = False,
     session_branch: str = _GATE2_BRANCH,
     context_ticket: str | None = None,
@@ -1187,47 +1172,43 @@ def _run_gate2_fence(
     branch: str | None = None,
     cw_session_override: str | None = None,
     gate_root: Path | None = None,
-    key_script: Literal["home", "session", "both"] | None = "home",
     cwd_outside_repo: bool = False,
     omit_cw_session: bool = False,
+    uv_exec: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Execute gate 2's own fence against real worktrees (#2141 round 4/5).
 
     *scope_drift_approval* (#2337) is ``(extra_files, approved_head)``, planted
     as ``queue_metadata`` in the session worktree's context file (so it needs
     *context_ticket*); ``_BRANCH_HEAD`` as the head resolves to the branch's
-    real tip. The approved-files scratch file is echoed after the fence, and so
-    is the fence's own ``$TMPWT`` (``GATE_TMPWT=...``). *review_feedback* and
-    *branch* (#2944) are merged into the same planted ``queue_metadata`` (as
-    ``review_feedback`` / ``branch``), so they also need *context_ticket*.
+    real tip. The approved-files scratch file is echoed after the fence.
+    *review_feedback* and *branch* (#2944) are merged into the same planted
+    ``queue_metadata`` (as ``review_feedback`` / ``branch``), so they also need
+    *context_ticket*.
 
     Deliberately not the shared ``run_guard_fence``: gate 2's resolver reads
-    ``git worktree list --porcelain``, so only a fixture with an actual detached
-    gate worktree *and* an actual session worktree on the branch can tell a
+    ``git worktree list --porcelain``, so only a fixture with an actual session
+    worktree on the branch, beside another checkout of the repo, can tell a
     correct resolver from one that happens to land on the right directory.
 
-    The gate worktree lives at ``<gate_root>/cw-gate-wt-<key>``, where the key
-    is what ``gate_key.py`` derives for this clone and branch (#2436);
     *gate_root* (default ``tmp_path / "gate-root"``) is exported as
-    ``CW_GATE_ROOT`` so no case writes under the real ``/var/tmp``. The real
-    script is planted at ``$HOME/.claude/scripts`` and/or the session worktree
-    per *key_script* (``None`` plants neither), and ``python3`` is the test
-    interpreter while ``uv`` stays the sentinel stub. *cwd_outside_repo* runs
-    the fence from a directory outside every worktree, with git discovery
-    capped there. ``CW_SESSION`` carries a stale shared literal unless
-    *omit_cw_session* drops it. The repo and session worktree are reused when
-    they already exist under *tmp_path*, so two calls can share one clone.
+    ``CW_GATE_ROOT``; gate 2 names no gate path (#4268), so nothing may appear
+    there. ``python3`` is the test interpreter while ``uv`` stays the sentinel
+    stub. *cwd_outside_repo* runs the fence from a directory outside every
+    worktree, with git discovery capped there. ``CW_SESSION`` carries a stale
+    shared literal unless *omit_cw_session* drops it. The repo and session
+    worktree are reused when they already exist under *tmp_path*, so two calls
+    can share one clone.
 
-    The fence runs as its own ``bash -c`` invocation with **cwd = the detached
-    ``$TMPWT``** — the shell a headless worker would give it if it executed each
-    fenced block separately — and with ``TMPWT`` and ``FORK_POINT`` **unset**
-    (#2141 round 5). Those two are the setup fence's variables, and the gate-2
-    block must derive both itself; a fixture that exported them could not tell a
-    self-contained fence from one silently reading another fence's shell state.
+    The fence runs as its own ``bash -c`` invocation with **cwd = the repo
+    root**, which is checked out on the base branch, and with ``FORK_POINT``
+    **unset** (#2141 round 5): the gate-2 block must derive it itself; a
+    fixture that exported it could not tell a self-contained fence from one
+    silently reading another fence's shell state.
     ``SESSION_ROOT`` and ``GUARD_ROOT`` are still exported, pointing at the
-    detached checkout: they are round 4's poison decoys, and a fence that
-    consults either — or that falls back to the ambient cwd — resolves to the
-    gate worktree and fails these tests instead of silently skipping the gate.
+    repo root: they are round 4's poison decoys, and a fence that consults
+    either — or that falls back to the ambient cwd — resolves to the base-branch
+    checkout and fails these tests instead of silently skipping the gate.
 
     *session_branch* is the local branch the session worktree is checked out on,
     defaulting to ``<branch-name>`` itself; any other value leaves no worktree on
@@ -1277,13 +1258,9 @@ def _run_gate2_fence(
         global_scripts = home / ".claude" / "scripts"
         global_scripts.mkdir(parents=True, exist_ok=True)
         (global_scripts / _GATE2_SCRIPT).write_text(global_copy, encoding="utf-8")
-    _plant_gate2_key_script(key_script, home, session_wt)
 
     root = gate_root if gate_root is not None else tmp_path / "gate-root"
     root.mkdir(parents=True, exist_ok=True)
-    tmpwt = root / f"cw-gate-wt-{gate_key_for(repo, _GATE2_BRANCH)}"
-    if gate_worktree:
-        git_in(repo, "worktree", "add", "--detach", str(tmpwt), _GATE2_BRANCH)
 
     # The gate-key fences call `cw resolve-installed` on PATH; the shim keeps
     # that off any host `cw`, and RESOLVE_INSTALLED_NO_WAIT_ENV keeps every
@@ -1291,6 +1268,10 @@ def _run_gate2_fence(
     bin_dir = link_cw_shim(
         link_real_python3(write_guard_stub_bin(tmp_path, names=("uv",)))
     )
+    if uv_exec:
+        uv = bin_dir / "uv"
+        uv.write_text('#!/bin/sh\nshift 2\nexec python3 "$@"\n', encoding="utf-8")
+        uv.chmod(0o755)
     if break_git_diff:
         _write_failing_git_diff_stub(bin_dir)
     # Computed the same way the fence itself resolves `$SESSION_WT` (the
@@ -1298,63 +1279,53 @@ def _run_gate2_fence(
     # worktree-scoped, not `$CW_SESSION`-keyed (#2315), so the post-fence echo
     # reads them back from the session worktree, not from `/tmp`.
     session_wt_path = (tmp_path / "session-wt").resolve()
+    fence = substitute_fence_placeholders(
+        gate2_fence(),
+        {
+            "branch-name": _GATE2_BRANCH,
+            "ticket-id": _GATE2_TICKET,
+            "base": "main",
+        },
+    )
+    # A subshell, because the job body ends in `exit`: the scratch files are
+    # still echoed, and the body's exit code is still the result's.
     body = (
-        substitute_fence_placeholders(
-            gate2_fence(),
-            {
-                "branch-name": _GATE2_BRANCH,
-                "ticket-id": _GATE2_TICKET,
-                "base": "main",
-            },
-        )
-        + '\necho "${SCOPE_CONFORMANCE_OUTPUT-}"'
-        + f'\ncat "{session_wt_path}/.cw/touched-files.txt" 2>/dev/null'
-        + f'\ncat "{session_wt_path}/.cw/approved-extra.txt" 2>/dev/null || true'
-        + '\necho "GATE_TMPWT=${TMPWT-}"\n'
+        f"(\n{fence}\n)\ngate2_exit=$?"
+        f'\ncat "{session_wt_path}/.cw/touched-files.txt" 2>/dev/null'
+        f'\ncat "{session_wt_path}/.cw/approved-extra.txt" 2>/dev/null'
+        "\nexit $gate2_exit\n"
     )
     env = {
         "HOME": str(home),
         "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
         "CW_GATE_ROOT": str(root),
-        "SESSION_ROOT": str(tmpwt),
-        "GUARD_ROOT": str(tmpwt),
+        "SESSION_ROOT": str(repo),
+        "GUARD_ROOT": str(repo),
         **RESOLVE_INSTALLED_NO_WAIT_ENV,
     }
     if not omit_cw_session:
         env["CW_SESSION"] = cw_session_override or _GATE2_STALE_SESSION
-    # A missing gate worktree cannot also be the cwd; the repo root stands in,
-    # and is itself a decoy the fence must not resolve to.
-    cwd = tmpwt if gate_worktree else repo
+    # The repo root, checked out on the base branch, is itself a decoy the
+    # fence must not resolve to.
+    cwd = repo
     if cwd_outside_repo:
         cwd = tmp_path / "outside"
         cwd.mkdir(exist_ok=True)
         env["GIT_CEILING_DIRECTORIES"] = str(tmp_path)
-    try:
-        return subprocess.run(
-            ["bash", "-c", body],
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    finally:
-        _git_sandbox.run(
-            "worktree",
-            "remove",
-            "--force",
-            str(tmpwt),
-            cwd=str(repo),
-            text=False,
-            check=False,
-        )
-        shutil.rmtree(tmpwt, ignore_errors=True)
+    return subprocess.run(
+        ["bash", "-c", body],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
-def test_gate2_fence_resolves_the_session_worktree_from_the_gate_worktree(
+def test_gate2_fence_resolves_the_session_worktree_from_another_checkout(
     tmp_path: Path,
 ) -> None:
-    """The round-4 contract, executed: cwd is the detached gate worktree, no
+    """The round-4 contract, executed: cwd is another checkout of the repo, no
     anchor is inherited, and the fence still finds the session worktree's script
     and passes it the session worktree's absolute ``.cw/plan.md`` (#2141)."""
     result = _run_gate2_fence(tmp_path, session_copy=_GATE2_MARKER_CURRENT)
@@ -1390,21 +1361,19 @@ def test_gate2_fence_derives_tmpwt_and_fork_point_itself(tmp_path: Path) -> None
     )
 
 
-def test_gate2_fence_hard_stops_when_the_gate_worktree_is_missing(
-    tmp_path: Path,
-) -> None:
-    """No ``$TMPWT`` on disk → exit 3, never a silent skip (#2141 round 5).
-
-    Every ``git -C "$TMPWT"`` below would fail one at a time and leave the gate
-    looking like it ran, so the fence checks the directory up front.
-    """
-    result = _run_gate2_fence(
-        tmp_path, session_copy=_GATE2_MARKER_CURRENT, gate_worktree=False
+def test_gate2_passes_with_no_gate_worktree_on_disk(tmp_path: Path) -> None:
+    """#4268: gate 2 reads refs from the session worktree, so it runs before
+    any gate worktree exists and still sees the delivered file."""
+    result = _run_gate2_fence(tmp_path, session_copy=_GATE2_MARKER_CURRENT)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _INVOKED in result.stdout
+    assert not [
+        path for path in (tmp_path / "gate-root").iterdir() if "cw-gate-" in path.name
+    ]
+    touched = (tmp_path / "session-wt" / ".cw" / "touched-files.txt").read_text(
+        encoding="utf-8"
     )
-    assert result.returncode == 3, result.stdout
-    assert _INVOKED not in result.stdout
-    assert "gate worktree" in result.stdout
-    assert "missing" in result.stdout
+    assert _PROBE_FILE in touched.splitlines()
 
 
 def test_gate2_fence_hard_stops_when_the_touched_file_diff_fails(
@@ -1537,6 +1506,24 @@ def test_gate2_fence_runs_the_script_when_a_repair_entry_has_a_plan(
     assert result.returncode == 0, result.stdout + result.stderr
     assert _INVOKED in result.stdout
     assert _REPAIR_SKIP not in result.stdout
+
+
+def test_gate2_job_body_prints_drift_verdict_and_propagates_script_exit(
+    tmp_path: Path,
+) -> None:
+    script = (
+        _GATE2_MARKER_CURRENT
+        + "import json\n"
+        + "print(json.dumps({'triggered': True, 'extra_files': ['src/unplanned.py'], "
+        + "'allowed_extra': 0, 'plan_file_count': 1, 'delivered_file_count': 2, "
+        + "'approved_extra_files': []}))\n"
+        + "raise SystemExit(1)\n"
+    )
+    result = _run_gate2_fence(tmp_path, session_copy=script, uv_exec=True)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert '"triggered": true' in result.stdout
+    assert '"src/unplanned.py"' in result.stdout
+    assert "SCOPE_CONFORMANCE_EXIT=1" in result.stdout
 
 
 def test_gate2_fence_pins_the_repair_entry_skip() -> None:
@@ -1766,11 +1753,7 @@ def test_gate2_scratch_files_differ_across_worktrees_sharing_cw_session(
     keyed on ``$SESSION_WT`` (this worker's own session worktree) and never on
     ``$CW_SESSION``. Forces the collision via ``cw_session_override`` rather
     than relying on two distinct ``tmp_path`` roots to produce the same value,
-    which they do not.
-
-    Both workers also share one gate root (#2436): their gate worktrees are
-    keyed on clone identity plus branch, so the shared ``$CW_SESSION`` no
-    longer puts them on one path."""
+    which they do not."""
     shared_session = "shared-session-2315"
     shared_root = tmp_path / "shared-gate-root"
     result_a = _run_gate2_fence(
@@ -1791,12 +1774,6 @@ def test_gate2_scratch_files_differ_across_worktrees_sharing_cw_session(
     )
     assert result_a.returncode == 0, result_a.stdout + result_a.stderr
     assert result_b.returncode == 0, result_b.stdout + result_b.stderr
-    gate_a = _echoed_gate_tmpwt(result_a)
-    gate_b = _echoed_gate_tmpwt(result_b)
-    assert gate_a != gate_b
-    assert Path(gate_a).parent == Path(gate_b).parent == shared_root
-    assert shared_session not in gate_a
-    assert shared_session not in gate_b
 
     session_wt_a = (tmp_path / "worker-a" / "session-wt").resolve()
     session_wt_b = (tmp_path / "worker-b" / "session-wt").resolve()
@@ -1823,15 +1800,6 @@ def test_gate2_scratch_files_differ_across_worktrees_sharing_cw_session(
     assert shared_session not in approved_b
 
 
-def _echoed_gate_tmpwt(result: subprocess.CompletedProcess[str]) -> str:
-    """The ``$TMPWT`` the gate-2 fence derived, echoed by the runner."""
-    lines = [
-        line for line in result.stdout.splitlines() if line.startswith("GATE_TMPWT=")
-    ]
-    assert len(lines) == 1, result.stdout
-    return lines[0].removeprefix("GATE_TMPWT=")
-
-
 def test_gate2_runs_without_cw_session_env(tmp_path: Path) -> None:
     """The old ``: "${CW_SESSION:?...}"`` guard is gone: no ``$CW_SESSION`` at
     all still reaches the script (#2436)."""
@@ -1842,69 +1810,18 @@ def test_gate2_runs_without_cw_session_env(tmp_path: Path) -> None:
     assert _INVOKED in result.stdout
 
 
-def test_gate2_fence_hard_stops_when_gate_key_script_is_missing(
-    tmp_path: Path,
-) -> None:
-    """No gate_key.py anywhere → exit 3 with the install remedy, never a
-    fallback to a ``$CW_SESSION``-keyed path (#2436 R10)."""
-    result = _run_gate2_fence(
-        tmp_path, session_copy=_GATE2_MARKER_CURRENT, key_script=None
-    )
-    assert result.returncode == 3, result.stdout
-    assert _INVOKED not in result.stdout
-    assert_gate_key_helper_missing(result.stdout)
-    # The resolver's stderr names the candidates, proving gate 2's
-    # ${SESSION_WT:+...} and $HOME arguments reach `cw resolve-installed`
-    # in order (#3662).
-    assert "resolve-installed" in result.stderr
-    assert str(tmp_path / "home" / ".claude" / "scripts" / "gate_key.py") in (
-        result.stderr
-    )
-
-
-def test_gate2_fence_resolves_gate_key_from_the_session_worktree_copy(
-    tmp_path: Path,
-) -> None:
-    """A session-worktree copy alone is enough: gate 2 probes it first."""
-    result = _run_gate2_fence(
-        tmp_path, session_copy=_GATE2_MARKER_CURRENT, key_script="session"
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert _INVOKED in result.stdout
-    key = gate_key_for(tmp_path / "repo", _GATE2_BRANCH)
-    assert _echoed_gate_tmpwt(result) == str(
-        tmp_path / "gate-root" / f"cw-gate-wt-{key}"
-    )
-
-
-def test_gate2_gate_path_ignores_cw_session(tmp_path: Path) -> None:
-    """Same clone, two different ``$CW_SESSION`` values: one gate path."""
-    first = _run_gate2_fence(
-        tmp_path, session_copy=_GATE2_MARKER_CURRENT, cw_session_override="9141a90d"
-    )
-    second = _run_gate2_fence(
-        tmp_path, session_copy=_GATE2_MARKER_CURRENT, cw_session_override="7d5c53c2"
-    )
-    assert first.returncode == 0, first.stdout + first.stderr
-    assert second.returncode == 0, second.stdout + second.stderr
-    assert _echoed_gate_tmpwt(first) == _echoed_gate_tmpwt(second)
-    assert "9141a90d" not in _echoed_gate_tmpwt(first)
-
-
 def test_gate2_fence_hard_stops_when_the_cwd_is_outside_the_repo(
     tmp_path: Path,
 ) -> None:
-    """The R11 precondition, executed: from a cwd outside every worktree the
-    key cannot be computed, and the fence stops with exit 3 naming the
-    interpreter (#2436)."""
+    """The precondition, executed: from a cwd outside every worktree the
+    worktree list is empty, and the fence stops with exit 3 (#4268)."""
     result = _run_gate2_fence(
         tmp_path, session_copy=_GATE2_MARKER_CURRENT, cwd_outside_repo=True
     )
     assert result.returncode == 3, result.stdout
     assert _INVOKED not in result.stdout
-    assert re.search(
-        r"could not compute the gate key \(.*; Python 3\.\d+\.\d+.*\)", result.stdout
-    ), result.stdout
+    assert "cannot locate cw session worktree" in result.stdout
+    assert "gate key" not in result.stdout
 
 
 def test_canonical_template_shows_the_hard_stop_shape() -> None:

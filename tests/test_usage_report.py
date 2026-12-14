@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from cw.event_archive_retention import EventHistory
 from cw.exceptions import CwError
 from cw.models import Session, SessionStatus, Stage
 from cw.models.usage import (
@@ -21,6 +22,8 @@ from cw.models.usage import (
     UsageState,
     UsageUnavailableReason,
 )
+from cw.usage_flow import FlowReport, build_flow_report
+from cw.usage_flow_render import flow_to_json
 from cw.usage_report import (
     CostState,
     UsageReport,
@@ -31,6 +34,7 @@ from cw.usage_report import (
     model_label,
     report_to_json,
     resolve_window,
+    select_dispatched_sessions,
     select_sessions,
     sum_token_totals,
     window_anchor,
@@ -1053,3 +1057,64 @@ class TestSumTokenTotals:
 
     def test_empty_is_zero(self) -> None:
         assert sum_token_totals([]) == TokenTotals()
+
+
+def _flow(sessions: list[Session]) -> FlowReport:
+    return build_flow_report(
+        completed=sessions,
+        dispatched=sessions,
+        known_session_ids=frozenset(s.id for s in sessions),
+        history=EventHistory(
+            events=(),
+            oldest=_START,
+            spawned_session_ids=frozenset(s.id for s in sessions),
+        ),
+        window_start=_START,
+        window_end=_END,
+        orchestrator=None,
+    )
+
+
+class TestFlowSection:
+    """The optional ``--flow`` section (#4244)."""
+
+    def test_absent_flow_leaves_json_and_text_unchanged(self) -> None:
+        report = _build([_sess("a", _one())])
+
+        assert report.flow is None
+        assert "flow" not in report_to_json(report)
+        assert "Flow (" not in format_report(report)
+
+    @pytest.mark.parametrize(
+        "sessions",
+        [
+            pytest.param([], id="no-sessions"),
+            pytest.param([_sess("a", None)], id="no-usage"),
+            pytest.param([_sess("a", _one())], id="usage"),
+        ],
+    )
+    def test_flow_key_and_section_on_every_path(self, sessions: list[Session]) -> None:
+        report = build_usage_report(sessions, _WINDOW, flow=_flow(sessions))
+
+        payload = report_to_json(report)
+        assert payload["flow"] == flow_to_json(_flow(sessions))
+        assert "Flow (" in format_report(report)
+
+
+class TestSelectDispatchedSessions:
+    def test_ticket_name_and_started_at_end_exclusive(self) -> None:
+        inside = _sess("in", None, anchor=_START)
+        at_end = _sess("end", None, anchor=_END)
+        before = _sess("pre", None, anchor=_START - timedelta(seconds=1))
+        fix = _sess("fix", None, name="client-a/fix-T-1")
+        interactive = _sess("ui", None, name="client-a/impl")
+        naive = _sess("naive", None, anchor=_MID.replace(tzinfo=None))
+        completed_late = _sess(
+            "late", None, started_at=_MID, completed_at=_END + timedelta(days=1)
+        )
+
+        picked = select_dispatched_sessions(
+            [inside, at_end, before, fix, interactive, naive, completed_late], _WINDOW
+        )
+
+        assert [s.id for s in picked] == ["in", "naive", "late"]

@@ -25,6 +25,7 @@ from cw.auto_dev_result import (
     EXTERNAL_STATE_BLOCKER_REASON,
     FINALIZE_REGRESS_BLOCKER_REASONS,
     FREEFORM_BLOCKER_REASON_PREFIX,
+    GATE_NOT_RUN_BLOCKER_REASON,
     GATE_TIMEOUT_BLOCKER_REASON,
     IMPL_COMMENTS_UNREADABLE_AFTER_REGRESS_BLOCKER_REASON,
     KNOWN_BLOCKER_REASONS,
@@ -69,6 +70,7 @@ from cw.codex_review import (
 )
 from cw.codex_review._verdict._synthesis import _SCOPE_TIER_UNRESOLVABLE
 from cw.models import QueueItemStatus
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.stage_preflight import LEGACY_REASON_ALIASES, PreflightReason
 from cw.stage_verification.finalize_result import (
     MERGE_CONFLICT_POST_PUSH,
@@ -1011,6 +1013,8 @@ class TestKnownBlockerReasons:
         """Same lockstep for cw.codex_review._const's blocker reasons."""
         assert CODEX_MUST_FIX_MECHANICALLY_REJECTED in KNOWN_BLOCKER_REASONS
         assert FIX_LOOP_DIVERGING in KNOWN_BLOCKER_REASONS
+        # #4249: the read-only guard's refusal reason.
+        assert READ_ONLY_ROLE_WROTE in KNOWN_BLOCKER_REASONS
         # #2633: the four new fix-loop guard reasons, plus the sensitive-path
         # park that rendered "(unrecognized)" before it was registered.
         assert {
@@ -5162,6 +5166,58 @@ class TestGateTimeoutBlockerReason:
         assert result.blocker.reason == "agent_block"
         assert "mypy" in result.blocker.details
         assert result.blocker.reason in FINALIZE_REGRESS_BLOCKER_REASONS
+
+
+class TestGateNotRunBlockerReason:
+    """`gate_not_run` as a top-level blocker.reason: a gate job that was not
+    run (lost three times, errored three times, or cut off on a host without
+    the job runner). Mirrors TestGateTimeoutBlockerReason; `gate_timeout`
+    stays registered for stored rows.
+    """
+
+    def test_constant_value_and_registration(self) -> None:
+        assert GATE_NOT_RUN_BLOCKER_REASON == "gate_not_run"
+        assert GATE_NOT_RUN_BLOCKER_REASON in KNOWN_BLOCKER_REASONS
+        assert GATE_TIMEOUT_BLOCKER_REASON in KNOWN_BLOCKER_REASONS
+
+    def test_gate_not_run_excluded_from_finalize_regress(self) -> None:
+        assert GATE_NOT_RUN_BLOCKER_REASON not in FINALIZE_REGRESS_BLOCKER_REASONS
+
+    def test_gate_not_run_excluded_from_operator_unavailable(self) -> None:
+        assert GATE_NOT_RUN_BLOCKER_REASON not in OPERATOR_UNAVAILABLE_BLOCKER_REASONS
+
+    def test_blocked_gate_not_run_round_trips_as_open_enum(self) -> None:
+        """The reuse-path `gate_not_run` parses with no schema_version bump."""
+        p = _blocked_payload()
+        p["blocker"]["reason"] = GATE_NOT_RUN_BLOCKER_REASON
+        p["blocker"]["details"] = (
+            "Step 4c.6 reuse-path gate job not run: gate mypy, "
+            "CW_GATE_JOB_NOT_RUN gate=mypy lost=3"
+        )
+        result = parse_stdout(_wrap_sentinel(p))
+        assert isinstance(result, AutoDevResult)
+        assert result.blocker is not None
+        assert result.blocker.reason == GATE_NOT_RUN_BLOCKER_REASON
+
+    def test_create_path_gate_not_run_with_no_pr_info_round_trips(self) -> None:
+        """The create-path park parses at `stage4b_pr_create` with `pr: null`
+        and no `pr_info` key at all.
+        """
+        p = _blocked_payload()
+        p["stage_reached"] = "stage4b_pr_create"
+        p["blocker"]["stage"] = "stage4b_pr_create"
+        p["blocker"]["reason"] = GATE_NOT_RUN_BLOCKER_REASON
+        p["blocker"]["details"] = (
+            "Step 4c create path: /prep-pr Step 7 gate job not run: gate mypy"
+        )
+        assert "pr_info" not in p
+        result = parse_stdout(_wrap_sentinel(p))
+        assert isinstance(result, AutoDevResult)
+        assert result.pr is None
+        assert result.stage_reached == "stage4b_pr_create"
+        assert result.blocker is not None
+        assert result.blocker.stage == "stage4b_pr_create"
+        assert result.blocker.reason == GATE_NOT_RUN_BLOCKER_REASON
 
 
 class TestReviewAgentsRun:

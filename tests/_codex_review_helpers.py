@@ -21,6 +21,7 @@ from cw.auto_dev_result import Review
 from cw.blocked_result import make_blocked
 from cw.codex_fix_loop.cycle_restore import REF_ROOT
 from cw.codex_fix_loop.duplicate_reader import check_duplicate_reader
+from cw.codex_fix_loop.provenance import ValidProvenance, read_provenance
 from cw.codex_review import _prepare_review_pass, run_review
 from cw.codex_review._shard import plan_prompt_shards, split_diff_by_file
 from cw.codex_runner import CodexRunResult, FakeCodexRunner
@@ -28,6 +29,7 @@ from cw.config import save_state
 from cw.dev_queue import save_dev_queue
 from cw.gh import is_agent_authored
 from cw.models import CwState, DevQueueStore, QueueItemStatus, Stage, TicketTask
+from cw.read_only_guard import TurnOwner
 from cw.review_findings import AcceptedFinding, CapturedDiff, ReviewVerdict
 from cw.stage_verification.baseline import CycleBaseline, cycle_touched_paths
 from cw.ticket_snapshot import SnapshotContext
@@ -41,12 +43,35 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_fix_loop.provenance import RefusedProvenance
     from cw.codex_review import _ReviewPassInputs
     from cw.codex_review._shard import _ShardPlan
     from cw.review_findings import Finding
     from cw.stage_verification.fence import FenceBreach
     from cw.stage_verification.growth import LoopGrowthBudget
     from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
+
+#: The read-only guard owner for direct role-runner calls (#4249).
+TEST_OWNER = TurnOwner(ticket_id="TEST-1", client="test-client")
+
+
+def guard_repo(tmp_path: Path, name: str = "wt") -> Path:
+    """A clean one-commit git repo under *tmp_path*, idempotent per *name*.
+
+    A guarded role turn needs a worktree the read-only guard can snapshot
+    (#4249); a bare ``tmp_path`` is not a repo, and the scratch and state
+    directories under it would read as the turn's own writes.
+    """
+    repo = tmp_path / name
+    if (repo / ".git").exists():
+        return repo
+    repo.mkdir(parents=True, exist_ok=True)
+    git_in(repo, "init", "-b", "main")
+    git_in(repo, "config", "user.email", "test@example.com")
+    git_in(repo, "config", "user.name", "Test")
+    git_in(repo, "commit", "--allow-empty", "-m", "initial")
+    return repo
+
 
 # The redacted observed `gh issue view 2633 --json comments` payload (#2633).
 _OBSERVED_COMMENTS_FIXTURE = (
@@ -461,6 +486,21 @@ def assert_clean_after_refusal(worktree: Path, start_sha: str) -> str:
     ref = refs[-1]
     assert git_in(worktree, "cat-file", "-t", ref) == "commit"
     return ref
+
+
+def refused_provenance(worktree: Path) -> RefusedProvenance:
+    """The provenance record of the ref a refused cycle pinned (RFC 0024 I1).
+
+    Picks the same ref as :func:`assert_clean_after_refusal` and asserts it
+    reads as a valid record.
+    """
+    refs = git_in(
+        worktree, "for-each-ref", "--format=%(refname)", f"{REF_ROOT}/"
+    ).split()
+    assert refs, f"no edit ref pinned under {REF_ROOT}/"
+    read = read_provenance(worktree, refs[-1])
+    assert isinstance(read, ValidProvenance), read
+    return read.record
 
 
 def _stage_merge_from_other_branch(

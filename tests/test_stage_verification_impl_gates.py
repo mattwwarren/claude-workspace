@@ -45,7 +45,13 @@ from cw.stage_verification.baseline import (
     capture_cycle_baseline,
 )
 from cw.stage_verification.fence import FenceBreach, staged_set_breach
-from cw.stage_verification.impl_block import IMPL_FAILED, PLAN_MISSING, ImplBlock
+from cw.stage_verification.impl_block import (
+    IMPL_FAILED,
+    PLAN_MISSING,
+    REPAIRABLE_KINDS,
+    ImplBlock,
+    RefusalKind,
+)
 from cw.stage_verification.impl_gates import (
     MIN_SCOPE_SCRIPT_VERSION,
     check_empty_diff,
@@ -69,6 +75,7 @@ from tests._codex_review_helpers import (
     install_home_scope_script,
 )
 from tests._shared.git_repos import commit_tracked_file, git_in
+from tests._shared.scope_grant_builders import install_real_guard_script
 from tests._shared.workflow_text import _REPO_ROOT
 
 if TYPE_CHECKING:
@@ -127,10 +134,59 @@ def _scope(
         repo,
         task=task or _task(),
         plan_text=plan_text,
-        plan_path=repo / ".cw" / "plan.md",
         touched=touched,
         scratch=tmp_path / "scratch",
     )
+
+
+_EXTRAS = tuple(f"z/extra_{n}.py" for n in range(6))
+_WIDENED = _PLAN + "".join(f"- {path}\n" for path in _EXTRAS)
+
+
+def _write_cw(repo: Path, name: str, text: str) -> None:
+    target = repo / ".cw" / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+
+class TestGate2MeasuresAScratchCopy:
+    """#3920: the real script, fed the plan text and never a live file."""
+
+    def test_gate_2_measures_the_given_text_not_the_file_on_disk(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        install_real_guard_script()
+        _write_cw(repo, "plan.md", _WIDENED)
+        block, _ = _scope(repo, tmp_path, touched=("src/a.py", *_EXTRAS))
+        assert block is not None
+        assert block.reason == PLAN_SCOPE_DRIFT_BLOCKER_REASON
+        for path in _EXTRAS:
+            assert f"- {path}" in block.details
+
+    def test_a_pyproject_under_cw_cannot_raise_the_allowance(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        install_real_guard_script()
+        _write_cw(repo, "plan.md", _PLAN)
+        _write_cw(
+            repo, "pyproject.toml", "[tool.cw.scope_conformance]\nabs_floor = 999\n"
+        )
+        block, _ = _scope(repo, tmp_path, touched=("src/a.py", *_EXTRAS))
+        assert block is not None
+        assert block.reason == PLAN_SCOPE_DRIFT_BLOCKER_REASON
+
+    def test_the_worktree_thresholds_still_apply(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        install_real_guard_script()
+        touched = ("src/a.py", "z/one.py")
+        assert _scope(repo, tmp_path / "default", touched=touched)[0] is None
+        (repo / "pyproject.toml").write_text(
+            "[tool.cw.scope_conformance]\nabs_floor = 0\n", encoding="utf-8"
+        )
+        block, _ = _scope(repo, tmp_path / "tuned", touched=touched)
+        assert block is not None
+        assert block.reason == PLAN_SCOPE_DRIFT_BLOCKER_REASON
 
 
 class TestNoPlanSensitiveBlock:
@@ -434,8 +490,10 @@ class TestGate2:
         script.write_text(
             "# cw-script-version: 3\n"
             "import json, os, sys\n"
+            "plan = sys.argv[sys.argv.index('--plan') + 1]\n"
             "seen = {'argv': sys.argv, 'exe': sys.executable, 'cwd': os.getcwd(),\n"
-            "        'git_dir': 'GIT_DIR' in os.environ}\n"
+            "        'git_dir': 'GIT_DIR' in os.environ,\n"
+            "        'plan_text': open(plan).read()}\n"
             f"json.dump(seen, open({str(log)!r}, 'w'))\n"
             "print(json.dumps({'triggered': False, 'extra_files': []}))\n",
             encoding="utf-8",
@@ -449,8 +507,21 @@ class TestGate2:
         touched_file = Path(argv[argv.index("--touched-files") + 1])
         assert touched_file.read_text(encoding="utf-8").splitlines() == ["a.py", "b.py"]
         assert repo not in touched_file.parents
-        assert argv[argv.index("--plan") + 1] == str(repo / ".cw" / "plan.md")
+        plan_copy = Path(argv[argv.index("--plan") + 1])
+        assert plan_copy == tmp_path / "scratch" / "plan.md"
+        assert seen["plan_text"] == _PLAN
+        assert repo not in plan_copy.parents
         assert "--approved-extra-files" not in argv
+
+    def test_an_unusable_scratch_directory_is_impl_failed(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        install_home_scope_script(0, "{}", "")
+        (tmp_path / "scratch").write_text("not a directory", encoding="utf-8")
+        block, _ = _scope(repo, tmp_path)
+        assert block is not None
+        assert block.reason == IMPL_FAILED
+        assert "the scope-conformance script did not run" in block.details
 
     def test_approved_extra_files_bound_by_ancestry(
         self, repo: Path, tmp_path: Path
@@ -557,6 +628,43 @@ class TestQualityGates:
     def test_green_gate_passes(self, repo: Path, tmp_path: Path) -> None:
         install_home_prep_pr_state(tmp_path / "state", ("lint", "true", 5.0))
         assert self._run(repo, []) is None
+
+    def test_a_red_gate_block_is_repairable(self, repo: Path, tmp_path: Path) -> None:
+        install_home_prep_pr_state(tmp_path / "state", ("lint", "exit 1", 5.0))
+        block = self._run(repo, [])
+        assert block is not None
+        assert block.kind is RefusalKind.QUALITY_GATE_RED
+        assert block.kind in REPAIRABLE_KINDS
+
+    def test_repairable_kinds_are_exactly_the_gate_kinds(self) -> None:
+        assert {
+            RefusalKind.QUALITY_GATE_RED,
+            RefusalKind.RUFF,
+            RefusalKind.MYPY_TOUCHED,
+            RefusalKind.MYPY_BASELINE,
+        } == REPAIRABLE_KINDS
+
+    @pytest.mark.parametrize(
+        ("gate", "command"),
+        [
+            ("fmt", "echo changed > src/a.py"),
+            ("detect-secrets", "echo found; exit 1"),
+            ("scan", "echo 'leak: gitleaks found one'; exit 1"),
+        ],
+    )
+    def test_dirtied_and_secret_scanner_blocks_are_not_repairable(
+        self, repo: Path, tmp_path: Path, gate: str, command: str
+    ) -> None:
+        install_home_prep_pr_state(tmp_path / "state", (gate, command, 5.0))
+        block = self._run(repo, [])
+        assert block is not None
+        assert block.kind is RefusalKind.OTHER
+        assert block.kind not in REPAIRABLE_KINDS
+
+    def test_an_unavailable_block_is_not_repairable(self, repo: Path) -> None:
+        block = self._run(repo, [])
+        assert block is not None
+        assert block.kind is RefusalKind.OTHER
 
     @pytest.mark.parametrize("command", ["exit 1", "echo x > src/a.py"])
     def test_never_parks_codex_fix_gate_failed(

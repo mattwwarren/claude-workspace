@@ -51,6 +51,7 @@ from cw.codex_fix_loop.hook_failure import (
     repair_excerpt,
 )
 from cw.codex_fix_loop.park import _park_fence_breach, _park_fix_failure
+from cw.codex_fix_loop.provenance import fix_seed
 from cw.codex_review import (
     _CATEGORY_TO_REASON,
     FIX_CYCLE_COMMIT_PREFIX,
@@ -60,6 +61,7 @@ from cw.codex_review import (
 )
 from cw.codex_review._const import _JSON_FLAG
 from cw.models.enums import DEFAULT_FIX_SANDBOX_MODE, SandboxMode
+from cw.opencode_runner import HOST_KILL_RULE
 from cw.stage_verification.baseline import (
     CycleBaseline,
     DirtyStart,
@@ -154,6 +156,7 @@ _FIX_SCOPE_RULES = (
     "improving it.\n"
     "- Do not revert, re-add, or rewrite work from earlier commits on this "
     "branch beyond what a finding explicitly requires.\n"
+    f"- {HOST_KILL_RULE}\n"
     "- Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they "
     "match every process on the host, including other worktrees' identical "
     "test runs, so the loop may never exit. Run the command in the "
@@ -384,6 +387,10 @@ class _CycleContext:
     snapshot: _PersistedSnapshot
     had_real_commit: bool
     reasoning_effort: str | None
+    # RFC 0024 D-I3 (#4248): what a refusal's provenance record is built from.
+    plan_text: str | None
+    base_branch: str
+    allowed_files: frozenset[str] | None
     fix_sandbox_mode: SandboxMode = DEFAULT_FIX_SANDBOX_MODE
     # #3693: operator-tolerated exact paths for the clean-start probe.
     tolerated: frozenset[str] = frozenset()
@@ -456,8 +463,12 @@ class _CycleContext:
             return None, measured
         return self.park_breach(gate_failure_breach(failure, self.cycle)), touched
 
-    def _restore(self, reason: str) -> CycleRestore | None:
-        """Pin the cycle's edits under a ref and reset to HEAD (#2967)."""
+    def _restore(self, reason: str, diagnostics: str) -> CycleRestore | None:
+        """Pin the cycle's edits under a ref and reset to HEAD (#2967).
+
+        *diagnostics* is the park's own text; it is redacted before it is
+        written into the ref's provenance record.
+        """
         if self.baseline is None:
             return None
         return preserve_and_reset(
@@ -467,12 +478,23 @@ class _CycleContext:
             client=self.task.client,
             cycle=self.cycle,
             reason=reason,
+            provenance=functools.partial(
+                fix_seed,
+                self.worktree,
+                base_branch=self.base_branch,
+                plan_text=self.plan_text,
+                allowed_files=self.allowed_files,
+                diagnostics=diagnostics,
+                fallback_base=self.baseline.head_sha,
+            ),
         )
 
     def park_breach(self, breach: FenceBreach) -> _Park:
         """Park the cycle uncommitted for a guard's *breach*."""
         if breach.restorable:
-            breach = apply_to_breach(breach, self._restore(breach.reason))
+            breach = apply_to_breach(
+                breach, self._restore(breach.reason, breach.details)
+            )
         return _park_fence_breach(
             task=self.task,
             worktree=self.worktree,
@@ -501,7 +523,7 @@ class _CycleContext:
         tree is still dirty, so a verified restore makes a transient reason
         retry-eligible again.
         """
-        restore = self._restore(_CATEGORY_TO_REASON[category])
+        restore = self._restore(_CATEGORY_TO_REASON[category], stderr or stdout)
         left_edits = check_left_edits and _left_edits(self.worktree, self.tolerated)
         return _park_fix_failure(
             task=self.task,
@@ -876,6 +898,9 @@ def _run_fix_and_commit(
         snapshot=snapshot,
         had_real_commit=had_real_commit_so_far,
         reasoning_effort=reasoning_effort,
+        plan_text=plan_text,
+        base_branch=base_branch,
+        allowed_files=allowed_files,
         fix_sandbox_mode=fix_sandbox_mode,
         gate_tokens=[] if gate_tokens is None else gate_tokens,
         tolerated=tolerated,

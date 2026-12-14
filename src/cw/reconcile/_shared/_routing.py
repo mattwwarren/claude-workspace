@@ -11,6 +11,7 @@ queue mutations reconcile applies. Imports ``_constants``; defers its
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, NamedTuple
 
 from cw.auto_dev_result import (
@@ -23,6 +24,7 @@ from cw.auto_dev_result import (
 )
 from cw.config import get_client
 from cw.dev_queue import (
+    BRANCH_STALENESS_GATE_DISPOSITION,
     dev_queue_lock,
     load_dev_queue,
     save_dev_queue,
@@ -51,6 +53,7 @@ from cw.result import EmitOutcome, _record_result_emitted_audit, emit_result_on_
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from contextlib import AbstractContextManager
 
     from cw.models import Session
     from cw.models.usage import SessionUsage
@@ -297,6 +300,45 @@ def find_running_task_for_session(
     return lookup.target
 
 
+def impl_branch_verdicts_for_session(
+    ticket_id: str, cw_session_id: str
+) -> AbstractContextManager[None]:
+    """The IMPL ``branch_behind_main`` verdict for a Stop, computed lock-free (#4145).
+
+    The Stop hook routes a claude-native completion under ``sessions_lock`` and
+    ``dev_queue_lock``, where no git may run (ADR-0019), so the conflict probe
+    for the session's RUNNING IMPL row runs here, before either lock, and the
+    returned context manager installs its verdict
+    (:func:`cw.dispatch.branch_freshness.precomputed_branch_conflicts`) around
+    the locked section. A row that is absent or not at IMPL gets a no-op
+    without importing ``cw.dispatch``; REVIEW rows are not gated on this path.
+
+    Fails open: an unreadable queue or client config, or a git failure, logs a
+    warning and returns a no-op, so the gate does not park on this Stop.
+    """
+    try:
+        row = find_running_task_for_session(ticket_id, cw_session_id)
+        if row is None or row.stage != Stage.IMPL:
+            return nullcontext()
+        # Function-level for the same cycle and hot-path reasons as the
+        # cw.dispatch import in _apply_sentinel_to_task below (#698).
+        from cw.dispatch.branch_freshness import (
+            precomputed_branch_conflicts,
+            row_branch_conflicts,
+        )
+
+        verdicts = row_branch_conflicts(row, _deps.load_effective_clients())
+    except (OSError, ValueError, CwError):
+        _log.warning(
+            "session=%s pre-lock branch-conflict probe failed; the IMPL "
+            "branch_behind_main gate will not park on this Stop",
+            cw_session_id,
+            exc_info=True,
+        )
+        return nullcontext()
+    return precomputed_branch_conflicts(verdicts)
+
+
 def _route_stopped_without_sentinel(ticket_id: str, session: Session) -> None:
     """Park a headless task BLOCKED_ON_USER after an abandoned exit (GitHub #2135).
 
@@ -379,6 +421,12 @@ def _apply_sentinel_to_task(
     idle watchdog does not clear it), so the rescue can re-find it. Returns a
     ``SentinelRouteOutcome`` -- see its docstring for ``rescued``/``routed``.
 
+    A parked row this session owns whose disposition is ``branch_behind_main``
+    (#4145) is never rescued: a replay of the sentinel that parked it carries no
+    new evidence about the branch, and no verdict is installed on reconcile
+    routes. The row is not written and the outcome is ``routed=True``, so the
+    session still completes; ``cw dev-queue requeue`` releases the park.
+
     Takes the owning ``session`` (not just its id) because the BlockedResult
     arm records ``session.id`` on its ``SENTINEL_BLOCKED_RESULT_REQUEUED``
     audit event; the task lookup itself keys off ``session.id`` alone.
@@ -404,7 +452,8 @@ def _apply_sentinel_to_task(
     sentinel arm: a forward advance, a BlockedResult requeue to PENDING, a
     BlockedResult landing FAILED, and the #918 rescue of a parked row. It is
     NOT added on a stage-mismatch refusal or on the late-BlockedResult no-op
-    against a parked row, nor when ``before_persist`` abandons the write.
+    against a parked row or a preserved ``branch_behind_main`` park, nor when
+    ``before_persist`` abandons the write.
     Only the Stop hook's headless call passes it (the row leaves RUNNING and
     clears ``session_id`` here, so the ``SESSION_COMPLETED`` consumer can no
     longer match it); ``None``, the default for every reconcile caller, leaves
@@ -477,7 +526,12 @@ def _apply_sentinel_to_task(
         landed_terminal = False
         stage_refused = False
         mutated = True
-        if isinstance(sentinel, AutoDevResult):
+        # #4145: a conflict park is never rescued (see the docstring).
+        holds_branch_park = (
+            target_status != QueueItemStatus.RUNNING
+            and target.disposition == BRANCH_STALENESS_GATE_DISPOSITION
+        )
+        if isinstance(sentinel, AutoDevResult) and not holds_branch_park:
             was_finalizing = target.stage is Stage.FINALIZE
             # Delegate to the shared B2 staged advance decision so both the
             # consume path (_apply_events_to_store) and the reconcile
@@ -514,7 +568,10 @@ def _apply_sentinel_to_task(
             # core already left `target` untouched, but skip the write too.
             mutated = routed
             stage_refused = not routed
-        elif target_status == QueueItemStatus.RUNNING:
+        elif (
+            isinstance(sentinel, BlockedResult)
+            and target_status == QueueItemStatus.RUNNING
+        ):
             # BlockedResult on a live RUNNING task. A parked task falls through
             # to an implicit no-op — a BlockedResult carries no success signal,
             # so leave it parked (never a false FAILED/COMPLETED on a rescue
@@ -531,7 +588,8 @@ def _apply_sentinel_to_task(
             landed_terminal = not routed
         else:
             # True no-op: a late BlockedResult against an already-parked task
-            # carries no success signal and must not write (#918).
+            # carries no success signal and must not write (#918). A
+            # branch_behind_main park (#4145) lands here for either sentinel.
             mutated = False
 
         if routed and before_persist is not None and before_persist() is False:

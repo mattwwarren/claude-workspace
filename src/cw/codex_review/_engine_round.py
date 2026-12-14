@@ -44,6 +44,11 @@ from cw.exceptions import CwError
 from cw.models import CODEX_BACKEND
 from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
 from cw.models.usage import UsageStage
+from cw.read_only_guard import (
+    READ_ONLY_ROLE_WROTE,
+    ReadOnlyTurnRefusedError,
+    TurnOwner,
+)
 from cw.review_convergence import resolve_loop_diff_base
 from cw.review_engine.constants import (
     CAUSE_DEFAULT_BRANCH_UNRESOLVED,
@@ -133,6 +138,14 @@ class EnginePassInputs:
     max_prompt_chars: int | None
     reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT
+    # The fix loop's tolerated paths (#3693), filtered by every role's and the
+    # aggregator's read-only guard (#4249).
+    tolerated: frozenset[str] = frozenset()
+
+    @property
+    def owner(self) -> TurnOwner:
+        """The read-only guard identity for every turn in this pass (#4249)."""
+        return TurnOwner.for_task(self.task, tolerated=self.tolerated)
 
 
 @dataclass(frozen=True)
@@ -389,7 +402,11 @@ def _run_roles(
         session_id=inputs.session_id,
         max_prompt_chars=inputs.max_prompt_chars,
         reviewer_sandbox_mode=inputs.reviewer_sandbox_mode,
+        owner=inputs.owner,
     )
+    refused = next((f for f in run.failures if f.reason == READ_ONLY_ROLE_WROTE), None)
+    if refused is not None:
+        return _park(inputs, cycle, READ_ONLY_ROLE_WROTE, refused.detail)
     failed = _role_failure(run)
     if failed is None:
         return run
@@ -405,22 +422,30 @@ def _run_aggregation(
     loaded: _Loaded,
     run: ShardedRun,
 ) -> ValidatedSummary | _Failure:
-    """The aggregation turn, then the shared precheck and summary checks."""
-    failure: SummaryFailure | None = run_codex_aggregator(
-        runner=relabeled(inputs.runner, UsageStage.ENGINE_AGGREGATE),
-        worktree=inputs.worktree,
-        head_sha=loaded.head,
-        aggregation_prompt=loaded.manifest.aggregation_prompt
-        + _delta_instructions(loaded),
-        role_documents=[
-            (doc.reviewer_role, doc.model_dump_json()) for doc in run.documents
-        ],
-        summary_path=loaded.summary_path,
-        model=inputs.model,
-        reasoning_effort=inputs.reasoning_effort,
-        timeout_seconds=inputs.wall_clock_budget_seconds,
-        max_prompt_chars=inputs.max_prompt_chars,
-    )
+    """The aggregation turn, then the shared precheck and summary checks.
+
+    A read-only guard refusal of the aggregation turn (#4249) parks the round,
+    non-retryable, with the guard's reason and details.
+    """
+    try:
+        failure: SummaryFailure | None = run_codex_aggregator(
+            runner=relabeled(inputs.runner, UsageStage.ENGINE_AGGREGATE),
+            worktree=inputs.worktree,
+            head_sha=loaded.head,
+            aggregation_prompt=loaded.manifest.aggregation_prompt
+            + _delta_instructions(loaded),
+            role_documents=[
+                (doc.reviewer_role, doc.model_dump_json()) for doc in run.documents
+            ],
+            summary_path=loaded.summary_path,
+            model=inputs.model,
+            reasoning_effort=inputs.reasoning_effort,
+            timeout_seconds=inputs.wall_clock_budget_seconds,
+            max_prompt_chars=inputs.max_prompt_chars,
+            owner=inputs.owner,
+        )
+    except ReadOnlyTurnRefusedError as exc:
+        return _park(inputs, cycle, exc.reason, exc.details)
     if failure is not None:
         outcome: SummaryFailure | ValidatedSummary = failure
     else:

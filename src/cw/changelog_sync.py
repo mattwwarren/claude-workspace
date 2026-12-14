@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final, cast
 
-from cw._git import run_git
+from cw._git import run_git, run_git_unbounded
 from cw._text import redact
 from cw.changelog_rebuild import (
     ChangelogRebuildError,
@@ -72,8 +72,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "COMMIT_MESSAGE",
-    "COMMIT_TIMEOUT_SECONDS",
-    "DETAIL_LIMIT",
     "DISPOSITION_DEFAULT_BASE",
     "DISPOSITION_DIRTY_WORKTREE",
     "UNION_COMMIT_MESSAGE",
@@ -110,10 +108,6 @@ UNION_COMMIT_MESSAGE: Final = (
     "chore(changelog): merge the epic base to clear a CHANGELOG union conflict"
     " GitHub reports (#3861)"
 )
-
-#: Bound on the merge and the commit: the commit runs the repo's own
-#: pre-commit hook, which is not bypassed.
-COMMIT_TIMEOUT_SECONDS: Final = 120.0
 
 #: Bound on the release-tag fetch, the one network call.
 TAG_FETCH_TIMEOUT_SECONDS: Final = 30.0
@@ -217,6 +211,25 @@ def _checked(
 ) -> subprocess.CompletedProcess[str]:
     """:func:`git_bounded`, raising :class:`GitFailedError` on a non-zero exit."""
     result = git_bounded(worktree, argv, timeout)
+    if result.returncode != 0:
+        include = argv[0] in _OUTPUT_DETAIL_COMMANDS
+        raise GitFailedError(
+            failure_detail(argv[0], result, include_output=include, scrub=_scrub_output)
+        )
+    return result
+
+
+def _hooked(worktree: Path, argv: list[str]) -> subprocess.CompletedProcess[str]:
+    """A hook-running git call (merge, commit): unbounded, file-captured (#4269).
+
+    Raises :class:`GitFailedError` on a launch failure or non-zero exit, with
+    the same messages as :func:`git_bounded` / :func:`_checked`.
+    """
+    try:
+        result = run_git_unbounded(argv, cwd=worktree)
+    except (OSError, ValueError) as exc:
+        msg = f"git {argv[0]} could not run: {exc}"
+        raise GitFailedError(msg) from exc
     if result.returncode != 0:
         include = argv[0] in _OUTPUT_DETAIL_COMMANDS
         raise GitFailedError(
@@ -541,20 +554,12 @@ def _fetch_release_tags(worktree: Path) -> list[str]:
 def _merge_and_commit(worktree: Path, move: _Move, timeout: float) -> None:
     """The plain union merge, or the rebuild's merge, write and commit."""
     if move.text is None:
-        _checked(
-            worktree,
-            ["merge", "--no-ff", "-m", move.message, move.base_sha],
-            COMMIT_TIMEOUT_SECONDS,
-        )
+        _hooked(worktree, ["merge", "--no-ff", "-m", move.message, move.base_sha])
         return
-    _checked(
-        worktree,
-        ["merge", "--no-ff", "--no-commit", move.base_sha],
-        COMMIT_TIMEOUT_SECONDS,
-    )
+    _hooked(worktree, ["merge", "--no-ff", "--no-commit", move.base_sha])
     (worktree / _CHANGELOG).write_bytes(move.text.encode("utf-8"))
     _checked(worktree, ["add", "--", _CHANGELOG], timeout)
-    _checked(worktree, ["commit", "-m", move.message], COMMIT_TIMEOUT_SECONDS)
+    _hooked(worktree, ["commit", "-m", move.message])
 
 
 def _apply(worktree: Path, move: _Move, timeout: float) -> ChangelogSync:
@@ -595,6 +600,11 @@ def _apply(worktree: Path, move: _Move, timeout: float) -> ChangelogSync:
         _merge_and_commit(worktree, move, timeout)
     except (GitFailedError, OSError) as exc:
         return _abort(worktree, move, "\n".join([*fetch_notes, str(exc)]), timeout)
+    except BaseException:
+        # Why: the merge and commit have no clock, so a Ctrl-C on a hung hook
+        # is how they end; it must not leave a MERGE_HEAD behind.
+        _abort(worktree, move, "interrupted", timeout)
+        raise
     return _answer(
         SyncState.MOVED,
         move.base_sha,
@@ -629,11 +639,12 @@ def sync_changelog(
     report ``moved``. ``default_branch`` names the repo default for that refusal;
     omitted, it is read from ``origin/HEAD``.
 
-    Never raises and never fetches a branch: ``origin/<base>`` is merged as
-    the caller left it. Before a merge, and only then, ``origin``'s release tags
-    are fetched best-effort (#4070). Every git call is bounded by *timeout* (the
-    merge and commit by :data:`COMMIT_TIMEOUT_SECONDS`, the tag fetch by
-    :data:`TAG_FETCH_TIMEOUT_SECONDS`).
+    Never raises (an interrupt aborts the merge and is re-raised) and never
+    fetches a branch: ``origin/<base>`` is merged as the caller left it. Before
+    a merge, and only then, ``origin``'s release tags are fetched best-effort
+    (#4070), bounded by :data:`TAG_FETCH_TIMEOUT_SECONDS`. Every other git call
+    is bounded by *timeout* except the merge and the commit, which run the
+    repo's own hooks and take no limit (#4269).
     """
     head = _head_sha(worktree, timeout)
     analysed = _analyse(

@@ -1,6 +1,6 @@
 [project]
 name = "claude-workspace"
-version = "1.122.0"
+version = "1.124.0"
 description = "Multi-session workspace orchestrator for Claude Code"
 readme = "README.md"
 authors = [
@@ -114,6 +114,9 @@ packages = ["src/cw"]
 # older tags are accepted history (#2304).
 since_tag = "v1.51.0"
 
+[tool.coverage.run]
+core = "sysmon"  # as CI measures (COVERAGE_CORE: sysmon); shortens a local run
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
@@ -132,6 +135,7 @@ markers = [
     "release_cut: the changelog-machinery test set a release cut runs as a precaution (freeze check, sibling-bullet repair, rebuild and sync, merge-conflict classifier, release-tag and gate workflows); membership is pinned by RELEASE_CUT_FILES in tests/test_release_cut_set.py; run with -m release_cut",
     "tool_launch_expected(*names): exempt a deliberate, refused launch of the named guarded tool(s) (gh, claude, codex, opencode, uv, pre-commit, and cw for a long-running command, #3981; no names = all) from the launch-recorder teardown check (#3078)",
     "raw_git_allowed: exempt a test that launches git raw by design (bytes argv, the Popen-ceiling self-tests) from the raw-git guard (#3078); everything else uses tests/_git_sandbox.py",
+    "real_repair_worker: let the test spawn the real detached conflict-repair job process (#4269); every other test gets a stand-in for spawn_repair_worker that fails the test at teardown if called",
     "real_cw_write_allowed: exempt a test that must write under the real checkout's .cw/ from the real-.cw write guard (#3113); justify every use in the PR",
     "lock_violations_expected(*kinds): exempt a deliberate lock-invariant violation ('reentry', 'order', 'subprocess') from the harness teardown check (#1233, ADR-0019); a lock leak cannot be exempted",
 ]
@@ -341,6 +345,16 @@ ignore = [
 # off module import. Deferred import is the sanctioned mechanism, not a
 # workaround.
 "src/cw/dev_queue/crud.py" = ["PLC0415"]
+# read_only_guard (#4249) defers stage_verification.baseline,
+# codex_fix_loop.gate_autofix / cycle_restore / restore_report and
+# review_engine.constants inside functions: baseline imports
+# codex_review_persist, which imports cw.codex_review, and the codex_fix_loop
+# modules reach cw.codex_review too, while cw.codex_review._roles imports this
+# package; codex_review/__init__ imports _capability before it binds _const.
+# A top-level import is that cycle. Deferred imports are the sanctioned
+# mechanism.
+"src/cw/read_only_guard/_snapshot.py" = ["PLC0415"]
+"src/cw/read_only_guard/_restore.py" = ["PLC0415"]
 # approval defers cw.dispatch._should_gate_for_signoff (dev_queue ↔ dispatch
 # cycle) plus cw.auto_dev_result.SCOPE_GATED_APPROVAL_STATUSES / cw.config
 # .load_state inside _approve_ticket_locked. Deferred imports are the

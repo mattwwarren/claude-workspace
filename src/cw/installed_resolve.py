@@ -11,6 +11,9 @@ and never shells out.
 
 Diagnostics only: nothing here changes which file is chosen. The first
 candidate in the given order that classifies as ``ok`` wins, as before.
+The one exception is ``gitdir_of``, a filesystem-only ``.git`` resolver that
+``cw.branch_ahead`` also imports for a production measurement (#4053). Nothing
+in this module shells out.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ __all__ = [
     "format_recovered",
     "format_report",
     "git_in_flight",
+    "gitdir_of",
     "resolve_first_present",
 ]
 
@@ -116,8 +120,12 @@ def _nearest_existing(path: Path) -> Path | None:
     return None
 
 
-def _gitdir_of(dot_git: Path) -> Path | None:
-    """Return the git directory named by a ``.git`` entry, or ``None``."""
+def gitdir_of(dot_git: Path) -> Path | None:
+    """Return the git directory named by a ``.git`` entry, or ``None``.
+
+    Public since #4053: ``cw.branch_ahead.merge_in_progress`` reads
+    ``MERGE_HEAD`` through it under ``sessions_lock``.
+    """
     if dot_git.is_dir():
         return dot_git
     if not dot_git.is_file():
@@ -141,7 +149,7 @@ def _find_git_dir(start: Path) -> Path | None:
         if not os.path.lexists(dot_git):
             continue
         try:
-            return _gitdir_of(dot_git)
+            return gitdir_of(dot_git)
         except OSError:
             return None
     return None

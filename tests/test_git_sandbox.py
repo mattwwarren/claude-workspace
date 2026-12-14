@@ -670,16 +670,6 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
     ("tests/_changelog_repair_helpers.py", "ScriptedGit.__call__", "argv-data"): 1,
     ("tests/_git_sandbox.py", "run", "argv-data"): 1,
     (
-        "tests/test_check_changelog_frozen.py",
-        "test_reachable_tags_head_git_failure_is_a_freeze_check_error._failing",
-        "fake-return",
-    ): 1,
-    (
-        "tests/test_check_changelog_frozen.py",
-        "test_reachable_tags_merge_head_git_failure_is_a_freeze_check_error._failing",
-        "fake-return",
-    ): 1,
-    (
         "tests/test_merge_probe.py",
         "TestFailureDetail.test_default_ignores_stdout",
         "fake-return",
@@ -868,6 +858,11 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
     ): 1,
     (
         "tests/test_git.py",
+        "TestRunGitUnbounded.test_stdout_and_stderr_are_kept_apart",
+        "comparison",
+    ): 1,
+    (
+        "tests/test_git.py",
         "TestRunGit.test_kwargs_are_forwarded_with_a_clean_env",
         "comparison",
     ): 1,
@@ -901,6 +896,11 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
     (
         "tests/test_mechanical_repair.py",
         "test_success_small_tier_pushes_with_lease_and_arms_pinned_to_new_sha",
+        "comparison",
+    ): 1,
+    (
+        "tests/test_mechanical_repair.py",
+        "test_before_push_snapshot_is_the_fence_that_decides_the_arm",
         "comparison",
     ): 1,
     ("tests/test_mechanical_repair_real_git.py", "_logged_git._logged", "argv-data"): 1,

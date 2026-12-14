@@ -9,9 +9,13 @@ and mixed-ending cases and the helper-move enforcement test.
 from __future__ import annotations
 
 import ast
+import contextlib
+import os
 import shlex
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -44,9 +48,11 @@ from tests._shared.git_repos import git_in, init_bare_origin, install_pre_commit
 pytestmark = pytest.mark.release_cut
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 _TESTS = Path(__file__).resolve().parent
+# The pre-commit hook helper sleeps this long holding the commit's stdout.
+_HOOK_HELPER_SECONDS = 60
 _MOVED = frozenset(
     {
         "TICKET",
@@ -119,6 +125,35 @@ _FAILING_HOOK_BODY = (
 
 
 # --- moved / created-subsection ----------------------------------------------
+
+
+def _hooked_fake(
+    monkeypatch: pytest.MonkeyPatch,
+    respond: Callable[[list[str]], subprocess.CompletedProcess[str] | None],
+) -> list[list[str]]:
+    """Answer ``changelog_sync.run_git_unbounded`` calls with *respond* first.
+
+    *respond* returns a result, raises, or returns ``None`` to run real git.
+    The merge and the commit are the only calls routed here (#4269).
+    """
+    real = changelog_sync.run_git_unbounded
+    calls: list[list[str]] = []
+
+    def _fake(
+        argv: Sequence[str], *, cwd: Path | str | None
+    ) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        answer = respond(list(argv))
+        return real(argv, cwd=cwd) if answer is None else answer
+
+    monkeypatch.setattr(changelog_sync, "run_git_unbounded", _fake)
+    return calls
+
+
+def _hook_says_no(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+    if argv[0] == "commit":
+        return subprocess.CompletedProcess(argv, 1, "", "hook said no\n")
+    return None
 
 
 def test_moved_merges_once_and_rehomes_the_bullet(
@@ -368,16 +403,7 @@ def test_an_unresolvable_base_is_unavailable(straddle: ReleaseMovedRepo) -> None
 def test_a_failed_commit_aborts_the_merge(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
-
-    def _failing_commit(
-        worktree: Path, argv: list[str], timeout: float
-    ) -> subprocess.CompletedProcess[str]:
-        if argv[0] == "commit":
-            return subprocess.CompletedProcess(argv, 1, "", "hook said no\n")
-        return real(worktree, argv, timeout)
-
-    monkeypatch.setattr(changelog_sync, "git_bounded", _failing_commit)
+    _hooked_fake(monkeypatch, _hook_says_no)
     before = _state(straddle.clone)
 
     result = sync_changelog(straddle.clone, "main")
@@ -393,22 +419,28 @@ def test_a_failed_abort_is_named_in_the_detail(
 ) -> None:
     real = changelog_sync.git_bounded
 
-    def _failing(
+    def _unlaunchable_commit(
+        argv: list[str],
+    ) -> subprocess.CompletedProcess[str] | None:
+        if argv[0] == "commit":
+            msg = "no git"
+            raise OSError(msg)
+        return None
+
+    def _failing_abort(
         worktree: Path, argv: list[str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
-        if argv[0] == "commit":
-            msg = "git commit timed out after 120s"
-            raise GitFailedError(msg)
         if argv[:2] == ["merge", "--abort"]:
             return subprocess.CompletedProcess(argv, 128, "", "fatal: no merge\n")
         return real(worktree, argv, timeout)
 
-    monkeypatch.setattr(changelog_sync, "git_bounded", _failing)
+    _hooked_fake(monkeypatch, _unlaunchable_commit)
+    monkeypatch.setattr(changelog_sync, "git_bounded", _failing_abort)
 
     result = sync_changelog(straddle.clone, "main")
 
     assert result.state == "unavailable"
-    assert "git commit timed out after 120s" in result.detail
+    assert "git commit could not run: no git" in result.detail
     assert "git merge --abort failed" in result.detail
     git_in(straddle.clone, "merge", "--abort")
 
@@ -428,12 +460,11 @@ def test_unreadable_merge_state_and_failed_abort_names_both(
                 msg = "git rev-parse timed out after 10s"
                 raise GitFailedError(msg)
             return real(worktree, argv, timeout)
-        if argv[0] == "commit":
-            return subprocess.CompletedProcess(argv, 1, "", "hook said no\n")
         if argv[:2] == ["merge", "--abort"]:
             return subprocess.CompletedProcess(argv, 128, "", "fatal: no merge\n")
         return real(worktree, argv, timeout)
 
+    _hooked_fake(monkeypatch, _hook_says_no)
     monkeypatch.setattr(changelog_sync, "git_bounded", _fake)
 
     result = sync_changelog(straddle.clone, "main")
@@ -465,10 +496,16 @@ def test_a_long_hook_report_does_not_cut_the_abort_notes(
             if state_unreadable and len(probes) > 1:
                 msg = "git rev-parse timed out after 10s"
                 raise GitFailedError(msg)
-        if argv[0] == "commit" or argv[:2] == ["merge", "--abort"]:
+        if argv[:2] == ["merge", "--abort"]:
             return subprocess.CompletedProcess(argv, 1, "", report)
         return real(worktree, argv, timeout)
 
+    def _commit_fails(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+        if argv[0] == "commit":
+            return subprocess.CompletedProcess(argv, 1, "", report)
+        return None
+
+    _hooked_fake(monkeypatch, _commit_fails)
     monkeypatch.setattr(changelog_sync, "git_bounded", _fake)
 
     result = sync_changelog(straddle.clone, "main")
@@ -494,15 +531,19 @@ def test_a_merge_failure_that_leaves_no_merge_head_skips_the_abort(
     real = changelog_sync.git_bounded
     calls: list[list[str]] = []
 
-    def _fake(
+    def _record(
         worktree: Path, argv: list[str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
         calls.append(argv)
-        if argv[0] == "merge":
-            return subprocess.CompletedProcess(argv, 1, "", "merge refused\n")
         return real(worktree, argv, timeout)
 
-    monkeypatch.setattr(changelog_sync, "git_bounded", _fake)
+    def _refuse_merge(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+        if argv[0] == "merge":
+            return subprocess.CompletedProcess(argv, 1, "", "merge refused\n")
+        return None
+
+    _hooked_fake(monkeypatch, _refuse_merge)
+    monkeypatch.setattr(changelog_sync, "git_bounded", _record)
     before = _state(straddle.clone)
 
     result = sync_changelog(straddle.clone, "main")
@@ -695,19 +736,85 @@ def test_an_unreadable_merge_state_still_aborts(
     def _fake(
         worktree: Path, argv: list[str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
-        if argv[0] == "commit":
-            return subprocess.CompletedProcess(argv, 1, "", "hook said no\n")
-        if argv[-1] == "MERGE_HEAD":
+        if argv[-1] == "MERGE_HEAD" and _merge_head(worktree):
             msg = "git rev-parse timed out after 10s"
             raise GitFailedError(msg)
         return real(worktree, argv, timeout)
 
+    _hooked_fake(monkeypatch, _hook_says_no)
     monkeypatch.setattr(changelog_sync, "git_bounded", _fake)
     before = _state(straddle.clone)
 
     result = sync_changelog(straddle.clone, "main")
 
     assert result.state == "unavailable"
+    assert not _merge_head(straddle.clone)
+    assert _state(straddle.clone) == before
+
+
+def test_merge_and_commit_are_unbounded_while_probes_stay_bounded(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = changelog_sync.git_bounded
+    bounded: list[list[str]] = []
+
+    def _record(
+        worktree: Path, argv: list[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        bounded.append(argv)
+        return real(worktree, argv, timeout)
+
+    unbounded = _hooked_fake(monkeypatch, lambda _argv: None)
+    monkeypatch.setattr(changelog_sync, "git_bounded", _record)
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "moved"
+    assert [argv[0] for argv in unbounded] == ["merge", "commit"]
+    assert ["add", "--", "CHANGELOG.md"] in bounded
+    assert not [argv for argv in bounded if argv[0] in {"merge", "commit"}]
+
+
+def test_a_hook_backgrounding_a_helper_on_stdout_does_not_hang_the_sync(
+    straddle: ReleaseMovedRepo, tmp_path: Path
+) -> None:
+    pid_file = tmp_path / "hook-helper.pid"
+    hooks = straddle.clone / _git_sandbox.git(
+        straddle.clone, "rev-parse", "--git-path", "hooks"
+    )
+    hooks.mkdir(parents=True, exist_ok=True)
+    hook = hooks / "pre-commit"
+    script = f"#!/bin/sh\nsleep {_HOOK_HELPER_SECONDS} &\necho $! > {pid_file}\n"
+    hook.write_text(script + "exit 0\n", encoding="utf-8")
+    hook.chmod(0o755)
+    started = time.monotonic()
+    try:
+        result = sync_changelog(straddle.clone, "main")
+        elapsed = time.monotonic() - started
+    finally:
+        if pid_file.exists():
+            with contextlib.suppress(ProcessLookupError, ValueError):
+                os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
+
+    assert pid_file.exists(), "the pre-commit hook did not run"
+    assert result.state == "moved"
+    assert elapsed < _HOOK_HELPER_SECONDS / 2
+
+
+def test_an_interrupted_commit_aborts_the_merge_and_reraises(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _interrupt(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+        if argv[0] == "commit":
+            raise KeyboardInterrupt
+        return None
+
+    _hooked_fake(monkeypatch, _interrupt)
+    before = _state(straddle.clone)
+
+    with pytest.raises(KeyboardInterrupt):
+        sync_changelog(straddle.clone, "main")
+
     assert not _merge_head(straddle.clone)
     assert _state(straddle.clone) == before
 
@@ -930,15 +1037,17 @@ class TestUnionConflict:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         clone = _changelog_cut_helpers.epic_sibling_repo(tmp_path, make_git_repo)
-        real = changelog_sync._checked
 
-        def _fail_union_merge(worktree: Path, argv: list[str], timeout: float) -> Any:
+        def _fail_union_merge(
+            argv: list[str],
+        ) -> subprocess.CompletedProcess[str] | None:
             if argv[:2] == ["merge", "--no-ff"] and "-m" in argv:
-                msg = "simulated merge failure"
-                raise GitFailedError(msg)
-            return real(worktree, argv, timeout)
+                return subprocess.CompletedProcess(
+                    argv, 1, "", "simulated merge failure\n"
+                )
+            return None
 
-        monkeypatch.setattr(changelog_sync, "_checked", _fail_union_merge)
+        _hooked_fake(monkeypatch, _fail_union_merge)
         before = _state(clone)
         result = sync_changelog(
             clone, "epic/1", union_conflict=True, default_branch="main"
@@ -1034,21 +1143,17 @@ def test_secret_lines_in_hook_output_are_withheld(
 def test_a_failed_merge_carries_its_stdout_lines(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = changelog_sync.git_bounded
-
-    def _failing_merge(
-        worktree: Path, argv: list[str], timeout: float
-    ) -> subprocess.CompletedProcess[str]:
-        if argv[0] == "merge" and argv != ["merge", "--abort"]:
+    def _failing_merge(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
+        if argv[0] == "merge":
             return subprocess.CompletedProcess(
                 argv,
                 1,
                 "Auto-merging CHANGELOG.md\nCONFLICT (content): x\n",
                 "Automatic merge failed\n",
             )
-        return real(worktree, argv, timeout)
+        return None
 
-    monkeypatch.setattr(changelog_sync, "git_bounded", _failing_merge)
+    _hooked_fake(monkeypatch, _failing_merge)
 
     result = sync_changelog(straddle.clone, "main")
 

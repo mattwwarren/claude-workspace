@@ -9,6 +9,8 @@ load-bearing phrases so a later edit cannot quietly drop the rule.
 
 from __future__ import annotations
 
+import pytest
+
 from tests._shared.workflow_text import (
     _REPO_ROOT,
     _appendix,
@@ -22,12 +24,10 @@ _CEILING_RULE_START = "## Worker Execution Discipline"
 _CEILING_RULE_END = "\n2. WebFetch"
 _STEP_4C1B_START = "#### Step 4c.1b"
 _STEP_4C2_START = "#### Step 4c.2 —"
-_PREP_PR_WINDOW_START = "**If the foreground call itself times out"
-_PREP_PR_WINDOW_END = "**Interactive (no `--headless`)"
 _PUSH_SITE_LABEL = "Step 4c.1b push"
 _TABLE_ROW_START = "| S4c.1b pre-spawn quality gate"
 _IMPL_CEILING_BULLET_START = "**Subagent ceiling:**"
-_IMPL_CEILING_BULLET_END = "**Pre-completion merge guard (#2421):**"
+_IMPL_CEILING_BULLET_END = "**Pre-completion merge guard:**"
 
 
 def _repo_text(relpath: str) -> str:
@@ -68,10 +68,12 @@ def test_rule3_cutoff_exception_lists_the_4c1b_pre_spawn_gate_call() -> None:
             "\n4. Never run a bare `git stash`",
         )
     )
-    assert "one of four headless FINALIZE gate calls" in rule3
+    assert "they run as gate jobs (rule 8)" in rule3
     assert "the Step 4c.1b pre-spawn gate call" in rule3
     assert "the Step 4c.6 reuse-path gate" in rule3
-    assert "a Step 4c.5 gate that does not pass" in rule3
+    assert "the Step 4c.5 gate" in rule3
+    assert "the pushes of those sites" in rule3
+    assert "one of four headless FINALIZE gate calls" not in rule3
 
 
 def test_step_4c1b_sits_between_4c1_and_4c2() -> None:
@@ -89,13 +91,15 @@ def test_step_4c1b_carries_its_load_bearing_terms() -> None:
         "ci-deferral",
         "environment-mutating",
         "agent_block",
-        "gate_timeout",
+        "gate_not_run",
         "stage4b_pr_create",
         "Step 4c.1b: HEADLESS BLOCK",
         _PUSH_SITE_LABEL,
         "autofix",
     ):
         assert phrase in section, phrase
+    assert "gate_timeout" not in section
+    assert "gate-timeout" not in section
 
 
 def test_step_4c1b_runs_its_steps_in_order() -> None:
@@ -104,29 +108,57 @@ def test_step_4c1b_runs_its_steps_in_order() -> None:
         "git-refresh",
         "detect-gates",
         "gate-pass check",
-        "gate-timeout",
+        "`python3 <GATE_JOB> run --name <name>`",
         "gate-pass record",
     ]
     positions = [section.index(term) for term in order]
     assert positions == sorted(positions)
 
 
+_ITEM4_START = "Run the gate as a gate job"
+_ITEM5_START = "5. **Not run.**"
+
+
 def test_step_4c1b_gate_run_has_no_shell_timeout_wrapper() -> None:
     section = _step_4c1b()
-    start = section.index("Run `<command>` verbatim")
-    item4 = section[start : section.index("5. **Cut off at the ceiling.**")]
+    start = section.index(_ITEM4_START)
+    item4 = section[start : section.index(_ITEM5_START)]
     assert "timeout <" not in item4
     assert "no shell `timeout` wrapper" in item4
-    assert "Worker Execution Discipline rule 1" in item4
-    assert "foreground_ceiling_s * 1000" in item4
+    assert "Worker Execution Discipline rule 8" in item4
+    assert "at least 200000" in item4
+    assert "The `CW_GATE_JOB_DONE` line is the only verdict" in item4
     assert "failed gate (item 6)" in item4
     assert "Never background" in item4
+    assert "foreground_ceiling_s" not in item4
+
+
+def test_step_4c1b_not_run_emits_the_create_path_sentinel() -> None:
+    section = _step_4c1b()
+    item5 = section[section.index(_ITEM5_START) : section.index("6. ")]
+    for token in (
+        "`CW_GATE_JOB_NOT_RUN`",
+        "three errored calls in a row",
+        "Dirty tree wins",
+        "do not spawn",
+        "create-path `gate_not_run` sentinel",
+    ):
+        assert token in item5, token
+
+
+def test_step_4c1b_push_not_run_keeps_local_commits() -> None:
+    section = _step_4c1b()
+    start = section.index("**A push not run.**")
+    bullet = section[start : start + 800]
+    assert "keep" in bullet
+    assert "`gate_not_run`" in bullet
+    assert _PUSH_SITE_LABEL in bullet
 
 
 def test_step_4c1b_item4_requires_a_valid_stamp_for_the_tested_sha() -> None:
     section = _step_4c1b()
-    start = section.index("Run `<command>` verbatim")
-    item4 = section[start : section.index("5. **Cut off at the ceiling.**")]
+    start = section.index(_ITEM4_START)
+    item4 = section[start : section.index(_ITEM5_START)]
     assert "Note `git rev-parse HEAD` before the gate" in item4
     assert "`recorded: true`" in item4
     assert "a `sha` equal to the noted `HEAD`" in item4
@@ -138,6 +170,34 @@ def test_step_4c1b_item4_requires_a_valid_stamp_for_the_tested_sha() -> None:
     assert "when there is no JSON" in item4
 
 
+@pytest.mark.parametrize(
+    ("doc", "start", "end"),
+    [
+        ("prep-pr.md", "4. **Fallback.**", "5. If it **fails**"),
+        (
+            "prep-pr.md",
+            "**Ship-it gates and pushes run as gate jobs",
+            "**If a command file was found**",
+        ),
+        ("auto-dev.md", "**Fallback.** Only when the resolver", "**Push jobs**"),
+    ],
+    ids=["prep-pr-step7", "prep-pr-step8", "auto-dev-rule8"],
+)
+def test_fallback_path_treats_the_subagent_move_as_the_cut_off(
+    doc: str, start: str, end: str
+) -> None:
+    """Without the job runner, the 180s move is a cut-off, never a wait."""
+    section = _norm(_section_between(_cmd(doc), start, end))
+    for phrase in (
+        "In a subagent",
+        "`Command was moved to the background ... after running for 180s`",
+        "do not wait for or poll it",
+        "stop the moved task if a tool for that is available",
+        "`gate_not_run`",
+    ):
+        assert phrase in section, phrase
+
+
 def test_step_4c2_names_the_subagent_ceiling() -> None:
     section = _norm(_step4c2_section())
     assert "Subagent ceiling" in section
@@ -146,17 +206,20 @@ def test_step_4c2_names_the_subagent_ceiling() -> None:
     assert "Step 8's project ship-it gate still runs" in section
 
 
-def test_prep_pr_headless_window_names_the_180s_cut() -> None:
-    content = _norm(_cmd("prep-pr.md"))
-    start = content.index(_norm(_PREP_PR_WINDOW_START))
-    end = content.index(_norm(_PREP_PR_WINDOW_END), start)
-    window = content[start:end]
-    assert "after 180s" in window
-    assert "do not wait" in window
-    assert (
-        "details: foreground ceiling 180s exceeded at <started>; not backgrounded "
-        "(headless). Last captured output:"
-    ) in window
+def test_step_4c2_child_polls_gate_jobs_under_the_subagent_cut() -> None:
+    raw = _step4c2_section()
+    start = raw.index("**Gate jobs in the child (every mode):**")
+    bullet = _norm(raw[start : raw.index("\n- ", start)])
+    section = _norm(raw)
+    for token in (
+        "Worker Execution Discipline rule 8",
+        "within 160s, under a subagent's 180s cut",
+        "keep polling while a call prints `CW_GATE_JOB_PENDING`",
+        "never return while a job you started is pending",
+        "`run --job <id> --wait-only`",
+    ):
+        assert token in bullet, token
+    assert "Step 7's headless timeout branch" not in section
 
 
 def test_finalize_appendix_documents_the_4c1b_cut_and_push_sites() -> None:
@@ -213,3 +276,35 @@ def test_both_contract_tables_carry_the_4c1b_merge_conflict_row() -> None:
         assert '"agent_block"' in row
         assert '"stage4b_pr_create"' in row
         assert "`pr: null`" in row
+
+
+def test_impl_and_fix_agents_run_gates_as_gate_jobs() -> None:
+    impl = _norm(_cmd("auto-dev-impl.md"))
+    assert (
+        "Instruction to run every quality gate and every `git push` as a gate job"
+        in impl
+    )
+    ceiling = _section_between(
+        impl, _norm(_IMPL_CEILING_BULLET_START), _norm(_IMPL_CEILING_BULLET_END)
+    )
+    assert "gate job" in ceiling
+    review = _norm(_cmd("auto-dev-review.md"))
+    fix = review[
+        review.index("### Step 3b: Fix Loop") : review.index(
+            "3b. **Orchestrator fix gate**"
+        )
+    ]
+    assert "as a gate job" in fix
+    assert "`not_run (gate job): <line>`" in fix
+
+
+def test_not_run_gate_job_rows_are_decided_by_the_main_session() -> None:
+    mitigation = _norm(_cmd("auto-dev.md"))
+    mitigation_2 = mitigation[mitigation.index("### Mitigation 2") :][:6000]
+    assert "a row reading `not_run (gate job)`" in mitigation_2
+    impl = _norm(_cmd("auto-dev-impl.md"))
+    completion = impl[impl.index("Hallucinating or paraphrasing") :][:700]
+    assert "`not_run (gate job)` is not a contradiction" in completion
+    deferred = impl[impl.index("**Deferred gate rows.**") :][:600]
+    assert "`not_run (gate job)`" in deferred
+    assert "`<more_gate_lines>`" in deferred

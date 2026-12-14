@@ -1140,6 +1140,7 @@
       "dispatch.restart_stalled",
       "sessions.auto_pruned",
       "codex_fix.cycle_preserved",
+      "read_only_role.refused",
       "codex_fix.gate_slow",
       "dispatch.usage_limit_cleared",
       "dispatch.usage_limit_armed",
@@ -1233,7 +1234,8 @@
       "review.attestation_rejected",
       "session.result_emitted",
       "daemon.leaked_worker_stopped",
-      "session.stop_continued"
+      "session.stop_continued",
+      "session.stop_hook_early_return"
      ],
      "title": "OrchestratorEventType",
      "type": "string"
@@ -1342,6 +1344,7 @@
       "dispatch.restart_stalled",
       "sessions.auto_pruned",
       "codex_fix.cycle_preserved",
+      "read_only_role.refused",
       "codex_fix.gate_slow",
       "dispatch.usage_limit_cleared",
       "dispatch.usage_limit_armed",
@@ -1435,7 +1438,8 @@
       "review.attestation_rejected",
       "session.result_emitted",
       "daemon.leaked_worker_stopped",
-      "session.stop_continued"
+      "session.stop_continued",
+      "session.stop_hook_early_return"
      ],
      "title": "OrchestratorEventType",
      "type": "string"
@@ -2441,7 +2445,7 @@
     },
     "MechanicalConflictRepairConfig": {
      "additionalProperties": false,
-     "description": "Per-client opt-in for the #2917 ``repair_mechanical_conflict`` recipe.\n\nWhen a shipped PR conflicts with its default branch ONLY in files matching\n``paths`` (anchored, repo-relative globs; ``**`` crosses directories, ``*``\ndoes not), the recipe merges ``origin/<default>`` into the branch in a\ndetached scratch tree, runs ``repair_command`` there, verifies that\nnothing outside ``paths`` changed, runs ``verify_command``, and\nforce-pushes with a lease. Presence of the entry is the opt-in; a lane or\nticket ``review_recipes`` value of ``false`` vetoes it.\n\nCommands are argv lists run without a shell. A relative ``argv[0]`` that\ncontains ``/`` resolves against the client workspace, never the branch\nunder repair; arguments and the working directory are the scratch tree\n(branch content). Each command is bounded by its timeout (1-600 s).",
+     "description": "Per-client opt-in for the #2917 ``repair_mechanical_conflict`` recipe.\n\nWhen a shipped PR conflicts with its default branch ONLY in files matching\n``paths`` (anchored, repo-relative globs; ``**`` crosses directories, ``*``\ndoes not), the recipe merges ``origin/<default>`` into the branch in a\ndetached scratch tree, runs ``repair_command`` there, verifies that\nnothing outside ``paths`` changed, runs ``verify_command``, and\nforce-pushes with a lease. Presence of the entry is the opt-in; a lane or\nticket ``review_recipes`` value of ``false`` vetoes it.\n\nCommands are argv lists run without a shell. A relative ``argv[0]`` that\ncontains ``/`` resolves against the client workspace, never the branch\nunder repair; arguments and the working directory are the scratch tree\n(branch content). The two timeout keys are still accepted (1-600 s) but\nbound nothing: no command is stopped by a clock, and their sum is only the\nage at which a running repair job is signalled, once, as\n``repair_job_slow``.",
      "properties": {
       "paths": {
        "items": {
@@ -3344,6 +3348,7 @@
       "dispatch.restart_stalled",
       "sessions.auto_pruned",
       "codex_fix.cycle_preserved",
+      "read_only_role.refused",
       "codex_fix.gate_slow",
       "dispatch.usage_limit_cleared",
       "dispatch.usage_limit_armed",
@@ -3437,7 +3442,8 @@
       "review.attestation_rejected",
       "session.result_emitted",
       "daemon.leaked_worker_stopped",
-      "session.stop_continued"
+      "session.stop_continued",
+      "session.stop_hook_early_return"
      ],
      "title": "OrchestratorEventType",
      "type": "string"

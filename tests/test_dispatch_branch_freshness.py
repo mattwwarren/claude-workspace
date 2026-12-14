@@ -22,6 +22,7 @@ from cw.dispatch.branch_freshness import (
     has_conflicting_branch,
     precomputed_branch_conflicts,
     resolve_conflicting_branches,
+    row_branch_conflicts,
 )
 from cw.merge_probe import MergeProbe
 from cw.models import (
@@ -37,7 +38,16 @@ from tests._shared.dispatch_fixtures import sweep_clients as _clients
 from tests._shared.dispatch_fixtures import sweep_event as _event
 from tests._shared.dispatch_fixtures import sweep_resolve as _sweep
 from tests._shared.dispatch_fixtures import sweep_row as _row
-from tests._shared.git_repos import git_in
+from tests._shared.git_repos import (
+    DEFAULT_REPO_BRANCH,
+    DEFAULT_REPO_BRANCH_ONLY_FILE,
+    DEFAULT_REPO_SHARED_FILE,
+    behind_default_repo,
+    commit_tracked_file,
+    conflicting_default_repo,
+    git_in,
+    seed_default_repo,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -45,62 +55,12 @@ if TYPE_CHECKING:
 
     from cw.models import TicketTask
 
-_BRANCH = "dev/1823"
-_SHARED_FILE = "shared.txt"
-_BRANCH_ONLY_FILE = "branch_only.txt"
-
-
-def _write_commit(repo: Path, name: str, body: str, message: str) -> None:
-    """Write *body* to *name* under *repo* and commit it."""
-    (repo / name).write_text(body, encoding="utf-8")
-    git_in(repo, "add", "-A")
-    git_in(repo, "commit", "-m", message)
-
-
-def _seed_repo(make_git_repo: Callable[..., Path], name: str) -> Path:
-    """Self-origin repo carrying both fixture files on ``main``/``origin/main``."""
-    repo = make_git_repo(name)
-    git_in(repo, "remote", "add", "origin", str(repo))
-    _write_commit(repo, _SHARED_FILE, "one\ntwo\nthree\nfour\nfive\n", "seed shared")
-    _write_commit(repo, _BRANCH_ONLY_FILE, "base\n", "seed branch-only")
-    git_in(repo, "fetch", "origin", "main")
-    return repo
-
-
-def _behind_repo(
-    make_git_repo: Callable[..., Path],
-    name: str,
-    *,
-    branch_file: str,
-    branch_body: str,
-    main_body: str,
-) -> Path:
-    """Repo whose ``dev/1823`` is behind an ``origin/main`` that moved."""
-    repo = _seed_repo(make_git_repo, name)
-    git_in(repo, "checkout", "-b", _BRANCH)
-    _write_commit(repo, branch_file, branch_body, "branch work")
-    git_in(repo, "checkout", "main")
-    _write_commit(repo, _SHARED_FILE, main_body, "main churn")
-    git_in(repo, "fetch", "origin", "main")
-    git_in(repo, "checkout", _BRANCH)
-    return repo
-
-
-def _conflicting(make_git_repo: Callable[..., Path], name: str = "bf") -> Path:
-    return _behind_repo(
-        make_git_repo,
-        name,
-        branch_file=_SHARED_FILE,
-        branch_body="BRANCH\ntwo\nthree\nfour\nfive\n",
-        main_body="MAIN\ntwo\nthree\nfour\nfive\n",
-    )
-
 
 class TestResolveConflictingBranches:
     def test_a_conflicting_branch_is_reported(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
 
         assert _sweep(tmp_path, _row(repo)) == {(_CLIENT, _TICKET)}
 
@@ -108,10 +68,10 @@ class TestResolveConflictingBranches:
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
         """The inversion of #1823's overlap rule: same file, textually clean."""
-        repo = _behind_repo(
+        repo = behind_default_repo(
             make_git_repo,
             "bf-clean-overlap",
-            branch_file=_SHARED_FILE,
+            branch_file=DEFAULT_REPO_SHARED_FILE,
             branch_body="ONE\ntwo\nthree\nfour\nfive\n",
             main_body="one\ntwo\nthree\nfour\nFIVE\n",
         )
@@ -121,10 +81,10 @@ class TestResolveConflictingBranches:
     def test_a_behind_branch_with_disjoint_churn_is_not(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        repo = _behind_repo(
+        repo = behind_default_repo(
             make_git_repo,
             "bf-disjoint",
-            branch_file=_BRANCH_ONLY_FILE,
+            branch_file=DEFAULT_REPO_BRANCH_ONLY_FILE,
             branch_body="branch work\n",
             main_body="main churn\n",
         )
@@ -134,7 +94,7 @@ class TestResolveConflictingBranches:
     def test_an_up_to_date_branch_is_not(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
         git_in(repo, "reset", "--hard", "origin/main")
 
         assert _sweep(tmp_path, _row(repo)) == frozenset()
@@ -142,9 +102,9 @@ class TestResolveConflictingBranches:
     def test_a_branch_ahead_only_is_not(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        repo = _seed_repo(make_git_repo, "bf-ahead")
-        git_in(repo, "checkout", "-b", _BRANCH)
-        _write_commit(repo, _BRANCH_ONLY_FILE, "ahead\n", "ahead")
+        repo = seed_default_repo(make_git_repo, "bf-ahead")
+        git_in(repo, "checkout", "-b", DEFAULT_REPO_BRANCH)
+        commit_tracked_file(repo, DEFAULT_REPO_BRANCH_ONLY_FILE, "ahead\n")
 
         assert _sweep(tmp_path, _row(repo)) == frozenset()
 
@@ -153,9 +113,9 @@ class TestDispatchDrivenRows:
     """A ``None`` ``worktree_path`` resolves to the branch-derived worktree (#2990).
 
     The derived path is ``worktree_base / slugify_branch("dev/1823")``, which is
-    ``tmp_path / "dev-1823"``; ``_conflicting(make_git_repo, "dev-1823")`` builds a
-    real repo there with ``dev/1823`` checked out, so the checkout verification
-    passes with no monkeypatching.
+    ``tmp_path / "dev-1823"``; ``conflicting_default_repo(make_git_repo,
+    "dev-1823")`` builds a real repo there with ``dev/1823`` checked out, so
+    the checkout verification passes with no monkeypatching.
     """
 
     _DERIVED = "dev-1823"
@@ -163,7 +123,7 @@ class TestDispatchDrivenRows:
     def test_a_dispatch_row_with_a_probe_reported_conflict_is_reported(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        _conflicting(make_git_repo, self._DERIVED)
+        conflicting_default_repo(make_git_repo, self._DERIVED)
 
         found = _sweep(tmp_path, _row(None), worktree_base=tmp_path)
 
@@ -172,10 +132,10 @@ class TestDispatchDrivenRows:
     def test_a_dispatch_row_that_is_merely_behind_is_not_reported(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        _behind_repo(
+        behind_default_repo(
             make_git_repo,
             self._DERIVED,
-            branch_file=_SHARED_FILE,
+            branch_file=DEFAULT_REPO_SHARED_FILE,
             branch_body="ONE\ntwo\nthree\nfour\nfive\n",
             main_body="one\ntwo\nthree\nfour\nFIVE\n",
         )
@@ -190,7 +150,7 @@ class TestDispatchDrivenRows:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _conflicting(make_git_repo, self._DERIVED)
+        conflicting_default_repo(make_git_repo, self._DERIVED)
 
         def _raise(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
             msg = "git vanished"
@@ -208,7 +168,7 @@ class TestDispatchDrivenRows:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        repo = _conflicting(make_git_repo, self._DERIVED)
+        repo = conflicting_default_repo(make_git_repo, self._DERIVED)
         git_in(repo, "checkout", "main")
         calls: list[object] = []
         monkeypatch.setattr(
@@ -237,7 +197,7 @@ class TestDispatchDrivenRows:
         ("status", "stage", "ticket_id"),
         [
             pytest.param(QueueItemStatus.PENDING, Stage.REVIEW, _TICKET, id="pending"),
-            pytest.param(QueueItemStatus.RUNNING, Stage.IMPL, _TICKET, id="impl-stage"),
+            pytest.param(QueueItemStatus.RUNNING, Stage.PLAN, _TICKET, id="plan-stage"),
             pytest.param(QueueItemStatus.RUNNING, Stage.REVIEW, "999", id="no-event"),
         ],
     )
@@ -250,7 +210,7 @@ class TestDispatchDrivenRows:
         stage: Stage,
         ticket_id: str,
     ) -> None:
-        _conflicting(make_git_repo, self._DERIVED)
+        conflicting_default_repo(make_git_repo, self._DERIVED)
 
         def _must_not_run(*_a: object, **_k: object) -> str | None:
             msg = "checkout probed for a row the filters exclude"
@@ -310,7 +270,7 @@ class TestFailOpen:
         monkeypatch: pytest.MonkeyPatch,
         failure: BaseException,
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
 
         def _raise(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
             raise failure
@@ -325,7 +285,7 @@ class TestFailOpen:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
         real = probe_mod.run_git
 
         def _rc2(
@@ -350,7 +310,7 @@ class TestFailOpen:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
         unavailable = MergeProbe("unavailable", None, (), "git is too old")
         monkeypatch.setattr(
             branch_freshness, "probe_default_merge", lambda *_a: unavailable
@@ -369,7 +329,7 @@ class TestFailOpen:
     def test_an_unknown_client_is_skipped(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
 
         found = resolve_conflicting_branches(
             [_event()], DevQueueStore(tasks=[_row(repo)]), {}
@@ -383,11 +343,11 @@ class TestCandidates:
         ("status", "stage", "ticket_id"),
         [
             pytest.param(QueueItemStatus.PENDING, Stage.REVIEW, _TICKET, id="pending"),
-            pytest.param(QueueItemStatus.RUNNING, Stage.IMPL, _TICKET, id="impl-stage"),
+            pytest.param(QueueItemStatus.RUNNING, Stage.PLAN, _TICKET, id="plan-stage"),
             pytest.param(QueueItemStatus.RUNNING, Stage.REVIEW, "999", id="no-event"),
         ],
     )
-    def test_only_running_review_rows_named_by_an_event_are_probed(
+    def test_only_running_impl_and_review_rows_named_by_an_event_are_probed(
         self,
         make_git_repo: Callable[..., Path],
         tmp_path: Path,
@@ -395,7 +355,7 @@ class TestCandidates:
         stage: Stage,
         ticket_id: str,
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
 
         found = _sweep(
             tmp_path, _row(repo, ticket_id=ticket_id, status=status, stage=stage)
@@ -403,10 +363,19 @@ class TestCandidates:
 
         assert found == frozenset()
 
+    def test_a_running_impl_row_is_probed(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        repo = conflicting_default_repo(make_git_repo)
+
+        found = _sweep(tmp_path, _row(repo, stage=Stage.IMPL))
+
+        assert found == {(_CLIENT, _TICKET)}
+
     def test_an_event_without_a_ticket_id_names_nothing(
         self, make_git_repo: Callable[..., Path], tmp_path: Path
     ) -> None:
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
         blank = OrchestratorEvent(
             type=OrchestratorEventType.SESSION_COMPLETED, payload={}
         )
@@ -446,7 +415,7 @@ class TestBounds:
         assert len(probed) == _MAX_PROBES_PER_TICK
         assert len(found) == _MAX_PROBES_PER_TICK
         assert any(
-            "5 REVIEW branch probe(s) skipped" in r.message for r in caplog.records
+            "5 IMPL/REVIEW branch probe(s) skipped" in r.message for r in caplog.records
         )
 
     def test_the_wall_clock_budget_skips_the_rest(
@@ -502,3 +471,94 @@ class TestPrecomputedVerdicts:
                 assert has_conflicting_branch(_CLIENT, "inner") is True
                 assert has_conflicting_branch(_CLIENT, "outer") is False
             assert has_conflicting_branch(_CLIENT, "outer") is True
+
+
+class TestRowBranchConflicts:
+    """The single-row probe the Stop hook installs for an IMPL row (#4145)."""
+
+    @pytest.mark.parametrize("stage", [Stage.IMPL, Stage.REVIEW])
+    def test_a_conflicting_row_is_reported(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path, stage: Stage
+    ) -> None:
+        repo = conflicting_default_repo(make_git_repo)
+
+        found = row_branch_conflicts(_row(repo, stage=stage), _clients(tmp_path))
+
+        assert found == {(_CLIENT, _TICKET)}
+
+    def test_a_clean_row_is_not(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        repo = seed_default_repo(make_git_repo, "rbc-clean")
+
+        found = row_branch_conflicts(_row(repo, stage=Stage.IMPL), _clients(tmp_path))
+
+        assert found == frozenset()
+
+    @pytest.mark.parametrize(
+        ("stage", "status"),
+        [
+            pytest.param(Stage.PLAN, QueueItemStatus.RUNNING, id="plan"),
+            pytest.param(Stage.IMPL, QueueItemStatus.PENDING, id="pending"),
+        ],
+    )
+    def test_an_ungated_row_is_not_probed_or_logged(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        stage: Stage,
+        status: QueueItemStatus,
+    ) -> None:
+        calls: list[object] = []
+        monkeypatch.setattr(
+            branch_freshness, "probe_default_merge", lambda *a: calls.append(a)
+        )
+
+        with caplog.at_level("WARNING", logger="cw.dispatch"):
+            found = row_branch_conflicts(
+                _row(tmp_path / "absent", stage=stage, status=status),
+                _clients(tmp_path),
+            )
+
+        assert found == frozenset()
+        assert calls == []
+        assert caplog.records == []
+
+    def test_no_worktree_is_logged_and_does_not_park(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("WARNING", logger="cw.dispatch"):
+            found = row_branch_conflicts(
+                _row(tmp_path / "absent", stage=Stage.IMPL), _clients(tmp_path)
+            )
+
+        assert found == frozenset()
+        assert [r.getMessage() for r in caplog.records] == [
+            f"branch_freshness: no worktree to probe for {_CLIENT}/{_TICKET}; "
+            "it does not park"
+        ]
+
+    def test_an_unavailable_probe_is_logged_and_does_not_park(
+        self,
+        make_git_repo: Callable[..., Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        repo = conflicting_default_repo(make_git_repo)
+        unavailable = MergeProbe("unavailable", None, (), "git is too old")
+        monkeypatch.setattr(
+            branch_freshness, "probe_default_merge", lambda *_a: unavailable
+        )
+
+        with caplog.at_level("WARNING", logger="cw.dispatch"):
+            found = row_branch_conflicts(
+                _row(repo, stage=Stage.IMPL), _clients(tmp_path)
+            )
+
+        assert found == frozenset()
+        assert [r.getMessage() for r in caplog.records] == [
+            f"branch_freshness: probe unavailable for {_CLIENT}/{_TICKET} "
+            "(git is too old); it does not park"
+        ]

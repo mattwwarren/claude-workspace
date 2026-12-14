@@ -3049,6 +3049,18 @@
      "default": null,
      "title": "Snapshot Fetched At"
     },
+    "plan_ledger_digest": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Plan Ledger Digest"
+    },
     "stale_gate_detected_at": {
      "anyOf": [
       {
@@ -6165,6 +6177,18 @@
        ],
        "default": null,
        "title": "Snapshot Fetched At"
+      },
+      "plan_ledger_digest": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Ledger Digest"
       },
       "stale_gate_detected_at": {
        "anyOf": [
@@ -9378,6 +9402,18 @@
        "default": null,
        "title": "Snapshot Fetched At"
       },
+      "plan_ledger_digest": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Ledger Digest"
+      },
       "stale_gate_detected_at": {
        "anyOf": [
         {
@@ -9687,7 +9723,7 @@
    "description": "Persisted dev-queue state holding TicketTasks.",
    "properties": {
     "schema_version": {
-     "default": 67,
+     "default": 68,
      "title": "Schema Version",
      "type": "integer"
     },
@@ -12950,6 +12986,18 @@
      "default": null,
      "title": "Snapshot Fetched At"
     },
+    "plan_ledger_digest": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Plan Ledger Digest"
+    },
     "stale_gate_detected_at": {
      "anyOf": [
       {
@@ -16066,6 +16114,18 @@
        "default": null,
        "title": "Snapshot Fetched At"
       },
+      "plan_ledger_digest": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Plan Ledger Digest"
+      },
       "stale_gate_detected_at": {
        "anyOf": [
         {
@@ -16374,7 +16434,7 @@
    "description": "Persisted dev-queue state holding TicketTasks.",
    "properties": {
     "schema_version": {
-     "default": 67,
+     "default": 68,
      "title": "Schema Version",
      "type": "integer"
     },

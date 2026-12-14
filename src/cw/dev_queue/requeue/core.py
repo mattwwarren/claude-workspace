@@ -21,6 +21,7 @@ from cw.dev_queue.adoption import (
     apply_adopted_requeue,
 )
 from cw.dev_queue.crud import _find_ticket
+from cw.dev_queue.dispositions import BRANCH_STALENESS_GATE_DISPOSITION
 from cw.dev_queue.gate_backoff import clear_gate_block_wait
 from cw.dev_queue.lifecycle import _reset_for_same_stage_requeue
 from cw.dev_queue.requeue.live_session import _refuse_if_live_session
@@ -35,12 +36,31 @@ from cw.dev_queue.storage import _lock, load_dev_queue, save_dev_queue
 from cw.events import record_event
 from cw.exceptions import RequeueStageError, RequeueStateError
 from cw.models import OrchestratorEventType, Stage
+from cw.models.tasks.schema import REGRESSED_OWN_BRANCH_HIGH_WATER
 from cw.native_daemon import NativeDaemonClient, get_native_daemon_client
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from cw.models import TicketTask
     from cw.models.review_feedback import ReviewFeedback
+
+
+def _released_regress_marker(parked: TicketTask, to_stage: Stage) -> Stage | None:
+    """The regress marker a forward or same-stage release leaves on the row.
+
+    ``None``, except for an IMPL re-run of a conflict park on a row that had
+    reached REVIEW or FINALIZE (#4145). Its open PR is its own work and the
+    first spawn of the regress consumed the marker, so without a fresh one the
+    open-PR gate (``cw.dispatch.pr_gate``, #3248) parks the row before any
+    harness receives the conflict.
+    """
+    rerun_of_conflict_park = (
+        parked.disposition == BRANCH_STALENESS_GATE_DISPOSITION
+        and parked.stage == to_stage == Stage.IMPL
+        and parked.stage_high_water in REGRESSED_OWN_BRANCH_HIGH_WATER
+    )
+    return Stage.IMPL if rerun_of_conflict_park else None
 
 
 def precheck_requeue(
@@ -319,8 +339,10 @@ def requeue_ticket(
             task.regress_attempts = 0
             # #1794: a forward/same-stage bypass resolves any pending regress
             # in the same lock, so the per-arrival marker must not survive to
-            # a later, unrelated stage entry.
-            task.regressed_into_stage = None
+            # a later, unrelated stage entry (bar one release, #4145).
+            task.regressed_into_stage = _released_regress_marker(
+                row_as_found, task.stage
+            )
 
         to_stage = task.stage
 

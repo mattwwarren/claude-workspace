@@ -369,7 +369,8 @@ deferral once tracked in #1003.
 
 There is no `operator-channel serve` subcommand — the channel rides the
 existing `cw queue-channel serve` process (`cw_queue_events_server.make_app()`
-mounts the three `cw-operator` routes alongside its own three). Start (or
+mounts the two `cw-operator` SSE routes and the `/operator/` subscription
+routes alongside its own three). Start (or
 keep running) `cw queue-channel serve` as usual; `cw-operator` becomes
 available on the same host/port automatically.
 
@@ -380,25 +381,93 @@ session is connected is not pushed later; it stays in the channel log, and a
 held ticket stays visible in the dev queue. See
 [`event-channel-wire-contract.md`](event-channel-wire-contract.md).
 
-### `--client-id` scoping
+### Subscriptions (#3979)
 
-Like `cw-queue-events`, the `cw-operator` proxy accepts an optional
-`--client-id` to scope the subscription to one client's events (matched
-against each admitted event's `client` payload field). The
-`CW_OPERATOR_EVENTS_CLIENT_ID` env var is an equivalent alternative
-(`--client-id` wins when both are set). Omitting both relays every admitted
-event across all clients.
+The server filters `cw-operator` pushes per connection. Each proxy process
+makes a connection id (`uuid4().hex`), dials
+`/sse/operator/?connection_id=<id>`, and registers a **subscription** for it
+in an in-memory registry on the `cw queue-channel serve` process: one client,
+optionally narrowed to lanes and tickets. The rule is the one
+`cw orchestrate watch --client/--lane/--ticket` applies. A connection without
+the query parameter (an older proxy) still gets the unfiltered stream. The
+registry is not persisted and records no orchestrator event; it changes no
+dev-queue row.
 
-**Known gap:** `pr.registered`'s payload has no `client` key (a pre-existing
-producer gap; fixing the producer is out of scope for this channel — see
-GitHub #1002). The `cw-operator` proxy special-cases `pr.registered` to
-always relay it regardless of `--client-id`, since a client-scoped operator
-silently missing PR registrations is worse than rare cross-client noise on
-this one low-volume event type. This is the same trade-off, applied
-one level downstream, that the filter engine itself does not need to make
-(the filter's `event_types`/`task_transition_statuses`/`liveness_min_bucket`
-fields have no notion of `client` at all — client scoping is a proxy-side
-concern only).
+**Initial scope.** At start the proxy subscribes to, in order:
+
+- nothing, in a dispatched worker session (a worker does not subscribe; its
+  `subscribe` tool is refused). Logged and pushed at warning;
+- `--client-id`, else `CW_OPERATOR_EVENTS_CLIENT_ID`;
+- the client inferred from the current directory (its workspace, repo or a
+  dispatch-worktree base), as `cw orchestrator-start` infers it.
+
+When inference fails (two clients claim the directory, no client does, or
+`clients.yaml` cannot be read) the session is subscribed to nothing: the
+proxy logs the reason at ERROR, forwards nothing, and pushes
+`subscription_empty` at error level once. It never falls back to the
+unfiltered stream (ARCHITECTURE.md §7 principle 12). Call `subscribe`.
+
+**Held until registered.** The server holds a connection's records until its
+first registration is answered, then filters them against the result, so
+nothing broadcast between connect and registration is lost on success. An
+empty or rejected scope discards them.
+
+**What a scoped session receives.** Events whose `client` matches, narrowed by
+lane and ticket. Events with no client are not forwarded, except
+`pr.registered`, whose payload has no `client` key (a producer gap, #1002) and
+so goes to every connection that has a client. Client-less pages, such as a
+fleet-wide `session.needs_attention` (`gh_availability_outage`) or the roster
+skip-streak page, reach `cw event tail` and connections without a
+subscription only. The `session.needs_attention.digest` each connection gets
+holds only the entries in its scope, with `count` and `title` recomputed; a
+connection with no matching entry gets no digest.
+
+**Latch gap.** The server keeps one page latch for all connections. A page
+sent while no connected session matched it is not sent again; the row stays
+parked, and `status` shows it.
+
+**Tools.** The proxy serves four MCP tools, each returning JSON text (an
+error sets `is_error`). None changes a dev-queue row:
+
+- `subscribe(client, lanes?, tickets?)`: replace the subscription. An
+  unknown client or lane is refused and the previous scope stays.
+- `status()`: the subscription, the rows in scope that are parked (including
+  held) or stuck right now with their next `cw` command, and other sessions
+  whose scope or marks overlap. An error means the state is unknown, not that
+  nothing is parked.
+- `mark(ticket | pr)` and `unmark(ticket | pr)`: tell other sessions you are
+  working on a ticket or PR. Advisory only. Marks are dropped when the
+  connection drops and are not re-sent after a reconnect.
+
+**`peer_marks`.** When another connection holds a mark in the same client for
+the push's ticket or PR, the push carries
+`peer_marks: [{connection_id, ticket, pr, marked_at}]` (per entry in a
+digest). Connection ids outside the proxy are always the first 8 characters.
+A push with no peer mark is unchanged, and the channel log on disk never is.
+
+**HTTP routes.** On the queue-events server, next to `/sse/operator`:
+
+- `PUT` / `GET /operator/subscriptions/{id}`: set the scope / read `status`;
+- `PUT` / `DELETE /operator/subscriptions/{id}/marks`: add / remove a mark;
+- `GET /operator/presence?client=&lane=&ticket=`: `{"present": bool}`,
+  whether any connected session's subscription matches that row.
+
+Errors are `{"error": <code>, "detail": <text>}`. **These routes carry no
+authentication and are for loopback use**, on the same terms as
+`/sse/operator`: binding `cw queue-channel serve --host` to a non-loopback
+address exposes parked rows and presence, as it already exposes the events.
+
+**Failure behaviour.** On every connect the proxy registers after the client's
+`initialized` and before relaying, then sends `upstream_reconnected` with a
+note that marks were dropped. A rejected registration (400, 422, 503) pushes
+`subscription_rejected`; the server holds an empty scope until `subscribe`. A
+server with no subscription routes (404, an older cw) pushes
+`subscription_unsupported` and the proxy forwards nothing until the server is
+restarted. Unreachable state is always an error, never an empty list.
+
+**Upgrade order.** Restart `cw queue-channel serve` first, then the sessions.
+A new proxy against an old server forwards nothing; an old proxy against a
+new server keeps its unfiltered stream.
 
 ## Degradation contract
 

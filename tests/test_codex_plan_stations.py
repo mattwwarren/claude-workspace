@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import json
 from datetime import date
+from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import pytest
 
@@ -11,12 +16,30 @@ from cw.auto_dev_result.schema._vocab import (
     PLAN_UNREVIEWABLE_BLOCKER_REASON,
     PLAN_UNSOUND_BLOCKER_REASON,
 )
+from cw.codex_plan._plan_assess import assess_finding
+from cw.codex_plan._plan_record import (
+    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_SPEC_FRICTION_PREFIX,
+    SpecRecord,
+)
+from cw.codex_plan._plan_rules import (
+    ABSENCE_RULE_IDS,
+    PLAN_RULE_LIST_VERSION,
+    PLAN_RULES,
+)
+from cw.codex_plan._plan_schema import (
+    PLAN_REVIEWER_OUTPUT_SCHEMA,
+    PlanFinding,
+    PlanStationDocument,
+    parse_plan_reviewer_output,
+)
 from cw.codex_plan._result import (
     PLAN_SOUNDNESS_MARKER_VERSION,
     PLAN_SPEC_MARKER_VERSION,
 )
 from cw.codex_plan._stations import (
     PLAN_REVIEWER,
+    PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS,
     PLAN_SOUNDNESS_REVIEWER,
     PLAN_STATIONS,
     STATION_BLOCK_REASONS,
@@ -38,8 +61,16 @@ from cw.dev_queue.lifecycle import (
     _PLAN_SPEC_MARKER,
     _plan_body_signoff_ok,
 )
+from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.models.usage import UsageStage
-from tests._codex_review_helpers import _populate_global_agents_dir
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE
+from tests._codex_review_helpers import (
+    TEST_OWNER,
+    _finding_payload,
+    _populate_global_agents_dir,
+    guard_repo,
+)
+from tests._shared.workflow_text import _REPO_ROOT, _section_between
 from tests._tool_fakes import (
     ScriptedCodexRunner,
     station_findings_doc,
@@ -47,7 +78,7 @@ from tests._tool_fakes import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Callable
 
     from cw.codex_plan._stations import StationsOutcome
 
@@ -60,12 +91,14 @@ def _stations(
 ) -> StationsOutcome:
     return run_plan_stations(
         runner=runner,
-        worktree=worktree,
+        # A test that built its own repo keeps it; a bare directory gets one.
+        worktree=worktree if (worktree / ".git").exists() else guard_repo(worktree),
         plan_text=_PLAN,
         model="gpt-plan",
         reasoning_effort="high",
         session_id="sess-st",
         binding=binding,
+        owner=TEST_OWNER,
     )
 
 
@@ -198,6 +231,35 @@ class TestVerdicts:
         assert outcome.block.reason == "codex_error"
         assert outcome.block.retry_eligible is False
 
+    @pytest.mark.parametrize("binding", [True, False])
+    def test_a_station_that_writes_blocks_even_when_advisory(
+        self, tmp_path: Path, binding: bool
+    ) -> None:
+        """#4249: a guard refusal stops the loop and is never only advisory."""
+        repo = guard_repo(tmp_path)
+
+        def _writes(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+            (repo / "stray.txt").write_text("wrote\n", encoding="utf-8")
+            return _clean(PLAN_REVIEWER)
+
+        runner = (
+            ScriptedCodexRunner()
+            .add(
+                stdin_contains(f"You are the {PLAN_SOUNDNESS_REVIEWER}"),
+                _clean(PLAN_SOUNDNESS_REVIEWER),
+            )
+            .add(stdin_contains(f"You are the {PLAN_REVIEWER}"), _writes)
+        )
+
+        outcome = _stations(runner, tmp_path, binding=binding)
+
+        assert outcome.block is not None
+        assert outcome.block.reason == READ_ONLY_ROLE_WROTE
+        assert outcome.block.retry_eligible is False
+        assert "stray.txt" in outcome.block.details
+        assert len(runner.calls) == 1
+        assert not (repo / "stray.txt").exists()
+
     def test_advisory_runs_both_and_never_blocks(self, tmp_path: Path) -> None:
         runner = _runner(
             station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
@@ -321,7 +383,7 @@ class TestLaunch:
 
 class TestSpecResolution:
     def test_repo_spec_wins(self, tmp_path: Path) -> None:
-        agents = tmp_path / ".claude" / "agents"
+        agents = guard_repo(tmp_path) / ".claude" / "agents"
         agents.mkdir(parents=True)
         (agents / "plan-reviewer.md").write_text("REPO REVIEWER SPEC", encoding="utf-8")
         runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
@@ -363,12 +425,13 @@ class TestUsageRecording:
         with caplog.at_level("WARNING", logger="cw.codex_usage"):
             run_plan_stations(
                 runner=recorder,
-                worktree=tmp_path,
+                worktree=guard_repo(tmp_path),
                 plan_text=_PLAN,
                 model="gpt-plan",
                 reasoning_effort="high",
                 session_id="sess-st",
                 binding=True,
+                owner=TEST_OWNER,
             )
 
         # The scripted stations return no usage, so each completed turn warns
@@ -383,3 +446,794 @@ class TestUsageRecording:
         snapshot = acc.snapshot()
         assert snapshot is not None
         assert snapshot.usage.unavailable_turns == 2
+
+
+# --- #4246: the Plan Reviewer rule classifier (record-only) -------------------
+
+_REJECT_HEADER = "**Reject (MUST_FIX) if:**"
+_INLINE_REJECT = "**Reject (MUST_FIX) if** "
+#: The digest of the rule table per list version; a table edit needs a new one.
+_PINNED_DIGESTS = {
+    1: "06b653137fc74211418d2a52c3f92be5a3a00e5be6e6e5d7a7daf4850d9fde3d",
+}
+_ABSENCE_IDS = {"C1.4", "C1.8", "C1.9", "C2.1", "C2.2", "C3.1", "C4.1", "C4.3"}
+_RULE_PLAN = "## Touch-point Contract\n\nThe plan calls the existing helper here.\n"
+_QUOTE = "The plan calls the existing helper"
+_EMPTY_SHA = hashlib.sha256(b"").hexdigest()
+
+
+def _reject_bullets(text: str) -> dict[str, tuple[str, str]]:
+    """``{C<check>.<n>: (check, bullet)}`` from the spec's reject lists."""
+    rules: dict[str, tuple[str, str]] = {}
+    for check in ("1", "2", "3", "4"):
+        end = f"### Check {int(check) + 1}"
+        section = _section_between(text, f"### Check {check}", end)
+        lines = section.split(_REJECT_HEADER, 1)[1].lstrip("\n").splitlines()
+        bullets = []
+        for line in lines:
+            if not line.startswith("- "):
+                break
+            bullets.append(line.removeprefix("- "))
+        for index, bullet in enumerate(bullets, 1):
+            rules[f"C{check}.{index}"] = (check, bullet)
+    check_5 = _section_between(text, "### Check 5")
+    (inline,) = [ln for ln in check_5.splitlines() if ln.startswith(_INLINE_REJECT)]
+    rules["C5.1"] = ("5", inline.removeprefix(_INLINE_REJECT))
+    return rules
+
+
+def _plan_fields(**overrides: object) -> dict[str, object]:
+    fields: dict[str, object] = {
+        "check": "1",
+        "category": "Other",
+        "rule_id": "C1.1",
+        "rule_evidence": _QUOTE,
+        "kind": "gap",
+    }
+    return {**fields, **overrides}
+
+
+def _finding(**overrides: object) -> PlanFinding:
+    return PlanFinding.model_validate(
+        {**_finding_payload(), **_plan_fields(), **overrides}
+    )
+
+
+def _assess(**overrides: object) -> tuple[str, str]:
+    assessment = assess_finding(_finding(**overrides), _RULE_PLAN)
+    return assessment.reason, assessment.effective_severity
+
+
+def _reviewer(**plan_fields: object) -> CodexRunResult:
+    """A Plan Reviewer MUST_FIX carrying *plan_fields* over the defaults."""
+    return station_findings_doc(
+        PLAN_REVIEWER, severity="MUST_FIX", plan_fields=_plan_fields(**plan_fields)
+    )
+
+
+def _rewrite_findings(
+    reply: CodexRunResult,
+    rewrite: Callable[[list[dict[str, object]]], list[object]],
+) -> CodexRunResult:
+    """*reply* with its findings replaced by ``rewrite(findings)``."""
+    assert reply.output_file_content is not None
+    document = json.loads(reply.output_file_content)
+    document["findings"] = rewrite(document["findings"])
+    return dataclasses.replace(reply, output_file_content=json.dumps(document))
+
+
+def _downgrades(outcome: StationsOutcome) -> list[str]:
+    return [
+        t
+        for t in outcome.friction()
+        if t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
+    ]
+
+
+def _bundle_files(pattern: str) -> list[Path]:
+    return sorted(diagnostics_bundle_dir("sess-st").glob(pattern))
+
+
+def _object_nodes(node: object) -> list[dict[str, object]]:
+    if isinstance(node, list):
+        return [found for item in node for found in _object_nodes(item)]
+    if not isinstance(node, dict):
+        return []
+    own = [node] if node.get("type") == "object" else []
+    return own + [found for value in node.values() for found in _object_nodes(value)]
+
+
+class TestPlanRuleTable:
+    def test_table_matches_the_repo_reviewer_spec_one_to_one(self) -> None:
+        spec = (_REPO_ROOT / ".claude/agents/plan-reviewer.md").read_text(
+            encoding="utf-8"
+        )
+        expected = _reject_bullets(spec)
+        assert len(expected) == 20
+        table = {
+            key: (rule.check, rule.bullet_prefix) for key, rule in PLAN_RULES.items()
+        }
+        assert table == expected
+
+    def test_table_digest_is_pinned_to_the_list_version(self) -> None:
+        table = {
+            key: [rule.check, rule.bullet_prefix] for key, rule in PLAN_RULES.items()
+        }
+        digest = hashlib.sha256(
+            json.dumps(table, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        assert digest == _PINNED_DIGESTS[PLAN_RULE_LIST_VERSION]
+
+    def test_absence_rules_are_the_declared_set(self) -> None:
+        assert set(ABSENCE_RULE_IDS) == _ABSENCE_IDS
+        assert set(PLAN_RULES) >= _ABSENCE_IDS
+
+
+class TestPlanReviewerSchema:
+    def test_the_plan_schema_is_strict_mode_compatible(self) -> None:
+        nodes = _object_nodes(PLAN_REVIEWER_OUTPUT_SCHEMA)
+        assert nodes
+        for node in nodes:
+            properties = node["properties"]
+            assert isinstance(properties, dict)
+            assert node["additionalProperties"] is False
+            assert node["required"] == list(properties)
+        assert "default" not in json.dumps(PLAN_REVIEWER_OUTPUT_SCHEMA)
+        finding = PLAN_REVIEWER_OUTPUT_SCHEMA["$defs"]["PlanFinding"]["properties"]
+        assert finding["rule_id"]["anyOf"] == [{"type": "string"}, {"type": "null"}]
+        assert finding["rule_evidence"]["type"] == "string"
+        assert "anyOf" not in finding["rule_evidence"]
+        assert finding["check"]["enum"] == ["1", "2", "3", "4", "5"]
+        assert finding["category"]["enum"] == ["Citation", "Format-Only", "Other"]
+        assert finding["kind"]["enum"] == ["gap", "decision"]
+        for key in ("check", "category", "kind"):
+            assert finding[key]["type"] == "string"
+            assert "anyOf" not in finding[key]
+        assert "escalation" not in finding
+        assert "no_diff_anchor" not in finding
+
+    def test_only_the_plan_reviewer_gets_the_plan_schema(self, tmp_path: Path) -> None:
+        schemas: dict[str, dict[str, object]] = {}
+
+        def _reply(role: str) -> Callable[[list[str], str | None], CodexRunResult]:
+            def _read(argv: list[str], _stdin: str | None) -> CodexRunResult:
+                path = argv[argv.index("--output-schema") + 1]
+                schemas[role] = json.loads(Path(path).read_text(encoding="utf-8"))
+                return _clean(role)
+
+            return _read
+
+        runner = (
+            ScriptedCodexRunner()
+            .add(
+                stdin_contains(f"You are the {PLAN_SOUNDNESS_REVIEWER}"),
+                _reply(PLAN_SOUNDNESS_REVIEWER),
+            )
+            .add(stdin_contains(f"You are the {PLAN_REVIEWER}"), _reply(PLAN_REVIEWER))
+        )
+        assert _stations(runner, tmp_path).clean
+        reviewer_defs = schemas[PLAN_REVIEWER]["$defs"]
+        soundness_defs = schemas[PLAN_SOUNDNESS_REVIEWER]["$defs"]
+        assert isinstance(reviewer_defs, dict)
+        assert isinstance(soundness_defs, dict)
+        assert "PlanFinding" in reviewer_defs
+        assert "Finding" not in reviewer_defs
+        assert "Finding" in soundness_defs
+        assert "PlanFinding" not in soundness_defs
+        soundness_props = schemas[PLAN_SOUNDNESS_REVIEWER]["properties"]
+        reviewer_props = schemas[PLAN_REVIEWER]["properties"]
+        assert isinstance(soundness_props, dict)
+        assert isinstance(reviewer_props, dict)
+        assert {"verdict", "degraded_causes"} <= set(soundness_props)
+        assert "verdict" not in reviewer_props
+        assert "degraded_causes" not in reviewer_props
+
+    def test_only_the_plan_reviewer_prompt_lists_the_closed_rules(self) -> None:
+        reviewer = build_station_prompt(PLAN_REVIEWER, "SPEC", _PLAN)
+        soundness = build_station_prompt(PLAN_SOUNDNESS_REVIEWER, "SPEC", _PLAN)
+        for rule_id, rule in PLAN_RULES.items():
+            assert f"\n- {rule_id}: {rule.bullet_prefix}\n" in reviewer
+        assert "authoritative" in reviewer
+        assert "so Check 5 is N/A." in reviewer
+        assert "C1.1" not in soundness
+        assert soundness.endswith(PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS)
+        assert "degraded_causes" not in reviewer
+        assert "verdict (MUST_FIX" in soundness
+
+    def test_null_findings_parse_to_an_empty_document(self) -> None:
+        content = json.dumps(
+            {
+                "reviewer_role": PLAN_REVIEWER,
+                "status": "ok",
+                "detail": "checked every section",
+                "findings": None,
+            }
+        )
+        parsed = parse_plan_reviewer_output(content)
+        assert parsed is not None
+        document, rejected = parsed
+        assert document.findings == []
+        assert getattr(document, "plan_findings", None) == []
+        assert rejected == []
+
+    @pytest.mark.parametrize(
+        "content",
+        [None, "not json", "[]", '{"findings": {}}'],
+        ids=["no-output", "undecodable", "not-an-object", "findings-not-a-list"],
+    )
+    def test_unusable_output_parses_to_none(self, content: str | None) -> None:
+        assert parse_plan_reviewer_output(content) is None
+
+    def test_a_non_json_reply_blocks_the_station(self, tmp_path: Path) -> None:
+        garbled = CodexRunResult(
+            returncode=0, stdout="", stderr="", output_file_content="not json"
+        )
+        runner = _runner(garbled, _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _stations(runner, tmp_path)
+        assert outcome.block is not None
+        assert outcome.block.details.startswith(f"{PLAN_REVIEWER} station failed:")
+        assert outcome.assessments == ()
+        assert len(runner.calls) == 1
+
+    def test_a_non_dict_item_is_rejected_and_keeps_alignment(self) -> None:
+        reply = _rewrite_findings(
+            station_findings_doc(
+                PLAN_REVIEWER,
+                severity="MUST_FIX",
+                severities=("SHOULD_FIX",),
+                plan_fields=_plan_fields(),
+            ),
+            lambda items: [
+                {**items[0], "rule_id": "ARCH-0"},
+                "not a finding",
+                {**items[1], "rule_id": "ARCH-2"},
+            ],
+        )
+        parsed = parse_plan_reviewer_output(reply.output_file_content)
+        assert parsed is not None
+        document, rejected = parsed
+        assert isinstance(document, PlanStationDocument)
+        assert len(rejected) == 1
+        assert [f.severity for f in document.findings] == ["MUST_FIX", "SHOULD_FIX"]
+        assert [(p.severity, p.rule_id) for p in document.plan_findings] == [
+            ("MUST_FIX", "ARCH-0"),
+            ("SHOULD_FIX", "ARCH-2"),
+        ]
+
+
+class TestRuleBoundary:
+    @pytest.mark.parametrize(
+        ("overrides", "reason"),
+        [
+            ({"rule_id": None}, "missing"),
+            ({"rule_id": ""}, "missing"),
+            ({"rule_id": "   "}, "missing"),
+            ({"rule_id": " C1.1 "}, "ok"),
+            ({"rule_id": 5}, "missing"),
+            ({"check": "  "}, "wrong_check"),
+        ],
+    )
+    def test_null_missing_blank_and_padded_inputs_normalize(
+        self, overrides: dict[str, object], reason: str
+    ) -> None:
+        assert _assess(**overrides)[0] == reason
+
+    @pytest.mark.parametrize("evidence", [None, "", "    ", "x" * 19])
+    def test_rule_evidence_below_the_minimum_is_no_evidence(
+        self, evidence: object
+    ) -> None:
+        assert _assess(rule_evidence=evidence, rule_id="C1.4") == (
+            "no_evidence",
+            "SHOULD_FIX",
+        )
+
+    def test_twenty_chars_pass_for_an_absence_rule(self) -> None:
+        assert _assess(rule_evidence="x" * 20, rule_id="C1.4") == ("ok", "MUST_FIX")
+
+    @pytest.mark.parametrize(
+        ("evidence", "reason"),
+        [
+            ("the plan never says anything like this", "no_evidence"),
+            ("QQQQQQQQQQcalls the ex", "ok"),
+            ("QQQQQQQQQQQcalls the e", "no_evidence"),
+            # No raw run of 12 characters occurs in the plan: only whitespace
+            # normalization can match it.
+            ("The plan\ncalls the\nexisting\nhelper", "ok"),
+        ],
+        ids=["no-quote", "12-chars", "11-chars", "rewrapped"],
+    )
+    def test_present_content_rules_need_a_verbatim_plan_quote(
+        self, evidence: str, reason: str
+    ) -> None:
+        assert _assess(rule_evidence=evidence)[0] == reason
+
+    def test_a_quote_matches_a_line_wrapped_plan(self) -> None:
+        plan = _RULE_PLAN.replace(_QUOTE, "The plan\ncalls the\nexisting\nhelper")
+        finding = _finding(rule_evidence=_QUOTE)
+        assert assess_finding(finding, plan).reason == "ok"
+
+    def test_absence_rules_need_only_the_length_test(self) -> None:
+        for rule_id in sorted(ABSENCE_RULE_IDS):
+            check = PLAN_RULES[rule_id].check
+            evidence = "no such section is present anywhere"
+            assert _assess(rule_id=rule_id, check=check, rule_evidence=evidence) == (
+                "ok",
+                "MUST_FIX",
+            )
+
+    @pytest.mark.parametrize(
+        ("check", "category", "reason"),
+        [
+            ("5", "Other", "exempt_citation"),
+            ("5", "Citation", "exempt_citation"),
+            ("1", "Citation", "exempt_citation"),
+            ("2", "Citation", "missing"),
+        ],
+    )
+    def test_citation_exemption_covers_check_5_and_check_1_citation_only(
+        self, check: str, category: str, reason: str
+    ) -> None:
+        assert _assess(check=check, category=category, rule_id=None)[0] == reason
+
+    @pytest.mark.parametrize("severity", ["SHOULD_FIX", "DEBT", "NIT", "PRINCIPLE"])
+    def test_only_must_fix_is_downgraded(self, severity: str) -> None:
+        assert _assess(severity=severity, rule_id=None) == ("not_must_fix", severity)
+
+    @pytest.mark.parametrize(
+        ("kind", "expected"),
+        [
+            ("decision", "decision"),
+            ("gap", "gap"),
+            (None, "gap"),
+            ("", "gap"),
+            ("maybe", "gap"),
+        ],
+    )
+    def test_kind_normalizes_to_gap_unless_decision(
+        self, kind: object, expected: str
+    ) -> None:
+        assert assess_finding(_finding(kind=kind), _RULE_PLAN).kind == expected
+
+
+class TestRecordOnly:
+    def test_a_soundness_must_fix_without_a_rule_is_never_classified(
+        self, tmp_path: Path
+    ) -> None:
+        runner = _runner(
+            _clean(PLAN_REVIEWER),
+            station_findings_doc(PLAN_SOUNDNESS_REVIEWER, severity="MUST_FIX"),
+        )
+        outcome = _stations(runner, tmp_path)
+        assert outcome.block is not None
+        assert outcome.block.reason == PLAN_UNSOUND_BLOCKER_REASON
+        assert outcome.assessments == ()
+        assert _downgrades(outcome) == []
+
+    def test_a_check_5_citation_without_a_rule_is_not_remapped(
+        self, tmp_path: Path
+    ) -> None:
+        reviewer = _reviewer(
+            check="5",
+            category="Citation",
+            rule_id=None,
+            rule_evidence="quote 'use redis' is unmatched at line 3",
+        )
+        outcome = _stations(
+            _runner(reviewer, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path
+        )
+        (assessment,) = outcome.assessments
+        assert assessment.reason == "exempt_citation"
+        assert assessment.effective_severity == "MUST_FIX"
+        assert outcome.block is not None
+
+    def test_a_wrong_role_rule_id_is_recorded_as_a_downgrade(
+        self, tmp_path: Path
+    ) -> None:
+        reviewer = _reviewer(rule_id="ARCH-2")
+        outcome = _stations(
+            _runner(reviewer, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path
+        )
+        assert outcome.block is not None
+        assert outcome.block.reason == PLAN_UNREVIEWABLE_BLOCKER_REASON
+        assert outcome.assessments[0].reason == "unknown"
+        assert _downgrades(outcome) == [
+            "plan rule downgrade (record-only): Plan Reviewer finding=0 check=1 "
+            "rule=ARCH-2 reason=unknown MUST_FIX->SHOULD_FIX"
+        ]
+
+    def test_a_valid_id_from_the_wrong_check_is_recorded_as_a_downgrade(
+        self, tmp_path: Path
+    ) -> None:
+        reviewer = _reviewer(rule_id="C1.1", check="2")
+        outcome = _stations(
+            _runner(reviewer, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path
+        )
+        assert outcome.assessments[0].reason == "wrong_check"
+        (token,) = _downgrades(outcome)
+        assert "check=2 rule=C1.1 reason=wrong_check" in token
+
+    def test_a_correctly_mapped_rejection_keeps_must_fix(self, tmp_path: Path) -> None:
+        reviewer = _reviewer(rule_evidence="quoted: **Scope tier:** small")
+        outcome = _stations(
+            _runner(reviewer, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path
+        )
+        (assessment,) = outcome.assessments
+        assert assessment.reason == "ok"
+        assert assessment.effective_severity == "MUST_FIX"
+        assert _downgrades(outcome) == []
+        assert outcome.block is not None
+
+    @pytest.mark.parametrize("binding", [True, False])
+    def test_the_block_is_identical_with_and_without_downgrades(
+        self, tmp_path: Path, binding: bool
+    ) -> None:
+        downgraded = _stations(
+            _runner(_reviewer(rule_id="ARCH-2"), _clean(PLAN_SOUNDNESS_REVIEWER)),
+            tmp_path,
+            binding=binding,
+        )
+        kept = _stations(
+            _runner(
+                _reviewer(rule_evidence="quoted: **Scope tier:** small"),
+                _clean(PLAN_SOUNDNESS_REVIEWER),
+            ),
+            tmp_path,
+            binding=binding,
+        )
+        assert _downgrades(downgraded)
+        assert not _downgrades(kept)
+        assert downgraded.block == kept.block
+        assert downgraded.findings == kept.findings
+
+    def test_downgrade_tokens_never_carry_model_text(self, tmp_path: Path) -> None:
+        reviewer = _reviewer(rule_id="this plan omits the contract", check="one")
+        outcome = _stations(
+            _runner(reviewer, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path
+        )
+        (token,) = _downgrades(outcome)
+        assert "check=one rule=other reason=unknown" in token
+        assert "omits" not in token
+        assert "finding from" not in " ".join(outcome.friction())
+
+    def test_a_rejected_plan_item_still_blocks_and_keeps_alignment(
+        self, tmp_path: Path
+    ) -> None:
+        reviewer = _rewrite_findings(
+            station_findings_doc(
+                PLAN_REVIEWER,
+                severity="MUST_FIX",
+                severities=("BOGUS", "MUST_FIX"),
+                plan_fields=_plan_fields(),
+            ),
+            lambda items: [
+                {**item, "rule_id": f"ARCH-{index}"} for index, item in enumerate(items)
+            ],
+        )
+        outcome = _stations(
+            _runner(reviewer, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path
+        )
+        assert outcome.block is not None
+        assert "failed validation" in outcome.block.details
+        assert [
+            (a.finding_index, a.severity, a.reason) for a in outcome.assessments
+        ] == [
+            (0, "MUST_FIX", "unknown"),
+            (1, "MUST_FIX", "unknown"),
+        ]
+        assert [a.rule_id for a in outcome.assessments] == ["ARCH-0", "ARCH-2"]
+
+    def test_a_non_string_rule_id_never_reaches_the_shared_finding(
+        self, tmp_path: Path
+    ) -> None:
+        outcome = _stations(
+            _runner(_reviewer(rule_id=5), _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path
+        )
+        assert outcome.block is not None
+        assert outcome.block.must_fix
+        assert "failed validation" not in outcome.block.details
+        assert outcome.assessments[0].reason == "missing"
+
+
+class TestSpecRecords:
+    def test_repo_spec_hash_and_source_are_recorded(self, tmp_path: Path) -> None:
+        agents = guard_repo(tmp_path) / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        text = "REPO REVIEWER SPEC\n"
+        (agents / "plan-reviewer.md").write_text(text, encoding="utf-8")
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _stations(runner, tmp_path)
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        assert outcome.spec_records[0] == SpecRecord(PLAN_REVIEWER, "repo", digest)
+        assert (
+            f"{PLAN_SPEC_FRICTION_PREFIX}Plan Reviewer source=repo sha256={digest[:12]}"
+            in outcome.friction()
+        )
+
+    def test_global_spec_hash_and_source_are_recorded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        global_dir = tmp_path / "global-agents"
+        _populate_global_agents_dir(global_dir, plan_reviewer="GLOBAL REVIEWER")
+        monkeypatch.setattr(
+            "cw.codex_review._context._agent_spec._GLOBAL_AGENTS_DIR", global_dir
+        )
+        worktree = tmp_path / "wt"
+        worktree.mkdir()
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _stations(runner, worktree)
+        digest = hashlib.sha256(b"GLOBAL REVIEWER").hexdigest()
+        assert outcome.spec_records[0] == SpecRecord(PLAN_REVIEWER, "global", digest)
+        assert outcome.spec_records[1].source == "none"
+
+    def test_an_absent_spec_records_the_empty_hash(self, tmp_path: Path) -> None:
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _stations(runner, tmp_path)
+        assert outcome.spec_records == (
+            SpecRecord(PLAN_REVIEWER, "none", _EMPTY_SHA),
+            SpecRecord(PLAN_SOUNDNESS_REVIEWER, "none", _EMPTY_SHA),
+        )
+        assert outcome.friction() == [
+            f"{PLAN_SPEC_FRICTION_PREFIX}{role} source=none sha256={_EMPTY_SHA[:12]}"
+            for role in PLAN_STATIONS
+        ]
+
+    def test_a_skipped_station_records_no_spec(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _stations(runner, tmp_path)
+        assert [r.role for r in outcome.spec_records] == [PLAN_REVIEWER]
+
+
+class TestClassificationSidecar:
+    def test_the_sidecar_records_each_classification(self, tmp_path: Path) -> None:
+        reply = _reviewer(rule_id="ARCH-2", kind="decision")
+        assert reply.output_file_content is not None
+        doc = json.loads(reply.output_file_content)
+        second = {**doc["findings"][0], "severity": "SHOULD_FIX", "kind": "maybe"}
+        doc["findings"].append(second)
+        reviewer = CodexRunResult(
+            returncode=0, stdout="", stderr="", output_file_content=json.dumps(doc)
+        )
+        _stations(_runner(reviewer, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path)
+        (path,) = _bundle_files("plan-reviewer-classification-*.json")
+        assert json.loads(path.read_text(encoding="utf-8")) == {
+            "schema_version": 1,
+            "rule_list_version": 1,
+            "role": PLAN_REVIEWER,
+            "spec_source": "none",
+            "spec_sha256": _EMPTY_SHA,
+            "plan_sha256": hashlib.sha256(_PLAN.encode("utf-8")).hexdigest(),
+            "findings": [
+                {
+                    "finding_index": 0,
+                    "severity": "MUST_FIX",
+                    "effective_severity": "SHOULD_FIX",
+                    "reason": "unknown",
+                    "check": "1",
+                    "category": "Other",
+                    "rule_id": "ARCH-2",
+                    "kind": "decision",
+                },
+                {
+                    "finding_index": 1,
+                    "severity": "SHOULD_FIX",
+                    "effective_severity": "SHOULD_FIX",
+                    "reason": "not_must_fix",
+                    "check": "1",
+                    "category": "Other",
+                    "rule_id": "ARCH-2",
+                    "kind": "gap",
+                },
+            ],
+        }
+
+    def test_the_role_document_carries_the_plan_fields(self, tmp_path: Path) -> None:
+        reviewer = _reviewer(rule_id="ARCH-2")
+        _stations(_runner(reviewer, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path)
+        (path,) = _bundle_files("plan-reviewer-document-*.json")
+        document = json.loads(path.read_text(encoding="utf-8"))
+        (finding,) = document["plan_findings"]
+        assert finding["rule_id"] == "ARCH-2"
+        assert finding["rule_evidence"] == _QUOTE
+        assert "rule_id" not in document["findings"][0]
+
+    def test_the_soundness_station_writes_no_sidecar(self, tmp_path: Path) -> None:
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+        _stations(runner, tmp_path)
+        assert _bundle_files("plan-soundness-reviewer-classification-*.json") == []
+        (path,) = _bundle_files("plan-soundness-reviewer-document-*.json")
+        assert "plan_findings" not in json.loads(path.read_text(encoding="utf-8"))
+
+    def test_a_sidecar_write_failure_never_blocks(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+        with (
+            patch(
+                "cw.codex_plan._plan_record.atomic_write_text",
+                side_effect=OSError("disk full"),
+            ),
+            caplog.at_level("WARNING", logger="cw.codex_plan._plan_record"),
+        ):
+            outcome = _stations(runner, tmp_path)
+        assert outcome.clean
+        assert any(
+            "classification sidecar persist failed" in r.getMessage()
+            for r in caplog.records
+        )
+        assert _bundle_files("plan-reviewer-classification-*.json") == []
+
+
+class TestReviewerRecord:
+    """The Plan Reviewer's typed findings for the findings ledger (#4245)."""
+
+    @pytest.mark.parametrize("binding", [True, False])
+    def test_only_the_plan_reviewers_findings_are_carried(
+        self, tmp_path: Path, binding: bool
+    ) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
+            station_findings_doc(PLAN_SOUNDNESS_REVIEWER, severity="SHOULD_FIX"),
+        )
+        outcome = _stations(runner, tmp_path, binding=binding)
+        (finding,) = outcome.reviewer_findings
+        assert finding.summary == f"SHOULD_FIX finding from {PLAN_REVIEWER}"
+        assert outcome.plan_reviewed is True
+
+    def test_a_binding_must_fix_return_carries_the_fields(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _stations(runner, tmp_path)
+        assert outcome.block is not None
+        (finding,) = outcome.reviewer_findings
+        assert finding.severity == "MUST_FIX"
+        assert outcome.plan_reviewed is True
+
+    def test_degraded_keeps_findings_but_is_not_reviewed(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severity="NIT", status="degraded"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _stations(runner, tmp_path, binding=False)
+        assert len(outcome.reviewer_findings) == 1
+        assert outcome.plan_reviewed is False
+
+    def test_a_rejected_item_is_not_reviewed(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severities=["NIT", "BOGUS"]),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _stations(runner, tmp_path, binding=False)
+        assert len(outcome.reviewer_findings) == 1
+        assert outcome.plan_reviewed is False
+
+    def test_a_wrong_role_is_not_recorded(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_SOUNDNESS_REVIEWER, severity="NIT"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _stations(runner, tmp_path, binding=False)
+        assert outcome.reviewer_findings == ()
+        assert outcome.plan_reviewed is False
+
+    def test_a_failed_turn_is_not_recorded(self, tmp_path: Path) -> None:
+        crash = CodexRunResult(returncode=2, stdout="", stderr="boom")
+        outcome = _stations(
+            _runner(crash, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path, binding=False
+        )
+        assert outcome.reviewer_findings == ()
+        assert outcome.plan_reviewed is False
+
+    def test_carrying_keeps_this_runs_reviewer_fields(self, tmp_path: Path) -> None:
+        prior = _stations(
+            _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path
+        )
+        current = _stations(
+            _runner(
+                station_findings_doc(PLAN_REVIEWER, severity="NIT", status="degraded"),
+                _clean(PLAN_SOUNDNESS_REVIEWER),
+            ),
+            tmp_path,
+            binding=False,
+        )
+        carried = current.carrying(prior)
+        assert carried.reviewer_findings == current.reviewer_findings
+        assert carried.plan_reviewed is False
+        assert carried.spec_records == (*prior.spec_records, *current.spec_records)
+
+
+def _soundness(**document_fields: object) -> CodexRunResult:
+    return station_findings_doc(
+        PLAN_SOUNDNESS_REVIEWER,
+        status="degraded",
+        detail="no ARCHITECTURE.md to check the plan against",
+        document_fields={"verdict": "NO_ISSUES", **document_fields},
+    )
+
+
+_MISSING_ARCHITECTURE = {
+    "degraded_causes": [{"kind": "missing_document", "document": "ARCHITECTURE.md"}]
+}
+
+
+class TestOptionalDocumentWaiver:
+    @pytest.mark.parametrize("binding", [True, False])
+    def test_an_absent_document_passes_with_one_token(
+        self, make_git_repo: Callable[[str], Path], binding: bool
+    ) -> None:
+        repo = make_git_repo(f"waiver-absent-{binding}")
+        runner = _runner(_clean(PLAN_REVIEWER), _soundness(**_MISSING_ARCHITECTURE))
+        outcome = _stations(runner, repo, binding=binding)
+        assert outcome.block is None
+        assert outcome.waived_documents == ("ARCHITECTURE.md",)
+        tokens = [t for t in outcome.friction() if "soundness degraded" in t]
+        assert tokens == [
+            "plan soundness degraded passed (optional document missing): "
+            "ARCHITECTURE.md"
+        ]
+        assert not any("returned status degraded" in line for line in outcome.findings)
+
+    def test_a_present_document_without_sections_blocks_when_binding(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        repo = make_git_repo("waiver-present")
+        (repo / "ARCHITECTURE.md").write_text("no sections\n")
+        runner = _runner(_clean(PLAN_REVIEWER), _soundness(**_MISSING_ARCHITECTURE))
+        outcome = _stations(runner, repo, binding=True)
+        assert outcome.block is not None
+        assert outcome.block.reason == "plan_unsound"
+        assert outcome.waived_documents == ()
+        assert not any("soundness degraded" in t for t in outcome.friction())
+
+    def test_advisory_keeps_the_degraded_line_when_not_waived(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        repo = make_git_repo("waiver-advisory-block")
+        (repo / "ARCHITECTURE.md").write_text("no sections\n")
+        runner = _runner(_clean(PLAN_REVIEWER), _soundness(**_MISSING_ARCHITECTURE))
+        outcome = _stations(runner, repo, binding=False)
+        assert outcome.block is None
+        assert any("returned status degraded" in line for line in outcome.findings)
+        assert outcome.waived_documents == ()
+
+    def test_a_risk_verdict_blocks_when_binding(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        repo = make_git_repo("waiver-risk")
+        runner = _runner(
+            _clean(PLAN_REVIEWER),
+            _soundness(**_MISSING_ARCHITECTURE, verdict="RISK"),
+        )
+        outcome = _stations(runner, repo, binding=True)
+        assert outcome.block is not None
+        assert outcome.block.reason == "plan_unsound"
+
+    def test_a_degraded_plan_reviewer_still_blocks(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        repo = make_git_repo("waiver-reviewer")
+        reviewer = station_findings_doc(
+            PLAN_REVIEWER,
+            status="degraded",
+            detail="could not read the plan",
+            document_fields=_MISSING_ARCHITECTURE,
+        )
+        runner = _runner(reviewer, _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _stations(runner, repo, binding=True)
+        assert outcome.block is not None
+        assert outcome.block.reason == "plan_unreviewable"
+        assert outcome.waived_documents == ()
+
+    def test_carrying_merges_the_waived_documents(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        repo = make_git_repo("waiver-carry")
+        runner = _runner(_clean(PLAN_REVIEWER), _soundness(**_MISSING_ARCHITECTURE))
+        current = _stations(runner, repo, binding=True)
+        prior = dataclasses.replace(current, waived_documents=("CLAUDE.md",))
+        carried = current.carrying(prior)
+        assert carried.waived_documents == ("CLAUDE.md", "ARCHITECTURE.md")

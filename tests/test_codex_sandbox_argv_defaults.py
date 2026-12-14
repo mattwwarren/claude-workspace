@@ -38,7 +38,12 @@ from cw.codex_review._capability import (
 from cw.codex_review._roles import _build_generic_codex_argv, run_codex_roles
 from cw.codex_runner import FakeCodexRunner
 from cw.models import SandboxMode, StageExecutorConfig
-from tests._codex_review_helpers import _doc_json, _is_fix_argv
+from tests._codex_review_helpers import (
+    TEST_OWNER,
+    _doc_json,
+    _is_fix_argv,
+    guard_repo,
+)
 from tests.test_codex_fix_loop import _MF_DOC, _run_loop, _worktree
 from tests.test_codex_review_const import _LEAN_LITERAL
 
@@ -315,7 +320,8 @@ class TestEveryLaunchSiteCarriesTheOverride:
         runner = FakeCodexRunner(output_file_content=_doc_json())
         run_codex_roles(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             roles=["Code Quality Reviewer"],
             prompts_by_role={"Code Quality Reviewer": "p"},
             model=None,
@@ -331,7 +337,10 @@ class TestEveryLaunchSiteCarriesTheOverride:
     def test_probe_launch(self, mode: SandboxMode) -> None:
         runner = FakeCodexRunner(stdout=f"{_PROBE_SENTINEL}\n")
         _probe_filesystem_capability(
-            runner=runner, session_id="s-site-probe", sandbox_mode=mode
+            owner=TEST_OWNER,
+            runner=runner,
+            session_id="s-site-probe",
+            sandbox_mode=mode,
         )
         (argv,) = _argvs(runner)
         _assert_override_after_sandbox(argv, mode.value)
