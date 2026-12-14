@@ -44,7 +44,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from cw._git import run_git
+from cw._git import is_ancestor, run_git
 from cw.context_queue_metadata import base_branch_from_context
 from cw.merge_probe import PROBE_TIMEOUT_SECONDS, MergeTreeStatus, merge_tree
 from cw.models import resolve_base_branch
@@ -385,15 +385,16 @@ def fix_pending_across_base_merges(
     if isinstance(found, str):
         return False
     return all(
-        len(others) == 1 and _is_ancestor(worktree, others[0], found.default_sha)
+        len(others) == 1
+        and is_ancestor(
+            worktree,
+            others[0],
+            found.default_sha,
+            timeout=PROBE_TIMEOUT_SECONDS,
+        )
+        is True
         for _merge, others in found.merges
     )
-
-
-def _is_ancestor(worktree: Path, sha: str, ref_sha: str) -> bool:
-    """True when *sha* is an ancestor of *ref_sha*; every git failure is False."""
-    argv = ["merge-base", "--is-ancestor", sha, ref_sha]
-    return git_stdout_or_none(worktree, argv) is not None
 
 
 def merge_outcomes(
