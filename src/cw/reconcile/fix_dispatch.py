@@ -61,8 +61,8 @@ stale-handoff drop is the one other path that touches a non-RUNNING row, and it
 only clears ``pending_fix_dispatch`` — never the status — so the same argument
 holds there.
 
-The exceptions are the two parks in this module (unresolved ref, #2209, and
-base-merge conflict), which do move a row
+The exceptions are the two parks in ``cw.reconcile.fix_dispatch_park``
+(unresolved ref, #2209, and base-merge conflict), which do move a row
 RUNNING->BLOCKED_ON_USER with a disposition that IS in
 ``escalation._ELIGIBLE_DISPOSITIONS``. Because this module now runs after the
 sweep, a row parked on one tick is first observed by ``run_escalation_sweep`` on
@@ -123,15 +123,15 @@ from cw.models import (
     resolve_feature_branch,
 )
 from cw.models.enums import StageIdentifier
-from cw.queue_rows import _park_running_task_blocked_on_user
-from cw.reconcile._shared import (
-    _FIX_DISPATCH_MERGE_CONFLICT_REASON,
-    _FIX_DISPATCH_REF_UNRESOLVED_REASON,
-    ticket_id_for_session,
-)
+from cw.reconcile._shared import ticket_id_for_session
 from cw.reconcile.fix_dispatch_hold import (
     apply_launched_worker_hold,
     read_live_worker_roster,
+)
+from cw.reconcile.fix_dispatch_park import (
+    is_parked_handoff,
+    park_for_merge_conflict,
+    park_for_unresolved_ref,
 )
 from cw.reconcile.review_recipes.fix_agent import dispatch_fix_agent
 
@@ -146,61 +146,6 @@ if TYPE_CHECKING:
     )
 
 _log = logging.getLogger(__name__)
-
-_PARKED_DISPOSITIONS: frozenset[str] = frozenset(
-    (_FIX_DISPATCH_REF_UNRESOLVED_REASON, _FIX_DISPATCH_MERGE_CONFLICT_REASON)
-)
-
-
-def is_parked_handoff(task: TicketTask) -> bool:
-    """True for a row parked by either fix-dispatch park."""
-    return (
-        task.status == QueueItemStatus.BLOCKED_ON_USER
-        and task.disposition in _PARKED_DISPOSITIONS
-    )
-
-
-def park_for_unresolved_ref(
-    *,
-    ticket_id: str,
-    client: str,
-    pending: PendingFixDispatch,
-    detail: str,
-) -> bool:
-    """Park the row BLOCKED_ON_USER on an unresolvable remote ref (#2209)."""
-    return _park_running_task_blocked_on_user(
-        ticket_id=ticket_id,
-        client_name=client,
-        disposition=_FIX_DISPATCH_REF_UNRESOLVED_REASON,
-        breadcrumbs=detail,
-        expected_session_id=pending.requested_by_session_id,
-        unproductive=False,
-    )
-
-
-def park_for_merge_conflict(
-    *,
-    ticket_id: str,
-    client: str,
-    pending: PendingFixDispatch,
-    push_branch: str,
-    detail: str,
-) -> bool:
-    """Park the row BLOCKED_ON_USER when merging the base branch conflicts."""
-    crumbs = (
-        f"{' '.join(detail.split())}; release: merge that base branch in the ticket "
-        f"worktree and commit; git push origin HEAD:refs/heads/{push_branch}; "
-        f"cw dev-queue requeue {ticket_id} -c {client}"
-    )
-    return _park_running_task_blocked_on_user(
-        ticket_id=ticket_id,
-        client_name=client,
-        disposition=_FIX_DISPATCH_MERGE_CONFLICT_REASON,
-        breadcrumbs=crumbs,
-        expected_session_id=pending.requested_by_session_id,
-        unproductive=False,
-    )
-
 
 # blocker.reason the REVIEW session exits with after recording the handoff.
 # Shared with dispatch/routing, whose narrow branch suppresses the generic
@@ -295,7 +240,7 @@ def _detect_pending_fix_dispatches(
 ) -> list[_FixDispatchCandidate]:
     """Rows carrying a recorded, not-yet-dispatched fix-loop handoff.
 
-    A parked row still carries its handoff on
+    A row parked by ``fix_dispatch_park`` still carries its handoff on
     purpose (#2209), so it must be filtered out HERE rather than later: detect
     runs before ``_act_on_pending_fix_dispatches``'s
     ``_MAX_FIX_DISPATCHES_PER_TICK`` slice, and a parked row left in the
@@ -680,7 +625,7 @@ def _build_dispatch_jobs(
                 # for the operator to inspect while the row sits parked. It is
                 # NOT resumed by ``cw dev-queue requeue`` today — a requeue
                 # moves the row to PENDING, which stops matching
-                # ``is_parked_handoff`` (it gates on
+                # ``_is_parked_for_unresolved_ref`` (it gates on
                 # BLOCKED_ON_USER), so the #2142 stale-handoff drop clears
                 # ``pending_fix_dispatch`` and the row is claimed into a fresh
                 # REVIEW session. Whether requeue *should* resume the handoff
