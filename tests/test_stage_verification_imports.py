@@ -101,6 +101,7 @@ _REMAINING_CODEX_MODULES = {
         "_post_turn",
         "_pre_turn",
         "_prompt",
+        "_reapply",
         "_result",
         "_resume",
         "_run",

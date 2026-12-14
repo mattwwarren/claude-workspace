@@ -10,6 +10,8 @@ so a stage fault completes the session as ``unexpected_error`` at
    and the read-only default-branch probe. Any failure blocks before a turn.
 2. The clean-start baseline, the conflict merge (any conflicting row), and the
    pinned quality gates.
+   The newest preserved ref of an earlier refused attempt is re-applied to the
+   clean tree when it matches this commit and plan (RFC 0024 I2, #4252).
 3. One write-capable ``codex exec`` turn with no timeout (ADR-0014). The turn
    never stages, commits or pushes.
 4. cw restores ``.cw/plan.md`` (#3920), measures the turn, then runs gate 1
@@ -65,6 +67,7 @@ from cw.codex_impl._pre_turn import (
     merge_head,
 )
 from cw.codex_impl._prompt import IMPL_DOCS, IMPL_TURN_SCHEMA, render_impl_prompt
+from cw.codex_impl._reapply import run_with_reapply
 from cw.codex_impl._result import (
     ImplTurnFailure,
     impl_blocked,
@@ -471,7 +474,7 @@ def _impl(run: _Run, scratch: Path) -> AutoDevResult:
     flow = _start(run, pre)
     if isinstance(flow, ImplBlock):
         return run.blocked(flow)
-    return _run_turn(run, flow, scratch)
+    return run_with_reapply(run, flow, scratch, _run_turn)
 
 
 def _execute(run: _Run) -> None:
