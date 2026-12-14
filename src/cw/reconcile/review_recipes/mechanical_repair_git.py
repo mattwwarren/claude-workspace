@@ -26,7 +26,7 @@ import logging
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, NamedTuple
 
-from cw.declared_command import CommandOutcome, run_declared_command
+from cw.declared_command import NO_WATCH, run_declared_command
 from cw.reconcile.review_recipes.repair_git import (
     _T_LOCAL,
     _T_REBASE,
@@ -44,6 +44,8 @@ from cw.repair_disposition import RepairDisposition
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
     from pathlib import Path
+
+    from cw.declared_command import CommandOutcome, CommandWatch
 
 _logger = logging.getLogger("cw.reconcile.review_recipes")
 
@@ -110,12 +112,8 @@ def sample_paths(paths: Collection[str], limit: int = _ERROR_PATH_SAMPLE) -> str
     return f"{shown} (+{extra} more)" if extra > 0 else shown
 
 
-def _command_failed(
-    name: str, argv0: str, outcome: CommandOutcome, timeout: int
-) -> str:
+def _command_failed(name: str, argv0: str, outcome: CommandOutcome) -> str:
     """The ``error`` text of a failed declared command (argv0 only, never argv)."""
-    if outcome.timed_out:
-        return f"{name} {argv0} timed out after {timeout}s: {_tail(outcome.tail)}"
     return f"{name} {argv0} exit {outcome.returncode}: {_tail(outcome.tail)}"
 
 
@@ -125,13 +123,12 @@ def _log_finished(
     """Log one declared command's end; argv0 only, never the argv or env."""
     _logger.info(
         "mechanical_repair_command_finished client=%s ticket=%s step=%s argv0=%s"
-        " returncode=%s timed_out=%s",
+        " returncode=%s",
         client,
         ticket,
         kind,
         argv0,
         None if outcome is None else outcome.returncode,
-        outcome is not None and outcome.timed_out,
     )
 
 
@@ -141,25 +138,26 @@ def _run_step(
     *,
     cwd: Path,
     env: dict[str, str],
-    timeout: int,
+    watch: CommandWatch,
     client: str,
     ticket: str,
 ) -> None:
-    """Run one declared command; raise its step's disposition unless it passed."""
+    """Run one declared command, with no time limit (#4269); raise its step's
+    disposition unless it exited 0."""
     name = _COMMAND_NAMES[kind]
     disposition = _STEP_DISPOSITIONS[kind]
     argv0 = argv[0]
     try:
-        outcome = run_declared_command(argv, cwd=cwd, env=env, timeout=timeout)
+        outcome = run_declared_command(
+            argv, cwd=cwd, env=env, timeout=None, watch=watch
+        )
     except OSError as exc:
         _log_finished(client, ticket, kind, argv0, None)
         detail = f"{name} {argv0} could not run: {exc}"
         raise RepairStopError(disposition, detail) from exc
     _log_finished(client, ticket, kind, argv0, outcome)
-    if outcome.timed_out or outcome.returncode != 0:
-        raise RepairStopError(
-            disposition, _command_failed(name, argv0, outcome, timeout)
-        )
+    if outcome.returncode != 0:
+        raise RepairStopError(disposition, _command_failed(name, argv0, outcome))
 
 
 def run_repair(
@@ -167,7 +165,7 @@ def run_repair(
     *,
     cwd: Path,
     env: dict[str, str],
-    timeout: int,
+    watch: CommandWatch = NO_WATCH,
     client: str,
     ticket: str,
 ) -> None:
@@ -177,7 +175,7 @@ def run_repair(
         argv,
         cwd=cwd,
         env=env,
-        timeout=timeout,
+        watch=watch,
         client=client,
         ticket=ticket,
     )
@@ -188,7 +186,7 @@ def run_check(
     *,
     cwd: Path,
     env: dict[str, str],
-    timeout: int,
+    watch: CommandWatch = NO_WATCH,
     client: str,
     ticket: str,
 ) -> None:
@@ -198,7 +196,7 @@ def run_check(
         argv,
         cwd=cwd,
         env=env,
-        timeout=timeout,
+        watch=watch,
         client=client,
         ticket=ticket,
     )

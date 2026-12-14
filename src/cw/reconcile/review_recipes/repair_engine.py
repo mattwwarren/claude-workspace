@@ -87,6 +87,7 @@ from cw.reconcile.review_recipes.repair_git import (
     _scratch_worktree,
     scratch_path_for,
 )
+from cw.reconcile.review_recipes.repair_job import slot_key, slot_occupied
 from cw.reconcile.review_recipes.repair_ledger import persist_remap
 from cw.repair_disposition import RepairDisposition
 from cw.worktree import _git_dir, resolve_worktree_base
@@ -389,14 +390,16 @@ def act_repairs(
     guard_target: GuardTarget,
     config: OrchestratorConfig | None = None,
     repeat_fire_counts: dict[tuple[str, str, str], int] | None = None,
-    exclude: frozenset[tuple[str, str]] = frozenset(),
+    claimed_slots: frozenset[str] = frozenset(),
 ) -> list[RepairJob]:
     """Act phase: at most ``_MAX_REPAIRS_PER_TICK`` jobs, no subprocess, no save.
 
     Under one ``dev_queue_lock()``: sweep latch entries whose row left the
     repair shape (the episode-end analogue), then prepare jobs. A candidate
-    whose ``(client, ticket_id)`` is in *exclude* (another recipe's job for
-    the same row this tick) is skipped silently, latch unbumped.
+    whose repository already has a repair job (its slot is in
+    *claimed_slots*, another recipe's job this tick, or occupied on disk by a
+    running or unharvested job, #4269) is skipped silently, latch unbumped:
+    one repair job per repository, across ticks, restarts and both recipes.
     *guard_target* is ``auto_fix_ci._auto_fix_ci_guard_target`` (the client
     workspace), passed in by ``core`` so no recipe module imports a sibling.
     The jobs are queued on ``reconcile()``'s post-lock sink by
@@ -412,7 +415,10 @@ def act_repairs(
         for candidate in by_key.values():
             if len(jobs) >= _MAX_REPAIRS_PER_TICK:
                 break
-            if (candidate.client, candidate.ticket_id) in exclude:
+            client_cfg = clients.get(candidate.client)
+            if client_cfg is not None and (
+                slot_key(client_cfg) in claimed_slots or slot_occupied(client_cfg)
+            ):
                 continue
             task = _find_review_task(store, candidate.ticket_id, candidate.client)
             if task is None:

@@ -186,7 +186,7 @@ def _rewrite(
         resolve_argv(entry.repair_command, prep.repo),
         cwd=scratch,
         env=env,
-        timeout=entry.repair_timeout_seconds,
+        watch=state.hooks.watch,
         client=client,
         ticket=ticket,
     )
@@ -216,7 +216,7 @@ def _rewrite(
         resolve_argv(entry.verify_command, prep.repo),
         cwd=scratch,
         env=env,
-        timeout=entry.verify_timeout_seconds,
+        watch=state.hooks.watch,
         client=client,
         ticket=ticket,
     )
@@ -269,12 +269,12 @@ def _act_repair_mechanical_conflict(
     guard_target: GuardTarget,
     config: OrchestratorConfig | None = None,
     repeat_fire_counts: dict[tuple[str, str, str], int] | None = None,
-    exclude: frozenset[tuple[str, str]] = frozenset(),
+    claimed_slots: frozenset[str] = frozenset(),
 ) -> list[RepairJob]:
     """Act phase: the shared :func:`act_repairs` with :data:`MECHANICAL_SPEC`.
 
-    *exclude* holds the ``(client, ticket_id)`` rows the CHANGELOG recipe
-    took this tick (``core``); they are skipped with the latch unbumped.
+    *claimed_slots* holds the repository slots the CHANGELOG recipe took this
+    tick (``core``); their candidates are skipped with the latch unbumped.
     """
     return act_repairs(
         MECHANICAL_SPEC,
@@ -284,5 +284,5 @@ def _act_repair_mechanical_conflict(
         guard_target=guard_target,
         config=config,
         repeat_fire_counts=repeat_fire_counts,
-        exclude=exclude,
+        claimed_slots=claimed_slots,
     )

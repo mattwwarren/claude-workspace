@@ -272,7 +272,7 @@ def _rewrite_changelog(
     _verify_non_changelog_identical(
         scratch, prep.merge_base, prep.expected_sha, default_sha, new_sha
     )
-    _run_changelog_gate(prep.repo, scratch)
+    _run_changelog_gate(prep.repo, scratch, state.hooks.watch)
     if rebased is not None:
         proof = _prove_remap(job, prep, scratch, rebased, new_sha, default_sha)
         if isinstance(proof, str):

@@ -10,6 +10,7 @@ repair and verify commands). Real-git coverage lives in
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -17,10 +18,16 @@ from typing import Any, NamedTuple
 import pytest
 from freezegun import freeze_time
 
-from cw.declared_command import CommandOutcome
+from cw.declared_command import NO_WATCH, CommandOutcome, CommandWatch
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.events import read_events
-from cw.models import ClientConfig, DevQueueStore, LaneConfig, QueueItemStatus
+from cw.models import (
+    ClientConfig,
+    DevQueueStore,
+    LaneConfig,
+    OrchestratorConfig,
+    QueueItemStatus,
+)
 from cw.reconcile.deferred import DeferredReconcileJobs, run_post_lock_jobs
 from cw.reconcile.review_recipes import (
     RECIPE_ATTENTION_STATES,
@@ -28,6 +35,7 @@ from cw.reconcile.review_recipes import (
     RECIPE_REPAIR_CHANGELOG_CONFLICT,
     RECIPE_REPAIR_MECHANICAL_CONFLICT,
     DeferredReviewDispatch,
+    repair_job,
     run_review_recipes,
 )
 from cw.reconcile.review_recipes import mechanical_repair_git as mgit
@@ -56,6 +64,13 @@ from cw.reconcile.review_recipes.repair_engine import (
 )
 from cw.reconcile.review_recipes.repair_fence import build_fence_snapshot
 from cw.reconcile.review_recipes.repair_git import RepairStopError
+from cw.reconcile.review_recipes.repair_job import (
+    REQUEST_FILE,
+    RESULT_FILE,
+    jobs_root,
+    slot_dir,
+    slot_key,
+)
 from cw.repair_disposition import RepairDisposition as D
 from tests._changelog_cut_helpers import BRANCH, TICKET
 from tests._changelog_repair_helpers import (
@@ -87,6 +102,7 @@ from tests._changelog_repair_helpers import (
     taken,
 )
 from tests._clients_yaml import ClientSpec, write_clients_yaml
+from tests._doctor_helpers import write_orchestrator_yaml
 from tests._review_convergence_helpers import confirmed_ledger, write_ledger
 from tests._shared.git_repos import init_repo_with_remote
 from tests.test_pr_hydrate import _pr_state
@@ -130,7 +146,8 @@ class CommandCall(NamedTuple):
     argv: tuple[str, ...]
     cwd: Path
     env: dict[str, str]
-    timeout: float
+    timeout: float | None
+    watch: CommandWatch
 
 
 CommandResponse = (
@@ -155,9 +172,10 @@ class ScriptedCommands:
         *,
         cwd: Path,
         env: dict[str, str],
-        timeout: float,
+        timeout: float | None,
+        watch: CommandWatch = NO_WATCH,
     ) -> CommandOutcome:
-        call = CommandCall(tuple(argv), cwd, dict(env), timeout)
+        call = CommandCall(tuple(argv), cwd, dict(env), timeout, watch)
         self.calls.append(call)
         self.log.append(("cmd", argv[0]))
         response = self.responses.get(argv[0], CommandOutcome(0, "ok", False))
@@ -382,15 +400,29 @@ def test_act_latch_blocks_after_max_attempts(
     assert _LATCH.blocked(_KEY)
 
 
-def test_act_skips_excluded_rows_without_bumping_latch(
+def test_act_skips_a_claimed_slot_without_bumping_latch(
     act_clients: dict[str, ClientConfig],
 ) -> None:
     save_dev_queue(DevQueueStore(tasks=[repair_task()]))
+    claimed = frozenset({slot_key(act_clients["acme"])})
 
-    assert _act(act_clients, exclude=frozenset({("acme", TICKET)})) == []
+    assert _act(act_clients, claimed_slots=claimed) == []
 
     assert _LATCH.attempts(_KEY) == 0
     assert read_events() == []
+
+
+def test_act_skips_an_occupied_slot_without_bumping_latch(
+    act_clients: dict[str, ClientConfig],
+) -> None:
+    save_dev_queue(DevQueueStore(tasks=[repair_task()]))
+    slot = slot_dir(slot_key(act_clients["acme"]))
+    slot.mkdir(parents=True)
+    (slot / REQUEST_FILE).write_text("{}", encoding="utf-8")
+
+    assert _act(act_clients) == []
+
+    assert _LATCH.attempts(_KEY) == 0
 
 
 def test_cross_repo_mismatch_emits_failed(
@@ -593,7 +625,9 @@ def test_repair_command_invoked_as_argv_list_in_scratch_tree(
     scratch = scratch_path(client, MECHANICAL_SPEC)
     assert list(repair.argv) == REPAIR_ARGV
     assert repair.cwd == scratch
-    assert repair.timeout == ENTRY["repair_timeout_seconds"]
+    # No clock on a declared command (#4269); the keys are only the slow age.
+    assert repair.timeout is None
+    assert repair.watch is NO_WATCH
     assert repair.env["CW_REPAIR_DEFAULT_REF"] == DEFAULT_REF
     assert repair.env["CW_REPAIR_MERGE_BASE"] == MB_SHA
     assert repair.env["CW_REPAIR_BRANCH"] == BRANCH
@@ -601,7 +635,7 @@ def test_repair_command_invoked_as_argv_list_in_scratch_tree(
     assert not any(key.startswith("GIT_") for key in repair.env)
     assert list(verify.argv) == VERIFY_ARGV
     assert verify.cwd == scratch
-    assert verify.timeout == ENTRY["verify_timeout_seconds"]
+    assert verify.timeout is None
     assert verify.env == repair.env
 
 
@@ -672,17 +706,16 @@ def test_nonzero_repair_parks_repair_failed_branch_untouched(
     assert _LATCH.blocked(_KEY)
 
 
-@pytest.mark.usefixtures("head", "arm")
-def test_repair_timeout_parks_repair_failed(
-    git: ScriptedGit, cmds: ScriptedCommands, client: ClientConfig
+@pytest.mark.usefixtures("head", "arm", "git")
+def test_the_hooks_watch_reaches_both_declared_commands(
+    cmds: ScriptedCommands, client: ClientConfig
 ) -> None:
-    cmds.set(REPAIR_ARGV[0], CommandOutcome(None, "still going", True))
+    watch = CommandWatch(output_path=Path("/nonexistent/command.log"))
+    hooks = RepairHooks(watch=watch, before_push=NO_HOOKS.before_push)
 
-    assert _dispatch(client) is None
+    assert dispatch_repair(make_repair_job(client, spec=MECHANICAL_SPEC), hooks=hooks)
 
-    failure = _only_failure(D.REPAIR_FAILED)
-    assert "timed out after 300s" in failure["error"]
-    _assert_untouched(git)
+    assert [call.watch for call in cmds.calls] == [watch, watch]
 
 
 @pytest.mark.usefixtures("head", "arm")
@@ -833,9 +866,6 @@ def test_untracked_out_of_glob_file_is_ignored_not_staged(
     ("response", "needle"),
     [
         pytest.param(CommandOutcome(1, "two heads", False), "exit 1", id="nonzero"),
-        pytest.param(
-            CommandOutcome(None, "", True), "timed out after 120s", id="timeout"
-        ),
         pytest.param(PermissionError("denied"), "could not run", id="oserror"),
     ],
 )
@@ -1566,7 +1596,20 @@ def wired(tmp_config_dir: Path, repair_workspace: Path) -> None:
             extra={"mechanical_conflict_repair": ENTRY},
         )
     )
+    # The detached job re-reads the master switch from disk (#4269).
+    write_orchestrator_yaml("review_recipes_enabled: true\n")
     save_dev_queue(DevQueueStore(tasks=[repair_task()]))
+
+
+def _tick(cfg: OrchestratorConfig | None = None) -> DeferredReconcileJobs:
+    resolved = cfg if cfg is not None else config()
+    jobs = DeferredReconcileJobs(review=DeferredReviewDispatch())
+    run_review_recipes(
+        config=resolved,
+        jobs=jobs,
+        repo_slugs=capture_review_repo_slugs(config=resolved, dispatching=True),
+    )
+    return jobs
 
 
 @pytest.mark.usefixtures("wired")
@@ -1584,19 +1627,8 @@ def test_both_recipes_enabled_only_changelog_job_queued_this_tick() -> None:
     assert _LATCH.attempts(_KEY) == 0
 
 
-@pytest.mark.usefixtures("wired", "head", "arm", "cmds", "git")
+@pytest.mark.usefixtures("wired", "head", "arm", "cmds", "git", "inline_repair_worker")
 def test_saturated_changelog_latch_hands_the_row_to_the_mechanical_recipe() -> None:
-    cfg = config()
-
-    def _tick() -> DeferredReconcileJobs:
-        jobs = DeferredReconcileJobs(review=DeferredReviewDispatch())
-        run_review_recipes(
-            config=cfg,
-            jobs=jobs,
-            repo_slugs=capture_review_repo_slugs(config=cfg, dispatching=True),
-        )
-        return jobs
-
     # Tick 1: the CHANGELOG recipe takes a mechanical-only conflict and parks
     # it (non_changelog_conflict), which saturates its latch. The mechanical
     # recipe was excluded for the tick, so its latch is untouched.
@@ -1611,8 +1643,8 @@ def test_saturated_changelog_latch_hands_the_row_to_the_mechanical_recipe() -> N
     assert _CHANGELOG_LATCH.blocked(_KEY)
     assert _LATCH.attempts(_KEY) == 0
 
-    # Tick 2: the row is still CONFLICTING and the CHANGELOG latch is spent,
-    # so the mechanical recipe gets its turn (one attempt, no exclusion).
+    # Tick 2: harvest frees the slot first; the row is still CONFLICTING and
+    # the CHANGELOG latch is spent, so the mechanical recipe gets its turn.
     second = _tick()
     assert [job.label for job in second.post_lock] == [
         f"mechanical_repair:acme:{TICKET}"
@@ -1631,7 +1663,7 @@ def test_mechanical_job_label_and_isolation(monkeypatch: pytest.MonkeyPatch) -> 
         msg = "boom"
         raise RuntimeError(msg)
 
-    monkeypatch.setattr("cw.reconcile.review_recipes.core.dispatch_repair", _boom)
+    monkeypatch.setattr("cw.reconcile.review_recipes.core.launch_repair_job", _boom)
     cfg = config()
     jobs = DeferredReconcileJobs(review=DeferredReviewDispatch())
     run_review_recipes(
@@ -1655,6 +1687,101 @@ def test_review_sink_none_never_fires() -> None:
 
     assert jobs.post_lock == []
     assert _LATCH.attempts(_KEY) == 0
+
+
+def _mechanical_only() -> None:
+    store = load_dev_queue()
+    store.tasks[0].review_recipes = {RECIPE_REPAIR_CHANGELOG_CONFLICT: False}
+    save_dev_queue(store)
+
+
+def _slot(repair_workspace: Path) -> Path:
+    return slot_dir(slot_key(make_client(repair_workspace)))
+
+
+@pytest.mark.usefixtures("wired")
+def test_a_running_job_is_not_launched_twice(
+    monkeypatch: pytest.MonkeyPatch, repair_workspace: Path
+) -> None:
+    _mechanical_only()
+    launched: list[Path] = []
+    held: list[int] = []
+
+    def _detached(slot: Path, fd: int) -> int:
+        # A duplicate keeps the slot lock held, as the live child's copy does.
+        held.append(os.dup(fd))
+        launched.append(slot)
+        return 4242
+
+    monkeypatch.setattr(repair_job, "spawn_repair_worker", _detached)
+    try:
+        run_post_lock_jobs(_tick())
+        assert launched == [_slot(repair_workspace)]
+        assert _LATCH.attempts(_KEY) == 1
+
+        second = _tick()
+
+        assert second.post_lock == []
+        assert launched == [_slot(repair_workspace)]
+        assert _LATCH.attempts(_KEY) == 1
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+@pytest.mark.usefixtures("wired", "head", "arm", "cmds", "git", "inline_repair_worker")
+def test_tick_launch_then_next_tick_harvest_retires_the_slot(
+    repair_workspace: Path,
+) -> None:
+    _mechanical_only()
+    run_post_lock_jobs(_tick())
+    slot = _slot(repair_workspace)
+    assert (slot / RESULT_FILE).exists()
+    assert len(taken()) == 1
+
+    _tick()
+
+    assert not (slot / REQUEST_FILE).exists()
+    assert _LATCH.blocked(_KEY)
+
+
+@pytest.mark.usefixtures("wired", "head", "arm", "cmds", "git", "inline_repair_worker")
+def test_harvest_waits_for_the_live_loop_and_ignores_the_master_switch(
+    repair_workspace: Path,
+) -> None:
+    _mechanical_only()
+    run_post_lock_jobs(_tick())
+    slot = _slot(repair_workspace)
+    _LATCH.clear()
+
+    run_review_recipes(config=config(), jobs=DeferredReconcileJobs())
+    assert (slot / REQUEST_FILE).exists()
+
+    _tick(config(review_recipes_enabled=False))
+    assert not (slot / REQUEST_FILE).exists()
+    assert _LATCH.blocked(_KEY)
+
+
+@pytest.mark.usefixtures("wired")
+def test_a_launch_failure_is_isolated_and_frees_the_slot(
+    monkeypatch: pytest.MonkeyPatch, repair_workspace: Path
+) -> None:
+    _mechanical_only()
+
+    def _cannot(_slot: Path, _fd: int) -> int:
+        msg = "fork failed"
+        raise OSError(msg)
+
+    monkeypatch.setattr(repair_job, "spawn_repair_worker", _cannot)
+
+    run_post_lock_jobs(_tick())
+
+    (failure,) = failed()
+    assert failure["error"] == "OSError: fork failed"
+    assert not (_slot(repair_workspace) / REQUEST_FILE).exists()
+    assert sorted(path.name for path in jobs_root().iterdir()) == [
+        _slot(repair_workspace).name
+    ]
 
 
 @pytest.mark.usefixtures("wired")

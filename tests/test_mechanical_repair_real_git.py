@@ -451,6 +451,26 @@ def test_script_overwriting_out_of_glob_binary_parks_verify_failed(
     assert_no_scratch_left(scenario, MECHANICAL_SPEC)
 
 
+def test_a_verify_running_past_its_timeout_key_still_succeeds(
+    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The keys bound nothing (#4269): a 1 s key and a 2 s verify still push.
+    scenario = build_declared_conflict_repo(make_git_repo)
+    _setup(monkeypatch, scenario)
+    entry = _install_commands(scenario.clone)
+    verify = scenario.clone / "scripts" / "single_head.py"
+    body = verify.read_text(encoding="utf-8")
+    slow = body.replace("import sys\n", "import sys\nimport time\ntime.sleep(2)\n", 1)
+    verify.write_text(slow, encoding="utf-8")
+    entry["verify_timeout_seconds"] = 1
+    client = make_client(scenario.clone, mechanical_conflict_repair=entry)
+
+    assert dispatch_repair(make_repair_job(client, spec=MECHANICAL_SPEC)) == TICKET
+
+    assert payloads(OrchestratorEventType.PR_ACTION_FAILED) == []
+    assert origin_file(scenario, "migrations/head.txt") == "0003_branch\n"
+
+
 def test_relative_script_resolves_to_workspace_copy_not_branch_copy(
     make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
