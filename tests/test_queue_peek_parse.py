@@ -1090,6 +1090,26 @@ class TestPrCreateEvidence:
             f"ls +(foo|gh pr create {_PR_URL})",
             f"ls !(foo|gh pr create {_PR_URL})",
             f"ls a@\\\n(foo|gh pr create {_PR_URL})",
+            # A quoted substitution that quotes again is one word to bash, but
+            # the inner quote reads as the outer one closing.
+            'echo "$(rg "error|gh pr create --fill" shipping.log)"',
+            'echo "$(grep -F "cd repo && gh pr create --fill" shipping.log)"',
+            'hits="$(grep "a; gh pr create --fill" shipping.log)"',
+            'echo "`rg "error|gh pr create --fill" shipping.log`"',
+            'echo "$(a "$(b "x|gh pr create")")"',
+            'echo "$[ $(rg "x|gh pr create" f) ]"',
+            'echo "$\\\n(rg "error|gh pr create" shipping.log)"',
+            'bash -c \'echo "$(rg "error|gh pr create" shipping.log)"\'',
+            # A ``)`` that does not close the substitution must not end the check.
+            'echo "$(grep \')\' f; rg "x|gh pr create" f)"',
+            'echo "$(date # )\nrg "x|gh pr create" f)"',
+            'echo "$(case $x in a) rg "y|gh pr create" f;; esac)"',
+            'echo "$(echo ${x#)} "y|gh pr create")"',
+            'echo "$(sed p <<EOF\n)\nEOF\nrg "x|gh pr create" f)"',
+            'echo "$(echo $\'a\\\') "x|gh pr create")"',
+            # The body of a quoted ``cat`` heredoc is data, quotes and all.
+            'echo "$(cat <<\'EOF\'\n"; gh pr create\nEOF\n)"',
+            'gh pr create --body "$(cat <<\'EOF\'\nsay "hi"\nEOF\n)" --dry-run',
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1194,6 +1214,23 @@ class TestPrCreateEvidence:
             "gh pr create --title '$' --fill",
             "echo \\$'x' && gh pr create",
             "echo $ 'x' && gh pr create",
+            # A quoted substitution with no inner double quote.
+            "gh pr create --title \"$(git log -1 --format='%s (x)')\" --fill",
+            'gh pr create --title "$((1 + 2)) ${X}" --body "`date`"',
+            'echo "$(git log --format=%h#%s ${REF})" && gh pr create',
+            'echo "\\$(rg x)" \'$(rg "y")\' && gh pr create',
+            # An inner quoted string does not hide the create around it.
+            'gh pr create --head "$(git -C "$REPO" branch --show-current)" --fill',
+            # A ``cat`` heredoc may hold any quoting in its body.
+            'gh pr create --body "$(cat <<EOF\nsay "hi" to $USER\nEOF\n)"',
+            "gh pr create --body \"$(cat <<'EOF'\nbody\nEOF\n)\"",
+            (
+                "gh pr create --title t --body \"$(cat <<'EOF'\n"
+                'it\'s a "quoted" (word) and a lone " `tick\n'
+                'EOF\n)"'
+            ),
+            'gh pr create --body "$(cat <<-"EOF"\n\tsay "hi\n\tEOF\n)"',
+            'x="$(cat <<\'EOF\'\n" )\nEOF\n)"; gh pr create',
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:

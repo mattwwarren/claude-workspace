@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from itertools import pairwise
-from typing import Final
+from typing import Final, NamedTuple
 
 # Newline is punctuation rather than whitespace so each line is its own segment.
 PUNCTUATION: Final = "();<>|&\n"
@@ -29,6 +29,50 @@ OPENING_KEYWORDS: Final = frozenset(
 )
 # The words after which ``function`` is still a keyword.
 _BEFORE_COMMAND: Final = OPENING_KEYWORDS | {"time", "-p", "--", "coproc"}
+_SUBSTITUTION_OPEN_RE: Final = re.compile(r"\$(?:\\\n)*\(|`")
+# ``$(cat <<EOF``, the delimiter quoted or not: the substitution prints the body,
+# so none of it is a command of the line around it.
+_CAT_HEREDOC_RE: Final = re.compile(
+    r"\$\([ \t]*cat[ \t]+<<(?P<strip>-?)[ \t]*"
+    r"(?P<quote>['\"]?)(?P<delimiter>\w+)(?P=quote)[ \t]*\n"
+)
+# Bash joins a continued line of an unquoted body before it looks for the
+# delimiter, so such a line does not terminate it.
+_NOT_CONTINUED: Final = r"(?<!\\\n)"
+_CLOSE_RE: Final = re.compile(r"\s*\)")
+# The rest of a backtick substitution that holds no unescaped ``"``.
+_BACKTICK_REST_RE: Final = re.compile(r'(?:\\.|[^\\`"])*`', re.DOTALL)
+# What matters between the parentheses of a ``$(...)``, in the order tried.
+# ``requoted`` is a string that holds a ``"`` and ends where bash ends it: a
+# double-quoted one with no substitution or continuation inside, or a
+# single-quoted one. ``unclear`` is whatever could hide the closing ``)``.
+_PART_RE: Final = re.compile(
+    r"""
+    (?P<continuation>\\\n)
+    | \\.
+    | (?P<ansi>\$')
+    | (?P<requoted>
+          "(?: \\[^\n] | \$\{[^{}()"'`$\\]*\} | \$(?![({]) | [^"\\`$] )*"
+        | '[^'"]*"[^']*'
+      )
+    | '[^']*'
+    | \$\{[^{}()"'`]*\}
+    | <<<
+    | (?P<open>\()
+    | (?P<close>\))
+    | (?P<unclear>["'`]|<<|\$\{|(?<![^\s;&|()<>])(?:\#|case(?![\w-])))
+    """,
+    re.DOTALL | re.VERBOSE,
+)
+_UNCLEAR_PARTS: Final = ("continuation", "ansi", "unclear")
+_UNCLEAR_SUBSTITUTION: Final = "quoted substitution whose end is unclear"
+
+
+class QuotedSubstitution(NamedTuple):
+    """A substitution inside double quotes whose end is certain."""
+
+    end: int  # the index past it
+    opaque: bool  # its text would mislead the scanner: stand a word in for it
 
 
 def is_separator(token: str) -> bool:
@@ -128,6 +172,57 @@ def _refuse_split_backticks(tokens: list[str]) -> None:
             return
     msg = "words after a substitution are split from their command"
     raise ValueError(msg)
+
+
+def _cat_heredoc_end(command: str, opening: re.Match[str]) -> int:
+    """The index past the ``)`` after the body that *opening* starts."""
+    tabs = r"\t*" if opening["strip"] else ""
+    joined = "" if opening["quote"] else _NOT_CONTINUED
+    terminator = re.compile(rf"^{joined}{tabs}{opening['delimiter']}$", re.MULTILINE)
+    line = terminator.search(command, opening.end())
+    closing = line and _CLOSE_RE.match(command, line.end())
+    if not closing:
+        raise ValueError(_UNCLEAR_SUBSTITUTION)
+    return closing.end()
+
+
+def _parentheses(command: str, start: int) -> QuotedSubstitution:
+    """The substitution whose ``(`` ends just before *start*."""
+    depth = 1
+    requoted = False
+    for part in _PART_RE.finditer(command, start):
+        if any(part[name] for name in _UNCLEAR_PARTS):
+            break
+        requoted = requoted or bool(part["requoted"])
+        depth += bool(part["open"]) - bool(part["close"])
+        if not depth:
+            return QuotedSubstitution(part.end(), opaque=requoted)
+    raise ValueError(_UNCLEAR_SUBSTITUTION)
+
+
+def quoted_substitution(command: str, index: int) -> QuotedSubstitution | None:
+    """The substitution that opens at *index*, inside a double-quoted string of
+    *command*, or None when none opens there.
+
+    Bash quotes afresh inside a substitution, and the scanner keeps one quote
+    state, so an inner ``"`` would read as the closing one and expose the text
+    after it as commands. A substitution that holds one is opaque: the scanner
+    reads none of it. So is a ``cat`` heredoc, whose body may hold anything.
+    Raises ``ValueError`` when where it ends is unclear, which for a backtick
+    substitution includes holding a ``"``.
+    """
+    opening = _SUBSTITUTION_OPEN_RE.match(command, index)
+    if opening is None:
+        return None
+    if opening[0] == BACKTICK:
+        rest = _BACKTICK_REST_RE.match(command, opening.end())
+        if rest is None:
+            raise ValueError(_UNCLEAR_SUBSTITUTION)
+        return QuotedSubstitution(rest.end(), opaque=False)
+    heredoc = _CAT_HEREDOC_RE.match(command, index)
+    if heredoc:
+        return QuotedSubstitution(_cat_heredoc_end(command, heredoc), opaque=True)
+    return _parentheses(command, opening.end())
 
 
 def strict_tokens(tokens: list[str]) -> list[str]:

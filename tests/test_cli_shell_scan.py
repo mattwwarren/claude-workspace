@@ -871,6 +871,74 @@ class TestOperatorsOnly:
     def test_non_glob_punctuation_is_not_refused(self, command: str) -> None:
         assert command_matches(command, _starts_with("needle"), operators_only=True)
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'a "`b "c|d"`"',
+            'a "$(b "$(c "d|e")")"',
+            'a "$(b "`c`")"',
+            'a "$(b "c)',
+            'a "$(b "$\\\n(c \'x)y|d\')")"',
+            'a "$(b # )\n)"',
+            'a "$(case x in y) b;; esac)"',
+            'a "$(b <<EOF\nc\nEOF\n)"',
+            'a "$(b ${c#)})"',
+            "a \"$(b $'c')\"",
+            'a "$(`b`)"',
+            'a "$(b \\\n)"',
+            "a \"$(cat <<'EOF'\nc\n)\"",
+            "a \"$(cat <<'EOF'\nc\nEOF\nd)\"",
+            'a "$(cat <<EOF\nc \\\nEOF\n)"',
+            'a "$(cat <<\\EOF\nc\nEOF\n)"',
+            'a "$(b"',
+            'a "`b"',
+        ],
+    )
+    def test_unclear_quoted_substitution_is_refused(self, command: str) -> None:
+        with pytest.raises(ValueError, match="quoted substitution"):
+            line_segments(command, operators_only=True)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'a "$(b)"; needle',
+            "a \"$(b ')' | (c))\"; needle",
+            'a "$((1 + 2))" "${x}"; needle',
+            'a "$(b <<<c ${d} e#f)"; needle',
+            'a "`b \\"c\\"`"; needle',
+            'a "$(b)$(c)`d`"; needle',
+            'a "\\$(b)" \'$("c")\'; needle',
+        ],
+    )
+    def test_clear_quoted_substitution_is_not_refused(self, command: str) -> None:
+        assert command_matches(command, _starts_with("needle"), operators_only=True)
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'a "$(b "c|d")" e',
+            'a "$(b "-C;x" "$y" "${z}" "w$" "\\"")" e',
+            'a "$(b \'"\' c)" e',
+            'a "$(b \'x)\' "(y) | z")" e',
+            'a "$(b "c d" | (f))" e',
+        ],
+    )
+    def test_requoting_substitution_stands_as_one_word(self, command: str) -> None:
+        assert line_segments(command, operators_only=True) == [["a", "_", "e"]]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'a "$(cat <<\'EOF\'\nsay "x; b" y\nEOF\n)" c',
+            'a "$(cat <<-"EOF"\n\tsay "x; b" y\n\tEOF\n)" c',
+            'a "$(cat <<EOF\nsay "x; b" y\nEOF\n)" c',
+        ],
+    )
+    def test_cat_heredoc_is_data(self, command: str) -> None:
+        assert line_segments(command, operators_only=True) == [["a", "_", "c"]]
+        # The default scan is unchanged: the body's quotes still split it.
+        assert len(line_segments(command)) == 2
+
 
 class TestWithoutRedirects:
     """#4062: the redirect stripper is the shared scanner's `without_redirects`."""

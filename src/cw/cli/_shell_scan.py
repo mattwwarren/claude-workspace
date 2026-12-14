@@ -80,6 +80,7 @@ from cw.cli._shell_strict import (
     PUNCTUATION,
     PUNCTUATION_CHARS,
     is_separator,
+    quoted_substitution,
     strict_tokens,
 )
 
@@ -322,7 +323,8 @@ class _CommandScanner:
     With *mask_quoted*, quoted and escaped punctuation is replaced by its
     stand-in, which :func:`_tokenise` turns back after splitting, and a ``${...}``
     whose end this pass cannot tell raises ``ValueError``, as does an unquoted
-    ``$'``, ``$"`` or extended glob opener.
+    ``$'``, ``$"`` or extended glob opener, and a substitution inside double
+    quotes that :func:`~cw.cli._shell_strict.quoted_substitution` refuses.
     """
 
     def __init__(
@@ -349,6 +351,9 @@ class _CommandScanner:
         self._operand_due = False
         self._arithmetic = 0
         self._expansions = 0  # open ``${``, counted only with *mask_quoted*
+        # The end of the last substitution checked inside double quotes, so the
+        # ones nested in it are not read again.
+        self._checked_until = 0
 
     def scan(self) -> list[tuple[str, list[str]]]:
         """The ``(stripped text, heredoc bodies after it)`` parts of the command."""
@@ -418,9 +423,19 @@ class _CommandScanner:
         if char == "\\" and self._quote != "'":
             return self._escape(index)
         if self._quote:
-            self._quote = "" if char == self._quote else self._quote
-            return self._keep_literal(index, 1)
+            return self._quoted(index)
         return self._unquoted(index)
+
+    def _quoted(self, index: int) -> int:
+        if self._mask_quoted and self._quote == '"' and index >= self._checked_until:
+            found = quoted_substitution(self._command, index)
+            if found:
+                self._checked_until = found.end
+                if found.opaque:
+                    self._out.append(_OPERAND_PLACEHOLDER)
+                    return found.end
+        self._quote = "" if self._command[index] == self._quote else self._quote
+        return self._keep_literal(index, 1)
 
     def _placeholder(self, end: int) -> int:
         self._out.append(_OPERAND_PLACEHOLDER)
@@ -638,7 +653,9 @@ def line_segments(
     ``$"`` or extended glob opener (``@(``), and a ``${...}`` that holds a quote,
     or an unquoted blank or operator.
     So does a command with more words after a ``$(...)``, or after a backtick
-    substitution that holds an operator.
+    substitution that holds an operator, and a substitution inside double quotes
+    whose end is unclear. One that quotes again (``"$(a "b")"``), and one that
+    is a ``cat`` heredoc, stands as a single placeholder word.
     """
     try:
         return _segments(
