@@ -156,6 +156,7 @@ def test_inert_by_default_runs_every_selected_test(tmp_path: Path) -> None:
     unsharded = _collected_ids(inner)
     assert len(unsharded) == 14, unsharded
     assert not any("test_marked_out" in nodeid for nodeid in unsharded)
+    assert sorted(_passed_ids(inner)) == sorted(unsharded)
 
 
 @pytest.mark.parametrize("xdist_args", [[], ["-n", "2"]], ids=["serial", "xdist"])
