@@ -1199,9 +1199,17 @@ every refusal names the right one for the row (`Run: ...`), and
   `drain --held` for every such park of the client. `approve` never releases
   them.
 - `branch_behind_main`: the branch conflicts with the default branch (a branch
-  that is merely behind never parks here, #2979). Merge the default branch into
-  it once and resolve the conflict (a merge, never a rebase or force-push),
-  then `requeue`. Not drained, not approved.
+  that is merely behind never parks here, #2979). For a REVIEW park, merge the
+  default branch into it once and resolve the conflict (a merge,
+  never a rebase or force-push), then `requeue`. Not drained, not approved.
+  For an IMPL park (#4145) with no review feedback and no hand merge, a plain
+  `cw dev-queue requeue <T> -c <C>` re-runs IMPL, which reads
+  `queue_metadata.merge_conflict` and resolves the conflict itself. For an IMPL
+  park you merged by hand (a merge, never a rebase or force-push), or whose row
+  carries review feedback (its plain re-run blocks `review_feedback_stale`),
+  push the merged branch and run
+  `cw dev-queue requeue <T> -c <C> --stage review` (`--stage finalize` on a
+  lane with no review stage); do not re-run IMPL.
 - `ambiguities_pending_resolution` / `premises_pending_verification`:
   at the plan stage, `resolve --file <decisions.md>` (records the answers on
   the row and requeues); otherwise answer or verify on the ticket, then
@@ -2352,6 +2360,8 @@ Three rules govern how a ticket branch meets `origin/<default-branch>` (ADR-0022
 
 It applies to dispatch-driven rows too (#2990): the checkout check is one local `git branch --show-current` per candidate, before the cap.
 
+**The `branch_behind_main` IMPL gate (#4145).** The same predicate and the same pre-lock probe also park an IMPL completion whose branch conflicts with its base, so an IMPL run cannot hand a conflicting branch to REVIEW. The #2421 unconcluded-merge gate keeps precedence at the IMPL rung. A probe that is skipped, unavailable or has no worktree to read advances (fail open). What is logged differs by path. The Stop hook logs a WARNING for an unavailable probe, for a row with no worktree and for a probe that fails outright. The consume-path sweep logs an unavailable probe, and the count of probes skipped over its cap or budget, at INFO, and logs nothing for a row with no worktree. Release paths: for a row with no review feedback and no hand merge, a plain `cw dev-queue requeue <T> -c <C>` re-runs IMPL, which reads `queue_metadata.merge_conflict` and resolves the conflict. On a row that had reached REVIEW or FINALIZE that requeue also sets `queue_metadata.regressed_into_stage` to `impl` again, so the open-PR gate does not park the row on its own PR (`stale_dispatch_gate`) before a worker receives the conflict; the IMPL entry then reads as a regress (never a past-S2 advance, and a failed comments fetch blocks). After a hand merge (a merge, never a rebase or force-push), or when the row carries review feedback (its plain re-run blocks `review_feedback_stale`), push the merged branch and run `cw dev-queue requeue <T> -c <C> --stage review` (`--stage finalize` on a lane with no review stage); do not re-run IMPL. `cw result emit` also refuses a `stage_complete` at `stage2_impl` while HEAD conflicts with the base, naming the files; a skipped probe there is logged and the emit proceeds.
+
 **The retired delta confirm round (#2918).** Its only eligible shape, a textually clean merge that overlaps the branch's files, is now always tolerated, so `next_action: delta_confirm`, `overlapping_files` and `delta_confirm_pending` are gone. A `clients.yaml` that still sets `review.default_merge_delta_confirm` keeps loading: the key is stripped with a one-time warning; delete it.
 
 **The conflict-resolution round (#2980).** `cw review converge delta-confirm --ticket-id <T> -c <C>` reviews only what the resolver did in the one default-branch merge after the last clean round that git would not write itself: the diff from the tree `git merge-tree --write-tree` writes for its parents (conflict markers left in) to the merge commit's own tree, with the branch's own hunks in those files as context. It runs one pass on the ledger's confirm backend (codex or Claude, whatever the loop backend), records a `kind=delta` round itself (a worker cannot self-report one) and moves `last_clean_sha` to HEAD on a clean round; findings reopen the loop. Finalize Step 4.0b starts `confirm-job delta` when `verify-tip` reports `delta_confirm_eligible: true`, then re-runs `verify-tip`, which alone decides. It refuses (exit 1, nothing written) with `tolerance_off` (read from the live client config, never the cw-context), `ledger_not_confirmable`, any `default_merge_rejection` span or per-merge reason, `no_resolution`, `multiple_resolutions`, `empty_resolution`, `markers_left` (an added line is a conflict marker) or `git_unreadable`; exit 3 and 4 match `cw review confirm` and record nothing, and the full review round is the fallback. It has no config key; `review.default_merge_tolerance: false` turns it off with the rest of the tolerance.
@@ -2369,7 +2379,7 @@ Do not rely on `delta_confirm_eligible: true` or an autofix-only commit message 
 - **`/prep-pr` has no Step 4c.5 backstop.** Its `unavailable` fallback (proceed with no merge) leaves the PR's mergeability state as the only later check.
 - **The codex lane's own post-loop reconcile stays strict.** `codex_clean_confirm` passes no tolerance right after a full codex loop reviewed HEAD, so a clean merge landing between that loop's end and its confirm round reopens the ledger: a narrow window, fail-closed.
 - **A REVIEW completion can wait a tick or more (#2994).** Behind a backlog of more than 10 checkable rows (or slow checks spending the 30 s budget) the pre-lock sweep holds the later completion events behind the dispatch cursor, logging `review_tip: N completion event(s) held for a later tick`. Their rows stay RUNNING and unchanged, and the completed-silent backstop leaves them alone while their event is pending; a later tick checks them, so it is a delay, never a decision. Nothing to do unless the line repeats every tick with the same count.
-- **The `branch_behind_main` gate runs only on the consume path** (the dispatch tick and `cw dev-queue wait`). The single-event settles (`cw/cli/spawn.py`, `cli/dev_queue/_settle.py`) and reconcile's sentinel recovery install no verdict, so the gate does not park there; finalize Step 4c.5 handles a conflict downstream. It probes the worktree `resolve_task_worktree` resolves: the stamped `worktree_path` (USER-origin rows) or, for a dispatch-driven row, the branch-derived worktree once its checked-out branch matches the row's branch (#2990). A row whose worktree is missing or on another branch is not probed (fail open).
+- **The `branch_behind_main` gate runs on the consume path** (the dispatch tick and `cw dev-queue wait`), and for IMPL also on the Stop hook (#4145), which probes the session's RUNNING IMPL row before it takes the locks. REVIEW is not gated on the Stop hook, a row that is not RUNNING when the Stop hook reads it is not probed there, and harvest is not gated. The single-event settles (`cw/cli/spawn.py`, `cli/dev_queue/_settle.py`) and reconcile's sentinel recovery install no verdict, so the gate does not park there; finalize Step 4c.5 handles a conflict downstream. A park already made is held: reconcile replaying the sentinel of the session that owns a parked `branch_behind_main` row leaves the row as it is and completes the session (#4145), so only an operator action such as `cw dev-queue requeue` releases it. It probes the worktree `resolve_task_worktree` resolves: the stamped `worktree_path` (USER-origin rows) or, for a dispatch-driven row, the branch-derived worktree once its checked-out branch matches the row's branch (#2990). A row whose worktree is missing or on another branch is not probed (fail open).
 - **PR attention follows the same behind policy (#2991, #2996).** `pr_hydrate` Row 1 and review-monitor's `merge_blocked` attention state are limited to DIRTY conflicts. A healthy BEHIND PR does not trigger `escalate_merge_block` or immediate review-monitor escalation; failing CI and change requests retain their `ci_failing` and `changes_requested` states while BEHIND. Neither path merges or rebases the default branch for BEHIND alone.
 - **A release cut after the merge-time check (#3190).** Layer C re-checks only while `test (ubuntu-latest, 3.13)` is still running, and Layer B only when the PR is armed after the cut. A PR armed before the cut whose `test` job had already finished green is not re-checked by anything: when `test (macos-latest, 3.13)` or `gate-changelog` finishes after the cut, GitHub merges it with the pre-cut result (the ruleset requires no approving review, so those checks are the only wait). The window runs from the end of `test`'s last step to the merge, which is minutes, not seconds, and it widens by however long the last required check finishes after `test`. A PR armed by hand with `gh pr merge --auto --squash` (the headless UI-evidence hold, manual salvage) skips Layer B and gets only Layer C. Closing the window needs `strict_required_status_checks_policy` on ruleset `main-merge`, an admin settings change this fix does not make (rule 1). Recovery: the default branch fails `check_changelog_frozen` (`[section_changed] vX.Y.Z`), and the release owner moves the hunk back under `[Unreleased]`, as #3279 did.
 
@@ -4432,6 +4442,10 @@ announced on stdout before the `Requeued` line, with the new
 `regress_attempts` and the evidence the regress cleared (into `plan`: the plan
 approval; into `review`: any recorded MUST_FIX override). `--regress` is still
 accepted and makes the regress explicit.
+An IMPL row whose branch conflicts with its base at spawn carries
+`queue_metadata.merge_conflict` (`{base, base_sha, conflicted_files, omitted}`,
+at most 50 files, #4145) in its cw-context; it is null when the probe finds no
+conflict or cannot run (logged as `merge_conflict_probe_unavailable`).
 A REVIEW or FINALIZE regress into IMPL also reports `regress_review_findings:
 delivered` or `withheld (<reason>)` on stdout (#3694), so an operator sees whether
 the findings will reach the IMPL run. A ticket that is already `PENDING`
@@ -5219,7 +5233,9 @@ pushes. cw does everything else:
   the ticket text from the refreshed snapshot (RFC 0019 T2, #3712), the
   approved plan (`.cw/plan.md`), on a repair
   row the review report as an untrusted-data section, a default-branch merge
-  note when one applies, and the plan's "Files You May Change" fence. No
+  note when one applies, and the plan's "Files You May Change" fence (on a
+  conflict turn, started or adopted, the list also names the conflicted files;
+  the fence itself is not widened). No
   usable snapshot blocks `plan_missing_context`; a non-GitHub tracker no longer
   blocks `tracker_mcp_unavailable_pre_dispatch` on the pre-turn guard. A
   missing `.cw/plan.md` is recovered first: from the newest `codex-plan` outbox
@@ -5248,7 +5264,14 @@ pushes. cw does everything else:
   comments newer than HEAD delivered verbatim, gate 2 also scope-checking the
   earlier commits). `past_s2` and not stale advances with no turn: cw pushes
   HEAD, verifies origin's tip and stamps `stage_complete` from git facts
-  (`impl_advanced_past_s2` friction, pessimistic health); stale resumes. A
+  (`impl_advanced_past_s2` friction, pessimistic health); stale resumes. An
+  advance whose base conflicts resumes instead (#4145), and cw merges the commit
+  that probe saw without probing again, so a parked-then-requeued
+  row resolves the conflict in one turn; a failed fetch keeps the advance with
+  `merge_probe_unavailable` friction. Before any `stage_complete`, cw probes
+  HEAD against `origin/<base>` again without fetching, because the base can move
+  during the turn or its gates: a conflict parks `impl_failed` naming the files,
+  and an unavailable probe is logged and completes. A
   resumed turn that changes nothing parks `impl_failed`
   (`resume_turn_made_no_change`). Repair rows and REVIEW-regressed rows whose
   findings are delivered keep their own work order. A failed push leaves a
@@ -5263,9 +5286,23 @@ pushes. cw does everything else:
   with a `merge_in_progress:` prefix. A merge with no regress signal parks
   `merge_in_progress` too. The dispatch backstop
   (`unconcluded_finalize_regress_merge`) is lane-agnostic and also covers the
-  codex lane. A repair row's own default-branch merge also gets the two
+  codex lane. Every conflicting row's own default-branch merge (repair or not,
+  #4145) also gets the two
   pre-staging guards (conflict markers, an untouched unmerged path), because
-  its merge outcome now records the conflicted paths.
+  its merge outcome now records the conflicted paths. cw does not start that
+  merge when it would overwrite a worktree file `HEAD` does not track (git
+  silently replaces an ignored one): the row parks `impl_failed` naming the
+  paths. Move or remove them, then a plain `cw dev-queue requeue <T> -c <C>`
+  re-runs IMPL, including on a row with review feedback: nothing was merged, so
+  the reviewed head still holds. The one exception is a row with no review
+  feedback whose open PR it did not adopt and which already reached REVIEW or
+  FINALIZE (a plain requeue parks it `stale_dispatch_gate`); release it by hand
+  as below. The `impl_failed` block of a codex run whose base moved into conflict
+  during the turn differs, because the turn has moved `HEAD`. A plain requeue
+  re-runs IMPL there too, except on a row with review feedback, or with an open
+  PR on a row that already reached REVIEW or FINALIZE. The hand release is: merge
+  the base branch, push, then `cw dev-queue requeue <T> -c <C> --stage review`
+  (`--stage finalize` on a lane with no review stage).
 - **The plan is pinned across the turn (#3920).** `.cw/plan.md` is git-excluded,
   so a turn's edit to it would be invisible to the diff and survive a refusal.
   cw records the plan just before the turn and restores it right after, even
@@ -5393,8 +5430,11 @@ pushes. cw does everything else:
   (`gh repo view`, `gh pr view`; every mismatch or lookup failure is
   `impl_failed`, `review_feedback_stale`). When `origin/<default>` would
   conflict, cw merges it (`--no-commit`, conflicts left in the tree) and the
-  turn resolves them; the merge-side files are allowed through the fence and
-  skipped by gate 2. A repair turn that changes nothing parks
+  turn resolves them. The fence and gate 2 leave out only what git's own merge
+  wrote and the conflicted files (#4145, every conflicting IMPL row): a turn
+  that edits, reverts or deletes any other file the base changed is held to the
+  plan like any other change, and so is a change an adopted merge arrived with.
+  A repair turn that changes nothing parks
   `impl_failed` (`repair_turn_made_no_change`).
 - **Result.** cw stamps `branch`, `fork_point_sha`, `commits` (every
   `fork..HEAD` commit, newest first), `scope.files`, `scope.lines_actual`,

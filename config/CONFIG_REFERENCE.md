@@ -2243,6 +2243,58 @@ checked.
 worker on those backends is covered by prompt text only (the shared stage
 preamble and the codex fix-prompt scope rules), not by a hard check.
 
+#### Host-Wide Kill Guard (#4062)
+
+`cw guard-host-kill` is the sixth command on the `"Bash"` PreToolUse matcher
+in a Claude-hosted headless worker's `settings.local.json`, after
+`cw guard-git-stash`. It refuses `killall` in every form except its info
+flags, and `pkill` except its info flags and the parent-scoped forms
+(`-P <pid>`, `-P<digit or $>`, `--parent`, `--parent=...`) before any `--`.
+The parent flag must be in option position: in `pkill -F -P1 x` the `-P1` is the
+value of `-F`, so the call is refused.
+A parent-scoped `pkill` that also carries `--inverse` (or an abbreviation such
+as `--inv`), or a lowercase `v` in a short option (`-v`, `-fv`), is refused,
+since that negates the parent scope too.
+It finds the command word past keywords, `NAME=value` assignments and the
+wrapper commands (`sudo`, `env`, `timeout`, `xargs` and the rest), and it
+follows `bash -c`, `sh -c` and `eval` two levels deep. Operator and
+interactive sessions are never refused. There is no toggle and no event.
+
+**Unguarded session kinds:** the review fix agent and the address-review worker
+run with `headless=False`, so `guard-host-kill`, `guard-git-stash` and
+`guard-hook-install` do not refuse anything they run. For host-wide kills, the
+rule in their prompt is their only protection. Extending the guard to those
+sessions is tracked in #4155.
+
+Refusal text (exit 2 on stderr) starts `BLOCKED (#4062): ` and ends with the
+safe form, shown here on one line:
+
+```text
+To stop a process you started, signal its own pid: record it in this worktree when you start it (`mkdir -p "$(git rev-parse --show-toplevel)/.cw"; <command> & echo $! > "$(git rev-parse --show-toplevel)/.cw/<name>.pid"`), then run `kill "$(cat "$(git rev-parse --show-toplevel)/.cw/<name>.pid")"`; `pkill -P <pid>` signals that process's children. To bound a command, run it under `timeout <N>`.
+```
+
+Help line: `Refuse pkill and killall by name or pattern from a headless worker's Bash call.`
+
+Residual gaps, allowed on purpose and documented here: `kill $(pgrep ...)`,
+`pgrep ... | xargs kill` and a pid captured from `pgrep`, `pidof` or `ps`
+(dataflow a token guard cannot follow); `fuser -k` (matches by file or port);
+`kill -1`; `pkill -P 1` or `-P 0` (the parent value is not validated);
+backticks and `$(...)` inside double quotes; `$VAR` as the command; `find
+-exec`; `env -S`; `su -c`; `uv run pkill`, `flock`, `watch` and `parallel`
+(runners the guard does not walk); `true;>log pkill x` and `true &&>log pkill x` (a separator glued to a
+redirect is not a segment boundary); `pkill -P $(cat a.pid) --inverse` (the
+unquoted substitution splits the command, so an inverse flag after it, `-v`
+included, is not seen); `ssh host pkill` and `docker exec` (a remote process
+table); a third level of nesting; and scripts that kill internally.
+A command the shared scanner cannot parse at the top level is allowed too, as
+for the sibling guards (#4149); a nested script it cannot parse is skipped and
+the rest of the command is still checked. The list is not exhaustive: the guard
+is best-effort and allows any shell shape or runner it does not model. Codex and
+opencode workers are covered by prompt text only.
+
+The guard reads `cw guard-host-kill` from each spawn's settings, so a worker
+spawned after this change picks it up; a running worker keeps its own hook set.
+
 ## Orchestrator Configuration (`~/.claude-workspace/orchestrator.yaml`)
 
 Controls the autonomous dispatch loop. Created with defaults on first run.

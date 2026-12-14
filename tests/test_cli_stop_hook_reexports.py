@@ -60,7 +60,7 @@ _CONSTANTS = {
 # deliberately NOT part
 # of the surface -- see ``TestPatchOwnership.test_package_binds_no_patched_global``.
 EXPECTED_EXPORTS = {
-    # Defs and classes (45)
+    # Defs and classes (46)
     "StopEarlyReturn",
     "StopIdentity",
     "_HeadlessResolution",
@@ -76,6 +76,7 @@ EXPECTED_EXPORTS = {
     "_handle_headless_no_sentinel",
     "_handle_unrouted_stop",
     "_handle_user_origin_stop",
+    "_impl_branch_verdicts_before_lock",
     "_harvest_last_result_through_door",
     "_maybe_clear_staged_emit_result",
     "_maybe_stamp_sentinel_unroutable_paged",
@@ -149,7 +150,7 @@ class TestPackageExportCompleteness:
     """Guards that ``cw.cli.stop_hook`` keeps its full pre-split surface."""
 
     def test_expected_surface_size(self) -> None:
-        assert len(EXPECTED_EXPORTS) == 52
+        assert len(EXPECTED_EXPORTS) == 53
 
     def test_project_defined_names_match_surface(self) -> None:
         """Every def/class/command bound on the package is in the surface."""
@@ -243,6 +244,11 @@ PATCH_OWNERSHIP = [
     ("_resolve_stop_under_lock", "sessions_lock", f"{_PKG}.locked"),
     ("_prepare_sentinel_before_lock", "load_state", f"{_PKG}.locked"),
     ("_prepare_usage_before_lock", "load_state", f"{_PKG}.locked"),
+    (
+        "_impl_branch_verdicts_before_lock",
+        "impl_branch_verdicts_for_session",
+        f"{_PKG}.locked",
+    ),
     ("_prepare_claude_usage", "claude_project_dir", f"{_PKG}.usage_prepare"),
     ("_prepare_claude_usage", "read_transcript_usage", f"{_PKG}.usage_prepare"),
     ("_peek_session_for_stop", "load_state", f"{_PKG}.locked"),

@@ -33,6 +33,7 @@ from cw.models.review_severity_bar import REVIEW_SEVERITY_BAR
 from cw.opencode_clean_review import REVIEW_CONFIG_INSTRUCTION
 from cw.opencode_runner import (
     GIT_STASH_RULE,
+    HOST_KILL_RULE,
     OPENCODE_LOG_RELATIVE_PATH,
     OPENCODE_NO_OUTPUT,
     OPENCODE_NOT_FOUND,
@@ -1377,12 +1378,13 @@ def test_build_stage_prompt_unsupported_stage_raises(tmp_path: Path) -> None:
 #: Re-pinned ON PURPOSE by #3029: the shared preamble gains ``PROCESS_WAIT_RULE``
 #: right after ``GIT_STASH_RULE``. Removing that one sentence as well restores
 #: the pre-#3055 digests below.
-#: Re-pinned ON PURPOSE by #4268: the blocking prompt gains ``GATE_JOB_RULE``
-#: right after ``REVIEW_SEVERITY_BAR``. Removing it as well restores the
-#: pre-#3055 digests below.
+#: Re-pinned ON PURPOSE by #4062 and #4268: the shared preamble gains
+#: ``HOST_KILL_RULE`` after ``PROCESS_WAIT_RULE``, and the blocking prompt gains
+#: ``GATE_JOB_RULE`` after ``REVIEW_SEVERITY_BAR``. Removing both sentences
+#: restores the pre-#3055 digests below.
 _BLOCKING_REVIEW_PROMPT_SHA256 = {
-    None: "167fdf308735afa76052b1dfa97fbcbde681f8fd94f90a0da3df2686144777e4",
-    "abc123": "b7511d5cc63246b6c680f008b61118df50032de837a1ea1ae63dad4122f41403",
+    None: "0343ddc0535394306701b84f048c739aa227b6017558249d0f3481c7841fcdea",
+    "abc123": "87a1e7160980d3681cd9d93236c5b20dc2708981bdf626299812abd0c79660f0",
 }
 _PRE_3055_REVIEW_PROMPT_SHA256 = {
     None: "d6f3195f494af63e2dac66d20acbdf6a9da9bfbbff401153a577a3f2aea56f7a",
@@ -1405,6 +1407,7 @@ def test_review_prompt_differs_from_3038_by_the_tracker_and_stash_lines_only(
     prompt = build_stage_prompt("review", "T-1", Path("/wt"), session_id=session_id)
     without = (
         prompt.replace(f"{REVIEW_NO_TRACKER_LINE}\n", "", 1)
+        .replace(f"{HOST_KILL_RULE} ", "", 1)
         .replace(f"{PROCESS_WAIT_RULE} ", "", 1)
         .replace(f"{GIT_STASH_RULE} ", "", 1)
         .replace(f"{REVIEW_SEVERITY_BAR}\n", "", 1)
@@ -1806,6 +1809,37 @@ def test_build_stage_prompt_emit_form_carries_fallback_friction_entry(
     assert "cw_result_emit_fallback:" in prompt
     assert "friction_highlights" in prompt
     assert "cw result validate -" in prompt
+
+
+class TestHostKillRule:
+    """The host-wide kill rule rides the shared preamble (#4062).
+
+    ``pkill``/``killall`` match processes across the whole host, so the rule is
+    pinned literally and must never name a Claude-only tool.
+    """
+
+    def test_rule_is_pinned_literal_and_clean_of_claude_only_tokens(self) -> None:
+        assert HOST_KILL_RULE == _HOST_KILL_RULE_LITERAL
+        assert not any(token in HOST_KILL_RULE for token in CLAUDE_ONLY_DENYLIST)
+
+    @pytest.mark.parametrize("stage", ["plan", "impl", "review"])
+    def test_rule_is_in_the_preamble_after_process_wait(self, stage: str) -> None:
+        preamble = _stage_preamble(stage, "T-1")
+        assert f"{PROCESS_WAIT_RULE} {HOST_KILL_RULE} " in preamble
+
+    def test_rule_reaches_the_clean_review_prompt(self) -> None:
+        prompt = build_stage_prompt(
+            "review", "T-1", Path("/wt"), session_id="abc123", clean_review=True
+        )
+        assert HOST_KILL_RULE in prompt
+
+
+_HOST_KILL_RULE_LITERAL = (
+    "Never stop a process by name or pattern (`killall`, `pkill` other than "
+    "`pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or "
+    "`pidof`): these match processes across the whole host, so they can kill "
+    "another worktree's test run. Signal the pid of what you started instead."
+)
 
 
 _GATE_JOB_CANDIDATES = (

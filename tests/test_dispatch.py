@@ -10,7 +10,7 @@ import subprocess
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING, ClassVar, get_args
 
 import pytest
 import yaml
@@ -1602,9 +1602,9 @@ class TestConsumeBranchConflictPrecompute:
         import cw.dispatch.loop as loop_mod
         import cw.merge_probe as probe_mod
         from cw.dispatch.branch_freshness import has_conflicting_branch
-        from tests.test_dispatch_branch_freshness import _conflicting
+        from tests._shared.git_repos import conflicting_default_repo
 
-        repo = _conflicting(make_git_repo)
+        repo = conflicting_default_repo(make_git_repo)
         self._seed(sample_client_config, repo)
         order: list[str] = []
         locked = False
@@ -1717,9 +1717,9 @@ class TestConsumeBranchConflictPrecompute:
             resolve_conflicting_branches,
         )
         from cw.models import OrchestratorEvent as Event
-        from tests.test_dispatch_branch_freshness import _behind_repo
+        from tests._shared.git_repos import behind_default_repo
 
-        repo = _behind_repo(
+        repo = behind_default_repo(
             make_git_repo,
             "consume",
             branch_file="shared.txt",
@@ -1787,6 +1787,225 @@ class TestConsumeBranchConflictPrecompute:
                 baseline.disposition,
             )
             assert gated.disposition != BRANCH_STALENESS_GATE_DISPOSITION
+
+
+class TestImplBranchConflictGate:
+    """#4145: an IMPL completion over a conflicting branch parks at IMPL.
+
+    Real self-origin repos; the verdict is computed outside any lock by
+    ``row_branch_conflicts`` and installed, as the consume path and the Stop
+    hook do.
+    """
+
+    _TICKET = "GEN-4145"
+    _IMPL_COMPLETE: ClassVar[dict[str, object]] = {
+        "status": "stage_complete",
+        "stage_reached": "stage2_impl",
+    }
+
+    @staticmethod
+    def _clients(tmp_path: Path) -> dict[str, ClientConfig]:
+        return {
+            "test-client": ClientConfig(
+                name="test-client", workspace_path=tmp_path, default_branch="main"
+            )
+        }
+
+    def _route(
+        self,
+        repo: Path,
+        tmp_path: Path,
+        *,
+        status: str = "stage_complete",
+        last_result: dict[str, object] | None = None,
+        **row: object,
+    ) -> TicketTask:
+        from cw.dispatch import apply_staged_decision
+        from cw.dispatch.branch_freshness import (
+            precomputed_branch_conflicts,
+            row_branch_conflicts,
+        )
+
+        task = _make_ticket_task(
+            ticket_id=self._TICKET,
+            client="test-client",
+            status=QueueItemStatus.RUNNING,
+            stage=Stage.IMPL,
+            worktree_path=repo,
+            **row,
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        clients = self._clients(tmp_path)
+        with precomputed_branch_conflicts(row_branch_conflicts(task, clients)):
+            apply_staged_decision(
+                task,
+                status,
+                last_result if last_result is not None else self._IMPL_COMPLETE,
+                clients,
+            )
+        return task
+
+    def test_a_conflicting_impl_completion_parks_at_impl(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import BRANCH_STALENESS_GATE_DISPOSITION
+        from tests._shared.git_repos import conflicting_default_repo
+
+        task = self._route(conflicting_default_repo(make_git_repo), tmp_path)
+
+        assert (task.status, task.stage, task.disposition) == (
+            QueueItemStatus.BLOCKED_ON_USER,
+            Stage.IMPL,
+            BRANCH_STALENESS_GATE_DISPOSITION,
+        )
+
+    def test_a_clean_impl_completion_advances(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        from tests._shared.git_repos import behind_default_repo
+
+        repo = behind_default_repo(
+            make_git_repo,
+            "impl-clean",
+            branch_file="branch_only.txt",
+            branch_body="branch work\n",
+            main_body="main churn\n",
+        )
+
+        task = self._route(repo, tmp_path)
+
+        assert task.stage == Stage.REVIEW
+        assert task.status == QueueItemStatus.PENDING
+
+    @pytest.mark.parametrize(
+        ("conflicting", "expected"),
+        [
+            pytest.param(
+                True,
+                (QueueItemStatus.BLOCKED_ON_USER, Stage.IMPL, "branch_behind_main"),
+                id="conflict",
+            ),
+            pytest.param(
+                False, (QueueItemStatus.PENDING, Stage.REVIEW, None), id="clean"
+            ),
+        ],
+    )
+    def test_the_consume_path_probes_and_routes_a_stored_completion(
+        self,
+        make_git_repo: Callable[..., Path],
+        tmp_path: Path,
+        conflicting: bool,
+        expected: tuple[QueueItemStatus, Stage, str | None],
+    ) -> None:
+        """No verdict is installed here: ``consume_completed_sessions`` computes
+        its own from the stored row and session."""
+        from tests._shared.git_repos import (
+            behind_default_repo,
+            conflicting_default_repo,
+        )
+        from tests._shared.session_seeding import _seed_sessions
+
+        repo = (
+            conflicting_default_repo(make_git_repo)
+            if conflicting
+            else behind_default_repo(
+                make_git_repo,
+                "impl-consume-clean",
+                branch_file="branch_only.txt",
+                branch_body="branch work\n",
+                main_body="main churn\n",
+            )
+        )
+        write_clients_yaml(self._clients(tmp_path)["test-client"])
+        task = _make_ticket_task(
+            ticket_id=self._TICKET,
+            client="test-client",
+            status=QueueItemStatus.RUNNING,
+            stage=Stage.IMPL,
+            worktree_path=repo,
+            session_id="sess-4145",
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        _seed_sessions(
+            _make_daemon_session(
+                id="sess-4145",
+                name=f"test-client/auto-dev/{self._TICKET}",
+                client="test-client",
+                status=SessionStatus.COMPLETED,
+                worktree_path=repo,
+                last_result=self._IMPL_COMPLETE,
+            )
+        )
+        record_event(
+            OrchestratorEventType.SESSION_COMPLETED,
+            {
+                "ticket_id": self._TICKET,
+                "session_id": "sess-4145",
+                "client": "test-client",
+            },
+        )
+
+        consume_completed_sessions()
+
+        (row,) = load_dev_queue().tasks
+        assert (row.status, row.stage, row.disposition) == expected
+
+    def test_the_stage_walk_parks_at_the_impl_rung(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import BRANCH_STALENESS_GATE_DISPOSITION
+        from tests._shared.git_repos import conflicting_default_repo
+
+        task = self._route(
+            conflicting_default_repo(make_git_repo),
+            tmp_path,
+            status="blocked",
+            last_result={"status": "blocked", "stage_reached": "stage4b_pr_create"},
+        )
+
+        assert (task.status, task.stage, task.disposition) == (
+            QueueItemStatus.BLOCKED_ON_USER,
+            Stage.IMPL,
+            BRANCH_STALENESS_GATE_DISPOSITION,
+        )
+
+    def test_the_unconcluded_merge_gate_keeps_precedence(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        from cw.dev_queue import UNCONCLUDED_FINALIZE_REGRESS_MERGE_GATE_DISPOSITION
+        from tests._shared.git_repos import conflicting_default_repo, git_in
+
+        repo = conflicting_default_repo(make_git_repo)
+
+        task = self._route(
+            repo,
+            tmp_path,
+            finalize_regress_branch_head=git_in(repo, "rev-parse", "HEAD"),
+            finalize_regress_merge_conflict_detected=True,
+        )
+
+        assert task.disposition == UNCONCLUDED_FINALIZE_REGRESS_MERGE_GATE_DISPOSITION
+
+    def test_the_incident_row_no_longer_reaches_review(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """FINALIZE aborted its merge and regressed: the flag is False and HEAD
+        is unmoved, so the #2421 gate passes it; the conflict gate parks it."""
+        from cw.dev_queue import BRANCH_STALENESS_GATE_DISPOSITION
+        from tests._shared.git_repos import conflicting_default_repo, git_in
+
+        repo = conflicting_default_repo(make_git_repo)
+
+        task = self._route(
+            repo,
+            tmp_path,
+            stage_high_water=Stage.FINALIZE,
+            finalize_regress_branch_head=git_in(repo, "rev-parse", "HEAD"),
+            finalize_regress_merge_conflict_detected=False,
+        )
+
+        assert task.stage == Stage.IMPL
+        assert task.disposition == BRANCH_STALENESS_GATE_DISPOSITION
 
 
 class TestConsumeReviewTipSweep:
@@ -15763,7 +15982,8 @@ class TestBranchStalenessGate:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """#1823: the multi-hop stage walk stops at its REVIEW rung."""
+        """#1823: the multi-hop stage walk stops at its first gated rung,
+        which is IMPL since #4145."""
         from cw.dev_queue import BRANCH_STALENESS_GATE_DISPOSITION
         from cw.dispatch import apply_staged_decision
 
@@ -15780,14 +16000,14 @@ class TestBranchStalenessGate:
 
         assert task.status == QueueItemStatus.BLOCKED_ON_USER
         assert task.disposition == BRANCH_STALENESS_GATE_DISPOSITION
-        assert task.stage == Stage.REVIEW  # walk stopped at the REVIEW rung
+        assert task.stage == Stage.IMPL  # walk stopped at the IMPL rung
 
-    def test_impl_stage_staleness_is_not_gated(
+    def test_impl_stage_conflict_is_gated(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The gate is REVIEW-scoped, mirroring all four sibling gates."""
+        """#4145: an IMPL completion over a conflicting branch parks at IMPL."""
         from cw.dispatch import apply_staged_decision
 
         self._set_staleness(monkeypatch, stale=True)
@@ -15800,8 +16020,8 @@ class TestBranchStalenessGate:
             self._clients(tmp_path),
         )
 
-        assert task.disposition != "branch_behind_main"
-        assert task.stage == Stage.REVIEW  # advanced IMPL->REVIEW unattended
+        assert task.disposition == "branch_behind_main"
+        assert task.stage == Stage.IMPL
 
     def test_branch_staleness_gate_disposition_excluded_from_hold_dispositions(
         self,
@@ -16737,14 +16957,18 @@ class TestEmptyDiffGate:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The multi-hop stage walk stops at its REVIEW rung on empty-diff."""
+        """The multi-hop stage walk stops at its REVIEW rung on empty-diff.
+
+        The walk starts at REVIEW: since #4145 a conflicting branch parks at
+        the IMPL rung, before the REVIEW rung this case pins is reached.
+        """
         from cw.dev_queue import EMPTY_DIFF_GATE_DISPOSITION
         from cw.dispatch import apply_staged_decision
 
         self._set_ahead(monkeypatch, ahead=0)
         self._set_staleness(monkeypatch, stale=True)
 
-        task = self._make_running_task("EDG-R3", stage=Stage.IMPL)
+        task = self._make_running_task("EDG-R3", stage=Stage.REVIEW)
         task.session_id = "sess-edg-r3"
         apply_staged_decision(
             task,
