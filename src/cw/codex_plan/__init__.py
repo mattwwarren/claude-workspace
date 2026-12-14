@@ -20,7 +20,9 @@ re-emit share), :mod:`._reemit` (the one format re-emit per dispatch),
 Plan Reviewer's closed rule list), :mod:`._plan_schema` (its output schema and
 parser), :mod:`._plan_assess` (the record-only rule classifier),
 :mod:`._plan_record` (the station friction records and the classification
-sidecar, #4246), :mod:`._post` (the plan,
+sidecar, #4246), :mod:`._soundness_schema` (the Soundness station's typed
+verdict and degraded causes, #4250), :mod:`._soundness_waiver` (the
+confirmed-missing optional-document waiver, #4250), :mod:`._post` (the plan,
 park and blocking comments), :mod:`._exits` (the park and completion exits)
 and :mod:`._run` (the ordered flow, :func:`run_plan_stage_and_complete`).
 """
