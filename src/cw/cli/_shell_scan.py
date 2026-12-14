@@ -841,12 +841,18 @@ def nested_scripts(segment: list[str], *, running_only: bool = False) -> Iterato
 
     With *running_only* (#4151) a shell's script is yielded only when the shell
     is known to run it, and a gate job's ``--command`` is not followed: queue
-    peek takes a doubt for no create.
+    peek takes a doubt for no create. Only the first ``eval`` is followed then.
+    Its suffix holds the later ones, which the next levels reach up to
+    :data:`MAX_NESTING`; scanning every suffix at every level is cubic in the
+    number of ``eval`` words.
     """
+    evaluated = False
     for index, token in enumerate(segment):
         name = basename(token)
         if name == _EVAL:
-            yield " ".join(segment[index + 1 :])
+            if not evaluated:
+                yield " ".join(segment[index + 1 :])
+            evaluated = running_only
         elif name in _SHELLS:
             yield from _shell_scripts(segment[index + 1 :], running_only=running_only)
         elif not running_only and is_gate_job_token(token):

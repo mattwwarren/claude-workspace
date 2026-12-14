@@ -569,6 +569,37 @@ class TestCommandMatches:
         assert command_matches(command, _starts_with("needle"))
         assert len(parsed) == 2  # the command, then one nested attempt
 
+    def test_only_the_first_eval_is_followed_when_running_only(self) -> None:
+        segment = ["eval", "eval", "tool"]
+
+        assert list(nested_scripts(segment)) == ["eval tool", "tool"]
+        assert list(nested_scripts(segment, running_only=True)) == ["eval tool"]
+
+    def test_repeated_eval_words_are_scanned_once_per_level(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Following every ``eval`` suffix at every level is cubic in their number.
+        parsed: list[str] = []
+
+        def counting(
+            command: str,
+            *,
+            heredoc_bodies: bool = True,
+            operators_only: bool = False,
+        ) -> list[list[str]]:
+            parsed.append(command)
+            return line_segments(
+                command,
+                heredoc_bodies=heredoc_bodies,
+                operators_only=operators_only,
+            )
+
+        monkeypatch.setattr("cw.cli._shell_scan.line_segments", counting)
+        command = "echo " + "eval " * 240 + "needle"
+
+        assert not command_matches(command, _starts_with("absent"), operators_only=True)
+        assert len(parsed) == 1 + MAX_NESTING
+
     def test_candidates_after_a_parse_error_are_never_built(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -1161,6 +1161,10 @@ class TestPrCreateEvidence:
             "x=1; (gh pr create)",
             "bash -c 'cd x; gh pr create'",
             "eval echo \\; gh pr create",
+            "eval gh pr create",
+            "eval eval gh pr create",
+            "eval \"bash -c 'gh pr create'\"",
+            "eval bash -c 'gh pr create'",
             # A closed or double-quoted expansion does not hide what follows it.
             "echo ${X}; gh pr create",
             "gh pr create --head ${BRANCH:-main} --fill",
