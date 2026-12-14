@@ -192,11 +192,6 @@ class TestServeSseSession:
                     await subscribed.wait()
                     await sse.write_recv.aclose()
                     q.put({"k": 1})
-                    for _ in range(5):
-                        await anyio.sleep(0)
-                    # The real transport closes the read stream with the write peer;
-                    # the fake does not model that link, so close it explicitly.
-                    await sse.read_send.aclose()
             return closed
 
         assert len(anyio.run(_run)) == 1
