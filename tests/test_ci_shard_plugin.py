@@ -89,6 +89,21 @@ def _collected_ids(inner: Path, *args: str) -> list[str]:
     return [line.strip() for line in result.stdout.splitlines() if "::" in line]
 
 
+def _passed_ids(inner: Path, *args: str) -> list[str]:
+    """Node ids that really ran and passed, from the `-rA` summary.
+
+    The summary prints paths relative to the invocation directory, not to
+    rootdir as `--collect-only` does, so the directory prefix is dropped.
+    """
+    result = _pytest(inner, "-rA", *args)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return [
+        line.removeprefix("PASSED ").strip().rsplit("/", 1)[-1]
+        for line in result.stdout.splitlines()
+        if line.startswith("PASSED ")
+    ]
+
+
 # ---------------------------------------------------------------------------
 # shard_of: a pure, stable assignment
 # ---------------------------------------------------------------------------
@@ -133,8 +148,9 @@ def test_inert_by_default_runs_every_selected_test(tmp_path: Path) -> None:
     assert not any("test_marked_out" in nodeid for nodeid in unsharded)
 
 
+@pytest.mark.parametrize("xdist_args", [[], ["-n", "2"]], ids=["serial", "xdist"])
 def test_each_shard_runs_a_disjoint_part_and_the_union_is_the_suite(
-    tmp_path: Path,
+    tmp_path: Path, xdist_args: list[str]
 ) -> None:
     inner = _inner_project(tmp_path)
     unsharded = _collected_ids(inner)
@@ -142,8 +158,9 @@ def test_each_shard_runs_a_disjoint_part_and_the_union_is_the_suite(
     union: list[str] = []
     for shard in range(1, num_shards + 1):
         report = tmp_path / f"report-{shard}.json"
-        ids = _collected_ids(
+        ids = _passed_ids(
             inner,
+            *xdist_args,
             "--shard-index",
             str(shard),
             "--num-shards",
