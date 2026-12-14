@@ -10,6 +10,8 @@ so a stage fault completes the session as ``unexpected_error`` at
    and the read-only default-branch probe. Any failure blocks before a turn.
 2. The clean-start baseline, the conflict merge (any conflicting row), and the
    pinned quality gates.
+   The newest preserved ref of an earlier refused attempt is re-applied to the
+   clean tree when it matches this commit and plan (RFC 0024 I2, #4252).
 3. One write-capable ``codex exec`` turn with no timeout (ADR-0014). The turn
    never stages, commits or pushes.
 4. cw restores ``.cw/plan.md`` (#3920), measures the turn, then runs gate 1
@@ -62,8 +64,10 @@ from cw.codex_impl._pre_turn import (
     _start,
     fence_allowlist,
     merge_files,
+    merge_head,
 )
 from cw.codex_impl._prompt import IMPL_DOCS, IMPL_TURN_SCHEMA, render_impl_prompt
+from cw.codex_impl._reapply import run_with_reapply
 from cw.codex_impl._result import (
     ImplTurnFailure,
     impl_blocked,
@@ -111,6 +115,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_fix_loop.restore_report import CycleRestore
     from cw.codex_impl._gate_repair import GateRepair
     from cw.codex_impl._pre_turn import _Flow, _Pre
     from cw.codex_runner import CodexRunner, CodexRunResult
@@ -251,6 +256,16 @@ class _Run:
             _log.warning(
                 "codex impl: could not measure the refused turn", exc_info=True
             )
+        self.preserve(flow, block, repair)
+        return measured
+
+    def preserve(
+        self, flow: _Flow, block: ImplBlock, repair: GateRepair | None
+    ) -> CycleRestore | None:
+        """Pin the tree's edits under a ref and reset it (never raises).
+
+        ``None`` means the tree held no edits. A leftover merge is aborted then.
+        """
         restored = preserve_and_reset(
             self.worktree,
             review_artifacts=flow.baseline.review_artifacts,
@@ -262,7 +277,7 @@ class _Run:
         )
         if restored is None:
             abort_leftover_merge(self.worktree)
-        return measured
+        return restored
 
     @staticmethod
     def _seed(
@@ -271,6 +286,9 @@ class _Run:
         """The refusal's provenance seed (RFC 0024 D-I3); built inside the pin."""
         first = None
         record = RepairRecord()
+        # The refusal's kind after any repair turn: ``block`` is retyped
+        # REPAIR_FAILED, the repair's own verdict keeps the real kind.
+        verdict = block if repair is None or repair.block is None else repair.block
         if repair is not None:
             first = refusal_record(
                 repair.first_refusal.kind,
@@ -287,6 +305,8 @@ class _Run:
             diagnostics=block.details,
             first_refusal=first,
             repair=record,
+            final_kind=verdict.kind,
+            merge_head=merge_head(flow),
         )
 
     # -- steps --------------------------------------------------------------
@@ -454,7 +474,7 @@ def _impl(run: _Run, scratch: Path) -> AutoDevResult:
     flow = _start(run, pre)
     if isinstance(flow, ImplBlock):
         return run.blocked(flow)
-    return _run_turn(run, flow, scratch)
+    return run_with_reapply(run, flow, scratch, _run_turn)
 
 
 def _execute(run: _Run) -> None:

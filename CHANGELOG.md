@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A codex IMPL retry re-applies the preserved edits of a refused attempt (#4252, #4166, RFC 0024 I2).** When the ticket's newest `refs/cw/refused-cycles/` ref carries a provenance record for the same client, ticket, repository, HEAD, base and plan, and its refusal was a repairable gate failure both before and after any repair turn, the next attempt applies its edits to the clean tree before the turn. The turn always runs, its prompt lists the restored files and the recorded diagnostics, and the file fence, growth guard, gate 2, every quality gate and gate 4 measure the restored patch plus the turn. The result carries `impl_restore:<outcome>`. The record gains `final_kind` and `merge_head` (both optional) and its manifest is `ref^1..ref`, so a ref stays valid after HEAD moves. No new event, config key or schema bump. Never applies to fix cycles, FINALIZE, repair rows or conflict merges. Executor-error refusals and records written before this change are still not restored.
+
 ## [1.125.0] - 2026-12-14
 
 ### Added

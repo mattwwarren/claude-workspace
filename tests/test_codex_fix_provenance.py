@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from cw.codex_fix_loop import cycle_restore, provenance
-from cw.codex_fix_loop.cycle_restore import REF_ROOT, preserve_and_reset
+from cw.codex_fix_loop.cycle_restore import REF_ROOT
 from cw.codex_fix_loop.provenance import (
     PROVENANCE_SENTINEL,
     LegacyProvenance,
@@ -40,36 +40,16 @@ from cw.stage_verification.posted_text import (
     TRUNCATION_MARKER,
     WITHHELD,
 )
-from tests import _git_sandbox
-from tests._codex_review_helpers import exclude_cw_dir
+from tests._codex_review_helpers import (
+    PROVENANCE_BASE,
+    exclude_cw_dir,
+    forge_ref,
+    preserve_ref,
+    provenance_seed,
+)
 from tests._shared.git_repos import git_in
 
-_BASE = "b" * 40
 _ORIGIN = "https://github.com/acme/widgets.git"
-
-
-def _seed(
-    *,
-    stage: Any = "impl",
-    plan_digest: str | None = None,
-    fence: frozenset[str] | None = frozenset({"tracked.py", "new.py"}),
-    kind: RefusalKind = RefusalKind.QUALITY_GATE_RED,
-    diagnostics: str = "lint failed",
-    first_refusal: RefusalRecord | None = None,
-    repair: RepairRecord | None = None,
-) -> ProvenanceSeed:
-    return ProvenanceSeed(
-        stage=stage,
-        base=_BASE,
-        plan_digest=digest_plan_text("the plan")
-        if plan_digest is None
-        else plan_digest,
-        fence=fence,
-        kind=kind,
-        diagnostics=diagnostics,
-        first_refusal=first_refusal,
-        repair=RepairRecord() if repair is None else repair,
-    )
 
 
 def _repo(make_git_repo: Callable[..., Path], name: str) -> Path:
@@ -79,24 +59,6 @@ def _repo(make_git_repo: Callable[..., Path], name: str) -> Path:
     git_in(repo, "add", "tracked.py")
     git_in(repo, "commit", "-m", "base")
     return repo
-
-
-def _preserve(
-    repo: Path, seed: ProvenanceSeed | None = None, *, reason: str = "impl_failed"
-) -> str:
-    result = preserve_and_reset(
-        repo,
-        review_artifacts=frozenset(),
-        ticket="T-1",
-        client="C-1",
-        cycle=0,
-        reason=reason,
-        provenance=lambda: _seed() if seed is None else seed,
-    )
-    assert result is not None
-    assert result.restored is True
-    assert result.ref is not None
-    return result.ref
 
 
 def _dirty(repo: Path) -> None:
@@ -110,25 +72,6 @@ def _valid(repo: Path, ref: str) -> ValidProvenance:
     return read
 
 
-def _pin_message(repo: Path, ref: str, message: str, name: str) -> str:
-    """Pin a copy of *ref*'s commit carrying *message*; return the new ref."""
-    sha = _git_sandbox.run(
-        "commit-tree",
-        f"{ref}^{{tree}}",
-        "-p",
-        f"{ref}^1",
-        "-p",
-        f"{ref}^2",
-        "-F",
-        "-",
-        cwd=repo,
-        stdin=message,
-    ).stdout.strip()
-    new_ref = f"{REF_ROOT}/T-1/{name}"
-    git_in(repo, "update-ref", new_ref, sha)
-    return new_ref
-
-
 def test_a_record_round_trips_through_the_stash_message(
     make_git_repo: Callable[..., Path],
 ) -> None:
@@ -138,21 +81,21 @@ def test_a_record_round_trips_through_the_stash_message(
     first = RefusalRecord(
         kind=RefusalKind.QUALITY_GATE_RED, reason="impl_failed", diagnostics="lint red"
     )
-    seed = _seed(
+    seed = provenance_seed(
         kind=RefusalKind.REPAIR_FAILED,
         diagnostics="still red",
         first_refusal=first,
         repair=RepairRecord(attempted=True, outcome="refused"),
     )
 
-    record = _valid(repo, _preserve(repo, seed)).record
+    record = _valid(repo, preserve_ref(repo, seed)).record
 
     assert record.version == 1
     assert record.stage == "impl"
     assert record.client == "C-1"
     assert record.ticket == "T-1"
     assert record.source_head == start
-    assert record.base == _BASE
+    assert record.base == PROVENANCE_BASE
     assert record.plan_digest == digest_plan_text("the plan")
     assert record.fence == ("new.py", "tracked.py")
     assert record.manifest == ("new.py", "tracked.py")
@@ -171,14 +114,14 @@ def test_a_none_fence_and_plan_digest_round_trip(
     _dirty(repo)
     seed = ProvenanceSeed(
         stage="fix",
-        base=_BASE,
+        base=PROVENANCE_BASE,
         plan_digest=None,
         fence=None,
         kind=RefusalKind.OTHER,
         diagnostics="",
     )
 
-    record = _valid(repo, _preserve(repo, seed)).record
+    record = _valid(repo, preserve_ref(repo, seed)).record
 
     assert record.stage == "fix"
     assert record.fence is None
@@ -193,7 +136,7 @@ def test_the_record_is_inside_the_pinned_commit_object(
     repo = _repo(make_git_repo, "in-object")
     _dirty(repo)
 
-    ref = _preserve(repo)
+    ref = preserve_ref(repo)
 
     record = _valid(repo, ref).record
     raw = git_in(repo, "cat-file", "commit", ref)
@@ -224,10 +167,10 @@ def test_a_manifest_that_disagrees_with_the_tree_reads_malformed(
 ) -> None:
     repo = _repo(make_git_repo, "bad-manifest")
     _dirty(repo)
-    ref = _preserve(repo)
+    ref = preserve_ref(repo)
     record = _valid(repo, ref).record
     forged = record.model_copy(update={"manifest": ("tracked.py",)})
-    forged_ref = _pin_message(repo, ref, encode_message(forged), "forged")
+    forged_ref = forge_ref(repo, ref, encode_message(forged), "forged")
 
     read = read_provenance(repo, forged_ref)
 
@@ -258,9 +201,9 @@ def test_an_unknown_version_extra_field_or_bad_json_reads_malformed(
 ) -> None:
     repo = _repo(make_git_repo, f"malformed-{how}")
     _dirty(repo)
-    ref = _preserve(repo)
+    ref = preserve_ref(repo)
     mutated = _mutate(canonical_record(_valid(repo, ref).record), how)
-    bad_ref = _pin_message(repo, ref, f"{PROVENANCE_SENTINEL}\n{mutated}", f"bad-{how}")
+    bad_ref = forge_ref(repo, ref, f"{PROVENANCE_SENTINEL}\n{mutated}", f"bad-{how}")
 
     assert isinstance(read_provenance(repo, bad_ref), MalformedProvenance)
 
@@ -270,8 +213,8 @@ def test_a_sentinel_with_no_record_line_reads_malformed(
 ) -> None:
     repo = _repo(make_git_repo, "no-record")
     _dirty(repo)
-    ref = _preserve(repo)
-    bare = _pin_message(repo, ref, PROVENANCE_SENTINEL, "bare")
+    ref = preserve_ref(repo)
+    bare = forge_ref(repo, ref, PROVENANCE_SENTINEL, "bare")
 
     assert isinstance(read_provenance(repo, bare), MalformedProvenance)
 
@@ -281,9 +224,9 @@ def test_trailing_text_after_the_record_reads_malformed(
 ) -> None:
     repo = _repo(make_git_repo, "trailing")
     _dirty(repo)
-    ref = _preserve(repo)
+    ref = preserve_ref(repo)
     message = f"{encode_message(_valid(repo, ref).record)}\nextra"
-    trailing = _pin_message(repo, ref, message, "trailing")
+    trailing = forge_ref(repo, ref, message, "trailing")
 
     assert isinstance(read_provenance(repo, trailing), MalformedProvenance)
 
@@ -302,7 +245,7 @@ def test_the_manifest_lists_both_sides_of_a_rename(
     repo = _repo(make_git_repo, "rename")
     git_in(repo, "mv", "tracked.py", "renamed.py")
 
-    record = _valid(repo, _preserve(repo)).record
+    record = _valid(repo, preserve_ref(repo)).record
 
     assert record.manifest == ("renamed.py", "tracked.py")
 
@@ -345,7 +288,7 @@ def test_repository_is_the_github_slug_or_none(
         git_in(repo, "remote", "add", "origin", origin)
     _dirty(repo)
 
-    record = _valid(repo, _preserve(repo)).record
+    record = _valid(repo, preserve_ref(repo)).record
 
     assert record.repository == expected
 
@@ -359,7 +302,7 @@ def test_an_oversize_record_is_written_through_commit_tree(
     for name in names:
         (repo / name).write_text("x\n", encoding="utf-8")
 
-    ref = _preserve(repo)
+    ref = preserve_ref(repo)
 
     record = _valid(repo, ref).record
     assert record.manifest == tuple(sorted(names))
@@ -381,7 +324,7 @@ def test_the_preserved_event_carries_the_provenance_fields(
     monkeypatch.setattr(cycle_restore, "record_event", _record)
     _dirty(repo)
 
-    ref = _preserve(repo)
+    ref = preserve_ref(repo)
 
     record = _valid(repo, ref).record
     assert len(calls) == 1
@@ -441,7 +384,7 @@ def test_a_manifest_listing_failure_reads_malformed(
 ) -> None:
     repo = _repo(make_git_repo, "manifest-fail")
     _dirty(repo)
-    ref = _preserve(repo)
+    ref = preserve_ref(repo)
 
     def _fail(_worktree: Path, _rev: str) -> tuple[str, ...]:
         raise subprocess.CalledProcessError(1, "diff")
