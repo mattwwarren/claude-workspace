@@ -737,7 +737,7 @@ elements:
   impl.gate-orchestrator-completion:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_gates.py, symbol: run_quality_gates}, note: "cw runs the repo quality gates and parks impl_failed with the verbatim gate output; gate 3 is not applicable (no test claim); gate 4 is run_type_check_gate in src/cw/codex_impl/_type_gate.py (see impl.gate-type-check for its limits); gate 5 is not applicable because cw makes the one commit"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_gates.py, symbol: run_quality_gates}, note: "cw runs the repo quality gates and parks impl_failed with the verbatim gate output (after one repair turn for a repairable refusal); gate 3 is not applicable (no test claim); gate 4 is run_type_check_gate in src/cw/codex_impl/_type_gate.py (see impl.gate-type-check for its limits); gate 5 is not applicable because cw makes the one commit"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   impl.gate-helper-missing:
     cells:
