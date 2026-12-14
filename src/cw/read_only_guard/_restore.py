@@ -57,9 +57,10 @@ _SURROGATE = "surrogateescape"
 _SHORT_SHA = 12
 _STAMP_FORMAT = "%Y%m%dT%H%M%S%f"
 _UNSAFE_REF_CHARS = re.compile(r"[^A-Za-z0-9_.-]")
+_INTENT_TO_ADD_STATUS = " A"
 # Status codes whose path `git stash create` does not capture until staged:
 # untracked, and intent-to-add.
-_UNSTAGED_NEW_CODES = frozenset({"??", " A"})
+_UNSTAGED_NEW_CODES = frozenset({"??", _INTENT_TO_ADD_STATUS})
 
 WHY_BEFORE_DIRTY = "before_dirty"
 WHY_DETACHED = "detached_head"
@@ -227,6 +228,16 @@ def _state_refusal(
     return next((why for failed, why in checks if failed), None)
 
 
+def _changed_artifacts(before: TurnSnapshot, after: TurnSnapshot) -> tuple[str, ...]:
+    """Authoritative artifact paths whose digests differ across the turn."""
+    old, new = dict(before.artifacts), dict(after.artifacts)
+    return tuple(
+        sorted(
+            path for path in old.keys() | new.keys() if old.get(path) != new.get(path)
+        )
+    )
+
+
 def _path_refusal(
     worktree: Path,
     before: TurnSnapshot,
@@ -236,7 +247,20 @@ def _path_refusal(
 ) -> tuple[str | None, _Plan]:
     """Attribute the write's paths; return a ``why_not`` or the restore plan."""
     head_moved = after.head != before.head
-    touched = set(after.status_paths()) | set(committed)
+    before_digests, after_digests = dict(before.digests), dict(after.digests)
+    changed_content = {
+        path
+        for path in before_digests.keys() | after_digests.keys()
+        if before_digests.get(path) != after_digests.get(path)
+    }
+    status_paths = set(after.status_paths())
+    touched = status_paths | set(committed) | changed_content
+    # Git may omit an assume-unchanged file from status and stash. Preserve it
+    # for recovery instead of treating an empty pin as proof that it is safe.
+    if changed_content - status_paths - set(committed):
+        return WHY_UNPINNABLE, _Plan(
+            tuple(sorted(touched - tolerated)), frozenset(), head_moved, ()
+        )
     if head_moved and (
         touched & tolerated or before.tolerated_status or after.tolerated_status
     ):
@@ -285,7 +309,7 @@ def _unstage(worktree: Path, after: TurnSnapshot, added: list[str]) -> None:
     intent = [
         path
         for code, paths in after.status
-        if code == " A"
+        if code == _INTENT_TO_ADD_STATUS
         for path in paths
         if path in added
     ]
@@ -465,7 +489,7 @@ def _restore_locked(request: RestoreRequest, plan: _Plan) -> CycleRestore:
         request.refusal,
         head_before=before.head,
         head_after=after.head,
-        paths=plan.paths,
+        paths=tuple(sorted(set(plan.paths) | set(_changed_artifacts(before, after)))),
         ref=ref,
         reset_requested=True,
         why_not=None,
@@ -518,22 +542,33 @@ def _restore_locked(request: RestoreRequest, plan: _Plan) -> CycleRestore:
     return _cycle_restore(True, ref, None, head=before.head, paths=plan.paths)
 
 
-def restore_write(request: RestoreRequest) -> CycleRestore:
-    """Restore an attributable write, or preserve and stop. Never raises."""
-    from cw.codex_fix_loop.cycle_restore import worktree_restore_lock
-
+def _early_refusal(request: RestoreRequest, committed: tuple[str, ...]) -> str | None:
+    """Why the write cannot be restored, judged before any path is planned."""
     before, after = request.before, request.after
+    # A hard reset would erase a committed authoritative artifact along with
+    # the rest of the commit. Preserve the whole change for operator recovery.
+    if set(committed) & set(_changed_artifacts(before, after)):
+        return WHY_ARTIFACT_ONLY
     why = _state_refusal(before, after, request.again)
-    try:
-        committed = committed_paths(request.worktree, before.head, after.head)
-    except _GIT_FAILURES:
-        return _stop(request, WHY_PIN_FAILED, after.status_paths(), STEP_COLLECT)
     if (
         why is None
         and after.head != before.head
         and is_ancestor(request.worktree, before.head, after.head) is not True
     ):
         why = WHY_NOT_DESCENDANT
+    return why
+
+
+def restore_write(request: RestoreRequest) -> CycleRestore:
+    """Restore an attributable write, or preserve and stop. Never raises."""
+    from cw.codex_fix_loop.cycle_restore import worktree_restore_lock
+
+    before, after = request.before, request.after
+    try:
+        committed = committed_paths(request.worktree, before.head, after.head)
+    except _GIT_FAILURES:
+        return _stop(request, WHY_PIN_FAILED, after.status_paths(), STEP_COLLECT)
+    why = _early_refusal(request, committed)
     if why is not None:
         return _stop(
             request, why, tuple(sorted(set(after.status_paths()) | set(committed)))

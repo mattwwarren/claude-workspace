@@ -69,7 +69,7 @@ from cw.codex_review._verdict._synthesis import _empty_diff_recovery_hint
 from cw.events import read_events
 from cw.executor_diagnostics import render_bundle_path
 from cw.models.enums import OrchestratorEventType
-from cw.read_only_guard import READ_ONLY_ROLE_WROTE
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE, SNAPSHOT_FAILED
 from cw.review_finding_dispositions import (
     FindingDisposition,
     _disposition_key,
@@ -270,6 +270,32 @@ class TestSynthesizeCodexReviewResult:
         assert result.blocker.reason == READ_ONLY_ROLE_WROTE
         assert result.blocker.retry_eligible is False
         assert result.blocker.details == detail
+
+    def test_a_guard_snapshot_failure_blocks_as_codex_error(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        """#4249: an unreadable worktree is not an unparseable review."""
+        result, verdict = synthesize_codex_review_result(
+            task=_task(),
+            worktree=make_git_repo("wt-synth-snapshot"),
+            documents=[_make_reviewer_doc(_make_finding(severity="MUST_FIX"))],
+            failures=[
+                ReviewerRunFailure(
+                    role="Security Reviewer",
+                    reason=CODEX_ERROR,
+                    detail=SNAPSHOT_FAILED,
+                )
+            ],
+            diff=_make_diff(),
+            reviewed_sha="sha",
+            session_id="s-synth",
+            default_branch="main",
+            fix_loop_enabled=False,
+        )
+        assert verdict is None
+        assert result.blocker is not None
+        assert result.blocker.reason == CODEX_ERROR
+        assert result.blocker.details == SNAPSHOT_FAILED
 
     def test_blocking_must_fix(self, make_git_repo: Callable[[str], Path]) -> None:
         worktree = make_git_repo("wt-synth-block")

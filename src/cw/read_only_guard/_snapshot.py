@@ -34,6 +34,9 @@ from cw._git import git_output, run_git
 from cw.exceptions import CwError
 from cw.tolerated_paths import CHECK_POST_REVIEW_MUTATION, split_tolerated
 
+#: The ``git ls-files -v`` tag of a skip-worktree entry.
+_SKIP_WORKTREE_TAG = "S"
+
 #: Authoritative cw artifacts inside the worktree. ``.cw/`` is excluded from
 #: status, so each is hashed directly; absent is a value (R5). A plan or ledger
 #: path constant under ``.cw/`` must be listed here
@@ -225,6 +228,21 @@ def _index_digest(worktree: Path, tolerated: frozenset[str]) -> str:
     return digest.hexdigest()
 
 
+def _hidden_paths(worktree: Path, tolerated: frozenset[str]) -> set[str]:
+    """Tracked paths ``git status`` will not report (assume-unchanged, sparse).
+
+    ``ls-files -v`` tags an assume-unchanged entry in lower case and a
+    skip-worktree entry ``S``. Only these need hashing outside the status list.
+    """
+    out = git_output(["ls-files", "-v", "-z"], cwd=worktree, errors=_SURROGATE)
+    entries = (entry.split(" ", 1) for entry in out.split("\0") if entry)
+    return {
+        path
+        for tag, path in entries
+        if (tag.islower() or tag == _SKIP_WORKTREE_TAG) and path not in tolerated
+    }
+
+
 def _git_or_unset(worktree: Path, argv: list[str]) -> str | None:
     """Stdout of ``git *argv`` on exit 0, ``None`` on exit 1; raise otherwise."""
     result = run_git(argv, cwd=worktree, capture_output=True)
@@ -363,7 +381,10 @@ def _read(
     raw_status = status_z_entries(raw)
     tolerated_status = tuple(entry for entry in raw_status if entry not in status)
     ignored = ignored_on_disk(worktree)
-    paths = sorted({path for _, entry in status for path in entry})
+    paths = sorted(
+        {path for _, entry in status for path in entry}
+        | _hidden_paths(worktree, tolerated)
+    )
     return TurnSnapshot(
         head=head,
         branch=branch,

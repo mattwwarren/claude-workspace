@@ -30,6 +30,7 @@ from cw.codex_review._const import (
     _CODEX_IMPL_BLOCKED_NEXT_ACTIONS,
     _CODEX_PLAN_BLOCKED_NEXT_ACTIONS,
     _CODEX_REVIEW_BLOCKED_NEXT_ACTIONS,
+    CODEX_ERROR,
     CODEX_MUST_FIX_FINDINGS,
     CODEX_MUST_FIX_MECHANICALLY_REJECTED,
     CODEX_REVIEW_PARTIAL,
@@ -57,7 +58,7 @@ from cw.plan_files import (
     parse_plan_scope_tier,
     resolve_review_scope_tier,
 )
-from cw.read_only_guard import READ_ONLY_ROLE_WROTE
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE, SNAPSHOT_FAILED
 from cw.review_adjudication import apply_voided_suppression
 from cw.review_finding_dispositions import suppress_adjudicated_findings
 from cw.review_findings import (
@@ -424,6 +425,21 @@ def _no_review_result(
             reason=READ_ONLY_ROLE_WROTE,
             details=refused.detail,
             retry_eligible=False,
+        )
+    snapshot_failed = next(
+        (
+            failure
+            for failure in failures
+            if failure.reason == CODEX_ERROR and failure.detail == SNAPSHOT_FAILED
+        ),
+        None,
+    )
+    if snapshot_failed is not None:
+        return make_codex_blocked(
+            ticket_id=task.ticket_id,
+            worktree=worktree,
+            reason=CODEX_ERROR,
+            details=SNAPSHOT_FAILED,
         )
     if documents:
         return None

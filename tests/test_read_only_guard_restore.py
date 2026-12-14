@@ -344,6 +344,54 @@ class TestPreserveAndStop:
         self._assert_untouched(events[0], "unpinnable_path")
 
 
+class TestHiddenAndAuthoritativeChanges:
+    @pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+    def test_a_hidden_tracked_edit_is_refused_and_preserved(
+        self, repo: Path, events: list[dict[str, Any]], flag: str
+    ) -> None:
+        git_in(repo, "update-index", flag, "a.py")
+
+        _refuse(repo, lambda: (repo / "a.py").write_text("hidden\n", "utf-8"))
+
+        assert (repo / "a.py").read_text(encoding="utf-8") == "hidden\n"
+        assert events[0]["why_not"] == "unpinnable_path"
+        assert events[0]["paths"] == ["a.py"]
+
+    def test_a_committed_artifact_is_never_reset(
+        self, repo: Path, events: list[dict[str, Any]]
+    ) -> None:
+        (repo / ".cw").mkdir()
+        (repo / ".cw" / "plan.md").write_text("# plan\n", encoding="utf-8")
+        start = git_in(repo, "rev-parse", "HEAD")
+
+        def _commit() -> None:
+            (repo / ".cw" / "plan.md").write_text("# new\n", encoding="utf-8")
+            git_in(repo, "add", "-f", ".cw/plan.md")
+            git_in(repo, "commit", "-qm", "plan")
+
+        _refuse(repo, _commit)
+
+        assert git_in(repo, "rev-parse", "HEAD") != start
+        assert (repo / ".cw" / "plan.md").read_text(encoding="utf-8") == "# new\n"
+        assert events[0]["why_not"] == "artifact_only"
+
+    def test_a_restore_also_names_a_changed_artifact(
+        self, repo: Path, events: list[dict[str, Any]]
+    ) -> None:
+        (repo / ".cw").mkdir()
+        (repo / ".cw" / "plan.md").write_text("# plan\n", encoding="utf-8")
+
+        def _write() -> None:
+            (repo / ".cw" / "plan.md").write_text("# new\n", encoding="utf-8")
+            (repo / "b.txt").write_text("x", encoding="utf-8")
+
+        _refuse(repo, _write)
+
+        assert not (repo / "b.txt").exists()
+        assert (repo / ".cw" / "plan.md").read_text(encoding="utf-8") == "# new\n"
+        assert events[0]["paths"] == [".cw/plan.md", "b.txt"]
+
+
 class TestFailedPinAndAudit:
     def test_a_failed_update_ref_resets_nothing(
         self,
