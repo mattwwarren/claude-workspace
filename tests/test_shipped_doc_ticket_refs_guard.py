@@ -39,8 +39,8 @@ _RULE_FILE: Final = ".claude/review-extras.md"
 _PINS: Final[dict[str, int]] = {
     ".claude/commands/auto-dev-finalize-appendix.md": 28,
     ".claude/commands/auto-dev-finalize.md": 106,
-    ".claude/commands/auto-dev-impl-appendix.md": 55,
-    ".claude/commands/auto-dev-impl.md": 57,
+    ".claude/commands/auto-dev-impl-appendix.md": 50,
+    ".claude/commands/auto-dev-impl.md": 54,
     ".claude/commands/auto-dev-intake-appendix.md": 10,
     ".claude/commands/auto-dev-intake.md": 16,
     ".claude/commands/auto-dev-plan-appendix.md": 23,

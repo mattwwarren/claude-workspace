@@ -8,7 +8,7 @@ so a stage fault completes the session as ``unexpected_error`` at
 1. Pre-turn: the snapshot refresh, the plan (recovered when absent), the
    rendered prompt, the live-PR bind of any review feedback, the branch guards
    and the read-only default-branch probe. Any failure blocks before a turn.
-2. The clean-start baseline, the conflict merge (repair rows only), and the
+2. The clean-start baseline, the conflict merge (any conflicting row), and the
    pinned quality gates.
 3. One write-capable ``codex exec`` turn with no timeout (ADR-0014). The turn
    never stages, commits or pushes.
@@ -87,6 +87,7 @@ from cw.stage_verification.impl_block import (
     IMPL_FAILED,
     ImplBlock,
 )
+from cw.stage_verification.impl_feedback import abort_leftover_merge
 from cw.stage_verification.impl_gates import fence_block, staged_totals
 from cw.stage_verification.impl_plan_pin import pin_plan, restore_plan
 from cw.stage_verification.impl_resume import Disposition
@@ -229,7 +230,7 @@ class _Run:
             _log.warning(
                 "codex impl: could not measure the refused turn", exc_info=True
             )
-        preserve_and_reset(
+        restored = preserve_and_reset(
             self.worktree,
             review_artifacts=baseline.review_artifacts,
             ticket=self.task.ticket_id,
@@ -237,6 +238,8 @@ class _Run:
             cycle=_CYCLE,
             reason=reason,
         )
+        if restored is None:
+            abort_leftover_merge(self.worktree)
         return measured
 
     # -- steps --------------------------------------------------------------

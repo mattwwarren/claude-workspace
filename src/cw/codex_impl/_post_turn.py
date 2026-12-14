@@ -46,6 +46,7 @@ from cw.stage_verification.impl_merge_adopt import (
     merge_unconcluded_block,
     merge_unresolved_block,
 )
+from cw.stage_verification.impl_merge_scope import measure_turn_scope
 from cw.stage_verification.posted_text import redact_and_cap
 from cw.stage_verification.push import push_and_verify_head
 
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_impl._pre_turn import _Flow
     from cw.codex_impl._run import _Run
+    from cw.stage_verification.impl_merge_scope import TurnScope
 
 _STDERR_TAIL_CHARS: Final = 500
 _NO_CHANGE_DETAILS: Final = (
@@ -89,18 +91,20 @@ def _growth_block(run: _Run, flow: _Flow) -> ImplBlock | None:
     return fence_block(breach) if breach is not None else None
 
 
-def _merge_files(flow: _Flow) -> frozenset[str]:
-    return flow.merge.merge_files if flow.merge is not None else frozenset()
-
-
 def _no_change_block(run: _Run) -> ImplBlock:
     """The turn changed nothing: a repair row's wording, else the resume's."""
     details = _NO_CHANGE_DETAILS if run.repair else _RESUME_NO_CHANGE_DETAILS
     return ImplBlock(IMPL_FAILED, details)
 
 
-def _fence_blocks(run: _Run, flow: _Flow, touched: set[str]) -> ImplBlock | None:
-    """Gate 1 (empty diff), the file fence and the growth guard."""
+def _fence_blocks(
+    run: _Run, flow: _Flow, touched: set[str], turn: TurnScope
+) -> ImplBlock | None:
+    """Gate 1 (empty diff), the file fence and the growth guard.
+
+    The fence allows what the conflict merge brought in (``turn.exempt``) and
+    holds everything the turn did beyond it to the plan.
+    """
     if (run.repair or flow.pre.resume is not None) and not touched:
         return _no_change_block(run)
     block = check_empty_diff(run.worktree, flow.base)
@@ -118,25 +122,24 @@ def _fence_blocks(run: _Run, flow: _Flow, touched: set[str]) -> ImplBlock | None
         # stays on client.default_branch: the sensitive-files registry is the root.
         block = no_plan_sensitive_block(
             run.worktree,
-            touched=touched,
-            allowed_files=flow.pre.allowed | _merge_files(flow),
+            touched=touched | turn.edited,
+            allowed_files=flow.pre.allowed | turn.exempt,
             scope_tier=tier,
             default_branch=run.client.default_branch,
         )
         if block is not None:
             return block
-    allowed = fix_scope_allowlist(
-        flow.pre.plan_text, flow.pre.approved | _merge_files(flow)
-    )
+    allowed = fix_scope_allowlist(flow.pre.plan_text, flow.pre.approved)
     if flow.pre.plan_text is None:
-        allowed = flow.pre.allowed | _merge_files(flow)
+        allowed = flow.pre.allowed
     breach = check_fix_fence(
         run.worktree,
         base_branch=run.base_branch,
-        allowed_files=allowed,
+        allowed_files=None if allowed is None else allowed | turn.exempt,
         finding_files=frozenset(),
         cycle=_CYCLE,
         touched=touched,
+        merge_edits=turn.merge_edits,
     )
     if breach is not None:
         return fence_block(breach)
@@ -144,16 +147,15 @@ def _fence_blocks(run: _Run, flow: _Flow, touched: set[str]) -> ImplBlock | None
 
 
 def _gate_blocks(
-    run: _Run, flow: _Flow, touched: set[str], scratch: Path
+    run: _Run, flow: _Flow, touched: set[str], turn: TurnScope, scratch: Path
 ) -> ImplBlock | None:
     """Gate 2 (scope conformance), the repo's quality gates, then gate 4.
 
-    Gate 2 is handed the touched list minus the conflict merge's merge-side
-    files: cw's merge brought those in, the model did not edit them (the fence
-    and the growth guard still cover them). A resumed run adds the files of the
-    commits already on the branch.
+    Gate 2 is handed the turn's own work (``turn.edited``): what cw's conflict
+    merge brought in unchanged, and the conflicted files, are left out. A
+    resumed run adds the files of the commits already on the branch.
     """
-    scoped = touched - _merge_files(flow)
+    scoped = set(turn.edited)
     if flow.pre.resume is not None:
         # The earlier commits are scope-checked too (#3529).
         scoped |= (
@@ -248,9 +250,12 @@ def _after_turn(
     if unresolved is not None:
         return run.refused(unresolved, flow)
     touched = cycle_touched_paths(run.worktree, flow.baseline)
+    turn = measure_turn_scope(
+        run.worktree, merge=flow.merge, baseline=flow.baseline, touched=touched
+    )
     block = (
-        _fence_blocks(run, flow, touched)
-        or _gate_blocks(run, flow, touched, scratch)
+        _fence_blocks(run, flow, touched, turn)
+        or _gate_blocks(run, flow, touched, turn, scratch)
         or _commit(run, flow, touched)
     )
     if block is not None:

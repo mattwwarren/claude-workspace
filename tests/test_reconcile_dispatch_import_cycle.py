@@ -51,6 +51,16 @@ _DEFERRED_DISPATCH_IMPORTS: Counter[_ImportKey] = Counter(
             "cw.dispatch",
             ("_route_staged_decision", "apply_staged_decision"),
         ): 1,
+        # #4145: the Stop hook's pre-lock IMPL conflict verdict. Same routing-
+        # engine rationale as the entry above: the gate it feeds is read inside
+        # that routing call, and a Stop that reaches it imports cw.dispatch
+        # there anyway.
+        (
+            "src/cw/reconcile/_shared/_routing.py",
+            "impl_branch_verdicts_for_session",
+            "cw.dispatch.branch_freshness",
+            ("precomputed_branch_conflicts", "row_branch_conflicts"),
+        ): 1,
         (
             "src/cw/reconcile/_shared/_sentinels.py",
             "classify_sentinel_stage_position",
