@@ -629,6 +629,16 @@ event. `stage`, `refusal_kind`, `provenance_version` and `provenance_sha256` are
 `null` when the record could not be built or written; the edits are still pinned
 (the probe commit, with no record) and the ref reads as legacy.
 
+Two further record fields serve the codex IMPL restore (RFC 0024 I2, #4252),
+both optional and `null` on records written before them and on fix refusals:
+`final_kind` is the refusal's kind after any repair turn (a repair that ended
+out of fence, in the secret scanner or failed to launch is `other`, so it is
+never restorable), and `merge_head` is the default-branch commit the attempt was
+merging. The manifest lists the paths `ref^1..ref` changed, so a record stays
+valid after `HEAD` moves. The next codex IMPL attempt on the ticket may re-apply
+the newest such ref before its turn (`docs/dispatch-runbook.md`, "Restoring
+preserved edits"). No event is added and this payload is unchanged.
+
 ```json
 {
   "ticket_id": "CW-42",
