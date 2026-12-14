@@ -285,33 +285,36 @@ def _clobbered(worktree: Path, path: str, tracked: frozenset[str]) -> str | None
     return None
 
 
-def _merge_writes(worktree: Path, base_branch: str) -> list[str] | None:
-    """Every path a merge of ``origin/<base>`` may write; ``None`` if unknown.
+def _merge_writes(worktree: Path, theirs: str) -> list[str] | None:
+    """Every path a merge of *theirs* may write; ``None`` if unknown.
 
     The base side's changes since the merge base, plus every path that differs
     between HEAD and the tree ``git merge-tree`` says the merge writes. Only the
     second names a path a directory rename moves a branch-side file to.
     """
-    base = f"origin/{base_branch}"
     diff = ["diff", "-z", "--name-only", "--no-renames"]
-    merged = merge_tree(worktree, "HEAD", base)
+    merged = merge_tree(worktree, "HEAD", theirs)
     if merged.tree is None:
         return None
-    changed = _z_paths(worktree, [*diff, f"HEAD...{base}"])
+    changed = _z_paths(worktree, [*diff, f"HEAD...{theirs}"])
     written = _z_paths(worktree, [*diff, "HEAD", merged.tree])
     return list(dict.fromkeys([*changed, *written]))
 
 
-def untracked_clobbers(worktree: Path, base_branch: str) -> list[str] | None:
+def untracked_clobbers(
+    worktree: Path, base_branch: str, *, commit: str | None = None
+) -> list[str] | None:
     """Untracked (or ignored) entries a merge of ``origin/<base>`` would write over.
 
     Covers every path :func:`_merge_writes` names, and every parent of it that
     is not a directory. ``git merge`` silently overwrites an ignored file, and
     ``merge --abort`` or a later revert would delete it. ``None`` when git could
-    not answer (fail closed).
+    not answer (fail closed). A caller that goes on to merge a resolved *commit*
+    passes it, so the check reads that commit and not wherever the ref is now.
     """
+    theirs = commit if commit is not None else f"origin/{base_branch}"
     try:
-        writes = _merge_writes(worktree, base_branch)
+        writes = _merge_writes(worktree, theirs)
         tracked = frozenset(_z_paths(worktree, ["ls-files", "-z"]))
     except (subprocess.CalledProcessError, OSError):
         return None
@@ -326,6 +329,15 @@ def printable(text: str) -> str:
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+def _commit_id(worktree: Path, ref: str) -> str | None:
+    """The commit *ref* names now, or ``None`` when git cannot say."""
+    argv = ["rev-parse", "--verify", f"{ref}^{{commit}}"]
+    try:
+        return git_output(argv, cwd=worktree).strip()
+    except (subprocess.CalledProcessError, OSError):
+        return None
+
+
 def merge_default_on_conflict(
     worktree: Path, *, base_branch: str
 ) -> MergeOutcome | ImplBlock:
@@ -337,16 +349,26 @@ def merge_default_on_conflict(
     conflicted merge-tree oid, or an ``impl_failed`` block when git cannot
     start the merge or the merge would overwrite an untracked worktree file
     (nothing is merged).
+
+    ``origin/<base_branch>`` is resolved to one commit id first, and every step
+    reads that id: a sibling worktree can fetch a newer base at any moment, and
+    a merge of the moved ref would write paths the overwrite check never saw.
     """
     ref = f"origin/{base_branch}"
-    tree = merge_tree(worktree, "HEAD", ref)
+    commit = _commit_id(worktree, ref)
+    if commit is None:
+        return ImplBlock(
+            IMPL_FAILED,
+            f"cannot measure the default-branch merge: {ref} does not resolve",
+        )
+    tree = merge_tree(worktree, "HEAD", commit)
     if tree.tree is None:
         return ImplBlock(
             IMPL_FAILED,
             "cannot measure the default-branch merge: "
             + redact_and_cap(tree.detail or tree.status),
         )
-    clobbers = untracked_clobbers(worktree, base_branch)
+    clobbers = untracked_clobbers(worktree, base_branch, commit=commit)
     if clobbers is None:
         return ImplBlock(
             IMPL_FAILED,
@@ -361,7 +383,7 @@ def merge_default_on_conflict(
             f"worktree file(s): {names}. Move or remove them, then re-run IMPL.",
         )
     merged = run_git(
-        ["merge", "--no-commit", "--no-ff", ref], cwd=worktree, capture_output=True
+        ["merge", "--no-commit", "--no-ff", commit], cwd=worktree, capture_output=True
     )
     if merged.returncode not in {_MERGE_CLEAN_RC, _MERGE_CONFLICT_RC}:
         tail = redact_and_cap(
@@ -369,7 +391,7 @@ def merge_default_on_conflict(
         )
         return ImplBlock(IMPL_FAILED, f"git merge {ref} failed: {tail}")
     names = git_output(
-        ["diff", "--name-only", "--no-renames", f"HEAD...{ref}"], cwd=worktree
+        ["diff", "--name-only", "--no-renames", f"HEAD...{commit}"], cwd=worktree
     )
     return MergeOutcome(
         merge_files=frozenset(line for line in names.splitlines() if line),

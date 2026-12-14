@@ -24,6 +24,7 @@ from cw.stage_verification.impl_feedback import (
     STALE_PREFIX,
     merge_default_on_conflict,
     probe_default_branch,
+    untracked_clobbers,
     verify_entry_bindings,
     verify_review_feedback,
     verify_scope_retry,
@@ -379,6 +380,39 @@ class TestMergeDefaultOnConflict:
         assert isinstance(outcome, ImplBlock)
         assert (repo / ".env").read_bytes() == _LOCAL_BYTES
         assert not (repo / ".git" / "MERGE_HEAD").exists()
+
+    def test_a_base_that_advances_after_the_overwrite_check_is_not_merged(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """#4145: the check and the merge read one commit id, not the moving ref.
+
+        A sibling worktree may fetch a newer ``origin/main`` between the two.
+        """
+        self._ignore_and_write(repo, ".env")
+        commit_tracked_file(repo, "clash.py", "mine\n")
+        _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
+        assert probe_default_branch(repo, base_branch="main").needs_merge
+        checked = git_in(repo, "rev-parse", "origin/main")
+
+        def _check_then_advance(*args: Any, **kwargs: Any) -> list[str] | None:
+            found = untracked_clobbers(*args, **kwargs)
+            side = tmp_path / "side"
+            commit_tracked_file(side, ".env", "theirs\n")
+            git_in(side, "push", "origin", "main")
+            git_in(repo, "fetch", "origin", "main")
+            return found
+
+        with patch(
+            "cw.stage_verification.impl_feedback.untracked_clobbers",
+            side_effect=_check_then_advance,
+        ):
+            outcome = merge_default_on_conflict(repo, base_branch="main")
+
+        assert not isinstance(outcome, ImplBlock)
+        assert git_in(repo, "rev-parse", "origin/main") != checked
+        assert (repo / ".env").read_bytes() == _LOCAL_BYTES
+        assert git_in(repo, "rev-parse", "MERGE_HEAD") == checked
+        assert outcome.merge_files == frozenset({"clash.py"})
 
     def _ignore_and_write(self, repo: Path, name: str) -> None:
         with (repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as f:
