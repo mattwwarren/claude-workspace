@@ -98,6 +98,7 @@ from tests._shared.daemon_fakes import (
     _stop_leaves_worker_listed,
     _stop_makes_roster_unreadable,
 )
+from tests._shared.default_paths import default_path
 from tests._shared.lock_helpers import _seed_lock_holds
 from tests._shared.review_builders import plan_body, stub_fetch_plan
 from tests._shared.scope_grant_builders import make_grant
@@ -6673,7 +6674,6 @@ def _make_session(
     workspace_path: Path | None = None,
 ) -> Session:
     """Build a Session with minimal required fields."""
-    from pathlib import Path
 
     from cw.models import SessionOrigin
 
@@ -6682,7 +6682,7 @@ def _make_session(
         name=f"genhealth/impl-{session_id}",
         client="genhealth",
         origin=SessionOrigin.USER,
-        workspace_path=workspace_path or Path("/tmp/ws"),
+        workspace_path=workspace_path or default_path("ws"),
         surface_ref=None,
         worktree_path=None,
         started_at=datetime.now(UTC),

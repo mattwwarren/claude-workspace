@@ -28,6 +28,7 @@ from cw.models.bindings import Bindings
 from cw.models.client import ReviewConfig, TrackerMcpGateConfig
 from cw.models.worker_profile import WorkerProfile
 from cw.native_daemon import FakeNativeDaemonClient
+from tests._shared.default_paths import default_path
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -154,9 +155,10 @@ def make_client(
 
     *review* ``None`` keeps the default ``ReviewConfig`` (blocking mode).
     *executors* sets other client-level stage backends; *workspace_path*
-    defaults to ``/tmp/x`` (doctor tests pass ``tmp_path`` so the tracker and
-    the layer probe are real). *bindings* is forwarded only when set, so the
-    legacy *tracker_mcp_gate* keeps migrating into an empty block (#3702).
+    defaults to a never-created ``default_path`` (doctor tests pass
+    ``tmp_path`` so the tracker and the layer probe are real). *bindings* is
+    forwarded only when set, so the legacy *tracker_mcp_gate* keeps migrating
+    into an empty block (#3702).
     *profile* is forwarded as ``worker_profile`` only when set (#4104).
     """
     extra: dict[str, object] = {} if bindings is None else {"bindings": bindings}
@@ -164,7 +166,9 @@ def make_client(
         extra["worker_profile"] = profile
     return ClientConfig(
         name=name,
-        workspace_path=workspace_path if workspace_path is not None else Path("/tmp/x"),
+        workspace_path=workspace_path
+        if workspace_path is not None
+        else default_path("doctor-client"),
         lanes=list(lanes),
         pipeline=make_stage_pipeline({**(executors or {}), Stage.REVIEW: backend}),
         review=review if review is not None else ReviewConfig(),

@@ -55,6 +55,7 @@ from cw.spawn_hooks import _stop_hook_command
 from tests._clients_yaml import ClientSpec, pipeline_stages_extra, write_clients_yaml
 from tests._reconcile_helpers import LockProbeDaemon
 from tests._shared.daemon_fakes import post_launch_attention_payload
+from tests._shared.default_paths import default_path
 from tests._shared.lock_helpers import _FakeClock
 from tests._shared.operator_direction_builders import (
     at,
@@ -2724,7 +2725,7 @@ class TestSpawnClose:
         write_clients_yaml(
             ClientSpec(
                 "test-client",
-                "/tmp/ws-close-2458",
+                default_path("ws-close-2458"),
                 default_branch="main",
                 extra=pipeline_stages_extra("plan", "impl", "review", "finalize"),
             )

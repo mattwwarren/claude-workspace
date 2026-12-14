@@ -55,6 +55,7 @@ from cw.stage_verification.impl_gates import (
 from cw.worktree import worktree_path_for
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._review_convergence_helpers import engine_confirm_verdict
+from tests._shared.default_paths import default_path
 from tests._shared.git_repos import add_bare_origin, git_in
 from tests._shared.scope_grant_builders import drift_details
 from tests._ticket_view_helpers import (
@@ -663,7 +664,9 @@ class PlanStationHarness:
         total = len(lines)
         transcript = self.subagents / f"agent-{agent_id}.jsonl"
         transcript.write_text("", encoding="utf-8")
-        for path, start, count in reads or [("/tmp/plan-for-review.md", 1, total)]:
+        for path, start, count in reads or [
+            (str(default_path("plan-for-review.md")), 1, total)
+        ]:
             record = copy.deepcopy(self._captured["read_record"])
             record["toolUseResult"]["file"] = {
                 "filePath": path,

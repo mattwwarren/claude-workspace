@@ -37,6 +37,7 @@ from cw.models.usage import (
     UsageUnavailableReason,
 )
 from cw.orchestrate import TickSummary
+from tests._shared.default_paths import default_path
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -199,8 +200,8 @@ def _make_daemon_session(**overrides: object) -> Session:
         "purpose": SessionPurpose.IMPL,
         "origin": SessionOrigin.DAEMON,
         "status": SessionStatus.ACTIVE,
-        "workspace_path": Path("/tmp/ws"),
-        "worktree_path": Path("/tmp/wt"),
+        "workspace_path": default_path("ws"),
+        "worktree_path": default_path("wt"),
         "surface_ref": "live-ref",
         "claude_session_id": None,
         "started_at": datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC),
