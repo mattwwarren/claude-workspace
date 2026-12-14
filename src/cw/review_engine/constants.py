@@ -39,31 +39,31 @@ ENGINE_PREAMBLE: Final = (
     "coverage PARTIAL or FAILED."
 )
 
-#: Read-only preamble each codex engine role receives (RFC 0018 A4, #3216). It
+#: Preamble each codex engine role receives (RFC 0018 A4, #3216). It
 #: is the first text under the role prompt's ``## Agent Specification``
 #: heading. ``docs/headless-contract.md`` section 12.10 quotes it verbatim.
 ENGINE_ROLE_PREAMBLE: Final = (
-    "This is a gate step. The worktree is read-only: do not edit, stage, "
-    "commit, push or post anything, and do not write any file. Do not ask "
-    "questions. Emit only this role's findings JSON document, following the "
-    "output schema in this prompt. Report anything you could not verify as "
-    "status degraded, with the reason in detail. Grade severity by the "
-    "specification that follows; the severity bar and the trigger rule in the "
-    "output section do not apply to this role."
+    "This is a gate step. Do not write; cw verifies and refuses any change. "
+    "Do not edit, stage, commit, push or post anything, and do not write any "
+    "file. Do not ask questions. Emit only this role's findings JSON "
+    "document, following the output schema in this prompt. Report anything "
+    "you could not verify as status degraded, with the reason in detail. "
+    "Grade severity by the specification that follows; the severity bar and "
+    "the trigger rule in the output section do not apply to this role."
 )
 
-#: Read-only preamble the codex aggregation turn receives first on stdin. cw
+#: Preamble the codex aggregation turn receives first on stdin. cw
 #: writes the summary file itself and fills ``schema_version``, ``head_sha``
 #: and ``counts``. Section 12.10 quotes it verbatim.
 ENGINE_AGGREGATOR_PREAMBLE: Final = (
-    "This is a gate step. The worktree is read-only: do not edit, stage, "
-    "commit, push or post anything, and do not write any file; cw writes the "
-    "summary. Emit exactly one JSON object matching the output schema, with "
-    "only verdict, coverage, risk, risk_notes, findings, acceptance and "
-    "gate_signals; cw fills schema_version, head_sha and counts. The verdict "
-    "is FAIL if and only if at least one finding is MUST_FIX or SHOULD_FIX. "
-    "Never report coverage COMPLETE when a role document below is failed or "
-    "missing."
+    "This is a gate step. Do not write; cw verifies and refuses any change. "
+    "Do not edit, stage, commit, push or post anything, and do not write any "
+    "file; cw writes the summary. Emit exactly one JSON object matching the "
+    "output schema, with only verdict, coverage, risk, risk_notes, findings, "
+    "acceptance and gate_signals; cw fills schema_version, head_sha and "
+    "counts. The verdict is FAIL if and only if at least one finding is "
+    "MUST_FIX or SHOULD_FIX. Never report coverage COMPLETE when a role "
+    "document below is failed or missing."
 )
 
 #: The manifest a codex-capable engine commits beside its ``SKILL.md``.

@@ -290,15 +290,16 @@ def _prompt(
 #: intended prompt change.
 # Re-captured ON PURPOSE by #3996: the shared output-schema rules now carry the
 # severity bar and the trigger rule, so these values are no longer the
-# pre-#2980 capture above.
+# pre-#2980 capture above. Re-captured on purpose by #4253: the review
+# prompt no longer claims a read-only sandbox.
 _GOLDEN = {
     "codex": (
-        4337,
-        "2e7bffc631f16f56c0fce3c8a0414f52eec9fecab0bae3878f792dd41bbda14d",
+        4381,
+        "f7047edbd93546573d185d235757e3e05a3b6be26e7218d314fc9d80b4f72a5a",
     ),
     "claude": (
-        4860,
-        "b14adda4f2b2c64aec07eb2f760cfaaf830cbb55826a48a92b8863fc0517ec54",
+        4854,
+        "ef927ee8c17cb79c24a785aa122a7928209559db5442d517743646324845cc79",
     ),
 }
 

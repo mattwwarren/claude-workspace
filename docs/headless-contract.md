@@ -1585,19 +1585,18 @@ and `args_line`.
   skip citation rejection (so `rejected_count` is 0 for an engine round) and are
   never accepted through `cw review workspace record-document`.
 - **Codex lane (#3216).** The codex lane runs the same round in process
-  (section 12.14): one `codex exec` per manifest role, then one read-only
-  aggregation turn. Each role prompt's `## Agent Specification` section starts
-  with this preamble, then the role's spec text: "This is a gate step. The worktree is read-only: do not edit, stage, commit, push or post anything, and do not write any file. Do not ask questions. Emit only this role's findings JSON document, following the output schema in this prompt. Report anything you could not verify as status degraded, with the reason in detail. Grade severity by the specification that follows; the severity bar and the trigger rule in the output section do not apply to this role." The aggregation turn's
-  stdin starts with this preamble: "This is a gate step. The worktree is read-only: do not edit, stage, commit, push or post anything, and do not write any file; cw writes the summary. Emit exactly one JSON object matching the output schema, with only verdict, coverage, risk, risk_notes, findings, acceptance and gate_signals; cw fills schema_version, head_sha and counts. The verdict is FAIL if and only if at least one finding is MUST_FIX or SHOULD_FIX. Never report coverage COMPLETE when a role document below is failed or missing." The constants are
+  (section 12.14): one `codex exec` per manifest role, then one aggregation
+  turn. Each role prompt's `## Agent Specification` section starts
+  with this preamble, then the role's spec text: "This is a gate step. Do not write; cw verifies and refuses any change. Do not edit, stage, commit, push or post anything, and do not write any file. Do not ask questions. Emit only this role's findings JSON document, following the output schema in this prompt. Report anything you could not verify as status degraded, with the reason in detail. Grade severity by the specification that follows; the severity bar and the trigger rule in the output section do not apply to this role." The aggregation turn's
+  stdin starts with this preamble: "This is a gate step. Do not write; cw verifies and refuses any change. Do not edit, stage, commit, push or post anything, and do not write any file; cw writes the summary. Emit exactly one JSON object matching the output schema, with only verdict, coverage, risk, risk_notes, findings, acceptance and gate_signals; cw fills schema_version, head_sha and counts. The verdict is FAIL if and only if at least one finding is MUST_FIX or SHOULD_FIX. Never report coverage COMPLETE when a role document below is failed or missing." The constants are
   `cw.review_engine.constants.ENGINE_ROLE_PREAMBLE` and
   `ENGINE_AGGREGATOR_PREAMBLE`, and a test pins the prose to them. The
   aggregation turn emits only `verdict`, `coverage`, `risk`, `risk_notes`,
   `findings`, `acceptance` and `gate_signals` (`cw.review_engine.aggregate`);
   cw fills `schema_version`, `head_sha` and `counts`, writes the summary file
   itself, and validates it through the same loader. Role and aggregation turns
-  run in the lane's `reviewer_sandbox_mode`, the aggregation turn always
-  `read-only`: an engine whose validators need to write requires the operator
-  to widen `reviewer_sandbox_mode`.
+  run under the sandbox the developer's codex configuration selects; cw passes
+  no `--sandbox` (#4253).
 - **Prior-round input (#3727).** With `--diff-base` the materializer prepares
   the engine round against the current convergence ledger. A compatible prior
   round must be in the current review epoch, use the same diff base and engine,

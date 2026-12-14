@@ -374,6 +374,12 @@ class TestLaunch:
         assert "plan-spec-reviewed" not in prompt
         assert "marker" not in STATION_OUTPUT_INSTRUCTIONS.lower()
 
+    def test_prompt_tells_the_station_not_to_write(self) -> None:
+        # #4253: cw passes no --sandbox, so the prompt states the rule.
+        prompt = build_station_prompt(PLAN_REVIEWER, "SPEC TEXT", _PLAN)
+        assert "Do not write; cw verifies and refuses any change." in prompt
+        assert "read-only" not in prompt
+
     def test_missing_spec_is_named(self) -> None:
         prompt = build_station_prompt(PLAN_REVIEWER, "  ", _PLAN)
         assert "no agent specification was found" in prompt

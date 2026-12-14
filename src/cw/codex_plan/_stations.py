@@ -219,7 +219,8 @@ def build_station_prompt(role: str, spec: str, plan_text: str) -> str:
     )
     return (
         f"You are the {role}, reviewing an implementation plan before any code "
-        "is written. This is one read-only turn.\n\n"
+        "is written. This is one turn. Do not write; cw verifies and refuses any "
+        "change.\n\n"
         f"## Agent Specification\n\n{spec_section}\n\n"
         f"## Plan Under Review\n\n{plan_text.rstrip()}\n\n"
         f"{instructions}"

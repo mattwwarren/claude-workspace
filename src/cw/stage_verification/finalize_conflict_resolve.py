@@ -2,7 +2,7 @@
 
 Reached only on a run that created the PR, when the post-push mergeability
 check parked ``merge_conflict_post_push`` and the CHANGELOG-union repair made
-no merge. cw runs everything itself, so no codex turn gets write access: one
+no merge. cw runs everything itself and launches no codex turn: one
 ``git merge --no-edit origin/<base>``, the deterministic
 ``classify_merge_conflict.py`` (the decision is the script's, "never agent
 judgement"), the commit, the ``resolve``-path quality gates, the plain push

@@ -1573,7 +1573,7 @@ elements:
   finalize.no-interactive-escalation-ever:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "the codex FINALIZE turn is read-only and asks nothing; cw builds every exit"}
+      codex: {disposition: not-applicable, reason: "the codex FINALIZE turn writes nothing and asks nothing; cw builds every exit"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   finalize.sentinel-merge-conflict-post-push:
     covers: [merge_conflict_post_push]
@@ -1668,7 +1668,7 @@ elements:
   finalize.permission-mode:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "the codex FINALIZE turn runs under the fixed read-only sandbox policy, not a Claude permission mode"}
+      codex: {disposition: not-applicable, reason: "the codex FINALIZE turn runs headless under approval_policy=never, not a Claude permission mode"}
       opencode: {disposition: not-applicable, reason: "names Claude Code-only machinery (Agent tool, Skill tool, hooks); opencode prompts are self-contained (see the shared-fragment note in src/cw/opencode_runner.py)"}
   prep-pr.headless-mode:
     cells:
