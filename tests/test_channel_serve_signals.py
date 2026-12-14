@@ -39,10 +39,10 @@ pytest.importorskip("sse_starlette", reason="requires mcp extras")
 from cw.cw_operator_events_channel import CONFIG as _OPERATOR_CONFIG
 from cw.cw_pr_events_channel import _CONFIG as _PR_CONFIG
 from cw.cw_queue_events_channel import _CONFIG as _QUEUE_CONFIG
+from tests._shared.workflow_text import _SRC_ROOT
 
 pytestmark = pytest.mark.integration
 
-_SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 _STARTUP_TIMEOUT = 30.0
 _STOP_TIMEOUT = 10.0
 _HANDSHAKE_TIMEOUT = 10.0
