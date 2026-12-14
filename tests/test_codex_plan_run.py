@@ -1428,6 +1428,20 @@ def test_a_park_records_the_reviewer_findings(
     assert [f.station for f in ledger.findings] == [PLAN_REVIEWER]
 
 
+def test_a_failed_reviewer_turn_writes_no_ledger(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(h.runner, **_PARK_TURN),
+        reviewer=CodexRunResult(returncode=2, stdout="", stderr="boom"),
+    )
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    assert _ledger_row().plan_ledger_digest is None
+    assert not _not_recorded(result)
+
+
 def test_a_park_records_the_p2_classification(
     harness: Callable[..., Harness],
 ) -> None:
