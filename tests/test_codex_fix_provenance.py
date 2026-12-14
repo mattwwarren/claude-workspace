@@ -239,6 +239,8 @@ def _mutate(record_json: str, how: str) -> str:
     data = json.loads(record_json)
     if how == "version":
         data["version"] = 2
+    elif how == "missing-version":
+        data.pop("version")
     elif how == "extra":
         data["surprise"] = True
     elif how == "bad-kind":
@@ -248,7 +250,9 @@ def _mutate(record_json: str, how: str) -> str:
     return json.dumps(data)
 
 
-@pytest.mark.parametrize("how", ["version", "extra", "bad-kind", "bad-json"])
+@pytest.mark.parametrize(
+    "how", ["version", "missing-version", "extra", "bad-kind", "bad-json"]
+)
 def test_an_unknown_version_extra_field_or_bad_json_reads_malformed(
     make_git_repo: Callable[..., Path], how: str
 ) -> None:

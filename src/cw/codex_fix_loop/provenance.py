@@ -72,7 +72,7 @@ class RefusedProvenance(BaseModel):
 
     model_config = _STRICT
 
-    version: Literal[1] = 1
+    version: Literal[1]
     repository: str | None
     client: str
     ticket: str
@@ -162,6 +162,7 @@ def build_record(
 ) -> RefusedProvenance:
     """The record for *seed* and the git facts known when the edits are pinned."""
     return RefusedProvenance(
+        version=1,
         repository=repository,
         client=client,
         ticket=ticket,
