@@ -3922,10 +3922,14 @@ is not auto-wired — `cw init` does not write it into `.mcp.json`.
 `cw orchestrator-start` wires it per session instead: it writes
 `<state_dir>/orchestrator/<session_id>.mcp.json` (same shape as
 `config/cw-operator-events.mcp.json.example`, scoped to the session's client)
-and passes it with `--mcp-config`; `cw spawn close` removes it. Copy the
+and passes it with `--mcp-config` plus
+`--dangerously-load-development-channels=server:cw-operator`; `cw spawn close`
+removes it. It writes no hook or context files into the workspace. Copy the
 example into `.mcp.json` only when every session in the workspace should load
-it. It shares the same host/port as `cw-queue-events` (no separate `serve`
-process).
+it, and start those sessions with the same dev-channels flag. To attach one
+session by hand, see "Attaching one session by hand" in
+[`docs/operator-channel.md`](../docs/operator-channel.md). It shares the same
+host/port as `cw-queue-events` (no separate `serve` process).
 
 ## Managing Configuration
 
