@@ -439,17 +439,16 @@ def test_a_gate4_failure_is_repaired(
     ruff_out = f"{WIDGET}:1:1: F401 `os` imported but unused\nFound 1 error.\n"
     if kind == "ruff":
         h = harness(gates=(RUFF_GATE, MYPY_GATE))
-        failing = _uv(tmp_path, monkeypatch, {GATE4_RUFF: GhReply(1, ruff_out)})
+        _uv(tmp_path, monkeypatch, {GATE4_RUFF: GhReply(1, ruff_out)})
         by_cwd = False
     elif kind == "mypy_touched":
         h = harness(gates=(MYPY_GATE,))
-        failing = _uv(tmp_path, monkeypatch, {GATE4_MYPY: GhReply(1, _mypy_output())})
+        _uv(tmp_path, monkeypatch, {GATE4_MYPY: GhReply(1, _mypy_output())})
         by_cwd = False
     else:
         h = harness(gates=(BASELINE_GATE,))
         _seed_main(h, BASELINE_FILE, "old entry\n")
         _uv_by_cwd(tmp_path, monkeypatch, GhReply(1, _mypy_output()))
-        failing = None
         by_cwd = True
     h.turn()
     h.repair_turn(action=_green_uv_after_repair(tmp_path, monkeypatch, by_cwd=by_cwd))
@@ -460,9 +459,21 @@ def test_a_gate4_failure_is_repaired(
     assert len(h.repair_calls) == 1
     assert h.commit_count() == 1
     assert "impl_gate_repair:repaired" in result.friction_highlights
-    if failing is not None:
-        # The failing shim served only the first pass.
-        assert failing.calls
+    first_pass = read_calls(tmp_path / "bin", "uv.calls")
+    repair_pass = read_calls(tmp_path / "fixed" / "bin", "uv.calls")
+    ruff_gate4 = ["run", "ruff", "check", "--force-exclude", WIDGET]
+    mypy_gate4 = [*_GATE4_MYPY_ARGV, WIDGET]
+    baseline = ["run", "mypy", "src/", "--baseline-file", BASELINE_FILE]
+    # (command, calls before the repair, calls after it). Gate 4 stops at the
+    # first failing command, and the baseline command also runs as gate 2.
+    expected = {
+        "ruff": [(ruff_gate4, 1, 1), (mypy_gate4, 0, 1)],
+        "mypy_touched": [(mypy_gate4, 1, 1)],
+        "baseline_command": [(baseline, 2, 2)],
+    }[kind]
+    for command, before, after in expected:
+        assert first_pass.count(command) == before
+        assert repair_pass.count(command) == after
     _assert_no_gate_dirs(gate_root, h)
 
 
