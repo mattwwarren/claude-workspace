@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import logging
-import queue
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -34,6 +33,7 @@ from cw.models import (
 from cw.models.enums import WATCHED_TYPES
 
 if TYPE_CHECKING:
+    import queue
     from collections.abc import Callable
 
     from starlette.routing import BaseRoute
@@ -562,7 +562,11 @@ def build_operator_routes(registry: SubscriptionRegistry) -> list[BaseRoute]:
     from mcp.server.sse import SseServerTransport
     from starlette.routing import Mount
 
-    from cw._sse_util import serve_sse_session
+    from cw._sse_util import (
+        _DRAIN_POLL_SECONDS,
+        _next_from_queue,
+        serve_sse_session,
+    )
 
     mcp_server: Server[None] = Server("cw-operator")
     sse = SseServerTransport("/messages/operator")
@@ -591,14 +595,10 @@ def build_operator_routes(registry: SubscriptionRegistry) -> list[BaseRoute]:
             if connection_id is not None and registry.awaiting_registration(
                 connection_id, token
             ):
-                await anyio.sleep(0.05)
+                await anyio.sleep(_DRAIN_POLL_SECONDS)
                 return None
-            try:
-                notification = q.get_nowait()
-            except queue.Empty:
-                await anyio.sleep(0.05)
-                return None
-            if connection_id is None:
+            notification = await _next_from_queue(q)
+            if notification is None or connection_id is None:
                 return notification
             shaped: dict[str, Any] | None = await anyio.to_thread.run_sync(
                 shape_queued, notification, connection_id, token, registry
