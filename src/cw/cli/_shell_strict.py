@@ -71,8 +71,9 @@ _UNCLEAR_SUBSTITUTION: Final = "quoted substitution whose end is unclear"
 # The operators that may be glued into one punctuation token.
 _OPERATOR_RE: Final = re.compile(r"\|\||&&|\|&|;;&|;;|;&|[\s\S]")
 _OR: Final = "||"
+_AND: Final = "&&"
 # After these a newline continues the list.
-_CONTINUING: Final = frozenset({_OR, "&&", "|", "|&"})
+_CONTINUING: Final = frozenset({_OR, _AND, "|", "|&"})
 _ENDS_LIST: Final = frozenset({";", ";;", ";&", ";;&", "&", "\n"})
 # The keywords that open a compound command, and the word that closes it.
 _KEYWORD_GROUPS: Final = {
@@ -269,16 +270,21 @@ class _Group:
     body: bool = False  # in a ``then``, loop or ``case`` body
     header: bool = False  # a ``for`` or ``select`` before its ``do``
     subshell: bool = False  # an ``exit`` here does not end the script
+    # Where the words right of this list's first ``&&`` start: (text, index).
+    branch: tuple[int, int] | None = None
 
 
 class CertainCommands:
     """Drops the words bash may skip from the tokens of one script: the right
     side of a ``||``; everything from the ``then`` of an ``if`` to its ``fi``,
     or from the ``do`` of a loop to its ``done``; a ``case`` up to its ``esac``;
-    and all that follows an ``exit`` that may end the script successfully.
+    all that follows an ``exit`` that may end the script successfully; and the
+    right side of a ``&&`` whose list goes on to a ``||``.
 
     One instance reads one script. A heredoc splits a script into texts, and a
-    group or a list stays open from one text to the next.
+    group or a list stays open from one text to the next. A later ``||`` takes
+    back words of earlier texts, so no list :meth:`keep` returns is final until
+    the last text is read.
     """
 
     def __init__(self) -> None:
@@ -287,6 +293,7 @@ class CertainCommands:
         # The last operator, until a word follows it.
         self._operator = ""
         self._test = False  # inside ``[[ ]]``, where ``||`` is no list operator
+        self._kept: list[list[str]] = []  # what keep() returned, per text
         self._exited = False
         # The operator before an ``exit`` whose status is the next word.
         self._status_after: str | None = None
@@ -294,6 +301,7 @@ class CertainCommands:
     def keep(self, tokens: list[str]) -> list[str]:
         """*tokens* with every operator, and the words bash certainly reaches."""
         kept: list[str] = []
+        self._kept.append(kept)
         for token in tokens:
             if not is_separator(token):
                 if self._take_word(token):
@@ -317,18 +325,46 @@ class CertainCommands:
         subshell = self._groups[-1].subshell or closer in _SUBSHELL_CLOSERS
         self._groups.append(_Group(closer, body=body, header=header, subshell=subshell))
 
+    def _mark_branch(self) -> None:
+        """Note where the words right of a ``&&`` start, for the first one of
+        its list."""
+        group = self._groups[-1]
+        if group.branch is None:
+            group.branch = (len(self._kept) - 1, len(self._kept[-1]))
+
+    def _drop_branch(self) -> None:
+        """Take back the words kept since the list's first ``&&``: a ``||``
+        follows, so bash may have skipped them and still succeeded."""
+        group = self._groups[-1]
+        if group.branch is None:
+            return
+        first, start = group.branch
+        group.branch = None
+        del self._kept[first][start:]
+        for later in self._kept[first + 1 :]:
+            later.clear()
+        # Forget the emptied texts, so that no word is taken back twice.
+        del self._kept[first + 1 : -1]
+
+    def _end_list(self) -> None:
+        self._groups[-1].fallback = False
+        self._groups[-1].branch = None
+
     def _take_operator(self, operator: str) -> None:
         self._command_position = True
         if operator == "(":
             self._open(")")
         elif operator == ")":
             self._close(")")
+        elif operator == _AND:
+            self._mark_branch()
         elif operator == _OR:
+            self._drop_branch()
             self._groups[-1].fallback = True
         elif operator in _ENDS_LIST and not (
             operator == "\n" and self._operator in _CONTINUING
         ):
-            self._groups[-1].fallback = False
+            self._end_list()
         if operator != "\n":
             self._operator = operator
 

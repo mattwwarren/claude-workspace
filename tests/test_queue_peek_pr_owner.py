@@ -382,6 +382,16 @@ class TestEvidenceIsOwnedAndFresh:
             "gh pr view --json url --jq .url && exit 0; gh pr create --fill",
         )
 
+    def test_and_or_fallback_printing_merged_pr_is_wait(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        """The test failed, so bash skipped the create and ran the fallback."""
+        self._assert_skipped_create_is_wait(
+            fakes,
+            tmp_path,
+            '[[ -z "$PR_URL" ]] && gh pr create --fill || echo "$PR_URL"',
+        )
+
     def _assert_skipped_create_is_wait(
         self, fakes: Any, tmp_path: Path, command: str
     ) -> None:

@@ -1181,6 +1181,21 @@ class TestPrCreateEvidence:
             "{ gh pr view && exit 0; }; gh pr create",
             "true && exit 0; git push || exit 1; gh pr create",
             "gh pr view && exit 0 >&2; cat <<EOF\nx\nEOF\ngh pr create",
+            # A ``||`` after a ``&&`` succeeds when the create was skipped.
+            '[[ -z "$PR_URL" ]] && gh pr create --fill || echo "$PR_URL"',
+            "[[ -n $CREATE ]] && gh pr create --fill || gh pr view --jq .url",
+            "a && b && gh pr create || c",
+            "a && gh pr create && b || c",
+            "a && b | gh pr create || c",
+            "a &&\ngh pr create ||\nc",
+            "a && { gh pr create; } || b",
+            "a && { x; gh pr create; } || b",
+            "a && (cd x; gh pr create) || b",
+            "a && (b && c; gh pr create) || d",
+            "a && gh pr create --body-file - <<EOF || b\nx\nEOF",
+            "a && { gh pr create --body-file - <<EOF\nx\nEOF\n} || b",
+            "a && { cat <<A\nx\nA\ncat <<B\ny\nB\ngh pr create\n} || z",
+            "a && { b && { cat <<A\nx\nA\ngh pr create\n} || c; } || d",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1350,6 +1365,15 @@ class TestPrCreateEvidence:
             "x=`cd y; exit 0`; gh pr create",
             "echo exit 0 && gh pr create",
             "echo 'exit 0' && gh pr create",
+            # The ``||`` is in another list, or comes before the ``&&``.
+            "a && gh pr create; b || c",
+            "a && gh pr create\nb || c",
+            "a && gh pr create & b || c",
+            "(a && b) || c; gh pr create",
+            "gh pr create && b || c",
+            "a && (b || c) && gh pr create",
+            "a && gh pr create && (b || c)",
+            "gh pr create --body-file - <<EOF && b || c\nx\nEOF",
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:

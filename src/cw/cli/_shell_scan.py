@@ -323,7 +323,7 @@ class _CommandScanner:
     a comment and hide the rest of its line.
 
     With *mask_quoted*, quoted and escaped punctuation is replaced by its
-    stand-in, which :func:`_tokenise` turns back after splitting, and a ``${...}``
+    stand-in, which :func:`_split` turns back after splitting, and a ``${...}``
     whose end this pass cannot tell raises ``ValueError``, as does an unquoted
     ``$'``, ``$"`` or extended glob opener, and a substitution inside double
     quotes that :func:`~cw.cli._shell_strict.quoted_substitution` refuses.
@@ -528,26 +528,28 @@ class _CommandScanner:
             self._arithmetic -= 1
 
 
-def _tokenise(
-    text: str, *, split_at_hash: bool, certain: CertainCommands | None
-) -> list[list[str]]:
-    """*text* split into simple commands. With *split_at_hash* a token starting
-    with ``#`` also starts one, so a comment that was kept as text is not read as
-    arguments of the command before it, while its words are still scanned.
-    *certain* is the ``operators_only`` state of the script *text* is part of."""
+def _tokens(text: str, certain: CertainCommands | None) -> list[str]:
+    """The words and operators of *text*. *certain* is the ``operators_only``
+    state of the script *text* is part of."""
     lexer = shlex.shlex(text, posix=True, punctuation_chars=PUNCTUATION)
     lexer.whitespace = lexer.whitespace.replace("\n", "")
     lexer.whitespace_split = True
     lexer.commenters = ""
     tokens = list(lexer)
-    if certain is not None:
-        tokens = strict_tokens(tokens, certain)
+    return tokens if certain is None else strict_tokens(tokens, certain)
+
+
+def _split(tokens: list[str], *, split_at_hash: bool, masked: bool) -> list[list[str]]:
+    """*tokens* split into simple commands. With *split_at_hash* a token starting
+    with ``#`` also starts one, so a comment that was kept as text is not read as
+    arguments of the command before it, while its words are still scanned.
+    *masked* tokens get their punctuation back."""
     result: list[list[str]] = [[]]
     for token in tokens:
         if is_separator(token):
             result.append([])
             continue
-        word = token if certain is None else token.translate(_UNMASK)
+        word = token.translate(_UNMASK) if masked else token
         if split_at_hash and word.startswith("#"):
             result.append([word])
         else:
@@ -572,12 +574,14 @@ def _segments(
         mask_quoted=operators_only,
     )
     certain = CertainCommands() if operators_only else None
-    for text, bodies in scanner.scan():
+    # Every text is read before any is split: *certain* can take a word back.
+    parts = [(_tokens(text, certain), bodies) for text, bodies in scanner.scan()]
+    for tokens, bodies in parts:
         result.extend(
-            _tokenise(
-                text,
+            _split(
+                tokens,
                 split_at_hash=not strip_comments,
-                certain=certain,
+                masked=certain is not None,
             )
         )
         if not heredoc_bodies:
@@ -620,7 +624,7 @@ def _body_segments(
     except ValueError:
         # A body is data or a script of its own: its stray quote must not
         # decide the verdict on the command around it. Comments stay: a ``#``
-        # that was quoted must not hide a ``$(...)`` after it. ``_tokenise``
+        # that was quoted must not hide a ``$(...)`` after it. ``_split``
         # ends the command before each one. Continuations are joined first,
         # while their backslashes are still there to see.
         blanked = _QUOTING_RE.sub(" ", _join_continuations(body))
