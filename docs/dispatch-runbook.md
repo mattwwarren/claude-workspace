@@ -5425,6 +5425,30 @@ pushes. cw does everything else:
     <why>`. Every command runs through the repo gates' runner (scrubbed env,
     a private `TMPDIR`, `codex_fix.gate_slow` at the gate's ceiling, no
     timeout). A leftover directory logs `impl_gate4_worktree_leftover`.
+- **Gate repair turn (RFC 0024 I1, #4248).** A red repo quality gate, or a gate 4
+  ruff or mypy failure on the touched files (including a baseline command), earns
+  the run one more write-capable turn before it parks. Secret-scanner reds, the
+  mypy-baseline growth guard, an unparsed mypy failure, a gate that dirtied the
+  tree, the file fence, gate 1 and every non-gate refusal park as before. The
+  repair turn is a fresh `codex exec` that sees only the redacted gate
+  diagnostics (capped at 8000 characters), the "Files You May Change" fence and
+  the bindings block, never the plan or the ticket; its usage is recorded under
+  the new `impl_repair` stage. cw pins `.cw/plan.md` around it and checks HEAD
+  as for the first turn. It then re-verifies everything (fence, growth guard,
+  gate 2, every quality gate, gate 4); with no plan manifest the repair may
+  touch only the paths the first turn touched plus the merge's files. cw still
+  makes one commit. The outcome is a friction token `impl_gate_repair:<outcome>`
+  (`repaired`, `refused`, `turn_failed`, `head_moved`, `plan_restore_failed`).
+  A refusal after the repair keeps its text but is typed `repair_failed`, and its
+  provenance record (in the pinned commit's message, see `docs/events.md`) carries
+  the first refusal. A repair that moved HEAD pins no ref. A ref whose record
+  could not be written carries none and is never auto-restored. **Operator
+  restart and downgrade:** once a session holds an `impl_repair` key in
+  `Session.usage.by_stage`, any older cw process sharing the state dir (an
+  unrestarted `cw dev-queue serve`, a worktree `uv run cw` on an older base)
+  fails to load `sessions.json`, because `load_state` validates the whole
+  `CwState`. Restart every such process on the new code after this lands; do not
+  downgrade.
 - **One commit.** cw stages the measured paths, re-measures them after the
   gates (a rewrite that empties the diff parks `impl_failed`,
   `repair_turn_made_no_change`), checks the staged set, makes one commit (`feat: implement #<T>`, or `fix: address review feedback

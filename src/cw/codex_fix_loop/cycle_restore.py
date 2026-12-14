@@ -9,7 +9,10 @@ requeued cycle then met the clean-start refusal (``codex_fix_dirty_start``,
 
 1. ``git add -A`` over the cycle's own paths (review artifacts stay unstaged).
 2. ``git stash create`` writes a commit object holding the edits. It touches
-   neither the shared stash reflog nor the worktree.
+   neither the shared stash reflog nor the worktree. Its message carries the
+   refusal's provenance record (:mod:`.provenance`, RFC 0024 D-I3, #4248). If
+   the record cannot be built or written, the probe commit is pinned without
+   one, so the reset still happens and the ref reads as legacy.
 3. ``git update-ref refs/cw/refused-cycles/<ticket>/cycle-<N>-<reason>-<stamp>``
    pins that commit so the edits survive pruning and are named in the park.
 4. While the worktree lock remains held, ``git reset --hard HEAD`` drops the
@@ -43,12 +46,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from cw._git import git_output
+from cw._git import git_output, run_git
 from cw._lock_guard import LockRank, lock_guard
+from cw.codex_fix_loop.provenance import (
+    RefusedProvenance,
+    build_record,
+    encode_message,
+    manifest_of,
+    provenance_sha256,
+)
 from cw.codex_fix_loop.restore_report import CycleRestore, apply_to_breach, failure_note
 from cw.events import record_event
 from cw.exceptions import CwError
 from cw.models.enums import OrchestratorEventType
+from cw.pr_hydrate import _resolve_repo_slug
 from cw.stage_verification.baseline import (
     CycleBaseline,
     best_effort_dirty_paths,
@@ -57,7 +68,9 @@ from cw.stage_verification.baseline import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
+
+    from cw.codex_fix_loop.provenance import ProvenanceSeed
 
 __all__ = [
     "REF_ROOT",
@@ -83,6 +96,8 @@ _STEP_STASH = "git stash create"
 _STEP_UPDATE_REF = "git update-ref"
 _STEP_AUDIT = "record audit event"
 _STEP_LOCK = "acquire restore lock"
+# Linux caps one argument at 131072 bytes; above this the record goes in on stdin.
+_MAX_MESSAGE_ARG_BYTES = 100_000
 
 
 @contextlib.contextmanager
@@ -171,6 +186,14 @@ def _reset_after_pin(
     )
 
 
+@dataclasses.dataclass(frozen=True)
+class _Pin:
+    """The commit to pin and its record, ``None`` when no record could be written."""
+
+    sha: str
+    record: RefusedProvenance | None
+
+
 def _record_preserved(
     worktree: Path,
     *,
@@ -179,8 +202,10 @@ def _record_preserved(
     cycle: int,
     reason: str,
     result: CycleRestore,
+    pin: _Pin,
 ) -> bool:
     """Record the ``codex_fix.cycle_preserved`` audit event before the reset runs."""
+    record = pin.record
     try:
         head = git_output(["rev-parse", "HEAD"], cwd=worktree).strip()
         payload = {
@@ -194,6 +219,13 @@ def _record_preserved(
             # it records the authorized reset intent, not an outcome known later.
             "reset_requested": True,
             "head": head[:_SHORT_SHA_LENGTH],
+            # Mirrors of the record the pinned commit carries; null when no
+            # record could be written. The commit object is the durable anchor.
+            "stage": None if record is None else record.stage,
+            "refusal_kind": None if record is None else record.refusal.kind.value,
+            "provenance_version": None if record is None else record.version,
+            "provenance_sha256": None if record is None else provenance_sha256(record),
+            "ref_object": pin.sha,
         }
         record_event(OrchestratorEventType.CODEX_FIX_CYCLE_PRESERVED, payload)
     except (
@@ -209,33 +241,122 @@ def _record_preserved(
     return True
 
 
+def _write_stash(worktree: Path, probe: str, message: str) -> str:
+    """Write the stash commit for *probe* with *message*; ``""`` when git wrote none."""
+    if len(message.encode("utf-8")) <= _MAX_MESSAGE_ARG_BYTES:
+        return git_output(["stash", "create", message], cwd=worktree).strip()
+    # Over one argument's limit: the same tree and parents, the message on stdin.
+    done = run_git(
+        [
+            "commit-tree",
+            f"{probe}^{{tree}}",
+            "-p",
+            f"{probe}^1",
+            "-p",
+            f"{probe}^2",
+            "-F",
+            "-",
+        ],
+        cwd=worktree,
+        check=True,
+        capture_output=True,
+        stdin=message,
+    )
+    return done.stdout.strip()
+
+
+def _stash(
+    worktree: Path,
+    *,
+    provenance: Callable[[], ProvenanceSeed],
+    ticket: str,
+    client: str,
+    reason: str,
+) -> _Pin | None:
+    """Create the stash commit carrying the provenance record; ``None`` for no diff.
+
+    The first ``git stash create`` is the probe: its SHA is the pin when the
+    record cannot be built or written, because provenance never blocks the
+    preservation (an unpinned dirty tree would stop the next claim at the
+    clean-start refusal, #2967). A probe pin reads as legacy, so nothing
+    restores from it automatically.
+    """
+    probe = git_output(["stash", "create"], cwd=worktree).strip()
+    if not probe:
+        return None
+    try:
+        record = build_record(
+            provenance(),
+            repository=_resolve_repo_slug(worktree),
+            client=client,
+            ticket=ticket,
+            reason=reason,
+            source_head=git_output(["rev-parse", "HEAD"], cwd=worktree).strip(),
+            manifest=manifest_of(worktree, probe),
+        )
+        sha = _write_stash(worktree, probe, encode_message(record))
+    except (
+        subprocess.SubprocessError,
+        CwError,
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+    ):
+        _log.warning(
+            "codex ticket %s (%s): provenance record not written; pinning the "
+            "edits without one",
+            ticket,
+            reason,
+            exc_info=True,
+        )
+        return _Pin(probe, None)
+    if not sha:
+        _log.warning(
+            "codex ticket %s (%s): git wrote no stash commit for the provenance "
+            "record; pinning the edits without one",
+            ticket,
+            reason,
+        )
+        return _Pin(probe, None)
+    return _Pin(sha, record)
+
+
 def _attempt(
     worktree: Path,
     *,
     review_artifacts: frozenset[str],
     ticket: str,
+    client: str,
     cycle: int,
     reason: str,
-) -> CycleRestore | None:
+    provenance: Callable[[], ProvenanceSeed],
+) -> tuple[CycleRestore | None, _Pin | None]:
     try:
         paths = _cycle_paths(worktree, review_artifacts)
     except (subprocess.CalledProcessError, OSError) as exc:
-        return _step_failed(exc, _STEP_COLLECT, best_effort_dirty_paths(worktree))
+        return _step_failed(exc, _STEP_COLLECT, best_effort_dirty_paths(worktree)), None
     if not paths:
-        return None
+        return None, None
     try:
-        sha = git_output(["stash", "create"], cwd=worktree).strip()
+        pin = _stash(
+            worktree,
+            provenance=provenance,
+            ticket=ticket,
+            client=client,
+            reason=reason,
+        )
     except (subprocess.CalledProcessError, OSError) as exc:
-        return _step_failed(exc, _STEP_STASH, paths)
-    if not sha:
-        return CycleRestore(False, None, _NO_STASH_WHY, dirty_paths=paths)
+        return _step_failed(exc, _STEP_STASH, paths), None
+    if pin is None:
+        return CycleRestore(False, None, _NO_STASH_WHY, dirty_paths=paths), None
     ref = _ref_name(ticket, cycle, reason)
     try:
-        git_output(["update-ref", ref, sha], cwd=worktree)
+        git_output(["update-ref", ref, pin.sha], cwd=worktree)
     except (subprocess.CalledProcessError, OSError) as exc:
         # Nothing was pinned, so nothing is reset.
-        return _step_failed(exc, _STEP_UPDATE_REF, paths)
-    return CycleRestore(False, ref, _RESET_PENDING_WHY, dirty_paths=paths)
+        return _step_failed(exc, _STEP_UPDATE_REF, paths), None
+    return CycleRestore(False, ref, _RESET_PENDING_WHY, dirty_paths=paths), pin
 
 
 def _preserve_locked(
@@ -246,16 +367,19 @@ def _preserve_locked(
     client: str,
     cycle: int,
     reason: str,
+    provenance: Callable[[], ProvenanceSeed],
 ) -> CycleRestore | None:
     """Run the pin, audit and reset steps; the caller holds the worktree lock."""
-    result = _attempt(
+    result, pin = _attempt(
         worktree,
         review_artifacts=review_artifacts,
         ticket=ticket,
+        client=client,
         cycle=cycle,
         reason=reason,
+        provenance=provenance,
     )
-    if result is None or result.ref is None:
+    if result is None or result.ref is None or pin is None:
         return result
     if not _record_preserved(
         worktree,
@@ -264,6 +388,7 @@ def _preserve_locked(
         cycle=cycle,
         reason=reason,
         result=result,
+        pin=pin,
     ):
         _log.warning(
             "codex fix cycle %d (%s): refused-cycle restore skipped: %s",
@@ -302,12 +427,16 @@ def preserve_and_reset(
     client: str,
     cycle: int,
     reason: str,
+    provenance: Callable[[], ProvenanceSeed],
 ) -> CycleRestore | None:
     """Pin a refused cycle's edits under a ref, then reset the worktree to HEAD.
 
     Returns ``None`` when the cycle changed nothing. Never raises: a git
     failure before the ref is written becomes ``restored=False`` with no ref
-    and no reset.
+    and no reset. *provenance* is a factory, so building the seed runs inside
+    the pin's own guard: the pinned commit's message carries the provenance
+    record, and a seed or record that cannot be built still pins the edits
+    (without one) and resets.
     """
     try:
         with worktree_restore_lock(worktree):
@@ -318,6 +447,7 @@ def preserve_and_reset(
                 client=client,
                 cycle=cycle,
                 reason=reason,
+                provenance=provenance,
             )
     except (subprocess.CalledProcessError, OSError) as exc:
         stderr = ""
