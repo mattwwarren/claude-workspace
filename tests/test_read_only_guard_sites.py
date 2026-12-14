@@ -28,6 +28,10 @@ WRITE_ROLE: Final = "write_role"
 
 # (file, enclosing function) -> (classification, note)
 _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
+    ("cli/guard_host_kill.py", "<module>"): (
+        WRITE_ROLE,
+        'not a launch: "exec" is the shell builtin in the wrapper table',
+    ),
     ("codex_review/_roles.py", "_run_codex_with_audit_degrade"): (
         GUARDED,
         "reviewer roles and the engine aggregator; one before/verify spans the "
