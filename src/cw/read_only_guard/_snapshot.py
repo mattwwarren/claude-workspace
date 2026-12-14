@@ -294,7 +294,14 @@ def _gitignore_paths(
         path for _, entry in status for path in entry if Path(path).name == _GITIGNORE
     )
     hidden = sorted(path for path in ignored if Path(path).name == _GITIGNORE)
-    paths.update(set(hidden) - _self_ignoring(worktree, hidden))
+    self_ignoring = _self_ignoring(worktree, hidden)
+    ignored_directories = tuple(entry for entry in ignored if entry.endswith("/"))
+    paths.update(
+        path
+        for path in hidden
+        if path not in self_ignoring
+        or not any(path.startswith(directory) for directory in ignored_directories)
+    )
     return paths
 
 

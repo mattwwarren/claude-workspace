@@ -126,6 +126,30 @@ class TestRestore:
         assert (repo / "new.py").read_text(encoding="utf-8") == "n = 1\n"
         assert events[0]["paths"] == ["a.py", "gone.py", "new.py"]
 
+    def test_staged_new_file_is_removed_from_index_and_worktree(
+        self, repo: Path, events: list[dict[str, Any]]
+    ) -> None:
+        def _write() -> None:
+            (repo / "new.py").write_text("n = 1\n", encoding="utf-8")
+            git_in(repo, "add", "--", "new.py")
+
+        _refuse(repo, _write)
+        assert _status(repo) == ""
+        assert not (repo / "new.py").exists()
+        assert events[0]["paths"] == ["new.py"]
+
+    def test_intent_to_add_file_is_removed_from_index_and_worktree(
+        self, repo: Path, events: list[dict[str, Any]]
+    ) -> None:
+        def _write() -> None:
+            (repo / "new.py").write_text("n = 1\n", encoding="utf-8")
+            git_in(repo, "add", "-N", "--", "new.py")
+
+        _refuse(repo, _write)
+        assert _status(repo) == ""
+        assert not (repo / "new.py").exists()
+        assert events[0]["paths"] == ["new.py"]
+
     def test_a_commit_plus_uncommitted_changes_are_restored_together(
         self, repo: Path, events: list[dict[str, Any]]
     ) -> None:
@@ -267,11 +291,11 @@ class TestPreserveAndStop:
         commits: bool,
     ) -> None:
         real = _restore.git_output
-        trigger = "--hard" if commits else "checkout"
+        trigger = "--hard" if commits else "rm"
 
         def _racing(argv: list[str], **kwargs: Any) -> str:
             result = real(argv, **kwargs)
-            if trigger in argv or (not commits and "reset" in argv):
+            if trigger in argv:
                 (repo / "new.py").write_text("replaced\n", encoding="utf-8")
             return result
 

@@ -299,6 +299,13 @@ class TestIgnoreSources:
         assert ".gitignore" in dict(after.ignore_sources)
         assert after != before
 
+    def test_root_gitignore_that_ignores_itself_is_a_source(self, repo: Path) -> None:
+        before = take_snapshot(repo)
+        (repo / ".gitignore").write_text(".gitignore\n*.env\n", encoding="utf-8")
+        after = take_snapshot(repo)
+        assert ".gitignore" in dict(after.ignore_sources)
+        assert after != before
+
     def test_tolerated_gitignore_is_not_a_source(self, repo: Path) -> None:
         tolerated = frozenset({".gitignore"})
         before = take_snapshot(repo, tolerated=tolerated)

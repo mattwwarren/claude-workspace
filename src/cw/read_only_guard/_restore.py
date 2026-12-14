@@ -351,9 +351,15 @@ def _reset(
             if not _unlink_new_paths(worktree, plan):
                 return WHY_CHANGED_BEFORE_RESTORE, STEP_UNLINK
             return None, None
-        git_output([_LITERAL, "reset", "-q", "HEAD", "--", *plan.paths], cwd=worktree)
-        step = STEP_CHECKOUT
+        new = sorted(set(plan.paths) - plan.in_head)
+        if new:
+            # `reset -- <path>` fails on a path that neither HEAD nor the index has.
+            remove = ["rm", "--cached", "--ignore-unmatch", "-q", "-f", "--"]
+            git_output([_LITERAL, *remove, *new], cwd=worktree)
         tracked = sorted(plan.in_head)
+        if tracked:
+            git_output([_LITERAL, "reset", "-q", "HEAD", "--", *tracked], cwd=worktree)
+        step = STEP_CHECKOUT
         if tracked:
             git_output([_LITERAL, "checkout", "HEAD", "--", *tracked], cwd=worktree)
         step = STEP_UNLINK
