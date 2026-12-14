@@ -88,6 +88,7 @@ class TurnSnapshot:
     artifacts: tuple[tuple[str, str], ...]
     ignore_sources: tuple[tuple[str, str], ...]
     ignored_entries: frozenset[str] = field(default=frozenset(), compare=False)
+    tolerated_status: tuple[StatusEntry, ...] = field(default=(), compare=False)
 
     @property
     def clean(self) -> bool:
@@ -352,6 +353,8 @@ def _read(
     status = _filter_status(
         status_z_entries(raw), tolerated, log_tolerated=log_tolerated
     )
+    raw_status = status_z_entries(raw)
+    tolerated_status = tuple(entry for entry in raw_status if entry not in status)
     ignored = ignored_on_disk(worktree)
     paths = sorted({path for _, entry in status for path in entry})
     return TurnSnapshot(
@@ -367,6 +370,7 @@ def _read(
         ),
         ignore_sources=_ignore_sources(worktree, status, ignored, tolerated),
         ignored_entries=ignored,
+        tolerated_status=tolerated_status,
     )
 
 

@@ -236,7 +236,9 @@ def _path_refusal(
     """Attribute the write's paths; return a ``why_not`` or the restore plan."""
     head_moved = after.head != before.head
     touched = set(after.status_paths()) | set(committed)
-    if head_moved and touched & tolerated:
+    if head_moved and (
+        touched & tolerated or before.tolerated_status or after.tolerated_status
+    ):
         return WHY_TOLERATED_AT_RISK, _Plan((), frozenset(), head_moved)
     paths = tuple(sorted(touched - tolerated))
     in_head = _in_tree(worktree, before.head, paths)
@@ -334,6 +336,8 @@ def _reset(worktree: Path, before: TurnSnapshot, plan: _Plan) -> str | None:
     try:
         if plan.head_moved:
             git_output(["reset", "-q", "--hard", before.head], cwd=worktree)
+            step = STEP_UNLINK
+            _unlink_new_paths(worktree, plan)
             return None
         git_output([_LITERAL, "reset", "-q", "HEAD", "--", *plan.paths], cwd=worktree)
         step = STEP_CHECKOUT
@@ -341,13 +345,18 @@ def _reset(worktree: Path, before: TurnSnapshot, plan: _Plan) -> str | None:
         if tracked:
             git_output([_LITERAL, "checkout", "HEAD", "--", *tracked], cwd=worktree)
         step = STEP_UNLINK
-        for path in plan.paths:
-            if path not in plan.in_head:
-                with contextlib.suppress(FileNotFoundError):
-                    (worktree / path).unlink()
+        _unlink_new_paths(worktree, plan)
     except _GIT_FAILURES:
         return step
     return None
+
+
+def _unlink_new_paths(worktree: Path, plan: _Plan) -> None:
+    """Remove attributable paths absent from the before-HEAD tree."""
+    for path in plan.paths:
+        if path not in plan.in_head:
+            with contextlib.suppress(FileNotFoundError):
+                (worktree / path).unlink()
 
 
 @dataclass(frozen=True)
@@ -367,11 +376,27 @@ def _stop(
     request: RestoreRequest, why: str, paths: tuple[str, ...], step: str | None = None
 ) -> CycleRestore:
     """Preserve and stop: touch nothing, record the refusal."""
+    event_paths = set(paths)
+    before_artifacts = dict(request.before.artifacts)
+    after_artifacts = dict(request.after.artifacts)
+    event_paths.update(
+        path
+        for path in before_artifacts.keys() | after_artifacts.keys()
+        if before_artifacts.get(path) != after_artifacts.get(path)
+    )
+    before_sources = dict(request.before.ignore_sources)
+    after_sources = dict(request.after.ignore_sources)
+    event_paths.update(
+        label
+        for label in before_sources.keys() | after_sources.keys()
+        if before_sources.get(label) != after_sources.get(label)
+    )
+    recorded_paths = tuple(sorted(event_paths))
     record_refusal(
         request.refusal,
         head_before=request.before.head,
         head_after=request.after.head,
-        paths=paths,
+        paths=recorded_paths,
         ref=None,
         reset_requested=False,
         why_not=why,
