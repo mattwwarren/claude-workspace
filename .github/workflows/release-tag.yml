@@ -26,8 +26,20 @@ name: Release Tag
 # same tag around the same time (which DOES trigger release.yml, since that
 # push is not GITHUB_TOKEN-authored).
 
+# Tags only a release commit whose `CI` run on `main` succeeded (#4349). It runs
+# no tests or gates of its own: CI already tested the commit.
+#
+# `workflow_run` runs this file from the default branch with a write token, and
+# `github.sha` is then the default head, not the commit CI tested. The `branches`
+# filter also matches a fork PR whose branch is named `main`, so the job
+# conditions below are the security boundary. Never execute code from the
+# checked-out tree in this workflow.
+run-name: Release Tag for ${{ github.event.workflow_run.head_sha || github.sha }}
+
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -36,17 +48,14 @@ on:
         type: boolean
         default: true
 
-# Per-commit group (#3088): a later push to `main` has a different group, so it
-# can never queue behind, or replace, a pending release run for this commit.
-# Duplicate runs for the SAME commit (push plus manual dispatch) still serialize,
-# which is all the group needs: tag and release creation are idempotent.
-# `cancel-in-progress: false` is explicit so a running release is never cancelled
-# by a newer one. Consequence: a non-release push may run while a release run is
-# still gating, so the advisory "version bump landed without tagging" warning can
-# fire transiently before the tag exists (accepted; advisory only). v1.90.0's
-# cancelled run was the job timeout (#3088), not concurrency.
+# Per-commit group (#3088, #4349): a later push to `main` has a different group,
+# so it can never queue behind, or replace, a pending release run for this commit.
+# Duplicate runs for the SAME commit still serialize, which is all the group needs:
+# tag and release creation are idempotent. `cancel-in-progress: false` is explicit
+# so a running release is never cancelled by a newer one. An older commit's CI can
+# finish after a newer release is tagged, so the version-drift warning stays advisory.
 concurrency:
-  group: release-tag-${{ github.sha }}
+  group: release-tag-${{ github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -54,13 +63,20 @@ permissions:
 
 jobs:
   tag-release:
+    # Only a successful push CI run on `main` from this repository may tag. A
+    # manual dispatch goes on to the ci-status step, which looks up that run.
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
-    # Observed green runs: chore(release) publish 292-325 s (v1.61.0-v1.63.0); skip path ~8-11 s (#1937).
-    # v1.90.0 (#3088): the serial quality gate hit the old 15 min limit and the
-    # step was cancelled at "15m0s". CI's xdist unit run takes ~6.5-9 min; 30 is
-    # the repo ceiling (tests/test_ci_workflow.py MAX_JOB_TIMEOUT_MINUTES).
-    timeout-minutes: 30
+    # No gates run here (#4349); CI already tested this commit.
+    timeout-minutes: 10
     permissions:
+      # `actions: read` lets a manual dispatch look up the CI result.
+      actions: read
       contents: write
       # `issues: write` is for the "Close dispatch-drift issues" step below;
       # the workflow-level block stays at `contents: read`.
@@ -80,6 +96,8 @@ jobs:
       DISPATCH_DRIFT_LEGACY_MARKER: "Opened automatically by the [Dispatch Guard workflow](/.github/workflows/dispatch-guard.yml). Closes when a release tag is pushed."
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Check commit subject for release version
         id: guard
@@ -145,40 +163,35 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # Quality gates ported from release.yml's now-deleted verify job
-      # (#1841) — the automated tag path never reached them because
-      # GITHUB_TOKEN-authored tag pushes don't retrigger release.yml
-      # (same anti-recursion class as #1799). They run here, ahead of tag
-      # creation, so a failing gate stops the release before the tag ships
-      # rather than after. Gated on the guard like every other real-work
-      # step: this job fires on every push to `main`, and installing a
-      # toolchain on ordinary merges would burn runner minutes for nothing.
-      # Also skipped when the tag already exists (idempotent re-run) --
-      # matches "Create and push tag"'s own gate, so a re-run after a
-      # tag already shipped doesn't re-pay for the full toolchain + gates.
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      # A manual dispatch has no triggering CI run, so ask for one. This exits
+      # non-zero rather than gating only the tag step, because
+      # `gh release create` creates a missing tag by itself.
+      - name: Require a successful CI run for this commit
+        id: ci-status
         if: >
           steps.guard.outputs.match == 'true' &&
-          steps.tag.outputs.exists == 'false'
-
-      - name: Install dependencies
-        if: >
-          steps.guard.outputs.match == 'true' &&
-          steps.tag.outputs.exists == 'false'
-        run: uv sync --dev --extra mcp
-
-      # pytest runs under xdist (#3088): the serial run outgrew the job bound.
-      # No --cov here, matching the verify-job port.
-      - name: Run quality gates
-        id: quality-gates
-        if: >
-          steps.guard.outputs.match == 'true' &&
-          steps.tag.outputs.exists == 'false'
+          steps.tag.outputs.exists == 'false' &&
+          github.event_name == 'workflow_dispatch'
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          uv run ruff check src/ tests/
-          uv run ruff format --check src/ tests/
-          uv run mypy --strict src/
-          uv run pytest tests/ -n auto -v
+          SHA=$(git rev-parse HEAD)
+          GREEN=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&branch=main" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
+          if [ "$GREEN" -gt 0 ]; then
+            echo "green=true" >> "$GITHUB_OUTPUT"
+            echo "CI succeeded on main for $SHA."
+          else
+            echo "green=false" >> "$GITHUB_OUTPUT"
+            MESSAGE="No successful CI run on main for $SHA, so it will not be tagged."
+            echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$DRY_RUN" == "true" ]; then
+              echo "::warning::$MESSAGE"
+            else
+              echo "::error::$MESSAGE"
+              exit 1
+            fi
+          fi
 
       - name: Create and push tag
         if: >
@@ -291,7 +304,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # NOT `github.ref_name` (what release.yml uses): that workflow is
-          # tag-triggered, this one is branch-triggered, so the tag exists
+          # tag-triggered, this one is CI-run-triggered, so the tag exists
           # here only as `v` + the guard step's parsed version.
           RELEASE_TAG: v${{ steps.guard.outputs.version }}
         run: |
@@ -325,11 +338,15 @@ jobs:
             echo "Commit subject matched release pattern for v$VERSION"
             if [ "${{ steps.tag.outputs.exists }}" == "true" ]; then
               echo "Tag v$VERSION already exists — would NOT create/push a tag"
+            elif [ "${{ steps.ci-status.outputs.green }}" == "false" ]; then
+              echo "CI has not succeeded for this commit — would NOT create/push a tag"
             else
               echo "Tag v$VERSION does not exist — WOULD create and push tag v$VERSION"
             fi
             if [ "${{ steps.release.outputs.exists }}" == "true" ]; then
               echo "Release v$VERSION already exists — would NOT create a release"
+            elif [ "${{ steps.ci-status.outputs.green }}" == "false" ]; then
+              echo "CI has not succeeded for this commit — would NOT create a release"
             elif [ "${{ steps.changelog.outputs.notes_found }}" == "true" ]; then
               echo "WOULD create release v$VERSION with CHANGELOG-derived notes"
             else
@@ -349,3 +366,29 @@ jobs:
           else
             echo "Commit subject did NOT match release pattern — no action would be taken"
           fi
+
+  # The tag-release job is skipped when CI fails on a release commit, which would
+  # otherwise leave no trace (#4349). This job turns that refusal into a red run.
+  release-not-tagged:
+    if: >
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_commit.message, 'chore(release):')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Report that no tag was cut
+        env:
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          MESSAGE="CI concluded '$CONCLUSION' for release commit $HEAD_SHA, so no tag or release was created. Re-run CI with: gh run rerun $RUN_ID (a green run tags it). CI run: $RUN_URL"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::$MESSAGE"
+          exit 1

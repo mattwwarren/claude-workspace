@@ -115,10 +115,11 @@ default, the other is the exception.
 ### Two tagging paths
 
 - **`.github/workflows/release-tag.yml` ("Release Tag") is the default,
-  primary mechanism.** It fires automatically on every push to `main`, reads
-  the HEAD commit's subject, and — if the subject matches the commit-subject
-  contract below — tags the release and cuts the matching GitHub Release with
-  CHANGELOG-derived notes. No extra step is needed for the common case.
+  primary mechanism.** It fires when the `CI` run for a push to `main`
+  completes, and tags only if that run succeeded (#4349). It reads the commit's
+  subject and, if the subject matches the commit-subject contract below, tags
+  the release and cuts the matching GitHub Release with CHANGELOG-derived
+  notes. It runs no tests itself. No extra step is needed for the common case.
 - **`scripts/release.sh <version>` is the exception path.** The orchestrator
   runs it when the automated job needs an out-of-band cut, or as a
   stopgap while `release-tag.yml` itself is being diagnosed. The version bump
@@ -135,17 +136,24 @@ real incident: the v1.27.0 and v1.28.0 cuts both used the commit subject
 `Release Tag` failed loudly on both while the manual path silently
 compensated — nobody noticed until the pattern repeated.
 
-**A `cancelled` Release Tag run on the release commit: rerun it first.** Find
-the run with `gh run list --workflow "Release Tag" --commit <release-sha>`, then
-recover it with `gh run rerun <run-id>`. Fall back to `scripts/release.sh` only
-if the rerun fails. The rerun is idempotent: the tag-exists and release-exists
-guards skip work already done. Tell a job timeout from a supersession via the
-job's check-run annotations (or `gh run view <run-id> --log`): "The job has
-exceeded the maximum execution time" is a timeout (the v1.90.0 case, #3088). The
-job timeout is now 30 min, with an xdist gate, so a rerun fits. A rerun runs the
-workflow file at that release commit, so a commit made before the #3088 fix
-still has the old 15 min limit; tag it by hand, as v1.90.0 was. A persistent
-timeout is a bug to fix, consistent with the "red Release Tag" paragraph above.
+**Release recovery (#4349).** Release Tag waits for CI and reruns nothing, so
+the recovery depends on which run failed:
+
+- **CI failed or was cancelled on the release commit.** Release Tag goes red
+  (`release-not-tagged`). Rerun **CI** (`gh run rerun <ci-run-id>`), not Release
+  Tag; a green rerun tags the commit automatically. A job timeout shows as
+  `cancelled`; the check-run annotation tells it apart ("The job has exceeded
+  the maximum execution time").
+- **CI needs a code fix.** The release commit is never tagged. Once the fix's
+  CI is green on `main`, use `scripts/release.sh <version>` from that commit.
+- **Release Tag itself failed or was cancelled after a green CI.** Find the run
+  by its name, which carries the tested commit:
+  `gh run list --workflow "Release Tag" --limit 50 --json databaseId,displayTitle,conclusion --jq '.[] | select(.displayTitle | endswith("<full-release-sha>"))'`,
+  then `gh run rerun <run-id>`. The tag and release guards keep this idempotent.
+  If the rerun fails the same way (for example the tag push is refused), cut
+  the tag with `scripts/release.sh <version>` from that commit.
+- **Manual dispatch** with `dry_run=false` refuses an untagged commit that has
+  no successful `CI` run on `main`.
 
 ### Release cut and in-flight PRs (#3190)
 
@@ -205,8 +213,8 @@ classifier, and the release-tag and gate workflows. Membership is pinned by
 marked file is missing from the registry or the reverse. A new changelog-machinery
 test file carries the marker and joins the registry; the guard enforces it.
 
-The set is a fast precaution, not the gate. `scripts/release.sh` and
-`release-tag.yml` still run the full suite.
+The set is a fast precaution, not the gate. `scripts/release.sh` runs the full
+suite itself; `release-tag.yml` runs none and relies on the commit's `CI` run.
 
 ### Keeping `uv.lock` in sync
 
