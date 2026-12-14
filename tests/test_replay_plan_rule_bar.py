@@ -687,3 +687,53 @@ def _allowed_vocabulary() -> set[str]:
 
 def _is_hex64(text: str) -> bool:
     return len(text) == 64 and all(c in "0123456789abcdef" for c in text)
+
+
+_COMMITTED_JSON = _REPO_ROOT / "docs" / "rfc-0024-p9-replay-2026-12.json"
+_COMMITTED_MD = _REPO_ROOT / "docs" / "rfc-0024-p9-replay-2026-12.md"
+
+
+class TestCommittedReport:
+    """Pins the report committed from the private run. Reads only repo files."""
+
+    @pytest.fixture
+    def report(self) -> dict[str, Any]:
+        return json.loads(_COMMITTED_JSON.read_text(encoding="utf-8"))
+
+    def test_render_equals_committed_markdown(self, report: dict[str, Any]) -> None:
+        assert _mod.render_md(report) == _COMMITTED_MD.read_text(encoding="utf-8")
+
+    def test_stratum_counts_and_excluded(self, report: dict[str, Any]) -> None:
+        terminal = report["strata"]["terminal"]["findings"]
+        other = report["strata"]["earlier_pass"]["findings"]
+        assert terminal == 89
+        assert other == 279
+        assert terminal + other + report["excluded_findings"] == 381
+        assert report["strata"]["terminal"]["plan_version"]["paired"] == 27
+        assert report["strata"]["earlier_pass"]["plan_version"]["paired"] == 41
+        assert report["strata"]["terminal"]["shipped_at_freeze"]["shipped"] == 27
+        assert report["strata"]["earlier_pass"]["shipped_at_freeze"]["shipped"] == 87
+
+    def test_basis_and_canonical_set_are_model_and_missing(
+        self, report: dict[str, Any]
+    ) -> None:
+        assert report["basis"] == "model"
+        assert report["experiment"] is True
+        assert report["canonical"]["status"] == "missing"
+        assert report["canonical"]["assignments_human"] == 0
+        assert report["canonical"]["outcomes_human"] == 0
+
+    def test_gate_is_closed_with_consistent_codes(self, report: dict[str, Any]) -> None:
+        gate = report["gate"]
+        assert gate["ready"] is False
+        assert "canonical_set_missing" in gate["blocking"]
+        assert "material_obligation_unverified" in gate["blocking"]
+        assert "named_case_missing" not in gate["blocking"]
+        assert all(c["findings"] > 0 for c in report["cases"])
+
+    def test_committed_strings_are_closed_vocabulary_or_digests(
+        self, report: dict[str, Any]
+    ) -> None:
+        allowed = _allowed_vocabulary() | set(_mod.PLAN_RULES)
+        for text in json_strings(report):
+            assert text in allowed or _is_hex64(text), text
