@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import platform
 import subprocess
-from typing import TYPE_CHECKING
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -42,12 +42,11 @@ from cw.codex_review._capability import (
 )
 from cw.codex_runner import CodexRunResult, FakeCodexRunner
 from cw.config import diagnostics_dir
-from cw.models import SandboxMode
-from tests._codex_review_helpers import _mk_codex_proc
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
+from cw.events import read_events
+from cw.exceptions import CwError
+from cw.models import OrchestratorEventType, SandboxMode
+from cw.read_only_guard import PROBE_ROLE, READ_ONLY_ROLE_WROTE, SNAPSHOT_FAILED
+from tests._codex_review_helpers import TEST_OWNER, _mk_codex_proc
 
 # ---------------------------------------------------------------------------
 # Verbatim captures from issue #1709's own probe comments — do NOT tidy.
@@ -227,13 +226,17 @@ class TestClassifyCapabilityFailure:
 class TestProbeFilesystemCapability:
     def test_sentinel_on_stdout_is_capable(self) -> None:
         runner = _sentinel_runner()
-        capability = _probe_filesystem_capability(runner=runner, session_id="s-cap")
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-cap"
+        )
         assert capability.capable is True
         assert capability.reason is None
 
     def test_probe_argv_is_bare_read_only_exec(self) -> None:
         runner = _sentinel_runner()
-        _probe_filesystem_capability(runner=runner, session_id="s-argv")
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-argv"
+        )
         assert runner.calls[0]["argv"] == [
             "codex",
             "exec",
@@ -276,6 +279,7 @@ class TestProbeFilesystemCapability:
     def test_probe_runs_the_argv_of_the_requested_mode(self) -> None:
         runner = _sentinel_runner()
         capability = _probe_filesystem_capability(
+            owner=TEST_OWNER,
             runner=runner,
             session_id="s-mode",
             sandbox_mode=SandboxMode.WORKSPACE_WRITE,
@@ -284,9 +288,12 @@ class TestProbeFilesystemCapability:
         assert capability.fingerprint.sandbox_mode == "workspace-write"
 
     def test_a_read_only_verdict_is_not_reused_for_another_mode(self) -> None:
-        _probe_filesystem_capability(runner=_sentinel_runner(), session_id="s-ro")
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=_sentinel_runner(), session_id="s-ro"
+        )
         second = _sentinel_runner()
         _probe_filesystem_capability(
+            owner=TEST_OWNER,
             runner=second,
             session_id="s-ww",
             sandbox_mode=SandboxMode.WORKSPACE_WRITE,
@@ -299,7 +306,9 @@ class TestProbeFilesystemCapability:
         would dirty the very diff being reviewed) and never in /tmp (a
         snap-confined codex cannot read its private tmp namespace)."""
         runner = _sentinel_runner()
-        _probe_filesystem_capability(runner=runner, session_id="s-cwd")
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-cwd"
+        )
         cwd = runner.calls[0]["cwd"]
         assert str(cwd).startswith(str(_capability_cache_path().parent))
 
@@ -312,7 +321,9 @@ class TestProbeFilesystemCapability:
             stderr="",
             output_file_content=_PROBE_SENTINEL,
         )
-        capability = _probe_filesystem_capability(runner=runner, session_id="s-outf")
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-outf"
+        )
         assert capability.capable is False
 
     def test_benign_stderr_noise_still_classifies_capable(self) -> None:
@@ -320,7 +331,9 @@ class TestProbeFilesystemCapability:
         emits shell-snapshot/xset noise on stderr. Classification must key on
         the stdout sentinel, never on stderr being clean."""
         runner = _sentinel_runner(stderr=_BENIGN_NOISE_STDERR)
-        capability = _probe_filesystem_capability(runner=runner, session_id="s-noise")
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-noise"
+        )
         assert capability.capable is True
         assert capability.reason is None
 
@@ -330,21 +343,27 @@ class TestProbeFilesystemCapability:
             stdout="codex\nNO_FILESYSTEM_ACCESS\n",
             stderr=_BWRAP_PANIC_STDERR,
         )
-        capability = _probe_filesystem_capability(runner=runner, session_id="s-bwrap")
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-bwrap"
+        )
         assert capability.capable is False
         assert capability.reason == _REASON_SANDBOX_INCAPABLE
 
     def test_timeout_degrades_and_is_not_cached(self) -> None:
         """R7: a probe that never completed must not become silently permanent."""
         runner = FakeCodexRunner(simulate_timeout=True)
-        capability = _probe_filesystem_capability(runner=runner, session_id="s-to")
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-to"
+        )
         assert capability.capable is False
         assert capability.reason == _REASON_PROBE_ERROR
         assert not _capability_cache_path().exists()
 
         # ...and the next call re-probes rather than reusing the degrade.
         second = _sentinel_runner()
-        again = _probe_filesystem_capability(runner=second, session_id="s-to")
+        again = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=second, session_id="s-to"
+        )
         assert len(second.calls) == 1
         assert again.capable is True
 
@@ -352,7 +371,9 @@ class TestProbeFilesystemCapability:
         runner = FakeCodexRunner(
             returncode=127, stdout="", stderr="codex: command not found"
         )
-        capability = _probe_filesystem_capability(runner=runner, session_id="s-spawn")
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-spawn"
+        )
         assert capability.reason == _REASON_PROBE_ERROR
         assert not _capability_cache_path().exists()
 
@@ -372,14 +393,18 @@ class TestProbeFilesystemCapability:
                 "and --skip-git-repo-check was not specified.\n"
             ),
         )
-        capability = _probe_filesystem_capability(runner=runner, session_id="s-refuse")
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-refuse"
+        )
         assert capability.capable is False
         assert capability.reason == _REASON_PROBE_ERROR
         assert not _capability_cache_path().exists()
 
         # The next call must re-probe rather than inherit the degrade.
         second = _sentinel_runner()
-        again = _probe_filesystem_capability(runner=second, session_id="s-refuse")
+        again = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=second, session_id="s-refuse"
+        )
         assert len(second.calls) == 1
         assert again.capable is True
 
@@ -395,7 +420,9 @@ class TestProbeFilesystemCapability:
             stdout="NO_FILESYSTEM_ACCESS\n",
             stderr="bubblewrap is unavailable: no system bwrap was found on PATH",
         )
-        capability = _probe_filesystem_capability(runner=runner, session_id="s-real")
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-real"
+        )
         assert capability.capable is False
         assert capability.reason == _REASON_SANDBOX_INCAPABLE
         assert _capability_cache_path().exists()
@@ -409,20 +436,26 @@ class TestProbeFilesystemCapability:
 class TestCapabilityCache:
     def test_second_call_hits_cache_without_reprobing(self) -> None:
         first = _sentinel_runner()
-        _probe_filesystem_capability(runner=first, session_id="s-cache")
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=first, session_id="s-cache"
+        )
         assert len(first.calls) == 1
 
         second = _sentinel_runner()
-        capability = _probe_filesystem_capability(runner=second, session_id="s-cache")
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=second, session_id="s-cache"
+        )
         assert second.calls == []
         assert capability.capable is True
 
     def test_degraded_verdict_is_cached_too(self) -> None:
         first = FakeCodexRunner(returncode=0, stdout="", stderr=_BWRAP_PANIC_STDERR)
-        _probe_filesystem_capability(runner=first, session_id="s-cache-deg")
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=first, session_id="s-cache-deg"
+        )
         second = _sentinel_runner()
         capability = _probe_filesystem_capability(
-            runner=second, session_id="s-cache-deg"
+            owner=TEST_OWNER, runner=second, session_id="s-cache-deg"
         )
         assert second.calls == []
         assert capability.capable is False
@@ -442,7 +475,7 @@ class TestCapabilityCache:
         version_stdout: str,
     ) -> None:
         first = _sentinel_runner()
-        _probe_filesystem_capability(runner=first, session_id="s-fp")
+        _probe_filesystem_capability(owner=TEST_OWNER, runner=first, session_id="s-fp")
         assert len(first.calls) == 1
 
         monkeypatch.setattr(
@@ -453,20 +486,24 @@ class TestCapabilityCache:
             lambda _t: _mk_codex_proc(stdout=version_stdout),
         )
         second = _sentinel_runner()
-        _probe_filesystem_capability(runner=second, session_id="s-fp")
+        _probe_filesystem_capability(owner=TEST_OWNER, runner=second, session_id="s-fp")
         assert len(second.calls) == 1
 
     def test_cache_has_no_ttl(self) -> None:
         """An ancient ``probed_at`` with a matching fingerprint still hits."""
         runner = _sentinel_runner()
-        _probe_filesystem_capability(runner=runner, session_id="s-ttl")
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-ttl"
+        )
         path = _capability_cache_path()
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["probed_at"] = "2001-01-01T00:00:00+00:00"
         path.write_text(json.dumps(payload), encoding="utf-8")
 
         second = _sentinel_runner()
-        capability = _probe_filesystem_capability(runner=second, session_id="s-ttl")
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=second, session_id="s-ttl"
+        )
         assert second.calls == []
         assert capability.capable is True
 
@@ -485,20 +522,26 @@ class TestCapabilityCache:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding="utf-8")
         runner = _sentinel_runner()
-        capability = _probe_filesystem_capability(runner=runner, session_id="s-corrupt")
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-corrupt"
+        )
         assert len(runner.calls) == 1
         assert capability.capable is True
 
     def test_cache_with_matching_fingerprint_but_bad_reason_type_reprobes(self) -> None:
         runner = _sentinel_runner()
-        _probe_filesystem_capability(runner=runner, session_id="s-badreason")
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-badreason"
+        )
         path = _capability_cache_path()
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["reason"] = 42
         path.write_text(json.dumps(payload), encoding="utf-8")
 
         second = _sentinel_runner()
-        _probe_filesystem_capability(runner=second, session_id="s-badreason")
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=second, session_id="s-badreason"
+        )
         assert len(second.calls) == 1
 
     def test_cache_write_failure_is_swallowed(
@@ -512,19 +555,25 @@ class TestCapabilityCache:
             lambda: blocker / "capability-cache.json",
         )
         runner = _sentinel_runner()
-        capability = _probe_filesystem_capability(runner=runner, session_id="s-nowrite")
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-nowrite"
+        )
         assert capability.capable is True
 
     def test_reset_clears_cache_and_forces_reprobe(self) -> None:
         first = _sentinel_runner()
-        _probe_filesystem_capability(runner=first, session_id="s-reset")
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=first, session_id="s-reset"
+        )
         assert _capability_cache_path().exists()
 
         _reset_filesystem_capability_cache()
         assert not _capability_cache_path().exists()
 
         second = _sentinel_runner()
-        _probe_filesystem_capability(runner=second, session_id="s-reset")
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=second, session_id="s-reset"
+        )
         assert len(second.calls) == 1
 
     def test_reset_on_absent_cache_is_a_noop(self) -> None:
@@ -541,7 +590,9 @@ class TestCapabilityCache:
 class TestCapabilityDiagnostics:
     def test_probe_writes_per_session_artifact(self) -> None:
         runner = _sentinel_runner()
-        _probe_filesystem_capability(runner=runner, session_id="s-diag")
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-diag"
+        )
         artifact = diagnostics_dir("s-diag") / "codex-capability.json"
         payload = json.loads(artifact.read_text(encoding="utf-8"))
         assert payload["capable"] is True
@@ -549,8 +600,12 @@ class TestCapabilityDiagnostics:
         assert payload["fingerprint"]["sandbox_mode"] == "read-only"
 
     def test_cache_hit_still_records_the_session_artifact(self) -> None:
-        _probe_filesystem_capability(runner=_sentinel_runner(), session_id="s-diag-a")
-        _probe_filesystem_capability(runner=_sentinel_runner(), session_id="s-diag-b")
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=_sentinel_runner(), session_id="s-diag-a"
+        )
+        _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=_sentinel_runner(), session_id="s-diag-b"
+        )
         # The second session hit the cache but still has its own artifact:
         # "which mode did THIS session run in" must be answerable per session.
         assert (diagnostics_dir("s-diag-b") / "codex-capability.json").exists()
@@ -575,3 +630,67 @@ class TestCapabilityDiagnostics:
                 fingerprint=_compute_fingerprint(),
             ),
         )
+
+
+# ---------------------------------------------------------------------------
+# The probe's read-only scratch guard (#4249)
+# ---------------------------------------------------------------------------
+
+
+def _write_stray(cwd: Path) -> None:
+    (cwd / "stray.txt").write_text("wrote\n", encoding="utf-8")
+
+
+class TestProbeScratchGuard:
+    def test_a_probe_that_writes_degrades_uncached_and_is_owned(self) -> None:
+        runner = FakeCodexRunner(
+            stdout=f"codex\n{_PROBE_SENTINEL}\n", side_effect=_write_stray
+        )
+
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-guard"
+        )
+
+        assert capability.capable is False
+        assert capability.reason == READ_ONLY_ROLE_WROTE
+        assert not _capability_cache_path().exists()
+        probe_dir = runner.calls[0]["cwd"]
+        assert isinstance(probe_dir, Path)
+        assert not probe_dir.exists()
+        [event] = read_events(
+            event_types=[OrchestratorEventType.READ_ONLY_ROLE_REFUSED]
+        )
+        assert event.correlation_id == TEST_OWNER.ticket_id
+        assert event.payload["client"] == TEST_OWNER.client
+        assert event.payload["role"] == PROBE_ROLE
+
+    def test_an_unreadable_scratch_does_not_launch_or_cache(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _unreadable(*_args: object) -> object:
+            msg = "unreadable"
+            raise CwError(msg)
+
+        monkeypatch.setattr("cw.read_only_guard._verify.scratch_snapshot", _unreadable)
+        runner = _sentinel_runner()
+
+        capability = _probe_filesystem_capability(
+            owner=TEST_OWNER, runner=runner, session_id="s-guard-before"
+        )
+
+        assert capability.capable is False
+        assert capability.reason == SNAPSHOT_FAILED
+        assert runner.calls == []
+        assert not _capability_cache_path().exists()
+
+    def test_each_probe_runs_in_its_own_removed_subdirectory(self) -> None:
+        runner = _sentinel_runner()
+
+        _probe_filesystem_capability(owner=TEST_OWNER, runner=runner, session_id="s1")
+        _reset_filesystem_capability_cache()
+        _probe_filesystem_capability(owner=TEST_OWNER, runner=runner, session_id="s2")
+
+        first, second = (call["cwd"] for call in runner.calls)
+        assert first != second
+        assert isinstance(first, Path)
+        assert not first.exists()

@@ -17,9 +17,13 @@ from cw.codex_review._const import _is_spawn_error
 from cw.codex_runner import CodexRunResult, FakeCodexRunner
 from cw.codex_usage import UsageAccumulator
 from cw.config import state_dir
+from cw.events import read_events
+from cw.exceptions import CwError
 from cw.gh import AGENT_COMMENT_MARKER
+from cw.models import OrchestratorEventType
 from cw.models.client import TrackerMcpGateConfig
 from cw.models.usage import USAGE_UNKNOWN_MODEL, UsageStage
+from cw.read_only_guard import COURIER_ROLE
 from cw.tracker import TRACKER_LINEAR
 from cw.tracker_io import (
     TURN_TIMEOUT_SECONDS,
@@ -30,6 +34,7 @@ from cw.tracker_io import (
     plan_turn_parts,
     post_parts_via_turn,
 )
+from cw.tracker_io._turn import TurnLaunch
 from tests._backend_mcp_helpers import (
     McpStage,
     codex_tracker_client,
@@ -554,6 +559,46 @@ def test_runner_oserror_is_codex_unavailable(
     assert outcome.public_state is PublicState.NONE
     (cwd,) = runner.cwds
     assert not cwd.exists()
+
+
+def test_a_turn_that_writes_to_its_scratch_is_refused_and_counted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#4249: a stray scratch file discards the report; the turn still counts."""
+    _stage(monkeypatch, tmp_path)
+    runner = FakeCodexRunner(
+        side_effect=lambda cwd: (cwd / "stray.txt").write_text("x", encoding="utf-8")
+    )
+    outcome = _turn(_context(tmp_path, runner))
+    assert outcome.reason is TrackerIoReason.READ_ONLY_ROLE_WROTE
+    assert outcome.public_state is PublicState.POSSIBLE
+    assert len(runner.calls) == 1
+    [event] = read_events(event_types=[OrchestratorEventType.READ_ONLY_ROLE_REFUSED])
+    assert event.correlation_id == _TICKET
+    assert event.payload["role"] == COURIER_ROLE
+
+
+def test_an_unreadable_scratch_does_not_launch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _stage(monkeypatch, tmp_path)
+
+    def _unreadable(*_args: object) -> object:
+        msg = "unreadable"
+        raise CwError(msg)
+
+    monkeypatch.setattr("cw.read_only_guard._verify.scratch_snapshot", _unreadable)
+    runner = FakeCodexRunner()
+    outcome = _turn(_context(tmp_path, runner))
+    assert outcome.reason is TrackerIoReason.SNAPSHOT_FAILED
+    assert outcome.public_state is PublicState.NONE
+    assert runner.calls == []
+
+
+def test_a_refused_launch_counts_only_when_the_runner_ran() -> None:
+    refusal = TrackerIoOutcome(PublicState.NONE, TrackerIoReason.SNAPSHOT_FAILED, 0)
+    assert TurnLaunch(None, refusal).launched == 0
+    assert TurnLaunch(None, refusal, ran=True).launched == 1
 
 
 # --- usage accounting (#3063) -------------------------------------------------

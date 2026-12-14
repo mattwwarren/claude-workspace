@@ -241,7 +241,7 @@ class TestPreserveAndReset:
     ) -> None:
         repo = _repo(make_git_repo, "lock-cpe")
         (repo / "tracked.py").write_text("a = 11\n", encoding="utf-8")
-        # _worktree_lock runs rev-parse --git-path first: fails before any step.
+        # worktree_restore_lock runs rev-parse --git-path first: fails before any step.
         _fail_git(monkeypatch, "rev-parse")
 
         result = _preserve(repo)

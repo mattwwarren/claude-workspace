@@ -307,6 +307,21 @@ row's base (RFC 0020 S3a), and the codex lane follows them (S3b, #3840); the
 trust roots stay on the client default. `tests/test_default_branch_seam_guard.py` classifies
 every remaining `.default_branch` read in `src/`, so an unclassified one fails CI.
 
+**Read-only roles are verified around their own turn (#4249, RFC 0024 S1).**
+Every role that must not write (codex reviewer roles, plan stations, engine
+roles and the aggregator, the codex PLAN and FINALIZE turns, Claude confirm
+roles) runs between `before()` and a `finally: verify()` of a
+`cw.read_only_guard` guard owned by the row's ticket and client. The snapshot
+covers HEAD, branch, index, `git status`, per-path content digests, the
+authoritative `.cw/` artifacts and every ignore source; ignored caches are not
+a change. A refusal outranks the turn's own result. An attributable write is
+pinned under `refs/cw/read-only-role-writes/`, audited by one
+`read_only_role.refused` event and only then reset; anything else is preserved
+and the stage stops (`read_only_role_wrote`). The tracker courier and the
+capability probe run in scratch directories under a git-free scratch guard.
+`tests/test_read_only_guard_sites.py` classifies every launch site from the
+shared scan as guarded or a write role, so an unguarded new launch fails CI.
+
 **Module size.** Source modules follow the package-split convention described
 in `CLAUDE.md`'s "Module Size" section (`CLAUDE.md:80-101`): keep modules
 under ~1000 lines, treating that as a ceiling rather than a target, and split

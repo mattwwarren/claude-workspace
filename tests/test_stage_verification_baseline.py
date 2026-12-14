@@ -20,8 +20,8 @@ from cw.stage_verification.baseline import (
     _CW_REVIEW_ARTIFACTS,
     CycleBaseline,
     DirtyStart,
-    _c_quote,
     best_effort_dirty_paths,
+    c_quote,
     capture_cycle_baseline,
     cycle_diff,
     cycle_touched_paths,
@@ -463,7 +463,7 @@ class TestAdoptedMergeNonAsciiPaths:
         merge_files = _unconcluded_rename_merge(repo, added=_NON_UTF8)
         assert f"A  {_NON_UTF8_QUOTED}" in git_in(repo, "status", "--porcelain")
         assert _NON_UTF8_QUOTED in merge_files
-        assert _c_quote(_NON_UTF8) == _NON_UTF8_QUOTED
+        assert c_quote(_NON_UTF8) == _NON_UTF8_QUOTED
         baseline = capture_cycle_baseline(repo, merge_files=merge_files)
         assert isinstance(baseline, CycleBaseline)
 
@@ -492,7 +492,7 @@ class TestAdoptedMergeNonAsciiPaths:
         ],
     )
     def test_c_quote_matches_gits_spelling(self, path: str, quoted: str) -> None:
-        assert _c_quote(path) == quoted
+        assert c_quote(path) == quoted
 
 
 class TestCwReviewArtifacts:

@@ -78,6 +78,7 @@ __all__ = [
     "apply_to_breach",
     "failure_note",
     "preserve_and_reset",
+    "worktree_restore_lock",
 ]
 
 _log = logging.getLogger(__name__)
@@ -100,7 +101,7 @@ _MAX_MESSAGE_ARG_BYTES = 100_000
 
 
 @contextlib.contextmanager
-def _worktree_lock(worktree: Path) -> Iterator[None]:
+def worktree_restore_lock(worktree: Path) -> Iterator[None]:
     """Serialize the complete preserve/audit/reset transaction.
 
     The OS flock stays held while the audit event is emitted. The guard is
@@ -438,7 +439,7 @@ def preserve_and_reset(
     (without one) and resets.
     """
     try:
-        with _worktree_lock(worktree):
+        with worktree_restore_lock(worktree):
             result = _preserve_locked(
                 worktree,
                 review_artifacts=review_artifacts,

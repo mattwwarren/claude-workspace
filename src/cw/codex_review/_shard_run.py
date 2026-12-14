@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from cw.codex_review._roles import run_codex_roles
 from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.review_findings import ReviewerFindingsDocument, ShardRecord
 
 if TYPE_CHECKING:
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
 
     from cw.codex_review._shard import _ShardPlan
     from cw.codex_runner import CodexRunner
+    from cw.read_only_guard import TurnOwner
     from cw.review_findings import (
         RejectedFinding,
         ReviewerHealthStatus,
@@ -75,10 +77,18 @@ def _docs_by_role(
 
     That call runs *roles* in order and gives each exactly one document or one
     failure, so the documents belong, in order, to the roles without a
-    failure. A count mismatch is an internal fault (``ValueError``).
+    failure. A read-only guard refusal stops the call (#4249), so the roles
+    after the refused one ran neither way and are left out. A count mismatch
+    is an internal fault (``ValueError``).
     """
     failed = {failure.role for failure in failures}
-    ran = [role for role in roles if role not in failed]
+    refused = [
+        roles.index(failure.role)
+        for failure in failures
+        if failure.reason == READ_ONLY_ROLE_WROTE
+    ]
+    considered = roles[: refused[0] + 1] if refused else roles
+    ran = [role for role in considered if role not in failed]
     return dict(zip(ran, documents, strict=True))
 
 
@@ -93,12 +103,15 @@ def run_sharded_roles(
     wall_clock_budget_seconds: int | None,
     session_id: str,
     reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
+    owner: TurnOwner,
 ) -> ShardedRun:
     """Run every role over every shard in *plans*, in order, and merge them.
 
     The shards share one monotonic deadline: each ``run_codex_roles`` call gets
     the seconds that remain, and ``None`` (no budget) stays ``None``. Every
-    shard runs under ``reviewer_sandbox_mode`` (#1767).
+    shard runs under ``reviewer_sandbox_mode`` (#1767). *owner* guards every
+    role's turn; a read-only guard refusal stops the round, so no later shard
+    starts and only the shards that ran are merged (#4249).
     """
     deadline = (
         None
@@ -117,13 +130,16 @@ def run_sharded_roles(
             wall_clock_budget_seconds=_remaining_seconds(deadline),
             session_id=session_id,
             reviewer_sandbox_mode=reviewer_sandbox_mode,
+            owner=owner,
         )
         results.append(
             _ShardResult(
                 _docs_by_role(roles, documents, failures), failures, metrics, rejected
             )
         )
-    return merge_shard_results(roles, plans, results)
+        if any(failure.reason == READ_ONLY_ROLE_WROTE for failure in failures):
+            break
+    return merge_shard_results(roles, plans[: len(results)], results)
 
 
 def merge_shard_results(

@@ -645,6 +645,7 @@ def run_review_with_fix_loop(
         reviewer_sandbox_mode=reviewer_sandbox_mode,
         engine=engine,
         snapshots=_record_cycle0_snapshot(snapshots, cycle0_snapshot),
+        tolerated=tolerated,
     )
     if _should_seed(verdict, result, seed_findings, fix_loop_enabled):
         verdict = seed_verdict(verdict, seed_findings)
@@ -804,6 +805,7 @@ def run_review_with_fix_loop(
             reviewer_sandbox_mode=reviewer_sandbox_mode,
             engine=engine,
             snapshots=snapshots,
+            tolerated=tolerated,
         )
         if verdict is None or prepared is None:
             # No cycle-N snapshot was persisted (the persist call below is

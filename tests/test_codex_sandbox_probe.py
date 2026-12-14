@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw.codex_review import _run_codex_role
+from tests._codex_review_helpers import TEST_OWNER
 from tests.test_codex_contract_live import (
     _RecordingCodexRunner,
     _scratch,
@@ -148,6 +149,7 @@ class TestCodexSandboxReadOnlyProbe:
         doc, failure, _metrics, _rejected = _run_codex_role(
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             role="Sandbox Probe",
             prompt=_sandbox_probe_prompt(sentinel_token),
             model=None,

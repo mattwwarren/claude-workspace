@@ -42,6 +42,11 @@ from cw.codex_runner import CodexRunResult
 from cw.config import state_dir
 from cw.executor_diagnostics import ExecutorFailure, diagnostics_bundle_dir
 from cw.models import SandboxMode
+from cw.read_only_guard import (
+    READ_ONLY_ROLE_WROTE,
+    SNAPSHOT_FAILED,
+    ReadOnlyTurnRefusedError,
+)
 from cw.review_findings import (
     RejectedFinding,
     ReviewerFindingsDocument,
@@ -49,10 +54,12 @@ from cw.review_findings import (
     ReviewerRunMetrics,
 )
 from tests._codex_review_helpers import (
+    TEST_OWNER,
     _Clock,
     _finding_payload,
     _ok_result,
     _SequencedRunner,
+    guard_repo,
 )
 from tests._shared.review_builders import _without_evidence
 from tests.test_codex_review_const import _LEAN_LITERAL
@@ -256,7 +263,8 @@ class TestRunCodexRolesSandboxMode:
         runner = _SequencedRunner([_ok_result()])
         run_codex_roles(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             roles=["Code Quality Reviewer"],
             prompts_by_role={"Code Quality Reviewer": "p1"},
             model=None,
@@ -281,7 +289,8 @@ class TestRunCodexRolesSandboxMode:
         with caplog.at_level(logging.WARNING, logger="cw.codex_review._roles"):
             run_codex_roles(
                 runner=runner,
-                worktree=tmp_path,
+                worktree=guard_repo(tmp_path),
+                owner=TEST_OWNER,
                 roles=["Code Quality Reviewer", "SysAdmin Reviewer"],
                 prompts_by_role={
                     "Code Quality Reviewer": "p1",
@@ -306,7 +315,8 @@ class TestRunCodexRolesSandboxMode:
         with caplog.at_level(logging.WARNING, logger="cw.codex_review._roles"):
             run_codex_roles(
                 runner=runner,
-                worktree=tmp_path,
+                worktree=guard_repo(tmp_path),
+                owner=TEST_OWNER,
                 roles=["Code Quality Reviewer"],
                 prompts_by_role={"Code Quality Reviewer": "p1"},
                 model=None,
@@ -329,7 +339,8 @@ class TestRunCodexRoles:
         )
         docs, failures, metrics_by_role, _pre_rejected = run_codex_roles(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             roles=["Code Quality Reviewer", "SysAdmin Reviewer"],
             prompts_by_role={
                 "Code Quality Reviewer": "p1",
@@ -350,7 +361,8 @@ class TestRunCodexRoles:
         runner = _SequencedRunner([_ok_result(), _ok_result()])
         run_codex_roles(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             roles=["Code Quality Reviewer", "SysAdmin Reviewer"],
             prompts_by_role={
                 "Code Quality Reviewer": "p1",
@@ -376,7 +388,8 @@ class TestRunCodexRoles:
         runner = _SequencedRunner([_ok_result()])
         run_codex_roles(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             roles=["Code Quality Reviewer"],
             prompts_by_role={"Code Quality Reviewer": "p1"},
             model=None,
@@ -403,7 +416,8 @@ class TestRunCodexRoles:
         with caplog.at_level(logging.WARNING):
             docs, failures, metrics_by_role, _pre_rejected = run_codex_roles(
                 runner=runner,
-                worktree=tmp_path,
+                worktree=guard_repo(tmp_path),
+                owner=TEST_OWNER,
                 roles=[
                     "Code Quality Reviewer",
                     "SysAdmin Reviewer",
@@ -437,7 +451,8 @@ class TestRunCodexRoles:
         with caplog.at_level(logging.WARNING):
             docs, failures, metrics_by_role, _pre_rejected = run_codex_roles(
                 runner=runner,
-                worktree=tmp_path,
+                worktree=guard_repo(tmp_path),
+                owner=TEST_OWNER,
                 roles=["Code Quality Reviewer"],
                 prompts_by_role={"Code Quality Reviewer": "p"},
                 model=None,
@@ -467,7 +482,8 @@ class TestRunCodexRoles:
         )
         _docs, failures, metrics_by_role, _pre_rejected = run_codex_roles(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             roles=["Code Quality Reviewer", "SysAdmin Reviewer"],
             prompts_by_role={
                 "Code Quality Reviewer": "p1",
@@ -513,7 +529,8 @@ class TestRunCodexRoles:
         )
         docs, failures, metrics_by_role, _pre_rejected = run_codex_roles(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             roles=["Code Quality Reviewer", "SysAdmin Reviewer"],
             prompts_by_role={
                 "Code Quality Reviewer": "p1",
@@ -535,7 +552,8 @@ class TestRunCodexRoles:
         runner = _SequencedRunner([_ok_result()])
         run_codex_roles(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             roles=["Code Quality Reviewer"],
             prompts_by_role={"Code Quality Reviewer": "PROMPT BODY"},
             model=None,
@@ -555,7 +573,8 @@ class TestRunCodexRoles:
         runner = _SequencedRunner([_ok_result()])
         run_codex_roles(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             roles=["Code Quality Reviewer"],
             prompts_by_role={"Code Quality Reviewer": "p"},
             model=None,
@@ -576,7 +595,8 @@ class TestRunCodexRoles:
         )
         run_codex_roles(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             roles=["Code Quality Reviewer"],
             prompts_by_role={"Code Quality Reviewer": "p"},
             model=None,
@@ -706,7 +726,8 @@ def _run_one_role(
     scratch.mkdir(exist_ok=True)
     return _run_codex_role(
         runner=runner,
-        worktree=tmp_path,
+        worktree=guard_repo(tmp_path),
+        owner=TEST_OWNER,
         role=role,
         prompt="p",
         model=None,
@@ -946,7 +967,7 @@ class TestRunCodexRolePersistsDiagnostics:
             msg = "disk full"
             raise OSError(msg)
 
-        monkeypatch.setattr("cw.codex_review._roles.atomic_write_text", _boom)
+        monkeypatch.setattr("cw.codex_review._role_persist.atomic_write_text", _boom)
         runner = _SequencedRunner([_ok_result()])
         with caplog.at_level(logging.WARNING):
             doc, failure, _metrics, _rejected = _run_one_role(runner, tmp_path)
@@ -993,7 +1014,8 @@ class TestRunCodexRoleWritesStrictSchema:
         scratch.mkdir()
         _run_codex_role(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             role="Code Quality Reviewer",
             prompt="p",
             model=None,
@@ -1029,7 +1051,8 @@ def test_run_codex_roles_scratch_dir_still_removed_after_persist(
     runner = _SequencedRunner([CodexRunResult(returncode=1, stdout="", stderr="boom")])
     run_codex_roles(
         runner=runner,
-        worktree=tmp_path,
+        worktree=guard_repo(tmp_path),
+        owner=TEST_OWNER,
         roles=["Code Quality Reviewer"],
         prompts_by_role={"Code Quality Reviewer": "p"},
         model=None,
@@ -1535,8 +1558,14 @@ _DEGRADE_ARGV = ["codex", "exec", "--json", "--ephemeral", "-o", "out.json"]
 def _degrade(
     runner: _SequencedRunner, tmp_path: Path
 ) -> tuple[CodexRunResult, list[str]]:
+    repo = guard_repo(tmp_path)
     return _run_codex_with_audit_degrade(
-        runner, tmp_path, list(_DEGRADE_ARGV), 30, "prompt"
+        runner,
+        repo,
+        list(_DEGRADE_ARGV),
+        30,
+        "prompt",
+        guard=TEST_OWNER.guard(repo, "test-role"),
     )
 
 
@@ -1767,7 +1796,8 @@ class TestRunCodexRolesAggregatesPreValidationRejects:
         )
         docs, failures, _metrics, pre_rejected = run_codex_roles(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             roles=["Code Quality Reviewer", "SysAdmin Reviewer"],
             prompts_by_role={
                 "Code Quality Reviewer": "p1",
@@ -1791,7 +1821,8 @@ class TestRunCodexRolesAggregatesPreValidationRejects:
         runner = _SequencedRunner([_ok_result(findings=[_finding_payload()])])
         _docs, _failures, _metrics, pre_rejected = run_codex_roles(
             runner=runner,
-            worktree=tmp_path,
+            worktree=guard_repo(tmp_path),
+            owner=TEST_OWNER,
             roles=["Code Quality Reviewer"],
             prompts_by_role={"Code Quality Reviewer": "p1"},
             model=None,
@@ -1833,3 +1864,111 @@ class TestRoleBudget:
     ) -> None:
         monkeypatch.setattr("cw.codex_review._roles.time.monotonic", lambda: 42.5)
         assert _role_deadline(60) == 102.5
+
+
+# ---------------------------------------------------------------------------
+# The read-only turn guard around each role (#4249)
+# ---------------------------------------------------------------------------
+
+
+class _WritingRunner(_SequencedRunner):
+    """Queued results; the call numbers in *write_on* first edit the repo."""
+
+    def __init__(
+        self, results: list[CodexRunResult], repo: Path, write_on: set[int]
+    ) -> None:
+        super().__init__(results)
+        self._repo = repo
+        self._write_on = write_on
+
+    def run(
+        self,
+        worktree: Path,
+        argv: list[str],
+        timeout_seconds: int | None,
+        *,
+        stdin: str | None = None,
+    ) -> CodexRunResult:
+        if len(self.calls) in self._write_on:
+            (self._repo / "stray.txt").write_text("wrote\n", encoding="utf-8")
+        return super().run(worktree, argv, timeout_seconds, stdin=stdin)
+
+
+def _roles_run(
+    runner: _SequencedRunner, worktree: Path, roles: list[str]
+) -> tuple[
+    list[ReviewerFindingsDocument],
+    list[ReviewerRunFailure],
+    dict[str, ReviewerRunMetrics],
+    list[RejectedFinding],
+]:
+    return run_codex_roles(
+        runner=runner,
+        worktree=worktree,
+        owner=TEST_OWNER,
+        roles=roles,
+        prompts_by_role={role: f"review as {role}" for role in roles},
+        model=None,
+        reasoning_effort=None,
+        wall_clock_budget_seconds=None,
+        session_id="sess-guard",
+    )
+
+
+class TestReadOnlyGuard:
+    def test_a_role_that_writes_is_refused_restored_and_stops_the_loop(
+        self, tmp_path: Path
+    ) -> None:
+        repo = guard_repo(tmp_path)
+        runner = _WritingRunner([_ok_result(), _ok_result()], repo, write_on={0})
+
+        docs, failures, metrics, _rejected = _roles_run(
+            runner, repo, ["Code Quality Reviewer", "Security Reviewer"]
+        )
+
+        assert docs == []
+        [failure] = failures
+        assert failure.role == "Code Quality Reviewer"
+        assert failure.reason == READ_ONLY_ROLE_WROTE
+        assert "stray.txt" in failure.detail
+        assert len(runner.calls) == 1
+        assert not (repo / "stray.txt").exists()
+        assert "Code Quality Reviewer" in metrics
+        bundle = diagnostics_bundle_dir("sess-guard")
+        assert not list(bundle.glob("code-quality-reviewer-document-*.json"))
+
+    def test_both_audit_attempts_share_one_before_snapshot(
+        self, tmp_path: Path
+    ) -> None:
+        """A write by the rejected first attempt is not pre-existing to the retry."""
+        repo = guard_repo(tmp_path)
+        runner = _WritingRunner(
+            [CodexRunResult(2, "", _FLAG_REJECTED), _ok_result()], repo, write_on={0}
+        )
+
+        with pytest.raises(ReadOnlyTurnRefusedError):
+            _run_codex_with_audit_degrade(
+                runner,
+                repo,
+                list(_DEGRADE_ARGV),
+                30,
+                "prompt",
+                guard=TEST_OWNER.guard(repo, "test-role"),
+            )
+
+        assert len(runner.calls) == 2
+
+    def test_an_unreadable_before_state_does_not_launch(self, tmp_path: Path) -> None:
+        plain = tmp_path / "not-a-repo"
+        plain.mkdir()
+        runner = _SequencedRunner([_ok_result()])
+
+        docs, failures, _metrics, _rejected = _roles_run(
+            runner, plain, ["Code Quality Reviewer"]
+        )
+
+        assert docs == []
+        [failure] = failures
+        assert failure.reason == "codex_error"
+        assert failure.detail == SNAPSHOT_FAILED
+        assert runner.calls == []

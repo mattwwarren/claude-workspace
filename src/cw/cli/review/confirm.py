@@ -52,6 +52,7 @@ from cw.dev_queue.crud import _find_ticket
 from cw.exceptions import CwError
 from cw.models import resolve_base_branch
 from cw.models.orchestrator_config.stage import StageExecutorConfig
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE, TurnSnapshot, take_snapshot
 from cw.review_convergence import (
     CONFIRM_CAUSE_BACKEND_ERROR,
     CONFIRM_CAUSE_BINARY_MISSING,
@@ -61,7 +62,6 @@ from cw.review_convergence import (
     refresh_diff_base,
     save_ledger,
     verify_diff_base,
-    worktree_state,
 )
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT, context_for_client
 from cw.tolerated_paths import tolerated_paths
@@ -246,6 +246,8 @@ def _run_round(
     reasoning_effort: str | None,
     resolution: ResolutionSpec | None = None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
+    tolerated: frozenset[str] = frozenset(),
+    recovery_refs: list[str] | None = None,
 ) -> RoundOutcome:
     """One codex review pass, no fix loop and no cw-imposed deadline (R20).
 
@@ -262,7 +264,8 @@ def _run_round(
 
     *resolution* (#2980) runs a conflict-resolution round over that spec
     instead: its diff is the spec's own, so the diff-base adapter is not
-    installed.
+    installed. *tolerated* and *recovery_refs* reach each role's read-only
+    guard (#4249).
     """
     from cw.codex_review import (
         CODEX_MAX_PROMPT_CHARS,
@@ -291,6 +294,8 @@ def _run_round(
                 max_prompt_chars=CODEX_MAX_PROMPT_CHARS,
                 resolution=resolution,
                 snapshots=snapshots,
+                tolerated=tolerated,
+                recovery_refs=recovery_refs,
             )
     except ReviewInputTooLargeError as exc:
         _round_failed(exc.cause, str(exc), _CODEX, extra=exc.payload())
@@ -310,10 +315,12 @@ def _run_claude_round(
     resolution: ResolutionSpec | None = None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
     tolerated: frozenset[str] = frozenset(),
+    recovery_refs: list[str] | None = None,
 ) -> RoundOutcome:
     """One Claude review pass (#2791), diffed from *base_ref*, no deadline.
 
-    *tolerated* (#3693) reaches the per-role mutation check; empty changes nothing.
+    *tolerated* (#3693) reaches the per-role read-only guard; empty changes
+    nothing. *recovery_refs* receives any ref the guard pins (#4249).
 
     Deferred imports for the same reason as :func:`_run_round`, and the same
     narrow ``try``: only ``run_claude_review`` itself can be a ``crash``.
@@ -345,6 +352,7 @@ def _run_claude_round(
             max_prompt_chars=CODEX_MAX_PROMPT_CHARS if resolution is not None else None,
             snapshots=snapshots,
             tolerated=tolerated,
+            recovery_refs=recovery_refs,
         )
     except ReviewInputTooLargeError as exc:
         _round_failed(exc.cause, str(exc), _CLAUDE, extra=exc.payload())
@@ -516,11 +524,13 @@ def run_backend_round(
     resolution: ResolutionSpec | None = None,
     snapshots: SnapshotContext | None = None,
     tolerated: frozenset[str] = frozenset(),
+    recovery_refs: list[str] | None = None,
 ) -> RoundOutcome:
     """One review round on *backend*; exit 3/4 come from inside (#2980).
 
-    *tolerated* (#3693) reaches the Claude per-role check only; the codex round
-    has no per-role check, and the whole-call check covers both backends.
+    *tolerated* (#3693) reaches each role's read-only guard on both backends
+    (#4249), and the whole-call check. *recovery_refs* receives every ref a
+    guard pins while restoring a role's write.
 
     The one place ``cw review confirm`` and ``cw review converge delta-confirm``
     launch a round, so a new round kwarg, a third backend or the effort default
@@ -552,6 +562,7 @@ def run_backend_round(
             resolution=resolution,
             snapshots=snapshots,
             tolerated=tolerated,
+            recovery_refs=recovery_refs,
         )
     return _run_round(
         task=task,
@@ -567,37 +578,65 @@ def run_backend_round(
         ),
         resolution=resolution,
         snapshots=snapshots,
+        tolerated=tolerated,
+        recovery_refs=recovery_refs,
     )
+
+
+def _refs_extra(recovery_refs: list[str]) -> dict[str, object] | None:
+    """The exit-4 ``recovery_refs`` key, only when a guard pinned a ref (#4249)."""
+    return {"recovery_refs": list(recovery_refs)} if recovery_refs else None
+
+
+def _artifacts_beside_ledger(snapshot: TurnSnapshot) -> list[tuple[str, str]]:
+    """The hashed artifacts, less the ledger.
+
+    A concurrent ledger write is reported by the ledger's own digest check, as a
+    refused record rather than a mutated worktree.
+    """
+    ledger = LEDGER_RELATIVE_PATH.as_posix()
+    return [entry for entry in snapshot.artifacts if entry[0] != ledger]
 
 
 def verified_verdict(
     *,
     backend: str,
     worktree: Path,
-    before: tuple[str, str],
+    before: TurnSnapshot,
     outcome: RoundOutcome,
     tolerated: frozenset[str],
+    recovery_refs: list[str],
 ) -> tuple[ReviewVerdict, str | None]:
     """The round's verdict and blocker reason, or exit 4 / exit 3 (#2980).
 
     The one failure mapping ``cw review confirm`` and ``cw review converge
     delta-confirm`` share. A worktree that changed across the whole call
-    (either backend), or a Claude round that reported a per-role mutation
-    (G4), is ``worktree_mutated``. No verdict is exit 3 when every failed role
+    (either backend, compare only), or a round whose read-only guard refused a
+    role (G4, #4249: ``codex_review_worktree_mutated`` or
+    ``read_only_role_wrote``), is ``worktree_mutated``; the refs the guards
+    pinned ride in ``recovery_refs`` when there are any. Once a role guard has
+    restored the tree the whole-call compare sees nothing, so the reason check
+    is what keeps the wire value. No verdict is exit 3 when every failed role
     failed on the backend side, else exit 4; a partial or a
     discarded-findings round is exit 4. Returns only a verdict the caller may
     act on, with the ``result_blocker_reason`` that decides what it means.
     """
     from cw.codex_review import CODEX_REVIEW_WORKTREE_MUTATED
 
-    after = worktree_state(worktree, tolerated=tolerated, log_tolerated=True)
-    if after != before:
-        _round_failed("worktree_mutated", _CALL_MUTATED_DETAIL, backend)
+    extra = _refs_extra(recovery_refs)
+    after = take_snapshot(worktree, tolerated=tolerated, log_tolerated=True)
+    # Artifacts too: one may change outside every role turn, during the call.
+    if (
+        after.git_state() != before.git_state()
+        or after.ignore_sources != before.ignore_sources
+        or _artifacts_beside_ledger(after) != _artifacts_beside_ledger(before)
+    ):
+        _round_failed("worktree_mutated", _CALL_MUTATED_DETAIL, backend, extra=extra)
     blocker = outcome.result.blocker
     reason = blocker.reason if blocker is not None else None
     details = blocker.details if blocker is not None else ""
-    if reason == CODEX_REVIEW_WORKTREE_MUTATED:
-        _round_failed("worktree_mutated", details, backend)
+    if reason in {CODEX_REVIEW_WORKTREE_MUTATED, READ_ONLY_ROLE_WROTE}:
+        _round_failed("worktree_mutated", details, backend, extra=extra)
     verdict = outcome.verdict
     if verdict is None:
         _fail_without_verdict(
@@ -611,10 +650,11 @@ def _finish_round(
     *,
     backend: str,
     worktree: Path,
-    before: tuple[str, str],
+    before: TurnSnapshot,
     outcome: RoundOutcome,
     managed: ConfirmationRun | None,
     tolerated: frozenset[str],
+    recovery_refs: list[str],
 ) -> None:
     """Map a completed round onto exit 4, exit 3, or the exit-0 verdict print."""
     verdict, reason = verified_verdict(
@@ -623,6 +663,7 @@ def _finish_round(
         before=before,
         outcome=outcome,
         tolerated=tolerated,
+        recovery_refs=recovery_refs,
     )
     if managed is not None:
         managed.pin.check(worktree)
@@ -710,7 +751,8 @@ def review_confirm(
     reviewers_failed, worktree_mutated, discarded_findings, and the
     prompt-size rejections input_too_large and file_too_large); prints
     {"available": true, "backend": <backend>, "round_failed": true, "cause":
-    ..., "detail": ...}, plus actual_chars, max_chars and file when known.
+    ..., "detail": ...}, plus actual_chars, max_chars and file when known,
+    and recovery_refs when a read-only guard pinned a reviewer's write.
     Nothing is recorded. A codex diff over the prompt limit is reviewed in
     per-directory shards first.
 
@@ -740,10 +782,11 @@ def review_confirm(
         base_branch=configured_base,
     )
     tolerated = tolerated_paths(get_client(task.client))
-    before = worktree_state(worktree, tolerated=tolerated)
+    before = take_snapshot(worktree, tolerated=tolerated)
     managed = validate_managed_round(
-        worktree, head=before[0], backend=backend, diff_base=confirmation_base
+        worktree, head=before.head, backend=backend, diff_base=confirmation_base
     )
+    recovery_refs: list[str] = []
     outcome = run_backend_round(
         backend=backend,
         task=task,
@@ -753,6 +796,7 @@ def review_confirm(
         model=model,
         reasoning_effort=reasoning_effort,
         tolerated=tolerated,
+        recovery_refs=recovery_refs,
     )
     _finish_round(
         backend=backend,
@@ -761,4 +805,5 @@ def review_confirm(
         outcome=outcome,
         managed=managed,
         tolerated=tolerated,
+        recovery_refs=recovery_refs,
     )
