@@ -15704,12 +15704,10 @@ class TestApplyStagedDecision:
         Proves the wiring between ``_derive_health``'s real output and the new
         gate -- not just a hand-built ``last_result`` dict.
 
-        ``reviewer_role="Architecture Reviewer"`` is deliberate post-#1856:
-        the fixture-default "Test Reviewer" role's ``status="degraded"`` is
-        now specifically carved out of health downgrade (see
-        ``test_test_reviewer_only_degraded_document_does_not_park_end_to_end``
-        below), so this park-path regression test pins a role the carve-out
-        does not apply to.
+        ``reviewer_role="Architecture Reviewer"`` dates from the #1856
+        carve-out, removed by #4253: every role's ``status="degraded"`` now
+        parks (see
+        ``test_test_reviewer_only_degraded_document_parks_end_to_end`` below).
         """
         from cw.codex_review import synthesize_codex_review_result
         from cw.dispatch import apply_staged_decision
@@ -15754,16 +15752,16 @@ class TestApplyStagedDecision:
         assert task.disposition == "review_health_gate"
         assert task.stage == Stage.REVIEW
 
-    def test_test_reviewer_only_degraded_document_does_not_park_end_to_end(
+    def test_test_reviewer_only_degraded_document_parks_end_to_end(
         self,
         tmp_path: Path,
         make_git_repo: Callable[..., Path],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """#1856 AC3 end-to-end: a Test-Reviewer-only ``status="degraded"``
-        document — the read-only-sandbox tax (Test Reviewer cannot start
-        pytest under codex review's read-only sandbox) — must NOT trigger the
-        review-health-gate park. Mirrors
+        """#4253 end-to-end: a Test-Reviewer-only ``status="degraded"``
+        document triggers the review-health-gate park. The #1856 carve-out
+        that let it through rested on cw's read-only reviewer sandbox, which
+        cw no longer chooses. Mirrors
         ``test_codex_review_degraded_document_parks_without_signoff`` above,
         but with the fixture-default Test Reviewer role, run through the same
         real ``synthesize_codex_review_result`` -> ``apply_staged_decision``
@@ -15786,9 +15784,9 @@ class TestApplyStagedDecision:
             default_branch="main",
             fix_loop_enabled=False,
         )
-        assert result.health.recommendation == "PROCEED"
+        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
         # #2123: match the measured HEAD to the sha the producer stamped, so
-        # the advance this test asserts is not preempted by the staleness gate.
+        # the park this test asserts is not preempted by the staleness gate.
         assert result.review.reviewed_sha == "sha"
         _stub_review_head_sha(monkeypatch, "sha")
 
@@ -15797,9 +15795,9 @@ class TestApplyStagedDecision:
             task, result.status, result.model_dump(mode="json"), self._clients(tmp_path)
         )
 
-        assert task.status == QueueItemStatus.PENDING
-        assert task.stage == Stage.FINALIZE
-        assert task.disposition != "review_health_gate"
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
+        assert task.disposition == "review_health_gate"
+        assert task.stage == Stage.REVIEW
 
 
 # ---------------------------------------------------------------------------
