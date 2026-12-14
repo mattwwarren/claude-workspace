@@ -246,6 +246,19 @@ def _edit_report(directory: Path, file_index: int, **changes: Any) -> None:
     path.write_text(json.dumps(payload))
 
 
+def test_only_xdist_worker_gw0_writes_the_report() -> None:
+    """Identical content from every worker hides a second writer in a file check,
+    so pin the guard itself: gw1 must not write, gw0 and a plain run must."""
+    from tests._ci_shard_plugin import _writes_report
+
+    def config(workerinput: dict[str, Any] | None) -> Any:
+        return type("Config", (), {"workerinput": workerinput})()
+
+    assert _writes_report(config({"workerid": "gw0"})) is True
+    assert _writes_report(config({"workerid": "gw1"})) is False
+    assert _writes_report(config(None)) is True
+
+
 def test_check_reports_passes_on_a_consistent_set(tmp_path: Path) -> None:
     _write_consistent(tmp_path)
     assert check_reports(tmp_path) == []
