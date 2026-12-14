@@ -58,9 +58,12 @@ from cw.reconcile import _csid_from_transcript, ticket_id_for_session
 from cw.session_retention import find_session_by_id
 from cw.stage_verification.spawn_queue_metadata import queue_metadata_for_spawn
 from cw.worker_effort import resolve_worker_effort_args
+from cw.worker_profile_launch import worker_profile_args
+from cw.worker_skill_settings import worker_skill_settings
 from cw.worktree import is_genuinely_live_home_reason, live_home_reason
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from cw.models import ClientConfig
@@ -595,6 +598,7 @@ def _write_hook_context(
     write_stop_hook: bool = True,
     daemon: NativeDaemonClient | None = None,
     bindings_block: str | None = None,
+    extra_settings: Mapping[str, object] | None = None,
 ) -> None:
     """Write hook config + correlation context into the worktree pre-spawn.
 
@@ -714,6 +718,7 @@ def _write_hook_context(
         settings = {
             **_build_hook_settings(context_path.resolve()),
             "env": daemon_worker_tmpdir_env(worktree.resolve()),
+            **(extra_settings or {}),
         }
         atomic_write_text(settings_path, json.dumps(settings, indent=2) + "\n")
     context: dict[str, object] = {
@@ -923,6 +928,9 @@ def spawn_create_impl(
         review_config=client.review,
         daemon=daemon,
         bindings_block=bindings_block_for(client, Harness.CLAUDE_NATIVE, ticket_id),
+        extra_settings=worker_skill_settings(
+            client, lane, worktree, purpose=purpose, orchestrator=orchestrator
+        ),
     )
 
     final_extra: list[str] = []
@@ -932,6 +940,11 @@ def spawn_create_impl(
         resolve_worker_effort_args(client.worker_model, client.worker_effort)
     )
     final_extra.extend(worker_disallowed_tools_arg(orchestrator=orchestrator))
+    final_extra.extend(
+        worker_profile_args(
+            client, lane=lane, cwd=worktree, purpose=purpose, orchestrator=orchestrator
+        )
+    )
     if extra_args:
         final_extra.extend(extra_args)
 

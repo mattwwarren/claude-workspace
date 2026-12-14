@@ -1,6 +1,6 @@
 [project]
 name = "claude-workspace"
-version = "1.119.0"
+version = "1.123.0"
 description = "Multi-session workspace orchestrator for Claude Code"
 readme = "README.md"
 authors = [
@@ -48,9 +48,6 @@ dev = [
     "pytest-cov>=6.0",
     "pytest-xdist>=3.5",
     "diff-cover>=9.0",
-    # Direct test dependency (#2072): asserts the generated aiderignore against
-    # the same gitwildmatch matcher aider itself uses.
-    "pathspec>=1.0",
     # Direct test dependency: starlette.testclient imports httpx. mcp 2.x
     # depends on httpx2, not httpx, so nothing else pulls it in any more;
     # without this pin the channel-server tests fail collection on a
@@ -72,19 +69,53 @@ build-backend = "hatchling.build"
 packages = ["src/cw"]
 
 [tool.hatch.build.targets.wheel.force-include]
-# The codex PLAN (#3060), IMPL (#3061) and FINALIZE (#3062) executors render their prompts from
-# cw's own copy of the plan, impl, finalize and prep-pr command docs, read at run time as package data (cw/data/commands). The
-# source is outside src/cw, so it is not the second-file clash warned about
-# above: nothing under packages already lands at this wheel path.
-".claude/commands/auto-dev-plan.md" = "cw/data/commands/auto-dev-plan.md"
-".claude/commands/auto-dev-impl.md" = "cw/data/commands/auto-dev-impl.md"
+# The wheel carries cw's skills, commands, agents and scripts as package data
+# under cw/data, which `cw skills install` copies into ~/.claude (#4111). The
+# codex PLAN (#3060), IMPL (#3061) and FINALIZE (#3062) executors also render
+# their prompts from cw/data/commands. The sources are outside src/cw, so they
+# are not the second-file clash warned about above.
+#
+# Commands are mapped one file at a time so that project-scoped docs
+# (frontmatter `project-scope: true`), ship-it.md above all, never reach
+# cw/data/commands: the codex FINALIZE renderer reads a tagged ship-it.md from
+# that directory. tests/test_skills_bundle.py fails when this list drifts from
+# .claude/commands.
+".claude/commands/auto-debt.md" = "cw/data/commands/auto-debt.md"
+".claude/commands/auto-dev-finalize-appendix.md" = "cw/data/commands/auto-dev-finalize-appendix.md"
 ".claude/commands/auto-dev-finalize.md" = "cw/data/commands/auto-dev-finalize.md"
+".claude/commands/auto-dev-impl-appendix.md" = "cw/data/commands/auto-dev-impl-appendix.md"
+".claude/commands/auto-dev-impl.md" = "cw/data/commands/auto-dev-impl.md"
+".claude/commands/auto-dev-intake-appendix.md" = "cw/data/commands/auto-dev-intake-appendix.md"
+".claude/commands/auto-dev-intake.md" = "cw/data/commands/auto-dev-intake.md"
+".claude/commands/auto-dev-plan-appendix.md" = "cw/data/commands/auto-dev-plan-appendix.md"
+".claude/commands/auto-dev-plan.md" = "cw/data/commands/auto-dev-plan.md"
+".claude/commands/auto-dev-review-appendix.md" = "cw/data/commands/auto-dev-review-appendix.md"
+".claude/commands/auto-dev-review.md" = "cw/data/commands/auto-dev-review.md"
+".claude/commands/auto-dev.md" = "cw/data/commands/auto-dev.md"
+".claude/commands/graduate-plan.md" = "cw/data/commands/graduate-plan.md"
+".claude/commands/handoff.md" = "cw/data/commands/handoff.md"
+".claude/commands/install-cw.md" = "cw/data/commands/install-cw.md"
+".claude/commands/orchestrate-phase.md" = "cw/data/commands/orchestrate-phase.md"
+".claude/commands/post-review.md" = "cw/data/commands/post-review.md"
 ".claude/commands/prep-pr.md" = "cw/data/commands/prep-pr.md"
+".claude/commands/queue-issues.md" = "cw/data/commands/queue-issues.md"
+".claude/commands/review-monitor.md" = "cw/data/commands/review-monitor.md"
+".claude/commands/review-sweep.md" = "cw/data/commands/review-sweep.md"
+".claude/commands/review.md" = "cw/data/commands/review.md"
+".claude/commands/session-done.md" = "cw/data/commands/session-done.md"
+".claude/commands/setup.md" = "cw/data/commands/setup.md"
+".claude/agents" = "cw/data/agents"
+".claude/skills" = "cw/data/skills"
+".claude/scripts" = "cw/data/scripts"
+"scripts/excluded-scripts.txt" = "cw/data/excluded-scripts.txt"
 
 [tool.cw.changelog_freeze]
 # Released CHANGELOG sections are frozen for this tag and every later one;
 # older tags are accepted history (#2304).
 since_tag = "v1.51.0"
+
+[tool.coverage.run]
+core = "sysmon"  # as CI measures (COVERAGE_CORE: sysmon); shortens a local run
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -272,9 +303,6 @@ ignore = [
     # with no RUNTIME use of any of them.
     "TC001",
 ]
-"src/cw/tui.py" = [
-    "TCH003",  # WatchRow Pydantic model needs runtime access to Path
-]
 "src/cw/pr_events_auth.py" = [
     # CW_PR_EVENTS_HMAC_SECRET_ENV holds an ENV VAR NAME string, not a secret
     # value -- bandit's heuristic flags any "*_ENV"/"*SECRET*" name assigned a
@@ -430,7 +458,10 @@ ignore = [
 # function level is the sanctioned mechanism, not a workaround.
 "src/cw/reconcile/review_recipes/address_review.py" = ["PLC0415"]
 # review_recipes.fix_agent defers the cw.spawn import inside dispatch_fix_agent
-# for the identical reason as address_review.py above (#2017). Inline import at
+# for the identical reason as address_review.py above (#2017). It also defers
+# cw.session_retention.find_session_by_id (#4103): session_retention imports
+# cw.reconcile at module top, so a module-level import closes a cycle that
+# breaks any process importing cw.session_retention first. Inline import at
 # function level is the sanctioned mechanism, not a workaround.
 "src/cw/reconcile/review_recipes/fix_agent.py" = ["PLC0415"]
 # review_recipes.auto_fix_ci defers cw.dev_queue.requeue_ticket (inside
@@ -480,6 +511,8 @@ ignore = [
 # startup cost (reason 3 above) and so tests can monkeypatch the names at their
 # source (reason 2 above).
 "src/cw/cli/review/confirm.py" = ["PLC0415"]
+# converge_roster defers cw.codex_review (#4113) for startup cost (reason 3 above).
+"src/cw/cli/review/converge_roster.py" = ["PLC0415"]
 "src/cw/cli/review/commands.py" = [
     "PLC0415",
     # `_AdjudicateInput.verdict`, `_VerifyFixesInput.verdict`,

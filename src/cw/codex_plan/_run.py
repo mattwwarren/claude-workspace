@@ -67,6 +67,7 @@ from cw.codex_plan._prompt import (
     prefetch_ticket,
     render_plan_prompt,
 )
+from cw.codex_plan._reemit import ReemitBudget, repair_gate_set_b
 from cw.codex_plan._result import (
     PARK_STATUSES,
     PLAN_BLOCKED,
@@ -201,6 +202,10 @@ class _Run:
     reasoning_effort: str | None
     usage: UsageAccumulator = NO_USAGE
     book: RoundBook = field(default_factory=RoundBook)
+    reemit: ReemitBudget = field(default_factory=ReemitBudget)
+    #: Findings-ledger friction tokens (#4245); shared by every copy of the
+    #: run, so a token survives ``run = gate.run``.
+    ledger_friction: list[str] = field(default_factory=list)
 
     # -- events -------------------------------------------------------------
 
@@ -575,7 +580,16 @@ def _scan(run: _Run, target: _McpTarget, round_: _Round) -> _Exit:
         prev_stage=STAGE_INTAKE,
     )
     round_ = replace(round_, settlements=parsed.settlements)
-    return _after_turn(run, parsed.plan_markdown, parsed.result, round_)
+    repaired = repair_gate_set_b(
+        run,
+        parsed.result,
+        parsed.plan_markdown,
+        target,
+        stage=STAGE_PLAN_GENERATED,
+    )
+    if isinstance(repaired, _Exit):
+        return repaired
+    return _after_turn(run, repaired, parsed.result, round_)
 
 
 def _plan(run: _Run) -> _Exit:
@@ -613,7 +627,8 @@ def _plan(run: _Run) -> _Exit:
 def _execute(run: _Run) -> None:
     """Plan, complete through the door, post, then emit ``session.completed``."""
     exit_ = _plan(run)
-    payload = with_usage_friction(exit_.result.model_dump(mode="json"), run.usage)
+    result = _with_friction(exit_.result, [*run.reemit.friction, *run.ledger_friction])
+    payload = with_usage_friction(result.model_dump(mode="json"), run.usage)
     complete_session_through_door(run.sid, payload, usage=run.usage)
     if exit_.post_text is not None:
         post_plan_comment(

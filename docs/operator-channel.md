@@ -25,20 +25,35 @@ submodel with three fields:
 ```yaml
 operator_channel_forward:
   event_types:
+    # The types `cw orchestrate watch` pages on (WATCHED_TYPES)
+    - session.needs_attention
+    - operator.escalation
+    - session.timed_out
+    - session.reap_proposed
+    - session.stage_timed_out_retried
+    - session.phantom_reverted
+    - session.liveness_changed
+    # Channel-only types
     - task.transition
     - task.deleted
-    - session.needs_attention
     - pr.registered
     - pr.ci_failed
     - pr.review_received
     - pr.mergeable
     - pr.merged
-    - session.liveness_changed
-    - operator.escalation
     - ticket.approval_failed
     - gate.auto_approve_failed
+    - gate.auto_approve_held
     - pr.action_taken
     - pr.action_failed
+    - gate.ssh_key_bypassed
+    - gate.disk_pressure_bypassed
+    - requeue.review_delivery_degraded
+    - review.verdict_comment_skipped
+    - ticket.snapshot_author_conflict
+    - outbox.entry_unverified
+    - outbox.entry_skipped
+    - outbox.entry_pending
   task_transition_statuses:
     - blocked_on_user
     - awaiting_operator_signoff
@@ -65,12 +80,14 @@ in `orchestrator.yaml` unless you want to override it.
   default (`stale_30m`) skips the earliest, most speculative staleness
   signal (`stale_15m`) and only surfaces once a session has been quiet for a
   more concerning window.
-- Every other admitted type (`task.deleted`, `session.needs_attention`, the
-  five PR-lifecycle types `pr.registered`/`pr.ci_failed`/`pr.review_received`/
-  `pr.mergeable`/`pr.merged`, `operator.escalation`,
-  `gate.auto_approve_failed`, `pr.action_taken`, `pr.action_failed`) forwards
-  unconditionally once present in `event_types` — there is no sub-condition
-  for them.
+- Every other admitted type forwards unconditionally once present in
+  `event_types` — there is no sub-condition for them. The latch below still
+  drops a repeat of a watched type.
+
+The default set is the attention watch's `WATCHED_TYPES`
+(`cw.models.enums`) plus the channel-only types; a test pins this block to
+the code default. `task.pending_stuck` (below) is not an event type, so it
+is not listed and an `event_types` override cannot suppress it.
 
 `operator.escalation` (RFC 0008 capstone, #1015) was added to the default
 forward set: it is the durable-escalation-latch's operator-facing signal,
@@ -107,6 +124,74 @@ This mirrors `default_signoff`'s asymmetry with `reap_policy`
 (config/CONFIG_REFERENCE.md): under-forwarding here is a silent
 operator-facing regression, so a config typo must fail loudly rather than
 quietly dropping events an operator is relying on.
+
+## Parity with `cw orchestrate watch` (#3976)
+
+The channel forwards what the attention watch pages on, through the watch's
+own classifier and rules, so a session subscribed to `cw-operator` does not
+also need the `cw orchestrate watch` Monitor.
+
+- **Watched types.** The default forward set includes every type in
+  `WATCHED_TYPES`: `session.needs_attention`, `operator.escalation`,
+  `session.liveness_changed`, and since #3976 `session.timed_out`,
+  `session.reap_proposed`, `session.stage_timed_out_retried` and
+  `session.phantom_reverted`. An `operator_channel_forward` override stays
+  authoritative: a type removed from `event_types` is not forwarded.
+- **Repeat suppression.** A watched-type page is keyed and latched exactly as
+  in the watch (`cw.attention_watch.Latch`): a repeat of the same key and
+  `renotify_marker` is dropped until a resolving event clears it
+  (`task.transition` for the ticket, except one that parks the row,
+  `ticket.requeued`, `task.deleted`, `lane.resumed` for the lane, a
+  client-wide `dispatch.tick` for `dispatch_loop_stale`, or a non-surfaced
+  liveness bucket for the ticket's liveness pages). The bridge reads those
+  clear types, and `session.liveness_changed` for the non-surfaced liveness
+  recovery, even when they are not in `event_types`; an event read only for
+  that is never pushed. Channel-only types (PR, outbox, `task.transition`,
+  ...) are never latched. A page with no `client` (such as the gh-availability outage
+  page) is never repeat-suppressed, because the watch cannot show it either
+  and no event clears its key. Nor is a page that names neither a ticket nor
+  a lane (such as `host_tmp_exhausted` or `freshness_gate_blocked`), because
+  no clear event can resolve its key; the one exception is the
+  `dispatch_loop_stale` page, which a client-wide `dispatch.tick` clears and
+  which therefore still latches. The latch runs before the digest step, so a
+  held `session.needs_attention` is still digest-buffered and its repeat is
+  dropped.
+- **Latch persistence.** One latch, saved in the bridge cursor record's
+  `extra` with the watch's `latch_version`. A latch saved under another
+  version, or whose saved cursor event is no longer in the inbox (pruned),
+  is dropped: some pages may repeat, none is lost.
+- **`next_command`.** Every forwarded watched-type push carries a
+  `next_command` key: the row's first next command, computed as the watch
+  computes its `next:` field (`null` when the event has no row, or when it
+  cannot be resolved). A payload key of the same name keeps its own value.
+  Other pushes are unchanged.
+- **`task.pending_stuck`.** Every 30 s the bridge runs the watch's
+  stuck-pending scan over PENDING rows of every client. A row held for 15
+  minutes by something that will not clear itself (a paused lane, the
+  ssh-key or disk-pressure gate) is pushed once per code as an ephemeral
+  `task.pending_stuck`, in the digest's envelope:
+
+  ```json
+  {
+    "event": "task.pending_stuck",
+    "ticket_id": "GEN-123",
+    "client": "acme",
+    "lane": "default",
+    "code": "lane_circuit_paused",
+    "detail": "lane default circuit breaker tripped (spawn_errors); no auto-resume is scheduled",
+    "pending_minutes": 15,
+    "next_command": "cw lane resume acme default",
+    "created_at": "2026-12-05T12:00:00+00:00"
+  }
+  ```
+
+  It is not a registered `OrchestratorEventType`, is never written to the
+  inbox, has no `id` or `correlation_id`, and is not digest-buffered. It is
+  always pushed and cannot be suppressed through `event_types`; a
+  client-scoped proxy still filters it by `client`. The stuck timer lives in
+  the server process, so a restart re-arms it.
+- **Live only.** As every push on this channel (#3972); the digest, its
+  delivery window and its idle floor are unchanged.
 
 ## Digest coalescing (RFC 0011 A6, #1162)
 
@@ -189,6 +274,21 @@ seconds of landing in the orchestrator inbox — an acceptable latency bound
 for attention events, which are inherently lower-frequency and less
 time-critical than the queue channel's own per-tick deltas.
 
+The `task.pending_stuck` scan is due at most once every 30 seconds. The tick
+checks that and, after the bridge has saved its cursor, hands the scan to a
+dedicated daemon worker thread (`cw.operator_attention.StuckScanWorker`,
+started on the first due scan); the poller thread never runs it and never
+waits for it. The scan costs seconds on a large queue, because each PENDING
+row's ticket view re-reads the whole dev queue and session state; running it
+inline once delayed every tick's `queue.*` and operator-channel pushes by
+that long every 30 seconds. The worker reads the dev queue without a lock,
+builds a ticket view only for PENDING rows (none when no row is PENDING),
+makes no network call, and broadcasts the pushes itself. Only one scan is in
+flight: a scan still running when the next is due is skipped, not queued, so
+that interval is lost and the next is due 30 seconds later. A scan failure is
+logged as `"operator stuck-scan error"` and neither kills the worker nor
+blocks or re-forwards events.
+
 The bridge call is isolated in its own `try/except`, outside the queue
 poller's `_file_lock`, so a bug in the bridge can never block or delay the
 `queue.*` broadcasts running in the same tick. A bridge failure logs
@@ -269,7 +369,8 @@ deferral once tracked in #1003.
 
 There is no `operator-channel serve` subcommand — the channel rides the
 existing `cw queue-channel serve` process (`cw_queue_events_server.make_app()`
-mounts the three `cw-operator` routes alongside its own three). Start (or
+mounts the two `cw-operator` SSE routes and the `/operator/` subscription
+routes alongside its own three). Start (or
 keep running) `cw queue-channel serve` as usual; `cw-operator` becomes
 available on the same host/port automatically.
 
@@ -280,25 +381,93 @@ session is connected is not pushed later; it stays in the channel log, and a
 held ticket stays visible in the dev queue. See
 [`event-channel-wire-contract.md`](event-channel-wire-contract.md).
 
-### `--client-id` scoping
+### Subscriptions (#3979)
 
-Like `cw-queue-events`, the `cw-operator` proxy accepts an optional
-`--client-id` to scope the subscription to one client's events (matched
-against each admitted event's `client` payload field). The
-`CW_OPERATOR_EVENTS_CLIENT_ID` env var is an equivalent alternative
-(`--client-id` wins when both are set). Omitting both relays every admitted
-event across all clients.
+The server filters `cw-operator` pushes per connection. Each proxy process
+makes a connection id (`uuid4().hex`), dials
+`/sse/operator/?connection_id=<id>`, and registers a **subscription** for it
+in an in-memory registry on the `cw queue-channel serve` process: one client,
+optionally narrowed to lanes and tickets. The rule is the one
+`cw orchestrate watch --client/--lane/--ticket` applies. A connection without
+the query parameter (an older proxy) still gets the unfiltered stream. The
+registry is not persisted and records no orchestrator event; it changes no
+dev-queue row.
 
-**Known gap:** `pr.registered`'s payload has no `client` key (a pre-existing
-producer gap; fixing the producer is out of scope for this channel — see
-GitHub #1002). The `cw-operator` proxy special-cases `pr.registered` to
-always relay it regardless of `--client-id`, since a client-scoped operator
-silently missing PR registrations is worse than rare cross-client noise on
-this one low-volume event type. This is the same trade-off, applied
-one level downstream, that the filter engine itself does not need to make
-(the filter's `event_types`/`task_transition_statuses`/`liveness_min_bucket`
-fields have no notion of `client` at all — client scoping is a proxy-side
-concern only).
+**Initial scope.** At start the proxy subscribes to, in order:
+
+- nothing, in a dispatched worker session (a worker does not subscribe; its
+  `subscribe` tool is refused). Logged and pushed at warning;
+- `--client-id`, else `CW_OPERATOR_EVENTS_CLIENT_ID`;
+- the client inferred from the current directory (its workspace, repo or a
+  dispatch-worktree base), as `cw orchestrator-start` infers it.
+
+When inference fails (two clients claim the directory, no client does, or
+`clients.yaml` cannot be read) the session is subscribed to nothing: the
+proxy logs the reason at ERROR, forwards nothing, and pushes
+`subscription_empty` at error level once. It never falls back to the
+unfiltered stream (ARCHITECTURE.md §7 principle 12). Call `subscribe`.
+
+**Held until registered.** The server holds a connection's records until its
+first registration is answered, then filters them against the result, so
+nothing broadcast between connect and registration is lost on success. An
+empty or rejected scope discards them.
+
+**What a scoped session receives.** Events whose `client` matches, narrowed by
+lane and ticket. Events with no client are not forwarded, except
+`pr.registered`, whose payload has no `client` key (a producer gap, #1002) and
+so goes to every connection that has a client. Client-less pages, such as a
+fleet-wide `session.needs_attention` (`gh_availability_outage`) or the roster
+skip-streak page, reach `cw event tail` and connections without a
+subscription only. The `session.needs_attention.digest` each connection gets
+holds only the entries in its scope, with `count` and `title` recomputed; a
+connection with no matching entry gets no digest.
+
+**Latch gap.** The server keeps one page latch for all connections. A page
+sent while no connected session matched it is not sent again; the row stays
+parked, and `status` shows it.
+
+**Tools.** The proxy serves four MCP tools, each returning JSON text (an
+error sets `is_error`). None changes a dev-queue row:
+
+- `subscribe(client, lanes?, tickets?)`: replace the subscription. An
+  unknown client or lane is refused and the previous scope stays.
+- `status()`: the subscription, the rows in scope that are parked (including
+  held) or stuck right now with their next `cw` command, and other sessions
+  whose scope or marks overlap. An error means the state is unknown, not that
+  nothing is parked.
+- `mark(ticket | pr)` and `unmark(ticket | pr)`: tell other sessions you are
+  working on a ticket or PR. Advisory only. Marks are dropped when the
+  connection drops and are not re-sent after a reconnect.
+
+**`peer_marks`.** When another connection holds a mark in the same client for
+the push's ticket or PR, the push carries
+`peer_marks: [{connection_id, ticket, pr, marked_at}]` (per entry in a
+digest). Connection ids outside the proxy are always the first 8 characters.
+A push with no peer mark is unchanged, and the channel log on disk never is.
+
+**HTTP routes.** On the queue-events server, next to `/sse/operator`:
+
+- `PUT` / `GET /operator/subscriptions/{id}`: set the scope / read `status`;
+- `PUT` / `DELETE /operator/subscriptions/{id}/marks`: add / remove a mark;
+- `GET /operator/presence?client=&lane=&ticket=`: `{"present": bool}`,
+  whether any connected session's subscription matches that row.
+
+Errors are `{"error": <code>, "detail": <text>}`. **These routes carry no
+authentication and are for loopback use**, on the same terms as
+`/sse/operator`: binding `cw queue-channel serve --host` to a non-loopback
+address exposes parked rows and presence, as it already exposes the events.
+
+**Failure behaviour.** On every connect the proxy registers after the client's
+`initialized` and before relaying, then sends `upstream_reconnected` with a
+note that marks were dropped. A rejected registration (400, 422, 503) pushes
+`subscription_rejected`; the server holds an empty scope until `subscribe`. A
+server with no subscription routes (404, an older cw) pushes
+`subscription_unsupported` and the proxy forwards nothing until the server is
+restarted. Unreachable state is always an error, never an empty list.
+
+**Upgrade order.** Restart `cw queue-channel serve` first, then the sessions.
+A new proxy against an old server forwards nothing; an old proxy against a
+new server keeps its unfiltered stream.
 
 ## Degradation contract
 

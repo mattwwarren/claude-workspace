@@ -132,7 +132,7 @@ def apply_worker_tmpdir(env: dict[str, str], worktree: Path) -> Path:
     (``native_daemon.daemon_worker_tmpdir_env``, the worker's own dir written
     into ``settings.local.json``; ``native_daemon._spawn_clean_env`` with
     ``Path.home()``, the neutral supervisor fallback ``~/.cw/tmp``, #2672;
-    ``codex_runner.build_codex_run_env``, ``local_runner.build_env``,
+    ``codex_runner.build_codex_run_env``,
     ``opencode_runner.build_env``), so a worker never writes scratch files to
     the host's shared ``/tmp`` tmpfs -- the 2026-09-27 ENOSPC incident.
     Unconditionally overrides (not ``setdefault``) any inherited value, the
@@ -180,6 +180,12 @@ def resolve_task_worktree(
     a convergence ledger there and checks its ticket id and clean sha. The
     repair fence (#4040) is the second such caller: it snapshots the path under
     the lock, then probes the checkout after the lock before trusting the ledger.
+    Rule 5a (``dispatch.routing.stage_failure``, #4053) is the third caller: its
+    finalize regress can run under the lock, and it measures ``MERGE_HEAD`` from
+    the path with a filesystem read. It may skip the probe because the IMPL-gate
+    re-check (``dispatch.impl_gates``) re-resolves with verification and parks
+    on a foreign or unresolvable worktree, so a flag stamped from a foreign
+    checkout cannot change the outcome.
     """
     if task.worktree_path is not None:
         return task.worktree_path

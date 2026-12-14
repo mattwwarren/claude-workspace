@@ -6,7 +6,7 @@ section text) and nothing else; cw copies the adjudication section from the
 deferred-findings artifact (#3543). Every result is
 built here from cw's own measurements: ``schema_version``, ``ticket_id``,
 ``stage_reached``, ``worktree_path``, ``branch``, ``fork_point_sha``,
-``commits`` (``local_runner.git_facts``; ``stamp_stage_facts`` is not used),
+``commits`` (``branch_git_facts.git_facts``; ``stamp_stage_facts`` is not used),
 ``pr`` (cw's verified :class:`~cw.gh.PrHead`), ``review`` (zeros, as the doc
 templates carry), ``scope.tier`` (``resolve_review_scope_tier``) and
 ``plan_source`` (``resolve_plan_source``).
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.auto_dev_result import PlanSource, ScopeTier, StageReached
-    from cw.local_runner import GitFacts
+    from cw.branch_git_facts import GitFacts
 
 #: ``CODEX_MUST_FIX_FINDINGS`` is imported above from its one definition in
 #: ``cw.auto_dev_result.schema._vocab``; ``finalize_gates`` reads it from here.

@@ -16,6 +16,7 @@ from unittest.mock import patch
 import pytest
 
 from cw.branch_ahead import merge_in_progress
+from cw.branch_git_facts import GitFacts
 from cw.codex_impl._resume import (
     advance_payload,
     bound_operator_comments,
@@ -23,7 +24,6 @@ from cw.codex_impl._resume import (
 )
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.dispatch.impl_gates import _should_gate_for_unconcluded_finalize_regress_merge
-from cw.local_runner import GitFacts
 from cw.models import Stage, TicketTask
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
 from cw.stage_verification.impl_feedback import MergeOutcome, abort_leftover_merge
@@ -48,6 +48,7 @@ from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._tool_fakes import stdin_contains
 from tests.test_codex_impl_run import (
     BRANCH,
+    PLAN,
     TICKET,
     WIDGET,
     Harness,
@@ -185,10 +186,33 @@ def test_a_resumed_run_scope_checks_the_earlier_commits_too(
     commit_tracked_file(h.worktree, "prior.py")
     h.turn()
     with patch(
-        "cw.codex_impl._run.run_scope_conformance", wraps=run_scope_conformance
+        "cw.codex_impl._post_turn.run_scope_conformance", wraps=run_scope_conformance
     ) as spy:
         assert h.run().status == "stage_complete"
     assert {"prior.py", WIDGET} <= set(spy.call_args.kwargs["touched"])
+
+
+def test_a_plan_edited_during_the_turn_does_not_widen_gate_2(
+    harness: Callable[..., Harness],
+) -> None:
+    """#3920: six earlier commits sit above the floor; the turn lists them all."""
+    install_real_guard_script()
+    h = harness(scope=None)
+    priors = [f"prior_{n}.py" for n in range(6)]
+    for name in priors:
+        commit_tracked_file(h.worktree, name)
+    start = h.head()
+    widened = PLAN.replace(
+        f"- {WIDGET}\n", "".join(f"- {n}\n" for n in (WIDGET, *priors))
+    )
+    h.turn(files={WIDGET: "WIDGET = 1\n", ".cw/plan.md": widened})
+    result = h.run()
+    _assert_block(result, "plan_scope_drift")
+    assert result.blocker is not None
+    for name in priors:
+        assert f"- {name}" in result.blocker.details
+    assert (h.worktree / ".cw" / "plan.md").read_text(encoding="utf-8") == PLAN
+    assert_clean_after_refusal(h.worktree, start)
 
 
 def test_a_resumed_turn_that_changes_nothing_blocks(
@@ -237,7 +261,7 @@ def test_an_advance_whose_push_fails_blocks_impl_not_pushed(
     h = harness()
     _commit(h, "done.py", trailer=_TRAILER)
     refused = subprocess.CalledProcessError(1, "push", stderr="denied")
-    with patch("cw.codex_impl._run.push_and_verify_head", side_effect=refused):
+    with patch("cw.codex_impl._post_turn.push_and_verify_head", side_effect=refused):
         result = h.run()
     _assert_block(result, "impl_not_pushed")
     assert h.runner.calls == []
@@ -251,7 +275,7 @@ def test_a_trailer_on_an_earlier_commit_resumes_with_gates(
     _commit(h, "later.py")
     h.turn()
     with patch(
-        "cw.codex_impl._run.run_scope_conformance", wraps=run_scope_conformance
+        "cw.codex_impl._post_turn.run_scope_conformance", wraps=run_scope_conformance
     ) as spy:
         result = h.run()
     assert result.status == "stage_complete", result.blocker and result.blocker.details
@@ -550,11 +574,11 @@ def test_conflict_markers_left_in_a_conflicted_file_block_before_staging(
 
 def _spy_staging(h: Harness, calls: list[str], index: list[str]) -> Any:
     """Patches recording the order of the merge check and every staging step."""
-    from cw.codex_impl import _run as impl_run
+    from cw.codex_impl import _post_turn as impl_post_turn
 
-    real_check = impl_run.merge_unresolved_block
-    real_touched = impl_run.cycle_touched_paths
-    real_stage = impl_run.stage_cycle
+    real_check = impl_post_turn.merge_unresolved_block
+    real_touched = impl_post_turn.cycle_touched_paths
+    real_stage = impl_post_turn.stage_cycle
 
     def _check(*args: Any, **kwargs: Any) -> Any:
         calls.append("merge_unresolved_block")
@@ -570,8 +594,9 @@ def _spy_staging(h: Harness, calls: list[str], index: list[str]) -> Any:
         return real_stage(*args, **kwargs)
 
     return (
-        patch("cw.codex_impl._run.merge_unresolved_block", _check),
-        patch("cw.codex_impl._run.cycle_touched_paths", _touched),
+        patch("cw.codex_impl._post_turn.merge_unresolved_block", _check),
+        patch("cw.codex_impl._post_turn.cycle_touched_paths", _touched),
+        patch("cw.codex_impl._post_turn.stage_cycle", _stage),
         patch("cw.codex_impl._run.stage_cycle", _stage),
     )
 
@@ -588,8 +613,8 @@ def test_an_untouched_binary_conflict_blocks_before_anything_is_staged(
     calls: list[str] = []
     index: list[str] = []
     h.turn()
-    check, touched, stage = _spy_staging(h, calls, index)
-    with check, touched, stage:
+    check, touched, stage, restore_stage = _spy_staging(h, calls, index)
+    with check, touched, stage, restore_stage:
         result = h.run()
     _assert_block(result, IMPL_FAILED)
     assert result.blocker is not None
@@ -626,7 +651,7 @@ def test_a_merge_still_in_progress_after_the_commit_blocks_before_the_push(
     commit_tracked_file(h.worktree, "prior.py")
     h.turn()
     still = ImplBlock(IMPL_FAILED, "merge_in_progress: forced")
-    with patch("cw.codex_impl._run.merge_unconcluded_block", return_value=still):
+    with patch("cw.codex_impl._post_turn.merge_unconcluded_block", return_value=still):
         result = h.run()
     _assert_block(result, IMPL_FAILED)
     assert result.blocker is not None

@@ -81,21 +81,23 @@ def print_fixed_width_table(
         click.echo("  ".join(f"{v:<{w}}" for v, w in zip(row, col_widths, strict=True)))
 
 
-def parse_iso_before(before: str) -> datetime:
-    """Parse a --before value as an ISO 8601 timestamp. Raises CwError on failure.
+def parse_iso_before(before: str, *, flag: str = "--before") -> datetime:
+    """Parse a *flag* value as an ISO 8601 timestamp. Raises CwError on failure.
 
     Shared by ``cw event prune`` (cli/queues.py) and ``cw session prune``
     (cli/session_prune.py) — extracted here (#1983) after both commands
-    independently carried an identical private copy.
+    independently carried an identical private copy. *flag* names the option in
+    the error and the naive-timestamp warning; ``cw usage-report`` passes
+    ``--since``/``--until`` (#3551).
     """
     try:
         before_ts = datetime.fromisoformat(before)
     except ValueError as exc:
-        msg = f"Cannot parse --before value '{before}' as ISO timestamp."
+        msg = f"Cannot parse {flag} value '{before}' as ISO timestamp."
         raise CwError(msg) from exc
     if before_ts.tzinfo is None:
         click.echo(
-            f"Warning: --before '{before}' has no timezone; assuming UTC",
+            f"Warning: {flag} '{before}' has no timezone; assuming UTC",
             err=True,
         )
         before_ts = before_ts.replace(tzinfo=UTC)

@@ -53,16 +53,20 @@ _CONSTANTS = {
 
 # The complete importable surface: every project-defined top-level name the
 # flat ``cli/stop_hook.py`` bound before the split, plus the four #2566
-# pre-lock sentinel helpers and the three #2348 continuation defs (37 defs and
-# classes, the six constants, and ``logger``). Third-party/stdlib names the old
+# pre-lock sentinel helpers, the three #2348 continuation defs, and the six
+# #4034 early-return names (43 defs and classes, the six constants, and
+# ``logger``). Third-party/stdlib names the old
 # module merely imported (``get_native_daemon_client``, ``load_state``, ...) are
 # deliberately NOT part
 # of the surface -- see ``TestPatchOwnership.test_package_binds_no_patched_global``.
 EXPECTED_EXPORTS = {
-    # Defs and classes (40)
+    # Defs and classes (46)
+    "StopEarlyReturn",
+    "StopIdentity",
     "_HeadlessResolution",
     "_LockedStop",
     "_PreparedSentinel",
+    "_StopSkipped",
     "_agent_spawn_stamp_is_clear",
     "_armed_running_task",
     "_build_completed_payload",
@@ -79,6 +83,7 @@ EXPECTED_EXPORTS = {
     "_page_sentinel_unroutable",
     "_park_if_abandoned",
     "_parse_headless_sentinel",
+    "_peek_session_for_stop",
     "_peek_staged_emit_result",
     "_prepare_claude_usage",
     "_prepare_headless_sentinel",
@@ -98,7 +103,9 @@ EXPECTED_EXPORTS = {
     "_stamp_staged_route_outcome",
     "_turn_ended_in_tool_error",
     "_verify_headless_scope",
+    "build_stop_identity",
     "maybe_continue_headless_turn",
+    "record_stop_early_return",
     "signal_stop",
     # Constants (6)
     *_CONSTANTS,
@@ -143,7 +150,7 @@ class TestPackageExportCompleteness:
     """Guards that ``cw.cli.stop_hook`` keeps its full pre-split surface."""
 
     def test_expected_surface_size(self) -> None:
-        assert len(EXPECTED_EXPORTS) == 47
+        assert len(EXPECTED_EXPORTS) == 53
 
     def test_project_defined_names_match_surface(self) -> None:
         """Every def/class/command bound on the package is in the surface."""
@@ -244,6 +251,8 @@ PATCH_OWNERSHIP = [
     ),
     ("_prepare_claude_usage", "claude_project_dir", f"{_PKG}.usage_prepare"),
     ("_prepare_claude_usage", "read_transcript_usage", f"{_PKG}.usage_prepare"),
+    ("_peek_session_for_stop", "load_state", f"{_PKG}.locked"),
+    ("record_stop_early_return", "record_event", f"{_PKG}.early_return"),
     ("_verify_headless_scope", "reconcile_result_scope", f"{_PKG}.sentinel"),
     (
         "_verify_headless_scope",
@@ -278,10 +287,16 @@ class TestPatchOwnership:
         assert _function_globals(function) is namespace
         assert global_name in namespace
 
+    def test_early_return_module_never_touches_state(self) -> None:
+        """#4034: only ``locked`` may import ``load_state`` / ``sessions_lock``."""
+        namespace = vars(importlib.import_module(f"{_PKG}.early_return"))
+        assert "load_state" not in namespace
+        assert "sessions_lock" not in namespace
+
     def test_package_binds_no_patched_global(self) -> None:
         """A stale ``cw.cli.stop_hook.<global>`` target fails loudly.
 
-        The package re-exports only its own 46 names, never a third-party
+        The package re-exports only its own 52 names, never a third-party
         global a submodule imports, so a patch left on the package raises
         instead of resolving and silently not intercepting. A global with any
         reader still in the package itself is exempt until that reader moves.
@@ -423,6 +438,26 @@ class TestLoggerNamePinned:
             PINNED_LOGGER_NAME
         ]
 
+    def test_record_stop_early_return_logs_under_pinned_name(
+        self, tmp_config_dir: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """#4034: the early-return record logs under the pinned name."""
+        identity = stop_hook.StopIdentity(
+            cw_session_id="sess-pin-early",
+            cwd="/tmp/wt-pin-early",
+            claude_session_id=None,
+            client=None,
+            ticket_id=None,
+            background_task_count=0,
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=PINNED_LOGGER_NAME):
+            stop_hook.record_stop_early_return(
+                stop_hook.StopEarlyReturn.SESSION_NOT_FOUND, identity, None
+            )
+
+        assert _names_of(caplog, "session_not_found") == [PINNED_LOGGER_NAME]
+
     def test_package_logger_uses_pinned_name(self) -> None:
         assert stop_hook.logger.name == PINNED_LOGGER_NAME
 
@@ -433,7 +468,9 @@ LOGGING_SUBMODULES = [
     "agent_stamp",
     "command",
     "continuation",
+    "early_return",
     "locked",
+    "payload",
     "sentinel",
     "usage_prepare",
 ]

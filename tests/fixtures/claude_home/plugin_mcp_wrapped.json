@@ -1,0 +1,37 @@
+{
+  "mcpServers": {
+    "awsiac": {
+      "args": [
+        "example-iac-mcp-server@latest"
+      ],
+      "command": "uvx"
+    },
+    "awsknowledge": {
+      "type": "http",
+      "url": "https://knowledge.example.invalid"
+    },
+    "awspricing": {
+      "args": [
+        "example-pricing-mcp-server@latest"
+      ],
+      "command": "uvx",
+      "disabled": false,
+      "env": {
+        "FASTMCP_LOG_LEVEL": "ERROR"
+      },
+      "timeout": 120000,
+      "type": "stdio"
+    },
+    "discord": {
+      "command": "bun",
+      "args": [
+        "run",
+        "--cwd",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "--shell=bun",
+        "--silent",
+        "start"
+      ]
+    }
+  }
+}

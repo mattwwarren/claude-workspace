@@ -309,7 +309,6 @@ CW_RUNS_UNTIL_STOPPED: Mapping[tuple[str, ...], frozenset[str]] = {
     ("orchestrate", "run"): frozenset({"--once"}),
     ("orchestrate", "watch"): frozenset(),
     ("board",): frozenset({"--once"}),
-    ("watch",): frozenset(),
     ("pr-channel", "serve"): frozenset(),
     ("pr-channel", "proxy"): frozenset(),
     ("queue-channel", "serve"): frozenset(),

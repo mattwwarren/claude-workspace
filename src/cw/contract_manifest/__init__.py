@@ -10,7 +10,7 @@ only, the sentinel fragments of ``cw.opencode_runner`` and the IMPL commit
 trailer constant of ``cw.codex_impl._result``.
 
 **Authoring rule: tag every new contract rule.** A new rule in a command doc
-gets a tag and a manifest element with all four cells, and every ``Status``
+gets a tag and a manifest element with all three cells, and every ``Status``
 value and known ``blocker.reason`` must sit in some element's ``covers``.
 
 **Element unit.** An element is one of the following, matched on column-0

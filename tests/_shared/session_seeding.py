@@ -29,7 +29,13 @@ from cw.models import (
     SessionStatus,
     TicketTask,
 )
-from cw.models.usage import SessionUsage, TokenTotals, UsageState
+from cw.models.usage import (
+    SessionUsage,
+    TokenTotals,
+    UsageStage,
+    UsageState,
+    UsageUnavailableReason,
+)
 from cw.orchestrate import TickSummary
 
 if TYPE_CHECKING:
@@ -330,6 +336,88 @@ def _usage(input_tokens: int, output_tokens: int) -> SessionUsage:
             )
         },
     )
+
+
+def _make_usage(
+    *,
+    state: UsageState = UsageState.RECORDED,
+    by_model: Mapping[str, TokenTotals] | None = None,
+    by_stage: Mapping[UsageStage, TokenTotals] | None = None,
+    unavailable_turns: int = 0,
+    unavailable_reason: UsageUnavailableReason | None = None,
+    subagents: Mapping[str, TokenTotals] | None = None,
+    start_context_tokens: int | None = None,
+    subagent_transcripts: int = 0,
+) -> SessionUsage:
+    """Rich ``SessionUsage`` builder for the usage report (#3551).
+
+    The sibling ``_usage`` builds one model ``"m"``; this one expresses
+    multi-model, per-stage, PARTIAL (with ``unavailable_turns`` / a reason),
+    UNAVAILABLE (empty ``by_model``), subagent and start-context shapes.
+    """
+    return SessionUsage(
+        state=state,
+        by_model=dict(by_model or {}),
+        by_stage=dict(by_stage or {}),
+        unavailable_turns=unavailable_turns,
+        unavailable_reason=unavailable_reason,
+        subagents=dict(subagents or {}),
+        start_context_tokens=start_context_tokens,
+        subagent_transcripts=subagent_transcripts,
+    )
+
+
+def _make_claude_usage(totals: TokenTotals, **kwargs: Any) -> SessionUsage:
+    """A Claude transcript record shape (#4103): one model ``"m"`` and the
+    ``UsageStage.SESSION`` key only ``cw.claude_usage`` writes. *kwargs* go to
+    :func:`_make_usage` (``state``, ``subagents``, ``start_context_tokens``...).
+    """
+    return _make_usage(
+        by_model={"m": totals}, by_stage={UsageStage.SESSION: totals}, **kwargs
+    )
+
+
+_USAGE_ANCHOR = datetime(2026, 12, 4, 12, tzinfo=UTC)
+
+
+def _tot(
+    inp: int = 0,
+    out: int = 0,
+    *,
+    cached: int = 0,
+    write: int = 0,
+    reasoning: int = 0,
+    turns: int = 1,
+) -> TokenTotals:
+    return TokenTotals(
+        input_tokens=inp,
+        cached_input_tokens=cached,
+        cache_write_input_tokens=write,
+        output_tokens=out,
+        reasoning_tokens=reasoning,
+        turns=turns,
+    )
+
+
+def _sess(
+    sid: str,
+    usage: SessionUsage | None,
+    *,
+    anchor: datetime = _USAGE_ANCHOR,
+    cost: dict[str, float] | None = None,
+    **overrides: object,
+) -> Session:
+    kwargs: dict[str, object] = {
+        "id": sid,
+        "name": f"client-a/auto-dev/T-{sid}",
+        "status": SessionStatus.COMPLETED,
+        "started_at": anchor,
+        "completed_at": anchor,
+        "usage": usage,
+        "cost_breakdown": cost,
+    }
+    kwargs.update(overrides)
+    return _make_daemon_session(**kwargs)
 
 
 def _route_blocked(task: TicketTask, last: dict[str, object]) -> TicketTask:

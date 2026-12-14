@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
+from cw._log_redaction import shorten_arg
 from cw._util import MCP_EXTRA_MSG
 from cw.atomic import atomic_write_text
 from cw.config import state_dir
@@ -431,11 +432,16 @@ def make_app() -> Starlette:
     from cw._events_channel_base import build_server_notification
     from cw._sse_util import _send_or_close
     from cw.cw_operator_events import build_operator_routes
+    from cw.operator_subscription_routes import build_subscription_routes
+    from cw.subscription_registry import SubscriptionRegistry
 
     mcp_server: Server[None] = Server("cw-queue-events")
     sse = SseServerTransport("/messages")
 
-    operator_routes = build_operator_routes()
+    # One registry per app (#3979): the operator SSE route fills it, the
+    # /operator/ routes read and change it.
+    registry = SubscriptionRegistry()
+    operator_routes = build_operator_routes(registry)
 
     _start_poller()
 
@@ -479,6 +485,9 @@ def make_app() -> Starlette:
             *operator_routes,
             Mount("/sse", app=_sse_asgi),
             Mount("/messages", app=sse.handle_post_message),
+            # cw-operator subscription registry (#3979); unauthenticated,
+            # for loopback use like /sse/operator.
+            *build_subscription_routes(registry),
         ],
         middleware=[Middleware(_SSESlashMiddleware)],
     )
@@ -486,10 +495,24 @@ def make_app() -> Starlette:
     return app
 
 
+class _ShortConnectionIds(logging.Filter):
+    """Cut connection ids to 8 characters in uvicorn's access log lines."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Arguments only: uvicorn's formatter unpacks them, so keep the tuple.
+        if isinstance(record.args, tuple):
+            record.args = tuple(shorten_arg(arg) for arg in record.args)
+        return True
+
+
+_access_log_filter = _ShortConnectionIds()
+
+
 def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
     """Start the server. Blocks until interrupted."""
     import uvicorn
 
+    logging.getLogger("uvicorn.access").addFilter(_access_log_filter)
     uvicorn.run(make_app(), host=host, port=port)
 
 

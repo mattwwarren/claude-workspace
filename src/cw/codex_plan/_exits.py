@@ -10,14 +10,16 @@ steps) stays in ``_run.py`` and is named here only for typing.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from cw.codex_plan._plan_rules import PLAN_RULE_LIST_VERSION
 from cw.codex_plan._post import PlanCommentKind, render_park_comment
 from cw.codex_plan._result import (
     DECISIONS_NOT_RECORDED_PREFIX,
     PLAN_BLOCKED,
+    PLAN_LEDGER_NOT_RECORDED_PREFIX,
     PLAN_NO_OP,
     STAGE_PLAN_GENERATED,
     STAGE_PLAN_REVIEWED,
@@ -25,6 +27,7 @@ from cw.codex_plan._result import (
     PlanDraftError,
     backup_plan_md,
     clean_plan_text,
+    draft_body,
     draft_fingerprint_on_disk,
     existing_plan_md_fingerprint,
     plan_md_replaced_token,
@@ -32,13 +35,27 @@ from cw.codex_plan._result import (
     write_plan_draft,
     write_plan_md,
 )
-from cw.codex_plan._stations import StationsOutcome, run_plan_stations, stamp_markers
+from cw.codex_plan._stations import (
+    PLAN_REVIEWER,
+    StationBlock,
+    StationsOutcome,
+    run_plan_stations,
+    stamp_markers,
+)
+from cw.codex_review import CODEX_ERROR
 from cw.dev_queue.lifecycle import _plan_body_signoff_ok
 from cw.dev_queue.operator_constraints import record_plan_constraints
 from cw.exceptions import CwError
 from cw.models import OrchestratorEventType, Stage
 from cw.plan_decisions import parse_plan_decisions
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
+from cw.plan_ledger import (
+    FindingKind,
+    LedgerUntrustedError,
+    ReviewedFinding,
+    complete_lineage,
+    record_station_review,
+)
 from cw.stage_verification.plan_gates import (
     CODEX_PLAN_ARTIFACT_MISSING,
     check_artifact,
@@ -95,6 +112,11 @@ def _with_friction(result: AutoDevResult, tokens: list[str]) -> AutoDevResult:
     return result.model_copy(
         update={"friction_highlights": [*result.friction_highlights, *tokens]}
     )
+
+
+def _with_station_record(exit_: _Exit, stations: StationsOutcome) -> _Exit:
+    """*exit_* with the stations' record-only friction tokens appended (#4246)."""
+    return replace(exit_, result=_with_friction(exit_.result, stations.friction()))
 
 
 def _bound(
@@ -159,19 +181,131 @@ def _record_decisions(run: _Run, plan_text: str) -> str | None:
     return None
 
 
-def _park(run: _Run, plan_text: str, check: ApprovalCheck) -> _Exit:
-    """A park exit: write the draft, run advisory stations, render the comment."""
+def _not_recorded(run: _Run, exc: Exception) -> None:
+    """Log and record a ledger write that did not happen; the stage goes on."""
+    _log.warning(
+        "plan ledger not recorded ticket_id=%s client=%s error=%s",
+        run.task.ticket_id,
+        run.client.name,
+        type(exc).__name__,
+    )
+    run.ledger_friction.append(f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}{type(exc).__name__}")
+
+
+def _reviewed_findings(stations: StationsOutcome) -> list[ReviewedFinding]:
+    """The Plan Reviewer's findings, with P2's classification when it ran.
+
+    ``assessments[i]`` classifies ``reviewer_findings[i]`` (#4246): both come
+    from the one Plan Reviewer document, one to one.
+    """
+    if not stations.assessments:
+        return [ReviewedFinding(finding=f) for f in stations.reviewer_findings]
+    return [
+        ReviewedFinding(
+            finding=finding,
+            kind=FindingKind(assessment.kind),
+            effective_severity=assessment.effective_severity,
+            rule_id=assessment.rule_id,
+            rule_list_version=PLAN_RULE_LIST_VERSION,
+        )
+        for finding, assessment in zip(
+            stations.reviewer_findings, stations.assessments, strict=True
+        )
+    ]
+
+
+def _ledger_stations(
+    run: _Run, plan_text: str, stations: StationsOutcome
+) -> StationsOutcome:
+    """Record this run's Plan Reviewer outcome in the findings ledger (#4245).
+
+    An untrusted ledger fails closed: the outcome comes back blocked
+    ``codex_error`` (not retry-eligible). Any other refusal or failure (a
+    cap, an OSError, a lock timeout, a stale compare-and-set) is a WARNING
+    and a friction token, and the outcome is returned unchanged.
+    """
+    if not stations.plan_reviewed and not stations.reviewer_findings:
+        return stations
+    try:
+        record_station_review(
+            run.client,
+            run.task.ticket_id,
+            station=PLAN_REVIEWER,
+            plan_text=plan_text,
+            draft_fingerprint=compute_plan_draft_fingerprint(draft_body(plan_text)),
+            findings=_reviewed_findings(stations),
+            reviewed=stations.plan_reviewed,
+        )
+    except LedgerUntrustedError as exc:
+        _log.warning(
+            "plan ledger untrusted ticket_id=%s client=%s reason=%s",
+            run.task.ticket_id,
+            run.client.name,
+            exc.reason,
+        )
+        block = StationBlock(
+            CODEX_ERROR, f"plan ledger untrusted: {exc.reason}", retry_eligible=False
+        )
+        return replace(stations, block=block)
+    except (CwError, OSError) as exc:
+        _not_recorded(run, exc)
+    return stations
+
+
+def _close_ledger(run: _Run) -> None:
+    """Complete the ledger's lineage once the plan is published (#4245).
+
+    The plan is already on disk, so any failure is a friction token only.
+    """
+    try:
+        complete_lineage(run.client, run.task.ticket_id)
+    except (CwError, OSError) as exc:
+        _not_recorded(run, exc)
+
+
+def _advisory_stations(
+    run: _Run, plan_text: str, prior: StationsOutcome | None = None
+) -> StationsOutcome:
+    """The advisory stations, ledgered before *prior*'s records are carried."""
+    stations = _ledger_stations(
+        run,
+        plan_text,
+        run_plan_stations(
+            runner=run.runner,
+            worktree=run.worktree,
+            plan_text=plan_text,
+            model=run.model,
+            reasoning_effort=run.reasoning_effort,
+            session_id=run.sid,
+            binding=False,
+        ),
+    )
+    return stations if prior is None else stations.carrying(prior)
+
+
+def _park(
+    run: _Run,
+    plan_text: str,
+    check: ApprovalCheck,
+    *,
+    prior: StationsOutcome | None = None,
+) -> _Exit:
+    """A park exit: write the draft, run advisory stations, render the comment.
+
+    *prior* (a revision cycle's first stations outcome) has its records
+    carried onto this exit's friction ahead of the advisory run's own.
+    """
     draft_fingerprint = _write_draft_best_effort(run, plan_text)
     result = _bound(run, check.result, bind_draft=draft_fingerprint is not None)
-    stations = run_plan_stations(
-        runner=run.runner,
-        worktree=run.worktree,
-        plan_text=plan_text,
-        model=run.model,
-        reasoning_effort=run.reasoning_effort,
-        session_id=run.sid,
-        binding=False,
-    )
+    stations = _advisory_stations(run, plan_text, prior)
+    if stations.block is not None:
+        exit_ = _blocked_with_draft(
+            run,
+            stations.block.reason,
+            stations.block.details,
+            fingerprint=draft_fingerprint,
+        )
+        return _with_station_record(exit_, stations)
     comment = render_park_comment(
         ticket_id=run.task.ticket_id,
         client_name=run.client.name,
@@ -181,7 +315,8 @@ def _park(run: _Run, plan_text: str, check: ApprovalCheck) -> _Exit:
         advisory_findings=stations.findings,
         mismatch=check.mismatch is not None,
     )
-    return _Exit(result, comment, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
+    exit_ = _Exit(result, comment, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
+    return _with_station_record(exit_, stations)
 
 
 def _consolidated_block(
@@ -202,15 +337,15 @@ def _consolidated_block(
     """
     draft_fingerprint = _write_draft_best_effort(run, plan_text)
     parked = _bound(run, check.result, bind_draft=draft_fingerprint is not None)
-    stations = run_plan_stations(
-        runner=run.runner,
-        worktree=run.worktree,
-        plan_text=plan_text,
-        model=run.model,
-        reasoning_effort=run.reasoning_effort,
-        session_id=run.sid,
-        binding=False,
-    )
+    stations = _advisory_stations(run, plan_text)
+    if stations.block is not None:
+        exit_ = _blocked_with_draft(
+            run,
+            stations.block.reason,
+            stations.block.details,
+            fingerprint=draft_fingerprint,
+        )
+        return _with_station_record(exit_, stations)
     comment = render_park_comment(
         ticket_id=run.task.ticket_id,
         client_name=run.client.name,
@@ -228,20 +363,31 @@ def _consolidated_block(
         retry_eligible=True,
         plan_draft_fingerprint=draft_fingerprint,
     )
-    result = _with_friction(exit_.result, list(check.result.friction_highlights))
+    result = _with_friction(
+        exit_.result, [*check.result.friction_highlights, *stations.friction()]
+    )
     return _Exit(result, comment, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
 
 
 def binding_stations(run: _Run, plan_text: str) -> StationsOutcome:
-    """Run both stations over *plan_text*, binding (the first block stops)."""
-    return run_plan_stations(
-        runner=run.runner,
-        worktree=run.worktree,
-        plan_text=plan_text,
-        model=run.model,
-        reasoning_effort=run.reasoning_effort,
-        session_id=run.sid,
-        binding=True,
+    """Run both stations over *plan_text*, binding (the first block stops).
+
+    The outcome is ledgered (#4245) before it is returned, so an untrusted
+    ledger comes back as a ``codex_error`` block with no ``must_fix``, which
+    starts no revision turn.
+    """
+    return _ledger_stations(
+        run,
+        plan_text,
+        run_plan_stations(
+            runner=run.runner,
+            worktree=run.worktree,
+            plan_text=plan_text,
+            model=run.model,
+            reasoning_effort=run.reasoning_effort,
+            session_id=run.sid,
+            binding=True,
+        ),
     )
 
 
@@ -260,6 +406,9 @@ def _complete(
     normal state after a regress into PLAN) is replaced only once both
     stations are clean and both markers verify; it is snapshotted first and
     the replacement is audited as a friction token (#3498).
+
+    Every exit carries the stations' record-only friction (#4246); an exit
+    the revision cycle returns already carries its own.
     """
     stations = binding_stations(run, plan_text)
     if stations.block is not None and revise is not None:
@@ -267,6 +416,15 @@ def _complete(
         if isinstance(cycle, _Exit):
             return cycle
         plan_text, stations = cycle
+    return _with_station_record(
+        _publish_reviewed_plan(run, result, plan_text, stations), stations
+    )
+
+
+def _publish_reviewed_plan(
+    run: _Run, result: AutoDevResult, plan_text: str, stations: StationsOutcome
+) -> _Exit:
+    """After the stations: block on theirs, else stamp and write ``.cw/plan.md``."""
     if stations.block is not None:
         block = stations.block
         return _blocked_with_draft(
@@ -309,6 +467,7 @@ def _complete(
             ".cw/plan.md does not carry both sign-off markers",
             fingerprint=fingerprint,
         )
+    _close_ledger(run)
     run.emit(
         OrchestratorEventType.STAGE_ENTERED,
         STAGE_PLAN_REVIEWED,

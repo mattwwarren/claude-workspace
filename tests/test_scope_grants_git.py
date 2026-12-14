@@ -78,20 +78,11 @@ def _grant(config: ClientConfig, head: str, **overrides: object) -> ScopeGrant:
     return make_grant(**fields)
 
 
-def _write_plan(repo: Path) -> Path:
-    """The plan lives inside the repo: the script reads thresholds near it."""
-    plan = repo / ".cw" / "plan.md"
-    plan.parent.mkdir(parents=True, exist_ok=True)
-    plan.write_text(_PLAN, encoding="utf-8")
-    return plan
-
-
 def _gate(repo: Path, task: TicketTask, scratch: Path) -> str:
     block, friction = run_scope_conformance(
         repo,
         task=task,
         plan_text=_PLAN,
-        plan_path=_write_plan(repo),
         touched=_TOUCHED,
         scratch=scratch,
     )

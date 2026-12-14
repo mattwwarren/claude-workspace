@@ -743,7 +743,7 @@ class ReviewVerdict(BaseModel):
     ``capability_mode``/``capability_reason`` record which filesystem-capability
     mode the reviewers actually ran under (#1709) — ``"capable"`` or
     ``"degraded"``, with the classified reason on the degraded branch. Both stay
-    ``None`` for executors that have no such concept (LocalExecutor) rather than
+    ``None`` for executors that have no such concept rather than
     defaulting to a mode nobody probed. Purely recorded: nothing in
     ``consolidate_verdict`` or the health derivation reads them.
 

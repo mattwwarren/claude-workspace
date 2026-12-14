@@ -313,3 +313,31 @@ def test_classifier_unterminated_quote_gives_no_verdict(tmp_path: Path) -> None:
     payload = _payload(_headless_worktree(tmp_path), 'pre-commit install "oops')
 
     assert classify_hook_install(payload) is None
+
+
+# ---------------------------------------------------------------------------
+# #4267: a gate job's --command string is scanned like a `bash -c` script
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 /x/gate_job.py run --name t --command 'pre-commit install'",
+        "python3 /x/gate_job.py run --name t --command='uv run pre-commit uninstall'",
+        '"$GATE_JOB" run --name t --command "pre-commit install"',
+    ],
+)
+def test_refuses_hook_install_inside_a_gate_job_command(
+    tmp_path: Path, command: str
+) -> None:
+    result = _invoke(_headless_worktree(tmp_path), command)
+
+    assert result.exit_code == _BLOCK_EXIT
+    assert result.stderr == REFUSAL_REASON + "\n"
+
+
+def test_gate_job_without_a_command_option_is_allowed(tmp_path: Path) -> None:
+    command = "python3 /x/gate_job.py run --name lint --command"
+
+    assert _invoke(_headless_worktree(tmp_path), command).exit_code == 0

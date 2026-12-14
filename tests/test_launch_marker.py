@@ -28,8 +28,8 @@ from cw.launch_marker import (
     read_boot_id,
     read_since_boot_ns,
 )
-from cw.local_runner import read_process_start_time_ns
 from cw.models import LaunchMarker
+from cw.process_start_time import read_process_start_time_ns
 
 # Above every default pid_max (Linux caps it at 2**22), so nothing runs there.
 _NONEXISTENT_PID = 2_000_000_000

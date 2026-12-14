@@ -14,7 +14,13 @@ stamper and the artifacts), :mod:`._tracker` (the tracker fingerprint and the
 resolutions source), :mod:`._settle` (settlement validation and the deferred
 stubs), :mod:`._resume` (the resume gate, the fast path and the round cap),
 :mod:`._revise` (the revision turn and the review revision cycle),
-:mod:`._stations` (the review stations and markers), :mod:`._post` (the plan,
+:mod:`._text_turn` (the read-only text turn the revision and the format
+re-emit share), :mod:`._reemit` (the one format re-emit per dispatch),
+:mod:`._stations` (the review stations and markers), :mod:`._plan_rules` (the
+Plan Reviewer's closed rule list), :mod:`._plan_schema` (its output schema and
+parser), :mod:`._plan_assess` (the record-only rule classifier),
+:mod:`._plan_record` (the station friction records and the classification
+sidecar, #4246), :mod:`._post` (the plan,
 park and blocking comments), :mod:`._exits` (the park and completion exits)
 and :mod:`._run` (the ordered flow, :func:`run_plan_stage_and_complete`).
 """

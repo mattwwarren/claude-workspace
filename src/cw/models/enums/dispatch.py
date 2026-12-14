@@ -43,6 +43,10 @@ class DispatchSkipReason(StrEnum):
     TICKET_CLOSED (#1605) is likewise per-task and outside the precedence
     chain: emitted when the closed-ticket guard cancels a PENDING row whose
     GitHub issue is CLOSED.
+    SCOPE_RETRY_UNVERIFIED (#4042) is likewise per-task and outside the
+    precedence chain: emitted when the pre-spawn gate defers a claimed row whose
+    open scope drift retry could not be re-verified. Nothing is written; the row
+    returns to PENDING and a streak of 15 minutes pages once.
     HOST_CAPACITY_GATED ranks just above CAP_FULL (#1444): a fleet-wide
     ``OrchestratorConfig.host_session_budget`` ceiling on concurrently-running
     DAEMON sessions across the whole host, folded into the per-client
@@ -64,6 +68,7 @@ class DispatchSkipReason(StrEnum):
     WORKTREE_OCCUPIED = "worktree_occupied"
     BINDING_BLOCKED = "binding_blocked"
     TICKET_CLOSED = "ticket_closed"
+    SCOPE_RETRY_UNVERIFIED = "scope_retry_unverified"
     SPAWN_ERROR = "spawn_error"
     LANE_CIRCUIT_PAUSED = "lane_circuit_paused"
     SPAWN_ERROR_BACKOFF = "spawn_error_backoff"

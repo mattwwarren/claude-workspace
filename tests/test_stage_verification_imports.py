@@ -58,6 +58,7 @@ _EXPECTED_MODULES = frozenset(
         "impl_merge_adopt",
         "impl_merge_conflict",
         "impl_operator_directions",
+        "impl_plan_pin",
         "impl_regress_findings",
         "impl_regress_ledger",
         "impl_resume",
@@ -90,11 +91,13 @@ _OLD_PATHS = (
 
 #: Codex packages whose surviving submodule sets are pinned.
 _REMAINING_CODEX_MODULES = {
-    "cw.codex_finalize": {"__init__", "_argv", "_post", "_prompt", "_run"},
+    "cw.codex_finalize": {"__init__", "_argv", "_post", "_prompt", "_run", "_ship"},
     "cw.codex_impl": {
         "__init__",
         "_argv",
         "_post",
+        "_post_turn",
+        "_pre_turn",
         "_prompt",
         "_result",
         "_resume",
@@ -106,15 +109,21 @@ _REMAINING_CODEX_MODULES = {
         "_approval",
         "_argv",
         "_exits",
+        "_plan_assess",
+        "_plan_record",
+        "_plan_rules",
+        "_plan_schema",
         "_post",
         "_preflight",
         "_prompt",
+        "_reemit",
         "_result",
         "_resume",
         "_revise",
         "_run",
         "_settle",
         "_stations",
+        "_text_turn",
         "_tracker",
     },
 }
@@ -220,7 +229,7 @@ def _package_modules() -> list[Path]:
 def test_module_set_is_pinned() -> None:
     names = {_short_name(p, _PACKAGE) for p in _package_modules()}
     assert names == _EXPECTED_MODULES
-    assert len(names) == 31
+    assert len(names) == 32
 
 
 @pytest.mark.parametrize("path", _package_modules(), ids=lambda p: p.stem)

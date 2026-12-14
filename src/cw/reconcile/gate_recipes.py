@@ -306,10 +306,9 @@ def _plan_of_record_body(
 ) -> str | None:
     """Return the plan-of-record body, tracker-first with a `.cw/plan.md` fallback.
 
-    Why tracker-first (opposite of local_runner.build_task_message's
-    .cw-first order): that function fills a local cache for Stage-2 task
-    prompts; this gate checks *current* approval freshness, for which the
-    tracker is the authoritative, freshest source. The GitHub-only tracker
+    Why tracker-first (the opposite of a ``.cw``-first cache read): this gate
+    checks *current* approval freshness, for which the tracker is the
+    authoritative, freshest source. The GitHub-only tracker
     read is skipped when ``_tracker_allows_github_fetch`` says the client's
     tracker is positively non-GitHub (a ``gh`` call against a Linear id can
     only fail, and every reconcile tick would pay for it, #1906). Falls back

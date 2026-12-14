@@ -21,16 +21,16 @@ from unittest.mock import Mock, patch
 import pytest
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_finalize_stage
 from cw.codex_finalize import _run
-from cw.codex_finalize._run import _context
+from cw.codex_finalize._ship import _context
 from cw.codex_review import _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS
 from cw.codex_runner import CodexRunResult
 from cw.config import load_state
 from cw.dev_queue import load_dev_queue
 from cw.dev_queue.dispositions import _extract_pr_url
 from cw.events import read_events
-from cw.local_runner import UNEXPECTED_ERROR
 from cw.merge_probe import MergeProbe
 from cw.models import (
     ClientConfig,
@@ -112,15 +112,18 @@ _COMMENT_EVENTS = [
     OrchestratorEventType.REVIEW_VERDICT_COMMENT_SKIPPED,
     OrchestratorEventType.REVIEW_VERDICT_COMMENT_UNVERIFIED,
 ]
+#: ``(module stem, name)``: each traced step on the module whose body reads it
+#: (#4174). ``run_finalize_quality_gates`` is read by both modules.
 _TRACED = (
-    "run_approval_fence",
-    "run_finalize_quality_gates",
-    "probe_default",
-    "push_ahead",
-    "create_pr_for",
-    "run_review_artifacts",
-    "check_automerge_allowed",
-    "arm",
+    ("_ship", "run_approval_fence"),
+    ("_run", "run_finalize_quality_gates"),
+    ("_ship", "run_finalize_quality_gates"),
+    ("_run", "probe_default"),
+    ("_run", "push_ahead"),
+    ("_run", "create_pr_for"),
+    ("_ship", "run_review_artifacts"),
+    ("_ship", "check_automerge_allowed"),
+    ("_ship", "arm"),
 )
 
 
@@ -224,10 +227,12 @@ class Harness:
 
     def trace(self) -> Harness:
         """Record the order of the flow's mechanical steps in :attr:`order`."""
-        from cw.codex_finalize import _run
+        from cw.codex_finalize import _run, _ship
 
-        for name in _TRACED:
-            real = getattr(_run, name)
+        modules = {"_run": _run, "_ship": _ship}
+        for stem, name in _TRACED:
+            module = modules[stem]
+            real = getattr(module, name)
 
             def _wrapper(
                 *args: Any, _real: Any = real, _name: str = name, **kw: Any
@@ -235,7 +240,7 @@ class Harness:
                 self.order.append(_name)
                 return _real(*args, **kw)
 
-            self.monkeypatch.setattr(f"cw.codex_finalize._run.{name}", _wrapper)
+            self.monkeypatch.setattr(module, name, _wrapper)
         return self
 
 
@@ -1507,7 +1512,7 @@ def test_an_epic_child_repair_hands_the_repaired_head_to_arm(
         )
 
     h.monkeypatch.setattr(
-        "cw.codex_finalize._run.check_mergeability_repairing", _repair
+        "cw.codex_finalize._ship.check_mergeability_repairing", _repair
     )
     result = h.run()
 
@@ -2093,7 +2098,7 @@ def test_the_scratch_directory_is_removed_after_the_run(
 
 
 class TestContext:
-    """``_run._context``: the cw-context.json reader never raises."""
+    """``_ship._context``: the cw-context.json reader never raises."""
 
     def test_absent_is_empty(self, tmp_path: Path) -> None:
         assert _context(tmp_path) == {}

@@ -69,6 +69,14 @@ if TYPE_CHECKING:
 
 _SHELLS: Final = frozenset({"bash", "sh", "zsh", "dash"})
 _EVAL: Final = "eval"
+# The gate job runner (#4267): its ``--command`` string is a script that
+# ``gate_slot`` hands to ``bash -c``, so the guards scan it like one.
+_GATE_JOB_SCRIPT: Final = "gate_job.py"
+_GATE_JOB_VARIABLES: Final = frozenset({"$GATE_JOB", "${GATE_JOB}"})
+_GATE_JOB_RUN: Final = "run"
+_GATE_JOB_COMMAND_OPTION: Final = "--command"
+_GATE_JOB_COMMAND_PREFIX: Final = "--command="
+_PYTHON_RE: Final = re.compile(r"python(?:3(?:\.[0-9]+)?)?")
 # ``bash -c "bash -c '...'"`` is followed this many levels, then given up on.
 # Heredoc bodies reuse the bound: a body is read as a script of its own, and
 # one nested this deep is read without heredoc detection.
@@ -509,8 +517,49 @@ def dash_c_script(args: list[str]) -> str | None:
     return None
 
 
+def is_gate_job_token(token: str) -> bool:
+    """Whether *token* names the gate job runner (#4267).
+
+    Hooks see the raw command text, so the unexpanded ``$GATE_JOB`` /
+    ``${GATE_JOB}`` variable the resolver fences set counts as well as the
+    ``gate_job.py`` basename.
+    """
+    return token in _GATE_JOB_VARIABLES or basename(token) == _GATE_JOB_SCRIPT
+
+
+def gate_job_command(args: list[str]) -> str | None:
+    """The ``--command`` value the runner executes, from *args*, the words after
+    a gate job token.
+
+    The last one wins: ``gate_job.py`` parses with argparse, which keeps the
+    last occurrence, so reading an earlier one would hide what actually runs.
+    """
+    command: str | None = None
+    for index, arg in enumerate(args):
+        if arg == _GATE_JOB_COMMAND_OPTION:
+            command = args[index + 1] if index + 1 < len(args) else None
+        elif arg.startswith(_GATE_JOB_COMMAND_PREFIX):
+            command = arg[len(_GATE_JOB_COMMAND_PREFIX) :]
+    return command
+
+
+def gate_job_run_args(segment: list[str]) -> list[str] | None:
+    """The words after the script when *segment* is a ``gate_job.py run`` call.
+
+    The script is the command word itself or the first argument of a
+    ``python``/``python3`` interpreter. None for any other segment.
+    """
+    start = 1 if segment and _PYTHON_RE.fullmatch(basename(segment[0])) else 0
+    if len(segment) <= start + 1 or not is_gate_job_token(segment[start]):
+        return None
+    if segment[start + 1] != _GATE_JOB_RUN:
+        return None
+    return segment[start + 2 :]
+
+
 def nested_scripts(segment: list[str]) -> Iterator[str]:
-    """Scripts *segment* hands to ``bash -c`` (or another shell) or ``eval``.
+    """Scripts *segment* hands to ``bash -c`` (or another shell), ``eval``, or a
+    gate job's ``--command`` (#4267: ``gate_slot`` runs it with ``bash -c``).
 
     One at a time: each ``eval`` word yields the whole suffix after it, so
     building them all first takes memory quadratic in the number of words.
@@ -521,6 +570,10 @@ def nested_scripts(segment: list[str]) -> Iterator[str]:
             yield " ".join(segment[index + 1 :])
         elif name in _SHELLS:
             script = dash_c_script(segment[index + 1 :])
+            if script is not None:
+                yield script
+        elif is_gate_job_token(token):
+            script = gate_job_command(segment[index + 1 :])
             if script is not None:
                 yield script
 

@@ -7,6 +7,9 @@ name) and ``cw.models.enums``.
 
 from __future__ import annotations
 
+import logging
+from typing import ClassVar
+
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -23,8 +26,17 @@ from cw.models.enums import (
     SandboxMode,
     Stage,
 )
-from cw.models.orchestrator_config.constants import CLAUDE_NATIVE_BACKEND, CODEX_BACKEND
+from cw.models.orchestrator_config.constants import (
+    _LOGGER_NAME,
+    CLAUDE_NATIVE_BACKEND,
+    CODEX_BACKEND,
+    REMOVED_BACKENDS,
+)
 from cw.models.runtime_capabilities import normalize_runtime_capabilities
+
+# Retired stage-executor keys already warned about in this process (#3995): the
+# warning fires once per process, not once per validated stage.
+_WARNED_RETIRED_STAGE_KEYS: set[str] = set()
 
 
 class ModelPrice(BaseModel):
@@ -56,7 +68,6 @@ class StageExecutorConfig(BaseModel):
     # fill Session.cost_breakdown, never Session.cost_usd. Resolved like
     # `model`: a lane's stage config replaces the client's wholesale.
     model_prices: dict[str, ModelPrice] = Field(default_factory=dict)
-    endpoint: str | None = None  # OpenAI-compatible base URL for local backend
     # Codex-only: pinned as `-c model_reasoning_effort=<value>` on every codex
     # reviewer and fix invocation, which beats ~/.codex/config.toml. Defaults
     # to "high" (#1711 R1: a reviewer's failure mode is a missed MUST_FIX, so
@@ -89,6 +100,37 @@ class StageExecutorConfig(BaseModel):
     # leaves the marker off. Resolved like `model`: a lane's finalize block
     # replaces the client's wholesale, opt-in included.
     review_monitor_opt_in: StrictBool = False
+
+    # Keys that only the removed local executor read (#3995). Stripped with one
+    # warning per process so an existing opencode config keeps loading.
+    _RETIRED_KEYS: ClassVar[frozenset[str]] = frozenset({"endpoint"})
+
+    @model_validator(mode="before")
+    @classmethod
+    def _strip_retired_endpoint(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        present = sorted(cls._RETIRED_KEYS & set(data))
+        if not present:
+            return data
+        kept = {key: value for key, value in data.items() if key not in present}
+        fresh = [key for key in present if key not in _WARNED_RETIRED_STAGE_KEYS]
+        if fresh:
+            _WARNED_RETIRED_STAGE_KEYS.update(fresh)
+            logging.getLogger(_LOGGER_NAME).warning(
+                "stage executor: ignoring retired setting(s) %s -- the local"
+                " executor was removed (#3995); delete them from clients.yaml",
+                ", ".join(fresh),
+            )
+        return kept
+
+    @field_validator("backend")
+    @classmethod
+    def _reject_removed_backend(cls, value: str) -> str:
+        removed = REMOVED_BACKENDS.get(value)
+        if removed is not None:
+            raise ValueError(removed)
+        return value
 
     @field_validator("runtime_capabilities")
     @classmethod

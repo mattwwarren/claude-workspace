@@ -26,16 +26,18 @@ through this package:
   validated loading. Imports ``_constants``, ``_models`` and ``_primitives``.
 - ``_recovery`` — the archive/promotion transaction engine, its crash-recovery
   state machine and ``recover_workspace``. Imports every submodule above.
+- ``_continuity`` — bound input checks, read-only projection and retry grants.
 - ``_rounds`` — the round API: ``initialize_workspace``,
   ``reconcile_workspace``, ``record_document``, ``record_failure``,
-  ``record_reprompt`` and ``finish_workspace``. Imports every submodule above.
+  ``record_reprompt``, ``retry_role`` and ``finish_workspace``.
 
-Besides the nine public names, ``__all__`` re-exports the thirteen private
+Besides the eleven public names, ``__all__`` re-exports the thirteen private
 names ``tests/test_review_workspace.py`` reaches through the package. Tests
 that patch a name patch it on the submodule that calls it, not here: a patch
 on this package rebinds only the re-export.
 """
 
+from cw.review_workspace._continuity import inspect_review
 from cw.review_workspace._lock import _workspace_lock
 from cw.review_workspace._manifest import _new_transaction
 from cw.review_workspace._marker import (
@@ -63,6 +65,7 @@ from cw.review_workspace._rounds import (
     record_document,
     record_failure,
     record_reprompt,
+    retry_role,
 )
 
 __all__ = [
@@ -83,9 +86,11 @@ __all__ = [
     "_write_transaction",
     "finish_workspace",
     "initialize_workspace",
+    "inspect_review",
     "reconcile_workspace",
     "record_document",
     "record_failure",
     "record_reprompt",
     "recover_workspace",
+    "retry_role",
 ]

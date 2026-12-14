@@ -11,10 +11,14 @@ It was split out of a single ``cli/stop_hook.py`` module (#2496); every
 importing this package imports ``command``, which registers ``signal-stop``
 on ``main``. Submodules, in dependency order:
 
-- ``_constants`` -- reason and key constants, and the pinned
-  :data:`_LOGGER_NAME`. Imports from no sibling.
-- ``payload`` -- stdin payload and ``cw-context.json`` resolution. Imports
-  from no sibling.
+- ``_constants`` -- reason and key constants, the #4034
+  :class:`StopEarlyReturn` reasons, and the pinned :data:`_LOGGER_NAME`.
+  Imports from no sibling.
+- ``payload`` -- stdin payload and ``cw-context.json`` resolution; logs each
+  identity-less early return (#4034). Imports ``_constants``.
+- ``early_return`` -- the #4034 early-return audit trail
+  (:func:`record_stop_early_return`, :class:`StopIdentity`). Imports
+  ``_constants``, plus ``cw.events`` and ``cw.models``.
 - ``transcripts`` -- transcript-candidate discovery shared by ``park`` and
   ``continuation`` (#3623). Imports from no sibling.
 - ``park`` -- the #2135 abandoned-exit park. Imports ``transcripts``.
@@ -31,16 +35,20 @@ on ``main``. Submodules, in dependency order:
   headless turn: the qualifying gates, the capped dev-queue counter and the
   ``block`` decision on stdout. Imports ``_constants`` and ``transcripts``
   only (plus ``cw.dev_queue``, ``cw.reconcile``, ``cw.events``).
+- ``gate_wait`` -- the #4267 uncapped ``block`` decision while a gate job is
+  live in the worktree. Imports ``staged_emit`` (plus ``cw.gate_job_marker``).
 - ``usage_prepare`` -- the claude-native transcript usage read (#4101): finds
   the main and subagent transcripts, calls ``cw.claude_usage`` and logs the
   unavailable warning. Imports ``_constants`` and ``transcripts``.
-- ``locked`` -- the ``sessions_lock`` window and the lockless pre-lock
-  sentinel and usage steps that precede it (#2566, #4101); the only submodule
-  that imports ``sessions_lock`` or ``load_state``. Imports ``_constants``,
+- ``locked`` -- the ``sessions_lock`` window, its typed :class:`_StopSkipped`
+  result, the lockless session snapshot (:func:`_peek_session_for_stop`) used
+  by the pre-lock sentinel step (#2566) and the #4034 origin lookup, and the
+  lockless usage step (#4101) that precedes the lock; the only submodule that
+  imports ``sessions_lock`` or ``load_state``. Imports ``_constants``,
   ``headless``, ``sentinel`` and ``usage_prepare``.
 - ``command`` -- the ``signal-stop`` click command and its post-lock actions.
   Imports ``_constants``, ``payload``, ``agent_stamp``, ``staged_emit``,
-  ``locked`` and ``continuation``.
+  ``early_return``, ``locked``, ``continuation`` and ``gate_wait``.
 
 Every submodule logs under the pinned name ``cw.cli.stop_hook`` (never
 ``__name__``), so the emitted logger name is unchanged by the split.
@@ -64,6 +72,7 @@ from cw.cli.stop_hook._constants import (
     _STAGED_ROUTE_TASK_ALREADY_TERMINAL_KEY,
     MAX_STOP_CONTINUATIONS,
     STOP_CONTINUATION_NUDGE,
+    StopEarlyReturn,
 )
 from cw.cli.stop_hook.agent_stamp import (
     _agent_spawn_stamp_is_clear,
@@ -82,6 +91,11 @@ from cw.cli.stop_hook.continuation import (
     _turn_ended_in_tool_error,
     maybe_continue_headless_turn,
 )
+from cw.cli.stop_hook.early_return import (
+    StopIdentity,
+    build_stop_identity,
+    record_stop_early_return,
+)
 from cw.cli.stop_hook.headless import (
     _HeadlessResolution,
     _resolve_and_complete_headless_session,
@@ -90,9 +104,11 @@ from cw.cli.stop_hook.locked import (
     _handle_user_origin_stop,
     _impl_branch_verdicts_before_lock,
     _LockedStop,
+    _peek_session_for_stop,
     _prepare_sentinel_before_lock,
     _prepare_usage_before_lock,
     _resolve_stop_under_lock,
+    _StopSkipped,
 )
 from cw.cli.stop_hook.park import (
     _armed_running_task,
@@ -133,9 +149,12 @@ __all__ = [
     "_SENTINEL_UNROUTABLE_REASON",
     "_STAGED_ROUTE_RESCUED_KEY",
     "_STAGED_ROUTE_TASK_ALREADY_TERMINAL_KEY",
+    "StopEarlyReturn",
+    "StopIdentity",
     "_HeadlessResolution",
     "_LockedStop",
     "_PreparedSentinel",
+    "_StopSkipped",
     "_agent_spawn_stamp_is_clear",
     "_armed_running_task",
     "_build_completed_payload",
@@ -152,6 +171,7 @@ __all__ = [
     "_page_sentinel_unroutable",
     "_park_if_abandoned",
     "_parse_headless_sentinel",
+    "_peek_session_for_stop",
     "_peek_staged_emit_result",
     "_prepare_claude_usage",
     "_prepare_headless_sentinel",
@@ -171,7 +191,9 @@ __all__ = [
     "_stamp_staged_route_outcome",
     "_turn_ended_in_tool_error",
     "_verify_headless_scope",
+    "build_stop_identity",
     "logger",
     "maybe_continue_headless_turn",
+    "record_stop_early_return",
     "signal_stop",
 ]

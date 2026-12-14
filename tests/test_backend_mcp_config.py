@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from cw.backend_mcp_config import (
     declared_server_names,
     read_backend_mcp,
     read_enabled_tools,
+    read_json_layer,
     user_layer_path,
 )
 from cw.models.orchestrator_config import CODEX_BACKEND, OPENCODE_BACKEND
@@ -189,7 +191,7 @@ class TestReadBackendMcp:
         assert "unreadable" in reading.reason
 
     def test_unsupported_backend_is_unknown(self, tmp_path: Path) -> None:
-        reading = read_backend_mcp("local", "linear", tmp_path)
+        reading = read_backend_mcp("some-future-backend", "linear", tmp_path)
 
         assert reading.state is McpState.UNKNOWN
         assert "no MCP config reader" in reading.reason
@@ -549,3 +551,21 @@ class TestReadEnabledTools:
         assert reading.known is False
         assert "no tool allowlist reader" in reading.reason
         assert read_enabled_tools("nope", "linear", tmp_path).path == Path()
+
+
+def test_read_json_layer_returns_object_none_or_reason(tmp_path: Path) -> None:
+    """The public JSON layer read (#4106): object, absent, or a reason string."""
+    good = tmp_path / "good.json"
+    good.write_text('{"a": 1}', encoding="utf-8")
+    bad = tmp_path / "bad.json"
+    bad.write_text("{nope", encoding="utf-8")
+    listed = tmp_path / "list.json"
+    listed.write_text("[1]", encoding="utf-8")
+    assert read_json_layer(good) == {"a": 1}
+    assert read_json_layer(tmp_path / "missing.json") is None
+    assert read_json_layer(tmp_path / "missing" / "x.json") is None
+    with pytest.raises(json.JSONDecodeError) as decode_error:
+        json.loads("{nope")
+    assert read_json_layer(bad) == f"{bad} does not parse ({decode_error.value})"
+    assert read_json_layer(listed) == f"{listed} top level is not an object"
+    assert str(read_json_layer(tmp_path)).startswith(f"{tmp_path} is unreadable (")
