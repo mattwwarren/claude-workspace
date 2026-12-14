@@ -135,7 +135,7 @@ The rows below define the deterministic headless action for every interactive ga
 | S1 forbidden-area hit | EXIT `forbidden_area` |
 | S2 impl checkpoint (any scope) | AUTO-CONTINUE — never gate |
 | S2 BLOCK or 2x failure | EXIT `blocked` with `blocker.reason: "impl_failed"` |
-| S2.5 branch not pushed (`origin/<branch>` absent after fetch) | EXIT `blocked` with `blocker.reason: "impl_not_pushed"`. Do NOT spawn reviewers |
+| S2.5 branch not pushed (`origin/<branch>` absent after fetch, with no unrun push reported in the impl completion artifacts) | EXIT `blocked` with `blocker.reason: "impl_not_pushed"`. Do NOT spawn reviewers |
 | S2.5 completion gate fails (diff empty, test fail) | EXIT `blocked` with `blocker.reason: "impl_failed"`, `blocker.details: "Step 2.5 gate <N>: <output>"`. Do NOT spawn reviewers |
 | S2.5 missing planned files | Treat as missing work; route to impl retry (counts against 2x failure budget) |
 | S2.5 files outside plan, within threshold | Append `"impl_scope_growth: <files>"` to `friction_highlights`; continue (routes through existing scope-growth handling) |
@@ -1313,6 +1313,8 @@ Root cause: The pipeline trusts agent self-assessment. A falsely-completing agen
 ### Mitigation 1: Orchestrator-Run Completion Gates (highest priority)
 
 After each stage's spawned agent returns a "done" claim, before advancing to the next stage, the orchestrator runs deterministic, non-LLM verification:
+
+Before Step 2.5 classifies an absent `origin/<branch>` as `impl_not_pushed`, inspect the impl completion artifacts for `git push` → `not_run (gate job): <line>`. If present, run the rule 8 fetch-and-compare first; while origin is still behind, park `gate_not_run` with the Step 2.5 values in the Gate-Collapse row. Otherwise continue with the ordinary Step 2.5 checks.
 
 #### Stage 2 (Implementation) — after agent claims impl complete
 
