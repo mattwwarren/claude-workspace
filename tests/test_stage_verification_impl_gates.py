@@ -45,7 +45,13 @@ from cw.stage_verification.baseline import (
     capture_cycle_baseline,
 )
 from cw.stage_verification.fence import FenceBreach, staged_set_breach
-from cw.stage_verification.impl_block import IMPL_FAILED, PLAN_MISSING, ImplBlock
+from cw.stage_verification.impl_block import (
+    IMPL_FAILED,
+    PLAN_MISSING,
+    REPAIRABLE_KINDS,
+    ImplBlock,
+    RefusalKind,
+)
 from cw.stage_verification.impl_gates import (
     MIN_SCOPE_SCRIPT_VERSION,
     check_empty_diff,
@@ -622,6 +628,43 @@ class TestQualityGates:
     def test_green_gate_passes(self, repo: Path, tmp_path: Path) -> None:
         install_home_prep_pr_state(tmp_path / "state", ("lint", "true", 5.0))
         assert self._run(repo, []) is None
+
+    def test_a_red_gate_block_is_repairable(self, repo: Path, tmp_path: Path) -> None:
+        install_home_prep_pr_state(tmp_path / "state", ("lint", "exit 1", 5.0))
+        block = self._run(repo, [])
+        assert block is not None
+        assert block.kind is RefusalKind.QUALITY_GATE_RED
+        assert block.kind in REPAIRABLE_KINDS
+
+    def test_repairable_kinds_are_exactly_the_gate_kinds(self) -> None:
+        assert {
+            RefusalKind.QUALITY_GATE_RED,
+            RefusalKind.RUFF,
+            RefusalKind.MYPY_TOUCHED,
+            RefusalKind.MYPY_BASELINE,
+        } == REPAIRABLE_KINDS
+
+    @pytest.mark.parametrize(
+        ("gate", "command"),
+        [
+            ("fmt", "echo changed > src/a.py"),
+            ("detect-secrets", "echo found; exit 1"),
+            ("scan", "echo 'leak: gitleaks found one'; exit 1"),
+        ],
+    )
+    def test_dirtied_and_secret_scanner_blocks_are_not_repairable(
+        self, repo: Path, tmp_path: Path, gate: str, command: str
+    ) -> None:
+        install_home_prep_pr_state(tmp_path / "state", (gate, command, 5.0))
+        block = self._run(repo, [])
+        assert block is not None
+        assert block.kind is RefusalKind.OTHER
+        assert block.kind not in REPAIRABLE_KINDS
+
+    def test_an_unavailable_block_is_not_repairable(self, repo: Path) -> None:
+        block = self._run(repo, [])
+        assert block is not None
+        assert block.kind is RefusalKind.OTHER
 
     @pytest.mark.parametrize("command", ["exit 1", "echo x > src/a.py"])
     def test_never_parks_codex_fix_gate_failed(

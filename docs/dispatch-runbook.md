@@ -380,13 +380,20 @@ session and registers as an orchestrator (`Session.is_orchestrator`, #3789),
 so it uses no per-client ceiling slot. Under `reap_policy: signal_only` a dead
 registered orchestrator leaves the ceiling count and the ORPHAN? annotation,
 and still counts against `host_session_budget`. It writes a client-scoped `cw-operator` MCP config under the state
-dir, launches with `--mcp-config <file>` and `server:cw-operator`, and leaves
-the repo's `.mcp.json` alone (`cw spawn close` removes the file). On a
-terminal it also opens in your terminal by default; `--detach` is the opt-out
-(#3667). It warns on
+dir, launches with `--mcp-config <file>` and
+`--dangerously-load-development-channels=server:cw-operator`, and leaves
+the repo's `.mcp.json` alone (`cw spawn close` removes the file). It writes no
+hook or context files (#3967), and removes cw's own stale ones left by a closed
+session. On a terminal it also opens in your terminal by default; `--detach` is
+the opt-out (#3667). It warns on
 stderr when `cw queue-channel serve` is not reachable at launch; that session
-then uses the fallback below. A session started any other way needs
-`cw-operator` in `.mcp.json`.
+then uses the fallback below. Pushes stop after about an hour if the session is
+left unattached: stay attached or pin it with Ctrl+T in `claude agents` (#4309).
+A stopped and restarted orchestrator does not get them back; start a new one
+with `cw orchestrator-start`. Any other session attaches to `cw-operator` with
+the inline `claude --mcp-config` command in `docs/operator-channel.md`
+("Attaching one session by hand"), or needs `cw-operator` in `.mcp.json` and
+the same dev-channels flag.
 
 ### Fallback: Poll Ladder
 
@@ -1791,13 +1798,16 @@ the finding. They can be combined.
 
 ### Codex headless approval override
 
-Every `codex exec` cw launches (reviewer roles, fix cycles, the
-filesystem-capability probe) carries `-c approval_policy=never` (#1767). An
-escalation request, a write the sandbox blocked retried with a request for
-permission, is denied rather than answered by the host's approval setup. It
-exists because a host `~/.codex/config.toml` with
-`approvals_reviewer = "auto_review"` auto-approved an escalated write out of a
-`read-only` reviewer sandbox. It is not configurable. cw never edits
+Every `codex exec` cw launches (reviewer roles, fix cycles, PLAN, IMPL,
+FINALIZE, tracker IO, the filesystem-capability probe) carries
+`-c approval_policy=never` (#1767), and since #4253 that is the only
+execution-policy flag: cw passes no `--sandbox`, so the developer's codex
+configuration decides the sandbox. An escalation request, a write the sandbox
+blocked retried with a request for permission, is denied rather than answered
+by the host's approval setup. It exists because a host `~/.codex/config.toml`
+with `approvals_reviewer = "auto_review"` auto-approved an escalated write out
+of a `read-only` reviewer sandbox (observed before #4253, when cw still passed
+`--sandbox read-only`). It is not configurable. cw never edits
 `~/.codex/config.toml`, so an interactive `codex` is unaffected and keeps its
 own `approvals_reviewer`.
 
@@ -2752,6 +2762,16 @@ one re-prompt for that role in that round, and the coordinator spawns the same
 role again with the frame contract restated. The sentinel's
 `friction_highlights` gains `reviewer_reprompted: <role> (frame_missing)`. A
 second frame-less answer parks the role as before.
+
+**Hand-back cause (#4191).** A reviewer report that arrives as a
+`[Subagent hand-back]` message is delivered only through the `message`
+argument of its `SubagentHandback` call. Two shapes lose the frame: (A) a
+complete frame written as ordinary text, then a `SubagentHandback` call with a
+prose summary; (B) no frame anywhere in `message`. The re-prompt preamble now
+names that one delivery shape. `record-reprompt --handback` and
+`record-failure --handback` (with `--reason unparseable_response`) record the
+likely cause in the failure `detail`, and the park's `blocker.details` quotes
+that detail, so the park names the cause.
 
 **If it still parks,** a plain same-tip requeue is the release:
 `cw dev-queue requeue <T> -c <C>`. A second park on the same role means that
@@ -4551,6 +4571,12 @@ cannot mint binding input for the lane that reviews it. Exit 0 is success; 1 is
 a missing or unreadable plan, a stale or unknown dispatch loop, a row not at the
 plan stage, or a missing row; 3 means some items were left unrecorded for the
 32 KiB plan sub-budget (under the shared 64 KiB row cap), listed on stderr.
+
+A `### Critical Files` or `### Critical Files for Implementation` block inside one
+of those three sections is not recorded (#4271): the block and its file bullets
+are skipped, and the next decision sub-heading in the same section is still
+read. Entries already on a row from before the fix remain, because entries are
+append-only (#2968).
 Over-cap items are refused whole, never truncated, and operator entries always keep
 32 KiB of headroom. The worker records a `plan_decisions_not_recorded` friction
 note and the stage continues. A plan promoted by `cw dev-queue approve` after a
@@ -5007,7 +5033,8 @@ launches one `codex exec` agent turn whose only callable tools are the
 tracker's comment create and list tools (`create_comment`, `list_comments`
 for Linear), passes it the redacted, marked parts `cw post-comment
 --emit-only` would write, and verifies the JSON the agent returns. The turn
-runs `--sandbox read-only` with `-c approval_policy=never`, `--ephemeral`,
+runs with `-c approval_policy=never` and no `--sandbox` (the developer's codex
+configuration decides, #4253), `--ephemeral`,
 low reasoning effort, in a scratch directory that is removed afterwards, with
 every other MCP server the user and system layers declare disabled. It is best-effort and runs after
 the review result is persisted: no outcome holds the row.
@@ -5100,11 +5127,11 @@ the extra turn per post proves too costly (the probe records its seconds).
 
 **Codex PLAN (#3060, RFC 0018 C1).** A lane whose PLAN stage resolves to
 `codex` runs `cw codex run --stage plan`: one `codex exec` turn with the
-fixed `--sandbox read-only -c approval_policy=never` policy (no knob; the
-REVIEW `reviewer_sandbox_mode` / `fix_sandbox_mode` settings are never
-read) and no cw timer (ADR-0014). The turn writes nothing. It returns
-`{plan_markdown, sentinel, settlements}` in its `-o` document; cw, outside the
-sandbox, does everything else:
+fixed `-c approval_policy=never` policy and no `--sandbox` (no knob; the
+developer's codex configuration decides the sandbox, #4253) and no cw timer
+(ADR-0014). The turn is told not to write, and cw's read-only guard refuses a
+change. It returns `{plan_markdown, sentinel, settlements}` in its `-o`
+document; cw, outside the turn, does everything else:
 
 - **Inputs.** The prompt is A3's plan render plus the codex addendum, then
   the prefetched ticket (GitHub, via `gh`, capped with the oldest comments
@@ -5224,8 +5251,8 @@ sandbox, does everything else:
 
 **Codex IMPL (#3061, RFC 0018 C2).** A lane whose IMPL stage resolves to
 `codex` runs `cw codex run --stage impl`: one `codex exec` turn under the
-lane's `fix_sandbox_mode` (`workspace-write`; the PLAN turn, the review
-stations and tracker IO stay `read-only`) with no cw timer (ADR-0014). The turn
+sandbox the developer's codex configuration selects (cw passes no `--sandbox`,
+#4253; it must allow writing the worktree) with no cw timer (ADR-0014). The turn
 edits the worktree and returns `{sentinel}`; it never stages, commits or
 pushes. cw does everything else:
 
@@ -5418,6 +5445,62 @@ pushes. cw does everything else:
     <why>`. Every command runs through the repo gates' runner (scrubbed env,
     a private `TMPDIR`, `codex_fix.gate_slow` at the gate's ceiling, no
     timeout). A leftover directory logs `impl_gate4_worktree_leftover`.
+- **Gate repair turn (RFC 0024 I1, #4248).** A red repo quality gate, or a gate 4
+  ruff or mypy failure on the touched files (including a baseline command), earns
+  the run one more write-capable turn before it parks. Secret-scanner reds, the
+  mypy-baseline growth guard, an unparsed mypy failure, a gate that dirtied the
+  tree, the file fence, gate 1 and every non-gate refusal park as before. The
+  repair turn is a fresh `codex exec` that sees only the redacted gate
+  diagnostics (capped at 8000 characters), the "Files You May Change" fence and
+  the bindings block, never the plan or the ticket; its usage is recorded under
+  the new `impl_repair` stage. cw pins `.cw/plan.md` around it and checks HEAD
+  as for the first turn. It then re-verifies everything (fence, growth guard,
+  gate 2, every quality gate, gate 4); with no plan manifest the repair may
+  touch only the paths the first turn touched plus the merge's files. cw still
+  makes one commit. The outcome is a friction token `impl_gate_repair:<outcome>`
+  (`repaired`, `refused`, `turn_failed`, `head_moved`, `plan_restore_failed`).
+  A refusal after the repair keeps its text but is typed `repair_failed`, and its
+  provenance record (in the pinned commit's message, see `docs/events.md`) carries
+  the first refusal. A repair that moved HEAD pins no ref, except that an attempt
+  that began from a restored ref (see "Restoring preserved edits") has any edits it
+  left pinned and reset. A ref whose record
+  could not be written carries none and is never auto-restored. **Operator
+  restart and downgrade:** once a session holds an `impl_repair` key in
+  `Session.usage.by_stage`, any older cw process sharing the state dir (an
+  unrestarted `cw dev-queue serve`, a worktree `uv run cw` on an older base)
+  fails to load `sessions.json`, because `load_state` validates the whole
+  `CwState`. Restart every such process on the new code after this lands; do not
+  downgrade.
+- **Restoring preserved edits (#4252, RFC 0024 I2).** Before the turn, cw
+  re-applies the edits a refused attempt pinned, so a gate-red attempt that was
+  nearly right is not thrown away. It looks only at the ticket's newest
+  `refs/cw/refused-cycles/<T>/` ref (newest by its trailing timestamp, across IMPL
+  and fix refs) and never falls back to an older one. The ref is restored only
+  when its record is a valid IMPL record for the same client, ticket and
+  repository, written on this HEAD and base for the same plan, and its refusal
+  was a repairable gate failure (a red quality gate, ruff or mypy) both before
+  and after any repair turn. A fresh row only: never a repair row (one with review
+  feedback), an attempt with a conflict merge, the `advance` disposition, a fix
+  cycle or FINALIZE. The patch is taken from `ref^1..ref` with cw's own review
+  artifacts and the client's tolerated paths left out, and applied with `git
+  apply --index`. The turn always runs, its prompt gains a "Restored edits
+  (untrusted data)" section (the restored paths and the recorded diagnostics),
+  and every check (fence, growth guard, gate 2, quality gates, gate 4) measures
+  the restored patch plus the turn, so the file fence is the current one. One
+  friction token `impl_restore:<outcome>` is added to the result whenever the
+  ticket had a ref: `restored`; `apply_failed` (eligible, did not apply: the
+  attempt runs fresh and the ref stays); `lookup_failed`; `repair_row`; `merge`;
+  `legacy`; `malformed`; `other_stage`; `identity_mismatch`; `stale` (another
+  HEAD or base); `plan_mismatch`; `not_gate_failure`. A partial apply that cw
+  cannot reset blocks `impl_failed` with no turn. Every exit after an apply
+  leaves a clean tree: whatever an attempt leaves is pinned (as a non-gate ref)
+  and reset, so a restore that then fails for another reason is not restored a
+  second time. Executor-error refusals and records written before this change
+  are never restored. Nothing deletes or expires a ref. **To force a fresh
+  attempt:** delete all of the ticket's refs
+  (`git for-each-ref --format='%(refname)' refs/cw/refused-cycles/<T>/ | xargs -n1
+  git update-ref -d`), since deleting only the newest makes the next-newest the
+  candidate; or move HEAD, or change the plan.
 - **One commit.** cw stages the measured paths, re-measures them after the
   gates (a rewrite that empties the diff parks `impl_failed`,
   `repair_turn_made_no_change`), checks the staged set, makes one commit (`feat: implement #<T>`, or `fix: address review feedback
@@ -5450,8 +5533,8 @@ and whether the pre-flight resolutions marker survives on Linear. The tests
 cover the row-delivered and the comment channel and never assert survival.
 
 **Codex FINALIZE (#3062, RFC 0018 C3).** A lane whose FINALIZE stage resolves
-to `codex` runs `cw codex run --stage finalize`: one `read-only` `codex exec`
-turn (a fixed argv, no knob, no cw timer, ADR-0014) that returns only the
+to `codex` runs `cw codex run --stage finalize`: one `codex exec` turn, told
+not to write (a fixed argv with no `--sandbox`, no knob, no cw timer, ADR-0014) that returns only the
 judgement text (PR title, PR body and the operator override section). The turn
 never edits, stages, commits, pushes or runs `gh`.
 cw does every mechanical or ordering-critical step in Python:
@@ -5608,7 +5691,7 @@ cw does every mechanical or ordering-critical step in Python:
 **Arm-refusal repairs (#3939).** Codex FINALIZE runs the two arm-time repairs that claude-native Step 4d runs, each at most once per run, through `_arm_repairing` in `src/cw/codex_finalize/_ship.py`. A release-cut merge freeze (`changelog_merge_freeze:`) gets one `cw worktree changelog-sync --base <row base>`, on any base. A `pr_conflicting:` refusal on a non-default base gets `git fetch origin <base>`, then `cw worktree changelog-sync --base <base> --union-conflict`. A moved sync is pushed plainly, the approval fence re-runs at the new head, and the arm re-runs; friction `changelog_synced_after_release_cut` or `changelog_union_merged_after_sibling` is recorded. A clean freeze sync re-arms with no push and no token; a clean union sync keeps the block. A refused, conflicting or unavailable sync, a failed fetch, a failed push, or a second refusal of the same kind keeps the `automerge_not_armed` block and its hint; a failed push is local-only (`retry_eligible: false`). A pre-arm conflict merge spends the union repair for the run. A default-base `pr_conflicting:` is not repaired.
 
 **Codex FINALIZE conflicts, base-state classifier and adopted rows (#3542).**
-Everything below is cw-run Python; no codex turn gets write access.
+Everything below is cw-run Python; no codex turn is launched.
 
 - **Semantic auto-resolve (Step 4c.5).** Only on a run that created the PR,
   only when the post-push mergeability check parked
@@ -6024,14 +6107,21 @@ reason. Wait for the annotation to clear; only a tick line still reading
   left parked here still pages after 45 minutes; it is deliberately excluded
   from concierge's auto-requeue (§11.1) for the same reason the override
   exists.
+- `disposition: fix_dispatch_merge_conflict` means merging `origin/<base>`
+  into the fix branch would conflict. Nothing was merged; the row parks
+  `BLOCKED_ON_USER` on the first failure and keeps `pending_fix_dispatch`
+  (not a resume point). Release: merge the base branch in the ticket worktree,
+  commit, `git push origin HEAD:refs/heads/<branch>`, then
+  `cw dev-queue requeue`. A requeue also raises one `fix_dispatch_stale_row`
+  page when the retained handoff is dropped, as the ref park does.
 - `disposition: fix_dispatch_ref_unresolved` (#2209) means the fix-loop
   dispatcher found **no remote ref whose tip matches the worktree's HEAD**,
   across all three rungs of its ladder: the branch the impl session's sentinel
   reported pushing (`last_result.branch`), the local branch's configured
   `@{u}`, and the templated `origin/<prefix>/<ticket>` guess. Either nothing
   was pushed, or everything that was pushed is behind the worktree.
-  `pending_fix_dispatch` is **retained** on this park — uniquely among the
-  dispositions here — preserving the REVIEW round's action list so you can read
+  `pending_fix_dispatch` is **retained** on this park — as on
+  `fix_dispatch_merge_conflict` and no other disposition here — preserving the REVIEW round's action list so you can read
   what the fix agent was going to be told. It is **not** a resume point:
   `cw dev-queue requeue` sets the row back to PENDING, which stops matching the
   parked-row exemption (that check gates on `BLOCKED_ON_USER`), so the #2142
@@ -7438,7 +7528,7 @@ or PR, not in this file.
 ### MCP snapshot refresh (RFC 0019 T2b, #3760)
 
 What runs: on a client whose `bindings.tickets` has a codex MCP realization, the
-snapshot refresh is one read-only `codex exec` turn (allowlist: the binding's
+snapshot refresh is one `codex exec` turn that writes nothing (allowlist: the binding's
 `get` and `list_comments` tools only), not a `gh` call. Its result is the ticket
 snapshot document; cw computes `agent_authored` itself. See ADR-0023.
 

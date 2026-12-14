@@ -56,6 +56,7 @@ from cw.models.scope_recovery import (
     STAGE_UNAVAILABLE_DISPOSITION,
 )
 from cw.reconcile._shared import (
+    _FIX_DISPATCH_MERGE_CONFLICT_REASON,
     SENTINEL_STAGE_MISMATCH_DEAD_SESSION_REASON,
     SENTINEL_STAGE_MISMATCH_LIVE_SESSION_REASON,
 )
@@ -803,6 +804,26 @@ class TestPermissionPromptPage:
         assert latch.admit(first)
         assert not latch.admit(first)
         assert latch.admit(later)
+
+
+class TestFixDispatchMergeConflictBreadcrumb:
+    """#4182: the conflict park exposes its recovery instructions in watch."""
+
+    def test_status_is_breadcrumb_eligible(self) -> None:
+        assert _FIX_DISPATCH_MERGE_CONFLICT_REASON in BREADCRUMB_PAUSED_STATUSES
+
+    def test_rendered_line_carries_the_breadcrumb_as_reason(self) -> None:
+        line = render_event(
+            _page(
+                paused_status=_FIX_DISPATCH_MERGE_CONFLICT_REASON,
+                breadcrumbs=(
+                    "merge the base branch, commit and push; cw dev-queue requeue"
+                ),
+            ),
+            None,
+        )
+        assert "reason=" in line
+        assert "cw dev-queue requeue" in line
 
 
 class TestFirstNextCommand:

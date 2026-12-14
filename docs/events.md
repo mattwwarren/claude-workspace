@@ -607,7 +607,7 @@ operator-forward defaults.
 ### `codex_fix.cycle_preserved`
 
 **Emitter:** `cw.codex_fix_loop.cycle_restore` (`preserve_and_reset`)
-**Payload:** `{"ticket_id": "<str>", "client": "<str>", "cycle": <int>, "reason": "<str>", "ref": "<str>", "paths": ["<str>", ...], "reset_requested": true, "head": "<short sha or empty>"}`
+**Payload:** `{"ticket_id": "<str>", "client": "<str>", "cycle": <int>, "reason": "<str>", "ref": "<str>", "paths": ["<str>", ...], "reset_requested": true, "head": "<short sha or empty>", "stage": "<str or null>", "refusal_kind": "<str or null>", "provenance_version": <int or null>, "provenance_sha256": "<str or null>", "ref_object": "<str>"}`
 **Semantics:** Emitted once for each refused codex fix cycle that pinned its
 edits under `refs/cw/refused-cycles/<ticket>/cycle-<N>-<reason>-<stamp>`, before
 the reset is attempted. The pinned commit holds the cycle's edits; `paths`
@@ -615,6 +615,29 @@ names what the cycle touched. `reset_requested: true` records the authorized
 reset intent, not a completed reset; the final reset and clean-tree outcome is
 reported by the fix-cycle result. Recover the edits with `git stash apply
 <ref>`. Fleet-level audit record, not a page.
+
+The pinned commit's message also carries a versioned provenance record (RFC 0024
+D-I3, #4248): a first line `cw-refused-cycle-provenance v1` and canonical JSON on
+the second (the stage, the base, the plan digest, the file fence, the sorted
+manifest of changed paths, the refusal kind, reason and redacted diagnostics,
+and, when a gate repair turn ran, the first refusal and the repair outcome).
+`stage` is `impl` or `fix`, `refusal_kind` the typed kind, `provenance_version`
+the record's version, `provenance_sha256` the digest of its canonical JSON and
+`ref_object` the pinned commit. The event is pruned with the inbox, so the ref
+object is the durable anchor: re-read the record from the commit, never from the
+event. `stage`, `refusal_kind`, `provenance_version` and `provenance_sha256` are
+`null` when the record could not be built or written; the edits are still pinned
+(the probe commit, with no record) and the ref reads as legacy.
+
+Two further record fields serve the codex IMPL restore (RFC 0024 I2, #4252),
+both optional and `null` on records written before them and on fix refusals:
+`final_kind` is the refusal's kind after any repair turn (a repair that ended
+out of fence, in the secret scanner or failed to launch is `other`, so it is
+never restorable), and `merge_head` is the default-branch commit the attempt was
+merging. The manifest lists the paths `ref^1..ref` changed, so a record stays
+valid after `HEAD` moves. The next codex IMPL attempt on the ticket may re-apply
+the newest such ref before its turn (`docs/dispatch-runbook.md`, "Restoring
+preserved edits"). No event is added and this payload is unchanged.
 
 ```json
 {
@@ -625,7 +648,12 @@ reported by the fix-cycle result. Recover the edits with `git stash apply
   "ref": "refs/cw/refused-cycles/CW-42/cycle-1-codex_fix_growth_budget_exceeded-20261110T010738123456",
   "paths": ["src/app.py"],
   "reset_requested": true,
-  "head": ""
+  "head": "",
+  "stage": "fix",
+  "refusal_kind": "other",
+  "provenance_version": 1,
+  "provenance_sha256": "<sha256 of the canonical record>",
+  "ref_object": "<sha of the pinned commit>"
 }
 ```
 
@@ -1158,6 +1186,8 @@ is the `ticket_id`. NOT emitted for USER-origin sessions (those are reaped
 without task revert).
 
 ### `session.needs_attention`
+
+**Fix-dispatch merge-conflict park.** `cw.reconcile.fix_dispatch` emits it when merging `origin/<base>` into the fix branch would conflict. `paused_status` is `fix_dispatch_merge_conflict`, with `breadcrumbs` carrying the conflict text and the release order (merge, commit, push, `cw dev-queue requeue`). It pages on the escalation timer like `fix_dispatch_ref_unresolved`, and a `stage.errored` with `error_kind: fix_dispatch_failed` is emitted alongside it.
 
 **Permission-wait page (#3957).** `cw.reconcile.permission_wait` emits it when a
 live DAEMON worker's roster entry reads `status: waiting` with `waitingFor:
@@ -1927,12 +1957,9 @@ open enum; consumers MUST tolerate unknown values. Known values:
   `cw dev-queue requeue` (or `cw dev-queue drain`, which selects this
   disposition); `cw dev-queue approve` deliberately fails closed here, because
   there is nothing shippable to authorize until review is re-run. See #1702.
-  As of #1856 (widened by #2174), a `status="degraded"` document from one of
-  the three read-only-sandbox-exempt roles (Test Reviewer, Code Quality
-  Reviewer, SysAdmin Reviewer) — the read-only-sandbox tax (none of these
-  roles can complete their rubric under codex review's read-only sandbox) —
-  no longer triggers this park; see `_derive_health` in
-  `src/cw/codex_review/_verdict/_health.py`.
+  Since #4253 every role's `status="degraded"` document triggers this park;
+  the #1856/#2174 exemption for three roles was removed with cw's
+  `--sandbox` flag.
 - `"codex_must_fix_mechanically_rejected"` — Rule 5: a `blocked` sentinel whose
   `blocker.reason` is `codex_must_fix_mechanically_rejected`. Review produced a
   MUST_FIX finding, but `review_findings`' validation dropped it before

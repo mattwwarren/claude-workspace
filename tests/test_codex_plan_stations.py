@@ -353,19 +353,17 @@ class TestStationNames:
 
 
 class TestLaunch:
-    def test_station_argv_is_read_only_with_no_timeout(self, tmp_path: Path) -> None:
+    def test_station_argv_carries_the_policy_with_no_timeout(
+        self, tmp_path: Path
+    ) -> None:
         runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
         _stations(runner, tmp_path)
         for call in runner.calls:
             argv = call["argv"]
             assert isinstance(argv, list)
-            sandbox = argv.index("--sandbox")
-            assert argv[sandbox : sandbox + 4] == [
-                "--sandbox",
-                "read-only",
-                "-c",
-                "approval_policy=never",
-            ]
+            assert argv[2:4] == ["-c", "approval_policy=never"]
+            assert argv.count("approval_policy=never") == 1
+            assert "--sandbox" not in argv
             assert call["timeout"] is None
             assert argv[-2:] == ["-m", "gpt-plan"]
 
@@ -375,6 +373,12 @@ class TestLaunch:
         assert _PLAN.rstrip() in prompt
         assert "plan-spec-reviewed" not in prompt
         assert "marker" not in STATION_OUTPUT_INSTRUCTIONS.lower()
+
+    def test_prompt_tells_the_station_not_to_write(self) -> None:
+        # #4253: cw passes no --sandbox, so the prompt states the rule.
+        prompt = build_station_prompt(PLAN_REVIEWER, "SPEC TEXT", _PLAN)
+        assert "Do not write; cw verifies and refuses any change." in prompt
+        assert "read-only" not in prompt
 
     def test_missing_spec_is_named(self) -> None:
         prompt = build_station_prompt(PLAN_REVIEWER, "  ", _PLAN)

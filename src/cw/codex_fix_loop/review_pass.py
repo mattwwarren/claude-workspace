@@ -32,7 +32,6 @@ from cw.codex_review._engine_round import (
     EngineRoundSpec,
     run_engine_pass,
 )
-from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
 from cw.read_only_guard import TurnOwner
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT
 
@@ -73,7 +72,6 @@ def _rereview(
     disposition_drift_check_enabled: bool = True,
     settled_suppression: Callable[[ReviewVerdict], ReviewVerdict] | None = None,
     max_prompt_chars: int | None = None,
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     engine: EngineRoundSpec | None = None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
     tolerated: frozenset[str] = frozenset(),
@@ -104,9 +102,6 @@ def _rereview(
     ``disposition_drift_check_enabled`` (#2232) rides the same hop on the same
     terms and for the same reason, as does ``settled_suppression`` (#2816,
     the clean-mode ledger's seam; ``None`` in blocking mode).
-    ``reviewer_sandbox_mode`` (#1767) reaches this cycle's probe and roles,
-    the same mode cycle 0 ran under.
-
     ``engine`` (#3216) runs an engine pass instead; the prepared
     inputs are ``None`` only when that pass stopped before its prepare.
 
@@ -133,7 +128,6 @@ def _rereview(
                 disposition_drift_check_enabled=disposition_drift_check_enabled,
                 settled_suppression=settled_suppression,
                 max_prompt_chars=max_prompt_chars,
-                reviewer_sandbox_mode=reviewer_sandbox_mode,
                 snapshots=snapshots,
                 tolerated=tolerated,
             ),
@@ -148,7 +142,6 @@ def _rereview(
         session_id=session_id,
         delta_from_sha=previous_reviewed_sha,
         prior_open_findings=prior_open_findings,
-        reviewer_sandbox_mode=reviewer_sandbox_mode,
         snapshots=snapshots,
     )
     try:
@@ -161,7 +154,6 @@ def _rereview(
             wall_clock_budget_seconds=_budget_seconds(remaining),
             session_id=session_id,
             max_prompt_chars=max_prompt_chars,
-            reviewer_sandbox_mode=reviewer_sandbox_mode,
             owner=TurnOwner.for_task(task, tolerated=tolerated),
         )
     except ReviewInputTooLargeError as exc:
@@ -300,7 +292,6 @@ def _review_cycle_zero(
     disposition_drift_check_enabled: bool,
     settled_suppression: Callable[[ReviewVerdict], ReviewVerdict] | None,
     max_prompt_chars: int | None,
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     engine: EngineRoundSpec | None = None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
     tolerated: frozenset[str] = frozenset(),
@@ -335,7 +326,6 @@ def _review_cycle_zero(
                 disposition_drift_check_enabled=disposition_drift_check_enabled,
                 settled_suppression=settled_suppression,
                 max_prompt_chars=max_prompt_chars,
-                reviewer_sandbox_mode=reviewer_sandbox_mode,
                 snapshots=snapshots,
                 tolerated=tolerated,
             ),
@@ -358,7 +348,6 @@ def _review_cycle_zero(
             disposition_drift_check_enabled=disposition_drift_check_enabled,
             settled_suppression=settled_suppression,
             max_prompt_chars=max_prompt_chars,
-            reviewer_sandbox_mode=reviewer_sandbox_mode,
             snapshots=snapshots,
             tolerated=tolerated,
         )

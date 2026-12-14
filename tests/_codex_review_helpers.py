@@ -12,15 +12,23 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import pytest
 
 from cw.auto_dev_result import Review
 from cw.blocked_result import make_blocked
-from cw.codex_fix_loop.cycle_restore import REF_ROOT
+from cw.codex_fix_loop.cycle_restore import REF_ROOT, preserve_and_reset
 from cw.codex_fix_loop.duplicate_reader import check_duplicate_reader
+from cw.codex_fix_loop.provenance import (
+    ProvenanceSeed,
+    RepairRecord,
+    ValidProvenance,
+    digest_plan_text,
+    read_provenance,
+)
 from cw.codex_review import _prepare_review_pass, run_review
 from cw.codex_review._shard import plan_prompt_shards, split_diff_by_file
 from cw.codex_runner import CodexRunResult, FakeCodexRunner
@@ -31,7 +39,9 @@ from cw.models import CwState, DevQueueStore, QueueItemStatus, Stage, TicketTask
 from cw.read_only_guard import TurnOwner
 from cw.review_findings import AcceptedFinding, CapturedDiff, ReviewVerdict
 from cw.stage_verification.baseline import CycleBaseline, cycle_touched_paths
+from cw.stage_verification.impl_block import RefusalKind
 from cw.ticket_snapshot import SnapshotContext
+from tests import _git_sandbox
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._shared.git_repos import add_bare_origin, commit_tracked_file, git_in
 from tests._shared.review_builders import _make_diff
@@ -42,6 +52,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_fix_loop.provenance import RefusalRecord, RefusedProvenance
     from cw.codex_review import _ReviewPassInputs
     from cw.codex_review._shard import _ShardPlan
     from cw.review_findings import Finding
@@ -100,15 +111,21 @@ def rewrite_hook_body(relpath: str, line: str) -> str:
 def _is_fix_argv(argv: list[str]) -> bool:
     """True when *argv* is a fix-cycle ``codex exec`` invocation (#1767).
 
-    Keyed on flags, never on a sandbox value: a reviewer argv always carries
-    ``--output-schema`` and a capability-probe argv always carries
-    ``--skip-git-repo-check``, while the fix argv carries neither. A sandbox
-    literal stops telling them apart once ``reviewer_sandbox_mode`` or
-    ``fix_sandbox_mode`` leaves its default. A negative predicate: a future
-    fourth builder would classify as a fix, which the discriminator pin in
+    Keyed on flags: a reviewer argv always carries ``--output-schema`` and a
+    capability-probe argv always carries ``--skip-git-repo-check``, while the
+    fix argv carries neither. cw passes no ``--sandbox`` (#4253), so no flag
+    value tells a fix apart. A negative predicate: a future builder without
+    either flag would classify as a fix, which the discriminator pin in
     ``tests/test_codex_sandbox_argv_defaults.py`` exists to catch.
     """
     return "--output-schema" not in argv and "--skip-git-repo-check" not in argv
+
+
+def _is_call_fix(call: dict[str, object]) -> bool:
+    """:func:`_is_fix_argv` over a recorded call's ``argv``."""
+    argv = call["argv"]
+    assert isinstance(argv, list)
+    return _is_fix_argv([str(token) for token in argv])
 
 
 def _mk_codex_proc(
@@ -406,7 +423,7 @@ _FAILED_RUN = CodexRunResult(returncode=1, stdout="", stderr="boom")
 class _EditingRunner:
     """CodexRunner double whose fix calls edit the worktree (#2877).
 
-    A fix call (argv carries ``workspace-write``) runs the next of *fixes*
+    A fix call (:func:`_is_fix_argv`) runs the next of *fixes*
     against the worktree and succeeds; it never consumes *reviews*. Every other
     call pops the next scripted review result. ``calls`` records each call.
     """
@@ -430,7 +447,7 @@ class _EditingRunner:
         self.calls.append(
             {"argv": list(argv), "timeout": timeout_seconds, "stdin": stdin}
         )
-        if "workspace-write" in argv:
+        if _is_fix_argv(argv):
             self._fixes[self.fix_calls](worktree)
             self.fix_calls += 1
             return _FIX_NOOP
@@ -439,7 +456,7 @@ class _EditingRunner:
     @property
     def review_calls(self) -> list[dict[str, object]]:
         """Every non-fix call, in order."""
-        return [call for call in self.calls if "workspace-write" not in call["argv"]]
+        return [call for call in self.calls if not _is_call_fix(call)]
 
 
 def _install_pre_commit_hook(repo: Path, script: str) -> None:
@@ -484,6 +501,116 @@ def assert_clean_after_refusal(worktree: Path, start_sha: str) -> str:
     ref = refs[-1]
     assert git_in(worktree, "cat-file", "-t", ref) == "commit"
     return ref
+
+
+def refused_provenance(worktree: Path) -> RefusedProvenance:
+    """The provenance record of the ref a refused cycle pinned (RFC 0024 I1).
+
+    Picks the same ref as :func:`assert_clean_after_refusal` and asserts it
+    reads as a valid record.
+    """
+    refs = git_in(
+        worktree, "for-each-ref", "--format=%(refname)", f"{REF_ROOT}/"
+    ).split()
+    assert refs, f"no edit ref pinned under {REF_ROOT}/"
+    read = read_provenance(worktree, refs[-1])
+    assert isinstance(read, ValidProvenance), read
+    return read.record
+
+
+#: The base a hand-built provenance seed names unless a test says otherwise.
+PROVENANCE_BASE = "b" * 40
+_REF_STAMP_FORMAT = "%Y%m%dT%H%M%S%f"
+
+
+def provenance_seed(
+    *,
+    stage: Literal["impl", "fix"] = "impl",
+    base: str = PROVENANCE_BASE,
+    plan_digest: str | None = None,
+    fence: frozenset[str] | None = frozenset({"tracked.py", "new.py"}),
+    kind: RefusalKind = RefusalKind.QUALITY_GATE_RED,
+    diagnostics: str = "lint failed",
+    first_refusal: RefusalRecord | None = None,
+    repair: RepairRecord | None = None,
+    final_kind: RefusalKind | None = None,
+    merge_head: str | None = None,
+) -> ProvenanceSeed:
+    """A hand-built :class:`ProvenanceSeed` (RFC 0024 I1/I2 tests).
+
+    ``plan_digest=None`` digests the text ``"the plan"``; a test that wants a
+    ``None`` digest builds the seed itself.
+    """
+    return ProvenanceSeed(
+        stage=stage,
+        base=base,
+        plan_digest=digest_plan_text("the plan")
+        if plan_digest is None
+        else plan_digest,
+        fence=fence,
+        kind=kind,
+        diagnostics=diagnostics,
+        first_refusal=first_refusal,
+        repair=RepairRecord() if repair is None else repair,
+        final_kind=final_kind,
+        merge_head=merge_head,
+    )
+
+
+def preserve_ref(
+    repo: Path,
+    seed: ProvenanceSeed | None = None,
+    *,
+    reason: str = "impl_failed",
+    ticket: str = "T-1",
+    client: str = "C-1",
+) -> str:
+    """Pin *repo*'s dirty tree through ``preserve_and_reset``; return the ref."""
+    result = preserve_and_reset(
+        repo,
+        review_artifacts=frozenset(),
+        ticket=ticket,
+        client=client,
+        cycle=0,
+        reason=reason,
+        provenance=lambda: provenance_seed() if seed is None else seed,
+    )
+    assert result is not None
+    assert result.restored is True
+    assert result.ref is not None
+    return result.ref
+
+
+def forge_ref(
+    repo: Path,
+    ref: str,
+    message: str,
+    name: str,
+    *,
+    ticket: str = "T-1",
+    stamp: str | None = None,
+) -> str:
+    """Pin a copy of *ref*'s commit carrying *message*; return the new ref.
+
+    The ref ends in a ``cycle_restore``-style stamp (now, unless *stamp* is
+    given), so the newest-ref lookup sees it.
+    """
+    sha = _git_sandbox.run(
+        "commit-tree",
+        f"{ref}^{{tree}}",
+        "-p",
+        f"{ref}^1",
+        "-p",
+        f"{ref}^2",
+        "-F",
+        "-",
+        cwd=repo,
+        stdin=message,
+    ).stdout.strip()
+    when = stamp or datetime.now(UTC).strftime(_REF_STAMP_FORMAT)
+    new_ref = f"{REF_ROOT}/{ticket}/{name}-{when}"
+    git_in(repo, "update-ref", new_ref, sha)
+    return new_ref
 
 
 def _stage_merge_from_other_branch(
@@ -714,7 +841,7 @@ class _FakeRunner:
         *,
         stdin: str | None = None,
     ) -> CodexRunResult:
-        if "workspace-write" in argv:
+        if _is_fix_argv(argv):
             self.fix_calls += 1
             if self._edit:
                 path = worktree / f"fix_cycle_{self.fix_calls}.py"

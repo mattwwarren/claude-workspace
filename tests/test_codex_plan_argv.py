@@ -8,15 +8,13 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw.codex_plan._argv import (
-    PLAN_READ_ONLY_ARGV,
     PLAN_TRACKER_READ_TOOLS,
     PlanArgvPolicyError,
     build_plan_argv,
     read_tools_for,
-    require_read_only_argv,
+    require_plan_approval_argv,
 )
 from cw.codex_review import _exec_policy_argv
-from cw.models import SandboxMode
 from cw.models.orchestrator_config.constants import CODEX_BACKEND
 from cw.tracker import TRACKER_LINEAR
 from cw.tracker_io import TrackerIoConfigError, TrackerIoReason
@@ -50,14 +48,12 @@ def _value_after(argv: list[str], flag: str) -> str:
     return argv[argv.index(flag) + 1]
 
 
-def test_policy_constant_is_the_seams_read_only_output() -> None:
-    assert list(PLAN_READ_ONLY_ARGV) == _exec_policy_argv(SandboxMode.READ_ONLY)
-
-
 def test_argv_carries_the_contiguous_policy_after_codex_exec(tmp_path: Path) -> None:
     argv = _argv(tmp_path)
     assert argv[:2] == ["codex", "exec"]
-    assert tuple(argv[2 : 2 + len(PLAN_READ_ONLY_ARGV)]) == PLAN_READ_ONLY_ARGV
+    assert argv[2:4] == _exec_policy_argv()
+    assert argv.count("approval_policy=never") == 1
+    assert "--sandbox" not in argv
 
 
 def test_argv_carries_schema_output_and_the_audit_stream(tmp_path: Path) -> None:
@@ -102,26 +98,22 @@ def test_github_enables_no_tool_and_disables_every_server(tmp_path: Path) -> Non
     assert "mcp_servers.notion.enabled=false" in argv
 
 
-def test_require_read_only_accepts_the_built_argv(tmp_path: Path) -> None:
-    require_read_only_argv(_argv(tmp_path))
+def test_require_approval_accepts_the_built_argv(tmp_path: Path) -> None:
+    require_plan_approval_argv(_argv(tmp_path))
 
 
-def test_require_read_only_refuses_a_workspace_write_argv() -> None:
-    argv = ["codex", "exec", *_exec_policy_argv(SandboxMode.WORKSPACE_WRITE), "-o"]
+def test_require_approval_refuses_a_missing_approval_override() -> None:
+    argv = ["codex", "exec", "--json", "--ephemeral"]
     with pytest.raises(PlanArgvPolicyError):
-        require_read_only_argv(argv)
+        require_plan_approval_argv(argv)
 
 
-def test_require_read_only_refuses_a_missing_approval_override() -> None:
-    argv = ["codex", "exec", *PLAN_READ_ONLY_ARGV[:2], "--json", "--ephemeral"]
+def test_require_approval_refuses_a_duplicated_approval_override(
+    tmp_path: Path,
+) -> None:
+    argv = [*_argv(tmp_path), *_exec_policy_argv()]
     with pytest.raises(PlanArgvPolicyError):
-        require_read_only_argv(argv)
-
-
-def test_require_read_only_refuses_a_second_sandbox_flag(tmp_path: Path) -> None:
-    argv = [*_argv(tmp_path), *_exec_policy_argv(SandboxMode.WORKSPACE_WRITE)[:2]]
-    with pytest.raises(PlanArgvPolicyError):
-        require_read_only_argv(argv)
+        require_plan_approval_argv(argv)
 
 
 def test_invalid_server_name_is_refused(tmp_path: Path) -> None:

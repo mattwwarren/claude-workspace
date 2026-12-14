@@ -94,6 +94,39 @@ class _Flow:
     conflict_before: dict[str, str] = field(default_factory=dict)
 
 
+def merge_files(flow: _Flow) -> frozenset[str]:
+    """The conflict merge's merge-side files, empty when no merge ran."""
+    return flow.merge.merge_files if flow.merge is not None else frozenset()
+
+
+def repo_slug(worktree: Path) -> str | None:
+    """The worktree's GitHub ``owner/repo`` slug, ``None`` when it has none.
+
+    The one reader of the slug resolver in this package, so a test patches it in
+    one module (``tests/test_codex_run_split.py`` pins that).
+    """
+    return _resolve_repo_slug(worktree)
+
+
+def merge_head(flow: _Flow) -> str | None:
+    """The default-branch commit this attempt is merging, ``None`` for no merge."""
+    if flow.merge is None:
+        return None
+    if flow.pre.resume is not None and flow.pre.resume.merge is not None:
+        return flow.pre.resume.merge.merge_head
+    return flow.pre.merge_commit
+
+
+def fence_allowlist(flow: _Flow, exempt: frozenset[str]) -> frozenset[str] | None:
+    """The file fence's allowlist, plus *exempt* (the turn's non-work paths).
+
+    ``None`` for a plan with no manifest entries.
+    """
+    if flow.pre.plan_text is None:
+        return flow.pre.allowed | exempt
+    return fix_scope_allowlist(flow.pre.plan_text, flow.pre.approved | exempt)
+
+
 def _merge_note(files: tuple[str, ...], row_base: str | None) -> str | None:
     """The merge-conflict note; names ``origin/<base>`` only for a based row."""
     if not files:

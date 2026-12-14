@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from tests._shared.workflow_text import _agent_frontmatter, _norm
+
 AGENT_FILE = Path(__file__).parent.parent / ".claude" / "agents" / "cw-orchestrator.md"
 
 
@@ -11,10 +13,20 @@ def test_orchestrator_agent_file_exists() -> None:
 
 def test_orchestrator_agent_frontmatter_valid() -> None:
     content = AGENT_FILE.read_text()
-    assert "name: cw-orchestrator" in content
-    assert "description:" in content
-    assert "tools:" in content  # agents/ convention (NOT allowed-tools:)
+    frontmatter = _agent_frontmatter("cw-orchestrator.md")
+    assert frontmatter["name"] == "cw-orchestrator"
+    assert frontmatter["description"]
+    # No tool restriction (#3967): the session inherits the operator's tools,
+    # MCP servers, Skill and Monitor. `allowed-tools:` is not the agents/ key.
+    assert "tools" not in frontmatter
+    assert "allowed-tools" not in frontmatter
     assert "allowed-tools:" not in content
+
+
+def test_orchestrator_agent_does_not_arm_the_monitor_while_pushes_arrive() -> None:
+    body = _norm(AGENT_FILE.read_text().split("---", 2)[2])
+    assert "Do not arm a `cw orchestrate watch` Monitor" in body
+    assert "the channel server was not reachable" in body
 
 
 def test_orchestrator_agent_retains_mergeable_and_merged_rows() -> None:

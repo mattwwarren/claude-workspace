@@ -22,9 +22,11 @@ default-branch
 merge), :mod:`._type_gate` (gate 4's command runs, with its harness-neutral pieces
 in :mod:`cw.stage_verification.impl_type_gate`), :mod:`._pre_turn` (the guards,
 the file fence, the prompt assembly, the baseline and the conflict merge),
-:mod:`._post_turn` (the post-turn gates, the commit and the push) and
-:mod:`._run` (the turn and the ordered flow,
-:func:`run_impl_stage_and_complete`).
+:mod:`._post_turn` (the post-turn gates, the commit and the push),
+:mod:`._gate_repair` (the one repair turn after a repairable gate refusal,
+RFC 0024 D-I2, #4248), :mod:`._reapply` (the re-apply of a refused attempt's
+preserved edits before the turn, RFC 0024 I2, #4252) and :mod:`._run` (the
+turn and the ordered flow, :func:`run_impl_stage_and_complete`).
 It composes the stage-neutral :mod:`cw.codex_fix_loop` primitives and calls
 neither ``_run_fix_and_commit`` nor ``_commit_fix_cycle``.
 """
@@ -34,7 +36,7 @@ from __future__ import annotations
 from cw.codex_impl._argv import (
     ImplArgvPolicyError,
     build_impl_argv,
-    require_impl_sandbox_argv,
+    require_impl_approval_argv,
 )
 from cw.codex_impl._prompt import render_impl_prompt
 from cw.codex_impl._result import (
@@ -61,6 +63,6 @@ __all__ = [
     "ImplArgvPolicyError",
     "build_impl_argv",
     "render_impl_prompt",
-    "require_impl_sandbox_argv",
+    "require_impl_approval_argv",
     "run_impl_stage_and_complete",
 ]

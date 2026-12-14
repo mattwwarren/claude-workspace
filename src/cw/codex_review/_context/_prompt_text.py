@@ -71,9 +71,7 @@ _PYLINT_THRESHOLD_CODES: dict[str, str] = {
 # variants, named so the prompt text and its regression tests cannot drift
 # apart (R8: each variant must carry its own marker and NOT the other's).
 _INLINED_ONLY_MARKER = "do not rely on filesystem access"
-_CAPABLE_ONLY_MARKER = (
-    "read-only filesystem access to the repository worktree is available"
-)
+_CAPABLE_ONLY_MARKER = "filesystem access to the repository worktree is available"
 
 _INLINED_ONLY_PREAMBLE = (
     "## Output\n"
@@ -86,8 +84,8 @@ _CAPABLE_PREAMBLE = (
     f"This runtime was probed and confirmed capable: {_CAPABLE_ONLY_MARKER} to "
     "you, and you MAY use it when it makes a finding stronger — searching for "
     "a changed symbol's other consumers, checking prior art before calling "
-    "something a new abstraction, or verifying a regression repo-wide. Write "
-    "access is neither offered nor possible. The material inlined above "
+    "something a new abstraction, or verifying a regression repo-wide. Do not "
+    "write; cw verifies and refuses any change. The material inlined above "
     "remains the authoritative context; reading is a supplement to it, never a "
     "replacement for evaluating the diff. "
 )
@@ -136,10 +134,14 @@ def _build_output_schema_rules(
 # variant by construction, so neither a capability change nor a backend change
 # can quietly alter the contract a reviewer's output is validated against;
 # only the output channel, tool posture and limitation noun vary by backend.
-# Codex writes its document to the `-o` file from a read-only sandbox.
+# Codex writes its document to the `-o` file, in whatever sandbox the
+# developer's codex configuration selects (#4253); the turn is told not to
+# write, and cw verifies the checkout afterwards.
 _OUTPUT_SCHEMA_RULES = _build_output_schema_rules(
     output_channel="to the output file (`-o`)",
-    tool_posture="This is a read-only sandbox",
+    tool_posture=(
+        "Do not write; cw verifies and refuses any change. This is a review turn"
+    ),
     limitation="sandbox",
 )
 

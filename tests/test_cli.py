@@ -82,6 +82,7 @@ from tests._reconcile_helpers import (
     _write_transcript_records,
 )
 from tests._shared.cli_preflight import _write_project_config_yaml
+from tests._shared.default_paths import default_path
 from tests._shared.scope_park_builders import RECOVERY_ONLY_FIELDS
 from tests._shared.session_seeding import (
     _audit_failure_logged,
@@ -2783,7 +2784,7 @@ class TestSignalStop:
         worktree, session = self._setup_headless_session(
             tmp_path, f"sess-918-{name}", f"worktree-918-{name}"
         )
-        write_clients_yaml(staged_client("test-client", "/tmp/ws-test"))
+        write_clients_yaml(staged_client("test-client", default_path("ws-test")))
         save_dev_queue(
             DevQueueStore(
                 tasks=[
@@ -3765,7 +3766,7 @@ class TestSignalStop:
         )
         # The gate is fail-closed on an unknown client, so the row's client
         # must be registered even when the ticket-level map does the arming.
-        write_clients_yaml(ClientSpec("test-client", "/tmp/ws-2135"))
+        write_clients_yaml(ClientSpec("test-client", default_path("ws-2135")))
         self._write_headless_context(
             worktree,
             session_id=session.id,
@@ -4924,7 +4925,7 @@ class TestSignalStop:
         write_clients_yaml(
             ClientSpec(
                 "test-client",
-                "/tmp/ws-2135",
+                default_path("ws-2135"),
                 lanes=[
                     {
                         "name": "default",
@@ -5012,7 +5013,7 @@ class TestSignalStop:
             f"worktree-2458-{name}",
             surface_ref=f"sfref-2458-{name}",
         )
-        write_clients_yaml(staged_client("test-client", "/tmp/ws-test"))
+        write_clients_yaml(staged_client("test-client", default_path("ws-test")))
         self._stage_emit_cli_result(session.id, payload)
         self._seed_running_row(session.id, stage=stage, attempts=attempts)
         self._write_headless_context(

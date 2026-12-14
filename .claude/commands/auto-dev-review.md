@@ -56,6 +56,8 @@ cw event record stage.entered \
 
 <!-- el: review.clean-mode-head -->
 **Clean-mode head (#2787).** Run `cw review converge config` (the run-start guard above already passed, and its error rule applies). If it reports `blocking`, nothing changes. If `clean`, run `cw review converge init --ticket-id "$TICKET" --fork-point "$FORK_POINT" --reviewed-sha "$(git rev-parse HEAD)"` (never `--no-confirm`, which is for `/prep-pr` only). If its report carries `released`, append `convergence_stop_released: <reason> via <cause>` to `friction_highlights`; if it reports a reset, append `convergence_ledger_reset: <reason>`. Then run `cw review converge status` and branch on `next_action`:
+
+When `.cw/review-convergence.json` already exists, this call takes the ledger's value instead: set `FORK_POINT="$(jq -r .fork_point .cw/review-convergence.json)"` in the same Bash call (a merge-base recomputed after a base merge would reset the ledger).
 - `stopped`: a terminal stop that `init` could not release, re-emitted. Take the exit in "Clean-mode exits" below that matches `stop.reason`, run no reviewer and record no round.
 - `confirm`: skip the reviewer spawn and go straight to the clean-mode confirm step below.
 - `loop_round`: run the normal Step 3a spawn below. First pin the review diff base in the ledger (#2800) and take the round's `basis`, never reading either status through a pipeline:
@@ -69,7 +71,7 @@ cw event record stage.entered \
   echo "BASIS_RC=$?"; cat .cw/review-basis.json
   ```
   The call prints `DIFF_BASE_RC=<n>`, the only place the status survives once the Bash call ends; a non-zero value or `BASIS_RC` is a hard pipeline error (`agent_block`, no reviewer spawned); use `$DIFF_BASE`, not `$FORK_POINT`, as the round's base. When the `basis` says delta, Step 3b step 4 sets the roster and diff.
-- `fix` and `done` are reached through Step 3b and Step 3c respectively, not here.
+- `fix`: go to Step 3b, **No fix commit**. `done`: go to Step 3c.
 
 Every clean-mode paragraph in this file applies from here on. The ledger, the settled-memory rules, the confirm round, the stop priority and the stop-release table live in `.claude/commands/auto-dev-review-appendix.md`, section "Clean-mode convergence: ledger, rounds, and stop conditions". Read it now if `converge config` reported `clean`.
 
@@ -113,7 +115,7 @@ The command recovers any interrupted transaction first, then starts a new round 
 <!-- el: review.persist-and-reconcile-each-reviewer -->
 **Persist and reconcile each reviewer return (#2156).** Before dispatching any pending role, run `cw review workspace reconcile` and use its JSON `pending_roles`, `completed_roles`, and `failed_reviewers`. Dispatch only persisted pending roles. Immediately after each return, persist exactly one result before dispatching the next reviewer:
 
-- A well-formed `REVIEW_FINDINGS` block: pipe its JSON body verbatim to `cw review workspace record-document "$ROLE" -`.
+- A well-formed `REVIEW_FINDINGS` block: pipe its JSON body verbatim to `cw review workspace record-document "$ROLE" -`. A `[Subagent hand-back]` report indents every line two spaces; an indented frame inside that report is the reviewer's frame, so record it.
 - No `<<<REVIEW_FINDINGS` token at all: run the frame-missing re-prompt procedure below (#3096). Never treat prose, including a clean review or `NO_ISSUES`, as clean.
 - A frame present but its JSON invalid or cut off: run `cw review workspace record-failure "$ROLE" --reason unparseable_response` or `--reason truncated_response` as described below. Such a frame is never re-prompted. The command also retains the `reviewer_failed: <role> (<reason>)` friction note.
 
@@ -232,7 +234,7 @@ Dispatch shape depends on mode (see issues #175 / #176 in claude-workspace for t
   ```
 
 <!-- el: review.output-contract -->
-**Output contract.** Every reviewer's response MUST end with a `<<<REVIEW_FINDINGS ... REVIEW_FINDINGS>>>` block — the same `<<<TOKEN ... TOKEN>>>` convention this file's own `<<<AUTO_DEV_RESULT>>>` sentinel (below) and `prep-pr.md`'s `<<<PREP_PR_BLOCK>>>` already use for mid-pipeline agent→orchestrator signaling — conforming to the #1237 `ReviewerFindingsDocument` schema:
+**Output contract.** Every reviewer MUST deliver a `<<<REVIEW_FINDINGS ... REVIEW_FINDINGS>>>` block — the same `<<<TOKEN ... TOKEN>>>` convention this file's own `<<<AUTO_DEV_RESULT>>>` sentinel (below) and `prep-pr.md`'s `<<<PREP_PR_BLOCK>>>` already use for mid-pipeline agent→orchestrator signaling — conforming to the `ReviewerFindingsDocument` schema:
 
 Severity (#3996). Both lines below are verbatim and apply to every finding you emit. Grade a `SHOULD_FIX` only when the bar holds, and state the trigger and wrong behavior, or the unmet requirement, in `consequence`.
 
@@ -267,8 +269,10 @@ A clean review is the empty `status="ok", findings=[]` frame from the clean-answ
 <!-- el: review.unparseable-response-vs-truncated-response -->
 **`unparseable_response` vs `truncated_response` (#2156).** A response that never parsed at all — no `<<<REVIEW_FINDINGS ... REVIEW_FINDINGS>>>` frame present, or the frame present but its JSON body invalid from the start — records `ReviewerRunFailure {"role": "<role>", "reason": "unparseable_response"}`. A response whose frame IS present but visibly cut off mid-JSON — an unterminated string or object, no matching closing frame — records the sibling `ReviewerRunFailure {"role": "<role>", "reason": "truncated_response"}` instead. Both write no file and feed `failed_reviewers`/`ReviewerRunRecord(status="failed")` identically — `ReviewerRunFailure.reason` is already an open string, so no `cw review consolidate`/adjudicate code change is required for the new value. Recording either failure also appends a `friction_highlights` entry, e.g. `"reviewer_failed: <role> (<reason>)"`.
 
+Delivery under a REVIEW_FINDINGS output contract: the caller receives only the `message` argument of your `SubagentHandback` call, so put the complete `<<<REVIEW_FINDINGS ... REVIEW_FINDINGS>>>` frame inside `message`. Text you write outside that call, a complete frame included, is lost, and a prose summary does not replace the frame, even when nothing in the diff applies to your role. With no `SubagentHandback` tool, put the frame in your final response.
+
 <!-- el: review.frame-missing-re-prompt -->
-**Frame-missing re-prompt (#3096).** A response with no `<<<REVIEW_FINDINGS` token at all is re-prompted exactly once before it is recorded as failed. Run `cw review workspace record-reprompt "$ROLE"`: exit 0 means granted, exit 3 means already granted this round. On exit 0, append `reviewer_reprompted: <role> (frame_missing)` to the sentinel `friction_highlights` (the coordinator appends it, as it does `reviewer_failed:`). Then spawn that one role again as a fresh `Agent` subagent (not `SendMessage`) with `subagent_type` matching its original spawn, the same prompt, and a preamble that restates the frame contract and the clean-answer frame verbatim. Siblings are untouched, and the headless serial rule applies. If the retry returns a well-formed block, run `record-document`; otherwise run `cw review workspace record-failure "$ROLE" --reason unparseable_response --detail "no REVIEW_FINDINGS frame after one re-prompt"`. On exit 3, run `record-failure` directly, with no second `reviewer_reprompted:` entry. Any other non-zero exit is a hard workspace failure. A truncated or invalid-JSON frame is never re-prompted and keeps the immediate `record-failure` path above. Prose is never clean: a prose answer is never treated as clean, and the coordinator never synthesizes a document on a reviewer's behalf.
+**Frame-missing re-prompt.** A response with no `<<<REVIEW_FINDINGS` token at all is re-prompted exactly once before it is recorded as failed. Run `cw review workspace record-reprompt "$ROLE"`, adding `--handback` when the return arrived as a `[Subagent hand-back]` message: exit 0 means granted, exit 3 means already granted this round. On exit 0, append `reviewer_reprompted: <role> (frame_missing)` to the sentinel `friction_highlights` (the coordinator appends it, as it does `reviewer_failed:`). Then spawn that one role again as a fresh `Agent` subagent (not `SendMessage`) with `subagent_type` matching its original spawn, the same prompt, with the printed `reprompt_preamble` prepended verbatim (never paraphrased). Siblings are untouched, and the headless serial rule applies. If the retry returns a well-formed block, run `record-document`; otherwise run `cw review workspace record-failure "$ROLE" --reason unparseable_response --detail "no REVIEW_FINDINGS frame after one re-prompt"`, adding `--handback` on the same condition, judged on the latest return. On exit 3, run `record-failure` directly, with `--handback` on the same condition and no second `reviewer_reprompted:` entry. Any other non-zero exit is a hard workspace failure. A truncated or invalid-JSON frame is never re-prompted and keeps the immediate `record-failure` path above. An older `cw` rejects `--handback` and prints no `reprompt_preamble`: rerun without the flag, and prepend the Delivery paragraph and the clean-answer frame yourself. A frame-missing failure's `detail` is quoted verbatim in the reviewer-failure `blocker.details`, with the role and reason, after anything else that exit puts there, in blocking and clean mode alike; the operator protocol-retry park keeps its exact `review_protocol_retry <round_id> <role>` details. Prose is never clean: a prose answer is never treated as clean, and the coordinator never synthesizes a document on a reviewer's behalf.
 
 **Degrade, don't truncate.** Before emitting the final `REVIEW_FINDINGS` block, self-check whether the full findings payload is at meaningful risk of exceeding what a single response can carry. If so, do not attempt to split the response across multiple messages. Retain findings deterministically in this order: **all MUST_FIX findings first, then SHOULD_FIX, then NIT, then PRINCIPLE**, preserving source order within each severity, and state in `detail` the exact severity, file, and summary of every dropped finding and why it was dropped. If the complete MUST_FIX set itself cannot fit, fail closed: emit `status: "degraded"`, identify every retained and dropped MUST_FIX finding in `detail`, set `Recommendation: EXIT_FOR_HUMAN_REVIEW`, and require the coordinator to route that review to blocking adjudication rather than proceed as an ordinary degraded review. Never emit a partial or truncated `REVIEW_FINDINGS` block. As a rough, **provisional** heuristic (no confirmed platform limit for a subagent's own final-response size is documented anywhere in this repo): more than ~15 MUST_FIX/SHOULD_FIX findings carrying full evidence quotes, or a serialized findings array past ~8,000 characters, is worth checking against before emitting.
 
@@ -536,7 +540,7 @@ Prerequisite: the implementation branch must already be on origin (Step 2's agen
 
    Then **end the turn with no further Bash calls this cycle**, emitting a `blocked` AUTO_DEV_RESULT sentinel with `blocker.reason: "fix_loop_pending_dispatch"` and `blocker.stage: "stage3_review"`.
 
-   This is not a park. `cw.reconcile.fix_dispatch` picks the record up on the next reconcile tick and dispatches the fix agent as a first-class cw DAEMON session (`SessionPurpose.FIX`) — provisioning the branch-keyed worktree, verifying HEAD landed on the expected `origin/<branch-name>` commit, and probing whether merging `origin/<default-branch>` would conflict (`cw.merge_probe`, #2979). A branch merely behind the default branch, or whose merge would be clean, is NOT merged: a clean merge never causes a review. On a would-conflict merge it raises with the conflicting files, nothing merged and the worktree untouched; it never forces and never auto-resolves. The row stays RUNNING throughout, so nothing re-dispatches it mid-fix, and it is unparked to PENDING automatically once the fix session goes terminal.
+   This is not a park. `cw.reconcile.fix_dispatch` picks the record up on the next reconcile tick and dispatches the fix agent as a first-class cw DAEMON session (`SessionPurpose.FIX`) — provisioning the branch-keyed worktree, verifying HEAD landed on the expected `origin/<branch-name>` commit, and probing whether merging `origin/<default-branch>` would conflict (`cw.merge_probe`). A branch merely behind the default branch, or whose merge would be clean, is NOT merged: a clean merge never causes a review. On a would-conflict merge nothing is merged and the worktree is untouched; it never forces and never auto-resolves. The row then parks `BLOCKED_ON_USER` as `fix_dispatch_merge_conflict` until `<base>` is merged, committed and pushed and the row is requeued. Once a fix session is dispatched the row stays RUNNING, so nothing re-dispatches it mid-fix, and it is unparked to PENDING automatically once that session goes terminal.
 
    **Why the handoff is asynchronous rather than a call from here:** `cw` provisions one worktree per `(client, branch)`, so the fix session's worktree IS this session's worktree, and `spawn_create_impl` refuses to overwrite a hook context that names a still-live session. Dispatching from inside this session can therefore never succeed. Do not "fix" this by dispatching directly.
 
@@ -546,7 +550,22 @@ Prerequisite: the implementation branch must already be on origin (Step 2's agen
 
 The `Auto-Dev-Fix-Cycle` trailer is the durable cross-session signal for fix-loop progress: the resume detector reads the max `<N>` across fix-cycle trailers on commits newer than `Auto-Dev-Stage: impl-complete`, and on resume into `s3_fix_loop, substage="cycle_N"` the pipeline resumes at cycle `N+1`.
 
-**Steps 3b.5 and 4 below run in a DIFFERENT session from the one that recorded the handoff.** Once the fix session goes terminal, `cw.reconcile.fix_dispatch` unparks the row to PENDING and the pipeline dispatches a fresh REVIEW session. If you are reading this after such a resume, the fix agent has already run and pushed — verify its work, do not re-record a handoff for the cycle that just completed.
+**Steps 3b.5 and 4 below run in a DIFFERENT session from the one that recorded the handoff.** Once the fix session goes terminal, `cw.reconcile.fix_dispatch` unparks the row to PENDING and the pipeline dispatches a fresh REVIEW session; a failed dispatch, or a requeue of a parked row, also starts one, with no fix agent run. If the cycle left a fix commit, verify its work and do not re-record a handoff for the cycle that just completed. In clean mode, `converge status` reporting `fix` means there is no fix commit: follow **No fix commit** below.
+
+**No fix commit (clean mode, `next_action: fix`).** Run this in place of the Step 3b gate. List this ticket's fix sessions started after the dirty round, from the cw session worktree root:
+```bash
+set -o pipefail
+TICKET="$(jq -r .ticket_id .claude/cw-context.json)"
+CLIENT="$(jq -r .client .claude/cw-context.json)"
+ROUND_AT="$(jq -r '.rounds[-1].recorded_at' .cw/review-convergence.json)"
+cw session list -c "$CLIENT" -p fix -s completed --json | jq -r --arg n "$CLIENT/fix-$TICKET" --arg t "$ROUND_AT" '.[] | select(.name == $n and .started_at > $t) | .id' &&
+cw session list -c "$CLIENT" -p fix -s timed_out --json | jq -r --arg n "$CLIENT/fix-$TICKET" --arg t "$ROUND_AT" '.[] | select(.name == $n and .started_at > $t) | .id'
+echo "FIX_SESSIONS_RC=$?"
+```
+A non-zero `FIX_SESSIONS_RC` is `agent_block`. Each printed id is one fix session that ran and committed nothing.
+- **None:** no fix agent ran. Record the handoff for cycle `next_fix_cycle` per step 2; this is not a gate failure. Its action list is the accepted findings with `disposition: "fixed"` in the last round's `.cw/review-convergence/round-<n>-verdict.json`. Before recording it, check whether this ticket already has two `stage.errored` events with `error_kind: "fix_dispatch_failed"` since the dirty round (`cw event tail --since "$ROUND_AT" --json`, filtered on `type` and `payload.error_kind`). If it does, a repeated dispatch is failing: take the Fallback section in `auto-dev-review-appendix.md` instead of recording another handoff.
+- **One:** a failed cycle. Take the gate-failure path below (log it, `fix_loop_gate_failed_cycle_<N>`, `stage.errored`, a fresh handoff).
+- **Two or more:** record nothing. Exit `blocked` with `blocker.reason: "agent_block"`, `blocker.stage: "stage3_review"`, `retry_eligible: false` and `details: "two fix sessions committed nothing for the dirty round: push a commit that fixes the findings (empty, with the Auto-Dev-Fix-Cycle trailer, if they are already fixed), then cw dev-queue requeue"`.
 
 The fix-loop agent's prompt must end with both the Friction Protocol block and the following Health Check block verbatim:
    ```
@@ -572,6 +591,9 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
 
    The fix-loop agent's prompt must ALSO instruct: "Before every commit, run each `autofix` that `prep_pr_state.py detect-gates` prints, in order, then `git add` what they changed, so the commit is lint and format clean."
 
+   The fix-loop agent's prompt must ALSO instruct: "If every finding in your list is already fixed at HEAD, change nothing, run `git commit --allow-empty --trailer \"Auto-Dev-Fix-Cycle: <N>\" -m \"chore: findings already fixed\"`, push, and name in your report the commit that fixed each one."
+   The next review verifies that claim: a delta round inlines every open finding, and a re-raise of an unfixed one stops the ledger as `oscillation`.
+
 3b. **Orchestrator fix gate** (Subagent Reliability Mitigation 1, fix-loop variant). At the top of the resumed REVIEW session, before re-running review (or before the sparse-feedback gate in step 4):
    Each re-run check is a gate job started from the session (impl) worktree (Worker Execution Discipline rule 8 in `auto-dev.md`). Resolve the runner first, in its own call:
    ```bash
@@ -586,7 +608,7 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
    - Re-run the test command in the impl worktree (`step3b-tests`). Non-zero exit → fix is false; treat as cycle failure (counts against the 5-cycle hard cap).
    - Re-run ruff (`step3b-ruff`), and re-run mypy (`step3b-mypy`) under the same Stage 2 type-check gate rule `auto-dev-impl.md` Step 2.5 gate 4 applies (baseline detection independently re-derived at `$FORK_POINT`, never copied from a friction report; baseline-filtered command when a mypy baseline applies, plain mypy otherwise — see `auto-dev-impl-appendix.md`, section "Type check gate: mypy baseline detection and comparison"). Non-zero on touched files, or a baseline file that gained entries since `$FORK_POINT` → fix is false. Baselined pre-existing errors in files the fix newly touched are recorded to `.cw/deferred-findings.md` exactly as gate 4 records them, not counted as a failure.
    - Compare pasted `git diff --stat` against live `git diff --stat $FORK_POINT`. Substantial mismatch → fix is false.
-   - Verify the fix produced at least one new commit since the prior cycle (`git log $PRIOR_HEAD..HEAD --oneline` must be non-empty). Zero new commits → fix-loop agent did not actually fix anything; treat as cycle failure.
+   - Verify the fix produced at least one new commit of its own since the prior cycle (`git log --no-merges $PRIOR_HEAD..HEAD ^origin/<base> --oneline` must be non-empty; a base merge alone is not a fix, and an empty `Auto-Dev-Fix-Cycle` commit counts). Zero such commits → fix-loop agent did not actually fix anything; treat as cycle failure.
 
    On gate failure: log the failed check, increment the cycle counter, and record a fresh handoff per step 2 above (within the 5-cycle hard cap). Headless: append `"fix_loop_gate_failed_cycle_<N>"` to `friction_highlights`, and emit `stage.errored`:
    ```bash

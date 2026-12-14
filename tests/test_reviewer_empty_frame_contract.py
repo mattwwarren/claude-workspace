@@ -13,19 +13,21 @@ specs say the same thing.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from cw.codex_review._context._agent_spec import _REVIEWER_ROLE_AGENT_FILES
 from cw.review_findings import ReviewerFindingsDocument
+from cw.review_retry import REVIEW_FRAME_DELIVERY, clean_frame
 from tests._shared.workflow_text import _cmd, _norm, _section_between
 
 _AGENTS_DIR = Path(__file__).resolve().parents[1] / ".claude" / "agents"
 _CLEAN_SECTION_START = "**Every reviewer prompt must include:**"
 _OUTPUT_CONTRACT = "**Output contract.**"
 _CHECKPOINT_3A = "### Checkpoint 3a"
-_REPROMPT_HEAD = "**Frame-missing re-prompt (#3096).**"
+_REPROMPT_HEAD = "**Frame-missing re-prompt.**"
 _FRAME_OPEN = "<<<REVIEW_FINDINGS"
 _FRAME_CLOSE = "REVIEW_FINDINGS>>>"
 _ANCHOR = "## Output under a REVIEW_FINDINGS contract"
@@ -129,6 +131,10 @@ def test_reprompt_paragraph_sits_in_output_contract_region() -> None:
         "subagent_type",
         "reviewer_reprompted: <role> (frame_missing)",
         "friction_highlights",
+        "reprompt_preamble",
+        "--handback",
+        "verbatim",
+        "blocker.details",
     ],
 )
 def test_reprompt_paragraph_documents_contract(phrase: str) -> None:
@@ -167,3 +173,54 @@ def test_other_specs_have_no_pre_anchor_no_issues(filename: str) -> None:
     lines, anchor_index = _spec_lines(filename)
 
     assert [line for line in lines[:anchor_index] if "NO_ISSUES" in line] == []
+
+
+def _persist_section(content: str) -> str:
+    start = content.index("**Persist and reconcile each reviewer return")
+    return content[start : content.index(_OUTPUT_CONTRACT)]
+
+
+def test_frame_delivery_sits_in_output_contract_region() -> None:
+    content = _cmd("auto-dev-review.md")
+    start = content.index(_OUTPUT_CONTRACT)
+    end = content.index(_CHECKPOINT_3A)
+
+    assert REVIEW_FRAME_DELIVERY in content[start:end]
+
+
+@pytest.mark.parametrize("filename", _ROLE_FILES)
+def test_frame_delivery_follows_spec_anchor(filename: str) -> None:
+    text = (_AGENTS_DIR / filename).read_text(encoding="utf-8")
+
+    assert REVIEW_FRAME_DELIVERY in text[text.index(_ANCHOR) :]
+
+
+def test_frame_delivery_names_the_single_delivery_shape() -> None:
+    assert REVIEW_FRAME_DELIVERY.startswith(
+        "Delivery under a REVIEW_FINDINGS output contract:"
+    )
+    assert "SubagentHandback" in REVIEW_FRAME_DELIVERY
+    assert "`message`" in REVIEW_FRAME_DELIVERY
+
+
+@pytest.mark.parametrize("role", list(_REVIEWER_ROLE_AGENT_FILES))
+def test_stage_doc_clean_frame_matches_code_constant(role: str) -> None:
+    body = (
+        clean_frame(role)
+        .removeprefix("<<<REVIEW_FINDINGS\n")
+        .removesuffix("\nREVIEW_FINDINGS>>>")
+    )
+
+    expected = json.loads(
+        body.replace("<what you checked>", "reviewed the assigned scope")
+    )
+    assert json.loads(_documented_empty_frame(role)) == expected
+
+
+def test_persist_section_records_indented_handback_frames() -> None:
+    section = _norm(_persist_section(_cmd("auto-dev-review.md")))
+
+    assert (
+        "A `[Subagent hand-back]` report indents every line two spaces; an indented "
+        "frame inside that report is the reviewer's frame, so record it."
+    ) in section

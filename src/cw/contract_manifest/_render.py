@@ -141,8 +141,8 @@ _FINALIZE_SENTINEL_NOTE = (
 
 
 #: The codex PLAN addendum (#3060): it resolves what the rendered plan blocks
-#: say that is false for a single read-only codex turn whose sentinel, artifacts
-#: and review stations are cw's. Appended last, plan only.
+#: say that is false for a single codex turn, told to write nothing, whose
+#: sentinel, artifacts and review stations are cw's. Appended last, plan only.
 _PLAN_CODEX_ADDENDUM = (
     "Codex PLAN addendum (overrides anything above that conflicts with it).\n"
     "\n"
@@ -151,8 +151,8 @@ _PLAN_CODEX_ADDENDUM = (
     "review stations (Plan Reviewer and Plan Soundness Reviewer), which cw "
     "runs itself after this turn; do not perform or simulate them.\n"
     "2. The state-writing cw commands named above (event recording, result "
-    "emission, plan-approval revocation) are done by cw outside the sandbox; "
-    "leave them alone. You write no files: the sandbox is read-only, and cw "
+    "emission, plan-approval revocation) are done by cw outside this turn; "
+    "leave them alone. Do not write; cw verifies and refuses any change. cw "
     "writes .cw/plan-draft.md and .cw/plan.md from your answer.\n"
     "3. Read .claude/cw-context.json for queue_metadata (operator_resolutions, "
     "plan_approved_at, plan_approved_fingerprint, plan_source, plan_return): "
@@ -271,14 +271,15 @@ _IMPL_CODEX_ADDENDUM = (
 
 
 #: The codex FINALIZE addendum (#3062): it resolves what the rendered finalize
-#: blocks say that is false for a single read-only codex turn that only writes
-#: the PR text; the PR, the merge gate, the gates, the sentinel and every event
-#: are cw's. Appended last, finalize only.
+#: blocks say that is false for a single codex turn, told to write nothing,
+#: that only returns the PR text; the PR, the merge gate, the gates, the
+#: sentinel and every event are cw's. Appended last, finalize only.
 _FINALIZE_CODEX_ADDENDUM = (
     "Codex FINALIZE addendum (overrides anything above that conflicts with it).\n"
     "\n"
-    "1. You are the FINALIZE agent: one read-only turn. There is no sub-session "
-    "and no spawned agent. cw performs every step above that spawns one.\n"
+    "1. You are the FINALIZE agent: one turn. Do not write; cw verifies and "
+    "refuses any change. There is no sub-session and no spawned agent. cw "
+    "performs every step above that spawns one.\n"
     "2. cw does the following outside this turn, so leave them alone: "
     "`cw result emit`, `cw event record`, `git push`, `git merge`, "
     "`gh pr create` and `gh pr edit`, `prep_pr_finalize.py` (check, arm and "

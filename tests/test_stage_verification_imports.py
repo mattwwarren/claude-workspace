@@ -96,10 +96,12 @@ _REMAINING_CODEX_MODULES = {
     "cw.codex_impl": {
         "__init__",
         "_argv",
+        "_gate_repair",
         "_post",
         "_post_turn",
         "_pre_turn",
         "_prompt",
+        "_reapply",
         "_result",
         "_resume",
         "_run",

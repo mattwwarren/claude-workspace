@@ -21,6 +21,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from cw.backend_mcp_config import declared_server_names
 from cw.codex_review._audit_events import (
     _TURN_COMPLETED,
     _TURN_FAILED,
@@ -32,6 +33,7 @@ from cw.codex_review._const import (
     _CATEGORY_TO_REASON,
     _MIN_ROLE_TIMEOUT_SECONDS,
     CODEX_BUDGET_EXHAUSTED,
+    CODEX_ERROR,
     CODEX_INPUT_TOO_LARGE,
     CODEX_MODEL_CAPACITY,
     _exec_policy_argv,
@@ -50,7 +52,7 @@ from cw.codex_review._role_persist import (
 )
 from cw.codex_runner import relabeled
 from cw.config import state_dir
-from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
+from cw.models.orchestrator_config.constants import CODEX_BACKEND
 from cw.openai_strict_schema import to_openai_strict_schema
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE, ReadOnlyTurnRefusedError
 from cw.review_engine.constants import role_slug
@@ -157,8 +159,8 @@ def _reasoning_effort_argv(reasoning_effort: str | None) -> list[str]:
 
     Shared by the reviewer and fix-cycle argv builders so every invocation in
     one review runs at the same depth. A ``-c`` override beats
-    ``~/.codex/config.toml``; ``None`` emits nothing, so codex's built-in default
-    effort applies (``--ignore-user-config`` means ``config.toml`` is not read).
+    ``~/.codex/config.toml``; ``None`` emits nothing, so the effort the
+    developer's codex configuration sets (or codex's built-in default) applies.
     """
     if reasoning_effort is None:
         return []
@@ -171,19 +173,15 @@ def _build_generic_codex_argv(
     reasoning_effort: str | None,
     schema_path: Path,
     output_path: Path,
-    sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     lean_profile: bool = True,
 ) -> list[str]:
     """Return the generic ``codex exec`` argv (no ``review``/``--base``).
 
-    ``--sandbox read-only`` by default (ticket AC, MUST_FIX 4, #1236): every
-    reviewer input is inlined into the prompt over stdin — a reviewer role has
-    no legitimate reason to write to the worktree, so by default it gets no
-    write access, matching the pre-#1236 ``codex exec review`` path's implicit
-    read-only posture. *sandbox_mode* is the resolved
-    ``StageExecutorConfig.reviewer_sandbox_mode`` (#1767); the sandbox pair and
-    the headless ``-c approval_policy=never`` override come from the shared
-    seam :func:`~cw.codex_review._const._exec_policy_argv`.
+    cw passes no ``--sandbox`` (#4253): the turn runs in the sandbox the
+    developer's codex configuration selects. Every reviewer input is inlined
+    into the prompt over stdin, and the read-only guard verifies the checkout
+    after the turn. The headless ``-c approval_policy=never`` override comes
+    from the shared seam :func:`~cw.codex_review._const._exec_policy_argv`.
 
     ``--json`` + ``--ephemeral`` (#1710): the former makes codex print its
     run as a JSONL event stream on stdout (parsed by ``_audit_events`` into
@@ -194,16 +192,29 @@ def _build_generic_codex_argv(
     trailing ``-m <model>`` append contract stays intact. The optional
     reasoning-effort pin (:func:`_reasoning_effort_argv`) sits in the same
     pre-schema slot for the same reason. The lean profile block (#1711,
-    ``_lean_profile_argv``) sits between the policy pair and ``--json``.
-    ``lean_profile`` is false only for the two plan-station roles, which use
-    this shared runner without belonging to the reviewer-profile rollout.
+    ``_lean_profile_argv``) sits between the policy pair and ``--json``,
+    followed by a ``-c mcp_servers.<name>.enabled=false`` for each MCP server
+    the user and system codex layers declare: ``-c mcp_servers={}`` alone
+    leaves them enabled. A declared name ``-c`` cannot address raises
+    ``TrackerIoConfigError``. ``lean_profile`` is false only for the two
+    plan-station roles, which use this shared runner without belonging to the
+    reviewer-profile rollout.
     """
-    # Sandbox + approval override: one seam, see _const._exec_policy_argv.
+    lean: list[str] = []
+    if lean_profile:
+        # Deferred: cw.tracker_io imports cw.codex_review at module top.
+        from cw.tracker_io._argv import _disable_others
+
+        lean = [
+            *_lean_profile_argv(),
+            *_disable_others("", declared_server_names(CODEX_BACKEND) or ()),
+        ]
+    # Approval override: one seam, see _const._exec_policy_argv.
     argv = [
         "codex",
         "exec",
-        *_exec_policy_argv(sandbox_mode),
-        *(_lean_profile_argv() if lean_profile else ()),
+        *_exec_policy_argv(),
+        *lean,
         *_AUDIT_ARGV_FLAGS,
         *_reasoning_effort_argv(reasoning_effort),
         "--output-schema",
@@ -437,6 +448,29 @@ def _guard_refusal(
     )
 
 
+def _mcp_config_refusal(
+    role: str, session_id: str, exc: ValueError
+) -> tuple[None, ReviewerRunFailure, ReviewerRunMetrics, list[RejectedFinding]]:
+    """A role whose lean argv could not disable a declared MCP server (#4253).
+
+    Nothing ran, so there is no stream and no diagnostics bundle. The
+    exception message names the server.
+    """
+    _log.warning(
+        "codex review role %r (session %r) not launched: %s: %s",
+        role,
+        session_id,
+        CODEX_ERROR,
+        exc,
+    )
+    return (
+        None,
+        ReviewerRunFailure(role=role, reason=CODEX_ERROR, detail=str(exc)),
+        _parse_codex_audit_events("", duration_seconds=0.0),
+        [],
+    )
+
+
 def _run_codex_role(
     *,
     runner: CodexRunner,
@@ -448,7 +482,6 @@ def _run_codex_role(
     timeout_seconds: int | None,
     scratch_dir: Path,
     session_id: str,
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     output_schema: dict[str, Any] | None = None,
     parser: _DocumentParser | None = None,
     persist: _DocumentPersister | None = None,
@@ -487,7 +520,10 @@ def _run_codex_role(
     Logs each failure mode (timeout, non-zero exit, missing/malformed output)
     via ``_log.warning`` before constructing the ``ReviewerRunFailure``, and
     persists a typed diagnostics bundle (classified into the finer #1239
-    taxonomy) under ``session_id``'s diagnostics dir on every failure branch.
+    taxonomy) under ``session_id``'s diagnostics dir on every failure branch
+    where codex ran. A guard refusal and an MCP server name the lean profile
+    cannot disable (#4253, ``codex_error``) launch nothing, so they write no
+    bundle.
 
     Degrade-and-retry (#1710): when the first invocation fails specifically
     because codex did not recognize ``--json``/``--ephemeral``
@@ -508,14 +544,19 @@ def _run_codex_role(
     parse = parser or _parse_reviewer_document
     persist_document = persist or _persist_codex_role_document
     schema_path.write_text(json.dumps(schema), encoding="utf-8")
-    argv = _build_generic_codex_argv(
-        model=model,
-        reasoning_effort=reasoning_effort,
-        schema_path=schema_path,
-        output_path=output_path,
-        sandbox_mode=reviewer_sandbox_mode,
-        lean_profile=role not in _PLAN_STATION_ROLES,
-    )
+    # Deferred: cw.tracker_io imports cw.codex_review at module top.
+    from cw.tracker_io._argv import TrackerIoConfigError
+
+    try:
+        argv = _build_generic_codex_argv(
+            model=model,
+            reasoning_effort=reasoning_effort,
+            schema_path=schema_path,
+            output_path=output_path,
+            lean_profile=role not in _PLAN_STATION_ROLES,
+        )
+    except TrackerIoConfigError as exc:
+        return _mcp_config_refusal(role, session_id, exc)
     start = time.monotonic()
     try:
         result, argv = _run_codex_with_audit_degrade(
@@ -637,7 +678,6 @@ def run_codex_roles(
     reasoning_effort: str | None,
     wall_clock_budget_seconds: int | None,
     session_id: str,
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     output_schema: dict[str, Any] | None = None,
     parser: _DocumentParser | None = None,
     persist: _DocumentPersister | None = None,
@@ -672,10 +712,6 @@ def run_codex_roles(
     role that failed outright contributes nothing to it — its losses are
     recorded on its own :class:`ReviewerRunFailure` tally instead.
 
-    *reviewer_sandbox_mode* (#1767) reaches every role's argv. A mode other
-    than read-only logs one WARNING per call: a writable reviewer can repair
-    what it should report.
-
     *output_schema*, *parser* and *persist* (#4246) are forwarded to
     :func:`_run_codex_role` and apply to every role in the call; the codex
     Plan Reviewer station runs one role per call for that reason.
@@ -683,13 +719,6 @@ def run_codex_roles(
     *owner* (#4249) guards every role's turn. After the first
     ``read_only_role_wrote`` failure no further role starts (R3).
     """
-    if reviewer_sandbox_mode != SandboxMode.READ_ONLY:
-        _log.warning(
-            "codex reviewer sandbox is %s (not read-only) for session %s; "
-            "report/fix boundary is weakened",
-            SandboxMode(reviewer_sandbox_mode).value,
-            session_id,
-        )
     scratch_dir = _codex_scratch_dir(uuid.uuid4().hex)
     try:
         documents: list[ReviewerFindingsDocument] = []
@@ -715,7 +744,6 @@ def run_codex_roles(
                 timeout_seconds=budget.timeout_seconds,
                 scratch_dir=scratch_dir,
                 session_id=session_id,
-                reviewer_sandbox_mode=reviewer_sandbox_mode,
                 output_schema=output_schema,
                 parser=parser,
                 persist=persist,

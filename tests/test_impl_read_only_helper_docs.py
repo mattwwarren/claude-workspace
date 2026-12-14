@@ -30,23 +30,17 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
 
-from tests._shared.workflow_text import _appendix, _cmd
+from tests._shared.workflow_text import (
+    _AGENTS_ROOT,
+    _agent_frontmatter,
+    _appendix,
+    _cmd,
+)
 
-_AGENTS_ROOT = Path(__file__).resolve().parents[1] / ".claude" / "agents"
 _COMMANDS_ROOT = Path(__file__).resolve().parents[1] / ".claude" / "commands"
 
 _GENERAL_PURPOSE = 'subagent_type: "general-purpose"'
-
-
-def _agent_frontmatter(name: str) -> dict[str, object]:
-    """Return the parsed YAML frontmatter of ``.claude/agents/<name>``."""
-    content = (_AGENTS_ROOT / name).read_text(encoding="utf-8")
-    _, frontmatter, _ = content.split("---", 2)
-    parsed = yaml.safe_load(frontmatter)
-    assert isinstance(parsed, dict)
-    return parsed
 
 
 class TestReadOnlyHelperAgent:

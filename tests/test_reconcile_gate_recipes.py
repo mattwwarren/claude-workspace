@@ -55,6 +55,7 @@ from tests._reconcile_helpers import (
     forbidden_plan_fetch,
     run_gate_recipes_prefetched,
 )
+from tests._shared.default_paths import default_path
 from tests._shared.outbox_builders import ProducedEntry, entries_for
 from tests._shared.review_builders import plan_body, stub_fetch_plan
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
@@ -165,7 +166,7 @@ def _seam1_clients() -> dict[str, ClientConfig]:
     return {
         "acme": ClientConfig(
             name="acme",
-            workspace_path=Path("/tmp/ws"),
+            workspace_path=default_path("ws"),
             default_branch="main",
             lanes=[
                 LaneConfig(name="default", gate_recipes=dict(both_on)),
@@ -2903,7 +2904,7 @@ def test_plan_spec_marker_matches_gh_marker() -> None:
 def _client_with_lanes(*lanes: LaneConfig) -> ClientConfig:
     return ClientConfig(
         name="acme",
-        workspace_path=Path("/tmp/ws"),
+        workspace_path=default_path("ws"),
         default_branch="main",
         lanes=list(lanes),
     )

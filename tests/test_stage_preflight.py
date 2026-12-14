@@ -52,7 +52,6 @@ from cw.models import (
     CODEX_BACKEND,
     OPENCODE_BACKEND,
     ClientConfig,
-    SandboxMode,
     Stage,
     StageExecutorConfig,
     StagePipelineConfig,
@@ -418,23 +417,18 @@ def test_needs_cover_exactly_the_declared_stages(caps: HarnessCapabilities) -> N
 
 
 @pytest.mark.parametrize("key", sorted(STAGE_NEEDS), ids=lambda k: f"{k[0]}-{k[1]}")
-def test_skill_and_sandbox_needs_can_always_be_met(key: tuple[Harness, Stage]) -> None:
-    """R4: no park for skills or write_sandbox, because none can be unmet."""
+def test_skill_needs_can_always_be_met(key: tuple[Harness, Stage]) -> None:
+    """R4: no park for skills, because none can be unmet."""
     caps = declared_capabilities(key[0].value)
     assert caps is not None
     needs = STAGE_NEEDS[key]
     if needs.skills:
         assert caps.skills
-    if needs.write_sandbox:
-        assert key[1] is Stage.IMPL
-        assert not caps.sandbox_modes or SandboxMode.WORKSPACE_WRITE in (
-            caps.sandbox_modes
-        )
 
 
 def test_needs_for_an_undeclared_pair_is_empty() -> None:
     assert needs_for(Harness.OPENCODE, Stage.FINALIZE) == StageNeeds(
-        bindings=frozenset(), skills=False, write_sandbox=False
+        bindings=frozenset(), skills=False
     )
     assert (
         needs_for(Harness.CODEX, Stage.PLAN) is STAGE_NEEDS[(Harness.CODEX, Stage.PLAN)]

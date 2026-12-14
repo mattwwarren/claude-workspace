@@ -1601,6 +1601,34 @@ class TestCheckConfigFileRemovedLocalBackend:
         assert "removed (#3995" in result.detail
 
 
+class TestCheckConfigFileRemovedSandboxKey:
+    """#4253: a removed sandbox key in clients.yaml is a doctor FAIL naming it."""
+
+    def test_removed_sandbox_key_is_reported_as_parse_failure(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        from cw.config import clients_file
+        from cw.doctor import _check_config_file
+
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        clients_file().write_text(
+            "clients:\n"
+            "  acme:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    pipeline:\n"
+            "      executors:\n"
+            "        review:\n"
+            "          backend: codex\n"
+            "          fix_sandbox_mode: workspace-write\n"
+        )
+        result = _check_config_file()
+        assert result.ok is False
+        assert "parse failed" in result.detail
+        assert "fix_sandbox_mode" in result.detail
+        assert "removed (#4253" in result.detail
+
+
 class TestCheckOrchestratorConfigLoaderFailure:
     """_check_orchestrator_config mirrors _check_config_file's loader-failure
     reporting (#1200) — the pre-#1200 body never actually called

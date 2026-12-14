@@ -104,6 +104,7 @@ from tests._changelog_repair_helpers import (
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._doctor_helpers import write_orchestrator_yaml
 from tests._review_convergence_helpers import confirmed_ledger, write_ledger
+from tests._shared.default_paths import default_path
 from tests._shared.git_repos import init_repo_with_remote
 from tests.test_pr_hydrate import _pr_state
 
@@ -300,7 +301,7 @@ def _entry_clients(*, lane_value: bool | None = True) -> dict[str, ClientConfig]
     return {
         "acme": ClientConfig(
             name="acme",
-            workspace_path=Path("/tmp/ws"),
+            workspace_path=default_path("ws"),
             default_branch="main",
             lanes=[lane],
             mechanical_conflict_repair=ENTRY,

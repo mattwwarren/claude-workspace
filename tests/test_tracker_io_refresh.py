@@ -239,7 +239,8 @@ class TestArgv:
         assert 'mcp_servers.linear.enabled_tools=["get_issue","list_comments"]' in argv
         assert "--output-schema" in argv
         assert "-o" in argv
-        assert argv[argv.index("--sandbox") + 1] == "read-only"
+        assert "--sandbox" not in argv
+        assert argv.count("approval_policy=never") == 1
         assert not any(a.startswith("apps.") for a in argv)
         stdin = runner.calls[0]["stdin"]
         assert isinstance(stdin, str)

@@ -9,10 +9,12 @@ import cw.review_engine as package
 from cw.review_engine.constants import (
     AGGREGATION_FAILED_REASONS,
     COMPLETION_FAILED_REASONS,
+    ENGINE_AGGREGATOR_PREAMBLE,
     ENGINE_ARGS_PREFIX,
     ENGINE_MANIFEST_FILENAME,
     ENGINE_PREAMBLE,
     ENGINE_ROLE,
+    ENGINE_ROLE_PREAMBLE,
     FRICTION,
     ROLE_FAILED_REASONS,
     ROUND_ID_RE,
@@ -141,6 +143,13 @@ def test_constants_are_pinned() -> None:
         "args line. Do not ask questions; report what you could not verify as "
         "coverage PARTIAL or FAILED."
     )
+
+
+def test_codex_preambles_tell_the_turn_not_to_write() -> None:
+    """#4253: cw passes no --sandbox, so neither preamble claims read-only."""
+    for preamble in (ENGINE_ROLE_PREAMBLE, ENGINE_AGGREGATOR_PREAMBLE):
+        assert "Do not write; cw verifies and refuses any change." in preamble
+        assert "read-only" not in preamble
 
 
 def test_codex_failure_reason_vocabularies_are_pinned() -> None:

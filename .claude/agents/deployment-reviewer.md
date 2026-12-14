@@ -435,3 +435,5 @@ This agent focuses on deployment configuration. For application code security, s
 ## Output under a REVIEW_FINDINGS contract
 
 When the prompt carries a REVIEW_FINDINGS output contract (`/auto-dev-review`), that contract overrides this spec's Output Format. A clean review is the frame with `"status": "ok"`, `"findings": []` and a non-empty `detail`. Outside a REVIEW_FINDINGS contract, standalone `/review` keeps `NO_ISSUES`. Under a contract, never answer with the bare word `NO_ISSUES`, and never answer with prose alone. A response with no frame is recorded as a failed reviewer.
+
+Delivery under a REVIEW_FINDINGS output contract: the caller receives only the `message` argument of your `SubagentHandback` call, so put the complete `<<<REVIEW_FINDINGS ... REVIEW_FINDINGS>>>` frame inside `message`. Text you write outside that call, a complete frame included, is lost, and a prose summary does not replace the frame, even when nothing in the diff applies to your role. With no `SubagentHandback` tool, put the frame in your final response.

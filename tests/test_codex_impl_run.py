@@ -9,6 +9,7 @@ and the plan scope script are stubs under the per-test HOME.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import subprocess
@@ -28,7 +29,7 @@ from cw.codex_driver import run_codex_impl_stage
 from cw.codex_fix_loop.cycle_restore import REF_ROOT
 from cw.codex_impl import _pre_turn as impl_pre_turn
 from cw.codex_impl._argv import ImplArgvPolicyError
-from cw.codex_plan._argv import PLAN_READ_ONLY_ARGV, build_plan_argv
+from cw.codex_plan._argv import build_plan_argv
 from cw.codex_review import _CODEX_IMPL_BLOCKED_NEXT_ACTIONS, _exec_policy_argv
 from cw.codex_review._roles import _build_generic_codex_argv
 from cw.codex_runner import CodexRunResult
@@ -44,7 +45,6 @@ from cw.models import (
     LaneConfig,
     OrchestratorEventType,
     QueueItemStatus,
-    SandboxMode,
     Stage,
     StageExecutorConfig,
 )
@@ -54,7 +54,7 @@ from cw.models.review_feedback import ReviewFeedback
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.outbox import OutboxRole
 from cw.scope_grants import review_policy_fingerprint
-from cw.stage_verification.impl_block import ImplBlock
+from cw.stage_verification.impl_block import ImplBlock, RefusalKind
 from cw.stage_verification.impl_feedback import ProbeOutcome, probe_default_branch
 from cw.stage_verification.push import SYNTHETIC_MISMATCH_PREFIX
 from cw.ticket_snapshot import TicketSnapshot, normalize_ticket_id, write_snapshot
@@ -69,6 +69,7 @@ from tests._codex_review_helpers import (
     fresh_impl_repo,
     install_home_prep_pr_state,
     install_home_scope_script,
+    refused_provenance,
     rewrite_hook_body,
     seed_codex_impl_run,
 )
@@ -119,6 +120,8 @@ pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 NOW = "2026-11-10 12:00:00"
 STARTED_AT = "2026-11-10T12:00:00Z"
 IMPL_TURN = "Codex IMPL addendum"
+REPAIR_TURN = "# Codex IMPL gate repair"
+_NOOP_REPAIR = CodexRunResult(returncode=0, stdout="", stderr="")
 BRANCH = f"dev/{TICKET}"
 WIDGET = "src/cw/widget.py"
 PLAN = (
@@ -153,6 +156,9 @@ class Harness:
     state: Path = field(default_factory=Path)
 
     def run(self) -> AutoDevResult:
+        # The last, lowest-priority rule: a red-gate test that scripts no
+        # repair still gets a no-op repair turn rather than "no rule answers".
+        self.runner.add(stdin_contains(REPAIR_TURN), _NOOP_REPAIR)
         if self.client is None:
             run_codex_impl_stage(
                 ticket_id=TICKET,
@@ -173,6 +179,30 @@ class Harness:
     @property
     def impl_calls(self) -> list[dict[str, object]]:
         return [c for c in self.runner.calls if IMPL_TURN in str(c["stdin"])]
+
+    @property
+    def repair_calls(self) -> list[dict[str, object]]:
+        return [c for c in self.runner.calls if REPAIR_TURN in str(c["stdin"])]
+
+    def repair_turn(
+        self,
+        files: Mapping[str, str] | None = None,
+        *,
+        result: CodexRunResult | None = None,
+        action: Callable[[Path], None] | None = None,
+    ) -> Harness:
+        """Script the gate repair turn: write *files*, run *action*, answer *result*."""
+        reply = result or CodexRunResult(returncode=0, stdout="", stderr="")
+        written = dict(files or {})
+
+        def _answer(argv: list[str], stdin: str | None) -> CodexRunResult:
+            editing_reply(self.worktree, written, reply)(argv, stdin)
+            if action is not None:
+                action(self.worktree)
+            return reply
+
+        self.runner.add(stdin_contains(REPAIR_TURN), _answer)
+        return self
 
     def turn(
         self,
@@ -286,6 +316,14 @@ def harness(
     return _build
 
 
+@pytest.fixture
+def no_gate_repair(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn the RFC 0024 gate repair turn off for a test of the first pass only."""
+    monkeypatch.setattr(
+        "cw.codex_impl._post_turn.run_gate_repair", lambda *_a, **_k: None
+    )
+
+
 def _assert_block(result: AutoDevResult, reason: str) -> None:
     assert result.status == "blocked"
     assert result.stage_reached == "stage2_impl"
@@ -378,10 +416,10 @@ def test_the_turn_never_commits_if_the_model_commits_it_parks_staged_set_mismatc
     assert h.origin_tip() == tip
 
 
-# --- sandbox and timeout --------------------------------------------------------
+# --- exec policy and timeout --------------------------------------------------------
 
 
-def test_sandbox_impl_turn_is_workspace_write_everything_else_read_only(
+def test_every_stage_turn_carries_only_the_approval_policy(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
     h = harness()
@@ -390,8 +428,9 @@ def test_sandbox_impl_turn_is_workspace_write_everything_else_read_only(
     (call,) = h.impl_calls
     argv = call["argv"]
     assert isinstance(argv, list)
-    assert argv[2:6] == ["--sandbox", "workspace-write", "-c", "approval_policy=never"]
-    assert argv.count("--sandbox") == 1
+    # #4253: IMPL, PLAN, reviewer and tracker IO carry only the approval pair.
+    assert argv[2:4] == ["-c", "approval_policy=never"]
+    assert "--sandbox" not in argv
     plan_argv = build_plan_argv(
         schema_path=tmp_path / "s",
         output_path=tmp_path / "o",
@@ -401,14 +440,14 @@ def test_sandbox_impl_turn_is_workspace_write_everything_else_read_only(
         read_tools=None,
         other_servers=(),
     )
-    assert tuple(plan_argv[2:6]) == PLAN_READ_ONLY_ARGV
+    assert plan_argv[2:4] == _exec_policy_argv()
     reviewer = _build_generic_codex_argv(
         model=None,
         reasoning_effort=None,
         schema_path=tmp_path / "s",
         output_path=tmp_path / "o",
     )
-    assert reviewer[2:6] == ["--sandbox", "read-only", "-c", "approval_policy=never"]
+    assert reviewer[2:4] == _exec_policy_argv()
     tracker_io = build_tracker_io_argv(
         server="linear",
         tools=comment_tools_for(TRACKER_LINEAR),
@@ -416,9 +455,10 @@ def test_sandbox_impl_turn_is_workspace_write_everything_else_read_only(
         output_path=tmp_path / "o",
         other_servers=(),
     )
-    assert tracker_io[2:6] == ["--sandbox", "read-only", "-c", "approval_policy=never"]
-    assert tracker_io[2:6] != argv[2:6]
-    assert reviewer[2:6] == _exec_policy_argv(SandboxMode.READ_ONLY)
+    assert tracker_io[2:4] == _exec_policy_argv()
+    for turn in (argv, plan_argv, reviewer, tracker_io):
+        assert "--sandbox" not in turn
+        assert turn.count("approval_policy=never") == 1
 
 
 def test_operator_directions_reach_the_impl_turn_prompt(
@@ -462,13 +502,13 @@ def test_impl_turn_has_no_timeout_and_runs_in_the_worktree(
     assert not scratch.exists()
 
 
-def test_a_sandbox_policy_violation_is_a_stage_fault(
+def test_an_approval_policy_violation_is_a_stage_fault(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
     h.turn()
     with patch(
-        "cw.codex_impl._run.require_impl_sandbox_argv",
+        "cw.codex_impl._run.require_impl_approval_argv",
         side_effect=ImplArgvPolicyError("wrong policy"),
     ):
         result = h.run()
@@ -1005,6 +1045,50 @@ def test_scope_conformance_drift_parks_plan_scope_drift(
     assert result.blocker is not None
     assert "z/extra.py" in result.blocker.details
     assert_clean_after_refusal(h.worktree, start)
+
+
+def test_a_refused_turn_records_impl_provenance(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(scope=(1, SCOPE_DRIFT, ""))
+    start = h.head()
+    h.turn()
+    h.run()
+    record = refused_provenance(h.worktree)
+    assert record.stage == "impl"
+    assert record.ticket == TICKET
+    assert record.source_head == start
+    assert record.base == start
+    assert record.refusal.reason == "plan_scope_drift"
+    assert record.refusal.kind is RefusalKind.OTHER
+    assert "z/extra.py" in record.refusal.diagnostics
+    assert record.fence == (WIDGET,)
+    assert record.plan_digest == hashlib.sha256(PLAN.encode("utf-8")).hexdigest()
+    assert record.manifest == (WIDGET,)
+    assert record.first_refusal is None
+    assert record.repair.attempted is False
+
+
+def test_a_model_reported_block_records_impl_provenance(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn(
+        status="blocked",
+        blocker={
+            "stage": "stage2_impl",
+            "reason": "impl_failed",
+            "details": "cannot do it",
+            "retry_eligible": False,
+            "retry_delay_seconds": None,
+        },
+    )
+    h.run()
+    record = refused_provenance(h.worktree)
+    assert record.stage == "impl"
+    assert record.refusal.reason == "impl_failed"
+    assert record.refusal.diagnostics == "cannot do it"
+    assert record.refusal.kind is RefusalKind.OTHER
 
 
 PLAN_PATH = ".cw/plan.md"
@@ -1576,6 +1660,7 @@ def test_a_hook_rewrite_of_touched_files_is_accepted_and_committed(
     assert h.commit_count() == 1
 
 
+@pytest.mark.usefixtures("no_gate_repair")
 def test_a_rewrite_outside_the_touched_set_parks_with_the_original_failure(
     harness: Callable[..., Harness], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1603,6 +1688,7 @@ def test_a_rewrite_that_deletes_a_touched_path_parks(
     _assert_rewrite_rejected(h, result, caplog, start, "rewrite_rejected_scope")
 
 
+@pytest.mark.usefixtures("no_gate_repair")
 def test_a_rewrite_that_renames_a_touched_path_parks(
     harness: Callable[..., Harness], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1614,6 +1700,7 @@ def test_a_rewrite_that_renames_a_touched_path_parks(
     _assert_rewrite_rejected(h, result, caplog, start, "rewrite_rejected_scope")
 
 
+@pytest.mark.usefixtures("no_gate_repair")
 def test_a_rewrite_whose_recheck_is_still_red_parks_with_the_first_failure(
     harness: Callable[..., Harness],
     caplog: pytest.LogCaptureFixture,
@@ -1630,6 +1717,7 @@ def test_a_rewrite_whose_recheck_is_still_red_parks_with_the_first_failure(
     assert "exit code 3" not in result.blocker.details
 
 
+@pytest.mark.usefixtures("no_gate_repair")
 def test_a_rewrite_whose_green_recheck_dirties_the_tree_parks(
     harness: Callable[..., Harness],
     caplog: pytest.LogCaptureFixture,

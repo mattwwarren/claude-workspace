@@ -61,6 +61,23 @@ REMOVED_BACKENDS: Mapping[str, str] = {
     ),
 }
 
+
+def _removed_sandbox_key_message(key: str) -> str:
+    return (
+        f"the '{key}' stage setting was removed (#4253, RFC 0024 S2): cw no"
+        " longer passes --sandbox to codex, so codex's own configuration"
+        " decides the sandbox; delete this key from clients.yaml"
+    )
+
+
+# Stage-executor keys that were removed, mapped to the message a config setting
+# one fails with (#4253). Read by ``StageExecutorConfig``'s before-validator, so
+# client- and lane-level pipelines fail alike, whatever the value.
+REMOVED_STAGE_EXECUTOR_KEYS: Mapping[str, str] = {
+    key: _removed_sandbox_key_message(key)
+    for key in ("reviewer_sandbox_mode", "fix_sandbox_mode")
+}
+
 # Relative path of the per-worktree materialized ticket context, shared by
 # dispatch's pre-spawn invalidation (#1046) and the codex-review context
 # builder (``codex_review/_context/core.py``) so the two never drift onto
@@ -125,7 +142,7 @@ AGENT_SPAWN_SESSION_ID_KEY = "session_id"
 STAGED_EMIT_RESULT_KEY = "staged_emit_result"
 
 # Tool names the ``cw background-tool-guard-pre`` hook (#2303) is both wired to
-# and branches on: ``cw.spawn._build_hook_settings`` writes them as PreToolUse
+# and branches on: ``cw.spawn_hooks._build_hook_settings`` writes them as PreToolUse
 # matchers, and ``cw.cli._background_tool_policy`` compares the payload's
 # ``tool_name`` against them. One spelling for both sides, so a matcher the
 # classifier does not recognise cannot ship as a silent no-op. Here rather than

@@ -44,7 +44,7 @@ _TOOL_USE_COMMAND_SNIPPET_MAX_CHARS = 80
 # domain belongs exclusively to _unresolved_subagent_spawn_age_seconds /
 # agent_spawn_stamp, because PostToolUse:Agent fires at launch-return, not
 # subagent completion -- a transcript-pairing check would false-fire distress
-# against a still-outstanding subagent spawn. Mirrors spawn.py's
+# against a still-outstanding subagent spawn. Mirrors spawn_hooks.py's
 # _AGENT_TOOL_MATCHER (`^(Agent|Task)$`); duplicated rather than imported
 # because cw.spawn already imports from cw.reconcile (circular), and this is
 # a 2-name set well under PYTHON-PATTERNS.md's <5-line DRY threshold.

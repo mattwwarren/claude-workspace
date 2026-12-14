@@ -51,6 +51,7 @@ from cw.codex_fix_loop.hook_failure import (
     repair_excerpt,
 )
 from cw.codex_fix_loop.park import _park_fence_breach, _park_fix_failure
+from cw.codex_fix_loop.provenance import fix_seed
 from cw.codex_review import (
     _CATEGORY_TO_REASON,
     FIX_CYCLE_COMMIT_PREFIX,
@@ -59,7 +60,6 @@ from cw.codex_review import (
     _reasoning_effort_argv,
 )
 from cw.codex_review._const import _JSON_FLAG
-from cw.models.enums import DEFAULT_FIX_SANDBOX_MODE, SandboxMode
 from cw.opencode_runner import HOST_KILL_RULE
 from cw.stage_verification.baseline import (
     CycleBaseline,
@@ -116,22 +116,20 @@ def _build_fix_codex_argv(
     *,
     model: str | None,
     reasoning_effort: str | None,
-    sandbox_mode: SandboxMode = DEFAULT_FIX_SANDBOX_MODE,
 ) -> list[str]:
     """Return the ``codex exec`` argv for a fix invocation (write-capable).
 
     Structurally distinct from ``codex_review._build_generic_codex_argv``: it
-    runs under the resolved ``fix_sandbox_mode`` (#1767; ``workspace-write`` by
-    default and the only value config accepts, since the fix edits files and
-    read-only would silently no-op it) and omits ``--output-schema``/``-o``
-    entirely — a fix invocation mutates the worktree, it does not emit a
-    structured document.
+    carries no lean profile, runs in the sandbox the developer's codex
+    configuration selects (cw passes no ``--sandbox``, #4253), and omits
+    ``--output-schema``/``-o`` entirely — a fix invocation mutates the
+    worktree, it does not emit a structured document.
     """
-    # Sandbox + approval override: one seam, see _const._exec_policy_argv.
+    # Approval override: one seam, see _const._exec_policy_argv.
     argv = [
         "codex",
         "exec",
-        *_exec_policy_argv(sandbox_mode),
+        *_exec_policy_argv(),
         # Fix cycles retain the host's mutation-safety policy (#1711).
         # JSONL stdout so the turn's token usage can be read (#3063). No
         # ``--ephemeral``: a fix cycle keeps its rollout under ~/.codex.
@@ -196,9 +194,9 @@ def _build_fix_prompt(
     reason the review path inlines it: a fix pass should read the same
     authoritative context regardless of runtime, not go hunting for ``.cw/*``.
     That is a consistency choice, NOT a capability workaround — this very
-    function's invocation runs under ``--sandbox workspace-write`` (see
-    :func:`_build_fix_codex_argv`), which by construction can reach the
-    worktree (#1709). The scope rules and, when a plan manifest exists, the
+    function's invocation is a write-capable fix turn (see
+    :func:`_build_fix_codex_argv`) that is expected to reach the worktree
+    (#1709). The scope rules and, when a plan manifest exists, the
     file fence (#2485) follow the context, so the fix sees the same limits
     :func:`~cw.stage_verification.fence.check_fix_fence` enforces afterwards.
     ``constraints_section`` (#2633, the operator's binding resolutions) sits
@@ -386,7 +384,10 @@ class _CycleContext:
     snapshot: _PersistedSnapshot
     had_real_commit: bool
     reasoning_effort: str | None
-    fix_sandbox_mode: SandboxMode = DEFAULT_FIX_SANDBOX_MODE
+    # RFC 0024 D-I3 (#4248): what a refusal's provenance record is built from.
+    plan_text: str | None
+    base_branch: str
+    allowed_files: frozenset[str] | None
     # #3693: operator-tolerated exact paths for the clean-start probe.
     tolerated: frozenset[str] = frozenset()
 
@@ -458,8 +459,12 @@ class _CycleContext:
             return None, measured
         return self.park_breach(gate_failure_breach(failure, self.cycle)), touched
 
-    def _restore(self, reason: str) -> CycleRestore | None:
-        """Pin the cycle's edits under a ref and reset to HEAD (#2967)."""
+    def _restore(self, reason: str, diagnostics: str) -> CycleRestore | None:
+        """Pin the cycle's edits under a ref and reset to HEAD (#2967).
+
+        *diagnostics* is the park's own text; it is redacted before it is
+        written into the ref's provenance record.
+        """
         if self.baseline is None:
             return None
         return preserve_and_reset(
@@ -469,12 +474,23 @@ class _CycleContext:
             client=self.task.client,
             cycle=self.cycle,
             reason=reason,
+            provenance=functools.partial(
+                fix_seed,
+                self.worktree,
+                base_branch=self.base_branch,
+                plan_text=self.plan_text,
+                allowed_files=self.allowed_files,
+                diagnostics=diagnostics,
+                fallback_base=self.baseline.head_sha,
+            ),
         )
 
     def park_breach(self, breach: FenceBreach) -> _Park:
         """Park the cycle uncommitted for a guard's *breach*."""
         if breach.restorable:
-            breach = apply_to_breach(breach, self._restore(breach.reason))
+            breach = apply_to_breach(
+                breach, self._restore(breach.reason, breach.details)
+            )
         return _park_fence_breach(
             task=self.task,
             worktree=self.worktree,
@@ -503,7 +519,7 @@ class _CycleContext:
         tree is still dirty, so a verified restore makes a transient reason
         retry-eligible again.
         """
-        restore = self._restore(_CATEGORY_TO_REASON[category])
+        restore = self._restore(_CATEGORY_TO_REASON[category], stderr or stdout)
         left_edits = check_left_edits and _left_edits(self.worktree, self.tolerated)
         return _park_fix_failure(
             task=self.task,
@@ -517,7 +533,6 @@ class _CycleContext:
             verdict=self.verdict,
             snapshot=self.snapshot,
             reasoning_effort=self.reasoning_effort,
-            fix_sandbox_mode=self.fix_sandbox_mode,
             left_edits=left_edits,
             restore_note=failure_note(restore),
         )
@@ -843,7 +858,6 @@ def _run_fix_and_commit(
     growth_guard_enabled: bool = True,
     constraints: OperatorConstraints | None = None,
     loop_growth_budget: LoopGrowthBudget | None = None,
-    fix_sandbox_mode: SandboxMode = DEFAULT_FIX_SANDBOX_MODE,
     gate_tokens: list[str] | None = None,
     tolerated: frozenset[str] = frozenset(),
 ) -> tuple[_Park | None, str | None]:
@@ -861,9 +875,7 @@ def _run_fix_and_commit(
     a failed commit — ``commit_sha`` is always ``None`` alongside it.
     *constraints* also reach the fix prompt regardless of the switch.
     *loop_growth_budget* (#2648) adds the loop-wide net-line check to the
-    growth guard; ``None`` checks this cycle alone. *fix_sandbox_mode*
-    (#1767) is the sandbox the fix invocation runs under, also recorded in a
-    failed invocation's diagnostics argv. The repo's quality gates are planned
+    growth guard; ``None`` checks this cycle alone. The repo's quality gates are planned
     at cycle start and run before the commit (#3056); *gate_tokens* is the
     run-level friction list a zero-gate plan appends to.
     """
@@ -878,7 +890,9 @@ def _run_fix_and_commit(
         snapshot=snapshot,
         had_real_commit=had_real_commit_so_far,
         reasoning_effort=reasoning_effort,
-        fix_sandbox_mode=fix_sandbox_mode,
+        plan_text=plan_text,
+        base_branch=base_branch,
+        allowed_files=allowed_files,
         gate_tokens=[] if gate_tokens is None else gate_tokens,
         tolerated=tolerated,
     )
@@ -899,9 +913,7 @@ def _run_fix_and_commit(
         allowed_files=allowed_files,
         constraints_section=render_section(constraints),
     )
-    argv = _build_fix_codex_argv(
-        model=model, reasoning_effort=reasoning_effort, sandbox_mode=fix_sandbox_mode
-    )
+    argv = _build_fix_codex_argv(model=model, reasoning_effort=reasoning_effort)
     result = runner.run(worktree, argv, timeout_seconds, stdin=prompt)
     if result.timed_out or result.returncode != 0:
         return _park_invocation_failure(ctx, result), None

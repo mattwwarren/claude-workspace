@@ -1,7 +1,7 @@
 """The codex PLAN executor (#3060, RFC 0018 C1).
 
-One read-only ``codex exec`` turn writes nothing and returns the plan text, a
-framed sentinel and its settlement claims; cw, outside the sandbox, does
+One ``codex exec`` turn, told to write nothing, returns the plan text, a
+framed sentinel and its settlement claims; cw, outside the turn, does
 everything else: the resumed-round contract (resolutions delta, fast path,
 round counter and cap, settlement lines, #3464), gate set B, the two plan
 review stations and their revision cycle, the sign-off markers,
@@ -30,11 +30,10 @@ and :mod:`._run` (the ordered flow, :func:`run_plan_stage_and_complete`).
 from __future__ import annotations
 
 from cw.codex_plan._argv import (
-    PLAN_READ_ONLY_ARGV,
     PLAN_TRACKER_READ_TOOLS,
     PlanArgvPolicyError,
     build_plan_argv,
-    require_read_only_argv,
+    require_plan_approval_argv,
 )
 from cw.codex_plan._plan_assess import (
     PlanFindingAssessment,
@@ -87,7 +86,6 @@ __all__ = [
     "PLAN_NO_OP",
     "PLAN_PENDING_APPROVAL",
     "PLAN_PREMISES_PENDING",
-    "PLAN_READ_ONLY_ARGV",
     "PLAN_RULES",
     "PLAN_RULE_LIST_VERSION",
     "PLAN_STAGE_COMPLETE",
@@ -104,6 +102,6 @@ __all__ = [
     "read_resume_draft",
     "render_plan_prompt",
     "render_rule_list",
-    "require_read_only_argv",
+    "require_plan_approval_argv",
     "run_plan_stage_and_complete",
 ]

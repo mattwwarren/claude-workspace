@@ -27,6 +27,7 @@ from cw.review_adjudication import (
 )
 from cw.review_adjudication._models import DEFERRED_OUTCOME
 from cw.stage_verification import impl_type_gate as gate
+from cw.stage_verification.impl_block import ImplBlock, RefusalKind
 from cw.stage_verification.impl_type_gate import (
     DEFERRED_UNPARSEABLE_FRICTION,
     NO_BASELINE_RULE,
@@ -742,6 +743,33 @@ def test_mypy_touched_block_caps_the_listed_errors() -> None:
     assert block.details.count("main.py:1: error: x") == 20
     assert "... and 5 more" in block.details
     assert NO_BASELINE_RULE in block.details
+
+
+@pytest.mark.parametrize(
+    ("build", "kind"),
+    [
+        (lambda: gate.ruff_block("c", 1, "out", ["a.py"]), RefusalKind.RUFF),
+        (
+            lambda: gate.mypy_touched_block("c", 1, [_err("a.py")], ["a.py"]),
+            RefusalKind.MYPY_TOUCHED,
+        ),
+        (
+            lambda: gate.baseline_command_block("c", 1, "out", "abc123", ["a.py"]),
+            RefusalKind.MYPY_BASELINE,
+        ),
+        (lambda: gate.mypy_failed_block("c", 2, "out", ["a.py"]), RefusalKind.OTHER),
+        (lambda: gate.growth_block("b.txt", ["x"]), RefusalKind.OTHER),
+        (lambda: gate.setup_block("why"), RefusalKind.OTHER),
+        (lambda: gate.unavailable_block("c", "why"), RefusalKind.OTHER),
+        (lambda: gate.prepare_unreadable_block("why"), RefusalKind.OTHER),
+        (lambda: gate.prepare_unavailable_block("why"), RefusalKind.OTHER),
+        (lambda: gate.prepare_failed_block("c", 1, "out"), RefusalKind.OTHER),
+    ],
+)
+def test_each_gate4_block_has_its_kind(
+    build: Callable[[], ImplBlock], kind: RefusalKind
+) -> None:
+    assert build().kind is kind
 
 
 def test_growth_block_withholds_secret_looking_lines() -> None:

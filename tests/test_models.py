@@ -36,7 +36,6 @@ from cw.models import (
     ReapPolicy,
     ReapReason,
     ReasoningEffort,
-    SandboxMode,
     Session,
     SessionOrigin,
     SessionPurpose,
@@ -1978,74 +1977,6 @@ class TestStageExecutorConfigExtraForbid:
         with pytest.raises(ValidationError, match="only honored by the codex"):
             StageExecutorConfig.model_validate({"reasoning_effort": "max"})
 
-    # -- #1767: per-role codex sandbox modes --------------------------------
-
-    def test_sandbox_modes_default_per_role(self) -> None:
-        cfg = StageExecutorConfig()
-        assert cfg.reviewer_sandbox_mode is SandboxMode.READ_ONLY
-        assert cfg.fix_sandbox_mode is SandboxMode.WORKSPACE_WRITE
-
-    def test_codex_backend_rejects_writable_reviewer(self) -> None:
-        msg = (
-            "reviewer_sandbox_mode must remain read-only until reviewer "
-            "mutations are audited and reversible"
-        )
-        with pytest.raises(ValidationError, match=re.escape(msg)):
-            StageExecutorConfig.model_validate(
-                {"backend": "codex", "reviewer_sandbox_mode": "workspace-write"}
-            )
-
-    @pytest.mark.parametrize("field", ["reviewer_sandbox_mode", "fix_sandbox_mode"])
-    @pytest.mark.parametrize("value", ["bogus", "danger-full-access"])
-    def test_unknown_sandbox_mode_rejected(self, field: str, value: str) -> None:
-        with pytest.raises(ValidationError):
-            StageExecutorConfig.model_validate({"backend": "codex", field: value})
-
-    @pytest.mark.parametrize(
-        ("field", "value"),
-        [
-            ("reviewer_sandbox_mode", "workspace-write"),
-            ("fix_sandbox_mode", "read-only"),
-        ],
-    )
-    def test_explicit_non_default_on_non_codex_backend_rejected(
-        self, field: str, value: str
-    ) -> None:
-        with pytest.raises(
-            ValidationError, match=f"{field} is only honored by the codex"
-        ):
-            StageExecutorConfig.model_validate({field: value})
-
-    def test_explicit_defaults_on_non_codex_backend_are_allowed(self) -> None:
-        # model_fields_set semantics: an explicit default changes nothing,
-        # and the defaults riding on a claude-native stage never trip it.
-        cfg = StageExecutorConfig.model_validate(
-            {
-                "backend": "claude-native",
-                "reviewer_sandbox_mode": "read-only",
-                "fix_sandbox_mode": "workspace-write",
-            }
-        )
-        assert cfg.reviewer_sandbox_mode is SandboxMode.READ_ONLY
-        assert StageExecutorConfig(backend="claude-native", model="m")
-
-    def test_fix_sandbox_mode_read_only_rejected(self) -> None:
-        msg = (
-            "fix_sandbox_mode must not be read-only: the fix loop edits files, "
-            "so a read-only sandbox would silently no-op every fix"
-        )
-        with pytest.raises(ValidationError, match=re.escape(msg)):
-            StageExecutorConfig.model_validate(
-                {"backend": "codex", "fix_sandbox_mode": "read-only"}
-            )
-
-    def test_read_only_reviewer_logs_no_boundary_warning(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        with caplog.at_level(logging.WARNING, logger="cw.models.orchestrator_config"):
-            StageExecutorConfig(backend="codex")
-        assert not any("report/fix boundary" in r.getMessage() for r in caplog.records)
-
 
 _REMOVED_LOCAL_MESSAGE_PARTS = (
     "removed",
@@ -2059,6 +1990,79 @@ _STAGE_LOGGER = "cw.models.orchestrator_config.stage"
 
 def _client_payload(**pipeline: object) -> dict[str, object]:
     return {"name": "c", "workspace_path": "/dev/null", **pipeline}
+
+
+_REMOVED_SANDBOX_KEYS = ("reviewer_sandbox_mode", "fix_sandbox_mode")
+
+
+def _assert_removed_key_message(text: str, key: str) -> None:
+    assert key in text
+    assert "removed (#4253" in text
+    assert "delete" in text
+
+
+class TestRemovedSandboxKeys:
+    """#4253: both sandbox keys fail config load, naming the removal."""
+
+    @pytest.mark.parametrize("key", _REMOVED_SANDBOX_KEYS)
+    @pytest.mark.parametrize(
+        "value", ["read-only", "workspace-write", "danger-full-access", None]
+    )
+    def test_direct_construction_rejects_the_key(
+        self, key: str, value: str | None
+    ) -> None:
+        with pytest.raises(ValidationError) as raised:
+            StageExecutorConfig.model_validate({"backend": "codex", key: value})
+        _assert_removed_key_message(str(raised.value), key)
+
+    @pytest.mark.parametrize("key", _REMOVED_SANDBOX_KEYS)
+    def test_non_codex_backend_rejects_the_key(self, key: str) -> None:
+        with pytest.raises(ValidationError) as raised:
+            StageExecutorConfig.model_validate(
+                {"backend": "claude-native", key: "read-only"}
+            )
+        _assert_removed_key_message(str(raised.value), key)
+
+    def test_both_keys_are_named_together(self) -> None:
+        with pytest.raises(ValidationError) as raised:
+            StageExecutorConfig.model_validate(
+                {
+                    "backend": "codex",
+                    "reviewer_sandbox_mode": "read-only",
+                    "fix_sandbox_mode": "workspace-write",
+                }
+            )
+        for key in _REMOVED_SANDBOX_KEYS:
+            _assert_removed_key_message(str(raised.value), key)
+
+    @pytest.mark.parametrize("key", _REMOVED_SANDBOX_KEYS)
+    def test_client_pipeline_rejects_the_key(self, key: str) -> None:
+        payload = _client_payload(
+            pipeline={"executors": {"review": {"backend": "codex", key: "read-only"}}}
+        )
+        with pytest.raises(ValidationError) as raised:
+            ClientConfig.model_validate(payload)
+        _assert_removed_key_message(str(raised.value), key)
+
+    @pytest.mark.parametrize("key", _REMOVED_SANDBOX_KEYS)
+    def test_lane_pipeline_rejects_the_key(self, key: str) -> None:
+        payload = _client_payload(
+            lanes=[
+                {
+                    "name": "fast",
+                    "pipeline": {
+                        "executors": {"review": {"backend": "codex", key: None}}
+                    },
+                }
+            ]
+        )
+        with pytest.raises(ValidationError) as raised:
+            ClientConfig.model_validate(payload)
+        _assert_removed_key_message(str(raised.value), key)
+
+    def test_the_fields_are_gone(self) -> None:
+        fields = StageExecutorConfig.model_fields
+        assert not set(_REMOVED_SANDBOX_KEYS) & set(fields)
 
 
 class TestRemovedLocalBackend:
@@ -3957,7 +3961,6 @@ class TestPackageExportCompleteness:
             "ReapReason",
             "ReasoningEffort",
             "WorkerEffort",
-            "SandboxMode",
             "ReviewFeedback",
             "Session",
             "SessionInboxMessage",

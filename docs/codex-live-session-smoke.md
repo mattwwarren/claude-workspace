@@ -12,8 +12,8 @@ Without `CW_CODEX_LIVE_SESSION_SMOKE=1` the script prints the opt-out object and
 
 ## What it does
 
-1. **Create** runs `codex exec --json --sandbox read-only --ignore-user-config --model MODEL <fixed prompt>` in a fresh temporary repository. The create step is read-only.
-2. **Resume** runs `codex exec resume <id> --json --ignore-user-config --model MODEL <fixed prompt>`. It inherits the original session policy and passes no `--sandbox`.
+1. **Create** runs `codex exec --json -c approval_policy=never --model MODEL <fixed prompt>` in a fresh temporary repository. It passes no `--sandbox`, so the developer's codex configuration decides the sandbox (#4253); the create step is no longer pinned read-only.
+2. **Resume** runs `codex exec resume <id> --json -c approval_policy=never --model MODEL <fixed prompt>`. It inherits the original session's sandbox and passes no `--sandbox`.
 3. The temporary repository is removed unconditionally.
 
 Each subprocess has a 120-second timeout. Stdout and stderr are captured in memory and discarded. The script writes no output file.

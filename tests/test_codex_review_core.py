@@ -20,7 +20,6 @@ from cw.codex_review import core as codex_review_core
 from cw.codex_review._capability import _build_probe_argv
 from cw.codex_runner import CodexRunResult, FakeCodexRunner
 from cw.events import read_events
-from cw.models import SandboxMode
 from cw.models.enums import OrchestratorEventType
 from cw.read_only_guard import TurnOwner
 from cw.review_convergence import unread_from_verdict
@@ -31,7 +30,6 @@ from cw.review_finding_dispositions import (
 from cw.review_markers import RefusedDisposition
 from tests._cli_review_helpers import CLAIM_ROW1_CANDIDATE, CLAIM_ROW1_RECORDED
 from tests._codex_review_helpers import (
-    TEST_OWNER,
     _all_ok,
     _finding_payload,
     _large_diff_repo,
@@ -122,7 +120,7 @@ def test_run_review_owns_every_role_guard_as_the_task(
 
 
 # ---------------------------------------------------------------------------
-# reviewer_sandbox_mode reaches the probe and every role (#1767)
+# The probe and every role carry only the approval policy (#1767, #4253)
 # ---------------------------------------------------------------------------
 
 
@@ -135,23 +133,24 @@ def _argvs(runner: _SequencedRunner) -> list[list[str]]:
     return argvs
 
 
-def _assert_all_in_mode(argvs: list[list[str]], mode: str) -> None:
+def _assert_all_carry_the_policy(argvs: list[list[str]]) -> None:
     assert argvs
     for argv in argvs:
-        idx = argv.index("--sandbox")
-        assert argv[idx : idx + 4] == ["--sandbox", mode, "-c", "approval_policy=never"]
+        assert argv[2:4] == ["-c", "approval_policy=never"]
+        assert argv.count("approval_policy=never") == 1
+        assert "--sandbox" not in argv
 
 
-class TestRunReviewSandboxMode:
-    def test_unsharded_run_review_threads_the_mode_to_probe_and_roles(
+class TestRunReviewExecPolicy:
+    def test_unsharded_run_review_carries_the_policy_to_probe_and_roles(
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
-        repo = make_git_repo("wt-run-review-mode")
+        repo = make_git_repo("wt-run-review-policy")
         git_in(repo, "checkout", "-b", "feature")
         commit_tracked_file(repo, "mod.py", "def broken():\n")
-        # A cold cache for the workspace-write fingerprint: the probe takes
-        # the first slot, then one slot per role (an ``_ok_result`` stdout
-        # carries no sentinel, which is a determinate "incapable" verdict).
+        # A cold cache: the probe takes the first slot, then one slot per role
+        # (an ``_ok_result`` stdout carries no sentinel, which is a
+        # determinate "incapable" verdict).
         runner = _SequencedRunner([_ok_result() for _ in range(8)])
         run_review(
             runner=runner,
@@ -162,24 +161,22 @@ class TestRunReviewSandboxMode:
             model=None,
             reasoning_effort=None,
             wall_clock_budget_seconds=None,
-            session_id="s-run-review-mode",
+            session_id="s-run-review-policy",
             fix_loop_enabled=False,
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
         )
         argvs = _argvs(runner)
-        assert argvs[0] == _build_probe_argv(SandboxMode.WORKSPACE_WRITE)
+        assert argvs[0] == _build_probe_argv()
         assert len(argvs) > 1
-        _assert_all_in_mode(argvs, "workspace-write")
+        _assert_all_carry_the_policy(argvs)
 
-    def test_sharded_run_review_threads_the_mode_to_every_shard(
+    def test_sharded_run_review_carries_the_policy_to_every_shard(
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
-        repo = _large_diff_repo(make_git_repo, "wt-shard-mode")
-        setup = _sharded_setup(repo, "s-shard-mode")
+        repo = _large_diff_repo(make_git_repo, "wt-shard-policy")
+        setup = _sharded_setup(repo, "s-shard-policy")
         roles, shards = setup.prepared.roles, len(setup.plans)
-        # _sharded_setup warmed the read-only fingerprint only, so the
-        # workspace-write probe takes the first slot.
-        runner = _SequencedRunner([_ok_result(), *_all_ok(roles, shards)])
+        # _sharded_setup warmed the only fingerprint, so no probe slot.
+        runner = _SequencedRunner(_all_ok(roles, shards))
         _result, verdict = run_review(
             runner=runner,
             task=_task(),
@@ -189,61 +186,15 @@ class TestRunReviewSandboxMode:
             model=None,
             reasoning_effort=None,
             wall_clock_budget_seconds=None,
-            session_id="s-shard-mode",
+            session_id="s-shard-policy",
             fix_loop_enabled=False,
             max_prompt_chars=setup.limit,
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
         )
         argvs = _argvs(runner)
-        assert len(argvs) == 1 + len(roles) * shards
-        assert argvs[0] == _build_probe_argv(SandboxMode.WORKSPACE_WRITE)
-        _assert_all_in_mode(argvs, "workspace-write")
+        assert len(argvs) == len(roles) * shards
+        _assert_all_carry_the_policy(argvs)
         assert verdict is not None
         assert verdict.shards
-
-    def test_run_prepared_roles_threads_the_mode_unsharded(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        repo = make_git_repo("wt-prepared-mode")
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepared-mode",
-        )
-        runner = _SequencedRunner([_ok_result(role) for role in prepared.roles])
-        codex_review_core.run_prepared_roles(
-            prepared,
-            runner=runner,
-            worktree=repo,
-            owner=TEST_OWNER,
-            model=None,
-            reasoning_effort=None,
-            wall_clock_budget_seconds=None,
-            session_id="s-prepared-mode",
-            max_prompt_chars=None,
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-        )
-        _assert_all_in_mode(_argvs(runner), "workspace-write")
-
-    def test_prepare_review_pass_probes_in_the_requested_mode(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        repo = make_git_repo("wt-prepare-mode")
-        runner = FakeCodexRunner()
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=runner,
-            session_id="s-prepare-mode",
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-        )
-        assert runner.calls[0]["argv"] == _build_probe_argv(SandboxMode.WORKSPACE_WRITE)
-        assert prepared.capability.fingerprint.sandbox_mode == "workspace-write"
 
 
 # ---------------------------------------------------------------------------

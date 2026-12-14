@@ -68,7 +68,7 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
     ),
     ("codex_fix_loop/commit.py", "_build_fix_codex_argv"): (
         WRITE_ROLE,
-        "fix argv (workspace-write)",
+        "fix argv",
     ),
 }
 

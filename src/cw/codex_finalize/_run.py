@@ -54,7 +54,7 @@ from cw.bindings_block import bindings_block_for
 from cw.branch_git_facts import git_facts
 from cw.codex_finalize._argv import (
     build_finalize_argv,
-    require_read_only_finalize_argv,
+    require_finalize_approval_argv,
 )
 from cw.codex_finalize._post import post_pr_link_comment
 from cw.codex_finalize._prompt import (
@@ -268,7 +268,7 @@ class _Run:
             reasoning_effort=self.reasoning_effort,
             other_servers=declared_server_names(CODEX_BACKEND) or (),
         )
-        require_read_only_finalize_argv(argv)
+        require_finalize_approval_argv(argv)
         owner = TurnOwner.for_task(self.task, tolerated=tolerated_paths(self.client))
         guard = owner.guard(self.worktree, FINALIZE_ROLE)
         guard.before()
@@ -644,8 +644,8 @@ def run_finalize_stage_and_complete(
     """Run the codex FINALIZE stage for *task* and complete session *sid*.
 
     *model* and *reasoning_effort* are the FINALIZE stage's resolved
-    ``StageExecutorConfig`` values. The turn is read-only, so no sandbox knob
-    is read, and no timeout is read (ADR-0014). *review_monitor_opt_in* is the
+    ``StageExecutorConfig`` values. No sandbox setting exists (#4253) and no
+    timeout is read (ADR-0014). *review_monitor_opt_in* is the
     stage's ``pipeline.executors.finalize.review_monitor_opt_in`` (#3940).
     """
     run = _Run(

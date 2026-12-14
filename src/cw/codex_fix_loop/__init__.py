@@ -2,9 +2,10 @@
 
 Wraps :func:`cw.codex_review.run_review` in a bounded fix loop: after an
 initial (cycle 0) review pass that surfaces blocking MUST_FIX findings, cw runs
-up to ``_MAX_FIX_CYCLES`` cycles of ``codex exec --sandbox workspace-write``
-fix invocations, committing each cycle's real changes and re-running the
-per-role review pass over the delta to see which findings cleared.
+up to ``_MAX_FIX_CYCLES`` cycles of ``codex exec`` fix invocations (in the
+sandbox the developer's codex configuration selects, #4253), committing each
+cycle's real changes and re-running the per-role review pass over the delta to
+see which findings cleared.
 ``CodexExecutor.spawn()``'s Step 3 delegates to :func:`run_review_with_fix_loop`
 instead of ``run_review``.
 
@@ -28,6 +29,9 @@ must target the submodule that looks it up at call time
 - ``cycle_restore`` — pins a refused cycle's edits under
   ``refs/cw/refused-cycles/`` and resets the worktree to HEAD, so the worktree
   reads clean for a requeue (#2967).
+- ``provenance`` — the versioned record a preserved refusal's ref carries in
+  its commit message, and the reader that classifies a ref as valid, legacy or
+  malformed (RFC 0024 D-I3, #4248).
 - ``restore_report`` — the ``CycleRestore`` outcome record and its park text,
   re-exported by ``cycle_restore`` (#3268).
 - ``stage_verification.fence`` — the fix-cycle scope fence (#2485) and revert guard

@@ -37,6 +37,7 @@ from cw.models.orchestrator_config import (
     OPENCODE_BACKEND,
 )
 from cw.tracker import TRACKER_GITHUB_ISSUES, TRACKER_LINEAR
+from tests._shared.default_paths import default_path
 from tests.test_ticket_boundary_guard import _direct_gh_call_linenos
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -49,7 +50,7 @@ _LINEAR_MCP: dict[str, object] = {
 
 def _client(**data: object) -> ClientConfig:
     return ClientConfig.model_validate(
-        {"name": "acme", "workspace_path": "/tmp/acme", **data}
+        {"name": "acme", "workspace_path": str(default_path("acme")), **data}
     )
 
 

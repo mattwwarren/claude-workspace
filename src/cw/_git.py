@@ -81,6 +81,7 @@ def run_git(
     capture_output: bool = False,
     text: bool = True,
     timeout: float | None = None,
+    stdin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``git *argv`` with ``GIT_*`` stripped from the inherited environment.
 
@@ -88,7 +89,8 @@ def run_git(
     caller structurally cannot pass ``env=``: doing so is a ``TypeError`` from
     Python itself, not a runtime check this function has to remember to make.
     ``check``/``capture_output`` default to ``subprocess.run``'s own defaults;
-    ``text`` defaults to ``True`` because every caller wants ``str``.
+    ``text`` defaults to ``True`` because every caller wants ``str``. *stdin*
+    is fed to git as ``subprocess.run``'s ``input``.
     """
     return subprocess.run(
         ["git", *argv],
@@ -97,6 +99,7 @@ def run_git(
         capture_output=capture_output,
         text=text,
         timeout=timeout,
+        input=stdin,
         env=git_clean_env(),
     )
 

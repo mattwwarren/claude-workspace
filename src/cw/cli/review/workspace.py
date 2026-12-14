@@ -13,6 +13,7 @@ from cw.cli.review._group import review
 from cw.exceptions import CwError
 from cw.review_findings import ReviewerRunFailure
 from cw.review_park_findings import clear_park_findings
+from cw.review_retry import frame_missing_detail, reprompt_preamble
 from cw.review_workspace import (
     WorkspaceResult,
     finish_workspace,
@@ -169,10 +170,14 @@ def _refuse_engine_findings(content: str) -> None:
         raise CwError(_ENGINE_SOURCE_REFUSAL)
 
 
+_HANDBACK_HELP = "The frameless return arrived as a subagent hand-back."
+
+
 @workspace.command(name="record-failure")
 @click.argument("role")
 @click.option("--reason", required=True)
 @click.option("--detail", default="")
+@click.option("--handback", is_flag=True, help=_HANDBACK_HELP)
 @click.option(
     "--worktree",
     type=click.Path(path_type=Path, file_okay=False),
@@ -180,19 +185,29 @@ def _refuse_engine_findings(content: str) -> None:
     show_default=True,
 )
 @handle_errors
-def record_failure_command(role: str, reason: str, detail: str, worktree: Path) -> None:
+def record_failure_command(
+    role: str, reason: str, detail: str, handback: bool, worktree: Path
+) -> None:
     """Persist a failed reviewer return and its friction note."""
+    if handback and reason != "unparseable_response":
+        msg = "--handback applies only to --reason unparseable_response"
+        raise click.UsageError(msg)
     _emit(
         record_failure(
             worktree,
             role=role,
-            failure=ReviewerRunFailure(role=role, reason=reason, detail=detail),
+            failure=ReviewerRunFailure(
+                role=role,
+                reason=reason,
+                detail=frame_missing_detail(detail, handback=handback),
+            ),
         )
     )
 
 
 @workspace.command(name="record-reprompt")
 @click.argument("role")
+@click.option("--handback", is_flag=True, help=_HANDBACK_HELP)
 @click.option(
     "--worktree",
     type=click.Path(path_type=Path, file_okay=False),
@@ -200,11 +215,13 @@ def record_failure_command(role: str, reason: str, detail: str, worktree: Path) 
     show_default=True,
 )
 @handle_errors
-def record_reprompt_command(role: str, worktree: Path) -> None:
+def record_reprompt_command(role: str, handback: bool, worktree: Path) -> None:
     """Grant ROLE its one frame-missing re-prompt; exit 3 on a repeat (#3096)."""
     result, granted = record_reprompt(worktree, role=role)
     payload = _result_payload(result)
     payload["reprompt"] = "granted" if granted else "refused"
+    if granted:
+        payload["reprompt_preamble"] = reprompt_preamble(role, handback=handback)
     click.echo(json.dumps(payload, indent=2))
     if not granted:
         raise click.exceptions.Exit(EXIT_REPROMPT_REFUSED)
