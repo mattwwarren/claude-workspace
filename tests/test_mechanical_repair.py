@@ -1824,7 +1824,7 @@ def test_docs_mention_entry_dispositions_and_paused_status() -> None:
     # The repair runs in a detached job, never inside the dispatch tick (#4269).
     assert "never delays the dispatch tick" in flat_runbook
     assert "#### Hung or slow repair job (#4269)" in runbook
-    assert "the whole dispatch tick waits on it" in " ".join(reference.split())
+    assert "so the dispatch tick never waits on it" in " ".join(reference.split())
     # verify_failed has three causes, and conflicted_paths is null for a
     # conflict_unexplained raised inside the derivation.
     assert "does not descend from" in flat_runbook
