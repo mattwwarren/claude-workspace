@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Review round ids no longer need a bare `python` on `PATH` (#4265).** Both round-id commands in the review stage now call `python3`; on a `python3`-only host the id came out empty and `cw review workspace init` exited 1.
+
 ## [1.126.0] - 2026-12-14
 
 ### Fixed
