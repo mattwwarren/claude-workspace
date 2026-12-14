@@ -11,6 +11,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **One gate repair turn for a codex IMPL, and a provenance record in every preserved refusal (#4248, RFC 0024 I1).** A red quality gate, or ruff or mypy on the touched files, now earns one relabelled `impl_repair` turn before the run parks. The turn sees only the redacted gate diagnostics, the file fence and the bindings block; cw reruns every gate and still makes one commit. A refusal after the repair is typed `repair_failed` and carries the first refusal. Secret-scanner reds, baseline growth, dirtied gates and non-gate refusals are not repaired. The pinned `refs/cw/refused-cycles/` commit message now embeds a versioned provenance record (stage, base, plan digest, fence, manifest, refusal, repair), and `codex_fix.cycle_preserved` gains `stage`, `refusal_kind`, `provenance_version`, `provenance_sha256` and `ref_object`. No new event, config key or schema bump. **Operator note:** once a session holds an `impl_repair` usage key, any older-code cw process sharing the state dir (an unrestarted `serve`, a worktree `uv run cw` on an older base) fails to load `sessions.json`, because `load_state` validates the whole `CwState`. Restart older cw processes on the new code; downgrading is unsafe.
 
+### Fixed
+- **A plan's Critical Files block is no longer recorded as decided scope (#4271).** A `### Critical Files for Implementation` block under `## Non-Goals` (or another decided section) recorded its heading and each file as a non-goal, so `cw review decided` and reviewer prompts could mark the files under review as out of bounds. The block is now skipped. Rows that already carry such entries keep them: constraints are append-only (retraction is #2968).
+
 ## [1.124.0] - 2026-12-14
 
 ### Added
