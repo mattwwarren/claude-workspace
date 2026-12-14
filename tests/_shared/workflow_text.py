@@ -41,6 +41,19 @@ _COMMANDS_ROOT = _REPO_ROOT / ".claude" / "commands"
 _SKILLS_ROOT = _REPO_ROOT / ".claude" / "skills"
 
 
+# Root of the repo-tracked subagent definitions, backing ``_agent_frontmatter``.
+_AGENTS_ROOT = _REPO_ROOT / ".claude" / "agents"
+
+
+def _agent_frontmatter(name: str) -> dict[str, object]:
+    """Return the parsed YAML frontmatter of ``.claude/agents/<name>``."""
+    content = (_AGENTS_ROOT / name).read_text(encoding="utf-8")
+    _, frontmatter, _ = content.split("---", 2)
+    parsed = yaml.safe_load(frontmatter)
+    assert isinstance(parsed, dict)
+    return parsed
+
+
 def _iter_src_files() -> list[Path]:
     """Return every ``*.py`` file under ``src/``, sorted for determinism."""
     return sorted(_SRC_ROOT.rglob("*.py"))

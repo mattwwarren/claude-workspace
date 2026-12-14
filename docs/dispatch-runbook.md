@@ -380,13 +380,20 @@ session and registers as an orchestrator (`Session.is_orchestrator`, #3789),
 so it uses no per-client ceiling slot. Under `reap_policy: signal_only` a dead
 registered orchestrator leaves the ceiling count and the ORPHAN? annotation,
 and still counts against `host_session_budget`. It writes a client-scoped `cw-operator` MCP config under the state
-dir, launches with `--mcp-config <file>` and `server:cw-operator`, and leaves
-the repo's `.mcp.json` alone (`cw spawn close` removes the file). On a
-terminal it also opens in your terminal by default; `--detach` is the opt-out
-(#3667). It warns on
+dir, launches with `--mcp-config <file>` and
+`--dangerously-load-development-channels=server:cw-operator`, and leaves
+the repo's `.mcp.json` alone (`cw spawn close` removes the file). It writes no
+hook or context files (#3967), and removes cw's own stale ones left by a closed
+session. On a terminal it also opens in your terminal by default; `--detach` is
+the opt-out (#3667). It warns on
 stderr when `cw queue-channel serve` is not reachable at launch; that session
-then uses the fallback below. A session started any other way needs
-`cw-operator` in `.mcp.json`.
+then uses the fallback below. Pushes stop after about an hour if the session is
+left unattached: stay attached or pin it with Ctrl+T in `claude agents` (#4309).
+A stopped and restarted orchestrator does not get them back; start a new one
+with `cw orchestrator-start`. Any other session attaches to `cw-operator` with
+the inline `claude --mcp-config` command in `docs/operator-channel.md`
+("Attaching one session by hand"), or needs `cw-operator` in `.mcp.json` and
+the same dev-channels flag.
 
 ### Fallback: Poll Ladder
 

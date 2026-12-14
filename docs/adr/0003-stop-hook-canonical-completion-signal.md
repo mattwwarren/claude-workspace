@@ -234,6 +234,57 @@ replaces it.
 - **Cost.** One extra lockless `sessions.json` read per deferring Stop that
   carries no staged result, accepted in the #4034 plan.
 
+## Amendment (#3967)
+
+A `cw orchestrator-start` session is DAEMON-origin and created by
+`spawn_create_impl`, but it is not a worker. Under Invariant 1 as written, its
+first Stop completes it at the end of its first turn, and its files make
+`cw guard-cwd` block Bash in the main checkout it runs from. This amendment
+narrows Invariant 1 and records the consequences.
+
+- **Invariant 1 applies to workers.** For a registered orchestrator
+  (`Session.is_orchestrator`, set only by `cw orchestrator-start`),
+  `spawn_create_impl` does not call `_write_hook_context`, so no hook or
+  context file is injected. Every other DAEMON session, including a
+  `cw orchestrate start` binding, still gets both.
+- **How an orchestrator ends.** With no Stop hook it never signals its own
+  completion. It ends only through an operator command (`cw spawn close`,
+  `cw spawn complete` or `cw doctor --reap <SESSION>`) or through the phantom
+  sweep once its surface leaves the roster (under `reap_policy`). The Claude
+  daemon stopping an idle, unattached session is not a completion signal to cw
+  (#4309). Do not restore the hooks for it. Invariants 2 to 5 are unchanged.
+- **Removal is the one `settings.local.json` write outside spawn.**
+  `cw.spawn_hooks` strips only cw's own entries, and only while
+  `cw-context.json` names the session whose files are being removed. Operator
+  keys are preserved, so the USER-origin guarantee behind the "writes outside
+  spawn are forbidden" rule still holds. The owner is re-read before each
+  write; that narrows the race with a new spawn and does not close it, because
+  `_write_hook_context` takes no lock and writes the settings before the
+  context file.
+- **What removes the files.** Stop completion, `cw orchestrator-start` (for a
+  terminal owner), and any close that goes through
+  `cw.cli.spawn._spawn_close_impl`: `cw spawn close`,
+  `cw doctor --reap --routed-session-id <id>` (with no SESSION argument) and
+  the routed-result close that `cw dev-queue approve` and `requeue` run. The
+  finding-based class-11 `--reap` close
+  (`cw.doctor.routed_result_wedge.reap_routed_result_findings`), the general
+  `--reap` paths (`_reap_session_by_selector`, the phantom sweep) and
+  `cw spawn complete` do not remove them; the next `cw orchestrator-start`
+  does, once the owner is terminal. Files whose owner is live, or cannot be
+  found, are kept and reported on stderr.
+- **The wider tool surface is accepted.** The `cw-orchestrator` agent no longer
+  sets `tools:`, so an unattended session that reads `cw-operator` events,
+  whose content can originate outside the machine, reaches the operator's whole
+  tool surface: every MCP server and connector, Skill, Monitor and unrestricted
+  Bash, as far as the operator's permission settings allow. cw injects no
+  PreToolUse guard into it (the git-stash, hook-install and host-wide-kill
+  guards act only in headless workers, so they did not cover an orchestrator
+  before this change either) and pins no per-worktree TMPDIR. The one cw
+  setting that narrows the reach is `disallowed_mcp_tools`, which covers MCP
+  tools only and is not per client. Per-client worker profiles do not apply to
+  orchestrators. The ticket asks for this reach. It is accepted, and no new
+  narrowing mechanism is added.
+
 ## Alternatives considered
 
 - **Continue parsing the wrapper buffer for daemon sessions.** Rejected.

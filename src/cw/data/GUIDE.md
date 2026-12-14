@@ -478,6 +478,9 @@ running.
 `cw-operator` topic) and `cw pr-channel serve` (default `127.0.0.1:8788`) push events into
 subscribed Claude sessions; wire `cw queue-channel proxy`, `cw pr-channel proxy`, and
 `cw operator-channel proxy` into `.mcp.json` (examples in `config/*.mcp.json.example`).
+`cw orchestrator-start` wires `cw-operator` per session and writes no hook or context
+files; to attach one session by hand, pass the proxy inline with
+`--dangerously-load-development-channels=server:cw-operator` (`docs/operator-channel.md`).
 The `cw-operator` channel is the low-volume "operator should look at this" stream — see
 `docs/operator-channel.md`. The server filters it per session: the proxy subscribes to
 `--client-id` or the client inferred from the working directory, and serves the MCP tools
