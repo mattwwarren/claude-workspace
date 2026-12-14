@@ -1,6 +1,6 @@
 """The ``cw background-tool-guard-pre`` PreToolUse hook handler (#2303).
 
-Wired to two matchers in :func:`cw.spawn._build_hook_settings` — as the third
+Wired to two matchers in :func:`cw.spawn_hooks._build_hook_settings` — as the third
 command on the ``"Bash"`` entry and as the sole command on a ``"Monitor"``
 entry — and backed by one classifier,
 :func:`cw.cli._background_tool_policy.classify_background_tool`, which

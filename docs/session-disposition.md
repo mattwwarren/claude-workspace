@@ -468,7 +468,7 @@ into the worktree's `.claude/cw-context.json` (schema v5):
 A `PreToolUse` hook (`cw agent-spawn-pre`) increments `unresolved_count` before
 a sub-agent spawn starts; a `PostToolUse` hook (`cw agent-spawn-post`)
 decrements it when the spawn returns. Both are matched on
-`spawn._AGENT_TOOL_MATCHER`. If the worker dies between the two, the count stays
+`spawn_hooks._AGENT_TOOL_MATCHER`. If the worker dies between the two, the count stays
 above zero **on disk, in its own worktree** — durable state, not an inference.
 The phantom sweep reads it via `reconcile._shared._read_unresolved_subagent_spawn`
 during candidate classification and stamps
