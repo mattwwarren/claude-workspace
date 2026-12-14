@@ -73,8 +73,15 @@ from __future__ import annotations
 
 import re
 import shlex
-from itertools import pairwise
 from typing import TYPE_CHECKING, Final, NamedTuple
+
+from cw.cli._shell_strict import (
+    BACKTICK,
+    PUNCTUATION,
+    PUNCTUATION_CHARS,
+    is_separator,
+    strict_tokens,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -106,15 +113,8 @@ _PYTHON_RE: Final = re.compile(r"python(?:3(?:\.[0-9]+)?)?")
 # Heredoc bodies reuse the bound: a body is read as a script of its own, and
 # one nested this deep is read without heredoc detection.
 MAX_NESTING: Final = 2
-# Newline is punctuation rather than whitespace so each line is its own segment.
 # Comments are removed by :class:`_CommandScanner` before this lexer runs, so
 # ``#`` is an ordinary character here and never swallows a newline.
-_PUNCTUATION: Final = "();<>|&\n"
-_SEPARATOR_CHARS: Final = frozenset("();|&\n")
-# A redirection operator, with the separator glued to it, if any (``)>``).
-_REDIRECTION_RE: Final = re.compile(
-    r"(?P<separator>[();|&\n]*?)(?:&>>?|<<<|<<|<>|<&|>&|>>|>\||[<>])"
-)
 # A ``#`` starts a comment only at the start of a word. The same characters end
 # an unquoted heredoc delimiter word.
 _WORD_START_CHARS: Final = frozenset(" \t\r\n;&|()<>")
@@ -128,27 +128,18 @@ _OPERATOR_GAP_CHARS: Final = frozenset(" \t&")
 _CONTINUATION: Final = "\\\n"
 # Stands for a redirect operand made only of punctuation: ``shlex`` drops the
 # quotes of ``>'|'``, and the filename would then split the command.
-_PUNCTUATION_CHARS: Final = frozenset(_PUNCTUATION)
 _OPERAND_PLACEHOLDER: Final = "_"
 # ``operators_only``: private-use stand-ins for punctuation that is part of a
 # word, so ``';'`` does not split a command the way ``;`` does.
 _FIRST_STAND_IN: Final = 0xE000
 # A quoted backtick is masked too, so only an unquoted one marks a substitution.
-_BACKTICK: Final = "`"
-_MASKED_CHARS: Final = _PUNCTUATION + _BACKTICK
+_MASKED_CHARS: Final = PUNCTUATION + BACKTICK
 _MASK: Final = str.maketrans(
     {char: chr(_FIRST_STAND_IN + i) for i, char in enumerate(_MASKED_CHARS)}
 )
 _UNMASK: Final = str.maketrans(
     {chr(_FIRST_STAND_IN + i): char for i, char in enumerate(_MASKED_CHARS)}
 )
-_FUNCTION_KEYWORD: Final = "function"
-# Words after which the next word is still in command position.
-OPENING_KEYWORDS: Final = frozenset(
-    {"!", "{", "if", "then", "elif", "else", "while", "until", "do"}
-)
-# ``operators_only``: the words after which ``function`` is still a keyword.
-_BEFORE_COMMAND: Final = OPENING_KEYWORDS | {"time", "-p", "--", "coproc"}
 _BLANKS: Final = frozenset(" \t")
 _QUOTES: Final = frozenset("'\"")
 # ``operators_only``: ``$'...'`` decodes escapes and ``$"..."`` is translated,
@@ -422,7 +413,7 @@ class _CommandScanner:
             and not self._command.startswith(_CONTINUATION, index)
         ):
             word = _read_word(self._command, index)
-            if word and set(word[0]) <= _PUNCTUATION_CHARS:
+            if word and set(word[0]) <= PUNCTUATION_CHARS:
                 return self._placeholder(word[2])
         if char == "\\" and self._quote != "'":
             return self._escape(index)
@@ -520,123 +511,22 @@ class _CommandScanner:
             self._arithmetic -= 1
 
 
-def _is_separator(token: str) -> bool:
-    return bool(token) and set(token) <= _SEPARATOR_CHARS
-
-
-def _refuse_non_commands(tokens: list[str]) -> None:
-    """Raise ``ValueError`` on an array assignment (``x=(...)``) or a function
-    definition (``f() ...`` or ``function f ...``): their words read as a command
-    but do not run. Also on a process substitution (``<(...)``), whose ``)``
-    would split the words after it from their command."""
-    command_position = True
-    for previous, token in pairwise(["", *tokens]):
-        if "<(" in token or ">(" in token:
-            msg = "process substitution splits the command around it"
-            raise ValueError(msg)
-        array = previous.endswith("=") and token.startswith("(")
-        definition = "()" in token or (previous.endswith("(") and token.startswith(")"))
-        # ``function`` is a keyword only in command position.
-        keyword = command_position and token == _FUNCTION_KEYWORD
-        command_position = _is_separator(token) or (
-            command_position and token in _BEFORE_COMMAND
-        )
-        if array or definition or keyword:
-            msg = "array assignment or function definition, not a command"
-            raise ValueError(msg)
-
-
-def _without_redirections(tokens: list[str]) -> list[str]:
-    """*tokens* without each redirection operator and its operand: neither is a
-    word of the command. For masked tokens only, where a quoted ``>`` does not
-    look like the operator."""
-    kept: list[str] = []
-    operand_due = False
-    for token in tokens:
-        redirection = _REDIRECTION_RE.fullmatch(token)
-        is_operand = operand_due and not _is_separator(token)
-        operand_due = redirection is not None
-        if redirection:
-            if redirection["separator"]:
-                kept.append(redirection["separator"])
-        elif not is_operand:
-            kept.append(token)
-    return kept
-
-
-def _is_operator(token: str) -> bool:
-    return bool(token) and set(token) <= _PUNCTUATION_CHARS
-
-
-def _refuse_split_commands(tokens: list[str]) -> None:
-    """Raise ``ValueError`` when words follow a ``)`` that does not end a
-    subshell, because they would be read as a command of their own.
-
-    A ``)`` ends a subshell only when its ``(`` was in command position. Any
-    other is taken to close a substitution, an unmatched one included: a heredoc
-    inside ``$(...)`` splits the two into separate texts.
-    """
-    subshells: list[bool] = []  # per open ``(``: whether it was in command position
-    command_position = True
-    split = False
-    for token in tokens:
-        if not _is_operator(token):
-            if split:
-                msg = "words after a substitution are split from their command"
-                raise ValueError(msg)
-            command_position = command_position and token in _BEFORE_COMMAND
-            continue
-        for char in token:
-            if char == "(":
-                subshells.append(command_position)
-            elif char == ")":
-                split = not (subshells and subshells.pop())
-            else:
-                split = False
-            command_position = True
-
-
-def _refuse_split_backticks(tokens: list[str]) -> None:
-    """:func:`_refuse_split_commands` for backticks: raise ``ValueError`` when
-    words follow a backtick substitution that holds an operator, or when one
-    does not close."""
-    inside = operator_inside = split = False
-    for token in tokens:
-        if _is_operator(token):
-            operator_inside = operator_inside or inside
-            split = False
-        elif split:
-            break
-        elif token.count(_BACKTICK) % 2:
-            split = inside and operator_inside
-            inside = not inside
-            operator_inside = False
-    else:
-        if not inside:
-            return
-    msg = "words after a substitution are split from their command"
-    raise ValueError(msg)
-
-
 def _tokenise(
     text: str, *, split_at_hash: bool, operators_only: bool
 ) -> list[list[str]]:
     """*text* split into simple commands. With *split_at_hash* a token starting
     with ``#`` also starts one, so a comment that was kept as text is not read as
     arguments of the command before it, while its words are still scanned."""
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=_PUNCTUATION)
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=PUNCTUATION)
     lexer.whitespace = lexer.whitespace.replace("\n", "")
     lexer.whitespace_split = True
     lexer.commenters = ""
     tokens = list(lexer)
     if operators_only:
-        _refuse_non_commands(tokens)
-        tokens = _without_redirections(tokens)
-        _refuse_split_commands(tokens)
-        _refuse_split_backticks(tokens)
+        tokens = strict_tokens(tokens)
     result: list[list[str]] = [[]]
     for token in tokens:
-        if _is_separator(token):
+        if is_separator(token):
             result.append([])
             continue
         word = token.translate(_UNMASK) if operators_only else token

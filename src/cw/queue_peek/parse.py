@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from cw._transcript import subagent_transcript_paths
 from cw._util import _iter_tool_result_text
 from cw.auto_dev_result import AutoDevResult, parse_last_block
-from cw.cli._shell_scan import OPENING_KEYWORDS, basename, command_matches
+from cw.cli._shell_scan import basename, command_matches
+from cw.cli._shell_strict import OPENING_KEYWORDS
 from cw.exceptions import USAGE_LIMIT_RE
 from cw.opencode_runner import parse_last_sentinel
 from cw.pr_hydrate import _PR_URL_RE
