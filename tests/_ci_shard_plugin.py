@@ -24,7 +24,7 @@ import sys
 import zlib
 from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict, cast, get_type_hints
 
 import pytest
 
@@ -37,13 +37,19 @@ REPORT_OPT = "--shard-report"
 REPORT_GLOB = "report-*.json"
 # Under xdist every worker collects the whole suite; one of them writes the report.
 REPORT_WORKER_ID = "gw0"
-REPORT_FIELDS: dict[str, type] = {
-    "num_shards": int,
-    "shard": int,
-    "total": int,
-    "digest": str,
-    "selected": int,
-}
+
+
+class ShardReport(TypedDict):
+    """One shard's partition report: the schema written, validated and checked."""
+
+    num_shards: int
+    shard: int
+    total: int
+    digest: str
+    selected: int
+
+
+REPORT_FIELDS: dict[str, type] = get_type_hints(ShardReport)
 
 
 def shard_of(nodeid: str, num_shards: int) -> int:
@@ -120,19 +126,19 @@ def pytest_collection_modifyitems(
     report: str | None = config.getoption(REPORT_OPT)
     if report is None or not _writes_report(config):
         return
-    payload = {
-        "num_shards": num_shards,
-        "shard": index,
-        "total": len(pre_shard_ids),
-        "digest": _digest(pre_shard_ids),
-        "selected": len(kept),
-    }
+    payload = ShardReport(
+        num_shards=num_shards,
+        shard=index,
+        total=len(pre_shard_ids),
+        digest=_digest(pre_shard_ids),
+        selected=len(kept),
+    )
     path = Path(report)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _load_report(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+def _load_report(path: Path) -> tuple[ShardReport | None, str | None]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -146,7 +152,7 @@ def _load_report(path: Path) -> tuple[dict[str, Any] | None, str | None]:
                 None,
                 f"{path.name}: field {field!r} is missing or not a {kind.__name__}",
             )
-    return payload, None
+    return cast("ShardReport", payload), None
 
 
 def check_reports(directory: Path) -> list[str]:
@@ -156,7 +162,7 @@ def check_reports(directory: Path) -> list[str]:
         return [f"no {REPORT_GLOB} files under {directory}"]
 
     problems: list[str] = []
-    reports: list[dict[str, Any]] = []
+    reports: list[ShardReport] = []
     for path in paths:
         payload, problem = _load_report(path)
         if problem is not None:
