@@ -274,6 +274,24 @@ class TestRunGit:
         assert defaults["capture_output"] is False
         assert defaults["text"] is True
         assert defaults["timeout"] is None
+        assert defaults["input"] is None
+
+    def test_run_git_forwards_stdin_as_input(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        repo = make_git_repo("run-git-stdin")
+        tree = git_in(repo, "rev-parse", "HEAD^{tree}")
+
+        completed = run_git(
+            ["commit-tree", tree, "-F", "-"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            stdin="message from stdin\n",
+        )
+
+        sha = completed.stdout.strip()
+        assert git_in(repo, "log", "-1", "--format=%B", sha) == "message from stdin"
 
 
 class TestGitOutput:

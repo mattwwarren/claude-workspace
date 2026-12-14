@@ -9,6 +9,7 @@ and the plan scope script are stubs under the per-test HOME.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import subprocess
@@ -54,7 +55,7 @@ from cw.models.review_feedback import ReviewFeedback
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.outbox import OutboxRole
 from cw.scope_grants import review_policy_fingerprint
-from cw.stage_verification.impl_block import ImplBlock
+from cw.stage_verification.impl_block import ImplBlock, RefusalKind
 from cw.stage_verification.push import SYNTHETIC_MISMATCH_PREFIX
 from cw.ticket_snapshot import TicketSnapshot, normalize_ticket_id, write_snapshot
 from cw.tracker import TRACKER_LINEAR
@@ -68,6 +69,7 @@ from tests._codex_review_helpers import (
     fresh_impl_repo,
     install_home_prep_pr_state,
     install_home_scope_script,
+    refused_provenance,
     rewrite_hook_body,
     seed_codex_impl_run,
 )
@@ -1019,6 +1021,50 @@ def test_scope_conformance_drift_parks_plan_scope_drift(
     assert result.blocker is not None
     assert "z/extra.py" in result.blocker.details
     assert_clean_after_refusal(h.worktree, start)
+
+
+def test_a_refused_turn_records_impl_provenance(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(scope=(1, SCOPE_DRIFT, ""))
+    start = h.head()
+    h.turn()
+    h.run()
+    record = refused_provenance(h.worktree)
+    assert record.stage == "impl"
+    assert record.ticket == TICKET
+    assert record.source_head == start
+    assert record.base == start
+    assert record.refusal.reason == "plan_scope_drift"
+    assert record.refusal.kind is RefusalKind.OTHER
+    assert "z/extra.py" in record.refusal.diagnostics
+    assert record.fence == (WIDGET,)
+    assert record.plan_digest == hashlib.sha256(PLAN.encode("utf-8")).hexdigest()
+    assert record.manifest == (WIDGET,)
+    assert record.first_refusal is None
+    assert record.repair.attempted is False
+
+
+def test_a_model_reported_block_records_impl_provenance(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    h.turn(
+        status="blocked",
+        blocker={
+            "stage": "stage2_impl",
+            "reason": "impl_failed",
+            "details": "cannot do it",
+            "retry_eligible": False,
+            "retry_delay_seconds": None,
+        },
+    )
+    h.run()
+    record = refused_provenance(h.worktree)
+    assert record.stage == "impl"
+    assert record.refusal.reason == "impl_failed"
+    assert record.refusal.diagnostics == "cannot do it"
+    assert record.refusal.kind is RefusalKind.OTHER
 
 
 PLAN_PATH = ".cw/plan.md"

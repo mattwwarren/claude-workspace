@@ -8,12 +8,29 @@ through its ``__init__``. ``_result`` re-imports these names for its own use.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Final
 
 #: Existing blocker reasons the IMPL stage reuses (none is new to the vocabulary).
 IMPL_FAILED: Final = "impl_failed"
 PLAN_MISSING: Final = "plan_missing"
 IMPL_BLOCKED: Final = "blocked"
+
+
+class RefusalKind(StrEnum):
+    """What kind of refusal an :class:`ImplBlock` is (RFC 0024 I1, #4248).
+
+    The blocker reason is shared by gate and non-gate refusals, so the kind
+    types them. ``OTHER`` is the default: a refusal is not repairable unless a
+    site names its kind.
+    """
+
+    OTHER = "other"
+    QUALITY_GATE_RED = "quality_gate_red"
+    RUFF = "ruff"
+    MYPY_TOUCHED = "mypy_touched"
+    MYPY_BASELINE = "mypy_baseline"
+    REPAIR_FAILED = "repair_failed"
 
 
 @dataclass(frozen=True)
@@ -29,3 +46,4 @@ class ImplBlock:
     details: str
     retry_eligible: bool = False
     status: str = IMPL_BLOCKED
+    kind: RefusalKind = RefusalKind.OTHER

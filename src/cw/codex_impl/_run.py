@@ -32,6 +32,7 @@ turn and the flow.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import shutil
@@ -46,10 +47,11 @@ from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
 from cw.backend_mcp_config import declared_server_names
 from cw.bindings_block import bindings_block_for
 from cw.codex_fix_loop.cycle_restore import preserve_and_reset
+from cw.codex_fix_loop.provenance import ProvenanceSeed, digest_plan_text
 from cw.codex_impl._argv import build_impl_argv, require_impl_sandbox_argv
 from cw.codex_impl._post import STAGE_IMPL_STARTED, early_stamp, finish
 from cw.codex_impl._post_turn import _STDERR_TAIL_CHARS, _after_turn, _push
-from cw.codex_impl._pre_turn import _CYCLE, _prepare, _start
+from cw.codex_impl._pre_turn import _CYCLE, _prepare, _start, fence_allowlist
 from cw.codex_impl._prompt import IMPL_DOCS, IMPL_TURN_SCHEMA, render_impl_prompt
 from cw.codex_impl._result import (
     ImplTurnFailure,
@@ -100,7 +102,6 @@ if TYPE_CHECKING:
     from cw.codex_impl._pre_turn import _Flow, _Pre
     from cw.codex_runner import CodexRunner, CodexRunResult
     from cw.models import ClientConfig, SandboxMode, TicketTask
-    from cw.stage_verification.baseline import CycleBaseline
     from cw.ticket_snapshot import TicketSnapshot
 
 _log = logging.getLogger(__name__)
@@ -163,22 +164,16 @@ class _Run:
 
     # -- blocks -------------------------------------------------------------
 
-    def blocked(
-        self,
-        block: ImplBlock,
-        *,
-        restore: CycleBaseline | None = None,
-        base: str | None = None,
-    ) -> AutoDevResult:
+    def blocked(self, block: ImplBlock, *, flow: _Flow | None = None) -> AutoDevResult:
         """A cw-built blocked exit; emits its one ``stage.errored``.
 
-        With *restore* (the clean-start baseline) the refused turn's edits are
-        measured against *base*, pinned under ``refs/cw/refused-cycles/`` and
-        the worktree is reset, so the next run starts clean.
+        With *flow* the refused turn's edits are measured against the flow's
+        base, pinned under ``refs/cw/refused-cycles/`` (with a provenance
+        record) and the worktree is reset, so the next run starts clean.
         """
         measured = None
-        if restore is not None:
-            measured = self._measure_and_restore(restore, base, block.reason)
+        if flow is not None:
+            measured = self._measure_and_restore(flow, block)
         if block.status == IMPL_BLOCKED:
             result = impl_blocked(
                 ticket_id=self.task.ticket_id,
@@ -200,13 +195,18 @@ class _Run:
 
     def refused(self, block: ImplBlock, flow: _Flow) -> AutoDevResult:
         """A block after the turn ran: measure, preserve under a ref and restore."""
-        return self.blocked(block, restore=flow.baseline, base=flow.base)
+        return self.blocked(block, flow=flow)
 
     def pass_through(self, result: AutoDevResult, flow: _Flow) -> AutoDevResult:
         """A model-reported ``blocked`` result: restore the tree, keep its reason."""
-        reason = result.blocker.reason if result.blocker is not None else IMPL_FAILED
-        self._measure_and_restore(flow.baseline, flow.base, reason)
-        self._errored(reason)
+        blocker = result.blocker
+        block = (
+            ImplBlock(blocker.reason, blocker.details)
+            if blocker is not None
+            else ImplBlock(IMPL_FAILED, "")
+        )
+        self._measure_and_restore(flow, block)
+        self._errored(block.reason)
         return result
 
     def _errored(self, reason: str) -> None:
@@ -218,26 +218,39 @@ class _Run:
         )
 
     def _measure_and_restore(
-        self, baseline: CycleBaseline, base: str | None, reason: str
+        self, flow: _Flow, block: ImplBlock
     ) -> tuple[int, int] | None:
         """Measure the staged edits, then preserve and reset (never raises)."""
         measured = None
         try:
-            stage_cycle(self.worktree, baseline.review_artifacts)
-            measured = staged_totals(self.worktree, base or baseline.head_sha)
+            stage_cycle(self.worktree, flow.baseline.review_artifacts)
+            measured = staged_totals(self.worktree, flow.base)
         except (subprocess.CalledProcessError, OSError):
             _log.warning(
                 "codex impl: could not measure the refused turn", exc_info=True
             )
         preserve_and_reset(
             self.worktree,
-            review_artifacts=baseline.review_artifacts,
+            review_artifacts=flow.baseline.review_artifacts,
             ticket=self.task.ticket_id,
             client=self.client.name,
             cycle=_CYCLE,
-            reason=reason,
+            reason=block.reason,
+            provenance=functools.partial(self._seed, block, flow),
         )
         return measured
+
+    @staticmethod
+    def _seed(block: ImplBlock, flow: _Flow) -> ProvenanceSeed:
+        """The refusal's provenance seed (RFC 0024 D-I3); built inside the pin."""
+        return ProvenanceSeed(
+            stage="impl",
+            base=flow.base,
+            plan_digest=digest_plan_text(flow.pre.plan_text),
+            fence=fence_allowlist(flow),
+            kind=block.kind,
+            diagnostics=block.details,
+        )
 
     # -- steps --------------------------------------------------------------
 
