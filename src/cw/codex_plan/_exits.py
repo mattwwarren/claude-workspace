@@ -10,7 +10,7 @@ steps) stays in ``_run.py`` and is named here only for typing.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -97,6 +97,11 @@ def _with_friction(result: AutoDevResult, tokens: list[str]) -> AutoDevResult:
     )
 
 
+def _with_station_record(exit_: _Exit, stations: StationsOutcome) -> _Exit:
+    """*exit_* with the stations' record-only friction tokens appended (#4246)."""
+    return replace(exit_, result=_with_friction(exit_.result, stations.friction()))
+
+
 def _bound(
     run: _Run, result: AutoDevResult, *, bind_draft: bool = True
 ) -> AutoDevResult:
@@ -159,8 +164,18 @@ def _record_decisions(run: _Run, plan_text: str) -> str | None:
     return None
 
 
-def _park(run: _Run, plan_text: str, check: ApprovalCheck) -> _Exit:
-    """A park exit: write the draft, run advisory stations, render the comment."""
+def _park(
+    run: _Run,
+    plan_text: str,
+    check: ApprovalCheck,
+    *,
+    prior: StationsOutcome | None = None,
+) -> _Exit:
+    """A park exit: write the draft, run advisory stations, render the comment.
+
+    *prior* (a revision cycle's first stations outcome) has its records
+    carried onto this exit's friction ahead of the advisory run's own.
+    """
     draft_fingerprint = _write_draft_best_effort(run, plan_text)
     result = _bound(run, check.result, bind_draft=draft_fingerprint is not None)
     stations = run_plan_stations(
@@ -172,6 +187,8 @@ def _park(run: _Run, plan_text: str, check: ApprovalCheck) -> _Exit:
         session_id=run.sid,
         binding=False,
     )
+    if prior is not None:
+        stations = stations.carrying(prior)
     comment = render_park_comment(
         ticket_id=run.task.ticket_id,
         client_name=run.client.name,
@@ -181,7 +198,8 @@ def _park(run: _Run, plan_text: str, check: ApprovalCheck) -> _Exit:
         advisory_findings=stations.findings,
         mismatch=check.mismatch is not None,
     )
-    return _Exit(result, comment, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
+    exit_ = _Exit(result, comment, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
+    return _with_station_record(exit_, stations)
 
 
 def _consolidated_block(
@@ -228,7 +246,9 @@ def _consolidated_block(
         retry_eligible=True,
         plan_draft_fingerprint=draft_fingerprint,
     )
-    result = _with_friction(exit_.result, list(check.result.friction_highlights))
+    result = _with_friction(
+        exit_.result, [*check.result.friction_highlights, *stations.friction()]
+    )
     return _Exit(result, comment, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
 
 
@@ -260,6 +280,9 @@ def _complete(
     normal state after a regress into PLAN) is replaced only once both
     stations are clean and both markers verify; it is snapshotted first and
     the replacement is audited as a friction token (#3498).
+
+    Every exit carries the stations' record-only friction (#4246); an exit
+    the revision cycle returns already carries its own.
     """
     stations = binding_stations(run, plan_text)
     if stations.block is not None and revise is not None:
@@ -267,6 +290,15 @@ def _complete(
         if isinstance(cycle, _Exit):
             return cycle
         plan_text, stations = cycle
+    return _with_station_record(
+        _publish_reviewed_plan(run, result, plan_text, stations), stations
+    )
+
+
+def _publish_reviewed_plan(
+    run: _Run, result: AutoDevResult, plan_text: str, stations: StationsOutcome
+) -> _Exit:
+    """After the stations: block on theirs, else stamp and write ``.cw/plan.md``."""
     if stations.block is not None:
         block = stations.block
         return _blocked_with_draft(

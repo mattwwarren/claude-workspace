@@ -88,7 +88,12 @@ def review_monitor_script_path() -> Path:
     if override:
         return Path(override).expanduser()
 
-    repo_script = repo_root() / ".claude" / "scripts" / "review_monitor.py"
+    # A script copied under ~/.claude/scripts (cw skills install) has no
+    # checkout above it; that is the installed layout, not an error.
+    try:
+        repo_script = repo_root() / ".claude" / "scripts" / "review_monitor.py"
+    except RuntimeError:
+        return claude_home() / "scripts" / "review_monitor.py"
     if repo_script.exists():
         return repo_script
 

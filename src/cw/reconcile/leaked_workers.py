@@ -4,8 +4,8 @@ A finished worker's daemon surface can outlive its cw session: the Stop
 hook's ``rescued=None`` bail, ``cw done``, ``cw spawn close``, and
 ``cw spawn complete --force`` all had paths that flipped a session to
 COMPLETED without ever calling ``NativeDaemonClient.stop()`` (see the
-individual fixes in ``cw.session.done_session``, ``cw.cli.spawn.
-_spawn_close_impl`` and ``_spawn_complete_impl``). Before this sweep, such a
+individual fixes in ``cw.cli.spawn._spawn_close_impl`` and
+``_spawn_complete_impl``). Before this sweep, such a
 worker sat live in ``roster.json`` forever, and
 :func:`cw.worktree.live_home_reason` reported its ticket's worktree occupied
 indefinitely -- the ticket could never be re-dispatched (the #2480 bug).

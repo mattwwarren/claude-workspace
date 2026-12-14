@@ -26,7 +26,8 @@ a sentinel carries one — and they never share values, so always say which.
 - **Task** (queue row, `TicketTask`, "entry") — the dev-queue record for one
   ticket on one client. `cw dev-queue tasks` prints one row per task; a ticket
   that is requeued keeps its row. `add`, `remove`, `cancel`, `clear`, and
-  `prune` all act on tasks, addressed by ticket id.
+  `prune` all act on tasks, addressed by ticket id. A PENDING task changes
+  stage with `requeue --stage`; `remove` discards its recorded state.
 - **Client** (project) — one configured repo in `clients.yaml`, selected with
   `-c <client>`. `cw init` calls it a project; the config calls it a client.
 - **Lane** — a scheduling boundary inside a client: its own `max_parallel`
@@ -39,7 +40,7 @@ a sentinel carries one — and they never share values, so always say which.
   `claude_session_id`, `last_result`, and a **session status** of its own:
   `active`, `idle`, `backgrounded`, `completed`, `timed_out`.
 - **Worker** — the process behind a session: a `claude --bg` daemon session, or
-  a codex, opencode, or aider run. Docs say "worker" for the thing doing the
+  a codex or opencode run. Docs say "worker" for the thing doing the
   work and "session" for cw's record of it; they are one object. (In
   `cw orchestrate workers` and `--parent`, "worker" narrows to a session an
   orchestrator session spawned.)
@@ -148,6 +149,18 @@ a sentinel carries one — and they never share values, so always say which.
   display the marker; cancelling it pages immediately, and a continuous
   `blocked_on_user` park pages after 30 minutes (the 15-minute watchdog tick
   makes the alert arrive within 30–45 minutes of the park).
+- **Recover plan scope drift** (`cw dev-queue recover-plan-scope-drift <T> -c
+  <C> --action replan|retry-original-plan --expected-head <sha> --expected-park
+  <token>`) — for an adopted row parked `plan_scope_drift` at impl; grants no
+  file. `replan` returns it to plan under a signature hold: it passes plan again
+  only when the operator's `approve` signs a freshly reviewed plan.
+  `retry-original-plan` re-runs impl on the unchanged signed plan after its
+  external blocker, recorded while open with `prerequisite --expected-park`,
+  merged. Actions and token: `scope_decision.recovery` in `show --json`. A
+  dispatched worker is refused and recipes never sign; an authorized external
+  queue supervisor may run it unattended while the dispatch loop is healthy.
+  Only the returned plan's signature is the operator's own. Runbook: "Plan scope
+  drift recovery".
 - **Resolve** (`cw dev-queue resolve --file <decisions.md>`) — for a row parked
   at the plan stage (open ambiguities or unverified premises): records the
   operator's answers on the row's `operator_resolutions`, then requeues it at
@@ -394,6 +407,12 @@ cw dev-queue prerequisite <ticket> -c <client> --pr <N> [--remove]
                                                  #   gh call; the next claim parks the row as
                                                  #   a dependency_hold, released on merge.
                                                  #   Works on a row with a PR; operator only
+                                                 #   (--expected-park <token> also records N as
+                                                 #   a drift park's blocker, #4042)
+cw dev-queue recover-plan-scope-drift <ticket> -c <client> \
+    --action replan|retry-original-plan \
+    --expected-head <sha> --expected-park <token>
+                                                 # adopted plan_scope_drift park, no file grant
 cw dev-queue prune --older-than <days> -c <c>    # bulk-retire stale terminal rows (dry-run
                                                  #   by default; needs --confirm to delete)
 cw dev-queue clear -c <client> [-s <status>]     # DESTRUCTIVE: previews by default; needs
@@ -460,7 +479,11 @@ running.
 subscribed Claude sessions; wire `cw queue-channel proxy`, `cw pr-channel proxy`, and
 `cw operator-channel proxy` into `.mcp.json` (examples in `config/*.mcp.json.example`).
 The `cw-operator` channel is the low-volume "operator should look at this" stream — see
-`docs/operator-channel.md`.
+`docs/operator-channel.md`. The server filters it per session: the proxy subscribes to
+`--client-id` or the client inferred from the working directory, and serves the MCP tools
+`subscribe`, `status` (parked and stuck rows in scope, overlapping sessions), `mark` and
+`unmark` (advisory). A subscribed session gets no client-less pages; read those with
+`cw event tail`. After an upgrade restart `cw queue-channel serve` before the sessions.
 
 **Find a worker's transcript** — `cw peek <session>` covers most reads. For the raw file
 (canonical — do NOT grep the daemon roster by the cw session id; it keys on the daemon

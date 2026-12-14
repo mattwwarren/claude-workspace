@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "plugins": {
+    "github@claude-plugins-official": [
+      {
+        "scope": "user",
+        "installPath": "<HOME>/.claude/plugins/cache/claude-plugins-official/github/0000000",
+        "version": "0000000",
+        "installedAt": "2026-05-02T02:08:57.294Z",
+        "lastUpdated": "2026-12-06T03:03:16.328Z",
+        "gitCommitSha": "0000000000000000000000000000000000000000"
+      }
+    ]
+  }
+}

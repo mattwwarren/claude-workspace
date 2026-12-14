@@ -18,7 +18,12 @@ import pytest
 from freezegun import freeze_time
 
 from cw.auto_dev_result import AutoDevResult
+from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_plan_stage
+from cw.codex_plan._plan_record import (
+    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_SPEC_FRICTION_PREFIX,
+)
 from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH
 from cw.codex_plan._revise import REVISION_HEADER
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
@@ -31,7 +36,6 @@ from cw.dev_queue.lifecycle import _plan_body_signoff_ok
 from cw.events import read_events
 from cw.exceptions import CwError
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.local_runner import UNEXPECTED_ERROR
 from cw.models import (
     ClientConfig,
     OrchestratorEventType,
@@ -415,6 +419,58 @@ def test_pending_approval_park_also_gets_the_park_prefix(
     assert produced.entry.producer == "codex-plan"
     assert produced.entry.marker.startswith("park-")
     assert "### Approval requested" in "".join(produced.parts)
+
+
+def _spec_roles(result: AutoDevResult) -> list[str]:
+    """The role of each ``plan spec:`` friction token, in order (#4246)."""
+    return [
+        token.removeprefix(PLAN_SPEC_FRICTION_PREFIX).split(" source=")[0]
+        for token in result.friction_highlights
+        if token.startswith(PLAN_SPEC_FRICTION_PREFIX)
+    ]
+
+
+def test_a_park_exit_records_specs_and_downgrades(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(
+        add_turn(
+            h.runner,
+            status="ambiguities_pending_resolution",
+            ambiguities=[{"question": "Blue or red?"}],
+            next_actions=["user_resolve_ambiguities"],
+        ),
+        reviewer=station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+    )
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    assert _spec_roles(result) == [PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER]
+    downgrades = [
+        t
+        for t in result.friction_highlights
+        if t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
+    ]
+    assert downgrades == [
+        f"{PLAN_RULE_DOWNGRADE_FRICTION_PREFIX}Plan Reviewer finding=0 check=none "
+        "rule=none reason=missing MUST_FIX->SHOULD_FIX"
+    ]
+
+
+@freeze_time(NOW)
+def test_a_completing_exit_records_each_station_spec(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    add_stations(add_turn(h.runner))
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert _spec_roles(result) == [PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER]
+    assert not [
+        t
+        for t in result.friction_highlights
+        if t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
+    ]
 
 
 def test_park_completes_with_null_fingerprint_when_draft_write_fails(

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from cw._util import NO_CLIENTS_MSG
-from cw.cli._base import _resolve_client, _resolve_client_or_infer
+from cw.cli._base import _resolve_client, _resolve_client_or_infer, parse_iso_before
 from cw.client_resolution import ClientInferenceError
 from cw.exceptions import CwError, UnknownClientError
 from tests._clients_yaml import ClientSpec, write_clients_yaml
@@ -189,3 +189,45 @@ def test_resolve_client_or_infer_resolves_symlinked_cwd(
 
     assert client.name == "client-b"
     assert f"client inferred from {ws_b.resolve()}" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# parse_iso_before (flag keyword, #3551)
+# ---------------------------------------------------------------------------
+
+
+def test_flag_keyword_names_the_option_in_error() -> None:
+    with pytest.raises(CwError) as exc_info:
+        parse_iso_before("nope", flag="--since")
+
+    assert str(exc_info.value) == "Cannot parse --since value 'nope' as ISO timestamp."
+
+
+def test_default_flag_message_unchanged() -> None:
+    with pytest.raises(CwError) as exc_info:
+        parse_iso_before("nope")
+
+    assert str(exc_info.value) == "Cannot parse --before value 'nope' as ISO timestamp."
+
+
+def test_naive_value_warning_names_the_flag(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    parsed = parse_iso_before("2026-12-01T00:00:00", flag="--until")
+
+    assert parsed.utcoffset() is not None
+    assert (
+        "Warning: --until '2026-12-01T00:00:00' has no timezone; assuming UTC"
+        in capsys.readouterr().err
+    )
+
+
+def test_default_naive_warning_unchanged(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    parse_iso_before("2026-12-01")
+
+    assert (
+        "Warning: --before '2026-12-01' has no timezone; assuming UTC"
+        in capsys.readouterr().err
+    )

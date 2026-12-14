@@ -1,8 +1,8 @@
 # Executor Diagnostics Retention (#1239)
 
 When an executor fails to produce a usable result — a codex reviewer role that
-timed out / exited non-zero / returned unparseable output, or an aider
-(LocalExecutor) run that never committed or died before exec — `cw` writes a
+timed out / exited non-zero / returned unparseable output, or a fire-and-forget
+run that died before exec — `cw` writes a
 **diagnostics bundle** capturing what happened, for local post-mortem.
 
 ## Bundle location
@@ -28,8 +28,10 @@ Each failure writes up to three files, all prefixed
 - `<role-slug>-<category>-<timestamp>-output.json` — a raw, **unredacted**
   copy of the executor's structured output scratch file, when present.
 
-`<role-slug>` is the reviewer role for codex (e.g. `code-quality-reviewer`) or
-`aider` for LocalExecutor failures. `<category>` is the typed failure
+`<role-slug>` is the reviewer role for codex (e.g. `code-quality-reviewer`), or
+`opencode` for an opencode run. Bundles written by the removed aider backend
+(#3995) carry `aider` as the slug; they still exist on disk and age out by the
+same retention. `<category>` is the typed failure
 category: `timeout`, `nonzero_exit`, `spawn_error`, `missing_output`,
 `empty_output`, `invalid_json`, `schema_mismatch`, `runtime_error`, or
 (reserved) `semantic_validation_failure`. `<timestamp>` is the failure's
@@ -97,6 +99,42 @@ thing in-process. Do not confuse it with `cw.dispatch.claim`'s
 `_reset_codex_capability_cache()` — that clears an unrelated, in-process,
 60-second TTL cache of a *different* question ("is a codex binary present and
 does `--version` parse?").
+
+## Plan Reviewer classification sidecar (#4246)
+
+On every parsed reply, the codex Plan Reviewer station writes its role
+document as `plan-reviewer-document-<timestamp>.json` (as every reviewer role
+does) and, beside it, a classification sidecar
+`plan-reviewer-classification-<timestamp>.json` (`%Y%m%dT%H%M%S%f`). The
+Plan Soundness station writes no sidecar. A failed write logs a warning and
+never blocks the station.
+
+```json
+{
+  "schema_version": 1,
+  "rule_list_version": 1,
+  "role": "Plan Reviewer",
+  "spec_source": "repo",
+  "spec_sha256": "<64 hex>",
+  "plan_sha256": "<64 hex>",
+  "findings": [
+    {"finding_index": 0, "severity": "MUST_FIX", "effective_severity": "SHOULD_FIX",
+     "reason": "unknown", "check": "1", "category": "Other", "rule_id": "ARCH-2",
+     "kind": "gap"}
+  ]
+}
+```
+
+`spec_sha256` is the sha256 of the resolved agent spec text. `plan_sha256` is
+the sha256 of the exact plan text the station reviewed (not the plan-draft
+fingerprint, which strips bookkeeping lines), so revision rounds can be told
+apart. Each `findings` entry is one finding that passed validation, at the same
+index as the document's `findings` and `plan_findings`. The sidecar holds no
+prose field (`file`, `summary`, `consequence`, `suggested_fix`, `evidence`,
+`rule_evidence`); `check`, `category` and `rule_id` are the model's stripped
+strings (`null` when blank or not a string), unsanitized. The full text,
+plan fields included, is in the sibling `-document-` file's `plan_findings`.
+The effective severity is a record only; gating uses the original severity.
 
 ## Retention
 

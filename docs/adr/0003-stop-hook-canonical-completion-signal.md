@@ -148,7 +148,7 @@ baked in at injection time:
   that are not cw-managed; `cw doctor`'s `stop-hook-scope` check (WARN, never
   fatal) is what detects a user-level copy and names the file and the line
   to remove. Every doctor check that reads a user-level settings file does so
-  through one defensive reader (`cw.doctor._shared._read_settings`), so a
+  through one defensive reader (`cw.claude_settings.read_settings`), so a
   file that is unreadable, not UTF-8, malformed or not a JSON object is a
   WARN naming the file and the failure class — never an exception out of
   `run_doctor`, which would hide the finding on precisely the broken install
@@ -209,6 +209,30 @@ recorded status, and a payload digest -- never the sentinel payload itself.
   is logged and the accepted result is still persisted; the audit record is
   never a precondition for `last_result`. Only the append fails open -- a
   state-save failure still raises.
+
+## Amendment (#4034)
+
+Ticket #4034 found a stranded fix session that left no record of why its Stop
+returned early. Invariant 3's wording ("silent return, no state I/O") no
+longer describes the `background_tasks` deferral path, and this amendment
+replaces it.
+
+- **The deferral decision stands.** A Stop with non-empty `background_tasks`
+  still defers: it completes nothing, mutates no session and parks nothing.
+  The staged-result routing of #2458 is unchanged.
+- **The path now records that it returned early.** With nothing staged it
+  emits a log line on the pinned stop-hook logger and, only when DAEMON origin
+  is proven by one lockless, read-only `sessions.json` snapshot
+  (`_peek_session_for_stop`), persists a `session.stop_hook_early_return`
+  event with reason `background_tasks_pending`. USER-origin and unknown-origin
+  sessions are logged only (see `docs/events.md` for the payload). Recording
+  fails open: a read or write failure never changes whether the hook defers.
+- **The path was never free of state I/O.** Before this amendment it already
+  wrote the `agent_spawn_stamp` snapshot into `cw-context.json` under that
+  file's lock (#1947, #2688) and made the lock-free peek for a staged result
+  (#2458, a read of `cw-context.json`).
+- **Cost.** One extra lockless `sessions.json` read per deferring Stop that
+  carries no staged result, accepted in the #4034 plan.
 
 ## Alternatives considered
 

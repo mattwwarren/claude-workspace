@@ -96,6 +96,18 @@ _DEFERRED_OTHER_IMPORTS: Counter[_ImportKey] = Counter(
             ("spawn_create_impl",),
         ): 1,
         (
+            "src/cw/reconcile/review_recipes/fix_agent.py",
+            "dispatch_fix_agent",
+            "cw.session_retention",
+            ("find_session_by_id",),
+        ): 1,
+        (
+            "src/cw/reconcile/review_recipes/fix_agent.py",
+            "_refuse_if_worktree_references_live_session",
+            "cw.session_retention",
+            ("find_session_by_id",),
+        ): 1,
+        (
             "src/cw/reconcile/review_recipes/request_reviewer.py",
             "_dispatch_request_reviewer",
             "cw.gh",

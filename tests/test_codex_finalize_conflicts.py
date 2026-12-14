@@ -292,9 +292,9 @@ def test_a_union_repair_that_moved_head_is_never_resolved_again(
         raise AssertionError(msg)
 
     h.monkeypatch.setattr(
-        "cw.codex_finalize._run.check_mergeability_repairing", _repair
+        "cw.codex_finalize._ship.check_mergeability_repairing", _repair
     )
-    h.monkeypatch.setattr("cw.codex_finalize._run.resolve_post_push_conflict", _never)
+    h.monkeypatch.setattr("cw.codex_finalize._ship.resolve_post_push_conflict", _never)
     head = h.local_head()
 
     result, payload = _run_handing(h)
@@ -497,7 +497,7 @@ def test_a_ready_call_that_does_not_finish_parks_with_auto_merge_false(
         retry_eligible=True,
     )
     h.monkeypatch.setattr(
-        "cw.codex_finalize._run.mark_adopted_ready",
+        "cw.codex_finalize._ship.mark_adopted_ready",
         lambda *_a, **_k: (unfinished, []),
     )
 
@@ -718,7 +718,7 @@ def test_a_run_that_already_merged_for_a_conflict_does_not_union_sync_again(
     push_epic_base(h.worktree)
     h.arm = stub_prep_pr_finalize(Path.home(), arm_refusals=(_UNION_REFUSAL,))
     h.monkeypatch.setattr(
-        "cw.codex_finalize._run.check_mergeability_repairing",
+        "cw.codex_finalize._ship.check_mergeability_repairing",
         lambda *_a, **_k: MergeabilityOutcome(None, [], h.head),
     )
     calls: list[tuple[str, dict[str, Any]]] = []

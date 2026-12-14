@@ -87,10 +87,14 @@ the default. The daemon stops that are not gated (including the merged-PR,
 routed-sentinel and foreign-result completions and the leaked-worker sweep) act
 on workers whose owning session is terminal, or absent and evidenced orphaned
 (#2670: older than the 180 s grace and homed inside a configured client's cw
-worktree base; an unevidenced worker is spared). The one exception is the
-shipped release (#2715, ADR-0006 amendment): its target session was live at
-detect time, it acts only on a recorded `shipped` result whose own PR is OPEN
-or MERGED, and it fails closed on an absent, unreadable or foreign drain stamp. Callers must count `BLOCKED_ON_USER`/`REAP_PROPOSED` sessions as
+worktree base; an unevidenced worker is spared). Two exceptions stop a
+worker whose session was live at detect time. The shipped release (#2715,
+ADR-0006 amendment) acts only on a recorded `shipped` result whose own PR is
+OPEN or MERGED, and fails closed on an absent, unreadable or foreign drain
+stamp. The finished fix-session completion (#4034, ADR-0006 amendment and
+ADR-0014 `Clarification (#4034)`) acts only on a FIX-purpose session whose
+harness roster entry reports `state == "done"` and that a RUNNING row still
+names as its fix dispatch, and fails closed on every unevidenced case. Callers must count `BLOCKED_ON_USER`/`REAP_PROPOSED` sessions as
 occupying capacity — a stalled, signal-only session does not free its slot
 just because it stopped making progress. That sentence now governs the
 per-client (session) ceiling: `counts_toward_client_ceiling`
@@ -119,9 +123,11 @@ and remains subject to ADR-0006's `reap_policy` gate. New health heuristics land
 advisories) first; promoting one to an automatic disposition requires a new
 ADR superseding this one. This is the constraint a plan reaches for when
 asked to fix a hang — "if it has been quiet for N minutes, do X to the
-session" — and it is forbidden as written. ADR-0014's `Clarification (#3256)`
-records the one roster stop an age gates (the leaked-worker sweep's 180 s
-grace) as a narrow, evidence-triggered exception.
+session" — and it is forbidden as written. ADR-0014 records two narrow,
+evidence-triggered exceptions where an age is one of the gates:
+`Clarification (#3256)` (the leaked-worker sweep's 180 s grace) and
+`Clarification (#4034)` (the finished fix-session completion, where roster
+`state == "done"` is the trigger and the transcript quiet time only delays).
 
 See `docs/adr/0006-reaping-is-gated-by-an-authority.md`,
 `docs/adr/0009-branch-absence-is-diagnostic-not-completion.md`, and
@@ -228,7 +234,7 @@ mechanism, each carrying its own copy of the don't-clobber guard, with no
 record of which mechanism wrote the result. The invariant this RFC
 establishes: "every backend has a designated harvest authority that pushes
 through one validated door" — an importable `emit_result()` extracted from
-`cw result emit`'s internals. Supervised-child backends (codex, aider/local)
+`cw result emit`'s internals. Supervised-child backends (codex)
 harvest directly in their executor; the detached Claude daemon harvests via
 the Stop hook; reconcile's transcript scraping remains only as explicitly
 labeled salvage. "Consumers read `session.last_result` only — never
@@ -276,11 +282,12 @@ merge and offers it to `delta-confirm`. A second trigger for that one merge (#38
 `.claude/scripts/check_changelog_frozen.py` (a stdlib-only script that cannot
 import `cw`; its `--merge-into` mode runs its own `git merge-tree
 --write-tree`, #3190) are separate `git merge-tree` callers left alone. The clean-mode
-tip rule tolerates any merge git itself would write, on every loop backend. A
-conflict resolution or hand edit in such a merge is reviewed over the
-resolution alone by `cw review converge delta-confirm` when `verify-tip`
-reports `delta_confirm_eligible` (#2980), and every other move gets a normal
-full review round. The
+tip rule tolerates any merge git itself would write, on every loop backend. When
+`verify-tip` reports `delta_confirm_eligible`, `cw review converge delta-confirm`
+can review two kinds of changes in isolation. These are conflict resolutions
+or hand edits in a default-branch merge (#2980), and plain commits whose
+tree equals the repo's own autofix output (#3729, proved by `delta-confirm`
+in a scratch worktree), with other stale tips requiring a full review round. The
 `branch_behind_main` gate parks only on a probe-reported conflict, with its
 probes precomputed outside `dev_queue_lock` and failing open. The separate
 review-staleness gate (`review_artifacts_stale`) runs a bounded tip check of git
@@ -292,8 +299,7 @@ See `docs/adr/0022-a-clean-default-branch-merge-never-causes-a-review.md`.
 **ADR-0024 — the merge target is not the trust root.** `TicketTask.base_branch`
 (#3779) names the branch a row merges into; null means `client.default_branch`.
 Reads that ask what a branch merges into go through `resolve_base_branch(client,
-task)`. Reads that judge a branch (review engine source, guards, attestation,
-review configuration) stay on `client.default_branch` and never use the seam.
+task)`. Reads that judge a branch (review engine source, guards, attestation, review configuration, the autofix-only proof's commands, script and tool config) stay on `client.default_branch` and never use the seam.
 The field is frozen once a row has spawned, and only `set_base_branch` writes
 it. See `docs/adr/0024-merge-target-and-trust-root-are-different-things.md`.
 The review, convergence, approval and scope-guard merge-target reads take the
@@ -390,8 +396,10 @@ cites one of these.
     may mutate session status, dev-queue state, the daemon roster, or a
     worktree; time-based heuristics land as signals only, and a destructive
     act needs evidence or an operator command (the orchestrator session
-    counts, per ADR-0020). The leaked-worker sweep's age gate is the one
-    recorded exception (ADR-0014 `Clarification (#3256)`). — Source:
+    counts, per ADR-0020). The recorded exceptions are the leaked-worker
+    sweep's age gate (ADR-0014 `Clarification (#3256)`) and the finished
+    fix-session completion's settle delay (ADR-0014
+    `Clarification (#4034)`). — Source:
     `docs/adr/0014-timers-never-destroy-work.md`
 14. Lock discipline: state-file locks are acquired in non-decreasing rank
     (`sessions_lock`, then STATE locks, then the review ledger lock, then a
@@ -497,7 +505,8 @@ principle, grounded in the same source document.
     or "resume and emit a sentinel on timeout" path that kills a process,
     stamps `TIMED_OUT`, reverts RUNNING→PENDING, parks `BLOCKED_ON_USER`,
     stops a daemon surface, or removes a worktree because a clock ran out
-    rather than because evidence arrived. — Source:
+    rather than because evidence arrived. The ADR's recorded clarifications
+    are the only exceptions, and each is evidence-triggered. — Source:
     `docs/adr/0014-timers-never-destroy-work.md`
 14. Acquiring a lock against the hierarchy (a STATE lock then
     `sessions_lock`, anything under an inbox or history lock), calling a

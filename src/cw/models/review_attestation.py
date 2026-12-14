@@ -14,7 +14,9 @@ whose fields are copied into the sub-models here rather than embedded.
 
 ``counts`` always means unresolved, non-deferred findings outstanding at
 ``head_sha``. ``found_during_review`` is informational only. ``deferrals`` and
-``findings`` are ``None`` ("not reported") when no ledger was read.
+``findings`` are ``None`` ("not reported") when no ledger was read. So is
+``rounds`` (#4115): it is also ``None`` on an attestation written before the
+field existed, and is never read as all-full.
 
 Imports only pydantic and the stdlib, so it is a DAG root of ``cw.models``.
 """
@@ -22,6 +24,7 @@ Imports only pydantic and the stdlib, so it is a DAG root of ``cw.models``.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -144,6 +147,26 @@ class AttestationFinding(BaseModel):
     disposition: FindingDispositionValue
 
 
+class AttestedConfirmMode(StrEnum):
+    """How the converged epoch's final confirm round read the diff (RFC 0022 R4).
+
+    ``none`` means the epoch has no confirm round (``confirm_backend: none``).
+    """
+
+    FULL = "full"
+    DELTA = "delta"
+    NONE = "none"
+
+
+class AttestationRounds(BaseModel):
+    """Full and delta round counts of the converged epoch, plus the confirm read."""
+
+    # NOT extra=forbid - persisted/runtime state, see #1200
+    full: int
+    delta: int
+    confirm: AttestedConfirmMode
+
+
 class ReviewAttestation(BaseModel):
     """A clean review exit pinned to one commit (RFC 0017 II1)."""
 
@@ -164,6 +187,9 @@ class ReviewAttestation(BaseModel):
     deferrals: list[AttestationDeferral] | None = None
     overrides: list[AttestationOverride] = Field(default_factory=list)
     findings: list[AttestationFinding] | None = None
+    rounds: AttestationRounds | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
     @field_validator("written_at")
     @classmethod

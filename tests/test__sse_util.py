@@ -261,3 +261,92 @@ class TestDrainToPeer:
 
         first = anyio.run(_run)
         assert first.message.params["data"] == {"n": 1}
+
+
+class TestNextRecordHook:
+    """A route's ``next_record`` hook replaces the default queue read (#3979)."""
+
+    def test_hook_records_are_sent_and_hook_none_skips(self) -> None:
+        async def _run() -> tuple[Any, list[Any]]:
+            sse = _FakeSse()
+            subscribed = anyio.Event()
+            q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
+            closed: list[Any] = []
+            pending: list[dict[str, Any] | None] = [None, {"shaped": 1}]
+
+            def open_queue() -> queue.SimpleQueue[dict[str, Any]]:
+                subscribed.set()
+                return q
+
+            async def next_record(
+                _q: queue.SimpleQueue[dict[str, Any]],
+            ) -> dict[str, Any] | None:
+                if not pending:
+                    await anyio.sleep(0.01)
+                    return None
+                return pending.pop(0)
+
+            async def _session() -> None:
+                await serve_sse_session(
+                    sse,
+                    {},
+                    None,
+                    None,
+                    mcp_server=_FakeMcpServer(),
+                    server_name="t",
+                    open_queue=open_queue,
+                    close_queue=closed.append,
+                    next_record=next_record,
+                )
+
+            with anyio.fail_after(5):
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(_session)
+                    await subscribed.wait()
+                    msg = await sse.write_recv.receive()
+                    await sse.read_send.aclose()
+            return msg, closed
+
+        msg, closed = anyio.run(_run)
+        assert msg.message.params["data"] == {"shaped": 1}
+        assert len(closed) == 1
+
+    def test_closed_peer_under_hook_ends_session(self) -> None:
+        async def _run() -> list[Any]:
+            sse = _FakeSse()
+            subscribed = anyio.Event()
+            q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
+            closed: list[Any] = []
+
+            def open_queue() -> queue.SimpleQueue[dict[str, Any]]:
+                subscribed.set()
+                return q
+
+            async def next_record(
+                _q: queue.SimpleQueue[dict[str, Any]],
+            ) -> dict[str, Any] | None:
+                await anyio.sleep(0.01)
+                return {"tick": 1}
+
+            async def _session() -> None:
+                await serve_sse_session(
+                    sse,
+                    {},
+                    None,
+                    None,
+                    mcp_server=_FakeMcpServer(),
+                    server_name="t",
+                    open_queue=open_queue,
+                    close_queue=closed.append,
+                    next_record=next_record,
+                )
+
+            with anyio.fail_after(5):
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(_session)
+                    await subscribed.wait()
+                    await sse.write_recv.aclose()
+            return closed
+
+        closed = anyio.run(_run)
+        assert len(closed) == 1

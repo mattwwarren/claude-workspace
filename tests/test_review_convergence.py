@@ -1675,7 +1675,6 @@ class TestBackendResolver:
             (None, "claude-native", "codex", False),
             (None, "codex", "claude", False),
             (None, "opencode", "claude", False),
-            (None, "local", "codex", False),
             (None, "unknown-loop", "codex", False),
             ("codex", "claude-native", "codex", False),
             ("codex", "codex", "codex", True),
@@ -1708,7 +1707,6 @@ class TestCleanModeSupported:
             ("claude-native", True),
             ("codex", True),
             ("opencode", True),
-            ("local", False),
             ("", False),
         ],
     )
@@ -1721,7 +1719,6 @@ class TestCleanModeSupported:
             ("claude-native", True),
             ("codex", True),
             ("opencode", False),
-            ("local", False),
             ("unknown", False),
         ],
     )
@@ -2002,6 +1999,34 @@ class TestReconcileForInit:
         result = reconcile_ledger(converged, head="S+1", confirm="none")
         assert result.ledger.status == "in_progress"
         assert result.ledger.confirm_backend == "none"
+
+    def test_an_open_ledger_follows_the_current_loop_backend(self) -> None:
+        existing = ledger_with_rounds(_distinct(0, 1), shas=["s1"]).model_copy(
+            update={"loop_backend": "codex"}
+        )
+        result = reconcile_ledger(existing, head="s1")
+        assert result.ledger.loop_backend == LOOP_BACKEND
+        assert result.ledger.rounds == existing.rounds
+
+    def test_a_demoted_converged_ledger_follows_the_current_loop_backend(self) -> None:
+        converged = confirmed_ledger(sha="S", loop_backend="codex")
+        result = reconcile_ledger(converged, head="S+1")
+        assert result.ledger.status == "in_progress"
+        assert result.ledger.loop_backend == LOOP_BACKEND
+
+    def test_a_stopped_ledger_follows_the_current_loop_backend(self) -> None:
+        stopped = stopped_ledger("no_progress", sha="s1").model_copy(
+            update={"loop_backend": "codex"}
+        )
+        result = reconcile_ledger(stopped, head="s1")
+        assert result.ledger.status == "stopped"
+        assert result.ledger.loop_backend == LOOP_BACKEND
+
+    def test_a_converged_ledger_clean_at_head_keeps_its_loop_backend(self) -> None:
+        converged = confirmed_ledger(sha="S", loop_backend="codex")
+        result = reconcile_ledger(converged, head="S")
+        assert result.ledger.status == "converged"
+        assert result.ledger.loop_backend == "codex"
 
     def test_fixture_d_converged_ledger_on_a_moved_tip_is_reopened(self) -> None:
         converged = confirmed_ledger(sha="S")
@@ -2550,6 +2575,19 @@ class TestReconcileForInitEntryPoint:
         result = self._reconcile(existing, repo, head=base, max_cycles=11)
         assert result.ledger == existing.model_copy(update={"max_cycles": 11})
         assert (result.reset_reason, result.released) == (None, None)
+
+    def test_a_later_init_with_another_backend_restamps_it(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        repo = make_git_repo("init-restamped")
+        base = git_in(repo, "rev-parse", "HEAD")
+        # a dirty round at HEAD: a converged ledger clean at HEAD is not restamped
+        existing = ledger_with_rounds(_distinct(0, 1), shas=[base]).model_copy(
+            update={"loop_backend": "codex"}
+        )
+        result = self._reconcile(existing, repo, head=base)
+        assert result.ledger.loop_backend == LOOP_BACKEND
+        assert result.ledger.rounds == existing.rounds
 
 
 class TestReconcileForInitTolerance:
@@ -3129,6 +3167,33 @@ class TestEdgeCases:
         stopped = stopped_ledger("oscillation", sha="o", stop_identities=("A",))
         bare = stopped.model_copy(update={"stop_identities": []})
         assert release_cause(bare) is None
+
+
+class TestRanLoopBackend:
+    """``ConvergenceLedger.ran_loop_backend`` (#4231)."""
+
+    def test_the_stamped_loop_backend_matches(self) -> None:
+        ledger = fresh_ledger(loop_backend="codex")
+        assert ledger.rounds == []
+        assert ledger.ran_loop_backend("codex")
+
+    def test_a_loop_round_matches_under_another_stamp(self) -> None:
+        ledger = confirmed_ledger(sha="S", loop_backend="codex").model_copy(
+            update={"loop_backend": LOOP_BACKEND}
+        )
+        assert ledger.ran_loop_backend("codex")
+
+    def test_a_confirm_round_alone_does_not_match(self) -> None:
+        ledger = confirmed_ledger(sha="S", loop_backend=LOOP_BACKEND, confirm="codex")
+        assert [(r.kind, r.backend) for r in ledger.rounds] == [
+            ("loop", LOOP_BACKEND),
+            ("confirm", "codex"),
+        ]
+        assert not ledger.ran_loop_backend("codex")
+
+    def test_an_unrelated_backend_does_not_match(self) -> None:
+        ledger = confirmed_ledger(sha="S", loop_backend="codex")
+        assert not ledger.ran_loop_backend("opencode")
 
 
 class TestRecordDeltaRound:

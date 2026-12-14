@@ -8,8 +8,13 @@ the queue, pr and operator routes) and the channel proxy's stdio writes
 (:mod:`cw._events_channel_base`), which already require the extra.
 
 The session ends when the MCP session ends (the peer departed or the server is
-exiting), and that end cancels the drain. Ending the session by cancellation
-is what lets uvicorn's graceful shutdown finish (#4030).
+exiting), and that end cancels the drain. A drain that ends first (the peer
+stream closed) cancels the session the same way. Ending the session by
+cancellation is what lets uvicorn's graceful shutdown finish (#4030).
+
+A route with per-connection behaviour (the cw-operator route's held and shaped
+records, #3979) supplies ``next_record``; the default takes the next queued
+record as it is.
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ import queue
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -42,24 +47,41 @@ async def _send_or_close(write_stream: Any, session_msg: Any) -> bool:
     return True
 
 
+async def _next_from_queue(
+    q: queue.SimpleQueue[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """The next queued record, or None after a poll sleep while it is empty."""
+    import anyio
+
+    try:
+        return q.get_nowait()
+    except queue.Empty:
+        await anyio.sleep(_DRAIN_POLL_SECONDS)
+        return None
+
+
 async def _drain_to_peer(
-    q: queue.SimpleQueue[dict[str, Any]], write_stream: Any, server_name: str
+    q: queue.SimpleQueue[dict[str, Any]],
+    write_stream: Any,
+    server_name: str,
+    next_record: Callable[
+        [queue.SimpleQueue[dict[str, Any]]], Awaitable[dict[str, Any] | None]
+    ]
+    | None = None,
 ) -> None:
     """Forward queued bus events to *write_stream* until the peer is gone.
 
-    Polls the queue (``get_nowait``) and sleeps while it is empty. Returns when a
-    send fails because the peer stream closed. Session end cancels this loop
-    from the outside, so it never has to observe the exit itself.
+    *next_record* yields the next record to send, or None to skip this turn
+    (it sleeps itself while there is nothing to send). Returns when a send
+    fails because the peer stream closed. Session end cancels this loop from
+    the outside.
     """
-    import anyio
-
     from cw._events_channel_base import build_server_notification
 
+    take = next_record if next_record is not None else _next_from_queue
     while True:
-        try:
-            notification = q.get_nowait()
-        except queue.Empty:
-            await anyio.sleep(_DRAIN_POLL_SECONDS)
+        notification = await take(q)
+        if notification is None:
             continue
         session_msg = build_server_notification(server_name, notification)
         if not await _send_or_close(write_stream, session_msg):
@@ -77,14 +99,19 @@ async def serve_sse_session(
     server_name: str,
     open_queue: Callable[[], queue.SimpleQueue[dict[str, Any]]],
     close_queue: Callable[[queue.SimpleQueue[dict[str, Any]]], None],
+    next_record: Callable[
+        [queue.SimpleQueue[dict[str, Any]]], Awaitable[dict[str, Any] | None]
+    ]
+    | None = None,
 ) -> None:
     """Run one SSE client session for a channel route (#4030).
 
-    Opens the SSE stream, subscribes via *open_queue* (called after the stream
-    is open, so a route can read its query first), runs the MCP session and the
-    drain side by side, and cancels the drain when the MCP session returns.
-    *close_queue* always runs, so the subscriber is released even if the session
-    raises.
+    Opens the SSE stream, subscribes via *open_queue*, runs the MCP session and
+    the drain side by side, and cancels the drain when the MCP session returns.
+    *open_queue* runs synchronously as soon as the stream opens (no await in
+    between), so a route that registers a connection there does so before the
+    endpoint frame reaches the client. *close_queue* always runs, so the
+    subscriber is released even if the session raises.
     """
     import anyio
 
@@ -103,7 +130,12 @@ async def serve_sse_session(
                     # Peer gone or server exiting: stop draining.
                     tg.cancel_scope.cancel()
 
+                async def _drain() -> None:
+                    await _drain_to_peer(q, write_stream, server_name, next_record)
+                    # Peer stream closed: end the session too.
+                    tg.cancel_scope.cancel()
+
                 tg.start_soon(_run_session)
-                tg.start_soon(_drain_to_peer, q, write_stream, server_name)
+                tg.start_soon(_drain)
         finally:
             close_queue(q)

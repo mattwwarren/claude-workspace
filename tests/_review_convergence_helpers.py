@@ -21,7 +21,10 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from click.testing import CliRunner
+
 from cw._git import git_output, run_git
+from cw.cli import main
 from cw.codex_clean_confirm import CONFIRM_DEFER_RATIONALE
 from cw.codex_review import CODEX_REVIEW_UNPARSEABLE, _prepare_review_pass
 from cw.codex_runner import FakeCodexRunner
@@ -64,9 +67,10 @@ from tests._shared.review_builders import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     import pytest
+    from click.testing import Result
 
     from cw.models.review_attestation import AttestationDeferral, AttestationFinding
     from cw.models.tasks import TicketTask
@@ -197,15 +201,26 @@ def round_payload(
     sha: str,
     *findings: RoundFinding,
     roster: Sequence[str] = tuple(ROSTER),
+    verdict: ReviewVerdict | None = None,
 ) -> dict[str, object]:
-    """A ``record-round`` findings-form payload (the ``RoundInput`` envelope)."""
-    return {
+    """A ``record-round`` payload (the ``RoundInput`` envelope).
+
+    Findings-form by default; with *verdict* it is the verdict form, which
+    carries ``verdict`` (its JSON dump) instead of ``findings`` and is the only
+    form that writes a round verdict file (#4113). Passing both is a test bug.
+    """
+    payload: dict[str, object] = {
         "kind": kind,
         "backend": backend,
         "reviewed_sha": sha,
         "roster": list(roster),
-        "findings": [f.model_dump(mode="json") for f in findings],
     }
+    if verdict is None:
+        payload["findings"] = [f.model_dump(mode="json") for f in findings]
+        return payload
+    assert not findings, "pass findings or a verdict, not both"
+    payload["verdict"] = json.loads(verdict.model_dump_json())
+    return payload
 
 
 def fresh_ledger(
@@ -450,6 +465,35 @@ def write_ledger(worktree: Path, ledger: ConvergenceLedger) -> Path:
     path = worktree / LEDGER_RELATIVE_PATH
     save_ledger(path, ledger)
     return path
+
+
+def enter_converge_repo(
+    make_git_repo: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """A real git worktree with a ``.cw`` directory, entered as the cwd.
+
+    The cwd is where the converge CLI resolves ``--ledger`` and reads HEAD.
+    """
+    worktree = make_git_repo(tmp_path / "wt")
+    (worktree / ".cw").mkdir(exist_ok=True)
+    monkeypatch.chdir(worktree)
+    return worktree
+
+
+def invoke_converge(*args: str) -> Result:
+    """Run ``cw review converge *args`` through Click's ``CliRunner``."""
+    return CliRunner().invoke(main, ["review", "converge", *args])
+
+
+def head_sha(repo: Path) -> str:
+    """The full HEAD sha of *repo*."""
+    return git_in(repo, "rev-parse", "HEAD")
+
+
+def commit_file(repo: Path, relpath: str, content: str = "x = 1\n") -> str:
+    """Commit *content* at *relpath* in *repo* and return the new HEAD."""
+    commit_tracked_file(repo, relpath, content)
+    return head_sha(repo)
 
 
 REMAP_OLD_SHA = "old-head-sha"
@@ -740,6 +784,7 @@ def consolidated_verdict(
     failed_role: str | None = None,
     failed_reason: str = _FAILED_REASON,
     sha: str = DEFAULT_SHA,
+    reviewer_role: str = "Test Reviewer",
 ) -> ReviewVerdict:
     """A ``ReviewVerdict`` built through the REAL ``consolidate_verdict`` path.
 
@@ -751,6 +796,7 @@ def consolidated_verdict(
     shape). ``failed_role="<role>"`` adds a failure with no tally, the
     Claude-native ``unparseable_response`` of ``auto-dev-review.md`` Step 3a
     (*failed_reason* picks another, e.g. ``truncated_response``).
+    *reviewer_role* names the reviewer of the accepted findings (#4113).
 
     The helper asserts the effect on the matching verdict field, so a change to
     consolidation fails here instead of silently weakening a test: a rejected
@@ -766,7 +812,7 @@ def consolidated_verdict(
     diff = _make_diff(
         *lines, files={"src/cw/foo.py": [10 + i for i in range(len(lines))]}
     )
-    documents = [_make_reviewer_doc(*findings)]
+    documents = [_make_reviewer_doc(*findings, reviewer_role=reviewer_role)]
     if rejected_must_fix:
         documents.append(
             _make_reviewer_doc(
@@ -1520,9 +1566,12 @@ def engine_confirm_verdict(
     finding's file (``consolidated_verdict`` anchors them in ``src/cw/foo.py``,
     which review-debt filing refuses as a fixture path).
     """
-    pairs = [("MUST_FIX", *_entry(e)) for e in must_fix] + [
-        ("SHOULD_FIX", *_entry(e)) for e in should_fix
+    pairs: list[tuple[Severity, str, str | None]] = [
+        ("MUST_FIX", summary, rule) for summary, rule in map(_entry, must_fix)
     ]
+    pairs.extend(
+        ("SHOULD_FIX", summary, rule) for summary, rule in map(_entry, should_fix)
+    )
     verdict = consolidated_verdict(
         accepted=[(severity, summary) for severity, summary, _ in pairs], sha=sha
     )

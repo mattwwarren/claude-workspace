@@ -209,7 +209,7 @@ class TestNotClean:
             (clean_sentinel(SHA, agents_run=0), "blocking", None),
             (clean_sentinel(None), "blocking", None),
             (clean_sentinel("a" * 39), "blocking", None),
-            (clean_sentinel(SHA), "local", None),
+            (clean_sentinel(SHA), "unsupported", None),
             (clean_sentinel(SHA), "clean", None),
             (clean_sentinel(SHA), "clean", "foreign"),
             (clean_sentinel(SHA), "clean", "unconverged"),
@@ -225,7 +225,7 @@ class TestNotClean:
     ) -> None:
         clients = {
             "blocking": _blocking_client(tmp_path),
-            "local": _backend_client(tmp_path, "local"),
+            "unsupported": _backend_client(tmp_path, "some-future-backend"),
             "clean": _clean_client(tmp_path),
         }
         ledgers: dict[str | None, ConvergenceLedger | None] = {
@@ -748,7 +748,9 @@ def _skip_cases(tmp_path: Path) -> list[SkipCase]:
         SkipCase("missing_reviewed_sha", blocking, no_review),
         SkipCase("bad_reviewed_sha", blocking, clean_sentinel("a" * 39)),
         SkipCase("bad_reviewed_sha", blocking, clean_sentinel("A" * 40)),
-        SkipCase("unsupported_backend", _backend_client(tmp_path, "local")),
+        SkipCase(
+            "unsupported_backend", _backend_client(tmp_path, "some-future-backend")
+        ),
         SkipCase("ledger_absent", clean),
         SkipCase("ledger_absent", clean, via_exit=True),
         SkipCase("ledger_disagrees", clean, ledger=_ledger(ticket_id="T-x")),

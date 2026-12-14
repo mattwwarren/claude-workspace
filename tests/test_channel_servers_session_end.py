@@ -25,6 +25,7 @@ from starlette.routing import Mount
 from cw import cw_operator_events as _operator_mod
 from cw import cw_pr_events_server as _pr_mod
 from cw import cw_queue_events_server as _queue_mod
+from cw.subscription_registry import SubscriptionRegistry
 
 _CHANNELS = ("pr", "queue", "operator")
 _MODULES: dict[str, Any] = {
@@ -37,7 +38,9 @@ _MODULES: dict[str, Any] = {
 def _sse_app(channel: str, monkeypatch: pytest.MonkeyPatch) -> Any:
     """Return the ASGI SSE app for *channel*, narrowed by ``isinstance(Mount)``."""
     if channel == "operator":
-        routes: list[Any] = list(_operator_mod.build_operator_routes())
+        routes: list[Any] = list(
+            _operator_mod.build_operator_routes(SubscriptionRegistry())
+        )
         path = "/sse/operator"
     elif channel == "queue":
         monkeypatch.setattr(_queue_mod, "_start_poller", lambda: None)
@@ -141,3 +144,71 @@ class TestSessionEndsOnExitSignal:
 
         anyio.run(_run)
         assert len(mod._subscribers) == 0
+
+
+class TestOperatorConnectionEndsSession:
+    """The cw-operator route with ``?connection_id=`` (#3979) ends the same way.
+
+    The per-connection registry entry is created when the stream opens and must
+    be removed when the session ends, both on departure and on an exit signal.
+    """
+
+    _CONNECTION_ID = "conn-4030abcd"
+
+    def _app(self, registry: SubscriptionRegistry) -> Any:
+        routes = list(_operator_mod.build_operator_routes(registry))
+        for route in routes:
+            if isinstance(route, Mount) and route.path == "/sse/operator":
+                return route.app
+        message = "no Mount at /sse/operator"
+        raise AssertionError(message)
+
+    def _connection_scope(self) -> dict[str, Any]:
+        scope = _scope("/operator")
+        scope["query_string"] = f"connection_id={self._CONNECTION_ID}".encode()
+        return scope
+
+    def test_departed_connection_is_released(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        registry = SubscriptionRegistry()
+        app = self._app(registry)
+        mod = _operator_mod
+        subscribed = anyio.Event()
+        _instrument_subscribe(mod, subscribed, monkeypatch)
+
+        async def _receive() -> dict[str, Any]:
+            await subscribed.wait()
+            return {"type": "http.disconnect"}
+
+        async def _run() -> None:
+            with anyio.fail_after(5):
+                await app(self._connection_scope(), _receive, _discard)
+
+        anyio.run(_run)
+        assert len(mod._subscribers) == 0
+        assert registry.get(self._CONNECTION_ID) is None
+
+    def test_exit_signal_releases_connection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        registry = SubscriptionRegistry()
+        app = self._app(registry)
+        mod = _operator_mod
+        subscribed = anyio.Event()
+        _instrument_subscribe(mod, subscribed, monkeypatch)
+
+        async def _receive() -> dict[str, Any]:
+            await anyio.sleep_forever()
+            raise AssertionError  # unreachable
+
+        async def _run() -> None:
+            with anyio.fail_after(5):
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(app, self._connection_scope(), _receive, _discard)
+                    await subscribed.wait()
+                    AppStatus.should_exit = True
+
+        anyio.run(_run)
+        assert len(mod._subscribers) == 0
+        assert registry.get(self._CONNECTION_ID) is None

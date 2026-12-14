@@ -11,13 +11,13 @@ from typing import Any
 import pytest
 
 import cw.binding_probe as probe_mod
-from cw.binding_probe import ProbeCause, Reach, _plugin_enabled, probe_binding
+from cw.binding_probe import ProbeCause, Reach, probe_binding
+from cw.claude_mcp_sources import plugin_enabled
 from cw.models import ClientConfig
 from cw.models.bindings import Bindings
 from cw.models.orchestrator_config.constants import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
-    LOCAL_BACKEND,
     OPENCODE_BACKEND,
 )
 from tests._backend_mcp_helpers import _CAPTURED_SERVER, McpStage, stage_mcp_config
@@ -85,7 +85,7 @@ def test_probe_reach_matches_the_settings_fixture(
 ) -> None:
     """The probe's verdict on a committed ``enabledPlugins`` value (#3744).
 
-    ``_plugin_enabled`` now lives in the probe, so comparing the two would be a
+    ``plugin_enabled`` is the probe's own classifier, so comparing the two would be a
     tautology; the expected reach is the hand-written oracle instead.
     """
     repo = branch_with_settings(
@@ -114,7 +114,7 @@ def test_probe_reach_matches_the_settings_fixture(
 def test_plugin_enabled_classifies_every_shape(
     raw: object, verdict: bool | None
 ) -> None:
-    assert _plugin_enabled(raw, _PLUGIN) is verdict
+    assert plugin_enabled(raw, _PLUGIN) is verdict
 
 
 def test_enabled_plugins_key_missing_is_unknown_naming_key(make_git_repo: Any) -> None:
@@ -307,12 +307,6 @@ def test_no_tickets_binding_is_unbound(tmp_path: Path) -> None:
     assert result.state is Reach.UNKNOWN
 
 
-def test_local_is_unbound_and_unknown(tmp_path: Path) -> None:
-    result = probe_binding(LOCAL_BACKEND, _client(tmp_path), root=tmp_path)
-    assert result.bound is False
-    assert result.state is Reach.UNKNOWN
-
-
 def test_unknown_backend_is_unrecognized(tmp_path: Path) -> None:
     result = probe_binding("nope", _client(tmp_path), root=tmp_path)
     assert result.state is Reach.UNKNOWN
@@ -334,7 +328,7 @@ def test_probe_emits_nothing(
 
     monkeypatch.setattr(events_mod, "record_event", _boom)
     caplog.set_level(logging.DEBUG)
-    probe_binding(LOCAL_BACKEND, _client(tmp_path), root=tmp_path)
+    probe_binding(OPENCODE_BACKEND, _client(tmp_path), root=tmp_path)
     probe_binding("nope", _client(tmp_path), root=tmp_path)
     assert caplog.records == []
 

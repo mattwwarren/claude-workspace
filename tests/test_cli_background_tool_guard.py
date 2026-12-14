@@ -125,6 +125,29 @@ class TestClassifyBackgroundTool:
         assert "timeout" in decision.reason
         assert "#2291" in decision.reason
         assert _FIELD in decision.reason
+        # #4267: a gate or push on a PR or finalize site is a gate job (rule 8),
+        # and the removed prep-pr ceiling sentence is no longer quoted.
+        assert "gate job" in decision.reason
+        assert "rule 8" in decision.reason
+        assert "foreground_ceiling_s" not in decision.reason
+
+    def test_gate_job_call_in_background_is_still_refused(self, tmp_path: Path) -> None:
+        """#4267: a gate job is run in the foreground, never backgrounded."""
+        worktree = _headless_worktree(tmp_path)
+        payload = {
+            **_BASH_PRE_PAYLOAD,
+            "cwd": str(worktree),
+            "tool_input": {
+                "command": "python3 /x/.claude/scripts/gate_job.py run --name tests",
+                "run_in_background": True,
+            },
+        }
+
+        decision = classify_background_tool(payload)
+
+        assert isinstance(decision, _RefusalDecision)
+        assert "#2303" in decision.reason
+        assert decision.tool_name == "Bash"
 
     def test_interactive_backgrounded_bash_is_allowed(self, tmp_path: Path) -> None:
         worktree = _interactive_worktree(tmp_path)

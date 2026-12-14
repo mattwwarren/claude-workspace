@@ -29,6 +29,9 @@ from elsewhere must target the submodule that looks it up at call time
 - ``review_capability`` — the claim-time review-capability preflight (#3790):
   the pure capability-gap function and the uncharged pre-claim park. Not
   re-exported here; the screen imports it from the submodule.
+- ``scope_recovery_gate`` — the plan scope drift recovery step that runs first
+  in the pre-spawn gate (#4042): the pending archive, the returned-plan lane
+  check and the open retry's recheck. Not re-exported here.
 - ``spawn`` — worktree provisioning, the stale/occupied-worktree guards, the
   approved-plan bypass, and the executor spawn for one claimed task.
 """

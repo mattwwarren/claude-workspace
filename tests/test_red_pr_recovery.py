@@ -296,7 +296,6 @@ class TestRefusalRules:
             ),
             ({}, (Stage.IMPL, Stage.FINALIZE), "claude-native", "no review stage"),
             ({}, STAGES, "opencode", "#2983"),
-            ({}, STAGES, "local", "#2983"),
         ],
     )
     def test_refusals(
@@ -316,8 +315,8 @@ class TestRefusalRules:
     def test_codex_backend_is_eligible(self) -> None:
         assert red_pr_refusal(make_red_row(), STAGES, CODEX_BACKEND) is None
 
-    @pytest.mark.parametrize("backend", ["opencode", "local"])
-    def test_opencode_and_local_still_refuse_naming_2983(self, backend: str) -> None:
+    @pytest.mark.parametrize("backend", ["opencode", "some-future-backend"])
+    def test_other_backends_still_refuse_naming_2983(self, backend: str) -> None:
         msg = red_pr_refusal(make_red_row(), STAGES, backend)
         assert msg is not None
         assert "#2983" in msg

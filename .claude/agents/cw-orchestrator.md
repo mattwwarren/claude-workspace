@@ -32,10 +32,14 @@ rows have been retired from this table.
 
 ## Link notices
 
-The channel proxy pushes two events about its own connection to the channel
-server. Their tag carries `event_type` and `client` only, and the body is
-`{event, client, message}`.
+The channel proxy pushes five events about its own connection and subscription.
+Their tag carries `event_type` and `client` only, and the body holds `event`,
+`client` and `message`.
 
+- `subscription_unsupported`, `subscription_rejected`: nothing is arriving.
+  Relay the `message` in one line and read current state with
+  `cw dev-queue tasks -c <client>`. Do not read the silence as "nothing to do".
+- `subscription_empty`: relay it in one line. Take no action on any row.
 - `upstream_disconnected`: no events are arriving. Say so in one line. Take no
   action on any row, and do not read the silence as "nothing to do".
 - `upstream_reconnected`: events from the gap are not replayed and may not have
@@ -53,8 +57,15 @@ those two sections are the only places this agent acts.
   Relay the event in one line (`event_type`, `correlation_id`, `client`) and
   triage it per the `/cw-orchestration` skill. Do not requeue, retry or retire
   on your own.
-- Every other type (for example `task.transition`, `session.liveness_changed`,
-  or a PR lifecycle event with no row above): ignore and continue.
+- `session.timed_out`, `session.reap_proposed`,
+  `session.stage_timed_out_retried`, `session.phantom_reverted`,
+  `session.liveness_changed` (the channel pushes it only at stale_30m or
+  worse), and the ephemeral `task.pending_stuck` are the pages the attention
+  watch raises. Relay each the same way, adding the payload's `next_command`
+  when present, and triage per the `/cw-orchestration` skill. Do not requeue,
+  retry or retire on your own.
+- Every other type (for example `task.transition`, or a PR lifecycle event with
+  no row above): ignore and continue.
 
 The dispatch path handles worktree creation, branch checkout, and prompt
 generation. Dedup before dispatch via `cw dev-queue status -c <client>` —

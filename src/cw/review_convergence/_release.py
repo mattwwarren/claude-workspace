@@ -239,10 +239,10 @@ def reconcile_ledger_for_init(
        HEAD): return *fresh* with a ``reset_reason`` (``None`` when there was
        no ledger).
     2. Otherwise ``max_cycles`` is refreshed from the argument on every path
-       below, ``confirm_backend`` and ``confirm_not_independent`` are refreshed
-       from *fresh* on every path except a ``converged`` ledger already clean
-       at *head_sha* (it records no further round), and ``confirm_failures`` is
-       carried unchanged.
+       below, ``loop_backend``, ``confirm_backend`` and
+       ``confirm_not_independent`` are refreshed from *fresh* on every path
+       except a ``converged`` ledger already clean at *head_sha* (it records no
+       further round), and ``confirm_failures`` is carried unchanged.
     3. A ``converged`` ledger whose *head_sha* is not its ``last_clean_sha`` is
        kept converged when *default_merge_tolerated* (HEAD moved past the
        clean round by tolerated default-branch merges only, #2861): like the
@@ -282,9 +282,12 @@ def reconcile_ledger_for_init(
         return Reconciled(ledger, None, None, default_merge_tolerated=not at_clean)
     # A ledger that can still record a round follows the operator's current
     # confirm choice, not the one stamped when it was created (an opt-out set
-    # after an outage must be honoured by the requeue).
+    # after an outage must be honoured by the requeue). The same goes for the
+    # loop backend (#4231): the lane running init now is the lane that records
+    # the next round.
     ledger = ledger.model_copy(
         update={
+            "loop_backend": fresh.loop_backend,
             "confirm_backend": fresh.confirm_backend,
             "confirm_not_independent": fresh.confirm_not_independent,
         }

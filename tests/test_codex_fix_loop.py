@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw.auto_dev_result import OperatorConstraintsSource
+from cw.blocked_result import make_blocked
 from cw.codex_fix_loop import (
     _MAX_FIX_CYCLES,
     FIX_CYCLE_FLOOR_SECONDS,
@@ -56,7 +57,6 @@ from cw.codex_usage import UsageAccumulator
 from cw.events import read_events
 from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.local_runner import make_blocked
 from cw.models import SandboxMode, Stage, TicketTask
 from cw.models.enums import OrchestratorEventType
 from cw.models.operator_constraint import OperatorConstraint

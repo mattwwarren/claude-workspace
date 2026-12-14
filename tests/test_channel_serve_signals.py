@@ -140,6 +140,8 @@ _ROUTES: list[tuple[str, tuple[str, ...], str]] = [
     ("pr", _PR, "/sse/"),
     ("queue", _QUEUE, "/sse/"),
     ("queue-operator", _QUEUE, "/sse/operator/"),
+    # The cw-operator proxy's connection (#3979): a registry entry per connection.
+    ("queue-operator-conn", _QUEUE, "/sse/operator/?connection_id=conn-4030abcd"),
 ]
 _SERVERS: list[tuple[str, tuple[str, ...]]] = [("pr", _PR), ("queue", _QUEUE)]
 _SINGLE: list[tuple[str, tuple[signal.Signals, ...]]] = [

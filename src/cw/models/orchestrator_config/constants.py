@@ -9,6 +9,7 @@ the one logger name every submodule of the package logs under.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 # The pre-split module's ``__name__``. Pinned so the package split (#2497)
@@ -45,14 +46,32 @@ DEFAULT_DISK_PRESSURE_MIN_FREE_INODE_FRACTION = 0.05
 
 
 CLAUDE_NATIVE_BACKEND: str = "claude-native"
-LOCAL_BACKEND: str = "local"
 CODEX_BACKEND: str = "codex"
 OPENCODE_BACKEND: str = "opencode"
 
+# Backend names that were removed, mapped to the message a config naming one
+# fails with. Read by ``StageExecutorConfig.backend`` and by
+# ``RoleBinding.mcp``'s key check, so both fail with the same text instead of
+# silently falling back to another backend.
+REMOVED_BACKENDS: Mapping[str, str] = {
+    "local": (
+        "the 'local' (aider) executor backend was removed (#3995, RFC 0005"
+        " amendment); set `backend` to 'opencode', 'codex' or 'claude-native'"
+        " for this stage in clients.yaml, and delete its `endpoint:` key"
+    ),
+}
+
 # Relative path of the per-worktree materialized ticket context, shared by
-# dispatch's pre-spawn invalidation (#1046) and local_runner's prompt builder
-# so the two never drift onto different literal paths for the same file.
+# dispatch's pre-spawn invalidation (#1046) and the codex-review context
+# builder (``codex_review/_context/core.py``) so the two never drift onto
+# different literal paths for the same file.
 CONTEXT_JSON_RELATIVE_PATH: Path = Path(".cw", "context.json")
+
+# Serialized keys of the intake-produced ticket context in that file, shared by
+# its readers (the codex-review context builder) so none drifts onto a
+# different literal key.
+TICKET_TITLE_KEY: str = "ticket_title"
+TICKET_BODY_KEY: str = "ticket_body"
 
 # Relative path of the per-worktree hook/correlation context written at spawn
 # (``spawn._write_hook_context``). Distinct LAYER from CONTEXT_JSON_RELATIVE_PATH
@@ -66,7 +85,7 @@ CONTEXT_JSON_RELATIVE_PATH: Path = Path(".cw", "context.json")
 HOOK_CONTEXT_RELATIVE_PATH: Path = Path(".claude", "cw-context.json")
 
 # Relative path of the per-worktree scratch directory every dispatched worker
-# (Claude, aider, opencode, codex) gets as its TMPDIR/TMP/TEMP (#2470), so no
+# (Claude, opencode, codex) gets as its TMPDIR/TMP/TEMP (#2470), so no
 # worker writes scratch files to the host's shared /tmp tmpfs. Lives under the
 # already-excluded ``.cw/`` tree and is removed with the worktree. Shared by
 # ``cw.worktree.resolve_worker_tmpdir`` and every reader, same one-literal
