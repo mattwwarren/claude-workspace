@@ -43,9 +43,7 @@ def engine_round_spec(
         return None
     context = EngineContext(
         skill=engine.skill,
-        guarded_paths=tuple(engine.guarded_paths),
         ticket_id=task.ticket_id,
-        client=client.name,
         default_branch=client.default_branch,
     )
     read = read_default_branch_manifest(worktree, client.default_branch, engine.skill)

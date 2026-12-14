@@ -163,15 +163,13 @@ def exact_paths_error(paths: Sequence[str]) -> str | None:
 def review_policy_fingerprint(review: ReviewConfig) -> str:
     """A stable sha256 of the review settings a grant's reuse depends on.
 
-    Covers ``convergence`` and the engine's ``skill`` and ``guarded_paths``. A
-    change in any of them means the grant is not reused.
+    Covers ``convergence`` and the engine's ``skill``. A change in either means
+    the grant is not reused.
     """
     engine = review.engine
     shape: dict[str, object] = {
         "convergence": review.convergence,
-        "engine": None
-        if engine is None
-        else {"skill": engine.skill, "guarded_paths": list(engine.guarded_paths)},
+        "engine": None if engine is None else {"skill": engine.skill},
     }
     canonical = json.dumps(shape, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

@@ -3,7 +3,7 @@
 The in-process codex version of ``auto-dev-review.md`` Step 3a.5. Each pass
 reviews the pinned head, reusing compatible prior state for a delta (#3727):
 
-1. capture HEAD and run the D-13 preflight against the loop's diff base (R19);
+1. capture HEAD and resolve the loop's diff base (R19);
 2. materialize the default-branch skill and load its ``cw-engine.json``;
 3. run one ``codex exec`` per manifest role through the shared pass
    (``_prepare_review_pass`` with the engine roster, ``run_prepared_roles``);
@@ -24,10 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from cw.auto_dev_result import (
-    REVIEW_ENGINE_MODIFIED_BLOCKER_REASON,
-    REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON,
-)
+from cw.auto_dev_result import REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON
 from cw.auto_dev_result.schema._vocab import AGENT_BLOCK_BLOCKER_REASON
 from cw.codex_review._const import _TRANSIENT_FAILURE_REASONS
 from cw.codex_review._context import EngineRoster, _prepare_review_pass
@@ -67,9 +64,7 @@ from cw.review_engine.materialize import (
     engine_paths,
     materialize_skill,
 )
-from cw.review_engine.preflight import run_preflight
 from cw.review_engine.prior import render_delta_instructions, round_input_path
-from cw.review_engine.skill import ResolvedSkill, SkillResolutionError
 from cw.review_engine.validate import (
     SummaryFailure,
     ValidatedSummary,
@@ -88,6 +83,7 @@ if TYPE_CHECKING:
     from cw.models import TicketTask
     from cw.models.engine_round import EngineRoundInput
     from cw.review_engine.context import EngineContext
+    from cw.review_engine.skill import ResolvedSkill
     from cw.review_engine_manifest_io import LoadedEngineManifest
     from cw.review_findings import Finding, ReviewVerdict
     from cw.ticket_snapshot import SnapshotContext
@@ -262,28 +258,16 @@ def _park(inputs: EnginePassInputs, cycle: int, reason: str, details: str) -> _F
     return _blocked(inputs, cycle, result, reason)
 
 
-def _preflight(
+def _diff_base(
     spec: EngineRoundSpec, inputs: EnginePassInputs, cycle: int
 ) -> _Failure | str:
-    """The D-13 guard: a branch touching the engine's own paths parks (R19)."""
-    context = spec.context
+    """The loop's diff base (R19), or a retryable unresolvable block."""
     try:
-        diff_base = resolve_loop_diff_base(inputs.worktree, inputs.base_branch)
-        verdict = run_preflight(inputs.worktree, diff_base=diff_base, context=context)
-    except SkillResolutionError as exc:
-        return _unresolvable(inputs, cycle, context.skill, exc.cause)
+        return resolve_loop_diff_base(inputs.worktree, inputs.base_branch)
     except CwError:
         return _unresolvable(
-            inputs, cycle, context.skill, CAUSE_DEFAULT_BRANCH_UNRESOLVED
+            inputs, cycle, spec.context.skill, CAUSE_DEFAULT_BRANCH_UNRESOLVED
         )
-    if verdict.decision == "park":
-        details = (
-            "the branch changed the repo review engine's skill or a guarded "
-            f"path: {', '.join(verdict.touched)}; release with "
-            "`cw review engine allow` naming the HEAD, then requeue"
-        )
-        return _park(inputs, cycle, REVIEW_ENGINE_MODIFIED_BLOCKER_REASON, details)
-    return diff_base
 
 
 def _materialize_roster(
@@ -530,7 +514,7 @@ def run_engine_pass(
     planner cannot fit raises :class:`~cw.codex_review.ReviewInputTooLargeError`.
     """
     rid = round_id or f"codex-{cycle}-{uuid.uuid4().hex[:12]}"
-    diff_base = _preflight(spec, inputs, cycle)
+    diff_base = _diff_base(spec, inputs, cycle)
     if isinstance(diff_base, _Failure):
         return EnginePassOutcome(diff_base.result, None, None)
     loaded = _materialize_roster(spec, inputs, cycle, rid, diff_base)

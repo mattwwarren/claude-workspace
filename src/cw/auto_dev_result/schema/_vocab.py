@@ -256,12 +256,6 @@ EXTERNAL_STATE_BLOCKER_REASON: Literal["external_state_block"] = "external_state
 # `cw dev-queue approve --scope-drift` can gate on it: that path applies only
 # to a row parked with exactly this blocked_reason (#2337).
 PLAN_SCOPE_DRIFT_BLOCKER_REASON: Literal["plan_scope_drift"] = "plan_scope_drift"
-# blocker.reason the Claude-native review stage emits when preflight finds a
-# repo review engine skill path touched by the branch (#3039, RFC 0017 I1). The
-# row parks until `cw review engine allow` names the HEAD.
-REVIEW_ENGINE_MODIFIED_BLOCKER_REASON: Literal["review_engine_modified"] = (
-    "review_engine_modified"
-)
 # blocker.reason a review lane emits when the client configures a repo review
 # engine its backend cannot run (#3216, RFC 0018 A4): opencode and local refuse
 # in the dispatch pre-flight (cause=backend_unsupported); the codex lane
@@ -354,7 +348,6 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             "plan_deviation",
             REVIEW_OPERATOR_ACTIONABLE_BLOCKER_REASON,
             PLAN_SCOPE_DRIFT_BLOCKER_REASON,
-            REVIEW_ENGINE_MODIFIED_BLOCKER_REASON,
             REVIEW_CONFIRM_MUST_FIX_BLOCKER_REASON,
             GATE_TIMEOUT_BLOCKER_REASON,
             GATE_NOT_RUN_BLOCKER_REASON,

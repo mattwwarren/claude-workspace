@@ -10,8 +10,8 @@ Import discipline. This ``__init__`` re-exports only the light modules
 (``constants``, ``mapping``, ``route``). ``cw.review_adjudication`` imports the
 light surface, so importing a heavy module here (workspace, convergence,
 dev_queue) would create a cycle. The heavy modules (``context``, ``skill``,
-``preflight``, ``materialize``, ``record``, ``allow``, ``validate``,
-``manifest_source``) are imported by their submodule path, which is public.
+``materialize``, ``record``, ``validate``, ``manifest_source``) are imported by
+their submodule path, which is public.
 ``aggregate`` (the codex aggregation output contract, #3216) is light by
 import graph but is not re-exported either; import it by submodule path.
 ``tests/test_review_engine_package.py`` pins these facts.

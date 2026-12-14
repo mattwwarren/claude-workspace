@@ -24,7 +24,6 @@ from cw.auto_dev_result import (
     GATE_TIMEOUT_BLOCKER_REASON,
     OPERATOR_UNAVAILABLE_BLOCKER_REASONS,
     PAUSED_FOR_USER_INPUT_STATUSES,
-    REVIEW_ENGINE_MODIFIED_BLOCKER_REASON,
     REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON,
     STAGE_FAILURE_STATUSES,
     STAGE_SUCCESS_STATUSES,
@@ -59,10 +58,6 @@ SIGNOFF_GATE_DISPOSITION = "signoff_gate"
 # an ordinary charged `blocked` row. Its `retry_eligible: true` is advice;
 # dispatch never reads it.
 AWAITING_OPERATOR_DISPOSITION = "awaiting_operator"
-# #3039: a row parked by the Claude-native review stage because the branch touched
-# the repo review engine skill. Not a HOLD_DISPOSITIONS member: it waits on an
-# operator `cw review engine allow`, not on operator availability.
-REVIEW_ENGINE_MODIFIED_DISPOSITION: Final = "review_engine_modified"
 # #3216: a REVIEW row refused because its lane cannot run the configured repo
 # review engine (opencode/local, or a codex lane whose default-branch skill has
 # no usable cw-engine.json). Not a hold either: it waits on a config or
@@ -459,7 +454,6 @@ def _derive_disposition(status: str | None) -> str | None:
 
 # blocker.reason -> its own operator-gated (not hold) park disposition.
 _OPERATOR_GATED_REASON_DISPOSITIONS: Final[dict[str, str]] = {
-    REVIEW_ENGINE_MODIFIED_BLOCKER_REASON: REVIEW_ENGINE_MODIFIED_DISPOSITION,
     REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON: (
         REVIEW_ENGINE_UNSUPPORTED_DISPOSITION
     ),
@@ -486,9 +480,8 @@ def _hold_aware_disposition(
     contract consumers match on to find every hold-class park at once.
 
     The reasons in ``_OPERATOR_GATED_REASON_DISPOSITIONS`` get their own
-    operator-gated (not hold) disposition, among them
-    ``review_engine_modified`` (#3039), ``gate_timeout`` (#3372 reuse path,
-    #3380 create path) and ``gate_not_run``.
+    operator-gated (not hold) disposition, among them ``gate_timeout`` (#3372
+    reuse path, #3380 create path) and ``gate_not_run``.
     """
     if blocker_reason in OPERATOR_UNAVAILABLE_BLOCKER_REASONS:
         return AWAITING_OPERATOR_DISPOSITION

@@ -289,7 +289,6 @@ def _warn_legacy_tracker_gate(name: str) -> None:
 #: ``plugin:skill`` form and no path. Matched with ``re.fullmatch`` (a bare ``$``
 #: would admit a trailing newline); ``..`` is rejected separately.
 ENGINE_SKILL_NAME_RE = r"^[A-Za-z0-9][A-Za-z0-9_.-]*$"
-MAX_ENGINE_GUARDED_PATHS = 32
 
 
 class ReviewEngineConfig(BaseModel):
@@ -305,12 +304,6 @@ class ReviewEngineConfig(BaseModel):
     such a lane (I1, #3039), and the engine reaches ``.claude/cw-context.json``
     only for the Claude-native review stage.
 
-    ``guarded_paths`` are repo-relative globs for files outside the skill
-    directory that the engine depends on, such as validator scripts; I1's
-    D-13 check treats a diff touching them like a diff touching the skill.
-    Each entry follows the ``MechanicalConflictRepairConfig.paths`` rules, and
-    at most ``MAX_ENGINE_GUARDED_PATHS`` entries are allowed.
-
     The engine requires ``review.convergence: clean``; ``ReviewConfig``
     enforces that rule, since it spans both keys.
 
@@ -325,7 +318,6 @@ class ReviewEngineConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     skill: str
-    guarded_paths: list[str] = Field(default_factory=list)
     requires_runtime_capabilities: list[str] = Field(default_factory=list)
 
     @field_validator("skill")
@@ -339,19 +331,6 @@ class ReviewEngineConfig(BaseModel):
             )
             raise ValueError(msg)
         return value
-
-    @field_validator("guarded_paths")
-    @classmethod
-    def _check_guarded_paths(cls, value: list[str]) -> list[str]:
-        if len(value) > MAX_ENGINE_GUARDED_PATHS:
-            msg = (
-                f"guarded_paths has {len(value)} entries; the cap is "
-                f"{MAX_ENGINE_GUARDED_PATHS} (first excess entry: index "
-                f"{MAX_ENGINE_GUARDED_PATHS}, "
-                f"{value[MAX_ENGINE_GUARDED_PATHS]!r})"
-            )
-            raise ValueError(msg)
-        return [_validate_repo_glob(entry, field="guarded_paths") for entry in value]
 
     @field_validator("requires_runtime_capabilities")
     @classmethod
@@ -609,12 +588,7 @@ class ReviewConfig(BaseModel):
             "max_cycles": self.effective_max_cycles if clean else None,
             "confirm_backend": self.confirm_backend,
             "default_merge_tolerance": self.default_merge_tolerance,
-            "engine": None
-            if self.engine is None
-            else {
-                "skill": self.engine.skill,
-                "guarded_paths": list(self.engine.guarded_paths),
-            },
+            "engine": None if self.engine is None else {"skill": self.engine.skill},
         }
 
 
