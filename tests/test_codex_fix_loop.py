@@ -4616,9 +4616,7 @@ class TestEngineThreadedThroughTheLoop:
     _SPEC = EngineRoundSpec(
         context=EngineContext(
             skill="repo-review",
-            guarded_paths=(),
             ticket_id="T-1",
-            client="test",
             default_branch="main",
         )
     )

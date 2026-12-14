@@ -56,14 +56,13 @@ def _client(
     *,
     skill: str | None = _SKILL,
     default_branch: str = "main",
-    guarded: list[str] | None = None,
 ) -> ClientConfig:
     review = (
         ReviewConfig()
         if skill is None
         else ReviewConfig(
             convergence="clean",
-            engine=ReviewEngineConfig(skill=skill, guarded_paths=guarded or []),
+            engine=ReviewEngineConfig(skill=skill),
         )
     )
     return ClientConfig(
@@ -116,16 +115,14 @@ class TestEngineRoundSpec:
         self, make_git_repo: Callable[..., Path]
     ) -> None:
         repo = make_engine_repo(make_git_repo, engine_files=_STUB)
-        client = _client(repo, guarded=["scripts/validate.py"])
+        client = _client(repo)
 
         outcome = _spec_or_block(repo, client)
 
         assert outcome == EngineRoundSpec(
             context=EngineContext(
                 skill=_SKILL,
-                guarded_paths=("scripts/validate.py",),
                 ticket_id=repo.ticket,
-                client=repo.client,
                 default_branch="main",
             )
         )

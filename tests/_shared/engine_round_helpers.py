@@ -86,9 +86,7 @@ def spec_for(
     return EngineRoundSpec(
         context=EngineContext(
             skill=skill,
-            guarded_paths=(),
             ticket_id=repo.ticket,
-            client=repo.client,
             default_branch=default_branch,
         )
     )

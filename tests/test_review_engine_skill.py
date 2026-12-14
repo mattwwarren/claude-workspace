@@ -8,10 +8,8 @@ import pytest
 
 from cw.review_engine.skill import (
     SKILL_LAYOUTS,
-    GuardSet,
     ResolvedSkill,
     SkillResolutionError,
-    guard_patterns,
     resolve_skill,
 )
 from tests._review_engine_helpers import (
@@ -187,53 +185,3 @@ def test_directory_at_probe_path_is_not_a_skill(
         _resolve(repo, "HEAD")
 
     assert caught.value.cause == "skill_not_found"
-
-
-def test_guard_set_contains_all_three_probe_paths_and_real_path(
-    make_git_repo: Callable[..., Path],
-) -> None:
-    repo = make_engine_repo(
-        make_git_repo, layout=".claude/skills", symlink_to=".agents/skills"
-    ).worktree
-    skill = _resolve(repo)
-
-    guard = guard_patterns(skill, NAME, ("docs/**",))
-
-    assert {
-        f".claude/skills/{NAME}/SKILL.md",
-        f".agents/skills/{NAME}/SKILL.md",
-        f".claude/commands/{NAME}.md",
-        f".claude/skills/{NAME}",
-        f".agents/skills/{NAME}",
-        skill.real_path,
-    } <= guard.prefixes
-    assert guard.globs == ("docs/**",)
-
-
-def test_guarded_paths_glob_uses_full_match_semantics() -> None:
-    guard = GuardSet(globs=("docs/**/*.md", "*.cfg"))
-
-    assert guard.touched(["docs/a.md", "docs/x/y/b.md", "docs/x/c.txt"]) == [
-        "docs/a.md",
-        "docs/x/y/b.md",
-    ]
-    assert guard.touched(["top.cfg"]) == ["top.cfg"]
-    assert guard.touched(["sub/top.cfg"]) == []
-
-
-def test_path_matching_skill_dir_prefix_not_sibling_prefix() -> None:
-    guard = GuardSet(prefixes=frozenset({f".claude/skills/{NAME}"}))
-
-    assert guard.touched(
-        [
-            f".claude/skills/{NAME}/SKILL.md",
-            f".claude/skills/{NAME}",
-            f".claude/skills/{NAME}-x/SKILL.md",
-        ]
-    ) == [f".claude/skills/{NAME}/SKILL.md", f".claude/skills/{NAME}"]
-
-
-def test_touched_deduplicates_and_keeps_order() -> None:
-    guard = GuardSet(prefixes=frozenset({"a"}))
-
-    assert guard.touched(["a/1", "b", "a/1", "a/0"]) == ["a/1", "a/0"]

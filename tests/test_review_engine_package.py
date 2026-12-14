@@ -40,10 +40,8 @@ EXPECTED_ALL = {
 HEAVY = (
     "context",
     "skill",
-    "preflight",
     "materialize",
     "record",
-    "allow",
     "validate",
     "manifest_source",
 )

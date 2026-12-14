@@ -170,22 +170,14 @@ class TestReviewPolicyFingerprint:
             ReviewConfig(convergence="clean")
         ) != review_policy_fingerprint(ReviewConfig(convergence="blocking"))
 
-    def test_changes_with_engine_skill_and_guarded_paths(self) -> None:
+    def test_changes_with_engine_skill(self) -> None:
         base = ReviewConfig(
-            convergence="clean",
-            engine=ReviewEngineConfig(skill="review-x", guarded_paths=["a/*.py"]),
+            convergence="clean", engine=ReviewEngineConfig(skill="review-x")
         )
         other_skill = ReviewConfig(
-            convergence="clean",
-            engine=ReviewEngineConfig(skill="review-y", guarded_paths=["a/*.py"]),
+            convergence="clean", engine=ReviewEngineConfig(skill="review-y")
         )
-        other_guard = ReviewConfig(
-            convergence="clean",
-            engine=ReviewEngineConfig(skill="review-x", guarded_paths=["b/*.py"]),
-        )
-        fp = review_policy_fingerprint(base)
-        assert fp != review_policy_fingerprint(other_skill)
-        assert fp != review_policy_fingerprint(other_guard)
+        assert review_policy_fingerprint(base) != review_policy_fingerprint(other_skill)
 
 
 # --- ledger append ----------------------------------------------------------

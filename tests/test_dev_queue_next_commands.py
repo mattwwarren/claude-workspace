@@ -384,9 +384,6 @@ _GUIDED = {
     "merge_gate_blocked": "A prior pipeline PR for this ticket is still open.",
     "stale_dispatch": "An earlier dispatch left an open, unmerged PR",
     "awaiting_operator": "The park was an operator-unavailability hold.",
-    "review_engine_modified": (
-        "The branch changed the repo review engine's skill or a guarded path"
-    ),
     "review_engine_unsupported_backend": (
         "The client sets review.engine, but this REVIEW lane cannot run it"
     ),
