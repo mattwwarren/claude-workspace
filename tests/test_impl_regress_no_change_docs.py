@@ -23,15 +23,15 @@ _HEADING = "### Regress that ends with no code change"
 _REVIEW_TAG = "<!-- el: impl.regress-review-findings -->"
 _NEXT_TAG = "<!-- el: impl.merge-conflict -->"
 _SESSION = "sess-1"
+_MODE_VAR = "CW_IMPL_ARRIVAL_MODE"
 _NOT_COMPARABLE = "regress_no_code_change: unknown (arrival head not comparable)"
 _FENCE = r"""
-# MODE=arrival: first action of the stage, before the branch-freshness merge.
-# MODE=completion: after the final commit and push; only this mode prints a verdict.
-# Shell state does not persist, so set MODE=completion in the same Bash call.
-MODE=${MODE:-arrival}
+# Arrival run: first action of the stage, before the branch-freshness merge.
+# Completion run: after the final commit and push; only it prints a verdict.
+# For completion, set CW_IMPL_ARRIVAL_MODE=completion in the same Bash call.
 SID=$(jq -r '.session_id // empty' .claude/cw-context.json)
 OLD=$(cut -d' ' -f1 .cw/arrival-head 2>/dev/null)
-if [ "$MODE" = arrival ]; then
+if [ "$CW_IMPL_ARRIVAL_MODE" != completion ]; then
   if [ -n "$SID" ] && [ "$OLD" != "$SID" ]; then
     printf '%s %s\n' "$SID" "$(git rev-parse HEAD)" > .cw/arrival-head
   fi
@@ -115,10 +115,10 @@ def test_section_names_the_friction_line_and_its_unknown_form() -> None:
 def test_prose_orders_the_two_runs_of_the_fence() -> None:
     prose = _prose()
 
-    assert "MODE=arrival" in prose
+    assert "Arrival run (the fence as written)" in prose
     assert "right after the operator-directions command" in prose
     assert "its first field differs from the current" in prose
-    assert "MODE=completion" in prose
+    assert "Completion run: after" in prose
     assert "after the final commit and push" in prose
     assert "Only this run prints a verdict" in prose
     assert "With no arrival record, or one recorded by another" in prose
@@ -136,10 +136,11 @@ def test_prose_says_what_to_record_for_each_verdict() -> None:
 def test_prose_sets_completion_mode_in_the_same_bash_call() -> None:
     prose = _prose()
 
-    assert "`MODE` selects the run and defaults to `arrival`" in prose
-    assert "put the line `MODE=completion` above the fence in the same Bash call" in (
-        prose
-    )
+    assert f"`{_MODE_VAR}` selects the run" in prose
+    assert "Only the value `completion` selects the completion run" in prose
+    assert "unset or any other value is the arrival run" in prose
+    assert f"put the line `{_MODE_VAR}=completion` above the fence" in prose
+    assert "in the same Bash call" in prose
     assert _NOT_COMPARABLE in prose
 
 
@@ -178,11 +179,18 @@ def worktree(make_git_repo: Callable[..., Path]) -> Path:
     return repo
 
 
-def _run_fence(repo: Path, mode: str | None = None) -> str:
-    """Run the fence as its own shell, setting ``MODE`` only when *mode* is given."""
+def _run_fence(
+    repo: Path, mode: str | None = None, exported: dict[str, str] | None = None
+) -> str:
+    """Run the fence as its own shell.
+
+    *mode* is assigned above the fence, as the doc prescribes; *exported* is the
+    environment the worker already carries.
+    """
     env = _clean_git_env()
-    env.pop("MODE", None)
-    body = _FENCE if mode is None else f"MODE={mode}\n{_FENCE}"
+    env.pop(_MODE_VAR, None)
+    env.update(exported or {})
+    body = _FENCE if mode is None else f"{_MODE_VAR}={mode}\n{_FENCE}"
     result = subprocess.run(
         ["bash", "-c", body],
         cwd=repo,
@@ -199,6 +207,21 @@ def test_fence_records_the_arrival_head_by_default(worktree: Path) -> None:
     head = git_in(worktree, "rev-parse", "HEAD")
 
     assert _run_fence(worktree) == ""
+    recorded = (worktree / ".cw" / "arrival-head").read_text(encoding="utf-8")
+    assert recorded == f"{_SESSION} {head}\n"
+
+
+@pytest.mark.parametrize(
+    "exported",
+    [{"MODE": "production"}, {"MODE": "completion"}, {_MODE_VAR: "production"}],
+    ids=["unrelated-mode", "unrelated-mode-completion", "unknown-stage-value"],
+)
+def test_fence_captures_the_arrival_head_despite_other_values(
+    worktree: Path, exported: dict[str, str]
+) -> None:
+    head = git_in(worktree, "rev-parse", "HEAD")
+
+    assert _run_fence(worktree, exported=exported) == ""
     recorded = (worktree / ".cw" / "arrival-head").read_text(encoding="utf-8")
     assert recorded == f"{_SESSION} {head}\n"
 

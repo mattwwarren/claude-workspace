@@ -256,21 +256,20 @@ findings, and the agent reports the withheld reason in friction, never guesses i
 
 ### Regress that ends with no code change
 
-When `queue_metadata.regressed_into_stage` is non-empty, record whether this run changed code. Shell state does not survive between Bash calls or a resume, so `.cw/arrival-head` (untracked) stores `<session_id> <sha>`, with `session_id` from `.claude/cw-context.json`. Run the one fence below twice; `MODE` selects the run and defaults to `arrival`:
+When `queue_metadata.regressed_into_stage` is non-empty, record whether this run changed code. Shell state does not survive between Bash calls or a resume, so `.cw/arrival-head` (untracked) stores `<session_id> <sha>`, with `session_id` from `.claude/cw-context.json`. Run the one fence below twice; `CW_IMPL_ARRIVAL_MODE` selects the run. Only the value `completion` selects the completion run; unset or any other value is the arrival run:
 
-- `MODE=arrival`: first action of the stage, right after the operator-directions command, before the branch-freshness merge and any edit. It records `git rev-parse HEAD` only when the file is absent or its first field differs from the current `session_id`, so a resume keeps the original.
-- `MODE=completion`: after the final commit and push. Shell state does not persist, so put the line `MODE=completion` above the fence in the same Bash call. Only this run prints a verdict. With no arrival record, or one recorded by another `session_id`, it prints `regress_no_code_change: unknown (arrival head not recorded)`.
+- Arrival run (the fence as written): first action of the stage, right after the operator-directions command, before the branch-freshness merge and any edit. It records `git rev-parse HEAD` only when the file is absent or its first field differs from the current `session_id`, so a resume keeps the original.
+- Completion run: after the final commit and push. Shell state does not persist, so put the line `CW_IMPL_ARRIVAL_MODE=completion` above the fence in the same Bash call. Only this run prints a verdict. With no arrival record, or one recorded by another `session_id`, it prints `regress_no_code_change: unknown (arrival head not recorded)`.
 
 Exit 0 from `git diff --quiet` means the tree is unchanged since arrival, so a marker-only `Auto-Dev-Stage: impl-complete` commit counts as no code change; exit 1 means code changed. An empty saved sha or any other `git diff` exit prints `regress_no_code_change: unknown (arrival head not comparable)`.
 
 ```bash
-# MODE=arrival: first action of the stage, before the branch-freshness merge.
-# MODE=completion: after the final commit and push; only this mode prints a verdict.
-# Shell state does not persist, so set MODE=completion in the same Bash call.
-MODE=${MODE:-arrival}
+# Arrival run: first action of the stage, before the branch-freshness merge.
+# Completion run: after the final commit and push; only it prints a verdict.
+# For completion, set CW_IMPL_ARRIVAL_MODE=completion in the same Bash call.
 SID=$(jq -r '.session_id // empty' .claude/cw-context.json)
 OLD=$(cut -d' ' -f1 .cw/arrival-head 2>/dev/null)
-if [ "$MODE" = arrival ]; then
+if [ "$CW_IMPL_ARRIVAL_MODE" != completion ]; then
   if [ -n "$SID" ] && [ "$OLD" != "$SID" ]; then
     printf '%s %s\n' "$SID" "$(git rev-parse HEAD)" > .cw/arrival-head
   fi
