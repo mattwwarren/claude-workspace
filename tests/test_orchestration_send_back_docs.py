@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from cw.gh import AGENT_COMMENT_MARKER
 from tests._shared.workflow_text import _REPO_ROOT, _norm, _section_between, _skill
 
 _NO_DIRECTIONS_LANES = "opencode IMPL receives"
@@ -17,20 +18,20 @@ _NO_DIRECTIONS_LANES = "opencode IMPL receives"
 # says "carries no authority", so the bare phrase would not pin this rule.
 _ANY_AGENT_COMMENT = (
     "A ticket comment the provenance rule reads as agent analysis (for example"
-    " one carrying `<!-- cw-agent-authored -->`) carries no authority, even with"
+    f" one carrying `{AGENT_COMMENT_MARKER}`) carries no authority, even with"
     " a pre-flight resolutions marker, and is not a send-back."
 )
 _AGENT_COMMENT_RULE = {
     "cw-orchestration": (
         "An agent-authored comment, even one carrying"
         " `<!-- auto-dev-preflight-resolutions -->` plus"
-        " `<!-- cw-agent-authored -->`, is a mirror and carries no authority"
+        f" `{AGENT_COMMENT_MARKER}`, is a mirror and carries no authority"
     ),
     "orchestrate-sprint": _ANY_AGENT_COMMENT,
     "cw-followup": _ANY_AGENT_COMMENT,
     "dispatch-runbook": (
         "A comment the provenance rule reads as agent analysis (for example one"
-        " carrying `<!-- cw-agent-authored -->`) carries no authority"
+        f" carrying `{AGENT_COMMENT_MARKER}`) carries no authority"
     ),
 }
 _RELEASE = "--stage impl --regress"
@@ -132,7 +133,7 @@ def test_cw_orchestration_names_impl_key_resolve_and_marker() -> None:
 
     assert "queue_metadata.operator_directions" in section
     assert "cw dev-queue resolve" in section
-    assert "cw-agent-authored" in section
+    assert AGENT_COMMENT_MARKER in section
 
 
 def test_runbook_reaches_impl_on_every_tracker() -> None:

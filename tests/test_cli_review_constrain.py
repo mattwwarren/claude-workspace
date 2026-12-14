@@ -559,7 +559,7 @@ class TestHelp:
         assert "any lane" in text
         # "carries no authority" alone is also in the older mirror-posting
         # sentence, so pin the words only the agent-comment rule carries.
-        assert "A ticket comment that carries `<!-- cw-agent-authored -->`" in text
+        assert f"A ticket comment that carries `{AGENT_COMMENT_MARKER}`" in text
         assert "provenance rule otherwise reads as agent analysis" in text
         assert "agent analysis, is a mirror and carries no authority" in text
         assert "cannot override a recorded plan assumption" in text
