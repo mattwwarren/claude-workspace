@@ -567,7 +567,7 @@ class TestHelp:
         assert "At a plan park use `cw dev-queue resolve`" in text
         assert "operator_directions" in text
         assert "`cw dev-queue requeue <T> -c <C> --stage impl --regress`" in text
-        assert "accepts only the JSON" in text  # click wraps at "PR-review"
+        assert "accepts only the JSON PR-review payload" in text
         assert "opencode IMPL receives no operator directions" in text
 
     def test_review_group_lists_constrain(self, runner: CliRunner) -> None:

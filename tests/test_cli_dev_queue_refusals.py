@@ -525,9 +525,12 @@ class TestRequeueResetAttempts:
         assert result.exit_code == 0, result.output
         text = " ".join(result.output.split())
         assert "--review-feedback-file" in text
-        assert "must be the JSON" in text  # click wraps at "PR-review"
+        assert "must be the JSON PR-review payload" in text
         assert "not Markdown" in text
-        assert "`cw review constrain`" in text
+        assert (
+            "with no PR, record it with `cw review constrain` and requeue with"
+            " plain `--stage impl --regress`"
+        ) in text
 
 
 class TestUnblockAndMoveRefusals:
