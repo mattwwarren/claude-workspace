@@ -535,9 +535,10 @@ def _restore_locked(request: RestoreRequest, plan: _Plan) -> CycleRestore:
 def _early_refusal(request: RestoreRequest, committed: tuple[str, ...]) -> str | None:
     """Why the write cannot be restored, judged before any path is planned."""
     before, after = request.before, request.after
-    # A hard reset would erase a committed authoritative artifact along with
-    # the rest of the commit. Preserve the whole change for operator recovery.
-    if set(committed) & set(_changed_artifacts(before, after)):
+    # A restore would overwrite an authoritative artifact git knows about,
+    # committed or not. Preserve the whole change for operator recovery.
+    restorable = set(committed) | set(after.status_paths())
+    if restorable & set(_changed_artifacts(before, after)):
         return WHY_ARTIFACT_ONLY
     why = _state_refusal(before, after, request.again)
     if (

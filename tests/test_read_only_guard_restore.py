@@ -387,6 +387,19 @@ class TestHiddenAndAuthoritativeChanges:
         assert (repo / ".cw" / "plan.md").read_text(encoding="utf-8") == "# new\n"
         assert events[0]["why_not"] == "artifact_only"
 
+    def test_a_tracked_artifact_edit_is_never_checked_out(
+        self, repo: Path, events: list[dict[str, Any]]
+    ) -> None:
+        (repo / ".cw").mkdir()
+        (repo / ".cw" / "plan.md").write_text("# plan\n", encoding="utf-8")
+        git_in(repo, "add", "-f", ".cw/plan.md")
+        git_in(repo, "commit", "-qm", "plan")
+
+        _refuse(repo, lambda: (repo / ".cw" / "plan.md").write_text("new\n", "utf-8"))
+
+        assert (repo / ".cw" / "plan.md").read_text(encoding="utf-8") == "new\n"
+        assert events[0]["why_not"] == "artifact_only"
+
     def test_a_restore_also_names_a_changed_artifact(
         self, repo: Path, events: list[dict[str, Any]]
     ) -> None:

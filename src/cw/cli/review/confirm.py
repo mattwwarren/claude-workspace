@@ -588,6 +588,16 @@ def _refs_extra(recovery_refs: list[str]) -> dict[str, object] | None:
     return {"recovery_refs": list(recovery_refs)} if recovery_refs else None
 
 
+def _artifacts_beside_ledger(snapshot: TurnSnapshot) -> list[tuple[str, str]]:
+    """The hashed artifacts, less the ledger.
+
+    A concurrent ledger write is reported by the ledger's own digest check, as a
+    refused record rather than a mutated worktree.
+    """
+    ledger = LEDGER_RELATIVE_PATH.as_posix()
+    return [entry for entry in snapshot.artifacts if entry[0] != ledger]
+
+
 def verified_verdict(
     *,
     backend: str,
@@ -615,10 +625,10 @@ def verified_verdict(
 
     extra = _refs_extra(recovery_refs)
     after = take_snapshot(worktree, tolerated=tolerated, log_tolerated=True)
-    # Git state only: each role's guard already hashed the `.cw/` artifacts
-    # around its own turn, and a ledger written outside a turn (a concurrent
-    # operator write) is caught by the ledger's own digest check, not here.
-    if after.git_state() != before.git_state():
+    # Artifacts too: one may change outside every role turn, during the call.
+    if after.git_state() != before.git_state() or _artifacts_beside_ledger(
+        after
+    ) != _artifacts_beside_ledger(before):
         _round_failed("worktree_mutated", _CALL_MUTATED_DETAIL, backend, extra=extra)
     blocker = outcome.result.blocker
     reason = blocker.reason if blocker is not None else None

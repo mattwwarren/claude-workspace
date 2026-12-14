@@ -513,8 +513,15 @@ def _move_head(repo: Path) -> None:
     git_in(repo, "commit", "-m", "reviewer commit")
 
 
+def _edit_artifact(repo: Path) -> None:
+    """Rewrite an ignored plan file: no git state changes, only the artifact."""
+    (repo / ".cw").mkdir(exist_ok=True)
+    (repo / ".cw" / ".gitignore").write_text("*\n", encoding="utf-8")
+    (repo / ".cw" / "plan.md").write_text("# rewritten\n", encoding="utf-8")
+
+
 @needs_codex
-@pytest.mark.parametrize("mutate", [_dirty_untracked, _move_head])
+@pytest.mark.parametrize("mutate", [_dirty_untracked, _move_head, _edit_artifact])
 def test_worktree_changed_across_the_call_is_worktree_mutated(
     harness: Harness, mutate: Callable[[Path], None]
 ) -> None:
@@ -1391,7 +1398,7 @@ def test_claude_backend_error_detail_names_the_backend(harness: Harness) -> None
     assert str(payload["detail"]).startswith("backend=claude; ")
 
 
-@pytest.mark.parametrize("mutate", [_dirty_untracked, _move_head])
+@pytest.mark.parametrize("mutate", [_dirty_untracked, _move_head, _edit_artifact])
 def test_claude_call_level_worktree_change_is_worktree_mutated(
     harness: Harness, mutate: Callable[[Path], None]
 ) -> None:
