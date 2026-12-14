@@ -28,12 +28,17 @@ import sys
 import time
 from http import HTTPStatus
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
 pytest.importorskip("starlette", reason="requires mcp extras")
 pytest.importorskip("mcp", reason="requires mcp extras")
 pytest.importorskip("sse_starlette", reason="requires mcp extras")
+
+from cw.cw_operator_events_channel import CONFIG as _OPERATOR_CONFIG
+from cw.cw_pr_events_channel import _CONFIG as _PR_CONFIG
+from cw.cw_queue_events_channel import _CONFIG as _QUEUE_CONFIG
 
 pytestmark = pytest.mark.integration
 
@@ -69,11 +74,9 @@ def _spare_port() -> int:
 class _SseClient:
     """Raw-socket SSE client: opens the stream, then runs the MCP handshake."""
 
-    def __init__(self, port: int, path: str) -> None:
+    def __init__(self, port: int, path: str, post_path: str) -> None:
         self._port = port
-        self._messages_path = (
-            "/messages/operator/" if path.startswith("/sse/operator/") else "/messages/"
-        )
+        self._post_path = post_path
         self._buf = b""
         self._sock = socket.create_connection(("127.0.0.1", port), timeout=10)
         self._sock.sendall(
@@ -108,7 +111,7 @@ class _SseClient:
         try:
             connection.request(
                 "POST",
-                f"{self._messages_path}?session_id={session_id}",
+                f"{self._post_path}?session_id={session_id}",
                 body=json.dumps(_INITIALIZE),
                 headers={"Content-Type": "application/json"},
             )
@@ -198,13 +201,29 @@ def _stop(proc: subprocess.Popen[bytes], signals: tuple[signal.Signals, ...]) ->
         )
 
 
-# (id prefix, server args, SSE path)
-_ROUTES: list[tuple[str, tuple[str, ...], str]] = [
-    ("pr", _PR, "/sse/"),
-    ("queue", _QUEUE, "/sse/"),
-    ("queue-operator", _QUEUE, "/sse/operator/"),
+class _Route(NamedTuple):
+    """One SSE route: where the client GETs the stream and where it POSTs."""
+
+    sse_path: str
+    post_path: str
+    query: str = ""
+
+
+_PR_ROUTE = _Route(_PR_CONFIG.sse_path, "/messages/")
+_QUEUE_ROUTE = _Route(_QUEUE_CONFIG.sse_path, "/messages/")
+_OPERATOR_ROUTE = _Route(_OPERATOR_CONFIG.sse_path, "/messages/operator/")
+
+# (id prefix, server args, route)
+_ROUTES: list[tuple[str, tuple[str, ...], _Route]] = [
+    ("pr", _PR, _PR_ROUTE),
+    ("queue", _QUEUE, _QUEUE_ROUTE),
+    ("queue-operator", _QUEUE, _OPERATOR_ROUTE),
     # The cw-operator proxy's connection (#3979): a registry entry per connection.
-    ("queue-operator-conn", _QUEUE, "/sse/operator/?connection_id=conn-4030abcd"),
+    (
+        "queue-operator-conn",
+        _QUEUE,
+        _OPERATOR_ROUTE._replace(query="?connection_id=conn-4030abcd"),
+    ),
 ]
 _SERVERS: list[tuple[str, tuple[str, ...]]] = [("pr", _PR), ("queue", _QUEUE)]
 _SINGLE: list[tuple[str, tuple[signal.Signals, ...]]] = [
@@ -216,8 +235,8 @@ _DOUBLE: tuple[str, tuple[signal.Signals, ...]] = (
     (signal.SIGINT, signal.SIGINT),
 )
 
-# (case id, server args, SSE path or None for no client, client state, signals)
-_Case = tuple[str, tuple[str, ...], str | None, str, tuple[signal.Signals, ...]]
+# (case id, server args, route or None for no client, client state, signals)
+_Case = tuple[str, tuple[str, ...], _Route | None, str, tuple[signal.Signals, ...]]
 _CASES: list[_Case] = (
     [
         (f"{name}-noclient-{sig_id}", args, None, "none", sigs)
@@ -225,25 +244,25 @@ _CASES: list[_Case] = (
         for sig_id, sigs in _SINGLE
     ]
     + [
-        (f"{name}-connected-{sig_id}", args, path, "connected", sigs)
-        for name, args, path in _ROUTES
+        (f"{name}-connected-{sig_id}", args, route, "connected", sigs)
+        for name, args, route in _ROUTES
         for sig_id, sigs in [*_SINGLE, _DOUBLE]
     ]
     + [
-        (f"{name}-departed-{sig_id}", args, path, "departed", sigs)
-        for name, args, path in _ROUTES
+        (f"{name}-departed-{sig_id}", args, route, "departed", sigs)
+        for name, args, route in _ROUTES
         for sig_id, sigs in _SINGLE
     ]
 )
 
 
 @pytest.mark.parametrize(
-    ("args", "path", "state", "signals"),
-    [pytest.param(a, p, s, g, id=i) for i, a, p, s, g in _CASES],
+    ("args", "route", "state", "signals"),
+    [pytest.param(a, r, s, g, id=i) for i, a, r, s, g in _CASES],
 )
 def test_serve_stops_on_signal(
     args: tuple[str, ...],
-    path: str | None,
+    route: _Route | None,
     state: str,
     signals: tuple[signal.Signals, ...],
     tmp_path: Path,
@@ -253,8 +272,8 @@ def test_serve_stops_on_signal(
     client: _SseClient | None = None
     try:
         _wait_listening(proc, port)
-        if path is not None:
-            client = _SseClient(port, path)
+        if route is not None:
+            client = _SseClient(port, route.sse_path + route.query, route.post_path)
             try:
                 client.handshake()
             except (AssertionError, OSError, http.client.HTTPException) as exc:
