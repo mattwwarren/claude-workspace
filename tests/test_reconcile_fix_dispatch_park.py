@@ -1,7 +1,7 @@
-"""Tests for cw.reconcile.fix_dispatch_park — the two parked fix-dispatch rows.
+"""Tests for the two parked fix-dispatch rows.
 
-1:1 with ``cw.reconcile.fix_dispatch_park``. The end-to-end dispatch paths are
-covered in ``tests/test_reconcile_fix_dispatch.py``.
+1:1 with the parking helpers in ``cw.reconcile.fix_dispatch``. The end-to-end
+dispatch paths are covered in ``tests/test_reconcile_fix_dispatch.py``.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from cw.events import read_events
 from cw.models import OrchestratorEventType, QueueItemStatus
-from cw.reconcile import fix_dispatch, fix_dispatch_park
+from cw.reconcile import fix_dispatch
 from tests._reconcile_helpers import (
     _FIX_LOOP_CLIENT as _CLIENT,
 )
@@ -60,21 +60,21 @@ def test_is_parked_handoff_true_for_both_park_dispositions(
             disposition=disposition,
             pending_fix_dispatch=_pending(),
         )
-        assert fix_dispatch_park.is_parked_handoff(task) is True
+        assert fix_dispatch.is_parked_handoff(task) is True
 
 
 def test_is_parked_handoff_false_for_running_or_other_dispositions(
     tmp_config_dir: Path,
 ) -> None:
     running = _task(status=QueueItemStatus.RUNNING, pending_fix_dispatch=_pending())
-    assert fix_dispatch_park.is_parked_handoff(running) is False
+    assert fix_dispatch.is_parked_handoff(running) is False
 
     other = _task(
         status=QueueItemStatus.BLOCKED_ON_USER,
         disposition="some_other_park",
         pending_fix_dispatch=_pending(),
     )
-    assert fix_dispatch_park.is_parked_handoff(other) is False
+    assert fix_dispatch.is_parked_handoff(other) is False
 
 
 # --- park_for_unresolved_ref: no-op paths -----------------------------------
@@ -90,7 +90,7 @@ def test_unresolved_ref_park_is_noop_when_row_no_longer_running(
     """
     _seed_task(status=QueueItemStatus.PENDING, pending_fix_dispatch=_pending())
 
-    parked = fix_dispatch_park.park_for_unresolved_ref(
+    parked = fix_dispatch.park_for_unresolved_ref(
         ticket_id=_TICKET,
         client=_CLIENT,
         pending=_pending(),
@@ -114,7 +114,7 @@ def test_unresolved_ref_park_is_noop_when_row_reclaimed_by_a_newer_session(
     """
     _seed_task(pending_fix_dispatch=_pending(), session_id="newer-review-sess")
 
-    parked = fix_dispatch_park.park_for_unresolved_ref(
+    parked = fix_dispatch.park_for_unresolved_ref(
         ticket_id=_TICKET,
         client=_CLIENT,
         pending=_pending(),  # requested_by_session_id="review-sess"
@@ -138,7 +138,7 @@ def test_merge_conflict_park_parks_running_row_with_one_line_breadcrumbs(
 ) -> None:
     _seed_task(pending_fix_dispatch=_pending(), session_id="review-sess")
 
-    parked = fix_dispatch_park.park_for_merge_conflict(
+    parked = fix_dispatch.park_for_merge_conflict(
         ticket_id=_TICKET,
         client=_CLIENT,
         pending=_pending(),
@@ -168,7 +168,7 @@ def test_merge_conflict_park_is_noop_for_a_newer_claim(
 ) -> None:
     _seed_task(pending_fix_dispatch=_pending(), session_id="newer-review-sess")
 
-    parked = fix_dispatch_park.park_for_merge_conflict(
+    parked = fix_dispatch.park_for_merge_conflict(
         ticket_id=_TICKET,
         client=_CLIENT,
         pending=_pending(),
