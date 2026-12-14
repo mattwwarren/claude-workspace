@@ -38,8 +38,7 @@ Known gaps, allowed and documented as residual risk: ``kill $(pgrep ...)``,
 (dataflow a token guard cannot follow), ``fuser -k``, ``kill -1``, ``pkill -P 1``
 or ``-P 0``, backticks and ``$(...)`` inside double quotes, ``$VAR`` as the
 command, ``find -exec``, ``env -S``, ``su -c``, ``uv run pkill``, ``flock``,
-``watch``, ``parallel``, ``timeout 60 >log pkill x`` (the redirect drops the
-duration, so ``pkill`` is read as it), ``true;>log pkill x`` and
+``watch``, ``parallel``, ``true;>log pkill x`` and
 ``true &&>log pkill x`` (a separator glued to a redirect is not a segment
 boundary), ``pkill -P $(cat a.pid) --inverse`` (the unquoted substitution
 splits the command, so an inverse flag after it is not seen), ``ssh host

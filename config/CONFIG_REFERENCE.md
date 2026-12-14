@@ -2281,9 +2281,7 @@ Residual gaps, allowed on purpose and documented here: `kill $(pgrep ...)`,
 `kill -1`; `pkill -P 1` or `-P 0` (the parent value is not validated);
 backticks and `$(...)` inside double quotes; `$VAR` as the command; `find
 -exec`; `env -S`; `su -c`; `uv run pkill`, `flock`, `watch` and `parallel`
-(runners the guard does not walk); `timeout 60 >log pkill x` (a redirect right
-after a numeric wrapper operand drops the operand, so `pkill` is read as the
-duration); `true;>log pkill x` and `true &&>log pkill x` (a separator glued to a
+(runners the guard does not walk); `true;>log pkill x` and `true &&>log pkill x` (a separator glued to a
 redirect is not a segment boundary); `pkill -P $(cat a.pid) --inverse` (the
 unquoted substitution splits the command, so an inverse flag after it, `-v`
 included, is not seen); `ssh host pkill` and `docker exec` (a remote process
