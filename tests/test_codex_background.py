@@ -118,6 +118,7 @@ from tests._review_convergence_helpers import (
     write_ledger,
 )
 from tests._shared.cli_preflight import _write_tracker_config
+from tests._shared.default_paths import default_path
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.review_builders import _make_diff, _make_finding, _make_reviewer_doc
 from tests._shared.session_seeding import _make_daemon_session
@@ -1222,7 +1223,9 @@ def test_resolve_codex_fix_loop_reports_value_and_source(
 
 
 def _claim_client(*lanes: LaneConfig) -> ClientConfig:
-    return ClientConfig(name="test", workspace_path=Path("/tmp/x"), lanes=list(lanes))
+    return ClientConfig(
+        name="test", workspace_path=default_path("x"), lanes=list(lanes)
+    )
 
 
 def _claim_task(lane: str = "trial") -> TicketTask:

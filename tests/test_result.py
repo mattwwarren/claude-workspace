@@ -41,6 +41,7 @@ from cw.result import (
 )
 from tests._clients_yaml import staged_client, write_clients_yaml
 from tests._reconcile_helpers import _stage_complete_payload
+from tests._shared.default_paths import default_path
 from tests._shared.git_repos import (
     DEFAULT_REPO_SHARED_FILE,
     conflicting_default_repo,
@@ -70,7 +71,7 @@ def _in_memory_session(**overrides: Any) -> Session:
         "name": "acme/impl",
         "client": "acme",
         "purpose": SessionPurpose.IMPL,
-        "workspace_path": Path("/tmp/acme"),
+        "workspace_path": default_path("acme"),
     }
     kwargs.update(overrides)
     return Session(**kwargs)

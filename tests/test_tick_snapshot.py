@@ -26,6 +26,7 @@ from cw.tick_snapshot import (
 )
 from tests._clients_yaml import ClientSpec, write_clients_yaml
 from tests._dispatch_tick_helpers import client_tick_event, skip_tick_events
+from tests._shared.default_paths import default_path
 
 _T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 _SIDECAR = "dispatch_client_ticks.json"
@@ -61,7 +62,10 @@ def _idle(client: str = _ACME, **overrides: object) -> dict[str, object]:
 def _configure(*names: str) -> None:
     """Make *names* the clients in ``clients.yaml``."""
     write_clients_yaml(
-        *(ClientSpec(name, workspace_path="/tmp/ws-snapshot") for name in names)
+        *(
+            ClientSpec(name, workspace_path=default_path("ws-snapshot"))
+            for name in names
+        )
     )
 
 

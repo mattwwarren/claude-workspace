@@ -57,6 +57,7 @@ from tests._reconcile_helpers import (
     _stage_complete_payload,
     call_and_drain,
 )
+from tests._shared.default_paths import default_path
 
 _STARTED_AT = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
 _NOW_PAST_CHECK = _STARTED_AT + timedelta(minutes=10)
@@ -270,7 +271,7 @@ def _write_staged_client() -> None:
     write_clients_yaml(
         ClientSpec(
             "client-a",
-            "/tmp/ws-idle-2458",
+            default_path("ws-idle-2458"),
             default_branch="main",
             extra=pipeline_stages_extra("plan", "impl", "review", "finalize"),
         )
