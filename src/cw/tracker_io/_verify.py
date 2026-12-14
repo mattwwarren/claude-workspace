@@ -21,6 +21,12 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from cw.gh import AGENT_COMMENT_MARKER
+from cw.read_only_guard import (
+    READ_ONLY_ROLE_WROTE as _READ_ONLY_ROLE_WROTE,
+)
+from cw.read_only_guard import (
+    SNAPSHOT_FAILED as _SNAPSHOT_FAILED,
+)
 from cw.tracker_post import normalize_for_compare, strip_trailing_marker
 
 if TYPE_CHECKING:
@@ -40,7 +46,7 @@ class TrackerIoReason(StrEnum):
     SCRATCH_UNWRITABLE = "scratch_unwritable"
     CODEX_UNAVAILABLE = "codex_unavailable"
     # The read-only guard could not hash the scratch dir; nothing ran (#4249).
-    SNAPSHOT_FAILED = "read_only_guard_snapshot_failed"
+    SNAPSHOT_FAILED = _SNAPSHOT_FAILED
     # The agent reported it could not post.
     TOOL_UNAVAILABLE = "tool_unavailable"
     TURN_REPORTED_FAILURE = "turn_reported_failure"
@@ -50,7 +56,7 @@ class TrackerIoReason(StrEnum):
     TURN_EXCEPTION = "turn_exception"
     RESULT_UNPARSEABLE = "result_unparseable"
     # The turn wrote to its scratch dir; its report is discarded (#4249).
-    READ_ONLY_ROLE_WROTE = "read_only_role_wrote"
+    READ_ONLY_ROLE_WROTE = _READ_ONLY_ROLE_WROTE
     # The report does not match what cw emitted.
     TICKET_MISMATCH = "ticket_mismatch"
     IDS_COUNT_MISMATCH = "ids_count_mismatch"
