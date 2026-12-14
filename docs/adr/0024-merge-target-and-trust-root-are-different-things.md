@@ -13,7 +13,7 @@ the trust root reads.
 
 1. Anything that exists so a branch cannot alter its own judge stays on
    `client.default_branch`, regardless of the row's base. That covers the repo
-   review engine source, its guard set and manifest, review attestation rules,
+   review engine source and manifest, review attestation rules,
    and review configuration. These are read from git on the default branch.
 2. Every read that asks "what does this branch merge into or diverge from"
    goes through `resolve_base_branch(client, task)`, and passes the row.

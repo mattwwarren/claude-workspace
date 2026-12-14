@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+
+- **The repo review engine no longer parks a branch that edits it (#4331, RFC 0025 B1).** The engine-change park, `cw review engine preflight` and `cw review engine allow`, the `review_engine_modified` blocker reason and disposition, and `review.engine.guarded_paths` are gone; both the Claude-native and codex lanes review every branch with the default-branch skill, and a file the engine reads or runs outside the skill directory (one that `guarded_paths` used to list) now runs as the ticket branch has it. **Operator note:** a `clients.yaml` that still sets `guarded_paths` now fails to load with an error naming the key, so delete it before upgrading. Existing scope grants on engine clients stop being reused, because the review-policy fingerprint changed. A row parked `review_engine_modified` is released by a plain `cw dev-queue requeue`. Drain engine-client rows at or before REVIEW and re-run `scripts/install-skills.sh` when upgrading; a worktree still holding the old command doc fails at the missing `preflight` command until it merges the default branch. Old `review.engine_allowed` log lines are skipped with a warning; remove that name from any `operator_channel_forward.event_types`.
+
 ### Fixed
 
 - **Review round ids no longer need a bare `python` on `PATH` (#4265).** Both round-id commands in the review stage now call `python3`; on a `python3`-only host the id came out empty and `cw review workspace init` exited 1.
