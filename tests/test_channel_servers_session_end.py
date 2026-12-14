@@ -9,7 +9,7 @@ be released in the ``finally``.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -25,6 +25,9 @@ from cw import cw_pr_events_server as _pr_mod
 from cw import cw_queue_events_server as _queue_mod
 from cw.subscription_registry import SubscriptionRegistry
 from tests._shared.channel_proxy import find_mount_app, spy_on_subscribe
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 _CHANNELS = ("pr", "queue", "operator")
 _MODULES: dict[str, Any] = {
@@ -83,6 +86,23 @@ async def _discard(_message: dict[str, Any]) -> None:
     return None
 
 
+def _signal_on_endpoint(
+    established: anyio.Event,
+) -> Callable[[dict[str, Any]], Awaitable[None]]:
+    """An ASGI ``send`` that sets *established* on the SSE endpoint frame.
+
+    The route has subscribed before that frame, and the SSE response is running,
+    so an exit signal set afterwards has to be noticed by sse-starlette's
+    shutdown watcher rather than by its check on entry.
+    """
+
+    async def _send(message: dict[str, Any]) -> None:
+        if b"event: endpoint" in message.get("body", b""):
+            established.set()
+
+    return _send
+
+
 class TestSessionEndsOnDeparture:
     @pytest.mark.parametrize("channel", _CHANNELS)
     def test_departed_client_ends_handler_without_any_event(
@@ -112,8 +132,8 @@ class TestSessionEndsOnExitSignal:
     ) -> None:
         app = _sse_app(channel, monkeypatch)
         mod = _MODULES[channel]
-        subscribed = anyio.Event()
-        spy_on_subscribe(mod, subscribed, monkeypatch)
+        established = anyio.Event()
+        send = _signal_on_endpoint(established)
 
         async def _receive() -> dict[str, Any]:
             await anyio.sleep_forever()
@@ -122,8 +142,8 @@ class TestSessionEndsOnExitSignal:
         async def _run() -> None:
             with anyio.fail_after(5):
                 async with anyio.create_task_group() as tg:
-                    tg.start_soon(app, _scope(f"/{channel}"), _receive, _discard)
-                    await subscribed.wait()
+                    tg.start_soon(app, _scope(f"/{channel}"), _receive, send)
+                    await established.wait()
                     AppStatus.should_exit = True
 
         anyio.run(_run)
@@ -150,18 +170,24 @@ class TestOperatorConnectionEndsSession:
         registry = SubscriptionRegistry()
         app = _sse_app("operator", monkeypatch, registry)
         mod = _operator_mod
-        subscribed = anyio.Event()
-        spy_on_subscribe(mod, subscribed, monkeypatch)
+        established = anyio.Event()
+        registered: list[bool] = []
 
         async def _receive() -> dict[str, Any]:
-            await subscribed.wait()
+            await established.wait()
+            registered.append(registry.get(self._CONNECTION_ID) is not None)
             return {"type": "http.disconnect"}
 
         async def _run() -> None:
             with anyio.fail_after(5):
-                await app(self._connection_scope(), _receive, _discard)
+                await app(
+                    self._connection_scope(),
+                    _receive,
+                    _signal_on_endpoint(established),
+                )
 
         anyio.run(_run)
+        assert registered == [True]
         assert len(mod._subscribers) == 0
         assert registry.get(self._CONNECTION_ID) is None
 
@@ -171,8 +197,9 @@ class TestOperatorConnectionEndsSession:
         registry = SubscriptionRegistry()
         app = _sse_app("operator", monkeypatch, registry)
         mod = _operator_mod
-        subscribed = anyio.Event()
-        spy_on_subscribe(mod, subscribed, monkeypatch)
+        established = anyio.Event()
+        send = _signal_on_endpoint(established)
+        registered: list[bool] = []
 
         async def _receive() -> dict[str, Any]:
             await anyio.sleep_forever()
@@ -181,10 +208,12 @@ class TestOperatorConnectionEndsSession:
         async def _run() -> None:
             with anyio.fail_after(5):
                 async with anyio.create_task_group() as tg:
-                    tg.start_soon(app, self._connection_scope(), _receive, _discard)
-                    await subscribed.wait()
+                    tg.start_soon(app, self._connection_scope(), _receive, send)
+                    await established.wait()
+                    registered.append(registry.get(self._CONNECTION_ID) is not None)
                     AppStatus.should_exit = True
 
         anyio.run(_run)
+        assert registered == [True]
         assert len(mod._subscribers) == 0
         assert registry.get(self._CONNECTION_ID) is None
