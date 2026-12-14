@@ -265,6 +265,40 @@ def _reset_repair_latches() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_repair_worker(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Refuse a real detached repair job launch unless marked (#4269).
+
+    ``launch_repair_job`` spawns a detached ``python -m ...repair_job_worker``
+    that would outlive the test. The stand-in records the call and raises
+    ``OSError``; ``_run_isolated`` swallows that into a ``pr.action_failed``,
+    so the call is also failed here at teardown. ``inline_repair_worker``
+    (``tests/_shared/dispatch_fixtures.py``) patches over it with an in-process
+    run; ``@pytest.mark.real_repair_worker`` keeps the real launcher.
+    """
+    if request.node.get_closest_marker("real_repair_worker") is not None:
+        yield
+        return
+    from cw.reconcile.review_recipes import repair_job
+
+    spawned: list[Path] = []
+
+    def _refuse(slot: Path, _lock_fd: int) -> int:
+        spawned.append(slot)
+        msg = "real repair worker launch refused in tests (#4269)"
+        raise OSError(msg)
+
+    monkeypatch.setattr(repair_job, "spawn_repair_worker", _refuse)
+    yield
+    if spawned:
+        pytest.fail(
+            f"a test launched a real repair worker for {spawned}: use the"
+            " inline_repair_worker fixture or mark it real_repair_worker"
+        )
+
+
+@pytest.fixture(autouse=True)
 def _reset_dirty_check_outage_state() -> Iterator[None]:
     """Reset the dirty-check pre-pass's in-process outage state (#2662).
 

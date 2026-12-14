@@ -47,6 +47,7 @@ from cw.models import (
     Stage,
     StagePipelineConfig,
 )
+from cw.models.operator_constraint import OperatorConstraint
 from cw.models.operator_resolution import OperatorResolution
 from cw.native_daemon import FakeNativeDaemonClient
 from tests._clients_yaml import ClientSpec, write_clients_yaml
@@ -270,6 +271,24 @@ def make_resolutions(sizes: Sequence[int]) -> list[OperatorResolution]:
             round=i + 1,
         )
         for i, size in enumerate(sizes)
+    ]
+
+
+def make_constraints(count: int) -> list[OperatorConstraint]:
+    """*count* ``OperatorConstraint`` entries, the constraint twin of the above.
+
+    Entry ``i`` has ``round=i + 1``, ``actor="octo-operator"``,
+    ``recorded_at=_RESOLUTION_AT``, the default ``kind`` and text
+    ``constraint {i + 1}`` (#4051).
+    """
+    return [
+        OperatorConstraint(
+            text=f"constraint {i + 1}",
+            recorded_at=_RESOLUTION_AT,
+            actor="octo-operator",
+            round=i + 1,
+        )
+        for i in range(count)
     ]
 
 

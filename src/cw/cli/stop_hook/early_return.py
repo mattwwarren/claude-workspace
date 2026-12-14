@@ -46,6 +46,7 @@ _LEVELS: dict[StopEarlyReturn, int] = {
     StopEarlyReturn.STAGE_MISMATCH_REFUSED: logging.WARNING,
     StopEarlyReturn.SENTINEL_UNROUTABLE: logging.WARNING,
     StopEarlyReturn.NO_SENTINEL_DEFERRED: logging.INFO,
+    StopEarlyReturn.GATE_JOB_RUNNING: logging.INFO,
 }
 
 

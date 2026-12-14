@@ -19,6 +19,9 @@ module is now a package of focused modules:
 * ``repair_engine`` (+ ``repair_git`` / ``repair_fence``) — the shared
   conflict-repair engine the repair recipes plug into: prepare, scratch tree,
   disarm, lease push, then re-arm behind the fence or page unarmed.
+* ``repair_job`` (+ ``repair_job_worker``) — the detached repair job (#4269):
+  the launcher hands a repair to its own process through a per-repository
+  slot, and a later tick harvests it (result, lost job, slow signal).
 * ``repair_proof`` — the tree-level proof behind the changelog recipe's clean-sha
   carry (#3375): merge-tree equality plus a confined CHANGELOG delta.
 * ``core`` — the ``run_review_recipes`` per-tick detect->act entry point, the

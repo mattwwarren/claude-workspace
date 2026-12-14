@@ -9,7 +9,10 @@ then from the operator's global agents directory, exactly as review roles are.
 
 A station verdict is **clean** when it is exactly one document with
 ``status == "ok"``, no ``MUST_FIX`` finding and no rejected item; ``degraded``
-is not clean. cw stamps each sign-off marker only from its station's clean
+is not clean, with one exception: the Plan Soundness station may degrade on a
+confirmed-missing optional repository document (#4250,
+:mod:`cw.codex_plan._soundness_waiver`), and that waiver is recorded as a
+friction token. cw stamps each sign-off marker only from its station's clean
 verdict; the model is never asked to stamp one. On a completing exit the
 stations are binding (a non-clean verdict blocks, and the soundness station
 does not run after a blocking Plan Reviewer); on a park exit they are
@@ -18,6 +21,8 @@ advisory, and their findings ride in the park comment.
 
 from __future__ import annotations
 
+import dataclasses
+import functools
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
@@ -25,6 +30,22 @@ from cw.auto_dev_result.schema._vocab import (
     PLAN_UNREVIEWABLE_BLOCKER_REASON,
     PLAN_UNSOUND_BLOCKER_REASON,
 )
+from cw.codex_plan._plan_assess import assess_document
+from cw.codex_plan._plan_record import (
+    persist_plan_reviewer_document,
+    spec_record,
+    station_friction,
+)
+from cw.codex_plan._plan_rules import render_rule_list
+from cw.codex_plan._plan_schema import (
+    PLAN_REVIEWER_OUTPUT_SCHEMA,
+    parse_plan_reviewer_output,
+)
+from cw.codex_plan._soundness_schema import (
+    PLAN_SOUNDNESS_OUTPUT_SCHEMA,
+    parse_plan_soundness_output,
+)
+from cw.codex_plan._soundness_waiver import waivable_documents
 from cw.codex_review import (
     CODEX_ERROR,
     CODEX_MODEL_CAPACITY,
@@ -49,6 +70,8 @@ if TYPE_CHECKING:
     from datetime import date
     from pathlib import Path
 
+    from cw.codex_plan._plan_assess import PlanFindingAssessment
+    from cw.codex_plan._plan_record import SpecRecord
     from cw.codex_runner import CodexRunner
     from cw.review_findings import (
         Finding,
@@ -75,7 +98,8 @@ _RETRYABLE_FAILURES: Final = frozenset({CODEX_MODEL_CAPACITY})
 
 _MUST_FIX: Final = "MUST_FIX"
 
-#: The fixed output instruction every station prompt ends with.
+#: The fixed output instruction every station prompt ends with; the Plan
+#: Reviewer's prompt extends it (:data:`PLAN_REVIEWER_OUTPUT_INSTRUCTIONS`).
 STATION_OUTPUT_INSTRUCTIONS: Final = (
     "## Output\n\n"
     "You review the plan above; you do not edit it and you write no files. "
@@ -89,6 +113,33 @@ STATION_OUTPUT_INSTRUCTIONS: Final = (
     "confidence (HIGH, MEDIUM or LOW). Use MUST_FIX only for a finding that "
     "must block the plan. Report an uncodified risk as SHOULD_FIX with a "
     "[RISK] prefix on its summary.\n"
+)
+
+#: The Plan Reviewer's output instruction: the shared one, its own finding
+#: fields, then the closed rule list (#4246).
+PLAN_REVIEWER_OUTPUT_INSTRUCTIONS: Final = (
+    f"{STATION_OUTPUT_INSTRUCTIONS}\n"
+    'Each finding also has check ("1" to "5"), category (Citation, Format-Only '
+    "or Other), rule_id (one id from the closed list below, or null), "
+    "rule_evidence and kind (gap, or decision when resolving it needs a choice "
+    "the developer has not made). A MUST_FIX names the rule it applies, from "
+    "the same check it declares. For a rule about content present in the plan, "
+    "rule_evidence quotes the plan verbatim; for a missing section or entry, "
+    "it states what is absent.\n\n"
+    f"{render_rule_list()}"
+)
+
+#: The Plan Soundness station's output instruction: the shared one, then its
+#: typed verdict and degraded causes (#4250). The causes are typed by cw, so
+#: the prompt never asks the model to decide that a reason passes.
+PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS: Final = (
+    f"{STATION_OUTPUT_INSTRUCTIONS}\n"
+    "Also return verdict (MUST_FIX if any MUST_FIX finding, else RISK if any "
+    "[RISK] finding, else NO_ISSUES) and degraded_causes: [] unless status is "
+    "degraded, then one entry for every reason. Use kind missing_document, with "
+    "document set to the repository-relative path, only when that file does not "
+    "exist. A file that exists but cannot be read or lacks a section, and every "
+    "other reason, is kind other.\n"
 )
 
 
@@ -113,26 +164,64 @@ class StationBlock:
 
 @dataclass(frozen=True)
 class StationsOutcome:
-    """The stations' result: a block, or clean, plus every finding line seen."""
+    """The stations' result: a block, or clean, plus every finding line seen.
+
+    *assessments* (the Plan Reviewer's finding classifications) and
+    *spec_records* (one per station launched) are record-only (#4246): they
+    reach ``friction_highlights`` through :meth:`friction` and never change
+    the block or the finding lines.
+
+    *reviewer_findings* are the Plan Reviewer's typed findings (never the
+    Soundness station's), and *plan_reviewed* is True only when the Plan
+    Reviewer returned exactly one document of its own role with status
+    ``ok`` and no rejected item. Both feed the findings ledger (#4245).
+    """
 
     block: StationBlock | None
     findings: tuple[str, ...] = field(default=())
+    assessments: tuple[PlanFindingAssessment, ...] = ()
+    spec_records: tuple[SpecRecord, ...] = ()
+    reviewer_findings: tuple[Finding, ...] = ()
+    plan_reviewed: bool = False
+    #: The optional documents a Soundness station waived (#4250); a gate
+    #: outcome, carried into ``friction_highlights`` by :meth:`friction`.
+    waived_documents: tuple[str, ...] = ()
 
     @property
     def clean(self) -> bool:
         """True when every station that ran was clean."""
         return self.block is None
 
+    def friction(self) -> list[str]:
+        """The friction tokens: spec hashes, downgrades, then waivers."""
+        return station_friction(
+            self.spec_records, self.assessments, self.waived_documents
+        )
+
+    def carrying(self, prior: StationsOutcome) -> StationsOutcome:
+        """This outcome with *prior*'s records first; everything else its own."""
+        return dataclasses.replace(
+            self,
+            assessments=(*prior.assessments, *self.assessments),
+            spec_records=(*prior.spec_records, *self.spec_records),
+            waived_documents=(*prior.waived_documents, *self.waived_documents),
+        )
+
 
 def build_station_prompt(role: str, spec: str, plan_text: str) -> str:
     """The station's prompt: its agent spec, the plan, then the output rules."""
     spec_section = spec.strip() or "(no agent specification was found)"
+    instructions = (
+        PLAN_REVIEWER_OUTPUT_INSTRUCTIONS
+        if role == PLAN_REVIEWER
+        else PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS
+    )
     return (
         f"You are the {role}, reviewing an implementation plan before any code "
         "is written. This is one read-only turn.\n\n"
         f"## Agent Specification\n\n{spec_section}\n\n"
         f"## Plan Under Review\n\n{plan_text.rstrip()}\n\n"
-        f"{STATION_OUTPUT_INSTRUCTIONS}"
+        f"{instructions}"
     )
 
 
@@ -151,13 +240,39 @@ def _failure_block(failure: ReviewerRunFailure) -> StationBlock:
     return StationBlock(CODEX_ERROR, details, retry_eligible=False)
 
 
+def _reviewer_record(
+    documents: list[ReviewerFindingsDocument],
+    failures: list[ReviewerRunFailure],
+    rejected: list[RejectedFinding],
+) -> tuple[tuple[Finding, ...], bool]:
+    """The Plan Reviewer's typed findings and whether it reviewed the plan.
+
+    ``((), False)`` on a failure, a document count other than one, or a
+    document of another role; otherwise its findings, reviewed only when
+    its status is ``ok`` and no item was rejected.
+    """
+    if failures or len(documents) != 1:
+        return (), False
+    document = documents[0]
+    if document.reviewer_role != PLAN_REVIEWER:
+        return (), False
+    return tuple(document.findings), document.status == "ok" and not rejected
+
+
 def _classify(
     role: str,
     documents: list[ReviewerFindingsDocument],
     failures: list[ReviewerRunFailure],
     rejected: list[RejectedFinding],
+    *,
+    waived: bool,
 ) -> tuple[StationBlock | None, list[str]]:
-    """One station's verdict: a block (or ``None`` when clean) and its findings."""
+    """One station's verdict: a block (or ``None`` when clean) and its findings.
+
+    *waived* (#4250) lets a ``degraded`` document pass: it was already checked
+    by :func:`~cw.codex_plan._soundness_waiver.waivable_documents`, which
+    admits only a document with no findings and no rejected item.
+    """
     if failures or len(documents) != 1:
         if failures:
             block = _failure_block(failures[0])
@@ -171,7 +286,7 @@ def _classify(
         details = f"{role} station returned reviewer_role {document.reviewer_role!r}"
         return StationBlock(reason, details, retry_eligible=False), []
     lines = [_format_finding(role, finding) for finding in document.findings]
-    if document.status != "ok":
+    if document.status != "ok" and not waived:
         details = f"{role} returned status {document.status}: {document.detail}"
         return StationBlock(reason, details, retry_eligible=False), lines
     if rejected:
@@ -214,31 +329,93 @@ def run_plan_stations(
     """
     fallback = _load_agent_spec_fallback_gate(worktree)
     findings: list[str] = []
+    assessments: list[PlanFindingAssessment] = []
+    records: list[SpecRecord] = []
+    reviewer_findings: tuple[Finding, ...] = ()
+    plan_reviewed = False
+    waived_documents: list[str] = []
     for role in PLAN_STATIONS:
-        spec = _resolve_agent_spec(
+        resolution = _resolve_agent_spec(
             worktree,
             role,
             global_fallback_enabled=fallback,
             agent_files=PLAN_STATION_AGENT_FILES,
-        ).text
+        )
+        # Recorded before the launch, so a station that fails still has one.
+        record = spec_record(role, resolution.text, resolution.status.source)
+        records.append(record)
+        is_reviewer = role == PLAN_REVIEWER
         documents, failures, _metrics, rejected = run_codex_roles(
             runner=relabeled(runner, UsageStage.PLAN_STATION),
             worktree=worktree,
             roles=[role],
-            prompts_by_role={role: build_station_prompt(role, spec, plan_text)},
+            prompts_by_role={
+                role: build_station_prompt(role, resolution.text, plan_text)
+            },
             model=model,
             reasoning_effort=reasoning_effort,
             wall_clock_budget_seconds=None,
             session_id=session_id,
             reviewer_sandbox_mode=SandboxMode.READ_ONLY,
+            # Each station's own schema and parser: the Plan Reviewer's (#4246)
+            # and the Soundness station's typed verdict (#4250). One role per
+            # call, so neither reaches the other station. Only the Plan
+            # Reviewer persists (its classification sidecar).
+            output_schema=(
+                PLAN_REVIEWER_OUTPUT_SCHEMA
+                if is_reviewer
+                else PLAN_SOUNDNESS_OUTPUT_SCHEMA
+            ),
+            parser=(
+                parse_plan_reviewer_output
+                if is_reviewer
+                else parse_plan_soundness_output
+            ),
+            persist=(
+                functools.partial(
+                    persist_plan_reviewer_document, plan_text=plan_text, spec=record
+                )
+                if is_reviewer
+                else None
+            ),
         )
-        block, lines = _classify(role, documents, failures, rejected)
+        for document in documents:
+            assessments.extend(assess_document(document, plan_text))
+        if is_reviewer:
+            reviewer_findings, plan_reviewed = _reviewer_record(
+                documents, failures, rejected
+            )
+        waived = (
+            ()
+            if is_reviewer
+            else waivable_documents(worktree, documents, failures, rejected)
+        )
+        waived_documents.extend(waived)
+        block, lines = _classify(
+            role, documents, failures, rejected, waived=bool(waived)
+        )
         findings.extend(lines)
         if block is not None and binding:
-            return StationsOutcome(block=block, findings=tuple(findings))
+            return StationsOutcome(
+                block,
+                tuple(findings),
+                tuple(assessments),
+                tuple(records),
+                reviewer_findings=reviewer_findings,
+                plan_reviewed=plan_reviewed,
+                waived_documents=tuple(waived_documents),
+            )
         if block is not None and not binding and not block.restates_findings:
             findings.append(f"- {block.details}")
-    return StationsOutcome(block=None, findings=tuple(findings))
+    return StationsOutcome(
+        None,
+        tuple(findings),
+        tuple(assessments),
+        tuple(records),
+        reviewer_findings=reviewer_findings,
+        plan_reviewed=plan_reviewed,
+        waived_documents=tuple(waived_documents),
+    )
 
 
 def stamp_markers(plan_text: str, *, today: date) -> str:

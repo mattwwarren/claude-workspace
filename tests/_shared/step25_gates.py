@@ -52,9 +52,6 @@ _GATE2_START = "2. **File set is within the plan's enumeration**"
 _GATE2_END = "3. **Test command exit code is 0:**"
 
 
-_GATE3_END = "4. **Mypy/ruff clean"
-
-
 # The line a gate fence prints when gate_key.py resolves nowhere (R15): the one
 # place the regex is spelled, so text, executed and gate-2 checks cannot drift.
 _GATE_KEY_HELPER_MISSING = re.compile(
@@ -202,26 +199,50 @@ def gate2_section() -> str:
 
 
 def gate2_fence() -> str:
-    """Step 2.5 gate 2's own bash fence in ``auto-dev-impl.md``."""
+    """The body of Step 2.5 gate 2's job in ``auto-dev-impl.md`` (#4268)."""
+    return gate_job_body(gate2_launch_fence(), end="CW_STEP25_GATE2")
+
+
+def gate2_launch_fence() -> str:
+    """Gate 2's whole bash fence: the heredoc and the job launch."""
     return _single_bash_fence(gate2_section(), "gate 2")
 
 
-def impl_gate3_fence() -> str:
-    """Step 2.5 gate 3's own bash fence in ``auto-dev-impl.md``."""
-    content = _cmd("auto-dev-impl.md")
-    start = content.index(_GATE2_END)
-    end = content.index(_GATE3_END, start)
-    return _single_bash_fence(content[start:end], "gate 3")
+# The heredoc that holds a Step 2.5 gate job body (#4268): the line that opens
+# it, and its column-0 terminator.
+_JOB_BODY_OPEN = "<<'CW_STEP25' || :"
+_JOB_BODY_END = "CW_STEP25"
 
 
-def impl_gate_setup_fence() -> str:
-    """Step 2.5's gate-setup fence: the one that arms the cleanup trap."""
-    return _fence_containing("auto-dev-impl.md", "trap gate_wt_cleanup EXIT")
+def gate_job_body(fence: str, *, end: str = _JOB_BODY_END) -> str:
+    """The job body a Step 2.5 launch fence holds: the text between its
+    ``<<'CW_STEP25' || :`` line and the column-0 ``CW_STEP25`` terminator."""
+    lines = fence.splitlines()
+    opening = f"<<'{end}' || :"
+    start = next(i for i, line in enumerate(lines) if line.endswith(opening))
+    stop = lines.index(end, start + 1)
+    return "\n".join(lines[start + 1 : stop]) + "\n"
+
+
+def impl_gate_job_fence() -> str:
+    """Step 2.5 gate 3's launch fence in ``auto-dev-impl.md`` (#4268)."""
+    return _fence_containing("auto-dev-impl.md", _JOB_BODY_OPEN)
+
+
+def impl_gate_job_body() -> str:
+    """The body of the one Step 2.5 gate job in ``auto-dev-impl.md`` (#4268):
+    it claims the gate path, owns the temp worktree and runs gates 1, 3-5."""
+    return gate_job_body(impl_gate_job_fence())
+
+
+def monolith_launch_fence() -> str:
+    """``auto-dev.md``'s whole Mitigation 1 fence: the heredoc and the launch."""
+    return _fence_containing("auto-dev.md", _JOB_BODY_OPEN)
 
 
 def monolith_gate_fence() -> str:
-    """``auto-dev.md``'s Mitigation 1 fence: the one that arms the cleanup trap."""
-    return _fence_containing("auto-dev.md", "trap gate_wt_cleanup EXIT")
+    """The body of ``auto-dev.md``'s Mitigation 1 gate job."""
+    return gate_job_body(monolith_launch_fence())
 
 
 # --- Executed fence bed (#2179: hoisted from tests/test_gate_key_fences.py) ----
@@ -323,11 +344,22 @@ class GateBed:
         )
 
 
+# What a filled job body records as its pushed head: any text serves, since the
+# line is a comment that only makes the job's command text head-specific.
+GATE_PUSHED_HEAD = "0" * 40
+
+
 def fill_gate_fence(
-    fence: str, test_command: str = "true", *, command: str = "true"
+    fence: str,
+    test_command: str = "true",
+    *,
+    command: str = "true",
+    more_gate_lines: str = "",
+    gate_job: str = "gate_job.py",
 ) -> str:
-    """Fill a gate fence's ``<base>``, ``<branch-name>``, ``<test_command>`` and
-    ``<command>``."""
+    """Fill a gate fence's ``<base>``, ``<branch-name>``, ``<test_command>``,
+    ``<command>``, ``<pushed-head-sha>``, ``<more_gate_lines>`` and
+    ``<GATE_JOB>``."""
     return substitute_fence_placeholders(
         fence,
         {
@@ -335,5 +367,8 @@ def fill_gate_fence(
             "branch-name": GATE_BRANCH,
             "test_command": test_command,
             "command": command,
+            "pushed-head-sha": GATE_PUSHED_HEAD,
+            "more_gate_lines": more_gate_lines,
+            "GATE_JOB": gate_job,
         },
     )

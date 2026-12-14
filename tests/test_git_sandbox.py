@@ -808,6 +808,11 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
     ): 1,
     (
         "tests/test_git.py",
+        "TestRunGitUnbounded.test_stdout_and_stderr_are_kept_apart",
+        "comparison",
+    ): 1,
+    (
+        "tests/test_git.py",
         "TestRunGit.test_kwargs_are_forwarded_with_a_clean_env",
         "comparison",
     ): 1,
@@ -841,6 +846,11 @@ _GIT_ARGV_DATA_ALLOWLIST: dict[tuple[str, str, str], int] = {
     (
         "tests/test_mechanical_repair.py",
         "test_success_small_tier_pushes_with_lease_and_arms_pinned_to_new_sha",
+        "comparison",
+    ): 1,
+    (
+        "tests/test_mechanical_repair.py",
+        "test_before_push_snapshot_is_the_fence_that_decides_the_arm",
         "comparison",
     ): 1,
     ("tests/test_mechanical_repair_real_git.py", "_logged_git._logged", "argv-data"): 1,

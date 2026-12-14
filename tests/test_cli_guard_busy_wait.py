@@ -713,6 +713,10 @@ _INCIDENT_COMMAND = (
     "do sleep 5; done; echo done"
 )
 
+_WAIT_LOOP = "until ! pgrep -f x; do sleep 5; done"
+# A ``-c`` script the shell accepts but ``shlex`` cannot tokenise (#4062).
+_UNPARSEABLE_SCRIPT = '"cat <<EOF\nit\'s\nEOF"'
+
 _PROCESS_SCAN_REFUSED = [
     pytest.param(_INCIDENT_COMMAND, id="incident-verbatim"),
     pytest.param("while pgrep -f x >/dev/null; do sleep 5; done", id="while-pgrep"),
@@ -766,6 +770,26 @@ _PROCESS_SCAN_REFUSED = [
     ),
     pytest.param(
         "until \\\npgrep x; do sleep 1; done", id="backslash-newline-before-pgrep"
+    ),
+    pytest.param(
+        f"bash -o pipefail -c {_UNPARSEABLE_SCRIPT}; {_WAIT_LOOP}",
+        id="after-unparseable-script-with-shell-option",
+    ),
+    pytest.param(
+        f"bash -euo pipefail -c {_UNPARSEABLE_SCRIPT}\n{_WAIT_LOOP}",
+        id="line-after-unparseable-script",
+    ),
+    pytest.param(
+        f"bash -c -- {_UNPARSEABLE_SCRIPT}; {_WAIT_LOOP}",
+        id="after-unparseable-script-past-end-of-options",
+    ),
+    pytest.param(
+        f'bash -c >/dev/null "O\'Reilly"; {_WAIT_LOOP}',
+        id="after-unparseable-script-past-redirect",
+    ),
+    pytest.param(
+        f"zsh -coerrexit '{_WAIT_LOOP}' \"O'Reilly\"",
+        id="unparseable-alternative-reading",
     ),
     # #4149: a stray quote in a heredoc body must not hide the loop after it.
     pytest.param(
@@ -955,8 +979,204 @@ def test_process_scan_block_message_gives_foreground_guidance(tmp_path: Path) ->
     assert "#3029" in result.output
     assert "`pgrep`/`pidof` inside a `while`/`until` loop" in result.output
     assert "foreground" in result.output
-    assert "timeout <N>" in result.output
+    assert "gate job" in result.output
+    assert "timeout <N>" not in result.output
     assert "ps | grep" in result.output
     assert "Write tool" in result.output
     assert "completion notification" not in result.output
     assert "busy_wait_guard_enabled: false" in result.output
+
+
+# ---------------------------------------------------------------------------
+# #4267: gate job polls are exempt from the repeat rule only
+# ---------------------------------------------------------------------------
+
+_GATE_JOB_ID = "0123456789abcdef0123456789abcdef"
+_GATE_JOB_POLLS = [
+    pytest.param(f"python3 /x/gate_job.py run --job {_GATE_JOB_ID}", id="python3"),
+    pytest.param(f"python3 /x/gate_job.py run --job {_GATE_JOB_ID} 2>&1", id="2>&1"),
+    pytest.param(
+        f"python3 /x/gate_job.py run --job {_GATE_JOB_ID} --wait-only", id="wait-only"
+    ),
+    pytest.param(f'python3 "$GATE_JOB" run --job {_GATE_JOB_ID}', id="variable"),
+    pytest.param(f"${{GATE_JOB}} run --job {_GATE_JOB_ID}", id="braced-bare"),
+    pytest.param(
+        "python3 /x/gate_job.py run --name tests --command 'uv run pytest'",
+        id="start-call",
+    ),
+    pytest.param(
+        "python3 /x/gate_job.py run --name ./gradlew --command './gradlew check'",
+        id="path-name",
+    ),
+    pytest.param(
+        "python3 /x/gate_job.py run --name PYTHONPATH=src --command 'pytest'",
+        id="assignment-name",
+    ),
+]
+
+
+@pytest.mark.parametrize("command", _GATE_JOB_POLLS)
+def test_gate_job_poll_repeated_past_the_threshold_is_allowed(
+    tmp_path: Path, command: str
+) -> None:
+    worktree = _worktree(tmp_path)
+
+    codes = [_invoke(worktree, command).exit_code for _ in range(5)]
+
+    assert codes == [0] * 5
+    assert _recent(worktree) == []
+    assert _blocked_events() == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(
+            f"python3 /x/gate_job.py run --job {_GATE_JOB_ID}; git status",
+            id="then-other",
+        ),
+        pytest.param(
+            f"git status && python3 /x/gate_job.py run --job {_GATE_JOB_ID}",
+            id="after-other",
+        ),
+        pytest.param(f"bash -c 'python3 /x/gate_job.py run --job {_GATE_JOB_ID}'"),
+        pytest.param(f"python3 /x/gate_job.py --help run --job {_GATE_JOB_ID}"),
+    ],
+)
+def test_gate_job_chained_with_anything_else_is_not_exempt(
+    tmp_path: Path, command: str
+) -> None:
+    worktree = _worktree(tmp_path)
+
+    codes = [_invoke(worktree, command).exit_code for _ in range(3)]
+
+    assert codes == [0, 0, _BLOCK_EXIT]
+    assert (
+        "identical command repeated inside the window"
+        in _invoke(worktree, command).output
+    )
+
+
+@pytest.mark.parametrize(
+    ("inner", "label"),
+    [
+        ("true", "bare `true`/`:` no-op"),
+        (":", "bare `true`/`:` no-op"),
+        ("sleep 300", "bare `sleep` with no follow-on work"),
+    ],
+)
+@pytest.mark.parametrize("form", ["--command '{inner}'", "--command='{inner}'"])
+def test_gate_job_inner_bare_command_is_blocked(
+    tmp_path: Path, inner: str, label: str, form: str
+) -> None:
+    worktree = _worktree(tmp_path)
+    command = "python3 /x/gate_job.py run --name t " + form.format(inner=inner)
+
+    result = _invoke(worktree, command)
+
+    assert result.exit_code == _BLOCK_EXIT
+    assert label in result.output
+
+
+def test_gate_job_inner_process_scan_loop_is_blocked(tmp_path: Path) -> None:
+    worktree = _worktree(tmp_path)
+    command = (
+        "python3 /x/gate_job.py run --name t "
+        "--command 'while pgrep -f pytest; do sleep 5; done'"
+    )
+
+    result = _invoke(worktree, command)
+
+    assert result.exit_code == _BLOCK_EXIT
+    assert "#3029" in result.output
+
+
+def test_gate_job_inner_real_work_is_allowed(tmp_path: Path) -> None:
+    worktree = _worktree(tmp_path)
+
+    result = _invoke(
+        worktree, "python3 /x/gate_job.py run --name t --command 'sleep 5 && make'"
+    )
+
+    assert result.exit_code == 0
+
+
+def test_unparseable_gate_job_command_falls_through_to_the_rules(
+    tmp_path: Path,
+) -> None:
+    worktree = _worktree(tmp_path)
+    command = 'python3 /x/gate_job.py run --command "unterminated'
+
+    codes = [_invoke(worktree, command).exit_code for _ in range(3)]
+
+    assert codes == [0, 0, _BLOCK_EXIT]
+
+
+# ---------------------------------------------------------------------------
+# #4268: a lone confirm-job poll is exempt from the repeat rule only
+# ---------------------------------------------------------------------------
+
+_CONFIRM_REDIRECTS = ">.cw/confirm-stdout.json 2>.cw/confirm-stderr.txt"
+_CONFIRM_JOB_POLLS = [
+    pytest.param(
+        "cw review converge confirm-job full --ticket-id T-1 -c c "
+        f"--job-id {_GATE_JOB_ID} {_CONFIRM_REDIRECTS}",
+        id="full-poll",
+    ),
+    pytest.param(
+        "cw review converge confirm-job delta --ticket-id T-1 -c c "
+        f"--job-id {_GATE_JOB_ID} {_CONFIRM_REDIRECTS}",
+        id="delta-poll",
+    ),
+    pytest.param(
+        "cw review converge confirm-job full --ticket-id T-1 -c c "
+        f"{_CONFIRM_REDIRECTS}",
+        id="start",
+    ),
+]
+
+
+@pytest.mark.parametrize("command", _CONFIRM_JOB_POLLS)
+def test_confirm_job_poll_repeated_past_the_threshold_is_allowed(
+    tmp_path: Path, command: str
+) -> None:
+    worktree = _worktree(tmp_path)
+
+    codes = [_invoke(worktree, command).exit_code for _ in range(5)]
+
+    assert codes == [0] * 5
+    assert _blocked_events() == []
+
+
+_CONFIRM_POLL = (
+    "cw review converge confirm-job full --ticket-id T-1 -c c "
+    f"--job-id {_GATE_JOB_ID} {_CONFIRM_REDIRECTS}"
+)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(f"{_CONFIRM_POLL}; echo x", id="then-echo"),
+        pytest.param(f"a && {_CONFIRM_POLL}", id="after-other"),
+        pytest.param(f"bash -c '{_CONFIRM_POLL}'", id="bash-c"),
+        pytest.param("cw review converge status", id="status"),
+    ],
+)
+def test_confirm_job_chained_or_other_converge_is_not_exempt(
+    tmp_path: Path, command: str
+) -> None:
+    worktree = _worktree(tmp_path)
+
+    codes = [_invoke(worktree, command).exit_code for _ in range(3)]
+
+    assert codes == [0, 0, _BLOCK_EXIT]
+
+
+def test_unparseable_confirm_job_command_is_not_exempt(tmp_path: Path) -> None:
+    worktree = _worktree(tmp_path)
+    command = 'cw review converge confirm-job full --ticket-id "unterminated'
+
+    codes = [_invoke(worktree, command).exit_code for _ in range(3)]
+
+    assert codes == [0, 0, _BLOCK_EXIT]

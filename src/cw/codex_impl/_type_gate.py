@@ -78,7 +78,8 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
     from pathlib import Path
 
-    from cw.codex_impl._run import _Flow, _Run
+    from cw.codex_impl._pre_turn import _Flow
+    from cw.codex_impl._run import _Run
     from cw.stage_verification.impl_block import ImplBlock
     from cw.stage_verification.impl_type_gate import Launch
 

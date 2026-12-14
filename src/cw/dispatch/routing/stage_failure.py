@@ -30,6 +30,7 @@ from cw.auto_dev_result import (
     DEPENDENCY_UNMERGED_BLOCKER_REASON,
     FINALIZE_REGRESS_BLOCKER_REASONS,
     FINALIZE_REGRESS_CAP,
+    GATE_NOT_RUN_BLOCKER_REASON,
     GATE_TIMEOUT_BLOCKER_REASON,
     OPERATOR_UNAVAILABLE_BLOCKER_REASONS,
     PLAN_SCOPE_DRIFT_BLOCKER_REASON,
@@ -402,7 +403,9 @@ def _route_stage_failure(
 
     A FINALIZE ``gate_timeout`` (#3372) is outside the regress set, so it falls
     through to the generic park below: BLOCKED_ON_USER at FINALIZE, ``pr_url``
-    stamped from ``pr_info``, no unproductive charge.
+    stamped from ``pr_info``, no unproductive charge. A ``gate_not_run`` park
+    (a gate job that was not run) is routed the same way, and parks at
+    whichever stage emitted it (IMPL, REVIEW or FINALIZE).
     """
     if status == "blocked" and blocker_reason == CODEX_MUST_FIX_MECHANICALLY_REJECTED:
         # #1714: dedicated override -- see
@@ -567,12 +570,15 @@ def _route_stage_failure(
     # `pr_info`, so this returns None and the row keeps no pr_url.
     #
     # #3618: an awaiting_ci_evidence park carries its unarmed PR the same way.
+    # A gate_not_run park (a gate job that was not run) carries its PR, when
+    # one exists, the same way as gate_timeout.
     gate_pr_url = (
         _extract_pr_url_or_info(last_result)
         if blocker_reason
         in (
             _AUTOMERGE_NOT_ARMED_REASON,
             GATE_TIMEOUT_BLOCKER_REASON,
+            GATE_NOT_RUN_BLOCKER_REASON,
             AWAITING_CI_EVIDENCE_BLOCKER_REASON,
         )
         else None
@@ -598,7 +604,9 @@ def _route_stage_failure(
     # #3372: a gate_timeout park is the executor's per-call foreground timeout
     # cutting the gate call off -- harness-side, like #2280 above, not
     # evidence the ticket produced no progress. The same holds for the #3380
-    # create-path park (no PR, no `pr_info`, so pr_url stays None).
+    # create-path park (no PR, no `pr_info`, so pr_url stays None). A
+    # gate_not_run park is a gate job that was not run: nothing passed or
+    # failed, so it is no evidence about the ticket's progress either.
     #
     # #3618: an awaiting_ci_evidence park waits on CI by design (the gates
     # were deferred or the mapped checks are not yet green), not a crashloop.
@@ -613,6 +621,7 @@ def _route_stage_failure(
         in (
             CODEX_REVIEW_UNPARSEABLE,
             GATE_TIMEOUT_BLOCKER_REASON,
+            GATE_NOT_RUN_BLOCKER_REASON,
             AWAITING_CI_EVIDENCE_BLOCKER_REASON,
             DEPENDENCY_UNMERGED_BLOCKER_REASON,
         )

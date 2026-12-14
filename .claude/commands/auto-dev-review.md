@@ -542,7 +542,7 @@ Prerequisite: the implementation branch must already be on origin (Step 2's agen
 
    **Dispatch failures surface as events, not as a sentinel** (`stage.errored` with `error_kind: "fix_dispatch_failed"`, plus `session.needs_attention`) — no session is running when an asynchronous dispatch fails, so there is nothing to carry a `blocker.reason`.
 
-3. The fix agent fixes MUST_FIX issues, re-runs quality gates, creates a NEW commit on top (do NOT amend) **with the trailer `Auto-Dev-Fix-Cycle: <N>`** (`<N>` = current cycle, 1-5; pass via `git commit --trailer "Auto-Dev-Fix-Cycle: <N>"`), and pushes to origin using the explicit-refspec form (`git push origin HEAD:refs/heads/<branch-name>`). After pushing, verify with `git rev-parse origin/<branch-name>` matching `git rev-parse HEAD`.
+3. The fix agent fixes MUST_FIX issues, re-runs quality gates as gate jobs, creates a NEW commit on top (do NOT amend) **with the trailer `Auto-Dev-Fix-Cycle: <N>`** (`<N>` = current cycle, 1-5; pass via `git commit --trailer "Auto-Dev-Fix-Cycle: <N>"`), and pushes to origin as a gate job (`--name push`) using the explicit-refspec form (`git push origin HEAD:refs/heads/<branch-name>`). After pushing, run `git fetch origin <branch-name>` and verify with `git rev-parse origin/<branch-name>` matching `git rev-parse HEAD`.
 
 The `Auto-Dev-Fix-Cycle` trailer is the durable cross-session signal for fix-loop progress: the resume detector reads the max `<N>` across fix-cycle trailers on commits newer than `Auto-Dev-Stage: impl-complete`, and on resume into `s3_fix_loop, substage="cycle_N"` the pipeline resumes at cycle `N+1`.
 
@@ -579,9 +579,11 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
 
    The fix-loop agent's prompt must ALSO instruct: "Never run a bare `git stash`, `git stash pop` or `git stash clear`: the stash stack is shared by every worktree and session. Set work aside with a temporary WIP commit instead; if a stash is unavoidable, use `git stash push -u -m \"<unique-tag>\"` then `git stash apply <sha>` (never `pop`)."
 
-   The fix-loop agent's prompt must ALSO instruct: "Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match every process on the host, including other worktrees' identical test runs, so the loop may never exit. Run the command in the foreground with `timeout <N>`; to wait on something you started, wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside a loop is fine."
+   The fix-loop agent's prompt must ALSO instruct: "Never wait in a `while` or `until` loop on `pgrep` or `pidof`: they match every process on the host, including other worktrees' identical test runs, so the loop may never exit. Run a quality gate or a `git push` as a gate job, and any other command in the foreground; to wait on something you started, wait on its own pid or exit-code file. A one-off `pgrep` or `pidof` outside a loop is fine."
 
    The fix-loop agent's prompt must ALSO instruct: "Never improvise a Bash command that can stop on a permission prompt: nobody answers it headless, so it hangs. Scratch space is a fresh, uniquely named path under `.cw/tmp/`, made by writing its first file with the Write tool; never `mkdir` it, and never `rm` over a variable or a glob (pick a new name). One simple command per Bash call, with no improvised pipe through `jq` with a filter, and read the command's own output instead of reshaping it. Commands the stage docs prescribe run as written."
+
+   The fix-loop agent's prompt must ALSO carry `auto-dev-impl.md`'s gate-job instruction: run every quality gate and every `git push` as a gate job (Worker Execution Discipline rule 8 in `auto-dev.md`), never return while a job is pending, and report a gate or push that was not run as `<command>` → `not_run (gate job): <line>` in the Completion Artifacts, never `pass`.
 
    The fix-loop agent's prompt must ALSO instruct: "Before every commit, run each `autofix` that `prep_pr_state.py detect-gates` prints, in order, then `git add` what they changed, so the commit is lint and format clean."
 
@@ -589,8 +591,18 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
    The next review verifies that claim: a delta round inlines every open finding, and a re-raise of an unfixed one stops the ledger as `oscillation`.
 
 3b. **Orchestrator fix gate** (Subagent Reliability Mitigation 1, fix-loop variant). At the top of the resumed REVIEW session, before re-running review (or before the sparse-feedback gate in step 4):
-   - Re-run the test command in the impl worktree. Non-zero exit → fix is false; treat as cycle failure (counts against the 5-cycle hard cap).
-   - Re-run ruff, and re-run mypy under the same Stage 2 type-check gate rule `auto-dev-impl.md` Step 2.5 gate 4 applies (baseline detection independently re-derived at `$FORK_POINT`, never copied from a friction report; baseline-filtered command when a mypy baseline applies, plain mypy otherwise — see `auto-dev-impl-appendix.md`, section "Type check gate: mypy baseline detection and comparison"). Non-zero on touched files, or a baseline file that gained entries since `$FORK_POINT` → fix is false. Baselined pre-existing errors in files the fix newly touched are recorded to `.cw/deferred-findings.md` exactly as gate 4 records them, not counted as a failure.
+   Each re-run check is a gate job started from the session (impl) worktree (Worker Execution Discipline rule 8 in `auto-dev.md`). Resolve the runner first, in its own call:
+   ```bash
+   GATE_JOB=""
+   for candidate in .claude/scripts/gate_job.py scripts/gate_job.py "$HOME/.claude/scripts/gate_job.py"; do
+     if [ -r "$candidate" ]; then GATE_JOB="$candidate"; break; fi
+   done
+   if [ -n "$GATE_JOB" ] && ! python3 "$GATE_JOB" --help >/dev/null 2>&1; then GATE_JOB=""; fi
+   echo "GATE_JOB=$GATE_JOB"
+   ```
+   Substitute the printed `GATE_JOB=` path literally for `<GATE_JOB>`. Start each check in its own call: `python3 <GATE_JOB> run --name step3b-tests --command '<test_command>'`, `--name step3b-ruff --command '<ruff command>'` and `--name step3b-mypy --command '<mypy command>'`, each with a Bash tool `timeout` of at least 200000 and no shell `timeout` wrapper. While a call prints `CW_GATE_JOB_PENDING`, run the printed command. The `CW_GATE_JOB_DONE` line is the only verdict, and its `exit=` is the check's result below. With an empty `GATE_JOB=`, run each command in one foreground call with the tool `timeout` 600000 and add `gate_job_unavailable: <cause>` to `friction_highlights`.
+   - Re-run the test command in the impl worktree (`step3b-tests`). Non-zero exit → fix is false; treat as cycle failure (counts against the 5-cycle hard cap).
+   - Re-run ruff (`step3b-ruff`), and re-run mypy (`step3b-mypy`) under the same Stage 2 type-check gate rule `auto-dev-impl.md` Step 2.5 gate 4 applies (baseline detection independently re-derived at `$FORK_POINT`, never copied from a friction report; baseline-filtered command when a mypy baseline applies, plain mypy otherwise — see `auto-dev-impl-appendix.md`, section "Type check gate: mypy baseline detection and comparison"). Non-zero on touched files, or a baseline file that gained entries since `$FORK_POINT` → fix is false. Baselined pre-existing errors in files the fix newly touched are recorded to `.cw/deferred-findings.md` exactly as gate 4 records them, not counted as a failure.
    - Compare pasted `git diff --stat` against live `git diff --stat $FORK_POINT`. Substantial mismatch → fix is false.
    - Verify the fix produced at least one new commit of its own since the prior cycle (`git log --no-merges $PRIOR_HEAD..HEAD ^origin/<base> --oneline` must be non-empty; a base merge alone is not a fix, and an empty `Auto-Dev-Fix-Cycle` commit counts). Zero such commits → fix-loop agent did not actually fix anything; treat as cycle failure.
 
@@ -601,6 +613,8 @@ The fix-loop agent's prompt must end with both the Friction Protocol block and t
      --payload "{\"ticket_id\":\"$TICKET\",\"client\":\"$CLIENT\",\"stage\":\"s3_review_started\",\"started_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"error_kind\":\"fix_cycle_failed\"}"
    ```
    The cycle still consumed budget — a false-completion fix counts against the cap.
+
+   **Step 3b fix gate not run.** A check whose job prints `CW_GATE_JOB_NOT_RUN`, three errored calls in a row for one check, a second STALE, or, with no runner, a call cut off at its tool `timeout` is not a cycle failure: nothing passed or failed. Headless: EXIT `blocked` with `blocker.reason: "gate_not_run"`, `stage_reached` and `blocker.stage` `"stage3_review"`, `retry_eligible: false`, `pr: null`, and `blocker.details` beginning `Step 3b fix gate not run: ` naming the check, the head and the job id. It consumes no fix cycle. Interactive: tell the user which check was not run.
 
    On all gates pass: proceed to step 4 (sparse gate / re-review).
 
@@ -678,7 +692,7 @@ fi
 If `DIFF_BASE_RC` is non-zero, use the 'Anything else' exit (`agent_block`, `confirm_invocation_error: exit=<n>`), quoting the tail of `.cw/diff-base-stderr.txt`. The managed job requires the ledger's `diff_base` and the pending loop round at exact HEAD. It uses the ledger's independent backend.
 
 <!-- el: review.bash-call-guard -->
-**Bash call guard (R23).** Call `confirm-job` in the foreground. cw starts the review in a separate process session and persists its ID and result in `.cw/review-confirm-job/`. Exit 75 means pending. Take the ID printed from the `CONFIRM_JOB_ID=` line and poll in a fresh foreground call using the same command with `--job-id <id>` and the same output redirects. Print the new `CONFIRM_RC` each time. If the first start returns 75 without an ID, repeat the start call to attach once the launch record exists. Keep polling on 75. If a polling call is interrupted, resume polling by ID or re-enter this start step to attach from the ledger. Use foreground calls without a shell timeout and keep polling without raw sleeps or completion notifications. Each poll bounds only how long it waits for evidence; the reviewers have no deadline. A terminal exit 1 for an interrupted or stale job is an invocation fault.
+**Bash call guard (R23).** Call `confirm-job` in the foreground. cw starts the review in a separate process session and persists its ID and result in `.cw/review-confirm-job/`. Exit 75 means pending. Take the ID printed from the `CONFIRM_JOB_ID=` line and poll with `--job-id <id>` in a fresh foreground call. Each poll is one lone command, `cw review converge confirm-job full --ticket-id <ticket> -c <client> --job-id <id> >.cw/confirm-stdout.json 2>.cw/confirm-stderr.txt`, with the literal ticket and client and nothing chained before or after it; the Bash tool's reported exit status is `CONFIRM_RC`. `cw guard-busy-wait` exempts only a lone `confirm-job` command from its repeat rule. If the first start returns 75 without an ID, do not re-run the fence: repeat the start as that same lone command without `--job-id` to attach once the launch record exists, and read the ID from `.cw/confirm-stderr.txt` with the Read tool. Keep polling on 75. If a polling call is interrupted, resume polling by ID or run the lone start command to attach from the ledger. Use foreground calls without a shell timeout and keep polling without raw sleeps or completion notifications. Each poll bounds only how long it waits for evidence; the reviewers have no deadline. A terminal exit 1 for an interrupted or stale job is an invocation fault.
 
 Branch on `CONFIRM_RC`:
 

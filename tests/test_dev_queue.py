@@ -115,6 +115,9 @@ from tests._ticket_view_helpers import (
     bound_session_for,
     install_acme_client,
     make_blocked,
+    make_constraints,
+    make_override,
+    make_resolutions,
     make_task,
     seed_queue,
     write_lane_client,
@@ -158,13 +161,6 @@ class _TerminalOptIns(TypedDict, total=False):
     from_cancelled: bool
     from_failed: bool
     from_completed: bool
-
-
-class _PendingOptIns(TypedDict):
-    """The flags a requeue of a PENDING row takes."""
-
-    idempotent_pending: bool
-    infer_regress: bool
 
 
 # ---------------------------------------------------------------------------
@@ -2227,6 +2223,35 @@ class TestRemoveTicket:
         store = load_dev_queue()
         assert len(store.tasks) == 0
 
+    def test_remove_ticket_returns_removed_rows(self, tmp_dev_queue: Path) -> None:
+        """The CLI warns from the rows deleted under the lock (#4051)."""
+        pending = TicketTask(ticket_id="TKT-RET", client="genhealth")
+        parked = TicketTask(
+            ticket_id="TKT-RET",
+            client="genhealth",
+            status=QueueItemStatus.BLOCKED_ON_USER,
+            disposition="terminal_sibling",
+        )
+        other = TicketTask(ticket_id="TKT-OTHER", client="genhealth")
+        save_dev_queue(DevQueueStore(tasks=[pending, parked, other]))
+        by_disposition = remove_ticket(
+            "TKT-RET", "genhealth", disposition="terminal_sibling"
+        )
+        assert [t.disposition for t in by_disposition] == ["terminal_sibling"]
+        by_status = remove_ticket(
+            "TKT-RET", "genhealth", status=QueueItemStatus.PENDING
+        )
+        assert [t.ticket_id for t in by_status] == ["TKT-RET"]
+        assert [t.ticket_id for t in load_dev_queue().tasks] == ["TKT-OTHER"]
+        dup_a = TicketTask(ticket_id="TKT-ALL", client="genhealth", priority=1)
+        dup_b = TicketTask(ticket_id="TKT-ALL", client="genhealth", priority=2)
+        save_dev_queue(DevQueueStore(tasks=[dup_a, dup_b]))
+        removed = remove_ticket("TKT-ALL", "genhealth", remove_all=True)
+        assert [t.priority for t in removed] == [1, 2]
+        save_dev_queue(DevQueueStore(tasks=[other]))
+        single = remove_ticket("TKT-OTHER", "genhealth")
+        assert [t.ticket_id for t in single] == ["TKT-OTHER"]
+
     def test_raises_on_zero_match(self, tmp_dev_queue: Path) -> None:
         save_dev_queue(DevQueueStore(tasks=[]))
         pattern = "No dev-queue task found for ticket 'TKT-99' in client 'genhealth'"
@@ -3192,6 +3217,89 @@ class TestCLIDevQueueRemove:
         store = load_dev_queue()
         assert len(store.tasks) == 1
         assert store.tasks[0].disposition == "awaiting_operator"
+
+    @staticmethod
+    def _remove(*extra: str) -> Result:
+        return CliRunner().invoke(
+            main, ["dev-queue", "remove", "CLI-R2", "--client", "genhealth", *extra]
+        )
+
+    def test_remove_warns_when_row_holds_constraints(self, tmp_dev_queue: Path) -> None:
+        task = TicketTask(
+            ticket_id="CLI-R2",
+            client="genhealth",
+            operator_constraints=make_constraints(1),
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        result = self._remove()
+        assert result.exit_code == 0, result.output
+        assert load_dev_queue().tasks == []
+        assert result.stdout == "Removed CLI-R2 from genhealth dev-queue.\n"
+        assert result.stderr == (
+            "warning: removal of CLI-R2 (genhealth) discarded 1 operator constraint,"
+            " priority 0, attempt counts (attempts 0, unproductive 0, regress 0),"
+            " stage high-water unset, plan approval (not approved). Operator"
+            " constraints cannot be re-entered as recorded (each carries an actor,"
+            " round and kind).\n"
+        )
+
+    def test_remove_warning_plural_form(self, tmp_dev_queue: Path) -> None:
+        task = TicketTask(
+            ticket_id="CLI-R2",
+            client="genhealth",
+            operator_constraints=make_constraints(5),
+            operator_resolutions=make_resolutions([10, 10]),
+            priority=7,
+            attempts=3,
+            stage=Stage.IMPL,
+            stage_high_water=Stage.IMPL,
+            plan_approved_at=datetime(2026, 10, 1, tzinfo=UTC),
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        result = self._remove()
+        assert result.exit_code == 0, result.output
+        assert result.stderr == (
+            "warning: removal of CLI-R2 (genhealth) discarded 5 operator constraints,"
+            " 2 operator resolutions, priority 7, attempt counts (attempts 3,"
+            " unproductive 0, regress 0), stage high-water impl, plan approval and"
+            " scope grants. Operator constraints cannot be re-entered as recorded"
+            " (each carries an actor, round and kind).\n"
+        )
+
+    def test_remove_without_constraints_prints_no_warning(
+        self, tmp_dev_queue: Path
+    ) -> None:
+        save_dev_queue(
+            DevQueueStore(tasks=[TicketTask(ticket_id="CLI-R2", client="genhealth")])
+        )
+        result = self._remove()
+        assert result.exit_code == 0, result.output
+        assert result.stderr == ""
+        assert result.stdout == "Removed CLI-R2 from genhealth dev-queue.\n"
+
+    def test_remove_all_warns_per_row_with_constraints(
+        self, tmp_dev_queue: Path
+    ) -> None:
+        tasks = [
+            TicketTask(
+                ticket_id="CLI-R2",
+                client="genhealth",
+                operator_constraints=make_constraints(n),
+            )
+            for n in (1, 0, 2)
+        ]
+        save_dev_queue(DevQueueStore(tasks=tasks))
+        result = self._remove("--all")
+        assert result.exit_code == 0, result.output
+        assert load_dev_queue().tasks == []
+        warnings = result.stderr.splitlines()
+        assert len(warnings) == 2
+        assert warnings[0].startswith(
+            "warning: removal of CLI-R2 (genhealth) discarded 1 operator constraint,"
+        )
+        assert warnings[1].startswith(
+            "warning: removal of CLI-R2 (genhealth) discarded 2 operator constraints,"
+        )
 
     def test_remove_multi_match_error_mentions_selectors(
         self, tmp_dev_queue: Path
@@ -4334,7 +4442,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["pr_state"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v8_pr_state_preserved_idempotently(self) -> None:
         """Existing pr_state survives a second migration pass (idempotent)."""
@@ -4378,7 +4486,7 @@ class TestMigrateDevQueue:
         """migrate_dev_queue bumps schema_version to current regardless of input."""
         raw: dict[str, object] = {"schema_version": 1, "tasks": []}
         migrated = migrate_dev_queue(raw)
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v9_signoff_preserved_idempotently(self) -> None:
         """Existing signoff value survives a second migration pass."""
@@ -4413,7 +4521,7 @@ class TestMigrateDevQueue:
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["escalation_parked_at"] is None
         assert migrated["tasks"][0]["escalation_fired_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v10_escalation_fields_preserved_idempotently(self) -> None:
         """Existing escalation timestamps survive a second migration pass."""
@@ -4456,7 +4564,7 @@ class TestMigrateDevQueue:
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["false_park_recovery_count"] == 0
         assert migrated["tasks"][0]["false_park_recovery_next_eligible_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v11_false_park_recovery_backoff_preserved_idempotently(self) -> None:
         """Existing false-park-recovery backoff state survives a second
@@ -4498,7 +4606,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["gate_recipe_failed_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v12_gate_recipe_failed_at_preserved_idempotently(self) -> None:
         """Existing gate_recipe_failed_at timestamp survives a second
@@ -4536,7 +4644,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["escalate_merge_block_fired_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v14_escalate_merge_block_fired_at_preserved_idempotently(self) -> None:
         """Existing escalate_merge_block_fired_at survives a second migration."""
@@ -4573,7 +4681,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["request_reviewer_fired_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v16_request_reviewer_fired_at_preserved_idempotently(self) -> None:
         """Existing request_reviewer_fired_at survives a second migration."""
@@ -4610,7 +4718,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["auto_fix_ci_fired_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v17_auto_fix_ci_fired_at_preserved_idempotently(self) -> None:
         """Existing auto_fix_ci_fired_at survives a second migration."""
@@ -4647,7 +4755,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["address_review_fired_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v18_address_review_fired_at_preserved_idempotently(self) -> None:
         """Existing address_review_fired_at survives a second migration."""
@@ -4684,7 +4792,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["last_blocked_result"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v19_last_blocked_result_preserved_idempotently(self) -> None:
         """Existing last_blocked_result survives a second migration."""
@@ -4725,7 +4833,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["cross_repo_override"] is False
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v20_cross_repo_override_preserved_idempotently(self) -> None:
         """Existing cross_repo_override survives a second migration."""
@@ -4763,7 +4871,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["stage_high_water"] == "impl"
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_migrate_dev_queue_fills_stage_high_water_default_when_stage_also_missing(
         self,
@@ -4785,7 +4893,7 @@ class TestMigrateDevQueue:
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["stage"] == DEFAULT_STAGE.value == "plan"
         assert migrated["tasks"][0]["stage_high_water"] == DEFAULT_STAGE.value == "plan"
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v21_stage_high_water_preserved_idempotently(self) -> None:
         """Existing stage_high_water survives a second migration pass unchanged,
@@ -4825,7 +4933,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["blocked_reason"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_migrate_dev_queue_fills_hold_finalize_default(self) -> None:
         """migrate_dev_queue fills hold_finalize=None on tasks missing the key
@@ -4843,7 +4951,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["hold_finalize"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v23_hold_finalize_preserved_idempotently(self) -> None:
         """An existing hold_finalize value survives a second migration pass."""
@@ -4881,7 +4989,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["attention_digest_buffered_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v24_attention_digest_buffered_at_preserved_idempotently(
         self,
@@ -4923,7 +5031,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["salvage_no_sentinel_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v25_salvage_no_sentinel_at_preserved_idempotently(self) -> None:
         """An existing salvage_no_sentinel_at value survives a second
@@ -4962,7 +5070,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["regressed_into_stage"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v27_regressed_into_stage_preserved_idempotently(self) -> None:
         """An already-stamped regressed_into_stage survives a second migration
@@ -5001,7 +5109,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["finalize_regress_branch_head"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v28_finalize_regress_branch_head_preserved_idempotently(self) -> None:
         """An already-stamped finalize_regress_branch_head survives a second
@@ -5040,7 +5148,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["finalize_regress_merge_conflict_detected"] is False
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v43_finalize_regress_merge_conflict_detected_preserved_idempotently(
         self,
@@ -5084,13 +5192,13 @@ class TestMigrateDevQueue:
         }
 
         migrated = migrate_dev_queue(json.loads(json.dumps(v43_data)))
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
         assert "claimed_at" not in migrated["tasks"][0]
 
         dev_queue_file().parent.mkdir(parents=True, exist_ok=True)
         dev_queue_file().write_text(json.dumps(v43_data))
         store = load_dev_queue()
-        assert store.schema_version == 67
+        assert store.schema_version == 68
         assert store.tasks[0].claimed_at is None
         assert store.tasks[0].attempts == 1
 
@@ -5116,13 +5224,13 @@ class TestMigrateDevQueue:
         }
 
         migrated = migrate_dev_queue(json.loads(json.dumps(v44_data)))
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
         assert "fix_dispatch_launched_worker" not in migrated["tasks"][0]
 
         dev_queue_file().parent.mkdir(parents=True, exist_ok=True)
         dev_queue_file().write_text(json.dumps(v44_data))
         store = load_dev_queue()
-        assert store.schema_version == 67
+        assert store.schema_version == 68
         assert store.tasks[0].fix_dispatch_launched_worker is None
         assert store.tasks[0].fix_dispatch_session_id == "fix-sess"
 
@@ -5167,7 +5275,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["pending_operator_comment"] is False
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v29_pending_operator_comment_preserved_idempotently(self) -> None:
         """An already-raised pending_operator_comment survives a second
@@ -5226,7 +5334,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["finding_dispositions"] == {}
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v31_finding_dispositions_preserved_idempotently(self) -> None:
         """An already-populated ledger survives a second migration pass — the
@@ -5271,7 +5379,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["ever_spawned"] is True
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v33_ever_spawned_preserved_idempotently(self) -> None:
         """An explicit ever_spawned=False survives a second migration pass --
@@ -5307,7 +5415,7 @@ class TestMigrateDevQueue:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["pending_fix_dispatch"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_migrate_dev_queue_fills_fix_dispatch_session_id_default(self) -> None:
         """migrate_dev_queue fills fix_dispatch_session_id=None (v34, #2017)."""
@@ -5383,7 +5491,7 @@ class TestMigrateDevQueue:
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["stale_gate_detected_at"] is None
         assert migrated["tasks"][0]["blocked_on_pr"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v31_migration_fills_both_v30_and_v31_fields_in_one_pass(self) -> None:
         """A single pre-v30 row gains BOTH #1713's and #1838's fields.
@@ -5408,7 +5516,7 @@ class TestMigrateDevQueue:
         assert migrated["tasks"][0]["stale_gate_detected_at"] is None
         assert migrated["tasks"][0]["blocked_on_pr"] is None
         assert migrated["tasks"][0]["finding_dispositions"] == {}
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_v32_migration_fills_both_v31_and_v32_fields_in_one_pass(self) -> None:
         """A single pre-v31 row gains BOTH #1838's and #1750's fields.
@@ -5434,14 +5542,14 @@ class TestMigrateDevQueue:
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["finding_dispositions"] == {}
         assert migrated["tasks"][0]["unproductive_attempts"] == 0
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_migrate_dev_queue_fills_watched_prs_default(self) -> None:
         """migrate_dev_queue fills watched_prs=[] on a store missing the key (v15)."""
         raw: dict[str, object] = {"schema_version": 14, "tasks": []}
         migrated = migrate_dev_queue(raw)
         assert migrated["watched_prs"] == []
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_migrate_dev_queue_preserves_existing_watched_prs(self) -> None:
         """An existing watched_prs list survives migration untouched (idempotent)."""
@@ -13516,7 +13624,7 @@ _PRECHECK_REFUSALS: list[
         "RequeueStageError",
     ),
     (
-        QueueItemStatus.PENDING,
+        QueueItemStatus.COMPLETED,
         Stage.REVIEW,
         {"stage_override": "impl", "allow_regress": True},
         "RequeueStageError",
@@ -17091,6 +17199,35 @@ class TestHoldAwareDisposition:
         assert GATE_TIMEOUT_DISPOSITION not in DRAIN_DISPOSITIONS
         assert GATE_TIMEOUT_BLOCKER_REASON not in OPERATOR_UNAVAILABLE_BLOCKER_REASONS
 
+    def test_gate_not_run_reason_returns_its_own_disposition(self) -> None:
+        """A gate job that was not run maps to its own disposition.
+
+        Like gate_timeout: not a hold, not a drain, not an operator-unavailable
+        reason, and distinct from the gate_timeout disposition stored rows keep.
+        """
+        from cw.auto_dev_result import (
+            GATE_NOT_RUN_BLOCKER_REASON,
+            OPERATOR_UNAVAILABLE_BLOCKER_REASONS,
+        )
+        from cw.dev_queue import (
+            DRAIN_DISPOSITIONS,
+            GATE_NOT_RUN_DISPOSITION,
+            GATE_TIMEOUT_DISPOSITION,
+            HOLD_DISPOSITIONS,
+        )
+
+        assert (
+            self._derive("blocked", GATE_NOT_RUN_BLOCKER_REASON)
+            == GATE_NOT_RUN_DISPOSITION
+            == "gate_not_run"
+        )
+        not_run: str = GATE_NOT_RUN_DISPOSITION
+        assert not_run != GATE_TIMEOUT_DISPOSITION
+        assert GATE_NOT_RUN_DISPOSITION not in HOLD_DISPOSITIONS
+        assert len(HOLD_DISPOSITIONS) == 2
+        assert GATE_NOT_RUN_DISPOSITION not in DRAIN_DISPOSITIONS
+        assert GATE_NOT_RUN_BLOCKER_REASON not in OPERATOR_UNAVAILABLE_BLOCKER_REASONS
+
     def test_awaiting_ci_evidence_reason_returns_its_own_disposition(self) -> None:
         """#3618: the CI-evidence park maps to its own disposition.
 
@@ -17979,7 +18116,7 @@ class TestUnproductiveAttempts:
         assert task.unproductive_attempts == 0
 
     def test_schema_version_bumped_to_32(self) -> None:
-        assert DEV_QUEUE_SCHEMA_VERSION == 67
+        assert DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_migrate_fills_unproductive_attempts_default(self) -> None:
         """migrate_dev_queue fills unproductive_attempts=0 on legacy rows (v32)."""
@@ -18282,7 +18419,7 @@ class TestPlanApprovedAtStamp:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["plan_approved_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_migrate_preserves_plan_approved_at_idempotently(self) -> None:
         """A recorded approval survives a second migration pass."""
@@ -18392,7 +18529,7 @@ class TestAdvisoryNoteMigration:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["advisory_note"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_migrate_preserves_advisory_note_idempotently(self) -> None:
         """A recorded advisory_note survives a second migration pass."""
@@ -18434,7 +18571,7 @@ class TestAdvisoryNoteMigration:
 
         store = load_dev_queue()
 
-        assert store.schema_version == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert store.schema_version == DEV_QUEUE_SCHEMA_VERSION == 68
         assert store.tasks[0].advisory_note is None
 
 
@@ -18465,7 +18602,7 @@ class TestUsageLimitActMigration:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["usage_limit_act"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_migrate_preserves_usage_limit_act_idempotently(self) -> None:
         """An intent already on the row survives a second migration pass."""
@@ -18507,7 +18644,7 @@ class TestUsageLimitActMigration:
 
         store = load_dev_queue()
 
-        assert store.schema_version == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert store.schema_version == DEV_QUEUE_SCHEMA_VERSION == 68
         assert store.tasks[0].usage_limit_act is None
 
     def test_v39_row_with_codex_orphan_link_migrates_to_v41(
@@ -18536,7 +18673,7 @@ class TestUsageLimitActMigration:
 
         migrated = migrate_dev_queue(json.loads(json.dumps(v39_data)))
         task_raw = migrated["tasks"][0]
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
         assert task_raw["usage_limit_act"] is None
         assert task_raw["codex_orphan_session_id"] == "sess-orphan"
         assert task_raw["codex_orphan_rescan_next_eligible_at"] == (
@@ -18547,7 +18684,7 @@ class TestUsageLimitActMigration:
         dev_queue_file().write_text(json.dumps(v39_data))
         store = load_dev_queue()
         task = store.tasks[0]
-        assert store.schema_version == 67
+        assert store.schema_version == 68
         assert task.usage_limit_act is None
         assert task.codex_orphan_session_id == "sess-orphan"
         assert task.codex_orphan_rescan_next_eligible_at == datetime(
@@ -18647,7 +18784,7 @@ class TestCodexOrphanLinkMigration:
         task_raw = migrated["tasks"][0]
         assert task_raw["codex_orphan_session_id"] is None
         assert task_raw["codex_orphan_rescan_next_eligible_at"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_migrate_preserves_a_recorded_link_idempotently(self) -> None:
         raw: dict[str, object] = {
@@ -18692,7 +18829,7 @@ class TestCodexOrphanLinkMigration:
 
         store = load_dev_queue()
 
-        assert store.schema_version == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert store.schema_version == DEV_QUEUE_SCHEMA_VERSION == 68
         assert store.tasks[0].codex_orphan_session_id is None
         assert store.tasks[0].codex_orphan_rescan_next_eligible_at is None
 
@@ -18718,13 +18855,13 @@ class TestV59TotalTokens:
         }
 
         migrated = migrate_dev_queue(json.loads(json.dumps(v58_data)))
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
         assert "total_tokens" not in migrated["tasks"][0]
 
         dev_queue_file().parent.mkdir(parents=True, exist_ok=True)
         dev_queue_file().write_text(json.dumps(v58_data))
         store = load_dev_queue()
-        assert store.schema_version == 67
+        assert store.schema_version == 68
         assert store.tasks[0].total_tokens is None
 
     def test_total_tokens_round_trips_through_save_and_load(self) -> None:
@@ -18756,13 +18893,13 @@ class TestV58LaunchMarker:
         }
 
         migrated = migrate_dev_queue(json.loads(json.dumps(v57_data)))
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
         assert "launch_marker" not in migrated["tasks"][0]
 
         dev_queue_file().parent.mkdir(parents=True, exist_ok=True)
         dev_queue_file().write_text(json.dumps(v57_data))
         store = load_dev_queue()
-        assert store.schema_version == 67
+        assert store.schema_version == 68
         assert store.tasks[0].launch_marker is None
 
     def test_marker_round_trips_through_save_and_load(self) -> None:
@@ -18946,7 +19083,7 @@ class TestPlanApprovedFingerprintStamp:
         }
         migrated = migrate_dev_queue(raw)
         assert migrated["tasks"][0]["plan_approved_fingerprint"] is None
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
 
     def test_migrate_preserves_plan_approved_fingerprint_idempotently(self) -> None:
         """A recorded fingerprint survives a second migration pass."""
@@ -18984,7 +19121,7 @@ class TestPlanApprovedFingerprintStamp:
             return {"schema_version": 47, "tasks": [row]}
 
         migrated = migrate_dev_queue(_v47())
-        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 67
+        assert migrated["schema_version"] == DEV_QUEUE_SCHEMA_VERSION == 68
         review_keys = ("review_approved_at", "review_approver_kind")
         for key in (*review_keys, "review_approved_sha"):
             assert key not in migrated["tasks"][0]
@@ -19651,8 +19788,8 @@ class TestApproveRefusalsNameNextCommand:
         assert str(excinfo.value).endswith(
             " No approve or `requeue --stage` can act on it until the lane pipeline"
             " includes that stage; fix the lane's pipeline.stages, or run"
-            " `cw dev-queue remove ACM-1 -c acme` and re-add the ticket. A plain"
-            " `requeue` re-runs the current stage."
+            " `cw dev-queue remove ACM-1 -c acme` and re-add the ticket."
+            f" {_EXAMPLE_B_LOSS} A plain `requeue` re-runs the current stage."
         )
 
 
@@ -19854,11 +19991,40 @@ class TestMoveAndFindRefusalsNameNextCommand:
         )
 
 
-_REMOVE_ADD_SENTENCE = (
-    " To change the stage of a PENDING row, remove it and re-add it with"
-    " --stage: `cw dev-queue remove ACM-1 -c acme`, then"
-    " `cw dev-queue add ACM-1 -c acme --stage {stage}`."
+_EXAMPLE_A_LOSS = (
+    "Removing the row discards 5 operator constraints, 2 operator resolutions,"
+    " priority 7, attempt counts (attempts 3, unproductive 0, regress 0), stage"
+    " high-water impl, plan approval and scope grants; a re-added row starts"
+    " fresh."
 )
+_EXAMPLE_B_LOSS = (
+    "Removing the row discards priority 0, attempt counts (attempts 0,"
+    " unproductive 0, regress 0), stage high-water unset, plan approval (not"
+    " approved); a re-added row starts fresh."
+)
+
+
+def _pending_example_a(stage: Stage, **overrides: object) -> TicketTask:
+    """A PENDING row holding the worked-example-A state (#4051)."""
+    fields: dict[str, object] = {
+        "status": QueueItemStatus.PENDING,
+        "stage": stage,
+        "stage_high_water": Stage.IMPL,
+        "operator_constraints": make_constraints(5),
+        "operator_resolutions": make_resolutions([10, 10]),
+        "priority": 7,
+        "attempts": 3,
+        "plan_approved_at": datetime(2026, 10, 1, tzinfo=UTC),
+        "session_id": "sess-1",
+        "stage_base_ref": "base-ref",
+        "review_approved_at": datetime(2026, 10, 2, tzinfo=UTC),
+        "review_approved_sha": "a" * 40,
+        "must_fix_override": make_override(),
+        "disposition": "approval_gate",
+        "blocked_reason": "stale",
+    }
+    fields.update(overrides)
+    return make_task(**fields)
 
 
 class TestRequeueRefusalsNameNextCommand:
@@ -19947,31 +20113,175 @@ class TestRequeueRefusalsNameNextCommand:
                 "ACM-1", "acme", native_daemon=self.fake, idempotent_pending=True
             )
 
-    @pytest.mark.parametrize(
-        ("row_stage", "target", "error_name"),
-        [
-            (Stage.PLAN, "review", "RequeueStateError"),
-            (Stage.REVIEW, "plan", "RequeueStageError"),
-        ],
-        ids=["forward", "backward"],
-    )
-    def test_pending_with_another_stage_names_remove_and_add(
-        self, row_stage: Stage, target: str, error_name: str
+    @pytest.mark.parametrize("call_name", ["precheck", "real"])
+    def test_pending_forward_restage_succeeds_in_place(
+        self,
+        call_name: str,
+        capture_events: Callable[..., list[CapturedEvent]],
     ) -> None:
-        import cw.exceptions
         from cw.dev_queue import precheck_requeue, requeue_ticket
 
-        error = getattr(cw.exceptions, error_name)
-        seed_queue([make_task(status=QueueItemStatus.PENDING, stage=row_stage)])
-        sentence = _REMOVE_ADD_SENTENCE.format(stage=target)
-        kwargs: _PendingOptIns = {"idempotent_pending": True, "infer_regress": True}
-        with pytest.raises(error) as excinfo:
-            requeue_ticket("ACM-1", "acme", target, native_daemon=self.fake, **kwargs)
-        assert str(excinfo.value).endswith(sentence)
-        assert "Run: `cw dev-queue wait ACM-1 -c acme`" in str(excinfo.value)
-        with pytest.raises(error) as excinfo:
-            precheck_requeue("ACM-1", "acme", target, native_daemon=self.fake, **kwargs)
-        assert str(excinfo.value).endswith(sentence)
+        events = capture_events("cw.dev_queue.lifecycle")
+        seed_queue([_pending_example_a(Stage.IMPL, total_cost_usd=1.5)])
+        kwargs = {"idempotent_pending": True, "infer_regress": True}
+        if call_name == "precheck":
+            precheck_requeue(
+                "ACM-1", "acme", "review", native_daemon=self.fake, **kwargs
+            )
+        result = requeue_ticket(
+            "ACM-1", "acme", "review", native_daemon=self.fake, **kwargs
+        )
+        assert result["regressed"] is False
+        assert result["already_pending"] is False
+        task = load_dev_queue().tasks[0]
+        assert task.stage == Stage.REVIEW
+        assert task.status == QueueItemStatus.PENDING
+        assert task.session_id is None
+        assert task.stage_base_ref is None
+        assert task.regress_attempts == 0
+        assert task.regressed_into_stage is None
+        assert task.stage_high_water == Stage.REVIEW
+        assert len(task.operator_constraints) == 5
+        assert len(task.operator_resolutions) == 2
+        assert (task.priority, task.attempts) == (7, 3)
+        assert task.unproductive_attempts == 0
+        assert task.total_cost_usd == 1.5
+        assert task.must_fix_override is None
+        assert task.review_approved_at is None
+        assert task.review_approved_sha is None
+        # PENDING -> PENDING clears the standard latches (not a pure no-op).
+        assert task.disposition is None
+        assert task.blocked_reason is None
+        types = [etype for etype, _payload, _corr in events]
+        assert types.count(OrchestratorEventType.TASK_STAGE_CHANGED) == 1
+        assert OrchestratorEventType.TASK_TRANSITION not in types
+        stage_event = next(
+            payload
+            for etype, payload, _corr in events
+            if etype == OrchestratorEventType.TASK_STAGE_CHANGED
+        )
+        assert stage_event["direction"] == "advance"
+
+    @pytest.mark.parametrize("target", ["plan", "impl"])
+    def test_pending_backward_restage_regresses_in_place(
+        self,
+        target: str,
+        capture_events: Callable[..., list[CapturedEvent]],
+    ) -> None:
+        from cw.dev_queue import precheck_requeue, requeue_ticket
+
+        events = capture_events("cw.dev_queue.lifecycle")
+        task = _pending_example_a(
+            Stage.REVIEW,
+            stage_high_water=Stage.REVIEW,
+            scope_grants=[make_grant()],
+        )
+        seed_queue([task])
+        kwargs = {"idempotent_pending": True, "infer_regress": True}
+        precheck_requeue("ACM-1", "acme", target, native_daemon=self.fake, **kwargs)
+        result = requeue_ticket(
+            "ACM-1", "acme", target, native_daemon=self.fake, **kwargs
+        )
+        assert result["regressed"] is True
+        assert result["regress_inferred"] is True
+        row = load_dev_queue().tasks[0]
+        assert row.stage.value == target
+        assert row.status == QueueItemStatus.PENDING
+        assert row.regress_attempts == 1
+        assert row.regressed_into_stage == Stage(target)
+        assert row.stage_high_water == Stage.REVIEW
+        assert len(row.operator_constraints) == 5
+        assert len(row.operator_resolutions) == 2
+        assert (row.attempts, row.unproductive_attempts) == (3, 0)
+        assert row.session_id is None
+        assert row.review_approved_at is None
+        if target == "plan":
+            assert row.plan_approved_at is None
+            assert row.scope_grants == []
+        else:
+            assert row.plan_approved_at is not None
+            assert row.scope_grants != []
+        types = [etype for etype, _payload, _corr in events]
+        assert OrchestratorEventType.TASK_TRANSITION not in types
+
+    def test_pending_restage_to_impl_still_needs_a_plan(self) -> None:
+        from cw.dev_queue import requeue_ticket
+        from cw.exceptions import RequeueStageError
+
+        seed_queue([make_task(status=QueueItemStatus.PENDING, stage=Stage.PLAN)])
+        before = load_dev_queue().model_dump()
+        with pytest.raises(RequeueStageError, match="no approved plan"):
+            requeue_ticket(
+                "ACM-1",
+                "acme",
+                "impl",
+                native_daemon=self.fake,
+                idempotent_pending=True,
+                infer_regress=True,
+            )
+        assert load_dev_queue().model_dump() == before
+
+    def test_pending_restage_refused_while_session_live(self) -> None:
+        from cw.dev_queue import precheck_requeue, requeue_ticket
+        from cw.exceptions import RequeueLiveSessionError
+
+        task = make_task(
+            status=QueueItemStatus.PENDING, stage=Stage.IMPL, session_id="sess-live"
+        )
+        seed_queue([task], [bound_session_for(task, surface_ref="abcd1234")])
+        self.fake._live.add("abcd1234")
+        before = load_dev_queue().model_dump()
+        kwargs = {"idempotent_pending": True, "infer_regress": True}
+        with pytest.raises(RequeueLiveSessionError):
+            precheck_requeue(
+                "ACM-1", "acme", "review", native_daemon=self.fake, **kwargs
+            )
+        with pytest.raises(RequeueLiveSessionError):
+            requeue_ticket("ACM-1", "acme", "review", native_daemon=self.fake, **kwargs)
+        assert load_dev_queue().model_dump() == before
+
+    def test_pending_backward_without_inference_still_needs_regress(self) -> None:
+        from cw.dev_queue import requeue_ticket
+        from cw.exceptions import RequeueStageError
+
+        seed_queue([make_task(status=QueueItemStatus.PENDING, stage=Stage.REVIEW)])
+        with pytest.raises(RequeueStageError, match="Use --regress") as excinfo:
+            requeue_ticket(
+                "ACM-1",
+                "acme",
+                "plan",
+                native_daemon=self.fake,
+                idempotent_pending=True,
+            )
+        assert "remove it and re-add" not in str(excinfo.value)
+        assert "cw dev-queue add" not in str(excinfo.value)
+
+    def test_non_parked_non_pending_restage_still_refused(self) -> None:
+        from cw.dev_queue import requeue_ticket
+        from cw.exceptions import RequeueStageError, RequeueStateError
+
+        seed_queue([make_task(status=QueueItemStatus.RUNNING, stage=Stage.IMPL)])
+        with pytest.raises(RequeueStateError, match="expected BLOCKED_ON_USER"):
+            requeue_ticket(
+                "ACM-1",
+                "acme",
+                "review",
+                native_daemon=self.fake,
+                idempotent_pending=True,
+                infer_regress=True,
+            )
+        with pytest.raises(RequeueStageError, match="Cannot regress") as excinfo:
+            requeue_ticket(
+                "ACM-1",
+                "acme",
+                "plan",
+                allow_regress=True,
+                native_daemon=self.fake,
+                idempotent_pending=True,
+            )
+        assert "expected PENDING, BLOCKED_ON_USER or AWAITING_OPERATOR_SIGNOFF" in str(
+            excinfo.value
+        )
 
     def test_pending_regress_at_the_same_stage_has_no_remove_add_sentence(self) -> None:
         from cw.dev_queue import requeue_ticket
@@ -20078,6 +20388,24 @@ class TestRequeueRefusalsNameNextCommand:
             " No --stage requeue can act on a row whose stage is not in its lane"
             " pipeline; fix the lane's pipeline.stages, or run"
             " `cw dev-queue remove ACM-1 -c acme` and re-add the ticket."
+            f" {_EXAMPLE_B_LOSS}"
+        )
+
+    def test_current_stage_not_in_pipeline_names_what_removal_discards(self) -> None:
+        from cw.dev_queue import requeue_ticket
+        from cw.exceptions import RequeueStageError
+
+        row = _pending_example_a(
+            Stage.IMPL, status=QueueItemStatus.BLOCKED_ON_USER
+        ).model_copy(update={"stage": Stage.HARDEN})
+        seed_queue([row])
+        with pytest.raises(RequeueStageError, match="is not in the pipeline") as exc:
+            requeue_ticket("ACM-1", "acme", "review", native_daemon=self.fake)
+        assert str(exc.value).endswith(
+            " No --stage requeue can act on a row whose stage is not in its lane"
+            " pipeline; fix the lane's pipeline.stages, or run"
+            " `cw dev-queue remove ACM-1 -c acme` and re-add the ticket."
+            f" {_EXAMPLE_A_LOSS}"
         )
 
     def test_target_stage_not_in_pipeline(self, tmp_path: Path) -> None:
@@ -20538,3 +20866,78 @@ def _strict_task(
     return build_queued_task(ticket_id, client, lane=lane, stage=Stage.PLAN).model_copy(
         update={"status": status}
     )
+
+
+class TestGateNotRunParksAtImplAndReview:
+    """#4268: Step 2.5 and Step 3b park ``gate_not_run`` at their own stage.
+
+    The generic Rule 5 park already handles any stage: BLOCKED_ON_USER, the
+    stage kept, disposition ``gate_not_run``, and no unproductive charge.
+    """
+
+    @pytest.mark.parametrize(
+        ("stage", "blocker_stage"),
+        [(Stage.IMPL, "stage2_impl"), (Stage.REVIEW, "stage3_review")],
+    )
+    def test_gate_not_run_parks_and_keeps_the_stage(
+        self, tmp_path: Path, stage: Stage, blocker_stage: str
+    ) -> None:
+        from cw.dispatch import apply_staged_decision
+
+        task = _make_ticket_task(
+            ticket_id="GNR-1",
+            client="test-client",
+            status=QueueItemStatus.RUNNING,
+            stage=stage,
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        clients = {
+            "test-client": ClientConfig(name="test-client", workspace_path=tmp_path)
+        }
+        last_result: dict[str, object] = {
+            "status": "blocked",
+            "pr": None,
+            "blocker": {
+                "stage": blocker_stage,
+                "reason": "gate_not_run",
+                "retry_eligible": False,
+                "details": "Step 2.5 gate not run: gate 3; job none",
+            },
+        }
+
+        apply_staged_decision(task, "blocked", last_result, clients)
+
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
+        assert task.stage == stage
+        assert task.disposition == "gate_not_run"
+        assert task.blocked_reason == "gate_not_run"
+        assert task.unproductive_attempts == 0
+
+    @pytest.mark.parametrize("stage", [Stage.IMPL, Stage.REVIEW])
+    def test_gate_not_run_charges_no_unproductive_attempt(
+        self, tmp_path: Path, stage: Stage
+    ) -> None:
+        from cw.dispatch.routing.stage_failure import _route_stage_failure
+
+        task = _make_ticket_task(
+            ticket_id="GNR-2",
+            client="test-client",
+            status=QueueItemStatus.RUNNING,
+            stage=stage,
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        blocker: dict[str, object] = {"stage": "stage2_impl", "reason": "gate_not_run"}
+        _route_stage_failure(
+            task,
+            {"test-client": ClientConfig(name="test-client", workspace_path=tmp_path)},
+            "blocked",
+            {"status": "blocked", "blocker": blocker},
+            blocker,
+            "gate_not_run",
+            "gate_not_run",
+            claim_unproductive=True,
+        )
+
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
+        assert task.stage == stage
+        assert task.unproductive_attempts == 0

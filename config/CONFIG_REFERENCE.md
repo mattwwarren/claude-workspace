@@ -68,7 +68,7 @@ State is stored at `~/.local/share/cw/` (or `$XDG_DATA_HOME/cw/`).
 | `outbox` | OutboxConfig | `{enabled: true, max_entries_per_run: 20}` | The outbox drain (RFC 0019 O2, #3706): `enabled` (bool, default `true`) lets the dispatch tick launch a `cw outbox drain` for this client; `max_entries_per_run` (1 to 100, default 20) caps the entries one drain run claims. See [Outbox drain](#outbox-drain). |
 | `epic` | EpicConfig | `{max_diff_lines: null}` | The epic size ceiling (RFC 0020 B1, #3783): `max_diff_lines` (int, at least 1, default unset) caps the changed lines of a `cw dev-queue add --base` epic base. Enqueue refuses over it; `cw doctor` reports it as advisory only (`epic-base/<client>/<branch>`); unset means no refusal and no over-ceiling warning (a merge-probe conflict or a suspected branch-protection misconfiguration still warns). See [Epic size ceiling](#epic-size-ceiling). |
 | `tracker_mcp_gate` | TrackerMcpGateConfig \| null | `null` | **Deprecated (RFC 0019 R1, #3702): use `bindings.tickets`.** Still accepted: on load it is validated as before, migrated into `bindings.tickets` (`plugin_id` to `mcp.claude-native.plugin_id`, `servers.<backend>` to `mcp.<backend>.server`, `enabled`/`settings_path` to `preflight`) with a once-per-client warning, and setting it beside `bindings.tickets` is an error. Per-client opt-in for the #2442 pre-dispatch tracker-MCP gate. `null` (the default) means the gate never runs for this client and never reads any branch's settings file; there is no fleet-wide `orchestrator.yaml` switch. Sub-fields: `enabled: bool = false` (must be `true` for the gate to run), `plugin_id: str \| null = null` (the exact `enabledPlugins` key your tracker's MCP plugin registers under, e.g. `"linear@acme-marketplace"`; matched verbatim, no `@`-suffix stripping, case-sensitive; applies to **claude-native** rows only since #3055), `settings_path: str = ".claude/settings.json"` (repo-relative file read from the ticket branch via `git show`; claude-native rows only), `servers: dict[str, str] \| null = null` (#3055; keys `codex` / `opencode`, value the MCP server name that backend's config declares for the tracker, e.g. `{opencode: linear}`; applies to that backend's rows only: opencode PLAN/IMPL rows and, since #3060, codex PLAN rows are gated; codex REVIEW is doctor-reported only. On a non-GitHub tracker a codex PLAN row with no usable `servers.codex` parks before spawn, and the PLAN run itself blocks `tracker_mcp_unavailable_pre_dispatch` when the gate is unset). At least one of `plugin_id` or a non-empty `servers` is required. For an opencode row on a non-GitHub tracker, dispatch reads the user-layer `~/.config/opencode/opencode.json` in process and parks the row when `mcp.<server>` is absent or `enabled: false`; a GitHub tracker is never read, an unset tracker fails open with one warning, and any project or system config layer, an `OPENCODE_CONFIG*` env var, a JSONC file or an unreadable file fails open (the reading is UNKNOWN). The check is declaration-only: `cw doctor` (`harness-capabilities/<client>/<lane>/<backend>` since RFC 0019 H2b #3744; the retired `tracker-mcp/<client>/<lane>/<backend>` before it) says "declared in <path>; auth, env and headless load unverified". Before a PLAN/IMPL-stage claude-native ticket is claimed, a branch whose settings file parses but whose `enabledPlugins` (an object of `"<plugin>@<marketplace>": bool`, or a list of plugin ids) lacks `plugin_id` or sets it `false` is parked `BLOCKED_ON_USER` (disposition `binding_unreachable` since #3744, `tracker_mcp_gate` before; a codex row with no usable `servers.codex` parks `binding_unbound`) instead of spawned. Fails open — spawn proceeds, reason logged once — when the branch does not exist yet, the file is missing, the JSON is malformed, or `enabledPlugins` is absent or an unrecognized shape. |
-| `mechanical_conflict_repair` | MechanicalConflictRepairConfig \| null | `null` | Per-client opt-in for the #2917 `repair_mechanical_conflict` review recipe: presence of the entry is the opt-in (with `review_recipes_enabled: true`), and a lane or ticket `review_recipes: {repair_mechanical_conflict: false}` vetoes it, while `true` without an entry never fires. When a shipped PR's conflicts all match `paths`, the recipe merges `origin/<default>` into the branch in a scratch tree, runs `repair_command`, checks nothing outside `paths` changed, runs `verify_command`, and force-pushes with a lease. Sub-fields: `paths: list[str]` (required, non-empty; anchored repo-relative globs, `**` crosses directories and `*` does not; no leading `/` or `./`, no trailing `/` (use `dir/**`), no `.`/`..` segment, no backslash), `repair_command: list[str]` and `verify_command: list[str]` (required argv lists, no shell; a relative `argv[0]` containing `/` is read from the currently checked-out working tree of the client's git directory (`repo_path`, or `workspace_path` for a legacy client), never the PR branch and never the default branch: cw fetches but does not update that checkout, so a missing or stale script shows up as `repair_failed` / `check_failed`; use an absolute path or a bare `PATH` name to avoid depending on it), `repair_timeout_seconds: int = 300` and `verify_timeout_seconds: int = 120` (each 1-600; the repair job runs inline in the dispatch tick's reconcile step, so the whole dispatch tick waits on it, and `cw watchdog tick` reports the loop as stalled when the newest `dispatch.tick` is older than `max(4 x tick_interval_seconds, 600 s)`: keep `repair_timeout_seconds + verify_timeout_seconds` plus about one tick interval under 600 s). Unknown sub-keys fail loud. Operator view: [`docs/dispatch-runbook.md`](../docs/dispatch-runbook.md#declared-path-conflict-repair-repair_mechanical_conflict-2917). |
+| `mechanical_conflict_repair` | MechanicalConflictRepairConfig \| null | `null` | Per-client opt-in for the #2917 `repair_mechanical_conflict` review recipe: presence of the entry is the opt-in (with `review_recipes_enabled: true`), and a lane or ticket `review_recipes: {repair_mechanical_conflict: false}` vetoes it, while `true` without an entry never fires. When a shipped PR's conflicts all match `paths`, the recipe merges `origin/<default>` into the branch in a scratch tree, runs `repair_command`, checks nothing outside `paths` changed, runs `verify_command`, and force-pushes with a lease. Sub-fields: `paths: list[str]` (required, non-empty; anchored repo-relative globs, `**` crosses directories and `*` does not; no leading `/` or `./`, no trailing `/` (use `dir/**`), no `.`/`..` segment, no backslash), `repair_command: list[str]` and `verify_command: list[str]` (required argv lists, no shell; a relative `argv[0]` containing `/` is read from the currently checked-out working tree of the client's git directory (`repo_path`, or `workspace_path` for a legacy client), never the PR branch and never the default branch: cw fetches but does not update that checkout, so a missing or stale script shows up as `repair_failed` / `check_failed`; use an absolute path or a bare `PATH` name to avoid depending on it), `repair_timeout_seconds: int = 300` and `verify_timeout_seconds: int = 120` (each 1-600; they bound nothing: the repair runs in a detached job and no command is stopped by a clock (#4269), so the dispatch tick never waits on it; their sum is the age at which a running job is signalled once as `session.needs_attention` with `paused_status: repair_job_slow`). Unknown sub-keys fail loud. Operator view: [`docs/dispatch-runbook.md`](../docs/dispatch-runbook.md#declared-path-conflict-repair-repair_mechanical_conflict-2917). |
 | `worker_effort` | string \| null | none (medium on claude-opus-5-5 pins) | Effort level for DAEMON-origin worker spawns, forwarded as `--effort <level>` to `claude --bg` from both initial spawn and DAEMON-origin resume (#2350). Closed set: `low`, `medium`, `high`, `xhigh`, `max`, or `inherit` (no flag; the operator's effort applies, also on an Opus 5.5 pin). An explicit level is always forwarded, on any model. Unset forwards `medium` only on a full `claude-opus-5-5*` id; unset on any other model, or with no `worker_model`, emits no flag. USER-origin sessions ignore it. No per-stage override: effort follows the effective model (`stage_config.model or worker_model`). |
 | `review` | ReviewConfig | `convergence: blocking` | Per-client review convergence mode (#2787). Sub-fields: `convergence: blocking \| clean = blocking`, `max_cycles: int = 8` (a clean-mode backstop on fix cycles dispatched in the current epoch, ignored in `blocking` mode, where the cap stays 5), `confirm_backend: codex \| claude \| none` (unset resolves to the family that differs from the loop's: `codex` for the Claude-native loop, `claude` for a codex lane, and `claude` for an opencode lane, whose loop has no confirm family), `default_merge_tolerance: bool = true` (#2815, #2979; clean mode only, inert in `blocking`: finalize's tip check accepts a merge of `origin/<default-branch>` made after the last clean round when git itself would have written it (no conflict resolution, no hand edit), whatever files it touches and on every loop backend; `false` restores the strict rule, where any commit after the last clean round, a merge included, forces another review round (claude-native: full or delta, as `cw review converge basis` says); since #2861 the same setting also governs `cw review converge init`, `converge status` and the dispatch REVIEW staleness gate, and `false` makes all three strict too; see `docs/dispatch-runbook.md` "Default-branch merge policy (#2979)"; a merge that carries a conflict resolution or a hand edit is reviewed over the resolution alone by `cw review converge delta-confirm` (#2980), which needs no key of its own and is off whenever this is `false`; the retired `default_merge_delta_confirm` key, #2918, is stripped on load with a one-time warning: delete it from `clients.yaml`), `confirm_reentry: bool = true` (#2807; clean mode only, inert in `blocking`, and only on a codex REVIEW lane whose codex fix loop is enabled: a Claude confirm round that finds MUST_FIX findings re-enters the codex fix loop in the same session with those findings as seeds, and a requeue after such a park seeds the first loop, instead of parking with an unseeded requeue as the only exit. Bounded by `max_cycles` (each dirty confirm is charged one fix cycle) and oscillation, plus the wall-clock budget only when one is passed (`cw codex run --wall-clock-budget-seconds`; dispatched lanes pass none); worst case `effective_max_cycles + 1` codex loop runs (9 at the clean default), each with a full codex review and one Claude confirm; fix cycles dispatched per epoch stay bounded by `max_cycles` (#2816). `false` restores the park on the first Claude MUST_FIX (a requeue that finds the ledger `awaiting_confirm` at HEAD runs only the confirm, so a dirty confirm there parks and the next requeue seeds the loop); not stamped into `.claude/cw-context.json`), `engine: ReviewEngineConfig \| null = null` (#3036; the repo's own review skill as the round engine, requires `convergence: clean`; see [Review Engine](#review-engine)), `attestation: ReviewAttestationConfig \| null = null` (#3040; extra migration-renumber rules for `cw review attestation check`, valid in either mode; `pr_section: bool = false` (#3043) also writes the `## Review sign-off` section into the PR body; see [Review Attestation](#review-attestation)). `debt_autoenqueue: ReviewDebtAutoEnqueueConfig \| null = null` (#3045; presence is the toggle, see [Review Debt Auto-Enqueue](#review-debt-auto-enqueue)). `blocking` is today's behavior, byte for byte. `clean` runs review rounds (later loop rounds may be delta) until a round returns no new accepted findings, then one independent confirmation round in `confirm_backend`; an unavailable backend blocks the ticket (`confirm_backend_unavailable`, uncharged) rather than skipping the round, and `none` is the explicit opt-out the sentinel records. Clean mode applies to the Claude-native `/auto-dev-review` and `/prep-pr` prose and to the codex REVIEW lane (#2791: the `cw codex run` driver records the codex loop and, when `confirm_backend` is unset, runs an independent `claude -p` confirm) and to the opencode REVIEW lane (#2806: the opencode agent drives the ledger from its prompt with `cw review converge ... --loop-backend opencode` and runs the confirm round through `cw review confirm`); the removed `local` (aider) backend wrote no convergence ledger and is no longer accepted (#3995: a `clients.yaml` naming it fails to load), and a lane whose backend is an unrecognized string is blocked before any agent runs (`unknown executor backend`) and reported by `cw doctor` on a `clean` client as `[FAIL] review-convergence/<client>/<lane>`; rows parked before RFC 0019 H2 (#3709) on a backend with no ledger carry `clean_review_unsupported_backend` (#2797). **Default-on egress on opencode lanes:** an opencode-lane client under `convergence: clean` with `confirm_backend` unset runs its confirm round as `cw review confirm --backend claude`, which sends the diff, plan and ticket context to Claude under the operator's own Claude login, in the same reviewer sandbox as the codex lane (below). On an opencode lane `confirm_backend: codex` is not an opt-out: it is independent of the opencode loop and sends the same context to Codex instead, so `confirm_backend: none` is the only no-egress choice, and it forfeits the independent round (the ledger converges on the opencode agent's own loop round alone). Tickets already parked on `clean_review_unsupported_backend` from an opencode lane begin this egress on their first requeue after the upgrade; set `review.confirm_backend: none` before requeueing to avoid it. `confirm_reentry` is inert on opencode lanes (there is no codex fix loop to re-enter; a dirty confirm sends the agent back to its own loop). **Default-on egress on codex lanes:** a codex-lane client under `convergence: clean` with `confirm_backend` unset sends its diff, plan and ticket context to Claude under the operator's own Claude login, starting with the release that ships #2791; `confirm_backend: none` or `confirm_backend: codex` is the opt-out (both converge on the clean codex round alone, and the sentinel records which). The reviewer runs `claude -p` with `cwd` at the task worktree, the tool set `Read,Grep,Glob` only, `--permission-mode dontAsk`, empty settings sources (no operator or project hooks), no MCP servers and no `--add-dir`. The prompt carries the diff, the approved plan (`.cw/plan.md`), the ticket title and body, the ticket's comments (every comment the pipeline did not post itself, fetched live from the tracker), the finding dispositions an operator already settled, and the repo's review configuration (reviewer agent specs, `.claude/review-extras.md`, the `CLAUDE.md` quality gates and ruff settings). Beyond the prompt, `Read`, `Grep` and `Glob` can pull any file under the task worktree into Claude's context, untracked and gitignored files included (`.env`, `.claude/settings.local.json`, `.cw/` state); Claude Code (not cw) enforces the worktree boundary: a direct read of a path outside the worktree was denied on the `claude` version where the envelope was captured, but symlinks inside the worktree that point outside it were not exercised, so their targets are not verified as unreadable. On a codex lane the only hard boundary is the operator's `review.confirm_backend` opt-out (`codex` or `none`); on an opencode lane only `none` avoids egress. The confirm runs on `client.worker_model` when that is set, and on Claude's own default model otherwise. **Uncapped confirm spend (#2812):** there is no spend ceiling and no setting for one; the bounds are `max_cycles`, the wall-clock budget (only when one is passed) and the loop iteration backstop, and the CLI's self-reported cost is not recorded (INFO log line only). Set `confirm_backend: none` or `convergence: blocking` to bound cost (ADR-0021). A reviewer that changes the worktree's HEAD or `git status` parks the ticket: on a codex lane as `codex_review_worktree_mutated`; on an opencode lane `cw review confirm` exits 4 (cause `worktree_mutated`) and the agent parks `agent_block`. Raising `review.max_cycles` releases a `max_cycles` stop on a same-tip requeue, taking effect when the requeued session spawns. The worker reads it from `.claude/cw-context.json` (schema v15). An interactive `/auto-dev` or `/auto-dev-review` run on a `clean` client refuses and must be dispatched through `cw dev-queue`. `tolerated_worktree_paths: list[str] = []` (#3693; opt-in, exact repo-relative paths only, no globs, at most 16 entries of at most 200 characters; `[]` is the default and changes nothing; read from the live client config, not stamped into `.claude/cw-context.json`; honored by the dirty-start check and the post-review mutation check, which tolerate any `git status` for that exact path with no content check and log one WARNING per evaluation naming the path and the check; it does NOT reach the finalize `DIRTY_TREE` gate or any project-owned script, so the finalize half still needs the restore-then-requeue workaround). Example: `review: {convergence: clean, max_cycles: 8, confirm_backend: codex}`. |
 | `repo_path` | path | *none** | Shared repo path (worktree mode) |
@@ -1777,15 +1777,31 @@ process on the host, so a sibling worktree's identical test run keeps the loop
 alive, and `pgrep -f` also matches the loop's own shell, whose command line
 contains the pattern. The loop can therefore never exit, even with a single
 worker, and the session strands. This guidance differs from the async-spawn
-case: run the command in the foreground with `timeout <N>` and a matching tool
-timeout, or wait on something you started through its own pid or exit-code
-file. The rule applies to backgrounded calls as well, and it is the one rule a
+case: run a quality gate or a `git push` as a gate job (Worker Execution
+Discipline rule 8), and any other command in the foreground; to wait on
+something you started, wait on its own pid or exit-code file. The rule applies to backgrounded calls as well, and it is the one rule a
 backgrounded call is not exempt from.
 
 Still allowed: a one-off `pgrep -af x` outside a loop, `for` and `select`
 loops, `kill -0 "$pid"` loops, exit-code-file polls such as
 `until [ -f <rc> ]`, the words inside a quoted multi-word argument or a comment,
 and `done < <(pgrep ...)` on a loop that is not itself a wait on `pgrep`.
+
+Gate job exemption (#4267): a call that is nothing but one `gate_job.py run`
+simple command (the basename, or the unexpanded `$GATE_JOB` / `${GATE_JOB}`
+token, with or without `python3`) is a sanctioned poll and is exempt from the
+repeat rule only. The bare no-op and bare `sleep` rules also apply to the job's
+`--command` string, and the process-scan rule sees inside it, so a job cannot
+carry a `sleep` poll or a `pgrep` loop past the guard. The same recogniser lets
+`cw guard-git-stash` and `cw guard-hook-install` check the `--command` string.
+See [Gate jobs](#gate-jobs-4267).
+
+Confirm-job exemption: a call that is nothing but one
+`cw review converge confirm-job ...` simple command (with or without its
+`>`/`2>` redirects into `.cw/`) is the sanctioned poll of the detached
+confirmation round, and is exempt from the repeat rule only. A compound call
+(`; echo x`, `a && ...`), a `bash -c` wrapper, any other `cw review converge`
+subcommand, or a command the tokeniser cannot parse is not exempt.
 
 The matcher is best-effort, not adversarial. It tokenises with `shlex`
 (comment-safe, so a trailing `# note` does not hide the next line) and follows
@@ -1989,13 +2005,17 @@ Interactive sessions are never affected — the Monitor/background guidance for
 interactive orchestrators still applies there — and any cwd with no ancestor
 `.claude/cw-context.json` is structurally exempt.
 
-The refusal text names the sanctioned retry: run the command in the
-foreground under a shell-level `timeout <N> <cmd>` with the Bash tool's own
-`timeout` parameter set to at least `N * 1000` ms (up to 600000ms). Work that
-genuinely exceeds 600s uses the #2291 pattern instead — a shell-level detached
-launch (`setsid nohup <cmd> > <log> 2>&1; echo $? > <rc>`) followed by bounded
-foreground polls (`timeout <N> bash -c 'until [ -f <rc> ]; do sleep 5; done'`)
-— which never ends a turn waiting on a notification and is not refused.
+The refusal text names the sanctioned retry, in the foreground. Every quality
+gate and every `git push` runs as a gate job, which has no time limit:
+`python3 <path>/gate_job.py run --name <gate>` with the Bash tool call's own
+`timeout` at least 200000 ms, then the printed command again while it says
+`CW_GATE_JOB_PENDING` (`auto-dev.md` Worker Execution Discipline rule 8; see
+[Gate jobs](#gate-jobs-4267)). A short network call keeps a shell-level
+`timeout <N> <cmd>` with the Bash tool call's own `timeout` at least
+`N * 1000` ms (rule 1). Any other long command also runs as a gate job,
+`python3 <path>/gate_job.py run --name <label> --command '<cmd>'`, polled the
+same way; it never ends a turn waiting on an untracked notification and is not
+refused.
 
 Every refusal records a `guard.background_tool_refused` event (see
 [docs/events.md](../docs/events.md)) carrying the tool name, client, lane,
@@ -2222,6 +2242,58 @@ checked.
 `settings.local.json`, which codex and opencode runners do not write, so a
 worker on those backends is covered by prompt text only (the shared stage
 preamble and the codex fix-prompt scope rules), not by a hard check.
+
+#### Host-Wide Kill Guard (#4062)
+
+`cw guard-host-kill` is the sixth command on the `"Bash"` PreToolUse matcher
+in a Claude-hosted headless worker's `settings.local.json`, after
+`cw guard-git-stash`. It refuses `killall` in every form except its info
+flags, and `pkill` except its info flags and the parent-scoped forms
+(`-P <pid>`, `-P<digit or $>`, `--parent`, `--parent=...`) before any `--`.
+The parent flag must be in option position: in `pkill -F -P1 x` the `-P1` is the
+value of `-F`, so the call is refused.
+A parent-scoped `pkill` that also carries `--inverse` (or an abbreviation such
+as `--inv`), or a lowercase `v` in a short option (`-v`, `-fv`), is refused,
+since that negates the parent scope too.
+It finds the command word past keywords, `NAME=value` assignments and the
+wrapper commands (`sudo`, `env`, `timeout`, `xargs` and the rest), and it
+follows `bash -c`, `sh -c` and `eval` two levels deep. Operator and
+interactive sessions are never refused. There is no toggle and no event.
+
+**Unguarded session kinds:** the review fix agent and the address-review worker
+run with `headless=False`, so `guard-host-kill`, `guard-git-stash` and
+`guard-hook-install` do not refuse anything they run. For host-wide kills, the
+rule in their prompt is their only protection. Extending the guard to those
+sessions is tracked in #4155.
+
+Refusal text (exit 2 on stderr) starts `BLOCKED (#4062): ` and ends with the
+safe form, shown here on one line:
+
+```text
+To stop a process you started, signal its own pid: record it in this worktree when you start it (`mkdir -p "$(git rev-parse --show-toplevel)/.cw"; <command> & echo $! > "$(git rev-parse --show-toplevel)/.cw/<name>.pid"`), then run `kill "$(cat "$(git rev-parse --show-toplevel)/.cw/<name>.pid")"`; `pkill -P <pid>` signals that process's children. To bound a command, run it under `timeout <N>`.
+```
+
+Help line: `Refuse pkill and killall by name or pattern from a headless worker's Bash call.`
+
+Residual gaps, allowed on purpose and documented here: `kill $(pgrep ...)`,
+`pgrep ... | xargs kill` and a pid captured from `pgrep`, `pidof` or `ps`
+(dataflow a token guard cannot follow); `fuser -k` (matches by file or port);
+`kill -1`; `pkill -P 1` or `-P 0` (the parent value is not validated);
+backticks and `$(...)` inside double quotes; `$VAR` as the command; `find
+-exec`; `env -S`; `su -c`; `uv run pkill`, `flock`, `watch` and `parallel`
+(runners the guard does not walk); `true;>log pkill x` and `true &&>log pkill x` (a separator glued to a
+redirect is not a segment boundary); `pkill -P $(cat a.pid) --inverse` (the
+unquoted substitution splits the command, so an inverse flag after it, `-v`
+included, is not seen); `ssh host pkill` and `docker exec` (a remote process
+table); a third level of nesting; and scripts that kill internally.
+A command the shared scanner cannot parse at the top level is allowed too, as
+for the sibling guards (#4149); a nested script it cannot parse is skipped and
+the rest of the command is still checked. The list is not exhaustive: the guard
+is best-effort and allows any shell shape or runner it does not model. Codex and
+opencode workers are covered by prompt text only.
+
+The guard reads `cw guard-host-kill` from each spawn's settings, so a worker
+spawned after this change picks it up; a running worker keeps its own hook set.
 
 ## Orchestrator Configuration (`~/.claude-workspace/orchestrator.yaml`)
 
@@ -2687,8 +2759,10 @@ worker_tmp_fallback_retention_days: 7
 worker_tmp_fallback_retention_interval_minutes: 60
 
 # Retention for the dated event-inbox archives (#4026). The inbox auto-prune
-# moves pruned events into events/inbox.<UTC date>.jsonl; nothing reads those
-# files back. `cw dev-queue serve` sweeps them hourly after a tick: a file whose
+# moves pruned events into events/inbox.<UTC date>.jsonl; only
+# `cw usage-report --flow` reads those files back (#4244), and it never changes
+# them. Deleting them shortens the history that report can cover.
+# `cw dev-queue serve` sweeps them hourly after a tick: a file whose
 # filename date is more than this many days before today (UTC) is deleted.
 # 0 keeps archives forever. Only inbox.<date>.jsonl names are touched: the live
 # inbox.jsonl, cursors, lock files and the session-store archives
@@ -3361,8 +3435,18 @@ of RFC 0011 Wave 1 (Sprint 1), Epic #I`.
 
 ## Quality Gate Timeouts (`quality_gates.timeouts`, #2758)
 
-`/prep-pr` Step 7 asks `prep_pr_state.py gate-timeout <gate-name>` for each
-gate's foreground ceiling. The built-in table (`mypy` and `pytest` 600 s,
+**No longer bounds a Claude-native gate run (#4267).** Every quality gate, at
+the impl, review, PR and finalize sites, now runs as a gate job with no time
+limit (see [Gate jobs](#gate-jobs-4267) below), so no Claude-native gate reads
+this key. The values are a signal threshold only (the codex `gate_slow` signal),
+never a budget, and `prep_pr_state.py` has no poll limit and no `gate-elapsed`
+subcommand.
+`prep_pr_state.py gate-timeout` still answers, and the map is still parsed and
+validated as described below; it only matters to a caller that asks for it,
+such as the fallback path on a host without the job runner.
+
+`prep_pr_state.py gate-timeout <gate-name>` reports each gate's foreground
+ceiling. The built-in table (`mypy` and `pytest` 600 s,
 `pre-commit` 480 s, anything else 480 s) can be raised or lowered per repo in
 `.claude/project-config.yaml`:
 
@@ -3403,6 +3487,47 @@ This key is unrelated to the `quality_gates:` key removed by #1616 (that one was
 never read). `claude-workspace` sets `pre-commit: 600`: its full hook suite runs
 the test suite and outgrew the 480 s default.
 
+### Gate jobs (#4267)
+
+A Claude-native worker runs each quality gate and each `git push` on a PR or
+finalize site (`/prep-pr` Steps 1, 7 and 8, ship-it Step 2, finalize Steps
+4c.1b, 4c.2, 4c.5 and 4c.6) as a gate job, through
+`.claude/scripts/gate_job.py` (installed by `scripts/install-skills.sh`; the
+resolver probes `.claude/scripts/`, `scripts/`, then `~/.claude/scripts/`). No
+config key sets it.
+
+- **Start or attach, then poll.** `gate_job.py run --name <gate> [--command
+  '<cmd>']` starts the gate as a detached job, or attaches to the running job
+  for the same gate, HEAD and tree, and waits up to 160 s. A caller gives each
+  call a Bash tool `timeout` of at least 200000 ms and no shell `timeout`
+  wrapper. While the job runs the call exits 75 with a `CW_GATE_JOB_PENDING
+  job=<id> elapsed_s=<n> pgid=<n>` line naming the poll command,
+  `gate_job.py run --job <id>`, which the caller runs again. A call with no
+  DONE line has no verdict.
+- **Verdict.** `CW_GATE_JOB_DONE ... exit=<code>` is the only verdict; the
+  gate's output is replayed between two DONE lines, and `<code>` is the gate's
+  own status, 75 included. `CW_GATE_JOB_STALE` (HEAD or tree moved; same
+  replay and `log=` path), `CW_GATE_JOB_LOST`, `CW_GATE_JOB_COLLECTED` and
+  `CW_GATE_JOB_ERROR` are not verdicts. `CW_GATE_JOB_NOT_RUN` (three lost jobs
+  for one gate) is the `gate_not_run` park (`docs/headless-contract.md`).
+- **No time limit, no timer.** `elapsed_s` and `pgid` are information only:
+  cw compares, signals and kills nothing. End a hung job by hand
+  (`docs/dispatch-runbook.md`, "Hung or slow gate job"). Inside a job the
+  runner waits for the [host gate slot](#host-gate-slot) itself instead of
+  exiting 75 busy.
+- **State.** Jobs live in `<worktree>/.cw/gate-jobs/<id>/` (gitignored):
+  `job.json`, `process.json`, `output.log` and, once the gate exits,
+  `exit.json`.
+- **Turn end and emit.** While a job is live, the Stop hook blocks a headless
+  turn from ending (early return `gate_job_running`) and `cw result emit`
+  refuses, each naming the poll command.
+- **Guards.** `cw guard-busy-wait` exempts a lone `gate_job.py run` call from
+  its repeat rule only; see [Busy-Wait Guard](#busy-wait-guard-1946).
+- **Fallback.** With no usable `gate_job.py`, or a start call that printed
+  `CW_GATE_JOB_ERROR ... job=none`, the caller runs today's foreground path
+  with a `gate_job_unavailable: <cause>` friction line. Re-run
+  `scripts/install-skills.sh` to install the runner.
+
 ### Host gate slot
 
 Concurrent all-core test runs (`pytest -n auto`, `-n logical`) oversubscribe the
@@ -3415,8 +3540,10 @@ a command that runs pytest with an all-core flag (on this repo,
 `pytest-not-integration`). Serial gates are never slotted.
 
 - **What is slotted.** `/prep-pr` Step 7, finalize Steps 4c.1b, 4c.5 and 4c.6
-  (each runs `prep_pr_state.py gate-run <name>` for a `host_slot` gate), and the
-  monolith Mitigation 1 fence in `auto-dev.md` (`gate_slot.py --command`).
+  (each runs `prep_pr_state.py gate-run <name>` for a `host_slot` gate), and
+  every gate job whose command runs an all-core test (the runner takes the slot
+  itself, so the Step 2.5 and monolith Mitigation 1 jobs carry no slot call of
+  their own; only their no-runner fallback runs `gate_slot.py --command`).
 - **Busy exit.** When the slot is held, the call waits 160 s, never starts the
   command, and exits 75 with a `CW_GATE_SLOT_BUSY gate=... holder_pid=... --
   did NOT run; re-issue the identical call` line on stderr. The caller re-issues

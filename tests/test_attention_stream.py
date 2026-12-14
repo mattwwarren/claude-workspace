@@ -25,6 +25,7 @@ from cw.attention_stream import (
     latch_at_anchor,
     latch_from_extra,
     next_command_for_event,
+    next_command_for_row,
 )
 from cw.attention_watch import (
     Latch,
@@ -1124,6 +1125,17 @@ class TestSharedHelpers:
         rows = RowIndex(load_dev_queue(), ACME)
 
         assert next_command_for_event(event, rows, [], ViewSources()) is None
+
+    def test_next_command_for_row_equals_the_event_form(self) -> None:
+        seed_queue([make_task(status=QueueItemStatus.PENDING)])
+        rows = RowIndex(load_dev_queue(), ACME)
+        row = rows.row(ACME_TICKET)
+        assert row is not None
+
+        by_row = next_command_for_row(row, [], ViewSources())
+
+        assert by_row == next_command_for_event(_page(), rows, [], ViewSources())
+        assert by_row == f"cw dev-queue wait {ACME_TICKET} -c {ACME}"
 
     def test_latch_from_extra_restores_current_version(self) -> None:
         event = _page()

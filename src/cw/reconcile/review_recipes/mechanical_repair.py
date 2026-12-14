@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING
 from cw._git import git_clean_env
 from cw.reconcile.review_recipes._shared import (
     _ATTENTION_MERGE_BLOCKED,
+    _EVIDENCE_NEW_SHA,
     RECIPE_REPAIR_MECHANICAL_CONFLICT,
     _detect_by_attention_state,
 )
@@ -60,7 +61,6 @@ from cw.reconcile.review_recipes.mechanical_repair_git import (
     verify_outside_scope_identical,
 )
 from cw.reconcile.review_recipes.repair_engine import (
-    _EVIDENCE_NEW_SHA,
     AttemptLatch,
     RepairSpec,
     Staged,
@@ -186,7 +186,7 @@ def _rewrite(
         resolve_argv(entry.repair_command, prep.repo),
         cwd=scratch,
         env=env,
-        timeout=entry.repair_timeout_seconds,
+        watch=state.hooks.watch,
         client=client,
         ticket=ticket,
     )
@@ -216,7 +216,7 @@ def _rewrite(
         resolve_argv(entry.verify_command, prep.repo),
         cwd=scratch,
         env=env,
-        timeout=entry.verify_timeout_seconds,
+        watch=state.hooks.watch,
         client=client,
         ticket=ticket,
     )
@@ -233,6 +233,16 @@ def _rewrite(
     return new_sha
 
 
+def _slow_after_seconds(client_cfg: ClientConfig) -> int:
+    """The repair and verify timeout keys' sum: the slow-job signal age (#4269)."""
+    entry = _entry(client_cfg)
+    return entry.repair_timeout_seconds + entry.verify_timeout_seconds
+
+
+def _opted_in(client_cfg: ClientConfig) -> bool:
+    return client_cfg.mechanical_conflict_repair is not None
+
+
 MECHANICAL_SPEC: RepairSpec[None] = RepairSpec(
     recipe=RECIPE_REPAIR_MECHANICAL_CONFLICT,
     label="mechanical_repair",
@@ -246,6 +256,8 @@ MECHANICAL_SPEC: RepairSpec[None] = RepairSpec(
     check_conflicts=_check_conflicts,
     stage=_stage,
     rewrite=_rewrite,
+    slow_after_seconds=_slow_after_seconds,
+    client_opted_in=_opted_in,
 )
 
 
@@ -257,12 +269,12 @@ def _act_repair_mechanical_conflict(
     guard_target: GuardTarget,
     config: OrchestratorConfig | None = None,
     repeat_fire_counts: dict[tuple[str, str, str], int] | None = None,
-    exclude: frozenset[tuple[str, str]] = frozenset(),
+    claimed_slots: frozenset[str] = frozenset(),
 ) -> list[RepairJob]:
     """Act phase: the shared :func:`act_repairs` with :data:`MECHANICAL_SPEC`.
 
-    *exclude* holds the ``(client, ticket_id)`` rows the CHANGELOG recipe
-    took this tick (``core``); they are skipped with the latch unbumped.
+    *claimed_slots* holds the repository slots the CHANGELOG recipe took this
+    tick (``core``); their candidates are skipped with the latch unbumped.
     """
     return act_repairs(
         MECHANICAL_SPEC,
@@ -272,5 +284,5 @@ def _act_repair_mechanical_conflict(
         guard_target=guard_target,
         config=config,
         repeat_fire_counts=repeat_fire_counts,
-        exclude=exclude,
+        claimed_slots=claimed_slots,
     )

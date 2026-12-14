@@ -1226,16 +1226,16 @@ def test_every_status_and_blocker_reason_is_covered() -> None:
     )
 
 
-def test_gate_timeout_sentinel_element() -> None:
-    """#3372: the reuse-path gate-timeout sentinel carries the claude-native
+def test_gate_not_run_sentinel_element() -> None:
+    """#4267: the reuse-path gate-not-run sentinel carries the claude-native
     and opencode cells of its finalize sibling
     ``finalize.sentinel-automerge-not-armed``. Its codex cell differs (#3062):
-    no cw timer bounds a codex FINALIZE gate (ADR-0014), so ``gate_timeout`` is
-    never produced there and the cell is not-applicable."""
+    cw runs codex FINALIZE steps in Python with no gate job (ADR-0014), so
+    ``gate_not_run`` is never produced there and the cell is not-applicable."""
     elements = _manifest().elements
-    element = elements["finalize.sentinel-gate-timeout"]
+    element = elements["finalize.sentinel-gate-not-run"]
     sibling = elements["finalize.sentinel-automerge-not-armed"]
-    assert list(element.covers) == ["gate_timeout"]
+    assert list(element.covers) == ["gate_not_run"]
     for backend in set(element.cells) - {CODEX_BACKEND}:
         assert element.cells[backend] == sibling.cells[backend], backend
     codex = element.cells[CODEX_BACKEND]
@@ -1244,14 +1244,23 @@ def test_gate_timeout_sentinel_element() -> None:
     assert isinstance(sibling.cells[CODEX_BACKEND], ImplementedDisposition)
 
 
-def test_create_path_gate_timeout_classifier_element() -> None:
-    """#3380: the create-path gate-timeout classifier is an unranged prose rule
-    with the opencode cell of ``finalize.unavailability-classifier``;
-    codex has no foreground tool ceiling and no nested /prep-pr block, so its
-    cell is not-applicable (ADR-0014). It covers no reason of its own: the
-    sentinel element already covers ``gate_timeout``."""
+def test_gate_timeout_is_covered_by_the_blocker_reason_table() -> None:
+    """#4267: ``gate_timeout`` is no longer produced but stays a known reason
+    for stored rows, so the orchestrator reason table covers it."""
     elements = _manifest().elements
-    element = elements["finalize.create-path-gate-timeout-classifier"]
+    assert "gate_timeout" in elements["orch.blocker-reason-table"].covers
+    claimants = [n for n, e in elements.items() if "gate_timeout" in e.covers]
+    assert claimants == ["orch.blocker-reason-table"]
+
+
+def test_create_path_gate_not_run_classifier_element() -> None:
+    """#3380/#4267: the create-path gate-not-run classifier is an unranged
+    prose rule with the opencode cell of ``finalize.unavailability-classifier``;
+    codex has no tool ceiling and no nested /prep-pr block, so its cell is
+    not-applicable (ADR-0014). It covers no reason of its own: the sentinel
+    element already covers ``gate_not_run``."""
+    elements = _manifest().elements
+    element = elements["finalize.create-path-gate-not-run-classifier"]
     sibling = elements["finalize.unavailability-classifier"]
     assert list(element.covers) == []
     assert isinstance(element.cells[CLAUDE_NATIVE_BACKEND], ImplementedDisposition)
@@ -1539,6 +1548,10 @@ _C2_CODE_CELLS = {
         "src/cw/stage_verification/impl_operator_directions.py",
         "operator_directions",
     ),
+    "impl.merge-conflict": (
+        "src/cw/stage_verification/impl_feedback.py",
+        "probe_default_branch",
+    ),
     "impl.stage-2-completion": ("src/cw/codex_impl/_result.py", "stamp_impl_result"),
     "impl.marker-s2-completion": (
         "src/cw/codex_impl/_result.py",
@@ -1805,7 +1818,7 @@ _C3_CODE_CELLS = {
         "finalize_blocked",
     ),
     "finalize.post-ship-pipeline-bookkeeping": (
-        "src/cw/codex_finalize/_run.py",
+        "src/cw/codex_finalize/_ship.py",
         "_arm_and_ship",
     ),
     "finalize.post-to-linear": (

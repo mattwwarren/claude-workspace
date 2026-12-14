@@ -320,7 +320,16 @@ from cw.models.enums import Stage
 #      retry (found in `tasks --json`; cancel alone is insufficient). Otherwise
 #      keep the older install isolated from this state directory. Take the next
 #      free number at merge if another PR takes v67 first.
-DEV_QUEUE_SCHEMA_VERSION = 67
+# v68: added TicketTask.plan_ledger_digest (GitHub #4245, RFC 0024 P1) — the
+#      sha256 of the row's codex Plan Reviewer findings ledger
+#      (cw.plan_ledger). A `| None` field with a None default and no migration
+#      filler, so a pre-v68 row loads null (no ledger yet). DOWNGRADE HAZARD:
+#      an older cw that re-saves the queue drops the digest, and the next PLAN
+#      run starts a new lineage, silently losing the open decisions and
+#      carried obligations the old ledger held (the file stays on disk but
+#      nothing points at it). Take the next free number at merge if another
+#      PR takes v68 first.
+DEV_QUEUE_SCHEMA_VERSION = 68
 # Provenance of a v48 review approval: the human `approve` or the gate recipe.
 ReviewApproverKind = Literal["operator", "recipe"]
 DEFAULT_LANE: str = "default"

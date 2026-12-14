@@ -177,9 +177,10 @@ packages, the check prints the exact replacement lines to paste into
 `.pre-commit-config.yaml`. It does not pin transitive dependencies. It fires
 when `.pre-commit-config.yaml` or `uv.lock` is staged, and on `--all-files`.
 
-Gate 10 runs pytest under xdist (`-n auto`, as CI does) (#3070). A serial run
-outgrew the 600s foreground Bash cap that clamps every gate, and headless gates
-cannot be backgrounded, so raising `quality_gates.timeouts` cannot help.
+Gate 10 runs pytest under xdist (`-n auto`, as CI does) (#3070), for speed.
+Headless workers run every gate as a gate job (`.claude/scripts/gate_job.py`),
+which has no time limit, so `quality_gates.timeouts` is a slow-gate signal
+only, never a budget.
 pytest-cov combines worker data, so both per-tree floors and gate 12 still
 compute from one `.coverage` / `coverage.xml`.
 
@@ -707,6 +708,23 @@ stash you never recover silently loses yours.
   write no `settings.local.json`, so for them the rule is prompt-only (the
   shared stage preamble and the codex fix-prompt scope rules). See
   [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md#shared-stash-guard-1418).
+
+### Host-wide kills reach other worktrees (#4062)
+
+`pkill` and `killall` match processes by name or pattern across the whole
+host, not this worktree. A `pkill -f pytest` from one worker kills another
+worktree's test run, and nothing in that worker's session reports it.
+
+- Stop a process you started by its own pid: record `$!` in a file under
+  `$(git rev-parse --show-toplevel)/.cw/` (`mkdir -p` it first) and `kill` that
+  pid. Do not keep that file under `$TMPDIR`, which workers can share (#4154).
+  `pkill -P <pid>` signals that process's children.
+- `cw guard-host-kill` enforces this for Claude-hosted headless workers by
+  refusing `killall` and unscoped `pkill` in their Bash calls. Codex and
+  opencode workers write no `settings.local.json`, so for them the rule is
+  prompt-only (the shared stage preamble and the codex fix-prompt scope
+  rules). See
+  [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md#host-wide-kill-guard-4062).
 
 ---
 
