@@ -94,8 +94,9 @@ uv run diff-cover coverage.xml --compare-branch=origin/main \
 that has no local equivalent in this list. CI runs gates 1 to 9 and 11 in the
 `test-gates` job, and gate 10 in six `test-unit` shards that split the suite by
 node id (#4327). The `test (ubuntu-latest, 3.13)` job combines the shard
-coverage, applies the floors and gate 12, and fails unless every Ubuntu job
-succeeded. Every gate above runs on Linux only;
+coverage, applies the floors and gate 12, and fails unless `test-gates` and
+every `test-unit` shard succeeded (`package-smoke` stays separate). Every gate
+above runs on Linux only;
 a `test-macos` job runs just the tests marked `platform_sensitive` plus the
 integration tests. Mark a test file `platform_sensitive` when it exercises real
 OS behaviour that can differ on macOS — flock, fork, the process table, BSD
