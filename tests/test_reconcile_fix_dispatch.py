@@ -1993,7 +1993,9 @@ def test_reconcile_parks_a_real_base_merge_conflict_without_redispatching(
     assert task.disposition == "fix_dispatch_merge_conflict"
     assert task.pending_fix_dispatch is not None
     assert task.unproductive_attempts == 0
-    assert read_events(event_types=[OrchestratorEventType.STAGE_ERRORED])
+    errored = read_events(event_types=[OrchestratorEventType.STAGE_ERRORED])
+    assert len(errored) == 1
+    assert errored[0].payload["error_kind"] == "fix_dispatch_failed"
     attention = read_events(event_types=[OrchestratorEventType.SESSION_NEEDS_ATTENTION])
     assert len(attention) == 1
     assert attention[0].payload["paused_status"] == "fix_dispatch_merge_conflict"
