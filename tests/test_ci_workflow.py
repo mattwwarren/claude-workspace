@@ -729,7 +729,6 @@ AGGREGATE_STEP_NAME = "Require every Ubuntu job to have succeeded"
 PARTITION_STEP_NAME = "Check the shards partition the unit suite"
 DOWNLOAD_STEP_NAME = "Download unit shard data"
 UPLOAD_STEP_NAME = "Upload shard data"
-SHARD_COUNT = 6
 # GitHub expressions in a `run:` are not shell; a stand-in keeps shlex honest.
 GITHUB_EXPR = re.compile(r"\$\{\{[^}]*\}\}")
 SHARD_FLAGS = ("--shard-index", "--num-shards")
@@ -776,11 +775,12 @@ def test_aggregate_step_exit_status(results: str, should_pass: bool) -> None:
     assert (result.returncode == 0) is should_pass, result.stdout + result.stderr
 
 
-def test_unit_matrix_is_six_shards_that_all_run() -> None:
+def test_unit_matrix_shards_are_contiguous_and_all_run() -> None:
     strategy = _job(UNIT_JOB_ID)["strategy"]
     assert strategy["fail-fast"] is False
     shards = strategy["matrix"]["shard"]
-    assert shards == list(range(1, SHARD_COUNT + 1)), shards
+    assert shards, "the unit job has no shards"
+    assert shards == list(range(1, len(shards) + 1)), shards
     run = _step(UNIT_STEP_NAME, UNIT_JOB_ID)["run"]
     assert "${{ strategy.job-total }}" in run
     assert "${{ matrix.shard }}" in run
@@ -839,7 +839,7 @@ def test_shard_upload_is_strict_and_the_download_pattern_matches_it() -> None:
     download = _step(DOWNLOAD_STEP_NAME, JOB_ID)
     assert download["with"]["merge-multiple"] is True
     pattern = str(download["with"]["pattern"])
-    for shard in range(1, SHARD_COUNT + 1):
+    for shard in _job(UNIT_JOB_ID)["strategy"]["matrix"]["shard"]:
         name = artifact.replace("${{ matrix.shard }}", str(shard))
         assert fnmatch.fnmatch(name, pattern), (name, pattern)
 
