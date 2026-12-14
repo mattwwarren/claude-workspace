@@ -6,6 +6,7 @@ Real git repositories throughout: "confirmed missing" reads the filesystem and
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -170,10 +171,11 @@ class TestConfirmedMissing:
     ) -> None:
         repo = make_git_repo("gittimeout")
 
-        timeout = TimeoutError("git timed out")
-
-        def _slow(*_args: object, **_kwargs: object) -> str:
-            raise timeout
+        def _slow(*args: object, **kwargs: object) -> str:
+            raise subprocess.TimeoutExpired(
+                cmd=cast("list[str]", args[0]),
+                timeout=cast("float", kwargs["timeout"]),
+            )
 
         monkeypatch.setattr(_soundness_waiver, "git_output", _slow)
         assert waivable_documents(repo, [_doc()], [], []) == ()
