@@ -85,6 +85,10 @@ _KEYWORD_GROUPS: Final = {
     "case": "esac",
 }
 _KEYWORD_CLOSERS: Final = frozenset(_KEYWORD_GROUPS.values())
+# The word that starts a body, and the closer of the compound it belongs to.
+_BODY_OPENERS: Final = {"then": "fi", "do": "done"}
+# Their ``do`` need not be in command position: ``for x do``.
+_HEADER_KEYWORDS: Final = frozenset({"for", "select"})
 
 
 class QuotedSubstitution(NamedTuple):
@@ -250,12 +254,15 @@ class _Group:
 
     closer: str
     fallback: bool = False  # right of a ``||`` whose list has not ended
-    body: bool = False  # past the ``then`` of an ``if``
+    body: bool = False  # in a ``then``, loop or ``case`` body
+    header: bool = False  # a ``for`` or ``select`` before its ``do``
 
 
 class CertainCommands:
     """Drops the words bash may skip from the tokens of one script: the right
-    side of a ``||`` and everything from the ``then`` of an ``if`` to its ``fi``.
+    side of a ``||``; everything from the ``then`` of an ``if`` to its ``fi``,
+    or from the ``do`` of a loop to its ``done``; and a ``case`` up to its
+    ``esac``.
 
     One instance reads one script. A heredoc splits a script into texts, and a
     group or a list stays open from one text to the next.
@@ -308,7 +315,7 @@ class CertainCommands:
         if self._test:
             self._test = word != "]]"
             self._command_position = not self._test
-        elif self._command_position:
+        elif self._command_position or (word == "do" and self._groups[-1].header):
             self._take_command_word(word)
         if word.count(BACKTICK) % 2 and not self._close(BACKTICK):
             self._groups.append(_Group(BACKTICK))
@@ -317,9 +324,16 @@ class CertainCommands:
     def _take_command_word(self, word: str) -> None:
         closed = word in _KEYWORD_CLOSERS and self._close(word)
         if word in _KEYWORD_GROUPS:
-            self._groups.append(_Group(_KEYWORD_GROUPS[word]))
-        elif word == "then" and self._groups[-1].closer == "fi":
+            self._groups.append(
+                _Group(
+                    _KEYWORD_GROUPS[word],
+                    body=word == "case",
+                    header=word in _HEADER_KEYWORDS,
+                )
+            )
+        elif _BODY_OPENERS.get(word) == self._groups[-1].closer:
             self._groups[-1].body = True
+            self._groups[-1].header = False
         self._test = word == "[["
         # ``} then`` and ``fi }`` need no separator.
         self._command_position = closed or word in _BEFORE_COMMAND

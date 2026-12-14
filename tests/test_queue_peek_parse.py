@@ -1147,6 +1147,25 @@ class TestPrCreateEvidence:
             "if [[ -n $A ]] then gh pr create; fi",
             "if a; then cat <<EOF\nx\nEOF\ngh pr create\nfi",
             "if a || gh pr create; then b; fi",
+            # So is a loop body, which may run no times.
+            ("until gh pr view --json url --jq .url; do gh pr create --fill; done"),
+            "while ! gh pr view; do gh pr create --fill; break; done",
+            "for b in $MISSING; do gh pr create --head $b; done; gh pr view",
+            "select b in x; do gh pr create; done",
+            "for b do gh pr create; done",
+            "for b\ndo\ngh pr create\ndone",
+            "for ((i = 0; i < n; i++)) do gh pr create; done",
+            "for a do for b do :; done; gh pr create; done",
+            "for a do while b; do :; done; gh pr create; done",
+            "while [[ -n $A ]] do gh pr create; done",
+            "for a in x; do echo do done; gh pr create; done",
+            "while a; do cat <<EOF\nx\nEOF\ngh pr create\ndone",
+            # And a ``case`` arm, which may match nothing.
+            "case a in\n(b) gh pr create;; esac; gh pr view",
+            "case $x in a) gh pr create;; esac",
+            "case $x in\n(a) :;;\n(b) gh pr create\nesac",
+            "(case $x in\n(a) gh pr create;; esac)",
+            "case $x in\n(a) cat <<EOF\nx\nEOF\ngh pr create;;\nesac",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1293,6 +1312,17 @@ class TestPrCreateEvidence:
             "echo '||' && gh pr create",
             "echo if then; gh pr create",
             "cat <<EOF\na || b; if c; then\nEOF\ngh pr create",
+            # A loop condition runs, and so does what follows a ``done``/``esac``.
+            "until gh pr create; do sleep 5; done",
+            "while ! gh pr create; do sleep 5; done",
+            "for f in a; do git add $f; done && gh pr create",
+            "for x do :; done; gh pr create",
+            "for a do for b do :; done; done; gh pr create",
+            "for x do if a; then b; fi; done; gh pr create",
+            "for x in do; do :; done; gh pr create",
+            "echo for do && gh pr create",
+            "case $x in a) ;; esac; gh pr create",
+            "case $x in\n(a) :;;\nesac\ngh pr create",
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:

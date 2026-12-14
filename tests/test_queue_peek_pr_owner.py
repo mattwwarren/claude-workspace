@@ -358,7 +358,24 @@ class TestEvidenceIsOwnedAndFresh:
         self, peek_env: None, fakes: Any, tmp_path: Path
     ) -> None:
         """The lookup succeeded, so bash never ran the create after ``||``."""
-        command = "gh pr view --json url --jq .url || gh pr create --fill"
+        self._assert_skipped_create_is_wait(
+            fakes, tmp_path, "gh pr view --json url --jq .url || gh pr create --fill"
+        )
+
+    def test_until_loop_printing_merged_pr_is_wait(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        """The condition succeeded at once, so the loop body never ran."""
+        self._assert_skipped_create_is_wait(
+            fakes,
+            tmp_path,
+            "until gh pr view --json url --jq .url; do gh pr create --fill; done",
+        )
+
+    def _assert_skipped_create_is_wait(
+        self, fakes: Any, tmp_path: Path, command: str
+    ) -> None:
+        """An idle row whose *command* skipped its create attributes no PR."""
         transcript = _transcript(
             tmp_path,
             [
