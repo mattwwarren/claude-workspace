@@ -42,8 +42,8 @@ _RELEASE = {
     "cw-followup": ("cw dev-queue requeue <TICKET> -c <CLIENT> --stage impl --regress"),
     "dispatch-runbook": "cw dev-queue requeue <T> -c <client> --stage impl --regress",
 }
-_PAYLOAD = "JSON PR-review payload"
-_FEEDBACK_FILE = "--review-feedback-file"
+_CONSTRAIN = "`cw review constrain <"
+_PAYLOAD_ONLY = "`--review-feedback-file` takes only the JSON PR-review payload"
 _RUNBOOK = _REPO_ROOT / "docs" / "dispatch-runbook.md"
 
 _CO_START = "- **Binding constraints (any lane).**"
@@ -126,13 +126,15 @@ def test_send_back_section_releases_with_plain_impl_regress(surface: str) -> Non
 
 
 @pytest.mark.parametrize("surface", sorted(_SECTIONS))
+def test_send_back_section_prescribes_review_constrain(surface: str) -> None:
+    assert _CONSTRAIN in _SECTIONS[surface]()
+
+
+@pytest.mark.parametrize("surface", sorted(_SECTIONS))
 def test_send_back_section_limits_review_feedback_file_to_the_payload(
     surface: str,
 ) -> None:
-    section = _SECTIONS[surface]()
-
-    assert _FEEDBACK_FILE in section
-    assert _PAYLOAD in section
+    assert _PAYLOAD_ONLY in _SECTIONS[surface]()
 
 
 def test_cw_orchestration_names_impl_key_resolve_and_marker() -> None:
