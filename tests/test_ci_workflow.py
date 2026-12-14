@@ -823,14 +823,14 @@ def test_unit_argv_without_shard_and_coverage_flags_is_the_plain_suite() -> None
 
 
 def test_shard_flags_appear_only_in_the_unit_job() -> None:
-    for job_id, step_name in (
-        (GATES_JOB_ID, "Test (integration)"),
-        (JOB_ID, PARTITION_STEP_NAME),
-    ):
-        run = _step(step_name, job_id)["run"]
+    runs = {
+        GATES_JOB_ID: _step("Test (integration)", GATES_JOB_ID)["run"],
+        JOB_ID: _step(PARTITION_STEP_NAME, JOB_ID)["run"],
+        MACOS_JOB_ID: shlex.join(_macos_pytest_argv()),
+    }
+    for job_id, run in runs.items():
+        # A substring match covers both `--flag value` and `--flag=value`.
         assert not any(flag in run for flag in SHARD_FLAGS), (job_id, run)
-    macos_run = _macos_pytest_argv()
-    assert not [arg for arg in macos_run if arg.startswith("--shard")], macos_run
 
 
 def test_shard_upload_is_strict_and_the_download_pattern_matches_it() -> None:
