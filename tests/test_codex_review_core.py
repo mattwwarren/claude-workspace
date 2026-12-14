@@ -22,6 +22,7 @@ from cw.codex_runner import CodexRunResult, FakeCodexRunner
 from cw.events import read_events
 from cw.models import SandboxMode
 from cw.models.enums import OrchestratorEventType
+from cw.read_only_guard import TurnOwner
 from cw.review_convergence import unread_from_verdict
 from cw.review_finding_dispositions import (
     FindingDisposition,
@@ -30,6 +31,7 @@ from cw.review_finding_dispositions import (
 from cw.review_markers import RefusedDisposition
 from tests._cli_review_helpers import CLAIM_ROW1_CANDIDATE, CLAIM_ROW1_RECORDED
 from tests._codex_review_helpers import (
+    TEST_OWNER,
     _all_ok,
     _finding_payload,
     _large_diff_repo,
@@ -82,6 +84,41 @@ def test_run_review_threads_session_id_and_reasoning_effort_to_run_codex_role(
     )
     assert captured["session_id"] == "sess-thread"
     assert captured["reasoning_effort"] == "max"
+
+
+def test_run_review_owns_every_role_guard_as_the_task(
+    make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4249: tolerated paths and the recovery-ref list reach each role's owner."""
+    worktree = make_git_repo("wt-run-review-owner")
+    owners: list[object] = []
+
+    def _spy_run_codex_role(**kwargs: object) -> tuple[object, object, object, object]:
+        owners.append(kwargs["owner"])
+        return _make_reviewer_doc(), None, {}, []
+
+    monkeypatch.setattr("cw.codex_review._roles._run_codex_role", _spy_run_codex_role)
+    refs: list[str] = []
+    run_review(
+        runner=_SequencedRunner([_ok_result()]),
+        task=_task(),
+        worktree=worktree,
+        default_branch="main",
+        base_branch="main",
+        model=None,
+        reasoning_effort=None,
+        wall_clock_budget_seconds=None,
+        session_id="sess-owner",
+        fix_loop_enabled=False,
+        tolerated=frozenset({"notes/"}),
+        recovery_refs=refs,
+    )
+    assert owners
+    for owner in owners:
+        assert isinstance(owner, TurnOwner)
+        assert owner.ticket_id == _task().ticket_id
+        assert owner.tolerated == frozenset({"notes/"})
+        assert owner.recovery_refs is refs
 
 
 # ---------------------------------------------------------------------------
@@ -181,6 +218,7 @@ class TestRunReviewSandboxMode:
             prepared,
             runner=runner,
             worktree=repo,
+            owner=TEST_OWNER,
             model=None,
             reasoning_effort=None,
             wall_clock_budget_seconds=None,

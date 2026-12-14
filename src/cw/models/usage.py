@@ -25,6 +25,7 @@ class UsageStage(StrEnum):
     PLAN = "plan"
     PLAN_STATION = "plan_station"
     IMPL = "impl"
+    IMPL_REPAIR = "impl_repair"
     FINALIZE = "finalize"
     REVIEW_ROLE = "review_role"
     ENGINE_AGGREGATE = "engine_aggregate"

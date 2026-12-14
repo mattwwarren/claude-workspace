@@ -69,6 +69,7 @@ class TestEnumsAndRoundTrip:
             "plan",
             "plan_station",
             "impl",
+            "impl_repair",
             "finalize",
             "review_role",
             "engine_aggregate",

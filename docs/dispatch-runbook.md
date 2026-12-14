@@ -380,13 +380,20 @@ session and registers as an orchestrator (`Session.is_orchestrator`, #3789),
 so it uses no per-client ceiling slot. Under `reap_policy: signal_only` a dead
 registered orchestrator leaves the ceiling count and the ORPHAN? annotation,
 and still counts against `host_session_budget`. It writes a client-scoped `cw-operator` MCP config under the state
-dir, launches with `--mcp-config <file>` and `server:cw-operator`, and leaves
-the repo's `.mcp.json` alone (`cw spawn close` removes the file). On a
-terminal it also opens in your terminal by default; `--detach` is the opt-out
-(#3667). It warns on
+dir, launches with `--mcp-config <file>` and
+`--dangerously-load-development-channels=server:cw-operator`, and leaves
+the repo's `.mcp.json` alone (`cw spawn close` removes the file). It writes no
+hook or context files (#3967), and removes cw's own stale ones left by a closed
+session. On a terminal it also opens in your terminal by default; `--detach` is
+the opt-out (#3667). It warns on
 stderr when `cw queue-channel serve` is not reachable at launch; that session
-then uses the fallback below. A session started any other way needs
-`cw-operator` in `.mcp.json`.
+then uses the fallback below. Pushes stop after about an hour if the session is
+left unattached: stay attached or pin it with Ctrl+T in `claude agents` (#4309).
+A stopped and restarted orchestrator does not get them back; start a new one
+with `cw orchestrator-start`. Any other session attaches to `cw-operator` with
+the inline `claude --mcp-config` command in `docs/operator-channel.md`
+("Attaching one session by hand"), or needs `cw-operator` in `.mcp.json` and
+the same dev-channels flag.
 
 ### Fallback: Poll Ladder
 
@@ -2706,6 +2713,40 @@ H2 on a clean REVIEW lane whose backend wrote no ledger carry
   `cw doctor` that the lane is no longer `[FAIL]`, then `cw dev-queue requeue
   <T> -c <C> --stage review`.
 
+### Park: `read_only_role_wrote` (#4249)
+
+A read-only role (a codex reviewer, plan station, engine role or aggregator,
+the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
+worktree during its own turn. cw compared the worktree before and after the
+turn; when the write was attributable it pinned it, recorded one
+`read_only_role.refused` event, and reset the worktree to its before-state.
+The row is `BLOCKED_ON_USER`, not retry-eligible.
+
+1. Read the refusal. A detached lane job has no terminal, so the ref is only in
+   the WARNING log and the event:
+
+   ```bash
+   cw event tail --type read_only_role.refused
+   ```
+
+   The payload names the role, the paths, `head_before`/`head_after`, the
+   `ref` it pinned, `reset_requested`, and, when nothing was touched,
+   `why_not` (for example `before_dirty`, `branch_changed`,
+   `ignore_source_changed`, `preexisting_path`) and `failed_step`.
+2. Recover anything worth keeping. Committed work: `git log <ref>`.
+   Uncommitted work pinned as a stash commit: `git stash apply <ref>`; when
+   HEAD had also moved, first `git cherry-pick <head_before>..<ref>^1`. Neither
+   command touches the shared stash list. With `reset_requested: false` the
+   worktree was left as found: inspect `git status` and `git log` yourself; a
+   non-null `failed_step` means the pin or the audit failed and nothing was
+   reset.
+3. Remove whatever made the role write (a hook, a skill or a prompt the role
+   loaded), then `cw dev-queue requeue <T> -c <C>`.
+
+A before-snapshot that could not be read never launches the role; the stage
+parks `codex_error` with details `read_only_guard_snapshot_failed`. Fix the
+worktree's git state (a corrupt index, an unreadable path) and requeue.
+
 ### Reviewer returns no findings frame (#3096)
 
 **Symptom:** a review round parks `blocked` / `agent_block`, with a friction
@@ -5004,14 +5045,21 @@ outbox events above):
   or `enabled = false`. Declare or enable it.
 - `mcp_server_unnamed`: no `servers.codex` entry, or an invalid name.
 - `tracker_unsupported`: the tracker has no comment-tool allowlist.
-- `plan_refused`, `scratch_unwritable`, `codex_unavailable`: refused before
-  launch; nothing was posted.
+- `plan_refused`, `scratch_unwritable`, `codex_unavailable`,
+  `read_only_guard_snapshot_failed`: refused before launch; nothing was
+  posted. The last (#4249) means the read-only guard could not hash the turn's
+  scratch directory, so the turn did not launch.
 - `tool_unavailable`, `turn_reported_failure`: the agent says it could not
   post. With no ids this is `NONE`, but it is the agent's word, not proof
   nothing was posted: check the ticket before any re-run.
 - `turn_timeout`, `turn_exit_nonzero`, `result_unparseable`: `POSSIBLE`. A
   config-load abort (a server name no config layer defines) is a likely
   cause of a nonzero exit: check the server name too.
+- `read_only_role_wrote` (#4249): `POSSIBLE`. The turn wrote a file into its
+  scratch directory, so its report was discarded unread; the courier drain
+  settles it `UNVERIFIED` and nothing counts as delivered. Check the ticket
+  before any re-run. A refresh turn maps it to `refused`, and a refresh whose
+  scratch could not be hashed to `courier_unreachable`.
 - `turn_exception`: the tracker-IO turn raised after launch; delivery is
   `POSSIBLE`, so check the ticket before any re-run.
 - `ticket_mismatch`, `ids_count_mismatch`, `ids_out_of_order`,
@@ -5377,6 +5425,30 @@ pushes. cw does everything else:
     <why>`. Every command runs through the repo gates' runner (scrubbed env,
     a private `TMPDIR`, `codex_fix.gate_slow` at the gate's ceiling, no
     timeout). A leftover directory logs `impl_gate4_worktree_leftover`.
+- **Gate repair turn (RFC 0024 I1, #4248).** A red repo quality gate, or a gate 4
+  ruff or mypy failure on the touched files (including a baseline command), earns
+  the run one more write-capable turn before it parks. Secret-scanner reds, the
+  mypy-baseline growth guard, an unparsed mypy failure, a gate that dirtied the
+  tree, the file fence, gate 1 and every non-gate refusal park as before. The
+  repair turn is a fresh `codex exec` that sees only the redacted gate
+  diagnostics (capped at 8000 characters), the "Files You May Change" fence and
+  the bindings block, never the plan or the ticket; its usage is recorded under
+  the new `impl_repair` stage. cw pins `.cw/plan.md` around it and checks HEAD
+  as for the first turn. It then re-verifies everything (fence, growth guard,
+  gate 2, every quality gate, gate 4); with no plan manifest the repair may
+  touch only the paths the first turn touched plus the merge's files. cw still
+  makes one commit. The outcome is a friction token `impl_gate_repair:<outcome>`
+  (`repaired`, `refused`, `turn_failed`, `head_moved`, `plan_restore_failed`).
+  A refusal after the repair keeps its text but is typed `repair_failed`, and its
+  provenance record (in the pinned commit's message, see `docs/events.md`) carries
+  the first refusal. A repair that moved HEAD pins no ref. A ref whose record
+  could not be written carries none and is never auto-restored. **Operator
+  restart and downgrade:** once a session holds an `impl_repair` key in
+  `Session.usage.by_stage`, any older cw process sharing the state dir (an
+  unrestarted `cw dev-queue serve`, a worktree `uv run cw` on an older base)
+  fails to load `sessions.json`, because `load_state` validates the whole
+  `CwState`. Restart every such process on the new code after this lands; do not
+  downgrade.
 - **One commit.** cw stages the measured paths, re-measures them after the
   gates (a rewrite that empties the diff parks `impl_failed`,
   `repair_turn_made_no_change`), checks the staged set, makes one commit (`feat: implement #<T>`, or `fix: address review feedback

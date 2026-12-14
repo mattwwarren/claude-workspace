@@ -63,7 +63,13 @@ from cw.dev_queue.lifecycle import (
 )
 from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.models.usage import UsageStage
-from tests._codex_review_helpers import _finding_payload, _populate_global_agents_dir
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE
+from tests._codex_review_helpers import (
+    TEST_OWNER,
+    _finding_payload,
+    _populate_global_agents_dir,
+    guard_repo,
+)
 from tests._shared.workflow_text import _REPO_ROOT, _section_between
 from tests._tool_fakes import (
     ScriptedCodexRunner,
@@ -85,12 +91,14 @@ def _stations(
 ) -> StationsOutcome:
     return run_plan_stations(
         runner=runner,
-        worktree=worktree,
+        # A test that built its own repo keeps it; a bare directory gets one.
+        worktree=worktree if (worktree / ".git").exists() else guard_repo(worktree),
         plan_text=_PLAN,
         model="gpt-plan",
         reasoning_effort="high",
         session_id="sess-st",
         binding=binding,
+        owner=TEST_OWNER,
     )
 
 
@@ -223,6 +231,35 @@ class TestVerdicts:
         assert outcome.block.reason == "codex_error"
         assert outcome.block.retry_eligible is False
 
+    @pytest.mark.parametrize("binding", [True, False])
+    def test_a_station_that_writes_blocks_even_when_advisory(
+        self, tmp_path: Path, binding: bool
+    ) -> None:
+        """#4249: a guard refusal stops the loop and is never only advisory."""
+        repo = guard_repo(tmp_path)
+
+        def _writes(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+            (repo / "stray.txt").write_text("wrote\n", encoding="utf-8")
+            return _clean(PLAN_REVIEWER)
+
+        runner = (
+            ScriptedCodexRunner()
+            .add(
+                stdin_contains(f"You are the {PLAN_SOUNDNESS_REVIEWER}"),
+                _clean(PLAN_SOUNDNESS_REVIEWER),
+            )
+            .add(stdin_contains(f"You are the {PLAN_REVIEWER}"), _writes)
+        )
+
+        outcome = _stations(runner, tmp_path, binding=binding)
+
+        assert outcome.block is not None
+        assert outcome.block.reason == READ_ONLY_ROLE_WROTE
+        assert outcome.block.retry_eligible is False
+        assert "stray.txt" in outcome.block.details
+        assert len(runner.calls) == 1
+        assert not (repo / "stray.txt").exists()
+
     def test_advisory_runs_both_and_never_blocks(self, tmp_path: Path) -> None:
         runner = _runner(
             station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
@@ -346,7 +383,7 @@ class TestLaunch:
 
 class TestSpecResolution:
     def test_repo_spec_wins(self, tmp_path: Path) -> None:
-        agents = tmp_path / ".claude" / "agents"
+        agents = guard_repo(tmp_path) / ".claude" / "agents"
         agents.mkdir(parents=True)
         (agents / "plan-reviewer.md").write_text("REPO REVIEWER SPEC", encoding="utf-8")
         runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
@@ -388,12 +425,13 @@ class TestUsageRecording:
         with caplog.at_level("WARNING", logger="cw.codex_usage"):
             run_plan_stations(
                 runner=recorder,
-                worktree=tmp_path,
+                worktree=guard_repo(tmp_path),
                 plan_text=_PLAN,
                 model="gpt-plan",
                 reasoning_effort="high",
                 session_id="sess-st",
                 binding=True,
+                owner=TEST_OWNER,
             )
 
         # The scripted stations return no usage, so each completed turn warns
@@ -898,7 +936,7 @@ class TestRecordOnly:
 
 class TestSpecRecords:
     def test_repo_spec_hash_and_source_are_recorded(self, tmp_path: Path) -> None:
-        agents = tmp_path / ".claude" / "agents"
+        agents = guard_repo(tmp_path) / ".claude" / "agents"
         agents.mkdir(parents=True)
         text = "REPO REVIEWER SPEC\n"
         (agents / "plan-reviewer.md").write_text(text, encoding="utf-8")

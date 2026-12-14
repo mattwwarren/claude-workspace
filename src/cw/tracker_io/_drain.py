@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 
 from cw.models.capabilities import ToolNarrowing
 from cw.outbox_needs_you import UnreachableCause
+from cw.read_only_guard import TurnOwner
 from cw.tracker_io._argv import (
     TurnKind,
     turn_tools,
@@ -84,7 +85,11 @@ _UNREACHABLE_REASONS: frozenset[TrackerIoReason] = frozenset(
     }
 )
 _FAILED_REASONS: frozenset[TrackerIoReason] = frozenset(
-    {TrackerIoReason.PLAN_REFUSED, TrackerIoReason.SCRATCH_UNWRITABLE}
+    {
+        TrackerIoReason.PLAN_REFUSED,
+        TrackerIoReason.SCRATCH_UNWRITABLE,
+        TrackerIoReason.SNAPSHOT_FAILED,
+    }
 )
 
 
@@ -201,6 +206,7 @@ def _run_turn(
     context: CourierContext,
     target: CourierTarget,
     *,
+    ticket_id: str,
     schema: object,
     prompt: str,
     allowlist: tuple[str, ...],
@@ -210,7 +216,8 @@ def _run_turn(
     """Launch one courier turn through the shared :func:`launch_turn`.
 
     The only courier run site. A refusal before the runner is called is not
-    counted as a turn.
+    counted as a turn. The turn is owned by *ticket_id* and the context's
+    client, so a guard refusal's event names both (#4249).
     """
     return launch_turn(
         context.runner,
@@ -220,6 +227,7 @@ def _run_turn(
         allowlist=allowlist,
         write_capable=write_capable,
         parts_total=parts_total,
+        owner=TurnOwner(ticket_id=ticket_id, client=context.client.name),
         narrowing=target.narrowing,
     )
 
@@ -275,6 +283,7 @@ def _read_snapshot(
     turn = _run_turn(
         context,
         target,
+        ticket_id=ticket_id,
         schema=SNAPSHOT_SCHEMA,
         prompt=render_snapshot_prompt(
             ticket_id,
@@ -318,6 +327,7 @@ def _post_turn(
     return _run_turn(
         context,
         target,
+        ticket_id=ticket_id,
         schema=RESULT_SCHEMA,
         prompt=render_post_prompt(
             ticket_id,
@@ -463,6 +473,7 @@ def courier_drain(
         verify = _run_turn(
             context,
             target,
+            ticket_id=ticket_id,
             schema=RESULT_SCHEMA,
             prompt=render_verify_prompt(
                 ticket_id,

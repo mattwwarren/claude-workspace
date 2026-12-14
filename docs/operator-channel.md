@@ -310,9 +310,17 @@ session it spawns, and into no other session:
   set to the base URL in effect at launch (the env var, else
   `http://127.0.0.1:8789`).
 - It launches the session with `--agent cw-orchestrator --mcp-config <file>
-  --dangerously-load-development-channels server:cw-operator`.
-  `--strict-mcp-config` is not passed, so the session keeps its normal MCP
-  servers as well. The repo's `.mcp.json` is not touched.
+  --dangerously-load-development-channels=server:cw-operator`. The flag is one
+  `=`-joined token because it is variadic: a separate value token would let it
+  consume the launch prompt that follows. `--strict-mcp-config` is not passed,
+  so the session keeps its normal MCP servers as well. The repo's `.mcp.json`
+  is not touched.
+- `cw orchestrator-start` writes no hook or context files (#3967): no Stop hook
+  to end the session after its first turn, and no `cw-context.json` to make
+  `cw guard-cwd` block Bash in the checkout. Before the spawn it removes cw's
+  own files that a closed or completed session left in the workspace (only
+  cw's entries in `settings.local.json`; your keys stay). Files whose owner is
+  live, or cannot be found, are kept and reported on stderr.
 - It attaches this terminal to the session by default (#3667). When stdin and
   stdout are both a TTY, it runs `claude attach <short id>` and blocks until
   you detach, after a one-line hint: detach with Ctrl+Z; do NOT use Ctrl+D,
@@ -324,9 +332,9 @@ session it spawns, and into no other session:
   non-zero attach) prints the attach command to stderr and never fails or
   removes the session: the command exits 0 whenever the spawn succeeded.
 - `cw spawn close <id>` removes the file, on a first close and on a re-close of
-  an already-completed session. Other completion paths (reconcile, the Stop
-  hook, `cw session done`) leave it behind; it is a small file named by the
-  session id.
+  an already-completed session. Other completion paths (reconcile,
+  `cw spawn complete`, `cw doctor --reap <SESSION>`) leave it behind; it is a
+  small file named by the session id.
 - Before spawning, it probes the base URL's host and port. When nothing
   listens it prints `warning: cw-operator channel server not reachable at
   <url>; start it with: cw queue-channel serve --host <h> --port <p>. ...` on
@@ -337,9 +345,24 @@ session it spawns, and into no other session:
   match refuses with a "pass -c <name>" message; there is no first-client
   fallback. A nested match uses the more specific client and warns.
 
-A resumed orchestrator (`cw resume`) does not get the `--mcp-config` or the
-channel flag back, so it loses `cw-operator` until restarted with
+**Idle stop.** The Claude daemon stops a finished or waiting session that is
+left unattached for about an hour, and its `cw-operator` pushes stop with it.
+Stay attached, or pin the session with Ctrl+T in `claude agents`; otherwise
+pushes stop after about an hour. cw adds no keep-alive and no scheduled wakeup
+(#4309).
+
+**Restart.** A stopped and restarted orchestrator session does not keep the
+`--dangerously-load-development-channels` flag, so it receives no more pushes
+(cw's resume trigger does not apply to orchestrators): start a new one with
 `cw orchestrator-start`.
+
+**Tool surface.** Removing the orchestrator agent's `tools:` line gives the
+unattended orchestrator your full tool surface: every MCP server and connector,
+Skill, Monitor, and unrestricted Bash, subject to your permission settings.
+`acceptEdits` is unchanged and `disallowed_mcp_tools` still applies. The
+session has this while it consumes `cw-operator` events whose content can
+originate outside the machine. `disallowed_mcp_tools` covers MCP tools only and
+is not per client; ADR-0003's #3967 amendment records the acceptance.
 
 ### All sessions via `.mcp.json`
 
@@ -363,9 +386,11 @@ session started in that workspace loads it:
 
 `cw init` does not auto-wire `cw-operator` into `.mcp.json` the way it does
 for `cw-queue-events`/`cw-pr-events`; copy the example in by hand when you want
-this route. The skills and runbook now adopt the channel through
-`cw orchestrator-start` (the per-session route above), which supersedes the
-deferral once tracked in #1003.
+this route. The file loads the server in every session in the workspace. Start
+those sessions with `--dangerously-load-development-channels=server:cw-operator`
+too; whether pushes arrive without the flag is unverified. The skills and
+runbook now adopt the channel through `cw orchestrator-start` (the per-session
+route above), which supersedes the deferral once tracked in #1003.
 
 There is no `operator-channel serve` subcommand — the channel rides the
 existing `cw queue-channel serve` process (`cw_queue_events_server.make_app()`
@@ -380,6 +405,22 @@ after it connects and nothing earlier, so a session reads current state with
 session is connected is not pushed later; it stays in the channel log, and a
 held ticket stays visible in the dev queue. See
 [`event-channel-wire-contract.md`](event-channel-wire-contract.md).
+
+### Attaching one session by hand
+
+Any `claude` session can subscribe to `cw-operator` without the per-client
+`.mcp.json` entry, because the proxy infers the client from the session's
+working directory (#3979). Pass the server inline, with the dev-channels flag:
+
+```
+claude --mcp-config '{"mcpServers":{"cw-operator":{"command":"cw","args":["operator-channel","proxy"]}}}' \
+  --dangerously-load-development-channels=server:cw-operator
+```
+
+To override the inferred client, add `"--client-id","<client>"` to `args`. A
+session attached this way is not registered with cw and gets none of the
+orchestrator launch's wiring. It needs no `cw orchestrate watch` Monitor while
+the channel is up, and it is subject to the same idle-stop limit as above.
 
 ### Subscriptions (#3979)
 

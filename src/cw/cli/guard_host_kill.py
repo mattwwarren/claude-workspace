@@ -7,7 +7,7 @@ The worker should signal the pid of a process it started instead
 (:data:`SAFE_FORM`).
 
 The guard is the sixth command on the ``"Bash"`` PreToolUse matcher
-:func:`cw.spawn._build_hook_settings` writes into every Claude-hosted worker's
+:func:`cw.spawn_hooks._build_hook_settings` writes into every Claude-hosted worker's
 ``settings.local.json``, next to :mod:`cw.cli.guard_git_stash` and
 :mod:`cw.cli.guard_hook_install`. It is not :mod:`cw.cli.guard_busy_wait`: that
 guard has a per-lane kill switch and a different hazard, and turning it off must

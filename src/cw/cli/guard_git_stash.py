@@ -8,7 +8,7 @@ own. Setting work aside belongs in a temporary WIP commit instead, and a stash
 that cannot be avoided has a safe form (:data:`SAFE_FORM`).
 
 The guard is the fifth command on the ``"Bash"`` PreToolUse matcher
-:func:`cw.spawn._build_hook_settings` writes into every Claude-hosted worker's
+:func:`cw.spawn_hooks._build_hook_settings` writes into every Claude-hosted worker's
 ``settings.local.json``, next to :mod:`cw.cli.guard_hook_install` (#3076), whose
 scanner it shares (:mod:`cw.cli._shell_scan`). Codex and opencode runners write
 no such file and are not covered; for them the rule is prompt text only.

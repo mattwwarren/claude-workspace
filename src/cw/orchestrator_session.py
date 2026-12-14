@@ -107,8 +107,11 @@ def orchestrator_launch_args(config_path: Path) -> list[str]:
         ORCHESTRATOR_AGENT,
         "--mcp-config",
         str(config_path),
-        "--dangerously-load-development-channels",
-        ORCHESTRATOR_CHANNEL,
+        # Why: the flag is variadic (`<servers...>`), and these args sit directly
+        # before the positional launch prompt, so a separate value token would
+        # let it consume the prompt. One =-joined token cannot (the same shape
+        # as build_disallowed_tools_arg, #733).
+        f"--dangerously-load-development-channels={ORCHESTRATOR_CHANNEL}",
     ]
 
 

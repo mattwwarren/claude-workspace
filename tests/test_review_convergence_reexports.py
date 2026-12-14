@@ -179,7 +179,6 @@ EXPECTED_EXPORTS = {
     "unread_from_verdict",
     "verdict_ran_engine",
     "verify_diff_base",
-    "worktree_state",
 }
 
 

@@ -29,6 +29,7 @@ from cw.models import (
     OrchestratorConfig,
     OrchestratorEventType,
     QueueItemStatus,
+    Session,
     SessionStatus,
     Stage,
     TicketTask,
@@ -104,6 +105,35 @@ def test_unrouted_sentinel_routes_after_check_delay(
     assert candidate.proposed_action is ProposedAction.ROUTE_EMITTED_SENTINEL
     assert candidate.routed_sentinel is parsed_sentinel
     assert candidate.salvage_csid == "csid-routed"
+
+
+def test_registered_orchestrator_is_not_examined(
+    tmp_config_dir: Path,
+    tmp_path: Path,
+    parsed_sentinel: AutoDevResult,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sentinel quoted in an orchestrator's transcript must not complete it."""
+    examined: list[str] = []
+
+    def _record(session: Session, **_kw: object) -> None:
+        examined.append(session.id)
+
+    monkeypatch.setattr(idle_detect, "_detect_idle_candidate_for_session", _record)
+    state = _state(tmp_path)
+    control = state.sessions[0]
+    orchestrator = control.model_copy(update={"id": "orch-1", "is_orchestrator": True})
+    state.sessions.append(orchestrator)
+
+    _detect_idle_candidates(
+        state,
+        now=_NOW_PAST_CHECK,
+        native_live={"fake-short-id"},
+        config=OrchestratorConfig(),
+        task_by_ticket={},
+    )
+
+    assert examined == [control.id]
 
 
 def test_under_check_delay_no_candidate(

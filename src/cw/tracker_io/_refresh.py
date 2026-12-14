@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 
 from cw.exceptions import CwError
 from cw.models.capabilities import ToolNarrowing
+from cw.read_only_guard import TurnOwner
 from cw.ticket_snapshot._fetch import snapshot_from_stdin
 from cw.ticket_snapshot._models import SnapshotRefusedError
 from cw.ticket_snapshot._refresh import RefreshError
@@ -66,6 +67,8 @@ REFRESH_REASON_MAP: dict[TrackerIoReason, RefreshReason] = {
     TrackerIoReason.PLAN_REFUSED: "refused",
     TrackerIoReason.TURN_TIMEOUT: "turn_failed",
     TrackerIoReason.TURN_EXIT_NONZERO: "turn_failed",
+    TrackerIoReason.READ_ONLY_ROLE_WROTE: "refused",
+    TrackerIoReason.SNAPSHOT_FAILED: "courier_unreachable",
 }
 
 
@@ -87,7 +90,7 @@ def _target(task: TicketTask, client: ClientConfig) -> CourierTarget:
 
 
 def _launch(
-    runner: CodexRunner, target: CourierTarget, ticket_id: str
+    runner: CodexRunner, target: CourierTarget, ticket_id: str, client_name: str
 ) -> CodexRunResult:
     """Run the one refresh turn; a refusal or a transport failure is a RefreshError.
 
@@ -108,6 +111,7 @@ def _launch(
         allowlist=turn_tools(TurnKind.REFRESH, target.tools, get_tool=target.get_tool),
         write_capable=True,
         parts_total=0,
+        owner=TurnOwner(ticket_id=ticket_id, client=client_name),
         narrowing=target.narrowing,
     )
     if launch.run is None:
@@ -125,7 +129,7 @@ def _fetch(
 ) -> TicketSnapshot:
     """Preflight, launch, parse, and map the document to a snapshot."""
     target = _target(task, client)
-    run = _launch(runner, target, task.ticket_id)
+    run = _launch(runner, target, task.ticket_id, client.name)
     document = parse_refresh_document(run.output_file_content)
     if document is None:
         msg = "courier refresh turn produced no valid snapshot document"

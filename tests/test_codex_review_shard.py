@@ -29,14 +29,17 @@ from cw.codex_review._shard import (
     split_diff_by_file,
 )
 from cw.codex_review._shard_run import (
+    _docs_by_role,
     _remaining_seconds,
     _ShardResult,
     annotate_shard_failure,
     merge_shard_documents,
     merge_shard_metrics,
     merge_shard_results,
+    run_sharded_roles,
 )
 from cw.codex_runner import FakeCodexRunner
+from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.review_findings import (
     CapturedDiff,
     Finding,
@@ -44,7 +47,12 @@ from cw.review_findings import (
     ReviewerRunFailure,
     ReviewerRunMetrics,
 )
-from tests._codex_review_helpers import _finding_payload, _shard_limit_inputs, _task
+from tests._codex_review_helpers import (
+    TEST_OWNER,
+    _finding_payload,
+    _shard_limit_inputs,
+    _task,
+)
 from tests._shared.git_repos import commit_tracked_file, git_in
 
 if TYPE_CHECKING:
@@ -569,3 +577,54 @@ class TestRemainingSeconds:
         monkeypatch.setattr("cw.codex_review._shard_run.time.monotonic", lambda: 100.0)
         assert _remaining_seconds(160.9) == 60
         assert _remaining_seconds(40.0) == 0
+
+
+# ---------------------------------------------------------------------------
+# A read-only guard refusal stops the sharded round (#4249)
+# ---------------------------------------------------------------------------
+
+
+def _refused(role: str) -> ReviewerRunFailure:
+    return ReviewerRunFailure(
+        role=role, reason=READ_ONLY_ROLE_WROTE, detail=f"{role} wrote x.py"
+    )
+
+
+class TestGuardRefusalStopsTheRound:
+    def test_docs_by_role_leaves_out_roles_after_the_refused_one(self) -> None:
+        roles = ["Role A", "Role B", "Role C"]
+
+        docs = _docs_by_role(roles, [_doc("Role A")], [_refused("Role B")])
+
+        assert list(docs) == ["Role A"]
+
+    def test_no_later_shard_starts_and_only_ran_shards_merge(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        roles = list(_ROLES)
+        calls: list[str] = []
+
+        def _fake_roles(**kwargs: object) -> tuple[object, object, object, object]:
+            prompts = kwargs["prompts_by_role"]
+            assert isinstance(prompts, dict)
+            calls.append(str(prompts))
+            return [], [_refused(roles[0])], {}, []
+
+        monkeypatch.setattr("cw.codex_review._shard_run.run_codex_roles", _fake_roles)
+
+        run = run_sharded_roles(
+            runner=FakeCodexRunner(),
+            worktree=Path("/unused"),
+            roles=roles,
+            plans=[_plan(1, ["a.py"]), _plan(2, ["b.py"])],
+            model=None,
+            reasoning_effort=None,
+            wall_clock_budget_seconds=None,
+            session_id="sess-shard-guard",
+            owner=TEST_OWNER,
+        )
+
+        assert len(calls) == 1
+        assert [record.index for record in run.coverage] == [1]
+        [failure] = run.failures
+        assert failure.reason == READ_ONLY_ROLE_WROTE

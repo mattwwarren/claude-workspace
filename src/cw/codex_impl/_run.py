@@ -32,6 +32,7 @@ turn and the flow.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import shutil
@@ -46,10 +47,22 @@ from cw.auto_dev_result.schema._vocab import PLAN_MISSING_CONTEXT_BLOCKER_REASON
 from cw.backend_mcp_config import declared_server_names
 from cw.bindings_block import bindings_block_for
 from cw.codex_fix_loop.cycle_restore import preserve_and_reset
+from cw.codex_fix_loop.provenance import (
+    ProvenanceSeed,
+    RepairRecord,
+    digest_plan_text,
+    refusal_record,
+)
 from cw.codex_impl._argv import build_impl_argv, require_impl_sandbox_argv
 from cw.codex_impl._post import STAGE_IMPL_STARTED, early_stamp, finish
 from cw.codex_impl._post_turn import _STDERR_TAIL_CHARS, _after_turn, _push
-from cw.codex_impl._pre_turn import _CYCLE, _prepare, _start
+from cw.codex_impl._pre_turn import (
+    _CYCLE,
+    _prepare,
+    _start,
+    fence_allowlist,
+    merge_files,
+)
 from cw.codex_impl._prompt import IMPL_DOCS, IMPL_TURN_SCHEMA, render_impl_prompt
 from cw.codex_impl._result import (
     ImplTurnFailure,
@@ -98,10 +111,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.auto_dev_result import AutoDevResult
+    from cw.codex_impl._gate_repair import GateRepair
     from cw.codex_impl._pre_turn import _Flow, _Pre
     from cw.codex_runner import CodexRunner, CodexRunResult
     from cw.models import ClientConfig, SandboxMode, TicketTask
-    from cw.stage_verification.baseline import CycleBaseline
     from cw.ticket_snapshot import TicketSnapshot
 
 _log = logging.getLogger(__name__)
@@ -168,18 +181,19 @@ class _Run:
         self,
         block: ImplBlock,
         *,
-        restore: CycleBaseline | None = None,
-        base: str | None = None,
+        flow: _Flow | None = None,
+        repair: GateRepair | None = None,
     ) -> AutoDevResult:
         """A cw-built blocked exit; emits its one ``stage.errored``.
 
-        With *restore* (the clean-start baseline) the refused turn's edits are
-        measured against *base*, pinned under ``refs/cw/refused-cycles/`` and
-        the worktree is reset, so the next run starts clean.
+        With *flow* the refused turn's edits are measured against the flow's
+        base, pinned under ``refs/cw/refused-cycles/`` (with a provenance
+        record, which names *repair* when a gate repair turn ran) and the
+        worktree is reset, so the next run starts clean.
         """
         measured = None
-        if restore is not None:
-            measured = self._measure_and_restore(restore, base, block.reason)
+        if flow is not None:
+            measured = self._measure_and_restore(flow, block, repair)
         if block.status == IMPL_BLOCKED:
             result = impl_blocked(
                 ticket_id=self.task.ticket_id,
@@ -199,15 +213,22 @@ class _Run:
         self._errored(block.reason)
         return result
 
-    def refused(self, block: ImplBlock, flow: _Flow) -> AutoDevResult:
+    def refused(
+        self, block: ImplBlock, flow: _Flow, *, repair: GateRepair | None = None
+    ) -> AutoDevResult:
         """A block after the turn ran: measure, preserve under a ref and restore."""
-        return self.blocked(block, restore=flow.baseline, base=flow.base)
+        return self.blocked(block, flow=flow, repair=repair)
 
     def pass_through(self, result: AutoDevResult, flow: _Flow) -> AutoDevResult:
         """A model-reported ``blocked`` result: restore the tree, keep its reason."""
-        reason = result.blocker.reason if result.blocker is not None else IMPL_FAILED
-        self._measure_and_restore(flow.baseline, flow.base, reason)
-        self._errored(reason)
+        blocker = result.blocker
+        block = (
+            ImplBlock(blocker.reason, blocker.details)
+            if blocker is not None
+            else ImplBlock(IMPL_FAILED, "")
+        )
+        self._measure_and_restore(flow, block, None)
+        self._errored(block.reason)
         return result
 
     def _errored(self, reason: str) -> None:
@@ -219,28 +240,54 @@ class _Run:
         )
 
     def _measure_and_restore(
-        self, baseline: CycleBaseline, base: str | None, reason: str
+        self, flow: _Flow, block: ImplBlock, repair: GateRepair | None
     ) -> tuple[int, int] | None:
         """Measure the staged edits, then preserve and reset (never raises)."""
         measured = None
         try:
-            stage_cycle(self.worktree, baseline.review_artifacts)
-            measured = staged_totals(self.worktree, base or baseline.head_sha)
+            stage_cycle(self.worktree, flow.baseline.review_artifacts)
+            measured = staged_totals(self.worktree, flow.base)
         except (subprocess.CalledProcessError, OSError):
             _log.warning(
                 "codex impl: could not measure the refused turn", exc_info=True
             )
         restored = preserve_and_reset(
             self.worktree,
-            review_artifacts=baseline.review_artifacts,
+            review_artifacts=flow.baseline.review_artifacts,
             ticket=self.task.ticket_id,
             client=self.client.name,
             cycle=_CYCLE,
-            reason=reason,
+            reason=block.reason,
+            provenance=functools.partial(self._seed, block, flow, repair),
         )
         if restored is None:
             abort_leftover_merge(self.worktree)
         return measured
+
+    @staticmethod
+    def _seed(
+        block: ImplBlock, flow: _Flow, repair: GateRepair | None
+    ) -> ProvenanceSeed:
+        """The refusal's provenance seed (RFC 0024 D-I3); built inside the pin."""
+        first = None
+        record = RepairRecord()
+        if repair is not None:
+            first = refusal_record(
+                repair.first_refusal.kind,
+                repair.first_refusal.reason,
+                repair.first_refusal.details,
+            )
+            record = RepairRecord(attempted=True, outcome=repair.outcome.value)
+        return ProvenanceSeed(
+            stage="impl",
+            base=flow.base,
+            plan_digest=digest_plan_text(flow.pre.plan_text),
+            fence=fence_allowlist(flow, merge_files(flow)),
+            kind=block.kind,
+            diagnostics=block.details,
+            first_refusal=first,
+            repair=record,
+        )
 
     # -- steps --------------------------------------------------------------
 
@@ -321,29 +368,28 @@ class _Run:
         tail = redact_and_cap(run.stderr.strip()[-_STDERR_TAIL_CHARS:])
         return ImplBlock(CODEX_ERROR, f"the IMPL turn exited {run.returncode}: {tail}")
 
-
-def _turn_head_block(run: _Run, flow: _Flow) -> ImplBlock | None:
-    """Refuse a turn that moved HEAD before cw could stage its changes."""
-    try:
-        head = git_output(["rev-parse", "HEAD"], cwd=run.worktree).strip()
-    except (subprocess.CalledProcessError, OSError) as exc:
-        return ImplBlock(
-            IMPL_FAILED,
-            "cw could not verify HEAD after the IMPL turn; no commit or push "
-            f"was attempted: {redact_and_cap(str(exc))}",
+    def head_block(self, flow: _Flow) -> ImplBlock | None:
+        """Refuse a turn that moved HEAD before cw could stage its changes."""
+        try:
+            head = git_output(["rev-parse", "HEAD"], cwd=self.worktree).strip()
+        except (subprocess.CalledProcessError, OSError) as exc:
+            return ImplBlock(
+                IMPL_FAILED,
+                "cw could not verify HEAD after the IMPL turn; no commit or push "
+                f"was attempted: {redact_and_cap(str(exc))}",
+            )
+        if head == flow.baseline.head_sha:
+            return None
+        # A model-created commit (or any other HEAD movement) cannot be safely
+        # restored by the cycle ref; preserve the non-restorable staged-set breach
+        # wording and leave the branch for operator inspection.
+        breach = staged_set_breach(
+            frozenset({"HEAD"}),
+            frozenset(),
+            _CYCLE,
+            start_head=flow.baseline.head_sha,
         )
-    if head == flow.baseline.head_sha:
-        return None
-    # A model-created commit (or any other HEAD movement) cannot be safely
-    # restored by the cycle ref; preserve the non-restorable staged-set breach
-    # wording and leave the branch for operator inspection.
-    breach = staged_set_breach(
-        frozenset({"HEAD"}),
-        frozenset(),
-        _CYCLE,
-        start_head=flow.baseline.head_sha,
-    )
-    return fence_block(breach)
+        return fence_block(breach)
 
 
 def _run_turn(run: _Run, flow: _Flow, scratch: Path) -> AutoDevResult:
@@ -361,7 +407,7 @@ def _run_turn(run: _Run, flow: _Flow, scratch: Path) -> AutoDevResult:
         plan_block = restore_plan(run.worktree, pinned, flow.tokens)
     if isinstance(turn, ImplBlock):
         return run.blocked(turn)
-    head_block = _turn_head_block(run, flow)
+    head_block = run.head_block(flow)
     if head_block is not None:
         return run.blocked(head_block)
     failed = plan_block or run.turn_failure(turn)

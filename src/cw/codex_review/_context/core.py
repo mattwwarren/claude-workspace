@@ -64,6 +64,7 @@ from cw.models.operator_constraint import (
     split_constraints,
 )
 from cw.models.orchestrator_config.constants import TICKET_BODY_KEY, TICKET_TITLE_KEY
+from cw.read_only_guard import TurnOwner
 from cw.review_adjudication import parse_voided_findings_block
 from cw.review_convergence import AUTOFIX_KIND
 from cw.review_finding_dispositions import (
@@ -608,7 +609,10 @@ def _prepare_review_pass(
             msg = "_prepare_review_pass needs a runner or a capability"
             raise ValueError(msg)
         capability = _probe_filesystem_capability(
-            runner=runner, session_id=session_id, sandbox_mode=reviewer_sandbox_mode
+            runner=runner,
+            session_id=session_id,
+            sandbox_mode=reviewer_sandbox_mode,
+            owner=TurnOwner.for_task(task),
         )
     # Refresh first: it re-renders `.cw/context.json`, which the next read loads.
     snapshot = snapshots.resolve(task, "review")

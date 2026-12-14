@@ -47,11 +47,11 @@ from cw.models import (
 from cw.models.operator_resolution import OPERATOR_RESOLUTIONS_KEY, OperatorResolution
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.spawn import (
-    _stop_hook_command,
     build_disallowed_tools_arg,
     emit_spawn_post_launch_attention,
     spawn_create_impl,
 )
+from cw.spawn_hooks import _stop_hook_command
 from tests._clients_yaml import ClientSpec, pipeline_stages_extra, write_clients_yaml
 from tests._reconcile_helpers import LockProbeDaemon
 from tests._shared.daemon_fakes import post_launch_attention_payload
@@ -1243,7 +1243,7 @@ class TestHookSettingsTemplate:
 
     def test_template_has_pretooluse_guard_and_preserves_stop(self) -> None:
         """PreToolUse/Bash/cw guard-cwd is present; Stop/cw signal-stop preserved."""
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         built = _build_hook_settings(_FAKE_CONTEXT_PATH)
 
@@ -1268,7 +1268,7 @@ class TestHookSettingsTemplate:
         A second top-level "Bash" entry would be a different (unverified)
         dispatch question about how Claude Code handles duplicate matchers.
         """
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
         bash_entries = [e for e in entries if e.get("matcher") == "Bash"]
@@ -1292,7 +1292,7 @@ class TestHookSettingsTemplate:
         the bare literals here makes any future guard an explicit decision
         rather than a copy-paste side effect.
         """
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
         commands = [
@@ -1311,7 +1311,7 @@ class TestHookSettingsTemplate:
 
     def test_hook_settings_template_includes_agent_spawn_pretooluse(self) -> None:
         """#1646: a subagent-tool PreToolUse entry sits alongside the Bash guard."""
-        from cw.spawn import _AGENT_TOOL_MATCHER, _build_hook_settings
+        from cw.spawn_hooks import _AGENT_TOOL_MATCHER, _build_hook_settings
 
         entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
         assert any(
@@ -1329,7 +1329,7 @@ class TestHookSettingsTemplate:
         Agent/Task entries, which is the settings surface every headless
         worker (and its subagents, which share the worktree cwd) loads.
         """
-        from cw.spawn import _AGENT_TOOL_MATCHER, _build_hook_settings
+        from cw.spawn_hooks import _AGENT_TOOL_MATCHER, _build_hook_settings
 
         entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
         monitor_entries = [e for e in entries if e.get("matcher") == "Monitor"]
@@ -1352,7 +1352,7 @@ class TestHookSettingsTemplate:
         (``tests/test_cli_stop_hook.py``). No ``PostToolUse`` key should
         exist in the template at all -- it was the only entry in it.
         """
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         assert "PostToolUse" not in _build_hook_settings(_FAKE_CONTEXT_PATH)["hooks"]
 
@@ -1368,7 +1368,7 @@ class TestHookSettingsTemplate:
         leaving ``Bash`` alone. The anchor is load-bearing — unanchored
         ``Task`` would also match unrelated tool names such as ``TaskStop``.
         """
-        from cw.spawn import _AGENT_TOOL_MATCHER
+        from cw.spawn_hooks import _AGENT_TOOL_MATCHER
 
         pattern = re.compile(_AGENT_TOOL_MATCHER)
         assert pattern.search("Agent")
@@ -1438,7 +1438,7 @@ class TestWorkerSkillNarrowingWiring:
     ) -> None:
         """No profile: the file is byte-identical to the pre-#4107 dump."""
         from cw.native_daemon import daemon_worker_tmpdir_env
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
         from tests._doctor_helpers import make_client
 
         main, worktree = self._linked(make_git_repo, tmp_path)
@@ -1872,7 +1872,7 @@ class TestWriteHookContext:
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
         """The ``hooks`` key is exactly ``_build_hook_settings``'s output."""
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         worktree = tmp_path / "worktree"
         worktree.mkdir(parents=True)
@@ -6031,7 +6031,7 @@ class TestHookMechanismIsPurposeAndStageAgnostic:
 
     def test_hook_settings_template_has_no_purpose_or_stage_keys(self) -> None:
         """The settings template is a constant, not a per-purpose computation."""
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         rendered = json.dumps(_build_hook_settings(_FAKE_CONTEXT_PATH))
         assert "purpose" not in rendered
