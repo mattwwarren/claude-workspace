@@ -46,7 +46,7 @@ REASON = "review_engine_modified"
 STEP_HEADING = "### Step 3a.5: Engine round"
 CHECKPOINT_HEADING = "### Checkpoint 3a"
 ERROR_RULE_ANCHOR = "**The `converge config` error rule (#2787).**"
-CLEAN_RE_REVIEW_ANCHOR = "**Clean mode (#2787): the sparse-feedback skip never fires.**"
+CLEAN_RE_REVIEW_ANCHOR = "**Clean mode: the sparse-feedback skip never fires.**"
 DEFER_SEQUENCE_DOCS = (
     ".claude/commands/auto-dev-review.md",
     "docs/dispatch-runbook.md",
