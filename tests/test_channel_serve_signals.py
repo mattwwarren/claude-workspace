@@ -209,8 +209,9 @@ class _Route(NamedTuple):
     query: str = ""
 
 
-_PR_ROUTE = _Route(_PR_CONFIG.sse_path, "/messages/")
-_QUEUE_ROUTE = _Route(_QUEUE_CONFIG.sse_path, "/messages/")
+_MESSAGES_PATH = "/messages/"
+_PR_ROUTE = _Route(_PR_CONFIG.sse_path, _MESSAGES_PATH)
+_QUEUE_ROUTE = _Route(_QUEUE_CONFIG.sse_path, _MESSAGES_PATH)
 _OPERATOR_ROUTE = _Route(_OPERATOR_CONFIG.sse_path, "/messages/operator/")
 
 # (id prefix, server args, route)
