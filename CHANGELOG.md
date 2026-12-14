@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- **A fix dispatch whose base merge would conflict parks instead of looping (#4182).** The fix dispatch parks the row `BLOCKED_ON_USER` as `fix_dispatch_merge_conflict` on the first conflict, keeps its handoff, and gives the operator the release order (merge the base, commit, push, requeue). A dirty round's `fix` also stays pending across hand-resolved base merges, so `converge status` no longer reports `loop_round` for them, and the review prose bounds a fix session that commits nothing.
+
 ## [1.124.0] - 2026-12-14
 
 ### Added
@@ -28,7 +31,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A fix dispatch whose base merge would conflict parks instead of looping (#4182).** The fix dispatch parks the row `BLOCKED_ON_USER` as `fix_dispatch_merge_conflict` on the first conflict, keeps its handoff, and gives the operator the release order (merge the base, commit, push, requeue). A dirty round's `fix` also stays pending across hand-resolved base merges, so `converge status` no longer reports `loop_round` for them, and the review prose bounds a fix session that commits nothing.
 - **A FINALIZE merge-conflict regress now tells IMPL what conflicts, and IMPL cannot report done while it does (#4145).** An IMPL row whose branch conflicts with its base gets `queue_metadata.merge_conflict` (`{base, base_sha, conflicted_files, omitted}`) in its cw-context (schema v26). `cw result emit` refuses a `stage_complete` at `stage2_impl` while HEAD still conflicts, naming the files, and the `branch_behind_main` gate now parks a conflicting IMPL completion as well as REVIEW, on the consume path and the Stop hook; a plain `requeue` re-runs IMPL to resolve it. On codex, every conflicting IMPL row now merges `origin/<base>` and resolves it in the turn instead of blocking `impl_failed` `merge_conflict_with_default_branch`, and a past-S2 row whose base conflicts runs a turn instead of advancing. A codex IMPL run whose base moves into conflict during the turn ends `blocked` / `impl_failed` naming the files instead of `stage_complete`. That merge is not started when it would overwrite an ignored or untracked worktree file; the row blocks naming the paths. Both of these blocks name the hand release (merge, push, `requeue --stage review`) for the rows a plain re-run does not serve. A conflict turn is held to the plan for every change beyond git's own merge and the conflicted files, so it can no longer edit, revert or delete a file the base changed cleanly.
 - **`cw queue peek` no longer attributes an unrelated PR to a session (#3988).** A PR link in any tool output (a file, issue or log read) was treated as the session's PR, and a merged one could recommend STOP on a healthy worker. A PR now counts only from the sentinel, the row's own `pr_url`, or `gh pr create` output verified on the ticket's branch in the client's repo.
 - **Claude-hosted headless workers are refused `pkill` and `killall` (#4062).** Both match by name across the whole host, so one worker could kill another worktree's test run. `cw guard-host-kill` refuses `killall` and unscoped `pkill` in a Claude-hosted headless worker's Bash call. It is best-effort: other spellings, such as `kill $(pgrep ...)`, still get through. Codex and opencode workers have no guard and get the rule as prompt text only. The local aider executor gets neither.
