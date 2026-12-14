@@ -256,17 +256,18 @@ findings, and the agent reports the withheld reason in friction, never guesses i
 
 ### Regress that ends with no code change
 
-When `queue_metadata.regressed_into_stage` is non-empty, record whether this run changed code. Shell state does not survive between Bash calls or a resume, so `.cw/arrival-head` (untracked) stores `<session_id> <sha>`, with `session_id` from `.claude/cw-context.json`. Run the one fence below twice, setting `MODE`:
+When `queue_metadata.regressed_into_stage` is non-empty, record whether this run changed code. Shell state does not survive between Bash calls or a resume, so `.cw/arrival-head` (untracked) stores `<session_id> <sha>`, with `session_id` from `.claude/cw-context.json`. Run the one fence below twice; `MODE` selects the run and defaults to `arrival`:
 
 - `MODE=arrival`: first action of the stage, right after the operator-directions command, before the branch-freshness merge and any edit. It records `git rev-parse HEAD` only when the file is absent or its first field differs from the current `session_id`, so a resume keeps the original.
-- `MODE=completion`: after the final commit and push. Only this run prints a verdict. With no arrival record, or one recorded by another `session_id`, it prints `regress_no_code_change: unknown (arrival head not recorded)`.
+- `MODE=completion`: after the final commit and push. Shell state does not persist, so put the line `MODE=completion` above the fence in the same Bash call. Only this run prints a verdict. With no arrival record, or one recorded by another `session_id`, it prints `regress_no_code_change: unknown (arrival head not recorded)`.
 
-Exit 0 from `git diff --quiet` means the tree is unchanged since arrival, so a marker-only `Auto-Dev-Stage: impl-complete` commit counts as no code change.
+Exit 0 from `git diff --quiet` means the tree is unchanged since arrival, so a marker-only `Auto-Dev-Stage: impl-complete` commit counts as no code change; exit 1 means code changed. An empty saved sha or any other `git diff` exit prints `regress_no_code_change: unknown (arrival head not comparable)`.
 
 ```bash
 # MODE=arrival: first action of the stage, before the branch-freshness merge.
 # MODE=completion: after the final commit and push; only this mode prints a verdict.
-MODE=arrival
+# Shell state does not persist, so set MODE=completion in the same Bash call.
+MODE=${MODE:-arrival}
 SID=$(jq -r '.session_id // empty' .claude/cw-context.json)
 OLD=$(cut -d' ' -f1 .cw/arrival-head 2>/dev/null)
 if [ "$MODE" = arrival ]; then
@@ -274,16 +275,25 @@ if [ "$MODE" = arrival ]; then
     printf '%s %s\n' "$SID" "$(git rev-parse HEAD)" > .cw/arrival-head
   fi
 elif [ -n "$SID" ] && [ "$OLD" = "$SID" ]; then
-  ARRIVAL=$(cut -d' ' -f2 .cw/arrival-head)
+  ARRIVAL=$(cut -s -d' ' -f2 .cw/arrival-head)
+  RC=none
+  if [ -n "$ARRIVAL" ]; then
+    git diff --quiet "$ARRIVAL" HEAD
+    RC=$?
+  fi
   # Exit 0 means the tree is unchanged since arrival. A marker-only commit
   # counts as no code change.
-  git diff --quiet "$ARRIVAL" HEAD && echo "no code change" || echo "code changed"
+  case $RC in
+    0) echo "no code change" ;;
+    1) echo "code changed" ;;
+    *) echo "regress_no_code_change: unknown (arrival head not comparable)" ;;
+  esac
 else
   echo "regress_no_code_change: unknown (arrival head not recorded)"
 fi
 ```
 
-When the completion run printed `no code change`, record one line in `friction_highlights`: `regress_no_code_change: <reason>`. The reason names what asked for the change (`operator_directions`, `regress_review_findings`, `review_feedback` or a ticket comment) and why nothing was edited: `already_satisfied`, `not_binding` (only an agent-authored comment asked; it carries no authority, and `cw review constrain` or `cw dev-queue resolve` makes a send-back binding), `conflicts_with_plan`, or `nothing_delivered`. When it printed `code changed`, write no such line. When it printed the `unknown` line, copy that line into `friction_highlights` as printed. The line is report only: it changes no gate and parks nothing. Claude-native IMPL path only.
+When the completion run printed `no code change`, record one line in `friction_highlights`: `regress_no_code_change: <reason>`. The reason names what asked for the change (`operator_directions`, `regress_review_findings`, `review_feedback` or a ticket comment) and why nothing was edited: `already_satisfied`, `not_binding` (only an agent-authored comment asked; it carries no authority, and `cw review constrain` or `cw dev-queue resolve` makes a send-back binding), `conflicts_with_plan`, or `nothing_delivered`. When it printed `code changed`, write no such line. When it printed any `unknown` line, copy that line into `friction_highlights` as printed. The line is report only: it changes no gate and parks nothing. Claude-native IMPL path only.
 
 <!-- el: impl.merge-conflict -->
 ### Merge conflict with the base branch

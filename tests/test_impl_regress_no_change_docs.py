@@ -6,15 +6,29 @@ records that it changed no code, and it changes no gate.
 
 from __future__ import annotations
 
+import json
+import subprocess
+from typing import TYPE_CHECKING
+
+import pytest
+
+from tests._shared.git_repos import _clean_git_env, git_in
 from tests._shared.workflow_text import _bash_fences, _cmd, _norm, _section_between
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
 
 _HEADING = "### Regress that ends with no code change"
 _REVIEW_TAG = "<!-- el: impl.regress-review-findings -->"
 _NEXT_TAG = "<!-- el: impl.merge-conflict -->"
+_SESSION = "sess-1"
+_NOT_COMPARABLE = "regress_no_code_change: unknown (arrival head not comparable)"
 _FENCE = r"""
 # MODE=arrival: first action of the stage, before the branch-freshness merge.
 # MODE=completion: after the final commit and push; only this mode prints a verdict.
-MODE=arrival
+# Shell state does not persist, so set MODE=completion in the same Bash call.
+MODE=${MODE:-arrival}
 SID=$(jq -r '.session_id // empty' .claude/cw-context.json)
 OLD=$(cut -d' ' -f1 .cw/arrival-head 2>/dev/null)
 if [ "$MODE" = arrival ]; then
@@ -22,10 +36,19 @@ if [ "$MODE" = arrival ]; then
     printf '%s %s\n' "$SID" "$(git rev-parse HEAD)" > .cw/arrival-head
   fi
 elif [ -n "$SID" ] && [ "$OLD" = "$SID" ]; then
-  ARRIVAL=$(cut -d' ' -f2 .cw/arrival-head)
+  ARRIVAL=$(cut -s -d' ' -f2 .cw/arrival-head)
+  RC=none
+  if [ -n "$ARRIVAL" ]; then
+    git diff --quiet "$ARRIVAL" HEAD
+    RC=$?
+  fi
   # Exit 0 means the tree is unchanged since arrival. A marker-only commit
   # counts as no code change.
-  git diff --quiet "$ARRIVAL" HEAD && echo "no code change" || echo "code changed"
+  case $RC in
+    0) echo "no code change" ;;
+    1) echo "code changed" ;;
+    *) echo "regress_no_code_change: unknown (arrival head not comparable)" ;;
+  esac
 else
   echo "regress_no_code_change: unknown (arrival head not recorded)"
 fi""".removeprefix("\n")
@@ -107,6 +130,17 @@ def test_prose_says_what_to_record_for_each_verdict() -> None:
     assert "completion run printed `no code change`" in prose
     assert "write no such line" in prose
     assert "copy that line into" in prose
+    assert "printed any `unknown` line" in prose
+
+
+def test_prose_sets_completion_mode_in_the_same_bash_call() -> None:
+    prose = _prose()
+
+    assert "`MODE` selects the run and defaults to `arrival`" in prose
+    assert "put the line `MODE=completion` above the fence in the same Bash call" in (
+        prose
+    )
+    assert _NOT_COMPARABLE in prose
 
 
 def test_section_names_the_reason_vocabulary() -> None:
@@ -131,3 +165,68 @@ def test_section_refuses_agent_authored_comments_as_direction() -> None:
 
 def test_section_holds_exactly_the_one_required_fence() -> None:
     assert _bash_fences(_raw_section()) == [_FENCE]
+
+
+@pytest.fixture
+def worktree(make_git_repo: Callable[..., Path]) -> Path:
+    repo = make_git_repo("wt")
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "cw-context.json").write_text(
+        json.dumps({"session_id": _SESSION}), encoding="utf-8"
+    )
+    (repo / ".cw").mkdir()
+    return repo
+
+
+def _run_fence(repo: Path, mode: str | None = None) -> str:
+    """Run the fence as its own shell, setting ``MODE`` only when *mode* is given."""
+    env = _clean_git_env()
+    env.pop("MODE", None)
+    body = _FENCE if mode is None else f"MODE={mode}\n{_FENCE}"
+    result = subprocess.run(
+        ["bash", "-c", body],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def test_fence_records_the_arrival_head_by_default(worktree: Path) -> None:
+    head = git_in(worktree, "rev-parse", "HEAD")
+
+    assert _run_fence(worktree) == ""
+    recorded = (worktree / ".cw" / "arrival-head").read_text(encoding="utf-8")
+    assert recorded == f"{_SESSION} {head}\n"
+
+
+def test_completion_run_reports_no_code_change(worktree: Path) -> None:
+    _run_fence(worktree)
+    git_in(worktree, "commit", "--allow-empty", "-m", "marker only")
+
+    assert _run_fence(worktree, "completion") == "no code change"
+
+
+def test_completion_run_reports_code_changed(worktree: Path) -> None:
+    _run_fence(worktree)
+    (worktree / "module.py").write_text("x = 1\n", encoding="utf-8")
+    git_in(worktree, "add", "module.py")
+    git_in(worktree, "commit", "-m", "change code")
+
+    assert _run_fence(worktree, "completion") == "code changed"
+
+
+@pytest.mark.parametrize(
+    "record",
+    [f"{_SESSION} \n", f"{_SESSION}\n", f"{_SESSION} {'0' * 40}\n"],
+    ids=["empty-sha", "no-sha-field", "unresolvable-sha"],
+)
+def test_completion_run_reports_an_uncomparable_sha_as_unknown(
+    worktree: Path, record: str
+) -> None:
+    (worktree / ".cw" / "arrival-head").write_text(record, encoding="utf-8")
+
+    assert _run_fence(worktree, "completion") == _NOT_COMPARABLE
