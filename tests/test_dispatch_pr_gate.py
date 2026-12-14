@@ -1222,6 +1222,67 @@ class TestConflictParkRedispatch:
         assert claimed is not None
         assert (claimed.ticket_id, claimed.stage) == (ACME_TICKET, Stage.IMPL)
 
+    @pytest.mark.parametrize("release_to", [Stage.REVIEW, Stage.FINALIZE])
+    def test_a_regressed_impl_failed_block_is_released_past_the_open_pr_screen(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        release_to: Stage,
+    ) -> None:
+        """A plain requeue of the block parks; the release its text names does not."""
+        daemon = install_acme_client(tmp_path, monkeypatch)
+        task = make_task(
+            status=QueueItemStatus.RUNNING,
+            stage=Stage.FINALIZE,
+            stage_high_water=Stage.FINALIZE,
+            session_id="sess-1",
+        )
+        _stage_regress(task, Stage.IMPL)
+        _apply_spawn_success_fields(task, session_id="sess-2")
+        transition_task_status(task, QueueItemStatus.RUNNING)
+        seed_queue([task], [bound_session_for(task)])
+        clients = {ACME: get_client(ACME)}
+        blocker = {
+            "stage": "stage2_impl",
+            "reason": "impl_failed",
+            "details": "merging origin/main into this branch conflicts",
+            "retry_eligible": False,
+        }
+        payload = {
+            **_stage_complete_payload(),
+            "ticket_id": ACME_TICKET,
+            "status": "blocked",
+            "blocker": blocker,
+        }
+        apply_staged_decision(task, "blocked", payload, clients)
+        assert (task.status, task.stage, task.regressed_into_stage) == (
+            QueueItemStatus.BLOCKED_ON_USER,
+            Stage.IMPL,
+            None,
+        )
+        seed_queue([task], [bound_session_for(task)])
+        _stub_probe(monkeypatch, _OPEN)
+
+        requeue_ticket(ACME_TICKET, ACME, native_daemon=daemon)
+        assert ACME_TICKET in resolve_stale_pr_ticket_ids(
+            get_client(ACME), load_dev_queue()
+        )
+
+        seed_queue([task], [bound_session_for(task)])
+        requeue_ticket(ACME_TICKET, ACME, release_to.value, native_daemon=daemon)
+
+        stale = resolve_stale_pr_ticket_ids(get_client(ACME), load_dev_queue())
+        claimed, _ = _claim_next_pending(
+            ACME,
+            lane=queue_row().lane,
+            client=get_client(ACME),
+            config=OrchestratorConfig(),
+            stale_pr_ticket_ids=stale,
+        )
+        assert claimed is not None
+        assert (claimed.ticket_id, claimed.stage) == (ACME_TICKET, release_to)
+
     @pytest.mark.parametrize(
         ("stage", "high_water", "disposition"),
         [

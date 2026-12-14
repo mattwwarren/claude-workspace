@@ -362,6 +362,14 @@ class TestMergeDefaultOnConflict:
         assert isinstance(outcome, ImplBlock)
         assert outcome.reason == IMPL_FAILED
         assert f"untracked worktree file(s): {ignored}." in outcome.details
+        assert outcome.details.endswith(
+            "Move or remove them first. A plain `cw dev-queue requeue <T> -c <C>`"
+            " re-runs IMPL, except on a row with review feedback, or with an open PR"
+            " on a row that already reached REVIEW or FINALIZE. Release those rows"
+            " by hand: merge the base branch, push, then `cw dev-queue requeue <T>"
+            " -c <C> --stage review` (`--stage finalize` on a lane with no review"
+            " stage)."
+        )
         assert (repo / ignored).read_bytes() == _LOCAL_BYTES
         assert not (repo / ".git" / "MERGE_HEAD").exists()
 

@@ -46,7 +46,7 @@ from cw.models.scope_recovery import (
 )
 from cw.stage_verification.baseline import unmerged_paths
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
-from cw.stage_verification.impl_merge_conflict import named_paths
+from cw.stage_verification.impl_merge_conflict import IMPL_BLOCK_RELEASE, named_paths
 from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
 
 if TYPE_CHECKING:
@@ -379,7 +379,8 @@ def merge_default_on_conflict(
         return ImplBlock(
             IMPL_FAILED,
             f"git merge {ref} was not started: it would overwrite untracked "
-            f"worktree file(s): {names}. Move or remove them, then re-run IMPL.",
+            f"worktree file(s): {names}. Move or remove them first. "
+            f"{IMPL_BLOCK_RELEASE}",
         )
     merged = run_git(
         ["merge", "--no-commit", "--no-ff", commit], cwd=worktree, capture_output=True

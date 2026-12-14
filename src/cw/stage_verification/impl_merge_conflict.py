@@ -48,6 +48,16 @@ _log = logging.getLogger(__name__)
 MAX_CONTEXT_FILES: Final = 50
 #: Cap on the paths the emit refusal names.
 MAX_REFUSAL_FILES: Final = 20
+#: Which rows a re-run serves after an IMPL block parks ``impl_failed``, and the
+#: release for the rest. A plain requeue of such a park sets no regress marker, so
+#: the open-PR gate (``cw.dispatch.pr_gate``) parks a row whose PR is open.
+IMPL_BLOCK_RELEASE: Final = (
+    "A plain `cw dev-queue requeue <T> -c <C>` re-runs IMPL, except on a row with"
+    " review feedback, or with an open PR on a row that already reached REVIEW or"
+    " FINALIZE. Release those rows by hand: merge the base branch, push, then"
+    " `cw dev-queue requeue <T> -c <C> --stage review` (`--stage finalize` on a"
+    " lane with no review stage)."
+)
 
 _IMPL_STAGE_REACHED: Final = "stage2_impl"
 _STAGE_COMPLETE: Final = "stage_complete"
@@ -143,10 +153,8 @@ def codex_completion_conflict(
     if conflicted is None:
         return None
     return (
-        f"{_conflict_summary(base, conflicted)}. The commits are pushed. A re-run "
-        "of IMPL merges and resolves them; a row with review feedback is released "
-        "by hand instead (merge, push, then `cw dev-queue requeue` with "
-        "`--stage review`, or `--stage finalize` on a lane with no review stage)."
+        f"{_conflict_summary(base, conflicted)}. The commits are pushed. The re-run"
+        f" merges and resolves them. {IMPL_BLOCK_RELEASE}"
     )
 
 

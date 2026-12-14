@@ -5195,7 +5195,13 @@ pushes. cw does everything else:
   its merge outcome now records the conflicted paths. cw does not start that
   merge when it would overwrite a worktree file `HEAD` does not track (git
   silently replaces an ignored one): the row parks `impl_failed` naming the
-  paths, to be moved or removed before a re-run.
+  paths, to be moved or removed first. That park, and the `impl_failed` block of
+  a codex run whose base moved into conflict during the turn, is released by a
+  plain `cw dev-queue requeue <T> -c <C>`, except on a row with review feedback,
+  or with an open PR on a row that already reached REVIEW or FINALIZE (a plain
+  requeue parks that one `stale_dispatch_gate`). Release those by hand: merge the
+  base branch, push, then `cw dev-queue requeue <T> -c <C> --stage review`
+  (`--stage finalize` on a lane with no review stage).
 - **The plan is pinned across the turn (#3920).** `.cw/plan.md` is git-excluded,
   so a turn's edit to it would be invisible to the diff and survive a refusal.
   cw records the plan just before the turn and restores it right after, even
