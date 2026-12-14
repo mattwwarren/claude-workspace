@@ -289,6 +289,80 @@ class TestFailedPinAndAudit:
         assert events[0]["why_not"] == "pin_failed"
         assert events[0]["ref"] is None
 
+    @pytest.mark.parametrize("subcommand", ["stash", "update-ref"])
+    def test_a_failed_pin_leaves_new_files_unstaged(
+        self,
+        repo: Path,
+        events: list[dict[str, Any]],
+        monkeypatch: pytest.MonkeyPatch,
+        subcommand: str,
+    ) -> None:
+        _fail_git(monkeypatch, subcommand)
+        _refuse(repo, lambda: (repo / "new.py").write_text("n\n", encoding="utf-8"))
+        assert _status(repo).strip() == "?? new.py"
+        assert events[0]["why_not"] == "pin_failed"
+
+    def test_an_empty_stash_leaves_new_files_unstaged(
+        self,
+        repo: Path,
+        events: list[dict[str, Any]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        real = _restore.git_output
+
+        def _fake(argv: list[str], **kwargs: Any) -> str:
+            return "" if "stash" in argv[:2] else real(argv, **kwargs)
+
+        monkeypatch.setattr(_restore, "git_output", _fake)
+        _refuse(repo, lambda: (repo / "new.py").write_text("n\n", encoding="utf-8"))
+        assert _status(repo).strip() == "?? new.py"
+        assert events[0]["failed_step"] == "git stash create"
+
+    def test_a_tolerated_new_file_is_not_staged(
+        self, repo: Path, events: list[dict[str, Any]]
+    ) -> None:
+        def _turn() -> None:
+            (repo / "kept.txt").write_text("k\n", encoding="utf-8")
+            (repo / "a.py").write_text("x = 2\n", encoding="utf-8")
+
+        _refuse(repo, _turn, tolerated=frozenset({"kept.txt"}))
+        assert _status(repo).strip() == "?? kept.txt"
+
+    def test_a_failed_pin_keeps_an_intent_to_add_entry(
+        self,
+        repo: Path,
+        events: list[dict[str, Any]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def _turn() -> None:
+            (repo / "new.py").write_text("n\n", encoding="utf-8")
+            git_in(repo, "add", "-N", "new.py")
+
+        _fail_git(monkeypatch, "update-ref")
+        _refuse(repo, _turn)
+        # " A" (intent-to-add) with the helper's leading space stripped.
+        assert _status(repo).strip() == "A new.py"
+        assert events[0]["why_not"] == "pin_failed"
+
+    def test_a_failed_unstage_is_only_warned_about(
+        self,
+        repo: Path,
+        events: list[dict[str, Any]],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        real = _restore.git_output
+
+        def _fake(argv: list[str], **kwargs: Any) -> str:
+            if "update-ref" in argv[:2] or "rm" in argv[:2]:
+                raise subprocess.CalledProcessError(1, argv, stderr="boom")
+            return real(argv, **kwargs)
+
+        monkeypatch.setattr(_restore, "git_output", _fake)
+        _refuse(repo, lambda: (repo / "new.py").write_text("n\n", encoding="utf-8"))
+        assert events[0]["failed_step"] == "git update-ref"
+        assert "failed to unstage" in caplog.text
+
     def test_a_failed_audit_keeps_the_ref_and_resets_nothing(
         self,
         repo: Path,

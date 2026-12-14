@@ -15,6 +15,7 @@ import pytest
 from cw.exceptions import CwError
 from cw.read_only_guard import (
     AUTHORITATIVE_CW_ARTIFACTS,
+    _snapshot,
     diff_snapshots,
     scratch_snapshot,
     take_snapshot,
@@ -240,8 +241,7 @@ class TestArtifacts:
         after = take_snapshot(repo)
         assert after == before
         assert "x.log" in after.ignored_entries
-        assert after.existed_before("x.log")
-        assert not before.existed_before("x.log")
+        assert "x.log" not in before.ignored_entries
 
 
 class TestIgnoreSources:
@@ -421,3 +421,14 @@ def test_every_cw_plan_or_ledger_path_constant_is_authoritative() -> None:
     )
     # The scan must see every current entry, so it cannot pass by matching nothing.
     assert found == set(AUTHORITATIVE_CW_ARTIFACTS)
+
+
+def test_an_unreadable_subdirectory_fails_the_walk(tmp_path: Path) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            _snapshot._walk_files(tmp_path)
+    finally:
+        locked.chmod(0o700)

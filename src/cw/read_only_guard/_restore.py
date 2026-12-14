@@ -241,16 +241,60 @@ def _path_refusal(
     paths = tuple(sorted(touched - tolerated))
     in_head = _in_tree(worktree, before.head, paths)
     plan = _Plan(paths, in_head, head_moved)
+    exact_ignored, ignored_directories = _ignored_entry_index(before.ignored_entries)
     for path in paths:
         if (worktree / path).is_dir() and not (worktree / path).is_symlink():
             return WHY_UNPINNABLE, plan
-        if path not in in_head and before.existed_before(path):
+        if path not in in_head and _was_ignored(
+            path, exact_ignored, ignored_directories
+        ):
             return WHY_PREEXISTING, plan
     return None, plan
 
 
+def _ignored_entry_index(
+    entries: frozenset[str],
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Split exact ignored entries from collapsed ignored-directory prefixes."""
+    exact = frozenset(entry for entry in entries if not entry.endswith("/"))
+    directories = frozenset(
+        entry.rstrip("/") for entry in entries if entry.endswith("/")
+    )
+    return exact, directories
+
+
+def _was_ignored(path: str, exact: frozenset[str], directories: frozenset[str]) -> bool:
+    """Check one path against the indexed ignored entries in O(path depth)."""
+    if path in exact:
+        return True
+    parts = path.split("/")
+    return any("/".join(parts[:index]) in directories for index in range(1, len(parts)))
+
+
+def _unstage(worktree: Path, after: TurnSnapshot, added: list[str]) -> None:
+    """Return *added* to how the turn left them, after a failed pin."""
+    intent = [
+        path
+        for code, paths in after.status
+        if code == " A"
+        for path in paths
+        if path in added
+    ]
+    remove = ["rm", "--cached", "--ignore-unmatch", "-q", "-f", "--"]
+    try:
+        git_output([_LITERAL, *remove, *added], cwd=worktree)
+        if intent:
+            git_output([_LITERAL, "add", "-N", "--", *intent], cwd=worktree)
+    except _GIT_FAILURES:
+        _log.warning("failed to unstage after a read-only role pin failure")
+
+
 def _pin(
-    worktree: Path, after: TurnSnapshot, refusal: Refusal
+    worktree: Path,
+    after: TurnSnapshot,
+    plan: _Plan,
+    tolerated: frozenset[str],
+    refusal: Refusal,
 ) -> tuple[str | None, str | None]:
     """Pin the write; return ``(ref, None)`` or ``(None, failed_step)``."""
     new_files = sorted(
@@ -258,21 +302,28 @@ def _pin(
         for code, paths in after.status
         if code in _UNSTAGED_NEW_CODES
         for path in paths
+        if path in plan.paths and path not in tolerated and path not in plan.in_head
     )
     step = STEP_ADD
+    added: list[str] = []
     try:
         if new_files:
+            added = new_files
             git_output([_LITERAL, "add", "--", *new_files], cwd=worktree)
         step = STEP_STASH
         sha = git_output(["stash", "create"], cwd=worktree).strip()
         if not sha:
             if after.status:
+                if added:
+                    _unstage(worktree, after, added)
                 return None, STEP_STASH
             sha = after.head
         step = STEP_UPDATE_REF
         ref = _ref_name(refusal)
         git_output(["update-ref", ref, sha], cwd=worktree)
     except _GIT_FAILURES:
+        if added:
+            _unstage(worktree, after, added)
         return None, step
     return ref, None
 
@@ -339,7 +390,7 @@ def _restore_locked(request: RestoreRequest, plan: _Plan) -> CycleRestore:
         current = None
     if current != after:
         return _stop(request, WHY_CHANGED_BEFORE_RESTORE, plan.paths)
-    ref, failed = _pin(worktree, after, request.refusal)
+    ref, failed = _pin(worktree, after, plan, request.tolerated, request.refusal)
     if ref is None:
         return _stop(request, WHY_PIN_FAILED, plan.paths, failed)
     request.recovery_refs.append(ref)

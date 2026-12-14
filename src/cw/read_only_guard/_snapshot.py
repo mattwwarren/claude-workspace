@@ -110,12 +110,6 @@ class TurnSnapshot:
         """Every path the status names (both sides of a rename), sorted."""
         return tuple(sorted({path for _, paths in self.status for path in paths}))
 
-    def existed_before(self, path: str) -> bool:
-        """Whether *path* was on disk as an ignored entry, or under one."""
-        from cw.codex_fix_loop.gate_autofix import is_under_ignored_entry
-
-        return is_under_ignored_entry(path, self.ignored_entries)
-
 
 @dataclass(frozen=True)
 class SnapshotDiff:
@@ -155,7 +149,11 @@ def _sha256_file(path: Path) -> str:
 def _walk_files(root: Path, *, skip: str | None = None) -> list[Path]:
     """Every file and symlink under *root*, sorted; symlinked dirs not followed."""
     found: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(root):
+
+    def _raise_walk_error(error: OSError) -> None:
+        raise error
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_raise_walk_error):
         base = Path(dirpath)
         links = [name for name in dirnames if (base / name).is_symlink()]
         dirnames[:] = sorted(
