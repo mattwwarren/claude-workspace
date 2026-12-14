@@ -235,7 +235,7 @@ When `blocker.reason == "tool_denied"` (issue #182): re-dispatch is the typical 
 
 When `blocker.reason == "codex_must_fix_findings"` (issue #2210): `blocker.details` is the rendered review comment, and it ends in a `### Settle a finding` section carrying one fenced `json` payload per blocking finding (capped at 10; any remainder is listed compactly below them). Those payloads exist so a decision can be recorded permanently instead of the same finding re-parking the next round.
 
-**Adjudicate each finding yourself against the ticket's sources of truth; do not hand the list to a human.** The plan was set before the ticket entered the pipeline. The ticket body, the approved plan-of-record, any `<!-- auto-dev-preflight-resolutions -->` comment, recorded operator decisions on the ticket, and linked RFCs and dependency tickets are the record of what was agreed. Read them, then put every finding in exactly one bucket:
+**Adjudicate each finding yourself against the ticket's sources of truth; do not hand the list to a human.** The plan was set before the ticket entered the pipeline. The ticket body, the approved plan-of-record, any `<!-- auto-dev-preflight-resolutions -->` comment that the provenance rule does not read as agent analysis (the unmarked `/harden-ticket` resolutions comment still counts), recorded operator decisions on the ticket, and linked RFCs and dependency tickets are the record of what was agreed. Read them, then put every finding in exactly one bucket:
 
 | Bucket | When | Action |
 |---|---|---|
