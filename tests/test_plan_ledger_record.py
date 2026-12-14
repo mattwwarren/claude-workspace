@@ -208,6 +208,16 @@ def test_a_not_reviewed_round_keeps_findings_and_does_not_cover(
     assert not ledger.covers(compute_plan_draft_fingerprint(PLAN_B))
 
 
+def test_an_unreviewed_rerun_of_a_reviewed_draft_stays_covered(
+    client: ClientConfig,
+) -> None:
+    _record(client, PLAN_A)
+    digest = queue_row().plan_ledger_digest
+    ledger = _record(client, PLAN_A, reviewed=False)
+    assert ledger.covers(compute_plan_draft_fingerprint(PLAN_A))
+    assert queue_row().plan_ledger_digest == digest
+
+
 def test_a_stale_approval_is_not_covered(client: ClientConfig) -> None:
     approved = compute_plan_draft_fingerprint(PLAN_A)
     seed_queue([make_task(plan_approved_fingerprint=approved)])
