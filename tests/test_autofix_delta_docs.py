@@ -75,7 +75,7 @@ _CONTRACT_NOTE = (
 _ARCHITECTURE_NEEDLES = (
     "(#2980), and plain commits whose tree equals the repo's own autofix output "
     "(#3729, proved by `delta-confirm` in a scratch worktree),",
-    "(review engine source, guards, attestation, review configuration, the "
+    "(review engine source, attestation, review configuration, the "
     "autofix-only proof's commands, script and tool config)",
 )
 
