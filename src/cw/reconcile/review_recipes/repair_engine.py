@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from cw import gh
+from cw.declared_command import NO_WATCH, CommandWatch
 from cw.dev_queue import dev_queue_lock, load_dev_queue
 from cw.dev_queue.adoption import advance_pin_after_repair
 from cw.events import record_event
@@ -54,7 +55,10 @@ from cw.pr_unarm import UnarmOutcome, ensure_pr_unarmed
 from cw.reconcile._shared import _PAUSED_STATUS_KEY
 from cw.reconcile.review_recipes._shared import (
     _ATTENTION_MERGE_BLOCKED,
+    _EVIDENCE_EXPECTED_SHA,
+    _EVIDENCE_NEW_SHA,
     _PAYLOAD_KEY_CLIENT,
+    _PAYLOAD_KEY_DISPOSITION,
     _PAYLOAD_KEY_EVIDENCE_SNAPSHOT,
     _PAYLOAD_KEY_LANE,
     _PAYLOAD_KEY_RECIPE,
@@ -83,6 +87,7 @@ from cw.reconcile.review_recipes.repair_git import (
     _scratch_worktree,
     scratch_path_for,
 )
+from cw.reconcile.review_recipes.repair_job import slot_key, slot_occupied
 from cw.reconcile.review_recipes.repair_ledger import persist_remap
 from cw.repair_disposition import RepairDisposition
 from cw.worktree import _git_dir, resolve_worktree_base
@@ -122,12 +127,9 @@ _ARM_STATUS_MERGED = "merged"
 _ARM_STATUS_SKIPPED_CONFIG = "skipped_config"
 
 _PAYLOAD_KEY_CONFLICT_KIND = "conflict_kind"
-_PAYLOAD_KEY_DISPOSITION = "disposition"
 _EVIDENCE_MERGE_STATE = "merge_state_status"
 _EVIDENCE_MERGEABLE = "mergeable"
 _EVIDENCE_CONFLICTED_PATHS = "conflicted_paths"
-_EVIDENCE_EXPECTED_SHA = "expected_sha"
-_EVIDENCE_NEW_SHA = "new_sha"
 _EVIDENCE_WAS_ARMED = "auto_merge_was_armed"
 
 _TRANSIENT: frozenset[RepairDisposition] = frozenset(
@@ -136,6 +138,10 @@ _TRANSIENT: frozenset[RepairDisposition] = frozenset(
         RepairDisposition.SCRATCH_WORKTREE_FAILED,
         RepairDisposition.PUSH_REJECTED,
         RepairDisposition.DISARM_FAILED,
+        # The row or the recipe switch changed under a detached job (#4269):
+        # nothing was disarmed or pushed, and a later act re-validates.
+        RepairDisposition.ROW_CHANGED,
+        RepairDisposition.RECIPE_DISABLED,
     }
 )
 
@@ -206,6 +212,12 @@ class RepairSpec[T]:
     pre-push disarm, and returns the new head; it must store that head in
     ``state.evidence["new_sha"]`` before any check that can park, so the park
     still carries it.
+
+    *slow_after_seconds* is the age at which a detached repair job of this
+    recipe is signalled, once, as slow (#4269); nothing is killed at it.
+    *client_opted_in* is the recipe's per-client floor, re-checked by the
+    detached job because a lane or ticket ``true`` satisfies the enablement
+    resolver without it.
     """
 
     recipe: str
@@ -220,6 +232,8 @@ class RepairSpec[T]:
     check_conflicts: Callable[[frozenset[str], ClientConfig], None]
     stage: Callable[[RepairJob, Prepared], Staged[T]]
     rewrite: Callable[[RepairJob, Prepared, Staged[T], Path, RepairState], str]
+    slow_after_seconds: Callable[[ClientConfig], int]
+    client_opted_in: Callable[[ClientConfig], bool]
 
 
 class RepairJob(NamedTuple):
@@ -282,6 +296,41 @@ def repair_latch_key(task: TicketTask) -> LatchKey:
     return task.client, task.ticket_id, task.pr_url or ""
 
 
+def build_repair_job(
+    spec: RepairSpec[Any],
+    task: TicketTask,
+    *,
+    client_cfg: ClientConfig,
+    session_id: str | None,
+    config: OrchestratorConfig | None,
+    repeat_fire_counts: dict[tuple[str, str, str], int] | None,
+) -> RepairJob:
+    """The :class:`RepairJob` for a validated repair-shape *task* (no I/O).
+
+    Shared by the act phase and the detached repair job (#4269), which
+    rebuilds the job from a re-loaded row. Bumps no latch.
+    """
+    if task.pr_url is None:
+        msg = f"{task.ticket_id}: a repair job needs a pr_url"
+        raise ValueError(msg)
+    return RepairJob(
+        spec=spec,
+        client=task.client,
+        ticket_id=task.ticket_id,
+        branch=resolve_feature_branch(task.ticket_id, client_cfg, task),
+        base_branch=resolve_base_branch(client_cfg, task),
+        lane=task.lane,
+        pr_url=task.pr_url,
+        session_id=session_id,
+        payload_base=repair_payload_base(spec, task, session_id),
+        client_cfg=client_cfg,
+        fence=build_fence_snapshot(task, client_cfg),
+        config=config,
+        repeat_fire_counts=repeat_fire_counts,
+        latch_key=repair_latch_key(task),
+    )
+
+
 def prepare_repair_job(
     spec: RepairSpec[Any],
     task: TicketTask,
@@ -322,21 +371,13 @@ def prepare_repair_job(
     ):
         return None
     spec.latch.bump(key)
-    return RepairJob(
-        spec=spec,
-        client=task.client,
-        ticket_id=task.ticket_id,
-        branch=resolve_feature_branch(task.ticket_id, client_cfg, task),
-        base_branch=resolve_base_branch(client_cfg, task),
-        lane=task.lane,
-        pr_url=task.pr_url,
-        session_id=candidate.session_id,
-        payload_base=payload_base,
+    return build_repair_job(
+        spec,
+        task,
         client_cfg=client_cfg,
-        fence=build_fence_snapshot(task, client_cfg),
+        session_id=candidate.session_id,
         config=config,
         repeat_fire_counts=repeat_fire_counts,
-        latch_key=key,
     )
 
 
@@ -349,14 +390,16 @@ def act_repairs(
     guard_target: GuardTarget,
     config: OrchestratorConfig | None = None,
     repeat_fire_counts: dict[tuple[str, str, str], int] | None = None,
-    exclude: frozenset[tuple[str, str]] = frozenset(),
+    claimed_slots: frozenset[str] = frozenset(),
 ) -> list[RepairJob]:
     """Act phase: at most ``_MAX_REPAIRS_PER_TICK`` jobs, no subprocess, no save.
 
     Under one ``dev_queue_lock()``: sweep latch entries whose row left the
     repair shape (the episode-end analogue), then prepare jobs. A candidate
-    whose ``(client, ticket_id)`` is in *exclude* (another recipe's job for
-    the same row this tick) is skipped silently, latch unbumped.
+    whose repository already has a repair job (its slot is in
+    *claimed_slots*, another recipe's job this tick, or occupied on disk by a
+    running or unharvested job, #4269) is skipped silently, latch unbumped:
+    one repair job per repository, across ticks, restarts and both recipes.
     *guard_target* is ``auto_fix_ci._auto_fix_ci_guard_target`` (the client
     workspace), passed in by ``core`` so no recipe module imports a sibling.
     The jobs are queued on ``reconcile()``'s post-lock sink by
@@ -372,7 +415,10 @@ def act_repairs(
         for candidate in by_key.values():
             if len(jobs) >= _MAX_REPAIRS_PER_TICK:
                 break
-            if (candidate.client, candidate.ticket_id) in exclude:
+            client_cfg = clients.get(candidate.client)
+            if client_cfg is not None and (
+                slot_key(client_cfg) in claimed_slots or slot_occupied(client_cfg)
+            ):
                 continue
             task = _find_review_task(store, candidate.ticket_id, candidate.client)
             if task is None:
@@ -395,10 +441,35 @@ def act_repairs(
 # --- post-lock dispatch ---------------------------------------------------------
 
 
+def _job_fence(job: RepairJob, _expected_sha: str, _new_sha: str) -> FenceSnapshot:
+    """The default ``before_push``: the fence snapshot taken at act time."""
+    return job.fence
+
+
+class RepairHooks(NamedTuple):
+    """Execution-context seams of one dispatch (#4269).
+
+    *watch* observes each declared command (the detached job records its
+    process group and live output). *before_push* runs between the rewrite
+    and the pre-push disarm; it may raise :class:`RepairStopError` to stop
+    before anything is disarmed or pushed, and returns the fence snapshot the
+    arm decision uses.
+    """
+
+    watch: CommandWatch
+    before_push: Callable[[RepairJob, str, str], FenceSnapshot]
+
+
+NO_HOOKS = RepairHooks(watch=NO_WATCH, before_push=_job_fence)
+
+
 class RepairState:
     """The working payload of one dispatch and what is known so far."""
 
-    def __init__(self, job: RepairJob) -> None:
+    def __init__(self, job: RepairJob, hooks: RepairHooks = NO_HOOKS) -> None:
+        self.hooks = hooks
+        # Replaced by ``hooks.before_push``'s fresh snapshot before the push.
+        self.fence: FenceSnapshot = job.fence
         base = job.payload_base.get(_PAYLOAD_KEY_EVIDENCE_SNAPSHOT)
         self.evidence: dict[str, object] = dict(base) if isinstance(base, dict) else {}
         self.payload: dict[str, object] = {
@@ -531,6 +602,7 @@ def _rewrite_and_push(
 ) -> str:
     """The recipe's rewrite in the scratch tree, then steps 13-14; the new head."""
     new_sha = job.spec.rewrite(job, prep, staged, scratch, state)
+    state.fence = state.hooks.before_push(job, prep.expected_sha, new_sha)
     _disarm_before_push(job, prep, state)
     # Logged before the push so the force-push pre-image is durable even if the
     # daemon dies before PR_ACTION_TAKEN is recorded.
@@ -718,11 +790,11 @@ def _apply_remap(
     if (
         verdict.remapped is None
         or verdict.pre_image is None
-        or job.fence.ledger_path is None
+        or state.fence.ledger_path is None
         or state.clean_remap is None
     ):
         return verdict
-    reason = persist_remap(job.fence.ledger_path, verdict.pre_image, verdict.remapped)
+    reason = persist_remap(state.fence.ledger_path, verdict.pre_image, verdict.remapped)
     if reason is not None:
         return FenceVerdict(
             passed=False,
@@ -780,7 +852,7 @@ def _finish_steps(
     )
     origin_tip = _ls_remote_tip(prep.repo, prep.branch)
     verdict = evaluate_repair_fence(
-        job.fence,
+        state.fence,
         repo=prep.repo,
         new_sha=new_sha,
         origin_tip=origin_tip,
@@ -856,15 +928,16 @@ def _park(job: RepairJob, state: RepairState, stop: RepairStopError) -> None:
     )
 
 
-def dispatch_repair(job: RepairJob) -> str | None:
-    """Repair one PR post-lock; the acted ticket_id, or None when it parked.
+def dispatch_repair(job: RepairJob, *, hooks: RepairHooks = NO_HOOKS) -> str | None:
+    """Repair one PR; the acted ticket_id, or None when it parked.
 
     Owns the scratch tree's lifetime: the ``with`` spans the rewrite through
     step 17, and the single ``RepairStopError`` handler sits outside it, so
-    cleanup always runs before the failure event. Holds no lock.
+    cleanup always runs before the failure event. Holds no lock. Runs inside
+    the detached repair job (#4269), which passes its *hooks*.
     """
     spec = job.spec
-    state = RepairState(job)
+    state = RepairState(job, hooks)
     try:
         prep = prepare_repair(job, state)
         staged = spec.stage(job, prep)

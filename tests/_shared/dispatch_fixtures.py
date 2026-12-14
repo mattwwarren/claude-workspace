@@ -5,6 +5,7 @@ registered plugin. Moved from ``tests/conftest.py`` (#2668).
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -57,6 +58,28 @@ def arm(repair_workspace: Path) -> FakeArmScript:
     from tests._changelog_repair_helpers import FakeArmScript
 
     return FakeArmScript(repair_workspace)
+
+
+@pytest.fixture
+def inline_repair_worker(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Run each launched repair job synchronously, in-process (#4269).
+
+    Replaces ``spawn_repair_worker`` (over the autouse refusing stand-in): the
+    job runs to its result while the launcher still holds the slot lock, so
+    the next harvest sees it FINISHED. Returns the slots run, in order.
+    """
+    from cw.reconcile.review_recipes import repair_job
+    from cw.reconcile.review_recipes.repair_job_worker import run_repair_job
+
+    ran: list[Path] = []
+
+    def _inline(slot: Path, _lock_fd: int) -> int:
+        ran.append(slot)
+        run_repair_job(slot)
+        return os.getpid()
+
+    monkeypatch.setattr(repair_job, "spawn_repair_worker", _inline)
+    return ran
 
 
 @pytest.fixture
