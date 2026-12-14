@@ -2,7 +2,8 @@
 
 ``cw queue peek`` must take only a command that certainly runs for a PR create,
 so its mode refuses a token stream that :mod:`shlex` would split into commands
-bash does not run. The guards never call these checks. The shell vocabulary the
+bash does not run, and drops the words of the commands bash may skip. The guards
+never call these checks. The shell vocabulary the
 checks share with the scanner lives here too, so that this module imports
 nothing from the scanner.
 """
@@ -10,6 +11,7 @@ nothing from the scanner.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from itertools import pairwise
 from typing import Final, NamedTuple
 
@@ -66,6 +68,23 @@ _PART_RE: Final = re.compile(
 )
 _UNCLEAR_PARTS: Final = ("continuation", "ansi", "unclear")
 _UNCLEAR_SUBSTITUTION: Final = "quoted substitution whose end is unclear"
+# The operators that may be glued into one punctuation token.
+_OPERATOR_RE: Final = re.compile(r"\|\||&&|\|&|;;&|;;|;&|[\s\S]")
+_OR: Final = "||"
+# After these a newline continues the list.
+_CONTINUING: Final = frozenset({_OR, "&&", "|", "|&"})
+_ENDS_LIST: Final = frozenset({";", ";;", ";&", ";;&", "&", "\n"})
+# The keywords that open a compound command, and the word that closes it.
+_KEYWORD_GROUPS: Final = {
+    "{": "}",
+    "if": "fi",
+    "while": "done",
+    "until": "done",
+    "for": "done",
+    "select": "done",
+    "case": "esac",
+}
+_KEYWORD_CLOSERS: Final = frozenset(_KEYWORD_GROUPS.values())
 
 
 class QuotedSubstitution(NamedTuple):
@@ -225,11 +244,93 @@ def quoted_substitution(command: str, index: int) -> QuotedSubstitution | None:
     return _parentheses(command, opening.end())
 
 
-def strict_tokens(tokens: list[str]) -> list[str]:
-    """The masked *tokens* of a command without their redirections. Raises
-    ``ValueError`` on syntax whose words may not be the command that runs."""
+@dataclass
+class _Group:
+    """An open group or compound command, or the script itself."""
+
+    closer: str
+    fallback: bool = False  # right of a ``||`` whose list has not ended
+    body: bool = False  # past the ``then`` of an ``if``
+
+
+class CertainCommands:
+    """Drops the words bash may skip from the tokens of one script: the right
+    side of a ``||`` and everything from the ``then`` of an ``if`` to its ``fi``.
+
+    One instance reads one script. A heredoc splits a script into texts, and a
+    group or a list stays open from one text to the next.
+    """
+
+    def __init__(self) -> None:
+        self._groups = [_Group("")]
+        self._command_position = True
+        self._continues = False  # a newline here does not end the list
+        self._test = False  # inside ``[[ ]]``, where ``||`` is no list operator
+
+    def keep(self, tokens: list[str]) -> list[str]:
+        """*tokens* with every operator, and the words bash certainly reaches."""
+        kept: list[str] = []
+        for token in tokens:
+            if not is_separator(token):
+                if self._take_word(token):
+                    kept.append(token)
+                continue
+            kept.append(token)
+            if not self._test:
+                for operator in _OPERATOR_RE.findall(token):
+                    self._take_operator(operator)
+        return kept
+
+    def _close(self, closer: str) -> bool:
+        """Close the innermost group, if *closer* is what closes it."""
+        if self._groups[-1].closer != closer:
+            return False
+        self._groups.pop()
+        return True
+
+    def _take_operator(self, operator: str) -> None:
+        self._command_position = True
+        if operator == "(":
+            self._groups.append(_Group(")"))
+        elif operator == ")":
+            self._close(")")
+        elif operator == _OR:
+            self._groups[-1].fallback = True
+        elif operator in _ENDS_LIST and not (operator == "\n" and self._continues):
+            self._groups[-1].fallback = False
+        if operator != "\n":
+            self._continues = operator in _CONTINUING
+
+    def _take_word(self, word: str) -> bool:
+        """Read *word*, and return whether bash certainly reaches it."""
+        certain = not any(group.fallback or group.body for group in self._groups)
+        self._continues = False
+        if self._test:
+            self._test = word != "]]"
+            self._command_position = not self._test
+        elif self._command_position:
+            self._take_command_word(word)
+        if word.count(BACKTICK) % 2 and not self._close(BACKTICK):
+            self._groups.append(_Group(BACKTICK))
+        return certain
+
+    def _take_command_word(self, word: str) -> None:
+        closed = word in _KEYWORD_CLOSERS and self._close(word)
+        if word in _KEYWORD_GROUPS:
+            self._groups.append(_Group(_KEYWORD_GROUPS[word]))
+        elif word == "then" and self._groups[-1].closer == "fi":
+            self._groups[-1].body = True
+        self._test = word == "[["
+        # ``} then`` and ``fi }`` need no separator.
+        self._command_position = closed or word in _BEFORE_COMMAND
+
+
+def strict_tokens(tokens: list[str], certain: CertainCommands) -> list[str]:
+    """The masked *tokens* of a command without their redirections, and without
+    the words *certain* finds bash may skip. Raises ``ValueError`` on syntax
+    whose words may not be the command that runs."""
     _refuse_non_commands(tokens)
     tokens = _without_redirections(tokens)
     _refuse_split_commands(tokens)
     _refuse_split_backticks(tokens)
-    return tokens
+    return certain.keep(tokens)

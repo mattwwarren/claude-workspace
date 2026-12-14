@@ -354,6 +354,25 @@ class TestEvidenceIsOwnedAndFresh:
         gh_state.assert_not_called()
         fakes.view.assert_not_called()
 
+    def test_lookup_or_create_printing_merged_pr_is_wait(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        """The lookup succeeded, so bash never ran the create after ``||``."""
+        command = "gh pr view --json url --jq .url || gh pr create --fill"
+        transcript = _transcript(
+            tmp_path,
+            [
+                bash_create_use("tu1", command, ts="2026-06-20T11:52:00Z"),
+                tool_result_record(_URL_456, "tu1", ts="2026-06-20T11:52:00Z"),
+            ],
+        )
+        row, gh_state = _rows(make_ticket_task(client=_CLIENT), transcript)
+        assert row["pr"] is None
+        assert row["pr_state"] is None
+        assert row["recommend"] == "WAIT"
+        gh_state.assert_not_called()
+        fakes.view.assert_not_called()
+
     def test_failed_create_naming_merged_pr_is_not_attributed(
         self, peek_env: None, fakes: Any, tmp_path: Path
     ) -> None:

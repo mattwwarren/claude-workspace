@@ -33,7 +33,8 @@ guards over-detect on purpose: a heredoc body can be a script they run.
 ``cw queue peek`` (#4151) must take only a real ``gh pr create`` invocation for
 a PR create, so it passes ``heredoc_bodies=False``, which makes a body data, and
 ``operators_only=True``, which keeps quoted or escaped punctuation (``';'``,
-``\\|``) inside its word, drops redirections with their operands, follows only a
+``\\|``) inside its word, drops redirections with their operands and the words of
+commands bash may skip (right of ``||``, in an ``if`` body), follows only a
 ``bash -c`` script that is known to run, and refuses what this scanner cannot
 read for certain: array assignments, function definitions, process substitutions,
 dollar quoting, extended globs, words after a substitution and an unclear
@@ -79,6 +80,7 @@ from cw.cli._shell_strict import (
     BACKTICK,
     PUNCTUATION,
     PUNCTUATION_CHARS,
+    CertainCommands,
     is_separator,
     quoted_substitution,
     strict_tokens,
@@ -527,24 +529,25 @@ class _CommandScanner:
 
 
 def _tokenise(
-    text: str, *, split_at_hash: bool, operators_only: bool
+    text: str, *, split_at_hash: bool, certain: CertainCommands | None
 ) -> list[list[str]]:
     """*text* split into simple commands. With *split_at_hash* a token starting
     with ``#`` also starts one, so a comment that was kept as text is not read as
-    arguments of the command before it, while its words are still scanned."""
+    arguments of the command before it, while its words are still scanned.
+    *certain* is the ``operators_only`` state of the script *text* is part of."""
     lexer = shlex.shlex(text, posix=True, punctuation_chars=PUNCTUATION)
     lexer.whitespace = lexer.whitespace.replace("\n", "")
     lexer.whitespace_split = True
     lexer.commenters = ""
     tokens = list(lexer)
-    if operators_only:
-        tokens = strict_tokens(tokens)
+    if certain is not None:
+        tokens = strict_tokens(tokens, certain)
     result: list[list[str]] = [[]]
     for token in tokens:
         if is_separator(token):
             result.append([])
             continue
-        word = token.translate(_UNMASK) if operators_only else token
+        word = token if certain is None else token.translate(_UNMASK)
         if split_at_hash and word.startswith("#"):
             result.append([word])
         else:
@@ -568,12 +571,13 @@ def _segments(
         strip_comments=strip_comments,
         mask_quoted=operators_only,
     )
+    certain = CertainCommands() if operators_only else None
     for text, bodies in scanner.scan():
         result.extend(
             _tokenise(
                 text,
                 split_at_hash=not strip_comments,
-                operators_only=operators_only,
+                certain=certain,
             )
         )
         if not heredoc_bodies:
@@ -648,8 +652,10 @@ def line_segments(
 
     With *operators_only* True (#4151) only unquoted, unescaped punctuation is an
     operator, so ``echo ';' x`` is one segment, each redirection is dropped with
-    its operand, and an array assignment or a function definition (either form)
-    raises ``ValueError``. So do a process substitution, an unquoted ``$'``,
+    its operand, so are the words bash may skip (see
+    :class:`~cw.cli._shell_strict.CertainCommands`), and an array assignment
+    or a function definition (either form) raises ``ValueError``. So do a
+    process substitution, an unquoted ``$'``,
     ``$"`` or extended glob opener (``@(``), and a ``${...}`` that holds a quote,
     or an unquoted blank or operator.
     So does a command with more words after a ``$(...)``, or after a backtick

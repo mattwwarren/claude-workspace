@@ -109,8 +109,9 @@ The command's recommendation is computed from this ladder. Higher rules win:
    session's claim is ignored. A command whose shell syntax cannot be read for
    certain (for example ANSI-C quoting, more words after a command substitution, or a
    quoted substitution whose end is unclear) is not
-   counted, so a real create written that way also shows no PR. A PR created by a
-   child
+   counted, so a real create written that way also shows no PR. The same holds
+   for a create the shell may skip: right of `||`, or in an `if` body. A PR
+   created by a child
    or wrapper (`/prep-pr` then `/ship-it`'s `gh pr create`, which may not appear
    in the parent worker's transcript) shows `pr: null` until the sentinel
    carries it; do not read the resulting "idle Nmin, no PR" reasons as worker
