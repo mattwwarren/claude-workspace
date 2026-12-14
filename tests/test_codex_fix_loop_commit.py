@@ -39,6 +39,7 @@ from cw.stage_verification.fence import (
     scope_violation_breach,
 )
 from cw.stage_verification.growth import LoopGrowthBudget
+from cw.stage_verification.impl_block import RefusalKind
 from tests._codex_review_helpers import (
     _install_pre_commit_hook,
     _measured_from_head,
@@ -46,6 +47,7 @@ from tests._codex_review_helpers import (
     _stage_merge_from_other_branch,
     _write,
     assert_clean_after_refusal,
+    refused_provenance,
 )
 from tests._shared.autofix_repo import (
     AUTOFIXED_SOURCE,
@@ -569,6 +571,29 @@ class TestScopeViolationUsesBaseline:
         assert "git stash apply refs/cw/refused-cycles/" in out.blocker.recovery_hint
         assert git_in(worktree, "status", "--porcelain") == ""
 
+    def test_a_breach_park_records_fix_stage_provenance(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-sv-provenance", manifest=_SENSITIVE)
+        start = git_in(worktree, "rev-parse", "HEAD")
+        runner = _FixLoopRunner(
+            [_MF_DOC],
+            fix_behaviors=[_editor("pyproject.toml", '[project]\nname = "z"\n')],
+        )
+
+        out, _ = _run_loop(runner, worktree, session_id="s-sv-provenance")
+
+        assert _blocker_reason(out) == CODEX_FIX_SCOPE_VIOLATION
+        record = refused_provenance(worktree)
+        assert record.stage == "fix"
+        assert record.refusal.kind is RefusalKind.OTHER
+        assert record.refusal.reason == CODEX_FIX_SCOPE_VIOLATION
+        assert "pyproject.toml" in record.refusal.diagnostics
+        assert record.manifest == ("pyproject.toml",)
+        assert record.source_head == start
+        assert record.repair.attempted is False
+        assert record.first_refusal is None
+
 
 class TestCycleBreachOrder:
     def test_scope_violation_is_checked_before_fence(
@@ -675,6 +700,37 @@ class TestInvocationFailure:
         assert "left uncommitted edits" not in out.blocker.details
         assert "refs/cw/refused-cycles/" in out.blocker.details
         assert_clean_after_refusal(worktree, start)
+
+    def test_a_failed_invocation_records_fix_stage_provenance(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-timeout-provenance")
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[self._timeout_after(True)])
+
+        out, _ = _run_loop(runner, worktree, session_id="s-timeout-provenance")
+
+        assert _blocker_reason(out) == CODEX_TIMEOUT
+        record = refused_provenance(worktree)
+        assert record.stage == "fix"
+        assert record.refusal.kind is RefusalKind.OTHER
+        assert record.refusal.reason == CODEX_TIMEOUT
+        assert record.manifest == ("half.py",)
+
+    def test_a_failed_invocation_records_its_stderr_as_diagnostics(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-stderr-provenance")
+
+        def _explode(path: Path, _argv: list[str]) -> CodexRunResult:
+            _write(path / "half.py", "half = 1\n")
+            return CodexRunResult(returncode=1, stdout="", stderr="codex exploded here")
+
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[_explode])
+
+        _run_loop(runner, worktree, session_id="s-stderr-provenance")
+
+        record = refused_provenance(worktree)
+        assert "codex exploded here" in record.refusal.diagnostics
 
     def test_timeout_with_partial_edits_and_failed_restore_is_not_retry_eligible(
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch

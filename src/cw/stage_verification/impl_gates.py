@@ -56,8 +56,9 @@ from cw.stage_verification.impl_block import (
     IMPL_FAILED,
     PLAN_MISSING,
     ImplBlock,
+    RefusalKind,
 )
-from cw.stage_verification.posted_text import redact_and_cap
+from cw.stage_verification.posted_text import is_secret_scanner, redact_and_cap
 from cw.worktree import _parse_numstat_totals
 
 if TYPE_CHECKING:
@@ -606,13 +607,23 @@ def run_quality_gates(
             f"the repo's quality gate `{failure.gate}` passed but changed files "
             "(the gate dirtied the worktree)"
         )
+    # Only a red gate is repairable, and never a secret scanner (its output must
+    # not reach a model): RFC 0024 D-I2.
+    kind = (
+        RefusalKind.QUALITY_GATE_RED
+        if failure.kind == "red"
+        and not is_secret_scanner(
+            failure.full_output or failure.output, f"{failure.gate} {failure.command}"
+        )
+        else RefusalKind.OTHER
+    )
     details = (
         f"the IMPL turn's changes failed a quality gate: {what}. "
         "Nothing was committed or pushed."
     )
     if failure.output:
         details += "\n\nLast lines of gate output:\n" + redact_and_cap(failure.output)
-    return ImplBlock(IMPL_FAILED, details)
+    return ImplBlock(IMPL_FAILED, details, kind=kind)
 
 
 # -- breach and failure mappers --------------------------------------------------
