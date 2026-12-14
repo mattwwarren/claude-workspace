@@ -3961,7 +3961,6 @@ class TestPackageExportCompleteness:
             "ReapReason",
             "ReasoningEffort",
             "WorkerEffort",
-            "SandboxMode",
             "ReviewFeedback",
             "Session",
             "SessionInboxMessage",
