@@ -616,7 +616,6 @@ def build_operator_routes(registry: SubscriptionRegistry) -> list[BaseRoute]:
             receive,
             send,
             mcp_server=mcp_server,
-            server_name="cw-operator",
             open_queue=_open_queue,
             close_queue=_close_queue,
             next_record=_next_record,

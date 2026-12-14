@@ -72,6 +72,8 @@ class _FakeSse:
 class _FakeMcpServer:
     """Stands in for ``mcp.server.Server``: drains reads until the peer closes."""
 
+    name = "t"
+
     def __init__(self, *, run_error: Exception | None = None) -> None:
         self._run_error = run_error
 
@@ -104,7 +106,6 @@ class TestServeSseSession:
                     None,
                     None,
                     mcp_server=_FakeMcpServer(),
-                    server_name="t",
                     open_queue=open_queue,
                     close_queue=closed.append,
                 )
@@ -140,7 +141,6 @@ class TestServeSseSession:
                     None,
                     None,
                     mcp_server=_FakeMcpServer(),
-                    server_name="t",
                     open_queue=open_queue,
                     close_queue=closed.append,
                 )
@@ -178,7 +178,6 @@ class TestServeSseSession:
                     None,
                     None,
                     mcp_server=_FakeMcpServer(),
-                    server_name="t",
                     open_queue=open_queue,
                     close_queue=closed.append,
                 )
@@ -209,7 +208,6 @@ class TestServeSseSession:
                 None,
                 None,
                 mcp_server=_FakeMcpServer(run_error=RuntimeError("boom")),
-                server_name="t",
                 open_queue=lambda: q,
                 close_queue=closed.append,
             )
@@ -233,7 +231,6 @@ class TestServeSseSession:
                 None,
                 None,
                 mcp_server=_FakeMcpServer(),
-                server_name="t",
                 open_queue=open_queue,
                 close_queue=closed.append,
             )
@@ -293,7 +290,6 @@ class TestNextRecordHook:
                     None,
                     None,
                     mcp_server=_FakeMcpServer(),
-                    server_name="t",
                     open_queue=open_queue,
                     close_queue=closed.append,
                     next_record=next_record,
@@ -335,7 +331,6 @@ class TestNextRecordHook:
                     None,
                     None,
                     mcp_server=_FakeMcpServer(),
-                    server_name="t",
                     open_queue=open_queue,
                     close_queue=closed.append,
                     next_record=next_record,

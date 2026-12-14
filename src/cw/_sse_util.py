@@ -96,7 +96,6 @@ async def serve_sse_session(
     send: Any,
     *,
     mcp_server: Any,
-    server_name: str,
     open_queue: Callable[[], queue.SimpleQueue[dict[str, Any]]],
     close_queue: Callable[[queue.SimpleQueue[dict[str, Any]]], None],
     next_record: Callable[
@@ -111,7 +110,8 @@ async def serve_sse_session(
     *open_queue* runs synchronously as soon as the stream opens (no await in
     between), so a route that registers a connection there does so before the
     endpoint frame reaches the client. *close_queue* always runs, so the
-    subscriber is released even if the session raises.
+    subscriber is released even if the session raises. Notifications are
+    logged under ``mcp_server.name``.
     """
     import anyio
 
@@ -131,7 +131,7 @@ async def serve_sse_session(
                     tg.cancel_scope.cancel()
 
                 async def _drain() -> None:
-                    await _drain_to_peer(q, write_stream, server_name, next_record)
+                    await _drain_to_peer(q, write_stream, mcp_server.name, next_record)
                     # Peer stream closed: end the session too.
                     tg.cancel_scope.cancel()
 

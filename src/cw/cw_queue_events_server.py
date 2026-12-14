@@ -454,7 +454,6 @@ def make_app() -> Starlette:
             receive,
             send,
             mcp_server=mcp_server,
-            server_name="cw-queue-events",
             open_queue=_open_queue,
             close_queue=unsubscribe,
         )

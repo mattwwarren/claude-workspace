@@ -401,7 +401,6 @@ def make_app(*, allow_unsigned: bool = False) -> Starlette:
             receive,
             send,
             mcp_server=mcp_server,
-            server_name="cw-pr-events",
             open_queue=_open_queue,
             close_queue=unsubscribe,
         )
