@@ -141,7 +141,7 @@ class TestDocuments:
             msg = "disk full"
             raise OSError(msg)
 
-        monkeypatch.setattr("cw.codex_review._roles.atomic_write_text", _boom)
+        monkeypatch.setattr("cw.codex_review._role_persist.atomic_write_text", _boom)
         runner = FakeClaudeRunner(stdout=review_envelope(_doc_json(role=_ROLE)))
         with caplog.at_level(logging.WARNING):
             outcome = _run(wt, runner)

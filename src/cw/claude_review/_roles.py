@@ -34,9 +34,9 @@ from cw.codex_review._const import (
     _is_spawn_error,
 )
 from cw.codex_review._context import _parse_reviewer_document
+from cw.codex_review._role_persist import _persist_codex_role_document
 from cw.codex_review._roles import (
     _classify_codex_output_failure,
-    _persist_codex_role_document,
     _role_budget,
     _role_deadline,
     _slug,

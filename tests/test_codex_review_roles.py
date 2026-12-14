@@ -946,7 +946,7 @@ class TestRunCodexRolePersistsDiagnostics:
             msg = "disk full"
             raise OSError(msg)
 
-        monkeypatch.setattr("cw.codex_review._roles.atomic_write_text", _boom)
+        monkeypatch.setattr("cw.codex_review._role_persist.atomic_write_text", _boom)
         runner = _SequencedRunner([_ok_result()])
         with caplog.at_level(logging.WARNING):
             doc, failure, _metrics, _rejected = _run_one_role(runner, tmp_path)
