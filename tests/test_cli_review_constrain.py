@@ -565,7 +565,7 @@ class TestHelp:
         assert "cannot override a recorded plan assumption" in text
         assert "At a plan park use `cw dev-queue resolve`" in text
         assert "operator_directions" in text
-        assert "`cw dev-queue requeue <T> --stage impl --regress`" in text
+        assert "`cw dev-queue requeue <T> -c <C> --stage impl --regress`" in text
         assert "accepts only the JSON" in text  # click wraps at "PR-review"
         assert "opencode IMPL receives no operator directions" in text
 

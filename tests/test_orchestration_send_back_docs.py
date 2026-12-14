@@ -34,7 +34,14 @@ _AGENT_COMMENT_RULE = {
         f" carrying `{AGENT_COMMENT_MARKER}`) carries no authority"
     ),
 }
-_RELEASE = "--stage impl --regress"
+_RELEASE = {
+    "cw-orchestration": "cw dev-queue requeue <T> -c <C> --stage impl --regress",
+    "orchestrate-sprint": (
+        "cw dev-queue requeue <ID> -c <CLIENT> --stage impl --regress"
+    ),
+    "cw-followup": ("cw dev-queue requeue <TICKET> -c <CLIENT> --stage impl --regress"),
+    "dispatch-runbook": "cw dev-queue requeue <T> -c <client> --stage impl --regress",
+}
 _PAYLOAD = "JSON PR-review payload"
 _FEEDBACK_FILE = "--review-feedback-file"
 _RUNBOOK = _REPO_ROOT / "docs" / "dispatch-runbook.md"
@@ -115,7 +122,7 @@ def test_send_back_section_says_agent_comment_carries_no_authority(
 
 @pytest.mark.parametrize("surface", sorted(_SECTIONS))
 def test_send_back_section_releases_with_plain_impl_regress(surface: str) -> None:
-    assert _RELEASE in _SECTIONS[surface]()
+    assert _RELEASE[surface] in _SECTIONS[surface]()
 
 
 @pytest.mark.parametrize("surface", sorted(_SECTIONS))
