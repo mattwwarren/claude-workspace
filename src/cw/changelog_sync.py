@@ -42,6 +42,7 @@ the one spawner (ADR-0022 invariant 1). Imports only :mod:`cw._git`,
 
 from __future__ import annotations
 
+import re
 import subprocess
 from dataclasses import dataclass
 from enum import StrEnum
@@ -65,7 +66,10 @@ from cw.merge_probe import (
     resolve_base,
 )
 from cw.repair_disposition import RepairDisposition
-from cw.stage_verification.posted_text import withhold_secret_lines
+from cw.stage_verification.posted_text import (
+    is_secret_scanner,
+    withhold_secret_lines,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -136,6 +140,11 @@ _ORIGIN_PREFIX: Final = "origin/"
 #: failed merge or commit prints a hook's own report, and a failed fetch names
 #: the remote.
 _OUTPUT_DETAIL_COMMANDS: Final = frozenset({"merge", "commit", "fetch"})
+#: pre-commit's own report lines, the only ones kept from a secret scanner's run.
+_HOOK_REPORT_LINE: Final = re.compile(r"- (?:hook id: \S+|exit code: \d+)\s*")
+_SCANNER_WITHHELD: Final = (
+    "secret-scanning hook output withheld: it may echo the matched secret"
+)
 
 
 @dataclass(frozen=True)
@@ -150,7 +159,8 @@ class ChangelogSync:
     placed under ``[Unreleased]`` (``moved`` on the rebuild path only).
     A failed merge or commit (a pre-commit hook) carries the hook's own output
     lines in ``detail`` (#4070): secret-looking lines withheld, the rest
-    redacted, then capped at :data:`DETAIL_LIMIT`.
+    redacted, then capped at :data:`DETAIL_LIMIT`. A secret scanner's report
+    is withheld except its hook id and exit code lines.
     """
 
     state: SyncState
@@ -202,7 +212,14 @@ def _scrub_output(text: str) -> str:
     """A command's output made postable: secret lines withheld, then redacted.
 
     ``redact`` alone misses a short ``password = ...`` value and AWS key ids.
+    No line filter knows every token shape a secret scanner may echo, so its
+    report is withheld whole, save pre-commit's hook id and exit code lines.
+    *text* must already be free of passing hooks' status lines, or a passing
+    scanner would withhold another hook's report.
     """
+    if is_secret_scanner(text, ""):
+        kept = filter(_HOOK_REPORT_LINE.fullmatch, text.splitlines())
+        text = "\n".join([_SCANNER_WITHHELD, *kept])
     return redact(withhold_secret_lines(text))
 
 

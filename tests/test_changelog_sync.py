@@ -1140,6 +1140,41 @@ def test_secret_lines_in_hook_output_are_withheld(
     assert row in result.detail
 
 
+def test_a_secret_scanners_output_is_withheld(
+    straddle: ReleaseMovedRepo,
+) -> None:
+    # A Slack token shape that redact() does not match, built at runtime.
+    token = "-".join(["xoxb", "1234567890", "1234567890", "a1b2c3d4e5f6"])
+    report = f"- hook id: gitleaks\n- exit code: 1\n\nFinding: {token}"
+    install_pre_commit_hook(straddle.clone, _printing_hook(report))
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert token not in result.detail
+    assert result.detail.startswith("git commit exited 1: ")
+    assert "output withheld" in result.detail
+    assert "- hook id: gitleaks\n- exit code: 1" in result.detail
+
+
+def test_a_passing_scanner_does_not_withhold_another_hooks_lines(
+    straddle: ReleaseMovedRepo,
+) -> None:
+    row = "  [entry_outside_unreleased] v1.2.0: x"
+    report = (
+        "gitleaks.................................................................Passed\n"
+        "changelog-frozen.........................................................Failed\n"
+        f"- hook id: changelog-frozen\n- exit code: 1\n{row}"
+    )
+    install_pre_commit_hook(straddle.clone, _printing_hook(report))
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert row in result.detail
+    assert "output withheld" not in result.detail
+
+
 def test_a_failed_merge_carries_its_stdout_lines(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
