@@ -33,7 +33,12 @@ from typing import TYPE_CHECKING, Final
 
 from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_output, run_git
 from cw.gh import fetch_pr_view, fetch_repo_name_with_owner, github_pr_url
-from cw.merge_probe import merge_tree, probe_default_merge
+from cw.merge_probe import (
+    GitFailedError,
+    merge_tree,
+    probe_default_merge,
+    resolve_base,
+)
 from cw.models.scope_recovery import (
     SCOPE_RETRY_STALE_PREFIX,
     SCOPE_RETRY_UNREADABLE_PREFIX,
@@ -330,15 +335,6 @@ def printable(text: str) -> str:
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def _commit_id(worktree: Path, ref: str) -> str | None:
-    """The commit *ref* names now, or ``None`` when git cannot say."""
-    argv = ["rev-parse", "--verify", f"{ref}^{{commit}}"]
-    try:
-        return git_output(argv, cwd=worktree).strip()
-    except (subprocess.CalledProcessError, OSError):
-        return None
-
-
 def merge_default_on_conflict(
     worktree: Path, *, base_branch: str
 ) -> MergeOutcome | ImplBlock:
@@ -356,11 +352,13 @@ def merge_default_on_conflict(
     a merge of the moved ref would write paths the overwrite check never saw.
     """
     ref = f"origin/{base_branch}"
-    commit = _commit_id(worktree, ref)
-    if commit is None:
+    try:
+        commit = resolve_base(worktree, base_branch, LOCAL_GIT_TIMEOUT_SECONDS)
+    except GitFailedError as exc:
         return ImplBlock(
             IMPL_FAILED,
-            f"cannot measure the default-branch merge: {ref} does not resolve",
+            f"cannot measure the default-branch merge: {ref} was not resolved: "
+            + redact_and_cap(str(exc)),
         )
     tree = merge_tree(worktree, "HEAD", commit)
     if tree.tree is None:

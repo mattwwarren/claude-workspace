@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
-from cw.merge_probe import MergeProbe, MergeTreeResult
+from cw.merge_probe import GitFailedError, MergeProbe, MergeTreeResult
 from cw.models import TicketTask
 from cw.models.review_feedback import ReviewFeedback
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
@@ -440,6 +440,21 @@ class TestMergeDefaultOnConflict:
         outcome = merge_default_on_conflict(repo, base_branch="no-such-branch")
         assert isinstance(outcome, ImplBlock)
         assert outcome.reason == IMPL_FAILED
+        assert outcome.details.startswith("cannot measure the default-branch merge:")
+        assert "origin/no-such-branch does not resolve" in outcome.details
+
+    def test_a_base_resolution_that_times_out_names_the_ref(self, repo: Path) -> None:
+        timed_out = GitFailedError("git rev-parse timed out after 30s")
+        with patch(
+            "cw.stage_verification.impl_feedback.resolve_base", side_effect=timed_out
+        ):
+            outcome = merge_default_on_conflict(repo, base_branch="main")
+        assert isinstance(outcome, ImplBlock)
+        assert outcome.reason == IMPL_FAILED
+        assert outcome.details.startswith("cannot measure the default-branch merge:")
+        assert "origin/main" in outcome.details
+        assert "timed out after 30s" in outcome.details
+        assert not (repo / ".git" / "MERGE_HEAD").exists()
 
 
 class TestAbortMerge:
