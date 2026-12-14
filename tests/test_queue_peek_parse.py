@@ -1166,6 +1166,21 @@ class TestPrCreateEvidence:
             "case $x in\n(a) :;;\n(b) gh pr create\nesac",
             "(case $x in\n(a) gh pr create;; esac)",
             "case $x in\n(a) cat <<EOF\nx\nEOF\ngh pr create;;\nesac",
+            # An ``exit`` that may succeed ends the script before the create.
+            "gh pr view --json url --jq .url && exit 0; gh pr create --fill",
+            "if gh pr view; then exit 0; fi; gh pr create --fill",
+            "grep -q 'gh pr create' ship.log && exit 0\ngh pr create --fill",
+            "exit\ngh pr create",
+            "gh pr view && exit; gh pr create",
+            # The status is a word of the ``exit`` command, not of the next one.
+            "gh pr view && exit; 1; gh pr create",
+            "gh pr view && exit $?; gh pr create",
+            "git push || { echo no; exit $?; }; gh pr create",
+            "gh pr view && exit $rc; gh pr create",
+            "gh pr view && exit 256; gh pr create",
+            "{ gh pr view && exit 0; }; gh pr create",
+            "true && exit 0; git push || exit 1; gh pr create",
+            "gh pr view && exit 0 >&2; cat <<EOF\nx\nEOF\ngh pr create",
         ],
     )
     def test_mention_is_not_a_create(self, tmp_path: Path, command: str) -> None:
@@ -1323,6 +1338,18 @@ class TestPrCreateEvidence:
             "echo for do && gh pr create",
             "case $x in a) ;; esac; gh pr create",
             "case $x in\n(a) :;;\nesac\ngh pr create",
+            # A certain failure, a subshell's ``exit`` and the word as text.
+            '[ "$CURRENT" = "$BASE" ] && exit 1\ngh pr create',
+            "git push || exit 2; gh pr create",
+            "git push || exit $?; gh pr create",
+            "git push ||\nexit $?\ngh pr create",
+            "(exit 0); gh pr create",
+            "(if a; then exit 0; fi); gh pr create",
+            "(cd x; { exit 0; }); gh pr create",
+            "x=$(exit 0); gh pr create",
+            "x=`cd y; exit 0`; gh pr create",
+            "echo exit 0 && gh pr create",
+            "echo 'exit 0' && gh pr create",
         ],
     )
     def test_real_invocation_is_a_create(self, tmp_path: Path, command: str) -> None:

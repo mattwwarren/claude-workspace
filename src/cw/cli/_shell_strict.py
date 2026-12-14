@@ -89,6 +89,11 @@ _KEYWORD_CLOSERS: Final = frozenset(_KEYWORD_GROUPS.values())
 _BODY_OPENERS: Final = {"then": "fi", "do": "done"}
 # Their ``do`` need not be in command position: ``for x do``.
 _HEADER_KEYWORDS: Final = frozenset({"for", "select"})
+_SUBSHELL_CLOSERS: Final = frozenset({")", BACKTICK})
+_EXIT: Final = "exit"
+_LAST_STATUS: Final = "$?"
+_NUMBER_RE: Final = re.compile(r"[0-9]+")
+_STATUS_MODULUS: Final = 256
 
 
 class QuotedSubstitution(NamedTuple):
@@ -248,6 +253,13 @@ def quoted_substitution(command: str, index: int) -> QuotedSubstitution | None:
     return _parentheses(command, opening.end())
 
 
+def _is_failure(status: str, operator: str) -> bool:
+    """Whether ``exit`` *status*, after *operator*, is certainly a failure."""
+    if status == _LAST_STATUS:
+        return operator == _OR
+    return bool(_NUMBER_RE.fullmatch(status)) and int(status) % _STATUS_MODULUS != 0
+
+
 @dataclass
 class _Group:
     """An open group or compound command, or the script itself."""
@@ -256,13 +268,14 @@ class _Group:
     fallback: bool = False  # right of a ``||`` whose list has not ended
     body: bool = False  # in a ``then``, loop or ``case`` body
     header: bool = False  # a ``for`` or ``select`` before its ``do``
+    subshell: bool = False  # an ``exit`` here does not end the script
 
 
 class CertainCommands:
     """Drops the words bash may skip from the tokens of one script: the right
     side of a ``||``; everything from the ``then`` of an ``if`` to its ``fi``,
-    or from the ``do`` of a loop to its ``done``; and a ``case`` up to its
-    ``esac``.
+    or from the ``do`` of a loop to its ``done``; a ``case`` up to its ``esac``;
+    and all that follows an ``exit`` that may end the script successfully.
 
     One instance reads one script. A heredoc splits a script into texts, and a
     group or a list stays open from one text to the next.
@@ -271,8 +284,12 @@ class CertainCommands:
     def __init__(self) -> None:
         self._groups = [_Group("")]
         self._command_position = True
-        self._continues = False  # a newline here does not end the list
+        # The last operator, until a word follows it.
+        self._operator = ""
         self._test = False  # inside ``[[ ]]``, where ``||`` is no list operator
+        self._exited = False
+        # The operator before an ``exit`` whose status is the next word.
+        self._status_after: str | None = None
 
     def keep(self, tokens: list[str]) -> list[str]:
         """*tokens* with every operator, and the words bash certainly reaches."""
@@ -283,6 +300,7 @@ class CertainCommands:
                     kept.append(token)
                 continue
             kept.append(token)
+            self._status_after = None
             if not self._test:
                 for operator in _OPERATOR_RE.findall(token):
                     self._take_operator(operator)
@@ -295,45 +313,58 @@ class CertainCommands:
         self._groups.pop()
         return True
 
+    def _open(self, closer: str, *, body: bool = False, header: bool = False) -> None:
+        subshell = self._groups[-1].subshell or closer in _SUBSHELL_CLOSERS
+        self._groups.append(_Group(closer, body=body, header=header, subshell=subshell))
+
     def _take_operator(self, operator: str) -> None:
         self._command_position = True
         if operator == "(":
-            self._groups.append(_Group(")"))
+            self._open(")")
         elif operator == ")":
             self._close(")")
         elif operator == _OR:
             self._groups[-1].fallback = True
-        elif operator in _ENDS_LIST and not (operator == "\n" and self._continues):
+        elif operator in _ENDS_LIST and not (
+            operator == "\n" and self._operator in _CONTINUING
+        ):
             self._groups[-1].fallback = False
         if operator != "\n":
-            self._continues = operator in _CONTINUING
+            self._operator = operator
 
     def _take_word(self, word: str) -> bool:
         """Read *word*, and return whether bash certainly reaches it."""
-        certain = not any(group.fallback or group.body for group in self._groups)
-        self._continues = False
+        certain = not (
+            self._exited or any(group.fallback or group.body for group in self._groups)
+        )
+        if self._status_after is not None:
+            self._exited = not _is_failure(word, self._status_after)
+            self._status_after = None
+        operator, self._operator = self._operator, ""
         if self._test:
             self._test = word != "]]"
             self._command_position = not self._test
         elif self._command_position or (word == "do" and self._groups[-1].header):
-            self._take_command_word(word)
+            self._take_command_word(word, operator)
         if word.count(BACKTICK) % 2 and not self._close(BACKTICK):
-            self._groups.append(_Group(BACKTICK))
+            self._open(BACKTICK)
         return certain
 
-    def _take_command_word(self, word: str) -> None:
+    def _take_command_word(self, word: str, operator: str) -> None:
         closed = word in _KEYWORD_CLOSERS and self._close(word)
         if word in _KEYWORD_GROUPS:
-            self._groups.append(
-                _Group(
-                    _KEYWORD_GROUPS[word],
-                    body=word == "case",
-                    header=word in _HEADER_KEYWORDS,
-                )
+            self._open(
+                _KEYWORD_GROUPS[word],
+                body=word == "case",
+                header=word in _HEADER_KEYWORDS,
             )
         elif _BODY_OPENERS.get(word) == self._groups[-1].closer:
             self._groups[-1].body = True
             self._groups[-1].header = False
+        elif word == _EXIT and not (self._exited or self._groups[-1].subshell):
+            # Successful until a status word shows that it is not.
+            self._exited = True
+            self._status_after = operator
         self._test = word == "[["
         # ``} then`` and ``fi }`` need no separator.
         self._command_position = closed or word in _BEFORE_COMMAND

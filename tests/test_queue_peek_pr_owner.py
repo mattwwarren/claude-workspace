@@ -372,6 +372,16 @@ class TestEvidenceIsOwnedAndFresh:
             "until gh pr view --json url --jq .url; do gh pr create --fill; done",
         )
 
+    def test_exit_guard_printing_merged_pr_is_wait(
+        self, peek_env: None, fakes: Any, tmp_path: Path
+    ) -> None:
+        """The lookup succeeded, so the script exited before the create."""
+        self._assert_skipped_create_is_wait(
+            fakes,
+            tmp_path,
+            "gh pr view --json url --jq .url && exit 0; gh pr create --fill",
+        )
+
     def _assert_skipped_create_is_wait(
         self, fakes: Any, tmp_path: Path, command: str
     ) -> None:
