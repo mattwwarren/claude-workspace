@@ -1333,7 +1333,8 @@ class TestReleaseCutException:
             " `[Unreleased]`; JSON plus exit 0 (clean or moved) / 1 (conflict, or"
             " refused for a rebuild refusal, a branch that already contains"
             " `origin/<b>`, an in-progress merge or a dirty tree: read `state`) / 3"
-            " (unavailable); never fetches |"
+            " (unavailable); never fetches a branch; fetches `origin`'s tags"
+            " before a merge |"
         ) in readme
         assert readme.index("`cw worktree merge-probe") < readme.index(
             "`cw worktree changelog-sync --base <b>`"
