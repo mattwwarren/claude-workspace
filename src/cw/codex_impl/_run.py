@@ -62,6 +62,7 @@ from cw.codex_impl._pre_turn import (
     _start,
     fence_allowlist,
     merge_files,
+    merge_head,
 )
 from cw.codex_impl._prompt import IMPL_DOCS, IMPL_TURN_SCHEMA, render_impl_prompt
 from cw.codex_impl._result import (
@@ -282,6 +283,9 @@ class _Run:
         """The refusal's provenance seed (RFC 0024 D-I3); built inside the pin."""
         first = None
         record = RepairRecord()
+        # The refusal's kind after any repair turn: ``block`` is retyped
+        # REPAIR_FAILED, the repair's own verdict keeps the real kind.
+        verdict = block if repair is None or repair.block is None else repair.block
         if repair is not None:
             first = refusal_record(
                 repair.first_refusal.kind,
@@ -298,6 +302,8 @@ class _Run:
             diagnostics=block.details,
             first_refusal=first,
             repair=record,
+            final_kind=verdict.kind,
+            merge_head=merge_head(flow),
         )
 
     # -- steps --------------------------------------------------------------
