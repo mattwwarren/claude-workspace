@@ -439,6 +439,10 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             "multiple_result_blocks",
             "no_result_emitted",
             "pr_already_open_pre_dispatch",
+            # #4249 (RFC 0024 S1): a read-only role wrote during its turn;
+            # owned by cw.read_only_guard (lockstep-pinned in
+            # tests/test_auto_dev_result.py).
+            "read_only_role_wrote",
             # #3062 (RFC 0018 C3): the codex FINALIZE executor's own reasons;
             # owned by cw.stage_verification.finalize_result (lockstep-pinned in
             # tests/test_auto_dev_result.py).

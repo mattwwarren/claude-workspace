@@ -51,11 +51,11 @@ from cw.events import read_events
 from cw.exceptions import CwError
 from cw.models.enums import OrchestratorEventType
 from cw.models.orchestrator_config.stage import StageExecutorConfig
+from cw.read_only_guard import take_snapshot
 from cw.review_convergence import (
     LEDGER_RELATIVE_PATH,
     ResolutionSpec,
     load_ledger,
-    worktree_state,
 )
 from cw.review_findings import ReviewVerdict
 from cw.ticket_snapshot import SnapshotContext, read_for_stage
@@ -2218,7 +2218,7 @@ def test_verified_verdict_returns_the_verdict_and_reason(harness: Harness) -> No
         verdict,
         None,
     )
-    before = worktree_state(harness.repo)
+    before = take_snapshot(harness.repo)
 
     got, reason = confirm_cli.verified_verdict(
         backend="codex",
@@ -2226,6 +2226,7 @@ def test_verified_verdict_returns_the_verdict_and_reason(harness: Harness) -> No
         before=before,
         outcome=outcome,
         tolerated=frozenset(),
+        recovery_refs=[],
     )
 
     assert got == verdict
@@ -2233,7 +2234,7 @@ def test_verified_verdict_returns_the_verdict_and_reason(harness: Harness) -> No
 
 
 def test_verified_verdict_exits_four_on_a_mutated_worktree(harness: Harness) -> None:
-    before = worktree_state(harness.repo)
+    before = take_snapshot(harness.repo)
     commit_tracked_file(harness.repo, "late.py")
     outcome = confirm_cli.RoundOutcome(
         make_codex_blocked(
@@ -2254,6 +2255,7 @@ def test_verified_verdict_exits_four_on_a_mutated_worktree(harness: Harness) -> 
             before=before,
             outcome=outcome,
             tolerated=frozenset(),
+            recovery_refs=[],
         )
 
     assert raised.value.exit_code == _ROUND_FAILED

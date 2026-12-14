@@ -344,6 +344,16 @@ ignore = [
 # off module import. Deferred import is the sanctioned mechanism, not a
 # workaround.
 "src/cw/dev_queue/crud.py" = ["PLC0415"]
+# read_only_guard (#4249) defers stage_verification.baseline,
+# codex_fix_loop.gate_autofix / cycle_restore / restore_report and
+# review_engine.constants inside functions: baseline imports
+# codex_review_persist, which imports cw.codex_review, and the codex_fix_loop
+# modules reach cw.codex_review too, while cw.codex_review._roles imports this
+# package; codex_review/__init__ imports _capability before it binds _const.
+# A top-level import is that cycle. Deferred imports are the sanctioned
+# mechanism.
+"src/cw/read_only_guard/_snapshot.py" = ["PLC0415"]
+"src/cw/read_only_guard/_restore.py" = ["PLC0415"]
 # approval defers cw.dispatch._should_gate_for_signoff (dev_queue ↔ dispatch
 # cycle) plus cw.auto_dev_result.SCOPE_GATED_APPROVAL_STATUSES / cw.config
 # .load_state inside _approve_ticket_locked. Deferred imports are the

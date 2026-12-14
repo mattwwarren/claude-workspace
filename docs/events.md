@@ -629,6 +629,73 @@ reported by the fix-cycle result. Recover the edits with `git stash apply
 }
 ```
 
+### `read_only_role.refused`
+
+**Emitter:** `cw.read_only_guard` (`ReadOnlyTurnGuard.verify` / `ScratchTurnGuard.verify`, through `_restore.record_refusal`)
+**Payload:** `{"ticket_id": "<str>", "client": "<str>", "role": "<str>", "head_before": "<sha or empty>", "head_after": "<sha or empty>", "paths": ["<str>", ...], "paths_omitted": <int>, "ref": "<str> | null", "reset_requested": <bool>, "why_not": "<str> | null", "failed_step": "<str> | null"}`
+**Semantics:** A read-only role wrote during its turn (#4249, RFC 0024 S1).
+Every key is always present and `correlation_id` is the ticket id. `role` is
+the raw role name (a reviewer role, a plan station, `engine-aggregator`,
+`codex-plan`, `codex-finalize`, `tracker-courier` or `capability-probe`).
+`head_before` and `head_after` are full shas; both are empty for a scratch-dir
+turn (courier, probe), and `head_after` is empty when the after-state could not
+be read. `paths` is sorted, C-quoted and capped at 100, with `paths_omitted`
+counting the rest.
+
+Emitted exactly once per refusal: a restored write, a preserve-and-stop, a
+failed pin, an unverifiable after-state, an artifact-only change, an
+ignore-source change, and a scratch-dir violation. Not emitted for a failed
+before-snapshot (the role is not launched; the stage parks `codex_error` with
+details `read_only_guard_snapshot_failed`) or for the compare-only checks of
+`cw review confirm` / `delta-confirm`.
+
+- A restorable write (clean before-state, same branch, HEAD unchanged or a
+  descendant, a stable after-state, no pre-existing or tolerated path at risk)
+  is pinned under `refs/cw/read-only-role-writes/<ticket>/<role>-<stamp>`
+  (`ref`), this event is recorded with `reset_requested: true`, and only then is
+  the worktree reset. `reset_requested` records the authorized reset, not its
+  outcome.
+- Anything else is left untouched: `ref: null`, `reset_requested: false`, and
+  `why_not` is one of `before_dirty`, `detached_head`, `branch_changed`,
+  `head_not_descendant`, `unfinished_operation`, `after_state_unstable`,
+  `changed_before_restore`, `ignore_source_changed`, `preexisting_path`,
+  `tolerated_path_at_risk`, `unpinnable_path`, `artifact_only`, `unverifiable`,
+  `pin_failed` or `restore_lock_failed`. A scratch-dir refusal has
+  `why_not: null`.
+- `failed_step` names a failed pin step: `collect paths`, `git add`,
+  `git stash create` or `git update-ref`.
+- When this event itself cannot be recorded, nothing is reset; the ref is kept
+  and only the WARNING log (`read-only role write refused: ...`) carries it,
+  with `failed_step=audit event`. Failures after the reset is authorized
+  (`reset`, `checkout`, `unlink`, `verify restore`) appear only in that WARNING.
+
+Recover a pinned write: `git log <ref>` shows committed work. Uncommitted work
+is pinned as a stash commit, so `git stash apply <ref>` brings it back; its
+first parent is the after-HEAD, so when HEAD had also moved, cherry-pick
+`<head_before>..<ref>^1` first. Neither command touches the shared stash list.
+
+Trade-off (A9): a commit or edit made by someone else while the turn runs on a
+clean tree cannot be told apart from the role's own write, so it is pinned and
+reset too (also when the turn is interrupted). It is recoverable from the ref.
+Fleet-level audit record, not a page; see it with
+`cw event tail --type read_only_role.refused`.
+
+```json
+{
+  "ticket_id": "CW-42",
+  "client": "my-client",
+  "role": "Code Quality Reviewer",
+  "head_before": "0031e1a17c2cc6c6fc5fc4388336022aa693b7e5",
+  "head_after": "0031e1a17c2cc6c6fc5fc4388336022aa693b7e5",
+  "paths": ["src/app.py"],
+  "paths_omitted": 0,
+  "ref": "refs/cw/read-only-role-writes/CW-42/code-quality-reviewer-20261213T010738123456",
+  "reset_requested": true,
+  "why_not": null,
+  "failed_step": null
+}
+```
+
 ### `codex_fix.gate_slow`
 
 **Emitter:** `cw.codex_fix_loop.gates` (`run_cycle_gates` / `plan_cycle_gates`)

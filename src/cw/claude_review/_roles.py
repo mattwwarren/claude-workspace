@@ -7,12 +7,16 @@ vocabulary the synthesis step and the prose exit tables key on. What differs
 is the wire format (a JSON envelope on stdout, not an ``-o`` file plus a JSONL
 stream) and the per-role worktree-unchanged check (G4).
 
-G4: each role snapshots :func:`cw.review_convergence.worktree_state` before and
-after its ``claude -p`` call. A difference fails the role with
-``CODEX_REVIEW_WORKTREE_MUTATED`` and no further role starts. A tree that was
-already dirty before the call is not a mutation; the comparison is
-before-versus-after. A ``git`` failure while reading the state raises
-:class:`~cw.exceptions.CwError` to the caller.
+G4: each role runs inside a :class:`cw.read_only_guard.ReadOnlyTurnGuard`
+(#4249), which snapshots the worktree before and after its ``claude -p`` call
+(HEAD, branch, index, status, content digests, ``.cw/`` artifacts, ignore
+sources), restores an attributable write from a pinned ref, and refuses. An
+observed change fails the role with ``CODEX_REVIEW_WORKTREE_MUTATED`` (the
+wire value R2 keeps); an unreadable after-state fails it with
+``read_only_role_wrote`` and details ``unverifiable``. Either way no further
+role starts. A before-snapshot that cannot be read does not launch the role:
+it fails with ``codex_error`` and details ``read_only_guard_snapshot_failed``,
+and the loop goes on.
 
 ``time`` is imported at module scope (not via ``from``) so tests can drive
 ``cw.claude_review._roles.time.monotonic``.
@@ -42,7 +46,7 @@ from cw.codex_review._roles import (
     _slug,
 )
 from cw.executor_diagnostics import build_executor_failure, persist_diagnostics_bundle
-from cw.review_convergence import worktree_state
+from cw.read_only_guard import ReadOnlyTurnRefusedError
 from cw.review_findings import (
     ReviewerFindingsDocument,
     ReviewerRunFailure,
@@ -54,35 +58,31 @@ if TYPE_CHECKING:
 
     from cw.claude_review._runner import ClaudeRunner, ClaudeRunResult
     from cw.executor_diagnostics import ExecutorFailureCategory
+    from cw.read_only_guard import ReadOnlyTurnGuard, SnapshotDiff, TurnOwner
     from cw.review_findings import RejectedFinding, ReviewerRunMetrics
 
 _log = logging.getLogger(__name__)
 
-#: How many changed ``git status --porcelain`` lines a mutation report quotes.
-_MUTATION_STATUS_LINES = 5
-
 
 class WorktreeMutation(NamedTuple):
-    """A reviewer role changed the worktree (G4): which role, and the evidence."""
+    """A reviewer role's turn was refused by the read-only guard (G4, #4249).
+
+    ``reason`` is the role's failure reason, ``details`` the guard's details,
+    and ``diff`` what changed (``None`` when the after-state was unreadable).
+    """
 
     role: str
-    before: tuple[str, str]
-    after: tuple[str, str]
+    reason: str
+    details: str
+    diff: SnapshotDiff | None
 
     def describe(self) -> str:
-        """``HEAD a -> b`` or ``git status changed: <first 5 porcelain lines>``."""
-        head_before, status_before = self.before
-        head_after, status_after = self.after
-        if head_before != head_after:
-            return f"HEAD {head_before} -> {head_after}"
-        changed = sorted(
-            set(status_after.splitlines()) ^ set(status_before.splitlines())
-        )
-        return "git status changed: " + " | ".join(changed[:_MUTATION_STATUS_LINES])
+        """``HEAD a -> b``, changed status lines, changed content, or details."""
+        return self.diff.describe() if self.diff is not None else self.details
 
 
 class ClaudeRolesOutcome(NamedTuple):
-    """``run_codex_roles``' four results, plus the G4 mutation if one occurred."""
+    """``run_codex_roles``' four results, plus the G4 refusal if one occurred."""
 
     documents: list[ReviewerFindingsDocument]
     failures: list[ReviewerRunFailure]
@@ -246,6 +246,66 @@ def _role_failure(
     )
 
 
+class _Refused(NamedTuple):
+    """A guarded call the guard refused; ``result`` is ``None`` if it raised."""
+
+    result: ClaudeRunResult | None
+    duration: float
+    refusal: ReadOnlyTurnRefusedError
+
+
+def _guarded_turn(
+    *,
+    runner: ClaudeRunner,
+    guard: ReadOnlyTurnGuard,
+    worktree: Path,
+    argv: list[str],
+    timeout_seconds: int | None,
+    prompt: str,
+) -> tuple[ClaudeRunResult, float] | _Refused:
+    """Run the call between ``before`` and ``verify``; a refusal outranks it.
+
+    Exactly two ``time.monotonic()`` reads. ``result`` stays bound when the
+    guard refuses after a completed call, so the role keeps the tokens it spent.
+    """
+    result: ClaudeRunResult | None = None
+    start = time.monotonic()
+    duration = 0.0
+    try:
+        try:
+            result = runner.run(worktree, argv, timeout_seconds, stdin=prompt)
+        finally:
+            duration = time.monotonic() - start
+            guard.verify()
+    except ReadOnlyTurnRefusedError as exc:
+        return _Refused(result, duration, exc)
+    return result, duration
+
+
+def _refused_role(
+    role: str, session_id: str, refused: _Refused
+) -> tuple[ReviewerRunFailure, ReviewerRunMetrics, WorktreeMutation]:
+    """Map a guard refusal onto the role's failure, metrics and G4 record."""
+    refusal, result = refused.refusal, refused.result
+    metrics = (
+        _empty_metrics(refused.duration)
+        if result is None or _process_category(result) is not None
+        else _read_envelope(result.stdout, refused.duration).metrics
+    )
+    reason = (
+        CODEX_REVIEW_WORKTREE_MUTATED if refusal.diff is not None else refusal.reason
+    )
+    mutation = WorktreeMutation(role, reason, refusal.details, refusal.diff)
+    _log.warning(
+        "claude review role mutated the worktree: role=%r session=%r %s",
+        role,
+        session_id,
+        mutation.describe(),
+    )
+    failure = ReviewerRunFailure(role=role, reason=reason, detail=refusal.details)
+    return failure, metrics, mutation
+
+
 def _run_claude_role(
     *,
     runner: ClaudeRunner,
@@ -255,7 +315,7 @@ def _run_claude_role(
     argv: list[str],
     timeout_seconds: int | None,
     session_id: str,
-    tolerated: frozenset[str],
+    owner: TurnOwner,
 ) -> tuple[
     ReviewerFindingsDocument | None,
     ReviewerRunFailure | None,
@@ -265,17 +325,29 @@ def _run_claude_role(
 ]:
     """Run one role; exactly one of the document and the failure is set.
 
-    The fifth element is set only when the worktree changed across the call
-    (G4); the failure then carries ``CODEX_REVIEW_WORKTREE_MUTATED`` and no
-    document is returned even if the envelope held one. ``tolerated`` (#3693)
-    filters both snapshots alike; only the after-snapshot logs the WARNING.
+    The fifth element is set only when the read-only guard refused the turn
+    (G4); no document is returned even if the envelope held one. *owner*
+    carries the ticket, client, tolerated paths (#3693) and the recovery-ref
+    out-list into the guard.
     """
-    before = worktree_state(worktree, tolerated=tolerated)
-    start = time.monotonic()
-    result = runner.run(worktree, argv, timeout_seconds, stdin=prompt)
-    duration = time.monotonic() - start
-    after = worktree_state(worktree, tolerated=tolerated, log_tolerated=True)
-    # Read before the mutation check, so a mutated role keeps the tokens it spent.
+    guard = owner.guard(worktree, role)
+    try:
+        guard.before()
+    except ReadOnlyTurnRefusedError as exc:
+        failure = ReviewerRunFailure(role=role, reason=exc.reason, detail=exc.details)
+        return None, failure, _empty_metrics(0.0), [], None
+    turn = _guarded_turn(
+        runner=runner,
+        guard=guard,
+        worktree=worktree,
+        argv=argv,
+        timeout_seconds=timeout_seconds,
+        prompt=prompt,
+    )
+    if isinstance(turn, _Refused):
+        failure, metrics, mutation = _refused_role(role, session_id, turn)
+        return None, failure, metrics, [], mutation
+    result, duration = turn
     process_category = _process_category(result)
     envelope = (
         _read_envelope(result.stdout, duration)
@@ -283,16 +355,6 @@ def _run_claude_role(
         else _Envelope(process_category, None, None, _empty_metrics(duration))
     )
     metrics = envelope.metrics
-    if after != before:
-        mutation = WorktreeMutation(role, before, after)
-        _log.warning(
-            "claude review role mutated the worktree: role=%r session=%r %s",
-            role,
-            session_id,
-            mutation.describe(),
-        )
-        failure = ReviewerRunFailure(role=role, reason=CODEX_REVIEW_WORKTREE_MUTATED)
-        return None, failure, metrics, [], mutation
     _log.info(
         "claude review role %r finished in %.1fs (total_cost_usd=%s)",
         role,
@@ -337,7 +399,7 @@ def run_claude_roles(
     model: str | None,
     wall_clock_budget_seconds: int | None,
     session_id: str,
-    tolerated: frozenset[str] = frozenset(),
+    owner: TurnOwner,
 ) -> ClaudeRolesOutcome:
     """Run every role under one shared wall-clock deadline.
 
@@ -349,7 +411,7 @@ def run_claude_roles(
     codex-only), passed inline, so no scratch files exist to clean up.
 
     Metrics carry duration, the envelope's token counts and its model (#3063);
-    the cost field is logged, never persisted (ADR-0021). A G4 mutation stops
+    the cost field is logged, never persisted (ADR-0021). A G4 refusal stops
     the loop; the roles after it are not run and contribute nothing.
     """
     argv = build_claude_review_argv(
@@ -376,7 +438,7 @@ def run_claude_roles(
             argv=argv,
             timeout_seconds=budget.timeout_seconds,
             session_id=session_id,
-            tolerated=tolerated,
+            owner=owner,
         )
         metrics_by_role[role] = metrics
         pre_validation_rejected.extend(rejected)

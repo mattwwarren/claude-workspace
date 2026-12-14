@@ -28,7 +28,16 @@ from cw.codex_review import (
     CODEX_TIMEOUT,
 )
 from cw.codex_review import _roles as codex_roles
+from cw.exceptions import CwError
 from cw.executor_diagnostics import ExecutorFailure, diagnostics_bundle_dir
+from cw.read_only_guard import (
+    READ_ONLY_ROLE_WROTE,
+    SNAPSHOT_FAILED,
+    UNVERIFIABLE,
+    SnapshotDiff,
+    TurnOwner,
+)
+from cw.read_only_guard import _verify as guard_verify
 from cw.review_findings import ReviewerFindingsDocument
 from tests._claude_review_helpers import (
     auth_failure_envelope,
@@ -75,7 +84,7 @@ def _run(
         model=None,
         wall_clock_budget_seconds=budget,
         session_id=_SESSION,
-        tolerated=tolerated,
+        owner=TurnOwner(ticket_id="T-1", client="C-1", tolerated=tolerated),
     )
 
 
@@ -355,7 +364,9 @@ class TestWorktreeMutation:
         runner = FakeClaudeRunner(stdout=review_envelope(), side_effect=_commit)
         mutation = _run(wt, runner).mutation
         assert mutation is not None
-        new_head = git_in(wt, "rev-parse", "HEAD")
+        assert mutation.diff is not None
+        new_head = mutation.diff.head_after
+        assert new_head != head
         assert mutation.describe() == f"HEAD {head} -> {new_head}"
 
     def test_a_role_that_touches_nothing_passes(self, wt: Path) -> None:
@@ -428,12 +439,72 @@ class TestWorktreeMutation:
         assert [r.args for r in records] == [("tol.py", "post_review_mutation")] * 2
 
     def test_the_status_description_quotes_at_most_five_lines(self) -> None:
-        mutation = WorktreeMutation(
-            "r",
-            ("h", ""),
-            ("h", "".join(f"?? f{i}.txt\n" for i in range(8))),
+        diff = SnapshotDiff(
+            head_before="h",
+            head_after="h",
+            status_lines=tuple(f"?? f{i}.txt" for i in range(8)),
+            paths=(),
         )
+        mutation = WorktreeMutation("r", CODEX_REVIEW_WORKTREE_MUTATED, "d", diff)
         assert mutation.describe().count("??") == 5
+
+    def test_an_attributable_write_is_restored(self, wt: Path) -> None:
+        """#4249: the guard pins and resets a write on a clean tree."""
+        head = git_in(wt, "rev-parse", "HEAD")
+        runner = FakeClaudeRunner(stdout=review_envelope(), side_effect=_commit)
+        outcome = _run(wt, runner)
+        assert outcome.mutation is not None
+        assert git_in(wt, "rev-parse", "HEAD") == head
+        assert not (wt / "hook_commit.py").exists()
+
+    def test_an_unreadable_after_state_is_unverifiable_and_stops(
+        self, wt: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = guard_verify.take_snapshot
+        calls: list[int] = []
+
+        def _flaky(worktree: Path, **kwargs: Any) -> Any:
+            calls.append(1)
+            if len(calls) > 1:
+                msg = "git gone"
+                raise CwError(msg)
+            return real(worktree, **kwargs)
+
+        monkeypatch.setattr(guard_verify, "take_snapshot", _flaky)
+        runner = FakeClaudeRunner(stdout=review_envelope(_doc_json(role=_ROLE)))
+        outcome = _run(wt, runner, roles=(_ROLE, _SECOND))
+        assert len(runner.calls) == 1
+        assert [(f.role, f.reason, f.detail) for f in outcome.failures] == [
+            (_ROLE, READ_ONLY_ROLE_WROTE, UNVERIFIABLE)
+        ]
+        assert outcome.mutation is not None
+        assert outcome.mutation.diff is None
+        assert outcome.mutation.describe() == UNVERIFIABLE
+
+    def test_a_failed_before_snapshot_does_not_launch_and_the_loop_goes_on(
+        self, tmp_path: Path
+    ) -> None:
+        not_a_repo = tmp_path / "plain"
+        not_a_repo.mkdir()
+        runner = FakeClaudeRunner(stdout=review_envelope(_doc_json(role=_ROLE)))
+        outcome = _run(not_a_repo, runner, roles=(_ROLE, _SECOND))
+        assert runner.calls == []
+        assert outcome.mutation is None
+        assert [(f.reason, f.detail) for f in outcome.failures] == [
+            (CODEX_ERROR, SNAPSHOT_FAILED),
+            (CODEX_ERROR, SNAPSHOT_FAILED),
+        ]
+
+    def test_a_raising_runner_that_wrote_is_refused(self, wt: Path) -> None:
+        class _Raising(FakeClaudeRunner):
+            def run(self, worktree: Path, *args: Any, **kwargs: Any) -> Any:
+                _write_file(worktree)
+                msg = "claude crashed"
+                raise OSError(msg)
+
+        outcome = _run(wt, _Raising(stdout=""))
+        assert outcome.mutation is not None
+        assert outcome.metrics_by_role[_ROLE]["output_tokens"] is None
 
 
 _USAGE_LOGGER = "cw.claude_review._roles"
