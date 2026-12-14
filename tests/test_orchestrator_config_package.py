@@ -35,6 +35,9 @@ this file pins the things that suite cannot see:
    #4253 re-captured the executor-bearing entries: the
    ``reviewer_sandbox_mode`` and ``fix_sandbox_mode`` properties and the
    ``SandboxMode`` definition left the schemas.
+   #4331 re-captured the ``ClientConfig`` validation entry (``guarded_paths``
+   and its ``ReviewEngineConfig`` docstring paragraph left) and the three
+   event-type lists (``review.engine_allowed`` left).
 2. The import surface is frozen. ``EXPECTED_EXPORTS`` is hard-coded, not
    re-derived from the package, so a dropped re-export fails loudly, and every
    ``cw.models`` re-export is the same object as the package's.
