@@ -40,7 +40,7 @@ from cw._git import git_output, is_ancestor
 from cw.events import record_event
 from cw.exceptions import CwError
 from cw.models.enums import OrchestratorEventType
-from cw.read_only_guard._snapshot import ABSENT, path_digest, take_snapshot
+from cw.read_only_guard._snapshot import take_snapshot
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -108,7 +108,6 @@ class _Plan:
     paths: tuple[str, ...]
     in_head: frozenset[str]
     head_moved: bool
-    unlink_digests: tuple[tuple[str, str], ...]
 
 
 def quote_paths(paths: tuple[str, ...] | list[str]) -> list[str]:
@@ -251,19 +250,13 @@ def _path_refusal(
     """Attribute the write's paths; return a ``why_not`` or the restore plan."""
     head_moved = after.head != before.head
     touched = set(after.status_paths()) | set(committed)
-    after_digests = dict(after.digests)
     if head_moved and (
         touched & tolerated or before.tolerated_status or after.tolerated_status
     ):
-        return WHY_TOLERATED_AT_RISK, _Plan((), frozenset(), head_moved, ())
+        return WHY_TOLERATED_AT_RISK, _Plan((), frozenset(), head_moved)
     paths = tuple(sorted(touched - tolerated))
     in_head = _in_tree(worktree, before.head, paths)
-    unlink_digests = tuple(
-        (path, after_digests[path])
-        for path in paths
-        if path not in in_head and path in after_digests
-    )
-    plan = _Plan(paths, in_head, head_moved, unlink_digests)
+    plan = _Plan(paths, in_head, head_moved)
     exact_ignored, ignored_directories = _ignored_entry_index(before.ignored_entries)
     for path in paths:
         if (worktree / path).is_dir() and not (worktree / path).is_symlink():
@@ -385,24 +378,11 @@ def _reset(
 
 
 def _unlink_new_paths(worktree: Path, plan: _Plan) -> bool:
-    """Remove unchanged attributable files absent from before-HEAD.
-
-    The second digest check is immediately before unlink, so a replacement
-    written after attribution is left in place and reported as ambiguous.
-    """
-    expected = dict(plan.unlink_digests)
+    """Remove attributable files absent from before-HEAD; False on a directory."""
     for path in plan.paths:
         if path in plan.in_head:
             continue
         target = worktree / path
-        if path not in expected:
-            # A committed-only path is removed by reset --hard. If it
-            # reappears, its post-turn contents were not part of the snapshot.
-            if path_digest(target) != ABSENT:
-                return False
-            continue
-        if path_digest(target) != expected[path]:
-            return False
         if target.is_dir() and not target.is_symlink():
             return False
         with contextlib.suppress(FileNotFoundError):

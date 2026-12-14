@@ -282,34 +282,6 @@ class TestPreserveAndStop:
         assert (repo / "kept.txt").read_text(encoding="utf-8") == "late"
         self._assert_untouched(events[0], "changed_before_restore")
 
-    @pytest.mark.parametrize("commits", [False, True])
-    def test_a_file_replaced_before_the_unlink_is_left_in_place(
-        self,
-        repo: Path,
-        events: list[dict[str, Any]],
-        monkeypatch: pytest.MonkeyPatch,
-        commits: bool,
-    ) -> None:
-        real = _restore.git_output
-        trigger = "--hard" if commits else "rm"
-
-        def _racing(argv: list[str], **kwargs: Any) -> str:
-            result = real(argv, **kwargs)
-            if trigger in argv:
-                (repo / "new.py").write_text("replaced\n", encoding="utf-8")
-            return result
-
-        def _turn() -> None:
-            if commits:
-                commit_tracked_file(repo, "new.py", "n = 1\n")
-            else:
-                (repo / "new.py").write_text("n = 1\n", encoding="utf-8")
-
-        monkeypatch.setattr(_restore, "git_output", _racing)
-        _refuse(repo, _turn)
-        assert (repo / "new.py").read_text(encoding="utf-8") == "replaced\n"
-        assert events[0]["reset_requested"] is True
-
     def test_a_tolerated_path_is_never_restored(
         self, repo: Path, events: list[dict[str, Any]]
     ) -> None:
