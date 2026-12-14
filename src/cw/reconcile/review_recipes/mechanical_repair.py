@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING
 from cw._git import git_clean_env
 from cw.reconcile.review_recipes._shared import (
     _ATTENTION_MERGE_BLOCKED,
+    _EVIDENCE_NEW_SHA,
     RECIPE_REPAIR_MECHANICAL_CONFLICT,
     _detect_by_attention_state,
 )
@@ -60,7 +61,6 @@ from cw.reconcile.review_recipes.mechanical_repair_git import (
     verify_outside_scope_identical,
 )
 from cw.reconcile.review_recipes.repair_engine import (
-    _EVIDENCE_NEW_SHA,
     AttemptLatch,
     RepairSpec,
     Staged,
@@ -233,6 +233,16 @@ def _rewrite(
     return new_sha
 
 
+def _slow_after_seconds(client_cfg: ClientConfig) -> int:
+    """The repair and verify timeout keys' sum: the slow-job signal age (#4269)."""
+    entry = _entry(client_cfg)
+    return entry.repair_timeout_seconds + entry.verify_timeout_seconds
+
+
+def _opted_in(client_cfg: ClientConfig) -> bool:
+    return client_cfg.mechanical_conflict_repair is not None
+
+
 MECHANICAL_SPEC: RepairSpec[None] = RepairSpec(
     recipe=RECIPE_REPAIR_MECHANICAL_CONFLICT,
     label="mechanical_repair",
@@ -246,6 +256,8 @@ MECHANICAL_SPEC: RepairSpec[None] = RepairSpec(
     check_conflicts=_check_conflicts,
     stage=_stage,
     rewrite=_rewrite,
+    slow_after_seconds=_slow_after_seconds,
+    client_opted_in=_opted_in,
 )
 
 

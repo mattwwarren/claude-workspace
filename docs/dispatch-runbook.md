@@ -3962,25 +3962,19 @@ ancestors and there is exactly one conflict stop.
   `CW_REPAIR_DEFAULT_REF` (`refs/remotes/origin/<default>`),
   `CW_REPAIR_MERGE_BASE`, `CW_REPAIR_BRANCH` and `CW_REPAIR_CONFLICTED_PATHS`
   (newline-joined, sorted). stdin is closed; stdout and stderr are captured.
-- Exit 0 means resolved; any other exit, a timeout or a launch failure parks
+- Exit 0 means resolved; any other exit or a launch failure parks
   `repair_failed`. The verify command runs afterwards in the same tree at the
   committed merge, with the same environment; it must exit 0.
+- Neither command has a time limit (#4269): it runs until it exits, inside
+  the detached repair job, while the dispatch loop carries on. Its live
+  output is in `<slot>/command.log` (see **Hung or slow repair job** below).
 - Each command runs in its own process group, and the whole group is killed
-  on every exit: at its timeout, on an interrupt or exception while waiting,
-  and after a normal exit that left background children behind. A script must
-  not rely on a background process outliving it, and must redirect the output
-  of any helper it backgrounds (`helper >/dev/null 2>&1 &`) or not background
-  at all. A helper that keeps the command's inherited stdout/stderr open holds
-  the capture pipe, so the command is not seen to finish until its timeout
-  (default 300 s repair / 120 s verify, at most 600 s each): the step then
-  parks `repair_failed` / `check_failed` as a timeout even though the script
-  exited 0, and the serial post-lock drain stalls for that long. Only a helper
-  whose output is redirected away is killed at a normal exit, with the exit
-  status kept. A descendant that left the group (`setsid`, a daemonizing tool)
-  is not reached by the kill. The kill is a bounded-call deadline over the
-  recipe's own un-pushed scratch child. A timeout ends in `repair_failed` /
-  `check_failed` (an event plus the in-process latch); the kill touches no
-  queue row, session, roster entry or ticket worktree.
+  when the command exits and when the job is cancelled or interrupted. A
+  script must not rely on a background process outliving it. Output is
+  captured to a file, not a pipe, so a backgrounded helper that keeps stdout
+  open no longer delays the step; it is killed with the group when the
+  command exits, and the exit status is kept. A descendant that left the
+  group (`setsid`, a daemonizing tool) is not reached by the kill.
 
 **Trust.** Commands come only from `clients.yaml`, never from the PR branch.
 A relative `argv[0]` containing `/` resolves against the client's git
@@ -4051,19 +4045,15 @@ must not park an in-glob conflict): a git-visible CHANGELOG conflict parks
 `conflict_unexplained` (it belongs to the CHANGELOG recipe).
 `escalate_merge_block` still pages once per episode.
 
-**Post-lock cost.** Repair jobs drain serially after the reconcile lock
-releases. One job's worst case is `repair_timeout_seconds` +
-`verify_timeout_seconds` plus the git and arm per-call timeouts: about 1200 s
-and more at the caps, and a CHANGELOG repair in the same tick runs first.
-The drain runs inline inside `dispatch_tick`'s reconcile step, ahead of every
-client's claim and spawn and ahead of the `dispatch.tick` events, so the
-**whole dispatch tick** (all clients, not just this one) waits for the job.
-`cw watchdog tick` alarms "the dispatch loop may be down" when the newest
-`dispatch.tick` event is older than `max(4 x tick_interval_seconds, 600 s)`.
-Keep `repair_timeout_seconds` + `verify_timeout_seconds` plus about one tick
-interval under that 600 s floor, or a slow repair pages as a stalled loop. The
-defaults (300 s + 120 s) fit; raising the timeouts toward their 600 s caps does
-not.
+**Post-lock cost.** None to speak of (#4269). The tick only launches a
+repair as a detached job process and, on later ticks, harvests its result;
+the repair itself (fetch, merge, the repair and verify commands, the push and
+the arm) runs in that job, with no clock on the repair or verify command. A
+slow repair therefore never delays the dispatch tick or pages as a stalled
+loop. `repair_timeout_seconds` + `verify_timeout_seconds` is now only the age
+at which the job is signalled, once, as `repair_job_slow` (see **Hung or slow
+repair job** below). One repair job runs per repository at a time, across both
+repair recipes.
 
 **Dispositions** (on `pr.action_failed`; the row is never moved). `error` may
 carry up to 300 characters of the repair or verify command's own output, on
@@ -4073,8 +4063,9 @@ your scripts print accordingly.
 The deterministic dispositions below saturate this recipe's in-process latch
 and are not retried until the dispatch loop restarts or the row leaves the
 conflicting shape. Only `fetch_failed`, `scratch_worktree_failed`,
-`push_rejected` and `disarm_failed` retry on later ticks (up to 3 attempts), as
-for the CHANGELOG recipe.
+`push_rejected`, `disarm_failed`, `row_changed`, `recipe_disabled` and
+`repair_job_lost` retry on later ticks (up to 3 attempts), as for the
+CHANGELOG recipe.
 
 - `out_of_scope_conflict` — a conflicted path is outside the declared globs
   (the paths are in `error`), before the merge or in it; nothing was touched.
@@ -4082,7 +4073,7 @@ for the CHANGELOG recipe.
 - `merge_failed` — the scratch merge, staging or merge commit failed, or the
   client lost its entry mid-tick (also an unexpected I/O or cw error before
   the push); nothing was pushed. Read `error`.
-- `repair_failed` — the repair command exited non-zero, timed out or could
+- `repair_failed` — the repair command exited non-zero or could
   not launch (`error` names its `argv[0]` and the output tail); fix the
   script, then restart the dispatch loop; a repair that parked does not retry
   on its own.
@@ -4101,6 +4092,60 @@ for the CHANGELOG recipe.
   `push_rejected`, `push_outcome_unknown`, `pr_head_mismatch`,
   `arm_script_missing`, `disarm_failed`, `rearm_failed`, `post_push_failed`
   — as for the CHANGELOG recipe above.
+
+#### Hung or slow repair job (#4269)
+
+Both repair recipes (`repair_changelog_conflict` and
+`repair_mechanical_conflict`) run each repair as a detached job process. The
+tick launches it after the reconcile lock releases and harvests its result on
+a later tick, so nothing about the repair blocks the dispatch loop. The job
+lives in `<state_dir>/repair-jobs/<slot>/`, one slot per repository (`<slot>`
+is the git directory's name plus a short hash of its path), so at most one
+repair job runs per repository across both recipes. A second candidate for
+the same repository waits, latch unbumped, until the slot is free.
+
+Files in the slot: `request.json` (the job; present while the slot is busy),
+`worker.json` (the job's pid), `command.json` (the running command's process
+group), `push.json` (written just before the disarm and push), `result.json`,
+`job.log` (the job's own log and any traceback) and `command.log` (the running
+command's live output).
+
+**Slow.** When a job runs longer than the repair and verify timeout keys'
+sum (600 s for the CHANGELOG recipe) cw sends one `session.needs_attention`
+with `paused_status: repair_job_slow`. Nothing is killed. To watch it:
+`tail -f <slot>/command.log`. To cancel it: `kill -INT <pid>` (the pid is in
+the event and in `worker.json`). A cancel kills the running command's process
+group, removes the scratch tree and records `repair_job_cancelled`; the PR is
+not retried until the dispatch loop restarts.
+
+**Orphaned.** If the job process died (for example `SIGKILL`) while its
+command is still running, the same event arrives at once with `orphaned:
+true`; the slot stays busy until the command ends. Stop it with
+`kill -TERM -- -<command pgid>` (from `command.json`).
+
+**Disabling the recipe** (the master switch, a lane or ticket
+`review_recipes` `false`, or removing the client's `mechanical_conflict_repair`
+entry) does not kill a running command, but the job re-checks the switch and
+the row just before the disarm and push and stops there with
+`recipe_disabled`; nothing is disarmed or pushed.
+
+Job dispositions (on `pr.action_failed`, for either recipe):
+
+- `row_changed` — before the push the row was gone, no longer `COMPLETED`, or
+  its PR or base had changed, or the config, queue or fence inputs could not
+  be re-read (`could not reload` in `error`). Nothing was disarmed or pushed;
+  retried on later ticks.
+- `recipe_disabled` — the recipe was switched off while the job ran; nothing
+  was disarmed or pushed. Re-enabling allows the remaining attempts.
+- `repair_job_lost` — the job ended without a result before the push step:
+  killed, crashed (a reload failure at job start ends this way, with the
+  traceback in `job.log`), or `SIGTERM`/`SIGHUP` from a host or cgroup
+  teardown. Nothing was disarmed or pushed; retried on later ticks.
+- `repair_job_cancelled` — the operator sent `SIGINT`. Not retried.
+- `push_outcome_unknown` — the job ended or was interrupted after it reached
+  the push step. The push may have landed: compare `origin/<branch>` with
+  `expected_sha` (both shas are in `evidence_snapshot`). Auto-merge may have
+  been disarmed and is NOT re-armed by cw; check the PR. Not retried.
 
 ### Usage accounting for non-claude stage turns (#3063, #4101)
 

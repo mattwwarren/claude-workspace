@@ -59,11 +59,11 @@ from cw.lane_pause import iso_z, utc_now_seconds
 from cw.reconcile.review_recipes import repair_proof
 from cw.reconcile.review_recipes._shared import (
     _ATTENTION_MERGE_BLOCKED,
+    _EVIDENCE_NEW_SHA,
     RECIPE_REPAIR_CHANGELOG_CONFLICT,
     _detect_by_attention_state,
 )
 from cw.reconcile.review_recipes.repair_engine import (
-    _EVIDENCE_NEW_SHA,
     AttemptLatch,
     RepairSpec,
     Staged,
@@ -282,6 +282,19 @@ def _rewrite_changelog(
     return new_sha
 
 
+# The CHANGELOG recipe declares no command timeouts; its slow-job signal age.
+_SLOW_AFTER_SECONDS = 600
+
+
+def _slow_after_seconds(_client_cfg: ClientConfig) -> int:
+    return _SLOW_AFTER_SECONDS
+
+
+def _always_opted_in(_client_cfg: ClientConfig) -> bool:
+    """No per-client floor: the enablement resolver alone decides (#2771)."""
+    return True
+
+
 CHANGELOG_SPEC: RepairSpec[_ChangelogStaged] = RepairSpec(
     recipe=RECIPE_REPAIR_CHANGELOG_CONFLICT,
     label="changelog_repair",
@@ -295,6 +308,8 @@ CHANGELOG_SPEC: RepairSpec[_ChangelogStaged] = RepairSpec(
     check_conflicts=_check_changelog_only,
     stage=_stage_rewrite,
     rewrite=_rewrite_changelog,
+    slow_after_seconds=_slow_after_seconds,
+    client_opted_in=_always_opted_in,
 )
 
 

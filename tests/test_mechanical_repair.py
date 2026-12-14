@@ -46,7 +46,16 @@ from cw.reconcile.review_recipes.mechanical_repair_git import (
     path_in_scope,
     resolve_argv,
 )
-from cw.reconcile.review_recipes.repair_engine import _MAX_ATTEMPTS, dispatch_repair
+from cw.reconcile.review_recipes.repair_engine import (
+    _MAX_ATTEMPTS,
+    NO_HOOKS,
+    RepairHooks,
+    RepairJob,
+    build_repair_job,
+    dispatch_repair,
+)
+from cw.reconcile.review_recipes.repair_fence import build_fence_snapshot
+from cw.reconcile.review_recipes.repair_git import RepairStopError
 from cw.repair_disposition import RepairDisposition as D
 from tests._changelog_cut_helpers import BRANCH, TICKET
 from tests._changelog_repair_helpers import (
@@ -1169,6 +1178,79 @@ def test_success_small_tier_pushes_with_lease_and_arms_pinned_to_new_sha(
     assert head.disarm_calls == 0
 
 
+@pytest.mark.usefixtures("cmds", "git", "head")
+def test_before_push_snapshot_is_the_fence_that_decides_the_arm(
+    repair_workspace: Path, arm: FakeArmScript, log: list[LogEntry]
+) -> None:
+    # The act-time snapshot passes (default mode); the hook's fresh one is
+    # clean mode, which a merge commit fails, so the PR must end unarmed.
+    client_cfg = make_client(repair_workspace, mechanical_conflict_repair=ENTRY)
+    clean = make_client(
+        repair_workspace,
+        mechanical_conflict_repair=ENTRY,
+        review={"convergence": "clean"},
+    )
+    seen: list[tuple[str, str]] = []
+
+    def _fresh(job: RepairJob, expected_sha: str, new_sha: str) -> Any:
+        seen.append((expected_sha, new_sha))
+        log.append(("hook", "before_push"))
+        return build_fence_snapshot(repair_task(), clean)
+
+    hooks = RepairHooks(watch=NO_HOOKS.watch, before_push=_fresh)
+    job = make_repair_job(client_cfg, spec=MECHANICAL_SPEC)
+
+    assert dispatch_repair(job, hooks=hooks) == TICKET
+
+    assert seen == [(EXPECTED_SHA, NEW_SHA)]
+    hook_at = log.index(("hook", "before_push"))
+    assert hook_at < next(i for i, e in enumerate(log) if e[:2] == ("git", "push"))
+    assert arm.calls() == []
+    (page,) = attention()
+    assert page["paused_status"] == "mechanical_repair_unarmed"
+
+
+@pytest.mark.parametrize("disposition", [D.ROW_CHANGED, D.RECIPE_DISABLED])
+@pytest.mark.usefixtures("cmds", "head")
+def test_before_push_stop_is_transient_and_pushes_nothing(
+    disposition: D, git: ScriptedGit, client: ClientConfig, arm: FakeArmScript
+) -> None:
+    def _stop(_job: RepairJob, _expected: str, _new: str) -> Any:
+        raise RepairStopError(disposition, "stopped before the push")
+
+    hooks = RepairHooks(watch=NO_HOOKS.watch, before_push=_stop)
+
+    assert (
+        dispatch_repair(make_repair_job(client, spec=MECHANICAL_SPEC), hooks=hooks)
+        is None
+    )
+
+    failure = _only_failure(disposition)
+    assert "stopped before the push" in failure["error"]
+    _assert_untouched(git, arm)
+    assert not _LATCH.blocked(_KEY)
+
+
+def test_build_repair_job_requires_a_pr_url(client: ClientConfig) -> None:
+    with pytest.raises(ValueError, match="pr_url"):
+        build_repair_job(
+            MECHANICAL_SPEC,
+            repair_task(pr_url=None),
+            client_cfg=client,
+            session_id=None,
+            config=None,
+            repeat_fire_counts=None,
+        )
+
+
+def test_slow_age_is_the_sum_of_the_two_timeout_keys(client: ClientConfig) -> None:
+    expected = ENTRY["repair_timeout_seconds"] + ENTRY["verify_timeout_seconds"]
+
+    assert MECHANICAL_SPEC.slow_after_seconds(client) == expected
+    assert MECHANICAL_SPEC.client_opted_in(client) is True
+    assert MECHANICAL_SPEC.client_opted_in(make_client(client.workspace_path)) is False
+
+
 @pytest.mark.usefixtures("head")
 def test_verify_command_that_moves_head_parks_verify_failed_without_push(
     log: list[LogEntry],
@@ -1612,8 +1694,9 @@ def test_docs_mention_entry_dispositions_and_paused_status() -> None:
     flat_runbook = " ".join(runbook.split())
     assert "one `non_changelog_conflict` for such a row" in flat_runbook
     assert "one `non_changelog_conflict`" in " ".join(events.split())
-    # The post-lock job holds the whole dispatch tick against the watchdog floor.
-    assert "whole dispatch tick" in flat_runbook
+    # The repair runs in a detached job, never inside the dispatch tick (#4269).
+    assert "never delays the dispatch tick" in flat_runbook
+    assert "#### Hung or slow repair job (#4269)" in runbook
     assert "the whole dispatch tick waits on it" in " ".join(reference.split())
     # verify_failed has three causes, and conflicted_paths is null for a
     # conflict_unexplained raised inside the derivation.
