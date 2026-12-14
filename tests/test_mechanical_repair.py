@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 import pytest
 from freezegun import freeze_time
 
+from cw.declared_command import CommandOutcome
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.events import read_events
 from cw.models import ClientConfig, DevQueueStore, LaneConfig, QueueItemStatus
@@ -42,7 +43,6 @@ from cw.reconcile.review_recipes.mechanical_repair import (
     _detect_repair_mechanical_conflict,
 )
 from cw.reconcile.review_recipes.mechanical_repair_git import (
-    CommandOutcome,
     path_in_scope,
     resolve_argv,
 )

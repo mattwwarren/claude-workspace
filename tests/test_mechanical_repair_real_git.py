@@ -9,26 +9,20 @@ the branch each added a ``migrations/0002_*.py`` and pointed
 
 from __future__ import annotations
 
-import contextlib
-import os
 import shlex
-import signal
 import stat
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
-import psutil
 import pytest
 
 from cw.models import ClientConfig, OrchestratorEventType
 from cw.reconcile.review_recipes import mechanical_repair_git as mech_git
 from cw.reconcile.review_recipes import repair_git as git_mod
 from cw.reconcile.review_recipes.mechanical_repair import MECHANICAL_SPEC
-from cw.reconcile.review_recipes.mechanical_repair_git import run_declared_command
 from cw.reconcile.review_recipes.repair_engine import dispatch_repair
 from cw.repair_disposition import RepairDisposition as D
 from tests import _git_sandbox
@@ -48,9 +42,6 @@ from tests._changelog_repair_helpers import (
 from tests._shared.git_repos import git_in, init_bare_origin
 
 pytestmark = pytest.mark.platform_sensitive
-
-_DEATH_DEADLINE_SECONDS = 10.0
-_DEATH_POLL_SECONDS = 0.05
 
 ChangelogMode = Literal["untouched", "disjoint", "conflicting"]
 
@@ -474,190 +465,6 @@ def test_relative_script_resolves_to_workspace_copy_not_branch_copy(
 
     assert payloads(OrchestratorEventType.PR_ACTION_FAILED) == []
     assert origin_file(scenario, "migrations/head.txt") == "0003_branch\n"
-
-
-def test_run_declared_command_kills_process_group_on_timeout(tmp_path: Path) -> None:
-    pid_file = tmp_path / "grandchild.pid"
-    code = (
-        "import subprocess, sys, time\n"
-        "sleeper = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
-        "child = subprocess.Popen(sleeper)\n"
-        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
-        "print('started', flush=True)\n"
-        "time.sleep(60)\n"
-    )
-    started = time.monotonic()
-    grandchild: int | None = None
-    try:
-        outcome = run_declared_command(
-            [sys.executable, "-c", code], cwd=tmp_path, env=dict(os.environ), timeout=2
-        )
-        elapsed = time.monotonic() - started
-        grandchild = int(pid_file.read_text(encoding="utf-8"))
-        died = _wait_dead(grandchild)
-    finally:
-        # A regression must not leak the 60 s sleeper.
-        if grandchild is None and pid_file.exists():
-            grandchild = int(pid_file.read_text(encoding="utf-8"))
-        if grandchild is not None:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(grandchild, signal.SIGKILL)
-
-    assert elapsed < 30
-    assert outcome.timed_out is True
-    assert outcome.returncode is None
-    assert "started" in outcome.tail
-    assert died, f"grandchild {grandchild} survived the process-group kill"
-
-
-_BACKGROUND_CHILD_CODE = (
-    "import subprocess, sys\n"
-    "sleeper = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
-    # Detached stdio: the child must not hold the pipe, or ``communicate``
-    # would block on it until the timeout instead of returning normally.
-    "child = subprocess.Popen(sleeper, stdout=subprocess.DEVNULL,"
-    " stderr=subprocess.DEVNULL)\n"
-    "open({pid_file!r}, 'w').write(str(child.pid))\n"
-)
-
-
-def _sigkill_recorded(pid_file: Path) -> None:
-    """Best-effort cleanup so a regression never leaks the 60 s sleeper."""
-    if pid_file.exists():
-        with contextlib.suppress(ProcessLookupError, ValueError):
-            os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
-
-
-def test_run_declared_command_kills_background_children_after_a_clean_exit(
-    tmp_path: Path,
-) -> None:
-    pid_file = tmp_path / "background.pid"
-    code = _BACKGROUND_CHILD_CODE.format(pid_file=str(pid_file))
-    try:
-        outcome = run_declared_command(
-            [sys.executable, "-c", code], cwd=tmp_path, env=dict(os.environ), timeout=30
-        )
-        grandchild = int(pid_file.read_text(encoding="utf-8"))
-        died = _wait_dead(grandchild)
-    finally:
-        _sigkill_recorded(pid_file)
-
-    assert outcome.returncode == 0
-    assert outcome.timed_out is False
-    assert died, f"background child {grandchild} survived a clean exit"
-
-
-def test_run_declared_command_kills_the_group_and_reraises_on_interrupt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pid_file = tmp_path / "interrupted.pid"
-    # The leader outlives the interrupt, so a missing group kill would also
-    # leave ``Popen.__exit__`` waiting on it: keep that wait short.
-    code = (
-        _BACKGROUND_CHILD_CODE.format(pid_file=str(pid_file))
-        + "import time\ntime.sleep(15)\n"
-    )
-    real_communicate = subprocess.Popen.communicate
-    interrupted: list[bool] = []
-
-    def _interrupt_once(
-        self: subprocess.Popen[bytes], *args: Any, **kwargs: Any
-    ) -> tuple[Any, Any]:
-        if interrupted:
-            return real_communicate(self, *args, **kwargs)
-        deadline = time.monotonic() + _DEATH_DEADLINE_SECONDS
-        while not pid_file.exists() and time.monotonic() < deadline:
-            time.sleep(_DEATH_POLL_SECONDS)
-        interrupted.append(True)
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(subprocess.Popen, "communicate", _interrupt_once)
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            run_declared_command(
-                [sys.executable, "-c", code],
-                cwd=tmp_path,
-                env=dict(os.environ),
-                timeout=30,
-            )
-        grandchild = int(pid_file.read_text(encoding="utf-8"))
-        died = _wait_dead(grandchild)
-    finally:
-        _sigkill_recorded(pid_file)
-
-    assert interrupted == [True]
-    assert died, f"background child {grandchild} survived the interrupt"
-
-
-def test_run_declared_command_bounds_drain_when_a_descendant_escapes_the_group(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The grandchild leaves the command's process group (setsid) and keeps the
-    # inherited stdout open, so the group kill cannot close the pipe: an
-    # unbounded post-kill drain would block forever.
-    monkeypatch.setattr(mech_git, "_KILL_DRAIN_SECONDS", 0.5)
-    pid_file = tmp_path / "escaped.pid"
-    code = (
-        "import os, subprocess, sys, time\n"
-        "escaped = [sys.executable, '-c', 'import time; time.sleep(120)']\n"
-        "child = subprocess.Popen(escaped, start_new_session=True)\n"
-        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
-        "print('started', flush=True)\n"
-        "time.sleep(120)\n"
-    )
-    started = time.monotonic()
-    try:
-        outcome = run_declared_command(
-            [sys.executable, "-c", code], cwd=tmp_path, env=dict(os.environ), timeout=3
-        )
-        elapsed = time.monotonic() - started
-    finally:
-        if pid_file.exists():
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
-
-    assert elapsed < 20
-    assert outcome.timed_out is True
-    assert outcome.returncode is None
-    assert "started" in outcome.tail
-
-
-def _alive(pid: int) -> bool:
-    """Portable liveness: the pid exists and is not an unreaped zombie."""
-    try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
-        return False
-
-
-def _wait_dead(pid: int, *, within: float = _DEATH_DEADLINE_SECONDS) -> bool:
-    """Poll until *pid* is dead, up to *within* seconds; the final verdict."""
-    deadline = time.monotonic() + within
-    while time.monotonic() < deadline:
-        if not _alive(pid):
-            return True
-        time.sleep(_DEATH_POLL_SECONDS)
-    return not _alive(pid)
-
-
-def test_run_declared_command_tail_and_returncode(tmp_path: Path) -> None:
-    code = "import sys\nprint('x' * 500)\nsys.stderr.write('err-tail')\nsys.exit(5)\n"
-
-    outcome = run_declared_command(
-        [sys.executable, "-c", code], cwd=tmp_path, env=dict(os.environ), timeout=30
-    )
-
-    assert outcome.returncode == 5
-    assert outcome.timed_out is False
-    assert len(outcome.tail) == 300
-    assert outcome.tail.endswith("err-tail")
-
-
-def test_run_declared_command_launch_failure_raises(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError):
-        run_declared_command(
-            [str(tmp_path / "missing")], cwd=tmp_path, env={}, timeout=5
-        )
 
 
 def test_unmerged_paths_keeps_a_path_with_a_space_intact(

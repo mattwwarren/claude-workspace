@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
 from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_clean_env, run_git
+from cw.declared_command import TAIL_CHARS
 from cw.exceptions import CwError
 from cw.merge_probe import GitFailedError, resolve_base
 from cw.repair_disposition import RepairDisposition
@@ -85,7 +86,7 @@ def _mutating_flags(identity: str = _CHANGELOG_IDENTITY) -> tuple[str, ...]:
 
 _ARM_SCRIPT_RELATIVE = Path(".claude/scripts/prep_pr_finalize.py")
 _GATE_SCRIPT_RELATIVE = Path(".claude/scripts/check_changelog_frozen.py")
-_TAIL_CHARS = 300
+_TAIL_CHARS = TAIL_CHARS
 _MERGE_TREE_CONFLICTED = 1
 _EXCLUDE_CHANGELOG = f":(exclude){CHANGELOG}"
 

@@ -15,35 +15,21 @@ Post-lock only: every function here runs a subprocess, so none may run under
   paths, the staging classification and the post-repair verify. Git
   pathspecs are only ever given explicit paths (``--literal-pathspecs``), so
   git's glob semantics can never disagree with it.
-- :func:`run_declared_command` is the one seam that runs an operator command:
-  an argv list (no shell), its own process group, stdin closed, merged
-  output captured. The whole group is killed on every exit (a timeout, an
-  interrupt or exception, a normal exit); the timeout case is the one that
-  protects the post-lock drain from a grandchild holding the pipe. A
-  background helper that keeps the inherited stdout/stderr open holds that
-  pipe, so the command is not seen to finish until its timeout and parks as a
-  timeout even when the script exited 0; only a helper with its output
-  redirected away is killed at a normal exit, exit status kept. A descendant
-  that left the group (``setsid``) is not reached. The kill is a bounded-call
-  deadline over the recipe's own un-pushed scratch child: it ends in
-  ``repair_failed`` / ``check_failed`` and touches no queue row, session or
-  ticket worktree.
+- Operator commands run through :func:`cw.declared_command.run_declared_command`
+  (no shell, own process group, output to a file, the group killed on every
+  exit).
 """
 
 from __future__ import annotations
 
-import contextlib
 import logging
-import os
-import signal
-import subprocess
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, NamedTuple
 
+from cw.declared_command import CommandOutcome, run_declared_command
 from cw.reconcile.review_recipes.repair_git import (
     _T_LOCAL,
     _T_REBASE,
-    _TAIL_CHARS,
     RepairStopError,
     _diff_fingerprint,
     _failed,
@@ -84,88 +70,6 @@ _STATUS_PATH_START = 3
 _STATUS_UNTRACKED = "??"
 _STATUS_CLEAN = " "
 _STATUS_UNMERGED = frozenset({"DD", "AU", "UD", "UA", "DU", "AA", "UU"})
-# Bound on the output drain after the group kill (a descendant that escaped
-# the group and holds the pipe open must not hang the serial post-lock drain).
-_KILL_DRAIN_SECONDS = 5.0
-
-
-class CommandOutcome(NamedTuple):
-    """A declared command's exit (None when it timed out) and its output tail."""
-
-    returncode: int | None
-    tail: str
-    timed_out: bool = False
-
-
-def _decode_tail(raw: bytes | None) -> str:
-    return (raw or b"").decode("utf-8", errors="replace")[-_TAIL_CHARS:]
-
-
-def _kill_group(proc: subprocess.Popen[bytes]) -> None:
-    """SIGKILL the command's whole process group; it may already be gone."""
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(proc.pid, signal.SIGKILL)
-
-
-def _drain_after_kill(proc: subprocess.Popen[bytes]) -> CommandOutcome:
-    """The timed-out command's output, drained for at most ``_KILL_DRAIN_SECONDS``.
-
-    The group kill cannot reach a descendant that left the group (a double
-    fork plus ``setsid``, a daemonizing tool) and kept the inherited stdout
-    open, so an unbounded drain could block the serial post-lock drain
-    forever. On a second timeout the pipe is closed WITHOUT reading it and
-    whatever was already captured is the tail.
-    """
-    try:
-        output, _ = proc.communicate(timeout=_KILL_DRAIN_SECONDS)
-    except subprocess.TimeoutExpired as exc:
-        if proc.stdout is not None:
-            with contextlib.suppress(OSError, ValueError):
-                proc.stdout.close()
-        return CommandOutcome(None, _decode_tail(exc.output), timed_out=True)
-    return CommandOutcome(None, _decode_tail(output), timed_out=True)
-
-
-def run_declared_command(
-    argv: Sequence[str], *, cwd: Path, env: dict[str, str], timeout: float
-) -> CommandOutcome:
-    """Run *argv* (no shell) in *cwd*, bounded by *timeout* seconds.
-
-    The command leads its own session, so its whole process group is killed on
-    every exit path: a timeout (before the output is drained, itself bounded,
-    see :func:`_drain_after_kill`), an exception or interrupt while waiting
-    (re-raised), and a normal exit that left background children behind.
-    ``communicate()`` returns at a normal exit only when no child still holds
-    the inherited stdout/stderr pipe: a backgrounded helper that does (no
-    redirect) keeps the call waiting until *timeout*, which is then reported as
-    a timeout even though the script exited 0. Only a helper whose output is
-    redirected away reaches the clean-exit kill, with the exit status kept.
-    A descendant that left the group (``setsid``) is never killed.
-    Raises ``OSError`` when the command cannot be launched at all.
-    """
-    with subprocess.Popen(
-        list(argv),
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    ) as proc:
-        try:
-            output, _ = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            _kill_group(proc)
-            return _drain_after_kill(proc)
-        except BaseException:
-            # Why: the command leads its own session, so a SIGINT of the loop
-            # never reaches it; without this kill it (and its children) would
-            # outlive the scratch tree removed by the caller's ``finally``.
-            _kill_group(proc)
-            raise
-        # A clean exit can still leave background children in the group.
-        _kill_group(proc)
-    return CommandOutcome(proc.returncode, _decode_tail(output))
 
 
 def resolve_argv(argv: Sequence[str], repo: Path) -> list[str]:
