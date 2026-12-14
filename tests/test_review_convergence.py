@@ -4165,3 +4165,27 @@ class TestSettledDebtKey:
         )
         (entry,) = [e for e in settled.settled if e.origin == "operator"]
         assert entry.debt_key is None
+
+
+class TestPendingFixAcrossBaseMerges:
+    """The ``fix_pending_across_merge`` flag on rule 5."""
+
+    def test_a_dirty_round_moved_only_by_base_merges_is_fix(self) -> None:
+        ledger = ledger_with_rounds([round_finding("MUST_FIX", "Bug")], shas=["s1"])
+        assert next_action(ledger, head_sha="s2") == "loop_round"
+        assert (
+            next_action(ledger, head_sha="s2", fix_pending_across_merge=True) == "fix"
+        )
+
+    def test_a_clean_last_round_is_never_fix(self) -> None:
+        ledger = ledger_with_rounds([round_finding("MUST_FIX", "Bug")], shas=["s1"])
+        clean_round = ledger.rounds[-1].model_copy(update={"clean": True})
+        clean = ledger.model_copy(update={"rounds": [clean_round]})
+        assert next_action(clean, head_sha="s2", fix_pending_across_merge=True) != "fix"
+
+    def test_status_summary_threads_the_flag_and_keeps_the_cycle_count(self) -> None:
+        ledger = ledger_with_rounds([round_finding("MUST_FIX", "Bug")], shas=["s1"])
+        pending = status_summary(ledger, head_sha="s2", fix_pending_across_merge=True)
+        assert pending["next_action"] == "fix"
+        assert pending["next_fix_cycle"] == ledger.fix_cycles_used
+        assert status_summary(ledger, head_sha="s2")["next_action"] == "loop_round"

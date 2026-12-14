@@ -1177,6 +1177,8 @@ without task revert).
 
 ### `session.needs_attention`
 
+**Fix-dispatch merge-conflict park.** `cw.reconcile.fix_dispatch` emits it when merging `origin/<base>` into the fix branch would conflict. `paused_status` is `fix_dispatch_merge_conflict`, with `breadcrumbs` carrying the conflict text and the release order (merge, commit, push, `cw dev-queue requeue`). It pages on the escalation timer like `fix_dispatch_ref_unresolved`, and a `stage.errored` with `error_kind: fix_dispatch_failed` is emitted alongside it.
+
 **Permission-wait page (#3957).** `cw.reconcile.permission_wait` emits it when a
 live DAEMON worker's roster entry reads `status: waiting` with `waitingFor:
 permission prompt`. `paused_status` is `permission_prompt_blocked`; the

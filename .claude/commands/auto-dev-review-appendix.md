@@ -219,7 +219,7 @@ Two consequences worth knowing:
     probes `origin/<default>` against the worktree or spawns: it raises the
     transient hook-context conflict and is retried on a later tick. Unsaved
     work alone is NOT this case and does not stop either.
-- **The row stays RUNNING for the whole handoff.** `dispatch/claim.py` only
+- **The row stays RUNNING for the whole handoff, unless the dispatch parks it (see the Fallback section).** `dispatch/claim.py` only
   claims PENDING rows, so nothing re-dispatches the ticket while the fix agent
   works. `fix_dispatch`'s completion phase reverts it to PENDING once the fix
   session goes terminal, and the fresh REVIEW session resumes at
@@ -238,13 +238,7 @@ sentinel: no session is running when an asynchronous dispatch fails, so there is
 nothing to carry a `blocker.reason`. Slower than delegation but guaranteed to
 work; it is a last resort, not a shortcut past the fix loop.
 
-One failure class does not reach this fallback. When no remote ref can be found
-whose tip matches the worktree's HEAD, the row is parked `BLOCKED_ON_USER` with
-`disposition: fix_dispatch_ref_unresolved` and a single `session.needs_attention`
-(no `stage.errored`, and no repeat per tick). `pending_fix_dispatch` is
-**retained**, so recovery is `cw dev-queue requeue`, which clears the handoff and
-re-runs review — there is nothing further to execute here, because the branch the
-fix would land on is exactly what could not be located (#2209).
+Two failure classes do not reach this fallback. Each parks the row `BLOCKED_ON_USER` on its first failure and **retains** `pending_fix_dispatch`. When no remote ref can be found whose tip matches the worktree's HEAD, the disposition is `fix_dispatch_ref_unresolved`, with a single `session.needs_attention` (no `stage.errored`, and no repeat per tick): there is nothing further to execute here, because the branch the fix would land on is exactly what could not be located. When merging `<base>` into the branch would conflict, the disposition and `paused_status` are `fix_dispatch_merge_conflict`; its `stage.errored` does not count as an observed cycle, and you do not run the fence below. Recovery for both is `cw dev-queue requeue`, which clears the handoff and re-runs review; for a conflict, first merge `<base>` in the worktree, commit and push.
 
 ```bash
 # From the main session's worktree
@@ -290,7 +284,7 @@ Reached from the Step 3a head of the core doc, and only when `cw review converge
 **What is clean.** A round is clean when, after settled-suppression, it has zero NEW accepted findings. A finding is new-accepted when its adjudicated outcome is `fix` or `operator_action` and its identity (severity, file, whitespace-normalized summary) is not already settled. A new `reject` or `defer` is settled, is recorded and shown, and does not count. NIT, PRINCIPLE and DEBT never count. A re-review is full or delta, per the core doc; the sparse-feedback skip never fires in clean mode.
 
 <!-- el: review.ledger -->
-**The ledger.** Round state lives in `<worktree>/.cw/review-convergence.json` (plus `.cw/review-convergence/round-<n>-verdict.json`), not in session memory, because the fix loop hands off across sessions. It is keyed by `(ticket_id, fork_point)`, and `converge init` reconciles it on every session start: a new fork point resets it, a requeue on the same tip reopens it, and `init` refreshes `max_cycles` from the current config. The fork point is only that identity key (#2800): the ledger's `diff_base`, pinned by `cw review converge diff-base` as the merge-base with the default branch, is the one diff base for loop rounds, `cw review consolidate --base` and `cw review confirm`. `converge status` reports `next_action` (`loop_round`, `confirm`, `fix`, `done`, `stopped`); a resumed session obeys it rather than assuming where it left off.
+**The ledger.** Round state lives in `<worktree>/.cw/review-convergence.json` (plus `.cw/review-convergence/round-<n>-verdict.json`), not in session memory, because the fix loop hands off across sessions. It is keyed by `(ticket_id, fork_point)`, and `converge init` reconciles it on every session start: a new fork point resets it, a requeue on the same tip reopens it, and `init` refreshes `max_cycles` from the current config. The fork point is only that identity key: the ledger's `diff_base`, pinned by `cw review converge diff-base` as the merge-base with the default branch, is the one diff base for loop rounds, `cw review consolidate --base` and `cw review confirm`. `converge status` reports `next_action` (`loop_round`, `confirm`, `fix`, `done`, `stopped`); a resumed session obeys it rather than assuming where it left off. A pending `fix` stays `fix` while HEAD moved only by merges of `<base>`, hand-resolved ones included.
 
 **Settled memory.** Findings the adjudication rejected or deferred, and findings an operator settled with `cw review converge operator-settle`, are suppressed on a re-raise: they count toward neither oscillation nor the new-accepted total. An operator-origin settle records the actor, the reason and the sha, is refused inside a headless worker, and can only name an identity the ledger already recorded (a mis-copied anchor exits 1 with the nearest recorded identity and the `stop.settle_payload` to copy). A voided finding reaches the loop through `check-voided`, which runs before `converge suppress`.
 
