@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from cw.exceptions import CwError, WorktreeError
+from cw.exceptions import BaseMergeConflictError, CwError, WorktreeError
 
 _NY = ZoneInfo("America/New_York")
 _KOLKATA = ZoneInfo("Asia/Kolkata")
@@ -29,6 +29,13 @@ class TestExceptionHierarchy:
 
     def test_worktree_error_is_cw_error(self) -> None:
         assert issubclass(WorktreeError, CwError)
+
+    def test_base_merge_conflict_error_is_cw_error(self) -> None:
+        assert issubclass(BaseMergeConflictError, CwError)
+
+    def test_base_merge_conflict_message_propagates(self) -> None:
+        err = BaseMergeConflictError("base merge would conflict")
+        assert str(err) == "base merge would conflict"
 
     def test_message_propagates(self) -> None:
         err = CwError("boom")
