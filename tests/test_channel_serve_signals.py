@@ -180,6 +180,12 @@ def _kill_and_collect(proc: subprocess.Popen[bytes]) -> str:
 
 
 def _stop(proc: subprocess.Popen[bytes], signals: tuple[signal.Signals, ...]) -> None:
+    if proc.poll() is not None:
+        # A server that died by itself must not count as one that stopped.
+        pytest.fail(
+            f"server exited before any signal (returncode {proc.returncode}); "
+            f"output tail: {_kill_and_collect(proc)}"
+        )
     for sig in signals:
         if proc.poll() is None:
             proc.send_signal(sig)
