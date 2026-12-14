@@ -57,29 +57,26 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         SHARD_INDEX_OPT,
         type=int,
         default=None,
-        dest="shard_index",
         help="run only this 1-based shard of --num-shards",
     )
     group.addoption(
         NUM_SHARDS_OPT,
         type=int,
         default=None,
-        dest="num_shards",
         help="split the collected suite into this many shards",
     )
     group.addoption(
         REPORT_OPT,
         default=None,
-        dest="shard_report",
         metavar="PATH",
         help="write this shard's partition report (JSON) to PATH",
     )
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    index: int | None = config.getoption("shard_index")
-    num_shards: int | None = config.getoption("num_shards")
-    report: str | None = config.getoption("shard_report")
+    index: int | None = config.getoption(SHARD_INDEX_OPT)
+    num_shards: int | None = config.getoption(NUM_SHARDS_OPT)
+    report: str | None = config.getoption(REPORT_OPT)
     if index is None and num_shards is None:
         if report is not None:
             message = f"{REPORT_OPT} needs {SHARD_INDEX_OPT} and {NUM_SHARDS_OPT}"
@@ -109,10 +106,10 @@ def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
     """Keep this shard's items. Runs after `-m` and `-k` have deselected."""
-    num_shards: int | None = config.getoption("num_shards")
+    num_shards: int | None = config.getoption(NUM_SHARDS_OPT)
     if num_shards is None:
         return
-    index: int = config.getoption("shard_index")
+    index: int = config.getoption(SHARD_INDEX_OPT)
     pre_shard_ids = [item.nodeid for item in items]
     kept = [item for item in items if shard_of(item.nodeid, num_shards) == index]
     dropped = [item for item in items if shard_of(item.nodeid, num_shards) != index]
@@ -120,7 +117,7 @@ def pytest_collection_modifyitems(
     if dropped:
         config.hook.pytest_deselected(items=dropped)
 
-    report: str | None = config.getoption("shard_report")
+    report: str | None = config.getoption(REPORT_OPT)
     if report is None or not _writes_report(config):
         return
     payload = {
