@@ -75,7 +75,9 @@ def write_ledger(ledger: PlanLedger) -> str:
     _ensure_dir(path.parent.parent.parent)
     _ensure_dir(path.parent.parent)
     _ensure_dir(path.parent)
-    if not path.exists():
+    # A file under this name may hold other bytes: the row must never be
+    # pointed at content that the next read refuses.
+    if not path.exists() or path.read_bytes() != text.encode("utf-8"):
         atomic_write_text(path, text)
     path.chmod(FILE_MODE)
     return digest

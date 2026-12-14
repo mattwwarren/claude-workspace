@@ -128,6 +128,15 @@ def test_over_cap_is_refused_and_writes_nothing(
     assert not (state_dir() / "plan_ledgers").exists()
 
 
+def test_write_replaces_an_existing_file_with_other_bytes() -> None:
+    ledger = _ledger()
+    digest = write_ledger(ledger)
+    path = ledger_path(ACME, ACME_TICKET, digest)
+    path.write_bytes(b"tampered")
+    assert write_ledger(ledger) == digest
+    assert path.read_text(encoding="utf-8") == canonical_ledger_json(ledger)
+
+
 @pytest.mark.parametrize("ticket", ["../x", "a/b", ""])
 def test_unsafe_ticket_id_is_refused(ticket: str) -> None:
     with pytest.raises(LedgerRefusedError):
