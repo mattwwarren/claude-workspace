@@ -47,6 +47,7 @@ from cw.models import (
     Stage,
     StagePipelineConfig,
 )
+from cw.models.operator_constraint import OperatorConstraint
 from cw.models.operator_resolution import OperatorResolution
 from cw.native_daemon import FakeNativeDaemonClient
 from tests._clients_yaml import ClientSpec, write_clients_yaml
@@ -202,6 +203,27 @@ def write_lane_override(
     path.write_text(overrides.model_dump_json())
 
 
+def write_stuck_lane() -> None:
+    """Pause ``acme``'s default lane by circuit breaker with no auto-resume.
+
+    A PENDING row in that lane is stuck (``lane_circuit_paused``) with the
+    remedy ``cw lane resume acme default``. Moved from the identical private
+    ``_stuck_lane`` copies in ``test_attention_stream.py`` and
+    ``test_cli_dev_queue_wait_handoff.py`` (#3976).
+    """
+    write_lane_override(
+        ACME,
+        DEFAULT_LANE,
+        override=LaneConcurrencyOverride(
+            paused=True,
+            pause_source="circuit_breaker",
+            pause_trigger="spawn_errors",
+            consecutive_spawn_errors=3,
+            circuit_auto_resume_at=None,
+        ),
+    )
+
+
 def make_task(**overrides: object) -> TicketTask:
     """An ``acme`` ``ACM-1`` row with *overrides* applied."""
     kwargs: dict[str, object] = {"ticket_id": ACME_TICKET, "client": ACME}
@@ -249,6 +271,24 @@ def make_resolutions(sizes: Sequence[int]) -> list[OperatorResolution]:
             round=i + 1,
         )
         for i, size in enumerate(sizes)
+    ]
+
+
+def make_constraints(count: int) -> list[OperatorConstraint]:
+    """*count* ``OperatorConstraint`` entries, the constraint twin of the above.
+
+    Entry ``i`` has ``round=i + 1``, ``actor="octo-operator"``,
+    ``recorded_at=_RESOLUTION_AT``, the default ``kind`` and text
+    ``constraint {i + 1}`` (#4051).
+    """
+    return [
+        OperatorConstraint(
+            text=f"constraint {i + 1}",
+            recorded_at=_RESOLUTION_AT,
+            actor="octo-operator",
+            round=i + 1,
+        )
+        for i in range(count)
     ]
 
 

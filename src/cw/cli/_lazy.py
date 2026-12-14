@@ -38,6 +38,8 @@ GUARD_HOOK_INSTALL_NAME: Final = "guard-hook-install"
 GUARD_HOOK_INSTALL_COMMAND: Final = f"cw {GUARD_HOOK_INSTALL_NAME}"
 GUARD_GIT_STASH_NAME: Final = "guard-git-stash"
 GUARD_GIT_STASH_COMMAND: Final = f"cw {GUARD_GIT_STASH_NAME}"
+GUARD_HOST_KILL_NAME: Final = "guard-host-kill"
+GUARD_HOST_KILL_COMMAND: Final = f"cw {GUARD_HOST_KILL_NAME}"
 
 
 def truncate_short_help(text: str, limit: int) -> str:
@@ -79,11 +81,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "background_tool_guard_pre",
         "Refuse a backgrounded Bash call or a Monitor call in a headless worker.",
     ),
-    "bg": LazyCommand(
-        "cw.cli.sessions",
-        "bg",
-        "Background the current session (auto-handoff).",
-    ),
     "board": LazyCommand(
         "cw.cli.maintenance",
         "board",
@@ -114,11 +111,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "Show or manage configuration.",
         also_import=("cw.cli.lane_set",),
     ),
-    "daemon": LazyCommand(
-        "cw.cli.sessions",
-        "daemon",
-        "Deprecated no-op — emits a notice and exits.",
-    ),
     "dev-queue": LazyCommand(
         "cw.cli.dev_queue._group",
         "dev_queue",
@@ -128,11 +120,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.maintenance",
         "doctor",
         "Run environment preflight checks and print a health report.",
-    ),
-    "done": LazyCommand(
-        "cw.cli.sessions",
-        "done",
-        "Mark a session as completed (not resumable).",
     ),
     "event": LazyCommand(
         "cw.cli.queues",
@@ -164,6 +151,12 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.guard_hook_install",
         "guard_hook_install",
         "Refuse pre-commit install or uninstall from a headless worker's Bash call.",
+    ),
+    GUARD_HOST_KILL_NAME: LazyCommand(
+        "cw.cli.guard_host_kill",
+        "guard_host_kill",
+        "Refuse pkill and killall by name or pattern from a headless worker's Bash "
+        "call.",
     ),
     "guide": LazyCommand(
         "cw.cli.sessions",
@@ -256,11 +249,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "result",
         "Validate AutoDevResult sentinels, and emit them onto a session.",
     ),
-    "resume": LazyCommand(
-        "cw.cli.sessions",
-        "resume",
-        "Resume a backgrounded session.",
-    ),
     "review": LazyCommand(
         "cw.cli.review._group",
         "review",
@@ -287,6 +275,11 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "signal_stop",
         "Emit SESSION_COMPLETED on a Stop hook fire.",
     ),
+    "skills": LazyCommand(
+        "cw.cli.skills",
+        "skills_group",
+        "Install cw's bundled skills into ~/.claude.",
+    ),
     "spawn": LazyCommand(
         "cw.cli.spawn",
         "spawn",
@@ -296,11 +289,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.sprint",
         "sprint",
         "RFC -> GitHub sprint block: plan, then apply.",
-    ),
-    "start": LazyCommand(
-        "cw.cli.sessions",
-        "start",
-        "Start or resume a Claude Code session for a client.",
     ),
     "status": LazyCommand(
         "cw.cli.sessions",
@@ -334,11 +322,6 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
         "cw.cli.usage_report",
         "usage_report",
         "Report token spend by model and by stage over recorded usage.",
-    ),
-    "watch": LazyCommand(
-        "cw.cli.sessions",
-        "watch",
-        "Live flat-table work board (sessions + dev-queue tickets).",
     ),
     "watchdog": LazyCommand(
         "cw.cli.watchdog",

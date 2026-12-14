@@ -32,6 +32,9 @@ from cw.auto_dev_result import (
     STAGE_SUCCESS_STATUSES,
 )
 from cw.dev_queue import _advance_task_pointer
+from cw.dev_queue.plan_signing import park_for_plan_signature
+from cw.dev_queue.refusal import bound_session
+from cw.dispatch.productivity import extract_claim_evidence, is_unproductive
 from cw.dispatch.regress_repeat import (
     _consume_finalize_regress_repeat,
     _maybe_emit_finalize_regress_repeat_signal,
@@ -50,6 +53,7 @@ from cw.dispatch.review_gates import (
 )
 from cw.executor import resolve_pipeline_stages
 from cw.models import Stage
+from cw.models.scope_recovery import awaits_plan_signature
 
 if TYPE_CHECKING:
     from cw.models import (
@@ -335,6 +339,39 @@ def _walk_stage_pointer_forward(
     return "proceed"
 
 
+def _walk_to_sentinel_stage(
+    task: TicketTask,
+    stages: list[Stage],
+    target_idx: int,
+    clients: dict[str, ClientConfig],
+    last_result: dict[str, object] | None,
+) -> Literal["proceed", "parked"]:
+    """Walk to the sentinel's stage, stopping at PLAN for an unsigned plan.
+
+    A row holding a returned plan awaiting signature (#4042) walks no further
+    than the PLAN rung, where it parks. Every other row takes the ordinary walk.
+    """
+    plan_idx = stages.index(Stage.PLAN) if Stage.PLAN in stages else None
+    held = (
+        awaits_plan_signature(task)
+        and plan_idx is not None
+        and stages.index(task.stage) <= plan_idx < target_idx
+    )
+    if not held or plan_idx is None:
+        return _walk_stage_pointer_forward(
+            task, stages, target_idx, clients, last_result
+        )
+    # No REVIEW rung lies below PLAN, so this walk cannot park on a gate.
+    _walk_stage_pointer_forward(task, stages, plan_idx, clients, last_result)
+    park_for_plan_signature(
+        task,
+        clients.get(task.client),
+        bound_session(task),
+        unproductive=is_unproductive(extract_claim_evidence(last_result)),
+    )
+    return "parked"
+
+
 def _resolve_stage_walk(
     task: TicketTask,
     last_result: dict[str, object] | None,
@@ -352,8 +389,9 @@ def _resolve_stage_walk(
     legitimate "could not reach the dispatched stage" report and proceeds to
     the ordinary Rule 1-6 table at the task's unchanged stage, same as
     same-stage and bypass. A later-stage sentinel walks ``task.stage`` forward
-    to the sentinel's stage via ``_walk_stage_pointer_forward``, then proceeds
-    (or parks at a REVIEW signoff gate). The walk mutates ``task.stage`` in
+    to the sentinel's stage via ``_walk_to_sentinel_stage``, then proceeds
+    (or parks at a REVIEW signoff gate, or at PLAN for a returned plan awaiting
+    signature). The walk mutates ``task.stage`` in
     place as a side effect -- the caller then applies the Rule 1-6 table at
     the now-matching stage.
     """
@@ -361,9 +399,7 @@ def _resolve_stage_walk(
         task, last_result, clients
     )
     if position == "later" and stages is not None and target_idx is not None:
-        return _walk_stage_pointer_forward(
-            task, stages, target_idx, clients, last_result
-        )
+        return _walk_to_sentinel_stage(task, stages, target_idx, clients, last_result)
     if position == "unresolvable":
         return "refuse"
     if position == "earlier" and _is_stage_advance_claim(last_result):

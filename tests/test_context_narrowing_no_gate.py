@@ -18,10 +18,9 @@ from cw.doctor.capabilities import _check_harness_capabilities
 from cw.executor._capabilities import (
     CLAUDE_NATIVE_CAPABILITIES,
     CODEX_CAPABILITIES,
-    LOCAL_CAPABILITIES,
     OPENCODE_CAPABILITIES,
 )
-from cw.models import LOCAL_BACKEND, OPENCODE_BACKEND, Stage
+from cw.models import OPENCODE_BACKEND, Stage
 from cw.models.capabilities import ContextNarrowing, HarnessCapabilities, in_enum_order
 from cw.models.worker_profile import WorkerProfile
 from cw.stage_preflight import SpawnFacts, first_unmet
@@ -35,7 +34,6 @@ _DECLARATIONS = (
     CLAUDE_NATIVE_CAPABILITIES,
     CODEX_CAPABILITIES,
     OPENCODE_CAPABILITIES,
-    LOCAL_CAPABILITIES,
 )
 _PAIRS = list(itertools.product(ContextNarrowing, repeat=2))
 _CASES = [
@@ -87,7 +85,7 @@ def test_preflight_source_never_reads_the_new_fields() -> None:
 
 @pytest.mark.parametrize(
     ("backend", "stage"),
-    [(OPENCODE_BACKEND, Stage.PLAN), (LOCAL_BACKEND, Stage.IMPL)],
+    [(OPENCODE_BACKEND, Stage.PLAN)],
 )
 def test_profiled_unsupported_harness_keeps_its_severity(
     backend: str, stage: Stage

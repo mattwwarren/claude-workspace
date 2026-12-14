@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -97,3 +98,24 @@ def test_launch_logged_subprocess_child_does_not_inherit_open_stdin(
     assert proc is not None
     assert proc.returncode == 0
     assert "done" in (tmp_path / _LOG_RELATIVE_PATH).read_text(encoding="utf-8")
+
+
+def test_launch_logged_subprocess_keeps_pass_fds_open_in_the_child(
+    tmp_path: Path,
+) -> None:
+    """A descriptor in *pass_fds* is inherited; none is by default (#4269)."""
+    read_end, write_end = os.pipe()
+    try:
+        code = f"import os; os.write({write_end}, b'held')"
+        argv = [sys.executable, "-c", code]
+        env = dict(os.environ)
+        passed = _launch_logged_subprocess(
+            tmp_path, argv, env, _LOG_RELATIVE_PATH, pass_fds=(write_end,)
+        )
+        assert passed.wait() == 0
+        assert os.read(read_end, 4) == b"held"
+        closed = _launch_logged_subprocess(tmp_path, argv, env, _LOG_RELATIVE_PATH)
+        assert closed.wait() != 0
+    finally:
+        os.close(read_end)
+        os.close(write_end)

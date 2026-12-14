@@ -8,12 +8,13 @@ Subcommands:
   check-scope   — Compare latest vs initial snapshot, report growth
   status        — Show current cycle state
   clean         — Remove state file
-  gate-timeout  — Foreground/poll timeout ceilings for a named gate
-  gate-elapsed  — Elapsed time since a timestamp vs a ceiling
+  gate-timeout  — Slow-gate signal threshold for a named gate
   gate-pass     — Record a gate pass at HEAD, or check whether one still applies
   gate-ci-evidence — Whether green CI at a PR's live head proves a gate (opt-in)
   ci-deferral   — Which detected gates the base branch maps to CI checks (create path)
   ci-reuse-plan — Per detected gate: skip (CI green), park (CI pending/red) or run
+  gate-run      — Run a detected gate by name; a host_slot gate first takes the
+                  host-wide slot (exit 75 with CW_GATE_SLOT_BUSY: not run, re-issue)
 """
 
 from __future__ import annotations
@@ -36,6 +37,11 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from types import ModuleType
+
+# resolve(): an installed per-file symlink must still find its sibling script.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import gate_slot
 
 try:
     yaml: ModuleType | None = import_module("yaml")
@@ -78,6 +84,8 @@ class Gate:
         result: dict[str, Any] = {"name": self.name, "command": self.command}
         if self.autofix:
             result["autofix"] = self.autofix
+        if gate_slot.uses_all_cores(self.command):
+            result["host_slot"] = True
         return result
 
     @classmethod
@@ -378,31 +386,20 @@ ECOSYSTEM_GATES: dict[str, list[Gate] | Callable[[Path], list[Gate]]] = {
 
 # --- Gate Timeout / Liveness (#1432) ---
 
-# Foreground ceiling (seconds) before a gate switches from synchronous
-# execution to backgrounded run_in_background + polled-Read liveness
-# checking. Deliberately generous-but-bounded "switch to background"
-# triggers, NOT sized to guarantee inline completion -- mypy/pytest/
-# pre-commit routinely exceed these on repos this size (see #1432,
-# GEN-5458/GEN-5463). Tunable per-gate; unlisted gates fall back to
+# Per-gate threshold (seconds) at which a gate counts as slow. A signal
+# threshold only, never a budget: no gate is ended because it ran past it
+# (#4268, ADR-0014). The codex fix loop reads ``foreground_ceiling_s`` to
+# raise ``gate_slow``; every quality gate itself runs as a gate job with no
+# time limit. Tunable per-gate; unlisted gates fall back to
 # GATE_TIMEOUT_FALLBACK_SECONDS. Keys match by longest hyphen-delimited
 # prefix of the gate name (see gate_timeout_seconds), so derived names such
-# as ``pytest-integration`` inherit the ``pytest`` ceiling.
+# as ``pytest-integration`` inherit the ``pytest`` threshold.
 GATE_TIMEOUT_DEFAULTS: dict[str, int] = {
     "mypy": 600,
     "pytest": 600,
     "pre-commit": 480,
 }
 GATE_TIMEOUT_FALLBACK_SECONDS: int = 480
-
-# Hard poll ceiling (seconds) once a gate has been backgrounded: total
-# wall-clock time /prep-pr Step 7 may spend re-Read-ing the backgrounded
-# command's output file waiting for a completion notification before
-# concluding the result is lost (dead backgrounding path) rather than
-# merely slow, and emitting an early gate_timeout PREP_PR_BLOCK. Chosen
-# well inside headless_timeout_by_stage[Stage.FINALIZE] (5400s,
-# src/cw/models/orchestrator_config.py) so the block fires with stage
-# budget to spare.
-GATE_POLL_CEILING_SECONDS: int = 1800
 
 # The Bash tool's own foreground timeout cap (600000 ms). A configured ceiling
 # above it cannot be honoured, so every resolved ceiling is clamped to it (#2758).
@@ -594,33 +591,10 @@ def resolve_gate_timeout(
     return {
         "gate": name,
         "foreground_ceiling_s": min(value, BASH_FOREGROUND_CAP_SECONDS),
-        "poll_ceiling_s": GATE_POLL_CEILING_SECONDS,
         "source": "project-config" if configured is not None else "default",
         "configured_s": configured,
         "clamped": clamped,
         "note": note,
-    }
-
-
-def elapsed_exceeds_ceiling(
-    started: str, ceiling_s: int, *, now: datetime | None = None
-) -> dict[str, Any]:
-    """Compute elapsed seconds since an ISO-8601 timestamp vs a ceiling.
-
-    Raises ValueError on a malformed or timezone-naive *started* timestamp
-    rather than silently misreporting (a naive timestamp would otherwise
-    raise an uncaught TypeError when subtracted from the tz-aware "now").
-    """
-    started_dt = datetime.fromisoformat(started)
-    if started_dt.tzinfo is None:
-        msg = f"'started' timestamp must be timezone-aware, got {started!r}"
-        raise ValueError(msg)
-    now_dt = now if now is not None else datetime.now(UTC)
-    elapsed_s = (now_dt - started_dt).total_seconds()
-    return {
-        "elapsed_s": elapsed_s,
-        "ceiling_s": ceiling_s,
-        "exceeded": elapsed_s > ceiling_s,
     }
 
 
@@ -1844,6 +1818,15 @@ def cmd_gate_timeout(args: argparse.Namespace) -> None:
     print(json.dumps(resolve_gate_timeout(args.name), indent=2))
 
 
+def cmd_gate_run(args: argparse.Namespace) -> None:
+    """Handle gate-run subcommand: run a detected gate, slotted when it is all-core."""
+    command = _gate_command(args.name)
+    if command is None:
+        logger.error("gate-run: unknown gate %r (see detect-gates)", args.name)
+        sys.exit(2)
+    sys.exit(gate_slot.run(command, gate=args.name))
+
+
 def cmd_gate_pass(args: argparse.Namespace) -> None:
     """Handle gate-pass subcommand (``record`` or ``check``)."""
     if args.action == "record":
@@ -1872,16 +1855,6 @@ def cmd_ci_deferral(args: argparse.Namespace) -> None:
 def cmd_ci_reuse_plan(args: argparse.Namespace) -> None:
     """Handle ci-reuse-plan subcommand."""
     print(json.dumps(ci_reuse_plan(args.pr, args.repo, args.base), indent=2))
-
-
-def cmd_gate_elapsed(args: argparse.Namespace) -> None:
-    """Handle gate-elapsed subcommand."""
-    try:
-        result = elapsed_exceeds_ceiling(args.started, args.ceiling_seconds)
-    except ValueError:
-        logger.exception("Malformed --started timestamp")
-        sys.exit(1)
-    print(json.dumps(result, indent=2))
 
 
 # --- CLI Entry Point ---
@@ -2004,23 +1977,24 @@ def main() -> None:
 
     # gate-timeout
     gate_timeout_parser = subparsers.add_parser(
-        "gate-timeout", help="Foreground/poll timeout ceilings for a named gate"
+        "gate-timeout", help="Slow-gate signal threshold for a named gate"
     )
     gate_timeout_parser.add_argument("name", help="Gate name (e.g. mypy, pytest)")
 
-    # gate-elapsed
-    gate_elapsed_parser = subparsers.add_parser(
-        "gate-elapsed", help="Elapsed time since a timestamp vs a ceiling"
+    # gate-run
+    gate_run_parser = subparsers.add_parser(
+        "gate-run",
+        help=(
+            "Run a detected gate by name; a host_slot gate first takes the"
+            " host-wide slot. Exit 75 with CW_GATE_SLOT_BUSY: not run, re-issue."
+        ),
     )
-    gate_elapsed_parser.add_argument(
-        "--started", required=True, help="ISO-8601 start timestamp"
-    )
-    gate_elapsed_parser.add_argument(
-        "--ceiling-seconds",
-        type=int,
-        required=True,
-        dest="ceiling_seconds",
-        help="Ceiling in seconds",
+    gate_run_parser.add_argument(
+        "name",
+        help=(
+            "Gate name exactly as detect-gates printed it (its command is looked"
+            " up from CLAUDE.md, not passed)"
+        ),
     )
 
     # gate-pass
@@ -2069,8 +2043,8 @@ def main() -> None:
         "status": cmd_status,
         "clean": cmd_clean,
         "gate-timeout": cmd_gate_timeout,
-        "gate-elapsed": cmd_gate_elapsed,
         "gate-pass": cmd_gate_pass,
+        "gate-run": cmd_gate_run,
     }
 
     handler = dispatch.get(args.command)

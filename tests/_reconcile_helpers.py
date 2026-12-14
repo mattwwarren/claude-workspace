@@ -28,7 +28,6 @@ from cw.events import read_events
 from cw.exceptions import RemoteRefUnresolvedError
 from cw.gh import BranchPr
 from cw.launch_marker import current_launch_marker
-from cw.local_runner import AIDER_LOG_RELATIVE_PATH
 from cw.models import (
     HOOK_CONTEXT_RELATIVE_PATH,
     ClientConfig,
@@ -63,11 +62,7 @@ from cw.reconcile.gate_recipes import (
     capture_plan_probes,
     run_gate_recipes,
 )
-from cw.reconcile.harvest_synthesis import HarvestFacts
-from cw.reconcile.local import (
-    _act_on_local_harvest_candidates,
-    capture_local_harvest_facts,
-)
+from cw.reconcile.local import _act_on_local_harvest_candidates
 from cw.reconcile.review_recipes import ReviewRecipeCandidate
 from cw.reconcile.review_recipes._shared import RepoSlugs, _find_review_task
 from cw.reconcile.review_recipes.address_review import (
@@ -105,6 +100,17 @@ _SLUG_GUARDED_ACTS: tuple[Callable[..., object], ...] = (
     _act_address_review,
     _act_auto_fix_ci,
 )
+
+
+# Typed out rather than imported, so a built prompt is pinned on the sentence
+# text itself (#4062).
+HOST_KILL_SENTENCE = (
+    "Never stop a process by name or pattern (`killall`, `pkill` other than "
+    "`pkill -P <pid>` on a process you started, or `kill` fed by `pgrep` or "
+    "`pidof`): these match processes across the whole host, so they can kill "
+    "another worktree's test run. Signal the pid of what you started instead."
+)
+ADDRESS_REVIEW_PROMPT_42 = f"/address-review 42\n\n{HOST_KILL_SENTENCE}"
 
 
 def ms_of(dt: datetime) -> int:
@@ -1645,7 +1651,7 @@ def _mk_local_session(
 
 def _touch_aider_log(worktree: Path) -> None:
     """Leave the empty ``.cw/aider.log`` a real aider launch always leaves (#2512)."""
-    log_path = worktree / AIDER_LOG_RELATIVE_PATH
+    log_path = worktree / ".cw" / "aider.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text("", encoding="utf-8")
 
@@ -1718,18 +1724,7 @@ def act_on_local_harvest(
     config: OrchestratorConfig | None = None,
     codex_probes: CleanProbes | None = None,
 ) -> list[str]:
-    """``reconcile()``'s harvest-facts pre-pass, then the local harvest act (#2565).
-
-    Captures the git facts lockless over *state* and *task_by_ticket*'s rows
-    (the act's own task scope), then runs ``_act_on_local_harvest_candidates``
-    with them -- the stand-in for ``reconcile()``'s capture-then-lock, as
-    ``capture_repo_slugs`` is for the review recipes. Capture and act run
-    back to back in this one call, so a caller's ``freeze_time`` covers both.
-    """
-    facts = HarvestFacts()
-    capture_local_harvest_facts(
-        state, list((task_by_ticket or {}).values()), facts=facts
-    )
+    """Run the local harvest act over *candidates* (the in-lock half of reconcile)."""
     return _act_on_local_harvest_candidates(
         state,
         candidates,
@@ -1737,7 +1732,6 @@ def act_on_local_harvest(
         task_by_ticket=task_by_ticket,
         config=config,
         codex_probes=codex_probes,
-        harvest_facts=facts,
     )
 
 

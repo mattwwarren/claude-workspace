@@ -17,8 +17,8 @@ from __future__ import annotations
 import re
 
 # Every bounded excerpt field is capped at this many characters. Matches
-# codex_runner.py's stderr[-4000:] and local_runner's _AIDER_LOG_TAIL_CHARS
-# conventions so callers never drift onto different caps.
+# codex_runner.py's stderr[-4000:] convention (and the former aider log-tail
+# cap, removed in #3995) so callers never drift onto different caps.
 _EXCERPT_LIMIT = 4000
 
 _REDACTION_PLACEHOLDER = "<redacted>"

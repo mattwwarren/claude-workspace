@@ -17,6 +17,7 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 
 import cw.cli.review.confirm as confirm_cli
+from cw import large_tier_release as release_mod
 from cw.claude_review import core as claude_core
 from cw.cli import main
 from cw.cli.review import attestation as attestation_cli
@@ -1053,6 +1054,12 @@ def test_delta_plan_judges_the_merge_against_the_rows_base(
     client = make_review_client(tmp_path, default_branch=CLIENT_DEFAULT)
     seen: list[MergeTolerance | None] = []
 
+    proof_sources: list[str] = []
+
+    def _proof(*_a: object, default_branch: str, **_k: object) -> object:
+        proof_sources.append(default_branch)
+        return SimpleNamespace(plan=None, refusal="ineligible")
+
     def _assess(*_a: object, tolerance: MergeTolerance | None, **_k: object) -> object:
         seen.append(tolerance)
         return SimpleNamespace(plan=None, refusal="ineligible")
@@ -1064,6 +1071,8 @@ def test_delta_plan_judges_the_merge_against_the_rows_base(
     )
     monkeypatch.setattr(converge_delta, "assess_resolution_round", _assess)
 
+    monkeypatch.setattr(converge_delta, "assess_autofix_round", _proof)
+
     with pytest.raises(converge_delta.DeltaRefusedError):
         converge_delta._resolve_plan(
             client="test-client",
@@ -1074,6 +1083,7 @@ def test_delta_plan_judges_the_merge_against_the_rows_base(
         )
 
     assert seen == [MergeTolerance(expected)]
+    assert proof_sources == [CLIENT_DEFAULT]
 
 
 # --- attestation CLI: no row, so the context's base replaces the default ----
@@ -1096,7 +1106,7 @@ def _attestation_tolerance(
     client = make_review_client(tmp_path)
     monkeypatch.setattr(attestation_cli, "live_client", lambda _name: client)
     monkeypatch.setattr(
-        attestation_cli, "review_move_tolerance", lambda *_a, **_k: client_tolerance
+        release_mod, "review_move_tolerance", lambda *_a, **_k: client_tolerance
     )
     monkeypatch.setattr(
         attestation_cli, "evaluate_review_attestation", _evaluate_attestation

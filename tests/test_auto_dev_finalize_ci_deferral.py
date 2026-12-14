@@ -297,7 +297,7 @@ class TestAwaitingCiEvidenceSentinel:
         parsed: dict[str, object] = json.loads(_template_for(_sentinel_section()))
         return parsed
 
-    def test_section_is_its_own_tagged_heading_after_gate_timeout(self) -> None:
+    def test_section_is_its_own_tagged_heading_after_gate_not_run(self) -> None:
         lines = _appendix("finalize", raw=True).splitlines()
         heading = next(
             i for i, line in enumerate(lines) if line.startswith(_SENTINEL_HEADING)
@@ -328,7 +328,7 @@ class TestAwaitingCiEvidenceSentinel:
         assert pr_info["auto_merge"] is False
         assert pr_info["url"] == "https://github.com/acme/widgets/pull/7"
 
-    def test_template_matches_the_gate_timeout_template_but_blocker_and_pr_info(
+    def test_template_matches_the_gate_not_run_template_but_blocker_and_pr_info(
         self,
     ) -> None:
         mine = self._raw()

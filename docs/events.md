@@ -115,6 +115,12 @@ post-lock after the close, #2549) and owns the row's disposition, resuming an
 interrupted act on a later tick. It is at-least-once — a crash
 before the act marks its audit done re-emits it — and every copy of one act
 carries the same `(session_id, act_started_at)`.
+`reason: "fix_turn_ended"` (with `crashed: false`) when reconcile's finished
+fix-session sweep completes a FIX-purpose session whose harness roster entry
+reports `state == "done"` (#4034; `ticket_id` is the row's). The dispatch
+consumer completes no row for it: it matches rows by `session_id`, which holds
+the review session's id, and the fix-dispatch completions phase unparks the
+row instead.
 
 The boot pass over crash-orphaned codex reviews
 (`reap_orphaned_codex_sessions_at_boot` in `cw.reconcile.codex_boot`, #2285)
@@ -350,7 +356,7 @@ with `error_kind` the `blocker.reason` (an existing reason, for example
   "pending": 2,
   "running": 1,
   "cap": 3,
-  "skip_reason": "availability_gate | ssh_key_gate | disk_pressure_gate | freshness_gate | usage_limited | host_capacity_gated | cap_full | lane_cap_blocked | attempt_cap_blocked | stale_pr_blocked | binding_blocked | worktree_occupied | ticket_closed | spawn_error | lane_circuit_paused | spawn_error_backoff | no_pending | none"
+  "skip_reason": "availability_gate | ssh_key_gate | disk_pressure_gate | freshness_gate | usage_limited | host_capacity_gated | cap_full | lane_cap_blocked | attempt_cap_blocked | stale_pr_blocked | binding_blocked | worktree_occupied | ticket_closed | scope_retry_unverified | spawn_error | lane_circuit_paused | spawn_error_backoff | no_pending | none"
 }
 ```
 **Semantics:** Emitted once per client per tick, except for idle repeats
@@ -391,7 +397,7 @@ circuit breaker tripped after consecutive spawn errors, #875) →
 `spawn_error_backoff` (pending tasks exist but all in exponential backoff
 after spawn_error, next_eligible_at in the future; the same claim backoff also
 covers a gate-block park's wait, #2717, which reuses this value) → `no_pending` (nothing
-to claim) → `none` (at least one session spawned). Four values sit outside
+to claim) → `none` (at least one session spawned). Some values sit outside
 this per-client precedence chain, emitted **per task** instead:
 `attempt_cap_blocked` (payload carries `ticket_id`) when the attempt
 ceiling parks a task, additionally carrying `attempt_ceiling` (int) — the
@@ -420,15 +426,20 @@ is CLOSED — payload carries `ticket_id` and `cancel_reason: "ticket_closed"`
 `attempt_ceiling`; a `task.transition` PENDING→CANCELLED accompanies it, and
 the dispatcher log names the reversal `cw dev-queue requeue <T> -c <client>
 --from-cancelled`. A row the guard's per-tick read cap or budget defers emits
-no event at all. None of these is a failure: no attempt
-is charged and the lane circuit breaker is not incremented.
+no event at all. `scope_retry_unverified` (#4042) when the pre-spawn gate
+defers a claimed row whose open plan scope drift retry could not be re-read:
+payload carries `claimed: 0` and `ticket_id`, the row returns to PENDING for 60
+seconds and nothing is written to the retry's authority. A streak of 15 minutes
+also pages once (see `session.needs_attention`). None of these is a failure: no
+attempt is charged and the lane circuit breaker is not incremented.
 
 Optional extra keys, grouped by which skip-reason path emits them: `lanes`
 (per-lane breakdown) is present on the main claim-loop tick and every
 per-client skip path (`availability_gate`, `ssh_key_gate`,
 `disk_pressure_gate`, `freshness_gate`, `usage_limited`), but absent on the
-five per-task ticks (`attempt_cap_blocked`, `stale_pr_blocked`,
-`binding_blocked`, `worktree_occupied`, `ticket_closed`).
+per-task ticks (`attempt_cap_blocked`, `stale_pr_blocked`,
+`binding_blocked`, `worktree_occupied`, `ticket_closed`,
+`scope_retry_unverified`).
 `lane_occupants` (`dict[str, list[{"ticket_id": str, "status": str}]]`, a
 top-level key — deliberately *not* nested inside `lanes`, since
 `orchestrate.py`'s `_extract_lanes` hard-filters `lanes` values to
@@ -965,12 +976,41 @@ CLI commands emit thin audit events; payloads carry the obvious fields:
 | `plan.approval_revoked` | `cw dev-queue revoke-plan-approval` | `{ticket_id, client, previous_fingerprint, revoked_at, initiating_service, resolutions_source, reason}` |
 | `plan.approval_body_drift_warned` | `cw dev-queue approve` (advisory-only; never blocks or mutates the approval) | `{ticket_id, client, persisted_body_sha, live_body_sha, plan_approved_fingerprint, actor}`. Both shas come from `cw.plan_fingerprint.compute_body_sha`, which strips trailing whitespace before hashing, so a trailing-newline difference never warns (#2761). |
 | `ticket.approval_failed` | scope-drift approval compensation | `{ticket_id, client, approval_event, approval_payload, error, rolled_back, recovery_required}` |
-| `ticket.requeued` | `cw dev-queue requeue`, `cw dev-queue drain --held` (RFC 0011 A4, #1161), and dispatch's automatic FINALIZE→IMPL regress path (#770) | `{ticket_id, client, from_stage, to_stage, reason, regressed}`; `cw dev-queue requeue --reset-attempts` adds `attempts_reset: true` and `prior_unproductive_attempts` (the counter before it was zeroed, #2695), present only when the flag was passed. `cw dev-queue recover-red-pr` (#2945) records `reason: "cli_recover_red_pr"` with `regressed: true` plus `pr_url`, `head_sha`, `failing_checks`, `was_armed` and `disarmed` (true once the read-back verified auto-merge off) |
+| `ticket.requeued` | `cw dev-queue requeue`, `cw dev-queue drain --held` (RFC 0011 A4, #1161), and dispatch's automatic FINALIZE→IMPL regress path (#770) | `{ticket_id, client, from_stage, to_stage, reason, regressed}`; `cw dev-queue requeue --reset-attempts` adds `attempts_reset: true` and `prior_unproductive_attempts` (the counter before it was zeroed, #2695), present only when the flag was passed. `cw dev-queue recover-red-pr` (#2945) records `reason: "cli_recover_red_pr"` with `regressed: true` plus `pr_url`, `head_sha`, `failing_checks`, `was_armed` and `disarmed` (true once the read-back verified auto-merge off). `cw dev-queue recover-plan-scope-drift` (#4042) records `reason: "cli_recover_plan_scope_drift"`, one event per transition, with the keys listed under "Plan scope drift recovery payload" below |
 | `ticket.unblocked` | `cw dev-queue unblock` | `{ticket_id, client}` |
 | `ticket.held` | `cw dev-queue hold` (`cw.dev_queue.hold.record_hold_event`, #2321), written after the queue write and before watch registration, for every mutating outcome (an `unchanged` repeat records none); also the claim-time merge-prerequisite gate (`cw.dispatch.claim.merge_prerequisite`, #3791), written after the park's queue write with `outcome: "held"`, `pr_repo: null`, `via_ticket: null` and the entry's verified slug as `repo` | `{ticket_id, client, pr_number, repo, outcome: "held" \| "updated", previous_pr, previous_disposition, previous_blocked_reason, converted_from_worker_park, cleared_session_id, pr_repo, previous_pr_repo, via_ticket}`. Since #3634: `pr_repo` is `null` for a same-repo reference and the `owner/repo` slug (gh's canonical case) for a cross-repo one; `previous_pr_repo` applies the same rule to the prior hold and is `null` when there was none (then `previous_pr` is `null` too) or it was same-repo; `via_ticket` is `null` unless the hold was made with `--until-ticket-merged`, when it is the dependency ticket's id. `pr_number` and `previous_pr` stay ints. The durable audit record of a hold: a same-status (`BLOCKED_ON_USER` to `BLOCKED_ON_USER`) overwrite emits no `task.transition`, so `previous_disposition`/`previous_blocked_reason` (set only when the row was already `BLOCKED_ON_USER`) live only here. Unlike the older `ticket.*` family it carries `correlation_id=ticket_id`. Not in the default operator-forward set. |
 
 See the "Known legacy gap" note under `task.deleted`: the `ticket.*` family
 carries `correlation_id=None` — read `payload["ticket_id"]` to correlate.
+
+#### Plan scope drift recovery payload (#4042)
+
+`ticket.requeued` with `reason: "cli_recover_plan_scope_drift"` is built from the
+transition receipt saved on the row, and unlike the rest of the family carries
+`correlation_id=ticket_id`. A replay of the command searches the inbox for
+`transition_id` first, so a crash on either side of the write yields one event.
+A failed event write leaves the transition applied (`event_recorded: false` in
+the command output); the next replay records it. Recording a blocker
+(`cw dev-queue prerequisite --expected-park`) records no event.
+
+Every transition carries:
+
+- `ticket_id`, `client`, `from_stage`, `to_stage`.
+- `regressed`: `true` for `replan`, `false` for `retry-original-plan`.
+- `action`: `"replan"` or `"retry-original-plan"`.
+- `transition_id`: the receipt id.
+- `head_sha`, `pr_url`: the adopted head and PR the transition is bound to.
+- `park_token`: the recovery token the command named.
+- `actor`: the caller's operator login, `""` when unresolved. It is a routing
+  audit, never a signature.
+- `applied_at`.
+- `granted_files`: always `[]`.
+
+`replan` adds `archive_state` (the receipt state, `"pending"` while the archive
+is incomplete, else `"settled"`) and `archived` (the archived `.cw/` names).
+`retry-original-plan` adds `base_branch`, `bound_base_oid` (the base tip when the
+blocker was recorded), `proof_base_oid` (the base tip the proof measured),
+`blocker_repo`, `blocker_pr` and `merge_commit`.
 
 ### `focus.set`
 
@@ -1155,6 +1195,27 @@ open enum; consumers MUST tolerate unknown values. Known values:
   (`missing`, `stale` or `unreadable`) and `details`, which names the token and
   the one release, `cw dev-queue requeue <T> -c <C> --stage review`. The row is
   BLOCKED_ON_USER with `blocked_reason: review_approval_missing_pre_dispatch`.
+- Plan scope drift recovery (#4042), on adopted rows only. The payload keeps
+  the canonical nine fields and `breadcrumbs` says what to do next.
+  - `"approval_gate"` — a row holding a returned plan parked for its signature.
+    `breadcrumbs` is `returned plan reviewed (<fp12>); awaiting signature: cw
+    dev-queue approve <T> -c <C>`; or `no current reviewed .cw/plan.md; nothing
+    to sign yet: ... re-runs plan review`; or `returned plan lists no files;
+    nothing to sign: ... re-runs planning`.
+  - `"plan_signature_hold"` — something tried to move an unsigned returned plan
+    past PLAN at claim time; the release is `cw dev-queue requeue`.
+  - `"backend_unsupported"`, `"stage_unavailable"` — the claim gate found a lane
+    that cannot run the stage the recovery needs.
+  - `"scope_archive_incomplete"` — a replan's artifact archive could not be
+    finished at claim time.
+  - `"scope_retry_stale"` — an open retry was invalidated by an observed
+    divergence at claim or at the worker boundary, and its drift park restored.
+    `breadcrumbs` starts `<reason>: retry proof no longer holds; re-read cw
+    dev-queue show`.
+  - `"scope_retry_unverified"` — an open retry could not be re-verified for 15
+    minutes or more; nothing is written, and one streak pages once.
+    `breadcrumbs` names the first unverified time, the reason and the
+    `cw dev-queue cancel` exit.
 - `"changelog_repair_unarmed"` — the `repair_changelog_conflict` review
   recipe (#2771) force-pushed a repaired head but did NOT arm auto-merge,
   because the rewritten head failed the review-approval (finalize Step 4.0) or
@@ -1196,6 +1257,17 @@ open enum; consumers MUST tolerate unknown values. Known values:
   after the last clean round (Step 4.0b, `commits_after_clean_round`). Same
   extra keys and release line as `"changelog_repair_unarmed"`; it carries no
   `conflicted_paths` (that key is only on the `pr.action_*` events).
+- `"repair_job_slow"` — a detached conflict-repair job (#4269) of either
+  repair recipe has run longer than its slow age: the sum of the client's
+  `repair_timeout_seconds` and `verify_timeout_seconds` for
+  `repair_mechanical_conflict`, 600 s for `repair_changelog_conflict`. Also
+  sent, at once, for an orphaned job: the job process is gone but the command
+  it was running is still alive. Signal only (ADR-0014): nothing is killed,
+  and it is sent once per job. `correlation_id` is the `ticket_id`. Extra keys
+  beside `client`, `ticket_id`, `recipe`, `session_id` and `lane`: `pid` (the
+  job process), `elapsed_seconds`, `orphaned` (bool), `log` (the job's log
+  path) and `breadcrumbs`, which give `tail -f <slot>/command.log` and
+  `kill -INT <pid>` (orphaned: `kill -TERM -- -<command pgid>`).
 - `"session_unresponsive"` — signal-only distress from the liveness sweep
   (ADR-0014): a roster-present DAEMON session crossed the top staleness
   bucket with no sentinel emitted and no pending subagent at the transcript
@@ -1396,7 +1468,7 @@ open enum; consumers MUST tolerate unknown values. Known values:
   after `daemon.spawn_bg` returned (it then raises `WorkerLaunchedError`), and
   the dispatch claim path, when its dev-queue stamp, `session.spawned` event or
   console line fails after `executor.spawn` returned. A third emitter,
-  `_spawn_fire_and_forget` in `cw.executor.core` (codex, opencode and aider,
+  `_spawn_fire_and_forget` in `cw.executor.core` (codex and opencode,
   #2592), uses the same shape when reading the launched process's start time
   or storing its liveness handle fails after launch (it then raises
   `WorkerLaunchedError` with `surface_ref` `None`).
@@ -1453,7 +1525,7 @@ open enum; consumers MUST tolerate unknown values. Known values:
   stays ACTIVE (no `surface_ref`, no liveness handle) and bound to the RUNNING
   row, so no second worker is spawned. The handle store is retried once
   immediately.
-  **aider and opencode recovery is two steps.** First stop the process named
+  **opencode recovery is two steps.** First stop the process named
   in the breadcrumb (`<backend> pid <pid>`; it leads its own process group, so
   `kill -- -<pid>` also stops its children; check the pid still names the
   worker before killing). Then run `cw spawn close <session-id>`.
@@ -1461,9 +1533,9 @@ open enum; consumers MUST tolerate unknown values. Known values:
   stops a worker that has a `surface_ref`, and otherwise cancels the dev-queue
   row and marks the session COMPLETED. Requeueing before the process is
   stopped starts a second worker on the same worktree.
-  **Known limitation:** aider and opencode runs without a handle are not
+  **Known limitation:** opencode runs without a handle are not
   auto-harvested. They hold their lane slot until the operator acts, and
-  doctor wedge class 9 lists them as advisory only. Its recipe for an aider or
+  doctor wedge class 9 lists them as advisory only. Its recipe for an
   opencode session names the same two steps: stop the process, then run
   `cw spawn close <session-id>` (#2663).
   **codex is different.** The detached `cw codex run` job completes its own
@@ -1627,7 +1699,7 @@ open enum; consumers MUST tolerate unknown values. Known values:
   `BREADCRUMB_PAUSED_STATUSES`), so the breadcrumb is visible in
   `cw event tail` only.
 - `"worktree_probe_unavailable"` — the reconcile dirty-check pre-pass (`cw.reconcile.dirty_checks.DirtyChecks.settle_outages`, #2662) could not run a session's worktree dirty check for a host-global or transient reason, so it deferred that session's row to the next tick instead of reading it clean or parking it. **Client-scoped, not session-scoped:** `session_name` is empty, `ticket_id`, `claude_session_id` and `lane` are `null`, `crashed` is `false`, and `session_id` is the synthetic `worktree-probe:<kind>@<iso8601>` (the firing instant is folded in for the same `--dedup-terminal` reason as `dispatch_loop_stale`). `client` is the client of the first session that hit this kind on the tick, deliberately: the cause is host-wide, so one event per kind is emitted and it is attributed to that one client. `breadcrumbs` is exactly `"<kind>: <detail>"`, where `<kind>` is `client` (`clients.yaml` unreadable, unparseable, invalid, or no clients configured) or `git` (a missing or non-running `git`, any `OSError`, an unrecognized non-zero exit of `git branch --show-current` such as a dubious-ownership or bad-config failure, or a stray `CwError` or undecodable git output (`UnicodeDecodeError`) from the unsaved-work probe), and `<detail>` is the original exception type, a colon, then the first line of its message (at most 200 characters; for an unrecognized `git` exit the message is `git branch --show-current exited <rc>: <first stderr line, at most 120 characters>`), for example `git: BranchLookupError: git branch --show-current exited 128: fatal: detected dubious ownership in repository at '/x'`. The number of affected sessions is deliberately not reported. **Edge-triggered, per process:** one event when a kind first appears after a tick without it, silence while it persists, and one more after a tick in which no session hit it. A persistent per-row cause of the `git` kind (for example undecodable git output in one worktree) defers that row every tick while the event fires once per process. A tick whose dirty-check pass stopped at the per-tick cap or budget never ends an episode: it announces a newly seen kind but drops none. A tick whose pre-pass returned early because the state could not be read settles nothing, so it neither ends nor starts an episode. Known residual: when the phantom pre-pass (`prepass_phantom_ids`) yields an empty set because of a roster error or a daemon outage, that pass observes nothing but is not treated as unobserved, so a latched kind can be dropped and the same persistent outage re-announced once the roster recovers; this is event noise only, since nothing is parked or reverted and no push is sent. A short-lived `cw start`/`cw doctor --reap` process emits its own. The event mutates nothing: the deferred row stays RUNNING and bound, and no push notification is sent. `cw orchestrate watch` renders `reason=<breadcrumbs>` for this status, but its dedupe latch keys the page on `(session.needs_attention, client, "*", worktree_probe_unavailable)` and this event carries no `renotify_marker` and nothing clears that key, so the first outage per client pages and every later episode for the same client (including a different `<kind>`) is dropped by the latch; all episodes remain visible in `cw event tail`. `cw board` renders this event as the client-header ATTENTION badge of the attributed client for its 24-hour event-feed window (`_EVENT_FEED_WINDOW` in `cw.board`), because it is a `session.needs_attention` event with `ticket_id: null`. The cause is host-wide and the attributed client is only the first one affected, so do not read the badge as client-specific; `cw event tail` shows the cause in `breadcrumbs`.
-- `"roster_skip_streak"` — `_reconcile_locked` found the tick's lockless roster snapshot stale or missing (`RosterUnavailableError.skips_tick`, #2550) on `ROSTER_SKIP_ATTENTION_THRESHOLD` (3) consecutive ticks, so every roster-dependent sweep (phantom, concierge, terminal backstops) was skipped each time (`cw.reconcile.roster_skip_streak`, #3335). **Fleet-wide, not client- or session-scoped:** `client` and `session_name` are empty, `ticket_id`, `claude_session_id` and `lane` are `null`, `crashed` is `false`, and `session_id` is the synthetic `roster-skip:<count>@<iso8601>`. `breadcrumbs` is `"<count> consecutive ticks skipped the roster-dependent sweeps (last cause: <cause>)"`, where `<cause>` is `missing` or `stale age=<seconds>s`. **Edge-triggered, per process:** fires once on reaching the threshold, stays silent while the streak persists, and re-arms after a tick that used the roster. A failed roster read (`reason="failed"`) is not a skip: it keeps the daemon-outage path and ends the streak. The count is in-process only (not persisted), so a short-lived `cw start`/`cw doctor --reap` holds its own and in practice only the long-lived dispatch loop reaches it. A failed emit (`CwError`/`OSError`) is logged and retried on the next skipped tick. The event mutates nothing and sends no push notification. `cw orchestrate watch` filters it out (its `client` is `""`); `cw event tail` and the operator channel show it.
+- `"roster_skip_streak"` — `_reconcile_locked` found the tick's lockless roster snapshot stale or missing (`RosterUnavailableError.skips_tick`, #2550) on `ROSTER_SKIP_ATTENTION_THRESHOLD` (3) consecutive ticks, so every roster-dependent sweep (phantom, concierge, terminal backstops) was skipped each time (`cw.reconcile.roster_skip_streak`, #3335). **Fleet-wide, not client- or session-scoped:** `client` and `session_name` are empty, `ticket_id`, `claude_session_id` and `lane` are `null`, `crashed` is `false`, and `session_id` is the synthetic `roster-skip:<count>@<iso8601>`. `breadcrumbs` is `"<count> consecutive ticks skipped the roster-dependent sweeps (last cause: <cause>)"`, where `<cause>` is `missing` or `stale age=<seconds>s`. **Edge-triggered, per process:** fires once on reaching the threshold, stays silent while the streak persists, and re-arms after a tick that used the roster. A failed roster read (`reason="failed"`) is not a skip: it keeps the daemon-outage path and ends the streak. The count is in-process only (not persisted), so a short-lived `cw start`/`cw doctor --reap` holds its own and in practice only the long-lived dispatch loop reaches it. A failed emit (`CwError`/`OSError`) is logged and retried on the next skipped tick. The event mutates nothing and sends no push notification. `cw orchestrate watch` filters it out (its `client` is `""`); `cw event tail` shows it, and so do operator-channel connections without a subscription (a subscribed `cw-operator` session does not receive client-less pages, #3979).
 - `"freshness_gate_blocked"` — A client's consecutive freshness-gate-block
   latch (`ClientConcurrencyOverride.consecutive_freshness_blocks`, RFC 0007
   §W2) reached `freshness_block_attention_threshold`. Client-scoped, not
@@ -1700,7 +1772,7 @@ open enum; consumers MUST tolerate unknown values. Known values:
   naming the mount that gated.
 - `"sentinel_stage_mismatch_dead_session"` — the local dead-process harvest
   (`cw.reconcile.local`, #2490) synthesized a result for a session whose
-  PID is gone (an opencode or aider worker) and the shared staged-advance
+  PID is gone (an opencode worker, or a legacy aider one) and the shared staged-advance
   guard refused it with `sentinel.stage_mismatch`. The process is dead, so no
   matching-stage result will ever follow: the worker's real outcome (e.g. a
   `blocked` finalize sentinel) was **not** applied and the row is unchanged,
@@ -1776,9 +1848,9 @@ open enum; consumers MUST tolerate unknown values. Known values:
   did not vouch for its own coverage (e.g. a reviewer document with
   `status="degraded"`). The task is BLOCKED_ON_USER with
   `disposition="review_health_gate"`, at its unchanged REVIEW stage.
-  Deliberately REVIEW-scoped: `local_runner.synthesize_git_result` hardcodes
-  the same recommendation on its IMPL success path as an honest "I am not a
-  reviewer" default (#1580), which is not a degraded-review signal and must
+  Deliberately REVIEW-scoped: the removed local executor's git-synthesis
+  (#3995) hardcoded the same recommendation on its IMPL success path as an
+  honest "I am not a reviewer" default (#1580), which is not a degraded-review signal and must
   keep auto-advancing. `breadcrumbs` empty — the per-reviewer rationale
   instead reaches the orchestrator via the sentinel's `friction_highlights` and
   `health.agent_health_summary` (#2094), plus the on-disk diagnostics bundle
@@ -2751,6 +2823,78 @@ continuation that was never delivered. See `docs/session-disposition.md`
 Non-paging audit record. Deliberately not an operator-forward default
 (`_DEFAULT_OPERATOR_EVENT_TYPES`).
 
+### `session.stop_hook_early_return`
+
+**Emitter:** `record_stop_early_return` (`cw.cli.stop_hook.early_return`),
+called from `signal_stop` (`cw.cli.stop_hook.command`) (#4034)
+**Payload** (closed key set; every key is always present):
+```json
+{
+  "reason": "<str>",
+  "session_id": "<str>",
+  "session_name": "<str | null>",
+  "client": "<str | null>",
+  "ticket_id": "<str | null>",
+  "claude_session_id": "<str | null>",
+  "origin": "daemon | user | null",
+  "session_status": "<str | null>",
+  "background_task_count": 0,
+  "cwd": "<str>"
+}
+```
+- `reason`: one of the reasons below.
+- `session_id`: the cw session id from `cw-context.json`.
+- `session_name`, `origin`, `session_status`: the session as it was when the
+  hook decided; null only for `session_not_found`.
+- `client`, `ticket_id`: from `cw-context.json`; null when absent or not a
+  string.
+- `claude_session_id`: the Stop-hook payload's `session_id`, or null.
+- `background_task_count`: `len(background_tasks)` from the hook payload, 0
+  when it carries none.
+- `cwd`: the hook payload's `cwd`.
+
+`correlation_id` is the `ticket_id`, else the `session_id`.
+
+Reasons (the log level is the pinned logger `cw.cli.stop_hook`'s; "event"
+means persisted for a DAEMON-proven session):
+
+- `gate_job_running` (INFO, event): a headless session with nothing staged
+  still has a live gate job (`.claude/scripts/gate_job.py`) in its worktree,
+  so the hook blocks the turn from ending and names the oldest job's poll
+  command. It is checked before `background_tasks_pending`, whatever
+  `background_task_count` is, and is not capped by the continuation counter
+  (#4267).
+- `background_tasks_pending` (INFO, event): the pre-lock deferral while
+  `background_tasks` is non-empty and nothing is staged. The origin comes from
+  a lockless `sessions.json` read.
+- `session_not_found` (WARNING, event with `origin: null`, whatever the
+  origin): `cw-context.json` names a session that is not in state.
+- `session_settled` (INFO for DAEMON, DEBUG for USER; event for DAEMON): the
+  session is already COMPLETED, TIMED_OUT or IDLE.
+- `stale_claude_session` (INFO, event): the #285 stale-hook guard.
+- `user_origin` (DEBUG, never an event): a USER-origin session, marked IDLE.
+- `routed_background_tasks_pending` (INFO, event): a staged result routed
+  while `background_tasks` was still pending (#2458).
+- `landed_terminal` (INFO, event), `parked_abandoned` (INFO, event),
+  `stage_mismatch_refused` (WARNING, event), `sentinel_unroutable` (WARNING,
+  event), `no_sentinel_deferred` (INFO, event): the `rescued is None` bails,
+  in that precedence. Each keeps its own existing page or daemon stop.
+
+Five identity-less reasons are logged only, never persisted, because no cw
+session id is known yet: `stdin_unreadable`, `cwd_missing`,
+`context_unreadable` and `context_session_id_invalid` (WARNING), and
+`context_missing` (DEBUG, the expected case for a non-cw session).
+
+Volume: at most one row per Stop-hook firing of a DAEMON session, which
+happens once per turn boundary. There is no dedupe; the inbox's own
+auto-prune retention (`event_inbox_retention_bytes` /
+`event_inbox_retention_count`) bounds growth. Recording is fail-open: a
+failed write is logged at WARNING and never blocks the hook or skips its page
+or stop. See `docs/session-disposition.md` §6h.
+
+Non-paging audit record. Deliberately not an operator-forward default
+(`_DEFAULT_OPERATOR_EVENT_TYPES`).
+
 ### `dispatch.scope_routing_decision`
 
 **Emitter:** `_route_scope_gated_approval`, `_route_stage_success`,
@@ -3573,7 +3717,8 @@ The row's status is not changed. Disposition vocabulary
   the `git fetch --tags` before it did (the gate runs `--require-tags`, and only
   when the script is present in the client repo).
 - `push_rejected` — the leased force-push was refused (retried, transient).
-- `push_outcome_unknown` — the push timed out; it may have landed.
+- `push_outcome_unknown` — the push timed out, or the detached repair job
+  ended after reaching the push step (#4269); it may have landed.
 - `rearm_failed` — pushed, but `arm-automerge` failed: repaired, NOT armed.
 - `arm_script_missing` — no `prep_pr_finalize.py`; nothing was touched.
 - `pr_head_mismatch` — the PR head is not the branch at the fetched sha, or the
@@ -3625,7 +3770,7 @@ CHANGELOG recipe, and adds:
 - `merge_failed` — the scratch merge, staging or merge commit failed, or the
   client has no `mechanical_conflict_repair` entry (also the catch-all for an
   unexpected I/O or cw error before the push).
-- `repair_failed` — the repair command exited non-zero, timed out or could not
+- `repair_failed` — the repair command exited non-zero or could not
   launch; `error` carries the command's `argv[0]` (never the full argv) and
   the last 300 characters of its merged stdout and stderr.
 - `repair_incomplete` — conflict markers remain in a formerly conflicted path.
@@ -3641,6 +3786,31 @@ CHANGELOG recipe, and adds:
 Because `repair_failed` and `check_failed` carry tool output, `error` on this
 event (and the `mechanical_repair_parked` log line) may contain whatever the
 operator's commands print.
+
+**The detached repair job (#4269).** Both recipes run their repair in a
+detached job process, so four more values can appear, for either recipe:
+
+- `row_changed` — just before the disarm and push, the job re-read the queue
+  and the row was gone, no longer `COMPLETED`, or its PR or base had changed;
+  or the config, queue or fence inputs could not be re-read (`error` then says
+  `could not reload`). Nothing was disarmed or pushed. Transient: the latch is
+  not saturated, and a later act re-validates the row.
+- `recipe_disabled` — the recipe was switched off while the job ran (the
+  master switch, a lane or ticket `review_recipes` `false`, or, for
+  `repair_mechanical_conflict`, the client's entry removed). Nothing was
+  disarmed or pushed. Transient: re-enabling allows the remaining attempts.
+- `repair_job_lost` — the job ended without a result: killed, crashed, or
+  interrupted by `SIGTERM`/`SIGHUP` (host or cgroup teardown) before the push
+  step. `error` says nothing was disarmed or pushed and names the job's log.
+  Transient.
+- `repair_job_cancelled` — the operator sent the job `SIGINT` before the push
+  step. Not retried.
+
+A job that ends without a result, or is interrupted, AFTER it reached the push
+step emits `push_outcome_unknown` instead: `error` says the push may have
+landed, gives `expected_sha` and the repaired head (both also in
+`evidence_snapshot`), and warns that auto-merge may have been disarmed and is
+NOT re-armed. That one is never retried.
 
 ### `review.finding_voided`
 
@@ -4753,8 +4923,20 @@ with cursor name `"operator-channel-bridge"`. `concierge.recovered`,
 (audit-only), as is `worktree.fast_forwarded`. The outbox drain's
 `outbox.entry_unverified`, `outbox.entry_skipped` and `outbox.entry_pending`
 (#3706) are forwarded by default; `outbox.entry_delivered` is audit-only.
+
+Since #3976 the default set also holds every type `cw orchestrate watch`
+pages on (`WATCHED_TYPES` in `cw.models.enums`), so `session.timed_out`,
+`session.reap_proposed`, `session.stage_timed_out_retried` and
+`session.phantom_reverted` forward too. A repeat of a watched page is
+suppressed by the watch's latch until a resolving event (`task.transition`,
+`ticket.requeued`, `task.deleted`, `lane.resumed`, a client-wide
+`dispatch.tick`) clears it, and each watched push carries the row's
+`next_command`. Every 30 s the bridge also runs the watch's stuck-pending scan
+and pushes an ephemeral `task.pending_stuck`, which is not a registered event
+type and is never written to this inbox.
 See [`docs/operator-channel.md`](operator-channel.md) for the filter
-reference, subscription instructions, and degradation contract.
+reference, the parity rules, subscription instructions, and degradation
+contract.
 
 ## CLI
 

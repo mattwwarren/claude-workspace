@@ -51,7 +51,6 @@ from cw.reconcile import (
     SPAWN_GRACE_SECONDS,
     ReconcileReport,
     locked_sweeps,
-    prepasses,
     reconcile,
     revert_timed_out_tasks,
 )
@@ -77,6 +76,7 @@ from tests import _git_sandbox
 from tests._clients_yaml import ClientSpec, staged_client, write_clients_yaml
 from tests._dirty_check_helpers import aged_roster_snapshot, fresh_roster_snapshot
 from tests._reconcile_helpers import (
+    ADDRESS_REVIEW_PROMPT_42,
     LockProbeDaemon,
     _auto_config,
     _mk_headless_daemon_session,
@@ -874,43 +874,6 @@ class TestCodexLiveWriterRepark:
         assert repark_mock.call_args.kwargs["probes"] is None
 
 
-class TestHarvestCaptureOrder:
-    """#2565: reconcile() runs the harvest capture last before the lock."""
-
-    def test_harvest_capture_runs_last_before_the_lock(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Its facts age from capture: it is the last git/gh pre-pass, and only
-        the bounded roster refresh (#2550) follows it."""
-        save_state(CwState(sessions=[]))
-        order: list[str] = []
-
-        def _step(name: str, result: object) -> Callable[..., object]:
-            def _record(*_args: object, **_kwargs: object) -> object:
-                order.append(name)
-                return result
-
-            return _record
-
-        monkeypatch.setattr(
-            reconcile_core, "_capture_codex_clean_probes", _step("codex", None)
-        )
-        monkeypatch.setattr(
-            reconcile_core, "capture_review_repo_slugs", _step("slugs", None)
-        )
-        monkeypatch.setattr(
-            reconcile_core, "_capture_dirty_checks", _step("dirty", None)
-        )
-        monkeypatch.setattr(prepasses, "_capture_harvest_facts", _step("harvest", None))
-        monkeypatch.setattr(
-            locked_sweeps, "_act_on_local_harvest_candidates", _step("locked", [])
-        )
-
-        reconcile()
-
-        assert order == ["codex", "slugs", "dirty", "harvest", "locked"]
-
-
 _LIVE_REF = "abcd1234"
 _LIVE_UUID = f"{_LIVE_REF}-1111-2222-3333-444455556666"
 _DECOY_ROSTER: list[dict[str, object]] = [{"sessionId": "decoy000-0000"}]
@@ -1608,7 +1571,9 @@ class TestReviewRecipeDispatchRunsPostLock:
 
         reconcile(dispatch_review_jobs=True)
 
-        assert [prompt for _cwd, prompt in daemon.spawn_calls] == ["/address-review 42"]
+        assert [prompt for _cwd, prompt in daemon.spawn_calls] == [
+            ADDRESS_REVIEW_PROMPT_42
+        ]
         sessions = load_state().sessions
         assert [s.name for s in sessions] == ["acme/address-review-42"]
         assert sessions[0].surface_ref == "00000001"
@@ -1639,7 +1604,9 @@ class TestReviewRecipeDispatchRunsPostLock:
         report = reconcile(dispatch_review_jobs=True)
 
         assert report.phantom_session_ids == ["phantom-1"]
-        assert [prompt for _cwd, prompt in daemon.spawn_calls] == ["/address-review 42"]
+        assert [prompt for _cwd, prompt in daemon.spawn_calls] == [
+            ADDRESS_REVIEW_PROMPT_42
+        ]
 
     def test_dispatch_runs_with_sessions_lock_released(
         self,
@@ -1830,7 +1797,9 @@ class TestReviewRecipeDispatchRunsPostLock:
         reconcile(dispatch_review_jobs=True)
         reconcile(dispatch_review_jobs=True)
 
-        assert [prompt for _cwd, prompt in daemon.spawn_calls] == ["/address-review 42"]
+        assert [prompt for _cwd, prompt in daemon.spawn_calls] == [
+            ADDRESS_REVIEW_PROMPT_42
+        ]
         taken = read_events(event_types=[OrchestratorEventType.PR_ACTION_TAKEN])
         assert [e.correlation_id for e in taken] == ["GEN-1"]
         assert read_events(event_types=[OrchestratorEventType.PR_ACTION_FAILED]) == []
@@ -1858,7 +1827,7 @@ class TestReviewRecipeDispatchRunsPostLock:
         assert load_dev_queue().tasks[0].address_review_fired_at is not None
         reconcile(dispatch_review_jobs=True)
 
-        assert attempts == ["/address-review 42"]
+        assert attempts == [ADDRESS_REVIEW_PROMPT_42]
         taken = read_events(event_types=[OrchestratorEventType.PR_ACTION_TAKEN])
         assert [e.correlation_id for e in taken] == ["GEN-1"]
         failed = read_events(event_types=[OrchestratorEventType.PR_ACTION_FAILED])
@@ -1902,7 +1871,9 @@ class TestReviewRecipeDispatchRunsPostLock:
         with pytest.raises(RuntimeError, match="later in-lock step exploded"):
             reconcile(dispatch_review_jobs=True)
 
-        assert [prompt for _cwd, prompt in daemon.spawn_calls] == ["/address-review 42"]
+        assert [prompt for _cwd, prompt in daemon.spawn_calls] == [
+            ADDRESS_REVIEW_PROMPT_42
+        ]
         assert [s.name for s in load_state().sessions] == ["acme/address-review-42"]
         assert load_dev_queue().tasks[0].address_review_fired_at is not None
         assert read_events(event_types=[OrchestratorEventType.PR_ACTION_FAILED]) == []
@@ -1965,7 +1936,7 @@ class TestReviewRecipeDispatchRunsPostLock:
         spawned: list[str] = []
 
         def _spawn(**kwargs: Any) -> str:
-            if kwargs["prompt"].endswith(" 41"):
+            if kwargs["prompt"].splitlines()[0].endswith(" 41"):
                 msg = "no space left on device"
                 raise OSError(msg)
             spawned.append(kwargs["prompt"])
@@ -1993,7 +1964,7 @@ class TestReviewRecipeDispatchRunsPostLock:
         ):
             reconcile(dispatch_review_jobs=True)
 
-        assert spawned == ["/address-review 42"]
+        assert spawned == [ADDRESS_REVIEW_PROMPT_42]
         assert "review_recipe_dispatch_crashed ticket=GEN-1" in caplog.text
         assert "review_recipe_pr_action_failed_emit_crashed ticket=GEN-1" in caplog.text
 
@@ -2024,7 +1995,7 @@ class TestReviewRecipeDispatchRunsPostLock:
         spawned: list[str] = []
 
         def _spawn(**kwargs: Any) -> str:
-            if kwargs["prompt"].endswith(" 41"):
+            if kwargs["prompt"].splitlines()[0].endswith(" 41"):
                 msg = "no space left on device"
                 raise OSError(msg)
             spawned.append(kwargs["prompt"])
@@ -2042,7 +2013,7 @@ class TestReviewRecipeDispatchRunsPostLock:
             report = reconcile(dispatch_review_jobs=True)
 
         assert isinstance(report, ReconcileReport)
-        assert spawned == ["/address-review 42"]
+        assert spawned == [ADDRESS_REVIEW_PROMPT_42]
         assert "review_recipe_dispatch_crashed ticket=GEN-1" in caplog.text
         assert "no space left on device" in caplog.text
         failed = read_events(event_types=[OrchestratorEventType.PR_ACTION_FAILED])
@@ -2121,7 +2092,9 @@ class TestReviewRecipeDispatchRunsPostLock:
 
         reconcile(dispatch_review_jobs=True)  # the dispatch loop's tick
 
-        assert [prompt for _cwd, prompt in daemon.spawn_calls] == ["/address-review 42"]
+        assert [prompt for _cwd, prompt in daemon.spawn_calls] == [
+            ADDRESS_REVIEW_PROMPT_42
+        ]
 
     # --- #2507: the latch commits after the dispatch outcome -------------
 
@@ -2196,7 +2169,9 @@ class TestReviewRecipeDispatchRunsPostLock:
         reconcile(dispatch_review_jobs=True)
         reconcile(dispatch_review_jobs=True)
 
-        assert [prompt for _cwd, prompt in daemon.spawn_calls] == ["/address-review 42"]
+        assert [prompt for _cwd, prompt in daemon.spawn_calls] == [
+            ADDRESS_REVIEW_PROMPT_42
+        ]
         taken = read_events(event_types=[OrchestratorEventType.PR_ACTION_TAKEN])
         assert [e.correlation_id for e in taken] == ["GEN-1", "GEN-1"]
         assert load_dev_queue().tasks[0].address_review_fired_at is not None
@@ -2228,7 +2203,9 @@ class TestReviewRecipeDispatchRunsPostLock:
         monkeypatch.setattr("cw.spawn.spawn_create_impl", real_spawn)
         reconcile(dispatch_review_jobs=True)
 
-        assert [prompt for _cwd, prompt in daemon.spawn_calls] == ["/address-review 42"]
+        assert [prompt for _cwd, prompt in daemon.spawn_calls] == [
+            ADDRESS_REVIEW_PROMPT_42
+        ]
         assert load_dev_queue().tasks[0].address_review_fired_at is not None
 
     @staticmethod
@@ -2365,7 +2342,9 @@ class TestReviewRepoSlugsResolvedBeforeTheLock:
 
         assert {git_dir for git_dir, _held in calls} == {worktree, workspace}
         assert all(held is False for _git_dir, held in calls)
-        assert [prompt for _cwd, prompt in daemon.spawn_calls] == ["/address-review 42"]
+        assert [prompt for _cwd, prompt in daemon.spawn_calls] == [
+            ADDRESS_REVIEW_PROMPT_42
+        ]
         rows = {t.ticket_id: t for t in load_dev_queue().tasks}
         assert rows["GEN-1"].address_review_fired_at is not None
         assert rows["GEN-2"].auto_fix_ci_fired_at is not None

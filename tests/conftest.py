@@ -34,8 +34,10 @@ pytest_plugins = [
     "tests._shared.autouse_isolation",
     "tests._shared.session_guards",
     "tests._shared.git_repos",
+    "tests._shared.gate_job_fixtures",
     "tests._shared.daemon_fakes",
     "tests._shared.dispatch_fixtures",
     "tests._shared.step25_gates",
     "tests._shared.engine_round_helpers",
+    "tests._shared.operator_channel_fixtures",
 ]

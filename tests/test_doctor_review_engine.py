@@ -4,7 +4,7 @@ A ``review.engine`` runs in the claude-native review stage and, through the
 skill's ``cw-engine.json`` manifest on the default branch, on a codex review
 lane. The doctor warns, once per lane, when a lane cannot run it: five states
 against real git repos (claude-native nothing, codex loaded nothing, codex
-absent or invalid manifest, codex cannot-verify, opencode/local unsupported).
+absent or invalid manifest, codex cannot-verify, opencode unsupported).
 """
 
 from __future__ import annotations
@@ -85,17 +85,6 @@ def test_warns_for_opencode_review_lane() -> None:
     assert "backend=opencode" in results[0].detail
     assert "review_engine_unsupported_backend" in results[0].detail
     assert "cause=backend_unsupported" in results[0].detail
-
-
-def test_warns_for_local_lane() -> None:
-    client = _client(pipeline=_pipeline("local"))
-
-    results = _check_review_engine({"acme": client})
-
-    assert [r.name for r in results] == ["review-engine/acme/default"]
-    assert (results[0].ok, results[0].warn) == (True, True)
-    assert "backend=local" in results[0].detail
-    assert "review_engine_unsupported_backend" in results[0].detail
 
 
 @pytest.fixture
@@ -281,7 +270,7 @@ def test_manifest_is_read_lazily_only_for_a_codex_lane(
     lanes = [
         LaneConfig(name="native", pipeline=_pipeline("claude-native")),
         LaneConfig(name="open", pipeline=_pipeline("opencode")),
-        LaneConfig(name="local", pipeline=_pipeline("local")),
+        LaneConfig(name="other", pipeline=_pipeline("opencode")),
     ]
 
     results = _check_review_engine(
@@ -290,7 +279,7 @@ def test_manifest_is_read_lazily_only_for_a_codex_lane(
 
     assert [r.name for r in results] == [
         "review-engine/acme/open",
-        "review-engine/acme/local",
+        "review-engine/acme/other",
     ]
     assert read_counter == []
 
@@ -398,7 +387,7 @@ def test_mixed_lanes_one_claude_native_one_opencode_yields_one_warning() -> None
 
 def test_one_warning_per_client_with_engine() -> None:
     clients = {
-        "a": _client("a", pipeline=_pipeline("local")),
+        "a": _client("a", pipeline=_pipeline("opencode")),
         "b": _client("b", engine=False, pipeline=_pipeline("codex")),
         "c": _client("c", pipeline=_pipeline("opencode")),
     }

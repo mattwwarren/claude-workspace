@@ -79,8 +79,8 @@ def resolve_permission_mode(
 ) -> str | None:
     """Derive the effective ``--permission-mode`` for a DAEMON-origin spawn.
 
-    Shared by both DAEMON-origin spawn chokepoints (``spawn_create_impl`` and
-    ``resume_session``) so the derivation can't drift between them. *explicit*
+    Used by the DAEMON-origin spawn chokepoint (``spawn_create_impl``) so the
+    derivation lives in one place. *explicit*
     — a caller-supplied ``permission_mode`` — always wins. Otherwise returns
     ``None`` for every *worker_model*, letting ``spawn_bg`` apply
     ``_DEFAULT_PERMISSION_MODE`` (``auto``). *worker_model* is accepted so the

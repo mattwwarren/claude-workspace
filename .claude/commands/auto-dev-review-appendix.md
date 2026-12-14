@@ -260,25 +260,34 @@ else
   echo "PROBE_RC=skipped PROBE_STATE=skipped"
   echo "git fetch origin <base> failed (exit $FETCH_RC): probe skipped, no merge"
 fi
-# apply edits via Read/Edit/Write tools
-# run quality gates
+```
+
+Apply edits via Read/Edit/Write tools, then run each quality gate as its own gate job (auto-dev.md Worker Execution Discipline rule 8). Do not run the commit or push until those jobs finish.
+
+```bash
 git add -- <changed files>
 git commit -m "..."
-git push origin HEAD:refs/heads/<branch-name>        # explicit refspec — robust if local branch was renamed
+```
+
+Run the push separately as a gate job: `python3 <GATE_JOB> run --name push --command 'git push origin HEAD:refs/heads/<branch-name>'`. Resolve `<GATE_JOB>` with the resolver fence in the core doc's Step 3b and substitute its printed path literally. Run the final fence only after the push job prints `CW_GATE_JOB_DONE` with `exit=0`.
+
+```bash
+# From the main session's worktree, after the push job reports DONE with exit=0
+git fetch origin <branch-name>
 test "$(git rev-parse origin/<branch-name>)" = "$(git rev-parse HEAD)"  # verify the push landed
 git checkout <original-branch>   # restore main session state
 ```
 
-The fetch comes first, in the same fence: the probe never fetches, and a stale `origin/<base>` makes it wrongly report `up_to_date` or `clean`. If the fetch fails, do NOT probe: the fence enforces this itself and prints `PROBE_RC=skipped PROBE_STATE=skipped`; log `merge_probe_unavailable` in friction and make no merge.
+Run every gate and the push with a Bash tool `timeout` of at least 200000, and read the `CW_GATE_JOB_DONE` line only. A gate or push that is not run parks `gate_not_run` as the core doc's Step 3b fix gate does. The first fence fetches before probing: the probe never fetches, and a stale `origin/<base>` makes it wrongly report `up_to_date` or `clean`. If the fetch fails, do NOT probe: the fence enforces this itself and prints `PROBE_RC=skipped PROBE_STATE=skipped`; log `merge_probe_unavailable` in friction and make no merge.
 
 The Pre-exit invariant in the core doc still applies after this path runs.
 
 <!-- el: review.clean-mode-convergence-ledger-rounds-and -->
 ## Clean-mode convergence: ledger, rounds, and stop conditions
 
-Reached from the Step 3a head of the core doc, and only when `cw review converge config` reports `clean` (a client configured `review.convergence: clean` in `clients.yaml`). A blocking-mode run never reads this section. Clean mode replaces "stop after N fix cycles" with "stop when a full review round returns no new accepted findings", then confirms that with one independent round.
+Reached from the Step 3a head of the core doc, and only when `cw review converge config` reports `clean` (a client configured `review.convergence: clean` in `clients.yaml`). A blocking-mode run never reads this section. Clean mode replaces "stop after N fix cycles" with "stop when a review round returns no new accepted findings", then confirms that with one independent round.
 
-**What is clean.** A round is clean when, after settled-suppression, it has zero NEW accepted findings. A finding is new-accepted when its adjudicated outcome is `fix` or `operator_action` and its identity (severity, file, whitespace-normalized summary) is not already settled. A new `reject` or `defer` is settled, is recorded and shown, and does not count. NIT, PRINCIPLE and DEBT never count. Every re-review round is a full diff from `$DIFF_BASE` with the full roster; the sparse-feedback skip never fires in clean mode.
+**What is clean.** A round is clean when, after settled-suppression, it has zero NEW accepted findings. A finding is new-accepted when its adjudicated outcome is `fix` or `operator_action` and its identity (severity, file, whitespace-normalized summary) is not already settled. A new `reject` or `defer` is settled, is recorded and shown, and does not count. NIT, PRINCIPLE and DEBT never count. A re-review is full or delta, per the core doc; the sparse-feedback skip never fires in clean mode.
 
 <!-- el: review.ledger -->
 **The ledger.** Round state lives in `<worktree>/.cw/review-convergence.json` (plus `.cw/review-convergence/round-<n>-verdict.json`), not in session memory, because the fix loop hands off across sessions. It is keyed by `(ticket_id, fork_point)`, and `converge init` reconciles it on every session start: a new fork point resets it, a requeue on the same tip reopens it, and `init` refreshes `max_cycles` from the current config. The fork point is only that identity key (#2800): the ledger's `diff_base`, pinned by `cw review converge diff-base` as the merge-base with the default branch, is the one diff base for loop rounds, `cw review consolidate --base` and `cw review confirm`. `converge status` reports `next_action` (`loop_round`, `confirm`, `fix`, `done`, `stopped`); a resumed session obeys it rather than assuming where it left off.

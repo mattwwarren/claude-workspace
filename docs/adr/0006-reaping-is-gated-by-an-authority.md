@@ -325,6 +325,22 @@ these acts run on every lane.
   guard and has the same blind spot on a wiped `sessions.json`; the park cap
   is per tick, not cumulative.
 
+## Amendment (#4034)
+
+The finished fix-session completion (`cw.reconcile.fix_session_finished`) is a
+second ungated evidence act that stops a roster-live worker. It completes a
+live FIX-purpose DAEMON session (COMPLETED/NORMAL, one `session.completed`
+with `reason: "fix_turn_ended"`) and queues its daemon stop past
+`sessions_lock`, when the harness roster reports the worker's `state` as
+`done` and a RUNNING row still names it in `fix_dispatch_session_id`. It is
+not gated by `reap_policy`, and has no lane switch. The authority and the
+evidence, settle delays, fail-closed cases and residual risks are recorded in
+ADR-0014 `Clarification (#4034)`, which rests on the ticket's Expected bullet
+1 and the operator's R1 resolution on #4034; this amendment only records that
+the #2630 "terminal or absent" wording does not hold for this sweep either.
+The sweep writes no queue row; the existing fix-dispatch completions phase
+unparks the row on the same tick.
+
 ## Alternatives considered
 
 - **Rely on ADR-0005 alone.** Rejected. The state lock stops *lost* writes

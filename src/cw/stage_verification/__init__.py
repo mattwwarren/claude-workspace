@@ -7,6 +7,9 @@ module. The codex packages import this package, never the reverse. Consumers
 import the submodule they need directly; this ``__init__`` re-exports nothing
 (eager re-exports would re-create the import cycles this layout avoids).
 
+``plan_gates`` also names the three mechanical format gates a codex PLAN
+re-emit may repair (#4247); nothing else in the package changes for them.
+
 Submodules:
 
 - ``baseline``: cycle baseline capture and the touched-path diff.
@@ -22,6 +25,8 @@ Submodules:
   falls back to (#3862).
 - ``impl_merge_adopt``: adopting an unconcluded regress merge and the guards
   that conclude it (#3529).
+- ``impl_plan_pin``: the pin and restore of ``.cw/plan.md`` around the IMPL
+  turn (#3920).
 - ``impl_resume``: the IMPL re-entry classification and the four dispositions
   (#3529).
 - ``impl_staleness``: the IMPL staleness check and the regress signal (#3529).

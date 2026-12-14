@@ -11,11 +11,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests._shared.workflow_text import _norm
+from tests._shared.workflow_text import _norm, yaml_fence_containing
 
 ROOT = Path(__file__).parent.parent
 SKILLS = ROOT / ".claude" / "skills"
 OPERATOR_DOC = ROOT / "docs" / "operator-channel.md"
+ORCHESTRATOR_AGENT = ROOT / ".claude" / "agents" / "cw-orchestrator.md"
 
 
 def _read(path: Path) -> str:
@@ -78,3 +79,50 @@ def test_orchestrate_sprint_phase4_mentions_detach_and_attach() -> None:
     phase4 = _between(content, "### Phase 4", "### Phase 5")
     assert "--detach" in phase4
     assert "claude attach" in phase4
+
+
+def test_operator_channel_doc_default_block_matches_code_default() -> None:
+    """The doc's ``operator_channel_forward`` yaml block is the code default (#3976)."""
+    from cw.models import OperatorChannelForward
+
+    parsed = yaml_fence_containing(_read(OPERATOR_DOC), "operator_channel_forward")
+    documented = parsed["operator_channel_forward"]
+    default = OperatorChannelForward()
+    assert set(documented["event_types"]) == {t.value for t in default.event_types}
+    assert set(documented["task_transition_statuses"]) == {
+        s.value for s in default.task_transition_statuses
+    }
+    assert documented["liveness_min_bucket"] == default.liveness_min_bucket.value
+
+
+def test_operator_channel_doc_names_stuck_push_and_next_command() -> None:
+    doc = _norm(_read(OPERATOR_DOC))
+    assert "task.pending_stuck" in doc
+    assert "next_command" in doc
+    assert "Parity with `cw orchestrate watch`" in doc
+
+
+def test_orchestrator_agent_handles_the_subscription_notices() -> None:
+    notices = _between(
+        _read(ORCHESTRATOR_AGENT), "## Link notices", "## Other event types"
+    )
+    for name in (
+        "subscription_unsupported",
+        "subscription_rejected",
+        "subscription_empty",
+    ):
+        assert f"`{name}`" in notices
+    assert "nothing is arriving" in notices
+    assert "cw dev-queue tasks -c <client>" in notices
+
+
+def test_operator_channel_doc_documents_subscriptions() -> None:
+    """#3979: the four tools, presence, peer_marks, and the unauthenticated routes."""
+    doc = _norm(_read(OPERATOR_DOC))
+    for tool in ("`subscribe(", "`status()`", "`mark(", "`unmark("):
+        assert tool in doc
+    assert "/operator/presence" in doc
+    assert "peer_marks" in doc
+    assert "carry no authentication and are for loopback use" in doc
+    assert "### `--client-id` scoping" not in doc
+    assert "three `cw-operator` routes" not in doc

@@ -7,7 +7,8 @@ REVIEW cycle ("requeue REVIEW", ``cw review settle``); :func:`fence_block`
 keeps only a breach's ``reason`` (an existing vocabulary reason) and paths and
 words the rest for IMPL, and no ``recovery_hint`` is ever surfaced.
 
-Gate order, as :mod:`cw.codex_impl._run` calls them: the pre-turn guards
+Gate order, as :mod:`cw.codex_impl._pre_turn` and :mod:`cw.codex_impl._post_turn`
+call them: the pre-turn guards
 (:func:`check_plan_present`, :func:`check_on_branch`; the existing-branch-work
 classification is :func:`cw.stage_verification.impl_resume.plan_reentry`), then
 after the turn gate 1 (:func:`check_empty_diff`), the fence, gate 2
@@ -19,11 +20,15 @@ touched Python files, :mod:`cw.codex_impl._type_gate`, #3531).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
 import sys
+import tempfile
+import tomllib
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from cw._git import git_clean_env, git_output, run_git
@@ -45,6 +50,7 @@ from cw.codex_review import (
     CODEX_FIX_SCOPE_DRIFT,
 )
 from cw.models.repair_entry import is_adopted_repair_entry
+from cw.models.scope_recovery import ScopeMeasurement
 from cw.stage_verification.fence import scope_violation_breach, scope_violations
 from cw.stage_verification.impl_block import (
     IMPL_FAILED,
@@ -56,7 +62,6 @@ from cw.worktree import _parse_numstat_totals
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
-    from pathlib import Path
 
     from cw.auto_dev_result.schema._vocab import ScopeTier
     from cw.codex_fix_loop.gates import GatePlan, GateScope
@@ -84,6 +89,9 @@ _SHA_PREFIX_CHARS: Final = 12
 _GIT_OK: Final = 0
 _TOUCHED_FILE: Final = "touched-files.txt"
 _APPROVED_FILE: Final = "approved-extra.txt"
+_PYPROJECT: Final = "pyproject.toml"
+_PLAN_COPY_FILE: Final = "plan.md"
+_MEASURE_TIMEOUT_SECONDS: Final = 30
 
 _STAGED_SET_REASON: Final = "staged_set"
 
@@ -236,6 +244,138 @@ def _marker_block(script: Path) -> ImplBlock | None:
     )
 
 
+def _installed_scope_script(worktree: Path) -> Path | None:
+    """The published scope script, or None when it cannot speak for *worktree*.
+
+    None when it is absent, its version marker is stale, or the worktree carries
+    a repo-local copy that differs (gate 2 would run that one instead).
+    """
+    installed = Path.home() / ".claude" / "scripts" / SCOPE_SCRIPT_NAME
+    if not installed.is_file() or not script_marker_ok(
+        installed, MIN_SCOPE_SCRIPT_VERSION
+    ):
+        return None
+    local = _scope_script(worktree)
+    if local is not None and local.read_bytes() != installed.read_bytes():
+        return None
+    return installed
+
+
+def _scope_thresholds_table(worktree: Path) -> object:
+    """The worktree's ``[tool.cw.scope_conformance]`` table, ``{}`` when unread.
+
+    The script falls back to its shipped defaults on every read error, so an
+    unreadable table and an absent one are the same policy.
+    """
+    try:
+        with (worktree / _PYPROJECT).open("rb") as handle:
+            data: object = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    for key in ("tool", "cw", "scope_conformance"):
+        data = data.get(key, {}) if isinstance(data, dict) else {}
+    return data
+
+
+def scope_policy_fingerprint(worktree: Path) -> str | None:
+    """A sha256 of the scope gate's policy for *worktree*, None when unavailable.
+
+    Covers the installed gate script and the worktree's threshold table (#4042).
+    Reads files only.
+    """
+    try:
+        script = _installed_scope_script(worktree)
+        if script is None:
+            return None
+        script_digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    except OSError:
+        return None
+    canonical = json.dumps(
+        [script_digest, _scope_thresholds_table(worktree)],
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _measurement(done: subprocess.CompletedProcess[str]) -> ScopeMeasurement | None:
+    """The verdict of a pass or drift exit whose JSON agrees with it, else None."""
+    verdict = _verdict(done.stdout)
+    if done.returncode not in {_GIT_OK, _EXIT_DRIFT} or verdict is None:
+        return None
+    triggered = verdict.get("triggered")
+    extras = verdict.get("extra_files")
+    if triggered is not (done.returncode == _EXIT_DRIFT) or not isinstance(
+        extras, list
+    ):
+        return None
+    return ScopeMeasurement(triggered, tuple(str(path) for path in extras))
+
+
+def _write_gate_inputs(
+    root: Path, *, plan_text: str, touched: Iterable[str], worktree: Path
+) -> tuple[Path, Path]:
+    """Write the scope script's inputs under *root*: ``(plan copy, touched list)``.
+
+    The script reads the plan from a copy of *plan_text* and finds its thresholds
+    by searching upward from the plan's directory, so *root* also gets a copy of
+    *worktree*'s ``pyproject.toml`` (empty when the worktree has none, so the
+    search stops here). Nothing under the worktree is read by the script: a file
+    a turn leaves in ``.cw/`` cannot move the allowance (#3920).
+    """
+    plan_path = root / _PLAN_COPY_FILE
+    plan_path.write_text(plan_text, encoding="utf-8")
+    touched_file = root / _TOUCHED_FILE
+    touched_file.write_text("\n".join(sorted(touched)) + "\n", encoding="utf-8")
+    thresholds = worktree / _PYPROJECT
+    (root / _PYPROJECT).write_bytes(
+        thresholds.read_bytes() if thresholds.is_file() else b""
+    )
+    return plan_path, touched_file
+
+
+def measure_installed_scope(
+    plan_text: str, touched: Sequence[str], *, worktree: Path
+) -> ScopeMeasurement | None:
+    """Measure *touched* against *plan_text* with the installed scope gate (#4042).
+
+    Runs the published script unchanged, with no approved extras, over copies in
+    a scratch directory: only *worktree*'s ``pyproject.toml`` is read from the
+    worktree, for the thresholds gate 2 would apply, and none of its scripts
+    runs. Returns None when the gate is unavailable (see
+    :func:`scope_policy_fingerprint`) or gives no verdict.
+    """
+    try:
+        script = _installed_scope_script(worktree)
+        if script is None:
+            return None
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            plan_path, touched_file = _write_gate_inputs(
+                root, plan_text=plan_text, touched=touched, worktree=worktree
+            )
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    "--plan",
+                    str(plan_path),
+                    "--touched-files",
+                    str(touched_file),
+                ],
+                cwd=root,
+                env=git_clean_env(),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_MEASURE_TIMEOUT_SECONDS,
+            )
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return None
+    return _measurement(done)
+
+
 def approved_extra(worktree: Path, task: TicketTask) -> tuple[list[str], list[str]]:
     """``(approved extra files, friction)``, bound to the approval's head by ancestry.
 
@@ -335,7 +475,6 @@ def run_scope_conformance(
     *,
     task: TicketTask,
     plan_text: str | None,
-    plan_path: Path,
     touched: Iterable[str],
     scratch: Path,
 ) -> tuple[ImplBlock | None, list[str]]:
@@ -343,8 +482,10 @@ def run_scope_conformance(
 
     Returns ``(block, friction)``. A repair row with no plan (*plan_text*
     ``None``) skips the gate with friction. The script runs under
-    ``sys.executable`` (it is stdlib-only, so no ``uv`` launch) with its two
-    list files written under *scratch*, outside the worktree. Exit 0 passes
+    ``sys.executable`` (it is stdlib-only, so no ``uv`` launch) over a copy of
+    *plan_text*, the touched list and the worktree's thresholds, all written
+    under *scratch*, outside the worktree (#3920): it never reads a live
+    ``.cw/plan.md``. Exit 0 passes
     (extras within the allowance add friction), exit 1 with a valid verdict is
     ``plan_scope_drift``, exit 2 is friction and never blocks, anything else
     is ``impl_failed``.
@@ -357,23 +498,24 @@ def run_scope_conformance(
     stale = _marker_block(script)
     if stale is not None:
         return stale, []
-    scratch.mkdir(parents=True, exist_ok=True)
-    touched_file = scratch / _TOUCHED_FILE
-    touched_file.write_text("\n".join(sorted(touched)) + "\n", encoding="utf-8")
     approved, friction = approved_extra(worktree, task)
-    argv = [
-        sys.executable,
-        str(script),
-        "--plan",
-        str(plan_path),
-        "--touched-files",
-        str(touched_file),
-    ]
-    if approved:
-        approved_file = scratch / _APPROVED_FILE
-        approved_file.write_text("\n".join(approved) + "\n", encoding="utf-8")
-        argv += ["--approved-extra-files", str(approved_file)]
     try:
+        scratch.mkdir(parents=True, exist_ok=True)
+        plan_copy, touched_file = _write_gate_inputs(
+            scratch, plan_text=plan_text, touched=touched, worktree=worktree
+        )
+        argv = [
+            sys.executable,
+            str(script),
+            "--plan",
+            str(plan_copy),
+            "--touched-files",
+            str(touched_file),
+        ]
+        if approved:
+            approved_file = scratch / _APPROVED_FILE
+            approved_file.write_text("\n".join(approved) + "\n", encoding="utf-8")
+            argv += ["--approved-extra-files", str(approved_file)]
         done = subprocess.run(
             argv,
             cwd=worktree,

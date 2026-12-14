@@ -29,6 +29,7 @@ import logging
 from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
+from cw.blocked_result import resolve_tier
 from cw.codex_review._capability import _probe_filesystem_capability
 from cw.codex_review._context._default_branch_config import (
     REVIEW_EXTRAS_PATH,
@@ -55,7 +56,6 @@ from cw.codex_review._diff import (
     _measure_large_diff,
 )
 from cw.gh import is_agent_authored
-from cw.local_runner import TICKET_BODY_KEY, TICKET_TITLE_KEY, resolve_tier
 from cw.models import CONTEXT_JSON_RELATIVE_PATH, HOOK_CONTEXT_RELATIVE_PATH
 from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
 from cw.models.operator_constraint import (
@@ -63,7 +63,9 @@ from cw.models.operator_constraint import (
     render_decided_entries,
     split_constraints,
 )
+from cw.models.orchestrator_config.constants import TICKET_BODY_KEY, TICKET_TITLE_KEY
 from cw.review_adjudication import parse_voided_findings_block
+from cw.review_convergence import AUTOFIX_KIND
 from cw.review_finding_dispositions import (
     REVERSED,
     disposition_event_payload,
@@ -112,9 +114,10 @@ _NO_BRANCH_CONTEXT: Mapping[str, str] = MappingProxyType({})
 def _load_ticket_context(worktree: Path) -> tuple[str | None, str | None]:
     """Return ``(plan_text, ticket_text)`` from ``.cw/plan.md`` / ``.cw/context.json``.
 
-    Reuses ``local_runner.build_task_message``'s read pattern (no tracker/network
-    call): the approved plan text and the ticket's title+body already
-    materialized in the worktree at Stage 1. The ticket text is read from the
+    Reads the plan and ticket the way the removed
+    ``local_runner.build_task_message`` did (no tracker/network call): the
+    approved plan text and the ticket's title+body already materialized in the
+    worktree at Stage 1. The ticket text is read from the
     ``ticket_title``/``ticket_body`` keys that ``auto-dev-intake.md`` Step 0d
     writes.
     """
@@ -364,12 +367,14 @@ class _ReviewPassInputs(NamedTuple):
 def _delta_pass_inputs(
     worktree: Path, resolution: ResolutionSpec
 ) -> tuple[CapturedDiff, list[str], Mapping[str, str]]:
-    """A conflict-resolution round's diff, changed files and context (#2980).
+    """A delta round's diff, changed files and context (#2980, #3729).
 
-    The diff runs from the tree ``git merge-tree`` wrote (conflicts left in)
-    to the merge commit's own tree, so it is only what the resolver did. The
-    context is ``branch_base..branch_tip`` (the branch's own change) in the
-    files that diff touches, per file.
+    For a conflict resolution the diff runs from the tree ``git merge-tree``
+    wrote (conflicts left in) to the merge commit's own tree, so it is only
+    what the resolver did, and the context is ``branch_base..branch_tip`` (the
+    branch's own change) in the files that diff touches, per file. An
+    autofix-only round's diff runs from the clean tree to HEAD's, with no
+    branch context.
     """
     diff, changed = _capture_tree_diff(
         worktree, resolution.conflicted_tree, resolution.resolved_tree
@@ -378,7 +383,7 @@ def _delta_pass_inputs(
         _capture_branch_context(
             worktree, resolution.branch_base, resolution.branch_tip, changed
         )
-        if changed
+        if changed and resolution.kind != AUTOFIX_KIND
         else {}
     )
     return diff, changed, MappingProxyType(context)
@@ -677,7 +682,8 @@ def _prepare_review_pass(
         operator_comments_text=operator_comments_text,
         pending_operator_comment=pending_operator_comment,
         prior_open_findings=prior_open_findings,
-        delta_mode=delta_from_sha is not None,
+        delta_mode=delta_from_sha is not None
+        or (resolution is not None and resolution.kind == AUTOFIX_KIND),
         adjudicated_findings=finding_dispositions,
         backend=backend,
         operator_constraints_text=operator_constraints_text,

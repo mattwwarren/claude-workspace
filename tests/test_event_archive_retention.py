@@ -16,23 +16,30 @@ from cw.event_archive_retention import (
     SWEEP_INTERVAL,
     ArchiveSweepStatus,
     ArchiveUsage,
+    EventHistory,
     SweepResult,
     auto_sweep_event_archives,
     measure_event_archives,
+    read_event_history,
     read_sweep_status,
     sweep_event_archives,
 )
 from cw.events import _archive_path_for_today
 from cw.models import OrchestratorConfig
+from tests._shared.flow_builders import (
+    BEFORE_WINDOW,
+    WINDOW_END,
+    WINDOW_START,
+    _archive,
+    constraint,
+    jsonl,
+    requeued,
+    resolution,
+    spawned,
+)
 
 _NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
 _SIDECAR = "event_archive_retention.json"
-
-
-def _archive(events_dir: Path, day: str, body: str = "{}\n") -> Path:
-    path = events_dir / f"inbox.{day}.jsonl"
-    path.write_text(body)
-    return path
 
 
 def _names(events_dir: Path) -> set[str]:
@@ -377,3 +384,80 @@ class TestWriterDrift:
 
         assert match is not None
         assert match.group(1) == "2026-11-30"
+
+
+class TestReadEventHistory:
+    """``read_event_history``: inbox plus dated archives for ``--flow`` (#4244)."""
+
+    def _read(self, client_names: frozenset[str] | None = None) -> EventHistory:
+        return read_event_history(
+            since=WINDOW_START, until=WINDOW_END, client_names=client_names
+        )
+
+    def test_reads_archive_and_inbox_and_dedupes_by_id(
+        self, tmp_events_dir: Path
+    ) -> None:
+        shared = requeued(event_id="dup0000000000001")
+        _archive(tmp_events_dir, "2026-12-01", jsonl([shared, resolution()]))
+        (tmp_events_dir / "inbox.jsonl").write_text(jsonl([shared, constraint()]))
+
+        history = self._read()
+
+        types = sorted(e.type.value for e in history.events)
+        assert types == [
+            "ticket.constraint_recorded",
+            "ticket.requeued",
+            "ticket.resolution_recorded",
+        ]
+
+    def test_filters_window_and_client_but_oldest_sees_everything(
+        self, tmp_events_dir: Path
+    ) -> None:
+        early = requeued(at=BEFORE_WINDOW)
+        late = requeued(at=WINDOW_END)
+        other = requeued(client="client-b", at=BEFORE_WINDOW - timedelta(hours=1))
+        kept = requeued()
+        (tmp_events_dir / "inbox.jsonl").write_text(jsonl([early, late, other, kept]))
+
+        history = self._read(frozenset({"client-a"}))
+
+        assert [e.id for e in history.events] == [kept.id]
+        assert history.oldest == BEFORE_WINDOW - timedelta(hours=1)
+
+    def test_skips_archives_dated_before_the_window(self, tmp_events_dir: Path) -> None:
+        _archive(tmp_events_dir, "2026-11-30", jsonl([requeued()]))
+
+        history = self._read()
+
+        assert history.events == ()
+        assert history.oldest is None
+
+    def test_keeps_a_spawn_recorded_after_the_window_end(
+        self, tmp_events_dir: Path
+    ) -> None:
+        after = spawned("s-late", at=WINDOW_END + timedelta(minutes=1))
+        foreign = spawned("s-other", client="client-b")
+        (tmp_events_dir / "inbox.jsonl").write_text(jsonl([after, foreign]))
+
+        history = self._read(frozenset({"client-a"}))
+
+        assert history.spawned_session_ids == frozenset({"s-late"})
+        assert history.events == ()
+
+    def test_tolerates_a_torn_trailing_line(self, tmp_events_dir: Path) -> None:
+        _archive(tmp_events_dir, "2026-12-02", jsonl([requeued()]) + '{"torn')
+
+        assert len(self._read().events) == 1
+
+    def test_raises_on_interior_corruption(self, tmp_events_dir: Path) -> None:
+        _archive(tmp_events_dir, "2026-12-02", "{bad\n" + jsonl([requeued()]))
+
+        with pytest.raises(ValueError, match="Expecting property name"):
+            self._read()
+
+    def test_no_files_is_empty(self, tmp_events_dir: Path) -> None:
+        history = self._read()
+
+        assert history == EventHistory(
+            events=(), oldest=None, spawned_session_ids=frozenset()
+        )

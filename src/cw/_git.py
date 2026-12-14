@@ -13,10 +13,10 @@ with its own blast radius. What lives here is the copy every NEW git
 subprocess call should use.
 
 Every ``git`` subprocess outside those three copies (and the worktree
-package's own ``cw.worktree._git``) runs through :func:`run_git` or
-:func:`git_output` (#2264). Neither accepts ``env=``, so a call site cannot
-forget the ``GIT_*`` strip or override it: routing a call through the seam IS
-the strip.
+package's own ``cw.worktree._git``) runs through :func:`run_git`,
+:func:`run_git_unbounded` or :func:`git_output` (#2264). None accepts
+``env=``, so a call site cannot forget the ``GIT_*`` strip or override it:
+routing a call through the seam IS the strip.
 """
 
 from __future__ import annotations
@@ -25,8 +25,9 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import IO, TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -98,6 +99,40 @@ def run_git(
         timeout=timeout,
         env=git_clean_env(),
     )
+
+
+def _read_back(capture: IO[bytes]) -> str:
+    capture.seek(0)
+    return capture.read().decode("utf-8", errors="replace")
+
+
+def run_git_unbounded(
+    argv: Sequence[str], *, cwd: Path | str | None
+) -> subprocess.CompletedProcess[str]:
+    """Run ``git *argv`` to completion, with no timeout, capturing into files.
+
+    For git calls that run the repository's own hooks (a merge, a commit),
+    which no clock may cut short (#4269). stdout and stderr go to separate
+    temporary FILES, never pipes: with a pipe the call cannot return while a
+    hook's backgrounded helper still holds the inherited stdout, so it would
+    hang forever after git itself had exited. stdin is closed. The child stays
+    in the caller's process group, so a terminal Ctrl-C still reaches git and
+    its hook. ``GIT_*`` is stripped, as for :func:`run_git`.
+    """
+    args = ["git", *argv]
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        completed = subprocess.run(
+            args,
+            cwd=cwd,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+            env=git_clean_env(),
+        )
+        return subprocess.CompletedProcess(
+            args, completed.returncode, _read_back(out), _read_back(err)
+        )
 
 
 def git_output(

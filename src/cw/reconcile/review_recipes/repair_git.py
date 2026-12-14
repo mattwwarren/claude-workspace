@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, cast
 
 from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_clean_env, run_git
+from cw.declared_command import TAIL_CHARS, run_declared_command
 from cw.exceptions import CwError
 from cw.merge_probe import GitFailedError, resolve_base
 from cw.repair_disposition import RepairDisposition
@@ -50,15 +51,16 @@ from cw.repair_disposition import RepairDisposition
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from cw.declared_command import CommandWatch
+
 _logger = logging.getLogger("cw.reconcile.review_recipes")
 
 # Per-call timeouts in seconds (R3). Local reads/writes, network, the rebase,
-# the CHANGELOG freeze gate, the arm script (4 attempts with 3 s linear backoff
+# the arm script (4 attempts with 3 s linear backoff
 # plus its gh calls), a gh read, and the one gh disarm call.
 _T_LOCAL = LOCAL_GIT_TIMEOUT_SECONDS
 _T_NET = 120
 _T_REBASE = 300
-_T_GATE = 60
 _T_ARM = 180
 _T_GH = 15
 _T_DISARM = 30
@@ -85,7 +87,7 @@ def _mutating_flags(identity: str = _CHANGELOG_IDENTITY) -> tuple[str, ...]:
 
 _ARM_SCRIPT_RELATIVE = Path(".claude/scripts/prep_pr_finalize.py")
 _GATE_SCRIPT_RELATIVE = Path(".claude/scripts/check_changelog_frozen.py")
-_TAIL_CHARS = 300
+_TAIL_CHARS = TAIL_CHARS
 _MERGE_TREE_CONFLICTED = 1
 _EXCLUDE_CHANGELOG = f":(exclude){CHANGELOG}"
 
@@ -723,7 +725,7 @@ def _changelog_only_delta(scratch: Path, rebased: str, new_sha: str) -> None:
         )
 
 
-def _run_changelog_gate(repo: Path, scratch: Path) -> None:
+def _run_changelog_gate(repo: Path, scratch: Path, watch: CommandWatch) -> None:
     """Run the client's CHANGELOG freeze gate on the rebuilt file (step 12, G2).
 
     The gate script is the client workspace's copy, never the scratch tree's:
@@ -748,23 +750,18 @@ def _run_changelog_gate(repo: Path, scratch: Path) -> None:
         "--require-tags",
         "--json",
     ]
+    # No time limit (#4269): it runs in the detached repair job, in its own
+    # process group, killed with the group if the job is cancelled.
     try:
-        gated = subprocess.run(
-            argv,
-            cwd=scratch,
-            env=git_clean_env(),
-            capture_output=True,
-            text=True,
-            timeout=_T_GATE,
-            check=False,
+        gated = run_declared_command(
+            argv, cwd=scratch, env=git_clean_env(), timeout=None, watch=watch
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
         raise RepairStopError(gate, f"freeze gate did not run: {exc}") from exc
     if gated.returncode != 0:
         raise RepairStopError(
             gate,
-            f"check_changelog_frozen exit {gated.returncode}: "
-            f"{_tail(gated.stderr + gated.stdout)}",
+            f"check_changelog_frozen exit {gated.returncode}: {_tail(gated.tail)}",
         )
 
 

@@ -115,6 +115,7 @@ _TEXT_KEYS = [
     "skip_reason",
     "approval",
     "attestation",
+    "large_tier_release",
     "scope_decision",
     "other_rows",
     "next",
@@ -147,6 +148,7 @@ _DOCUMENTED_FIELDS = {
     "base_branch",
     "dispatch",
     "approval",
+    "large_tier_release",
     "other_rows",
     "created_at",
     "completed_at",
@@ -453,6 +455,90 @@ class TestApproval:
         seed_queue([make_task(review_attestation=attestation_for("c" * 40))])
         assert _line(_text(_build()), "attestation") == (
             "attestation: cccccccccccc engine=- backend=claude-native"
+        )
+
+
+class TestLargeTierReleaseLine:
+    """#4209: ``show`` names the release mode, where it came from, and the rule."""
+
+    def _client(
+        self,
+        tmp_path: Path,
+        *,
+        lane_release: str | None = None,
+        client_release: str | None = None,
+    ) -> None:
+        lane: dict[str, object] = {"name": DEFAULT_LANE}
+        if lane_release is not None:
+            lane["large_tier_release"] = lane_release
+        extra: dict[str, object] = (
+            {} if client_release is None else {"large_tier_release": client_release}
+        )
+        write_clients_yaml(
+            ClientSpec(_C, tmp_path / "ws", lanes=[lane], extra=extra),
+            ensure_workspaces=True,
+        )
+
+    def test_default_lane_prints_approval_default(self) -> None:
+        seed_queue([make_task()])
+        view = _build()
+        assert view.large_tier_release is not None
+        assert view.large_tier_release.model_dump() == {
+            "mode": "approval",
+            "source": "default",
+            "last_rule": None,
+        }
+        assert _line(_text(view), "large_tier_release") == (
+            "large_tier_release: approval (default) rule=-"
+        )
+
+    def test_lane_setting_names_the_lane(self, tmp_path: Path) -> None:
+        self._client(tmp_path, lane_release="attestation")
+        seed_queue([make_task()])
+        assert _line(_text(_build()), "large_tier_release") == (
+            "large_tier_release: attestation (lane) rule=-"
+        )
+
+    def test_client_default_names_the_client(self, tmp_path: Path) -> None:
+        self._client(tmp_path, client_release="off")
+        seed_queue([make_task()])
+        assert _line(_text(_build()), "large_tier_release") == (
+            "large_tier_release: off (client) rule=-"
+        )
+
+    def test_lane_setting_wins_over_client_default(self, tmp_path: Path) -> None:
+        self._client(tmp_path, lane_release="approval", client_release="off")
+        seed_queue([make_task()])
+        assert _line(_text(_build()), "large_tier_release") == (
+            "large_tier_release: approval (lane) rule=-"
+        )
+
+    @pytest.mark.parametrize(
+        ("friction", "shown"),
+        [
+            (["x", "large_tier_rule: attestation_valid"], "attestation_valid"),
+            (
+                ["large_tier_rule: park_missing", "large_tier_rule: park_stale"],
+                "park_stale",
+            ),
+            (["review_approval_check: missing"], "-"),
+        ],
+    )
+    def test_last_rule_comes_from_the_last_results_friction(
+        self, tmp_path: Path, friction: list[str], shown: str
+    ) -> None:
+        self._client(tmp_path, lane_release="attestation")
+        task = make_task(session_id="sess-1")
+        session = bound_session_for(
+            task,
+            surface_ref=_SURFACE,
+            last_result={"status": "blocked", "friction_highlights": friction},
+            last_result_source=LastResultSource.STOP_HOOK_HARVEST,
+            completed_at=_NOW - timedelta(minutes=5),
+        )
+        seed_queue([task], [session])
+        assert _line(_text(_build()), "large_tier_release") == (
+            f"large_tier_release: attestation (lane) rule={shown}"
         )
 
 

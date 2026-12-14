@@ -32,6 +32,8 @@ Submodules:
 - ``cw.stage_verification.finalize_review_artifacts`` and
   ``cw.stage_verification.finalize_ui_evidence`` — Step 4d (#3543).
 - ``_post`` — the PR-link comment.
+- ``_ship`` — the ship tail: mergeability, Step 4d, the arm, the verification
+  and the shipped payload (#4174).
 - ``_run`` — the ordered flow.
 """
 

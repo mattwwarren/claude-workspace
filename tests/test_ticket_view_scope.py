@@ -18,6 +18,13 @@ from cw.ticket_view import (
 )
 from cw.ticket_view_scope import build_scope_decision
 from tests._shared.scope_grant_builders import drift_details, make_grant
+from tests._shared.scope_park_builders import (
+    PARK_HEAD,
+    PARK_PARKED_AT,
+    PARK_PR_URL,
+    PARK_ROW_CREATED,
+    make_receipt,
+)
 from tests._ticket_view_helpers import (
     ACME,
     ACME_TICKET,
@@ -31,6 +38,7 @@ from tests._ticket_view_helpers import (
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from cw.dev_queue.scope_recovery_state import RecoveryFacts
     from cw.models.scope_grant import ScopeGrant
     from cw.models.tasks.ticket_task import TicketTask
 
@@ -206,3 +214,81 @@ class TestBuildTicketViewScopeDecision:
         assert view.scope_decision is None
         text = render_ticket_view(view, now=_NOW)
         assert "scope_decision: -" in text.splitlines()
+
+
+class TestRecoveryView:
+    """#4042: the recovery block and the restored park's next action."""
+
+    @staticmethod
+    def _adopted(**overrides: object) -> TicketTask:
+        kwargs: dict[str, object] = {
+            "adopted_pr_url": PARK_PR_URL,
+            "adopted_head_sha": PARK_HEAD,
+            "pr_url": PARK_PR_URL,
+            "branch": "topic/widgets",
+        }
+        kwargs.update(overrides)
+        return _parked(**kwargs)
+
+    def test_an_unadopted_row_reads_no_recovery_facts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _unexpected(_task: TicketTask) -> RecoveryFacts:
+            pytest.fail("an unadopted row must not be read for recovery")
+
+        monkeypatch.setattr("cw.ticket_view_scope.read_recovery_facts", _unexpected)
+        task = _parked()
+
+        decision = build_scope_decision(
+            task, human_owner=False, details=_DETAILS, rows=[task]
+        )
+
+        assert decision is not None
+        assert decision.recovery is None
+        assert "recovery" not in decision.model_dump(mode="json")
+        assert "recovery" not in _scope_decision_text(decision)
+
+    def test_unreadable_facts_list_no_recovery(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _broken(_task: TicketTask) -> RecoveryFacts:
+            msg = "config unreadable"
+            raise OSError(msg)
+
+        monkeypatch.setattr("cw.ticket_view_scope.read_recovery_facts", _broken)
+        task = self._adopted()
+
+        decision = build_scope_decision(
+            task, human_owner=False, details=_DETAILS, rows=[task]
+        )
+
+        assert decision is not None
+        assert decision.recovery is None
+
+    def test_an_unowned_park_lists_no_recovery(self) -> None:
+        task = self._adopted()
+
+        decision = build_scope_decision(
+            task, human_owner=False, details=_DETAILS, rows=[task]
+        )
+
+        assert decision is not None
+        assert decision.recovery is None
+
+    @pytest.mark.parametrize("human", [False, True])
+    def test_a_restored_park_without_a_grant_points_at_show(self, human: bool) -> None:
+        task = self._adopted(
+            created_at=PARK_ROW_CREATED,
+            completed_at=PARK_PARKED_AT,
+            scope_recoveries=[
+                make_receipt(state="invalidated", restored_parked_at=PARK_PARKED_AT)
+            ],
+        )
+
+        decision = build_scope_decision(task, human_owner=human, details=_DETAILS)
+
+        assert decision is not None
+        prefix = "escalate to the human: " if human else ""
+        assert decision.next_action == (
+            f"{prefix}cw dev-queue show {ACME_TICKET} -c {ACME} --json"
+        )

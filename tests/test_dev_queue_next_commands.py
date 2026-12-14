@@ -32,6 +32,7 @@ from cw.dev_queue import (
     BRANCH_STALENESS_GATE_DISPOSITION,
     DRAIN_DISPOSITIONS,
     FINALIZE_GATE_HELD_DISPOSITION,
+    GATE_NOT_RUN_DISPOSITION,
     GATE_TIMEOUT_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
     REVIEW_STALENESS_GATE_DISPOSITION,
@@ -83,6 +84,12 @@ from cw.reconcile._shared import resolve_session_for_task
 from cw.review_convergence._models import TipReason
 from tests._shared.merge_prerequisite_builders import prerequisite_entry
 from tests._shared.review_builders import plan_body, stub_fetch_plan
+from tests._shared.scope_park_builders import (
+    PARK_HEAD,
+    PARK_PARKED_AT,
+    PARK_ROW_CREATED,
+    make_receipt,
+)
 from tests._shared.session_seeding import _make_ticket_task
 from tests._shipped_red_helpers import make_episode, make_red_row
 from tests._ticket_view_helpers import (
@@ -384,6 +391,7 @@ _GUIDED = {
         "The client sets review.engine, but this REVIEW lane cannot run it"
     ),
     GATE_TIMEOUT_DISPOSITION: ("The gate was cut off at the foreground ceiling"),
+    GATE_NOT_RUN_DISPOSITION: ("A gate job was not run, so nothing passed or failed"),
     AWAITING_CI_EVIDENCE_DISPOSITION: (
         "The finalize stage is waiting on CI, not failed."
     ),
@@ -718,6 +726,24 @@ class TestRefusalSuffix:
         assert "create path" in suffix
         assert "no PR" in suffix
         assert "If the row has a PR, confirm required CI" in suffix
+        # A requeue now runs the gate as a gate job, not under a ceiling.
+        assert "as a gate job with no time limit" in suffix
+        assert "same ceiling" not in suffix
+
+    def test_gate_not_run_guidance_names_logs_process_group_and_requeue(
+        self,
+    ) -> None:
+        """A not-run gate job names its logs, the manual stop and the requeue."""
+        task = make_blocked(stage=Stage.FINALIZE, disposition=GATE_NOT_RUN_DISPOSITION)
+        suffix = refusal_suffix(task, session=None)
+        assert "nothing was regressed to impl" in suffix
+        assert "`.cw/gate-jobs/*/output.log`" in suffix
+        assert "`scripts/install-skills.sh`" in suffix
+        assert "cw signals and kills nothing" in suffix
+        assert "`pgrep -a -g <pgid>`" in suffix
+        assert "`kill -TERM -- -<pgid>`" in suffix
+        assert suffix.index("pgrep -a -g") < suffix.index("kill -TERM")
+        assert "Then requeue the row with `cw dev-queue requeue`" in suffix
 
     @pytest.mark.parametrize(
         "disposition",
@@ -2608,3 +2634,53 @@ class TestReviewHeldRule:
 
 
 _REGRESS_CMD_HELD = "cw dev-queue requeue ACM-1 -c acme --stage impl --regress"
+
+
+def _recovery_rule_cases() -> list[Case]:
+    """The rows of the scope drift recovery rules (#4042)."""
+    pending = make_receipt(action="replan", proof=None, to_stage="plan")
+    rerun = cmd(
+        "recover-plan-scope-drift",
+        f"--action replan --expected-head {PARK_HEAD} --expected-park"
+        f" {pending.park_token}",
+    )
+    restored = make_blocked(
+        stage=Stage.IMPL,
+        blocked_reason="plan_scope_drift",
+        created_at=PARK_ROW_CREATED,
+        completed_at=PARK_PARKED_AT,
+        scope_recoveries=[
+            make_receipt(state="invalidated", restored_parked_at=PARK_PARKED_AT)
+        ],
+    )
+    archive = make_blocked(
+        stage=Stage.PLAN,
+        disposition="scope_archive_incomplete",
+        scope_recoveries=[pending],
+    )
+    return [
+        Case(restored, expected=[cmd("show", "--json")]),
+        Case(restored, with_session=False, expected=[cmd("show", "--json")]),
+        Case(archive, expected=[rerun, cmd("requeue")]),
+    ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    _recovery_rule_cases(),
+    ids=["restored-park", "restored-park-no-session", "archive-incomplete"],
+)
+def test_recovery_rules_emit_legal_commands(case: Case) -> None:
+    commands = _commands(case)
+
+    assert commands == case.expected
+    for command in commands:
+        tokens = shlex.split(command)
+        leaf = _resolve_command(tokens[1:])
+        opts = {
+            opt
+            for param in leaf.params
+            if isinstance(param, click.Option)
+            for opt in (*param.opts, *param.secondary_opts)
+        }
+        assert {t for t in tokens if t.startswith("-")} <= opts, command

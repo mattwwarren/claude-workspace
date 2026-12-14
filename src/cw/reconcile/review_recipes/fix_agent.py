@@ -37,7 +37,7 @@ from cw.models import (
     resolve_base_branch,
 )
 from cw.native_daemon import get_native_daemon_client
-from cw.session_retention import find_session_by_id
+from cw.opencode_runner import HOST_KILL_RULE
 from cw.worktree import (
     ReuseRefreshOptions,
     ReuseRefreshReport,
@@ -87,6 +87,8 @@ def _refuse_if_worktree_references_live_session(
         return
     if prior_session_id is None:
         return
+    from cw.session_retention import find_session_by_id
+
     prior_sess = find_session_by_id(prior_session_id)
     if prior_sess is None or prior_sess.status in TERMINAL_SESSION_STATUSES:
         return
@@ -151,9 +153,10 @@ def _fix_worktree_preamble(worktree: Path) -> str:
 
     Answers the background-session system instruction directly, because the
     instruction's own exemption (``.claude/worktrees/``) does not cover cw's
-    ``~/.cw/wt/`` worktrees.
+    ``~/.cw/wt/`` worktrees. It also carries the host-kill rule (#4062): the
+    session is ``headless=False``, so ``cw guard-host-kill`` does not cover it.
     """
-    return _FIX_WORKTREE_PREAMBLE.format(worktree=worktree)
+    return f"{_FIX_WORKTREE_PREAMBLE.format(worktree=worktree)}\n\n{HOST_KILL_RULE}"
 
 
 def dispatch_fix_agent(
@@ -270,7 +273,7 @@ def dispatch_fix_agent(
     :func:`~cw.native_daemon.get_native_daemon_client` several calls down.
     This function is the entry point (``cw.reconcile.fix_dispatch`` has none in
     scope today), so it defaults to the real client when omitted -- the same
-    shape as :func:`cw.session.start_session` -- and tests inject
+    shape as :func:`cw.native_daemon.get_native_daemon_client` -- and tests inject
     :class:`~cw.native_daemon.FakeNativeDaemonClient` here directly.
 
     ``parent`` is resolved via :func:`cw.session_retention.find_session_by_id`
@@ -283,6 +286,8 @@ def dispatch_fix_agent(
     CwError`` would otherwise clear the latch and page the operator for a
     problem the fix agent itself doesn't need the parent link to solve.
     """
+    from cw.session_retention import find_session_by_id
+
     resolved_parent = find_session_by_id(parent)
     effective_parent: str | None = None
     effective_prompt = prompt

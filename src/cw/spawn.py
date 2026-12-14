@@ -14,7 +14,11 @@ from cw._text import redact
 from cw.atomic import atomic_write_text
 from cw.auto_dev_result import AUTO_DEV_RESULT_CURRENT_SCHEMA_VERSION
 from cw.bindings_block import bindings_block_for
-from cw.cli._lazy import GUARD_GIT_STASH_COMMAND, GUARD_HOOK_INSTALL_COMMAND
+from cw.cli._lazy import (
+    GUARD_GIT_STASH_COMMAND,
+    GUARD_HOOK_INSTALL_COMMAND,
+    GUARD_HOST_KILL_COMMAND,
+)
 from cw.config import (
     load_orchestrator_config,
     load_state,
@@ -63,9 +67,12 @@ from cw.session_retention import find_session_by_id
 from cw.stage_verification.impl_operator_directions import with_operator_directions
 from cw.stage_verification.impl_regress_findings import with_regress_findings
 from cw.worker_effort import resolve_worker_effort_args
+from cw.worker_profile_launch import worker_profile_args
+from cw.worker_skill_settings import worker_skill_settings
 from cw.worktree import is_genuinely_live_home_reason, live_home_reason
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from cw.models import ClientConfig
@@ -543,6 +550,9 @@ def _build_hook_settings(context_path: Path) -> dict[str, dict[str, list[object]
                         # #1418: refuses bare `git stash`/`stash pop`, which act
                         # on the stash stack every worktree shares.
                         {"type": "command", "command": GUARD_GIT_STASH_COMMAND},
+                        # #4062: refuses pkill/killall, which match processes
+                        # across the whole host, not this worktree.
+                        {"type": "command", "command": GUARD_HOST_KILL_COMMAND},
                     ],
                 },
                 # #1646: stamp an unresolved-subagent-spawn marker before the
@@ -600,6 +610,7 @@ def _write_hook_context(
     write_stop_hook: bool = True,
     daemon: NativeDaemonClient | None = None,
     bindings_block: str | None = None,
+    extra_settings: Mapping[str, object] | None = None,
 ) -> None:
     """Write hook config + correlation context into the worktree pre-spawn.
 
@@ -719,6 +730,7 @@ def _write_hook_context(
         settings = {
             **_build_hook_settings(context_path.resolve()),
             "env": daemon_worker_tmpdir_env(worktree.resolve()),
+            **(extra_settings or {}),
         }
         atomic_write_text(settings_path, json.dumps(settings, indent=2) + "\n")
     context: dict[str, object] = {
@@ -927,6 +939,9 @@ def spawn_create_impl(
         review_config=client.review,
         daemon=daemon,
         bindings_block=bindings_block_for(client, Harness.CLAUDE_NATIVE, ticket_id),
+        extra_settings=worker_skill_settings(
+            client, lane, worktree, purpose=purpose, orchestrator=orchestrator
+        ),
     )
 
     final_extra: list[str] = []
@@ -936,6 +951,11 @@ def spawn_create_impl(
         resolve_worker_effort_args(client.worker_model, client.worker_effort)
     )
     final_extra.extend(worker_disallowed_tools_arg(orchestrator=orchestrator))
+    final_extra.extend(
+        worker_profile_args(
+            client, lane=lane, cwd=worktree, purpose=purpose, orchestrator=orchestrator
+        )
+    )
     if extra_args:
         final_extra.extend(extra_args)
 
