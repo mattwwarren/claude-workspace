@@ -21,6 +21,7 @@ import pytest
 from tests._shared.step25_gates import (
     GateBed,
     fill_gate_fence,
+    gate2_launch_fence,
     impl_gate_job_body,
 )
 from tests._shared.workflow_text import _REPO_ROOT, _cmd, _norm, _section_between
@@ -496,3 +497,10 @@ def test_adr_0014_states_the_gate_job_invariant() -> None:
     clarification = adr[start : adr.index("## Alternatives considered")]
     assert "No path ends a gate job because time passed." in clarification
     assert "Two cut-offs outside gate jobs remain" in clarification
+
+
+def test_step25_gate2_runs_as_its_own_gate_job() -> None:
+    """Rule 8: gate 2 is a Step 2.5 gate, so it launches as a job (#4268)."""
+    fence = gate2_launch_fence()
+    launch = 'python3 <GATE_JOB> run --name step25-gate2 --command "$GATE_BODY"'
+    assert fence.rstrip().splitlines()[-1].strip() == launch

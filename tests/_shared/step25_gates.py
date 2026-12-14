@@ -199,7 +199,12 @@ def gate2_section() -> str:
 
 
 def gate2_fence() -> str:
-    """Step 2.5 gate 2's own bash fence in ``auto-dev-impl.md``."""
+    """The body of Step 2.5 gate 2's job in ``auto-dev-impl.md`` (#4268)."""
+    return gate_job_body(gate2_launch_fence(), end="CW_STEP25_GATE2")
+
+
+def gate2_launch_fence() -> str:
+    """Gate 2's whole bash fence: the heredoc and the job launch."""
     return _single_bash_fence(gate2_section(), "gate 2")
 
 
@@ -209,13 +214,14 @@ _JOB_BODY_OPEN = "<<'CW_STEP25' || :"
 _JOB_BODY_END = "CW_STEP25"
 
 
-def gate_job_body(fence: str) -> str:
+def gate_job_body(fence: str, *, end: str = _JOB_BODY_END) -> str:
     """The job body a Step 2.5 launch fence holds: the text between its
     ``<<'CW_STEP25' || :`` line and the column-0 ``CW_STEP25`` terminator."""
     lines = fence.splitlines()
-    start = next(i for i, line in enumerate(lines) if line.endswith(_JOB_BODY_OPEN))
-    end = lines.index(_JOB_BODY_END, start + 1)
-    return "\n".join(lines[start + 1 : end]) + "\n"
+    opening = f"<<'{end}' || :"
+    start = next(i for i, line in enumerate(lines) if line.endswith(opening))
+    stop = lines.index(end, start + 1)
+    return "\n".join(lines[start + 1 : stop]) + "\n"
 
 
 def impl_gate_job_fence() -> str:

@@ -666,7 +666,18 @@ git rev-parse --verify origin/<branch-name> || { echo "IMPL_NOT_PUSHED"; exit 1;
 
 Fetching `<base>` alongside `<branch-name>` ensures `origin/<base>` is current before the `merge-base` call below. If the impl branch ref is absent → EXIT `blocked` with `blocker.reason: "impl_not_pushed"`. The agent claimed done but nothing was pushed; the empty-diff vacuous pass would fire on every subsequent gate.
 
-**Gate order.** Gate 2 runs first, in its own call from the session worktree, against refs: it needs no gate path, and its diffs there always name both refs (`"$FORK_POINT" origin/<branch-name>`), so they read the pushed branch whatever the session worktree has checked out. Gates 1, 3, 4 and 5 run inside one gate job, launched under gate 3. That job owns the claim on the gate path, the trap-cleaned temp worktree `$TMPWT` at `origin/<branch-name>`, every check run there, and the cleanup when it exits, all in one shell. The gate paths are keyed by `gate_key.py` (clone identity plus branch), never by `$CW_SESSION`. FORK_POINT is recomputed from `origin` refs in each call that uses it; do not trust the impl agent's reported value.
+**Gate order.** Gate 2 runs first as a gate job launched from the session worktree, against refs: its diffs always name both refs (`"$FORK_POINT" origin/<branch-name>`), so they read the pushed branch whatever the session worktree has checked out. Gates 1, 3, 4 and 5 run inside one gate job, launched under gate 3. That job owns the claim on the gate path, the trap-cleaned temp worktree `$TMPWT` at `origin/<branch-name>`, every check run there, and the cleanup when it exits, all in one shell. The gate paths are keyed by `gate_key.py` (clone identity plus branch), never by `$CW_SESSION`. FORK_POINT is recomputed from `origin` refs in each job that uses it; do not trust the impl agent's reported value.
+
+Resolve the runner in its own call from the session worktree:
+```bash
+GATE_JOB=""
+for candidate in .claude/scripts/gate_job.py scripts/gate_job.py "$HOME/.claude/scripts/gate_job.py"; do
+  if [ -r "$candidate" ]; then GATE_JOB="$candidate"; break; fi
+done
+if [ -n "$GATE_JOB" ] && ! python3 "$GATE_JOB" --help >/dev/null 2>&1; then GATE_JOB=""; fi
+echo "GATE_JOB=$GATE_JOB"
+```
+Substitute the printed path literally in both gate-job launch calls. If no runner resolves, report `gate_not_run` for the affected gate; never run a gate directly.
 
 <!-- el: impl.gate-helper-missing -->
 **Gate helper missing.** A gate job body that cannot resolve `gate_key.py` (after the `cw resolve-installed` poll; its stderr names each candidate's state) prints one line ending `run scripts/install-skills.sh` and exits 1 before touching any gate path; it never falls back to a `$CW_SESSION`- or `$$`-keyed path. In headless mode EXIT `blocked` with `blocker.reason: "impl_failed"` and `blocker.details: "Step 2.5 gate setup: gate_key.py not found — run scripts/install-skills.sh"`, so the orchestrator can self-resolve (ADR-0020) instead of reading a generic implementation failure.
@@ -688,6 +699,8 @@ Fetching `<base>` alongside `<branch-name>` ensures `origin/<base>` is current b
 <!-- el: impl.file-set-is-within-plan-s -->
 2. **File set is within the plan's enumeration** (mechanical, not prose — #1779):
    ```bash
+   {
+   IFS= read -r -d '' GATE_BODY <<'CW_STEP25_GATE2' || :
    # Self-contained: shell state does not persist between fenced Bash calls, so
    # every variable used below is derived here. Run it from the session worktree.
    # Precondition: the cwd is inside a worktree of this repository; from anywhere
@@ -767,8 +780,13 @@ Fetching `<base>` alongside `<branch-name>` ensures `origin/<base>` is current b
        SCOPE_CONFORMANCE_EXIT=$?
      fi
    fi
+CW_STEP25_GATE2
+   }
+   python3 <GATE_JOB> run --name step25-gate2 --command "$GATE_BODY"
    ```
-   Resolution follows "Guard-script path resolution and staleness marker" above for the marker gate, but this call site anchors differently: instead of `$GUARD_ROOT` (a `git rev-parse --show-toplevel` / `cw-context.json` derivation from the ambient cwd), it uses `$SESSION_WT`, derived **inside this fence** from `git worktree list --porcelain`. The one precondition is that the fence runs with its cwd inside some worktree of this repository; from any other cwd the worktree list is empty and the fence hard-stops with exit 3. The fence carries no `$GUARD_ROOT`, no `rev-parse`, and no `$PWD` fallback: shell variables do not persist between fenced Bash calls, so an anchor captured in an earlier fence may simply be unset here, and an ambient re-derivation would resolve to whatever checkout the cwd happens to be. Deriving from the worktree list is correct either way, whether or not the fences share a shell.
+   Run this fence as its own call from the session worktree. While the runner prints `CW_GATE_JOB_PENDING`, run its printed poll command; only `CW_GATE_JOB_DONE` is a verdict. A non-zero `exit=` is read from the last `IMPL_FAILED` or `STALE` line in the job output and follows the gate 2 dispositions below. A lost job is started again; a stale job is started once more. If it returns `CW_GATE_JOB_NOT_RUN`, a second STALE, or three errored calls, park `gate_not_run` at `stage2_impl` with `retry_eligible: false`, `pr: null`, and details beginning `Step 2.5 gate not run: ` naming gate 2, the pushed head, job id or `none`, and the marker line.
+
+   Resolution follows "Guard-script path resolution and staleness marker" above for the marker gate, but this job anchors differently: instead of `$GUARD_ROOT` (a `git rev-parse --show-toplevel` / `cw-context.json` derivation from the ambient cwd), it uses `$SESSION_WT`, derived **inside the job** from `git worktree list --porcelain`. The one precondition is that the job runs with its cwd inside some worktree of this repository; from any other cwd the worktree list is empty and it hard-stops with exit 3. The body carries no `$GUARD_ROOT`, no `rev-parse`, and no `$PWD` fallback: shell variables do not persist between gate-job calls, so an anchor captured in an earlier job may simply be unset here, and an ambient re-derivation would resolve to whatever checkout the cwd happens to be. Deriving from the worktree list is correct either way, whether or not the jobs share a shell.
 
    **The lookup is two-step, and the branch name is only the fallback.** The primary key is `ticket_id` in each candidate worktree's `.claude/cw-context.json` (written by `spawn_create_impl`, `src/cw/spawn.py`) — the one handle that does not depend on what the local branch is called. Keying on `branch refs/heads/<branch-name>` alone was wrong: the impl stage's own branch-discipline bullet says `isolation: "worktree"` provisions the session on an auto-generated `agent-<hash>` branch, and a detached session worktree has no `branch` line at all, so a correct implementation delivered from either shape found nothing and the gate hard-stopped on it. The branch-keyed `awk` stays as the fallback for a worktree carrying no context file (it is gitignored, so a worktree provisioned outside cw has none). No gate worktree is skipped by name: a detached checkout has no `branch` line and carries no `.claude/cw-context.json`. The empty-`$SESSION_WT` hard stop applies when neither step resolves — a second lookup must not soften it, and a context file naming a *different* ticket must not satisfy it.
 
@@ -802,16 +820,7 @@ Fetching `<base>` alongside `<branch-name>` ensures `origin/<base>` is current b
 
    Missing planned files (a planned path absent from the diff) is a separate signal the script deliberately does not fold in → flag as missing work, unchanged.
 
-3. **Test command exit code is 0:** One gate job runs gates 1, 3, 4 and 5 against a fresh checkout of the pushed branch, and has no time limit. Resolve the runner first, in its own call from the session worktree:
-```bash
-GATE_JOB=""
-for candidate in .claude/scripts/gate_job.py scripts/gate_job.py "$HOME/.claude/scripts/gate_job.py"; do
-  if [ -r "$candidate" ]; then GATE_JOB="$candidate"; break; fi
-done
-if [ -n "$GATE_JOB" ] && ! python3 "$GATE_JOB" --help >/dev/null 2>&1; then GATE_JOB=""; fi
-echo "GATE_JOB=$GATE_JOB"
-```
-   It prints `GATE_JOB=<path>`. Shell variables do not survive between Bash calls, so substitute that absolute path literally for `<GATE_JOB>`. Then launch the job as its own call, from the session worktree, never from `$TMPWT`, with `<pushed-head-sha>` filled from `git rev-parse origin/<branch-name>` after the pre-gate fetch. Copy the fence at column 0: indented, its heredoc never ends and bash stops with a syntax error naming `CW_STEP25`, before anything runs.
+3. **Test command exit code is 0:** One gate job runs gates 1, 3, 4 and 5 against a fresh checkout of the pushed branch, and has no time limit. Use the runner path printed before gate 2, substituted literally for `<GATE_JOB>`; do not resolve it again. Launch this job as its own call, from the session worktree, never from `$TMPWT`, with `<pushed-head-sha>` filled from `git rev-parse origin/<branch-name>` after the pre-gate fetch. Copy the fence at column 0: indented, its heredoc never ends and bash stops with a syntax error naming `CW_STEP25`, before anything runs.
 ```bash
 {
 IFS= read -r -d '' GATE_BODY <<'CW_STEP25' || :
