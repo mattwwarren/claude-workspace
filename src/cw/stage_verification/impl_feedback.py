@@ -46,7 +46,7 @@ from cw.models.scope_recovery import (
 )
 from cw.stage_verification.baseline import unmerged_paths
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
-from cw.stage_verification.impl_merge_conflict import IMPL_BLOCK_RELEASE, named_paths
+from cw.stage_verification.impl_merge_conflict import named_paths
 from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
 
 if TYPE_CHECKING:
@@ -66,6 +66,17 @@ _MERGE_CONFLICT_RC: Final = 1
 _MERGE_CLEAN_RC: Final = 0
 _NO_MERGE_HEAD_RC: Final = 1
 _ERROR_TAIL_CHARS: Final = 300
+#: The release for the overwrite block of :func:`merge_default_on_conflict`. It
+#: returns before any merge or turn, so HEAD is still a review feedback's
+#: ``reviewed_sha``: a plain re-run applies it, and moving the row out of IMPL by
+#: hand would drop it.
+_OVERWRITE_BLOCK_RELEASE: Final = (
+    "Then a plain `cw dev-queue requeue <T> -c <C>` re-runs IMPL, review feedback"
+    " included. The one exception is a row with no review feedback whose open PR it"
+    " did not adopt and which already reached REVIEW or FINALIZE. Release that row"
+    " by hand: merge the base branch, push, then `cw dev-queue requeue <T> -c <C>"
+    " --stage review` (`--stage finalize` on a lane with no review stage)."
+)
 
 
 def _stale(why: str) -> ImplBlock:
@@ -380,7 +391,7 @@ def merge_default_on_conflict(
             IMPL_FAILED,
             f"git merge {ref} was not started: it would overwrite untracked "
             f"worktree file(s): {names}. Move or remove them first. "
-            f"{IMPL_BLOCK_RELEASE}",
+            f"{_OVERWRITE_BLOCK_RELEASE}",
         )
     merged = run_git(
         ["merge", "--no-commit", "--no-ff", commit], cwd=worktree, capture_output=True

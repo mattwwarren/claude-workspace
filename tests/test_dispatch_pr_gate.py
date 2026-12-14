@@ -72,6 +72,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.models import TicketTask
+    from cw.models.review_feedback import ReviewFeedback
 
 _CLIENT = "test-client"
 _PR_URL = "https://github.com/acme/widgets/pull/42"
@@ -1164,6 +1165,56 @@ class TestPlainRequeueOfGateParkedRow:
         }
 
 
+def _park_regressed_impl_failed(
+    *, review_feedback: ReviewFeedback | None = None
+) -> TicketTask:
+    """An IMPL row regressed from FINALIZE, spawned, then parked ``impl_failed``."""
+    task = make_task(
+        status=QueueItemStatus.RUNNING,
+        stage=Stage.FINALIZE,
+        stage_high_water=Stage.FINALIZE,
+        session_id="sess-1",
+    )
+    _stage_regress(task, Stage.IMPL)
+    task.review_feedback = review_feedback
+    _apply_spawn_success_fields(task, session_id="sess-2")
+    transition_task_status(task, QueueItemStatus.RUNNING)
+    seed_queue([task], [bound_session_for(task)])
+    blocker = {
+        "stage": "stage2_impl",
+        "reason": "impl_failed",
+        "details": "merging origin/main into this branch conflicts",
+        "retry_eligible": False,
+    }
+    payload = {
+        **_stage_complete_payload(),
+        "ticket_id": ACME_TICKET,
+        "status": "blocked",
+        "blocker": blocker,
+    }
+    apply_staged_decision(task, "blocked", payload, {ACME: get_client(ACME)})
+    assert (task.status, task.stage, task.regressed_into_stage) == (
+        QueueItemStatus.BLOCKED_ON_USER,
+        Stage.IMPL,
+        None,
+    )
+    seed_queue([task], [bound_session_for(task)])
+    return task
+
+
+def _claim_after_open_pr_screen() -> TicketTask | None:
+    """Run the open-PR screen over the stored queue, then claim the next row."""
+    stale = resolve_stale_pr_ticket_ids(get_client(ACME), load_dev_queue())
+    claimed, _ = _claim_next_pending(
+        ACME,
+        lane=queue_row().lane,
+        client=get_client(ACME),
+        config=OrchestratorConfig(),
+        stale_pr_ticket_ids=stale,
+    )
+    return claimed
+
+
 class TestConflictParkRedispatch:
     """#4145: a plain requeue of an IMPL conflict park must reach a worker.
 
@@ -1211,14 +1262,7 @@ class TestConflictParkRedispatch:
         requeue_ticket(ACME_TICKET, ACME, native_daemon=daemon)
 
         _stub_probe(monkeypatch, _OPEN)
-        stale = resolve_stale_pr_ticket_ids(get_client(ACME), load_dev_queue())
-        claimed, _ = _claim_next_pending(
-            ACME,
-            lane=queue_row().lane,
-            client=get_client(ACME),
-            config=OrchestratorConfig(),
-            stale_pr_ticket_ids=stale,
-        )
+        claimed = _claim_after_open_pr_screen()
         assert claimed is not None
         assert (claimed.ticket_id, claimed.stage) == (ACME_TICKET, Stage.IMPL)
 
@@ -1232,36 +1276,7 @@ class TestConflictParkRedispatch:
     ) -> None:
         """A plain requeue of the block parks; the release its text names does not."""
         daemon = install_acme_client(tmp_path, monkeypatch)
-        task = make_task(
-            status=QueueItemStatus.RUNNING,
-            stage=Stage.FINALIZE,
-            stage_high_water=Stage.FINALIZE,
-            session_id="sess-1",
-        )
-        _stage_regress(task, Stage.IMPL)
-        _apply_spawn_success_fields(task, session_id="sess-2")
-        transition_task_status(task, QueueItemStatus.RUNNING)
-        seed_queue([task], [bound_session_for(task)])
-        clients = {ACME: get_client(ACME)}
-        blocker = {
-            "stage": "stage2_impl",
-            "reason": "impl_failed",
-            "details": "merging origin/main into this branch conflicts",
-            "retry_eligible": False,
-        }
-        payload = {
-            **_stage_complete_payload(),
-            "ticket_id": ACME_TICKET,
-            "status": "blocked",
-            "blocker": blocker,
-        }
-        apply_staged_decision(task, "blocked", payload, clients)
-        assert (task.status, task.stage, task.regressed_into_stage) == (
-            QueueItemStatus.BLOCKED_ON_USER,
-            Stage.IMPL,
-            None,
-        )
-        seed_queue([task], [bound_session_for(task)])
+        task = _park_regressed_impl_failed()
         _stub_probe(monkeypatch, _OPEN)
 
         requeue_ticket(ACME_TICKET, ACME, native_daemon=daemon)
@@ -1272,16 +1287,31 @@ class TestConflictParkRedispatch:
         seed_queue([task], [bound_session_for(task)])
         requeue_ticket(ACME_TICKET, ACME, release_to.value, native_daemon=daemon)
 
-        stale = resolve_stale_pr_ticket_ids(get_client(ACME), load_dev_queue())
-        claimed, _ = _claim_next_pending(
-            ACME,
-            lane=queue_row().lane,
-            client=get_client(ACME),
-            config=OrchestratorConfig(),
-            stale_pr_ticket_ids=stale,
-        )
+        claimed = _claim_after_open_pr_screen()
         assert claimed is not None
         assert (claimed.ticket_id, claimed.stage) == (ACME_TICKET, release_to)
+
+    def test_a_review_feedback_impl_failed_block_is_served_by_a_plain_requeue(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The overwrite block returns before any merge, so the feedback still holds.
+
+        A plain requeue must reach IMPL with the findings still attached.
+        """
+        daemon = install_acme_client(tmp_path, monkeypatch)
+        feedback = make_repair_feedback(pr_number=42)
+        _park_regressed_impl_failed(review_feedback=feedback)
+        _stub_probe(monkeypatch, _OPEN)
+
+        requeue_ticket(ACME_TICKET, ACME, native_daemon=daemon)
+
+        claimed = _claim_after_open_pr_screen()
+        assert claimed is not None
+        assert (claimed.ticket_id, claimed.stage) == (ACME_TICKET, Stage.IMPL)
+        assert claimed.review_feedback == feedback
 
     @pytest.mark.parametrize(
         ("stage", "high_water", "disposition"),

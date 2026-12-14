@@ -48,9 +48,11 @@ _log = logging.getLogger(__name__)
 MAX_CONTEXT_FILES: Final = 50
 #: Cap on the paths the emit refusal names.
 MAX_REFUSAL_FILES: Final = 20
-#: Which rows a re-run serves after an IMPL block parks ``impl_failed``, and the
-#: release for the rest. A plain requeue of such a park sets no regress marker, so
-#: the open-PR gate (``cw.dispatch.pr_gate``) parks a row whose PR is open.
+#: Which rows a re-run serves after :func:`codex_completion_conflict` parks
+#: ``impl_failed``, and the release for the rest. The turn has moved HEAD, so
+#: review feedback no longer binds, and a plain requeue of the park sets no regress
+#: marker, so the open-PR gate (``cw.dispatch.pr_gate``) parks a row whose PR is
+#: open.
 IMPL_BLOCK_RELEASE: Final = (
     "A plain `cw dev-queue requeue <T> -c <C>` re-runs IMPL, except on a row with"
     " review feedback, or with an open PR on a row that already reached REVIEW or"
