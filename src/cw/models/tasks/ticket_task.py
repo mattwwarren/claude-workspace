@@ -749,6 +749,12 @@ class TicketTask(BaseModel):
     # the store is read through cw.ticket_snapshot, which checks the digest.
     snapshot_digest: str | None = None
     snapshot_fetched_at: datetime | None = None
+    # GitHub #4245 (RFC 0024 P1) — the sha256 of the row's codex Plan Reviewer
+    # findings ledger (cw.plan_ledger). Durable: no clear site, survives
+    # requeue and regress. Written only by cw.plan_ledger under dev_queue_lock
+    # (a compare-and-set); read only through cw.plan_ledger.read_ledger, which
+    # checks the file's bytes against it.
+    plan_ledger_digest: str | None = None
     # GitHub #1713 — durable detection latch for
     # cw.reconcile.tasks.release_stale_gated_tasks: stamped when a
     # BLOCKED_ON_USER row's gate condition is observed to have cleared (its

@@ -5046,6 +5046,23 @@ sandbox, does everything else:
   revision ran). cw stamps both sign-off markers into
   `.cw/plan.md` from clean verdicts only. On a park the stations are advisory
   and their findings ride in the park comment.
+- **Findings ledger (#4245, RFC 0024 P1).** Every codex PLAN exit that ran
+  the stations records the Plan Reviewer's findings (never Plan Soundness's)
+  in `state_dir()/plan_ledgers/<client>/<ticket>/<sha256>.json`; the row's
+  `plan_ledger_digest` names the current file. A file that is missing,
+  tampered with or unreadable blocks the stage `codex_error` with details
+  `plan ledger untrusted: <missing|mismatch|invalid|too_new>`
+  (`retry_eligible: false`), before any park comment, revision turn or
+  `.cw/plan.md` write; requeueing hits the same block. A write that is
+  refused (over a size or count cap) or fails (disk error, lock timeout, the
+  row moved underneath it) never blocks: the previous ledger and digest stay,
+  nothing is truncated, and the result carries
+  `plan_ledger_not_recorded: <error class>`. A published plan completes the
+  lineage; the next PLAN starts a new one that carries every unresolved
+  `SHOULD_FIX` and `decision` finding forward as `carried_obligations`.
+  There is no recovery command yet (#4291): the only supported manual recovery for
+  an untrusted ledger is `cw dev-queue remove <T> -c <C>` and re-adding the
+  ticket, which discards the row's other state too.
 - **Format re-emit (#4247, RFC 0024 D-P8).** A codex PLAN whose text fails only one of `scope_tier_line`, `files_modified_heading` or `working_plan_heading` gets one read-only re-emit turn per dispatch, shared across revisions. cw accepts the re-emit only when it keeps every line but the named fixes and every gate passes on it; otherwise the original text and its block stand. The re-emit is not charged as an unproductive attempt, and its tokens are recorded under the PLAN stage.
 - **Artifacts and resume (#3464).** cw owns the leading bookkeeping block of
   `.cw/plan-draft.md` and renders it in grammar order on every write (a fresh
@@ -6163,8 +6180,11 @@ review needs another PR merged first), and it does not park the row now.
 
 Operator notes:
 
-- **Downgrades.** The dev-queue schema is v67; read "Plan scope drift recovery
-  (#4042)" below before any downgrade. The merge-prerequisite field
+- **Downgrades.** The dev-queue schema is v68; read "Plan scope drift recovery
+  (#4042)" below before any downgrade. The v68 `plan_ledger_digest` field
+  (#4245) is dropped by an older cw that resaves the queue, and the next
+  codex PLAN then starts a new findings-ledger lineage, silently losing the
+  open decisions and carried obligations the old ledger held. The merge-prerequisite field
   arrived at v65: an older cw that loads and resaves `dev_queue.json` drops
   `merge_prerequisites`, and the gate stops applying (fail-open on downgrade
   only). After any downgrade, re-declare the prerequisites. The v66

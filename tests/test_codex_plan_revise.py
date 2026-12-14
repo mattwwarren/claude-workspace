@@ -17,6 +17,7 @@ from cw.codex_plan._plan_record import (
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
     STAGE_PLAN_REVIEWED,
+    draft_body,
     write_plan_draft,
 )
 from cw.codex_plan._revise import (
@@ -28,12 +29,14 @@ from cw.codex_plan._revise import (
 )
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_review import CODEX_MODEL_CAPACITY
+from cw.dev_queue import load_dev_queue
 from cw.models.operator_resolution import OperatorResolution
 from cw.plan_fingerprint import (
     LeadingBlock,
     compute_body_sha,
     compute_plan_draft_fingerprint,
 )
+from cw.plan_ledger import PlanLedger, read_ledger
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._shared.plan_approval_builders import VIEW, parked_with_token
 from tests._shared.ticket_context import issue_envelope_json, observed_issue_envelope
@@ -527,3 +530,40 @@ class TestWorkingPlan:
         assert "## Binding Pre-flight Resolutions\n\n- Round 1: X" in prompt
         assert "## Review findings to address (MUST_FIX)\n\n- finding" in prompt
         assert PLAN_TURN not in prompt
+
+
+def _ledger() -> PlanLedger:
+    (row,) = load_dev_queue().tasks
+    ledger = read_ledger(row)
+    assert ledger is not None
+    return ledger
+
+
+def test_a_revision_records_both_rounds(harness: Callable[..., Harness]) -> None:
+    h = harness()
+    add_turn(h.runner, PLAN)
+    _stations(
+        h, reviewer=[_must_fix(), station_findings_doc(PLAN_REVIEWER, severity="NIT")]
+    )
+    _revision(h, revise_turn_result(REVISED))
+    result = h.run()
+    assert result.status == "stage_complete"
+    ledger = _ledger()
+    assert ledger.round == 2
+    assert [f.original_severity for f in ledger.findings] == [_MUST_FIX, "NIT"]
+    assert [f.raised_round for f in ledger.findings] == [1, 2]
+    assert ledger.covers(compute_plan_draft_fingerprint(draft_body(REVISED)))
+
+
+def test_an_untrusted_ledger_on_a_must_fix_round_starts_no_revision(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates={"plan_ledger_digest": "a" * 64})
+    add_turn(h.runner, PLAN)
+    _stations(h, reviewer=[_must_fix()])
+    _revision(h, revise_turn_result(REVISED))
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert result.blocker.details == "plan ledger untrusted: missing"
+    assert _revision_calls(h) == []

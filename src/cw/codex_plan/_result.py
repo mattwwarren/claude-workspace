@@ -77,6 +77,9 @@ RESUME_FRICTION: Final = (
     "resumed plan from .cw/plan-draft.md — prior blocked/parked attempt"
 )
 DECISIONS_NOT_RECORDED_PREFIX: Final = "plan_decisions_not_recorded: "
+#: The findings ledger (#4245) refused or failed a write; the stage goes on:
+#: ``plan_ledger_not_recorded: <exception class>``.
+PLAN_LEDGER_NOT_RECORDED_PREFIX: Final = "plan_ledger_not_recorded: "
 #: A completing run replaced an existing ``.cw/plan.md`` (#3498):
 #: ``plan_md_replaced: old=<fp|unreadable> new=<fp> backup=<ok|failed>``.
 PLAN_MD_REPLACED_PREFIX: Final = "plan_md_replaced: "
