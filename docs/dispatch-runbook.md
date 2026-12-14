@@ -5060,7 +5060,7 @@ sandbox, does everything else:
   `plan_ledger_not_recorded: <error class>`. A published plan completes the
   lineage; the next PLAN starts a new one that carries every unresolved
   `SHOULD_FIX` and `decision` finding forward as `carried_obligations`.
-  There is no recovery command yet: the only supported manual recovery for
+  There is no recovery command yet (#4291): the only supported manual recovery for
   an untrusted ledger is `cw dev-queue remove <T> -c <C>` and re-adding the
   ticket, which discards the row's other state too.
 - **Format re-emit (#4247, RFC 0024 D-P8).** A codex PLAN whose text fails only one of `scope_tier_line`, `files_modified_heading` or `working_plan_heading` gets one read-only re-emit turn per dispatch, shared across revisions. cw accepts the re-emit only when it keeps every line but the named fixes and every gate passes on it; otherwise the original text and its block stand. The re-emit is not charged as an unproductive attempt, and its tokens are recorded under the PLAN stage.
