@@ -9,6 +9,7 @@ the report checker fails closed on every inconsistent set of shard reports.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -68,6 +69,9 @@ def _inner_project(root: Path) -> Path:
 
 def _pytest(inner: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """Run pytest on the inner project from the repo root (seeded-violation pattern)."""
+    # An inherited `-q` would double the one `_collected_ids` passes and change
+    # the output it parses.
+    env = {key: value for key, value in os.environ.items() if key != "PYTEST_ADDOPTS"}
     return subprocess.run(
         [
             sys.executable,
@@ -86,6 +90,7 @@ def _pytest(inner: Path, *args: str) -> subprocess.CompletedProcess[str]:
             str(inner),
         ],
         cwd=_REPO_ROOT,
+        env=env,
         capture_output=True,
         text=True,
         timeout=INNER_TIMEOUT_S,
