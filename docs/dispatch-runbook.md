@@ -2763,6 +2763,16 @@ role again with the frame contract restated. The sentinel's
 `friction_highlights` gains `reviewer_reprompted: <role> (frame_missing)`. A
 second frame-less answer parks the role as before.
 
+**Hand-back cause (#4191).** A reviewer report that arrives as a
+`[Subagent hand-back]` message is delivered only through the `message`
+argument of its `SubagentHandback` call. Two shapes lose the frame: (A) a
+complete frame written as ordinary text, then a `SubagentHandback` call with a
+prose summary; (B) no frame anywhere in `message`. The re-prompt preamble now
+names that one delivery shape. `record-reprompt --handback` and
+`record-failure --handback` (with `--reason unparseable_response`) record the
+likely cause in the failure `detail`, and the park's `blocker.details` quotes
+that detail, so the park names the cause.
+
 **If it still parks,** a plain same-tip requeue is the release:
 `cw dev-queue requeue <T> -c <C>`. A second park on the same role means that
 role's spec or prompt is wrong. Escalate that; do not requeue again.
