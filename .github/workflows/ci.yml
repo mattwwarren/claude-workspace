@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
         with:
-          # diff-cover needs main's history to compute the patch diff
+          # The CHANGELOG freeze check and the tests read git history and tags
           fetch-depth: 0
           # check_changelog_frozen.py diffs CHANGELOG.md against release tags
           fetch-tags: true
@@ -172,8 +172,9 @@ jobs:
         run: uv run python -m tests._ci_shard_plugin shard-data
 
       # `coverage combine` takes the explicit file paths: a directory argument
-      # would pick up only `.coverage.*` names. The XML is written with one
-      # `<source>` per measured root, as the single-run step used to write.
+      # would pick up only `.coverage.*` names. This job passes no `--cov`, so
+      # the XML is written with a single `<source>` (the repo root) and
+      # repo-relative filenames, which diff-cover resolves.
       - name: Combine shard coverage
         run: |
           uv run coverage combine shard-data/coverage-*
