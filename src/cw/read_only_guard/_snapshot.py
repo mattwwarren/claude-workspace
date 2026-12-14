@@ -92,6 +92,7 @@ class TurnSnapshot:
     ignore_sources: tuple[tuple[str, str], ...]
     ignored_entries: frozenset[str] = field(default=frozenset(), compare=False)
     tolerated_status: tuple[StatusEntry, ...] = field(default=(), compare=False)
+    tolerated_hidden: tuple[tuple[str, str], ...] = field(default=(), compare=False)
     hidden: tuple[str, ...] = field(default=(), compare=False)
 
     @property
@@ -227,12 +228,13 @@ def _index_digest(worktree: Path, tolerated: frozenset[str]) -> str:
             continue
         digest.update(os.fsencode(record) + b"\0")
     # ``ls-files -s`` omits the flags that hide a path from ``git status``.
-    for tag, path in _hidden_entries(worktree, tolerated):
-        digest.update(os.fsencode(f"{tag} {path}") + b"\0")
+    for tag, path in _hidden_entries(worktree):
+        if path not in tolerated:
+            digest.update(os.fsencode(f"{tag} {path}") + b"\0")
     return digest.hexdigest()
 
 
-def _hidden_entries(worktree: Path, tolerated: frozenset[str]) -> list[tuple[str, str]]:
+def _hidden_entries(worktree: Path) -> list[tuple[str, str]]:
     """``(tag, path)`` for tracked paths ``git status`` will not report.
 
     ``ls-files -v`` tags an assume-unchanged entry in lower case and a
@@ -243,13 +245,13 @@ def _hidden_entries(worktree: Path, tolerated: frozenset[str]) -> list[tuple[str
     return [
         (tag, path)
         for tag, path in entries
-        if (tag.islower() or tag == _SKIP_WORKTREE_TAG) and path not in tolerated
+        if tag.islower() or tag == _SKIP_WORKTREE_TAG
     ]
 
 
 def _hidden_paths(worktree: Path, tolerated: frozenset[str]) -> set[str]:
     """Hidden tracked paths; only these need hashing outside the status list."""
-    return {path for _, path in _hidden_entries(worktree, tolerated)}
+    return {path for _, path in _hidden_entries(worktree) if path not in tolerated}
 
 
 def _git_or_unset(worktree: Path, argv: list[str]) -> str | None:
@@ -391,6 +393,13 @@ def _read(
     tolerated_status = tuple(entry for entry in raw_status if entry not in status)
     ignored = ignored_on_disk(worktree)
     hidden = _hidden_paths(worktree, tolerated)
+    tolerated_hidden = tuple(
+        sorted(
+            (path, path_digest(worktree / path))
+            for _, path in _hidden_entries(worktree)
+            if path in tolerated
+        )
+    )
     paths = sorted({path for _, entry in status for path in entry} | hidden)
     return TurnSnapshot(
         head=head,
@@ -406,6 +415,7 @@ def _read(
         ignore_sources=_ignore_sources(worktree, status, ignored, tolerated),
         ignored_entries=ignored,
         tolerated_status=tolerated_status,
+        tolerated_hidden=tolerated_hidden,
         hidden=tuple(sorted(hidden)),
     )
 

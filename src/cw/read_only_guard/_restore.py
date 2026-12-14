@@ -251,7 +251,10 @@ def _path_refusal(
     head_moved = after.head != before.head
     touched = set(after.status_paths()) | set(committed)
     if head_moved and (
-        touched & tolerated or before.tolerated_status or after.tolerated_status
+        touched & tolerated
+        or before.tolerated_status
+        or after.tolerated_status
+        or before.tolerated_hidden != after.tolerated_hidden
     ):
         return WHY_TOLERATED_AT_RISK, _Plan((), frozenset(), head_moved)
     paths = tuple(sorted(touched - tolerated))
@@ -448,7 +451,13 @@ def _restore_locked(request: RestoreRequest, plan: _Plan) -> CycleRestore:
     if (
         current is None
         or current != after
-        or (plan.head_moved and current.tolerated_status != after.tolerated_status)
+        or (
+            plan.head_moved
+            and (
+                current.tolerated_status != after.tolerated_status
+                or current.tolerated_hidden != after.tolerated_hidden
+            )
+        )
     ):
         return _stop(request, WHY_CHANGED_BEFORE_RESTORE, plan.paths)
     ref, failed = _pin(worktree, after, plan, request.tolerated, request.refusal)
@@ -483,7 +492,13 @@ def _restore_locked(request: RestoreRequest, plan: _Plan) -> CycleRestore:
     if (
         current is None
         or current != after
-        or (plan.head_moved and current.tolerated_status != after.tolerated_status)
+        or (
+            plan.head_moved
+            and (
+                current.tolerated_status != after.tolerated_status
+                or current.tolerated_hidden != after.tolerated_hidden
+            )
+        )
     ):
         return _cycle_restore(
             False,
