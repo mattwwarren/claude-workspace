@@ -1,25 +1,48 @@
 """Stop-hook and PreToolUse template written into a worker's settings.local.json.
 
 Moved out of :mod:`cw.spawn` (#3967 Commit A, a pure move): ``spawn.py`` is
-over the module-size ceiling, and the removal helpers that land in later
-commits must match exactly what :func:`_build_hook_settings` writes, so the
-template lives beside them.
+over the module-size ceiling, and the removal helpers below must match exactly
+what :func:`_build_hook_settings` writes, so the template lives beside them.
+
+The removal half (#3967) is the inverse of ``spawn._write_hook_context`` for a
+checkout that is not a dispatch worktree: it strips only cw's own entries from
+``settings.local.json`` and removes ``cw-context.json`` and its lock, and only
+while the context file still names the session whose files are being removed.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import shlex
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
+from cw._hook_context import _read_cw_context
+from cw.atomic import atomic_write_text
 from cw.cli._lazy import (
     GUARD_GIT_STASH_COMMAND,
     GUARD_HOOK_INSTALL_COMMAND,
     GUARD_HOST_KILL_COMMAND,
 )
-from cw.models import BASH_TOOL_NAME, MONITOR_TOOL_NAME
+from cw.models import (
+    BASH_TOOL_NAME,
+    HOOK_CONTEXT_RELATIVE_PATH,
+    MONITOR_TOOL_NAME,
+    TERMINAL_SESSION_STATUSES,
+)
+from cw.session_retention import find_session_by_id
+from cw.worktree._paths import resolve_worker_tmpdir
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from cw.models import Session
+
+logger = logging.getLogger(__name__)
+
+_SETTINGS_FILE_NAME = "settings.local.json"
+_LOCK_FILE_NAME = "cw-context.json.lock"
+_TMPDIR_ENV_KEYS = ("TMPDIR", "TMP", "TEMP")
 
 
 # Hook matcher for the subagent-spawning tool (#1646).
@@ -190,3 +213,235 @@ def _build_hook_settings(context_path: Path) -> dict[str, dict[str, list[object]
             ],
         }
     }
+
+
+# ---------------------------------------------------------------------------
+# Removal (#3967)
+# ---------------------------------------------------------------------------
+
+
+def _context_owner(worktree: Path) -> str | None:
+    """The ``session_id`` in *worktree*'s ``cw-context.json``, or None."""
+    context = _read_cw_context(str(worktree))
+    if context is None:
+        return None
+    owner = context.get("session_id")
+    return owner if isinstance(owner, str) and owner else None
+
+
+def _cw_hook_commands(context_path: Path) -> set[str]:
+    """Every hook command the template writes for *context_path*, derived not copied."""
+    commands: set[str] = set()
+    for entries in _build_hook_settings(context_path.resolve())["hooks"].values():
+        for entry in entries:
+            hooks = entry.get("hooks") if isinstance(entry, dict) else None
+            if not isinstance(hooks, list):
+                continue
+            commands.update(
+                hook["command"]
+                for hook in hooks
+                if isinstance(hook, dict) and isinstance(hook.get("command"), str)
+            )
+    return commands
+
+
+def _strip_matcher_entry(entry: object, commands: set[str]) -> tuple[object, bool]:
+    """Return *entry* without cw's commands, and whether it should be dropped.
+
+    An entry is dropped only when cw's removal emptied it: an operator's own
+    empty entry, or a shape the template never writes, passes through.
+    """
+    if not isinstance(entry, dict):
+        return entry, False
+    hooks = entry.get("hooks")
+    if not isinstance(hooks, list):
+        return entry, False
+    kept = [
+        hook
+        for hook in hooks
+        if not (isinstance(hook, dict) and hook.get("command") in commands)
+    ]
+    if len(kept) == len(hooks):
+        return entry, False
+    return {**entry, "hooks": kept}, not kept
+
+
+def _strip_hooks(hooks: object, commands: set[str]) -> object:
+    """Return the settings ``hooks`` value without cw's entries.
+
+    An event is dropped only when this removal emptied it.
+    """
+    if not isinstance(hooks, dict):
+        return hooks
+    result: dict[str, object] = {}
+    for event, entries in hooks.items():
+        if not isinstance(entries, list):
+            result[event] = entries
+            continue
+        kept: list[object] = []
+        changed = False
+        for entry in entries:
+            stripped, drop = _strip_matcher_entry(entry, commands)
+            changed = changed or drop or stripped is not entry
+            if not drop:
+                kept.append(stripped)
+        if kept or not changed:
+            result[event] = kept
+    return result
+
+
+def _strip_env(env: object, tmpdir: str) -> object:
+    """Return the settings ``env`` value without cw's TMPDIR pins.
+
+    A key is removed only when its value is exactly the per-worktree scratch
+    dir cw wrote, so an operator's own value survives.
+    """
+    if not isinstance(env, dict):
+        return env
+    return {
+        key: value
+        for key, value in env.items()
+        if not (key in _TMPDIR_ENV_KEYS and value == tmpdir)
+    }
+
+
+def _cleaned_settings(
+    worktree: Path, context_path: Path, settings_path: Path
+) -> dict[str, object] | None:
+    """Return the parsed settings without cw's entries, or None to leave the file.
+
+    None for a missing, unreadable, malformed or non-object file: an operator's
+    file that cw cannot parse is never rewritten.
+    """
+    try:
+        raw = json.loads(settings_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        logger.warning("left %s in place: cannot parse it: %s", settings_path, exc)
+        return None
+    if not isinstance(raw, dict):
+        logger.warning("left %s in place: it is not a JSON object", settings_path)
+        return None
+    cleaned: dict[str, object] = dict(raw)
+    commands = _cw_hook_commands(context_path)
+    tmpdir = str(resolve_worker_tmpdir(worktree.resolve()))
+    if "hooks" in cleaned:
+        _replace_or_drop(cleaned, "hooks", _strip_hooks(cleaned["hooks"], commands))
+    if "env" in cleaned:
+        _replace_or_drop(cleaned, "env", _strip_env(cleaned["env"], tmpdir))
+    return cleaned
+
+
+def _replace_or_drop(cleaned: dict[str, object], key: str, stripped: object) -> None:
+    """Set ``cleaned[key]``, or drop it when stripping emptied a non-empty value."""
+    if stripped == {} and cleaned[key] != {}:
+        del cleaned[key]
+    else:
+        cleaned[key] = stripped
+
+
+def _write_or_unlink_settings(settings_path: Path, cleaned: dict[str, object]) -> None:
+    """Unlink an emptied settings file, else rewrite it; log, never raise."""
+    try:
+        if cleaned:
+            atomic_write_text(settings_path, json.dumps(cleaned, indent=2) + "\n")
+        else:
+            settings_path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("could not update %s: %s", settings_path, exc)
+
+
+def _unlink(path: Path) -> None:
+    """Unlink *path*; a failure is logged, never raised."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("could not remove %s: %s", path, exc)
+
+
+def remove_cw_hook_files(worktree: Path, *, session_id: str) -> None:
+    """Remove cw's hook and context files from *worktree* for *session_id*.
+
+    Acts only while ``cw-context.json`` names *session_id*. Strips cw's own
+    entries from ``settings.local.json`` (every key, hook and env var that is
+    not cw's survives), then removes ``cw-context.json`` and its lock. Never
+    raises: an unreadable or unwritable file is logged and left.
+
+    Why the owner is re-read before each write: ``_write_hook_context`` may
+    overwrite the files for a new session once the old one is terminal, and a
+    removal that ran on the first read would delete the new session's files.
+    The re-checks narrow that race; they do not close it, because
+    ``_write_hook_context`` takes no lock and writes the settings before the
+    context, so a spawn between those two writes still reads as the old owner.
+    """
+    if _context_owner(worktree) != session_id:
+        return
+    context_path = worktree / HOOK_CONTEXT_RELATIVE_PATH
+    settings_path = context_path.with_name(_SETTINGS_FILE_NAME)
+    cleaned = _cleaned_settings(worktree, context_path, settings_path)
+    if cleaned is not None:
+        if _context_owner(worktree) != session_id:
+            return
+        _write_or_unlink_settings(settings_path, cleaned)
+    if _context_owner(worktree) != session_id:
+        return
+    _unlink(context_path)
+    _unlink(context_path.with_name(_LOCK_FILE_NAME))
+    logger.info("removed cw hook files for session %s from %s", session_id, worktree)
+
+
+def remove_main_checkout_hook_files(session: Session) -> None:
+    """Remove *session*'s cw files when it is homed on the client's main checkout.
+
+    A dispatch worker lives in its own worktree and never matches, so its files
+    are untouched. Called when a session is closed or completes through the
+    Stop hook.
+    """
+    home = session.worktree_path or session.workspace_path
+    if home.resolve() == session.workspace_path.resolve():
+        remove_cw_hook_files(home, session_id=session.id)
+
+
+class KeptHookFiles(NamedTuple):
+    """cw files :func:`clear_stale_main_checkout_hooks` left in place.
+
+    *live* is True when the owner resolved to a non-terminal session, False when
+    the owner could not be found.
+    """
+
+    session_id: str
+    live: bool
+
+
+def _resolve_owner(owner: str) -> Session | None:
+    """The session that is exactly *owner*, hot state then archives, or None.
+
+    An unreadable archive counts as not found: this caller deletes files, so an
+    owner it cannot prove terminal is kept.
+    """
+    try:
+        found = find_session_by_id(owner)
+    except (OSError, ValueError) as exc:
+        logger.warning("cannot resolve the owner %s of cw hook files: %s", owner, exc)
+        return None
+    return found if found is not None and found.id == owner else None
+
+
+def clear_stale_main_checkout_hooks(workspace: Path) -> KeptHookFiles | None:
+    """Remove cw files in *workspace* left by a terminal session; report any kept.
+
+    Deletes only for an owner that resolves to a terminal session. Absence from
+    state is not proof of staleness, because a spawn writes its files before the
+    session is registered. Returns None when nothing was kept.
+    """
+    owner = _context_owner(workspace)
+    if owner is None:
+        return None
+    found = _resolve_owner(owner)
+    if found is None:
+        return KeptHookFiles(owner, live=False)
+    if found.status not in TERMINAL_SESSION_STATUSES:
+        return KeptHookFiles(owner, live=True)
+    remove_cw_hook_files(workspace, session_id=owner)
+    return None

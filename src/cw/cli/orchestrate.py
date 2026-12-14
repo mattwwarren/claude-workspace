@@ -8,6 +8,7 @@ import os
 import sys
 import time
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import click
 
@@ -33,6 +34,7 @@ from cw.exceptions import (
 )
 from cw.models import (
     DEFAULT_LANE,
+    HOOK_CONTEXT_RELATIVE_PATH,
     OrchestratorEventType,
     SessionPurpose,
     SessionStatus,
@@ -64,7 +66,13 @@ from cw.orchestrator_session import (
 )
 from cw.reconcile import ProposedAction
 from cw.spawn import spawn_create_impl
+from cw.spawn_hooks import clear_stale_main_checkout_hooks
 from cw.stuck_pending import STUCK_PENDING_MINUTES
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from cw.spawn_hooks import KeptHookFiles
 
 logger = logging.getLogger(__name__)
 
@@ -750,6 +758,27 @@ def _orchestrator_prompt(client_name: str, *, channel_reachable: bool) -> str:
     )
 
 
+def _kept_hook_files_warning(workspace: Path, kept: KeptHookFiles) -> str:
+    """The stderr line for cw files left in *workspace* (live or unknown owner)."""
+    context_path = workspace / HOOK_CONTEXT_RELATIVE_PATH
+    settings_path = context_path.with_name("settings.local.json")
+    holder = kept.session_id
+    if kept.live:
+        return (
+            f"warning: {context_path} belongs to live session {holder}, so cw "
+            f"left it in place. cw guard-cwd blocks Bash in {workspace}, "
+            "including in this orchestrator, while that file is there. To "
+            f"remove it, run: cw spawn close {holder}"
+        )
+    return (
+        f"warning: {context_path} names session {holder}, which cw cannot find. "
+        f"It may still be starting, so cw left {context_path} and "
+        f"{settings_path} in place. cw guard-cwd blocks Bash in {workspace}, "
+        "including in this orchestrator. If no session is using that checkout, "
+        f"delete {context_path} and remove cw's hooks from {settings_path}."
+    )
+
+
 @main.command(name="orchestrator-start")
 @click.option("--name", default=ORCHESTRATOR_AGENT, help="Session label.")
 @click.option(
@@ -781,11 +810,25 @@ def orchestrator_start(
     ``.mcp.json`` is not touched. Without ``--client`` the client is inferred
     from the current directory.
 
+    No Stop hook or context file is written for the session. Before the spawn,
+    cw files that a closed or completed session left in the workspace are
+    removed: ``.claude/cw-context.json`` and cw's own entries in
+    ``.claude/settings.local.json``. Files whose owning session is live, or
+    cannot be found, are kept and reported on stderr.
+
     On a terminal (stdin and stdout both a TTY) the command then attaches this
     terminal to the session, which blocks until you detach. ``--detach`` skips
     the attach and prints the ``claude attach`` command. A non-TTY caller never
     attaches. An attach failure never fails the spawn: the command prints the
     attach command to stderr and exits 0.
+
+    The Claude daemon stops a finished or waiting session that is left unattached
+    for about an hour, and its cw-operator pushes stop with it. Stay attached, or
+    pin the session with Ctrl+T in ``claude agents``; otherwise pushes stop after
+    about an hour. cw adds no keep-alive (#4309). A stopped and restarted
+    orchestrator session does NOT keep the dangerously-load-development-channels
+    flag, so it receives no more pushes: start a new one with ``cw
+    orchestrator-start``.
 
     The session registers as an orchestrator (``Session.is_orchestrator``) so
     it does not occupy a client-ceiling slot.
@@ -795,6 +838,9 @@ def orchestrator_start(
     channel_reachable = operator_channel_reachable(base_url)
     if not channel_reachable:
         click.echo(unreachable_warning(base_url), err=True)
+    kept = clear_stale_main_checkout_hooks(client_cfg.workspace_path)
+    if kept is not None:
+        click.echo(_kept_hook_files_warning(client_cfg.workspace_path, kept), err=True)
     sid = new_session_id()
     config_path = write_orchestrator_mcp_config(sid, client_cfg.name)
     try:

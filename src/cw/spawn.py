@@ -676,6 +676,12 @@ def spawn_create_impl(
     chars) is stored on the Session as ``surface_ref`` so reconcile can
     check liveness against the daemon's roster.
 
+    *orchestrator* (#3967) marks a ``cw orchestrator-start`` session: it is
+    registered with ``is_orchestrator`` and gets no hook or context file (see
+    the comment at the :func:`_write_hook_context` call and ADR-0003's #3967
+    amendment). ``purpose=ORCHESTRATE`` bindings are not orchestrators in this
+    sense and still get both files.
+
     *session_id* (#3170) sets the new session's cw id instead of the
     ``Session.id`` default factory, for a caller that must name something by
     the id before the launch (``cw orchestrator-start`` keys its per-session
@@ -735,34 +741,39 @@ def spawn_create_impl(
     # propagated. See GitHub issue #147. The daemon is resolved first so the
     # hook-context conflict check can corroborate liveness with it (#2077).
     daemon = native_daemon or get_native_daemon_client()
-    _write_hook_context(
-        worktree,
-        session_id=sess.id,
-        session_name=sess.name,
-        client=client.name,
-        purpose=purpose.value,
-        ticket_id=ticket_id,
-        origin=SessionOrigin.DAEMON,
-        headless=headless,
-        task=task,
-        wall_clock_budget_seconds=wall_clock_budget_seconds,
-        default_branch=client.default_branch,
-        base_branch=(
-            base_branch
-            if base_branch is not None
-            else resolve_base_branch(client, task)
-        ),
-        workspace_path=client.workspace_path,
-        lane=lane,
-        merge_gate_ignore_paths=client.merge_gate_ignore_paths,
-        merge_gate_enabled=client.merge_gate_enabled,
-        review_config=client.review,
-        daemon=daemon,
-        bindings_block=bindings_block_for(client, Harness.CLAUDE_NATIVE, ticket_id),
-        extra_settings=worker_skill_settings(
-            client, lane, worktree, purpose=purpose, orchestrator=orchestrator
-        ),
-    )
+    # Why (#3967): a registered orchestrator is not a worker. Its Stop hook
+    # would complete it at the end of its first turn, and cw-context.json would
+    # make `cw guard-cwd` block Bash in the main checkout it runs from. It
+    # writes no hook or context file; every other DAEMON session still does.
+    if not orchestrator:
+        _write_hook_context(
+            worktree,
+            session_id=sess.id,
+            session_name=sess.name,
+            client=client.name,
+            purpose=purpose.value,
+            ticket_id=ticket_id,
+            origin=SessionOrigin.DAEMON,
+            headless=headless,
+            task=task,
+            wall_clock_budget_seconds=wall_clock_budget_seconds,
+            default_branch=client.default_branch,
+            base_branch=(
+                base_branch
+                if base_branch is not None
+                else resolve_base_branch(client, task)
+            ),
+            workspace_path=client.workspace_path,
+            lane=lane,
+            merge_gate_ignore_paths=client.merge_gate_ignore_paths,
+            merge_gate_enabled=client.merge_gate_enabled,
+            review_config=client.review,
+            daemon=daemon,
+            bindings_block=bindings_block_for(client, Harness.CLAUDE_NATIVE, ticket_id),
+            extra_settings=worker_skill_settings(
+                client, lane, worktree, purpose=purpose, orchestrator=orchestrator
+            ),
+        )
 
     final_extra: list[str] = []
     if client.worker_model:

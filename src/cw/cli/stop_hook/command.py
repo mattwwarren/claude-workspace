@@ -51,6 +51,7 @@ from cw.events import record_event
 from cw.models import OrchestratorEventType, SessionOrigin
 from cw.native_daemon import get_native_daemon_client
 from cw.reconcile import holds_staged_emit_result
+from cw.spawn_hooks import remove_main_checkout_hook_files
 
 if TYPE_CHECKING:
     from cw.cli.stop_hook.headless import _HeadlessResolution
@@ -227,6 +228,11 @@ def signal_stop() -> None:
         task_already_terminal=resolution.task_already_terminal,
     )
     record_event(OrchestratorEventType.SESSION_COMPLETED, payload)
+
+    # #3967: a session homed on the main checkout (a `cw orchestrate start`
+    # binding) must not leave cw's files there once it is complete. Dispatch
+    # workers live in their own worktree and never match.
+    remove_main_checkout_hook_files(session)
 
     # Native bg workers stay registered with the Claude daemon as
     # ``idle`` after their turn ends; without an explicit stop they

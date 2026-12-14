@@ -103,8 +103,7 @@ def test_launch_args_order_and_no_strict_mcp_config(tmp_path: Path) -> None:
         ORCHESTRATOR_AGENT,
         "--mcp-config",
         str(config),
-        "--dangerously-load-development-channels",
-        ORCHESTRATOR_CHANNEL,
+        f"--dangerously-load-development-channels={ORCHESTRATOR_CHANNEL}",
     ]
     assert ORCHESTRATOR_AGENT == "cw-orchestrator"
     assert ORCHESTRATOR_CHANNEL == "server:cw-operator"
