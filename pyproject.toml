@@ -1,6 +1,6 @@
 [project]
 name = "claude-workspace"
-version = "1.123.0"
+version = "1.124.0"
 description = "Multi-session workspace orchestrator for Claude Code"
 readme = "README.md"
 authors = [

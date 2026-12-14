@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.124.0] - 2026-12-14
+
 ### Added
 
 - **A codex PLAN gets one format re-emit per dispatch for named mechanical gates (#4247, RFC 0024 D-P8).** A plan that fails only `scope_tier_line`, `files_modified_heading` or `working_plan_heading` gets one read-only re-emit turn. cw keeps the re-emit only when its text changes nothing but the named fixes, then reruns every gate on it; a refused re-emit keeps the original block. The budget is shared across revisions, the re-emit is not an unproductive attempt, and its tokens are recorded.
