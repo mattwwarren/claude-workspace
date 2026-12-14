@@ -1666,6 +1666,7 @@ def station_findings_doc(
     status: str = "ok",
     detail: str = "checked the plan against the ticket",
     plan_fields: Mapping[str, object] | None = None,
+    document_fields: Mapping[str, object] | None = None,
 ) -> CodexRunResult:
     """A plan review station's reply: a ``ReviewerFindingsDocument`` ``-o`` file.
 
@@ -1690,18 +1691,18 @@ def station_findings_doc(
         }
         for each in ([] if severity is None else [severity]) + list(severities)
     ]
+    document: dict[str, object] = {
+        "reviewer_role": role,
+        "status": status,
+        "detail": detail,
+        "findings": findings,
+        **(document_fields or {}),
+    }
     return CodexRunResult(
         returncode=0,
         stdout="",
         stderr="",
-        output_file_content=json.dumps(
-            {
-                "reviewer_role": role,
-                "status": status,
-                "detail": detail,
-                "findings": findings,
-            }
-        ),
+        output_file_content=json.dumps(document),
     )
 
 

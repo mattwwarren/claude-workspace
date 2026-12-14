@@ -20,6 +20,7 @@ Split out of the flat ``cli/stop_hook.py`` (#2496).
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -37,9 +38,11 @@ from cw.config import (
 )
 from cw.exceptions import CwError
 from cw.models import TERMINAL_SESSION_STATUSES, SessionOrigin, SessionStatus
-from cw.reconcile import _has_terminal_sentinel
+from cw.reconcile import _has_terminal_sentinel, impl_branch_verdicts_for_session
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
     from cw.cli.stop_hook.headless import _HeadlessResolution
     from cw.cli.stop_hook.sentinel import _PreparedSentinel
     from cw.models import CwState, Session
@@ -83,6 +86,11 @@ class _LockedStop(NamedTuple):
     session: Session
     claude_session_id: object
     resolution: _HeadlessResolution
+
+
+def _headless_context(context: dict[str, object]) -> bool:
+    """True when the hook context marks a headless dispatch session."""
+    return bool(context.get(_HEADLESS_CONTEXT_KEY))
 
 
 class _StopSkipped(NamedTuple):
@@ -140,7 +148,7 @@ def _prepare_sentinel_before_lock(
     cannot be read -- logged, never raised, so the locked section still
     harvests the sentinel, without scope verification.
     """
-    if not context.get(_HEADLESS_CONTEXT_KEY):
+    if not _headless_context(context):
         return None
     snapshot = _peek_session_for_stop(cw_session_id)
     if (
@@ -167,6 +175,29 @@ def _defers_without_sentinel(prepared: _PreparedSentinel | None) -> bool:
     "not prepared" and never defers here.
     """
     return prepared is not None and prepared.sentinel is None
+
+
+def _impl_branch_verdicts_before_lock(
+    context: dict[str, object],
+    *,
+    cw_session_id: str,
+    prepared: _PreparedSentinel | None,
+) -> AbstractContextManager[None]:
+    """Probe the session's IMPL branch for a conflict with no lock held (#4145).
+
+    The locked section routes a claude-native completion through the
+    ``branch_behind_main`` gate, which reads a precomputed verdict and runs no
+    git there (ADR-0019). This step computes that verdict first, for a headless
+    Stop that will route a sentinel, and returns the context manager that
+    installs it around the locked section. A non-headless Stop, or one that
+    defers for want of a sentinel, gets a no-op and runs no git. The returned
+    manager is built here, so no git runs when the ``with`` enters it.
+    """
+    if not _headless_context(context) or _defers_without_sentinel(prepared):
+        return nullcontext()
+    return impl_branch_verdicts_for_session(
+        str(context.get("ticket_id")), cw_session_id
+    )
 
 
 def _prepare_usage_before_lock(
@@ -266,9 +297,14 @@ def _resolve_stop_under_lock(
         ticket_id_value=ticket_id_value,
         will_complete=complete_session and not _defers_without_sentinel(prepared),
     )
+    # #4145: bound before the `with`, so the conflict probe's git runs with no
+    # lock held; the statement only installs the verdict it computed.
+    verdicts = _impl_branch_verdicts_before_lock(
+        context, cw_session_id=cw_session_id, prepared=prepared
+    )
     # Why not mutate_state: dual-lock (dev_queue_lock nested at the TIMED_OUT path).
     # The daemon.stop() network call runs in signal_stop after this lock releases.
-    with sessions_lock():
+    with sessions_lock(), verdicts:
         state = load_state()
         session = next((s for s in state.sessions if s.id == cw_session_id), None)
         if session is None:

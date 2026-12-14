@@ -18,7 +18,7 @@ from cw.cli._shell_scan import (
     any_nested_script,
     basename,
     command_matches,
-    dash_c_script,
+    dash_c_scripts,
     gate_job_command,
     gate_job_run_args,
     is_gate_job_token,
@@ -421,10 +421,18 @@ class TestDashCScript:
             (["-lc", "echo hi"], "echo hi"),
             (["--norc", "-c", "echo hi"], "echo hi"),
             (["-e", "-c", "x"], "x"),
+            (["-o", "pipefail", "-c", "x"], "x"),
+            (["+o", "posix", "-c", "x"], "x"),
+            (["-O", "extglob", "-c", "x"], "x"),
+            (["+O", "extglob", "-c", "x"], "x"),
+            (["-euo", "pipefail", "-c", "x"], "x"),
+            (["-co", "pipefail", "x"], "x"),
+            (["-c", "-o", "pipefail", "x"], "x"),
+            (["-c", "--", "x"], "x"),
         ],
     )
     def test_finds_the_script(self, args: list[str], expected: str) -> None:
-        assert dash_c_script(args) == expected
+        assert dash_c_scripts(args) == [expected]
 
     @pytest.mark.parametrize(
         "args",
@@ -435,10 +443,43 @@ class TestDashCScript:
             ["-e"],
             ["--command", "x"],
             ["script.sh", "-c", "x"],
+            ["-o", "pipefail", "script.sh"],
+            ["-c", "-o", "pipefail"],
+            ["-o"],
+            # bash takes ``-c`` as the option name and runs nothing.
+            ["-o", "-c", "echo hi"],
         ],
     )
     def test_no_script(self, args: list[str]) -> None:
-        assert dash_c_script(args) is None
+        assert dash_c_scripts(args) == []
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["-oc", "pipefail", "pkill x"],
+            ["-eoc", "pipefail", "pkill x"],
+            ["-eox", "pipefail", "-c", "pkill x"],
+            ["-Oc", "extglob", "pkill x"],
+            ["-oo", "pipefail", "errexit", "-c", "pkill x"],
+        ],
+    )
+    def test_each_value_letter_in_a_cluster_takes_a_value(
+        self, args: list[str]
+    ) -> None:
+        assert "pkill x" in dash_c_scripts(args)
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["-oerrexit", "-c", "pkill x"],
+            ["-coerrexit", "pkill x"],
+            ["-coerrexit", "pkill x", "arg0"],
+            ["-c", "-onomatch", "pkill x"],
+        ],
+    )
+    def test_attached_option_name_takes_no_value(self, args: list[str]) -> None:
+        """zsh reads the rest of an ``-o`` cluster as the option name."""
+        assert "pkill x" in dash_c_scripts(args)
 
 
 class TestNestedScripts:
@@ -487,6 +528,8 @@ class TestCommandMatches:
     @pytest.mark.parametrize(
         "command",
         [
+            "printf '%s' bash -o pipefail -c \"O'Reilly\"; needle",
+            'zsh -coerrexit needle "O\'Reilly"',
             'cat <<EOF\nbash -c "don\'t"\nEOF\nneedle',
             'bash -c "don\'t"\nneedle',
             'bash -c "don\'t"; eval needle',
@@ -497,6 +540,9 @@ class TestCommandMatches:
         self, command: str
     ) -> None:
         assert command_matches(command, _starts_with("needle"))
+
+    def test_unparseable_nested_script_alone_does_not_match(self) -> None:
+        assert not command_matches('bash -c "O\'Reilly"', _starts_with("needle"))
 
     def test_unparseable_nested_script_ends_only_its_segments_nested_scan(
         self, monkeypatch: pytest.MonkeyPatch
@@ -564,6 +610,28 @@ class TestCommandMatches:
             return " ".join(segment) == "git stash"
 
         assert command_matches("git \\\nstash", git_stash)
+
+
+class TestWithoutRedirects:
+    """#4062: the redirect stripper is the shared scanner's `without_redirects`."""
+
+    def test_drops_file_and_fd_redirects_with_their_operands(self) -> None:
+        from cw.cli._shell_scan import line_segments, without_redirects
+
+        assert without_redirects(["pkill", "x", ">", "/dev/null"]) == ["pkill", "x"]
+        assert without_redirects(line_segments("pkill x 2>&1")[0]) == ["pkill", "x"]
+
+    def test_keeps_a_bare_number_before_the_operator_as_an_argument(self) -> None:
+        from cw.cli._shell_scan import without_redirects
+
+        # The scanner drops an fd number that touches its operator, so a number
+        # that survives before one is an argument (``pkill 2 >& 1``).
+        assert without_redirects(["pkill", "2", ">&", "1"]) == ["pkill", "2"]
+
+    def test_keeps_plain_tokens(self) -> None:
+        from cw.cli._shell_scan import without_redirects
+
+        assert without_redirects(["cat", "plain", "token"]) == ["cat", "plain", "token"]
 
 
 class TestGateJobRecogniser:

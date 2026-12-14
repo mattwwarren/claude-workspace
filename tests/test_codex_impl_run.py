@@ -56,6 +56,7 @@ from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.outbox import OutboxRole
 from cw.scope_grants import review_policy_fingerprint
 from cw.stage_verification.impl_block import ImplBlock, RefusalKind
+from cw.stage_verification.impl_feedback import ProbeOutcome, probe_default_branch
 from cw.stage_verification.push import SYNTHETIC_MISMATCH_PREFIX
 from cw.ticket_snapshot import TicketSnapshot, normalize_ticket_id, write_snapshot
 from cw.tracker import TRACKER_LINEAR
@@ -851,21 +852,6 @@ def test_a_tolerated_path_does_not_excuse_an_unlisted_dirty_path_at_start(
     assert h.runner.calls == []
 
 
-def test_merge_conflict_with_default_branch_on_fresh_row_blocks(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    conflict = MergeProbe("conflict", "a" * 40, ("clash.py",), "")
-    with patch(
-        "cw.stage_verification.impl_feedback.probe_default_merge", return_value=conflict
-    ):
-        result = h.run()
-    _assert_block(result, "impl_failed")
-    assert result.blocker is not None
-    assert result.blocker.details.startswith("merge_conflict_with_default_branch")
-    assert h.runner.calls == []
-
-
 def test_stale_head_fails_closed_before_any_turn(
     harness: Callable[..., Harness],
 ) -> None:
@@ -1491,6 +1477,38 @@ def test_repair_conflict_merges_default_then_commit_concludes_the_merge(
     assert not [f for f in result.friction_highlights if "dirty_start" in f]
 
 
+def test_the_merge_takes_the_commit_the_probe_saw(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    """#4145: the base moves to a commit that merges cleanly between the probe and
+    the merge; the turn still gets the merge its prompt describes."""
+    h = harness(repair=True)
+    _conflicting_repair(h, tmp_path)
+    probed: list[str] = []
+
+    def _probe_then_base_moves(worktree: Path, *, base_branch: str) -> ProbeOutcome:
+        outcome = probe_default_branch(worktree, base_branch=base_branch)
+        probed.append(git_in(worktree, "rev-parse", "origin/main"))
+        push_commit_to_origin(h.origin, "main", tmp_path / "side", "clash.py", "mine\n")
+        # A sibling worktree's fetch updates the shared tracking ref.
+        git_in(worktree, "fetch", "origin", "main")
+        return outcome
+
+    # The base's side, so the moved base still merges and the run can complete.
+    h.turn(files={"clash.py": "theirs\n"})
+    with patch(
+        "cw.codex_impl._pre_turn.probe_default_branch",
+        side_effect=_probe_then_base_moves,
+    ):
+        result = h.run()
+
+    assert result.status == "stage_complete"
+    parents = git_in(h.worktree, "rev-list", "--parents", "-n", "1", "HEAD").split()
+    assert parents[2:] == probed
+    (call,) = h.impl_calls
+    assert "- clash.py" in str(call["stdin"]).split("Default-branch merge")[1]
+
+
 def test_a_merge_that_cannot_start_blocks_before_the_turn(
     harness: Callable[..., Harness], tmp_path: Path
 ) -> None:
@@ -1503,6 +1521,61 @@ def test_a_merge_that_cannot_start_blocks_before_the_turn(
         result = h.run()
     _assert_block(result, "impl_failed")
     assert h.runner.calls == []
+
+
+def test_a_base_that_conflicts_during_the_turn_blocks_instead_of_completing(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    """#4145: the pre-turn probe was clean, so only the completion boundary can
+    see a base that moved into conflict while the turn ran."""
+    h = harness()
+    commit_tracked_file(h.worktree, "prior.py")
+    reply = editing_reply(
+        h.worktree,
+        {WIDGET: "WIDGET = 1\n"},
+        impl_turn_result(impl_sentinel(ticket_id=TICKET)),
+    )
+
+    def _base_moves(argv: list[str], stdin: str | None) -> CodexRunResult:
+        push_commit_to_origin(
+            h.origin, "main", tmp_path / "side", "prior.py", "theirs\n"
+        )
+        # A sibling worktree's fetch updates the shared tracking ref.
+        git_in(h.worktree, "fetch", "origin", "main")
+        return reply(argv, stdin)
+
+    h.runner.add(stdin_contains(IMPL_TURN), _base_moves)
+    result = h.run()
+    _assert_block(result, "impl_failed")
+    assert result.blocker is not None
+    assert "conflicts in 1 file(s): prior.py" in result.blocker.details
+    assert (
+        "The re-run merges and resolves them. A plain `cw dev-queue requeue <T> -c"
+        " <C>` re-runs IMPL, except on a row with review feedback, or with an open"
+        " PR on a row that already reached REVIEW or FINALIZE. Release those rows"
+        " by hand: merge the base branch, push, then `cw dev-queue requeue <T> -c"
+        " <C> --stage review` (`--stage finalize` on a lane with no review stage)."
+    ) in result.blocker.details
+    assert h.origin_tip() == h.head()
+    assert not [e for e in stage_events() if e[1].get("stage") == "s2_impl_complete"]
+
+
+def test_an_unavailable_completion_probe_warns_and_completes(
+    harness: Callable[..., Harness], caplog: pytest.LogCaptureFixture
+) -> None:
+    h = harness()
+    h.turn()
+    unavailable = MergeProbe("unavailable", None, (), "origin/main does not resolve")
+    with patch(
+        "cw.stage_verification.impl_merge_conflict.probe_default_merge",
+        return_value=unavailable,
+    ):
+        result = h.run()
+    assert result.status == "stage_complete", result.blocker and result.blocker.details
+    assert (
+        f"impl_completion_merge_check_skipped: ticket={TICKET} "
+        "reason=origin/main does not resolve" in caplog.text
+    )
 
 
 def test_repair_conflict_with_a_planned_file_edit_still_trips_gate2(

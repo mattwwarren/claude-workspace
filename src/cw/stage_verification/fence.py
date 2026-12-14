@@ -226,6 +226,7 @@ def check_fix_fence(
     finding_files: frozenset[str],
     cycle: int,
     touched: set[str],
+    merge_edits: frozenset[str] = frozenset(),
 ) -> FenceBreach | None:
     """Return the first fence breach for the cycle's staged changes, or ``None``.
 
@@ -237,8 +238,13 @@ def check_fix_fence(
     as in-scope. The base is the loop's shared one
     (:func:`~cw.review_convergence.resolve_loop_diff_base`, #2823), so the fence
     measures the same branch diff the review does.
+
+    *merge_edits* (#4145) are paths the cycle changed away from a conflict
+    merge's own result. They are held to *allowed_files* whether or not they
+    show in *touched* or the net diff: reverting or deleting a change the base
+    made leaves a path equal to both ``HEAD`` and the fork point.
     """
-    if not touched:
+    if not touched and not merge_edits:
         return None
     base = git_output(
         ["merge-base", resolve_loop_diff_base(worktree, base_branch), "HEAD"],
@@ -248,7 +254,9 @@ def check_fix_fence(
     after = _name_only(worktree, ["--cached", base])
     breach = _revert_breach(before, after, finding_files, cycle)
     if breach is None and allowed_files is not None:
-        breach = _scope_breach(after, touched, allowed_files, cycle)
+        breach = _scope_breach(
+            after | merge_edits, touched | merge_edits, allowed_files, cycle
+        )
     return breach
 
 

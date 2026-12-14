@@ -496,7 +496,19 @@ def test_adr_0014_states_the_gate_job_invariant() -> None:
     start = adr.index("## Clarification (#4268): a quality gate job has no time limit")
     clarification = adr[start : adr.index("## Alternatives considered")]
     assert "No path ends a gate job because time passed." in clarification
-    assert "Two cut-offs outside gate jobs remain" in clarification
+    assert "One cut-off outside gate jobs remains" in clarification
+
+
+def test_adr_0014_states_the_repair_job_invariant() -> None:
+    adr = _norm(
+        (_REPO_ROOT / "docs" / "adr" / "0014-timers-never-destroy-work.md").read_text(
+            encoding="utf-8"
+        )
+    )
+    start = adr.index("## Clarification (#4269): a repair-path command has no time")
+    clarification = adr[start : adr.index("## Alternatives considered")]
+    assert "Slow is a signal." in clarification
+    assert "Nothing is killed" in clarification
 
 
 def test_step25_gate2_runs_as_its_own_gate_job() -> None:

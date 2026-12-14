@@ -17,7 +17,7 @@ from cw.codex_fix_loop.commit import _git_commit, _staged_paths
 from cw.codex_fix_loop.hook_failure import as_hook_failure
 from cw.codex_impl._gate_repair import run_gate_repair, with_repair_friction
 from cw.codex_impl._post import finish
-from cw.codex_impl._pre_turn import _CYCLE, fence_allowlist, merge_files
+from cw.codex_impl._pre_turn import _CYCLE, fence_allowlist
 from cw.codex_impl._result import IMPL_NOT_PUSHED, impl_commit_message
 from cw.codex_impl._type_gate import run_type_check_gate
 from cw.codex_lane_config import _resolve_codex_fix_loop_growth_guard_enabled
@@ -46,6 +46,7 @@ from cw.stage_verification.impl_merge_adopt import (
     merge_unconcluded_block,
     merge_unresolved_block,
 )
+from cw.stage_verification.impl_merge_scope import TurnScope, measure_turn_scope
 from cw.stage_verification.posted_text import redact_and_cap
 from cw.stage_verification.push import push_and_verify_head
 
@@ -96,8 +97,14 @@ def _no_change_block(run: _Run) -> ImplBlock:
     return ImplBlock(IMPL_FAILED, details)
 
 
-def _fence_blocks(run: _Run, flow: _Flow, touched: set[str]) -> ImplBlock | None:
-    """Gate 1 (empty diff), the file fence and the growth guard."""
+def _fence_blocks(
+    run: _Run, flow: _Flow, touched: set[str], turn: TurnScope
+) -> ImplBlock | None:
+    """Gate 1 (empty diff), the file fence and the growth guard.
+
+    The fence allows what the conflict merge brought in (``turn.exempt``) and
+    holds everything the turn did beyond it to the plan.
+    """
     if (run.repair or flow.pre.resume is not None) and not touched:
         return _no_change_block(run)
     block = check_empty_diff(run.worktree, flow.base)
@@ -115,8 +122,8 @@ def _fence_blocks(run: _Run, flow: _Flow, touched: set[str]) -> ImplBlock | None
         # stays on client.default_branch: the sensitive-files registry is the root.
         block = no_plan_sensitive_block(
             run.worktree,
-            touched=touched,
-            allowed_files=flow.pre.allowed | merge_files(flow),
+            touched=touched | turn.edited,
+            allowed_files=flow.pre.allowed | turn.exempt,
             scope_tier=tier,
             default_branch=run.client.default_branch,
         )
@@ -125,10 +132,11 @@ def _fence_blocks(run: _Run, flow: _Flow, touched: set[str]) -> ImplBlock | None
     breach = check_fix_fence(
         run.worktree,
         base_branch=run.base_branch,
-        allowed_files=fence_allowlist(flow),
+        allowed_files=fence_allowlist(flow, turn.exempt),
         finding_files=frozenset(),
         cycle=_CYCLE,
         touched=touched,
+        merge_edits=turn.merge_edits,
     )
     if breach is not None:
         return fence_block(breach)
@@ -136,16 +144,15 @@ def _fence_blocks(run: _Run, flow: _Flow, touched: set[str]) -> ImplBlock | None
 
 
 def _gate_blocks(
-    run: _Run, flow: _Flow, touched: set[str], scratch: Path
+    run: _Run, flow: _Flow, touched: set[str], turn: TurnScope, scratch: Path
 ) -> ImplBlock | None:
     """Gate 2 (scope conformance), the repo's quality gates, then gate 4.
 
-    Gate 2 is handed the touched list minus the conflict merge's merge-side
-    files: cw's merge brought those in, the model did not edit them (the fence
-    and the growth guard still cover them). A resumed run adds the files of the
-    commits already on the branch.
+    Gate 2 is handed the turn's own work (``turn.edited``): what cw's conflict
+    merge brought in unchanged, and the conflicted files, are left out. A
+    resumed run adds the files of the commits already on the branch.
     """
-    scoped = touched - merge_files(flow)
+    scoped = set(turn.edited)
     if flow.pre.resume is not None:
         # The earlier commits are scope-checked too (#3529).
         scoped |= (
@@ -241,24 +248,36 @@ def _ceiling_block(
 
 def _verify(
     run: _Run, flow: _Flow, scratch: Path, ceiling: frozenset[str] | None
-) -> tuple[ImplBlock | None, set[str]]:
-    """Measure the tree and run every pre-commit check: ``(block, touched)``.
+) -> tuple[ImplBlock | None, set[str], TurnScope]:
+    """Measure the tree and run every pre-commit check: ``(block, touched, turn)``.
 
     *ceiling* bounds a repair turn's paths when the plan has no manifest to
-    fence it; the first pass passes ``None``.
+    fence it; the first pass passes ``None``. Committing is not part of this:
+    ``_after_turn`` commits once, after the last verification.
     """
     # First, before the first staging: cw's `git add -A` (reached through
     # cycle_touched_paths) marks every unmerged path resolved, and the turn
     # cannot write the index, so the check is only discriminating until then.
     unresolved = _merge_marker_block(run, flow)
     if unresolved is not None:
-        return unresolved, set()
+        return unresolved, set(), TurnScope(frozenset())
     touched = cycle_touched_paths(run.worktree, flow.baseline)
+    turn = measure_turn_scope(
+        run.worktree, merge=flow.merge, baseline=flow.baseline, touched=touched
+    )
     block = (
         _ceiling_block(touched, ceiling)
-        or _fence_blocks(run, flow, touched)
-        or _gate_blocks(run, flow, touched, scratch)
+        or _fence_blocks(run, flow, touched, turn)
+        or _gate_blocks(run, flow, touched, turn, scratch)
     )
+    return block, touched, turn
+
+
+def _recheck(
+    run: _Run, flow: _Flow, scratch: Path, ceiling: frozenset[str] | None
+) -> tuple[ImplBlock | None, set[str]]:
+    """The repair's re-measure: ``_verify`` without the turn scope."""
+    block, touched, _ = _verify(run, flow, scratch, ceiling)
     return block, touched
 
 
@@ -293,7 +312,7 @@ def _after_turn(
     run: _Run, flow: _Flow, payload: dict[str, Any], scratch: Path
 ) -> AutoDevResult:
     """Steps 4-5 for a parsed, schema-valid, completing turn."""
-    block, touched = _verify(run, flow, scratch, None)
+    block, touched, turn = _verify(run, flow, scratch, None)
     repair = None
     if block is not None:
         repair = run_gate_repair(
@@ -301,8 +320,9 @@ def _after_turn(
             flow,
             block,
             scratch,
-            partial(_verify, run, flow, scratch),
+            partial(_recheck, run, flow, scratch),
             turn_touched=frozenset(touched),
+            turn_exempt=turn.exempt,
         )
         if repair is not None:
             block, touched = repair.block, set(repair.touched)

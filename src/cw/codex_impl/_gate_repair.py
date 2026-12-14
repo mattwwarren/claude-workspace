@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Final
 
 from cw.bindings_block import bindings_block_for
 from cw.codex_fix_loop.commit import _render_allowed_files
-from cw.codex_impl._pre_turn import fence_allowlist, merge_files
+from cw.codex_impl._pre_turn import fence_allowlist
 from cw.codex_impl._prompt import _escape_injected_fences
 from cw.codex_plan._prompt import _section
 from cw.codex_runner import relabeled
@@ -173,19 +173,21 @@ def run_gate_repair(
     recheck: Recheck,
     *,
     turn_touched: frozenset[str],
+    turn_exempt: frozenset[str],
 ) -> GateRepair | None:
     """Run the one repair turn for a repairable *block*; ``None`` when not eligible.
 
-    *turn_touched* is the set the first verification measured: with no plan
-    manifest to fence the repair, the repair may touch only those paths plus
-    the conflict merge's files (the ceiling, checked before any gate runs).
+    *turn_touched* is the set the first verification measured and *turn_exempt*
+    the part of it that is not the turn's own work (the conflict merge's). With
+    no plan manifest to fence the repair, the repair may touch only the first
+    turn's paths (the ceiling, checked before any gate runs).
     """
     if block.kind not in REPAIRABLE_KINDS:
         return None
-    allowed = fence_allowlist(flow)
+    allowed = fence_allowlist(flow, turn_exempt)
     ceiling = None
     if allowed is None:
-        ceiling = turn_touched | merge_files(flow)
+        ceiling = turn_touched
         allowed = ceiling
     _log.warning(
         "codex IMPL %s: gate refusal (%s); running one repair turn",

@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from cw.reconcile.review_recipes.mechanical_repair_git import run_declared_command
+from cw.declared_command import run_declared_command
 from cw.review_engine.constants import (
     COMPLETION_FAILED_REASONS,
     COMPLETION_REASON_CHECK_UNVERIFIABLE,

@@ -69,6 +69,13 @@ if TYPE_CHECKING:
 
 _SHELLS: Final = frozenset({"bash", "sh", "zsh", "dash"})
 _EVAL: Final = "eval"
+_END_OF_OPTIONS: Final = "--"
+# A shell also ends its options at a lone ``-``; a lone ``+`` it skips.
+_SHELL_END_OF_OPTIONS: Final = frozenset({_END_OF_OPTIONS, "-"})
+# Shell option letters that take a value (``-o pipefail``, ``+O extglob``).
+_SHELL_VALUE_OPTIONS: Final = ("o", "O")
+# Long shell options that take a separate value (bash, then zsh).
+_SHELL_VALUE_LONG_OPTIONS: Final = frozenset({"--rcfile", "--init-file", "--emulate"})
 # The gate job runner (#4267): its ``--command`` string is a script that
 # ``gate_slot`` hands to ``bash -c``, so the guards scan it like one.
 _GATE_JOB_SCRIPT: Final = "gate_job.py"
@@ -507,14 +514,85 @@ def basename(token: str) -> str:
     return token.rsplit("/", 1)[-1]
 
 
-def dash_c_script(args: list[str]) -> str | None:
-    """The script a shell's ``-c`` (alone or in a cluster like ``-lc``) runs."""
-    for index, arg in enumerate(args):
-        if not arg.startswith("-"):
-            return None
-        if not arg.startswith("--") and "c" in arg[1:]:
-            return args[index + 1] if index + 1 < len(args) else None
-    return None
+_REDIRECT_CHARS: Final = frozenset("<>&")
+
+
+def without_redirects(tokens: list[str]) -> list[str]:
+    """*tokens* minus redirections (``> file``, ``2>&1``) and their operands.
+
+    A redirection is not an argument to the command, so ``git stash > /dev/null``
+    is still a bare stash. A number is dropped only when it is the operand of an
+    operator (``>&2``, ``2>&1``): the scanner already removed an fd number that
+    touches its operator (``2>f``), so a number that survives before an operator
+    is an argument (``git stash drop 1 >f``). In bash ``2 >& 1`` is likewise an
+    argument followed by a redirection to fd 1.
+
+    The operand check comes first: the token after an operator is always its
+    operand, even one that reads like an operator.
+    """
+    kept: list[str] = []
+    skip_operand = False
+    for token in tokens:
+        if skip_operand:
+            skip_operand = False
+        elif token and set(token) <= _REDIRECT_CHARS:
+            skip_operand = True
+        else:
+            kept.append(token)
+    return kept
+
+
+def _value_per_letter(cluster: str) -> int:
+    """bash: each ``o``/``O`` in a cluster takes one following argument."""
+    return sum(cluster.count(letter) for letter in _SHELL_VALUE_OPTIONS)
+
+
+def _value_after_cluster(cluster: str) -> int:
+    """zsh: letters after ``o`` are the option name, so only a final one waits."""
+    return int(cluster.endswith(_SHELL_VALUE_OPTIONS))
+
+
+def _script_after_options(
+    args: list[str], values_taken: Callable[[str], int]
+) -> str | None:
+    """The ``-c`` script in *args*, skipping *values_taken* arguments per cluster."""
+    runs_script = False
+    index = 0
+    while index < len(args) and args[index].startswith(("-", "+")):
+        arg = args[index]
+        index += 1
+        if arg in _SHELL_END_OF_OPTIONS:
+            break
+        if arg.startswith("--"):
+            index += int(arg in _SHELL_VALUE_LONG_OPTIONS)
+            continue
+        runs_script = runs_script or (arg.startswith("-") and "c" in arg[1:])
+        index += values_taken(arg)
+    return args[index] if runs_script and index < len(args) else None
+
+
+def dash_c_scripts(args: list[str]) -> list[str]:
+    """The scripts a shell's ``-c`` (alone or in a cluster like ``-lc``) may run.
+
+    The script is the first operand after the options, so an option's value
+    (``-o pipefail``) is skipped rather than read as the end of the options.
+    Shells disagree on how many values a cluster such as ``-oc`` takes, so both
+    readings are returned: a guard must not allow what either one would run.
+    """
+    found = (
+        _script_after_options(args, values_taken)
+        for values_taken in (_value_per_letter, _value_after_cluster)
+    )
+    return list(dict.fromkeys(script for script in found if script is not None))
+
+
+def _is_parseable(script: str) -> bool:
+    """Whether :func:`line_segments` can tokenise *script*."""
+    try:
+        line_segments(script)
+    except ValueError:
+        return False
+    return True
 
 
 def is_gate_job_token(token: str) -> bool:
@@ -557,21 +635,29 @@ def gate_job_run_args(segment: list[str]) -> list[str] | None:
     return segment[start + 2 :]
 
 
+# Why: a shell or `eval` is looked for at any position, not only the command
+# word, so that a shell behind a runner the guard does not know is still
+# inspected. The accepted cost: a printed example such as
+# `printf '%s' bash -c '...'` is treated as a script.
 def nested_scripts(segment: list[str]) -> Iterator[str]:
     """Scripts *segment* hands to ``bash -c`` (or another shell), ``eval``, or a
     gate job's ``--command`` (#4267: ``gate_slot`` runs it with ``bash -c``).
 
     One at a time: each ``eval`` word yields the whole suffix after it, so
-    building them all first takes memory quadratic in the number of words.
+    building them all first takes memory quadratic in the number of words. A
+    ``-c`` reading that :func:`line_segments` cannot tokenise is dropped on its
+    own, so one unparseable reading never hides the other reading of the same
+    shell word (#4062).
     """
     for index, token in enumerate(segment):
         name = basename(token)
         if name == _EVAL:
             yield " ".join(segment[index + 1 :])
         elif name in _SHELLS:
-            script = dash_c_script(segment[index + 1 :])
-            if script is not None:
-                yield script
+            # A redirection may sit between `-c` and its script.
+            for candidate in dash_c_scripts(without_redirects(segment[index + 1 :])):
+                if _is_parseable(candidate):
+                    yield candidate
         elif is_gate_job_token(token):
             script = gate_job_command(segment[index + 1 :])
             if script is not None:

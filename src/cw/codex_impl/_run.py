@@ -8,7 +8,7 @@ so a stage fault completes the session as ``unexpected_error`` at
 1. Pre-turn: the snapshot refresh, the plan (recovered when absent), the
    rendered prompt, the live-PR bind of any review feedback, the branch guards
    and the read-only default-branch probe. Any failure blocks before a turn.
-2. The clean-start baseline, the conflict merge (repair rows only), and the
+2. The clean-start baseline, the conflict merge (any conflicting row), and the
    pinned quality gates.
 3. One write-capable ``codex exec`` turn with no timeout (ADR-0014). The turn
    never stages, commits or pushes.
@@ -56,7 +56,13 @@ from cw.codex_fix_loop.provenance import (
 from cw.codex_impl._argv import build_impl_argv, require_impl_sandbox_argv
 from cw.codex_impl._post import STAGE_IMPL_STARTED, early_stamp, finish
 from cw.codex_impl._post_turn import _STDERR_TAIL_CHARS, _after_turn, _push
-from cw.codex_impl._pre_turn import _CYCLE, _prepare, _start, fence_allowlist
+from cw.codex_impl._pre_turn import (
+    _CYCLE,
+    _prepare,
+    _start,
+    fence_allowlist,
+    merge_files,
+)
 from cw.codex_impl._prompt import IMPL_DOCS, IMPL_TURN_SCHEMA, render_impl_prompt
 from cw.codex_impl._result import (
     ImplTurnFailure,
@@ -94,6 +100,7 @@ from cw.stage_verification.impl_block import (
     IMPL_FAILED,
     ImplBlock,
 )
+from cw.stage_verification.impl_feedback import abort_leftover_merge
 from cw.stage_verification.impl_gates import fence_block, staged_totals
 from cw.stage_verification.impl_plan_pin import pin_plan, restore_plan
 from cw.stage_verification.impl_resume import Disposition
@@ -244,7 +251,7 @@ class _Run:
             _log.warning(
                 "codex impl: could not measure the refused turn", exc_info=True
             )
-        preserve_and_reset(
+        restored = preserve_and_reset(
             self.worktree,
             review_artifacts=flow.baseline.review_artifacts,
             ticket=self.task.ticket_id,
@@ -253,6 +260,8 @@ class _Run:
             reason=block.reason,
             provenance=functools.partial(self._seed, block, flow, repair),
         )
+        if restored is None:
+            abort_leftover_merge(self.worktree)
         return measured
 
     @staticmethod
@@ -273,7 +282,7 @@ class _Run:
             stage="impl",
             base=flow.base,
             plan_digest=digest_plan_text(flow.pre.plan_text),
-            fence=fence_allowlist(flow),
+            fence=fence_allowlist(flow, merge_files(flow)),
             kind=block.kind,
             diagnostics=block.details,
             first_refusal=first,

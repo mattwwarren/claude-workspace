@@ -40,12 +40,20 @@ from cw.result import (
     validate_payload,
 )
 from tests._clients_yaml import staged_client, write_clients_yaml
+from tests._reconcile_helpers import _stage_complete_payload
+from tests._shared.git_repos import (
+    DEFAULT_REPO_SHARED_FILE,
+    conflicting_default_repo,
+    git_in,
+    leave_conflicting_merge,
+)
 from tests._shared.session_seeding import (
     _audit_failure_logged,
     _fail_audit_append,
     _plan_pending_payload,
     _seed_daemon_session,
 )
+from tests._shared.stop_hook_context import _write_hook_context_file
 from tests._shared.workflow_text import _REPO_ROOT
 
 _PAYLOAD_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -1859,3 +1867,112 @@ class TestOpencodeDoorCollision:
             )
         assert outcome.refused is True
         assert outcome.existing_source == LastResultSource.GIT_SYNTHESIS
+
+
+_IMPL_REFUSAL = (
+    "cw result emit refused stage_complete at stage2_impl: merging origin/main "
+    "into this branch conflicts in 1 file(s): shared.txt. Run `git fetch origin "
+    "main`, merge origin/main (or finish the merge already in progress), resolve "
+    "every conflict, commit, push and emit again. If it cannot be resolved, emit "
+    "status blocked with blocker.reason impl_failed naming the files."
+)
+
+
+def _impl_complete(**overrides: object) -> str:
+    return json.dumps({**_stage_complete_payload(), **overrides})
+
+
+class TestResultEmitImplMergeConflict:
+    """#4145: an IMPL ``stage_complete`` is refused while HEAD conflicts."""
+
+    @pytest.fixture
+    def conflicting(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        make_git_repo: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> Path:
+        worktree = conflicting_default_repo(make_git_repo, "emit-4145")
+        _write_hook_context_file(worktree, session_id="test1234")
+        _seed_worker_session(tmp_path, tmp_config_dir, worktree)
+        monkeypatch.chdir(worktree)
+        return worktree
+
+    @staticmethod
+    def _emit(payload: str) -> Any:
+        return CliRunner().invoke(main, ["result", "emit", "-"], input=payload)
+
+    @staticmethod
+    def _recorded() -> object:
+        session = next(s for s in load_state().sessions if s.id == "test1234")
+        return session.last_result
+
+    def test_a_conflicting_stage_complete_is_refused(self, conflicting: Path) -> None:
+        result = self._emit(_impl_complete())
+
+        assert result.exit_code == 1
+        assert f"{_IMPL_REFUSAL}\nNo session state was modified.\n" in result.output
+        assert self._recorded() is None
+        context = json.loads(
+            (conflicting / ".claude" / "cw-context.json").read_text(encoding="utf-8")
+        )
+        assert STAGED_EMIT_RESULT_KEY not in context
+
+    def test_a_merged_and_resolved_branch_is_accepted(self, conflicting: Path) -> None:
+        leave_conflicting_merge(conflicting)
+        (conflicting / DEFAULT_REPO_SHARED_FILE).write_text(
+            "RESOLVED\ntwo\nthree\nfour\nfive\n", encoding="utf-8"
+        )
+        git_in(conflicting, "add", DEFAULT_REPO_SHARED_FILE)
+        git_in(conflicting, "commit", "--no-edit")
+
+        result = self._emit(_impl_complete())
+
+        assert result.exit_code == 0, result.output
+        assert self._recorded() is not None
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            pytest.param(
+                {
+                    "status": "blocked",
+                    "blocker": {
+                        "stage": "s2",
+                        "reason": "impl_failed",
+                        "details": "conflicts in shared.txt",
+                    },
+                },
+                id="blocked",
+            ),
+            pytest.param({"stage_reached": "stage3_review"}, id="non-impl"),
+        ],
+    )
+    def test_other_payloads_are_accepted_while_conflicting(
+        self, conflicting: Path, overrides: dict[str, object]
+    ) -> None:
+        result = self._emit(_impl_complete(**overrides))
+
+        assert result.exit_code == 0, result.output
+        assert self._recorded() is not None
+
+    @pytest.mark.parametrize("worktree_recorded", [True, False])
+    def test_a_session_without_a_worktree_or_base_is_accepted(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        worktree_recorded: bool,
+    ) -> None:
+        worktree = _worktree_with_context(tmp_path)
+        if worktree_recorded:
+            _seed_worker_session(tmp_path, tmp_config_dir, worktree)
+        else:
+            _seed_daemon_session(tmp_path, tmp_config_dir, session_id="test1234")
+        monkeypatch.chdir(worktree)
+
+        result = self._emit(_impl_complete())
+
+        assert result.exit_code == 0, result.output
+        assert self._recorded() is not None

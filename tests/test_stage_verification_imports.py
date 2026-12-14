@@ -56,6 +56,8 @@ _EXPECTED_MODULES = frozenset(
         "impl_feedback",
         "impl_gates",
         "impl_merge_adopt",
+        "impl_merge_conflict",
+        "impl_merge_scope",
         "impl_operator_directions",
         "impl_plan_pin",
         "impl_regress_findings",
@@ -66,6 +68,7 @@ _EXPECTED_MODULES = frozenset(
         "plan_gates",
         "posted_text",
         "push",
+        "spawn_queue_metadata",
     }
 )
 
@@ -121,6 +124,8 @@ _REMAINING_CODEX_MODULES = {
         "_revise",
         "_run",
         "_settle",
+        "_soundness_schema",
+        "_soundness_waiver",
         "_stations",
         "_text_turn",
         "_tracker",
@@ -228,7 +233,7 @@ def _package_modules() -> list[Path]:
 def test_module_set_is_pinned() -> None:
     names = {_short_name(p, _PACKAGE) for p in _package_modules()}
     assert names == _EXPECTED_MODULES
-    assert len(names) == 30
+    assert len(names) == 33
 
 
 @pytest.mark.parametrize("path", _package_modules(), ids=lambda p: p.stem)
