@@ -226,22 +226,30 @@ def _index_digest(worktree: Path, tolerated: frozenset[str]) -> str:
         if not record or record.split("\t", 1)[-1] in tolerated:
             continue
         digest.update(os.fsencode(record) + b"\0")
+    # ``ls-files -s`` omits the flags that hide a path from ``git status``.
+    for tag, path in _hidden_entries(worktree, tolerated):
+        digest.update(os.fsencode(f"{tag} {path}") + b"\0")
     return digest.hexdigest()
 
 
-def _hidden_paths(worktree: Path, tolerated: frozenset[str]) -> set[str]:
-    """Tracked paths ``git status`` will not report (assume-unchanged, sparse).
+def _hidden_entries(worktree: Path, tolerated: frozenset[str]) -> list[tuple[str, str]]:
+    """``(tag, path)`` for tracked paths ``git status`` will not report.
 
     ``ls-files -v`` tags an assume-unchanged entry in lower case and a
-    skip-worktree entry ``S``. Only these need hashing outside the status list.
+    skip-worktree entry ``S``.
     """
     out = git_output(["ls-files", "-v", "-z"], cwd=worktree, errors=_SURROGATE)
-    entries = (entry.split(" ", 1) for entry in out.split("\0") if entry)
-    return {
-        path
+    entries = (record.split(" ", 1) for record in out.split("\0") if record)
+    return [
+        (tag, path)
         for tag, path in entries
         if (tag.islower() or tag == _SKIP_WORKTREE_TAG) and path not in tolerated
-    }
+    ]
+
+
+def _hidden_paths(worktree: Path, tolerated: frozenset[str]) -> set[str]:
+    """Hidden tracked paths; only these need hashing outside the status list."""
+    return {path for _, path in _hidden_entries(worktree, tolerated)}
 
 
 def _git_or_unset(worktree: Path, argv: list[str]) -> str | None:

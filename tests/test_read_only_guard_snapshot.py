@@ -150,6 +150,13 @@ class TestWhatASnapshotSees:
         after = take_snapshot(repo)
         assert after.index_digest != before.index_digest
 
+    def test_assume_unchanged_flag_changes_the_index_digest(self, repo: Path) -> None:
+        commit_tracked_file(repo, "a.py", "x = 1\n")
+        before = take_snapshot(repo)
+        git_in(repo, "update-index", "--assume-unchanged", "a.py")
+        after = take_snapshot(repo)
+        assert after.index_digest != before.index_digest
+
     def test_an_unfinished_operation_marker_is_seen(self, repo: Path) -> None:
         head = git_in(repo, "rev-parse", "HEAD")
         git_in(repo, "update-ref", "CHERRY_PICK_HEAD", head)
