@@ -167,6 +167,8 @@ _REFUSED = [
     "for i in 1; do pkill x; done",
     "true && pkill x",
     ">log pkill x",
+    # The 60 is timeout's duration, not an fd for the redirection after it.
+    "timeout 60 >log pkill x",
     "2>/dev/null pkill x",
     # Nesting.
     "bash -c 'pkill x'",
@@ -260,7 +262,6 @@ _PINNED_GAPS = [
     "flock /tmp/lock pkill x",
     "watch pkill x",
     "parallel pkill ::: x",
-    "timeout 60 >log pkill x",
     "true;>log pkill x",
     "true &&>log pkill x",
     "pkill -P $(cat a.pid) --inverse",
