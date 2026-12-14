@@ -27,6 +27,8 @@ Submodules:
   the ``stage_complete`` emit refusal while the branch conflicts (#4145).
 - ``impl_merge_adopt``: adopting an unconcluded regress merge and the guards
   that conclude it (#3529).
+- ``impl_merge_scope``: what a turn over a conflict merge is held to by the
+  fence and gate 2, measured against git's own merge tree (#4145).
 - ``impl_plan_pin``: the pin and restore of ``.cw/plan.md`` around the IMPL
   turn (#3920).
 - ``impl_resume``: the IMPL re-entry classification and the four dispositions

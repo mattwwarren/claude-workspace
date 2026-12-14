@@ -5323,8 +5323,11 @@ pushes. cw does everything else:
   (`gh repo view`, `gh pr view`; every mismatch or lookup failure is
   `impl_failed`, `review_feedback_stale`). When `origin/<default>` would
   conflict, cw merges it (`--no-commit`, conflicts left in the tree) and the
-  turn resolves them; the merge-side files are allowed through the fence and
-  skipped by gate 2. A repair turn that changes nothing parks
+  turn resolves them. The fence and gate 2 leave out only what git's own merge
+  wrote and the conflicted files (#4145, every conflicting IMPL row): a turn
+  that edits, reverts or deletes any other file the base changed is held to the
+  plan like any other change, and so is a change an adopted merge arrived with.
+  A repair turn that changes nothing parks
   `impl_failed` (`repair_turn_made_no_change`).
 - **Result.** cw stamps `branch`, `fork_point_sha`, `commits` (every
   `fork..HEAD` commit, newest first), `scope.files`, `scope.lines_actual`,
