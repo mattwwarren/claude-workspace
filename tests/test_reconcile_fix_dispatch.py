@@ -70,6 +70,7 @@ from tests._shared.git_repos import git_in
 from tests._shared.roster_entries import agent_entry
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 from tests.test_reconcile_review_recipes import (
+    _advance_origin_main,
     _make_fix_client,
     _seed_origin,
     _seed_worktree_with_unpushed_commit,
@@ -1958,6 +1959,54 @@ def test_reconcile_parks_row_when_no_impl_branch_and_templated_ref_missing(
     assert task.status == QueueItemStatus.BLOCKED_ON_USER
     assert task.disposition == "fix_dispatch_ref_unresolved"
     assert task.pending_fix_dispatch is not None
+
+
+def test_reconcile_parks_a_real_base_merge_conflict_without_redispatching(
+    tmp_config_dir: Path,
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    mock_native_daemon: FakeNativeDaemonClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pushed worktree commit conflicts with a real origin/main advance."""
+    ticket_id = "4182"
+    branch = f"dev/{ticket_id}"
+    client = _make_fix_client(make_git_repo, tmp_path)
+    worktree = _seed_worktree_with_unpushed_commit(client, branch)
+    (worktree / "shared.txt").write_text("branch side\n", encoding="utf-8")
+    git_in(worktree, "add", "shared.txt")
+    git_in(worktree, "commit", "-m", "branch edits shared file")
+    git_in(worktree, "push", "origin", f"HEAD:refs/heads/{branch}")
+    _advance_origin_main(client, "shared.txt", "main side\n")
+
+    monkeypatch.setattr("cw.spawn.get_native_daemon_client", lambda: mock_native_daemon)
+    monkeypatch.setattr(
+        fix_dispatch, "load_effective_clients", lambda: {_CLIENT: client}
+    )
+    _seed_e2e_fix_row(ticket_id, with_impl_session=False)
+
+    reconcile()
+
+    assert [s for s in load_state().sessions if s.purpose == SessionPurpose.FIX] == []
+    task = _only_task()
+    assert task.status == QueueItemStatus.BLOCKED_ON_USER
+    assert task.disposition == "fix_dispatch_merge_conflict"
+    assert task.pending_fix_dispatch is not None
+    assert task.unproductive_attempts == 0
+    assert read_events(event_types=[OrchestratorEventType.STAGE_ERRORED])
+    attention = read_events(event_types=[OrchestratorEventType.SESSION_NEEDS_ATTENTION])
+    assert len(attention) == 1
+    assert attention[0].payload["paused_status"] == "fix_dispatch_merge_conflict"
+
+    reconcile()
+
+    assert [s for s in load_state().sessions if s.purpose == SessionPurpose.FIX] == []
+    assert _only_task().status == QueueItemStatus.BLOCKED_ON_USER
+    assert len(read_events(event_types=[OrchestratorEventType.STAGE_ERRORED])) == 1
+    assert (
+        len(read_events(event_types=[OrchestratorEventType.SESSION_NEEDS_ATTENTION]))
+        == 1
+    )
 
 
 # --- unresolvable-ref park (#2209) -------------------------------------------

@@ -1097,12 +1097,56 @@ class TestFixPendingAcrossBaseMerges:
             self._dirty_at(clean), worktree=wt, head_sha=merge, base_branch="main"
         )
 
+    def test_two_successive_base_merges_keep_the_fix_pending(
+        self, wt: Path, tmp_path: Path
+    ) -> None:
+        clean = git_in(wt, "rev-parse", "HEAD")
+        merge_origin_commit(wt, tmp_path / "scratch-one", "main", "main_one.py")
+        merge_origin_commit(wt, tmp_path / "scratch-two", "main", "main_two.py")
+        head = git_in(wt, "rev-parse", "HEAD")
+        assert fix_pending_across_base_merges(
+            self._dirty_at(clean), worktree=wt, head_sha=head, base_branch="main"
+        )
+
     def test_an_own_commit_after_a_base_merge_is_a_loop_round(
         self, wt: Path, tmp_path: Path
     ) -> None:
         clean = git_in(wt, "rev-parse", "HEAD")
         merge_origin_commit(wt, tmp_path / "scratch", "main", "main_only.py")
         commit_tracked_file(wt, "own_after_merge.py")
+        head = git_in(wt, "rev-parse", "HEAD")
+        assert not fix_pending_across_base_merges(
+            self._dirty_at(clean), worktree=wt, head_sha=head, base_branch="main"
+        )
+
+    def test_an_empty_own_commit_after_a_base_merge_is_a_loop_round(
+        self, wt: Path, tmp_path: Path
+    ) -> None:
+        clean = git_in(wt, "rev-parse", "HEAD")
+        merge_origin_commit(wt, tmp_path / "scratch", "main", "main_only.py")
+        git_in(wt, "commit", "--allow-empty", "-m", "own empty commit")
+        head = git_in(wt, "rev-parse", "HEAD")
+        assert not fix_pending_across_base_merges(
+            self._dirty_at(clean), worktree=wt, head_sha=head, base_branch="main"
+        )
+
+    def test_a_merge_of_a_side_branch_is_not_pending(self, wt: Path) -> None:
+        clean = git_in(wt, "rev-parse", "HEAD")
+        side_branch_commit(wt)
+        git_in(wt, "merge", "--no-edit", "side")
+        head = git_in(wt, "rev-parse", "HEAD")
+        assert not fix_pending_across_base_merges(
+            self._dirty_at(clean), worktree=wt, head_sha=head, base_branch="main"
+        )
+
+    def test_an_octopus_merge_is_not_pending(self, wt: Path) -> None:
+        clean = git_in(wt, "rev-parse", "HEAD")
+        git_in(wt, "checkout", "-b", "side-one", "main")
+        commit_tracked_file(wt, "side_one.py")
+        git_in(wt, "checkout", "-b", "side-two", "main")
+        commit_tracked_file(wt, "side_two.py")
+        git_in(wt, "checkout", "feature")
+        git_in(wt, "merge", "--no-ff", "-m", "octopus", "side-one", "side-two")
         head = git_in(wt, "rev-parse", "HEAD")
         assert not fix_pending_across_base_merges(
             self._dirty_at(clean), worktree=wt, head_sha=head, base_branch="main"
@@ -1132,15 +1176,18 @@ class TestFixPendingAcrossBaseMerges:
             self._dirty_at(clean), worktree=wt, head_sha=clean, base_branch="main"
         )
 
-    def test_a_non_in_progress_ledger_is_never_pending(
+    def test_an_override_converged_ledger_with_a_dirty_last_round_is_not_pending(
         self, wt: Path, tmp_path: Path
     ) -> None:
         clean = git_in(wt, "rev-parse", "HEAD")
+        # Model the converged status left by an operator override while
+        # retaining the dirty last round that the override covered.
+        overridden = self._dirty_at(clean).model_copy(update={"status": "converged"})
+        assert not overridden.rounds[-1].clean
         merge_origin_commit(wt, tmp_path / "scratch", "main", "main_only.py")
         head = git_in(wt, "rev-parse", "HEAD")
-        converged = self._dirty_at(clean).model_copy(update={"status": "converged"})
         assert not fix_pending_across_base_merges(
-            converged, worktree=wt, head_sha=head, base_branch="main"
+            overridden, worktree=wt, head_sha=head, base_branch="main"
         )
 
     def test_an_unresolvable_base_is_never_pending(
