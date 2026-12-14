@@ -811,8 +811,8 @@ def orchestrator_start(
     from the current directory.
 
     No Stop hook or context file is written for the session. Before the spawn,
-    cw files that a closed or completed session left in the workspace are
-    removed: ``.claude/cw-context.json`` and cw's own entries in
+    the files that a closed or completed session left in the workspace are
+    removed: ``.claude/cw-context.json`` and the hook entries cw wrote into
     ``.claude/settings.local.json``. Files whose owning session is live, or
     cannot be found, are kept and reported on stderr.
 
