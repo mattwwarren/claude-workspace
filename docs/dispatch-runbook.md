@@ -5140,7 +5140,9 @@ pushes. cw does everything else:
   the ticket text from the refreshed snapshot (RFC 0019 T2, #3712), the
   approved plan (`.cw/plan.md`), on a repair
   row the review report as an untrusted-data section, a default-branch merge
-  note when one applies, and the plan's "Files You May Change" fence. No
+  note when one applies, and the plan's "Files You May Change" fence (on a
+  conflict turn, started or adopted, the list also names the conflicted files;
+  the fence itself is not widened). No
   usable snapshot blocks `plan_missing_context`; a non-GitHub tracker no longer
   blocks `tracker_mcp_unavailable_pre_dispatch` on the pre-turn guard. A
   missing `.cw/plan.md` is recovered first: from the newest `codex-plan` outbox
@@ -5170,7 +5172,8 @@ pushes. cw does everything else:
   earlier commits). `past_s2` and not stale advances with no turn: cw pushes
   HEAD, verifies origin's tip and stamps `stage_complete` from git facts
   (`impl_advanced_past_s2` friction, pessimistic health); stale resumes. An
-  advance whose base conflicts resumes instead (#4145), so a parked-then-requeued
+  advance whose base conflicts resumes instead (#4145), and cw merges the commit
+  that probe saw without probing again, so a parked-then-requeued
   row resolves the conflict in one turn; a failed fetch keeps the advance with
   `merge_probe_unavailable` friction. Before any `stage_complete`, cw probes
   HEAD against `origin/<base>` again without fetching, because the base can move

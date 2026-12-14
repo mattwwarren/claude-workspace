@@ -55,6 +55,7 @@ if TYPE_CHECKING:
 
     from cw.branch_git_facts import GitFacts
     from cw.models import TicketTask
+    from cw.stage_verification.impl_feedback import ProbeOutcome
     from cw.ticket_snapshot import SnapshotComment
 
 IMPL_COMPLETE_STAGE: Final = "impl-complete"
@@ -93,7 +94,9 @@ class ReentryPlan:
     """How a re-entry proceeds.
 
     ``entry`` is ``None`` for a row classify_entry exempts (a repair row, or one
-    delivering review findings) whose unconcluded merge was adopted.
+    delivering review findings) whose unconcluded merge was adopted. ``probe``
+    is the conflicting base probe that turned an advance into a resume, else
+    ``None``: the run merges the commit it saw instead of probing again.
     """
 
     disposition: Disposition
@@ -101,6 +104,7 @@ class ReentryPlan:
     staleness: Staleness | None
     merge: AdoptedMerge | None
     friction: tuple[str, ...]
+    probe: ProbeOutcome | None = None
 
 
 def classify_entry(
@@ -227,9 +231,9 @@ def plan_reentry(
     yields a plan with disposition RESUME, whatever :func:`classify_entry`
     returned (a ``classify_entry`` block still wins, fail-closed). An arriving
     merge with no regress signal is a ``merge_in_progress:`` block. An ADVANCE
-    fetches and probes the base (#4145): a conflict makes it RESUME, and an
-    unavailable probe stays ADVANCE with its ``merge_probe_unavailable:``
-    friction.
+    fetches and probes the base (#4145): a conflict makes it RESUME and the
+    plan carries that probe, and an unavailable probe stays ADVANCE with its
+    ``merge_probe_unavailable:`` friction.
 
     ``comments=None`` means the ticket snapshot could not be loaded: the check
     fails open on no comments (as the Claude contract), and a non-fresh entry
@@ -257,14 +261,16 @@ def plan_reentry(
     if disposition is Disposition.PROCEED:
         return None
     probe_friction: tuple[str, ...] = ()
+    conflict: ProbeOutcome | None = None
     if disposition is Disposition.ADVANCE:
         probe = probe_default_branch(worktree, base_branch=base_branch)
-        probe_friction = probe.friction
         if probe.needs_merge:
-            disposition = Disposition.RESUME
+            disposition, conflict = Disposition.RESUME, probe
+        else:
+            probe_friction = probe.friction
     friction = _friction(
         entry, staleness, merge, disposition, comments_missing=comments is None
     )
     return ReentryPlan(
-        disposition, entry, staleness, merge, (*friction, *probe_friction)
+        disposition, entry, staleness, merge, (*friction, *probe_friction), conflict
     )

@@ -157,6 +157,38 @@ def _resume_note(run: _Run, reentry: ReentryPlan | None, facts: GitFacts) -> str
     return resume_note(reentry, facts, files or ())
 
 
+def _probe(run: _Run, reentry: ReentryPlan | None) -> ProbeOutcome:
+    """The probe that decides this turn's merge.
+
+    Nothing for an adopted merge; the re-entry plan's own when it carries one
+    (a second fetch could fail and lose the conflict); else a new one.
+    """
+    if reentry is not None:
+        if reentry.merge is not None:
+            return ProbeOutcome()
+        if reentry.probe is not None:
+            return reentry.probe
+    return probe_default_branch(run.worktree, base_branch=run.base_branch)
+
+
+def _prompt_files(
+    allowed: frozenset[str] | None,
+    probe: ProbeOutcome,
+    reentry: ReentryPlan | None,
+) -> frozenset[str] | None:
+    """The files the prompt says the turn may change.
+
+    The fence set plus the conflicts the turn is asked to resolve. Only the text
+    needs them: the fence already leaves a merge's conflicted files out of the
+    turn's edits. ``None`` (no manifest) stays ``None``.
+    """
+    if allowed is None:
+        return None
+    if reentry is not None and reentry.merge is not None:
+        return allowed | reentry.merge.outcome.conflicted
+    return allowed.union(probe.conflicted_files)
+
+
 def _assemble(
     run: _Run,
     snapshot: TicketSnapshot | None,
@@ -166,12 +198,7 @@ def _assemble(
 ) -> _Pre | ImplBlock:
     """The probe, the scope fence and the rendered prompt for a turn-bound run."""
     plan_text, facts = guarded
-    adopted = reentry is not None and reentry.merge is not None
-    probe = (
-        ProbeOutcome()
-        if adopted
-        else probe_default_branch(run.worktree, base_branch=run.base_branch)
-    )
+    probe = _probe(run, reentry)
     # #3772: the detached driver re-loads the stored row, whose transport the
     # spawn-success stamp cleared, so re-derive it from the verified ledger here
     # (before the gate reads it). No-op outside IMPL or with an empty ledger.
@@ -188,7 +215,7 @@ def _assemble(
     prompt = run.prompt(
         snapshot,
         plan_text,
-        allowed,
+        _prompt_files(allowed, probe, reentry),
         _resume_note(run, reentry, facts),
         _merge_note(probe.conflicted_files, run.task.base_branch),
     )

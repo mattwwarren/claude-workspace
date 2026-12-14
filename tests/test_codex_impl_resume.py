@@ -17,6 +17,8 @@ import pytest
 
 from cw.branch_ahead import merge_in_progress
 from cw.branch_git_facts import GitFacts
+from cw.codex_impl._pre_turn import _assemble, _Pre
+from cw.codex_impl._prompt import FILES_SECTION
 from cw.codex_impl._resume import (
     advance_payload,
     bound_operator_comments,
@@ -25,8 +27,13 @@ from cw.codex_impl._resume import (
 from cw.dev_queue import load_dev_queue, save_dev_queue
 from cw.dispatch.impl_gates import _should_gate_for_unconcluded_finalize_regress_merge
 from cw.models import Stage, TicketTask
+from cw.stage_verification.fence import fix_scope_allowlist
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
-from cw.stage_verification.impl_feedback import MergeOutcome, abort_leftover_merge
+from cw.stage_verification.impl_feedback import (
+    MergeOutcome,
+    abort_leftover_merge,
+    fetch_default_branch,
+)
 from cw.stage_verification.impl_gates import run_scope_conformance
 from cw.stage_verification.impl_merge_adopt import AdoptedMerge
 from cw.stage_verification.impl_resume import Disposition, ReentryPlan
@@ -123,6 +130,15 @@ def _resume_section(h: Harness) -> str:
     stdin = str(call["stdin"])
     assert _RESUME_HEADER in stdin
     return stdin.split(_RESUME_HEADER, 1)[1].split(_SECTION_END, 1)[0]
+
+
+def _files_section(h: Harness) -> str:
+    (call,) = h.impl_calls
+    stdin = str(call["stdin"])
+    header = f"=== BEGIN CW-INJECTED: {FILES_SECTION} ==="
+    assert header in stdin
+    footer = f"=== END CW-INJECTED: {FILES_SECTION} ==="
+    return stdin.split(header, 1)[1].split(footer, 1)[0]
 
 
 def _parents(h: Harness) -> list[str]:
@@ -710,6 +726,93 @@ def test_a_past_s2_row_whose_base_conflicts_runs_a_turn_instead_of_advancing(
     assert len(_parents(h)) == 2
     assert not any(
         line.startswith("impl_advanced_past_s2") for line in result.friction_highlights
+    )
+
+
+def test_a_conflict_outside_the_plan_is_named_in_the_prompts_file_list(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    """#4145: the prompt asks the turn to resolve the file, so its file list
+    names it; the set the fence reads does not change."""
+    h = harness()
+    diverge_origin_default(h.worktree, h.origin, BRANCH, tmp_path / "side")
+    h.turn(files={"clash.py": "resolved\n"})
+    assembled: list[_Pre] = []
+
+    def _spy(*args: Any) -> _Pre | ImplBlock:
+        out = _assemble(*args)
+        assert isinstance(out, _Pre)
+        assembled.append(out)
+        return out
+
+    with patch("cw.codex_impl._pre_turn._assemble", side_effect=_spy):
+        result = h.run()
+    assert result.status == "stage_complete", result.blocker and result.blocker.details
+    listing = _files_section(h)
+    assert "- clash.py" in listing
+    assert f"- {WIDGET}" in listing
+    (pre,) = assembled
+    assert pre.allowed == fix_scope_allowlist(PLAN, [])
+    assert "clash.py" not in pre.allowed
+
+
+def test_an_adopted_merges_conflict_is_named_in_the_prompts_file_list(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = harness()
+    _arrive_mid_merge(h, tmp_path)
+    _seed_marker(h)
+    h.turn(files={"clash.py": "merged\n"})
+    result = h.run()
+    assert result.status == "stage_complete", result.blocker and result.blocker.details
+    assert "- clash.py" in _files_section(h)
+
+
+def test_a_conflict_on_a_plan_without_a_file_list_renders_none(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    h = harness(plan="## Summary\n\nAdd the widget.\n")
+    diverge_origin_default(h.worktree, h.origin, BRANCH, tmp_path / "side")
+    h.turn(files={"clash.py": "resolved\n"})
+    result = h.run()
+    assert result.status == "stage_complete", result.blocker and result.blocker.details
+    (call,) = h.impl_calls
+    assert FILES_SECTION not in str(call["stdin"])
+
+
+def test_a_past_s2_conflict_is_merged_on_the_probe_that_found_it(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    """#4145: the probe that turns an advance into a resume also drives the
+    merge, so a second fetch that would fail is never attempted."""
+    h = harness()
+    _staleness_script()
+    diverge_origin_default(h.worktree, h.origin, BRANCH, tmp_path / "side")
+    _commit(h, "done.py", trailer=_TRAILER)
+    git_in(h.worktree, "push", "origin", BRANCH)
+    base_tip = git_in(h.origin, "rev-parse", "main")
+    h.turn(files={"clash.py": "resolved\n"})
+    fetches: list[str] = []
+
+    def _fetch_once(worktree: Path, base_branch: str) -> str | None:
+        fetches.append(base_branch)
+        if len(fetches) > 1:
+            return "no network"
+        return fetch_default_branch(worktree, base_branch)
+
+    with patch(
+        "cw.stage_verification.impl_feedback.fetch_default_branch",
+        side_effect=_fetch_once,
+    ):
+        result = h.run()
+    assert result.status == "stage_complete", result.blocker and result.blocker.details
+    assert fetches == ["main"]
+    assert _parents(h)[1:] == [base_tip]
+    (call,) = h.impl_calls
+    assert "- clash.py" in str(call["stdin"]).split("Default-branch merge")[1]
+    assert not any(
+        line.startswith("merge_probe_unavailable")
+        for line in result.friction_highlights
     )
 
 

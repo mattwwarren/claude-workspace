@@ -334,6 +334,9 @@ class TestPlanReentry:
         assert plan.disposition is Disposition.RESUME
         head = git_in(repo, "rev-parse", "HEAD")
         assert f"impl_resumed_from: {head}" in plan.friction
+        assert plan.probe is not None
+        assert plan.probe.merge_commit == git_in(origin, "rev-parse", "main")
+        assert plan.probe.conflicted_files == ("clash.py",)
 
     def test_past_s2_with_a_failed_fetch_still_advances_with_friction(
         self, repo: Path, tmp_path: Path, staleness_script: Path
@@ -346,6 +349,7 @@ class TestPlanReentry:
             plan = _reentry(_plan(repo, tmp_path))
         assert plan.disposition is Disposition.ADVANCE
         assert "merge_probe_unavailable: no network" in plan.friction
+        assert plan.probe is None
 
     def test_past_s2_with_the_durable_regress_head_resumes(
         self, repo: Path, tmp_path: Path, staleness_script: Path
