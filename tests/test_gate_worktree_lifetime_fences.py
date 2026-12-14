@@ -24,6 +24,7 @@ from tests._shared.guard_fences import substitute_fence_placeholders
 from tests._shared.step25_gates import (
     GATE_BASE,
     GATE_BRANCH,
+    GATE_TEARDOWN_SKIPPED,
     GateBed,
     assert_gate_key_helper_missing,
     fill_gate_fence,
@@ -34,9 +35,10 @@ from tests._shared.step25_gates import (
     impl_gate3_fence,
     impl_gate_setup_fence,
     impl_gate_teardown_fence,
+    install_gate_key,
     plant_gate_sentinel,
 )
-from tests._shared.workflow_text import _cmd
+from tests._shared.workflow_text import _cmd, _section_between
 
 if TYPE_CHECKING:
     import subprocess
@@ -207,12 +209,7 @@ def test_teardown_run_from_inside_the_gate_worktree_still_releases_the_record(
     _setup_ok(bed, repo)
     # A copy of the helper inside the tree teardown deletes: resolving it from
     # there would leave the release to run a script that no longer exists.
-    scripts = tmpwt / ".claude" / "scripts"
-    scripts.mkdir(parents=True)
-    assert bed.script is not None
-    (scripts / "gate_key.py").write_text(
-        bed.script.read_text(encoding="utf-8"), encoding="utf-8"
-    )
+    install_gate_key(tmpwt)
     result = bed.run(_teardown_body(), tmpwt)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not tmpwt.exists()
@@ -244,7 +241,7 @@ def test_teardown_is_skipped_while_another_live_run_owns_the_path(
     before = owner.read_text(encoding="utf-8")
     result = bed.run(_teardown_body(), repo)
     assert result.returncode == 3, result.stdout + result.stderr
-    assert "GATE_TEARDOWN_SKIPPED" in result.stdout
+    assert GATE_TEARDOWN_SKIPPED in result.stdout
     assert sentinel.read_text(encoding="utf-8") == "keep\n"
     assert tmpdir.is_dir()
     assert owner.read_text(encoding="utf-8") == before
@@ -327,16 +324,11 @@ def test_setup_fence_disarms_its_traps_as_its_last_line() -> None:
     assert lines[-1] == "trap - EXIT INT TERM"
 
 
-def _paragraph(content: str, lead: str) -> str:
-    start = content.index(lead)
-    return content[start : content.index("\n\n", start)]
-
-
 def test_doc_runs_teardown_on_every_check_failure_and_the_pass_path() -> None:
     content = _cmd("auto-dev-impl.md")
     assert _TEARDOWN_LEAD in content
-    failure = _paragraph(content, "**On gate failure (gate setup itself")
-    passed = _paragraph(content, "**On all gates pass:**")
+    failure = _section_between(content, "**On gate failure (gate setup itself", "\n\n")
+    passed = _section_between(content, "**On all gates pass:**", "\n\n")
     assert "Gate teardown" in failure
     assert "do not run Gate teardown" in failure
     assert "stay for later rows until Gate teardown" in content
@@ -345,7 +337,7 @@ def test_doc_runs_teardown_on_every_check_failure_and_the_pass_path() -> None:
 
 
 def test_doc_teardown_paragraph_states_its_condition_and_friction_only_rule() -> None:
-    paragraph = _paragraph(_cmd("auto-dev-impl.md"), _TEARDOWN_LEAD)
+    paragraph = _section_between(_cmd("auto-dev-impl.md"), _TEARDOWN_LEAD, "\n\n")
     assert "only if this run's Gate setup fence exited 0" in paragraph
     assert "IMPL_FAILED: gate cleanup failed" in paragraph
     assert "GATE_KEY_HELPER_MISSING:" in paragraph

@@ -91,6 +91,10 @@ def link_real_python3(bin_dir: Path) -> Path:
     return bin_dir
 
 
+#: The line a teardown prints when it leaves another run's gate tree alone.
+GATE_TEARDOWN_SKIPPED = "GATE_TEARDOWN_SKIPPED"
+
+
 def install_gate_key(home: Path) -> Path:
     """Copy the real gate_key.py to ``<home>/.claude/scripts``; return the copy."""
     scripts = home / ".claude" / "scripts"
