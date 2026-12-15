@@ -80,10 +80,19 @@ OUTPUT_DETAIL_LIMIT: Final = 800
 #: pre-commit's informational line prefix; such a line is never a failure reason.
 _NOISE_PREFIX: Final = "[INFO]"
 
-#: pre-commit's status line for a hook that did not fail (#4070).
-_HOOK_OK_STATUS: Final = re.compile(
-    r"\.{3,}(?:\(no files to check\))?(?:Passed|Skipped)$"
+#: pre-commit's per-hook status line, ``<name>....Passed|Skipped|Failed`` (#4070).
+#: ``\.{3}`` rather than ``\.{3,}``: with ``search``, a run of N dots followed by
+#: no status made the open-ended form quadratic in N; the last three dots of a
+#: longer run match the same lines in linear time.
+HOOK_STATUS: Final = re.compile(
+    r"\.{3}(?:\(no files to check\))?(?P<status>Passed|Skipped|Failed)$"
 )
+
+#: ANSI CSI escapes, which ``pre-commit`` emits around a status when color is forced.
+_ANSI_ESCAPE: Final = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+#: Status words of a hook that did not fail.
+_HOOK_OK_STATUSES: Final = frozenset({"Passed", "Skipped"})
 
 MergeTreeStatus = Literal["clean", "conflict", "unavailable"]
 ProbeState = Literal["up_to_date", "clean", "conflict", "unavailable"]
@@ -139,21 +148,35 @@ def git_bounded(
 def _output_reason(result: subprocess.CompletedProcess[str]) -> str:
     """Every stderr line, then stdout, that says something about the failure (#4070).
 
-    Dropped: blank lines, ``[INFO]`` chatter, and the status lines of hooks that
-    passed or were skipped, which would use up the cap ahead of the failing
-    hook's report. Git runs a hook with its stdout redirected to stderr, so a
+    Dropped: ANSI escapes, blank lines, ``[INFO]`` chatter, and every hook block
+    that passed or was skipped (its status line and the ``- hook id:`` lines
+    that follow it up to the next status line), which would use up the cap ahead
+    of the failing hook's report and could make a passing hook's id look like a
+    failing one. Git runs a hook with its stdout redirected to stderr, so a
     pre-commit verdict arrives on stderr; stdout is kept for git's own report,
-    such as a failed merge's ``CONFLICT`` lines.
+    such as a failed merge's ``CONFLICT`` lines, and is scanned for blocks on its
+    own so a passing block never swallows it.
     """
     lines = [
         line
         for stream in ((result.stderr or ""), (result.stdout or ""))
-        for line in stream.splitlines()
-        if line.strip()
-        and not line.startswith(_NOISE_PREFIX)
-        and not _HOOK_OK_STATUS.search(line)
+        for line in _failing_lines(stream)
     ]
     return "\n".join(lines) if lines else "no output"
+
+
+def _failing_lines(stream: str) -> list[str]:
+    """The lines of one output *stream* outside every passed or skipped hook block."""
+    kept: list[str] = []
+    passing = False
+    for raw in stream.splitlines():
+        line = _ANSI_ESCAPE.sub("", raw)
+        status = HOOK_STATUS.search(line)
+        if status is not None:
+            passing = status["status"] in _HOOK_OK_STATUSES
+        if not passing and line.strip() and not line.startswith(_NOISE_PREFIX):
+            kept.append(line)
+    return kept
 
 
 def failure_detail(

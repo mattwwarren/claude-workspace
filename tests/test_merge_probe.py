@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from typing import TYPE_CHECKING
 
 import pytest
@@ -685,3 +686,66 @@ class TestFailureDetail:
         result = subprocess.CompletedProcess(["git"], 1, "y" * 2000 + "\n", "")
         detail = merge_probe.failure_detail("commit", result, include_output=True)
         assert len(detail) == merge_probe.OUTPUT_DETAIL_LIMIT == 800
+
+    def test_include_output_drops_a_passing_hooks_whole_block(self) -> None:
+        """A verbose pass prints ``- hook id:`` after its status line (#4070)."""
+        stderr = (
+            "gitleaks.................................................Passed\n"
+            "- hook id: gitleaks\n"
+            "- duration: 0.05s\n"
+            f"{_FAILED_STATUS}\n"
+            "- hook id: changelog-frozen\n"
+            "- exit code: 1\n"
+            f"{_VIOLATION_ROWS[0]}\n"
+        )
+        result = subprocess.CompletedProcess([], 1, "", stderr)
+
+        detail = merge_probe.failure_detail("commit", result, include_output=True)
+
+        assert "gitleaks" not in detail
+        assert "duration" not in detail
+        assert detail.splitlines()[-1] == _VIOLATION_ROWS[0]
+
+    def test_include_output_strips_ansi_colour_from_status_lines(self) -> None:
+        stderr = (
+            "gitleaks................................................."
+            "\x1b[42mPassed\x1b[m\n"
+            "- hook id: gitleaks\n"
+            "changelog-frozen.........................................."
+            "\x1b[41mFailed\x1b[m\n"
+            f"{_VIOLATION_ROWS[0]}\n"
+        )
+        result = subprocess.CompletedProcess([], 1, "", stderr)
+
+        detail = merge_probe.failure_detail("commit", result, include_output=True)
+
+        assert "\x1b" not in detail
+        assert "gitleaks" not in detail
+        assert detail.splitlines()[0] == (
+            f"git commit exited 1: changelog-frozen{'.' * 42}Failed"
+        )
+        assert detail.splitlines()[-1] == _VIOLATION_ROWS[0]
+
+    def test_a_passing_block_does_not_swallow_stdout_lines(self) -> None:
+        result = subprocess.CompletedProcess(
+            [],
+            1,
+            "CONFLICT (content): x\n",
+            "ruff....................................................Passed\n",
+        )
+        detail = merge_probe.failure_detail("merge", result, include_output=True)
+        assert detail == "git merge exited 1: CONFLICT (content): x"
+
+    @pytest.mark.parametrize("tail", ["Failed", "x"])
+    def test_a_long_dotted_line_is_scanned_in_linear_time(self, tail: str) -> None:
+        line = "." * 40_000 + tail
+        result = subprocess.CompletedProcess([], 1, "", f"{line}\nrow\n")
+
+        started = time.monotonic()
+        detail = merge_probe.failure_detail("commit", result, include_output=True)
+        elapsed = time.monotonic() - started
+
+        # The open-ended ``\.{3,}`` form searched a non-matching tail in
+        # quadratic time (seconds at this length).
+        assert elapsed < 0.5
+        assert detail.startswith("git commit exited 1: ....")
