@@ -154,6 +154,13 @@ the recovery depends on which run failed:
   the tag with `scripts/release.sh <version>` from that commit.
 - **Manual dispatch** with `dry_run=false` refuses an untagged commit that has
   no successful `CI` run on `main`.
+- **Dispatch-drift issues were left open** (the closer failed partway, or the
+  job was cancelled or timed out before it finished). A rerun of the automatic
+  run does not close them once the release exists, and it goes green. Close them
+  by hand, or run `gh workflow run release-tag.yml --ref v<version> -f
+  dry_run=false`. The closer's query is repo-wide, so that dispatch also closes
+  issues opened for later, unreleased changes: run it with `dry_run=true` first
+  to see the list, and close by hand when the list includes later changes.
 
 ### Release cut and in-flight PRs (#3190)
 

@@ -298,7 +298,9 @@ jobs:
       # A rerun of an old release commit's CI reaches this job again. Closing
       # then would record later, unreleased changes as shipped, so an automatic
       # run closes only when it published the release. A manual dispatch still
-      # closes, to recover from a failed close.
+      # closes, to recover from a failed close. From `main` it can do so only
+      # while `main`'s head is still the release commit (the guard step reads
+      # the HEAD subject); after that, dispatch with `--ref` at the tag.
       - name: Close dispatch-drift issues
         id: close-drift-issues
         if: >
@@ -336,7 +338,7 @@ jobs:
       - name: Warn if dispatch-drift closer failed
         if: steps.close-drift-issues.outcome == 'failure'
         run: |
-          echo "::warning::Close dispatch-drift issues step failed — open dispatch-drift issues may not have been closed for this release. Check the step log and close manually if needed."
+          echo "::warning::Close dispatch-drift issues step failed — open dispatch-drift issues may not have been closed for this release. A rerun of an automatic run does not close them once the release exists. Close them by hand, or run: gh workflow run release-tag.yml --ref v${{ steps.guard.outputs.version }} -f dry_run=false. That query is repo-wide, so run it with dry_run=true first and close by hand if the list includes later changes."
 
       - name: Dry-run summary
         if: inputs.dry_run == true
