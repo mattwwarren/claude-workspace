@@ -15,7 +15,7 @@ real ``codex`` binary (or its speed) is ever consulted.
 from __future__ import annotations
 
 import subprocess
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
@@ -27,13 +27,16 @@ from cw.dispatch import (
     _CODEX_CAPABILITY_PROBE_TTL_SECONDS,
     _PARK_STREAK_CIRCUIT_THRESHOLD,
     _cached_codex_capability_diagnosis,
+    _claim_next_pending,
     _reset_codex_capability_cache,
     dispatch_tick,
     preflight_before_spawn,
 )
 from cw.dispatch.claim.codex_capability import (
     _CODEX_CAPABILITY_PROBE_TIMEOUT_TTL_SECONDS,
+    skip_for_codex_usage_limit,
 )
+from cw.events import read_events
 from cw.executor import (
     CODEX_VERSION_PROBE_TIMEOUT,
     CODEX_VERSION_UNKNOWN,
@@ -41,8 +44,11 @@ from cw.executor import (
 )
 from cw.models import (
     CODEX_BACKEND,
+    DEFAULT_LANE,
     ClientConfig,
+    DispatchSkipReason,
     OrchestratorConfig,
+    OrchestratorEventType,
     QueueItemStatus,
     StageExecutorConfig,
     TicketTask,
@@ -50,6 +56,7 @@ from cw.models import (
 from cw.native_daemon import FakeNativeDaemonClient
 from tests._clients_yaml import ClientSpec, executor_backend_extra, write_clients_yaml
 from tests._codex_review_helpers import _mk_codex_proc
+from tests._shared.dispatch_fixtures import seed_codex_usage_limit_window
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -295,3 +302,129 @@ class TestGateTimeoutPark:
         at_threshold = outcomes[-1]
         assert at_threshold is not None
         assert at_threshold.spawn_error
+
+
+class TestCodexUsageLimitScreen:
+    """#4171: the host-wide codex hold leaves codex-backend rows PENDING."""
+
+    @staticmethod
+    def _codex_skips() -> list[str]:
+        return [
+            str(event.payload["ticket_id"])
+            for event in read_events(event_types=[OrchestratorEventType.DISPATCH_TICK])
+            if event.payload.get("skip_reason")
+            == DispatchSkipReason.CODEX_USAGE_LIMITED
+        ]
+
+    @pytest.mark.parametrize(
+        ("backend", "offset", "held"),
+        [
+            (CODEX_BACKEND, timedelta(hours=1), True),
+            (CODEX_BACKEND, timedelta(seconds=-1), False),
+            ("claude", timedelta(hours=1), False),
+        ],
+        ids=["codex-live", "codex-lapsed", "claude-live"],
+    )
+    def test_screen_holds_only_a_codex_row_under_a_live_hold(
+        self,
+        sample_client_config: ClientConfig,
+        monkeypatch: pytest.MonkeyPatch,
+        backend: str,
+        offset: timedelta,
+        held: bool,
+    ) -> None:
+        monkeypatch.setattr(
+            "cw.dispatch.claim.codex_capability.resolve_executor_config",
+            lambda *_a, **_k: StageExecutorConfig(backend=backend),
+        )
+        now = datetime.now(UTC)
+        task = TicketTask(ticket_id="GEN-CUL-1", client="test-client")
+
+        assert (
+            skip_for_codex_usage_limit(
+                task,
+                client=sample_client_config,
+                client_name="test-client",
+                until=now + offset,
+                now=now,
+            )
+            is held
+        )
+        assert self._codex_skips() == (["GEN-CUL-1"] if held else [])
+
+    def test_no_hold_screens_nothing(self, sample_client_config: ClientConfig) -> None:
+        task = TicketTask(ticket_id="GEN-CUL-1", client="test-client")
+
+        assert not skip_for_codex_usage_limit(
+            task,
+            client=sample_client_config,
+            client_name="test-client",
+            until=None,
+            now=datetime.now(UTC),
+        )
+
+    def test_a_live_hold_leaves_a_codex_row_pending_and_uncharged(
+        self,
+        sample_client_config: ClientConfig,
+        simple_config: OrchestratorConfig,
+    ) -> None:
+        write_clients_yaml(
+            ClientSpec.from_config(
+                sample_client_config, extra=executor_backend_extra("plan", "codex")
+            )
+        )
+        add_ticket(TicketTask(ticket_id="GEN-CUL-2", client="test-client"))
+        seed_codex_usage_limit_window(datetime.now(UTC) + timedelta(hours=1))
+
+        daemon = FakeNativeDaemonClient()
+        result = dispatch_tick(simple_config, native_daemon=daemon)
+
+        assert result.spawned == 0
+        assert daemon.spawn_calls == []
+        task = load_dev_queue().tasks[0]
+        assert task.status == QueueItemStatus.PENDING
+        assert (task.attempts, task.unproductive_attempts) == (0, 0)
+        assert task.next_eligible_at is None
+        assert self._codex_skips() == ["GEN-CUL-2"]
+
+    def test_a_live_hold_does_not_stop_a_claude_row(
+        self,
+        sample_client_config: ClientConfig,
+        simple_config: OrchestratorConfig,
+    ) -> None:
+        write_clients_yaml(ClientSpec.from_config(sample_client_config))
+        add_ticket(TicketTask(ticket_id="GEN-CUL-3", client="test-client"))
+        seed_codex_usage_limit_window(datetime.now(UTC) + timedelta(hours=1))
+
+        result = dispatch_tick(simple_config, native_daemon=FakeNativeDaemonClient())
+
+        assert result.spawned == 1
+        assert self._codex_skips() == []
+
+    @pytest.mark.parametrize(
+        "priority", [None, ["GEN-CUL-4"]], ids=["plain", "priority"]
+    )
+    def test_both_claim_loops_screen_the_row(
+        self,
+        sample_client_config: ClientConfig,
+        simple_config: OrchestratorConfig,
+        monkeypatch: pytest.MonkeyPatch,
+        priority: list[str] | None,
+    ) -> None:
+        monkeypatch.setattr(
+            "cw.dispatch.claim.codex_capability.resolve_executor_config",
+            lambda *_a, **_k: StageExecutorConfig(backend=CODEX_BACKEND),
+        )
+        add_ticket(TicketTask(ticket_id="GEN-CUL-4", client="test-client"))
+
+        task, backoff = _claim_next_pending(
+            "test-client",
+            lane=DEFAULT_LANE,
+            client=sample_client_config,
+            config=simple_config,
+            priority_ticket_ids=priority,
+            codex_usage_limited_until=datetime.now(UTC) + timedelta(hours=1),
+        )
+
+        assert (task, backoff) == (None, False)
+        assert self._codex_skips() == ["GEN-CUL-4"] * (2 if priority else 1)

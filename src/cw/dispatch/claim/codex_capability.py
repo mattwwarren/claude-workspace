@@ -1,22 +1,32 @@
-"""TTL-cached codex capability probe (#1238).
+"""TTL-cached codex capability probe (#1238), and the codex usage-limit screen.
 
 A process-lifetime cache over ``codex --version``. The pre-spawn park that
 reads it lives in :func:`cw.dispatch.claim.preflight_reach.preflight_before_spawn`
 and the park itself, with its circuit-breaker streak and the
 :class:`~cw.dispatch.claim.outcome._SpawnOutcome` record, in
 :mod:`cw.dispatch.claim.outcome` (RFC 0019 H2b, #3744).
+
+:func:`skip_for_codex_usage_limit` (#4171) is the claim's screen against the
+host-wide codex hold of :mod:`cw.codex_limit_window`.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
+from cw.dispatch.claim.events import _emit_codex_usage_limited_skip_event
 from cw.dispatch.claim.outcome import reset_park_streak
 from cw.executor import (
     CODEX_VERSION_PROBE_TIMEOUT,
     CodexCapabilityDiagnosis,
     codex_capability_diagnosis,
+    resolve_executor_config,
 )
+from cw.models import CODEX_BACKEND
+
+if TYPE_CHECKING:
+    from cw.models import ClientConfig, TicketTask
 
 # TTL (seconds) for the in-process codex-capability probe cache (#1238). Codex
 # CLI presence/version essentially never changes between dispatch ticks, so a
@@ -98,3 +108,27 @@ def _reset_codex_capability_cache() -> None:
     """
     _codex_capability_cache.clear()
     reset_park_streak()
+
+
+def skip_for_codex_usage_limit(
+    task: TicketTask,
+    *,
+    client: ClientConfig,
+    client_name: str,
+    until: datetime | None,
+    now: datetime,
+) -> bool:
+    """Whether the live codex hold leaves *task* PENDING this tick (#4171).
+
+    Only a row whose stage resolves to the codex backend is held; a Claude or
+    opencode row behind it claims as usual, and a held row takes no slot.
+    A held row writes nothing and is charged nothing: one per-ticket
+    ``dispatch.tick`` with ``skip_reason: codex_usage_limited`` records it.
+    *until* is the hold read once per client per tick, outside the queue lock.
+    """
+    if until is None or now >= until:
+        return False
+    if resolve_executor_config(task.stage, task, client).backend != CODEX_BACKEND:
+        return False
+    _emit_codex_usage_limited_skip_event(client_name, task.ticket_id)
+    return True

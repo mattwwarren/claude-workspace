@@ -88,6 +88,7 @@ SELF_CLEARING_SKIP_REASONS: frozenset[str] = frozenset(
         DispatchSkipReason.LANE_CAP_BLOCKED.value,
         DispatchSkipReason.HOST_CAPACITY_GATED.value,
         DispatchSkipReason.USAGE_LIMITED.value,
+        DispatchSkipReason.CODEX_USAGE_LIMITED.value,
         DispatchSkipReason.AVAILABILITY_GATE.value,
         DispatchSkipReason.FRESHNESS_GATE.value,
         DispatchSkipReason.WORKTREE_OCCUPIED.value,
