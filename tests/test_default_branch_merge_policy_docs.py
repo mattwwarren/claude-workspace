@@ -1333,7 +1333,8 @@ class TestReleaseCutException:
             " `[Unreleased]`; JSON plus exit 0 (clean or moved) / 1 (conflict, or"
             " refused for a rebuild refusal, a branch that already contains"
             " `origin/<b>`, an in-progress merge, a dirty tree or a HEAD or"
-            " checked-out branch that changed during the tag fetch: read `state`) / 3"
+            " checked-out branch that changed during, or could not be read before,"
+            " the tag fetch: read `state`) / 3"
             " (unavailable); never fetches a branch; fetches `origin`'s release tags"
             " before a merge |"
         ) in readme

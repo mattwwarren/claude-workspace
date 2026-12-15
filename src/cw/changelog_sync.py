@@ -722,15 +722,20 @@ def _describe_ref(ref: str | None) -> str:
 
 
 def _head_moved(
-    worktree: Path, move: _Move, ref_before: str | None, timeout: float
+    worktree: Path, move: _Move, ref_before: str, timeout: float
 ) -> ChangelogSync | None:
-    """An answer when HEAD's commit or checked-out branch changed; else ``None``."""
+    """An answer when HEAD's commit or checked-out branch changed; else ``None``.
+
+    ``head_sha`` in the answer is the HEAD observed now (``None`` when it does
+    not resolve), not the planned one. An unreadable branch is never "unchanged":
+    two failed probes prove nothing about which branch is checked out.
+    """
     head = _head_sha(worktree, timeout)
     if head is None:
         return _answer(
             SyncState.UNAVAILABLE,
             move.base_sha,
-            move.head_sha,
+            None,
             detail="HEAD does not resolve after the release tag fetch",
         )
     if head != move.head_sha:
@@ -747,13 +752,13 @@ def _head_moved(
             f" {_describe_ref(ref)} during the release tag fetch; run"
             " changelog-sync again"
         )
-    return _answer(SyncState.REFUSED, move.base_sha, move.head_sha, detail=detail)
+    return _answer(SyncState.REFUSED, move.base_sha, head, detail=detail)
 
 
 def _changed_during_fetch(
     worktree: Path,
     move: _Move,
-    ref_before: str | None,
+    ref_before: str,
     timeout: float,
     fetch_notes: list[str],
 ) -> ChangelogSync | None:
@@ -786,6 +791,18 @@ def _apply(worktree: Path, move: _Move, timeout: float) -> ChangelogSync:
     if refusal is not None:
         return refusal
     ref_before = _checked_out_ref(worktree, timeout)
+    if ref_before is None:
+        # Nothing to compare the post-fetch branch with, and equal failures
+        # would read as "unchanged": refuse before the fetch, writing nothing.
+        return _answer(
+            SyncState.REFUSED,
+            move.base_sha,
+            move.head_sha,
+            detail=(
+                "the checked-out branch could not be read before the release"
+                " tag fetch; run changelog-sync again"
+            ),
+        )
     fetch_notes = _fetch_release_tags(worktree)
     changed = _changed_during_fetch(worktree, move, ref_before, timeout, fetch_notes)
     if changed is not None:

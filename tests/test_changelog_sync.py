@@ -1664,6 +1664,7 @@ def test_a_head_that_moved_during_the_fetch_keeps_the_newer_commit(
     assert result.state == "refused"
     assert "HEAD moved from" in result.detail
     assert newer[0] in result.detail
+    assert result.head_sha == newer[0]
     assert attempts == []
     assert [argv for argv in merges if argv[0] in {"merge", "commit"}] == []
     assert git_in(clone, "rev-parse", "HEAD") == newer[0]
@@ -1734,24 +1735,68 @@ def test_checked_out_ref_classifies_symbolic_ref(
     assert changelog_sync._checked_out_ref(tmp_path, 1.0) == expected
 
 
-def test_an_unreadable_branch_after_the_fetch_is_refused(
-    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _ref_probe_failing_on(
+    monkeypatch: pytest.MonkeyPatch, failing: set[int]
+) -> list[str]:
+    """Make the n-th (1-based) ``_checked_out_ref`` call unreadable; log the fetches.
+
+    Returns the list the fake tag fetch appends to, so a test can see whether the
+    fetch ran.
+    """
     real = changelog_sync._checked_out_ref
     calls: list[int] = []
+    fetches: list[str] = []
 
     def _ref(worktree: Path, timeout: float) -> str | None:
         calls.append(1)
-        return real(worktree, timeout) if len(calls) == 1 else None
+        return None if len(calls) in failing else real(worktree, timeout)
+
+    def _fetch(_worktree: Path) -> list[str]:
+        fetches.append("fetch")
+        return []
 
     monkeypatch.setattr(changelog_sync, "_checked_out_ref", _ref)
-    monkeypatch.setattr(changelog_sync, "_fetch_release_tags", lambda _w: [])
+    monkeypatch.setattr(changelog_sync, "_fetch_release_tags", _fetch)
+    return fetches
 
-    result = sync_changelog(straddle.clone, "main")
+
+def test_an_unreadable_branch_after_the_fetch_is_refused(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone = straddle.clone
+    merges = _hooked_fake(monkeypatch, lambda _argv: None)
+    start = git_in(clone, "rev-parse", "HEAD")
+    fetches = _ref_probe_failing_on(monkeypatch, {2})
+
+    result = sync_changelog(clone, "main")
 
     assert result.state == "refused"
     assert "to an unreadable HEAD during the release tag fetch" in result.detail
-    assert not _merge_head(straddle.clone)
+    assert result.head_sha == start
+    assert fetches == ["fetch"]
+    assert [argv for argv in merges if argv[0] in {"merge", "commit"}] == []
+    assert not _merge_head(clone)
+
+
+@pytest.mark.parametrize("failing", [{1}, {1, 2}], ids=["before-only", "both"])
+def test_an_unreadable_branch_before_the_fetch_is_refused_before_it(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch, failing: set[int]
+) -> None:
+    clone = straddle.clone
+    merges = _hooked_fake(monkeypatch, lambda _argv: None)
+    start = git_in(clone, "rev-parse", "HEAD")
+    tips = _branch_tips(clone)
+    fetches = _ref_probe_failing_on(monkeypatch, failing)
+
+    result = sync_changelog(clone, "main")
+
+    assert result.state == "refused"
+    assert "could not be read before the release tag fetch" in result.detail
+    assert result.head_sha == start
+    assert fetches == []
+    assert [argv for argv in merges if argv[0] in {"merge", "commit"}] == []
+    assert _branch_tips(clone) == tips
+    assert not _merge_head(clone)
 
 
 def _saved_fetch_head(clone: Path) -> Path:
@@ -1838,4 +1883,5 @@ def test_an_unreadable_head_after_the_fetch_is_unavailable(
 
     assert result.state == "unavailable"
     assert "HEAD does not resolve after the release tag fetch" in result.detail
+    assert result.head_sha is None
     assert not _merge_head(straddle.clone)
