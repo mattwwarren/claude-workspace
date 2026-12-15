@@ -24,6 +24,7 @@ from cw.dev_queue.operator_constraints import (
 )
 from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
+from cw.models.operator_constraint import OPERATOR_CONSTRAIN_COMMAND
 from tests._cli_review_helpers import (
     _OPERATOR,
     _enter_operator_machine,
@@ -139,7 +140,7 @@ class TestRecord:
         assert result.exit_code == 0, result.output
         assert result.stdout == (
             "### Binding operator constraint 1 (recorded via"
-            " `cw review constrain`)\n\n"
+            f" `{OPERATOR_CONSTRAIN_COMMAND}`)\n\n"
             f"{_TEXT}\n\n"
             f"_Recorded on the cw dev-queue row by {_OPERATOR} at {_NOW_ISO}."
             " The row is what the codex review, its fix loop and impl (on the"
@@ -199,7 +200,9 @@ class TestWorkerRefusal:
         assert "Refusing to record an operator constraint from inside a" in (
             _flat(result.stderr)
         )
-        assert "`cw review constrain` outside the worker" in _flat(result.stderr)
+        assert f"`{OPERATOR_CONSTRAIN_COMMAND}` outside the worker" in _flat(
+            result.stderr
+        )
         assert "binding input to the codex review, its fix loop and the impl stage" in (
             _flat(result.stderr)
         )

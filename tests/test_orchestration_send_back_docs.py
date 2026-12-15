@@ -1,6 +1,6 @@
 """Doc pins for the any-lane binding send-back wording (#4052).
 
-A constraint recorded with ``cw review constrain`` reaches IMPL as
+A constraint recorded with the operator-constrain command reaches IMPL as
 ``queue_metadata.operator_directions`` as well as the codex review and fix loop.
 The four send-back surfaces must say so, and must say that an agent-authored
 ticket comment carries no authority.
@@ -12,6 +12,7 @@ import pytest
 
 from cw.codex_fix_loop.constraints import RESOLUTIONS_MARKER
 from cw.gh import AGENT_COMMENT_MARKER
+from cw.models.operator_constraint import OPERATOR_CONSTRAIN_COMMAND
 from tests._shared.workflow_text import _REPO_ROOT, _norm, _section_between, _skill
 
 _NO_DIRECTIONS_LANES = "opencode IMPL receives"
@@ -43,7 +44,7 @@ _RELEASE = {
     "cw-followup": ("cw dev-queue requeue <TICKET> -c <CLIENT> --stage impl --regress"),
     "dispatch-runbook": "cw dev-queue requeue <T> -c <client> --stage impl --regress",
 }
-_CONSTRAIN = "`cw review constrain <"
+_CONSTRAIN = f"`{OPERATOR_CONSTRAIN_COMMAND} <"
 _PAYLOAD_ONLY = "`--review-feedback-file` takes only the JSON PR-review payload"
 _RUNBOOK = _REPO_ROOT / "docs" / "dispatch-runbook.md"
 
