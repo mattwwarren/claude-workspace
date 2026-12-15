@@ -1483,6 +1483,32 @@ def test_an_unrelated_remote_tag_is_not_fetched(
     assert _local_tags(clone) == ["v1.0.0", "v1.1.0", "v1.2.0"]
 
 
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        "+refs/tags/v1.1.0:refs/heads/victim",
+        "+refs/tags/v*:refs/remotes/origin/tag-v*",
+    ],
+    ids=["tag-to-local-branch", "tag-to-tracking-ref"],
+)
+def test_a_configured_fetch_mapping_does_not_move_a_ref_during_the_tag_fetch(
+    tmp_path: Path, make_git_repo: Callable[..., Path], mapping: str
+) -> None:
+    scenario = two_release_straddle_repo(tmp_path, make_git_repo)
+    clone = scenario.clone
+    git_in(clone, "branch", "victim", "v1.0.0")
+    git_in(clone, "config", "--add", "remote.origin.fetch", mapping)
+    _drop_new_release_tags(clone)
+    install_pre_commit_hook(clone, _freeze_hook())
+
+    result = sync_changelog(clone, "main")
+
+    assert (result.state, result.detail) == ("moved", "")
+    assert _local_tags(clone) == ["v1.0.0", "v1.1.0", "v1.2.0"]  # the fetch ran
+    assert git_in(clone, "rev-parse", "victim") == git_in(clone, "rev-parse", "v1.0.0")
+    assert "refs/remotes/origin/tag-" not in _branch_tips(clone)
+
+
 def _during_fetch(
     monkeypatch: pytest.MonkeyPatch, act: Callable[[], None]
 ) -> list[list[str]]:

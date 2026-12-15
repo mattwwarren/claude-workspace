@@ -126,6 +126,10 @@ TAG_FETCH_TIMEOUT_SECONDS: Final = 30.0
 #: ``fetch.prune`` config would otherwise delete local-only tags under this
 #: refspec; ``--no-recurse-submodules`` keeps this a metadata fetch;
 #: ``--no-write-fetch-head`` leaves a ``FETCH_HEAD`` a caller saved untouched.
+#: The empty ``--refmap=`` drops the repo's configured ``remote.origin.fetch``
+#: mappings, which git otherwise applies beside an explicit refspec: a forced
+#: tag-to-branch mapping would move a branch every linked worktree shares, and a
+#: tag-to-tracking-ref one would update tracking refs.
 _TAG_FETCH_ARGV: Final = (
     "fetch",
     "--quiet",
@@ -133,6 +137,7 @@ _TAG_FETCH_ARGV: Final = (
     "--no-prune",
     "--no-recurse-submodules",
     "--no-write-fetch-head",
+    "--refmap=",
     "origin",
     "refs/tags/v*:refs/tags/v*",
 )
