@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
@@ -27,8 +28,16 @@ from cw.codex_review._engine_round import (
     EngineRoundSpec,
     run_engine_pass,
 )
-from cw.models import Stage
-from cw.review_engine.constants import ENGINE_AGGREGATOR_PREAMBLE
+from cw.models import CODEX_BACKEND, Stage
+from cw.review_convergence import (
+    LEDGER_RELATIVE_PATH,
+    ResolvedBackend,
+    RoundFinding,
+    new_ledger,
+    record_round,
+    save_ledger,
+)
+from cw.review_engine.constants import ENGINE_AGGREGATOR_PREAMBLE, ENGINE_ROLE
 from cw.review_engine.context import EngineContext
 from cw.review_engine.materialize import engine_paths
 from tests._codex_review_helpers import _ok_result
@@ -38,6 +47,7 @@ from tests._review_engine_helpers import (
     make_aggregation_output,
     make_engine_repo,
 )
+from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.session_seeding import _make_ticket_task
 from tests._tool_fakes import CodexReply, ScriptedCodexRunner, stdin_contains
 
@@ -152,6 +162,47 @@ def run_pass(
         cycle=cycle,
         round_id=round_id,
     )
+
+
+def seed_delta_round(repo: EngineRepo, first: EnginePassOutcome) -> EngineRepo:
+    """Make the next pass a delta over *first*; return *repo* at its new head.
+
+    Records *first*'s lead finding as a fixed ledger round, then commits
+    ``src/b.py`` so the second pass has a changed file to review.
+    """
+    assert first.verdict is not None
+    assert first.verdict.engine_review is not None
+    ledger = new_ledger(
+        ticket_id=repo.ticket,
+        fork_point=repo.diff_base,
+        checkpoint_3a_sha=repo.head,
+        max_cycles=7,
+        loop_backend=CODEX_BACKEND,
+        confirm=ResolvedBackend("claude", False),
+    )
+    finding = first.verdict.must_fix[0]
+    ledger, _ = record_round(
+        ledger,
+        kind="loop",
+        backend=CODEX_BACKEND,
+        reviewed_sha=repo.head,
+        findings=[
+            RoundFinding(
+                severity="MUST_FIX",
+                file=finding.file,
+                summary=finding.summary,
+                fingerprint=finding.fingerprint,
+                outcome="fix",
+            )
+        ],
+        roster=[ENGINE_ROLE],
+        now="2026-12-03T00:00:00Z",
+        engine=True,
+        engine_review=first.verdict.engine_review,
+    )
+    save_ledger(repo.worktree / LEDGER_RELATIVE_PATH, ledger)
+    commit_tracked_file(repo.worktree, "src/b.py", "y = 2\n")
+    return replace(repo, head=git_in(repo.worktree, "rev-parse", "HEAD"))
 
 
 def run_fix_loop(

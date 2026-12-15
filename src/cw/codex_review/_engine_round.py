@@ -4,11 +4,13 @@ The in-process codex version of ``auto-dev-review.md`` Step 3a.5. Each pass
 reviews the pinned head, reusing compatible prior state for a delta (#3727):
 
 1. capture HEAD and resolve the loop's diff base (R19);
-2. materialize the default-branch skill and load its ``cw-engine.json``;
-3. run one ``codex exec`` per manifest role through the shared pass
-   (``_prepare_review_pass`` with the engine roster, ``run_prepared_roles``);
-4. run the read-only aggregation turn, which writes the summary;
-5. validate the summary through the shared core and synthesize the verdict
+2. materialize the default-branch skill and read its ``cw-engine.json``;
+3. with a manifest, run one ``codex exec`` per manifest role through the shared
+   pass (``_prepare_review_pass`` with the engine roster, ``run_prepared_roles``),
+   then the read-only aggregation turn, which writes the summary; with no
+   manifest (#4332, RFC 0025 A1), run the skill as one codex turn that writes
+   the summary itself;
+4. validate the summary through the shared core and synthesize the verdict
    from the one ``Repo Review Engine`` document.
 
 Every failure is a blocked result; none records an event. Only a prompt that
@@ -31,6 +33,8 @@ from cw.codex_review._context import EngineRoster, _prepare_review_pass
 from cw.codex_review._diff import _capture_head_sha
 from cw.codex_review._engine_aggregate import run_codex_aggregator
 from cw.codex_review._engine_completion import run_completion_check
+from cw.codex_review._engine_turn import run_codex_engine_turn
+from cw.codex_review._shard_run import ShardedRun
 from cw.codex_review._verdict import (
     make_codex_blocked,
     synthesize_codex_review_result,
@@ -57,7 +61,11 @@ from cw.review_engine.constants import (
     EngineRoundFailure,
     engine_refusal_details,
 )
-from cw.review_engine.manifest_source import ManifestRead, read_manifest_file
+from cw.review_engine.manifest_source import (
+    ManifestRead,
+    ManifestStatus,
+    read_manifest_file,
+)
 from cw.review_engine.materialize import (
     EnginePreconditionError,
     MaterializeError,
@@ -78,7 +86,6 @@ if TYPE_CHECKING:
 
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_review._context import _ReviewPassInputs
-    from cw.codex_review._shard_run import ShardedRun
     from cw.codex_runner import CodexRunner
     from cw.models import TicketTask
     from cw.models.engine_round import EngineRoundInput
@@ -153,10 +160,14 @@ class _Loaded(NamedTuple):
     head: str
     round_id: str
     summary_path: Path
-    manifest: LoadedEngineManifest
+    #: ``None`` for a skill with no manifest, which runs the one-turn round (#4332).
+    manifest: LoadedEngineManifest | None
     #: The default-branch commit and skill the manifest was read from (#3885).
     commit: str
     skill: ResolvedSkill
+    #: The materialized ``SKILL.md`` and the args line the one-turn prompt carries.
+    skill_md: Path
+    args_line: str
     setup: EngineRoundInput | None = None
 
 
@@ -183,8 +194,9 @@ def manifest_refusal_blocked(
 ) -> AutoDevResult:
     """The non-retryable refusal for a manifest *read* that did not load.
 
-    The one builder behind lane start and round time, so an absent or invalid
-    ``cw-engine.json`` gives byte-identical details at both (#3445).
+    The one builder behind lane start and round time, so an invalid
+    ``cw-engine.json`` gives byte-identical details at both (#3445). An absent
+    one is not refused since #4332: it runs the one-turn round.
     """
     return make_codex_blocked(
         ticket_id=ticket_id,
@@ -215,6 +227,7 @@ def _agent_block(
     detail: str,
     *,
     failure_reason: str | None = None,
+    also_retryable: frozenset[EngineRoundFailure] = frozenset(),
 ) -> _Failure:
     result = make_codex_blocked(
         ticket_id=inputs.task.ticket_id,
@@ -228,6 +241,7 @@ def _agent_block(
                 EngineRoundFailure.ENGINE_COVERAGE_INCOMPLETE,
                 EngineRoundFailure.ENGINE_HEAD_MISMATCH,
                 EngineRoundFailure.ENGINE_UNRESOLVABLE,
+                *also_retryable,
             }
             or failure_reason in _TRANSIENT_FAILURE_REASONS
         ),
@@ -296,7 +310,7 @@ def _materialize_roster(
     read = read_manifest_file(
         Path(materialized.skill_dir) / ENGINE_MANIFEST_FILENAME, context.skill
     )
-    if read.loaded is None:
+    if read.status is ManifestStatus.INVALID:
         result = manifest_refusal_blocked(
             ticket_id=inputs.task.ticket_id, worktree=inputs.worktree, read=read
         )
@@ -304,25 +318,30 @@ def _materialize_roster(
             inputs, cycle, result, REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON
         )
     return _Loaded(
-        head,
-        round_id,
-        materialized.summary_path,
-        read.loaded,
-        materialized.commit,
-        materialized.skill,
-        materialized.round_input,
+        head=head,
+        round_id=round_id,
+        summary_path=materialized.summary_path,
+        manifest=read.loaded,
+        commit=materialized.commit,
+        skill=materialized.skill,
+        skill_md=materialized.skill_md,
+        args_line=materialized.args_line,
+        setup=materialized.round_input,
     )
 
 
 def _run_completion(
-    inputs: EnginePassInputs, cycle: int, loaded: _Loaded
+    inputs: EnginePassInputs,
+    cycle: int,
+    loaded: _Loaded,
+    manifest: LoadedEngineManifest,
 ) -> _Failure | None:
     """Run the manifest's completion check; None when none is declared or it passes.
 
     A key-less engine returns before anything runs, so it stays byte-identical
     to the pre-#3885 pass (R2).
     """
-    check = loaded.manifest.manifest.completion_check
+    check = manifest.manifest.completion_check
     if check is None:
         return None
     failure = run_completion_check(
@@ -334,7 +353,7 @@ def _run_completion(
         round_dir=engine_paths(inputs.worktree, loaded.round_id).round_dir,
         timeout=check.timeout_seconds,
         checker_path=check.path,
-        roles=[role.id for role in loaded.manifest.manifest.roles],
+        roles=[role.id for role in manifest.manifest.roles],
     )
     if failure is None:
         return None
@@ -348,7 +367,12 @@ def _delta_instructions(loaded: _Loaded) -> str:
 
 
 def _engine_roster(loaded: _Loaded) -> EngineRoster:
-    """The manifest roles, each spec prefixed with the role preamble (Choice A)."""
+    """The manifest roles, each spec prefixed with the role preamble (Choice A).
+
+    Empty with no manifest (#4332): the one-turn round runs no role.
+    """
+    if loaded.manifest is None:
+        return EngineRoster(())
     return EngineRoster(
         tuple(
             (role, f"{ENGINE_ROLE_PREAMBLE}\n\n{text}{_delta_instructions(loaded)}")
@@ -396,37 +420,22 @@ def _run_roles(
     return _agent_block(inputs, cycle, reason, detail, failure_reason=failed[1])
 
 
-def _run_aggregation(
+def _checked_summary(
     spec: EngineRoundSpec,
     inputs: EnginePassInputs,
     cycle: int,
     loaded: _Loaded,
-    run: ShardedRun,
+    failure: SummaryFailure | None,
+    *,
+    also_retryable: frozenset[EngineRoundFailure] = frozenset(),
 ) -> ValidatedSummary | _Failure:
-    """The aggregation turn, then the shared precheck and summary checks.
+    """The checks both turn paths share, applied to the summary file.
 
-    A read-only guard refusal of the aggregation turn (#4249) parks the round,
-    non-retryable, with the guard's reason and details.
+    A turn *failure* wins, then the worktree precheck, then the summary
+    validation, so the one-turn round and the aggregation turn report the same
+    reasons the same way. *also_retryable* adds failure kinds a path makes
+    retry-eligible.
     """
-    try:
-        failure: SummaryFailure | None = run_codex_aggregator(
-            runner=relabeled(inputs.runner, UsageStage.ENGINE_AGGREGATE),
-            worktree=inputs.worktree,
-            head_sha=loaded.head,
-            aggregation_prompt=loaded.manifest.aggregation_prompt
-            + _delta_instructions(loaded),
-            role_documents=[
-                (doc.reviewer_role, doc.model_dump_json()) for doc in run.documents
-            ],
-            summary_path=loaded.summary_path,
-            model=inputs.model,
-            reasoning_effort=inputs.reasoning_effort,
-            timeout_seconds=inputs.wall_clock_budget_seconds,
-            max_prompt_chars=inputs.max_prompt_chars,
-            owner=inputs.owner,
-        )
-    except ReadOnlyTurnRefusedError as exc:
-        return _park(inputs, cycle, exc.reason, exc.details)
     if failure is not None:
         outcome: SummaryFailure | ValidatedSummary = failure
     else:
@@ -444,8 +453,103 @@ def _run_aggregation(
             outcome.reason,
             outcome.detail,
             failure_reason=outcome.failure_reason,
+            also_retryable=also_retryable,
         )
     return outcome
+
+
+def _run_aggregation(
+    spec: EngineRoundSpec,
+    inputs: EnginePassInputs,
+    cycle: int,
+    loaded: _Loaded,
+    manifest: LoadedEngineManifest,
+    run: ShardedRun,
+) -> ValidatedSummary | _Failure:
+    """The aggregation turn, then the shared precheck and summary checks.
+
+    A read-only guard refusal of the aggregation turn (#4249) parks the round,
+    non-retryable, with the guard's reason and details.
+    """
+    try:
+        failure: SummaryFailure | None = run_codex_aggregator(
+            runner=relabeled(inputs.runner, UsageStage.ENGINE_AGGREGATE),
+            worktree=inputs.worktree,
+            head_sha=loaded.head,
+            aggregation_prompt=manifest.aggregation_prompt
+            + _delta_instructions(loaded),
+            role_documents=[
+                (doc.reviewer_role, doc.model_dump_json()) for doc in run.documents
+            ],
+            summary_path=loaded.summary_path,
+            model=inputs.model,
+            reasoning_effort=inputs.reasoning_effort,
+            timeout_seconds=inputs.wall_clock_budget_seconds,
+            max_prompt_chars=inputs.max_prompt_chars,
+            owner=inputs.owner,
+        )
+    except ReadOnlyTurnRefusedError as exc:
+        return _park(inputs, cycle, exc.reason, exc.details)
+    return _checked_summary(spec, inputs, cycle, loaded, failure)
+
+
+def _run_manifest_turns(
+    spec: EngineRoundSpec,
+    inputs: EnginePassInputs,
+    cycle: int,
+    loaded: _Loaded,
+    manifest: LoadedEngineManifest,
+    prepared: _ReviewPassInputs,
+) -> tuple[ValidatedSummary, ShardedRun] | _Failure:
+    """The manifest path: every role, the completion check, then aggregation."""
+    ran = _run_roles(inputs, cycle, prepared)
+    if isinstance(ran, _Failure):
+        return ran
+    completion_blocked = _run_completion(inputs, cycle, loaded, manifest)
+    if completion_blocked is not None:
+        return completion_blocked
+    validated = _run_aggregation(spec, inputs, cycle, loaded, manifest, ran)
+    if isinstance(validated, _Failure):
+        return validated
+    return validated, ran
+
+
+def _run_one_turn(
+    spec: EngineRoundSpec, inputs: EnginePassInputs, cycle: int, loaded: _Loaded
+) -> tuple[ValidatedSummary, ShardedRun] | _Failure:
+    """The manifest-less path (#4332): one codex turn, the skill writes the summary.
+
+    A read-only guard refusal of the turn parks the round, non-retryable. A
+    turn that exits cleanly without writing a summary is ``engine_no_summary``
+    and retry-eligible here, as ``cw review engine record`` exit 3 is on
+    claude-native; on the manifest path cw writes the summary, so the same
+    failure there is an environment fault and stays non-retryable.
+    """
+    try:
+        failure = run_codex_engine_turn(
+            runner=relabeled(inputs.runner, UsageStage.ENGINE_TURN),
+            worktree=inputs.worktree,
+            skill_md=loaded.skill_md,
+            args_line=loaded.args_line,
+            delta_instructions=_delta_instructions(loaded),
+            model=inputs.model,
+            reasoning_effort=inputs.reasoning_effort,
+            timeout_seconds=inputs.wall_clock_budget_seconds,
+            owner=inputs.owner,
+        )
+    except ReadOnlyTurnRefusedError as exc:
+        return _park(inputs, cycle, exc.reason, exc.details)
+    validated = _checked_summary(
+        spec,
+        inputs,
+        cycle,
+        loaded,
+        failure,
+        also_retryable=frozenset({EngineRoundFailure.ENGINE_NO_SUMMARY}),
+    )
+    if isinstance(validated, _Failure):
+        return validated
+    return validated, ShardedRun([], [], {}, [], [])
 
 
 def _synthesize(
@@ -524,18 +628,17 @@ def run_engine_pass(
         "codex engine round: ticket=%s cycle=%d roles=%d round_id=%s",
         inputs.task.ticket_id,
         cycle,
-        len(loaded.manifest.agent_specs),
+        0 if loaded.manifest is None else len(loaded.manifest.agent_specs),
         rid,
     )
     prepared = _prepare(inputs, loaded)
-    ran = _run_roles(inputs, cycle, prepared)
-    if isinstance(ran, _Failure):
-        return EnginePassOutcome(ran.result, None, prepared)
-    completion_blocked = _run_completion(inputs, cycle, loaded)
-    if completion_blocked is not None:
-        return EnginePassOutcome(completion_blocked.result, None, prepared)
-    validated = _run_aggregation(spec, inputs, cycle, loaded, ran)
-    if isinstance(validated, _Failure):
-        return EnginePassOutcome(validated.result, None, prepared)
+    turns = (
+        _run_one_turn(spec, inputs, cycle, loaded)
+        if loaded.manifest is None
+        else _run_manifest_turns(spec, inputs, cycle, loaded, loaded.manifest, prepared)
+    )
+    if isinstance(turns, _Failure):
+        return EnginePassOutcome(turns.result, None, prepared)
+    validated, ran = turns
     result, verdict = _synthesize(inputs, prepared, validated, ran)
     return EnginePassOutcome(result, verdict, prepared)

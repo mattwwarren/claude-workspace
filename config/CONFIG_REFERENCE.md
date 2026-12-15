@@ -124,19 +124,25 @@ review:
   either key order, with
   `review.engine requires review.convergence: clean (got blocking)`. A
   re-raised deferred fingerprint staying deferred needs the clean-mode ledger.
-- **Claude-native and codex review lanes (#3216).** A codex lane runs the
-  engine through the skill's `cw-engine.json` manifest on the default branch
+- **Claude-native and codex review lanes (#3216, #4332).** A codex lane runs
+  the engine one of two ways, chosen by the skill on the default branch. With a
+  `cw-engine.json` manifest beside `SKILL.md`
   (`docs/headless-contract.md` section 12.14): one `codex exec` per declared
-  role, then one read-only aggregation turn, every round over the full diff.
-  A codex lane whose skill has no usable manifest, and every opencode REVIEW
-  lane, parks its REVIEW rows as `review_engine_unsupported_backend`
-  (`retry_eligible: false`) instead of running the built-in roster. There is
-  no load-time lane cross-check. `cw doctor` reports each such lane as the
-  advisory warning `review-engine/<client>/<lane>` (names only, not gated on
-  `is_clean`): a codex lane with an absent or invalid manifest (naming the
-  cause and `reason: field_path`), a codex lane whose manifest cannot be read
-  ("cannot be verified", never a pass), and any opencode lane. A
-  claude-native lane, or a codex lane whose manifest loads, gets no warning.
+  role, then one read-only aggregation turn. With no manifest (#4332, RFC 0025
+  A1, section 12.10): one `codex exec` turn that reads the skill and writes the
+  summary itself. Either way a round reviews the prior head when the ledger
+  supports a delta (section 12.10), or the full branch diff otherwise.
+  A codex lane whose manifest is invalid or does not declare codex, and every
+  opencode REVIEW lane, parks its REVIEW rows as
+  `review_engine_unsupported_backend` (`retry_eligible: false`) instead of
+  running the built-in roster. There is no load-time lane cross-check.
+  `cw doctor` reports each such lane as the advisory warning
+  `review-engine/<client>/<lane>` (names only, not gated on `is_clean`): a
+  codex lane with an invalid manifest (naming the cause and
+  `reason: field_path`), a codex lane whose manifest cannot be read ("cannot be
+  verified", never a pass), and any opencode lane. A claude-native lane, a
+  codex lane whose manifest loads, and a codex lane with no manifest get no
+  warning.
   `cw review converge config` emits the `engine` and `engine_error` keys for
   `--loop-backend claude-native` and `codex`, and null for the others.
 - **An all-codex engine lane needs `review.confirm_backend: none` or `codex`.** See "All-codex lane (RFC 0018 D1, #3064)" below for the full lane setup.
@@ -954,6 +960,8 @@ capability probe are unchanged.
   `cli_version`, `configured_model` (`codex-default` when no `-m`),
   `reasoning_effort`, `instruction_sources` (per role), `disabled_features`,
   `mcp` and `not_recorded` (`effective_model`, `enabled_tool_classes`).
+  The one-turn engine round (#4332) writes no review profile: it runs no
+  reviewer role and its turn uses no lean profile.
 
 ### Model Prices and Usage Accounting
 
@@ -1032,6 +1040,11 @@ sandbox.
 - IMPL and fix turns edit files, so the sandbox codex selects must allow
   writing the worktree. Set `sandbox_mode` in your codex configuration before
   upgrading if codex's default would not.
+- The one-turn engine turn (#4332) is the exception among the read-only roles:
+  the skill must write `.cw/review-engine/<round-id>/summary.json`, so a
+  read-only sandbox blocks that write and the round ends as `engine_no_summary`.
+  Set a writable `sandbox_mode` for a codex lane that runs a manifest-less
+  engine.
 - The removed stage keys `reviewer_sandbox_mode` and `fix_sandbox_mode` fail
   config load, at client and lane level, with a message naming the removal.
   Delete them from `clients.yaml`.

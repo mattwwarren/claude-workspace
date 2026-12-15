@@ -29,6 +29,7 @@ class UsageStage(StrEnum):
     FINALIZE = "finalize"
     REVIEW_ROLE = "review_role"
     ENGINE_AGGREGATE = "engine_aggregate"
+    ENGINE_TURN = "engine_turn"
     FIX = "fix"
     TRACKER_IO = "tracker_io"
     SESSION = "session"

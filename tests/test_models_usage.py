@@ -73,6 +73,7 @@ class TestEnumsAndRoundTrip:
             "finalize",
             "review_role",
             "engine_aggregate",
+            "engine_turn",
             "fix",
             "tracker_io",
             "session",

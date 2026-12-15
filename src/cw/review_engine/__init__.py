@@ -4,7 +4,9 @@ With ``review.engine`` configured, the claude-native review stage runs the
 client's default-branch skill inline as one engine round, instead of the
 built-in reviewer roster. A codex review lane runs the same engine through its
 ``cw-engine.json`` manifest (RFC 0018 A4, #3216): one ``codex exec`` per role
-and one aggregation turn, validated by the shared ``validate`` core.
+and one aggregation turn, validated by the shared ``validate`` core. A skill
+with no manifest runs as one codex turn that writes the summary itself
+(#4332, RFC 0025 A1), validated by the same core.
 
 Import discipline. This ``__init__`` re-exports only the light modules
 (``constants``, ``mapping``, ``route``). ``cw.review_adjudication`` imports the

@@ -260,9 +260,11 @@ PLAN_SCOPE_DRIFT_BLOCKER_REASON: Literal["plan_scope_drift"] = "plan_scope_drift
 # engine its backend cannot run (#3216, RFC 0018 A4): opencode and local refuse
 # in the dispatch pre-flight (cause=backend_unsupported); the codex lane
 # refuses at the start of the background run when the default-branch skill has
-# no usable cw-engine.json (cause=no_codex_manifest, codex_not_declared or
-# manifest_invalid). Never retryable: the operator fixes the config or the
-# manifest, then requeues.
+# an invalid cw-engine.json or one that does not declare codex
+# (cause=manifest_invalid or codex_not_declared; no_codex_manifest is no longer
+# emitted since #4332, a skill with no manifest runs one codex turn, though
+# older parked rows carry it). Never retryable: the operator fixes the config or
+# the manifest, then requeues.
 # Compatibility export: the canonical value lives in the neutral stage
 # pre-flight vocabulary so producers and readers share one definition.
 REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON: Literal[

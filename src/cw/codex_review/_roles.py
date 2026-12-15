@@ -171,11 +171,16 @@ def _build_generic_codex_argv(
     *,
     model: str | None,
     reasoning_effort: str | None,
-    schema_path: Path,
-    output_path: Path,
+    schema_path: Path | None = None,
+    output_path: Path | None = None,
     lean_profile: bool = True,
 ) -> list[str]:
     """Return the generic ``codex exec`` argv (no ``review``/``--base``).
+
+    *schema_path* and *output_path* add ``--output-schema`` and ``-o`` only when
+    set. The one-turn engine round (#4332) leaves both unset: its skill writes
+    the summary file itself, so codex has no output document to constrain or
+    capture.
 
     cw passes no ``--sandbox`` (#4253): the turn runs in the sandbox the
     developer's codex configuration selects. Every reviewer input is inlined
@@ -196,9 +201,10 @@ def _build_generic_codex_argv(
     followed by a ``-c mcp_servers.<name>.enabled=false`` for each MCP server
     the user and system codex layers declare: ``-c mcp_servers={}`` alone
     leaves them enabled. A declared name ``-c`` cannot address raises
-    ``TrackerIoConfigError``. ``lean_profile`` is false only for the two
+    ``TrackerIoConfigError``. ``lean_profile`` is false for the two
     plan-station roles, which use this shared runner without belonging to the
-    reviewer-profile rollout.
+    reviewer-profile rollout, and for the one-turn engine turn, which runs the
+    skill on the developer's configuration.
     """
     lean: list[str] = []
     if lean_profile:
@@ -217,11 +223,11 @@ def _build_generic_codex_argv(
         *lean,
         *_AUDIT_ARGV_FLAGS,
         *_reasoning_effort_argv(reasoning_effort),
-        "--output-schema",
-        str(schema_path),
-        "-o",
-        str(output_path),
     ]
+    if schema_path is not None:
+        argv += ["--output-schema", str(schema_path)]
+    if output_path is not None:
+        argv += ["-o", str(output_path)]
     if model:
         argv += ["-m", model]
     return argv
@@ -395,6 +401,22 @@ def _refined_nonzero_reason(result: CodexRunResult) -> tuple[str | None, str]:
     if detail is not None:
         return CODEX_INPUT_TOO_LARGE, detail
     return None, ""
+
+
+def _process_failure_reason(result: CodexRunResult) -> str:
+    """The failure reason of a timed-out or non-zero codex *result*.
+
+    Classify, map through ``_CATEGORY_TO_REASON``, then refine a
+    ``nonzero_exit`` to a capacity or input-too-large reason. Shared by the
+    engine aggregation turn and the one-turn engine round; :func:`_run_codex_role`
+    keeps its own sequence because it also needs the category and the detail.
+    """
+    category = _classify_codex_failure(result)
+    reason = _CATEGORY_TO_REASON[category]
+    if category == "nonzero_exit":
+        refined, _ = _refined_nonzero_reason(result)
+        reason = refined or reason
+    return reason
 
 
 def _run_codex_with_audit_degrade(

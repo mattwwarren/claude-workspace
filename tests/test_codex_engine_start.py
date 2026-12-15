@@ -127,27 +127,30 @@ class TestEngineRoundSpec:
             )
         )
 
-    def test_an_absent_manifest_is_refused_with_no_codex_manifest(
+    def test_an_absent_manifest_returns_the_engine_context(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
+        """#4332: a skill with no manifest runs the one-turn round."""
         repo = make_engine_repo(make_git_repo)
 
-        details = _refusal(_spec_or_block(repo, _client(repo)))
+        outcome = _spec_or_block(repo, _client(repo))
 
-        assert details == engine_refusal_details(
-            "codex", "no_codex_manifest", f"{_SKILL} has no cw-engine.json"
+        assert outcome == EngineRoundSpec(
+            context=EngineContext(
+                skill=_SKILL,
+                ticket_id=repo.ticket,
+                default_branch="main",
+            )
         )
-        assert "cause=no_codex_manifest" in details
 
-    def test_a_single_file_command_layout_is_refused_with_no_codex_manifest(
+    def test_a_single_file_command_layout_returns_the_engine_context(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
         repo = make_engine_repo(make_git_repo, layout=".claude/commands")
 
-        details = _refusal(_spec_or_block(repo, _client(repo)))
+        outcome = _spec_or_block(repo, _client(repo))
 
-        assert "cause=no_codex_manifest" in details
-        assert "single-file command" in details
+        assert isinstance(outcome, EngineRoundSpec)
 
     def test_an_invalid_manifest_is_refused_with_manifest_invalid(
         self, make_git_repo: Callable[..., Path], tmp_path: Path

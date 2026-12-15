@@ -664,7 +664,7 @@ preserved edits"). No event is added and this payload is unchanged.
 **Semantics:** A read-only role wrote during its turn (#4249, RFC 0024 S1).
 Every key is always present and `correlation_id` is the ticket id. `role` is
 the raw role name (a reviewer role, a plan station, `engine-aggregator`,
-`codex-plan`, `codex-finalize`, `tracker-courier` or `capability-probe`).
+`engine-turn`, `codex-plan`, `codex-finalize`, `tracker-courier` or `capability-probe`).
 `head_before` and `head_after` are full shas; both are empty for a scratch-dir
 turn (courier, probe), and `head_after` is empty when the after-state could not
 be read. `paths` is sorted, C-quoted and capped at 100, with `paths_omitted`
