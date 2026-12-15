@@ -38,7 +38,6 @@ cw = "cw.cli:main"
 dev = [
     "pytest>=8.0",
     "pytest-mock>=3.12",
-    "pytest-asyncio>=0.24",
     "freezegun>=1.2",
     "pre-commit>=3.6",
     "ruff>=0.15.14",
