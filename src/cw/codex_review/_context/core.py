@@ -63,6 +63,7 @@ from cw.models.operator_constraint import (
     split_constraints,
 )
 from cw.models.orchestrator_config.constants import TICKET_BODY_KEY, TICKET_TITLE_KEY
+from cw.plan_ledger import review_obligations_text
 from cw.read_only_guard import TurnOwner
 from cw.review_adjudication import parse_voided_findings_block
 from cw.review_convergence import AUTOFIX_KIND
@@ -686,6 +687,7 @@ def _prepare_review_pass(
         operator_constraints_text=operator_constraints_text,
         branch_context=branch_context,
         decided_scope_text=decided_scope_text,
+        plan_obligations_text=review_obligations_text(task),
     )
     prompts_by_role = render_prompts(diff, changed_files)
     return _ReviewPassInputs(
