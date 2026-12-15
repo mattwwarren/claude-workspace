@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from cw import changelog_sync
+from cw._text import redact
 from cw.changelog_sync import DISPOSITION_DIRTY_WORKTREE, sync_changelog
 from cw.merge_probe import GitFailedError, MergeTreeResult, probe_default_merge
 from cw.stage_verification.posted_text import redact_and_cap
@@ -1308,6 +1309,51 @@ def test_scrub_output_leaves_no_credential_suffix(text: str, leftover: str) -> N
 
     assert leftover not in scrubbed
     assert scrubbed.startswith("row\n")
+
+
+_KEY_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
+_NEXT_LINE_VALUE = "zx81Qm4Lp9RtVw2Yb7Nc"
+#: A multiline secret whose marker or key sits on a different line from the value
+#: (output text, the value that must not survive).
+_MULTILINE_SECRETS = pytest.mark.parametrize(
+    ("text", "leftover"),
+    [
+        (
+            f'private_key = "-----BEGIN PRIVATE KEY-----\n{_KEY_BODY}\n'
+            '-----END PRIVATE KEY-----"',
+            _KEY_BODY,
+        ),
+        (f"auth_token =\n{_NEXT_LINE_VALUE}", _NEXT_LINE_VALUE),
+        (f"api_key:\n  {_NEXT_LINE_VALUE}", _NEXT_LINE_VALUE),
+    ],
+    ids=["pem-assignment", "token-next-line", "key-indented-next-line"],
+)
+
+
+@_MULTILINE_SECRETS
+def test_scrub_output_redacts_a_multiline_secret_whole(
+    text: str, leftover: str
+) -> None:
+    scrubbed = changelog_sync._scrub_output(f"row\n{text}")
+
+    assert leftover not in scrubbed
+    assert scrubbed.startswith("row\n")
+
+
+@_MULTILINE_SECRETS
+def test_a_multiline_secret_in_hook_output_reaches_neither_output_path(
+    straddle: ReleaseMovedRepo, text: str, leftover: str
+) -> None:
+    report = f"{_FAIL_FROZEN}\n- hook id: ruff\n- exit code: 1\n{text}"
+    install_pre_commit_hook(straddle.clone, _printing_hook(report))
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    # The CLI posts ``redact(detail)``; the finalize note posts ``redact_and_cap``.
+    assert leftover not in redact(result.detail)
+    assert leftover not in redact_and_cap(result.detail)
+    assert leftover not in result.detail
 
 
 @pytest.mark.parametrize("colour", [False, True])

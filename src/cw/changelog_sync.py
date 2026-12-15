@@ -274,7 +274,11 @@ def _scrub_output(text: str) -> str:
     or a passing scanner would withhold another hook's report. The shared
     public-post redactor runs over everything kept, before any cap, so a token
     the cap would split is gone. It already covers ``cw._text.redact``'s shapes,
-    in the order that leaves no tail behind, so no narrower pass runs first.
+    in the order that leaves no tail behind, so no narrower pass runs first. It
+    runs on the intact text, ahead of the per-line withholding: a line filter
+    that removes a PEM ``-----BEGIN ... PRIVATE KEY-----`` opening, or an
+    assignment whose value is on the next line, would leave the key body or the
+    value for the redactor to miss.
     """
     kept: list[str] = []
     for block in _failing_blocks(text.splitlines()):
@@ -282,7 +286,7 @@ def _scrub_output(text: str) -> str:
             kept.extend(_withhold_scanner(block))
         else:
             kept.extend(block)
-    return redact_secrets(withhold_secret_lines("\n".join(kept)))
+    return withhold_secret_lines(redact_secrets("\n".join(kept)))
 
 
 def _checked(
