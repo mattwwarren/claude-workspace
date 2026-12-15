@@ -402,6 +402,8 @@ class LocalSseServer:
             self._server.server_close()
         if self._thread is not None:
             self._thread.join(timeout=5)
+            # A hung server thread would otherwise pass the test silently (#4350).
+            assert not self._thread.is_alive()
         self._server = None
         self._thread = None
 
@@ -482,6 +484,8 @@ class LiveAsgiServer:
         self._server.should_exit = True
         if self._thread is not None:
             self._thread.join(_CLIENT_TIMEOUT_SECONDS)
+            # A hung server thread would otherwise pass the test silently (#4350).
+            assert not self._thread.is_alive()
 
 
 def find_mount_app(routes: Sequence[Any], path: str) -> Callable[..., Awaitable[None]]:

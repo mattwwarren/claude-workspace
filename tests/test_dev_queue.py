@@ -1865,6 +1865,8 @@ class TestConcurrentAccess:
         stop.set()
         for t in threads:
             t.join(timeout=5)
+        # A hung worker would otherwise pass the asserts below (#4350).
+        assert not any(t.is_alive() for t in threads)
 
         assert not reader_errors, (
             f"Reader observed {len(reader_errors)} partial writes: {reader_errors[:3]}"
@@ -1912,6 +1914,8 @@ class TestConcurrentAccess:
         stop.set()
         for t in threads:
             t.join(timeout=5)
+        # A hung worker would otherwise pass the asserts below (#4350).
+        assert not any(t.is_alive() for t in threads)
 
         assert not reader_errors, (
             f"Reader observed {len(reader_errors)} partial writes: {reader_errors[:3]}"

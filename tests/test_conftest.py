@@ -614,6 +614,29 @@ class TestHomeRedirectByConstruction:
         with pytest.raises(AssertionError, match=re.escape(str(real_projects))):
             next(loud)
 
+    @requires_home_redirect
+    def test_unrelated_entry_is_a_notice_even_under_error_filter(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An unrelated new entry only warns, even when the suite filters to error."""
+        import warnings
+
+        fake_real = tmp_path / "fake-real-home"
+        real_projects = fake_real / ".claude" / "projects"
+        real_projects.mkdir(parents=True)
+        monkeypatch.setattr("tests._session_home.REAL_HOME", fake_real)
+        guard = _guard_no_real_claude_projects_writes.__wrapped__
+
+        quiet = guard()
+        next(quiet)
+        (real_projects / "unrelated-session").mkdir()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("error")
+            # The guard's own notice must not raise: only the generator's end does.
+            with pytest.raises(StopIteration):
+                next(quiet)
+        assert any("unrelated-session" in str(w.message) for w in caught)
+
 
 class TestAncestorFreeDir:
     """``ancestor_free_dir`` (#2598): a path whose ancestors hold no checkout."""
