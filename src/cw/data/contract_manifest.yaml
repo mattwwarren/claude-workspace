@@ -646,7 +646,7 @@ elements:
   impl.review-feedback-guard:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_feedback.py, symbol: verify_review_feedback}, note: "cw binds the feedback to the live PR before the turn and fails closed with review_feedback_stale"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_feedback.py, symbol: verify_review_feedback}, note: "cw binds the feedback to the live PR before the turn and fails closed with review_feedback_stale; a clean local HEAD that strictly descends from reviewed_sha (an unpushed earlier attempt) binds as a resumed attempt and logs one WARNING"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}, note: "opencode declares repair_entry blocks_any_feedback, so any IMPL row carrying review_feedback is refused as repair_entry_unsupported_backend (B1)"}
   impl.repair-entry-no-plan:
     covers: [repair_entry_unsupported_backend]

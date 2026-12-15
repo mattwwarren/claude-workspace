@@ -184,9 +184,23 @@ directory are inside that path. From that worktree, require
 `gh repo view --json nameWithOwner --jq .nameWithOwner` to equal `repo`, then
 run `gh pr view <pr_number> --repo <repo> --json number,headRefOid,headRefName,url`.
 Require the returned PR number and URL to identify `<repo>#<pr_number>`,
-`headRefOid` to equal `reviewed_sha`, the local `HEAD` to equal
-`reviewed_sha`, and the current branch to equal `headRefName`. These checks
-must use live results; a cached PR record is not evidence.
+`headRefOid` to equal `reviewed_sha`, and the current branch to equal
+`headRefName`. Require the local `HEAD` to equal `reviewed_sha`, with one
+exception, a **resumed attempt**: an earlier attempt on this row may have
+committed in this worktree and stopped before pushing, leaving `HEAD` ahead of
+the PR.
+
+The local `HEAD` still binds when all of these hold: `headRefOid` still equals
+`reviewed_sha`; the current branch equals `headRefName`;
+`git merge-base --is-ancestor <reviewed_sha> HEAD` succeeds and `HEAD` differs
+from `reviewed_sha`; and the worktree is clean (`git status --porcelain` prints
+nothing, with no unmerged path and no merge or cherry-pick in progress). Record
+the commits ahead (`git log --oneline <reviewed_sha>..HEAD`) in
+`friction_highlights` as one line beginning `review_feedback_resumed_attempt`.
+A `HEAD` that is behind `reviewed_sha`, diverged from it, or on another branch,
+a dirty tree, a moved PR head, or a failed `git` probe is not a resumed attempt
+and is stale. These checks must use live results; a cached PR record is not
+evidence.
 
 If the PR identity, head SHA, branch, repository, worktree, authentication, or
 any lookup does not match or cannot be verified, **stop before editing** and

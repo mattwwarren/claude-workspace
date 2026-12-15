@@ -52,10 +52,42 @@ def test_feedback_guard_binds_live_repo_and_pr_identity_before_edits() -> None:
 def test_feedback_guard_requires_reviewed_sha_and_local_branch_equality() -> None:
     section = _feedback_guard()
 
-    assert (
-        "`headRefOid` to equal `reviewed_sha`, the local `HEAD` to equal "
-        "`reviewed_sha`, and the current branch to equal `headRefName`."
-    ) in section
+    assert "`headRefOid` to equal `reviewed_sha`," in section
+    assert "and the current branch to equal `headRefName`." in section
+    assert "Require the local `HEAD` to equal `reviewed_sha`, with one exception" in (
+        section
+    )
+    assert "a **resumed attempt**" in section
+
+
+def test_feedback_guard_resumed_attempt_requires_all_four_conditions() -> None:
+    section = _feedback_guard()
+
+    assert "`git merge-base --is-ancestor <reviewed_sha> HEAD` succeeds" in section
+    assert "`HEAD` differs from `reviewed_sha`" in section
+    assert "`git status --porcelain` prints nothing" in section
+    assert "`headRefOid` still equals `reviewed_sha`" in section
+    assert "the current branch equals `headRefName`" in section
+    assert "`friction_highlights`" in section
+    assert "`git log --oneline <reviewed_sha>..HEAD`" in section
+    assert "`review_feedback_resumed_attempt`" in section
+
+
+def test_feedback_guard_resumed_attempt_does_not_loosen_other_mismatches() -> None:
+    section = _feedback_guard()
+
+    for still_stale in ("behind", "diverged", "another branch", "dirty tree"):
+        assert still_stale in section
+    assert "is not a resumed attempt and is stale" in section
+    assert "**stop before editing**" in section
+    assert "fetch/reset/rebase to make it match" in section
+
+
+def test_runbook_names_the_resumed_attempt_exception() -> None:
+    handoff = _runbook_feedback_handoff()
+
+    assert "resumed attempt" in handoff
+    assert "strictly descends from `reviewed_sha`" in handoff
 
 
 def test_feedback_guard_blocks_stale_or_unverifiable_feedback_before_editing() -> None:

@@ -206,8 +206,11 @@ human PR" below.
 
 Both forms carry the report and its exact reviewed head. Stage 2 repeats the
 live repository/PR, worktree, branch, and local-`HEAD` checks above and blocks
-with `review_feedback_stale` on any mismatch; it never fetches, resets, or
-re-bases to make the values match.
+with `review_feedback_stale` on any mismatch. The one exception is a resumed
+attempt: a clean local `HEAD` that strictly descends from `reviewed_sha` while
+the PR head is still `reviewed_sha` (an earlier attempt committed and stopped
+before pushing) proceeds, and cw logs one WARNING naming the commits ahead. It
+never fetches, resets, or re-bases to make the values match.
 
 **Worktree routing.** Dispatch provisions the ticket's worktree on the row's
 recorded branch, else `<prefix>/<ticket>` (`resolve_feature_branch`);
