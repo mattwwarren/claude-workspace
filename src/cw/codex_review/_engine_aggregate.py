@@ -21,13 +21,11 @@ import uuid
 from typing import TYPE_CHECKING
 
 from cw.atomic import atomic_write_text
-from cw.codex_review._const import _CATEGORY_TO_REASON
 from cw.codex_review._roles import (
     _build_generic_codex_argv,
-    _classify_codex_failure,
     _codex_scratch_dir,
     _parse_codex_output,
-    _refined_nonzero_reason,
+    _process_failure_reason,
     _run_codex_with_audit_degrade,
 )
 from cw.codex_review._shard import ReviewInputTooLargeError
@@ -185,12 +183,7 @@ def run_codex_aggregator(
     if isinstance(result, SummaryFailure):
         return result
     if result.timed_out or result.returncode != 0:
-        category = _classify_codex_failure(result)
-        reason = _CATEGORY_TO_REASON[category]
-        if category == "nonzero_exit":
-            refined, _ = _refined_nonzero_reason(result)
-            reason = refined or reason
-        return _aggregation_failure(reason)
+        return _aggregation_failure(_process_failure_reason(result))
     output, output_reason = _parse_codex_output(
         result.output_file_content, validator=EngineAggregationOutput.model_validate
     )

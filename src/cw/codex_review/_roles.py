@@ -397,6 +397,22 @@ def _refined_nonzero_reason(result: CodexRunResult) -> tuple[str | None, str]:
     return None, ""
 
 
+def _process_failure_reason(result: CodexRunResult) -> str:
+    """The failure reason of a timed-out or non-zero codex *result*.
+
+    Classify, map through ``_CATEGORY_TO_REASON``, then refine a
+    ``nonzero_exit`` to a capacity or input-too-large reason. Shared by the
+    engine aggregation turn and the one-turn engine round; :func:`_run_codex_role`
+    keeps its own sequence because it also needs the category and the detail.
+    """
+    category = _classify_codex_failure(result)
+    reason = _CATEGORY_TO_REASON[category]
+    if category == "nonzero_exit":
+        refined, _ = _refined_nonzero_reason(result)
+        reason = refined or reason
+    return reason
+
+
 def _run_codex_with_audit_degrade(
     runner: CodexRunner,
     worktree: Path,
