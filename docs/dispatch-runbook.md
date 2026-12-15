@@ -5265,6 +5265,19 @@ document; cw, outside the turn, does everything else:
     next binding review is a full read that records what still applies. Restart
     `cw dev-queue serve` after upgrading: an older cw reads a v2 ledger as
     `too_new`.
+  The ledger's open SHOULD_FIX findings now reach implementation and code review
+  (#4255, RFC 0024 P7): an IMPL run that cannot read the ledger blocks
+  `impl_failed` with details `plan_obligations_unreadable: <reason>` (the codex
+  lane before its turn, the claude-native lane from the `plan_obligations` key
+  of `.claude/cw-context.json`), and a review prompt shows a "could not be
+  read" line instead of the list. The manual recovery is the same. An
+  obligation that needs a file outside the plan's files is left untouched by the
+  worker. The orchestrator reads it in the IMPL session's recorded result, as
+  `next_actions` entries `scope_owner_plan_obligation: <id> <path>`
+  (`stage_complete` only) and `friction_highlights` lines
+  `plan_obligation: <id> out_of_scope: <path> <reason>`, with
+  `cw session result <session-id> --field next_actions --field
+  friction_highlights`. Nothing in cw acts on them automatically.
 - **Format re-emit (#4247, RFC 0024 D-P8).** A codex PLAN whose text fails only one of `scope_tier_line`, `files_modified_heading` or `working_plan_heading` gets one read-only re-emit turn per dispatch, shared across revisions. cw accepts the re-emit only when it keeps every line but the named fixes and every gate passes on it; otherwise the original text and its block stand. The re-emit is not charged as an unproductive attempt, and its tokens are recorded under the PLAN stage.
 - **Artifacts and resume (#3464).** cw owns the leading bookkeeping block of
   `.cw/plan-draft.md` and renders it in grammar order on every write (a fresh

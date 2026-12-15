@@ -9,53 +9,24 @@ from cw.plan_ledger import (
     ALLOWED_TRANSITIONS,
     FindingKind,
     FindingStatus,
-    LedgerFinding,
     LedgerRefusedError,
     LedgerTransitionError,
     PlanLedger,
     enforce_caps,
 )
 from cw.plan_ledger import _models as ledger_models
-
-LINEAGE = "a" * 32
-OTHER_LINEAGE = "b" * 32
-FINGERPRINT = "f" * 64
-SECTION = "c" * 64
-
-
-def _record(finding_id: str = "PF-aaaaaaaa-1", **updates: object) -> LedgerFinding:
-    data: dict[str, object] = {
-        "id": finding_id,
-        "source_key": "d" * 64,
-        "station": "Plan Reviewer",
-        "draft_fingerprint": FINGERPRINT,
-        "raised_round": 1,
-        "original_severity": "SHOULD_FIX",
-        "effective_severity": "SHOULD_FIX",
-        "file": ".cw/plan.md",
-        "summary": "s",
-        "consequence": "c",
-        "suggested_fix": "f",
-        "evidence": "e",
-        "section_hash": SECTION,
-    }
-    data.update(updates)
-    return LedgerFinding.model_validate(data)
-
-
-def _ledger(*findings: LedgerFinding, **updates: object) -> PlanLedger:
-    data: dict[str, object] = {
-        "ticket_id": "ACM-1",
-        "client": "acme",
-        "base_branch": "main",
-        "lineage_id": LINEAGE,
-        "round": 1,
-        "revision": 3,
-        "draft_fingerprint": FINGERPRINT,
-        "findings": findings or (_record(),),
-    }
-    data.update(updates)
-    return PlanLedger.model_validate(data)
+from tests._shared.plan_ledger_builders import (
+    FINGERPRINT,
+    LINEAGE,
+    OTHER_LINEAGE,
+    SECTION,
+)
+from tests._shared.plan_ledger_builders import (
+    make_ledger as _ledger,
+)
+from tests._shared.plan_ledger_builders import (
+    make_ledger_finding as _record,
+)
 
 
 def _move(

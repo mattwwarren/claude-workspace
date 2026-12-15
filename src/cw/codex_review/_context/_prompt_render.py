@@ -217,6 +217,7 @@ def _build_reviewer_prompt(
     branch_context: Mapping[str, str] | None = None,
     operator_constraints_text: str | None = None,
     decided_scope_text: str | None = None,
+    plan_obligations_text: str | None = None,
 ) -> str:
     """Materialize one reviewer's full prompt, inlining every needed section.
 
@@ -270,6 +271,11 @@ def _build_reviewer_prompt(
     placed right after the operator constraints as ``## Decided Scope``:
     choices made on purpose, with the ``contests_decision`` rule. Same
     safe-default convention.
+
+    *plan_obligations_text* (#4255) is the rendered plan findings still open on
+    the ticket (or the line saying the list could not be read), placed right
+    after the approved plan as ``## Open Plan Obligations``. Same safe-default
+    convention: ``None`` or empty leaves the prompt byte-identical.
     """
     changed = list(changed_files)
     parts = [
@@ -299,8 +305,7 @@ def _build_reviewer_prompt(
             + banner
             + operator_comments_text
         )
-    if plan_text:
-        parts.append(f"## Approved Plan\n{plan_text}")
+    parts.extend(_plan_parts(plan_text, plan_obligations_text))
     if project_rubrics:
         parts.append(f"## Project Rubrics\n{project_rubrics}")
     if repo_policy_section:
@@ -320,6 +325,20 @@ def _build_reviewer_prompt(
     if delta_mode:
         parts.append(_DELTA_MODE_INSTRUCTIONS)
     return "\n\n".join(parts)
+
+
+def _plan_parts(plan_text: str | None, plan_obligations_text: str | None) -> list[str]:
+    """The approved plan then the open plan obligations (#4255).
+
+    Each section appears only when its text is non-empty; the obligations are
+    not nested under the plan, so a review with no plan file still carries them.
+    """
+    parts: list[str] = []
+    if plan_text:
+        parts.append(f"## Approved Plan\n{plan_text}")
+    if plan_obligations_text:
+        parts.append(f"## Open Plan Obligations\n{plan_obligations_text}")
+    return parts
 
 
 def _row_constraint_parts(
@@ -365,6 +384,7 @@ def _render_role_prompts(
     operator_constraints_text: str | None,
     branch_context: Mapping[str, str] | None = None,
     decided_scope_text: str | None = None,
+    plan_obligations_text: str | None = None,
 ) -> dict[str, str]:
     """Every role's prompt over *diff* and *changed_files* (#2864).
 
@@ -395,6 +415,7 @@ def _render_role_prompts(
             branch_context=branch_context,
             operator_constraints_text=operator_constraints_text,
             decided_scope_text=decided_scope_text,
+            plan_obligations_text=plan_obligations_text,
         )
         for role in roles
     }

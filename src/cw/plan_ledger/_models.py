@@ -23,6 +23,10 @@ MAX_LEDGER_FINDINGS = 500
 MAX_EVIDENCE_BYTES = 32 * 1024
 MAX_LEDGER_BYTES = 4 * 1024 * 1024
 
+#: The effective severity that makes a finding an implementation obligation
+#: and a carried one: the single definition ``_record`` and ``_obligations`` read.
+OBLIGATION_SEVERITY: Final[Severity] = "SHOULD_FIX"
+
 _LINEAGE_PATTERN: Final = r"^[0-9a-f]{32}$"
 
 
