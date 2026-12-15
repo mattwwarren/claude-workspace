@@ -1775,3 +1775,45 @@ def test_tag_target_remote_lookup_failure_fails_the_step_not_the_comparison(
     assert "ok" not in outputs
     assert MISMATCH_TEXT not in result.stdout + result.stderr
     assert "no-such-origin" in result.stderr
+
+
+# --- Group J: recovery text (#4349) ---
+
+PLAYBOOK_PATH = ROOT / "docs" / "release-playbook.md"
+DISPATCH_GUARD_PATH = ROOT / ".github" / "workflows" / "dispatch-guard.yml"
+
+
+def _guarded_pathspecs() -> str:
+    """The pathspecs `dispatch-guard.yml` diffs, from its own `push.paths`."""
+    paths = _on_block(_load_workflow(DISPATCH_GUARD_PATH))["push"]["paths"]
+    return " ".join(path.removesuffix("**") for path in paths)
+
+
+def _playbook() -> str:
+    return " ".join(PLAYBOOK_PATH.read_text(encoding="utf-8").split())
+
+
+def test_closer_failure_warning_says_to_check_for_later_guarded_changes() -> None:
+    step = next(s for s in _steps() if s.get("name") == WARN_STEP_NAME)
+    text = " ".join(step["run"].split())
+    assert (
+        "git log --oneline v${{ steps.guard.outputs.version }}..origin/main -- "
+        f"{_guarded_pathspecs()}"
+    ) in text
+    assert "leave the issues open" in text
+
+
+def test_playbook_tells_the_operator_to_check_guarded_paths_before_closing() -> None:
+    text = _playbook()
+    assert (
+        f"git log --oneline v<version>..origin/main -- {_guarded_pathspecs()}" in text
+    )
+    assert "leave the issue open" in text
+
+
+def test_playbook_rerun_lookup_keeps_only_automatic_release_runs() -> None:
+    text = _playbook()
+    assert "--json databaseId,displayTitle,conclusion,event" in text
+    assert 'select(.event == "workflow_run" and (.displayTitle | endswith(' in text
+    assert f"the failed or cancelled job is `{JOB}`" in text
+    assert f"`{DECLINE_JOB}`" in text

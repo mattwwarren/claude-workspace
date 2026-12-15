@@ -413,7 +413,7 @@ jobs:
       - name: Warn if dispatch-drift closer failed
         if: steps.close-drift-issues.outcome == 'failure'
         run: |
-          echo "::warning::Close dispatch-drift issues step failed — open dispatch-drift issues may not have been closed for this release. A rerun of an automatic run does not close them once the release exists. Close them by hand, or run: gh workflow run release-tag.yml --ref v${{ steps.guard.outputs.version }} -f dry_run=false. That query is repo-wide, so run it with dry_run=true first and close by hand if the list includes later changes."
+          echo "::warning::Close dispatch-drift issues step failed — open dispatch-drift issues may not have been closed for this release. A rerun of an automatic run does not close them once the release exists. Close them by hand, or run: gh workflow run release-tag.yml --ref v${{ steps.guard.outputs.version }} -f dry_run=false. That query is repo-wide, and the dry-run list cannot show later changes that an older open issue also covers. First run: git log --oneline v${{ steps.guard.outputs.version }}..origin/main -- src/cw/dispatch/ src/cw/reconcile/ src/cw/spawn.py. If it prints anything, leave the issues open. Otherwise run it with dry_run=true first, then dry_run=false."
 
       - name: Dry-run summary
         if: inputs.dry_run == true

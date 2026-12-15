@@ -147,9 +147,14 @@ the recovery depends on which run failed:
 - **CI needs a code fix.** The release commit is never tagged. Once the fix's
   CI is green on `main`, use `scripts/release.sh <version>` from that commit.
 - **Release Tag itself failed or was cancelled after a green CI.** Find the run
-  by its name, which carries the tested commit:
-  `gh run list --workflow "Release Tag" --limit 50 --json databaseId,displayTitle,conclusion --jq '.[] | select(.displayTitle | endswith("<full-release-sha>"))'`,
-  then `gh run rerun <run-id>`. The tag and release guards keep this idempotent.
+  by its name, which carries the tested commit, and keep only the automatic
+  runs: a manual dispatch for the same commit has the same name, and rerunning
+  a dry-run dispatch keeps `dry_run=true` and publishes nothing:
+  `gh run list --workflow "Release Tag" --limit 50 --json databaseId,displayTitle,conclusion,event --jq '.[] | select(.event == "workflow_run" and (.displayTitle | endswith("<full-release-sha>")))'`.
+  Open the run and confirm that the failed or cancelled job is `tag-release`
+  before `gh run rerun <run-id>`. A run whose only red job is `release-not-tagged`
+  means CI failed on the release commit: use the first bullet above, not a Release
+  Tag rerun. The tag and release guards keep the rerun idempotent.
   A rerun replays the original event, so before it creates a missing tag an
   automatic run reads the triggering CI run as it is now. It fails unless that
   run is completed, successful and for the checked-out commit. If a later attempt
@@ -173,8 +178,14 @@ the recovery depends on which run failed:
   run does not close them once the release exists, and it goes green. Close them
   by hand, or run `gh workflow run release-tag.yml --ref v<version> -f
   dry_run=false`. The closer's query is repo-wide, so that dispatch also closes
-  issues opened for later, unreleased changes: run it with `dry_run=true` first
-  to see the list, and close by hand when the list includes later changes.
+  issues opened for later, unreleased changes. The dry-run list cannot show
+  those: `dispatch-guard.yml` opens an issue only when none is open, so a drift
+  issue that predates the release also covers later changes. First check whether
+  guarded paths changed after the release:
+  `git log --oneline v<version>..origin/main -- src/cw/dispatch/ src/cw/reconcile/ src/cw/spawn.py`
+  (the paths `dispatch-guard.yml` watches). If it prints anything, leave the
+  issue open. Otherwise run the dispatch with `dry_run=true` first to see the
+  list, then close.
 
 ### Release cut and in-flight PRs (#3190)
 
