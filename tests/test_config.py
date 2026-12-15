@@ -434,6 +434,33 @@ class TestLoadClients:
         with pytest.raises(ConfigValidationError, match="merge_gate_enabled"):
             load_clients()
 
+    def test_engine_guarded_paths_fails_loud_at_load(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+    ) -> None:
+        """The removed ``review.engine.guarded_paths`` key fails the load, named."""
+        from cw.exceptions import ConfigValidationError
+
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        clients_file = tmp_config_dir / ".config" / "cw" / "clients.yaml"
+        clients_file.write_text(
+            "clients:\n"
+            "  acme:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    review:\n"
+            "      convergence: clean\n"
+            "      engine:\n"
+            "        skill: repo-review\n"
+            "        guarded_paths: ['scripts/**']\n"
+        )
+        with pytest.raises(
+            ConfigValidationError,
+            match=r"review\.engine\.guarded_paths\s+Extra inputs are not permitted",
+        ):
+            load_clients()
+
     def test_typo_lane_key_raises_config_validation_error(
         self,
         tmp_config_dir: Path,
@@ -2610,7 +2637,6 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     # warning and the file read precede the lock; the audit event is recorded
     # inside it, before the save. No unattended loop reaches it.
     ("cw/cli/review/constrain.py", "review_constrain"): 1,
-    ("cw/cli/review/engine.py", "allow_command"): 1,  # `cw review engine allow` (#3039)
     # `cw dev-queue record-plan-decisions` (#2984): only the file read, the
     # parse and the stale-loop refusal precede the lock; the row-stage check
     # and each entry's audit event run inside it. Run by the plan-stage
@@ -2635,7 +2661,6 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
 # caller's choice. Anything else computing ``bounded`` at runtime defeats the
 # audit above, so the set is exact.
 _BOUNDED_FORWARDERS_ALLOWLIST: dict[tuple[str, str], int] = {
-    ("cw/dev_queue/review_engine_allow.py", "record_review_engine_allow"): 1,
     # mutate_state() forwards its own ``bounded`` parameter to sessions_lock().
     ("cw/config.py", "mutate_state"): 1,
     # The reap helper forwards its caller's choice: the operator callers above

@@ -59,7 +59,7 @@ if TYPE_CHECKING:
 
 _ROLE = "Code Quality Reviewer"
 _SPEC_PATH = ".claude/agents/code-reviewer.md"
-_MARKERS = ["codex_project_docs=disabled", "codex_user_config=ignored"]
+_MARKERS = ["codex_project_docs=disabled", "codex_user_config=loaded"]
 # Prompt inputs with no instruction text: everything else must be mapped.
 _EXCLUDED = {
     "role",
@@ -98,6 +98,7 @@ _SOURCES: dict[str, tuple[str, str | None, object]] = {
     ),
     "operator_constraints_text": ("operator_constraints", _CONSTRAINTS_HEADER, "OC"),
     "decided_scope_text": ("decided_scope", _DECIDED_SCOPE_HEADER, "DS"),
+    "plan_obligations_text": ("plan_obligations", "## Open Plan Obligations", "PO"),
 }
 
 
@@ -183,7 +184,7 @@ class TestBuildReviewProfile:
         record = build_review_profile(
             prepared, model="gpt-x", reasoning_effort=ReasoningEffort.HIGH
         )
-        assert record.profile_version == 1
+        assert record.profile_version == 2
         assert record.cli_version == prepared.capability.fingerprint.cli_version
         assert (record.configured_model, record.reasoning_effort) == ("gpt-x", "high")
         assert record.disabled_features == tuple(_LEAN_FEATURES)

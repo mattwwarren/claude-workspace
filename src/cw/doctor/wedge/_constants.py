@@ -23,7 +23,6 @@ from cw.dev_queue.dispositions import (
     LEGACY_ADOPT_PR_NOT_GREEN_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
     REVIEW_CAPABILITY_UNMET_DISPOSITION,
-    REVIEW_ENGINE_MODIFIED_DISPOSITION,
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
     STALE_DISPATCH_GATE_DISPOSITION,
 )
@@ -117,7 +116,6 @@ _OPERATOR_GATED_PARK_DISPOSITIONS: frozenset[str] = frozenset(
         # #3790: the claim-time capability park. Clears only by fixing config
         # and requeuing, so a reap revert would re-park it into the same refusal.
         REVIEW_CAPABILITY_UNMET_DISPOSITION,
-        REVIEW_ENGINE_MODIFIED_DISPOSITION,
         REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
         # RFC 0019 H2b (#3744): the binding reachability parks. The reader
         # canonicalizes first, so a persisted legacy tracker_mcp_gate row

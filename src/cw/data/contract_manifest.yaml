@@ -214,7 +214,7 @@ elements:
       codex: {disposition: deferred, ref: {kind: ticket, number: 3318}, note: "not carried by the codex REVIEW lane; tracked in #3318"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   orch.blocker-reason-table:
-    covers: [agent_block, ambiguity_scan_unconverged, base_unsupported_backend, binding_blocked, binding_tool_missing, binding_unbound, binding_unreachable, clean_review_unsupported_backend, codex_convergence_ledger_error, codex_fix_constraint_violation, codex_fix_dirty_start, codex_fix_gate_failed, codex_fix_growth_budget_exceeded, codex_fix_hook_failed, codex_fix_reverted_branch, codex_fix_scope_drift, codex_fix_scope_violation, codex_must_fix_findings, codex_must_fix_mechanically_rejected, codex_plan_artifact_missing, codex_plan_gate_failed, codex_review_partial, codex_review_unparseable, codex_review_worktree_mutated, confirm_backend_unavailable, deferred_stub_unresolved, external_state_block, fix_loop_diverging, fix_loop_pending_dispatch, gate_timeout, impl_comments_unreadable_after_regress, impl_failed, impl_not_pushed, local_main_diverged_from_origin, multiple_result_blocks, no_result_emitted, operator_unavailable, plan_ambiguous, plan_deviation, plan_missing, plan_missing_context, plan_scope_drift, plan_unreviewable, plan_unsound, pr_already_open, pr_already_open_pre_dispatch, prior_pipeline_pr_open, read_only_role_wrote, review_blocked, review_debt_unfiled, review_not_converging, review_operator_actionable, schema_version_unsupported, stage_unsupported, status_unknown, tracker_mcp_unavailable_pre_dispatch, tracker_tool_unavailable, validation_failed]
+    covers: [agent_block, ambiguity_scan_unconverged, base_unsupported_backend, binding_blocked, binding_tool_missing, binding_unbound, binding_unreachable, clean_review_unsupported_backend, codex_convergence_ledger_error, codex_fix_constraint_violation, codex_fix_dirty_start, codex_fix_gate_failed, codex_fix_growth_budget_exceeded, codex_fix_hook_failed, codex_fix_reverted_branch, codex_fix_scope_drift, codex_fix_scope_violation, codex_must_fix_findings, codex_must_fix_mechanically_rejected, codex_plan_artifact_missing, codex_plan_gate_failed, codex_review_partial, codex_review_unparseable, codex_review_worktree_mutated, codex_usage_limit, confirm_backend_unavailable, deferred_stub_unresolved, external_state_block, fix_loop_diverging, fix_loop_pending_dispatch, gate_timeout, impl_comments_unreadable_after_regress, impl_failed, impl_not_pushed, local_main_diverged_from_origin, multiple_result_blocks, no_result_emitted, operator_unavailable, plan_ambiguous, plan_deviation, plan_missing, plan_missing_context, plan_review_deadlock, plan_review_unconverged, plan_scope_drift, plan_unreviewable, plan_unsound, pr_already_open, pr_already_open_pre_dispatch, prior_pipeline_pr_open, read_only_role_wrote, review_blocked, review_debt_unfiled, review_not_converging, review_operator_actionable, schema_version_unsupported, stage_unsupported, status_unknown, tracker_mcp_unavailable_pre_dispatch, tracker_tool_unavailable, validation_failed]
     # Reasons no specific element claims, including the 21 that
     # appear in none of the 13 docs: see headless-contract §4.2.
     cells:
@@ -390,13 +390,23 @@ elements:
   plan.body-comment-precedence:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "cw reads the snapshot through the trust evaluator; a marker-bearing body section outranks marker comments"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "cw reads the snapshot through the trust evaluator; a marker-bearing body section outranks marker comments; the rule text is rendered from the doc, and cw supplies only the source identity and the friction line"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.1-marker-comment:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "newest is the last marker comment in snapshot order, with the multi-marker friction line"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "newest is the last marker comment in snapshot order, with the multi-marker friction line; the rule text is rendered from the doc, and cw supplies only the source identity and the friction line"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
+  plan.spawn-plan-agent:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: not-applicable, reason: "there is no spawned agent on codex; the turn is the Plan agent"}
+      opencode: {disposition: not-applicable, reason: "names Claude Code-only machinery (Agent tool, Skill tool, hooks); opencode prompts are self-contained (see the shared-fragment note in src/cw/opencode_runner.py)"}
+  plan.prompt-must-include:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}}
+      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the hand-written prompt does not ask for pattern discovery or the touch-point contract"}
   plan.file-enumeration-under-explicit-files-modified:
     cells:
       claude-native: {disposition: implemented}
@@ -500,7 +510,7 @@ elements:
   plan.blocking-findings-comment-rule:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_revise.py, symbol: blocking_findings_exit}, note: "a persisting MUST_FIX after the one revision posts the Blocking Review Findings comment under a blocking- marker"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_revise.py, symbol: blocking_findings_exit}, note: "a Plan Reviewer MUST_FIX still open after three revisions (plan_review_unconverged), a deadlock (plan_review_deadlock, via _rounds.deadlock_comment) or a Plan Soundness MUST_FIX posts the Blocking Review Findings comment under a blocking- marker, with any open decisions listed after it"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the opencode PLAN prompt has no plan-review stations"}
   plan.ticket-quote-pre-pass:
     cells:
@@ -510,7 +520,7 @@ elements:
   plan.headless-only-checkpoint-revised-draft:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_revise.py, symbol: revision_cycle}, note: "the Plan Reviewer revision cycle checkpoints each revised draft (_after_revision) before the stations re-run; a blocking station that survives the cycle parks via blocking_findings_exit"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_rounds.py, symbol: review_rounds}, note: "the review rounds loop checkpoints each revised draft (_after_revision) before the stations re-run; up to three revisions, then a blocking station parks via blocking_findings_exit or the deadlock comment, or the decision park (_decisions.park_exit)"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.tier-re-verification-before-stamp:
     cells:
@@ -659,6 +669,11 @@ elements:
       claude-native: {disposition: implemented, note: "queue_metadata.operator_directions, derived at spawn (#3761)"}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_operator_directions.py, symbol: operator_directions}, note: "the rendered prompt carries the row's resolutions and operator constraints as untrusted data"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "receives nothing, RFC 0018 D-4: the operator directions are not delivered to opencode IMPL runs"}
+  impl.plan-obligations:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/plan_ledger/_obligations.py, symbol: plan_obligations}, note: "cw renders the list into the IMPL prompt; an unreadable ledger blocks before the turn"}
+      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   impl.merge-conflict:
     cells:
       claude-native: {disposition: implemented, note: "queue_metadata.merge_conflict, derived at spawn from a live probe; cw result emit refuses a conflicting stage_complete and dispatch parks a conflicting IMPL completion branch_behind_main"}
@@ -742,7 +757,7 @@ elements:
   impl.gate-orchestrator-completion:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_gates.py, symbol: run_quality_gates}, note: "cw runs the repo quality gates and parks impl_failed with the verbatim gate output; gate 3 is not applicable (no test claim); gate 4 is run_type_check_gate in src/cw/codex_impl/_type_gate.py (see impl.gate-type-check for its limits); gate 5 is not applicable because cw makes the one commit"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/stage_verification/impl_gates.py, symbol: run_quality_gates}, note: "cw runs the repo quality gates and parks impl_failed with the verbatim gate output (after one repair turn for a repairable refusal); gate 3 is not applicable (no test claim); gate 4 is run_type_check_gate in src/cw/codex_impl/_type_gate.py (see impl.gate-type-check for its limits); gate 5 is not applicable because cw makes the one commit"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   impl.gate-helper-missing:
     cells:
@@ -948,6 +963,11 @@ elements:
     cells:
       claude-native: {disposition: implemented}
       codex: {disposition: deferred, ref: {kind: ticket, number: 2464}, note: "codex review has no built-in adjudication or reviewer roster"}
+      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
+  review.plan-obligations-block:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/plan_ledger/_obligations.py, symbol: review_obligations_text}, note: "cw renders the block into every reviewer prompt"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   review.decided-constraints-block:
     cells:
@@ -1230,12 +1250,6 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: deferred, ref: {kind: ticket, number: 3318}, note: "not carried by the codex REVIEW lane; tracked in #3318"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
-  review.fourth-trigger-review-engine-modified-park:
-    covers: [review_engine_modified]
-    cells:
-      claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_review/_engine_round.py, symbol: run_engine_pass}}
-      opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   review.fifth-trigger-review-confirm-must-fix-park:
     covers: [review_confirm_must_fix]
     cells:
@@ -1573,7 +1587,7 @@ elements:
   finalize.no-interactive-escalation-ever:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "the codex FINALIZE turn is read-only and asks nothing; cw builds every exit"}
+      codex: {disposition: not-applicable, reason: "the codex FINALIZE turn writes nothing and asks nothing; cw builds every exit"}
       opencode: {disposition: fails-closed, ref: {kind: code, path: src/cw/stage_preflight/decision.py, symbol: first_unmet}}
   finalize.sentinel-merge-conflict-post-push:
     covers: [merge_conflict_post_push]
@@ -1668,7 +1682,7 @@ elements:
   finalize.permission-mode:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: not-applicable, reason: "the codex FINALIZE turn runs under the fixed read-only sandbox policy, not a Claude permission mode"}
+      codex: {disposition: not-applicable, reason: "the codex FINALIZE turn runs headless under approval_policy=never, not a Claude permission mode"}
       opencode: {disposition: not-applicable, reason: "names Claude Code-only machinery (Agent tool, Skill tool, hooks); opencode prompts are self-contained (see the shared-fragment note in src/cw/opencode_runner.py)"}
   prep-pr.headless-mode:
     cells:

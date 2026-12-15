@@ -57,13 +57,13 @@ from cw.codex_review._diff import (
 )
 from cw.gh import is_agent_authored
 from cw.models import CONTEXT_JSON_RELATIVE_PATH, HOOK_CONTEXT_RELATIVE_PATH
-from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
 from cw.models.operator_constraint import (
     render_constraint_entries,
     render_decided_entries,
     split_constraints,
 )
 from cw.models.orchestrator_config.constants import TICKET_BODY_KEY, TICKET_TITLE_KEY
+from cw.plan_ledger import review_obligations_text
 from cw.read_only_guard import TurnOwner
 from cw.review_adjudication import parse_voided_findings_block
 from cw.review_convergence import AUTOFIX_KIND
@@ -519,7 +519,6 @@ def _prepare_review_pass(
     capability: _CodexFilesystemCapability | None = None,
     backend: ExecutorName = "codex",
     resolution: ResolutionSpec | None = None,
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     engine_roster: EngineRoster | None = None,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
 ) -> _ReviewPassInputs:
@@ -584,10 +583,6 @@ def _prepare_review_pass(
     not a branch name.
     Required, so no call site can inherit a default that reads the wrong ref.
 
-    ``reviewer_sandbox_mode`` (#1767) is the mode the capability probe runs
-    under, the reviewer's resolved mode, so its verdict describes what the
-    reviewers of this pass can read. Unused when ``capability`` is given.
-
     ``engine_roster`` (#3216) replaces role selection and agent-spec
     resolution with a repo review engine's manifest roster (see
     :func:`~cw.codex_review._context._roster.resolve_roster`).
@@ -611,7 +606,6 @@ def _prepare_review_pass(
         capability = _probe_filesystem_capability(
             runner=runner,
             session_id=session_id,
-            sandbox_mode=reviewer_sandbox_mode,
             owner=TurnOwner.for_task(task),
         )
     # Refresh first: it re-renders `.cw/context.json`, which the next read loads.
@@ -693,6 +687,7 @@ def _prepare_review_pass(
         operator_constraints_text=operator_constraints_text,
         branch_context=branch_context,
         decided_scope_text=decided_scope_text,
+        plan_obligations_text=review_obligations_text(task),
     )
     prompts_by_role = render_prompts(diff, changed_files)
     return _ReviewPassInputs(

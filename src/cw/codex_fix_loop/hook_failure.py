@@ -27,7 +27,11 @@ from typing import TYPE_CHECKING, Literal
 from cw._git import git_hooks_dir
 from cw.codex_review import CODEX_FIX_HOOK_FAILED
 from cw.stage_verification.fence import LEFT_STAGED_HINT, FenceBreach
-from cw.stage_verification.posted_text import redact_and_cap, withhold_secret_lines
+from cw.stage_verification.posted_text import (
+    is_secret_scanner,
+    redact_and_cap,
+    withhold_secret_lines,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -41,12 +45,6 @@ _HOOK_EXCERPT_MAX_CHARS = 1000
 _HOOK_ID_MAX_CHARS = 80
 _HOOK_ID = re.compile(r"^- hook id: (\S+)\s*$", re.MULTILINE)
 _EXIT_CODE = re.compile(r"^- exit code: (\d+)\s*$", re.MULTILINE)
-_SECRET_SCANNER = re.compile(
-    r"(?i)gitleaks|detect-secrets|detect_secrets|trufflehog|secretlint|git-secrets"
-    r"|ggshield|detect-private-key|detect-aws-credentials"
-    r"|(?:secret|credential|token|password|api[-_ ]?key)s?[-_ ]?"
-    r"(?:scan|check|detect|lint|leak)"
-)
 _LOG_POINTER = (
     "The full hook output is in .cw/codex_driver.log in the cycle worktree "
     "(WARNING from logger cw.codex_fix_loop.hook_failure); re-running "
@@ -164,11 +162,6 @@ def summarize_hook_output(output: str) -> str:
     )
 
 
-def _is_secret_scanner(output: str, hook_names: str) -> bool:
-    """Whether the hook output or the hook's name points at a secret scanner."""
-    return bool(_SECRET_SCANNER.search(output) or _SECRET_SCANNER.search(hook_names))
-
-
 def repair_excerpt(exc: CommitHookFailedError, measured: Iterable[str]) -> str | None:
     """Return the hook excerpt a repair turn may see, or ``None`` to park.
 
@@ -184,7 +177,7 @@ def repair_excerpt(exc: CommitHookFailedError, measured: Iterable[str]) -> str |
     output = _combined(exc)
     hooks = failed_hooks(exc)
     hook_names = ", ".join(name for name, _ in hooks)
-    if _is_secret_scanner(output, hook_names):
+    if is_secret_scanner(output, hook_names):
         return None
     if any(code in _NON_REPAIRABLE_EXIT_CODES for _, code in hooks):
         return None
@@ -206,18 +199,21 @@ def hook_failure_breach(
     cycle: int,
     *,
     repair: RepairOutcome = "not_attempted",
+    turn_message: str = "",
 ) -> FenceBreach:
     """Return the ``codex_fix_hook_failed`` park for a rejected fix commit.
 
     *repair* names what the one repair turn did (#2987); it appends exactly one
-    line, and the existing details and hint text stay verbatim.
+    line, and the existing details and hint text stay verbatim. A failed repair
+    turn's *turn_message* (#4171) adds one ``Repair turn error:`` line after
+    it, except on a secret-scanner park, which posts no output.
     """
     output = _combined(exc)
     hooks = failed_hooks(exc)
     hook_names = ", ".join(h for h, _ in hooks)
     hook_id = redact_and_cap(hook_names, max_total_chars=_HOOK_ID_MAX_CHARS)
     rc = hooks[0][1]
-    if _is_secret_scanner(output, hook_names):
+    if is_secret_scanner(output, hook_names):
         details = (
             f"codex fix cycle {cycle} produced changes, but `git commit` was "
             f"rejected by a secret-scanning hook (hook: {hook_id}, exit code {rc}). "
@@ -234,6 +230,8 @@ def hook_failure_breach(
             f"characters):\n{summarize_hook_output(output)}\n\n{_LOG_POINTER}\n"
             f"{_REPAIR_LINES[repair]}"
         )
+        if turn_message:
+            details = f"{details}\nRepair turn error: {turn_message}"
     hint = (
         "Run the repository's commit hooks on the change (`git commit`, or "
         "`pre-commit run` for pre-commit-managed hooks) to see the full output, "

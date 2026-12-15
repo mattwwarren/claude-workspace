@@ -18,6 +18,7 @@ from cw.codex_review import (
     CODEX_MODEL_CAPACITY,
     CODEX_REVIEW_UNPARSEABLE,
     CODEX_TIMEOUT,
+    CODEX_USAGE_LIMIT,
     _build_generic_codex_argv,
     _classify_codex_failure,
     _codex_scratch_dir,
@@ -41,7 +42,7 @@ from cw.codex_review._roles import (
 from cw.codex_runner import CodexRunResult
 from cw.config import state_dir
 from cw.executor_diagnostics import ExecutorFailure, diagnostics_bundle_dir
-from cw.models import SandboxMode
+from cw.models import CODEX_BACKEND
 from cw.read_only_guard import (
     READ_ONLY_ROLE_WROTE,
     SNAPSHOT_FAILED,
@@ -53,6 +54,7 @@ from cw.review_findings import (
     ReviewerRunFailure,
     ReviewerRunMetrics,
 )
+from tests._backend_mcp_helpers import stage_mcp_config
 from tests._codex_review_helpers import (
     TEST_OWNER,
     _Clock,
@@ -61,6 +63,7 @@ from tests._codex_review_helpers import (
     _SequencedRunner,
     guard_repo,
 )
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.review_builders import _without_evidence
 from tests.test_codex_review_const import _LEAN_LITERAL
 
@@ -128,8 +131,8 @@ class TestBuildGenericCodexArgv:
         assert argv[-2:] == ["-m", "gpt-5"]
 
     def test_unpinned_reasoning_effort_emits_no_override(self, tmp_path: Path) -> None:
-        # None emits no effort pair at all: codex's built-in default effort
-        # applies, because the lean profile ignores the operator's config.toml.
+        # None emits no effort pair at all: the effort the developer's
+        # config.toml sets (or codex's built-in default) applies (#4253).
         # The approval override (#1767) is not an effort pin and always rides.
         argv = _build_generic_codex_argv(
             model=None,
@@ -138,34 +141,7 @@ class TestBuildGenericCodexArgv:
             output_path=tmp_path / "o.json",
         )
         assert not any(a.startswith("model_reasoning_effort=") for a in argv)
-        assert argv[4:6] == ["-c", "approval_policy=never"]
-
-    def test_workspace_write_sandbox_mode_swaps_only_the_mode(
-        self, tmp_path: Path
-    ) -> None:
-        default = _build_generic_codex_argv(
-            model="gpt-5",
-            reasoning_effort="high",
-            schema_path=tmp_path / "s.json",
-            output_path=tmp_path / "o.json",
-        )
-        argv = _build_generic_codex_argv(
-            model="gpt-5",
-            reasoning_effort="high",
-            schema_path=tmp_path / "s.json",
-            output_path=tmp_path / "o.json",
-            sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-        )
-        assert argv[:6] == [
-            "codex",
-            "exec",
-            "--sandbox",
-            "workspace-write",
-            "-c",
-            "approval_policy=never",
-        ]
-        assert [*argv[:3], "read-only", *argv[4:]] == default
-        assert argv[-2:] == ["-m", "gpt-5"]
+        assert argv[2:4] == ["-c", "approval_policy=never"]
 
     def test_explicit_none_level_still_emits_override(self) -> None:
         # "none" is a real codex level, distinct from the unpinned None.
@@ -174,17 +150,17 @@ class TestBuildGenericCodexArgv:
             "model_reasoning_effort=none",
         ]
 
-    def test_read_only_sandbox_always_set(self, tmp_path: Path) -> None:
-        # MUST_FIX 4 (#1236): ticket AC requires read-only sandboxing on
-        # every generic codex exec invocation, model or no model.
+    def test_no_sandbox_flag_is_set(self, tmp_path: Path) -> None:
+        # #4253: cw passes no --sandbox; the developer's codex configuration
+        # decides, model or no model.
         argv = _build_generic_codex_argv(
             model=None,
             reasoning_effort=None,
             schema_path=tmp_path / "s.json",
             output_path=tmp_path / "o.json",
         )
-        idx = argv.index("--sandbox")
-        assert argv[idx + 1] == "read-only"
+        assert "--sandbox" not in argv
+        assert "--ignore-user-config" not in argv
 
     @pytest.mark.parametrize("model", [None, "gpt-5"])
     def test_json_and_ephemeral_always_set(
@@ -208,123 +184,128 @@ class TestBuildGenericCodexArgv:
 class TestLeanProfileInReviewerArgv:
     """The lean block (#1711) sits right after the policy pair, before ``--json``."""
 
-    @pytest.mark.parametrize(
-        "mode", [SandboxMode.READ_ONLY, SandboxMode.WORKSPACE_WRITE], ids=str
-    )
-    def test_lean_block_follows_the_policy_pair(
-        self, tmp_path: Path, mode: SandboxMode
-    ) -> None:
+    def test_lean_block_follows_the_policy_pair(self, tmp_path: Path) -> None:
         argv = _build_generic_codex_argv(
             model="gpt-5",
             reasoning_effort="high",
             schema_path=tmp_path / "s.json",
             output_path=tmp_path / "o.json",
-            sandbox_mode=mode,
         )
-        assert argv[2:6] == _exec_policy_argv(mode)
-        assert argv[6 : 6 + len(_LEAN_LITERAL)] == _LEAN_LITERAL
-        assert argv[6 + len(_LEAN_LITERAL)] == "--json"
+        assert argv[2:4] == _exec_policy_argv()
+        assert argv[4 : 4 + len(_LEAN_LITERAL)] == _LEAN_LITERAL
+        assert argv[4 + len(_LEAN_LITERAL)] == "--json"
         assert argv[-2:] == ["-m", "gpt-5"]
-        assert argv.count("--sandbox") == 1
+        assert "--sandbox" not in argv
         assert argv.count("approval_policy=never") == 1
 
 
-# ---------------------------------------------------------------------------
-# _exec_policy_argv — the one sandbox + approval seam (#1767)
-# ---------------------------------------------------------------------------
+def _lean_argv(tmp_path: Path, *, lean_profile: bool = True) -> list[str]:
+    return _build_generic_codex_argv(
+        model=None,
+        reasoning_effort=None,
+        schema_path=tmp_path / "s.json",
+        output_path=tmp_path / "o.json",
+        lean_profile=lean_profile,
+    )
+
+
+_BLANKET_MCP_OVERRIDE = "mcp_servers={}"
 
 
 class TestExecPolicyArgv:
-    def test_default_mode_is_read_only_with_the_override(self) -> None:
-        assert _exec_policy_argv(SandboxMode.READ_ONLY) == [
-            "--sandbox",
-            "read-only",
-            "-c",
-            "approval_policy=never",
-        ]
-
-    def test_coerces_a_raw_string(self) -> None:
-        assert _exec_policy_argv("workspace-write") == [
-            "--sandbox",
-            "workspace-write",
-            "-c",
-            "approval_policy=never",
-        ]
-
-    def test_rejects_danger_full_access(self) -> None:
-        with pytest.raises(ValueError, match="danger-full-access"):
-            _exec_policy_argv("danger-full-access")
+    def test_seam_emits_only_the_approval_override(self) -> None:
+        assert _exec_policy_argv() == ["-c", "approval_policy=never"]
 
 
-class TestRunCodexRolesSandboxMode:
-    def test_reviewer_sandbox_mode_reaches_the_runner_argv(
-        self, tmp_path: Path
+class TestLeanLaunchDisablesDeclaredMcp:
+    """Lean launches disable each user/system-layer MCP server by name (#4253).
+
+    ``-c mcp_servers={}`` alone leaves a configured server enabled
+    (codex-cli 0.177.1), and a later blanket override would wipe an earlier
+    by-name one, so the disables follow it.
+    """
+
+    def test_two_declared_servers_are_each_disabled_after_the_blanket(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        runner = _SequencedRunner([_ok_result()])
-        run_codex_roles(
-            runner=runner,
-            worktree=guard_repo(tmp_path),
-            owner=TEST_OWNER,
-            roles=["Code Quality Reviewer"],
-            prompts_by_role={"Code Quality Reviewer": "p1"},
-            model=None,
-            reasoning_effort=None,
-            wall_clock_budget_seconds=None,
-            session_id="s-mode",
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
+        codex_home = tmp_path / "codex-two-servers"
+        codex_home.mkdir()
+        (codex_home / "config.toml").write_text(
+            '[mcp_servers.linear]\ncommand = "x"\n\n'
+            '[mcp_servers.second]\ncommand = "y"\n',
+            encoding="utf-8",
         )
-        argv = runner.calls[0]["argv"]
-        assert isinstance(argv, list)
-        assert argv[2:6] == [
-            "--sandbox",
-            "workspace-write",
+        monkeypatch.setenv("CODEX_HOME", str(codex_home))
+
+        argv = _lean_argv(tmp_path)
+
+        lean_end = 4 + len(_LEAN_LITERAL)
+        assert argv[4:lean_end] == _LEAN_LITERAL
+        blanket = argv.index(_BLANKET_MCP_OVERRIDE)
+        json_at = argv.index("--json")
+        for name in ("linear", "second"):
+            token = f"mcp_servers.{name}.enabled=false"
+            assert argv.count(token) == 1
+            at = argv.index(token)
+            assert argv[at - 1] == "-c"
+            assert blanket < at < json_at
+        assert argv[lean_end:json_at] == [
             "-c",
-            "approval_policy=never",
+            "mcp_servers.linear.enabled=false",
+            "-c",
+            "mcp_servers.second.enabled=false",
         ]
 
-    def test_non_read_only_reviewer_warns_once_per_call(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    def test_station_argv_has_no_mcp_override(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        runner = _SequencedRunner([_ok_result(), _ok_result()])
-        with caplog.at_level(logging.WARNING, logger="cw.codex_review._roles"):
-            run_codex_roles(
-                runner=runner,
-                worktree=guard_repo(tmp_path),
-                owner=TEST_OWNER,
-                roles=["Code Quality Reviewer", "SysAdmin Reviewer"],
-                prompts_by_role={
-                    "Code Quality Reviewer": "p1",
-                    "SysAdmin Reviewer": "p2",
-                },
-                model=None,
-                reasoning_effort=None,
-                wall_clock_budget_seconds=None,
-                session_id="s-loose",
-                reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-            )
-        expected = (
-            "codex reviewer sandbox is workspace-write (not read-only) for "
-            "session s-loose; report/fix boundary is weakened"
-        )
-        assert [r.getMessage() for r in caplog.records].count(expected) == 1
+        stage_mcp_config(monkeypatch, tmp_path, CODEX_BACKEND, "enabled")
+        argv = _lean_argv(tmp_path, lean_profile=False)
+        assert not any(token.startswith("mcp_servers") for token in argv)
 
-    def test_read_only_reviewer_does_not_warn(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    def test_malformed_layer_contributes_no_names(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        runner = _SequencedRunner([_ok_result()])
+        stage_mcp_config(monkeypatch, tmp_path, CODEX_BACKEND, "malformed")
+        argv = _lean_argv(tmp_path)
+        assert not any(token.endswith(".enabled=false") for token in argv)
+        assert argv[4 : 4 + len(_LEAN_LITERAL)] == _LEAN_LITERAL
+
+    def test_undisableable_name_fails_the_role_without_launching(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # The inner quotes make a server literally named ``bad.name``.
+        stage_mcp_config(
+            monkeypatch, tmp_path, CODEX_BACKEND, "enabled", server='"bad.name"'
+        )
+        runner = _SequencedRunner([])
         with caplog.at_level(logging.WARNING, logger="cw.codex_review._roles"):
-            run_codex_roles(
+            docs, failures, _metrics, _rejected = run_codex_roles(
                 runner=runner,
                 worktree=guard_repo(tmp_path),
                 owner=TEST_OWNER,
                 roles=["Code Quality Reviewer"],
-                prompts_by_role={"Code Quality Reviewer": "p1"},
+                prompts_by_role={"Code Quality Reviewer": "p"},
                 model=None,
                 reasoning_effort=None,
                 wall_clock_budget_seconds=None,
-                session_id="s-tight",
+                session_id="s-bad-mcp",
             )
-        assert not any("report/fix boundary" in r.getMessage() for r in caplog.records)
+        assert docs == []
+        (failure,) = failures
+        assert failure.role == "Code Quality Reviewer"
+        assert failure.reason == CODEX_ERROR
+        assert failure.detail is not None
+        assert "bad.name" in failure.detail
+        assert runner.calls == []
+        messages = [r.getMessage() for r in caplog.records]
+        assert any(
+            "Code Quality Reviewer" in m and "bad.name" in m and "not launched" in m
+            for m in messages
+        ), messages
 
 
 # ---------------------------------------------------------------------------
@@ -747,7 +728,6 @@ def test_plan_station_roles_do_not_receive_the_reviewer_profile(
 
     argv = runner.calls[0]["argv"]
     assert isinstance(argv, list)
-    assert "--ignore-user-config" not in argv
     assert "--strict-config" not in argv
     assert "project_doc_max_bytes=0" not in argv
 
@@ -873,8 +853,9 @@ def test_rejected_lean_flag_is_not_retried_and_fails_loud(tmp_path: Path) -> Non
     ).exists()
     argv = runner.calls[0]["argv"]
     assert isinstance(argv, list)
-    for flag in ("--strict-config", "--ignore-user-config", "--json", "--ephemeral"):
+    for flag in ("--strict-config", "--json", "--ephemeral"):
         assert flag in argv
+    assert "--ignore-user-config" not in argv
 
 
 # ---------------------------------------------------------------------------
@@ -1195,6 +1176,43 @@ class TestIsModelCapacityError:
         assert _is_model_capacity_error(result) is False
 
 
+class TestRoleUsageLimit:
+    """#4171: a role's usage limit and codex's message as its detail."""
+
+    def test_a_usage_limit_role_carries_the_reason_and_message(
+        self, tmp_path: Path
+    ) -> None:
+        runner = _SequencedRunner([usage_limit_result()])
+        _doc, failure, _metrics, _rejected = _run_one_role(runner, tmp_path)
+        assert failure is not None
+        assert failure.reason == CODEX_USAGE_LIMIT
+        assert failure.detail == USAGE_LIMIT_MESSAGE
+
+    def test_parentheses_in_the_message_become_brackets(self, tmp_path: Path) -> None:
+        message = "You\u2019ve hit your usage limit (plus plan). Try again later."
+        runner = _SequencedRunner([usage_limit_result(message)])
+        _doc, failure, _metrics, _rejected = _run_one_role(runner, tmp_path)
+        assert failure is not None
+        assert "(" not in failure.detail
+        assert "[plus plan]" in failure.detail
+
+    def test_a_capacity_role_carries_the_message(self, tmp_path: Path) -> None:
+        stdout = _audit_fixture("capacity_turn_failed.jsonl")
+        runner = _SequencedRunner([CodexRunResult(1, stdout, "")])
+        _doc, failure, _metrics, _rejected = _run_one_role(runner, tmp_path)
+        assert failure is not None
+        assert failure.reason == CODEX_MODEL_CAPACITY
+        assert failure.detail.startswith("Selected model is at capacity.")
+
+    def test_a_timeout_with_a_message_carries_it(self, tmp_path: Path) -> None:
+        stdout = _audit_fixture("failed_turn.jsonl")
+        runner = _SequencedRunner([CodexRunResult(-1, stdout, "", timed_out=True)])
+        _doc, failure, _metrics, _rejected = _run_one_role(runner, tmp_path)
+        assert failure is not None
+        assert failure.reason == "codex_timeout"
+        assert failure.detail == "<redacted upstream error>"
+
+
 # ---------------------------------------------------------------------------
 # _input_too_large — the prompt-size reclassification (#2864)
 # ---------------------------------------------------------------------------
@@ -1269,7 +1287,8 @@ class TestInputTooLarge:
         )
         assert failure is not None
         assert failure.reason == CODEX_ERROR
-        assert failure.detail == ""
+        # #4171: a plain failure's detail is codex's own message.
+        assert failure.detail == "<redacted upstream error>"
 
     def test_clean_exit_is_never_reclassified(self) -> None:
         """A reviewer document that mentions the phrase is not a rejection."""

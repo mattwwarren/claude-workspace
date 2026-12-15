@@ -285,6 +285,26 @@ def test_gating_skips_non_daemon_session(
     assert candidates == []
 
 
+def test_gating_skips_registered_orchestrator(
+    tmp_config_dir: Path, tmp_path: Path, home: Path
+) -> None:
+    """A quiet orchestrator is waiting for pushes, not stuck (#3967)."""
+    sess, worktree = _mk_liveness_session(tmp_path=tmp_path)
+    _stamp_transcript_stale_minutes(home, worktree, stale_minutes=60)
+    control = CwState(sessions=[sess])
+    kwargs = {
+        "now": _NOW,
+        "native_live": {"fake-short-id"},
+        "config": OrchestratorConfig(),
+        "task_by_ticket": {},
+    }
+    assert len(_detect_liveness_candidates(control, **kwargs)) == 1
+
+    sess.is_orchestrator = True
+
+    assert _detect_liveness_candidates(CwState(sessions=[sess]), **kwargs) == []
+
+
 def test_gating_skips_non_live_status(
     tmp_config_dir: Path, tmp_path: Path, home: Path
 ) -> None:

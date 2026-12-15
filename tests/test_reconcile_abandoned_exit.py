@@ -8,7 +8,6 @@ tests/test_cli.py.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 import pytest
 import yaml
@@ -35,6 +34,7 @@ from cw.reconcile.abandoned_exit import (
     park_on_abandoned_exit_open,
     resolve_park_on_abandoned_exit_enabled,
 )
+from tests._shared.default_paths import default_path
 from tests._shared.session_seeding import _make_ticket_task
 
 KEY = PARK_ON_ABANDONED_EXIT_KEY
@@ -54,7 +54,7 @@ def _task(lane: str = "default", **kwargs: object) -> TicketTask:
 def _client(*lanes: LaneConfig) -> ClientConfig:
     return ClientConfig(
         name="acme",
-        workspace_path=Path("/tmp/ws"),
+        workspace_path=default_path("ws"),
         default_branch="main",
         lanes=list(lanes),
     )

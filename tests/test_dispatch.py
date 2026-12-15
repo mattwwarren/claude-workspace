@@ -2617,6 +2617,46 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         bypass_events_after = [p for _, p, cid in stage_changed if cid == "GEN-BYPASS"]
         assert len(bypass_events_after) == 1
 
+    def test_plan_stage_claim_no_bypass_when_the_ledger_is_pending(
+        self,
+        sample_client_config: ClientConfig,
+        simple_config: OrchestratorConfig,
+    ) -> None:
+        """A signed-off plan on disk does not skip PLAN while the findings
+        ledger holds an open blocking gap (#4254): the worker still spawns at
+        PLAN, so the codex plan run can clear the ledger."""
+        from cw.plan_ledger import write_ledger
+        from cw.worktree import create_worktree
+        from tests._shared.review_builders import plan_body
+        from tests.test_plan_ledger_models import _ledger, _record
+
+        write_clients_yaml(sample_client_config)
+        branch = f"{sample_client_config.feature_branch_prefix}/GEN-LEDGER"
+        worktree = create_worktree(sample_client_config, branch, allow_dirty_reuse=True)
+        cw_dir = worktree / ".cw"
+        cw_dir.mkdir(parents=True, exist_ok=True)
+        (cw_dir / "plan.md").write_text(plan_body(), encoding="utf-8")
+        digest = write_ledger(
+            _ledger(
+                _record(original_severity="MUST_FIX", effective_severity="MUST_FIX"),
+                ticket_id="GEN-LEDGER",
+                client="test-client",
+            )
+        )
+        add_ticket(
+            TicketTask(
+                ticket_id="GEN-LEDGER", client="test-client", plan_ledger_digest=digest
+            )
+        )
+
+        daemon = FakeNativeDaemonClient()
+        spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
+
+        assert spawned == 1
+        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-LEDGER --headless"
+        (running,) = load_dev_queue().running()
+        assert running.stage == Stage.PLAN
+
     def test_plan_stage_claim_no_bypass_when_no_plan_md(
         self,
         sample_client_config: ClientConfig,
@@ -15704,12 +15744,10 @@ class TestApplyStagedDecision:
         Proves the wiring between ``_derive_health``'s real output and the new
         gate -- not just a hand-built ``last_result`` dict.
 
-        ``reviewer_role="Architecture Reviewer"`` is deliberate post-#1856:
-        the fixture-default "Test Reviewer" role's ``status="degraded"`` is
-        now specifically carved out of health downgrade (see
-        ``test_test_reviewer_only_degraded_document_does_not_park_end_to_end``
-        below), so this park-path regression test pins a role the carve-out
-        does not apply to.
+        ``reviewer_role="Architecture Reviewer"`` dates from the #1856
+        carve-out, removed by #4253: every role's ``status="degraded"`` now
+        parks (see
+        ``test_test_reviewer_only_degraded_document_parks_end_to_end`` below).
         """
         from cw.codex_review import synthesize_codex_review_result
         from cw.dispatch import apply_staged_decision
@@ -15754,16 +15792,16 @@ class TestApplyStagedDecision:
         assert task.disposition == "review_health_gate"
         assert task.stage == Stage.REVIEW
 
-    def test_test_reviewer_only_degraded_document_does_not_park_end_to_end(
+    def test_test_reviewer_only_degraded_document_parks_end_to_end(
         self,
         tmp_path: Path,
         make_git_repo: Callable[..., Path],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """#1856 AC3 end-to-end: a Test-Reviewer-only ``status="degraded"``
-        document — the read-only-sandbox tax (Test Reviewer cannot start
-        pytest under codex review's read-only sandbox) — must NOT trigger the
-        review-health-gate park. Mirrors
+        """#4253 end-to-end: a Test-Reviewer-only ``status="degraded"``
+        document triggers the review-health-gate park. The #1856 carve-out
+        that let it through rested on cw's read-only reviewer sandbox, which
+        cw no longer chooses. Mirrors
         ``test_codex_review_degraded_document_parks_without_signoff`` above,
         but with the fixture-default Test Reviewer role, run through the same
         real ``synthesize_codex_review_result`` -> ``apply_staged_decision``
@@ -15786,9 +15824,9 @@ class TestApplyStagedDecision:
             default_branch="main",
             fix_loop_enabled=False,
         )
-        assert result.health.recommendation == "PROCEED"
+        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
         # #2123: match the measured HEAD to the sha the producer stamped, so
-        # the advance this test asserts is not preempted by the staleness gate.
+        # the park this test asserts is not preempted by the staleness gate.
         assert result.review.reviewed_sha == "sha"
         _stub_review_head_sha(monkeypatch, "sha")
 
@@ -15797,9 +15835,9 @@ class TestApplyStagedDecision:
             task, result.status, result.model_dump(mode="json"), self._clients(tmp_path)
         )
 
-        assert task.status == QueueItemStatus.PENDING
-        assert task.stage == Stage.FINALIZE
-        assert task.disposition != "review_health_gate"
+        assert task.status == QueueItemStatus.BLOCKED_ON_USER
+        assert task.disposition == "review_health_gate"
+        assert task.stage == Stage.REVIEW
 
 
 # ---------------------------------------------------------------------------

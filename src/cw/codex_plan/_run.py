@@ -49,7 +49,12 @@ from cw.auto_dev_result.schema._vocab import (
 from cw.backend_mcp_config import McpState, declared_server_names, read_backend_mcp
 from cw.bindings_block import bindings_block_for, effective_tickets_system
 from cw.codex_plan._approval import NO_APPROVAL, ApprovalFacts, approval_facts
-from cw.codex_plan._argv import build_plan_argv, read_tools_for, require_read_only_argv
+from cw.codex_plan._argv import (
+    build_plan_argv,
+    read_tools_for,
+    require_plan_approval_argv,
+)
+from cw.codex_plan._decisions import note_answered_decisions
 from cw.codex_plan._exits import (
     _complete,
     _consolidated_block,
@@ -94,18 +99,16 @@ from cw.codex_plan._resume import (
     tracker_state,
     unconverged_details,
 )
-from cw.codex_plan._revise import revision_cycle
+from cw.codex_plan._rounds import review_rounds
 from cw.codex_plan._settle import (
     SettleOutcome,
     unresolved_stubs,
     validate_settlements,
 )
 from cw.codex_review import (
-    CODEX_ERROR,
-    CODEX_MODEL_CAPACITY,
     STAGE1_PLAN,
+    _classify_turn_failure,
     _codex_scratch_dir,
-    _is_model_capacity_error,
 )
 from cw.codex_review_signals import record_event_best_effort
 from cw.codex_stage_completion import (
@@ -208,6 +211,9 @@ class _Run:
     #: Findings-ledger friction tokens (#4245); shared by every copy of the
     #: run, so a token survives ``run = gate.run``.
     ledger_friction: list[str] = field(default_factory=list)
+    #: Decision ids an attributed settlement answered in this dispatch
+    #: (#4256); shared by every copy of the run, like ``ledger_friction``.
+    answered_decisions: set[str] = field(default_factory=set)
 
     # -- events -------------------------------------------------------------
 
@@ -376,7 +382,7 @@ class _Run:
                 )
             except TrackerIoConfigError as exc:
                 return self._mcp_blocked(str(exc))
-            require_read_only_argv(argv)
+            require_plan_approval_argv(argv)
             return self._guarded_run(argv, prompt)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
@@ -404,21 +410,19 @@ class _Run:
             return self.blocked(STAGE_PLAN_GENERATED, exc.reason, exc.details)
 
     def turn_failure(self, run: CodexRunResult) -> _Exit | None:
-        """A failed launch: model capacity (retryable) or ``codex_error``."""
-        if run.returncode == 0 and not run.timed_out:
+        """A failed launch: usage limit, model capacity (both retryable) or error.
+
+        Classified by the shared :func:`~cw.codex_review._classify_turn_failure`,
+        which redacts stderr and carries codex's message (#4171).
+        """
+        failed = _classify_turn_failure(run, label="PLAN")
+        if failed is None:
             return None
-        if _is_model_capacity_error(run):
-            return self.blocked(
-                STAGE_PLAN_GENERATED,
-                CODEX_MODEL_CAPACITY,
-                "the PLAN turn hit a model capacity limit",
-                retry_eligible=True,
-            )
-        tail = run.stderr.strip()[-500:]
         return self.blocked(
             STAGE_PLAN_GENERATED,
-            CODEX_ERROR,
-            f"the PLAN turn exited {run.returncode}: {tail}",
+            failed.reason,
+            failed.details,
+            retry_eligible=failed.retry_eligible,
         )
 
 
@@ -476,7 +480,10 @@ def _route(
     status = check.result.status
     if status not in PARK_STATUSES:
         revise = functools.partial(
-            revision_cycle, target=round_.target, approval=round_.approval
+            review_rounds,
+            target=round_.target,
+            approval=round_.approval,
+            park_ordinal=round_.state.park.ordinal,
         )
         return _complete(run, check.result, plan_text, revise=revise)
     if cap_check(run.book, status):
@@ -542,6 +549,7 @@ def _after_turn(
         return run.gate_blocked(failure, STAGE_PLAN_GENERATED)
     check, round_ = _approve(run, result, plan_text, round_)
     settled, outcome = _settle_claims(run, check.result, round_)
+    note_answered_decisions(run, outcome, round_.state)
     settle_fingerprint(run.book, round_.state.observation, row_delta=round_.row_delta)
     return _route(run, plan_text, replace(check, result=settled), outcome, round_)
 

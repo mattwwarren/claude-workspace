@@ -21,10 +21,11 @@ from cw.codex_review._engine_aggregate import (
     _aggregation_failure,
     run_codex_aggregator,
 )
-from cw.codex_review._roles import _AUDIT_ARGV_FLAGS
+from cw.codex_review._roles import _AUDIT_ARGV_FLAGS, _role_message_detail
 from cw.codex_review._shard import ReviewInputTooLargeError
 from cw.codex_runner import CodexRunResult, relabeled
 from cw.codex_usage import UsageAccumulator
+from cw.models import CODEX_BACKEND
 from cw.models.usage import UsageStage
 from cw.review_engine.aggregate import (
     EngineAggregationOutput,
@@ -40,11 +41,13 @@ from cw.review_engine.constants import (
 )
 from cw.review_engine.validate import SummaryFailure
 from cw.review_engine_summary_io import load_review_engine_summary
+from tests._backend_mcp_helpers import stage_mcp_config
 from tests._codex_review_helpers import TEST_OWNER, _doc_json, guard_repo
 from tests._review_engine_helpers import (
     engine_finding,
     make_aggregation_output,
 )
+from tests._shared.codex_limit_streams import usage_limit_result
 from tests._tool_fakes import ScriptedCodexRunner, any_call, codex_usage_stdout
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -100,17 +103,21 @@ def _failure_text(reason: str) -> str:
     return FRICTION[EngineRoundFailure.ENGINE_AGGREGATION_FAILED].format(reason=reason)
 
 
-def _aggregation_failed(reason: str) -> SummaryFailure:
-    """The failure, carrying *reason* structurally as well as in the text."""
+def _aggregation_failed(reason: str, message: str = "") -> SummaryFailure:
+    """The failure, carrying *reason* structurally as well as in the text.
+
+    *message* is codex's own failure message (#4171), after the friction line.
+    """
+    text = _failure_text(reason)
     return SummaryFailure(
         EngineRoundFailure.ENGINE_AGGREGATION_FAILED,
-        _failure_text(reason),
+        f"{text} {message}" if message else text,
         failure_reason=reason,
     )
 
 
 class TestArgvAndEnvelope:
-    def test_argv_is_read_only_with_schema_output_and_audit_flags(
+    def test_argv_carries_the_policy_with_schema_output_and_audit_flags(
         self, tmp_path: Path
     ) -> None:
         runner = _runner(_ok(_REAL_PASS))
@@ -127,8 +134,8 @@ class TestArgvAndEnvelope:
         argv = call["argv"]
         assert isinstance(argv, list)
         assert argv[:2] == ["codex", "exec"]
-        assert argv[argv.index("--sandbox") + 1] == "read-only"
-        assert "workspace-write" not in argv
+        assert argv[2:4] == ["-c", "approval_policy=never"]
+        assert "--sandbox" not in argv
         assert "--output-schema" in argv
         assert "-o" in argv
         assert all(flag in argv for flag in _AUDIT_ARGV_FLAGS)
@@ -143,6 +150,30 @@ class TestArgvAndEnvelope:
         parameters = inspect.signature(run_codex_aggregator).parameters
 
         assert not [name for name in parameters if "sandbox" in name]
+
+    def test_aggregation_argv_disables_a_declared_mcp_server(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # #4253: the aggregator shares the lean builder, so a user-layer
+        # server is disabled by name.
+        stage_mcp_config(monkeypatch, tmp_path, CODEX_BACKEND, "enabled")
+        runner = _runner(_ok(_REAL_PASS))
+
+        _run(
+            runner,
+            guard_repo(tmp_path),
+            tmp_path / "summary.json",
+            model="gpt-x",
+            reasoning_effort="high",
+        )
+
+        (call,) = runner.calls
+        argv = call["argv"]
+        assert isinstance(argv, list)
+        assert "mcp_servers.linear.enabled=false" in argv
+        assert argv.index("mcp_servers={}") < argv.index(
+            "mcp_servers.linear.enabled=false"
+        )
 
     def test_stdin_is_the_envelope_in_manifest_role_order(self, tmp_path: Path) -> None:
         runner = _runner(_ok(_REAL_PASS))
@@ -345,6 +376,7 @@ class TestReasonVocabulary:
             (CodexRunResult(1, "", "boom"), "codex_error"),
             (CodexRunResult(1, _CAPACITY_STDOUT, ""), "codex_model_capacity"),
             (CodexRunResult(1, _TOO_LARGE_STDOUT, ""), "codex_input_too_large"),
+            (usage_limit_result(), "codex_usage_limit"),
             (_ok(None), "missing_output"),
             (_ok(""), "empty_output"),
             (_ok("{nope"), "invalid_json"),
@@ -356,6 +388,7 @@ class TestReasonVocabulary:
             "nonzero",
             "capacity",
             "input-too-large",
+            "usage-limit",
             "missing",
             "empty",
             "invalid-json",
@@ -369,7 +402,8 @@ class TestReasonVocabulary:
 
         assert isinstance(failure, SummaryFailure)
         assert failure.reason is EngineRoundFailure.ENGINE_AGGREGATION_FAILED
-        assert failure == _aggregation_failed(reason)
+        message = _role_message_detail(reply)
+        assert failure == _aggregation_failed(reason, message)
         assert reason in AGGREGATION_FAILED_REASONS
 
 

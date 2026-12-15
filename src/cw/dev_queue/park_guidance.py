@@ -19,7 +19,6 @@ from cw.dev_queue.dispositions import (
     GATE_TIMEOUT_DISPOSITION,
     REVIEW_CAPABILITY_RELANE_GENERIC,
     REVIEW_CAPABILITY_UNMET_DISPOSITION,
-    REVIEW_ENGINE_MODIFIED_DISPOSITION,
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
     REVIEW_HEALTH_GATE_DISPOSITION,
     REVIEW_STALENESS_GATE_DISPOSITION,
@@ -65,17 +64,11 @@ PARK_GUIDANCE: dict[str, str] = {
         f" `{RESOLVE_COMMAND}` records the verification"
         " results on the row and requeues it."
     ),
-    REVIEW_ENGINE_MODIFIED_DISPOSITION: (
-        "The branch changed the repo review engine's skill or a guarded path, so"
-        " the engine round is parked. Inspect the touched files, then run"
-        " `cw review engine allow` for this HEAD with a reason, and requeue the"
-        " row with `cw dev-queue requeue`. A new commit needs a new allow."
-    ),
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION: (
         "The client sets review.engine, but this REVIEW lane cannot run it: an"
-        " opencode or local lane never can, and a codex lane needs a valid"
-        " cw-engine.json beside SKILL.md on the default branch. Fix the lane"
-        " config (claude-native or codex), or add or repair cw-engine.json"
+        " opencode or local lane never can, and a codex lane refuses a"
+        " cw-engine.json that is invalid or does not declare codex. Fix the lane"
+        " config (claude-native or codex), or repair cw-engine.json"
         " (`cw review engine validate --kind manifest`), then"
         " `cw dev-queue requeue`."
     ),

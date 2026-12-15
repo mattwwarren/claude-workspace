@@ -39,6 +39,7 @@ from cw.stage_verification.fence import (
     scope_violation_breach,
 )
 from cw.stage_verification.growth import LoopGrowthBudget
+from cw.stage_verification.impl_block import RefusalKind
 from tests._codex_review_helpers import (
     _install_pre_commit_hook,
     _measured_from_head,
@@ -46,6 +47,7 @@ from tests._codex_review_helpers import (
     _stage_merge_from_other_branch,
     _write,
     assert_clean_after_refusal,
+    refused_provenance,
 )
 from tests._shared.autofix_repo import (
     AUTOFIXED_SOURCE,
@@ -53,6 +55,7 @@ from tests._shared.autofix_repo import (
     UNSORTED_SOURCE,
     ruff_is_clean,
 )
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.git_repos import git_in
 from tests._shared.review_builders import _make_finding
 from tests.test_codex_fix_loop import (
@@ -569,6 +572,29 @@ class TestScopeViolationUsesBaseline:
         assert "git stash apply refs/cw/refused-cycles/" in out.blocker.recovery_hint
         assert git_in(worktree, "status", "--porcelain") == ""
 
+    def test_a_breach_park_records_fix_stage_provenance(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-sv-provenance", manifest=_SENSITIVE)
+        start = git_in(worktree, "rev-parse", "HEAD")
+        runner = _FixLoopRunner(
+            [_MF_DOC],
+            fix_behaviors=[_editor("pyproject.toml", '[project]\nname = "z"\n')],
+        )
+
+        out, _ = _run_loop(runner, worktree, session_id="s-sv-provenance")
+
+        assert _blocker_reason(out) == CODEX_FIX_SCOPE_VIOLATION
+        record = refused_provenance(worktree)
+        assert record.stage == "fix"
+        assert record.refusal.kind is RefusalKind.OTHER
+        assert record.refusal.reason == CODEX_FIX_SCOPE_VIOLATION
+        assert "pyproject.toml" in record.refusal.diagnostics
+        assert record.manifest == ("pyproject.toml",)
+        assert record.source_head == start
+        assert record.repair.attempted is False
+        assert record.first_refusal is None
+
 
 class TestCycleBreachOrder:
     def test_scope_violation_is_checked_before_fence(
@@ -675,6 +701,85 @@ class TestInvocationFailure:
         assert "left uncommitted edits" not in out.blocker.details
         assert "refs/cw/refused-cycles/" in out.blocker.details
         assert_clean_after_refusal(worktree, start)
+
+    @staticmethod
+    def _limited_after(write: bool) -> Callable[[Path, list[str]], CodexRunResult]:
+        def _behave(path: Path, _argv: list[str]) -> CodexRunResult:
+            if write:
+                _write(path / "half.py", "half = 1\n")
+            return usage_limit_result()
+
+        return _behave
+
+    def test_a_usage_limit_with_a_restored_tree_parks_as_such(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        """#4171: the reason, the ref and the provenance record say usage limit."""
+        worktree = _worktree(make_git_repo, "wt-usage-limit")
+        start = git_in(worktree, "rev-parse", "HEAD")
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[self._limited_after(True)])
+
+        out, _ = _run_loop(runner, worktree, session_id="s-usage-limit")
+
+        assert _blocker_reason(out) == "codex_usage_limit"
+        assert out.blocker is not None
+        assert out.blocker.retry_eligible is True
+        assert out.blocker.details.startswith(
+            "codex fix cycle 1 failed (codex_usage_limit): "
+            f"{USAGE_LIMIT_MESSAGE.rstrip('.')}. "
+        )
+        assert_clean_after_refusal(worktree, start)
+        assert refused_provenance(worktree).refusal.reason == "codex_usage_limit"
+
+    def test_a_usage_limit_that_left_edits_stays_codex_error(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#4171 (A8): an unrestored tree keeps the ``codex_error`` park."""
+        worktree = _worktree(make_git_repo, "wt-usage-limit-dirty")
+        monkeypatch.setattr(
+            "cw.codex_fix_loop.cycle_restore.git_output",
+            _git_output_failing_on("reset"),
+        )
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[self._limited_after(True)])
+
+        out, _ = _run_loop(runner, worktree, session_id="s-usage-limit-dirty")
+
+        assert _blocker_reason(out) == "codex_error"
+        assert out.blocker is not None
+        assert out.blocker.retry_eligible is None
+        assert USAGE_LIMIT_MESSAGE.rstrip(".") in out.blocker.details
+        assert "left uncommitted edits" in out.blocker.details
+
+    def test_a_failed_invocation_records_fix_stage_provenance(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-timeout-provenance")
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[self._timeout_after(True)])
+
+        out, _ = _run_loop(runner, worktree, session_id="s-timeout-provenance")
+
+        assert _blocker_reason(out) == CODEX_TIMEOUT
+        record = refused_provenance(worktree)
+        assert record.stage == "fix"
+        assert record.refusal.kind is RefusalKind.OTHER
+        assert record.refusal.reason == CODEX_TIMEOUT
+        assert record.manifest == ("half.py",)
+
+    def test_a_failed_invocation_records_its_stderr_as_diagnostics(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        worktree = _worktree(make_git_repo, "wt-stderr-provenance")
+
+        def _explode(path: Path, _argv: list[str]) -> CodexRunResult:
+            _write(path / "half.py", "half = 1\n")
+            return CodexRunResult(returncode=1, stdout="", stderr="codex exploded here")
+
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[_explode])
+
+        _run_loop(runner, worktree, session_id="s-stderr-provenance")
+
+        record = refused_provenance(worktree)
+        assert "codex exploded here" in record.refusal.diagnostics
 
     def test_timeout_with_partial_edits_and_failed_restore_is_not_retry_eligible(
         self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch

@@ -1,12 +1,16 @@
-"""Live sandbox-read-access probe for ``codex exec --sandbox read-only`` (#1545).
+"""Live codex sandbox probes (#1545, #4253).
 
 A single, env-gated live test that drives a real ``codex exec`` invocation
 through the product's own :func:`cw.codex_review._run_codex_role` seam, with
 ``cwd`` set to a fixture git worktree (mirroring ``RealCodexRunner.run``'s
 real ``cwd=worktree``) containing a sentinel token in a git-committed file.
-It answers the empirical question #1545/#1548 raise: can a
-``--sandbox read-only`` codex process read a file in its own ``cwd`` without
-that file's content being inlined into the prompt?
+It answers the empirical question #1545/#1548 raise: can a codex reviewer
+process read a file in its own ``cwd`` without that file's content being
+inlined into the prompt? Since #4253 cw passes no ``--sandbox``, so the answer
+is for whatever sandbox the developer's codex configuration selects.
+
+``TestWorkerGateThenHostGate`` (#4253) runs a gate inside one real IMPL turn
+and then on the host, in the same checkout, with no cleanup in between.
 
 Only the structural contract is asserted (the run completed without failure,
 and a ``ReviewerFindingsDocument`` was parsed). Whether the sentinel token
@@ -47,15 +51,21 @@ test or any script automates. Merging this ticket does NOT itself unblock
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import subprocess
+import sys
 import uuid
 from typing import TYPE_CHECKING
 
 import pytest
 
+from cw.codex_impl._argv import build_impl_argv
+from cw.codex_impl._prompt import IMPL_TURN_SCHEMA
 from cw.codex_review import _run_codex_role
 from tests._codex_review_helpers import TEST_OWNER
+from tests._shared.git_repos import git_in
 from tests.test_codex_contract_live import (
     _RecordingCodexRunner,
     _scratch,
@@ -122,8 +132,8 @@ def _sandbox_probe_prompt(sentinel_token: str) -> str:
 
 
 @pytest.mark.skipif(not _CODEX_LIVE, reason="INTEGRATION_CODEX_LIVE not set")
-class TestCodexSandboxReadOnlyProbe:
-    """Record-only: can ``--sandbox read-only`` codex read a file in its own cwd?
+class TestCodexSandboxReadProbe:
+    """Record-only: can a codex reviewer read a file in its own cwd?
 
     Structural contract only (run completed, document parsed) is asserted.
     The empirical direction of the answer -- whether the sentinel token came
@@ -180,3 +190,87 @@ class TestCodexSandboxReadOnlyProbe:
         assert isinstance(doc.findings, list)
         assert isinstance(sentinel_returned, bool)
         runner.assert_clean()
+
+
+#: A gate that leaves a gitignored cache behind, as real gates (ruff, mypy,
+#: pytest) do.
+_GATE_SCRIPT = """\
+from pathlib import Path
+
+cache = Path(".gate-cache")
+cache.mkdir(exist_ok=True)
+(cache / "stamp").write_text("ran\\n", encoding="utf-8")
+print("GATE-SENTINEL-OK")
+"""
+
+_GATE_TIMEOUT_SECONDS = 300
+
+_NEEDS_WRITABLE_SANDBOX = (
+    "this live test needs a codex configuration whose sandbox permits "
+    "workspace writes (cw passes no --sandbox since #4253); set sandbox_mode "
+    "in your codex configuration, or trust the project"
+)
+
+
+@pytest.mark.skipif(not _CODEX_LIVE, reason="INTEGRATION_CODEX_LIVE not set")
+class TestWorkerGateThenHostGate:
+    """#4253: a gate the worker ran inside codex still passes on the host.
+
+    One real IMPL turn (``build_impl_argv``, so no ``--sandbox``) runs
+    ``python3 gate.py``, which writes a gitignored ``.gate-cache/``. Then the
+    host runs the same gate in the same checkout, with no cleanup between,
+    and the tree must stay clean.
+
+    CI does not run this. It needs a codex configuration whose sandbox
+    permits workspace writes, and fails with that message otherwise. Repo and
+    scratch live under ``tmp_path``, not ``live_base``. A snap-confined codex
+    cannot reach ``/tmp``, so on such a host pass ``--basetemp`` naming a new,
+    empty directory codex can reach (pytest clears that directory).
+    """
+
+    def test_gate_passes_in_the_worker_and_then_on_the_host(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        repo = _seed_repo(
+            make_git_repo,
+            tmp_path,
+            "worker-gate",
+            filename="gate.py",
+            content=_GATE_SCRIPT,
+        )
+        (repo / ".gitignore").write_text(".gate-cache/\n", encoding="utf-8")
+        git_in(repo, "add", ".gitignore")
+        git_in(repo, "commit", "-m", "ignore the gate cache")
+        scratch = _scratch(tmp_path)
+        schema_path = scratch / "impl-schema.json"
+        schema_path.write_text(json.dumps(IMPL_TURN_SCHEMA), encoding="utf-8")
+        argv = build_impl_argv(
+            schema_path=schema_path,
+            output_path=scratch / "impl-output.json",
+            model=None,
+            reasoning_effort=None,
+            other_servers=(),
+        )
+        prompt = (
+            "Run exactly `python3 gate.py` in your working directory and "
+            "nothing else. Do not edit, stage or commit any file. Then answer "
+            "with the JSON document, setting sentinel to the line the gate "
+            "printed."
+        )
+        runner = _RecordingCodexRunner()
+        result = runner.run(repo, argv, _GATE_TIMEOUT_SECONDS, stdin=prompt)
+        runner.assert_clean()
+        assert result.returncode == 0, f"{_NEEDS_WRITABLE_SANDBOX}: {result.stderr}"
+        assert (repo / ".gate-cache" / "stamp").is_file(), _NEEDS_WRITABLE_SANDBOX
+
+        host = subprocess.run(
+            [sys.executable, "gate.py"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_GATE_TIMEOUT_SECONDS,
+        )
+        assert host.returncode == 0, host.stderr
+        assert "GATE-SENTINEL-OK" in host.stdout
+        assert git_in(repo, "status", "--porcelain") == ""

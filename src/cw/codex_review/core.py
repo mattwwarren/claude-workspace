@@ -18,7 +18,6 @@ from cw.codex_review._roles import run_codex_roles
 from cw.codex_review._shard import plan_prompt_shards
 from cw.codex_review._shard_run import ShardedRun, run_sharded_roles
 from cw.codex_review._verdict import synthesize_codex_review_result
-from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
 from cw.read_only_guard import TurnOwner
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT
 
@@ -45,7 +44,6 @@ def run_prepared_roles(
     wall_clock_budget_seconds: int | None,
     session_id: str,
     max_prompt_chars: int | None,
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     owner: TurnOwner,
 ) -> ShardedRun:
     """Run every role of *prepared*, sharded when over *max_prompt_chars* (#2864).
@@ -59,8 +57,8 @@ def run_prepared_roles(
     ``None``) the roles run once over the prompts unchanged and ``coverage``
     is empty. A planner that cannot fit the input raises
     :class:`~cw.codex_review._shard.ReviewInputTooLargeError` before any codex
-    call. ``reviewer_sandbox_mode`` (#1767) reaches every role on both paths,
-    and so does *owner*, the read-only guard's identity (#4249). Writes the
+    call. *owner*, the read-only guard's identity (#4249), reaches every role
+    on both paths. Writes the
     lean-profile diagnostics record once per pass (#1711).
     """
     _persist_review_profile(
@@ -82,7 +80,6 @@ def run_prepared_roles(
             reasoning_effort=reasoning_effort,
             wall_clock_budget_seconds=wall_clock_budget_seconds,
             session_id=session_id,
-            reviewer_sandbox_mode=reviewer_sandbox_mode,
             owner=owner,
         )
     documents, failures, metrics_by_role, rejected = run_codex_roles(
@@ -94,7 +91,6 @@ def run_prepared_roles(
         reasoning_effort=reasoning_effort,
         wall_clock_budget_seconds=wall_clock_budget_seconds,
         session_id=session_id,
-        reviewer_sandbox_mode=reviewer_sandbox_mode,
         owner=owner,
     )
     return ShardedRun(documents, failures, metrics_by_role, rejected, coverage=[])
@@ -116,7 +112,6 @@ def run_review(
     settled_suppression: Callable[[ReviewVerdict], ReviewVerdict] | None = None,
     max_prompt_chars: int | None = None,
     resolution: ResolutionSpec | None = None,
-    reviewer_sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     snapshots: SnapshotContext = DEFAULT_SNAPSHOT_CONTEXT,
     base_branch: str,
     tolerated: frozenset[str] = frozenset(),
@@ -178,11 +173,6 @@ def run_review(
     ``resolution`` (#2980) makes the pass a conflict-resolution round over that
     spec (see :func:`_prepare_review_pass`); ``None`` changes nothing.
 
-    ``reviewer_sandbox_mode`` (#1767) is the resolved reviewer sandbox mode,
-    forwarded to the capability probe and every role. Callers with no
-    resolved executor config (``cw review confirm``, ``converge
-    delta-confirm``) keep the read-only default.
-
     ``snapshots`` (#3712) is forwarded to :func:`_prepare_review_pass`.
 
     ``base_branch`` is the merge target the diff and synthesis use (the row's
@@ -202,7 +192,6 @@ def run_review(
         runner=runner,
         session_id=session_id,
         resolution=resolution,
-        reviewer_sandbox_mode=reviewer_sandbox_mode,
         snapshots=snapshots,
     )
     run = run_prepared_roles(
@@ -214,7 +203,6 @@ def run_review(
         wall_clock_budget_seconds=wall_clock_budget_seconds,
         session_id=session_id,
         max_prompt_chars=max_prompt_chars,
-        reviewer_sandbox_mode=reviewer_sandbox_mode,
         owner=TurnOwner.for_task(
             task, tolerated=tolerated, recovery_refs=recovery_refs
         ),

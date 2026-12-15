@@ -190,9 +190,7 @@ def _engine_spec() -> EngineRoundSpec:
     return EngineRoundSpec(
         context=EngineContext(
             skill="engine skill",
-            guarded_paths=(),
             ticket_id="T-1",
-            client="test",
             default_branch=TRUST_ROOT,
         )
     )

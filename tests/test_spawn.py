@@ -47,20 +47,27 @@ from cw.models import (
 from cw.models.operator_resolution import OPERATOR_RESOLUTIONS_KEY, OperatorResolution
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.spawn import (
-    _stop_hook_command,
     build_disallowed_tools_arg,
     emit_spawn_post_launch_attention,
     spawn_create_impl,
 )
+from cw.spawn_hooks import _stop_hook_command
 from tests._clients_yaml import ClientSpec, pipeline_stages_extra, write_clients_yaml
 from tests._reconcile_helpers import LockProbeDaemon
+from tests._review_history_helpers import client_config
 from tests._shared.daemon_fakes import post_launch_attention_payload
+from tests._shared.default_paths import default_path
 from tests._shared.lock_helpers import _FakeClock
 from tests._shared.operator_direction_builders import (
     at,
     make_impl_row,
     make_operator_constraint,
     make_resolution,
+)
+from tests._shared.plan_ledger_builders import (
+    PLAN_A,
+    make_reviewed_finding,
+    record_plan_round,
 )
 from tests._shared.session_seeding import (
     _make_daemon_session,
@@ -69,6 +76,7 @@ from tests._shared.session_seeding import (
     _seed_daemon_session,
 )
 from tests._shared.workflow_text import _SRC_ROOT
+from tests._ticket_view_helpers import make_task, queue_row, seed_queue
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1243,7 +1251,7 @@ class TestHookSettingsTemplate:
 
     def test_template_has_pretooluse_guard_and_preserves_stop(self) -> None:
         """PreToolUse/Bash/cw guard-cwd is present; Stop/cw signal-stop preserved."""
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         built = _build_hook_settings(_FAKE_CONTEXT_PATH)
 
@@ -1268,7 +1276,7 @@ class TestHookSettingsTemplate:
         A second top-level "Bash" entry would be a different (unverified)
         dispatch question about how Claude Code handles duplicate matchers.
         """
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
         bash_entries = [e for e in entries if e.get("matcher") == "Bash"]
@@ -1292,7 +1300,7 @@ class TestHookSettingsTemplate:
         the bare literals here makes any future guard an explicit decision
         rather than a copy-paste side effect.
         """
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
         commands = [
@@ -1311,7 +1319,7 @@ class TestHookSettingsTemplate:
 
     def test_hook_settings_template_includes_agent_spawn_pretooluse(self) -> None:
         """#1646: a subagent-tool PreToolUse entry sits alongside the Bash guard."""
-        from cw.spawn import _AGENT_TOOL_MATCHER, _build_hook_settings
+        from cw.spawn_hooks import _AGENT_TOOL_MATCHER, _build_hook_settings
 
         entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
         assert any(
@@ -1329,7 +1337,7 @@ class TestHookSettingsTemplate:
         Agent/Task entries, which is the settings surface every headless
         worker (and its subagents, which share the worktree cwd) loads.
         """
-        from cw.spawn import _AGENT_TOOL_MATCHER, _build_hook_settings
+        from cw.spawn_hooks import _AGENT_TOOL_MATCHER, _build_hook_settings
 
         entries = _hook_entries(_build_hook_settings(_FAKE_CONTEXT_PATH), "PreToolUse")
         monitor_entries = [e for e in entries if e.get("matcher") == "Monitor"]
@@ -1352,7 +1360,7 @@ class TestHookSettingsTemplate:
         (``tests/test_cli_stop_hook.py``). No ``PostToolUse`` key should
         exist in the template at all -- it was the only entry in it.
         """
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         assert "PostToolUse" not in _build_hook_settings(_FAKE_CONTEXT_PATH)["hooks"]
 
@@ -1368,7 +1376,7 @@ class TestHookSettingsTemplate:
         leaving ``Bash`` alone. The anchor is load-bearing — unanchored
         ``Task`` would also match unrelated tool names such as ``TaskStop``.
         """
-        from cw.spawn import _AGENT_TOOL_MATCHER
+        from cw.spawn_hooks import _AGENT_TOOL_MATCHER
 
         pattern = re.compile(_AGENT_TOOL_MATCHER)
         assert pattern.search("Agent")
@@ -1438,7 +1446,7 @@ class TestWorkerSkillNarrowingWiring:
     ) -> None:
         """No profile: the file is byte-identical to the pre-#4107 dump."""
         from cw.native_daemon import daemon_worker_tmpdir_env
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
         from tests._doctor_helpers import make_client
 
         main, worktree = self._linked(make_git_repo, tmp_path)
@@ -1872,7 +1880,7 @@ class TestWriteHookContext:
         self, tmp_config_dir: Path, tmp_path: Path
     ) -> None:
         """The ``hooks`` key is exactly ``_build_hook_settings``'s output."""
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         worktree = tmp_path / "worktree"
         worktree.mkdir(parents=True)
@@ -2724,7 +2732,7 @@ class TestSpawnClose:
         write_clients_yaml(
             ClientSpec(
                 "test-client",
-                "/tmp/ws-close-2458",
+                default_path("ws-close-2458"),
                 default_branch="main",
                 extra=pipeline_stages_extra("plan", "impl", "review", "finalize"),
             )
@@ -5481,18 +5489,18 @@ class TestCwContextWorkspacePath:
         assert "workspace_path" in context
         assert context["workspace_path"] is None
 
-    def test_schema_version_is_26(
+    def test_schema_version_is_27(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
         make_git_repo: Callable[[str], Path],
     ) -> None:
-        """cw-context.json schema_version is current (26 after the derived
-        ``queue_metadata.merge_conflict`` key, #4145)."""
+        """cw-context.json schema_version is current (27 after the derived
+        ``queue_metadata.plan_obligations`` key, #4255)."""
         from cw.context_schema import CW_CONTEXT_SCHEMA_VERSION
         from cw.spawn import spawn_create_impl
 
-        assert CW_CONTEXT_SCHEMA_VERSION == 26
+        assert CW_CONTEXT_SCHEMA_VERSION == 27
 
         client = _make_client(tmp_path, name="schema-v2-client")
         daemon = FakeNativeDaemonClient()
@@ -5507,8 +5515,64 @@ class TestCwContextWorkspacePath:
         )
 
         context = json.loads((worktree / ".claude" / "cw-context.json").read_text())
-        assert context["schema_version"] == 26
+        assert context["schema_version"] == 27
         assert context["bindings_block"].count(BINDINGS_BEGIN) == 1
+
+
+class TestPlanObligationsTransport:
+    """A codex-recorded plan ledger reaches a claude-native IMPL worker (#4255)."""
+
+    def _spawn_impl_context(
+        self, tmp_path: Path, worktree: Path
+    ) -> tuple[str, dict[str, Any]]:
+        """Record one codex PLAN round, spawn the IMPL row; return id and context."""
+        seed_queue([make_task()])
+        client = client_config(tmp_path)
+        ledger = record_plan_round(client, PLAN_A, make_reviewed_finding("one"))
+        task = queue_row().model_copy(update={"stage": Stage.IMPL})
+
+        spawn_create_impl(
+            client=client,
+            worktree=worktree,
+            prompt="/auto-dev-impl ACM-1 --headless",
+            label="auto-dev/ACM-1",
+            native_daemon=FakeNativeDaemonClient(),
+            ticket_id="ACM-1",
+            headless=True,
+            task=task,
+        )
+
+        context: dict[str, Any] = json.loads(
+            (worktree / ".claude" / "cw-context.json").read_text()
+        )
+        return f"PF-{ledger.lineage_id[:8]}-1", context
+
+    def test_codex_plan_to_claude_impl(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        make_git_repo: Callable[[str], Path],
+    ) -> None:
+        worktree = make_git_repo("wt-plan-obligations")
+
+        finding_id, context = self._spawn_impl_context(tmp_path, worktree)
+
+        obligations = context["queue_metadata"]["plan_obligations"]
+        assert obligations["count"] == 1
+        assert finding_id in obligations["text"]
+
+    def test_a_fresh_checkout_still_carries_the_id(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        make_git_repo: Callable[[str], Path],
+    ) -> None:
+        worktree = make_git_repo("wt-fresh")
+        assert not (worktree / ".cw").exists()
+
+        finding_id, context = self._spawn_impl_context(tmp_path, worktree)
+
+        assert finding_id in context["queue_metadata"]["plan_obligations"]["text"]
 
 
 class TestCwContextMergeGateEnabledStamp:
@@ -6031,7 +6095,7 @@ class TestHookMechanismIsPurposeAndStageAgnostic:
 
     def test_hook_settings_template_has_no_purpose_or_stage_keys(self) -> None:
         """The settings template is a constant, not a per-purpose computation."""
-        from cw.spawn import _build_hook_settings
+        from cw.spawn_hooks import _build_hook_settings
 
         rendered = json.dumps(_build_hook_settings(_FAKE_CONTEXT_PATH))
         assert "purpose" not in rendered

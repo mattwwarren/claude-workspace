@@ -47,10 +47,7 @@ from cw.codex_review._capability import (
     _CodexFilesystemCapability,
     _CodexFingerprint,
 )
-from cw.codex_review._verdict._health import (
-    _READ_ONLY_SANDBOX_EXEMPT_ROLES,
-    _format_degraded_document_highlights,
-)
+from cw.codex_review._verdict._health import _format_degraded_document_highlights
 from cw.codex_review._verdict._render import (
     _REFUSED_DISPOSITION_HEADING,
     _REFUSED_DISPOSITION_NOTE,
@@ -270,6 +267,60 @@ class TestSynthesizeCodexReviewResult:
         assert result.blocker.reason == READ_ONLY_ROLE_WROTE
         assert result.blocker.retry_eligible is False
         assert result.blocker.details == detail
+
+    @pytest.mark.parametrize(
+        "documents",
+        [[], [_make_reviewer_doc(_make_finding(severity="SHOULD_FIX"))]],
+        ids=["unparseable", "partial"],
+    )
+    def test_a_usage_limit_blocks_the_round_before_any_verdict(
+        self, make_git_repo: Callable[[str], Path], documents: list[object]
+    ) -> None:
+        """#4171: neither unparseable nor partial; retryable, message kept."""
+        result, verdict = synthesize_codex_review_result(
+            task=_task(),
+            worktree=make_git_repo("wt-synth-usage-limit"),
+            documents=documents,
+            failures=[
+                ReviewerRunFailure(
+                    role="Security Reviewer", reason="codex_usage_limit", detail="m"
+                )
+            ],
+            diff=_make_diff(),
+            reviewed_sha="sha",
+            session_id="s-synth",
+            default_branch="main",
+            fix_loop_enabled=False,
+        )
+        assert verdict is None
+        assert result.blocker is not None
+        assert result.blocker.reason == "codex_usage_limit"
+        assert result.blocker.retry_eligible is True
+        assert result.blocker.details.startswith(
+            "Security Reviewer (codex_usage_limit) m"
+        )
+
+    def test_a_guard_refusal_outranks_a_usage_limit(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        result, _verdict = synthesize_codex_review_result(
+            task=_task(),
+            worktree=make_git_repo("wt-synth-refused-limit"),
+            documents=[],
+            failures=[
+                ReviewerRunFailure(role="R", reason="codex_usage_limit"),
+                ReviewerRunFailure(
+                    role="Security Reviewer", reason=READ_ONLY_ROLE_WROTE, detail="d"
+                ),
+            ],
+            diff=_make_diff(),
+            reviewed_sha="sha",
+            session_id="s-synth",
+            default_branch="main",
+            fix_loop_enabled=False,
+        )
+        assert result.blocker is not None
+        assert result.blocker.reason == READ_ONLY_ROLE_WROTE
 
     @pytest.mark.parametrize("prefix", ["", "shard 1/2: "])
     def test_a_guard_snapshot_failure_blocks_as_codex_error(
@@ -767,11 +818,10 @@ class TestSynthesizeCodexReviewResultHealth:
         # findings (_check_failed_has_no_findings), so both branches share
         # the same no-findings, no-failures shape here.
         #
-        # #1856/#2174: "degraded" is pinned to a non-exempt role because
-        # the read-only-sandbox-exempt roles are now specifically carved out
-        # of this downgrade (see TestReadOnlySandboxDegradedCarveOut below)
-        # -- this test still proves the *general* claim that a
-        # degraded/failed reviewer of some role downgrades health. "failed"
+        # "degraded" is pinned to Architecture Reviewer (the #1856/#2174
+        # carve-out that once exempted three roles was removed by #4253; see
+        # TestFormerlyExemptRolesDegradeHealth below) -- this test proves the
+        # general claim that a degraded/failed reviewer downgrades health. "failed"
         # stays on the fixture-default Test Reviewer role to prove a
         # self-reported failure still downgrades health regardless of role.
         worktree = make_git_repo(f"wt-synth-health-{status}")
@@ -966,7 +1016,7 @@ class TestSynthesizeCodexReviewResultHealth:
     def test_non_exempt_role_ok_with_sandbox_note_proceeds(
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
-        # #2292: locks the downstream effect of the prompt fix -- a non-exempt
+        # #2292: locks the downstream effect of the prompt fix -- a reviewer
         # role that follows the new sandbox-baseline guidance and reports
         # "ok" (instead of "degraded") for a gate its own rubric does not
         # mandate no longer parks the review. No code change is required for
@@ -1002,56 +1052,27 @@ class TestSynthesizeCodexReviewResultHealth:
         assert verdict is not None
 
 
-class TestReadOnlySandboxDegradedCarveOut:
-    """#1856 (Test Reviewer), widened by #2174 to Code Quality Reviewer and
-    SysAdmin Reviewer: each of these three roles' rubric structurally cannot
-    be satisfied under the codex review sandbox's unconditional read-only
-    posture (``src/cw/codex_review/_roles.py``'s
-    ``_build_generic_codex_argv``) — Test Reviewer must run pytest, Code
-    Quality Reviewer and SysAdmin Reviewer must verify against the repo's
-    configured lint/quality gates (``## Quality Gates`` injected into every
-    role's prompt via ``_context/core.py``) — so a self-reported
-    ``status="degraded"`` from any of them is environment-caused noise, not a
-    substantive coverage gap, and is excluded from ``_derive_health``'s
-    confidence computation. The carve-out is narrow: (role, status) ==
-    (<exempt role>, "degraded") only.
+#: The three roles #1856/#2174 once exempted from the health gate (#4253).
+_FORMERLY_EXEMPT_ROLES = ("Code Quality Reviewer", "SysAdmin Reviewer", "Test Reviewer")
+
+
+class TestFormerlyExemptRolesDegradeHealth:
+    """#4253: no role is exempt from the health gate any more.
+
+    The #1856/#2174 carve-out rested on cw's read-only reviewer sandbox.
+    cw no longer chooses a sandbox, so a ``degraded`` Test, Code Quality or
+    SysAdmin Reviewer downgrades health like any other role, and still keeps
+    its friction highlight.
     """
 
-    @pytest.mark.parametrize("reviewer_role", sorted(_READ_ONLY_SANDBOX_EXEMPT_ROLES))
-    def test_read_only_sandbox_degraded_status_excluded_from_health(
+    @pytest.mark.parametrize("reviewer_role", _FORMERLY_EXEMPT_ROLES)
+    def test_degraded_status_downgrades_health_and_keeps_its_highlight(
         self, make_git_repo: Callable[[str], Path], reviewer_role: str
     ) -> None:
-        worktree = make_git_repo(f"wt-2174-degraded-{reviewer_role}")
-        doc = _make_reviewer_doc(status="degraded", reviewer_role=reviewer_role)
-        result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[doc],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-synth",
-            default_branch="main",
-            fix_loop_enabled=False,
-        )
-        assert result.status == "stage_complete"
-        assert result.health.lowest_agent_confidence == "HIGH"
-        assert result.health.any_incomplete_risk is False
-        assert result.health.recommendation == "PROCEED"
-        assert verdict is not None
-
-    @pytest.mark.parametrize("reviewer_role", sorted(_READ_ONLY_SANDBOX_EXEMPT_ROLES))
-    def test_exempt_role_degraded_status_not_masked_in_agent_health_or_friction(
-        self, make_git_repo: Callable[[str], Path], reviewer_role: str
-    ) -> None:
-        # #2094 deliberate non-masking decision: excluded from the gate
-        # computation (PROCEED, per the sibling test above) but NOT masked
-        # to HIGH/omitted in agent_health_summary/friction_highlights -- it
-        # still reports its real status/confidence.
-        worktree = make_git_repo(f"wt-2094-exempt-nonmask-{reviewer_role}")
+        worktree = make_git_repo(f"wt-4253-degraded-{reviewer_role}")
         doc = _make_reviewer_doc(
             status="degraded",
-            detail="read-only sandbox tax",
+            detail="could not run the gates",
             reviewer_role=reviewer_role,
         )
         result, verdict = synthesize_codex_review_result(
@@ -1061,76 +1082,22 @@ class TestReadOnlySandboxDegradedCarveOut:
             failures=[],
             diff=_make_diff(),
             reviewed_sha="sha",
-            session_id="s-synth-2094-exempt",
+            session_id="s-synth-4253",
             default_branch="main",
             fix_loop_enabled=False,
         )
-        assert result.health.recommendation == "PROCEED"
+        assert result.status == "stage_complete"
+        assert result.health.lowest_agent_confidence == "MEDIUM"
+        assert result.health.any_incomplete_risk is True
+        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
         assert result.health.agent_health_summary == [
             AgentHealthEntry(agent_id=reviewer_role, confidence="MEDIUM")
         ]
-        bundle = render_bundle_path("s-synth-2094-exempt")
+        bundle = render_bundle_path("s-synth-4253")
         assert result.friction_highlights == [
-            f"{reviewer_role}: degraded — read-only sandbox tax",
+            f"{reviewer_role}: degraded — could not run the gates",
             f"[diagnostics: {bundle}]",
         ]
-        assert verdict is not None
-
-    @pytest.mark.parametrize("reviewer_role", sorted(_READ_ONLY_SANDBOX_EXEMPT_ROLES))
-    def test_read_only_sandbox_role_failed_status_still_downgrades_health(
-        self, make_git_repo: Callable[[str], Path], reviewer_role: str
-    ) -> None:
-        # The carve-out is status-scoped, not role-blanket: an exempt role's
-        # document that self-reports "failed" (not "degraded") still
-        # downgrades health.
-        worktree = make_git_repo(f"wt-2174-failed-{reviewer_role}")
-        doc = _make_reviewer_doc(status="failed", reviewer_role=reviewer_role)
-        result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[doc],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-synth",
-            default_branch="main",
-            fix_loop_enabled=False,
-        )
-        assert result.status == "stage_complete"
-        assert result.health.lowest_agent_confidence == "MEDIUM"
-        assert result.health.any_incomplete_risk is True
-        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
-        assert verdict is not None
-
-    def test_non_exempt_role_degraded_alongside_exempt_roles_still_downgrades_health(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        # A substantive degradation on a non-exempt role must still gate,
-        # even when it coexists with every sandbox-caused exempt-role one.
-        worktree = make_git_repo("wt-2174-mixed-degraded")
-        documents = [
-            _make_reviewer_doc(status="degraded", reviewer_role=role)
-            for role in _READ_ONLY_SANDBOX_EXEMPT_ROLES
-        ] + [
-            _make_reviewer_doc(
-                status="degraded", reviewer_role="Architecture Reviewer"
-            ),
-        ]
-        result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=documents,
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-synth",
-            default_branch="main",
-            fix_loop_enabled=False,
-        )
-        assert result.status == "stage_complete"
-        assert result.health.lowest_agent_confidence == "MEDIUM"
-        assert result.health.any_incomplete_risk is True
-        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
         assert verdict is not None
 
 
@@ -4220,7 +4187,6 @@ def _capability(*, capable: bool, reason: str | None) -> _CodexFilesystemCapabil
             cli_version="0.147.0",
             platform="Linux",
             install_type="other",
-            sandbox_mode="read-only",
         ),
     )
 

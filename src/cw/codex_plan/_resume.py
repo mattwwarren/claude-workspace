@@ -19,11 +19,15 @@ fingerprint equality with the row approval, or the operator-authority alternate
 comment is newer than the row approval and the persisted ``body_sha`` equals the
 live body's. A row delta never takes the alternate. cw persists the
 ``body_sha`` component that the alternate reads.
+
+A requeue of an unanswered decision park (no newer resolution, no unapplied
+source, no tracker delta) re-emits that park before any of this (#4256).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
@@ -31,6 +35,7 @@ from typing import TYPE_CHECKING, Any, Final
 from cw.auto_dev_result import AutoDevResult, Health
 from cw.auto_dev_result.schema._vocab import AGENT_BLOCK_BLOCKER_REASON
 from cw.codex_plan._approval import alternate_holds
+from cw.codex_plan._decisions import reemit_unanswered
 from cw.codex_plan._exits import _Exit, _with_friction
 from cw.codex_plan._result import (
     PLAN_AMBIGUITIES_PENDING,
@@ -42,6 +47,7 @@ from cw.codex_plan._result import (
 )
 from cw.codex_plan._revise import revise_plan
 from cw.codex_plan._settle import park_state
+from cw.codex_plan._text_turn import refusal_block
 from cw.codex_plan._tracker import (
     BODY_SOURCE_PREFIX,
     COMMENT_SOURCE_PREFIX,
@@ -52,7 +58,6 @@ from cw.codex_plan._tracker import (
     observe_tracker,
     source_observed,
 )
-from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.dev_queue.approval import revoke_plan_approval
 from cw.exceptions import CwError
 from cw.plan_files import (
@@ -312,18 +317,19 @@ def _revise_for_resolutions(
     )
     if outcome.text is not None:
         return outcome.text
-    if outcome.capacity or outcome.exit is not None:
+    if outcome.backend_refusal or outcome.exit is not None:
         run.book.update(attempted=prior)
         released = _checkpoint(run, body)
         if released is not None:
             return released
-        return outcome.exit or run.blocked(
-            STAGE_PLAN_GENERATED,
-            CODEX_MODEL_CAPACITY,
-            "the resolutions revision hit a model capacity limit; the "
-            "reservation was released",
-            retry_eligible=True,
+        if outcome.exit is not None:
+            return outcome.exit
+        reason, details = refusal_block(
+            outcome,
+            "the resolutions revision",
+            suffix="; the reservation was released",
         )
+        return run.blocked(STAGE_PLAN_GENERATED, reason, details, retry_eligible=True)
     return _failed_revision(run, body, source, outcome.reason)
 
 
@@ -448,7 +454,16 @@ def resume_gate(
     comment or body source is a non-row delta when nothing channel-based was
     applied, or when the applied comment or body source is still observed and
     differs. An applied comment or body source that is not observed parks.
+    An unanswered decision park is re-emitted first, with no turn (#4256).
     """
+    parked = reemit_unanswered(
+        run,
+        resume.body,
+        state,
+        synthesize=functools.partial(synthesize_fast_path_result, run, resume.body),
+    )
+    if parked is not None:
+        return parked
     applied = run.book.block.applied
     current = state.source.current
     body = resume.body

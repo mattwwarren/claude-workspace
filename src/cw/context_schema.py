@@ -154,7 +154,17 @@ from __future__ import annotations
 #     the rest), or null. Derived at spawn from a live, non-fetching merge
 #     probe by cw.stage_verification.impl_merge_conflict, never persisted on the
 #     row; the key is always present. A context below 26 reads as no conflict.
-CW_CONTEXT_SCHEMA_VERSION = 26
+# v27: added `queue_metadata.plan_obligations` (#4255) — for an IMPL or REVIEW
+#     row, the plan findings still open on the ticket: `{text, count}`, or null
+#     when the row has no plan ledger or nothing is open, or `{error}` when the
+#     ledger could not be read (`error` is `missing`, `mismatch`, `invalid` or
+#     `too_new`), so unknown differs from none. Derived at spawn by
+#     cw.plan_ledger from the row's ledger digest, never persisted on the row;
+#     the key is always present, null on a PLAN or FINALIZE row. A context
+#     below 27 reads as no obligations.
+# #4331 (no version bump): `review.engine` is `{skill}`; a stale
+#     `guarded_paths` key is ignored.
+CW_CONTEXT_SCHEMA_VERSION = 27
 
 # Schema version for ``.cw/context.json`` (the ticket context file, not the
 # ``.claude/cw-context.json`` above). History:

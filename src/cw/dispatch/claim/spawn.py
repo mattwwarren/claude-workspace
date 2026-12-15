@@ -26,6 +26,7 @@ from cw.dev_queue import (
 )
 from cw.dev_queue.lifecycle import _advance_stage
 from cw.dev_queue.next_commands import dev_queue_command
+from cw.dev_queue.plan_ledger_gate import plan_ledger_pending
 from cw.dev_queue.stage_entry import PlanSignatureHoldError, enter_stage
 from cw.dispatch.claim.claimed_row import _stamp_spawn_success
 from cw.dispatch.claim.events import _emit_worktree_occupied_skip_event
@@ -164,6 +165,9 @@ def _apply_plan_bypass_if_available(
     advanced: whatever ``.cw/plan.md`` says, only the operator's signature takes
     it past PLAN.
 
+    A row whose plan findings ledger still holds an open blocking gap or decision
+    is never advanced either (#4254); the PLAN session clears the ledger.
+
     Two further guards run before the (file-I/O) plan check, cheapest first:
 
     - #1286 Fix B: ``task.regressed_into_stage == Stage.PLAN`` means an
@@ -203,7 +207,7 @@ def _apply_plan_bypass_if_available(
         return
 
     bypass = _impl_bypass_plan_available(task, client, allow_tracker_fallback=False)
-    if not bypass.available:
+    if not bypass.available or plan_ledger_pending(task):
         return
 
     stored_task = None

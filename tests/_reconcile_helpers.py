@@ -81,6 +81,7 @@ from cw.reconcile.unowned_running import (
 from cw.worktree import OnBranch, worktree_path_for
 from tests import _git_sandbox
 from tests._clients_yaml import staged_client, write_clients_yaml
+from tests._shared.default_paths import default_path
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
 from tests._shared.stop_hook_context import (
     _write_hook_context_file,
@@ -598,7 +599,7 @@ def _shipped_salvage_payload(ticket_id: str = "salv-1") -> dict[str, Any]:
         },
         "plan_source": "github_issue_existing",
         "branch": f"auto-dev/{ticket_id}",
-        "worktree_path": f"/tmp/wt/{ticket_id}",
+        "worktree_path": str(default_path("wt") / ticket_id),
         "fork_point_sha": "abc1234",
         "commits": ["sha1"],
         "pr": {
@@ -680,7 +681,7 @@ def _stage_complete_payload() -> dict[str, Any]:
         },
         "plan_source": "github_issue_existing",
         "branch": "dev/salv-stage",
-        "worktree_path": "/tmp/wt/salv-stage",
+        "worktree_path": str(default_path("wt") / "salv-stage"),
         "fork_point_sha": "deadbeef",
         "commits": ["sha-a", "sha-b"],
         "pr": None,
@@ -1176,7 +1177,7 @@ def _client_with_lane(
         return base.model_copy(update={"name": client_name, "lanes": [lane]})
     return ClientConfig(
         name=client_name,
-        workspace_path=workspace_path or Path("/tmp/ws"),
+        workspace_path=workspace_path or default_path("ws"),
         lanes=[lane],
     )
 

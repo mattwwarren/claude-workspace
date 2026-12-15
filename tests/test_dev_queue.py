@@ -98,6 +98,7 @@ from tests._shared.daemon_fakes import (
     _stop_leaves_worker_listed,
     _stop_makes_roster_unreadable,
 )
+from tests._shared.default_paths import default_path
 from tests._shared.lock_helpers import _seed_lock_holds
 from tests._shared.review_builders import plan_body, stub_fetch_plan
 from tests._shared.scope_grant_builders import make_grant
@@ -6673,7 +6674,6 @@ def _make_session(
     workspace_path: Path | None = None,
 ) -> Session:
     """Build a Session with minimal required fields."""
-    from pathlib import Path
 
     from cw.models import SessionOrigin
 
@@ -6682,7 +6682,7 @@ def _make_session(
         name=f"genhealth/impl-{session_id}",
         client="genhealth",
         origin=SessionOrigin.USER,
-        workspace_path=workspace_path or Path("/tmp/ws"),
+        workspace_path=workspace_path or default_path("ws"),
         surface_ref=None,
         worktree_path=None,
         started_at=datetime.now(UTC),
@@ -14948,6 +14948,47 @@ class TestCLIRequeue:
         t = next(t for t in store.tasks if t.ticket_id == "GEN-500")
         assert t.status == QueueItemStatus.PENDING
 
+    def test_requeue_releases_a_pre_upgrade_engine_park(
+        self, tmp_config_dir: Path, tmp_path: Path
+    ) -> None:
+        """A row parked review_engine_modified before the park was removed.
+
+        It still carries the old ``review_engine_allows`` list. A plain requeue
+        releases it to PENDING at REVIEW, and the save drops the old key.
+        """
+        from cw.config import dev_queue_file
+
+        _write_client_yaml(tmp_config_dir, tmp_path)
+        task = _make_blocked_task(
+            stage=Stage.REVIEW,
+            session_id="sess-eng",
+            disposition="review_engine_modified",
+            blocked_reason="review_engine_modified",
+        )
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        path = dev_queue_file()
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["tasks"][0]["review_engine_allows"] = [
+            {
+                "head_sha": "a" * 40,
+                "actor": "octocat",
+                "reason": "reviewed",
+                "recorded_at": "2026-01-01T00:00:00Z",
+            }
+        ]
+        path.write_text(json.dumps(raw), encoding="utf-8")
+
+        result = CliRunner().invoke(
+            main, ["dev-queue", "requeue", "GEN-500", "--client", "genhealth"]
+        )
+
+        assert result.exit_code == 0, result.output
+        t = next(t for t in load_dev_queue().tasks if t.ticket_id == "GEN-500")
+        assert t.status == QueueItemStatus.PENDING
+        assert t.stage == Stage.REVIEW
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert "review_engine_allows" not in saved["tasks"][0]
+
     def test_requeue_with_forward_stage(
         self,
         tmp_config_dir: Path,
@@ -17142,25 +17183,12 @@ class TestHoldAwareDisposition:
 
         assert AWAITING_OPERATOR_DISPOSITION == "awaiting_operator"
 
-    def test_review_engine_modified_reason_returns_its_own_disposition(self) -> None:
-        """#3039: the engine park maps to its own disposition, not a hold."""
-        from cw.dev_queue import HOLD_DISPOSITIONS, REVIEW_ENGINE_MODIFIED_DISPOSITION
-
-        assert (
-            self._derive("blocked", "review_engine_modified")
-            == "review_engine_modified"
-            == REVIEW_ENGINE_MODIFIED_DISPOSITION
-        )
-        assert REVIEW_ENGINE_MODIFIED_DISPOSITION not in HOLD_DISPOSITIONS
-        assert len(HOLD_DISPOSITIONS) == 2
-
     def test_review_engine_unsupported_reason_returns_its_own_disposition(
         self,
     ) -> None:
         """#3216: the unsupported-backend park maps to its own disposition."""
         from cw.dev_queue import (
             HOLD_DISPOSITIONS,
-            REVIEW_ENGINE_MODIFIED_DISPOSITION,
             REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
         )
 
@@ -17170,8 +17198,6 @@ class TestHoldAwareDisposition:
             == REVIEW_ENGINE_UNSUPPORTED_DISPOSITION
         )
         assert REVIEW_ENGINE_UNSUPPORTED_DISPOSITION not in HOLD_DISPOSITIONS
-        unsupported: str = REVIEW_ENGINE_UNSUPPORTED_DISPOSITION
-        assert unsupported != REVIEW_ENGINE_MODIFIED_DISPOSITION
         assert len(HOLD_DISPOSITIONS) == 2
 
     def test_gate_timeout_reason_returns_its_own_disposition(self) -> None:

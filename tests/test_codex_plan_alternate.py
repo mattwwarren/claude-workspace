@@ -31,9 +31,9 @@ from cw.plan_fingerprint import (
     format_last_evaluated,
 )
 from tests._shared.plan_approval_builders import VIEW
+from tests._shared.plan_round_harness import LARGE
 from tests._shared.ticket_context import issue_envelope_json, observed_issue_envelope
 from tests._tool_fakes import revise_turn_result, stdin_contains
-from tests.test_codex_plan_revise import LARGE
 from tests.test_codex_plan_run import (
     LARGE_PLAN,
     Harness,

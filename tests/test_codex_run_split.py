@@ -34,7 +34,7 @@ _FINALIZE: Final = "cw.codex_finalize"
 _LOOKUP_SITES: Final[dict[str, dict[str, frozenset[str]]]] = {
     _IMPL: {
         "uuid": frozenset({"_run"}),
-        "require_impl_sandbox_argv": frozenset({"_run"}),
+        "require_impl_approval_argv": frozenset({"_run"}),
         "declared_server_names": frozenset({"_run"}),
         "render_impl_prompt": frozenset({"_run"}),
         "_resolve_repo_slug": frozenset({"_pre_turn"}),
@@ -87,6 +87,7 @@ _NO_RUNTIME_RUN_IMPORT: Final = (
     "cw.codex_impl._post_turn",
     "cw.codex_impl._post",
     "cw.codex_impl._type_gate",
+    "cw.codex_impl._gate_repair",
     "cw.codex_finalize._ship",
 )
 

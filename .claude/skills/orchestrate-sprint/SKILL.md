@@ -294,8 +294,10 @@ so attention events arrive as `<channel source="cw-operator">` pushes: skip
 the Monitor below and triage each push as it lands. Pushes are live only, so
 read `cw dev-queue tasks -c <C>` once at start for anything already parked. If `cw orchestrator-start`
 warned at launch that the channel server was not reachable, no pushes come
-until the server is up (the proxy keeps retrying); arm the Monitor below instead. On a terminal, `cw orchestrator-start` attaches your terminal to the session by default (`--detach` opts out); an agent running it from a Bash tool call is non-TTY, so it never attaches and gets the printed `claude attach` command. Every other start (an interactive
-session, `/orchestrate-sprint` in a plain terminal) uses the Monitor.
+until the server is up (the proxy keeps retrying); arm the Monitor below instead. On a terminal, `cw orchestrator-start` attaches your terminal to the session by default (`--detach` opts out); an agent running it from a Bash tool call is non-TTY, so it never attaches and gets the printed `claude attach` command. A session attached to the channel by
+hand (the command is under *Watching* in `/cw-orchestration`) skips the Monitor
+the same way. Every other start (an interactive session, `/orchestrate-sprint`
+in a plain terminal) uses the Monitor.
 
 Arm **one** `Monitor` on the attention stream, once per sprint:
 

@@ -61,9 +61,6 @@ _OWNER: dict[str, str] = {
     "DispatchSkipReason": "dispatch",
     "CodexHarvestOutcome": "codex",
     "ReasoningEffort": "codex",
-    "SandboxMode": "codex",
-    "DEFAULT_REVIEWER_SANDBOX_MODE": "codex",
-    "DEFAULT_FIX_SANDBOX_MODE": "codex",
 }
 
 # The names ``cw.models`` re-exports from ``cw.models.enums`` (its __init__).
@@ -82,7 +79,6 @@ _CW_MODELS_NAMES = (
     "ReapPolicy",
     "ReapReason",
     "ReasoningEffort",
-    "SandboxMode",
     "SessionOrigin",
     "SessionPurpose",
     "SessionStatus",

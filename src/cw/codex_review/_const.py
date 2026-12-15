@@ -11,11 +11,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Protocol
 
-# The leaf module, not the ``cw.models`` package root: it imports only
-# ``enum``, so this runtime import (``_exec_policy_argv`` calls SandboxMode)
-# can never pull ``cw.codex_review`` back in.
 from cw.auto_dev_result.schema._vocab import CODEX_MUST_FIX_FINDINGS
-from cw.models.enums import SandboxMode
 
 if TYPE_CHECKING:
     from cw.auto_dev_result import StageReached
@@ -72,31 +68,30 @@ _CODEX_VERSION_RE = re.compile(r"\d+(?:\.\d+){2}")
 #   config form, which ``exec`` accepts.
 # - Why it is needed: a host ``~/.codex/config.toml`` with
 #   ``approvals_reviewer = "auto_review"`` auto-approved escalated writes.
-#   Live control, 2026-11-09, codex-cli 0.167.0, ``--sandbox read-only``: the
-#   model's blocked write was retried as an elevated request and the file WAS
-#   created outside the sandbox; the same prompt with this override exited 0,
-#   the file was NOT created, and the model reported a read-only filesystem.
+#   Live control, 2026-11-09, codex-cli 0.167.0: the model's blocked write was
+#   retried as an elevated request and the file WAS created outside the
+#   sandbox; the same prompt with this override exited 0, the file was NOT
+#   created, and the model reported a read-only filesystem.
 # - Scope: cw's headless launches only, as a per-argv ``-c``. It never reads or
 #   edits the operator's ``~/.codex/config.toml``; an interactive ``codex``
 #   keeps its own ``approvals_reviewer``. A hard-coded constant, deliberately
 #   not a config knob: a knob to re-enable approvals would reopen the escape.
-#   ``-c`` is a CLI-level setting, so it also survives ``--ignore-user-config``
-#   (#1711), which must keep it.
+# - cw passes no ``--sandbox`` (#4253, RFC 0024 S2): the sandbox is whatever the
+#   developer's codex configuration selects, a repository's
+#   ``.codex/config.toml`` included. ``-c`` is a CLI-level setting, so this
+#   override wins over any config layer.
 _APPROVAL_POLICY_KEY_VALUE = "approval_policy=never"
 _APPROVAL_POLICY_ARGV = ("-c", _APPROVAL_POLICY_KEY_VALUE)
-_SANDBOX_FLAG = "--sandbox"
 
 
-def _exec_policy_argv(mode: str) -> list[str]:
-    """Return ``["--sandbox", <mode>, "-c", "approval_policy=never"]``.
+def _exec_policy_argv() -> list[str]:
+    """Return ``["-c", "approval_policy=never"]``, a fresh list each call.
 
     The one seam every ``codex exec`` argv builder (reviewer roles, fix
-    cycles, capability probe) emits its sandbox and approval policy through,
-    so no launch site can carry one without the other. *mode* is coerced with
-    ``SandboxMode(mode)``: a raw string outside the enum (``danger-full-access``
-    included) raises ``ValueError`` here as well as at config load.
+    cycles, capability probe, PLAN, IMPL, FINALIZE, tracker IO) emits its
+    approval policy through. cw chooses no sandbox (#4253).
     """
-    return [_SANDBOX_FLAG, SandboxMode(mode).value, *_APPROVAL_POLICY_ARGV]
+    return list(_APPROVAL_POLICY_ARGV)
 
 
 # The JSONL event stream and the no-rollout flags, emitted together by every
@@ -109,13 +104,14 @@ _EPHEMERAL_FLAG = "--ephemeral"
 _AUDIT_ARGV_FLAGS = (_JSON_FLAG, _EPHEMERAL_FLAG)
 
 # The lean reviewer profile (#1711), probed on codex-cli 0.167.0 only. Reviewer
-# and fix-cycle argvs append it right after the policy pair and before
-# ``--json``. ``-c`` overrides survive ``--ignore-user-config``, so the policy
-# pair stays unrepeated. The retry strips only ``_AUDIT_ARGV_FLAGS``, so a
-# codex that rejects a lean flag fails the role loudly. ``personality`` is
-# left out: 0.167.0 lists it as removed. ``-c mcp_servers={}`` is blanket
-# only; whether it clears system- or project-layer servers is unprobed.
-_IGNORE_USER_CONFIG_FLAG = "--ignore-user-config"
+# argvs append it right after the policy pair and before ``--json``. The
+# developer's ``config.toml`` is loaded (#4253: cw no longer ignores user
+# config); the ``-c`` overrides here still win over it. The retry strips only
+# ``_AUDIT_ARGV_FLAGS``, so a codex that rejects a lean flag fails the role
+# loudly. ``personality`` is left out: 0.167.0 lists it as removed.
+# ``-c mcp_servers={}`` clears nothing by itself (codex-cli 0.177.1 leaves a
+# configured server enabled), so the reviewer builder follows it with a
+# ``-c mcp_servers.<name>.enabled=false`` per user- and system-layer server.
 _STRICT_CONFIG_FLAG = "--strict-config"
 _PROJECT_DOC_ARGV = ("-c", "project_doc_max_bytes=0")
 _NO_MCP_ARGV = ("-c", "mcp_servers={}")
@@ -136,7 +132,6 @@ _LEAN_DISABLED_FEATURES = (
 def _lean_profile_argv() -> list[str]:
     """Return the lean profile block, a fresh list each call (#1711)."""
     argv = [
-        _IGNORE_USER_CONFIG_FLAG,
         _STRICT_CONFIG_FLAG,
         *_PROJECT_DOC_ARGV,
         *_NO_MCP_ARGV,
@@ -205,6 +200,13 @@ CODEX_BUDGET_EXHAUSTED = "budget_exhausted"
 #   _classify_codex_failure), so borrowing it would make a role that ran and
 #   got a turn indistinguishable from one never attempted.
 CODEX_MODEL_CAPACITY = "codex_model_capacity"
+# The codex account hit its usage limit (#4171): codex exits non-zero with a
+# terminal message containing "hit your usage limit", optionally naming the
+# reset time. A reclassification of ``nonzero_exit`` like CODEX_MODEL_CAPACITY.
+# It is transient (the limit resets) and a backend outage (nothing the prompt
+# can change), and dispatch routes it to a same-stage requeue held behind the
+# host-wide codex window (``cw.codex_limit_window``).
+CODEX_USAGE_LIMIT = "codex_usage_limit"
 # The backend refused the prompt for its size (#2864): codex exits non-zero
 # with an ``input_too_large`` message naming ``actual_chars`` and
 # ``max_chars``. A reclassification of ``nonzero_exit``, like
@@ -393,15 +395,16 @@ _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS: list[str] = [
 # unavailable`` park), not a content failure (exit 4). The Claude round
 # (``cw.claude_review.core``) and the codex path of ``cw review confirm`` both
 # classify against this one set so the two cannot disagree.
-BACKEND_DOWN_REASONS = frozenset({CODEX_ERROR, CODEX_MODEL_CAPACITY})
+BACKEND_DOWN_REASONS = frozenset({CODEX_ERROR, CODEX_MODEL_CAPACITY, CODEX_USAGE_LIMIT})
 
 # Failure reasons transient enough that a retry might succeed without any
 # code/config change on our side (the role either never got a turn at all,
 # codex itself timed out, or codex reported that the provider was momentarily
-# out of capacity) — used to set Blocker.retry_eligible so reconcile can
+# out of capacity, or the account hit its usage limit, #4171) — used to set
+# Blocker.retry_eligible so reconcile can
 # self-heal instead of parking the ticket (MUST_FIX 2; #1836 added the third).
 _TRANSIENT_FAILURE_REASONS = frozenset(
-    {CODEX_TIMEOUT, CODEX_BUDGET_EXHAUSTED, CODEX_MODEL_CAPACITY}
+    {CODEX_TIMEOUT, CODEX_BUDGET_EXHAUSTED, CODEX_MODEL_CAPACITY, CODEX_USAGE_LIMIT}
 )
 
 # Shared-deadline loop floor (Comment 3): never hand codex a per-role timeout

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import ValidationError
 
@@ -99,6 +99,27 @@ def _decode(raw: bytes) -> dict[str, Any]:
     return data
 
 
+_V1: Final = 1
+_RECORD_FIELDS: Final = ("findings", "carried_obligations")
+
+
+def _upgraded_v1(data: dict[str, Any]) -> dict[str, Any]:
+    """A schema-1 ledger as schema 2: every record is ``record_only`` (#4254).
+
+    Schema 1 never asked the reviewer for a status, so its records are still
+    open whether or not the plan addressed them; they must not gate.
+    """
+    upgraded: dict[str, Any] = {**data, "schema_version": PLAN_LEDGER_SCHEMA_VERSION}
+    for field in _RECORD_FIELDS:
+        records = data.get(field)
+        if isinstance(records, list):
+            upgraded[field] = [
+                {**record, "record_only": True} if isinstance(record, dict) else record
+                for record in records
+            ]
+    return upgraded
+
+
 def _validated(data: dict[str, Any]) -> PlanLedger:
     version = data.get("schema_version")
     if type(version) is not int:
@@ -107,6 +128,11 @@ def _validated(data: dict[str, Any]) -> PlanLedger:
     if version > PLAN_LEDGER_SCHEMA_VERSION:
         msg = "plan ledger schema_version is newer than this cw reads"
         raise LedgerUntrustedError(msg, reason="too_new")
+    if version < 1:
+        msg = "plan ledger schema_version is below 1"
+        raise LedgerUntrustedError(msg, reason="invalid")
+    if version == _V1:
+        data = _upgraded_v1(data)
     try:
         return PlanLedger.model_validate(data)
     except ValidationError as exc:
@@ -118,7 +144,7 @@ def read_ledger(task: TicketTask) -> PlanLedger | None:
     """Return the row's stored ledger, or None when the row has no digest.
 
     Raises :class:`LedgerUntrustedError` (``missing``, ``mismatch``,
-    ``invalid`` or ``too_new``). Any other OSError propagates raw.
+    ``invalid`` or ``too_new``). An OSError on the file read is ``invalid``.
     """
     digest = task.plan_ledger_digest
     if digest is None:
@@ -132,6 +158,9 @@ def read_ledger(task: TicketTask) -> PlanLedger | None:
     except FileNotFoundError as exc:
         msg = "plan ledger file is missing"
         raise LedgerUntrustedError(msg, reason="missing") from exc
+    except OSError as exc:
+        msg = f"plan ledger unreadable: {type(exc).__name__}"
+        raise LedgerUntrustedError(msg, reason="invalid") from exc
     if hashlib.sha256(raw).hexdigest() != digest:
         msg = "plan ledger bytes do not hash to the row digest"
         raise LedgerUntrustedError(msg, reason="mismatch")

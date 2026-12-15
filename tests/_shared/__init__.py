@@ -63,4 +63,8 @@ Concern -> module:
   ``channel_proxy`` (plain helpers, not fixtures)
 - fake cw-operator registry client (``FakeRegistryClient``):
   ``operator_registry``
+- never-created builder-default paths under the per-test ``HOME``
+  (``default_path``): ``default_paths``
+- codex usage-limit turn results over the hand-authored stream fixture
+  (``usage_limit_result``, ``USAGE_LIMIT_MESSAGE``): ``codex_limit_streams``
 """

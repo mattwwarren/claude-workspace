@@ -450,7 +450,8 @@ def _detect_liveness_candidates(
     """
     candidates: list[LivenessCandidate] = []
     for session in state.sessions:
-        if session.origin is not SessionOrigin.DAEMON:
+        # A registered orchestrator waits quietly for pushes by design (#3967).
+        if session.origin is not SessionOrigin.DAEMON or session.is_orchestrator:
             continue
         if session.status not in _LIVE_STATUSES:
             continue

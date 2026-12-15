@@ -7,8 +7,7 @@ other three fields, writes the summary file itself, and leaves validation to the
 shared core (:mod:`cw.review_engine.validate`).
 
 A dedicated small runner, because ``_run_codex_role`` is hard-wired to
-``ReviewerFindingsDocument`` (R13). It reuses the shared argv builder with the
-sandbox pinned ``read-only`` (never the lane's widened reviewer mode), the
+``ReviewerFindingsDocument`` (R13). It reuses the shared argv builder, the
 audit flags and their degrade-and-retry, the snap-safe scratch dir and the
 process-failure mapping.
 """
@@ -22,17 +21,15 @@ import uuid
 from typing import TYPE_CHECKING
 
 from cw.atomic import atomic_write_text
-from cw.codex_review._const import _CATEGORY_TO_REASON
 from cw.codex_review._roles import (
     _build_generic_codex_argv,
-    _classify_codex_failure,
     _codex_scratch_dir,
     _parse_codex_output,
-    _refined_nonzero_reason,
+    _process_failure_reason,
+    _role_message_detail,
     _run_codex_with_audit_degrade,
 )
 from cw.codex_review._shard import ReviewInputTooLargeError
-from cw.models.enums import SandboxMode
 from cw.read_only_guard import AGGREGATOR_ROLE
 from cw.review_engine.aggregate import (
     EngineAggregationOutput,
@@ -61,19 +58,21 @@ _SCHEMA_FILENAME = "aggregation-schema.json"
 _OUTPUT_FILENAME = "aggregation-output.json"
 
 
-def _aggregation_failure(reason: str) -> SummaryFailure:
+def _aggregation_failure(reason: str, message: str = "") -> SummaryFailure:
     """The ``engine_aggregation_failed`` failure for a vocabulary *reason*.
 
     An unknown *reason* is an internal-contract violation (#3441): every
-    producer in this module maps onto ``AGGREGATION_FAILED_REASONS``.
+    producer in this module maps onto ``AGGREGATION_FAILED_REASONS``. Codex's
+    own failure *message* (#4171), when there is one, follows the friction line.
     """
     if reason not in AGGREGATION_FAILED_REASONS:
         msg = f"unknown aggregation failure reason: {reason!r}"
         raise ValueError(msg)
     failure = EngineRoundFailure.ENGINE_AGGREGATION_FAILED
-    return SummaryFailure(
-        failure, FRICTION[failure].format(reason=reason), failure_reason=reason
-    )
+    detail = FRICTION[failure].format(reason=reason)
+    if message:
+        detail = f"{detail} {message}"
+    return SummaryFailure(failure, detail, failure_reason=reason)
 
 
 def _no_summary(summary_path: Path) -> SummaryFailure:
@@ -132,7 +131,6 @@ def _run_turn(
             reasoning_effort=reasoning_effort,
             schema_path=schema_path,
             output_path=scratch / _OUTPUT_FILENAME,
-            sandbox_mode=SandboxMode.READ_ONLY,
         )
         result, _argv = _run_codex_with_audit_degrade(
             runner, worktree, argv, timeout_seconds, envelope, guard=guard
@@ -188,12 +186,9 @@ def run_codex_aggregator(
     if isinstance(result, SummaryFailure):
         return result
     if result.timed_out or result.returncode != 0:
-        category = _classify_codex_failure(result)
-        reason = _CATEGORY_TO_REASON[category]
-        if category == "nonzero_exit":
-            refined, _ = _refined_nonzero_reason(result)
-            reason = refined or reason
-        return _aggregation_failure(reason)
+        return _aggregation_failure(
+            _process_failure_reason(result), _role_message_detail(result)
+        )
     output, output_reason = _parse_codex_output(
         result.output_file_content, validator=EngineAggregationOutput.model_validate
     )

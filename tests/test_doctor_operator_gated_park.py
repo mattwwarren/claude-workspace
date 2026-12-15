@@ -34,7 +34,6 @@ from cw.dev_queue.dispositions import (
     LEGACY_ADOPT_PR_NOT_GREEN_DISPOSITION,
     REVIEW_APPROVAL_GATE_DISPOSITION,
     REVIEW_CAPABILITY_UNMET_DISPOSITION,
-    REVIEW_ENGINE_MODIFIED_DISPOSITION,
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION,
     STALE_DISPATCH_GATE_DISPOSITION,
     TRACKER_MCP_GATE_DISPOSITION,
@@ -127,8 +126,6 @@ _GATED: list[tuple[str, str | None]] = [
     (REVIEW_APPROVAL_GATE_DISPOSITION, None),
     # #3790: a runner missing a required runtime capability waits on a config fix.
     (REVIEW_CAPABILITY_UNMET_DISPOSITION, None),
-    # RFC 0017 I1 (#3039): an engine-path edit waits on `cw review engine allow`.
-    (REVIEW_ENGINE_MODIFIED_DISPOSITION, None),
     # #3216: an unsupported review backend waits on a config or manifest fix.
     (REVIEW_ENGINE_UNSUPPORTED_DISPOSITION, None),
     # #3055: the pre-dispatch tracker-MCP gate park waits on a config fix
@@ -855,17 +852,6 @@ class TestWiring:
         )
 
         assert DoctorReport(version="x", wedge_findings=[finding]).ok is True
-
-
-def test_review_engine_modified_is_an_operator_gated_park(
-    tmp_config_dir: Path,
-) -> None:
-    """#3039: the engine park is reported, never reaped as a dead park."""
-    assert REVIEW_ENGINE_MODIFIED_DISPOSITION == "review_engine_modified"
-    assert REVIEW_ENGINE_MODIFIED_DISPOSITION in _OPERATOR_GATED_PARK_DISPOSITIONS
-    assert REVIEW_ENGINE_MODIFIED_DISPOSITION not in _HUMAN_GATED_PARK_DISPOSITIONS
-    assert _is_operator_gated_park(_held_row(REVIEW_ENGINE_MODIFIED_DISPOSITION, None))
-    assert len(_detect([_held_row(REVIEW_ENGINE_MODIFIED_DISPOSITION, None)])) == 1
 
 
 def test_review_engine_unsupported_is_an_operator_gated_park(

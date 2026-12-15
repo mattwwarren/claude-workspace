@@ -55,6 +55,7 @@ from tests._reconcile_helpers import (
     forbidden_plan_fetch,
     run_gate_recipes_prefetched,
 )
+from tests._shared.default_paths import default_path
 from tests._shared.outbox_builders import ProducedEntry, entries_for
 from tests._shared.review_builders import plan_body, stub_fetch_plan
 from tests._shared.session_seeding import _make_daemon_session, _make_ticket_task
@@ -165,7 +166,7 @@ def _seam1_clients() -> dict[str, ClientConfig]:
     return {
         "acme": ClientConfig(
             name="acme",
-            workspace_path=Path("/tmp/ws"),
+            workspace_path=default_path("ws"),
             default_branch="main",
             lanes=[
                 LaneConfig(name="default", gate_recipes=dict(both_on)),
@@ -2903,7 +2904,7 @@ def test_plan_spec_marker_matches_gh_marker() -> None:
 def _client_with_lanes(*lanes: LaneConfig) -> ClientConfig:
     return ClientConfig(
         name="acme",
-        workspace_path=Path("/tmp/ws"),
+        workspace_path=default_path("ws"),
         default_branch="main",
         lanes=list(lanes),
     )
@@ -3227,3 +3228,196 @@ class TestDetectAdoptPlanTrackerAware:
         detect_adopt_plan_prefetched(state, [task], clients={}, config=_config())
 
         assert calls == ["GEN-1"]
+
+
+_CODEX_PLAN = {"pipeline": {"executors": {"plan": {"backend": "codex"}}}}
+
+
+def _ledger_client_yaml(tmp_path: Path, *, codex: bool) -> None:
+    write_clients_yaml(
+        ClientSpec(
+            "acme",
+            tmp_path,
+            default_branch="main",
+            lanes=_GATE_LANES,
+            extra=_CODEX_PLAN if codex else {},
+        )
+    )
+
+
+def _pending_ledger_digest() -> str:
+    from cw.plan_ledger import write_ledger
+    from tests.test_plan_ledger_models import _ledger, _record
+
+    return write_ledger(
+        _ledger(
+            _record(original_severity="MUST_FIX", effective_severity="MUST_FIX"),
+            ticket_id="GEN-1",
+        )
+    )
+
+
+def _ledger_clients(*, codex: bool) -> dict[str, ClientConfig]:
+    from cw.models import StageExecutorConfig, StagePipelineConfig
+
+    executors = {Stage.PLAN: StageExecutorConfig(backend="codex")} if codex else {}
+    return {
+        "acme": _SEAM1_CLIENTS["acme"].model_copy(
+            update={"pipeline": StagePipelineConfig(executors=executors)}
+        )
+    }
+
+
+class TestAdoptPlanLedger:
+    def test_adopt_requeues_plan_when_the_ledger_is_pending(
+        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from cw.events import read_events
+
+        _ledger_client_yaml(tmp_path, codex=True)
+        stub_fetch_plan(monkeypatch, plan_body())
+        task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
+
+        recovered = run_gate_recipes_prefetched(now=_NOW, config=_config())
+
+        assert recovered == ["GEN-1"]
+        released = load_dev_queue().tasks[0]
+        assert (released.status, released.stage) == (
+            QueueItemStatus.PENDING,
+            Stage.PLAN,
+        )
+        (event,) = read_events(
+            consumer="test-adopt-ledger-pending",
+            event_types=[OrchestratorEventType.GATE_AUTO_APPROVED],
+        )
+        snapshot = event.payload["predicate_snapshot"]
+        assert snapshot["plan_ledger_pending"] is True
+        assert snapshot["plan_reviewed"] is True
+
+    def test_a_clean_ledger_row_snapshot_carries_no_ledger_key(
+        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from cw.events import read_events
+
+        _ledger_client_yaml(tmp_path, codex=True)
+        stub_fetch_plan(monkeypatch, plan_body())
+        task = _make_task(stage=Stage.PLAN)
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
+
+        run_gate_recipes_prefetched(now=_NOW, config=_config())
+
+        (event,) = read_events(
+            consumer="test-adopt-ledger-clean",
+            event_types=[OrchestratorEventType.GATE_AUTO_APPROVED],
+        )
+        assert event.payload["predicate_snapshot"] == _PLAN_SNAPSHOT
+        assert load_dev_queue().tasks[0].stage == Stage.IMPL
+
+    def test_adopt_skips_a_reviewed_row_whose_lane_cannot_clear_the_ledger(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from cw.events import read_events
+
+        _ledger_client_yaml(tmp_path, codex=False)
+        stub_fetch_plan(monkeypatch, plan_body())
+        task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
+
+        with caplog.at_level("WARNING"):
+            recovered = run_gate_recipes_prefetched(now=_NOW, config=_config())
+
+        assert recovered == []
+        row = load_dev_queue().tasks[0]
+        assert (row.status, row.stage) == (QueueItemStatus.BLOCKED_ON_USER, Stage.PLAN)
+        assert row.gate_recipe_failed_at is None
+        assert (
+            read_events(
+                consumer="test-adopt-ledger-stranded",
+                event_types=[
+                    OrchestratorEventType.GATE_AUTO_APPROVED,
+                    OrchestratorEventType.GATE_AUTO_APPROVE_FAILED,
+                ],
+            )
+            == []
+        )
+        assert entries_for("acme") == []
+        assert any(
+            "gate_recipe_plan_ledger_stranded" in r.getMessage()
+            and "GEN-1" in r.getMessage()
+            and "acme" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_an_unreviewed_row_on_a_non_codex_lane_still_requeues(
+        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _ledger_client_yaml(tmp_path, codex=False)
+        stub_fetch_plan(monkeypatch, None)
+        task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
+
+        recovered = run_gate_recipes_prefetched(now=_NOW, config=_config())
+
+        assert recovered == ["GEN-1"]
+        assert load_dev_queue().tasks[0].status == QueueItemStatus.PENDING
+
+    def test_act_without_clients_still_marks_a_pending_ledger(
+        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from cw.events import read_events
+
+        _ledger_client_yaml(tmp_path, codex=True)
+        task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
+        save_dev_queue(DevQueueStore(tasks=[task]))
+        save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
+        candidate = GateRecipeCandidate(
+            ticket_id="GEN-1",
+            client="acme",
+            lane="default",
+            recipe=RECIPE_AUTO_ADOPT_PLAN,
+            evidence=dict(_PLAN_SNAPSHOT),
+            session_id="sess-1",
+        )
+
+        assert call_and_drain(_act_auto_adopt_plan, [candidate], now=_NOW) == ["GEN-1"]
+
+        (event,) = read_events(
+            consumer="test-adopt-ledger-no-clients",
+            event_types=[OrchestratorEventType.GATE_AUTO_APPROVED],
+        )
+        assert event.payload["predicate_snapshot"]["plan_ledger_pending"] is True
+
+    def test_will_release_is_false_for_a_stranded_ledger_row(self) -> None:
+        task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
+        assert not gate_recipe_will_release(
+            task, _plan_result(), _ledger_clients(codex=False), _config()
+        )
+
+    def test_will_release_is_true_for_a_ledger_row_on_a_codex_lane(self) -> None:
+        task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
+        assert gate_recipe_will_release(
+            task, _plan_result(), _ledger_clients(codex=True), _config()
+        )
+
+    def test_will_release_is_false_for_a_ledger_row_with_an_unknown_client(
+        self,
+    ) -> None:
+        task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
+        assert not gate_recipe_will_release(task, _plan_result(), {}, _config())
+
+    def test_will_release_is_true_for_a_row_with_no_ledger(self) -> None:
+        assert gate_recipe_will_release(
+            _make_task(stage=Stage.PLAN),
+            _plan_result(),
+            _ledger_clients(codex=False),
+            _config(),
+        )

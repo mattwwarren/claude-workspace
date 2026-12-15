@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, ValidationError, WithJsonSchema
 
 from cw.codex_plan._plan_rules import PLAN_CHECKS
 from cw.openai_strict_schema import to_openai_strict_schema
+from cw.plan_ledger._models import FindingStatus
 from cw.review_findings import (
     Confidence,
     Finding,
@@ -37,7 +38,19 @@ from cw.review_findings import (
 )
 
 #: The finding keys only the Plan Reviewer's schema has.
-PLAN_ONLY_KEYS: Final = ("check", "category", "rule_id", "rule_evidence", "kind")
+PLAN_ONLY_KEYS: Final = (
+    "check",
+    "category",
+    "rule_id",
+    "rule_evidence",
+    "kind",
+    "cause",
+)
+
+#: The statuses a Plan Reviewer may give a ledger id (#4254).
+PLAN_STATUS_VALUES: Final = tuple(status.value for status in FindingStatus)
+
+_STATUSES_KEY: Final = "statuses"
 
 #: The categories a Plan Reviewer finding may declare.
 PLAN_CATEGORIES: Final = ("Citation", "Format-Only", "Other")
@@ -71,6 +84,19 @@ class PlanFinding(BaseModel):
     kind: Annotated[
         object, WithJsonSchema({"type": "string", "enum": list(PLAN_KINDS)})
     ]
+    cause: Annotated[
+        object, WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]})
+    ] = None
+
+
+class PlanStatusEntry(BaseModel):
+    """One ledger id's status in a Plan Reviewer review (#4254)."""
+
+    id: str
+    status: Annotated[
+        str, WithJsonSchema({"type": "string", "enum": list(PLAN_STATUS_VALUES)})
+    ]
+    cause: str | None = None
 
 
 class PlanReviewerDocument(BaseModel):
@@ -80,12 +106,14 @@ class PlanReviewerDocument(BaseModel):
     status: ReviewerHealthStatus
     detail: str = ""
     findings: list[PlanFinding] = Field(default_factory=list)
+    statuses: list[PlanStatusEntry] = Field(default_factory=list)
 
 
 class PlanStationDocument(ReviewerFindingsDocument):
     """A parsed Plan Reviewer document: ``plan_findings[i]`` is ``findings[i]``."""
 
     plan_findings: list[PlanFinding] = Field(default_factory=list)
+    statuses: list[PlanStatusEntry] = Field(default_factory=list)
 
 
 #: The strict ``--output-schema`` the Plan Reviewer station answers with.
@@ -143,12 +171,17 @@ def parse_plan_reviewer_output(
         return None
     try:
         payload = json.loads(content)
+        statuses = _statuses(payload)
+        if statuses is None:
+            return None
+        if isinstance(payload, dict):
+            payload = {k: v for k, v in payload.items() if k != _STATUSES_KEY}
         raw = payload.get("findings") if isinstance(payload, dict) else None
         if not isinstance(raw, list):
             # Not walked, as in the shared rescue: a null ``findings`` is
             # normalized to [] there, and any other shape fails it.
             document, rejected = parse_reviewer_document(payload)
-            return _station(document, []), rejected
+            return _station(document, [], statuses), rejected
         reduced = {**payload, "findings": [_stripped(item) for item in raw]}
         document, rejected = parse_reviewer_document(reduced)
     except ValueError:
@@ -156,15 +189,32 @@ def parse_plan_reviewer_output(
     plan_findings = [
         finding for finding in map(_plan_finding, raw) if finding is not None
     ]
-    return _station(document, plan_findings), rejected
+    return _station(document, plan_findings, statuses), rejected
+
+
+def _statuses(payload: object) -> list[PlanStatusEntry] | None:
+    """The document's statuses: ``[]`` when absent or null, ``None`` when not a list.
+
+    An invalid entry raises :class:`ValidationError` (a ``ValueError``).
+    """
+    raw = payload.get(_STATUSES_KEY) if isinstance(payload, dict) else None
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        return None
+    return [PlanStatusEntry.model_validate(entry) for entry in raw]
 
 
 def _station(
-    document: ReviewerFindingsDocument, plan_findings: list[PlanFinding]
+    document: ReviewerFindingsDocument,
+    plan_findings: list[PlanFinding],
+    statuses: list[PlanStatusEntry],
 ) -> PlanStationDocument:
     # dict(document) hands the validated Finding instances over as they are,
     # so the shared after-validators do not run a second time.
-    return PlanStationDocument(**dict(document), plan_findings=plan_findings)
+    return PlanStationDocument(
+        **dict(document), plan_findings=plan_findings, statuses=statuses
+    )
 
 
 __all__ = [
@@ -172,8 +222,10 @@ __all__ = [
     "PLAN_KINDS",
     "PLAN_ONLY_KEYS",
     "PLAN_REVIEWER_OUTPUT_SCHEMA",
+    "PLAN_STATUS_VALUES",
     "PlanFinding",
     "PlanReviewerDocument",
     "PlanStationDocument",
+    "PlanStatusEntry",
     "parse_plan_reviewer_output",
 ]

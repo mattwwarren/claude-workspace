@@ -39,7 +39,7 @@ from cw.models.capabilities import (
     ToolNarrowing,
     UsageSource,
 )
-from cw.models.enums import SandboxMode, Stage
+from cw.models.enums import Stage
 from cw.models.orchestrator_config.constants import (
     CLAUDE_NATIVE_BACKEND,
     CODEX_BACKEND,
@@ -70,7 +70,6 @@ _MATRIX: dict[str, dict[str, object]] = {
         "skills": True,
         "subagents": True,
         "binding_probe": BindingProbeKind.ENABLED_PLUGINS_BRANCH,
-        "sandbox_modes": frozenset(),
         "clean_mode_review": True,
         "review_engine": True,
         "repair_entry": RepairEntry.SUPPORTED,
@@ -81,12 +80,9 @@ _MATRIX: dict[str, dict[str, object]] = {
     },
     CODEX_BACKEND: {
         "stages": frozenset({Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE}),
-        "skills": False,
-        "subagents": False,
+        "skills": True,
+        "subagents": True,
         "binding_probe": BindingProbeKind.BACKEND_MCP_CONFIG,
-        "sandbox_modes": frozenset(
-            {SandboxMode.READ_ONLY, SandboxMode.WORKSPACE_WRITE}
-        ),
         "clean_mode_review": True,
         "review_engine": True,
         "repair_entry": RepairEntry.SUPPORTED,
@@ -100,7 +96,6 @@ _MATRIX: dict[str, dict[str, object]] = {
         "skills": False,
         "subagents": False,
         "binding_probe": BindingProbeKind.BACKEND_MCP_CONFIG,
-        "sandbox_modes": frozenset(),
         "clean_mode_review": True,
         "review_engine": False,
         "repair_entry": RepairEntry.BLOCKS_ANY_FEEDBACK,
@@ -300,7 +295,6 @@ def test_codex_mcp_inherent_matches_argv_disablement(tmp_path: Path) -> None:
         output_path=tmp_path / "o.json",
         model=None,
         reasoning_effort=None,
-        sandbox_mode=SandboxMode.WORKSPACE_WRITE,
         other_servers=("notion",),
     )
     assert "mcp_servers.notion.enabled=false" in argv

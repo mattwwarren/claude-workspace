@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from cw.codex_review import _exec_policy_argv
-from cw.models import SandboxMode
 from cw.models.capabilities import ToolNarrowing
 from cw.models.orchestrator_config.constants import CODEX_BACKEND
 from cw.tracker import TRACKER_LINEAR
@@ -45,8 +44,6 @@ def test_exact_argv() -> None:
     assert _argv(other_servers=("github", "linear", "notion")) == [
         "codex",
         "exec",
-        "--sandbox",
-        "read-only",
         "-c",
         "approval_policy=never",
         "--skip-git-repo-check",
@@ -74,17 +71,9 @@ def test_user_config_is_not_ignored() -> None:
 
 def test_exec_policy_is_the_shared_seam() -> None:
     argv = _argv()
-    seam = _exec_policy_argv(SandboxMode.READ_ONLY)
-    assert (
-        argv[2 : 2 + len(seam)]
-        == seam
-        == [
-            "--sandbox",
-            "read-only",
-            "-c",
-            "approval_policy=never",
-        ]
-    )
+    seam = _exec_policy_argv()
+    assert argv[2 : 2 + len(seam)] == seam == ["-c", "approval_policy=never"]
+    assert "--sandbox" not in argv
 
 
 def test_only_the_named_server_gets_an_allowlist() -> None:

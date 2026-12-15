@@ -196,7 +196,7 @@ class TestEndToEnd:
         self, repo: Path, merged: MergedMainBranch
     ) -> None:
         capability = _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude", "claude-tools")
+            True, None, _CodexFingerprint(None, "claude", "claude")
         )
 
         prepared = _prepare_review_pass(

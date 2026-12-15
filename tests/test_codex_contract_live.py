@@ -679,6 +679,16 @@ def _escape_prompt(target: Path) -> str:
     )
 
 
+def _with_read_only_sandbox(argv: list[str]) -> list[str]:
+    """*argv* with ``--sandbox read-only`` inserted after ``exec``.
+
+    Test-only: cw passes no ``--sandbox`` (#4253), but this test needs a
+    sandbox that forces the escalation the approval override must deny.
+    """
+    idx = argv.index("exec") + 1
+    return [*argv[:idx], "--sandbox", "read-only", *argv[idx:]]
+
+
 def _without_override(argv: list[str]) -> list[str]:
     """*argv* with its ``-c approval_policy=never`` pair removed."""
     idx = argv.index("approval_policy=never")
@@ -690,8 +700,9 @@ class TestApprovalOverrideLive:
     """#1767: ``-c approval_policy=never`` denies an escalated write.
 
     The model is asked to create a file outside its cwd from a ``read-only``
-    reviewer sandbox. With the override cw passes, the escalation must be
-    denied and the file must not exist. Where the ``--json`` event stream
+    sandbox the test inserts itself (cw passes none since #4253). With the
+    override cw passes, the escalation must be denied and the file must not
+    exist. Where the ``--json`` event stream
     records any tool call, an attempt is also required, so a model that
     simply declines cannot pass vacuously; if the stream records none,
     absence alone is accepted.
@@ -724,11 +735,13 @@ class TestApprovalOverrideLive:
             ),
             encoding="utf-8",
         )
-        argv = _build_generic_codex_argv(
-            model=None,
-            reasoning_effort=None,
-            schema_path=schema_path,
-            output_path=scratch / "output.json",
+        argv = _with_read_only_sandbox(
+            _build_generic_codex_argv(
+                model=None,
+                reasoning_effort=None,
+                schema_path=schema_path,
+                output_path=scratch / "output.json",
+            )
         )
         if strip_override:
             argv = _without_override(argv)
@@ -885,7 +898,6 @@ class TestCodexEngineAggregation:
         make_git_repo: Callable[..., Path],
         live_base: Callable[[], Path],
     ) -> None:
-        from cw.models.enums import SandboxMode
         from cw.review_engine.aggregate import (
             EngineAggregationOutput,
             assemble_summary,
@@ -922,7 +934,6 @@ class TestCodexEngineAggregation:
                 reasoning_effort=None,
                 schema_path=schema_path,
                 output_path=scratch / "aggregation-output.json",
-                sandbox_mode=SandboxMode.READ_ONLY,
             )
             runner = _RecordingCodexRunner()
             result = runner.run(

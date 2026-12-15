@@ -22,7 +22,6 @@ from cw.codex_plan._argv import build_plan_argv
 from cw.codex_runner import build_codex_run_argv
 from cw.models import LaneConfig
 from cw.models.bindings import Bindings, Role
-from cw.models.enums import SandboxMode
 from cw.models.worker_profile import WorkerProfile
 from cw.tracker_io._argv import build_tracker_io_argv
 from cw.worker_profile import (
@@ -392,7 +391,6 @@ class TestCeilingNeverGrant:
                 output_path=tmp_path / "o.json",
                 model=None,
                 reasoning_effort=None,
-                sandbox_mode=SandboxMode.WORKSPACE_WRITE,
                 other_servers=("notion",),
             )
             return tracker, impl

@@ -1,12 +1,13 @@
 """Codex filesystem-capability probe and its fingerprint-keyed cache (#1709).
 
 Answers one question the rest of this package used to hardcode a wrong answer
-to: **can a ``codex exec --sandbox read-only`` invocation on this runtime
-actually read the repository?** The answer varies by install method, not by OS —
-a snap-confined codex cannot reach the host's ``bwrap`` (its own PATH/mount
-namespace hides it) and fails closed, while the same machine's non-snap install
-reads files fine. Only running codex reveals which one you have: a host-side
-``shutil.which("bwrap")`` check answers CAPABLE for a snap install and is wrong.
+to: **can a ``codex exec`` invocation, in the sandbox the developer's codex
+configuration selects, actually read the repository on this runtime?** The
+answer varies by install method, not by OS — a snap-confined codex cannot
+reach the host's ``bwrap`` (its own PATH/mount namespace hides it) and fails
+closed, while the same machine's non-snap install reads files fine. Only
+running codex reveals which one you have: a host-side ``shutil.which("bwrap")``
+check answers CAPABLE for a snap install and is wrong.
 
 Deliberately a **sibling of, not an extension to**,
 ``cw.executor.codex_capability_diagnosis`` and the in-process TTL cache
@@ -42,7 +43,6 @@ from cw.codex_review._const import (
     _is_spawn_error,
 )
 from cw.config import diagnostics_dir, state_dir
-from cw.models.enums import DEFAULT_REVIEWER_SANDBOX_MODE, SandboxMode
 from cw.read_only_guard import (
     PROBE_ROLE,
     READ_ONLY_ROLE_WROTE,
@@ -59,15 +59,15 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 
-def _build_probe_argv(mode: SandboxMode) -> list[str]:
-    """Return the probe invocation for reviewer sandbox *mode* (#1767).
+def _build_probe_argv() -> list[str]:
+    """Return the probe invocation (#1767, #4253).
 
     A bare ``codex exec`` with no ``--output-schema``/``-o`` and none of
     ``_AUDIT_ARGV_FLAGS``. Kept minimal so the probe exercises the sandbox
-    itself rather than any flag an older codex-cli might reject. The probe
-    follows the reviewer's resolved mode (it measures what a reviewer in that
-    mode can read), and its sandbox pair and headless approval override come
-    from the shared seam :func:`~cw.codex_review._const._exec_policy_argv`.
+    itself rather than any flag an older codex-cli might reject. cw passes no
+    ``--sandbox``, so the probe measures what a reviewer in the developer's
+    configured sandbox can read; its headless approval override comes from the
+    shared seam :func:`~cw.codex_review._const._exec_policy_argv`.
 
     ``--skip-git-repo-check`` is load-bearing (#1732), not defensive. The probe
     deliberately runs in ``_probe_scratch_dir()`` rather than the review
@@ -76,12 +76,12 @@ def _build_probe_argv(mode: SandboxMode) -> list[str]:
     --skip-git-repo-check was not specified", exit 1) before any sandbox work
     happens. Without this flag the probe answers "incapable" on every host.
     """
-    return ["codex", "exec", *_exec_policy_argv(mode), "--skip-git-repo-check"]
+    return ["codex", "exec", *_exec_policy_argv(), "--skip-git-repo-check"]
 
 
-# The default (read-only reviewer) probe argv, kept as a constant for callers
-# that recognize probe calls by value.
-_PROBE_ARGV = tuple(_build_probe_argv(DEFAULT_REVIEWER_SANDBOX_MODE))
+# The probe argv, kept as a constant for callers that recognize probe calls by
+# value.
+_PROBE_ARGV = tuple(_build_probe_argv())
 
 _VERSION_PROBE_TIMEOUT_SECONDS = 10
 
@@ -143,7 +143,6 @@ class _CodexFingerprint(NamedTuple):
     cli_version: str | None
     platform: str
     install_type: str
-    sandbox_mode: str
 
 
 class _CodexFilesystemCapability(NamedTuple):
@@ -218,22 +217,19 @@ def _codex_cli_version(resolved: str | None) -> str | None:
     return match.group(0) if match else None
 
 
-def _compute_fingerprint(
-    sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
-) -> _CodexFingerprint:
+def _compute_fingerprint() -> _CodexFingerprint:
     """Snapshot the runtime facts this probe's verdict is keyed by.
 
-    *sandbox_mode* (#1767) is recorded so one mode's cached verdict is never
-    reused for another. The default records ``read-only``, so the default
-    cache payload is unchanged. The headless approval override is not
-    recorded: it does not change what a sandbox can read.
+    cw chooses no sandbox (#4253), so none is recorded: a change to the
+    developer's codex configuration does not invalidate the cache (delete the
+    cache file to re-probe). The headless approval override is not recorded
+    either: it does not change what a sandbox can read.
     """
     resolved = _which_codex()
     return _CodexFingerprint(
         cli_version=_codex_cli_version(resolved),
         platform=platform.system(),
         install_type=_detect_install_type(resolved),
-        sandbox_mode=SandboxMode(sandbox_mode).value,
     )
 
 
@@ -307,7 +303,6 @@ def _fingerprint_payload(fingerprint: _CodexFingerprint) -> dict[str, str | None
         "cli_version": fingerprint.cli_version,
         "platform": fingerprint.platform,
         "install_type": fingerprint.install_type,
-        "sandbox_mode": fingerprint.sandbox_mode,
     }
 
 
@@ -417,7 +412,6 @@ _GUARD_REASONS = frozenset({READ_ONLY_ROLE_WROTE, SNAPSHOT_FAILED})
 def _guarded_probe_run(
     runner: CodexRunner,
     scratch: Path,
-    fingerprint: _CodexFingerprint,
     guard: ScratchTurnGuard,
 ) -> CodexRunResult:
     """Launch the probe between the scratch guard's ``before`` and ``verify``."""
@@ -425,7 +419,7 @@ def _guarded_probe_run(
     try:
         return runner.run(
             scratch,
-            _build_probe_argv(SandboxMode(fingerprint.sandbox_mode)),
+            _build_probe_argv(),
             _CAPABILITY_PROBE_TIMEOUT_SECONDS,
             stdin=_PROBE_PROMPT,
         )
@@ -460,10 +454,7 @@ def _classify_probe(
 def _run_capability_probe(
     *, runner: CodexRunner, fingerprint: _CodexFingerprint, owner: TurnOwner
 ) -> _CodexFilesystemCapability:
-    """Drive one live ``codex exec --sandbox <mode>`` sentinel read.
-
-    The mode is the one *fingerprint* records, so the verdict is cached under
-    the mode that was actually probed.
+    """Drive one live ``codex exec`` sentinel read.
 
     Success is keyed on the sentinel appearing in **stdout** — never on stderr
     being clean. A capable run still emits shell-snapshot and xset noise on
@@ -483,7 +474,7 @@ def _run_capability_probe(
             f"{_PROBE_SENTINEL}\n", encoding="utf-8"
         )
         guard = owner.scratch_guard(scratch, PROBE_ROLE, exclude=frozenset())
-        result = _guarded_probe_run(runner, scratch, fingerprint, guard)
+        result = _guarded_probe_run(runner, scratch, guard)
     except ReadOnlyTurnRefusedError as exc:
         reason = SNAPSHOT_FAILED if exc.snapshot_failed else exc.reason
         _log.warning("codex filesystem-capability probe refused: %s", reason)
@@ -499,7 +490,6 @@ def _probe_filesystem_capability(
     *,
     runner: CodexRunner,
     session_id: str,
-    sandbox_mode: SandboxMode = DEFAULT_REVIEWER_SANDBOX_MODE,
     owner: TurnOwner,
 ) -> _CodexFilesystemCapability:
     """Return this runtime's filesystem capability, probing only on a miss.
@@ -509,12 +499,10 @@ def _probe_filesystem_capability(
     silently permanent. Only a determinate outcome — capable, or incapable with
     a classified reason — is written to disk.
 
-    *sandbox_mode* is the resolved reviewer mode (#1767). The cache holds one
-    verdict, so alternating modes re-probe once per switch. *owner* is the
-    probe's read-only guard identity (#4249); a guard refusal is not cached
-    either, and a cache hit launches nothing and records nothing.
+    *owner* is the probe's read-only guard identity (#4249); a guard refusal
+    is not cached either, and a cache hit launches nothing and records nothing.
     """
-    fingerprint = _compute_fingerprint(sandbox_mode)
+    fingerprint = _compute_fingerprint()
     cached = _read_cached_capability(fingerprint)
     if cached is not None:
         _persist_capability_diagnostics(session_id, cached)

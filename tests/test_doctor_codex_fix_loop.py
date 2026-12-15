@@ -27,7 +27,7 @@ from cw.models import (
 from tests._doctor_helpers import make_client, make_lane, write_orchestrator_yaml
 
 _LOADER = "cw.doctor.codex_fix_loop.load_orchestrator_config"
-_SANDBOX = "codex exec --sandbox workspace-write may commit fixes autonomously"
+_SANDBOX = "the codex fix loop may commit fixes autonomously"
 _REMOVE_KEY = (
     "set codex_fix_loop_enabled to {flip} or remove the key (removing it defers"
     " to default_codex_fix_loop_enabled in orchestrator.yaml)."

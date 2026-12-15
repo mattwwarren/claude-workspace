@@ -92,8 +92,6 @@ review:
   convergence: clean
   engine:
     skill: repo-review
-    guarded_paths:
-      - scripts/review/**
 ```
 
 - **Default `null`.** The block's presence is the opt-in. There is no
@@ -104,15 +102,6 @@ review:
   included) and a leading `.`, `_` or `-` are rejected, and the error names the
   value. The `plugin:skill` form is not accepted: the repo provides the skill
   files, and cw probes for nothing.
-- **`guarded_paths: list[str] = []`.** Repo-relative globs for files outside
-  the skill directory that the engine depends on, such as validator scripts. A
-  later stage treats a diff touching them like a diff touching the skill. Each
-  entry follows the `mechanical_conflict_repair.paths` rules: no empty entry,
-  no leading `/`, no `.` or `..` segment (so no `./a`), no backslash, and no
-  trailing `/` (write `dir/**`). The error names the entry, as
-  `guarded_paths entry '<entry>' ...`. At most `MAX_ENGINE_GUARDED_PATHS = 32`
-  entries; over the cap the error reads
-  `guarded_paths has 33 entries; the cap is 32 (first excess entry: index 32, '<entry>')`.
 - **`requires_runtime_capabilities: list[str] = []` (#3790).** Runtime-capability
   slugs this engine needs a REVIEW runner to declare. A slug is lowercase letters,
   digits, `_`, `.` or `-`, starting with a letter or digit, at most 64 characters,
@@ -135,19 +124,25 @@ review:
   either key order, with
   `review.engine requires review.convergence: clean (got blocking)`. A
   re-raised deferred fingerprint staying deferred needs the clean-mode ledger.
-- **Claude-native and codex review lanes (#3216).** A codex lane runs the
-  engine through the skill's `cw-engine.json` manifest on the default branch
+- **Claude-native and codex review lanes (#3216, #4332).** A codex lane runs
+  the engine one of two ways, chosen by the skill on the default branch. With a
+  `cw-engine.json` manifest beside `SKILL.md`
   (`docs/headless-contract.md` section 12.14): one `codex exec` per declared
-  role, then one read-only aggregation turn, every round over the full diff.
-  A codex lane whose skill has no usable manifest, and every opencode REVIEW
-  lane, parks its REVIEW rows as `review_engine_unsupported_backend`
-  (`retry_eligible: false`) instead of running the built-in roster. There is
-  no load-time lane cross-check. `cw doctor` reports each such lane as the
-  advisory warning `review-engine/<client>/<lane>` (names only, not gated on
-  `is_clean`): a codex lane with an absent or invalid manifest (naming the
-  cause and `reason: field_path`), a codex lane whose manifest cannot be read
-  ("cannot be verified", never a pass), and any opencode lane. A
-  claude-native lane, or a codex lane whose manifest loads, gets no warning.
+  role, then one read-only aggregation turn. With no manifest (#4332, RFC 0025
+  A1, section 12.10): one `codex exec` turn that reads the skill and writes the
+  summary itself. Either way a round reviews the prior head when the ledger
+  supports a delta (section 12.10), or the full branch diff otherwise.
+  A codex lane whose manifest is invalid or does not declare codex, and every
+  opencode REVIEW lane, parks its REVIEW rows as
+  `review_engine_unsupported_backend` (`retry_eligible: false`) instead of
+  running the built-in roster. There is no load-time lane cross-check.
+  `cw doctor` reports each such lane as the advisory warning
+  `review-engine/<client>/<lane>` (names only, not gated on `is_clean`): a
+  codex lane with an invalid manifest (naming the cause and
+  `reason: field_path`), a codex lane whose manifest cannot be read ("cannot be
+  verified", never a pass), and any opencode lane. A claude-native lane, a
+  codex lane whose manifest loads, and a codex lane with no manifest get no
+  warning.
   `cw review converge config` emits the `engine` and `engine_error` keys for
   `--loop-backend claude-native` and `codex`, and null for the others.
 - **An all-codex engine lane needs `review.confirm_backend: none` or `codex`.** See "All-codex lane (RFC 0018 D1, #3064)" below for the full lane setup.
@@ -156,23 +151,16 @@ review:
   confirm; the ledger converges on the engine round) or `codex` to keep every
   review call on codex.
 - **Delivery in `.claude/cw-context.json` (schema 19).** `ReviewConfig.to_context()`
-  stamps `review.engine` as `{skill, guarded_paths}` (or `null`) from schema
+  stamps `review.engine` as `{skill}` (or `null`) from schema
   version 19; a context below 19 reads as no engine. The round commands
-  (`cw review engine preflight`, `materialize`, `record`) and `converge config`
+  (`cw review engine materialize`, `record`) and `converge config`
   read it from there, because the context is the one channel a dispatched
   worker can read.
 - **The skill is read from the default branch.** `materialize` copies the
   skill directory out of the default branch's git tree, never from the working
-  tree, and `preflight` derives the guard set from the same copy. A branch that
-  edits the skill, or any `guarded_paths` entry, is parked as
-  `review_engine_modified` instead of being judged by its own change. The
-  operator inspects the head, runs `cw review engine allow --ticket <T>
-  --head-sha <sha> --reason "<why>" -c <C>`, then `cw dev-queue requeue <T> -c
-  <C>`; the allow covers that exact head only.
-- **Known limitation: unguarded files.** Files the engine reads or runs that
-  are outside the skill directory and outside `guarded_paths` are not guarded.
-  A branch can change them without a park, so list every such file in
-  `guarded_paths`; cw does not discover them.
+  tree, so a branch that edits the skill is still reviewed by the
+  default-branch copy. Files the engine reads or runs outside the skill
+  directory run as the ticket branch has them.
 - **Residual risk: a stale context below schema 19.** A worker session that
   started before an upgrade keeps the context it was spawned with. Dispatch
   re-stamps the context on every spawn, so only a session running across the
@@ -272,7 +260,7 @@ differs from the project's `tracking.primary.system`, and a warning when
 either is unset. A client migrated from `tracker_mcp_gate` has no `system` and
 warns until you set it.
 
-`cw doctor` also reports `harness-capabilities/<client>/<lane>/<backend>`, one per lane and backend: the stages the lane routes to that backend beside what the backend declares (RFC 0019 H1, #3708), and the tickets binding's reach for that backend: `reachable`, `unreachable`, `unbound`, `unknown` (a skipped or unreadable read, or the claude-native branch read doctor cannot make) or `not needed`, plus the tool-name check where tools are declared. Since RFC 0019 H2b (#3744) it absorbs the retired `tracker-mcp/<client>/<lane>/<backend>` check. It never warns. It fails when a routed stage is undeclared (the executor stage pre-flight parks such a spawn as `stage_unsupported` before any agent runs, RFC 0019 H2, #3709) or when the client opted into `bindings.tickets.preflight` and the dispatch tick would park the row (`binding_unreachable`, `binding_unbound`, `binding_tool_missing`). Inspect the declaration shape with `cw schema show harness-capabilities`. An empty `sandbox_modes` set means the harness manages its own sandbox, not that it cannot write. When a worker profile resolves for the lane, the row adds a profile clause (RFC 0022 P2, #4105): `profile applied`, `profile partly applied (not narrowed: <categories>)` or `profile not supported`, plus any extras the backend cannot honour. On a harness whose MCP narrowing is `narrowable`, the clause also names each unresolved server or plugin, or says `profile not applied` with the cause, as checked from the main checkout. When the operator settings a claude-native spawn narrows from cannot be read, the clause reads `profile partly applied (not narrowed: skills)` and adds `settings read failed: <path>: <reason>`. It is still not a record of what a spawn narrows, and it never changes the row's OK or FAIL.
+`cw doctor` also reports `harness-capabilities/<client>/<lane>/<backend>`, one per lane and backend: the stages the lane routes to that backend beside what the backend declares (RFC 0019 H1, #3708), and the tickets binding's reach for that backend: `reachable`, `unreachable`, `unbound`, `unknown` (a skipped or unreadable read, or the claude-native branch read doctor cannot make) or `not needed`, plus the tool-name check where tools are declared. Since RFC 0019 H2b (#3744) it absorbs the retired `tracker-mcp/<client>/<lane>/<backend>` check. It never warns. It fails when a routed stage is undeclared (the executor stage pre-flight parks such a spawn as `stage_unsupported` before any agent runs, RFC 0019 H2, #3709) or when the client opted into `bindings.tickets.preflight` and the dispatch tick would park the row (`binding_unreachable`, `binding_unbound`, `binding_tool_missing`). Inspect the declaration shape with `cw schema show harness-capabilities`. When a worker profile resolves for the lane, the row adds a profile clause (RFC 0022 P2, #4105): `profile applied`, `profile partly applied (not narrowed: <categories>)` or `profile not supported`, plus any extras the backend cannot honour. On a harness whose MCP narrowing is `narrowable`, the clause also names each unresolved server or plugin, or says `profile not applied` with the cause, as checked from the main checkout. When the operator settings a claude-native spawn narrows from cannot be read, the clause reads `profile partly applied (not narrowed: skills)` and adds `settings read failed: <path>: <reason>`. It is still not a record of what a spawn narrows, and it never changes the row's OK or FAIL.
 
 GitHub Issues through the GitHub client:
 
@@ -904,8 +892,8 @@ longer depends on the operator's personal codex config.
 - Not every model supports every level (see `~/.codex/models_cache.json`); an
   unsupported level fails at codex runtime, not at config load.
 - Default `high` (#1711): a starting position, not a benchmarked optimum.
-  An explicit `null` emits nothing, so codex's built-in default effort applies
-  (the lean profile below ignores `~/.codex/config.toml`).
+  An explicit `null` emits nothing, so codex's own configuration applies: the
+  developer's `~/.codex/config.toml` value, or codex's built-in default.
 - Codex backend only: explicitly setting a level on any other backend is a
   config error (the `high` default is simply unused there).
 - Cost multiplies: the pin governs every codex call in a review, meaning each
@@ -932,41 +920,48 @@ clients:
 ### Codex Lean Reviewer Profile
 
 Every codex reviewer role (#1711) runs `codex exec` with a fixed, cw-owned lean
-profile, placed right after the `--sandbox` / `approval_policy` pair:
-`--ignore-user-config`, `--strict-config`, `-c project_doc_max_bytes=0`,
-`-c mcp_servers={}` and one `--disable` for each of `hooks`, `memories`,
-`multi_agent`, `multi_agent_v2`, `plugins`, `plugin_sharing`, `browser_use`,
-`browser_use_external`, `browser_use_full_cdp_access` and `computer_use`. It is
-hard-coded: no per-lane override and no opt-out. The reviewer block includes
-`--ignore-user-config`; fix cycles retain the host config so host-level
-mutation-safety policies remain effective. The profile is limited to codex
-review roles and confirm/re-review roles; plan stations, plan,
-impl, finalize, tracker-IO and the capability probe are unchanged.
+profile, placed right after the `-c approval_policy=never` pair:
+`--strict-config`, `-c project_doc_max_bytes=0`, `-c mcp_servers={}` and one
+`--disable` for each of `hooks`, `memories`, `multi_agent`, `multi_agent_v2`,
+`plugins`, `plugin_sharing`, `browser_use`, `browser_use_external`,
+`browser_use_full_cdp_access` and `computer_use`, followed by one
+`-c mcp_servers.<name>.enabled=false` for each MCP server the user and system
+codex layers declare. It is hard-coded: no per-lane override and no opt-out.
+Since #4253 the profile no longer passes `--ignore-user-config`: the
+developer's `config.toml` is loaded, and the `-c` overrides above still win
+over it. The profile is limited to codex review roles and confirm/re-review
+roles; plan stations, plan, impl, finalize, tracker-IO, the fix loop and the
+capability probe are unchanged.
 
 - **What reaches the reviewer:** the agent spec, `.claude/review-extras.md`,
-  and the repo policy cw inlines into the prompt. Review and fix prompts use
-  those cw-owned channels; the operator's personal `config.toml` is ignored.
+  and the repo policy cw inlines into the prompt, plus whatever the developer's
+  codex configuration sets that the profile does not override.
 - **AGENTS.md:** `project_doc_max_bytes=0` drops any `AGENTS.md`-based policy
   of a client repo, because no cw module inlines `AGENTS.md`. Put required
   review policy in `.claude/review-extras.md` or `.claude/review-policy.md`.
-- **`~/.codex/config.toml`:** reviewers do not read it. Auth in `$CODEX_HOME`
-  still works. A host whose credentials or provider are selected by
-  `config.toml` keys fails its reviews loudly (not probed).
-- **Fix cycle:** it retains the host `config.toml`, including
-  `[sandbox_workspace_write]` and `shell_environment_policy`, while keeping its
-  explicit cw-owned sandbox and approval pair. It does not use the reviewer
-  profile's `--ignore-user-config` block.
-- **MCP:** `-c mcp_servers={}` is the blanket switch. Whether it removes a
-  server defined in the system or project layer is not probed.
+- **`~/.codex/config.toml`:** reviewers load it, as every other codex role
+  does. `--strict-config` now also validates it and a repository's
+  `.codex/config.toml`, so a key codex does not recognize fails the reviewer
+  roles as `codex_error`.
+- **MCP:** `-c mcp_servers={}` alone leaves configured servers enabled
+  (codex-cli 0.177.1), so cw also passes `-c mcp_servers.<name>.enabled=false`
+  for every server the user and system layers declare, as PLAN, IMPL and
+  FINALIZE do. A server declared only in a repository's `.codex/config.toml`
+  stays as that file sets it. A declared name outside `[A-Za-z0-9_-]+` fails
+  each reviewer role as `codex_error`, which `cw review confirm` reports as
+  exit 3 (`backend_error`) with the server named in the detail. An unreadable
+  layer contributes no names.
 - **Version skew:** flags were probed on codex-cli 0.167.0 only. A codex that
   rejects one fails the role as `codex_error`: the audit-flag retry strips only
   `--json` and `--ephemeral`, and there is no minimum-version gate.
 - **Diagnostics:** each pass writes `codex-review-profile.json` beside
   `codex-capability.json` in the session diagnostics dir. Fields:
-  `profile_version`, `cli_version`, `configured_model` (`codex-default` when no
-  `-m`), `reasoning_effort`, `instruction_sources` (per role),
-  `disabled_features`, `mcp` and `not_recorded` (`effective_model`,
-  `enabled_tool_classes`).
+  `profile_version` (2 since #4253, which records `codex_user_config=loaded`),
+  `cli_version`, `configured_model` (`codex-default` when no `-m`),
+  `reasoning_effort`, `instruction_sources` (per role), `disabled_features`,
+  `mcp` and `not_recorded` (`effective_model`, `enabled_tool_classes`).
+  The one-turn engine round (#4332) writes no review profile: it runs no
+  reviewer role and its turn uses no lean profile.
 
 ### Model Prices and Usage Accounting
 
@@ -1030,68 +1025,36 @@ so a price map has nothing to price there.
 `cw usage-report` sums that usage into a per-model and per-stage report; a model
 with no `model_prices` entry shows tokens only (`no price`), never `$0.00`.
 
-### Codex Sandbox Mode
+### Codex Sandbox (inherited)
 
-Two fields on the `review` stage config of a `backend: codex` stage pick the
-`codex exec --sandbox` mode of each codex role (#1767). The reviewer roles and
-the fix loop share the one `review` stage config but default to opposite modes,
-hence two fields.
+cw passes no `--sandbox` to codex (#4253, RFC 0024 S2). The developer's codex
+configuration, including a repository's `.codex/config.toml`, decides the
+sandbox for every codex role: reviewer roles, the fix loop, PLAN and its review
+stations, IMPL, FINALIZE, tracker IO and the capability probe. If the project
+is untrusted, or no `sandbox_mode` is configured, codex applies its own default
+sandbox.
 
-- `reviewer_sandbox_mode`: currently fixed to `read-only`. A configured
-  `workspace-write` reviewer is rejected until reviewer changes have an audit
-  and recovery path; the lower-level mode plumbing remains reserved for that
-  follow-up. The filesystem-capability probe follows the resolved reviewer
-  mode (one probe per mode; the cached verdict records the mode).
-- `fix_sandbox_mode`: default `workspace-write`, which is also its only accepted
-  value. `read-only` fails config load: the fix loop edits files, so a
-  read-only sandbox would silently no-op every fix.
-- `danger-full-access` is not accepted for either field. Neither field can be
-  `null`: an unpinned sandbox would leave the mode to `~/.codex/config.toml`.
-- The codex IMPL turn (#3061) reads `fix_sandbox_mode` (default and only
-  accepted value `workspace-write`: the turn edits files), while PLAN, the review
-  stations and tracker IO stay `read-only`.
-- The codex PLAN turn and its two review stations (#3060) have no sandbox
-  knob: they always run `--sandbox read-only -c approval_policy=never` (cw
-  writes the plan artifacts outside the sandbox). Neither field above is
-  read for PLAN, and setting one on a `plan` stage config changes nothing.
-- The codex FINALIZE turn (#3062) has no sandbox knob either: it always runs
-  `--sandbox read-only -c approval_policy=never` and returns judgement text
-  only (cw does the push, PR and arm outside the sandbox).
-- Codex backend only: an explicit non-default value on any other backend is a
-  config error (the defaults are simply unused there).
-- Like `model` and `reasoning_effort`, a lane's stage config replaces the
-  client's stage config wholesale, so a lane must repeat both fields. A lane
-  that omits them gets the defaults, not the client's values.
-- `cw review confirm` and `cw review converge delta-confirm` have no resolved
-  executor config and always run their reviewers `read-only`.
-- Network access is not controlled by this knob.
-- The capability cache holds one verdict, so lanes that alternate modes pay
-  one extra probe per switch.
-
-**Safety boundary:** `workspace-write` reviewer mode is unavailable until the
-reviewer identity/session, pre/post tree changes, and recovery/approval path
-are recorded durably (see #1763 and #1738). The reviewer prompt and health
-handling therefore continue to assume a read-only reviewer.
-
-```yaml
-clients:
-  my-project:
-    workspace_path: /path/to/repo
-    lanes:
-      - name: default
-        pipeline:
-          executors:
-            review:
-              backend: codex
-              model: gpt-5.6-luna
-              reviewer_sandbox_mode: read-only      # the default
-              fix_sandbox_mode: workspace-write     # the default and only value
-```
+- Read-only roles are told "Do not write; cw verifies and refuses any change."
+  cw's read-only guard (#4249) snapshots the checkout before and after each
+  such turn and refuses a write; it does not see writes outside the checkout.
+- IMPL and fix turns edit files, so the sandbox codex selects must allow
+  writing the worktree. Set `sandbox_mode` in your codex configuration before
+  upgrading if codex's default would not.
+- The one-turn engine turn (#4332) is the exception among the read-only roles:
+  the skill must write `.cw/review-engine/<round-id>/summary.json`, so a
+  read-only sandbox blocks that write and the round ends as `engine_no_summary`.
+  Set a writable `sandbox_mode` for a codex lane that runs a manifest-less
+  engine.
+- The removed stage keys `reviewer_sandbox_mode` and `fix_sandbox_mode` fail
+  config load, at client and lane level, with a message naming the removal.
+  Delete them from `clients.yaml`.
+- Network access is not controlled by cw.
 
 #### Headless approval policy
 
-Every `codex exec` cw launches (reviewer roles, fix cycles, the capability
-probe) also carries `-c approval_policy=never`. It is not configurable and
+Every `codex exec` cw launches (reviewer roles, fix cycles, PLAN, IMPL,
+FINALIZE, tracker IO, the capability probe) carries `-c approval_policy=never`,
+and since #4253 that is the only execution-policy flag cw passes. It is not configurable and
 needs no YAML. An escalation request (a write the sandbox blocked, retried with
 a request for permission) is denied instead of answered by the host's own
 approval setup. Without it, a host whose `~/.codex/config.toml` sets
@@ -1292,11 +1255,10 @@ default_codex_fix_loop_enabled: true
 ```yaml
 # clients.yaml lane
 - name: incident-repo
-  codex_fix_loop_enabled: false   # never run the workspace-write fix pass here
+  codex_fix_loop_enabled: false   # never run the codex fix pass here
 ```
 
-With the lane opted out, no `codex exec --sandbox workspace-write` fix
-invocation runs for tickets in that lane, and a blocking cycle-0 review parks
+With the lane opted out, no fix pass runs for tickets in that lane, and a blocking cycle-0 review parks
 on `CODEX_MUST_FIX_FINDINGS`. Before #2541 this value failed validation at
 config load; existing configs are unaffected. The reap and orphan gates in
 `reconcile` follow the same resolver, so an opted-out lane counts as
@@ -1536,7 +1498,9 @@ guard, the scope fence, the revert guard, the sensitive-path guard, the
 hook-failure park, or the divergence guard's absolute threshold and its stall
 count. The stall count has its own knob, `codex_fix_loop_stall_cycles`.
 
-**Recovery text and the refused-cycle ref (#2967).** A cycle that parks without committing (a growth, constraint, hook, a restorable scope drift, scope violation or revert-guard breach, a failed fix invocation, or a git error in the cycle's commit path) first pins its edits under `refs/cw/refused-cycles/<ticket>/cycle-<N>-<reason>-<UTC timestamp>`, a `git stash create` commit that `git stash apply <ref>` restores. Only then does it run `git reset --hard HEAD`. A ref is pinned only when `git update-ref` succeeds. After that, an audit-event failure, a failed `git reset --hard HEAD`, a failed `HEAD` read or a failed clean re-check still keep the ref, and the park names the ref and the dirty paths. For an audit-event failure no reset is attempted, so the tree stays dirty with the ref kept. A git error before the ref exists (taking the restore lock, collecting the cycle's paths, `git stash create` failing or saving nothing, or `git update-ref`) pins nothing and resets nothing: the park says cw neither saved nor discarded the changes and names the dirty paths, and the edits stay in the worktree. For the lock, path-collection, `git stash create` (when it errors) and `git update-ref` failures the park also names a `Failed step:`; when `git stash create` saves nothing it names no step. The non-restorable staged-set mismatch (`codex_fix_scope_drift` with "Staged but not measured") is the exception: cw cannot tell which staged paths are the cycle's own work, so it pins nothing and leaves the tree dirty, and a requeue there parks `codex_fix_dirty_start`. Ignored files and untracked cw review artifacts are left alone; a tracked, modified review artifact is reverted in the worktree, and its content stays in the ref. The park's `recovery_hint` names the ref. A plain `cw dev-queue requeue` starts a clean cycle only when the park reports the changes saved and the worktree reset. When the park instead says cw neither saved nor discarded the changes, or could not reset the worktree, or is the staged-set `codex_fix_scope_drift` ("Staged but not measured"), the tree is still dirty and a requeue parks `codex_fix_dirty_start`: inspect and clean it first, using `git stash apply <ref>` when the park names a ref. On a cumulative growth park (#2648) only the current cycle is dropped; earlier cycles' commits stay on the branch. This supersedes the earlier "every guard parks uncommitted and reports; none auto-reverts" resolution for these exits.
+**Recovery text and the refused-cycle ref (#2967).** A cycle that parks without committing (a growth, constraint, hook, a restorable scope drift, scope violation or revert-guard breach, a failed fix invocation, or a git error in the cycle's commit path) first pins its edits under `refs/cw/refused-cycles/<ticket>/cycle-<N>-<reason>-<UTC timestamp>`, a `git stash create` commit that `git stash apply <ref>` restores. The commit message carries a versioned provenance record (RFC 0024 D-I3, #4248; see `docs/events.md`, `codex_fix.cycle_preserved`); a ref pinned after the record could not be built or written carries none and reads as legacy. Only then does it run `git reset --hard HEAD`. A ref is pinned only when `git update-ref` succeeds. After that, an audit-event failure, a failed `git reset --hard HEAD`, a failed `HEAD` read or a failed clean re-check still keep the ref, and the park names the ref and the dirty paths. For an audit-event failure no reset is attempted, so the tree stays dirty with the ref kept. A git error before the ref exists (taking the restore lock, collecting the cycle's paths, `git stash create` failing or saving nothing, or `git update-ref`) pins nothing and resets nothing: the park says cw neither saved nor discarded the changes and names the dirty paths, and the edits stay in the worktree. For the lock, path-collection, `git stash create` (when it errors) and `git update-ref` failures the park also names a `Failed step:`; when `git stash create` saves nothing it names no step. The non-restorable staged-set mismatch (`codex_fix_scope_drift` with "Staged but not measured") is the exception: cw cannot tell which staged paths are the cycle's own work, so it pins nothing and leaves the tree dirty, and a requeue there parks `codex_fix_dirty_start`. Ignored files and untracked cw review artifacts are left alone; a tracked, modified review artifact is reverted in the worktree, and its content stays in the ref. The park's `recovery_hint` names the ref. A plain `cw dev-queue requeue` starts a clean cycle only when the park reports the changes saved and the worktree reset. When the park instead says cw neither saved nor discarded the changes, or could not reset the worktree, or is the staged-set `codex_fix_scope_drift` ("Staged but not measured"), the tree is still dirty and a requeue parks `codex_fix_dirty_start`: inspect and clean it first, using `git stash apply <ref>` when the park names a ref. On a cumulative growth park (#2648) only the current cycle is dropped; earlier cycles' commits stay on the branch. This supersedes the earlier "every guard parks uncommitted and reports; none auto-reverts" resolution for these exits.
+
+**Restoring preserved edits (#4252, RFC 0024 I2).** A codex IMPL attempt on a ticket automatically re-applies the newest preserved `refs/cw/refused-cycles/<ticket>/` ref before its turn when that ref's provenance record matches the commit, base and plan and the refusal was a repairable gate failure. There is no config key: it is on for every codex IMPL, never applies to fix cycles, FINALIZE or repair rows, and the turn and every gate still run on the restored patch. See `docs/dispatch-runbook.md`, "Restoring preserved edits".
 
 **Settled findings that come back reworded.** This ticket does not add fuzzy
 suppression of paraphrased settled findings. The existing claim tier (#2210) can
@@ -2412,6 +2376,9 @@ lane_circuit_auto_resume_max_minutes: 240
 # otherwise it waits this many seconds before retrying. The window is per
 # client: only the client that hit the limit is held back, and each open
 # window is recorded as a dispatch.usage_limit_armed event. See #1409.
+# The same fallback sizes the host-wide codex usage-limit hold when a codex
+# "hit your usage limit" message names no reset time; that hold covers every
+# codex-backend row on the host, not one client. See #4171.
 usage_limit_backoff_seconds: 3600
 
 # Elapsed seconds before reconcile routes an emitted-but-unrouted sentinel
@@ -3702,6 +3669,7 @@ emits for ecosystem-default and bullet-declared gates, a repo can declare one in
 # .claude/project-config.yaml
 quality_gates:
   autofix:
+    ruff-check: uv run ruff check --fix src/ tests/
     ruff-format: uv run ruff format src/ tests/
 ```
 
@@ -3738,12 +3706,17 @@ quality_gates:
   non-mapping `quality_gates` / `autofix`, and a non-string or blank command all
   mean no config-declared autofix; the gate parks as it does without one. It
   never makes the gate plan unavailable.
-- **Scope.** Read by the codex fix loop only (`cw.codex_fix_loop.gate_autofix`),
-  once per cycle. `/prep-pr` and `detect-gates` do not read it.
+- **Scope.** Read by `cw.codex_fix_loop.gate_autofix`, once per gate plan, for
+  the codex fix loop (which also runs each autofix before its gate, #3729), the
+  codex IMPL quality gates, and the autofix-only proof (#3729; read from the
+  default branch, and only plain `ruff check` / `ruff format` commands are
+  runnable). The codex FINALIZE gates drop every autofix. `/prep-pr` and
+  `detect-gates` do not read it.
 
 This key is unrelated to the `quality_gates:` key removed by #1616 (that one was
-never read). `claude-workspace` declares `ruff-format` so a formatting-only
-cycle is fixed and committed instead of parked.
+never read). `claude-workspace` declares `ruff-check` and `ruff-format`, so a
+cycle whose only failure is auto-fixable lint or formatting is fixed and
+committed instead of parked.
 
 ## Quality Gate Hook Rewrite (`quality_gates.accept_hook_rewrite`, #3689)
 
@@ -3922,10 +3895,14 @@ is not auto-wired — `cw init` does not write it into `.mcp.json`.
 `cw orchestrator-start` wires it per session instead: it writes
 `<state_dir>/orchestrator/<session_id>.mcp.json` (same shape as
 `config/cw-operator-events.mcp.json.example`, scoped to the session's client)
-and passes it with `--mcp-config`; `cw spawn close` removes it. Copy the
+and passes it with `--mcp-config` plus
+`--dangerously-load-development-channels=server:cw-operator`; `cw spawn close`
+removes it. It writes no hook or context files into the workspace. Copy the
 example into `.mcp.json` only when every session in the workspace should load
-it. It shares the same host/port as `cw-queue-events` (no separate `serve`
-process).
+it, and start those sessions with the same dev-channels flag. To attach one
+session by hand, see "Attaching one session by hand" in
+[`docs/operator-channel.md`](../docs/operator-channel.md). It shares the same
+host/port as `cw-queue-events` (no separate `serve` process).
 
 ## Managing Configuration
 

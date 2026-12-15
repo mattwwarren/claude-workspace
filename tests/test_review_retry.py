@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from cw.models.usage import SessionUsage, TokenTotals, UsageStage, UsageState
-from cw.review_retry import measure_retry, retry_brief
+from cw.review_retry import REVIEW_FRAME_DELIVERY, measure_retry, retry_brief
 from cw.usage_attribution import cost_units
 from tests._review_history_helpers import session_for
 from tests._shared.guard_fences import load_guard_script_module
@@ -82,3 +82,14 @@ def test_brief_preserves_protocol_and_fallback() -> None:
     assert "full stage instructions" in brief
     assert "independent confirmation" in brief
     assert "cw review workspace reconcile" in brief
+
+
+def test_retry_brief_names_the_frame_delivery_shape() -> None:
+    brief = retry_brief(
+        role="Code Quality Reviewer",
+        head="abc",
+        basis="def",
+        completed_roles=(),
+    )
+
+    assert REVIEW_FRAME_DELIVERY in brief

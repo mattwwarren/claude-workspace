@@ -22,7 +22,7 @@ from cw.models.capabilities import (
     ToolNarrowing,
     UsageSource,
 )
-from cw.models.enums import SandboxMode, Stage
+from cw.models.enums import Stage
 
 # Ground: claude-native runs the full pipeline through the Skill tool, Agent
 # subagents and hooks (the `.claude/commands/auto-dev-*.md` files). Its
@@ -36,7 +36,6 @@ CLAUDE_NATIVE_CAPABILITIES = HarnessCapabilities(
     skills=True,
     subagents=True,
     binding_probe=BindingProbeKind.ENABLED_PLUGINS_BRANCH,
-    sandbox_modes=frozenset(),
     clean_mode_review=True,
     review_engine=True,
     repair_entry=RepairEntry.SUPPORTED,
@@ -53,24 +52,26 @@ CLAUDE_NATIVE_CAPABILITIES = HarnessCapabilities(
 # codex_impl/_pre_turn.py::_guards via `verify_entry_bindings`) and tolerates
 # an adopted no-plan row (stage_verification/impl_gates.py:99-100), so its
 # repair entry is `supported`. HARDEN is not declared, so the stage pre-flight
-# parks it as `stage_unsupported` (formerly `codex_review_only`). Sandbox is the two
-# `SandboxMode` values codex accepts. Narrowing is per tool
+# parks it as `stage_unsupported` (formerly `codex_review_only`). Narrowing is
+# per tool
 # (`-c mcp_servers.<server>.enabled_tools`); app-addressed bindings are
 # per server, which O2 handles. Usage comes from the `--json` events.
 CODEX_CAPABILITIES = HarnessCapabilities(
     harness=Harness.CODEX,
     stages=frozenset({Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE}),
-    skills=False,
-    subagents=False,
+    skills=True,
+    subagents=True,
     binding_probe=BindingProbeKind.BACKEND_MCP_CONFIG,
-    sandbox_modes=frozenset({SandboxMode.READ_ONLY, SandboxMode.WORKSPACE_WRITE}),
     clean_mode_review=True,
     review_engine=True,
     repair_entry=RepairEntry.SUPPORTED,
     tool_narrowing=ToolNarrowing.PER_TOOL,
     # RFC 0022 P2 (#4105): MCP is INHERENT, since `_disable_others`
-    # (tracker_io/_argv.py:120) already disables every non-target server on each
-    # codex argv. Skills are NONE: codex has no skill loader to restrict.
+    # (tracker_io/_argv.py:120) disables every non-target server on the
+    # lean-profile argv; the one-turn engine turn (#4332) and the plan stations
+    # run on the developer's configuration. Skills are NONE: cw passes no
+    # skill-narrowing flag. `skills` and `subagents` are True because the engine
+    # turn runs a skill that may spawn sub-agents (RFC 0025 D-1).
     mcp_context_narrowing=ContextNarrowing.INHERENT,
     skill_context_narrowing=ContextNarrowing.NONE,
     usage_source=UsageSource.CODEX_JSON_EVENTS,
@@ -89,7 +90,6 @@ OPENCODE_CAPABILITIES = HarnessCapabilities(
     skills=False,
     subagents=False,
     binding_probe=BindingProbeKind.BACKEND_MCP_CONFIG,
-    sandbox_modes=frozenset(),
     clean_mode_review=True,
     review_engine=False,
     repair_entry=RepairEntry.BLOCKS_ANY_FEEDBACK,

@@ -44,7 +44,7 @@ from cw.codex_runner import CodexRunResult, FakeCodexRunner
 from cw.config import diagnostics_dir
 from cw.events import read_events
 from cw.exceptions import CwError
-from cw.models import OrchestratorEventType, SandboxMode
+from cw.models import OrchestratorEventType
 from cw.read_only_guard import PROBE_ROLE, READ_ONLY_ROLE_WROTE, SNAPSHOT_FAILED
 from tests._codex_review_helpers import TEST_OWNER, _mk_codex_proc
 
@@ -134,18 +134,11 @@ class TestComputeFingerprint:
         )
         assert _compute_fingerprint().cli_version == "0.147.0"
 
-    def test_platform_and_sandbox_mode_recorded(self) -> None:
+    def test_platform_recorded_and_three_fields(self) -> None:
         fingerprint = _compute_fingerprint()
         assert fingerprint.platform == platform.system()
-        # The reviewer's default sandbox mode (#1767: configurable, default
-        # unchanged, so the default cache payload is stable).
-        assert fingerprint.sandbox_mode == "read-only"
-
-    def test_fingerprint_records_a_non_default_mode(self) -> None:
-        default = _compute_fingerprint()
-        loose = _compute_fingerprint(sandbox_mode=SandboxMode.WORKSPACE_WRITE)
-        assert loose.sandbox_mode == "workspace-write"
-        assert loose != default
+        # #4253: cw chooses no sandbox, so none is recorded.
+        assert fingerprint._fields == ("cli_version", "platform", "install_type")
 
     @pytest.mark.parametrize(
         ("resolved", "expected"),
@@ -232,7 +225,7 @@ class TestProbeFilesystemCapability:
         assert capability.capable is True
         assert capability.reason is None
 
-    def test_probe_argv_is_bare_read_only_exec(self) -> None:
+    def test_probe_argv_is_bare_exec(self) -> None:
         runner = _sentinel_runner()
         _probe_filesystem_capability(
             owner=TEST_OWNER, runner=runner, session_id="s-argv"
@@ -240,8 +233,6 @@ class TestProbeFilesystemCapability:
         assert runner.calls[0]["argv"] == [
             "codex",
             "exec",
-            "--sandbox",
-            "read-only",
             "-c",
             "approval_policy=never",
             "--skip-git-repo-check",
@@ -265,40 +256,31 @@ class TestProbeFilesystemCapability:
         """
         assert "--skip-git-repo-check" in _PROBE_ARGV
 
-    def test_build_probe_argv_follows_the_mode(self) -> None:
-        assert _build_probe_argv(SandboxMode.WORKSPACE_WRITE) == [
+    def test_build_probe_argv_takes_no_mode(self) -> None:
+        assert _build_probe_argv() == [
             "codex",
             "exec",
-            "--sandbox",
-            "workspace-write",
             "-c",
             "approval_policy=never",
             "--skip-git-repo-check",
         ]
 
-    def test_probe_runs_the_argv_of_the_requested_mode(self) -> None:
-        runner = _sentinel_runner()
-        capability = _probe_filesystem_capability(
-            owner=TEST_OWNER,
-            runner=runner,
-            session_id="s-mode",
-            sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-        )
-        assert runner.calls[0]["argv"] == _build_probe_argv(SandboxMode.WORKSPACE_WRITE)
-        assert capability.fingerprint.sandbox_mode == "workspace-write"
-
-    def test_a_read_only_verdict_is_not_reused_for_another_mode(self) -> None:
+    def test_a_cached_payload_with_a_sandbox_mode_misses_and_reprobes(self) -> None:
+        # #4253: a pre-#4253 cache keyed with sandbox_mode no longer matches.
         _probe_filesystem_capability(
-            owner=TEST_OWNER, runner=_sentinel_runner(), session_id="s-ro"
+            owner=TEST_OWNER, runner=_sentinel_runner(), session_id="s-old"
         )
+        path = _capability_cache_path()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["fingerprint"]["sandbox_mode"] = "read-only"
+        path.write_text(json.dumps(data), encoding="utf-8")
         second = _sentinel_runner()
         _probe_filesystem_capability(
-            owner=TEST_OWNER,
-            runner=second,
-            session_id="s-ww",
-            sandbox_mode=SandboxMode.WORKSPACE_WRITE,
+            owner=TEST_OWNER, runner=second, session_id="s-new"
         )
         assert len(second.calls) == 1
+        rewritten = json.loads(path.read_text(encoding="utf-8"))
+        assert "sandbox_mode" not in rewritten["fingerprint"]
 
     def test_probe_runs_in_its_own_scratch_dir_under_state_dir(self) -> None:
         """The probe writes a sentinel file, so it must run in its own scratch
@@ -597,7 +579,11 @@ class TestCapabilityDiagnostics:
         payload = json.loads(artifact.read_text(encoding="utf-8"))
         assert payload["capable"] is True
         assert payload["reason"] is None
-        assert payload["fingerprint"]["sandbox_mode"] == "read-only"
+        assert set(payload["fingerprint"]) == {
+            "cli_version",
+            "platform",
+            "install_type",
+        }
 
     def test_cache_hit_still_records_the_session_artifact(self) -> None:
         _probe_filesystem_capability(
@@ -607,7 +593,7 @@ class TestCapabilityDiagnostics:
             owner=TEST_OWNER, runner=_sentinel_runner(), session_id="s-diag-b"
         )
         # The second session hit the cache but still has its own artifact:
-        # "which mode did THIS session run in" must be answerable per session.
+        # "what did THIS session's probe answer" must be answerable per session.
         assert (diagnostics_dir("s-diag-b") / "codex-capability.json").exists()
 
     def test_diagnostics_write_failure_is_swallowed(

@@ -35,7 +35,13 @@ from cw.codex_runner import CodexRunResult
 from cw.stage_verification.fence import LEFT_STAGED_HINT
 from cw.stage_verification.growth import DEFAULT_GROWTH_BUDGET_LINES
 from cw.ticket_snapshot import DEFAULT_SNAPSHOT_CONTEXT
-from tests._codex_review_helpers import _install_pre_commit_hook, login_context
+from tests._codex_review_helpers import (
+    _install_pre_commit_hook,
+    _is_fix_argv,
+    login_context,
+)
+from tests._review_convergence_helpers import codex_audit_fixture
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests.test_codex_fix_loop import (
     _CLEAN_DOC,
@@ -102,7 +108,7 @@ def _fix_stdins(runner: _FixLoopRunner) -> list[str]:
     stdins: list[str] = []
     for call in runner.calls:
         argv = call["argv"]
-        if isinstance(argv, list) and "workspace-write" in argv:
+        if isinstance(argv, list) and _is_fix_argv(argv):
             stdins.append(str(call["stdin"]))
     return stdins
 
@@ -228,6 +234,29 @@ class TestRepairLine:
         breach = hook_failure_breach(exc, 1, repair="turn_failed")
         assert "SECRET-ABC" not in breach.details
         assert "Repair turn: attempted once" in breach.details
+
+    def test_a_turn_message_adds_one_line_after_the_repair_line(self) -> None:
+        """#4171: a failed repair turn names codex's message."""
+        exc = _failure(_LINT_LINE)
+        breach = hook_failure_breach(
+            exc, 1, repair="turn_failed", turn_message="quota gone"
+        )
+        assert breach.details.endswith(
+            "the fix agent's repair turn failed.\nRepair turn error: quota gone"
+        )
+
+    def test_an_empty_turn_message_leaves_details_unchanged(self) -> None:
+        exc = _failure(_LINT_LINE)
+        plain = hook_failure_breach(exc, 1, repair="turn_failed")
+        empty = hook_failure_breach(exc, 1, repair="turn_failed", turn_message="")
+        assert empty.details == plain.details
+
+    def test_a_secret_scanner_park_omits_the_turn_message(self) -> None:
+        exc = _failure("- hook id: gitleaks\n- exit code: 1\nSECRET-ABC\n")
+        breach = hook_failure_breach(
+            exc, 1, repair="turn_failed", turn_message="quota gone"
+        )
+        assert "Repair turn error" not in breach.details
 
 
 class TestRepairPrompt:
@@ -481,6 +510,38 @@ class TestHookRepairTurn:
         assert out.blocker is not None
         assert "the fix agent's repair turn failed" in out.blocker.details
         assert runner.fix_calls == 2
+
+    def test_repair_turn_usage_limit_parks_as_usage_limit(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        """#4171: a usage limit on the repair turn is not a hook failure."""
+        out, _worktree_path, runner = self._loop(
+            make_git_repo,
+            "wt-repair-limit",
+            _LINT_HOOK,
+            [_MARKER_FIX, usage_limit_result()],
+        )
+
+        assert _blocker_reason(out) == "codex_usage_limit"
+        assert out.blocker is not None
+        assert out.blocker.retry_eligible is True
+        assert USAGE_LIMIT_MESSAGE.rstrip(".") in out.blocker.details
+        assert runner.fix_calls == 2
+
+    def test_a_failed_repair_turn_names_the_codex_message(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        stdout = codex_audit_fixture("failed_turn.jsonl")
+        out, _worktree_path, _runner = self._loop(
+            make_git_repo,
+            "wt-repair-message",
+            _LINT_HOOK,
+            [_MARKER_FIX, CodexRunResult(returncode=1, stdout=stdout, stderr="")],
+        )
+
+        assert _blocker_reason(out) == CODEX_FIX_HOOK_FAILED
+        assert out.blocker is not None
+        assert "Repair turn error: <redacted upstream error>" in out.blocker.details
 
     def test_repair_that_reverts_everything_is_tolerated_as_noop(
         self, make_git_repo: Callable[..., Path]

@@ -59,6 +59,7 @@ from tests._codex_review_helpers import (
 from tests._shared.base_branch_builders import ROW_BASE, push_epic_base
 from tests._shared.bindings_builders import bindings_linear_mcp
 from tests._shared.cli_preflight import _write_tracker_config
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.git_repos import git_in
 from tests._shared.outbox_builders import entries_for
 from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
@@ -578,7 +579,8 @@ def test_the_turn_is_read_only_and_has_no_timeout(
     (call,) = h.turns
     argv = call["argv"]
     assert isinstance(argv, list)
-    assert "read-only" in argv
+    assert "--sandbox" not in argv
+    assert argv.count("approval_policy=never") == 1
     assert "--output-schema" in argv
     assert call["timeout"] is None
     assert call["cwd"] == h.worktree
@@ -1561,6 +1563,22 @@ def test_model_capacity_is_retry_eligible(harness: Callable[..., Harness]) -> No
     _assert_block(result, "codex_model_capacity", stage="stage4b_pr_create")
     assert result.blocker is not None
     assert result.blocker.retry_eligible is True
+    assert h.created() == []
+
+
+def test_a_usage_limit_blocks_before_any_pr_work(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: retryable ``codex_usage_limit``, codex's message, no PR created."""
+    h = harness()
+    h.turn(result=usage_limit_result())
+    result = h.run()
+    _assert_block(result, "codex_usage_limit", stage="stage4b_pr_create")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is True
+    assert result.blocker.details.startswith(
+        f"the FINALIZE turn hit a codex usage limit: {USAGE_LIMIT_MESSAGE}"
+    )
     assert h.created() == []
 
 

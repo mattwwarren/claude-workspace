@@ -63,6 +63,9 @@ _ELIGIBLE_COMBOS: list[tuple[QueueItemStatus, str | None]] = [
     # non-operator-initiated quality signal whose escalation clock starts
     # immediately, not a deliberately-armed operator stop.
     (QueueItemStatus.BLOCKED_ON_USER, "branch_behind_main"),
+    # #4182: a conflicting base merge parks on the first fix-dispatch failure
+    # and remains eligible for the operator escalation clock.
+    (QueueItemStatus.BLOCKED_ON_USER, "fix_dispatch_merge_conflict"),
     # #2715: the lost-session park (a RUNNING row whose Session record is
     # missing) escalates and is never auto-requeued.
     (QueueItemStatus.BLOCKED_ON_USER, "running_row_session_lost"),
@@ -193,6 +196,22 @@ class TestEligibilityFormula:
         )
         assert _FIX_DISPATCH_REF_UNRESOLVED_REASON not in HOLD_DISPOSITIONS
         assert _FIX_DISPATCH_REF_UNRESOLVED_REASON not in DRAIN_DISPOSITIONS
+
+    def test_fix_dispatch_merge_conflict_park_is_escalation_eligible(self) -> None:
+        """#4182: conflict parks page and stay out of automatic row handling."""
+        from cw.dev_queue import DRAIN_DISPOSITIONS, HOLD_DISPOSITIONS
+        from cw.reconcile._shared import (
+            _FIX_DISPATCH_MERGE_CONFLICT_REASON,
+            _REAP_ELIGIBLE_DISPOSITIONS_BASE,
+        )
+        from cw.reconcile.escalation import _ELIGIBLE_DISPOSITIONS
+
+        reason = _FIX_DISPATCH_MERGE_CONFLICT_REASON
+        assert reason == "fix_dispatch_merge_conflict"
+        assert reason in _ELIGIBLE_DISPOSITIONS
+        assert reason not in _REAP_ELIGIBLE_DISPOSITIONS_BASE
+        assert reason not in HOLD_DISPOSITIONS
+        assert reason not in DRAIN_DISPOSITIONS
 
     def test_session_lost_park_is_escalation_eligible(self) -> None:
         """#2715: escalate, never requeue.

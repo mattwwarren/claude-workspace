@@ -25,10 +25,10 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-PROFILE_VERSION: Final = 1
+PROFILE_VERSION: Final = 2
 PROFILE_FILENAME: Final = "codex-review-profile.json"
 
-_MARKERS: Final = ("codex_project_docs=disabled", "codex_user_config=ignored")
+_MARKERS: Final = ("codex_project_docs=disabled", "codex_user_config=loaded")
 # Source labels, in the order of `instruction_sources`' keyword parameters.
 _SOURCE_LABELS: Final = (
     "agent_spec",
@@ -44,6 +44,7 @@ _SOURCE_LABELS: Final = (
     "prior_open_findings",
     "operator_constraints",
     "decided_scope",
+    "plan_obligations",
 )
 # Prompt inputs shared by every role, read from the renderer's keywords.
 _PASS_INPUTS: Final = (
@@ -57,6 +58,7 @@ _PASS_INPUTS: Final = (
     "prior_open_findings",
     "operator_constraints_text",
     "decided_scope_text",
+    "plan_obligations_text",
 )
 
 
@@ -88,6 +90,7 @@ def instruction_sources(
     prior_open_findings: object,
     operator_constraints_text: object,
     decided_scope_text: object,
+    plan_obligations_text: object,
 ) -> list[str]:
     """Return the labels of the non-empty prompt inputs, then the two markers.
 
@@ -108,6 +111,7 @@ def instruction_sources(
         prior_open_findings,
         operator_constraints_text,
         decided_scope_text,
+        plan_obligations_text,
     )
     present = [
         label for label, value in zip(_SOURCE_LABELS, given, strict=True) if value

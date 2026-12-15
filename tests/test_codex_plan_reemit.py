@@ -35,20 +35,32 @@ from cw.stage_verification.plan_gates import (
     check_scope_tier,
     reemit_rejection,
 )
+from tests._review_convergence_helpers import codex_audit_fixture
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
+from tests._shared.plan_round_harness import (
+    PLAN,
+    REVISED,
+)
+from tests._shared.plan_round_harness import (
+    clean as _clean,
+)
+from tests._shared.plan_round_harness import (
+    must_fix as _must_fix,
+)
+from tests._shared.plan_round_harness import (
+    revision as _revision,
+)
+from tests._shared.plan_round_harness import (
+    revision_calls as _revision_calls,
+)
+from tests._shared.plan_round_harness import (
+    stations as _stations,
+)
 from tests._tool_fakes import (
     plan_sentinel,
     plan_turn_result,
     revise_turn_result,
     stdin_contains,
-)
-from tests.test_codex_plan_revise import (
-    PLAN,
-    REVISED,
-    _clean,
-    _must_fix,
-    _revision,
-    _revision_calls,
-    _stations,
 )
 from tests.test_codex_plan_run import (
     LARGE_PLAN,
@@ -92,6 +104,9 @@ def _is_station(call: dict[str, object]) -> bool:
 
 def _station_calls(h: Harness) -> list[dict[str, object]]:
     return [c for c in h.runner.calls if _is_station(c)]
+
+
+_CAPACITY = CodexRunResult(1, codex_audit_fixture("capacity_turn_failed.jsonl"), "")
 
 
 def _reemit_reply(h: Harness, text: str, *, returncode: int = 0) -> None:
@@ -149,7 +164,10 @@ def test_the_re_emit_turn_is_read_only_and_names_the_fix(
     assert "## Fix" in stdin
     assert "**Scope tier:** small" in stdin
     assert PLAN_TURN not in stdin
-    assert "read-only" in str(call["argv"])
+    argv = call["argv"]
+    assert isinstance(argv, list)
+    assert "--sandbox" not in argv
+    assert argv.count("approval_policy=never") == 1
 
 
 @pytest.mark.parametrize(
@@ -345,13 +363,31 @@ def test_a_capacity_failure_in_the_re_emit_is_retryable(
 ) -> None:
     h = harness()
     add_turn(h.runner, NO_TIER_SMALL, tier="small")
-    _reemit_reply(h, "", returncode=1)
-    with patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True):
-        result = h.run()
+    h.runner.add(stdin_contains(REEMIT_HEADER), _CAPACITY)
+    result = h.run()
     assert result.status == "blocked"
     assert result.blocker is not None
     assert result.blocker.reason == CODEX_MODEL_CAPACITY
     assert result.blocker.retry_eligible is True
+    assert result.blocker.details.startswith(
+        "the format re-emit turn hit a model capacity limit: Selected model"
+    )
+
+
+def test_a_usage_limit_in_the_re_emit_blocks_as_such(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: the re-emit turn's usage limit, with codex's message."""
+    h = harness()
+    add_turn(h.runner, NO_TIER_SMALL, tier="small")
+    h.runner.add(stdin_contains(REEMIT_HEADER), usage_limit_result())
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_usage_limit"
+    assert result.blocker.retry_eligible is True
+    assert result.blocker.details.startswith(
+        f"the format re-emit turn hit a codex usage limit: {USAGE_LIMIT_MESSAGE}"
+    )
 
 
 def test_a_second_re_emit_is_refused(harness: Callable[..., Harness]) -> None:

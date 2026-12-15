@@ -220,6 +220,46 @@ def test_core_fix_loop_repins_the_diff_base_before_the_clean_re_review() -> None
     )
 
 
+def test_fix_dispatch_and_resume_contracts_are_pinned_in_review_docs() -> None:
+    """A conflict parks; a base merge alone keeps a pending fix actionable."""
+    review = _cmd(REVIEW)
+    appendix = _cmd(APPENDIX)
+    auto_dev = _cmd(AUTO_DEV)
+
+    assert 'FORK_POINT="$(jq -r .fork_point .cw/review-convergence.json)"' in review
+    assert "a merge-base recomputed after a base merge would reset the ledger" in review
+    assert "fix_dispatch_merge_conflict" in review
+
+    no_fix_commit = review[
+        review.index("**No fix commit") : review.index("The fix-loop agent's prompt")
+    ]
+    assert "cw session list" in no_fix_commit
+    assert "FIX_SESSIONS_RC" in no_fix_commit
+    assert "- **None:** no fix agent ran." in no_fix_commit
+    assert "- **One:** a failed cycle." in no_fix_commit
+    assert "- **Two or more:** record nothing." in no_fix_commit
+    assert "in place of the Step 3b gate" in no_fix_commit
+    assert "two `stage.errored` events" in no_fix_commit
+    assert 'cw event tail --since "$ROUND_AT" --json' in no_fix_commit
+
+    assert "git log --no-merges $PRIOR_HEAD..HEAD ^origin/<base> --oneline" in review
+    assert 'git commit --allow-empty --trailer \\"Auto-Dev-Fix-Cycle: <N>\\"' in review
+    assert (
+        "A pending `fix` stays `fix` while HEAD moved only by merges of `<base>`, "
+        "hand-resolved ones included."
+    ) in appendix
+    assert "Two failure classes do not reach this fallback." in appendix
+    assert (
+        "for a conflict, first merge `<base>` in the worktree, commit and push"
+        in appendix
+    )
+    assert "Two classes are exceptions." in auto_dev
+    assert (
+        "unless the dispatch parks the row (see *Fix-dispatch failures* below)"
+        in auto_dev
+    )
+
+
 def test_core_orders_check_voided_before_suppress_before_record_round() -> None:
     content = _cmd(REVIEW)
     voided = content.index("cw review check-voided")
@@ -1320,7 +1360,7 @@ def test_sparse_skip_token_is_never_appended_in_clean_mode() -> None:
     content = _cmd(REVIEW)
     window = _after(
         content,
-        "**Clean mode (#2787): the sparse-feedback skip never fires.**",
+        "**Clean mode: the sparse-feedback skip never fires.**",
         span=900,
     )
     assert "`rereview_skipped_sparse` is never appended in clean mode" in window

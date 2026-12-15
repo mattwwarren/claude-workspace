@@ -15,6 +15,11 @@ from cw.plan_decisions import PlanDecision, parse_plan_decisions
 
 # This ticket's own approved-plan sections, verbatim (`.cw/` is untracked).
 _PLAN = Path(__file__).parent / "fixtures" / "plan_2984_decided_sections.md"
+# The tail of a real approved plan (#3920), verbatim: the shape that recorded
+# the plan's own target files as non-goals (#4271).
+_FILE_LIST_PLAN = (
+    Path(__file__).parent / "fixtures" / "plan_3920_critical_files_after_non_goals.md"
+)
 
 
 def _texts(plan: str, kind: str) -> list[str]:
@@ -139,3 +144,56 @@ class TestThisPlan:
         assert "Why not `purpose`" in trust
         # `## Ambiguities` is NO_AMBIGUITIES and is not a decided section.
         assert all(i.kind != "plan_decision" for i in items)
+
+
+class TestFileListBlocks:
+    def test_captured_plan_records_only_its_non_goals(self) -> None:
+        items = parse_plan_decisions(_FILE_LIST_PLAN.read_text(encoding="utf-8"))
+        assert [item.kind for item in items] == ["non_goal"] * 8
+        assert items[0].text.startswith("I1 (#4248): the repair turn")
+        assert items[-1].text == (
+            "Changing `check_plan_scope_conformance.py` or its version marker."
+        )
+
+    @pytest.mark.parametrize(
+        "heading",
+        [
+            "### Critical Files for Implementation",
+            "### Critical Files",
+            "#### critical files for implementation:",
+            "### **Critical Files for Implementation**",
+            "### Critical Files for Implementation ###",
+        ],
+    )
+    def test_the_block_is_skipped_and_the_next_section_is_read(
+        self, heading: str
+    ) -> None:
+        plan = (
+            f"## Non-Goals\n\n- do not X\n\n{heading}\n\n- src/a.py\n\n"
+            "## Decisions\n\n- keep Y\n"
+        )
+        assert parse_plan_decisions(plan) == [
+            PlanDecision("non_goal", "do not X"),
+            PlanDecision("plan_decision", "keep Y"),
+        ]
+
+    def test_the_block_ends_at_the_next_heading_of_its_level(self) -> None:
+        plan = (
+            "## Decisions\n\n### D1\nUse X.\n\n"
+            "### Critical Files for Implementation\n\n- src/a.py\n\n"
+            "#### Tests\n- tests/t.py\n\n"
+            "### D2\nKeep Y.\n"
+        )
+        assert _texts(plan, "plan_decision") == ["### D1\nUse X.", "### D2\nKeep Y."]
+
+    def test_skipped_bullets_do_not_set_the_top_list_indent(self) -> None:
+        plan = (
+            "## Decisions\n\n  - first\n  - second\n\n### Critical Files\n- src/a.py\n"
+        )
+        assert _texts(plan, "plan_decision") == ["first", "second"]
+
+    def test_a_decision_heading_that_mentions_critical_files_is_kept(self) -> None:
+        plan = "## Decisions\n\n### Critical files stay untouched\nKeep them.\n"
+        assert _texts(plan, "plan_decision") == [
+            "### Critical files stay untouched\nKeep them."
+        ]

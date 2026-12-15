@@ -1,13 +1,15 @@
 """Doctor warnings for a repo review engine a lane cannot run (#3039, #3216).
 
 A ``review.engine`` runs in the claude-native review stage and, through the
-skill's ``cw-engine.json`` manifest, on a codex review lane (RFC 0018 A4). For
+skill's ``cw-engine.json`` manifest, or as one turn when it has none, on a
+codex review lane (RFC 0018 A4, #4332). For
 every client that sets one, each lane whose pipeline has a REVIEW stage gets at
 most one ``review-engine/<client>/<lane>`` warning:
 
 - claude-native: nothing;
-- codex: nothing when the default-branch manifest loads; a warning when it is
-  absent or invalid (rows park as ``review_engine_unsupported_backend``); a
+- codex: nothing when the default-branch manifest loads or is absent (an
+  absent one runs the one-turn round); a warning when it is invalid or does
+  not declare codex (rows park as ``review_engine_unsupported_backend``); a
   separate "cannot verify" warning when the repo, default branch or skill
   cannot be read, never a pass;
 - any other backend: rows park as ``review_engine_unsupported_backend``.
@@ -54,7 +56,7 @@ _UNSUPPORTED = (
 )
 _CODEX_REFUSED = (
     "review.engine is set and lane '{lane}' runs REVIEW on codex, but the "
-    "default-branch skill '{skill}' has no usable cw-engine.json "
+    "default-branch skill '{skill}' has a cw-engine.json the codex lane refuses "
     "(cause={cause}{detail}); its REVIEW rows park as "
     "review_engine_unsupported_backend. Check it with "
     "`cw review engine validate --kind manifest`."
@@ -94,8 +96,12 @@ def _lane_backend(name: str, client: ClientConfig, lane: str) -> str | None:
 
 
 def _codex_detail(read: ManifestRead, lane: str, skill: str) -> str | None:
-    """The codex-lane warning for *read*, or ``None`` when the manifest loaded."""
-    if read.status is ManifestStatus.LOADED:
+    """The codex-lane warning for *read*, or ``None`` when the lane can run it.
+
+    A loaded manifest runs the roles and an absent one runs the one-turn round
+    (#4332), so neither warns.
+    """
+    if read.status in (ManifestStatus.LOADED, ManifestStatus.ABSENT):
         return None
     if read.status is ManifestStatus.UNRESOLVABLE:
         return _CODEX_UNVERIFIED.format(lane=lane, skill=skill, cause=read.cause)

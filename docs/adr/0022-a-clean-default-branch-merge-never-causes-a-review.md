@@ -34,7 +34,7 @@ How a ticket branch meets `origin/<default>` follows three rules:
 Where this ADR names `origin/<default>`, a row with a `base_branch` reads that
 base instead (ADR-0024, RFC 0020 S3a): the merge-target reads in review
 convergence, approval, the repair fence and the scope guard. The review engine,
-its guard set and manifest, the attestation rules and the review configuration
+its manifest, the attestation rules and the review configuration
 stay on `client.default_branch`.
 
 ## Invariant
@@ -284,6 +284,15 @@ On codex, cw starts that merge for any conflicting IMPL row, repair or not, and
 the turn resolves it; the `merge_conflict_with_default_branch` block is removed.
 An entry that would advance past S2 with no turn resumes instead when its base
 conflicts.
+
+## Amendment: a fix dispatch parks on a base-merge conflict (#4182)
+
+The fix dispatch still merges nothing. When merging `origin/<base>` into the
+fix branch would conflict, the row now parks `BLOCKED_ON_USER` as
+`fix_dispatch_merge_conflict` and keeps its handoff until an operator merges,
+commits, pushes and requeues. The fix-pending rule is not the tip rule: it marks
+nothing reviewed, so it accepts hand-resolved base merges, and the next full
+round reviews the merge.
 
 ## Alternatives considered
 

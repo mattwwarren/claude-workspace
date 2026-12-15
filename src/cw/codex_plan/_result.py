@@ -77,9 +77,23 @@ RESUME_FRICTION: Final = (
     "resumed plan from .cw/plan-draft.md — prior blocked/parked attempt"
 )
 DECISIONS_NOT_RECORDED_PREFIX: Final = "plan_decisions_not_recorded: "
-#: The findings ledger (#4245) refused or failed a write; the stage goes on:
-#: ``plan_ledger_not_recorded: <exception class>``.
+#: The findings ledger (#4245) refused or failed a write:
+#: ``plan_ledger_not_recorded: <exception class>``. On an advisory run or a
+#: lineage close the stage goes on; a binding review blocks (#4254).
 PLAN_LEDGER_NOT_RECORDED_PREFIX: Final = "plan_ledger_not_recorded: "
+#: A MUST_FIX the delta basis downgraded (#4254), distinct from P2's rule
+#: downgrade: ``plan delta downgrade: Plan Reviewer <id> reason=<reason>
+#: MUST_FIX->SHOULD_FIX``.
+PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX: Final = "plan delta downgrade: "
+#: A ``resolved`` status on an already-resolved id, ignored (#4254).
+PLAN_STATUS_IGNORED_PREFIX: Final = "plan status ignored: "
+#: A revise-turn dispute cw did not record (#4254): unlisted, duplicate or
+#: blank.
+PLAN_DISPUTE_IGNORED_PREFIX: Final = "plan dispute ignored: "
+#: A reviewer ``resolved`` on a decision with no attributable operator answer,
+#: recorded as ``open`` instead (#4256):
+#: ``<prefix>Plan Reviewer <id> reason=no_attributable_answer``.
+PLAN_DECISION_UNATTRIBUTED_PREFIX: Final = "plan decision answer unattributed: "
 #: A completing run replaced an existing ``.cw/plan.md`` (#3498):
 #: ``plan_md_replaced: old=<fp|unreadable> new=<fp> backup=<ok|failed>``.
 PLAN_MD_REPLACED_PREFIX: Final = "plan_md_replaced: "
@@ -151,6 +165,25 @@ class ReviseTurnDocument(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     plan_markdown: str
+
+
+class FindingDispute(BaseModel):
+    """One revise-turn dispute: a ledger id and the evidence it is wrong (#4254)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    id: str
+    evidence: str
+
+
+class DisputingReviseDocument(ReviseTurnDocument):
+    """A findings revision's ``-o`` document: the plan plus its disputes (#4254).
+
+    ``disputes`` is nullable because strict mode makes a defaulted field so;
+    ``None`` and ``[]`` both mean none.
+    """
+
+    disputes: list[FindingDispute] | None = None
 
 
 @dataclass(frozen=True)

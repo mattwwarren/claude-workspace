@@ -58,7 +58,7 @@ from cw.codex_usage import UsageAccumulator
 from cw.events import read_events
 from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.gh import AGENT_COMMENT_MARKER
-from cw.models import SandboxMode, Stage, TicketTask
+from cw.models import Stage, TicketTask
 from cw.models.enums import OrchestratorEventType
 from cw.models.operator_constraint import OperatorConstraint
 from cw.models.usage import UsageStage
@@ -435,7 +435,7 @@ class TestFixCycleFloor:
 
         # The fix invocation ran (floor never blocked it) and the loop cleared.
         assert len(runner.calls) == 1
-        assert "workspace-write" in runner.calls[0]["argv"]  # type: ignore[operator]
+        assert _is_fix_argv(_argv_of(runner.calls[0]))
         assert out.status == "stage_complete"
 
     def test_reasoning_effort_reaches_review_fix_and_rereview(
@@ -555,18 +555,19 @@ def _stage_complete(worktree: Path) -> tuple[AutoDevResult, ReviewVerdict]:
 
 
 class TestFixInvocation:
-    def test_fix_argv_is_workspace_write_not_read_only(
+    def test_fix_argv_carries_no_sandbox_flag(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
+        # #4253: the fix turn runs in the developer's configured sandbox.
         worktree = _worktree(make_git_repo, "wt-argv")
         runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC])
         _run_loop(runner, worktree, session_id="s-argv")
 
-        fix_calls = [c for c in runner.calls if "workspace-write" in c["argv"]]  # type: ignore[operator]
-        assert fix_calls
-        for call in fix_calls:
-            assert "read-only" not in call["argv"]  # type: ignore[operator]
-            assert "-o" not in call["argv"]  # type: ignore[operator]
+        fix_argvs = [a for a in map(_argv_of, runner.calls) if _is_fix_argv(a)]
+        assert fix_argvs
+        for argv in fix_argvs:
+            assert "--sandbox" not in argv
+            assert "-o" not in argv
 
     def test_fix_prompt_excludes_should_fix(
         self, make_git_repo: Callable[..., Path]
@@ -575,7 +576,7 @@ class TestFixInvocation:
         runner = _FixLoopRunner([_MF_SF_DOC, _CLEAN_DOC])
         _run_loop(runner, worktree, session_id="s-prompt")
 
-        fix_call = next(c for c in runner.calls if "workspace-write" in c["argv"])  # type: ignore[operator]
+        fix_call = next(c for c in runner.calls if _is_fix_argv(_argv_of(c)))
         prompt = fix_call["stdin"]
         assert isinstance(prompt, str)
         assert "MFA" in prompt  # the MUST_FIX finding's summary
@@ -646,14 +647,14 @@ class TestFixInvocation:
     ) -> None:
         """#3063 (R5): ``--json`` makes the fix stdout JSONL; classification holds.
 
-        ``_park_invocation_failure`` calls only ``_classify_codex_failure``, which
-        reads the exit code, timeout and ``-o`` file: the capacity and
+        ``_park_invocation_failure`` classifies through
+        ``_classify_codex_failure``, which reads the exit code, timeout and
+        ``-o`` file, and refines only a usage limit (#4171): the capacity and
         input-too-large refinements (``_is_model_capacity_error`` and friends)
         run on the reviewer roles and the PLAN, IMPL and FINALIZE turns, never
         here. So a capacity ``turn.failed`` on a fix turn is still a plain
         ``nonzero_exit`` / ``codex_error`` park, with the JSONL in the
-        diagnostics ``stdout_excerpt``. Wiring the refinement into the fix park
-        would be a behaviour change and is filed as debt, not done here.
+        diagnostics ``stdout_excerpt`` and codex's message in the details.
         """
         worktree = _worktree(make_git_repo, "wt-fix-capacity")
         capacity = codex_audit_fixture("capacity_turn_failed.jsonl")
@@ -667,6 +668,11 @@ class TestFixInvocation:
         assert out.blocker is not None
         assert out.blocker.reason == "codex_error"
         assert out.blocker.reason != CODEX_MODEL_CAPACITY
+        assert out.blocker.retry_eligible is not True
+        assert out.blocker.details.startswith(
+            "codex fix cycle 1 failed (codex_error): Selected model is at capacity. "
+            "Please try a different model"
+        )
         bundle = diagnostics_bundle_dir("s-fix-capacity")
         (path,) = bundle.glob("fix-cycle-1-nonzero_exit-*.json")
         assert "turn.failed" in path.read_text()
@@ -2018,8 +2024,8 @@ class TestFixLoopDisabledGate:
         # run_review selects) — no re-review, since no fix cycle ran.
         # +1 for the #1709 filesystem-capability probe: loop_runner runs first
         # on a cold per-test cache and pays the probe; plain_runner's later call
-        # is a warm cache hit. The probe's argv has no "workspace-write", so
-        # _FixLoopRunner books it as a review call.
+        # is a warm cache hit. The probe's argv carries --skip-git-repo-check,
+        # so _FixLoopRunner books it as a review call.
         assert loop_runner.review_calls == plain_runner.review_calls + 1
         assert loop_result.review.fix_cycles_used == 0
         # No commits landed — the disabled gate never invoked the fix loop.
@@ -2580,7 +2586,8 @@ class TestFixPromptAndArgv:
 
     def test_argv_omits_schema_and_output_flags(self) -> None:
         argv = _build_fix_codex_argv(model="gpt-x", reasoning_effort=None)
-        assert argv[:4] == ["codex", "exec", "--sandbox", "workspace-write"]
+        assert argv[:2] == ["codex", "exec"]
+        assert "--sandbox" not in argv
         assert "--output-schema" not in argv
         assert "-o" not in argv
         assert argv[-2:] == ["-m", "gpt-x"]
@@ -2588,31 +2595,15 @@ class TestFixPromptAndArgv:
         # built-in default applies when no effort is pinned;
         # the approval override (#1767) always rides.
         assert not any(a.startswith("model_reasoning_effort=") for a in argv)
-        assert argv[4:6] == ["-c", "approval_policy=never"]
-        assert argv[6] == "--json"
+        assert argv[2:4] == ["-c", "approval_policy=never"]
+        assert argv[4] == "--json"
 
     def test_argv_pins_reasoning_effort(self) -> None:
         argv = _build_fix_codex_argv(model="gpt-x", reasoning_effort="max")
-        assert argv[:4] == ["codex", "exec", "--sandbox", "workspace-write"]
+        assert argv[:4] == ["codex", "exec", "-c", "approval_policy=never"]
         idx = argv.index("model_reasoning_effort=max")
         assert argv[idx - 1] == "-c"
         assert argv[-2:] == ["-m", "gpt-x"]
-
-    def test_argv_carries_the_injected_sandbox_mode(self) -> None:
-        # #1767: read-only is illegal at config load, so it is injected below
-        # the validator to make a dropped mode detectable.
-        argv = _build_fix_codex_argv(
-            model=None, reasoning_effort=None, sandbox_mode=SandboxMode.READ_ONLY
-        )
-        assert argv == [
-            "codex",
-            "exec",
-            "--sandbox",
-            "read-only",
-            "-c",
-            "approval_policy=never",
-            "--json",
-        ]
 
     def test_fix_argv_streams_json_and_is_not_ephemeral(self) -> None:
         # #3063: --json so the turn's usage is readable; no --ephemeral, so the
@@ -2623,7 +2614,7 @@ class TestFixPromptAndArgv:
 
 
 # ---------------------------------------------------------------------------
-# Per-role sandbox modes reach every codex call of the loop (#1767)
+# Every codex call of the loop carries the approval policy (#1767, #4253)
 # ---------------------------------------------------------------------------
 
 
@@ -2633,106 +2624,41 @@ def _argv_of(call: dict[str, object]) -> list[str]:
     return [str(arg) for arg in argv]
 
 
-def _sandbox_of(argv: list[str]) -> str:
-    return argv[argv.index("--sandbox") + 1]
-
-
-def _carries_override_after_sandbox(argv: list[str], mode: str) -> bool:
-    idx = argv.index("--sandbox")
+def _carries_exec_policy(argv: list[str]) -> bool:
     return (
-        argv[idx : idx + 4] == ["--sandbox", mode, "-c", "approval_policy=never"]
+        argv[2:4] == ["-c", "approval_policy=never"]
         and argv.count("approval_policy=never") == 1
+        and "--sandbox" not in argv
     )
 
 
-class TestFixLoopSandboxModes:
-    def test_fix_sandbox_mode_reaches_the_fix_invocation(
+class TestFixLoopExecPolicy:
+    def test_fix_failure_diagnostics_argv_records_what_ran(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
-        worktree = _worktree(make_git_repo, "wt-fix-mode")
-        runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC], [_editor()])
-        out, _ = _run_loop(
-            runner,
-            worktree,
-            session_id="s-fix-mode",
-            fix_sandbox_mode=SandboxMode.READ_ONLY,
-        )
-
-        assert out.status == "stage_complete"
-        fix_argvs = [a for a in map(_argv_of, runner.calls) if _is_fix_argv(a)]
-        assert len(fix_argvs) == 1
-        assert all(_carries_override_after_sandbox(a, "read-only") for a in fix_argvs)
-
-    def test_fix_failure_diagnostics_argv_records_the_mode_that_ran(
-        self, make_git_repo: Callable[..., Path]
-    ) -> None:
-        worktree = _worktree(make_git_repo, "wt-fix-mode-park")
+        worktree = _worktree(make_git_repo, "wt-fix-policy-park")
         runner = _FixLoopRunner(
             [_MF_DOC],
             fix_behaviors=[CodexRunResult(returncode=1, stdout="", stderr="boom")],
         )
-        _run_loop(
-            runner,
-            worktree,
-            session_id="s-fix-mode-park",
-            fix_sandbox_mode=SandboxMode.READ_ONLY,
-        )
+        _run_loop(runner, worktree, session_id="s-fix-policy-park")
 
-        bundle = diagnostics_bundle_dir("s-fix-mode-park")
+        bundle = diagnostics_bundle_dir("s-fix-policy-park")
         (path,) = bundle.glob("fix-cycle-1-nonzero_exit-*.json")
         argv = json.loads(path.read_text())["argv_sanitized"]
-        assert _carries_override_after_sandbox(argv, "read-only")
+        assert _carries_exec_policy(argv)
 
-    def test_reviewer_sandbox_mode_reaches_cycle_zero_and_rereview(
-        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        worktree = _worktree(make_git_repo, "wt-reviewer-mode")
-        result0, verdict = _blocking_stub(worktree)
-        seen: dict[str, object] = {}
-
-        def _review(**kwargs: object) -> tuple[AutoDevResult, ReviewVerdict]:
-            seen["review"] = kwargs["reviewer_sandbox_mode"]
-            return result0, verdict
-
-        clean_result, clean_verdict = _stage_complete(worktree)
-
-        def _rereview(**kwargs: object) -> tuple[object, object, object]:
-            seen["rereview"] = kwargs["reviewer_sandbox_mode"]
-            return clean_result, clean_verdict, _stub_prepared()
-
-        monkeypatch.setattr("cw.codex_fix_loop.review_pass.run_review", _review)
-        monkeypatch.setattr("cw.codex_fix_loop._driver._rereview", _rereview)
-        runner = _SequencedRunner([CodexRunResult(returncode=0, stdout="", stderr="")])
-        _run_loop(
-            runner,
-            worktree,
-            session_id="s-reviewer-mode",
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-        )
-
-        assert seen == {
-            "review": SandboxMode.WORKSPACE_WRITE,
-            "rereview": SandboxMode.WORKSPACE_WRITE,
-        }
-        # The fix invocation keeps its own (default) mode.
-        assert _sandbox_of(_argv_of(runner.calls[0])) == "workspace-write"
-
-    def test_every_codex_call_of_a_composed_loop_carries_mode_and_override(
+    def test_every_codex_call_of_a_composed_loop_carries_the_policy(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
-        worktree = _worktree(make_git_repo, "wt-composed-mode")
+        worktree = _worktree(make_git_repo, "wt-composed-policy")
         runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC], [_editor()])
-        out, _ = _run_loop(
-            runner,
-            worktree,
-            session_id="s-composed-mode",
-            reviewer_sandbox_mode=SandboxMode.WORKSPACE_WRITE,
-        )
+        out, _ = _run_loop(runner, worktree, session_id="s-composed-policy")
 
         assert out.status == "stage_complete"
         argvs = [_argv_of(c) for c in runner.calls]
         assert argvs
-        assert all(_carries_override_after_sandbox(a, "workspace-write") for a in argvs)
+        assert all(_carries_exec_policy(a) for a in argvs)
         kinds = [
             "probe"
             if "--skip-git-repo-check" in a
@@ -2742,8 +2668,7 @@ class TestFixLoopSandboxModes:
             for a in argvs
         ]
         # Probe first (cold cache), cycle-0 roles, the fix, re-review roles;
-        # the re-review's probe is a cache hit only because it asked for the
-        # same mode, so a dropped hop would show up as a read-only probe.
+        # the re-review's probe is a warm cache hit.
         assert kinds[0] == "probe"
         assert kinds.count("probe") == 1
         assert kinds.count("fix") == 1
@@ -4373,9 +4298,7 @@ class TestSeedFindings:
         )
 
         prompt = next(
-            call["stdin"]
-            for call in runner.calls
-            if "workspace-write" in str(call["argv"])
+            call["stdin"] for call in runner.calls if _is_fix_argv(_argv_of(call))
         )
         assert isinstance(prompt, str)
         assert "MFA" in prompt
@@ -4698,9 +4621,7 @@ class TestEngineThreadedThroughTheLoop:
     _SPEC = EngineRoundSpec(
         context=EngineContext(
             skill="repo-review",
-            guarded_paths=(),
             ticket_id="T-1",
-            client="test",
             default_branch="main",
         )
     )

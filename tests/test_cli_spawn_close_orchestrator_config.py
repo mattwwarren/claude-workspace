@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from cw.cli.spawn import _spawn_close_impl
-from cw.models import SessionStatus
+from cw.models import HOOK_CONTEXT_RELATIVE_PATH, SessionStatus
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.orchestrator_session import (
     orchestrator_mcp_config_path,
@@ -19,6 +19,7 @@ from tests._shared.session_seeding import (
     _seed_daemon_session,
     _seed_sessions,
 )
+from tests._shared.stop_hook_context import _write_hook_context_file
 
 
 def test_close_removes_orchestrator_mcp_config(
@@ -70,3 +71,81 @@ def test_close_leaves_other_sessions_files(
 
     assert not closed.exists()
     assert kept.exists()
+
+
+# ---------------------------------------------------------------------------
+# cw's own hook files in the main checkout (#3967)
+# ---------------------------------------------------------------------------
+
+
+def _cw_files(checkout: Path) -> list[Path]:
+    context = checkout / HOOK_CONTEXT_RELATIVE_PATH
+    return [context, context.with_name("settings.local.json")]
+
+
+def test_close_removes_main_checkout_hook_files(
+    tmp_path: Path, mock_native_daemon: FakeNativeDaemonClient
+) -> None:
+    """A legacy session homed on the main checkout loses its files on close."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    _write_hook_context_file(ws, workspace_path=ws, session_id="legacy01")
+    _seed_sessions(
+        _make_daemon_session(id="legacy01", workspace_path=ws, worktree_path=ws)
+    )
+
+    _spawn_close_impl(session_id="legacy01", native_daemon=mock_native_daemon)
+
+    assert [p.exists() for p in _cw_files(ws)] == [False, False]
+
+
+def test_reclose_removes_main_checkout_hook_files(
+    tmp_path: Path, mock_native_daemon: FakeNativeDaemonClient
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    _seed_sessions(
+        _make_daemon_session(
+            id="legacy02",
+            workspace_path=ws,
+            worktree_path=ws,
+            status=SessionStatus.COMPLETED,
+        )
+    )
+    _write_hook_context_file(ws, workspace_path=ws, session_id="legacy02")
+
+    _spawn_close_impl(session_id="legacy02", native_daemon=mock_native_daemon)
+
+    assert [p.exists() for p in _cw_files(ws)] == [False, False]
+
+
+def test_close_of_a_worker_worktree_keeps_its_files(
+    tmp_path: Path, mock_native_daemon: FakeNativeDaemonClient
+) -> None:
+    ws = tmp_path / "ws"
+    wt = tmp_path / "wt"
+    ws.mkdir()
+    wt.mkdir()
+    _write_hook_context_file(wt, workspace_path=ws, session_id="worker01")
+    _seed_sessions(
+        _make_daemon_session(id="worker01", workspace_path=ws, worktree_path=wt)
+    )
+
+    _spawn_close_impl(session_id="worker01", native_daemon=mock_native_daemon)
+
+    assert [p.exists() for p in _cw_files(wt)] == [True, True]
+
+
+def test_close_keeps_files_owned_by_another_session(
+    tmp_path: Path, mock_native_daemon: FakeNativeDaemonClient
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    _write_hook_context_file(ws, workspace_path=ws, session_id="other001")
+    _seed_sessions(
+        _make_daemon_session(id="legacy03", workspace_path=ws, worktree_path=ws)
+    )
+
+    _spawn_close_impl(session_id="legacy03", native_daemon=mock_native_daemon)
+
+    assert [p.exists() for p in _cw_files(ws)] == [True, True]

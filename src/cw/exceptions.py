@@ -456,6 +456,18 @@ class RemoteRefUnresolvedError(CwError):
     __slots__ = ()
 
 
+class BaseMergeConflictError(CwError):
+    """Merging the base branch into a fix-loop branch would conflict.
+
+    Raised by ``cw.reconcile.review_recipes.fix_agent._probe_default_merge``
+    when ``origin/<base>`` conflicts with the worktree. Nothing is merged. A
+    typed subclass so ``cw.reconcile.fix_dispatch`` parks the row
+    ``fix_dispatch_merge_conflict`` instead of the generic clear-and-revert.
+    """
+
+    __slots__ = ()
+
+
 class DisclaimerNotAcceptedError(CwError):
     """Raised when ``claude --bg`` fails because the user has not accepted
     the bypass-permissions disclaimer.

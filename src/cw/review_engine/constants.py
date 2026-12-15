@@ -39,31 +39,37 @@ ENGINE_PREAMBLE: Final = (
     "coverage PARTIAL or FAILED."
 )
 
-#: Read-only preamble each codex engine role receives (RFC 0018 A4, #3216). It
+#: The line that follows ``ENGINE_PREAMBLE`` on the one-turn codex engine round
+#: (#4332, RFC 0025 A1): the skill is read from the materialized path and
+#: followed, and the skill writes ``summary.json`` itself. ``{skill_md}`` is
+#: the materialized ``SKILL.md`` path. Section 12.10 quotes it verbatim.
+ENGINE_SKILL_INSTRUCTION: Final = "Read the skill file at {skill_md} and follow it."
+
+#: Preamble each codex engine role receives (RFC 0018 A4, #3216). It
 #: is the first text under the role prompt's ``## Agent Specification``
 #: heading. ``docs/headless-contract.md`` section 12.10 quotes it verbatim.
 ENGINE_ROLE_PREAMBLE: Final = (
-    "This is a gate step. The worktree is read-only: do not edit, stage, "
-    "commit, push or post anything, and do not write any file. Do not ask "
-    "questions. Emit only this role's findings JSON document, following the "
-    "output schema in this prompt. Report anything you could not verify as "
-    "status degraded, with the reason in detail. Grade severity by the "
-    "specification that follows; the severity bar and the trigger rule in the "
-    "output section do not apply to this role."
+    "This is a gate step. Do not write; cw verifies and refuses any change. "
+    "Do not edit, stage, commit, push or post anything, and do not write any "
+    "file. Do not ask questions. Emit only this role's findings JSON "
+    "document, following the output schema in this prompt. Report anything "
+    "you could not verify as status degraded, with the reason in detail. "
+    "Grade severity by the specification that follows; the severity bar and "
+    "the trigger rule in the output section do not apply to this role."
 )
 
-#: Read-only preamble the codex aggregation turn receives first on stdin. cw
+#: Preamble the codex aggregation turn receives first on stdin. cw
 #: writes the summary file itself and fills ``schema_version``, ``head_sha``
 #: and ``counts``. Section 12.10 quotes it verbatim.
 ENGINE_AGGREGATOR_PREAMBLE: Final = (
-    "This is a gate step. The worktree is read-only: do not edit, stage, "
-    "commit, push or post anything, and do not write any file; cw writes the "
-    "summary. Emit exactly one JSON object matching the output schema, with "
-    "only verdict, coverage, risk, risk_notes, findings, acceptance and "
-    "gate_signals; cw fills schema_version, head_sha and counts. The verdict "
-    "is FAIL if and only if at least one finding is MUST_FIX or SHOULD_FIX. "
-    "Never report coverage COMPLETE when a role document below is failed or "
-    "missing."
+    "This is a gate step. Do not write; cw verifies and refuses any change. "
+    "Do not edit, stage, commit, push or post anything, and do not write any "
+    "file; cw writes the summary. Emit exactly one JSON object matching the "
+    "output schema, with only verdict, coverage, risk, risk_notes, findings, "
+    "acceptance and gate_signals; cw fills schema_version, head_sha and "
+    "counts. The verdict is FAIL if and only if at least one finding is "
+    "MUST_FIX or SHOULD_FIX. Never report coverage COMPLETE when a role "
+    "document below is failed or missing."
 )
 
 #: The manifest a codex-capable engine commits beside its ``SKILL.md``.
@@ -79,9 +85,8 @@ MAX_SKILL_BYTES: Final = 8 * 1024 * 1024
 #: Bound on symlink hops while resolving the skill in the default-branch tree.
 MAX_SYMLINK_HOPS: Final = 8
 
-#: Exit code for a park (preflight) and for a failed round that was recorded
-#: (materialize, record). Exit 1 is a fault, exit 2 stays click's usage error.
-EXIT_PARK: Final = 3
+#: Exit code for a failed round that was recorded (materialize, record). Exit 1
+#: is a fault, exit 2 stays click's usage error.
 EXIT_ROUND_FAILED: Final = 3
 
 
@@ -100,6 +105,8 @@ class EngineRoundFailure(StrEnum):
     ENGINE_AGGREGATION_FAILED = "engine_aggregation_failed"
     #: Codex lane only (#3885): the completion checker failed or was unusable.
     ENGINE_COMPLETION_CHECK_FAILED = "engine_completion_check_failed"
+    #: Codex lane only (#4332): the one-turn engine turn exited non-zero or timed out.
+    ENGINE_TURN_FAILED = "engine_turn_failed"
 
 
 class EngineRouteRefusalCode(StrEnum):
@@ -134,6 +141,7 @@ FRICTION: Final[dict[EngineRoundFailure, str]] = {
     EngineRoundFailure.ENGINE_COMPLETION_CHECK_FAILED: (
         "engine_completion_check_failed: {reason}"
     ),
+    EngineRoundFailure.ENGINE_TURN_FAILED: "engine_turn_failed: {reason}",
 }
 
 #: ``{reason}`` values ``engine_completion_check_failed`` carries (#3885).
@@ -192,6 +200,9 @@ AGGREGATION_REASON_CODEX_MODEL_CAPACITY: Final = "codex_model_capacity"
 #: Restates ``cw.codex_review._const.CODEX_INPUT_TOO_LARGE``: this leaf module
 #: cannot import ``codex_review``, so a test pins the two copies (#3441).
 AGGREGATION_REASON_CODEX_INPUT_TOO_LARGE: Final = "codex_input_too_large"
+#: Restates ``cw.codex_review._const.CODEX_USAGE_LIMIT`` for the same reason
+#: (#4171).
+AGGREGATION_REASON_CODEX_USAGE_LIMIT: Final = "codex_usage_limit"
 AGGREGATION_REASON_MISSING_OUTPUT: Final = "missing_output"
 AGGREGATION_REASON_EMPTY_OUTPUT: Final = "empty_output"
 AGGREGATION_REASON_INVALID_JSON: Final = "invalid_json"
@@ -202,6 +213,7 @@ AGGREGATION_FAILED_REASONS: Final = frozenset(
         AGGREGATION_REASON_CODEX_ERROR,
         AGGREGATION_REASON_CODEX_MODEL_CAPACITY,
         AGGREGATION_REASON_CODEX_INPUT_TOO_LARGE,
+        AGGREGATION_REASON_CODEX_USAGE_LIMIT,
         AGGREGATION_REASON_MISSING_OUTPUT,
         AGGREGATION_REASON_EMPTY_OUTPUT,
         AGGREGATION_REASON_INVALID_JSON,

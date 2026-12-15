@@ -34,9 +34,7 @@ def _record_round_paragraph() -> str:
 
 
 def _rereview_paragraph() -> str:
-    return _line(
-        _cmd(_REVIEW), "**Clean mode (#2787): the sparse-feedback skip never fires.**"
-    )
+    return _line(_cmd(_REVIEW), "**Clean mode: the sparse-feedback skip never fires.**")
 
 
 def test_the_pin_fence_takes_the_basis_after_the_diff_base() -> None:
