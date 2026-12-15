@@ -572,6 +572,7 @@ def test_full_suite_job_runs_on_ubuntu_only() -> None:
     name that branch protection may require."""
     matrix = _job(JOB_ID)["strategy"]["matrix"]
     assert matrix["os"] == [UBUNTU]
+    assert matrix["python-version"] == ["3.13"]
     assert "matrix.os" not in CI_WORKFLOW.read_text().replace(
         "runs-on: ${{ matrix.os }}", ""
     ), "a step still branches on matrix.os"
