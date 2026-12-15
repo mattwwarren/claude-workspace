@@ -16,7 +16,7 @@ import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -43,6 +43,9 @@ from tests._shared.channel_proxy import (
     _make_test_config,
     capture_sse_url,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # ---------------------------------------------------------------------------
 # TestImportSurface
@@ -924,7 +927,9 @@ class TestWireContractIsLiveOnly:
 
 class TestHandshakeEra:
     def test_probe_refused_then_channel_declared_and_pushed(
-        self, monkeypatch: pytest.MonkeyPatch
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        memory_stream: Callable[[int], tuple[Any, Any]],
     ) -> None:
         """run_proxy against a real client's opening frames (#3968).
 
@@ -962,7 +967,7 @@ class TestHandshakeEra:
                         )
                     replies.append((await from_proxy.receive()).message)
 
-        upstream_send, upstream_read = anyio.create_memory_object_stream[Any](1)
+        upstream_send, upstream_read = memory_stream(1)
 
         @asynccontextmanager
         async def _fake_sse_client(_url: str, **_kw: Any) -> Any:
@@ -983,8 +988,6 @@ class TestHandshakeEra:
 
         run_proxy(config=config)
 
-        upstream_send.close()
-        upstream_read.close()
         refusal, handshake, pushed = replies
         assert refusal.id == "server-discover-probe-1"
         assert refusal.error.code == types.METHOD_NOT_FOUND

@@ -127,13 +127,13 @@ def test_run_with_client_fails_when_proxy_exits_early(
 
 def test_stdin_eof_exits_while_upstream_stays_open(
     monkeypatch: pytest.MonkeyPatch,
+    memory_stream: Callable[[int], tuple[Any, Any]],
 ) -> None:
-    import anyio
 
     config = _config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
-    send, read = anyio.create_memory_object_stream[Any](1)
+    _send, read = memory_stream(1)
     script = scripted_sse(monkeypatch, [Connect(read)])
 
     async def _client_script(client: ProxyClient) -> None:
@@ -146,8 +146,6 @@ def test_stdin_eof_exits_while_upstream_stays_open(
         lambda: run_proxy(_CLIENT, config=config),
         _client_script,
     )
-    send.close()
-    read.close()
 
 
 def test_stdin_eof_during_backoff_sleep_exits(
@@ -315,10 +313,11 @@ def test_upstream_goes_away_and_comes_back(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_bad_item_then_good_item(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    memory_stream: Callable[[int], tuple[Any, Any]],
 ) -> None:
     """A bad item is logged once and skipped; the link stays up."""
-    import anyio
 
     def _meta(data: dict[str, Any]) -> dict[str, str]:
         if data.get("event") == "bad":
@@ -329,7 +328,7 @@ def test_bad_item_then_good_item(
     config = _config(build_meta=_meta)
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
-    send, read = anyio.create_memory_object_stream[Any](10)
+    send, read = memory_stream(10)
     script = scripted_sse(monkeypatch, [Connect(read)])
 
     async def _client_script(client: ProxyClient) -> None:
@@ -347,17 +346,16 @@ def test_bad_item_then_good_item(
         run_with_client(
             monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
         )
-    send.close()
-    read.close()
     skips = [r for r in caplog.records if "skipping an upstream item" in r.getMessage()]
     assert len(skips) == 1
     assert skips[0].exc_info is not None
 
 
 def test_non_dict_data_item_is_skipped(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    memory_stream: Callable[[int], tuple[Any, Any]],
 ) -> None:
-    import anyio
     from mcp.shared.message import SessionMessage
     from mcp.types import JSONRPCNotification
 
@@ -365,7 +363,7 @@ def test_non_dict_data_item_is_skipped(
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
     _patch_delays(monkeypatch, 0)
-    send, read = anyio.create_memory_object_stream[Any](10)
+    send, read = memory_stream(10)
     junk = SessionMessage(
         message=JSONRPCNotification(
             jsonrpc="2.0",
@@ -387,8 +385,6 @@ def test_non_dict_data_item_is_skipped(
         run_with_client(
             monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
         )
-    send.close()
-    read.close()
     skips = [r for r in caplog.records if "skipping an upstream item" in r.getMessage()]
     assert len(skips) == 1
 
@@ -421,14 +417,14 @@ def test_backoff_doubles_to_cap(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_short_lived_connections_keep_backing_off(
     monkeypatch: pytest.MonkeyPatch,
+    memory_stream: Callable[[int], tuple[Any, Any]],
 ) -> None:
-    import anyio
 
     config = _config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
     delays = record_sleeps(monkeypatch)
-    closed_send, closed_read = anyio.create_memory_object_stream[Any](1)
+    closed_send, closed_read = memory_stream(1)
     closed_send.close()
     scripted_sse(monkeypatch, [Connect(closed_read)])
 
@@ -441,18 +437,18 @@ def test_short_lived_connections_keep_backing_off(
     run_with_client(
         monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
     )
-    closed_read.close()
 
 
-def test_healthy_connection_resets_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
-    import anyio
+def test_healthy_connection_resets_backoff(
+    monkeypatch: pytest.MonkeyPatch, memory_stream: Callable[[int], tuple[Any, Any]]
+) -> None:
 
     config = _config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
     monkeypatch.setattr(base, "_RECONNECT_HEALTHY_SECONDS", 0.0)
     delays = record_sleeps(monkeypatch)
-    closed_send, closed_read = anyio.create_memory_object_stream[Any](1)
+    closed_send, closed_read = memory_stream(1)
     closed_send.close()
     scripted_sse(monkeypatch, [Connect(closed_read)])
 
@@ -465,17 +461,17 @@ def test_healthy_connection_resets_backoff(monkeypatch: pytest.MonkeyPatch) -> N
     run_with_client(
         monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
     )
-    closed_read.close()
 
 
-def test_server_not_up_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    import anyio
+def test_server_not_up_at_start(
+    monkeypatch: pytest.MonkeyPatch, memory_stream: Callable[[int], tuple[Any, Any]]
+) -> None:
 
     config = _config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
     delays = record_sleeps(monkeypatch)
-    send, read = anyio.create_memory_object_stream[Any](10)
+    send, read = memory_stream(10)
     script = scripted_sse(
         monkeypatch,
         [Fail(ConnectionError("down")), Fail(ConnectionError("down")), Connect(read)],
@@ -498,8 +494,6 @@ def test_server_not_up_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
     assert delays[:2] == [1, 2]
     assert len(script.urls) == 3
     _assert_every_url_is_query_free(config, script.urls)
-    send.close()
-    read.close()
 
 
 @pytest.mark.parametrize(
@@ -564,13 +558,14 @@ def test_no_notice_before_initialized(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_first_connect_success_sends_no_notice(monkeypatch: pytest.MonkeyPatch) -> None:
-    import anyio
+def test_first_connect_success_sends_no_notice(
+    monkeypatch: pytest.MonkeyPatch, memory_stream: Callable[[int], tuple[Any, Any]]
+) -> None:
 
     config = _config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
-    send, read = anyio.create_memory_object_stream[Any](10)
+    send, read = memory_stream(10)
     scripted_sse(monkeypatch, [Connect(read)])
 
     async def _client_script(client: ProxyClient) -> None:
@@ -583,19 +578,18 @@ def test_first_connect_success_sends_no_notice(monkeypatch: pytest.MonkeyPatch) 
     run_with_client(
         monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
     )
-    send.close()
-    read.close()
 
 
-def test_connect_timeout_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_connect_timeout_retries(
+    monkeypatch: pytest.MonkeyPatch, memory_stream: Callable[[int], tuple[Any, Any]]
+) -> None:
     config = _config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
     monkeypatch.setattr(base, "_CONNECT_TIMEOUT_SECONDS", 0.05)
     _patch_delays(monkeypatch, 0)
-    import anyio
 
-    send, read = anyio.create_memory_object_stream[Any](1)
+    _send, read = memory_stream(1)
     script = scripted_sse(monkeypatch, [Hang(), Connect(read)])
 
     async def _client_script(client: ProxyClient) -> None:
@@ -606,8 +600,6 @@ def test_connect_timeout_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     run_with_client(
         monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
     )
-    send.close()
-    read.close()
 
 
 def test_exception_group_failure_is_retried_and_logged(
@@ -669,15 +661,16 @@ def test_base_exception_group_propagates(monkeypatch: pytest.MonkeyPatch) -> Non
     assert len(script.urls) == 1
 
 
-def test_every_attempt_url_is_query_free(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_every_attempt_url_is_query_free(
+    monkeypatch: pytest.MonkeyPatch, memory_stream: Callable[[int], tuple[Any, Any]]
+) -> None:
     """No attempt, first or later, sends a client_id, even after a success."""
-    import anyio
 
     config = _config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
     record_sleeps(monkeypatch)
-    closed_send, closed_read = anyio.create_memory_object_stream[Any](1)
+    closed_send, closed_read = memory_stream(1)
     closed_send.close()
     first_read = closed_read.clone()
     script = scripted_sse(
@@ -694,11 +687,13 @@ def test_every_attempt_url_is_query_free(monkeypatch: pytest.MonkeyPatch) -> Non
         await _wait_until(lambda: len(script.urls) >= 4)
         await client.close_stdin()
 
-    run_with_client(
-        monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
-    )
-    first_read.close()
-    closed_read.close()
+    # The clone is not the fixture's: close it even when the run fails.
+    try:
+        run_with_client(
+            monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
+        )
+    finally:
+        first_read.close()
     _assert_every_url_is_query_free(config, script.urls)
 
 
@@ -819,13 +814,13 @@ class _FakeExtension:
 
 def test_extension_registers_after_initialized_and_before_relay(
     monkeypatch: pytest.MonkeyPatch,
+    memory_stream: Callable[[int], tuple[Any, Any]],
 ) -> None:
-    import anyio
 
     config = _ext_config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
-    send, read = anyio.create_memory_object_stream[Any](10)
+    send, read = memory_stream(10)
     script = scripted_sse(monkeypatch, [Connect(read)])
     extension = _FakeExtension()
 
@@ -850,8 +845,6 @@ def test_extension_registers_after_initialized_and_before_relay(
         lambda: run_proxy(None, config=config, extension=extension),
         _client_script,
     )
-    send.close()
-    read.close()
     assert script.urls == [
         f"{config.default_base_url}{config.sse_path}?connection_id=abc"
     ]
@@ -859,16 +852,16 @@ def test_extension_registers_after_initialized_and_before_relay(
 
 def test_extension_registers_before_the_reconnect_notice(
     monkeypatch: pytest.MonkeyPatch,
+    memory_stream: Callable[[int], tuple[Any, Any]],
 ) -> None:
-    import anyio
 
     config = _ext_config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
     _patch_delays(monkeypatch, 0)
-    first_send, first_read = anyio.create_memory_object_stream[Any](10)
+    first_send, first_read = memory_stream(10)
     first_send.close()  # the first connection ends at once
-    _second_send, second_read = anyio.create_memory_object_stream[Any](10)
+    _second_send, second_read = memory_stream(10)
     scripted_sse(monkeypatch, [Connect(first_read), Connect(second_read)])
     extension = _FakeExtension()
 
@@ -899,23 +892,20 @@ def test_extension_registers_before_the_reconnect_notice(
         lambda: run_proxy(None, config=config, extension=extension),
         _client_script,
     )
-    first_read.close()
-    _second_send.close()
-    second_read.close()
 
 
 def test_reconnect_note_none_sends_no_reconnect_notice(
     monkeypatch: pytest.MonkeyPatch,
+    memory_stream: Callable[[int], tuple[Any, Any]],
 ) -> None:
-    import anyio
 
     config = _ext_config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
     _patch_delays(monkeypatch, 0)
-    first_send, first_read = anyio.create_memory_object_stream[Any](10)
+    first_send, first_read = memory_stream(10)
     first_send.close()
-    second_send, second_read = anyio.create_memory_object_stream[Any](10)
+    second_send, second_read = memory_stream(10)
     scripted_sse(monkeypatch, [Connect(first_read), Connect(second_read)])
     extension = _FakeExtension(note=None)
 
@@ -939,18 +929,17 @@ def test_reconnect_note_none_sends_no_reconnect_notice(
         lambda: run_proxy(None, config=config, extension=extension),
         _client_script,
     )
-    second_send.close()
-    first_read.close()
-    second_read.close()
 
 
-def test_shut_extension_gate_forwards_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_shut_extension_gate_forwards_nothing(
+    monkeypatch: pytest.MonkeyPatch, memory_stream: Callable[[int], tuple[Any, Any]]
+) -> None:
     import anyio
 
     config = _ext_config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
-    send, read = anyio.create_memory_object_stream[Any](10)
+    send, read = memory_stream(10)
     scripted_sse(monkeypatch, [Connect(read)])
     extension = _FakeExtension(open_gate=False)
 
@@ -970,8 +959,6 @@ def test_shut_extension_gate_forwards_nothing(monkeypatch: pytest.MonkeyPatch) -
         lambda: run_proxy(None, config=config, extension=extension),
         _client_script,
     )
-    send.close()
-    read.close()
 
 
 def test_link_notice_client_comes_from_the_extension(
