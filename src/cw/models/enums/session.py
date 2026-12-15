@@ -13,7 +13,8 @@ class SessionPurpose(StrEnum):
     # session purpose, same carve-out shape as ORCHESTRATE.
     FIX = "fix"
     # #3054 -- stage-neutral codex sessions record their stage's purpose.
-    # Declaration order is pinned by the schema golden.
+    # Declaration order is pinned by TestSessionPurpose.test_all_values in
+    # tests/test_models.py.
     PLAN = "plan"
     REVIEW = "review"
     FINALIZE = "finalize"

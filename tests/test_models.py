@@ -84,14 +84,14 @@ class TestSessionPurpose:
 
     def test_all_values(self) -> None:
         assert len(SessionPurpose) == 6
-        assert {p.value for p in SessionPurpose} == {
+        assert [p.value for p in SessionPurpose] == [
             "impl",
             "orchestrate",
             "fix",
             "plan",
             "review",
             "finalize",
-        }
+        ]
         assert "idea" not in {p.value for p in SessionPurpose}
         assert "debt" not in {p.value for p in SessionPurpose}
         assert SessionPurpose.PLAN.value == "plan"
