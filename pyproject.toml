@@ -120,6 +120,11 @@ core = "sysmon"  # as CI measures (COVERAGE_CORE: sysmon); shortens a local run
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = ["-m", "not integration"]
+# Every warning fails the run, including unraisable exceptions (unclosed
+# streams, pipes, files) and unhandled thread exceptions (#4350). An ignore
+# entry is only for a warning raised inside a third-party package, one per
+# entry, with its reason.
+filterwarnings = ["error"]
 # Why: a full-suite run left ~220K files under pytest's default basetemp on
 # the shared 1M-inode /tmp tmpfs; three runs exhausted it on 2026-09-27,
 # taking down every headless worker on the host (#2474).
