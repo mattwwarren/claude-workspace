@@ -1541,6 +1541,33 @@ def test_a_failed_tag_fetch_note_is_one_redacted_line(
     assert "second diagnostic" not in note
 
 
+def test_a_credential_straddling_the_note_cap_leaves_no_fragment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    prefix = "fatal: unable to access '"
+    head = "git fetch exited 128: "
+    # Pad so the 200-character cut falls inside the password, after "Hunter2a".
+    url_head = "https://bob:"
+    padding = "a" * (
+        changelog_sync._NOTE_REASON_LIMIT - len(head + prefix + url_head) - 8
+    )
+    url = f"{url_head}Hunter2abcdefgh@example.com/x.git/"
+    stderr = f"{prefix}{padding}{url}'\nremote: second\n"
+
+    def _failing_fetch(
+        _worktree: Path, argv: list[str], _timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 128, "", stderr)
+
+    monkeypatch.setattr(changelog_sync, "git_bounded", _failing_fetch)
+
+    (note,) = changelog_sync._fetch_release_tags(tmp_path)
+
+    assert "\n" not in note
+    assert "Hunter2" not in note
+    assert "second" not in note
+
+
 def test_the_union_merge_fetches_release_tags_and_a_clean_answer_does_not(
     tmp_path: Path, make_git_repo: Callable[..., Path]
 ) -> None:

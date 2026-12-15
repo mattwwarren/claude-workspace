@@ -304,16 +304,27 @@ def _scrub_output(text: str) -> str:
     return withhold_secret_lines(redact_secrets("\n".join(kept)))
 
 
+def _failure(argv0: str, result: subprocess.CompletedProcess[str]) -> GitFailedError:
+    """The error for a failed git call; its text is redacted before any cap.
+
+    A command in :data:`_OUTPUT_DETAIL_COMMANDS` keeps its output lines; every
+    other command keeps its first stderr line, which may still quote a remote URL
+    with a credential, so that line is redacted before its own cut too.
+    """
+    include = argv0 in _OUTPUT_DETAIL_COMMANDS
+    scrub = _scrub_output if include else redact_secrets
+    return GitFailedError(
+        failure_detail(argv0, result, include_output=include, scrub=scrub)
+    )
+
+
 def _checked(
     worktree: Path, argv: list[str], timeout: float
 ) -> subprocess.CompletedProcess[str]:
     """:func:`git_bounded`, raising :class:`GitFailedError` on a non-zero exit."""
     result = git_bounded(worktree, argv, timeout)
     if result.returncode != 0:
-        include = argv[0] in _OUTPUT_DETAIL_COMMANDS
-        raise GitFailedError(
-            failure_detail(argv[0], result, include_output=include, scrub=_scrub_output)
-        )
+        raise _failure(argv[0], result)
     return result
 
 
@@ -329,10 +340,7 @@ def _hooked(worktree: Path, argv: list[str]) -> subprocess.CompletedProcess[str]
         msg = f"git {argv[0]} could not run: {exc}"
         raise GitFailedError(msg) from exc
     if result.returncode != 0:
-        include = argv[0] in _OUTPUT_DETAIL_COMMANDS
-        raise GitFailedError(
-            failure_detail(argv[0], result, include_output=include, scrub=_scrub_output)
-        )
+        raise _failure(argv[0], result)
     return result
 
 
@@ -601,8 +609,13 @@ def _merge_in_progress(worktree: Path, timeout: float) -> bool:
 
 
 def _note_reason(exc: GitFailedError) -> str:
-    """*exc* as one capped line, for quoting inside an abort note."""
-    return " ".join(str(exc).split())[:_NOTE_REASON_LIMIT]
+    """*exc* as one redacted, capped line, for quoting inside a note.
+
+    The git output may quote a remote URL, so the whole collapsed message is
+    redacted before the cap: a credential straddling the cap would otherwise
+    lose its tail to the cut and leave a fragment the redactor cannot match.
+    """
+    return redact_secrets(" ".join(str(exc).split()))[:_NOTE_REASON_LIMIT]
 
 
 def _abort_merge(worktree: Path, timeout: float) -> list[str]:
@@ -645,8 +658,7 @@ def _fetch_release_tags(worktree: Path) -> list[str]:
     try:
         _checked(worktree, list(_TAG_FETCH_ARGV), TAG_FETCH_TIMEOUT_SECONDS)
     except GitFailedError as exc:
-        # The first stderr line may quote the remote URL, so it is redacted here.
-        return [f"release tag fetch failed ({redact_secrets(_note_reason(exc))})"]
+        return [f"release tag fetch failed ({_note_reason(exc)})"]
     return []
 
 

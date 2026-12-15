@@ -263,6 +263,7 @@ def failure_detail(
     whose failure is a hook's own report. *scrub* rewrites those kept lines
     before the cap: a caller that posts the detail passes its redaction here,
     since a cut made first can leave a secret's prefix that no longer matches.
+    The default first-line reason takes *scrub* the same way, before its cap.
     """
     if include_output:
         reason = _output_reason(result)
@@ -271,6 +272,8 @@ def failure_detail(
         return f"git {argv0} exited {result.returncode}: {reason}"[:OUTPUT_DETAIL_LIMIT]
     lines = (result.stderr or "").strip().splitlines()
     reason = lines[0] if lines else "no output"
+    if scrub is not None:
+        reason = scrub(reason)
     return f"git {argv0} exited {result.returncode}: {reason}"[:_DETAIL_LIMIT]
 
 
