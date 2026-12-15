@@ -269,12 +269,20 @@ class TestClientConfig:
             "workspace_path": "/dev/null",
             "auto_purposes": ["impl"],
         }
+        other = {**data, "name": "retired-y"}
         with caplog.at_level("WARNING", logger="cw.models.client"):
             ClientConfig.model_validate(data)
             ClientConfig.model_validate(data)
+            ClientConfig.model_validate(other)
+            ClientConfig.model_validate(other)
         assert "auto_purposes" in data  # input never mutated
-        notices = [r for r in caplog.records if "retired-x" in r.getMessage()]
-        assert len(notices) == 1
+        notices = [
+            r.getMessage() for r in caplog.records if r.name == "cw.models.client"
+        ]
+        assert len(notices) == 2
+        assert "retired-x" in notices[0]
+        assert "retired-y" in notices[1]
+        assert all("auto_purposes" in notice for notice in notices)
 
     def test_retired_auto_purposes_accepts_bogus_value(self) -> None:
         data = {
