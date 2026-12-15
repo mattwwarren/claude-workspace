@@ -1258,7 +1258,9 @@ def test_decline_job_fails_loudly_with_the_rerun_command(tmp_path: Path) -> None
         },
     )
     assert result.returncode == 1
-    assert ERROR_PREFIX in result.stdout
+    [annotation] = [
+        line for line in result.stdout.splitlines() if line.startswith(ERROR_PREFIX)
+    ]
     text = summary.read_text(encoding="utf-8")
     for needle in (
         "cancelled",
@@ -1266,6 +1268,7 @@ def test_decline_job_fails_loudly_with_the_rerun_command(tmp_path: Path) -> None
         "gh run rerun 4242",
         "https://example.invalid/run/4242",
     ):
+        assert needle in annotation
         assert needle in text
 
 
