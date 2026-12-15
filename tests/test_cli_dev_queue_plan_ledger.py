@@ -401,6 +401,19 @@ def test_the_file_is_read_when_the_record_resolves_nothing(
     assert _record(runner, tmp_path, _message(_finding())).action.value == "revise"
 
 
+def test_a_row_without_a_session_reads_only_the_file(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed(tmp_path, session_id=None)
+
+    def no_lookup(_prefix: object, **_kwargs: object) -> None:
+        msg = "a row with no session id must not be looked up"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(plan_ledger_cli, "find_session_by_id", no_lookup)
+    assert _record(runner, tmp_path, _message(_finding())).action.value == "revise"
+
+
 def test_neither_source_exits_one_naming_the_fallback(
     runner: CliRunner, tmp_path: Path
 ) -> None:

@@ -53,10 +53,6 @@ def plan_ledger_pending(task: TicketTask) -> bool:
     return ledger is not None and approval_pending(ledger)
 
 
-#: The PLAN backends whose runs record plan reviews on the findings ledger.
-_LEDGER_LANES: Final = frozenset({CODEX_BACKEND, CLAUDE_NATIVE_BACKEND})
-
-
 def plan_lane_clears_ledger(task: TicketTask, client: ClientConfig) -> bool:
     """True when *task*'s PLAN lane records plan reviews on the ledger.
 
@@ -64,7 +60,8 @@ def plan_lane_clears_ledger(task: TicketTask, client: ClientConfig) -> bool:
     """
     from cw.executor import resolve_executor_config
 
-    return resolve_executor_config(Stage.PLAN, task, client).backend in _LEDGER_LANES
+    backend = resolve_executor_config(Stage.PLAN, task, client).backend
+    return backend in (CODEX_BACKEND, CLAUDE_NATIVE_BACKEND)
 
 
 def plan_ledger_holds(
