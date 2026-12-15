@@ -28,17 +28,9 @@ DOCS = ROOT / "docs"
 HEADER = "## Blocking Review Findings"
 RULE_REFERENCE = "blocking-findings comment rule"
 
-UNREVIEWABLE_PERSISTS_ANCHOR = (
-    "**MUST_FIX persists after 1 revision cycle, headless** → EXIT "
-    '`blocked` with `blocker.reason: "plan_unreviewable"`.'
-)
-UNSOUND_FIRST_CYCLE_ANCHOR = (
-    "**MUST_FIX, 1st cycle, headless** → EXIT `blocked` with "
-    '`blocker.reason: "plan_unsound"`.'
-)
-UNSOUND_PERSISTS_ANCHOR = (
-    "**MUST_FIX persists after 1 revision cycle, headless** → EXIT "
-    '`blocked` with `blocker.reason: "plan_unsound"`.'
+BLOCKED_EXIT_ROW_ANCHOR = (
+    "- `plan_review_deadlock`, `plan_review_unconverged`, `plan_unsound`, "
+    "`plan_unreviewable` → EXIT `blocked`"
 )
 
 MECHANICAL_REJECT_ANCHOR = (
@@ -52,12 +44,12 @@ CYCLE5_HARD_EXIT_ANCHOR = (
     "notes from cycles"
 )
 
-ROW_PLAN_UNREVIEWABLE_ANCHOR = (
-    "| S1 spec review, MUST_FIX persists after 1 revision | EXIT `blocked` "
-    'with `blocker.reason: "plan_unreviewable"`'
+ROW_PLAN_UNCONVERGED_ANCHOR = (
+    "| S1 spec review, MUST_FIX persists after 3 revisions | EXIT `blocked` "
+    'with `blocker.reason: "plan_review_unconverged"`'
 )
 ROW_PLAN_UNSOUND_ANCHOR = (
-    "| S1 soundness review, MUST_FIX, headless OR persists after 1 revision "
+    "| S1 soundness review, MUST_FIX, headless "
     '| EXIT `blocked` with `blocker.reason: "plan_unsound"`'
 )
 ROW_REVIEW_BLOCKED_ANCHOR = (
@@ -70,14 +62,15 @@ MEANING_ROW_REVIEW_BLOCKED_ANCHOR = (
     "cycles (the hard cap)"
 )
 MEANING_ROW_PLAN_UNREVIEWABLE_ANCHOR = (
-    "| `plan_unreviewable` | Plan Reviewer (spec station) returned MUST_FIX "
-    "both before and after a single Step 1f.4 revision cycle — the plan "
-    "needs orchestrator triage, not another auto-revision. No branch created"
+    "| `plan_unreviewable` | Plan Reviewer (spec station) returned invalid or "
+    "unparseable review output, or a Step 1f.4 revision left no usable plan — "
+    "the plan needs orchestrator triage, not another auto-revision. No branch "
+    "created"
 )
 MEANING_ROW_PLAN_UNSOUND_ANCHOR = (
     "| `plan_unsound` | Plan Soundness Reviewer returned a MUST_FIX "
     "(direction contradicts a codified `ARCHITECTURE.md` §7/§8 rule) in a "
-    "headless run, or it persisted after a Step 1f.4 revision cycle — the "
+    "headless run (no revision cycle runs for it) — the "
     "chosen direction needs orchestrator judgment. No branch created"
 )
 
@@ -193,48 +186,29 @@ def test_step1f3_declares_blocking_findings_comment_rule() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_step1f3_plan_unreviewable_exit_posts_blocking_findings() -> None:
-    """The plan_unreviewable persists-exit posts the Plan Reviewer MUST_FIX."""
+def test_step1f3_blocked_exits_post_blocking_findings() -> None:
+    """Every headless blocked exit posts the verdict comment per the rule.
+
+    RFC 0024 P8: cw renders the station sub-sections into the ``record``
+    verdict's ``comment`` (``--comment-out``), for Plan Reviewer and Plan
+    Soundness Reviewer exits alike.
+    """
     section = _step1f3_section()
-    window = _after(section, UNREVIEWABLE_PERSISTS_ANCHOR, span=700)
-    assert "Plan Reviewer" in window
+    window = _after(section, BLOCKED_EXIT_ROW_ANCHOR, span=700)
     assert RULE_REFERENCE in window
     assert ".cw/plan-draft.md" in window
-
-
-def test_step1f3_plan_unsound_exits_post_blocking_findings() -> None:
-    """Both plan_unsound headless exits post the Plan Soundness Reviewer MUST_FIX."""
-    section = _step1f3_section()
-
-    first_cycle_window = _after(section, UNSOUND_FIRST_CYCLE_ANCHOR, span=700)
-    assert "Plan Soundness Reviewer" in first_cycle_window
-    assert RULE_REFERENCE in first_cycle_window
-
-    persists_window = _after(section, UNSOUND_PERSISTS_ANCHOR, span=700)
-    assert "Plan Soundness Reviewer" in persists_window
-    assert RULE_REFERENCE in persists_window
-
-
-# ---------------------------------------------------------------------------
-# 5. The existing "Do NOT post the plan text" sentences survive (AC2).
-# ---------------------------------------------------------------------------
+    assert "post `comment` when non-empty" in window
+    rule = _after(section, "**Blocking-findings comment rule (#1815).**", span=1200)
+    assert "`record --comment-out .cw/plan-blocking-findings.md`" in rule
+    assert "--body-file .cw/plan-blocking-findings.md" in rule
 
 
 def test_blocking_findings_rule_still_forbids_posting_plan_text() -> None:
-    """Lines 347/355's existing 'Do NOT post ... to Linear' sentences are untouched.
-
-    Line 357 (plan_unsound persists-after-cycle) carries no such sentence
-    today and this ticket does not add one — see the plan's Touch-point
-    Contract for line 357. Coverage for that bullet is the posting-sentence
-    assertion in test_step1f3_plan_unsound_exits_post_blocking_findings above.
-    """
+    """The blocked exits and the rule still forbid posting the plan text."""
     section = _step1f3_section()
-
-    unreviewable_window = _after(section, UNREVIEWABLE_PERSISTS_ANCHOR, span=400)
-    assert "Do NOT post the stale plan to the ticket." in unreviewable_window
-
-    unsound_first_cycle_window = _after(section, UNSOUND_FIRST_CYCLE_ANCHOR, span=400)
-    assert "Do NOT post the plan to the ticket." in unsound_first_cycle_window
+    window = _after(section, BLOCKED_EXIT_ROW_ANCHOR, span=400)
+    assert "Do NOT post the plan to the ticket." in window
+    assert "it must never post the plan text itself" in section
 
 
 # ---------------------------------------------------------------------------
@@ -307,7 +281,7 @@ def test_auto_dev_decision_rows_mention_blocking_findings_comment() -> None:
     """The three S1/S3 decision rows note the new tracker comment."""
     content = _cmd("auto-dev.md")
     for row_anchor in (
-        ROW_PLAN_UNREVIEWABLE_ANCHOR,
+        ROW_PLAN_UNCONVERGED_ANCHOR,
         ROW_PLAN_UNSOUND_ANCHOR,
         ROW_REVIEW_BLOCKED_ANCHOR,
     ):

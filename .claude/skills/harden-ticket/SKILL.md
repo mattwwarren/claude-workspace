@@ -21,7 +21,8 @@ description: >-
 ## Why this exists
 
 The auto-dev pipeline pauses a run when it finds an ambiguity, and its plan
-reviewer exits `plan_unreviewable` after a **single** revision cycle. For a
+reviewer ends the dispatch (`plan_unreviewable`, `plan_review_unconverged` or
+`plan_review_deadlock`) after at most three revision rounds. For a
 non-trivial ticket, the reviewer (and the ambiguity scanner) tends to surface
 problems **one at a time, across separate runs** — each run costs ~10 minutes
 plus a re-dispatch. A ticket can burn 4–6 runs converging on a plan the

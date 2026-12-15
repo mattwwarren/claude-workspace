@@ -4,11 +4,12 @@ Pure-markdown assertions over the auto-dev pipeline instruction files, in the
 ``_cmd`` / ``_appendix`` / ``_after`` convention of
 ``test_plan_format_only_findings.py``. ``.claude/scripts/check_ticket_quotes.py``
 is the deterministic fact source: the orchestrator runs it before each Plan
-Reviewer spawn, merges every ``unmatched`` entry into the reviewer's findings as
-MUST_FIX with the reserved category ``Citation``, and the reviewer's Check 5
-renders the verdict without ever re-verifying a quote. A Citation-only
-MUST_FIX gets its own independent, one-shot revision cycle modeled on the
-Format-Only cycle.
+Reviewer spawn, every ``unmatched`` entry becomes a MUST_FIX with the reserved
+category ``Citation``, and the reviewer's Check 5
+renders the verdict without ever re-verifying a quote. On a dispatched row
+the orchestrator passes the ``unmatched`` entries to ``cw dev-queue plan-ledger
+record --quote-verdicts`` and cw records them (RFC 0024 P8); the one-shot
+Citation-only revision cycle is retired.
 """
 
 from pathlib import Path
@@ -23,16 +24,7 @@ SECTION_HEADING = "## Step 1f.2a: ticket-quote pre-pass (#1502)"
 EL_TAG = "<!-- el: plan.ticket-quote-pre-pass -->"
 STUB_ANCHOR = "**Ticket-quote pre-pass (#1502).**"
 INPUT_ANCHOR = "**Mechanical ticket-quote verdicts:**"
-CITATION_BULLET_ANCHOR = (
-    "- **MUST_FIX where every persisting finding's category is exactly `Citation`"
-)
-CITATION_FALLTHROUGH_ANCHOR = (
-    "- **MUST_FIX persists after the citation-only cycle (still all `Citation`)**"
-)
-CITATION_REVISION_ANCHOR = "**Citation-only revision (#1502, #1523).**"
-FORMAT_ONLY_REVISION_ANCHOR = "**Format-only revision (defense-in-depth).**"
 CHECKPOINT_ANCHOR = "**Headless only — checkpoint the revised draft (#1778).**"
-RANGE_BEGIN = "<!-- el-begin: plan.headless-only-checkpoint-revised-draft -->"
 CHECK5_REJECT = (
     "**Reject (MUST_FIX) if** the supplied `Mechanical ticket-quote verdicts` "
     "list a non-empty `unmatched` array: emit one MUST_FIX finding per entry, "
@@ -177,82 +169,28 @@ def test_reviewer_prompt_carries_mechanical_verdicts_input() -> None:
     assert "never re-verifies it" in window
 
 
-def test_orchestrator_merges_unmatched_entries_as_citation_must_fix() -> None:
+def test_orchestrator_passes_unmatched_entries_to_the_ledger() -> None:
+    """cw records each pre-pass ``unmatched`` entry as a Citation MUST_FIX (P8)."""
     section = _section()
-    assert "MUST_FIX" in section
-    assert "category `Citation`" in section
-    assert "exact quote string" in section
-    assert "whether or not the reviewer repeated it" in section
+    assert "`cw dev-queue plan-ledger record --quote-verdicts`" in section
+    assert "binding `Citation` MUST_FIX" in section
+    assert "re-runs this pre-pass first" in section
 
 
-def test_step1f3_has_citation_only_gating_bullet() -> None:
+def test_step1f2_always_passes_the_verdicts_to_record() -> None:
     content = _cmd("auto-dev-plan.md")
-    window = _after(content, CITATION_BULLET_ANCHOR, span=700)
-    assert "citation cycle not yet used (any scope, any mode)" in window
-    assert "**citation-only mode**" in window
-    assert "does not require or consume the standard revision-cycle budget" in window
-    assert "re-run the Step 1f.2a pre-pass first" in window
+    window = _after(content, "**Ledger procedure (dispatched headless row).**", 1400)
+    assert "run the Step 1f.2a pre-pass" in window
+    assert "The pre-pass always runs" in window
+    assert "omit `--quote-verdicts` only when it is `unavailable`" in window
 
 
-def test_step1f3_citation_fallthrough_bullet() -> None:
-    content = _cmd("auto-dev-plan.md")
-    window = _after(content, CITATION_FALLTHROUGH_ANCHOR, span=500)
-    assert 'falls through to the standard "persists after 1 revision cycle"' in window
-    assert "plan_unreviewable" in window
-    assert "one-shot, not a second standard cycle" in window
-
-
-def test_citation_bullets_precede_generic_first_cycle() -> None:
-    content = _cmd("auto-dev-plan.md")
-    gating = content.index(CITATION_BULLET_ANCHOR)
-    fallthrough = content.index(CITATION_FALLTHROUGH_ANCHOR)
-    generic = content.index("- **MUST_FIX, 1st cycle, Small or interactive**")
-    soundness = content.index("*Plan Soundness Reviewer verdicts:*")
-    assert gating < fallthrough < generic < soundness
-
-
-def test_mixed_category_goes_through_standard_cycle() -> None:
-    content = _cmd("auto-dev-plan.md")
-    window = _after(content, CITATION_BULLET_ANCHOR, span=1600)
-    assert "mixed-category or soundness-co-occurring MUST_FIX" in window
-    assert "standard cycle" in window
-    assert "`Citation` findings riding along" in window
-
-
-def test_step1f4_citation_only_revision_paragraph() -> None:
-    content = _cmd("auto-dev-plan.md")
-    window = _after(content, CITATION_REVISION_ANCHOR, span=2400)
-    assert "independent axis" in window
-    assert "does **not** decrement" in window
-    assert "capped at **1 attempt**" in window
-    assert 'fall through to the standard "persists after 1 revision cycle"' in window
-    assert "verbatim findings from every station that returned MUST_FIX" in window
-    assert (
-        "replace it with a verbatim quote that exists in the supplied ticket" in window
-    )
-    assert "re-read the cited source" in window
-    assert "leaving the touch-point's claim unchanged" in window
-
-
-def test_citation_paragraph_between_format_only_and_checkpoint() -> None:
-    content = _cmd("auto-dev-plan.md")
-    format_only = content.index(FORMAT_ONLY_REVISION_ANCHOR)
-    citation = content.index(CITATION_REVISION_ANCHOR)
-    checkpoint = content.index(CHECKPOINT_ANCHOR)
-    assert format_only < citation < checkpoint
-    raw = _cmd("auto-dev-plan.md", raw=True)
-    assert raw.index(CITATION_REVISION_ANCHOR) < raw.index(RANGE_BEGIN)
-
-
-def test_checkpoint_clause_names_citation_only_cycle() -> None:
+def test_checkpoint_clause_names_a_revision() -> None:
     content = _cmd("auto-dev-plan.md")
     window = _after(content, CHECKPOINT_ANCHOR, span=400)
-    assert (
-        "from the standard MUST_FIX revision cycle, the format-only revision "
-        "cycle, or the citation-only revision cycle —" in window
-    )
-    assert "standard MUST_FIX revision cycle" in window
-    assert "format-only revision cycle" in window
+    assert "returns a new plan text — from a revision —" in window
+    assert "citation-only" not in window
+    assert "format-only" not in window
     assert "draft-rewrite rule" in _after(content, CHECKPOINT_ANCHOR, span=900)
 
 
@@ -323,14 +261,11 @@ def test_no_v3_marker_text_and_marker_versions_unchanged() -> None:
     assert "`plan-spec` `v2`, `plan-soundness` `v1`" in content
 
 
-def test_format_only_bullets_and_paragraph_unchanged() -> None:
+def test_no_one_shot_citation_or_format_only_cycle_remains() -> None:
+    """RFC 0024 P8: the ledger's revision budget replaced both one-shot cycles."""
     content = _cmd("auto-dev-plan.md")
-    assert (
-        "- **MUST_FIX where every persisting finding's category is exactly "
-        "`Format-Only`, format-only cycle not yet used (any scope, any mode)**"
-    ) in content
-    assert FORMAT_ONLY_REVISION_ANCHOR in content
-    assert "This format-only cycle is itself capped at **1 attempt**" in content
+    for retired in ("format-only cycle", "citation-only cycle", "citation-only mode"):
+        assert retired not in content
 
 
 def test_plan_stations_keep_sonnet_pins() -> None:

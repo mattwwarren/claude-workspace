@@ -1055,7 +1055,7 @@ directly (see §6 in [`session-disposition.md`](session-disposition.md)).
 | `merge_pending` | PR created but CI/merge gate not yet cleared (#899). Not a failure — the task parks with `pr_url` preserved; monitor/merge the PR. Do **not** re-dispatch. |
 | `scope_exceeded` | Scope rejection; the orchestrator relaxes the constraint and re-dispatches, or closes the ticket only when its acceptance criteria are verified satisfied (cite the merged PR/commit in the close comment) or it is verified duplicate/obsolete (cite the superseding ticket). |
 | `forbidden_area` | Forbidden-area rejection; the orchestrator updates constraints or reroutes. |
-| `blocked` | Triage `blocker.reason`. Check `blocker.retry_eligible` and `blocker.recovery_hint`. `blocker.reason: "plan_unreviewable"` / `"plan_unsound"` mean plan review needs orchestrator judgment. On a codex PLAN lane, `"plan_review_unconverged"` (an open blocking finding after the third revision) and `"plan_review_deadlock"` (an unchanged section or a dispute held twice) are not retry-eligible: read the findings in `blocker.details`, then answer with `cw dev-queue resolve <T> -c <C> --file <decisions.md>` (a deadlock needs new text; see the "Review rounds" bullet of the codex PLAN section below) — if the pipeline bounces repeatedly on an intricate ticket, use the **spec-driven subagent escape hatch** (§7) rather than retrying. A `blocked` at FINALIZE with `blocker.reason: "agent_block"` self-heals: dispatch auto-regresses the ticket to IMPL (up to 2 regressions, #770) — no operator action. |
+| `blocked` | Triage `blocker.reason`. Check `blocker.retry_eligible` and `blocker.recovery_hint`. `blocker.reason: "plan_unreviewable"` / `"plan_unsound"` mean plan review needs orchestrator judgment. On either PLAN lane (codex, or claude-native through `cw dev-queue plan-ledger`), `"plan_review_unconverged"` (an open blocking finding after the third revision) and `"plan_review_deadlock"` (an unchanged section or a dispute held twice) are not retry-eligible: read the findings in `blocker.details`, then answer with `cw dev-queue resolve <T> -c <C> --file <decisions.md>` (a deadlock needs new text; see the "Review rounds" bullet of the codex PLAN section below) — if the pipeline bounces repeatedly on an intricate ticket, use the **spec-driven subagent escape hatch** (§7) rather than retrying. A `blocked` at FINALIZE with `blocker.reason: "agent_block"` self-heals: dispatch auto-regresses the ticket to IMPL (up to 2 regressions, #770) — no operator action. |
 | `merge_gate_blocked` | A prior pipeline PR is still open. The orchestrator merges or closes it, then re-dispatches. The row has no PR of its own to repair, so its release is a plain `cw dev-queue requeue`, not a regress. Each consecutive park on the same gate backs the row off before it can be claimed again: 60 s, doubling to a 900 s cap (#2717). The page's `breadcrumbs` read `occurrence=N next_eligible_at=<ISO>`. `cw dev-queue requeue` bypasses the wait, and under `reap_policy: auto` the Variant B release clears it once the blocking PR is MERGED or CLOSED. The delays are fixed constants, not configurable; set the per-client `gate_block_backoff_enabled` setting to `false` to disable the rollout; the next claim ignores a gate-owned wait already stamped on a row (a usage-limit or spawn-error window still holds). While waiting, `cw dev-queue show` and lane summaries label the row `spawn_error_backoff`. To stop the park altogether for a client, set `merge_gate_enabled: false` in `clients.yaml` (#2851, operator-only; `cw doctor` lists it as `merge-gate/<client>`); the worker then skips Stage 4a, notes `merge gate disabled by client config` in `friction_highlights`, and never emits this status. Risk: a PR that conflicts with an open sibling is created anyway, and whichever merges second needs a manual rebase. |
 | `stale_dispatch` | **This** ticket already has an open, unmerged PR from an earlier dispatch (#1862) — distinct from `merge_gate_blocked`, which is about a *different* ticket's PR. The session found it and refused rather than re-implementing work already in review; `blocker.details` names the PR. Land or close that PR, then `cw dev-queue requeue <T> -c <client>`. Re-dispatching first just reproduces the refusal. |
 
@@ -5271,25 +5271,26 @@ document; cw, outside the turn, does everything else:
     three plan-review reasons (`plan_unreviewable`, `plan_review_unconverged`,
     `plan_review_deadlock`) and never a decision line.
   - **`cw dev-queue approve`.** A PLAN row whose ledger is pending (an open
-    blocking gap or open decision, or an unreadable ledger) on a codex PLAN
-    lane is re-queued at PLAN even with a signed plan comment; the approval is
+    blocking gap or open decision, or an unreadable ledger) on a codex or
+    claude-native PLAN lane is re-queued at PLAN even with a signed plan comment; the approval is
     recorded on the row but does not clear the ledger. The auto-adopt gate
     recipe does the same and records `plan_ledger_pending: True` in its
     event. The claim-time approved-draft bypass is also skipped.
-  - **Lane no longer codex.** If a reviewed plan's ledger is pending and the
-    row's PLAN lane no longer runs codex, no run on that lane can clear the
-    ledger: `approve` refuses with nothing changed, and the auto-adopt recipe
-    skips the row (and the park pages the operator). Either restore the
-    lane's `codex` PLAN backend (or, while the row is PENDING, move it to a
-    codex lane) and run `approve` again, or override with `cw dev-queue
+  - **Lane with no plan-review backend.** If a reviewed plan's ledger is
+    pending and the row's PLAN lane runs a backend with no plan-review lane
+    (opencode), no run on that lane can clear the ledger: `approve` refuses
+    with nothing changed, and the auto-adopt recipe skips the row (and the
+    park pages the operator). Either set the lane's PLAN backend to `codex` or
+    `claude-native` (or, while the row is PENDING, move it to such a lane)
+    and run `approve` again, or override with `cw dev-queue
     requeue <T> -c <C> --stage impl` (needs a signed-off plan and no returned
     plan awaiting signature).
   - **Upgrade.** The ledger schema is 2. Findings recorded under schema 1 are
     record-only: they stay in the ledger as history but do not gate, and the
     next binding review is a full read that records what still applies. Restart
     `cw dev-queue serve` after upgrading: an older cw reads a v2 ledger as
-    `too_new`. The optional `decision_park` field is additive and keeps
-    schema 2, but a cw older than it reads a ledger this cw wrote as
+    `too_new`. The optional `decision_park` field and the `revisions_used`
+    count are additive and keep schema 2, but a cw older than them reads a ledger this cw wrote as
     `invalid`, not `too_new`, so upgrade every cw that dispatches or serves
     the queue together.
   The ledger's open SHOULD_FIX findings now reach implementation and code review
