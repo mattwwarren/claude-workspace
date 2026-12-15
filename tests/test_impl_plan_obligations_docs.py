@@ -7,6 +7,7 @@ so the docs and the code cannot drift.
 
 from __future__ import annotations
 
+from cw.context_queue_metadata import PLAN_OBLIGATIONS_KEY
 from cw.plan_ledger._obligations import (
     HANDLED_LINE,
     NOT_NEEDED_LINE,
@@ -14,8 +15,6 @@ from cw.plan_ledger._obligations import (
     PLAN_OBLIGATIONS_UNREADABLE,
     SCOPE_OWNER_ACTION,
 )
-
-from cw.context_queue_metadata import PLAN_OBLIGATIONS_KEY
 from tests._shared.workflow_text import _bash_fences, _cmd, _norm, _section_between
 
 _IMPL_TAG = "<!-- el: impl.plan-obligations -->"

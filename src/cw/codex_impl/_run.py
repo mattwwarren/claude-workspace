@@ -97,6 +97,7 @@ from cw.models import CODEX_BACKEND, OrchestratorEventType
 from cw.models.bindings import Harness
 from cw.models.branch import resolve_base_branch
 from cw.models.enums import StageIdentifier
+from cw.plan_ledger import PLAN_OBLIGATIONS_UNREADABLE, LedgerUntrustedError
 from cw.stage_verification.baseline import stage_cycle
 from cw.stage_verification.fence import staged_set_breach
 from cw.stage_verification.impl_block import (
@@ -353,6 +354,10 @@ class _Run:
         except RenderError as exc:
             return ImplBlock(
                 PLAN_MISSING_CONTEXT_BLOCKER_REASON, f"render failed: {exc}"
+            )
+        except LedgerUntrustedError as exc:
+            return ImplBlock(
+                IMPL_FAILED, f"{PLAN_OBLIGATIONS_UNREADABLE}: {exc.reason}"
             )
 
     def turn(self, prompt: str, scratch: Path) -> CodexRunResult | ImplBlock:
