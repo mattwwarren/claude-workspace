@@ -348,7 +348,7 @@ def engine_repo(make_git_repo: Callable[..., Path]) -> EngineRepo:
 def test_a_base_row_on_the_codex_lane_reads_the_default_branch_manifest(
     engine_repo: EngineRepo,
 ) -> None:
-    # The epic branch deleted the manifest: reading the row's base would refuse.
+    # The epic branch's manifest is invalid: reading the row's base would refuse.
     push_epic_branch(engine_repo, edit_engine=True)
     client = ClientConfig(
         name=engine_repo.client,

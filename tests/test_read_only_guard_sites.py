@@ -34,12 +34,12 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
     ),
     ("codex_review/_roles.py", "_run_codex_with_audit_degrade"): (
         GUARDED,
-        "reviewer roles and the engine aggregator; one before/verify spans the "
-        "audit-flag retry",
+        "reviewer roles, the engine aggregator and the one-turn engine turn "
+        "(#4332); one before/verify spans the audit-flag retry",
     ),
     ("codex_review/_roles.py", "_build_generic_codex_argv"): (
         GUARDED,
-        "argv of the guarded reviewer and aggregator launch",
+        "argv of the guarded reviewer, aggregator and engine-turn launch",
     ),
     ("codex_plan/_run.py", "_guarded_run"): (GUARDED, "PLAN scan/revision turn"),
     ("codex_plan/_argv.py", "build_plan_argv"): (GUARDED, "PLAN argv"),
