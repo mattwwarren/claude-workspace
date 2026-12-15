@@ -23,12 +23,22 @@ from cw.plan_ledger import (
     complete_lineage,
     ledger_path,
     read_ledger,
-    record_station_review,
     section_for,
 )
 from cw.plan_ledger import _models as ledger_models
 from cw.plan_ledger import _record as ledger_record
 from tests._review_history_helpers import client_config
+from tests._shared.plan_ledger_builders import (
+    FINDING_EVIDENCE_TEXT,
+    PLAN_A,
+    STATION,
+)
+from tests._shared.plan_ledger_builders import (
+    make_reviewed_finding as _finding,
+)
+from tests._shared.plan_ledger_builders import (
+    record_plan_round as _record,
+)
 from tests._shared.review_builders import _make_finding
 from tests._ticket_view_helpers import (
     ACME,
@@ -43,42 +53,9 @@ if TYPE_CHECKING:
 
     from cw.models import ClientConfig
 
-STATION = "Plan Reviewer"
-PLAN_A = "## Summary\n\nAdd the widget.\n\n## Files Modified\n\n- src/cw/widget.py\n"
 PLAN_B = PLAN_A.replace("Add the widget.", "Add the gadget.")
 PLAN_C = PLAN_A.replace("Add the widget.", "Add the sprocket.")
 FINDING_SUMMARY_TEXT = "SUMMARY-TEXT-NOT-FOR-LOGS"
-FINDING_EVIDENCE_TEXT = "EVIDENCE-TEXT-NOT-FOR-LOGS"
-
-
-def _finding(summary: str, severity: str = "SHOULD_FIX") -> ReviewedFinding:
-    return ReviewedFinding(
-        finding=_make_finding(
-            summary=summary,
-            severity=severity,
-            file=".cw/plan.md",
-            line_start=3,
-            line_end=3,
-            evidence=FINDING_EVIDENCE_TEXT,
-        )
-    )
-
-
-def _record(
-    client: ClientConfig,
-    plan: str = PLAN_A,
-    *findings: ReviewedFinding,
-    reviewed: bool = True,
-) -> PlanLedger:
-    return record_station_review(
-        client,
-        ACME_TICKET,
-        station=STATION,
-        plan_text=plan,
-        draft_fingerprint=compute_plan_draft_fingerprint(plan),
-        findings=findings,
-        reviewed=reviewed,
-    )
 
 
 def _stored() -> PlanLedger:
@@ -296,16 +273,13 @@ def test_a_tampered_ledger_is_untrusted(client: ClientConfig) -> None:
     assert path.read_text(encoding="ascii") == "{}"
 
 
-def test_an_unreadable_ledger_is_untrusted_invalid(
-    client: ClientConfig, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_an_unreadable_ledger_is_untrusted_invalid(client: ClientConfig) -> None:
     _record(client, PLAN_A)
-
-    def _denied(_task: object) -> None:
-        msg = "permission denied"
-        raise PermissionError(msg)
-
-    monkeypatch.setattr(ledger_record, "read_ledger", _denied)
+    digest = queue_row().plan_ledger_digest
+    assert digest is not None
+    path = ledger_path(ACME, ACME_TICKET, digest)
+    path.unlink()
+    path.mkdir()
     with pytest.raises(LedgerUntrustedError) as exc_info:
         _record(client, PLAN_B)
     assert exc_info.value.reason == "invalid"

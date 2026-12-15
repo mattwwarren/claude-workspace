@@ -88,6 +88,11 @@ from tests._shared.operator_direction_builders import (
     make_resolution,
 )
 from tests._shared.outbox_builders import enqueue
+from tests._shared.plan_ledger_builders import (
+    make_ledger_finding,
+    seed_ledger,
+    untrusted_digest,
+)
 from tests._shared.review_builders import _make_finding, write_review_verdict_envelope
 from tests._shared.scope_grant_builders import GRANT_SLUG, make_grant
 from tests._shared.ticket_context import make_comment, make_snapshot, make_snapshot_from
@@ -2211,3 +2216,141 @@ def test_plan_missing_names_identity_unresolved_with_no_operator_ids(
     assert result.blocker is not None
     assert result.blocker.details.startswith(".cw/plan.md is absent")
     assert "identity_unresolved:" in result.blocker.details
+
+
+# --- plan obligations (#4255) -----------------------------------------------
+
+OBLIGATION_ID = "PF-aaaaaaaa-1"
+RESOLVED_ID = "PF-aaaaaaaa-2"
+OBLIGATION_LINES = [
+    f"plan_obligation: {OBLIGATION_ID} handled code={WIDGET} test=tests/t.py::test_w",
+    "plan_obligation: PF-aaaaaaaa-3 not_needed: the plan supersedes it",
+    "plan_obligation: PF-aaaaaaaa-4 out_of_scope: src/cw/other.py needs the file",
+]
+SCOPE_OWNER_ENTRY = f"scope_owner_plan_obligation: {OBLIGATION_ID} src/cw/other.py"
+
+
+def _obligation_updates() -> dict[str, object]:
+    """Row updates carrying a ledger with one open and one resolved obligation.
+
+    Claude does not write the ledger until P8, so the ledger is seeded here.
+    """
+    digest = seed_ledger(
+        make_ledger_finding(OBLIGATION_ID),
+        make_ledger_finding(RESOLVED_ID, status="resolved"),
+        ticket_id=TICKET,
+        client="test",
+    )
+    return {"plan_ledger_digest": digest}
+
+
+def _impl_prompt(h: Harness) -> str:
+    (call,) = h.impl_calls
+    return str(call["stdin"])
+
+
+def test_a_claude_plan_ledger_reaches_the_codex_impl_prompt(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_obligation_updates())
+    h.turn()
+    result = h.run()
+    assert result.status == "stage_complete"
+    prompt = _impl_prompt(h)
+    assert f"- id: {OBLIGATION_ID}" in prompt
+    assert RESOLVED_ID not in prompt
+
+
+@pytest.mark.usefixtures("project_walk_stops_at_state_dir")
+def test_a_recovered_plan_still_carries_the_obligations(
+    harness: Callable[..., Harness], tmp_path: Path
+) -> None:
+    approved = "<!-- plan-spec-reviewed: 2026-11-19 -->\n" + PLAN
+    snapshot = make_snapshot_from(
+        [make_comment("p1", body=approved, author_id="operator-1")],
+        ticket_id=normalize_ticket_id(TICKET),
+        client="test",
+    )
+    h = harness(plan=None, snapshot=snapshot, task_updates=_obligation_updates())
+    h.turn()
+    h.runner.add(
+        stdin_contains(REFRESH_TURN_MARKER),
+        _refresh_reply(
+            comments=[{"id": "p1", "author_id": "operator-1", "body": approved}]
+        ),
+    )
+    client = _tracked_client(tmp_path, TRACKER_LINEAR)
+    h.client = client.model_copy(
+        update={"bindings": bindings_linear_mcp(operator_ids=["operator-1"])}
+    )
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert "plan_recovered: snapshot" in result.friction_highlights
+    assert f"- id: {OBLIGATION_ID}" in _impl_prompt(h)
+
+
+def test_a_fresh_checkout_still_carries_the_obligations(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_obligation_updates())
+    assert not list((h.worktree / ".cw").glob("*ledger*"))
+    h.turn()
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert f"- id: {OBLIGATION_ID}" in _impl_prompt(h)
+
+
+@pytest.mark.parametrize("reason", ["missing", "mismatch"])
+def test_an_untrusted_ledger_blocks_before_the_turn(
+    harness: Callable[..., Harness], reason: str
+) -> None:
+    h = harness(
+        task_updates={
+            "plan_ledger_digest": untrusted_digest(
+                reason, ticket_id=TICKET, client="test"
+            )
+        }
+    )
+    h.turn()
+    result = h.run()
+    _assert_block(result, "impl_failed")
+    assert result.blocker is not None
+    assert result.blocker.details == f"plan_obligations_unreadable: {reason}"
+    assert result.blocker.retry_eligible is False
+    assert h.impl_calls == []
+
+
+def test_the_obligation_records_survive_into_the_result(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_obligation_updates())
+    h.turn(friction_highlights=OBLIGATION_LINES, next_actions=[SCOPE_OWNER_ENTRY])
+    result = h.run()
+    assert result.status == "stage_complete"
+    for line in OBLIGATION_LINES:
+        assert line in result.friction_highlights
+    assert result.next_actions == [SCOPE_OWNER_ENTRY]
+
+
+def test_an_out_of_scope_reply_that_edits_only_planned_files_completes(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_obligation_updates())
+    h.turn(friction_highlights=[OBLIGATION_LINES[2]], next_actions=[SCOPE_OWNER_ENTRY])
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert not (h.worktree / "src" / "cw" / "other.py").exists()
+
+
+def test_an_obligation_never_widens_the_file_fence(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(task_updates=_obligation_updates())
+    h.turn(
+        files={WIDGET: "WIDGET = 1\n", "src/cw/other.py": "OTHER = 1\n"},
+        friction_highlights=[OBLIGATION_LINES[0]],
+    )
+    result = h.run()
+    _assert_block(result, "codex_fix_scope_drift")
+    assert result.blocker is not None
+    assert "src/cw/other.py" in result.blocker.details

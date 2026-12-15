@@ -12,7 +12,6 @@ from cw.plan_ledger import (
     PLAN_LEDGER_SCHEMA_VERSION,
     LedgerRefusedError,
     LedgerUntrustedError,
-    PlanLedger,
     delete_ledger,
     ledger_path,
     read_ledger,
@@ -20,20 +19,8 @@ from cw.plan_ledger import (
 )
 from cw.plan_ledger import _models as ledger_models
 from cw.plan_ledger._models import canonical_ledger_json
+from tests._shared.plan_ledger_builders import make_ledger
 from tests._ticket_view_helpers import ACME, ACME_TICKET, make_task
-
-LINEAGE = "a" * 32
-
-
-def _ledger(**updates: object) -> PlanLedger:
-    data: dict[str, object] = {
-        "ticket_id": ACME_TICKET,
-        "client": ACME,
-        "base_branch": "main",
-        "lineage_id": LINEAGE,
-    }
-    data.update(updates)
-    return PlanLedger.model_validate(data)
 
 
 def _plant(raw: bytes) -> str:
@@ -59,10 +46,10 @@ def test_path_layout() -> None:
 
 
 def test_round_trip_modes_and_stable_digest() -> None:
-    ledger = _ledger()
+    ledger = make_ledger()
     digest = write_ledger(ledger)
     assert digest == hashlib.sha256(canonical_ledger_json(ledger).encode()).hexdigest()
-    assert write_ledger(_ledger()) == digest
+    assert write_ledger(make_ledger()) == digest
     path = ledger_path(ACME, ACME_TICKET, digest)
     assert path.stat().st_mode & 0o777 == 0o600
     assert path.parent.stat().st_mode & 0o777 == 0o700
@@ -80,9 +67,9 @@ def test_absent_file_is_missing() -> None:
 
 
 def test_tampered_bytes_are_mismatch() -> None:
-    digest = write_ledger(_ledger())
+    digest = write_ledger(make_ledger())
     path = ledger_path(ACME, ACME_TICKET, digest)
-    path.write_text(canonical_ledger_json(_ledger(round=9)), encoding="ascii")
+    path.write_text(canonical_ledger_json(make_ledger(round=9)), encoding="ascii")
     assert _untrusted(digest) == "mismatch"
 
 
@@ -90,8 +77,16 @@ def test_tampered_bytes_are_mismatch() -> None:
     "updates", [{"ticket_id": "ACM-2"}, {"client": "other"}], ids=["ticket", "client"]
 )
 def test_another_rows_ledger_is_mismatch(updates: dict[str, object]) -> None:
-    raw = canonical_ledger_json(_ledger(**updates)).encode("ascii")
+    raw = canonical_ledger_json(make_ledger(**updates)).encode("ascii")
     assert _untrusted(_plant(raw)) == "mismatch"
+
+
+def test_a_directory_in_place_of_the_file_is_invalid() -> None:
+    digest = write_ledger(make_ledger())
+    path = ledger_path(ACME, ACME_TICKET, digest)
+    path.unlink()
+    path.mkdir()
+    assert _untrusted(digest) == "invalid"
 
 
 def test_non_hex_row_digest_is_invalid() -> None:
@@ -114,7 +109,7 @@ def test_bad_content_is_invalid(raw: bytes) -> None:
 
 
 def test_newer_schema_is_too_new() -> None:
-    data = json.loads(canonical_ledger_json(_ledger()))
+    data = json.loads(canonical_ledger_json(make_ledger()))
     data["schema_version"] = PLAN_LEDGER_SCHEMA_VERSION + 1
     assert _untrusted(_plant(json.dumps(data).encode())) == "too_new"
 
@@ -124,12 +119,12 @@ def test_over_cap_is_refused_and_writes_nothing(
 ) -> None:
     monkeypatch.setattr(ledger_models, "MAX_LEDGER_BYTES", 10)
     with pytest.raises(LedgerRefusedError):
-        write_ledger(_ledger())
+        write_ledger(make_ledger())
     assert not (state_dir() / "plan_ledgers").exists()
 
 
 def test_write_replaces_an_existing_file_with_other_bytes() -> None:
-    ledger = _ledger()
+    ledger = make_ledger()
     digest = write_ledger(ledger)
     path = ledger_path(ACME, ACME_TICKET, digest)
     path.write_bytes(b"tampered")
@@ -149,7 +144,7 @@ def test_bad_digest_path_is_refused() -> None:
 
 
 def test_delete_removes_and_tolerates_absence() -> None:
-    digest = write_ledger(_ledger())
+    digest = write_ledger(make_ledger())
     delete_ledger(ACME, ACME_TICKET, digest)
     assert not ledger_path(ACME, ACME_TICKET, digest).exists()
     delete_ledger(ACME, ACME_TICKET, digest)
