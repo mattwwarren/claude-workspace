@@ -125,6 +125,11 @@ def hook_status(line: str) -> HookStatus | None:
     return HookStatus(found["status"]) if found is not None else None
 
 
+def is_hook_metadata(line: str) -> bool:
+    """Whether *line* is one of the ``- <key>: ...`` lines under a status line."""
+    return _HOOK_METADATA.match(line) is not None
+
+
 MergeTreeStatus = Literal["clean", "conflict", "unavailable"]
 ProbeState = Literal["up_to_date", "clean", "conflict", "unavailable"]
 

@@ -1252,6 +1252,34 @@ def test_a_failing_scanner_does_not_hide_the_freeze_hooks_rows(
     assert "output withheld" in result.detail
 
 
+def test_a_status_shaped_line_inside_a_scanner_block_does_not_end_its_withholding(
+    straddle: ReleaseMovedRepo,
+) -> None:
+    token = _slack_token()
+    scanner = (
+        f"{_FAIL_GITLEAKS}\n- hook id: gitleaks\n- exit code: 1\n\n"
+        f"Finding: diagnostic{'.' * 30}Failed\nSecret: {token}"
+    )
+    install_pre_commit_hook(
+        straddle.clone, _printing_hook(f"{scanner}\n{_FROZEN_BLOCK}")
+    )
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert token not in result.detail
+    assert "Secret:" not in result.detail
+    assert "- hook id: gitleaks\n- exit code: 1" in result.detail
+    assert _ROW in result.detail  # the genuine failing hook after it survives
+
+
+def test_a_status_shaped_line_without_metadata_stays_in_its_block() -> None:
+    scanner = [_FAIL_GITLEAKS, "- hook id: gitleaks", "x....Failed", "value"]
+    frozen = [_FAIL_FROZEN, "- hook id: changelog-frozen"]
+
+    assert changelog_sync._failing_blocks([*scanner, *frozen]) == [scanner, frozen]
+
+
 def test_a_diagnostic_naming_a_scanner_file_is_not_a_scanner_report(
     straddle: ReleaseMovedRepo,
 ) -> None:

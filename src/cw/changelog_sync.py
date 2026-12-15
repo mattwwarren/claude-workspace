@@ -62,6 +62,7 @@ from cw.merge_probe import (
     failure_detail,
     git_bounded,
     hook_status,
+    is_hook_metadata,
     merge_tree,
     resolve_base,
 )
@@ -229,16 +230,30 @@ def _withhold_scanner(lines: list[str]) -> list[str]:
     return [_SCANNER_WITHHELD, *filter(_HOOK_REPORT_LINE.fullmatch, lines)]
 
 
+def _opens_block(lines: list[str], index: int) -> bool:
+    """Whether ``lines[index]`` is a failing hook's status line, per its metadata."""
+    status = hook_status(lines[index])
+    return (
+        status is not None
+        and status.failed
+        and index + 1 < len(lines)
+        and is_hook_metadata(lines[index + 1])
+    )
+
+
 def _failing_blocks(lines: list[str]) -> list[list[str]]:
-    """*lines* split before each ``<hook>....Failed`` status line.
+    """*lines* split before each failing hook's ``<hook>....Failed`` status line.
+
+    A status line opens a block only when pre-commit's ``- `` metadata line
+    follows it: a hook's own output that merely ends in ``....Failed`` stays in
+    the block it is in, so it cannot end a scanner block's withholding.
 
     The first block holds whatever precedes the first status line (git's own
     lines, or the whole output when pre-commit's layout is not recognised).
     """
     blocks: list[list[str]] = [[]]
-    for line in lines:
-        status = hook_status(line)
-        if status is not None and status.failed:
+    for index, line in enumerate(lines):
+        if _opens_block(lines, index):
             blocks.append([])
         blocks[-1].append(line)
     return [block for block in blocks if block]
