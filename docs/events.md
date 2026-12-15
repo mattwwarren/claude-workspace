@@ -4571,44 +4571,6 @@ nothing it did not consume.
 
 `correlation_id` is the parent queue ticket.
 
-### `review.engine_allowed`
-
-**Emitter:** `cw review engine allow` (`cw.dev_queue.review_engine_allow`,
-GitHub #3039, RFC 0017).
-**Payload:**
-```json
-{
-  "ticket_id": "<str>",
-  "client": "<str>",
-  "head_sha": "<40-hex HEAD>",
-  "reason": "<str>",
-  "actor": "<gh login>",
-  "recorded_at": "<ISO-8601 UTC>"
-}
-```
-**Semantics:** An operator permitted one repo review engine round on the exact
-`head_sha`, after the Claude-native review stage parked the ticket as
-`review_engine_modified` (the branch touches the engine skill or a path it
-guards). The same fields are stored on the dev-queue row as a
-`ReviewEngineAllow`; the event is the queryable audit copy. An allow matches
-only that head: a later commit parks again and needs a new allow. The command
-requires the row to be `BLOCKED_ON_USER` with `blocked_reason ==
-"review_engine_modified"`, refuses a blank `--reason`, a `--head-sha` that is not
-40 hex characters, and a missing operator login (`actor` is
-`resolve_operator_login`, never anonymous), and refuses to run inside a
-dispatch worker (the same positive-evidence test as `cw review settle`).
-
-**Event first, then save** (the `cw review settle` and MUST_FIX override
-order): the event records before the row write, so an allow can never exist
-unaudited. If the save then fails, the event stays with no effect and the
-command exits non-zero; re-run it. `correlation_id` is the `ticket_id`.
-
-Deliberately **not** added to `_DEFAULT_OPERATOR_EVENT_TYPES`: the operator
-running the command already knows it happened; this is an audit record read
-after the fact, not an interrupt.
-
-**Querying:** `cw event tail --type review.engine_allowed --json`.
-
 ### `review.confirm_escalated`
 
 **Emitter:** `cw review converge record-round`

@@ -245,7 +245,7 @@ ledger round withholds a later round's gap finding (`withheld (not_blocking)`)
 until `cw review settle`, matching the codex-lane contest rule. Decision contests
 and operator checklists are not delivered. A claude-native park that posts the
 `## Blocking Review Findings` comment (`review_blocked`, `plan_deviation`,
-`review_engine_modified`, `review_confirm_must_fix`) is delivered too (#3762):
+`review_confirm_must_fix`) is delivered too (#3762):
 `cw post-comment` saves the redacted comment body, capped at 64 KiB and stamped
 with the ticket and the head at post time, to `.cw/review-park-findings.json`,
 and a REVIEW regress into IMPL delivers that text (it wins over a codex verdict
@@ -1438,7 +1438,7 @@ common wedge conditions:
   operator gate: disposition `finalize_gate_held`, `stale_dispatch_gate`,
   `attempt_cap_blocked`, the RFC 0016 adoption parks, `review_approval_gate`,
   `review_capability_unmet` (#3790),
-  `review_engine_modified`, `binding_unreachable`, `binding_unbound` or
+  `binding_unreachable`, `binding_unbound` or
   `binding_tool_missing` (RFC 0019 H2b #3744; the legacy `tracker_mcp_gate`
   reads as `binding_unreachable`; #3055: fix the branch settings file or the
   backend's MCP config, then `cw dev-queue requeue`) or
@@ -4706,38 +4706,15 @@ retry-eligible `engine_head_mismatch` and `engine_coverage_incomplete` members
 instead. A checker timeout is
 released by an operator requeue, not auto-retried.
 
-**Park: `review_engine_modified` (RFC 0017, #3039).** A client with
-`review.engine` set runs its own review skill as the Claude-native round
-engine. The review stage runs `cw review engine preflight` first; when the
-branch diff touches the engine skill directory or a `guarded_paths` entry it
-exits 3, because the engine would be judging its own change. The row parks
-`BLOCKED_ON_USER` with `blocker.reason: "review_engine_modified"`,
-`retry_eligible: false`, and a `## Blocking Review Findings` comment that lists
-the `touched` paths. Doctor and `show` list the park like any other
-`BLOCKED_ON_USER` reason.
-
-- Inspect the head. If the engine change is acceptable, run
-  `cw review engine allow --ticket <T> --head-sha <sha> --reason "<why>" -c <C>`
-  (the full 40-hex head; the command is operator-only and refused inside a
-  dispatch worker, and it requires the row to be parked with this reason), then
-  `cw dev-queue requeue <T> -c <C>`. The allow is pinned to that exact head and
-  emits `review.engine_allowed`; a later commit parks again and needs a new
-  allow.
-- If the change to the engine is not acceptable, send it back with
-  `cw dev-queue requeue <T> -c <C> --stage impl --regress`.
-- Files the engine reads or runs outside the skill directory and
-  `guarded_paths` are not guarded; keep `guarded_paths` complete.
-
 **Codex review lane with an engine (RFC 0018 A4, #3216).** A codex REVIEW
 lane on a client with `review.engine` runs the engine in process through the
-skill's `cw-engine.json` (`docs/headless-contract.md` section 12.14): the D-13
-preflight on every round, one `codex exec` per declared role, then a read-only
+skill's `cw-engine.json` (`docs/headless-contract.md` section 12.14): one
+`codex exec` per declared role, then a read-only
 aggregation turn whose summary cw writes and validates. Every round reviews the
 full diff at the tip. A role or aggregation failure is `agent_block`, with
 `engine_role_failed: ...` or `engine_aggregation_failed: ...` in
 `blocker.details`; only transient timeout, budget, and capacity failures are
-`retry_eligible: true`, while deterministic failures require triage. A touched
-engine path parks as `review_engine_modified` exactly as above. The default confirm backend
+`retry_eligible: true`, while deterministic failures require triage. The default confirm backend
 after a codex engine pass is Claude; set `review.confirm_backend: none` or
 `codex` for an all-codex lane.
 

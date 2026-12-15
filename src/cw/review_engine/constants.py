@@ -79,9 +79,8 @@ MAX_SKILL_BYTES: Final = 8 * 1024 * 1024
 #: Bound on symlink hops while resolving the skill in the default-branch tree.
 MAX_SYMLINK_HOPS: Final = 8
 
-#: Exit code for a park (preflight) and for a failed round that was recorded
-#: (materialize, record). Exit 1 is a fault, exit 2 stays click's usage error.
-EXIT_PARK: Final = 3
+#: Exit code for a failed round that was recorded (materialize, record). Exit 1
+#: is a fault, exit 2 stays click's usage error.
 EXIT_ROUND_FAILED: Final = 3
 
 

@@ -34,7 +34,7 @@ How a ticket branch meets `origin/<default>` follows three rules:
 Where this ADR names `origin/<default>`, a row with a `base_branch` reads that
 base instead (ADR-0024, RFC 0020 S3a): the merge-target reads in review
 convergence, approval, the repair fence and the scope guard. The review engine,
-its guard set and manifest, the attestation rules and the review configuration
+its manifest, the attestation rules and the review configuration
 stay on `client.default_branch`.
 
 ## Invariant

@@ -352,9 +352,7 @@ def test_detail_carries_names_only() -> None:
             "workspace_path": Path("/dev/null"),
             "review": ReviewConfig(
                 convergence="clean",
-                engine=ReviewEngineConfig(
-                    skill=_SKILL, guarded_paths=["scripts/validate_*.py"]
-                ),
+                engine=ReviewEngineConfig(skill=_SKILL),
             ),
             "pipeline": _pipeline("opencode"),
         }

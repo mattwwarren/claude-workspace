@@ -957,7 +957,6 @@ class TestReviewEngineConfig:
         )
         assert review.engine is not None
         assert review.engine.skill == "repo-review"
-        assert review.engine.guarded_paths == []
         client = ClientConfig.model_validate(
             {
                 "name": "test",
@@ -1023,39 +1022,13 @@ class TestReviewEngineConfig:
 
         assert ENGINE_SKILL_NAME_RE == r"^[A-Za-z0-9][A-Za-z0-9_.-]*$"
 
-    def test_guarded_paths_accepts_globs(self) -> None:
+    def test_guarded_paths_is_rejected_as_an_unknown_key(self) -> None:
         from cw.models.client import ReviewEngineConfig
 
-        globs = ["scripts/**", "tools/validate.py", "a/*.sh"]
-        engine = ReviewEngineConfig(skill="x", guarded_paths=globs)
-        assert engine.guarded_paths == globs
-
-    @pytest.mark.parametrize("bad", ["/abs/x", "a/../b", "..", "", "a/", "./a"])
-    def test_bad_guarded_path_rejected(self, bad: str) -> None:
-        from cw.models.client import ReviewEngineConfig
-
-        with pytest.raises(ValidationError) as excinfo:
-            ReviewEngineConfig(skill="x", guarded_paths=["ok/**", bad])
-        text = str(excinfo.value)
-        assert f"guarded_paths entry {bad!r}" in text
-
-    def test_guarded_paths_cap(self) -> None:
-        from cw.models.client import MAX_ENGINE_GUARDED_PATHS, ReviewEngineConfig
-
-        assert MAX_ENGINE_GUARDED_PATHS == 32
-        at_cap = [f"g{i}" for i in range(MAX_ENGINE_GUARDED_PATHS)]
-        assert (
-            len(ReviewEngineConfig(skill="x", guarded_paths=at_cap).guarded_paths) == 32
-        )
-
-        over = [f"g{i}" for i in range(MAX_ENGINE_GUARDED_PATHS + 1)]
-        with pytest.raises(ValidationError) as excinfo:
-            ReviewEngineConfig(skill="x", guarded_paths=over)
-        text = str(excinfo.value)
-        assert "33" in text
-        assert "32" in text
-        assert "index 32" in text
-        assert "'g32'" in text
+        with pytest.raises(ValidationError, match="guarded_paths"):
+            ReviewEngineConfig.model_validate(
+                {"skill": "x", "guarded_paths": ["scripts/**"]}
+            )
 
     def test_repo_glob_keeps_paths_prefix(self) -> None:
         from cw.models.client import MechanicalConflictRepairConfig
@@ -1140,7 +1113,7 @@ class TestReviewEngineConfig:
                 "workspace_path": Path("/dev/null"),
                 "review": {
                     "convergence": "clean",
-                    "engine": {"skill": "repo-review", "guarded_paths": ["scripts/**"]},
+                    "engine": {"skill": "repo-review"},
                 },
             }
         )
@@ -1148,16 +1121,14 @@ class TestReviewEngineConfig:
         restored = ClientConfig.model_validate(data)
         assert restored == original
         assert restored.review.engine is not None
-        assert restored.review.engine.guarded_paths == ["scripts/**"]
+        assert restored.review.engine.skill == "repo-review"
 
     def test_to_context_carries_engine(self) -> None:
         from cw.models.client import ReviewConfig, ReviewEngineConfig
 
         review = ReviewConfig(
             convergence="clean",
-            engine=ReviewEngineConfig(
-                skill="repo-review", guarded_paths=["scripts/**"]
-            ),
+            engine=ReviewEngineConfig(skill="repo-review"),
         )
         context = review.to_context()
         assert set(context) == {
@@ -1167,10 +1138,7 @@ class TestReviewEngineConfig:
             "default_merge_tolerance",
             "engine",
         }
-        assert context["engine"] == {
-            "skill": "repo-review",
-            "guarded_paths": ["scripts/**"],
-        }
+        assert context["engine"] == {"skill": "repo-review"}
 
     def test_docstring_states_lane_scope(self) -> None:
         from cw.models.client import ReviewEngineConfig
@@ -3952,7 +3920,6 @@ class TestPackageExportCompleteness:
             "SCOPE_DRIFT_APPROVED_HEAD_KEY",
             "STAGED_EMIT_RESULT_KEY",
             "PendingFixDispatch",
-            "ReviewEngineAllow",
             "PendingOutcome",
             "PrState",
             "ShippedRedEpisode",

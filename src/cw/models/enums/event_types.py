@@ -414,10 +414,6 @@ class OrchestratorEventType(StrEnum):
     # is the parent queue ticket. Not in _DEFAULT_OPERATOR_EVENT_TYPES.
     REVIEW_DEBT_ENQUEUED = "review.debt_enqueued"
     REVIEW_DEBT_ENQUEUE_SKIPPED = "review.debt_enqueue_skipped"
-    # GitHub #3039 -- an operator ran `cw review engine allow`, permitting one
-    # repo review engine round on the named HEAD after a review_engine_modified
-    # park. Event-first, correlation_id is the ticket. Not an operator default.
-    REVIEW_ENGINE_ALLOWED = "review.engine_allowed"
     # GitHub #3042 (RFC 0017 I3) -- `cw review converge record-round` parked a
     # confirm round recorded over a repo review engine pass (decision
     # stop_confirm_must_fix). Emitted after the ledger is saved; correlation_id

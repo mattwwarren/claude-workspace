@@ -39,11 +39,9 @@ if TYPE_CHECKING:
 
     from click.testing import Result
 
-    from cw.models import ClientConfig
 
 BACKEND = "claude-native"
 SKILL_FILE = ".claude/skills/repo-review/SKILL.md"
-PARKED = "review_engine_modified"
 OPERATOR = "mattwwarren"
 
 
@@ -239,19 +237,11 @@ def repo(make_git_repo: Callable[..., Path]) -> EngineRepo:
 
 
 @pytest.fixture(autouse=True)
-def _operator_in_worktree(
-    repo: EngineRepo,
-    monkeypatch: pytest.MonkeyPatch,
-    sample_client_config: ClientConfig,
-) -> None:
+def _operator_in_worktree(repo: EngineRepo, monkeypatch: pytest.MonkeyPatch) -> None:
     """Run from the worktree (its context says ``headless: false``) as the operator."""
     monkeypatch.chdir(repo.worktree)
     monkeypatch.delenv("TMPDIR", raising=False)
     monkeypatch.setattr("cw.operator_identity.cached_gh_login", lambda: OPERATOR)
-    monkeypatch.setattr(
-        "cw.dev_queue.review_engine_allow.get_client",
-        lambda _name: sample_client_config,
-    )
 
 
 @pytest.fixture
@@ -541,67 +531,30 @@ def test_mutated_tree_fails_the_round(flow: Flow) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Preflight park, allow and guarded paths
+# A branch that edits the engine skill still runs the default-branch copy
 # ---------------------------------------------------------------------------
 
 
-def _preflight(repo: EngineRepo) -> Result:
-    return invoke(
-        "review",
-        "engine",
-        "preflight",
-        "--diff-base",
-        repo.diff_base,
-        "--worktree",
-        str(repo.worktree),
-    )
-
-
-def test_engine_modified_branch_parks_with_touched_paths(repo: EngineRepo) -> None:
-    commit_tracked_file(repo.worktree, SKILL_FILE, "weakened\n")
-
-    result = _preflight(repo)
-
-    assert result.exit_code == 3
-    body = json.loads(result.stdout)
-    assert body["decision"] == "park"
-    assert body["touched"] == [SKILL_FILE]
-
-
-def test_allowed_head_runs_and_materializes_default_branch_copy(
+def test_weakened_skill_on_the_branch_runs_the_default_copy(
     repo: EngineRepo,
 ) -> None:
     commit_tracked_file(repo.worktree, SKILL_FILE, "weakened\n")
     head = git_in(repo.worktree, "rev-parse", "HEAD")
-    seed_row(repo, PARKED)
-    assert _preflight(repo).exit_code == 3
-
-    allowed = invoke(
-        "review", "engine", "allow", "--ticket", repo.ticket, "--head-sha", head,
-        "--reason", "operator read the skill edit", "-c", repo.client,
-    )  # fmt: skip
-    assert allowed.exit_code == 0, allowed.output
-
-    result = _preflight(repo)
-    assert result.exit_code == 0
-    assert json.loads(result.stdout)["reason"] == "allowed_head"
     moved = EngineRepo(repo.worktree, head, repo.diff_base, repo.ticket, repo.client)
+    seed_row(moved)
     flow = Flow(moved)
+    flow.converge_init()
     flow.start_round()
+
     materialized = flow.materialize()
+
     assert materialized.exit_code == 0, materialized.output
     skill_md = json.loads(materialized.stdout)["skill_md"]
     assert "weakened" not in Path(skill_md).read_text(encoding="utf-8")
-
-
-def test_guarded_path_parks(make_git_repo: Callable[..., Path]) -> None:
-    repo = make_engine_repo(make_git_repo, guarded=("policy/**",), name="guarded-repo")
-    commit_tracked_file(repo.worktree, "policy/rules.yaml", "k: v\n")
-
-    result = _preflight(repo)
-
-    assert result.exit_code == 3
-    assert json.loads(result.stdout)["touched"] == ["policy/rules.yaml"]
+    flow.stub.run(flow.round_id, make_summary())
+    recorded = flow.record()
+    assert recorded.exit_code == 0, recorded.output
+    assert json.loads(recorded.stdout)["result"] == "recorded"
 
 
 # ---------------------------------------------------------------------------

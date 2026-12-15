@@ -92,8 +92,6 @@ review:
   convergence: clean
   engine:
     skill: repo-review
-    guarded_paths:
-      - scripts/review/**
 ```
 
 - **Default `null`.** The block's presence is the opt-in. There is no
@@ -104,15 +102,6 @@ review:
   included) and a leading `.`, `_` or `-` are rejected, and the error names the
   value. The `plugin:skill` form is not accepted: the repo provides the skill
   files, and cw probes for nothing.
-- **`guarded_paths: list[str] = []`.** Repo-relative globs for files outside
-  the skill directory that the engine depends on, such as validator scripts. A
-  later stage treats a diff touching them like a diff touching the skill. Each
-  entry follows the `mechanical_conflict_repair.paths` rules: no empty entry,
-  no leading `/`, no `.` or `..` segment (so no `./a`), no backslash, and no
-  trailing `/` (write `dir/**`). The error names the entry, as
-  `guarded_paths entry '<entry>' ...`. At most `MAX_ENGINE_GUARDED_PATHS = 32`
-  entries; over the cap the error reads
-  `guarded_paths has 33 entries; the cap is 32 (first excess entry: index 32, '<entry>')`.
 - **`requires_runtime_capabilities: list[str] = []` (#3790).** Runtime-capability
   slugs this engine needs a REVIEW runner to declare. A slug is lowercase letters,
   digits, `_`, `.` or `-`, starting with a letter or digit, at most 64 characters,
@@ -156,23 +145,16 @@ review:
   confirm; the ledger converges on the engine round) or `codex` to keep every
   review call on codex.
 - **Delivery in `.claude/cw-context.json` (schema 19).** `ReviewConfig.to_context()`
-  stamps `review.engine` as `{skill, guarded_paths}` (or `null`) from schema
+  stamps `review.engine` as `{skill}` (or `null`) from schema
   version 19; a context below 19 reads as no engine. The round commands
-  (`cw review engine preflight`, `materialize`, `record`) and `converge config`
+  (`cw review engine materialize`, `record`) and `converge config`
   read it from there, because the context is the one channel a dispatched
   worker can read.
 - **The skill is read from the default branch.** `materialize` copies the
   skill directory out of the default branch's git tree, never from the working
-  tree, and `preflight` derives the guard set from the same copy. A branch that
-  edits the skill, or any `guarded_paths` entry, is parked as
-  `review_engine_modified` instead of being judged by its own change. The
-  operator inspects the head, runs `cw review engine allow --ticket <T>
-  --head-sha <sha> --reason "<why>" -c <C>`, then `cw dev-queue requeue <T> -c
-  <C>`; the allow covers that exact head only.
-- **Known limitation: unguarded files.** Files the engine reads or runs that
-  are outside the skill directory and outside `guarded_paths` are not guarded.
-  A branch can change them without a park, so list every such file in
-  `guarded_paths`; cw does not discover them.
+  tree, so a branch that edits the skill is still reviewed by the
+  default-branch copy. Files the engine reads or runs outside the skill
+  directory run as the ticket branch has them.
 - **Residual risk: a stale context below schema 19.** A worker session that
   started before an upgrade keeps the context it was spawned with. Dispatch
   re-stamps the context on every spawn, so only a session running across the

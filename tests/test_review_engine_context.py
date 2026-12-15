@@ -25,8 +25,8 @@ def _write(tmp_path: Path, payload: object) -> Path:
     return path
 
 
-def test_engine_from_review_obj_name_and_guarded_paths(tmp_path: Path) -> None:
-    review = {"engine": {"skill": "repo-review", "guarded_paths": ["docs/**"]}}
+def test_engine_from_review_obj_name(tmp_path: Path) -> None:
+    review = {"engine": {"skill": "repo-review"}}
     assert engine_from_review_obj(review) == ("repo-review", None)
 
     path = _write(
@@ -41,10 +41,24 @@ def test_engine_from_review_obj_name_and_guarded_paths(tmp_path: Path) -> None:
     context = read_engine_context(path)
 
     assert context.skill == "repo-review"
-    assert context.guarded_paths == ("docs/**",)
     assert context.ticket_id == "T-1"
-    assert context.client == "acme"
     assert context.default_branch == "develop"
+
+
+def test_a_stale_context_carrying_guarded_paths_reads_fine(tmp_path: Path) -> None:
+    """A context stamped before the key was removed still names its engine."""
+    path = _write(
+        tmp_path,
+        {
+            "review": {"engine": {"skill": "repo-review", "guarded_paths": ["d/**"]}},
+            "ticket_id": "T-1",
+        },
+    )
+
+    context = read_engine_context(path)
+
+    assert context.skill == "repo-review"
+    assert context.ticket_id == "T-1"
 
 
 def test_engine_absent_is_none_without_error() -> None:
@@ -104,12 +118,7 @@ def test_read_fails_closed_without_engine(tmp_path: Path) -> None:
         read_engine_context(_write(tmp_path, {"review": {"engine": {"skill": 1}}}))
 
 
-def test_guarded_paths_and_identity_tolerate_odd_shapes(tmp_path: Path) -> None:
-    odd_guard = _write(
-        tmp_path,
-        {"review": {"engine": {"skill": "s", "guarded_paths": "docs"}}, "ticket_id": 5},
-    )
-    context = read_engine_context(odd_guard)
-    assert context.guarded_paths == ()
+def test_ticket_id_tolerates_odd_shapes(tmp_path: Path) -> None:
+    odd = _write(tmp_path, {"review": {"engine": {"skill": "s"}}, "ticket_id": 5})
+    context = read_engine_context(odd)
     assert context.ticket_id is None
-    assert context.client is None

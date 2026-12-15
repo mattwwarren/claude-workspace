@@ -1002,7 +1002,6 @@ _RFC_0017_MEMBERS = (
     "review.engine-round",
     "review.engine-round-adjudication",
     "review.review-debt-filing",
-    "review.fourth-trigger-review-engine-modified-park",
     "review.fifth-trigger-review-confirm-must-fix-park",
     "finalize.gate-review-debt-re-file",
     "finalize.review-sign-off",
@@ -1017,7 +1016,6 @@ _RFC_0017_A4_MEMBERS = (
     "review.engine-branch",
     "review.engine-round",
     "review.engine-round-adjudication",
-    "review.fourth-trigger-review-engine-modified-park",
     "review.fifth-trigger-review-confirm-must-fix-park",
 )
 #: The finalize members, implemented on codex by the review-artifact parity

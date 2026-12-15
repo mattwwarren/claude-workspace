@@ -1082,6 +1082,23 @@ def test_read_events_unknown_type_line_skipped_with_warning(
     assert "future.event.type" in warning_records[0].message
 
 
+def test_read_events_skips_a_removed_engine_allowed_line(
+    tmp_events_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An old log's ``review.engine_allowed`` line no longer parses: it is skipped."""
+    ev1 = events_record_event(OrchestratorEventType.PR_REGISTERED, {"n": 1})
+    _append_raw_event(tmp_events_dir / "inbox.jsonl", type="review.engine_allowed")
+    ev2 = events_record_event(OrchestratorEventType.PR_MERGED, {"n": 2})
+
+    with caplog.at_level(logging.WARNING, logger="cw.events"):
+        result = read_events()
+
+    assert [e.id for e in result] == [ev1.id, ev2.id]
+    warning_records = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warning_records) == 1
+    assert "review.engine_allowed" in warning_records[0].message
+
+
 def test_read_events_multiple_unknown_types_single_summary_warning(
     tmp_events_dir: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

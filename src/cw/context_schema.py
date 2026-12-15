@@ -154,6 +154,8 @@ from __future__ import annotations
 #     the rest), or null. Derived at spawn from a live, non-fetching merge
 #     probe by cw.stage_verification.impl_merge_conflict, never persisted on the
 #     row; the key is always present. A context below 26 reads as no conflict.
+# #4331 (no version bump): `review.engine` is `{skill}`; a stale
+#     `guarded_paths` key is ignored.
 CW_CONTEXT_SCHEMA_VERSION = 26
 
 # Schema version for ``.cw/context.json`` (the ticket context file, not the

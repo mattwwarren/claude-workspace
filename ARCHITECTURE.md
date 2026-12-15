@@ -299,7 +299,7 @@ See `docs/adr/0022-a-clean-default-branch-merge-never-causes-a-review.md`.
 **ADR-0024 — the merge target is not the trust root.** `TicketTask.base_branch`
 (#3779) names the branch a row merges into; null means `client.default_branch`.
 Reads that ask what a branch merges into go through `resolve_base_branch(client,
-task)`. Reads that judge a branch (review engine source, guards, attestation, review configuration, the autofix-only proof's commands, script and tool config) stay on `client.default_branch` and never use the seam.
+task)`. Reads that judge a branch (review engine source, attestation, review configuration, the autofix-only proof's commands, script and tool config) stay on `client.default_branch` and never use the seam.
 The field is frozen once a row has spawned, and only `set_base_branch` writes
 it. See `docs/adr/0024-merge-target-and-trust-root-are-different-things.md`.
 The review, convergence, approval and scope-guard merge-target reads take the

@@ -62,7 +62,7 @@ def resolve_base_branch(
     otherwise *client*'s ``default_branch``, or ``main`` when *client* is
     ``None``. Pass the row whenever it is in scope: a caller that omits it
     silently ignores a recorded base. Trust-root reads (the review engine
-    source, its guard set and manifest, attestation rules, review
+    source and its manifest, attestation rules, review
     configuration) stay on ``client.default_branch`` and never call this
     (ADR 0024).
     """

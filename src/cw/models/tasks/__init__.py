@@ -12,8 +12,7 @@ each imports its siblings by full path, in this order (no cycles):
 - ``validators`` — the shared recipe-key validators and the ticket id / branch
   charsets. Imports ``keys``.
 - ``records`` — ``PendingFixDispatch``, ``LaunchedFixWorker``,
-  ``LaunchMarker``, ``UsageLimitAct``, ``MustFixOverride`` and
-  ``ReviewEngineAllow``. Pydantic only.
+  ``LaunchMarker``, ``UsageLimitAct`` and ``MustFixOverride``. Pydantic only.
 - ``base_branch`` — ``set_base_branch`` and ``BaseBranchFrozenError``, the one
   writer of ``TicketTask.base_branch`` (#3779). Imported by submodule path,
   not re-exported.
@@ -46,7 +45,6 @@ from cw.models.tasks.records import (
     LaunchMarker,
     MustFixOverride,
     PendingFixDispatch,
-    ReviewEngineAllow,
     UsageLimitAct,
 )
 from cw.models.tasks.schema import (
@@ -85,7 +83,6 @@ __all__ = [
     "MustFixOverride",
     "PendingFixDispatch",
     "ReviewApproverKind",
-    "ReviewEngineAllow",
     "TicketTask",
     "UsageLimitAct",
     "_validate_gate_recipe_keys",

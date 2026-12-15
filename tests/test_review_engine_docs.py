@@ -10,12 +10,12 @@ re-introduce a ``reject`` path for an engine finding.
 The load-bearing contracts:
 
 - Step 3a.5 is the one separately headed engine branch, and it sequences
-  ``converge config``, ``preflight``, ``workspace init``, ``materialize``, an
+  ``converge config``, ``workspace init``, ``materialize``, an
   inline Read of ``SKILL.md``, ``record``, ``workspace reconcile`` and
   Checkpoint 3a in that order, with no shell-side finding logic;
 - the preamble in the prose is byte-equal to ``ENGINE_PREAMBLE``;
 - an engine finding is never rejected;
-- ``review_engine_modified`` is registered and documented in lockstep;
+- the removed engine-change park is named in no operator doc;
 - the ``operator-settle --outcome defer`` sequence is documented three times.
 """
 
@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+
+import pytest
 
 from cw.auto_dev_result import KNOWN_BLOCKER_REASONS
 from cw.review_engine.constants import (
@@ -34,8 +36,7 @@ from cw.review_engine.constants import (
     EngineRoundFailure,
 )
 from cw.review_engine_manifest_io import EngineManifestRejection
-from tests._shared.workflow_text import _appendix, _cmd, changelog_entry
-from tests.test_agent_comment_provenance import _blocker_reason_table, _table_reasons
+from tests._shared.workflow_text import _cmd, changelog_entry
 from tests.test_auto_dev_preflight_resolutions import _after
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,7 +46,7 @@ REASON = "review_engine_modified"
 STEP_HEADING = "### Step 3a.5: Engine round"
 CHECKPOINT_HEADING = "### Checkpoint 3a"
 ERROR_RULE_ANCHOR = "**The `converge config` error rule (#2787).**"
-CLEAN_RE_REVIEW_ANCHOR = "**Clean mode (#2787): the sparse-feedback skip never fires.**"
+CLEAN_RE_REVIEW_ANCHOR = "**Clean mode: the sparse-feedback skip never fires.**"
 DEFER_SEQUENCE_DOCS = (
     ".claude/commands/auto-dev-review.md",
     "docs/dispatch-runbook.md",
@@ -97,7 +98,6 @@ def test_engine_branch_heading_appears_exactly_once() -> None:
 def test_step_calls_each_command_in_order() -> None:
     section = _step_section()
     anchors = (
-        "cw review engine preflight",
         "cw review workspace init",
         "cw review engine materialize",
         "Read `<skill_dir>/SKILL.md`",
@@ -134,13 +134,7 @@ def test_step_has_no_shell_side_finding_logic() -> None:
 
 def test_step_maps_exit_codes_to_blockers() -> None:
     section = _step_section()
-    preflight = _after(section, "1. **Preflight.**", span=1400)
-    assert "Exit 3" in preflight
-    assert f'`blocker.reason: "{REASON}"`' in preflight
-    assert "`touched`" in preflight
-    assert "cw signal-park" in preflight
-    assert "appendix" in preflight
-    for lead in ("3. **Materialize the skill.**", "5. **Record the round.**"):
+    for lead in ("2. **Materialize the skill.**", "4. **Record the round.**"):
         window = _after(section, lead, span=1500)
         assert "Exit 3" in window, lead
         assert '`blocker.reason: "agent_block"`' in window, lead
@@ -157,7 +151,7 @@ def test_step_records_the_engine_role_as_the_whole_roster() -> None:
 
 def test_step_forbids_the_skill_tool_and_reads_skill_md_inline() -> None:
     section = _step_section()
-    window = _after(section, "4. **Run the engine inline.**", span=1600)
+    window = _after(section, "3. **Run the engine inline.**", span=1600)
     assert "Do not call the Skill tool for the engine" in window
     assert "Read `<skill_dir>/SKILL.md`" in window
     assert "`skill_dir` field" in window
@@ -266,47 +260,36 @@ def test_defer_sequence_has_five_numbered_steps_in_the_command_file() -> None:
     assert re.findall(r"\((\d)\) ", window) == ["1", "2", "3", "4", "5"]
 
 
-# --- blocker reason lockstep ----------------------------------------------------
+# --- the removed engine-change park ---------------------------------------------
+
+_REMOVED_PARK_DOCS = (
+    ".claude/commands/auto-dev.md",
+    ".claude/commands/auto-dev-review.md",
+    ".claude/commands/auto-dev-review-appendix.md",
+    ".claude/skills/cw-orchestration/SKILL.md",
+    "docs/headless-contract.md",
+    "docs/dispatch-runbook.md",
+    "docs/events.md",
+    "config/CONFIG_REFERENCE.md",
+)
+_REMOVED_PARK_NAMES = (
+    REASON,
+    "guarded_paths",
+    "cw review engine allow",
+    "cw review engine preflight",
+    "review.engine_allowed",
+)
 
 
-def test_review_engine_modified_is_a_known_blocker_reason() -> None:
-    assert REASON in KNOWN_BLOCKER_REASONS
+@pytest.mark.parametrize("rel", _REMOVED_PARK_DOCS)
+def test_operator_docs_no_longer_name_the_engine_change_park(rel: str) -> None:
+    text = _read(rel)
+    for name in _REMOVED_PARK_NAMES:
+        assert name not in text, (rel, name)
 
 
-def test_review_engine_modified_is_a_row_of_the_auto_dev_blocker_table() -> None:
-    assert REASON in _table_reasons(_blocker_reason_table())
-
-
-def test_review_engine_modified_is_in_the_stage_three_exit_table() -> None:
-    content = _cmd("auto-dev.md")
-    row = next(
-        line
-        for line in content.splitlines()
-        if line.startswith("| S3 `cw review engine preflight` exits 3")
-    )
-    assert f'`blocker.reason: "{REASON}"`' in row
-    assert "BLOCKED_ON_USER" in row
-
-
-def test_review_engine_modified_is_in_the_headless_contract_row() -> None:
-    contract = _read("docs/headless-contract.md")
-    row = next(
-        line for line in contract.splitlines() if line.startswith(f"| `{REASON}` |")
-    )
-    assert "cw review engine allow" in row
-    assert "`retry_eligible: false`" in row
-
-
-def test_appendix_names_the_park_as_a_fourth_blocking_findings_trigger() -> None:
-    appendix = _appendix("review")
-    start = appendix.index("## Blocking-findings comment rule")
-    end = appendix.index("\n## ", start + 1)
-    section = appendix[start:end]
-    assert "**Fourth trigger (RFC 0017, #3039)" in section
-    assert f'`blocker.reason: "{REASON}"`' in section
-    assert "same fixed header" in section
-    assert "`touched`" in section
-    assert appendix.count("## Blocking-findings comment rule") == 1
+def test_review_engine_modified_is_not_a_known_blocker_reason() -> None:
+    assert REASON not in KNOWN_BLOCKER_REASONS
 
 
 # --- contract, events and config docs -------------------------------------------
@@ -320,16 +303,12 @@ def test_headless_contract_documents_the_engine_skill_contract() -> None:
     assert ENGINE_PREAMBLE in " ".join(section.replace('"', "").split())
     assert ".cw/review-engine/<round-id>/summary.json" in section
     assert "never the Skill tool" in section
-    for command in ("preflight", "materialize", "record", "allow"):
+    for command in ("materialize", "record"):
         assert f"| `{command} " in section, command
+    for command in ("preflight", "allow"):
+        assert f"| `{command} " not in section, command
     assert "Exit 3" in section or "| Exit 3 |" in section
-    assert "files outside the skill directory" in " ".join(section.split()).lower() or (
-        "outside" in section and "`guarded_paths`" in section
-    )
-    assert "### 12.13 Known Limitation: Unguarded Files" in section
-    assert "Files the engine reads or runs that sit outside" in " ".join(
-        section.split()
-    )
+    assert "### 12.13 Completion Checker Trust Boundary (#3885)" in section
 
 
 def test_headless_contract_lists_every_round_failure_with_its_friction() -> None:
@@ -348,17 +327,6 @@ def test_headless_contract_no_longer_says_s1_only() -> None:
     assert "`engine_coverage_incomplete`" in contract
 
 
-def test_events_doc_documents_review_engine_allowed() -> None:
-    events = _read("docs/events.md")
-    start = events.index("### `review.engine_allowed`")
-    section = events[start : events.index("\n### ", start + 1)]
-    for key in ("ticket_id", "client", "head_sha", "reason", "actor", "recorded_at"):
-        assert f'"{key}"' in section, key
-    assert "cw review engine allow" in section
-    assert "Event first, then save" in section
-    assert "Deliberately **not** added to `_DEFAULT_OPERATOR_EVENT_TYPES`" in section
-
-
 def test_events_doc_documents_the_deferred_outcome_and_engine_key() -> None:
     events = _read("docs/events.md")
     start = events.index("### `review.finding_settled`")
@@ -373,13 +341,11 @@ def test_config_reference_documents_the_engine_context_and_doctor_warning() -> N
     start = config.index("### Review Engine")
     section = config[start : config.index("\n## ", start + 1)]
     assert "`review.engine`" in section
-    assert "`{skill, guarded_paths}`" in section
+    assert "`{skill}`" in section
     assert "(schema 19)" in section
     assert "`review-engine/<client>/<lane>`" in section
     assert "default branch" in section
-    assert "not guarded" in section
     assert "stale context below schema 19" in section
-    assert "`review_engine_modified`" in section
 
 
 def test_changelog_carries_the_engine_bullet_with_operator_note() -> None:
@@ -503,7 +469,7 @@ def test_command_doc_carries_only_the_park_release_tag() -> None:
     doc = _read(".claude/commands/auto-dev-review.md")
     lines = doc.splitlines()
     index = lines.index("<!-- el: review.engine-park-release -->")
-    assert lines[index + 1].startswith("**Releasing a `review_engine_modified` park.**")
+    assert lines[index + 1].startswith("**Deferring an engine MUST_FIX.**")
 
 
 # --- #3885: the codex completion check's operator-ruled prose ------------------
@@ -547,19 +513,19 @@ def test_round_failures_section_cites_the_ruling_and_the_adr() -> None:
 
 
 def test_trust_boundary_paragraph_states_no_sandbox_and_the_residual_risk() -> None:
-    section = _flat(_contract_section("### 12.13 Known Limitation", "### 12.14"))
+    section = _flat(_contract_section("### 12.13 Completion Checker", "### 12.14"))
     assert "**Completion checker trust boundary (#3885).**" in section
     assert "There is no OS sandbox" in section
     assert "engine_precheck" in section
     assert "file-borne credentials and network access are reachable" in section
     assert (
-        "a transitive import outside the skill directory and `guarded_paths` "
-        "is not covered by the engine-change guard"
+        "a transitive import outside the skill directory runs as the ticket "
+        "branch has it"
     ) in section
 
 
 def test_trust_boundary_records_the_accepted_residual_risk() -> None:
-    section = _flat(_contract_section("### 12.13 Known Limitation", "### 12.14"))
+    section = _flat(_contract_section("### 12.13 Completion Checker", "### 12.14"))
     for needle in (
         "**Accepted residual risk (#3888).**",
         "Operator decision, 2026-11-29",
@@ -575,7 +541,7 @@ def test_trust_boundary_records_the_accepted_residual_risk() -> None:
         "already passed CI and review",
         "cw does not verify it",
         "runs the ticket branch's copy, which need not be merged",
-        "nothing parks one outside both",
+        "and nothing parks such a change",
         "never fetches",
         "cw has a single operator",
         "it is not specific to the checker",

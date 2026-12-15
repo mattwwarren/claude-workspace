@@ -4968,9 +4968,7 @@ class TestConfigEngine:
         return _out(result)
 
     def _engine_ctx(self, tmp_path: Path, **overrides: Any) -> Path:
-        kwargs: dict[str, Any] = {
-            "engine": {"skill": "repo-review", "guarded_paths": ["scripts/*.py"]}
-        }
+        kwargs: dict[str, Any] = {"engine": {"skill": "repo-review"}}
         kwargs.update(overrides)
         return _context(tmp_path / "c.json", **kwargs)
 
@@ -4981,7 +4979,6 @@ class TestConfigEngine:
 
         assert report["engine"] == "repo-review"
         assert report["engine_error"] is None
-        assert "scripts" not in json.dumps(report)
 
     def test_codex_loop_backend_reports_the_engine(
         self, runner: CliRunner, tmp_path: Path
@@ -4994,7 +4991,6 @@ class TestConfigEngine:
         assert report["engine"] == "repo-review"
         assert report["engine_error"] is None
         assert report["convergence"] == "clean"
-        assert "scripts" not in json.dumps(report)
 
     @pytest.mark.parametrize("backend", ["opencode", "some-future-backend"])
     def test_other_loop_backends_report_null(
@@ -5038,7 +5034,7 @@ class TestConfigEngine:
         ("engine", "reason"),
         [
             ("repo-review", "not an object"),
-            ({"guarded_paths": []}, "skill is missing"),
+            ({}, "skill is missing"),
             ({"skill": ""}, "skill is missing"),
             ({"skill": 7}, "skill is missing"),
         ],

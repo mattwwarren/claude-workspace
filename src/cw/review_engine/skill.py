@@ -2,13 +2,13 @@
 
 Every lookup reads git objects at one commit (``git ls-tree`` and
 ``git cat-file``), never the worktree, so a branch that edits the skill cannot
-change which skill runs or what it guards. Symlinks are followed inside the
-repository only, at most ``MAX_SYMLINK_HOPS`` times.
+change which skill runs. Symlinks are followed inside the repository only, at
+most ``MAX_SYMLINK_HOPS`` times.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final, cast
 
@@ -65,28 +65,6 @@ class ResolvedSkill:
     probe_path: str
     real_path: str
     is_file: bool
-
-
-@dataclass(frozen=True)
-class GuardSet:
-    """Paths whose touch parks an engine round, decided at the default branch."""
-
-    prefixes: frozenset[str] = field(default_factory=frozenset)
-    globs: tuple[str, ...] = ()
-
-    def touched(self, paths: list[str]) -> list[str]:
-        """The subset of *paths* the guard covers, in input order."""
-        hits: list[str] = []
-        for path in paths:
-            if self._covers(path) and path not in hits:
-                hits.append(path)
-        return hits
-
-    def _covers(self, path: str) -> bool:
-        for prefix in self.prefixes:
-            if path == prefix or path.startswith(prefix + "/"):
-                return True
-        return any(PurePosixPath(path).full_match(glob) for glob in self.globs)
 
 
 def _ls_tree_entry(
@@ -184,17 +162,3 @@ def resolve_skill(worktree: Path, commit: str, name: str) -> ResolvedSkill:
             is_file=is_file,
         )
     raise SkillResolutionError(CAUSE_SKILL_NOT_FOUND, name)
-
-
-def guard_patterns(
-    skill: ResolvedSkill, name: str, guarded: tuple[str, ...] | list[str]
-) -> GuardSet:
-    """Every probe path, its skill directory, the resolved real path, and the globs."""
-    prefixes: set[str] = set()
-    for layout in SKILL_LAYOUTS:
-        prefixes.add(layout.format(n=name))
-        if layout != _COMMAND_LAYOUT:
-            # The skill directory itself: a symlink at this path is a probe too.
-            prefixes.add(str(PurePosixPath(layout).parents[1] / name))
-    prefixes.add(skill.real_path)
-    return GuardSet(prefixes=frozenset(prefixes), globs=tuple(guarded))

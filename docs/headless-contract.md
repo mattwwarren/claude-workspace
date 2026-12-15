@@ -312,7 +312,6 @@ Full v3 shape with Phase B and Phase E fields (issue #174):
 | `plan_deviation` | A non-deferrable Stage-3 finding (impl deviates from an explicit plan requirement/prohibition) survived the fix loop or was judged beyond fix-loop scope. The pipeline does not assign plan-vs-impl blame — it exits `blocked`; the orchestrator uses `cw dev-queue requeue --regress` to send it back to impl, or revisits the plan. Also posts the blocking findings that caused the exit — regardless of severity — as a tracker comment (#1817). The posted comment body is also saved to `.cw/review-park-findings.json` so a REVIEW regress into IMPL delivers it (#3762). |
 | `review_operator_actionable` | An accepted MUST_FIX finding carrying `no_diff_anchor: true` — valid and in-scope, but its remedy lies outside this diff entirely (a follow-up ticket that was never filed, an artifact that exists nowhere), so the fix loop structurally cannot act on it. Adjudicated `outcome: "operator_action"` at Checkpoint 3a and posted to the ticket as a `## Operator-Actionable Review Findings` checklist, which the orchestrator executes (ADR-0020). `blocker.stage` is `"stage3_review"`; routes to BLOCKED_ON_USER, not finalize. A finding that is both `no_diff_anchor` and NON_DEFERRABLE never reaches this reason — it exits `plan_deviation` instead (#1817). In clean mode (#2787) a same-tip `cw dev-queue requeue` after the orchestrator has executed the checklist releases the stop. |
 | `review_debt_unfiled` | **#3041** (RFC 0017 (pending merge)) — deferred review findings are still without a review-debt ticket: finalize Step 4d's one `cw review debt file` re-file exited 1 (`incomplete` or `mcp_pending`), or a Linear (MCP) client's `cw review debt record` failed ID verification at Checkpoint 3a. `blocker.stage` is `"stage4_review_debt"` for the finalize gate, which runs before cw arms auto-merge, so a blocked run never arms the PR; a PR an earlier run already armed stays armed (cw does not disarm it) and `pr_info.auto_merge` reports its armed state. `retry_eligible: true`. A plain charged `blocked` park: it is not a member of `OPERATOR_UNAVAILABLE_BLOCKER_REASONS`. Re-running `cw review debt file -c <C> --ticket <T>` dedupes and completes the filing (cw lists a queue ticket's findings in one `review-debt` roll-up issue, so the retry appends only the findings not yet listed; several `ticket:` lines and several debt records can name the same issue, an additive change that alters no field of this contract). On a codex or opencode lane this is also the one place the review rounds' deferrals are filed (#3137 follow-up); an unticketed defer that none of the last two recorded rounds raised is skipped, not counted as unfiled. The codex FINALIZE executor runs the same gate (#3543, Step 4d) before the arm. **Accepted per-backend hard-fail:** on a Linear (MCP) tracker the codex lane has no agent that can file the payloads `cw review debt file` emits, so a codex FINALIZE run with unfiled deferrals ends `blocked` / `review_debt_unfiled` (status `mcp_pending`) until an operator releases it. Release: in the ticket worktree run `cw review debt emit -c <C> --ticket <T> --deferred-findings .cw/deferred-findings.md` and take the payload paths from its JSON `files` list, not a directory listing. For each payload, search the tracker for its `marker`, file a ticket with its `title` and `body` verbatim when none carries it, and write `[{"key": ..., "ticket_id": ..., "url": ...}]`, one entry per key, to a JSON file. Then run `cw review debt record --ids <file> -c <C> --ticket <T> --deferred-findings .cw/deferred-findings.md`, and when it exits 0, `cw dev-queue requeue <T> -c <C> --stage finalize`. A `github-issues` lane with `auto_create_issues` off is not affected (`emitted_only` exits 0). Open-enum addition, no version bump. |
-| `review_engine_modified` | The Claude-native review stage's `cw review engine preflight` exited 3 (RFC 0017, #3039): the branch touches the repo review engine skill or a path in its `guarded_paths`, so the engine would judge its own change and the round does not run. The `touched` paths are posted under `## Blocking Review Findings`. `blocker.stage` is `"stage3_review"`, `retry_eligible: false`; routes to BLOCKED_ON_USER, not finalize. Released by the operator: `cw review engine allow --ticket <T> --head-sha <sha> --reason "<why>" -c <C>` (recorded on the row, pinned to that exact head, event `review.engine_allowed`) then `cw dev-queue requeue <T> -c <C>`. Since RFC 0018 A4 (#3216) the codex review lane parks with the same reason when its in-process engine round's D-13 preflight finds a touched engine path (every round, not only cycle 0). Open-enum addition, no version bump. The posted comment body is also saved to `.cw/review-park-findings.json` so a REVIEW regress into IMPL delivers it (#3762). |
 | `review_confirm_must_fix` | The Claude-native review stage's clean-mode confirm round after a repo review engine pass (RFC 0017 I3, #3042) raised a new MUST_FIX or a never-deferrable `coverage.*`/`acceptance.*` SHOULD_FIX: `cw review converge record-round` decided `stop_confirm_must_fix` (ledger stop `confirm_must_fix`, event `review.confirm_escalated`). The round is never adjudicated and charges no fix cycle; its SHOULD_FIX findings are deferred and filed as review debt. The stop identities are posted under `## Blocking Review Findings`. `blocker.stage` is `"stage3_review"`, `retry_eligible: false`; routes to BLOCKED_ON_USER, not finalize. Released by the operator: `cw dev-queue approve <T> -c <C> --override-must-fix --reason "<why>"` (reads the parked round's saved verdict and converges the ledger) then `cw dev-queue requeue <T> -c <C> --stage finalize`, or `cw dev-queue requeue <T> -c <C> --stage impl --regress` for a real defect or a never-deferrable finding. Since RFC 0018 A4 (#3216) the codex review lane parks with the same reason when the confirm round after its engine pass decides `stop_confirm_must_fix`; it saves the decided verdict, so the same `approve --override-must-fix` release applies. Open-enum addition, no version bump. The posted comment body is also saved to `.cw/review-park-findings.json` so a REVIEW regress into IMPL delivers it (#3762). |
 | `review_engine_unsupported_backend` | **#3216** (RFC 0018 A4) — the client sets `review.engine`, but this REVIEW lane cannot run it. `blocker.details` names the backend and one cause: `backend_unsupported` (an `opencode` REVIEW lane; its pre-flight refuses before any agent runs), `no_codex_manifest` (a codex lane whose default-branch skill has no `cw-engine.json`, including a single-file `.claude/commands/<n>.md` engine), `codex_not_declared` (the manifest's `backends` does not list `codex`) or `manifest_invalid` (any other manifest rejection, with `<reason>: <field_path>`). The codex lane checks at the start of its background run, before any codex call; the dispatch tick reads no git. `blocker.stage` is `"stage3_review"`, `retry_eligible: false`; routes to BLOCKED_ON_USER (disposition `review_engine_unsupported_backend`). Fix the lane config or add or repair the manifest (`cw review engine validate --kind manifest`), then `cw dev-queue requeue <T> -c <C>`. Open-enum addition, no version bump. |
 | `plan_scope_drift` | Step 2.5 gate 2: the delivered diff touched more unplanned files than `.claude/scripts/check_plan_scope_conformance.py`'s allowance — `max(abs_floor, round(plan_file_count * (ratio - 1)))`, v1 defaults `ratio=1.5` / `abs_floor=5`, overridable per-repo via `[tool.cw.scope_conformance]` in `pyproject.toml` (#1779). Mechanical and pre-review: a file-set measurement taken *after impl, before review*, where `plan_deviation` is a reviewer's judgment about content raised during Stage 3. `blocker.stage` is `"stage2_impl"`, and `blocker.details` enumerates the specific unplanned paths — the operator's entire authorization surface. Distinct from the `scope_exceeded` **status**, which fires *before impl started* from the Stage-1 plan's own estimate and carries no blocker at all. |
@@ -1625,17 +1624,12 @@ error.
 
 | Command | Exit 0 | Exit 3 | Exit 1 |
 |---|---|---|---|
-| `preflight --diff-base <sha>` | `decision: run`; JSON `{decision, reason, touched}` | `decision: park`; the branch touches the engine skill or a `guarded_paths` entry (`review_engine_modified`) | fault (unreadable context, git failure) |
 | `materialize --round-id <id> --expect-head <sha>` | JSON `{skill_dir, skill_md, summary_path, args_line}` | `engine_unresolvable` recorded; JSON `{failed, cause, skill}` | fault (bad round id, precondition) |
 | `record --round-id <id> --expect-head <sha> [--summary <path>]` | `result: recorded`; JSON `RecordResult` | `result: failed`; `reason` and `friction` are set and the failure is recorded | fault |
-| `allow --ticket <T> --head-sha <sha> --reason "<why>" -c <C>` | allow recorded on the row | not used | refused (not parked `review_engine_modified`, blank reason, bad sha, no operator login, or run inside a dispatch worker) |
 
-The prose maps `preflight` exit 3 to `blocker.reason: "review_engine_modified"`,
-`materialize` and `record` exit 3 to `agent_block` with `retry_eligible: true`,
-and any other non-zero exit to `agent_block` with `retry_eligible: false`.
-`allow` is operator-only; after it, `cw dev-queue requeue <T> -c <C>` releases
-the row. An allow is pinned to one exact head, and a later commit needs a new
-one. It emits `review.engine_allowed` (see `docs/events.md`).
+The prose maps `materialize` and `record` exit 3 to `agent_block` with
+`retry_eligible: true`, and any other non-zero exit to `agent_block` with
+`retry_eligible: false`.
 
 ### 12.12 Engine Round Failures (#3039)
 
@@ -1685,18 +1679,12 @@ records why that bound does not destroy work.
 The adjudication refusal codes are `engine_reject_forbidden`,
 `engine_non_deferrable` and `engine_must_fix_defer_requires_operator`.
 
-### 12.13 Known Limitation: Unguarded Files (#3039)
-
-`preflight` parks a branch that touches the engine skill directory or a path in
-the skill's `guarded_paths`. Files the engine reads or runs that sit outside
-both are not guarded: a branch can change them without the park, and the
-engine will then run against the changed file. List every file the engine
-invokes in `guarded_paths`. cw does not discover them.
+### 12.13 Completion Checker Trust Boundary (#3885)
 
 **Completion checker trust boundary (#3885).** A declared `completion_check`
 runs from git bytes of the default branch, never the worktree or the
 materialized copy. Its imports and data files must live under the skill
-directory or `guarded_paths`; cw does not check this. There is no OS sandbox.
+directory; cw does not check this. There is no OS sandbox.
 Nothing prevents a write. `engine_precheck` runs before the checker and again
 after a checker that exits 0 within its timeout (any other exit already fails
 the round); the second run sees only a moved `HEAD` or a dirty tracked or
@@ -1708,8 +1696,8 @@ no check of `.cw/` after the run). The three named exposures are:
 
 - file-borne credentials and network access are reachable by the checker
   process;
-- a transitive import outside the skill directory and `guarded_paths` is not
-  covered by the engine-change guard;
+- a transitive import outside the skill directory runs as the ticket branch
+  has it;
 - the checker can mutate git-excluded `.cw/` state, which `engine_precheck`
   does not see. cw reads some of that state later, such as the convergence
   ledger and the round summaries that review sign-off scans.
@@ -1725,17 +1713,15 @@ descendant that calls `setsid` survives the process-group kill.
 **Exploit angles weighed.** (i) Prompt injection into an agent-authored change
 that edits the checker, its imports or its `completion_check` path (this
 repository is public and workers read ticket and comment text). (ii) A change
-to a transitive import outside the skill directory and `guarded_paths`, which
-the engine-change guard does not see. (iii) Accident, such as a faulty checker
+to a transitive import outside the skill directory, which runs as the ticket
+branch has it. (iii) Accident, such as a faulty checker
 writing outside the checkout. (iv) File-borne credentials and network access.
 Every angle needs code merged to the default branch first, which has already
 passed CI and review. That is how this deployment's repositories merge; cw
 does not verify it. One limit: cw extracts only the skill directory and passes
 the worktree as `--worktree`, so a merged checker that loads code from there
-runs the ticket branch's copy, which need not be merged. The engine-change
-guard parks such a change only when it is in the skill directory or
-`guarded_paths` and in the ticket's diff against its base branch
-(`cw review engine allow` releases the park); nothing parks one outside both.
+runs the ticket branch's copy, which need not be merged, and nothing parks
+such a change.
 A worker's quality gates already run repository code, the ticket branch's
 included, as the same user with no sandbox.
 
@@ -1810,8 +1796,7 @@ The model is `cw.models.review_engine_manifest.EngineManifest`, and
   must be inside the skill directory. A manifest with the key is rejected as
   `schema_invalid` by a cw that predates #3885 (fail-closed); the manifest
   version stays `1`.
-- **The round.** Every codex engine round runs the section 12.11 `preflight`
-  first. It reviews from the prior head when the ledger supports a delta
+- **The round.** Every codex engine round reviews from the prior head when the ledger supports a delta
   (section 12.10), or from the branch diff base on a full round. Roles run sequentially under the lane's shared
   `wall_clock_budget_seconds` (ADR-0014; no engine-specific timer).
 

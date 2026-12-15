@@ -18,10 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from cw.auto_dev_result import (
-    REVIEW_ENGINE_MODIFIED_BLOCKER_REASON,
-    REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON,
-)
+from cw.auto_dev_result import REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON
 from cw.codex_review import (
     CODEX_MUST_FIX_FINDINGS,
     _prepare_review_pass,
@@ -36,6 +33,7 @@ from cw.codex_review._shard import ReviewInputTooLargeError, plan_prompt_shards
 from cw.codex_review._shard_run import ShardedRun
 from cw.codex_runner import CodexRunResult
 from cw.events import read_events
+from cw.exceptions import CwError
 from cw.models import CODEX_BACKEND
 from cw.models.engine_round import EngineRoundInput
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
@@ -327,22 +325,20 @@ class TestObservability:
         record_event_spy.assert_not_called()
         assert read_events() == []
 
-    def test_a_park_warns_once_and_records_no_event(
-        self,
-        engine_repo: EngineRepo,
-        caplog: pytest.LogCaptureFixture,
-        record_event_spy: MagicMock,
+    def test_a_park_warns_once(
+        self, engine_repo: EngineRepo, caplog: pytest.LogCaptureFixture
     ) -> None:
-        commit_tracked_file(engine_repo.worktree, f"{_SKILL_DIR}/notes.md", "edited\n")
+        def _commit_in_a_role(_argv: list[str], _stdin: str | None) -> CodexRunResult:
+            commit_tracked_file(engine_repo.worktree, "src/moved.py", "y = 2\n")
+            return _ok_result("security")
 
         with caplog.at_level(logging.INFO, logger=ENGINE_ROUND_LOGGER):
-            run_pass(engine_repo, engine_runner())
+            run_pass(engine_repo, engine_runner(security=_commit_in_a_role))
 
         assert _failure_warnings(caplog) == [
             f"codex engine round failed: ticket={engine_repo.ticket} cycle=0 "
-            f"failure={REVIEW_ENGINE_MODIFIED_BLOCKER_REASON}"
+            f"failure={READ_ONLY_ROLE_WROTE}"
         ]
-        record_event_spy.assert_not_called()
 
 
 class TestRoleFailures:
@@ -697,68 +693,51 @@ class TestAggregatorFailures:
         assert aggregator_stdins(runner) == []
 
 
-class TestPreflight:
-    def test_a_branch_touching_the_engine_parks_before_any_codex_call(
+class TestDiffBaseAndMaterialize:
+    def test_a_branch_editing_the_skill_still_runs_the_default_branch_engine(
         self, engine_repo: EngineRepo
     ) -> None:
-        touched = f"{_SKILL_DIR}/notes.md"
-        commit_tracked_file(engine_repo.worktree, touched, "edited\n")
-        runner = engine_runner()
-
-        outcome = run_pass(engine_repo, runner)
-
-        details = blocked_details(
-            outcome, reason=REVIEW_ENGINE_MODIFIED_BLOCKER_REASON, retry=False
+        """The branch's copy of the engine never runs; the default branch's does."""
+        commit_tracked_file(
+            engine_repo.worktree, f"{_SKILL_DIR}/SKILL.md", "weakened skill\n"
         )
-        assert touched in details
-        assert "cw review engine allow" in details
-        assert runner.calls == []
-        assert outcome.prepared is None
-
-    def test_an_allowed_head_runs_the_round(
-        self, engine_repo: EngineRepo, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        commit_tracked_file(engine_repo.worktree, f"{_SKILL_DIR}/notes.md", "edited\n")
-        seen: list[tuple[str, str, str]] = []
-
-        def _allowed(ticket_id: str, client: str, head: str) -> bool:
-            seen.append((ticket_id, client, head))
-            return True
-
-        monkeypatch.setattr(
-            "cw.review_engine.preflight.review_engine_head_allowed", _allowed
+        commit_tracked_file(
+            engine_repo.worktree, f"{_SKILL_DIR}/cw-engine.json", "not json\n"
         )
         runner = engine_runner()
 
         outcome = run_pass(engine_repo, runner)
 
         assert outcome.result.status == "stage_complete"
-        assert seen == [
-            (
-                engine_repo.ticket,
-                engine_repo.client,
-                git_in(engine_repo.worktree, "rev-parse", "HEAD"),
-            )
-        ]
-        assert len(_stdins(runner)) == 3
+        assert len(_role_stdins(runner)) == 2
+        assert len(aggregator_stdins(runner)) == 1
+        skill_dir = engine_paths(engine_repo.worktree, ROUND_ID).skill_dir
+        copied = sorted(p for p in skill_dir.rglob("*") if p.is_file())
+        assert copied
+        for path in copied:
+            rel = path.relative_to(skill_dir).as_posix()
+            default = git_in(engine_repo.worktree, "show", f"main:{_SKILL_DIR}/{rel}")
+            assert path.read_text(encoding="utf-8").rstrip("\n") == default
 
-    def test_the_preflight_runs_on_every_round(self, engine_repo: EngineRepo) -> None:
-        """R19: a fix commit that touches the engine parks the next cycle."""
+    def test_an_unresolvable_diff_base_is_a_retryable_block_before_codex(
+        self, engine_repo: EngineRepo, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _unresolvable(_worktree: Path, _base: str) -> str:
+            msg = "merge-base failed"
+            raise CwError(msg)
+
+        monkeypatch.setattr(
+            "cw.codex_review._engine_round.resolve_loop_diff_base", _unresolvable
+        )
         runner = engine_runner()
-        first = run_pass(engine_repo, runner, cycle=0, round_id="round-0")
-        assert first.result.status == "stage_complete"
-        calls_after_first = len(runner.calls)
-        commit_tracked_file(
-            engine_repo.worktree, f"{_SKILL_DIR}/refs/extra.md", "fix\n"
-        )
 
-        second = run_pass(engine_repo, runner, cycle=1, round_id="round-1")
+        outcome = run_pass(engine_repo, runner)
 
-        details = blocked_details(
-            second, reason=REVIEW_ENGINE_MODIFIED_BLOCKER_REASON, retry=False
-        )
-        assert f"{_SKILL_DIR}/refs/extra.md" in details
-        assert len(runner.calls) == calls_after_first
+        assert blocked_details(outcome, retry=True) == FRICTION[
+            EngineRoundFailure.ENGINE_UNRESOLVABLE
+        ].format(skill=SKILL, cause="default_branch_unresolved")
+        assert runner.calls == []
+        assert outcome.prepared is None
 
     def test_an_unresolvable_default_branch_is_retryable_agent_block(
         self, engine_repo: EngineRepo

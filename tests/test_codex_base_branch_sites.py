@@ -356,7 +356,7 @@ def test_a_base_row_on_the_codex_lane_reads_the_default_branch_manifest(
         default_branch="main",
         review=ReviewConfig(
             convergence="clean",
-            engine=ReviewEngineConfig(skill=ENGINE_SKILL, guarded_paths=[]),
+            engine=ReviewEngineConfig(skill=ENGINE_SKILL),
         ),
     )
     task = base_row(ROW_BASE, ticket_id=engine_repo.ticket, client=engine_repo.client)
