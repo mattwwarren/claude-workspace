@@ -58,12 +58,6 @@ from cw.codex_review import (
     run_codex_roles,
 )
 from cw.codex_runner import relabeled
-from cw.dev_queue.lifecycle import (
-    _PLAN_SOUNDNESS_MARKER,
-    _PLAN_SOUNDNESS_MARKER_VERSION,
-    _PLAN_SPEC_MARKER,
-    _PLAN_SPEC_MARKER_VERSION,
-)
 from cw.models.usage import UsageStage
 from cw.plan_ledger import FindingStatusReport
 from cw.plan_review._instructions import (
@@ -71,6 +65,7 @@ from cw.plan_review._instructions import (
     PLAN_REVIEWER_FINDING_FIELDS,
     STATION_OUTPUT_INSTRUCTIONS,
 )
+from cw.plan_review._markers import marker_line
 from cw.plan_review._plan_assess import assess_document
 from cw.plan_review._plan_rules import render_rule_list
 from cw.plan_review._plan_schema import (
@@ -87,6 +82,7 @@ if TYPE_CHECKING:
 
     from cw.codex_plan._plan_record import SpecRecord
     from cw.codex_runner import CodexRunner
+    from cw.plan_ledger import PlanLedger
     from cw.plan_review._plan_assess import PlanFindingAssessment
     from cw.read_only_guard import TurnOwner
     from cw.review_findings import (
@@ -151,7 +147,9 @@ class StationBlock:
 
     A ledger verdict (#4254) also carries *asked_ids*, the ledger ids the
     revision is asked to fix, and *decision_section*, the open decisions
-    (never in *must_fix*, so the reviser is never asked to fix one).
+    (never in *must_fix*, so the reviser is never asked to fix one), and
+    *ledger*, the stored ledger it was judged on (RFC 0024 P8), from which
+    the round loop takes :func:`cw.plan_review.next_action`.
     """
 
     reason: str
@@ -162,6 +160,7 @@ class StationBlock:
     must_fix: tuple[str, ...] = ()
     asked_ids: tuple[str, ...] = ()
     decision_section: str = ""
+    ledger: PlanLedger | None = None
 
 
 @dataclass(frozen=True)
@@ -548,10 +547,8 @@ def run_plan_stations(
 
 def stamp_markers(plan_text: str, *, today: date) -> str:
     """Prepend both sign-off markers, each on its own line, to *plan_text*."""
-    stamp = today.isoformat()
     return (
-        f"{_PLAN_SPEC_MARKER}: {stamp} {_PLAN_SPEC_MARKER_VERSION} -->\n"
-        f"{_PLAN_SOUNDNESS_MARKER}: {stamp} "
-        f"{_PLAN_SOUNDNESS_MARKER_VERSION} -->\n\n"
+        f"{marker_line('plan-spec', today)}\n"
+        f"{marker_line('plan-soundness', today)}\n\n"
         f"{plan_text.lstrip()}"
     )

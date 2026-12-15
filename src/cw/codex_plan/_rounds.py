@@ -11,7 +11,8 @@ stations still block, in this order:
 3. A block with no MUST_FIX lines (structural, capacity, an untrusted
    ledger, invalid statuses) goes back to the caller, which blocks on it.
 4. A Plan Soundness MUST_FIX blocks ``plan_unsound`` at once.
-5. After :data:`MAX_PLAN_REVISIONS` revisions, ``plan_review_unconverged``.
+5. After :data:`cw.plan_review.MAX_PLAN_REVISIONS` revisions,
+   ``plan_review_unconverged``.
 6. Otherwise one more revision: the reviser fixes or disputes each listed
    finding, the disputes and asked ids are recorded, then gate set B, the
    approval check and the binding stations run again.
@@ -25,10 +26,9 @@ decision park starts a fresh revision budget.
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from cw.auto_dev_result.schema._vocab import (
-    PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
     PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON,
 )
 from cw.codex_plan._approval import NO_APPROVAL, ApprovalFacts
@@ -58,30 +58,27 @@ from cw.codex_plan._stations import PLAN_REVIEWER, StationBlock
 from cw.codex_plan._text_turn import refusal_block
 from cw.codex_review import CODEX_ERROR
 from cw.exceptions import CwError
-from cw.gh import BLOCKING_FINDINGS_HEADER
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
+from cw.plan_review import (
+    MAX_PLAN_REVISIONS,
+    NextAction,
+    next_action,
+    render_deadlock_comment,
+)
 from cw.stage_verification.plan_gates import check_large_tier_approval
 
 if TYPE_CHECKING:
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._run import _McpTarget, _Run
     from cw.codex_plan._stations import StationsOutcome
-
-#: The most findings revisions one dispatch runs before it parks unconverged.
-MAX_PLAN_REVISIONS: Final = 3
+    from cw.plan_ledger import PlanLedger
 
 
 def deadlock_comment(run: _Run, block: StationBlock) -> str:
     """The ``## Blocking Review Findings`` comment of a deadlock park."""
-    sections = [
-        BLOCKING_FINDINGS_HEADER,
-        f"### {PLAN_REVIEWER} — deadlock",
-        f"Release it with: {resolve_command(run)}",
-        *block.must_fix,
-    ]
-    if block.decision_section:
-        sections.append(block.decision_section)
-    return "\n\n".join(sections) + "\n"
+    return render_deadlock_comment(
+        resolve_command(run), block.must_fix, block.decision_section
+    )
 
 
 def _deadlock_exit(run: _Run, plan_text: str, block: StationBlock) -> _Exit:
@@ -115,6 +112,28 @@ def _unconverged(block: StationBlock) -> StationBlock:
     )
 
 
+def _ledger_terminal(
+    run: _Run,
+    result: AutoDevResult,
+    plan_text: str,
+    block: StationBlock,
+    ledger: PlanLedger,
+    revisions: int,
+    park_ordinal: int,
+) -> _Exit | StationBlock:
+    """A ledger-stamped block's end, by :func:`cw.plan_review.next_action`."""
+    action = next_action(ledger, revisions)
+    if action is NextAction.DEADLOCK:
+        return _deadlock_exit(run, plan_text, block)
+    if action is NextAction.DECISION_PARK:
+        return park_exit(run, result, plan_text, park_ordinal=park_ordinal)
+    if action is NextAction.UNCONVERGED:
+        return blocking_findings_exit(
+            run, plan_text, _unconverged(block), revision_ran=False
+        )
+    return block
+
+
 def _terminal(
     run: _Run,
     result: AutoDevResult,
@@ -127,19 +146,18 @@ def _terminal(
     block = stations.block
     if block is None:
         return plan_text, stations
-    if block.reason == PLAN_REVIEW_DEADLOCK_BLOCKER_REASON:
-        exit_ = _deadlock_exit(run, plan_text, block)
-    elif block.decision_section and block.role == PLAN_REVIEWER:
-        exit_ = park_exit(run, result, plan_text, park_ordinal=park_ordinal)
+    if block.ledger is not None:
+        exit_or_block = _ledger_terminal(
+            run, result, plan_text, block, block.ledger, revisions, park_ordinal
+        )
+        if isinstance(exit_or_block, StationBlock):
+            return exit_or_block
+        exit_ = exit_or_block
     elif not block.must_fix:
         return plan_text, stations
     elif block.role != PLAN_REVIEWER:
         exit_ = blocking_findings_exit(
             run, plan_text, block, revision_ran=revisions > 0
-        )
-    elif revisions >= MAX_PLAN_REVISIONS:
-        exit_ = blocking_findings_exit(
-            run, plan_text, _unconverged(block), revision_ran=False
         )
     else:
         return block
@@ -270,4 +288,4 @@ def review_rounds(
         plan_text, stations = step
 
 
-__all__ = ["MAX_PLAN_REVISIONS", "deadlock_comment", "review_rounds"]
+__all__ = ["deadlock_comment", "review_rounds"]

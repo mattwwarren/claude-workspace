@@ -167,8 +167,9 @@ class DecisionPark(BaseModel):
 
     Item number ``n`` of the park comment is ``finding_ids[n - 1]``: the
     numbering is positional, so the map is the id order itself. ``ordinal``
-    is the park comment's ordinal among the ticket's park comments, and an
-    answer counts only from a source newer than ``parked_at``.
+    is the park's ordinal in this lineage (the stored ordinal plus one on the
+    Claude lane; the park comment count on the codex lane), and an answer
+    counts only from a source newer than ``parked_at``.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -176,6 +177,18 @@ class DecisionPark(BaseModel):
     ordinal: int = Field(ge=1)
     parked_at: AwareDatetime
     finding_ids: tuple[str, ...] = Field(min_length=1)
+
+
+class ParkDirective(BaseModel):
+    """A binding review's dispatch-ending verdict, folded into its commit.
+
+    This verdict ends the dispatch: reset ``revisions_used``; when
+    ``decision_ids`` is non-empty, also store a decision park of those ids.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    decision_ids: tuple[str, ...] = ()
 
 
 class PlanLedger(BaseModel):
@@ -202,6 +215,9 @@ class PlanLedger(BaseModel):
     deadlock_parked_at: AwareDatetime | None = None
     #: Optional and additive (#4256): the schema version stays 2.
     decision_park: DecisionPark | None = None
+    #: The Claude-native lane's revisions spent on this lineage (RFC 0024 P8).
+    #: Optional and additive: the schema version stays 2.
+    revisions_used: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def _unique_ids(self) -> Self:
