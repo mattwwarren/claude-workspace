@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from cw.models.operator_constraint import OPERATOR_CONSTRAIN_COMMAND
 from tests._shared.git_repos import _clean_git_env, git_in
 from tests._shared.skip_markers import requires_jq
 from tests._shared.workflow_text import _bash_fences, _cmd, _norm, _section_between
@@ -177,7 +178,7 @@ def test_section_refuses_agent_authored_comments_as_direction() -> None:
 
     assert "agent-authored" in section
     assert "carries no authority" in section
-    assert "cw review constrain" in section
+    assert OPERATOR_CONSTRAIN_COMMAND in section
 
 
 def test_section_holds_exactly_the_one_required_fence() -> None:
