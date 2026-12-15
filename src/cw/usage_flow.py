@@ -79,8 +79,9 @@ UNKNOWN_OUTCOME_KEY: Final = "unknown"
 #: MUST_FIX into ``blocker.details`` (``f"- {role} [{severity}] ..."``).
 MUST_FIX_LINE_PREFIX: Final = "- Plan Reviewer [MUST_FIX] "
 #: The sub-header ``cw.codex_plan._ledger_review`` puts over a block's open
-#: decision lines (``- Plan Reviewer (decision) [...] ...``). Decision lines never
-#: start with ``MUST_FIX_LINE_PREFIX``, so they are not counted as gaps.
+#: decision lines (``- Plan Reviewer (decision) [...] ...``). Since open decisions
+#: park (#4256), only a deadlock block carries them. Decision lines never start
+#: with ``MUST_FIX_LINE_PREFIX``, so they are not counted as gaps.
 OPEN_DECISIONS_DETAILS_HEADER: Final = "Plan Reviewer open decisions:"
 #: The plan-review block reasons whose details list the terminal findings.
 _REVIEW_BLOCK_REASONS: Final = frozenset(

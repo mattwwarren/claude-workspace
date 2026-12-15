@@ -520,7 +520,7 @@ elements:
   plan.headless-only-checkpoint-revised-draft:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_rounds.py, symbol: review_rounds}, note: "the review rounds loop checkpoints each revised draft (_after_revision) before the stations re-run; up to three revisions, then a blocking station parks via blocking_findings_exit or the deadlock comment"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_rounds.py, symbol: review_rounds}, note: "the review rounds loop checkpoints each revised draft (_after_revision) before the stations re-run; up to three revisions, then a blocking station parks via blocking_findings_exit or the deadlock comment, or the decision park (_decisions.park_exit)"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.tier-re-verification-before-stamp:
     cells:

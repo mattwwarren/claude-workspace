@@ -5236,16 +5236,40 @@ document; cw, outside the turn, does everything else:
     The text must differ from the previous resolution, or nothing is
     appended and the deadlock repeats. A finding the reviewer resolves
     clears the deadlock with no `resolve`.
-  - **Open decisions.** An open `decision` finding blocks `plan_unreviewable`
-    with no revision, until the reviewer marks it `resolved` (the plan applies
-    a choice recorded under Operator Resolutions, or no longer needs one).
-    The block lists them under `Plan Reviewer open decisions:`, also on a gap,
-    deadlock or unconverged block, and ends with the `resolve` command that
-    records the choices. Decision lines read `- Plan Reviewer (decision)
-    [...] <id> ...`, so `cw usage flow` counts the `- Plan Reviewer
-    [MUST_FIX] ` gap lines under all three plan-review reasons
-    (`plan_unreviewable`, `plan_review_unconverged`, `plan_review_deadlock`)
-    and never a decision line.
+  - **Open decisions.** At the first binding review that leaves an open
+    `decision` finding (any severity, carried ones included), after the
+    deadlock check and before any gap revision, the codex PLAN stage parks
+    `ambiguities_pending_resolution` with `next_actions:
+    ["user_resolve_ambiguities"]`. One park comment carries every open
+    decision as a numbered item (numbered from 1, separate from the ledger
+    finding ids) with alternatives `(a)` (the reviewer's suggested fix) and
+    `(b)` (other: see the resolution text), then a `### Decision park <n>`
+    line naming the park's ordinal. Open gaps stay open on the ledger and are
+    not revised first; no advisory station runs and the scan round counter is
+    not charged. The resumed dispatch gets a fresh revision budget.
+  - **Answering a decision park.** Record the choices with `cw dev-queue
+    resolve <T> -c <C> --file <decisions.md>` and re-dispatch. The reviewer's
+    `resolved` on a decision counts only when, in the same dispatch the
+    reviewer runs, the PLAN turn settled that park's item from a source newer
+    than the park, claimed against the decision park comment itself.
+    Otherwise the status is recorded `open` with the friction token `plan
+    decision answer unattributed: Plan Reviewer <id>
+    reason=no_attributable_answer` and the decision re-parks under the next
+    ordinal (items `R<k>.A<n>`), so answer the new park. A settlement
+    accepted in a dispatch that then ends in a scan park is not carried
+    over. A partial answer re-parks the remainder, renumbered from 1; the
+    first answer to an item stands, and a changed answer reaches the stage
+    as the reviewer reopening the decision.
+  - **Unanswered requeue.** A re-dispatch with no resolution newer than the
+    park, no unapplied resolutions source and no tracker delta re-emits the
+    same park with no model turn, and posts it only when the ticket does not
+    already show it.
+  - **Decision lines.** A deadlock block still lists the open decisions
+    under `Plan Reviewer open decisions:`, ending with the `resolve` command.
+    Decision lines read `- Plan Reviewer (decision) [...] <id> ...`, so `cw
+    usage flow` counts the `- Plan Reviewer [MUST_FIX] ` gap lines under all
+    three plan-review reasons (`plan_unreviewable`, `plan_review_unconverged`,
+    `plan_review_deadlock`) and never a decision line.
   - **`cw dev-queue approve`.** A PLAN row whose ledger is pending (an open
     blocking gap or open decision, or an unreadable ledger) on a codex PLAN
     lane is re-queued at PLAN even with a signed plan comment; the approval is
@@ -5264,7 +5288,10 @@ document; cw, outside the turn, does everything else:
     record-only: they stay in the ledger as history but do not gate, and the
     next binding review is a full read that records what still applies. Restart
     `cw dev-queue serve` after upgrading: an older cw reads a v2 ledger as
-    `too_new`.
+    `too_new`. The optional `decision_park` field is additive and keeps
+    schema 2, but a cw older than it reads a ledger this cw wrote as
+    `invalid`, not `too_new`, so upgrade every cw that dispatches or serves
+    the queue together.
   The ledger's open SHOULD_FIX findings now reach implementation and code review
   (#4255, RFC 0024 P7): an IMPL run that cannot read the ledger blocks
   `impl_failed` with details `plan_obligations_unreadable: <reason>` (the codex
