@@ -10,11 +10,16 @@ import pytest
 from cw.config import state_dir
 from cw.plan_ledger import (
     PLAN_LEDGER_SCHEMA_VERSION,
+    LedgerFinding,
     LedgerRefusedError,
     LedgerUntrustedError,
     PlanLedger,
+    approval_pending,
+    blocking_gaps,
     delete_ledger,
     ledger_path,
+    open_decisions,
+    open_ids,
     read_ledger,
     write_ledger,
 )
@@ -153,3 +158,89 @@ def test_delete_removes_and_tolerates_absence() -> None:
     delete_ledger(ACME, ACME_TICKET, digest)
     assert not ledger_path(ACME, ACME_TICKET, digest).exists()
     delete_ledger(ACME, ACME_TICKET, digest)
+
+
+_V2_RECORD_KEYS = (
+    "cause",
+    "mechanical",
+    "record_only",
+    "outside_delta",
+    "dispute_evidence",
+    "stuck_rounds",
+    "review_section_hash",
+)
+_V2_LEDGER_KEYS = (
+    "reviewed_sections",
+    "pending_revision_ids",
+    "deadlocked_ids",
+    "deadlock_parked_at",
+)
+
+
+def _v1_record(finding_id: str, **updates: object) -> LedgerFinding:
+    data: dict[str, object] = {
+        "id": finding_id,
+        "source_key": "d" * 64,
+        "station": "Plan Reviewer",
+        "draft_fingerprint": "f" * 64,
+        "raised_round": 1,
+        "original_severity": "MUST_FIX",
+        "effective_severity": "MUST_FIX",
+        "file": ".cw/plan.md",
+        "summary": "s",
+        "consequence": "c",
+        "suggested_fix": "f",
+        "evidence": "e",
+        "section_hash": "c" * 64,
+    }
+    data.update(updates)
+    return LedgerFinding.model_validate(data)
+
+
+def _v1_digest() -> str:
+    """A canonical v1 dump: an open MUST_FIX gap and an open decision."""
+    ledger = _ledger(
+        round=1,
+        findings=(_v1_record("PF-aaaaaaaa-1"),),
+        carried_obligations=(_v1_record("PF-bbbbbbbb-1", kind="decision"),),
+    )
+    data = json.loads(canonical_ledger_json(ledger))
+    data["schema_version"] = 1
+    for key in _V2_LEDGER_KEYS:
+        del data[key]
+    for field in ("findings", "carried_obligations"):
+        for record in data[field]:
+            for key in _V2_RECORD_KEYS:
+                del record[key]
+    raw = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
+    return _plant(raw)
+
+
+def test_a_v1_ledger_reads_as_v2_with_defaults() -> None:
+    ledger = read_ledger(make_task(plan_ledger_digest=_v1_digest()))
+    assert ledger is not None
+    assert ledger.schema_version == PLAN_LEDGER_SCHEMA_VERSION == 2
+    assert ledger.reviewed_sections == ()
+    assert ledger.deadlock_parked_at is None
+    records = (*ledger.findings, *ledger.carried_obligations)
+    assert [record.record_only for record in records] == [True, True]
+    assert all(record.stuck_rounds == 0 for record in records)
+
+
+def test_a_v1_open_must_fix_and_decision_do_not_gate() -> None:
+    ledger = read_ledger(make_task(plan_ledger_digest=_v1_digest()))
+    assert ledger is not None
+    rewritten = read_ledger(make_task(plan_ledger_digest=write_ledger(ledger)))
+    assert rewritten is not None
+    for read in (ledger, rewritten):
+        assert blocking_gaps(read) == ()
+        assert open_decisions(read) == ()
+        assert open_ids(read) == ()
+        assert not approval_pending(read)
+
+
+def test_schema_version_zero_is_invalid() -> None:
+    data = json.loads(canonical_ledger_json(_ledger()))
+    data["schema_version"] = 0
+    raw = json.dumps(data).encode("ascii")
+    assert _untrusted(_plant(raw)) == "invalid"

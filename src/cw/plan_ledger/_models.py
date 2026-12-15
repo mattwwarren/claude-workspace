@@ -12,12 +12,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from cw.exceptions import CwError
+from cw.plan_ledger._sections import PlanSection
 from cw.review_findings import Finding, Severity
 
-PLAN_LEDGER_SCHEMA_VERSION: Final = 1
+PLAN_LEDGER_SCHEMA_VERSION: Final = 2
 MAX_LEDGER_FINDINGS = 500
 MAX_EVIDENCE_BYTES = 32 * 1024
 MAX_LEDGER_BYTES = 4 * 1024 * 1024
@@ -95,6 +96,8 @@ class ReviewedFinding:
     effective_severity: Severity | None = None
     rule_id: str | None = None
     rule_list_version: int | None = None
+    cause: str | None = None
+    mechanical: bool = False
 
 
 class LedgerFinding(BaseModel):
@@ -126,6 +129,13 @@ class LedgerFinding(BaseModel):
     reopen_evidence: str | None = None
     last_transition_round: int | None = None
     last_dispute_round: int | None = None
+    cause: str | None = None
+    mechanical: bool = False
+    record_only: bool = False
+    outside_delta: bool = False
+    dispute_evidence: tuple[str, ...] = ()
+    stuck_rounds: int = Field(default=0, ge=0)
+    review_section_hash: str | None = None
 
 
 def _status(value: str) -> FindingStatus:
@@ -165,6 +175,10 @@ class PlanLedger(BaseModel):
     next_seq: int = Field(default=1, ge=1)
     findings: tuple[LedgerFinding, ...] = ()
     carried_obligations: tuple[LedgerFinding, ...] = ()
+    reviewed_sections: tuple[PlanSection, ...] = ()
+    pending_revision_ids: tuple[str, ...] = ()
+    deadlocked_ids: tuple[str, ...] = ()
+    deadlock_parked_at: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def _unique_ids(self) -> Self:
@@ -188,18 +202,36 @@ class PlanLedger(BaseModel):
             msg = f"ledger revision is {self.revision}, expected {expected_revision}"
             raise LedgerTransitionError(msg, reason="stale")
 
-    def _index_of(self, finding_id: str) -> int:
-        for index, finding in enumerate(self.findings):
-            if finding.id == finding_id:
-                return index
+    def _locate(
+        self, finding_id: str
+    ) -> tuple[Literal["findings", "carried_obligations"], int]:
+        """Where *finding_id* is: its tuple and index (carried records too)."""
+        fields: tuple[Literal["findings", "carried_obligations"], ...] = (
+            "findings",
+            "carried_obligations",
+        )
+        for field in fields:
+            for index, finding in enumerate(getattr(self, field)):
+                if finding.id == finding_id:
+                    return field, index
         msg = f"finding {finding_id} is not in this ledger"
         raise LedgerTransitionError(msg, reason="missing")
 
-    def _with_finding(self, index: int, finding: LedgerFinding) -> Self:
-        findings = (*self.findings[:index], finding, *self.findings[index + 1 :])
-        return self.model_copy(
-            update={"findings": findings, "revision": self.revision + 1}
-        )
+    def _record_at(
+        self, field: Literal["findings", "carried_obligations"], index: int
+    ) -> LedgerFinding:
+        records: tuple[LedgerFinding, ...] = getattr(self, field)
+        return records[index]
+
+    def _with_finding(
+        self,
+        field: Literal["findings", "carried_obligations"],
+        index: int,
+        finding: LedgerFinding,
+    ) -> Self:
+        records: tuple[LedgerFinding, ...] = getattr(self, field)
+        updated = (*records[:index], finding, *records[index + 1 :])
+        return self.model_copy(update={field: updated, "revision": self.revision + 1})
 
     def transition(
         self,
@@ -222,8 +254,8 @@ class PlanLedger(BaseModel):
         """
         self._check_lineage(lineage_id)
         source, target = _status(from_status), _status(to_status)
-        index = self._index_of(finding_id)
-        finding = self.findings[index]
+        field, index = self._locate(finding_id)
+        finding = self._record_at(field, index)
         if finding.last_transition_round == self.round:
             msg = f"finding {finding_id} already moved in round {self.round}"
             raise LedgerTransitionError(msg, reason="duplicate")
@@ -238,19 +270,26 @@ class PlanLedger(BaseModel):
         }
         if target is FindingStatus.REOPENED:
             update["reopen_evidence"] = evidence
-        return self._with_finding(index, finding.model_copy(update=update))
+        if target is FindingStatus.RESOLVED:
+            update.update(dispute_count=0, stuck_rounds=0, review_section_hash=None)
+        return self._with_finding(field, index, finding.model_copy(update=update))
 
     def dispute(
-        self, finding_id: str, *, lineage_id: str, expected_revision: int
+        self, finding_id: str, *, lineage_id: str, expected_revision: int, evidence: str
     ) -> Self:
-        """A copy with *finding_id*'s ``dispute_count`` incremented; status kept.
+        """A copy with *finding_id*'s dispute recorded; status kept.
 
-        Refuses another lineage (``unknown``), an absent id (``missing``), a
-        second dispute this round (``duplicate``) or a stale revision.
+        Appends *evidence* to ``dispute_evidence`` and increments
+        ``dispute_count``. Refuses another lineage or blank evidence
+        (``unknown``), an absent id (``missing``), a second dispute this round
+        (``duplicate``) or a stale revision.
         """
         self._check_lineage(lineage_id)
-        index = self._index_of(finding_id)
-        finding = self.findings[index]
+        if not evidence.strip():
+            msg = f"finding {finding_id}: a dispute needs evidence"
+            raise LedgerTransitionError(msg, reason="unknown")
+        field, index = self._locate(finding_id)
+        finding = self._record_at(field, index)
         if finding.last_dispute_round == self.round:
             msg = f"finding {finding_id} already disputed in round {self.round}"
             raise LedgerTransitionError(msg, reason="duplicate")
@@ -258,10 +297,11 @@ class PlanLedger(BaseModel):
         disputed = finding.model_copy(
             update={
                 "dispute_count": finding.dispute_count + 1,
+                "dispute_evidence": (*finding.dispute_evidence, evidence),
                 "last_dispute_round": self.round,
             }
         )
-        return self._with_finding(index, disputed)
+        return self._with_finding(field, index, disputed)
 
 
 def canonical_ledger_json(ledger: PlanLedger) -> str:
@@ -271,7 +311,12 @@ def canonical_ledger_json(ledger: PlanLedger) -> str:
 
 
 def _evidence_over_cap(record: LedgerFinding) -> bool:
-    texts = [record.evidence, record.reopen_evidence or ""]
+    texts = [
+        record.evidence,
+        record.reopen_evidence or "",
+        record.cause or "",
+        *record.dispute_evidence,
+    ]
     return any(len(text.encode("utf-8")) > MAX_EVIDENCE_BYTES for text in texts)
 
 

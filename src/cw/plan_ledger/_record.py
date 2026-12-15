@@ -13,7 +13,14 @@ Lineages (R6): a new lineage starts when the row has no ledger or its ledger
 is ``completed``. A new lineage over a completed one carries forward, in
 ``carried_obligations``, every earlier carried record and every finding not
 ``resolved`` whose effective severity is ``SHOULD_FIX`` or whose kind is
-``decision``.
+``decision``. Every carried record starts the new lineage with its round
+markers, stuck and dispute counters and review hash reset, so it can be
+transitioned and disputed again (#4254 R11). A lineage ends only through
+:func:`complete_lineage`, after a successful publish.
+
+Review rounds (#4254): a binding review advances the round and applies the
+reviewer's statuses; new findings are judged against the delta baseline;
+the stuck counters settle and the deadlock is stamped in the same commit.
 
 Logs carry ids, counts and digests only, never finding text.
 """
@@ -23,7 +30,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
-from typing import TYPE_CHECKING
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Final
 
 from cw.dev_queue.crud import _find_ticket
 from cw.dev_queue.storage import dev_queue_lock, load_dev_queue, save_dev_queue
@@ -38,18 +46,36 @@ from cw.plan_ledger._models import (
     PlanLedger,
     ReviewedFinding,
 )
-from cw.plan_ledger._sections import section_for
+from cw.plan_ledger._review import (
+    FindingStatusReport,
+    apply_statuses,
+    deadlocked,
+    duplicated_reopenings,
+    in_delta,
+    release_deadlock,
+    settle_round,
+)
+from cw.plan_ledger._sections import delta_section_for, section_for
 from cw.plan_ledger._store import delete_ledger, read_ledger, write_ledger
 from cw.ticket_snapshot._record import current_row
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from cw.models import ClientConfig, TicketTask
+    from cw.review_findings import Severity
 
 _log = logging.getLogger("cw.plan_ledger")
 
-_CARRIED_SEVERITY = "SHOULD_FIX"
+_CARRIED_SEVERITY: Final = "SHOULD_FIX"
+_MUST_FIX: Final = "MUST_FIX"
+_CARRY_RESET: dict[str, object] = {
+    "last_transition_round": None,
+    "last_dispute_round": None,
+    "stuck_rounds": 0,
+    "dispute_count": 0,
+    "review_section_hash": None,
+}
 
 
 def commit_ledger(ledger: PlanLedger, *, expected_digest: str | None) -> str:
@@ -137,7 +163,14 @@ def _open_lineage(
     carried: tuple[LedgerFinding, ...] = ()
     if stored is not None:
         kept = tuple(record for record in stored.findings if _carries(record))
-        carried = (*stored.carried_obligations, *kept)
+        still_open = tuple(
+            record
+            for record in stored.carried_obligations
+            if record.status is not FindingStatus.RESOLVED
+        )
+        carried = tuple(
+            record.model_copy(update=_CARRY_RESET) for record in (*still_open, *kept)
+        )
     return PlanLedger(
         ticket_id=task.ticket_id,
         client=task.client,
@@ -164,9 +197,13 @@ def _ledger_finding(
     plan_text: str,
     draft_fingerprint: str,
     round_: int,
+    outside_delta: bool,
 ) -> LedgerFinding:
     finding = item.finding
     section = section_for(plan_text, file=finding.file, line=finding.line_start)
+    effective: Severity = item.effective_severity or finding.severity
+    if outside_delta and finding.severity == _MUST_FIX:
+        effective = _CARRIED_SEVERITY
     return LedgerFinding(
         id=finding_id,
         source_key=key,
@@ -175,7 +212,7 @@ def _ledger_finding(
         raised_round=round_,
         kind=item.kind,
         original_severity=finding.severity,
-        effective_severity=item.effective_severity or finding.severity,
+        effective_severity=effective,
         rule_id=item.rule_id,
         rule_list_version=item.rule_list_version,
         file=finding.file,
@@ -187,6 +224,72 @@ def _ledger_finding(
         evidence=finding.evidence,
         section_heading=section.heading,
         section_hash=section.sha256,
+        cause=item.cause,
+        mechanical=item.mechanical,
+        outside_delta=outside_delta,
+    )
+
+
+def _covers(record: LedgerFinding, incoming: LedgerFinding) -> bool:
+    """True when the open *record* already says everything *incoming* says."""
+    if (record.source_key, record.kind) != (incoming.source_key, incoming.kind):
+        return False
+    if incoming.original_severity != _MUST_FIX:
+        return True
+    if record.original_severity != _MUST_FIX:
+        return False
+    return incoming.outside_delta or not record.outside_delta
+
+
+def _new_findings(
+    ledger: PlanLedger,
+    *,
+    station: str,
+    plan_text: str,
+    draft_fingerprint: str,
+    findings: Sequence[ReviewedFinding],
+    round_: int,
+) -> list[LedgerFinding]:
+    """The findings not covered by an open record or an earlier item."""
+    covering = [
+        record
+        for record in ledger.findings
+        if not record.record_only and record.status is not FindingStatus.RESOLVED
+    ]
+    seq = ledger.next_seq
+    added: list[LedgerFinding] = []
+    for item in findings:
+        finding = item.finding
+        section = delta_section_for(
+            plan_text, file=finding.file, line=finding.line_start
+        )
+        inside = in_delta(
+            ledger.reviewed_sections, section, item.cause, mechanical=item.mechanical
+        )
+        candidate = _ledger_finding(
+            item,
+            finding_id=f"PF-{ledger.lineage_id[:8]}-{seq}",
+            key=_source_key(station, draft_fingerprint, item),
+            station=station,
+            plan_text=plan_text,
+            draft_fingerprint=draft_fingerprint,
+            round_=round_,
+            outside_delta=not inside,
+        )
+        if any(_covers(record, candidate) for record in (*covering, *added)):
+            continue
+        added.append(candidate)
+        seq += 1
+    return added
+
+
+def _stamp_deadlock(ledger: PlanLedger) -> PlanLedger:
+    ids = tuple(record.id for record in deadlocked(ledger))
+    return ledger.model_copy(
+        update={
+            "deadlocked_ids": ids,
+            "deadlock_parked_at": datetime.now(UTC) if ids else None,
+        }
     )
 
 
@@ -198,41 +301,54 @@ def _ingest(
     draft_fingerprint: str,
     findings: Sequence[ReviewedFinding],
     reviewed: bool,
+    binding: bool = False,
+    statuses: Sequence[FindingStatusReport] = (),
+    resolved_at: Sequence[datetime] = (),
 ) -> PlanLedger:
-    """*ledger* with this review recorded; the same object when nothing changed."""
-    new_round = ledger.draft_fingerprint != draft_fingerprint
-    round_ = ledger.round + 1 if new_round else ledger.round
-    known = {record.source_key for record in ledger.findings}
-    seq = ledger.next_seq
-    added: list[LedgerFinding] = []
-    for item in findings:
-        key = _source_key(station, draft_fingerprint, item)
-        if key in known:
-            continue
-        known.add(key)
-        added.append(
-            _ledger_finding(
-                item,
-                finding_id=f"PF-{ledger.lineage_id[:8]}-{seq}",
-                key=key,
-                station=station,
-                plan_text=plan_text,
-                draft_fingerprint=draft_fingerprint,
-                round_=round_,
-            )
-        )
-        seq += 1
-    reviewed_now = reviewed or (not new_round and ledger.reviewed)
-    if not new_round and not added and reviewed_now == ledger.reviewed:
-        return ledger
-    return ledger.model_copy(
+    """*ledger* with this review recorded; the same object when nothing changed.
+
+    A binding review always advances the round; an advisory one only on a
+    new draft. Statuses apply only on a binding review whose statuses were
+    valid (*reviewed*); otherwise only the duplicated reopenings apply.
+    """
+    working = release_deadlock(ledger, resolved_at)
+    new_draft = ledger.draft_fingerprint != draft_fingerprint
+    round_ = ledger.round + 1 if binding or new_draft else ledger.round
+    working = working.model_copy(update={"round": round_})
+    if binding:
+        applied = statuses if reviewed else duplicated_reopenings(working, statuses)
+        working = apply_statuses(working, applied, plan_text=plan_text)
+    added = _new_findings(
+        working,
+        station=station,
+        plan_text=plan_text,
+        draft_fingerprint=draft_fingerprint,
+        findings=findings,
+        round_=round_,
+    )
+    working = working.model_copy(
         update={
-            "round": round_,
+            "next_seq": working.next_seq + len(added),
+            "findings": (*working.findings, *added),
+        }
+    )
+    if binding and reviewed:
+        working = _stamp_deadlock(settle_round(working, plan_text))
+    reviewed_now = reviewed or (not new_draft and ledger.reviewed)
+    if (
+        not binding
+        and not new_draft
+        and not added
+        and reviewed_now == ledger.reviewed
+        and working.deadlocked_ids == ledger.deadlocked_ids
+        and working.deadlock_parked_at == ledger.deadlock_parked_at
+    ):
+        return ledger
+    return working.model_copy(
+        update={
             "draft_fingerprint": draft_fingerprint,
             "reviewed": reviewed_now,
-            "next_seq": seq,
-            "findings": (*ledger.findings, *added),
-            "revision": ledger.revision + 1,
+            "revision": working.revision + 1,
         }
     )
 
@@ -246,8 +362,15 @@ def record_station_review(
     draft_fingerprint: str,
     findings: Sequence[ReviewedFinding],
     reviewed: bool,
+    binding: bool = False,
+    statuses: Sequence[FindingStatusReport] = (),
 ) -> PlanLedger:
     """Record one station review of one draft; return the ledger as stored.
+
+    *binding* marks the gating review of a draft (#4254): it advances the
+    round, applies *statuses* when *reviewed*, settles the stuck counters
+    and stamps any deadlock. An operator resolution newer than a deadlock
+    park releases it first.
 
     Raises :class:`LedgerUntrustedError` when the stored ledger fails a read
     check, :class:`LedgerError` with no readable row, and whatever the store
@@ -263,9 +386,50 @@ def record_station_review(
         draft_fingerprint=draft_fingerprint,
         findings=findings,
         reviewed=reviewed,
+        binding=binding,
+        statuses=statuses,
+        resolved_at=[entry.recorded_at for entry in task.operator_resolutions],
     )
     if updated is stored:
         return updated
+    commit_ledger(updated, expected_digest=task.plan_ledger_digest)
+    return updated
+
+
+def current_ledger(client: ClientConfig, ticket_id: str) -> PlanLedger:
+    """The row's ledger as the next record would see it; nothing is committed."""
+    task, stored = _row_and_ledger(client.name, ticket_id)
+    return _open_lineage(stored, task, resolve_base_branch(client, task))
+
+
+def record_revision(
+    client: ClientConfig,
+    ticket_id: str,
+    *,
+    asked_ids: Sequence[str],
+    disputes: Mapping[str, str],
+) -> PlanLedger:
+    """Record one revise turn: its disputes and the ids it was asked to fix.
+
+    The asked ids become ``pending_revision_ids``, so the next binding
+    review counts them as post-revision. Raises like
+    :func:`record_station_review`.
+    """
+    task, stored = _row_and_ledger(client.name, ticket_id)
+    ledger = _open_lineage(stored, task, resolve_base_branch(client, task))
+    for finding_id, evidence in disputes.items():
+        ledger = ledger.dispute(
+            finding_id,
+            lineage_id=ledger.lineage_id,
+            expected_revision=ledger.revision,
+            evidence=evidence,
+        )
+    updated = ledger.model_copy(
+        update={
+            "pending_revision_ids": tuple(asked_ids),
+            "revision": ledger.revision + 1,
+        }
+    )
     commit_ledger(updated, expected_digest=task.plan_ledger_digest)
     return updated
 
