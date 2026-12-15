@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Self
 
+import pydantic
 import pytest
 from click.testing import CliRunner
 from freezegun import freeze_time
@@ -784,6 +785,21 @@ class TestFindSessionById:
         found = find_session_by_id("blank001")
         assert found is not None
         assert found.id == "blank001"
+
+    @pytest.mark.parametrize("record", ["null", "[]"])
+    def test_find_session_by_id_rejects_non_object_archive_record(
+        self, tmp_config_dir: Path, record: str
+    ) -> None:
+        """A non-object archive line raises ValidationError, a ValueError (#2130).
+
+        Callers of the archive read catch ``ValueError``, not ``AttributeError``.
+        """
+        archive = state_dir() / "sessions.2026-05-01.json"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        archive.write_text(record + "\n")
+
+        with pytest.raises(pydantic.ValidationError):
+            find_session_by_id("arch0001")
 
     def test_find_session_by_id_returns_none_when_absent_everywhere(
         self, tmp_config_dir: Path

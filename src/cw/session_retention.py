@@ -342,7 +342,10 @@ def find_session_by_id(prefix: str, *, state: CwState | None = None) -> Session 
             if not line.strip():
                 continue
             raw = json.loads(line)
-            coerce_session_purpose(raw)
+            # A non-object record is left to model_validate, whose
+            # ValidationError (a ValueError) is what callers catch.
+            if isinstance(raw, dict):
+                coerce_session_purpose(raw)
             archived.append(Session.model_validate(raw))
         archive_match = _find_by_prefix(archived, prefix)
         if archive_match is not None:
