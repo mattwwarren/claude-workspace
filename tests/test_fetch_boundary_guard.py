@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
+from tests._shared.source_scan import mentions_identifier
 from tests._shared.workflow_text import _SRC_ROOT, _iter_src_files
 
 if TYPE_CHECKING:
@@ -80,6 +81,8 @@ _MUST_BE_CLEAN: Final = (
 
 def _fetch_calls(source: str) -> list[tuple[int, str]]:
     """``(lineno, name)`` of every reader call or aliased import in *source*."""
+    if not mentions_identifier(source, *FETCH_NAMES):
+        return []
     found: list[tuple[int, str]] = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Call):
@@ -118,14 +121,18 @@ def _flagged_files() -> dict[str, list[tuple[int, str]]]:
     return flagged
 
 
-def test_no_unlisted_module_calls_a_tracker_reader() -> None:
-    offenders = {
-        rel: calls for rel, calls in _flagged_files().items() if not _is_allowed(rel)
-    }
+def test_tracker_readers_match_allowlist() -> None:
+    flagged = _flagged_files()
+    offenders = {rel: calls for rel, calls in flagged.items() if not _is_allowed(rel)}
     assert offenders == {}, (
         "a stage reads the ticket through cw.ticket_snapshot, not the tracker; "
         "see the module docstring before adding an allowlist entry"
     )
+    for entry in _ALLOWLIST:
+        if entry.endswith("/"):
+            assert any(rel.startswith(entry) for rel in flagged), entry
+        else:
+            assert entry in flagged, f"{entry} no longer calls a tracker reader"
 
 
 def test_the_allowlist_can_only_shrink() -> None:
@@ -134,18 +141,6 @@ def test_the_allowlist_can_only_shrink() -> None:
 
 def test_every_allowlist_entry_states_a_reason() -> None:
     assert all(reason.strip() for reason in _ALLOWLIST.values())
-
-
-@pytest.mark.parametrize("entry", sorted(_ALLOWLIST))
-def test_each_allowlist_entry_is_not_vacuous(entry: str) -> None:
-    flagged = _flagged_files()
-    if entry.endswith("/"):
-        assert any(rel.startswith(entry) for rel in flagged), (
-            f"{entry} no longer calls a tracker reader; delete the entry"
-        )
-    else:
-        assert (_SRC_ROOT / entry).is_file(), f"{entry} no longer exists"
-        assert entry in flagged, f"{entry} no longer calls a tracker reader"
 
 
 @pytest.mark.parametrize("rel", _MUST_BE_CLEAN)

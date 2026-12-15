@@ -270,10 +270,11 @@ def test_denylist_constant_is_the_r5_tuple() -> None:
     assert CLAUDE_ONLY_DENYLIST == _EXPECTED_DENYLIST
 
 
-@pytest.mark.parametrize("token", _EXPECTED_DENYLIST)
 @pytest.mark.parametrize("stage", _STAGES)
-def test_goldens_are_denylist_clean(stage: str, token: str) -> None:
-    assert token not in _render(stage)
+def test_goldens_are_denylist_clean(stage: str) -> None:
+    rendered = _render(stage)
+    for token in _EXPECTED_DENYLIST:
+        assert token not in rendered
 
 
 @pytest.mark.parametrize("token", _EXPECTED_DENYLIST)
@@ -814,24 +815,13 @@ def test_plan_and_impl_carry_the_imported_sentinel_fragments() -> None:
 
 
 @pytest.mark.parametrize("stage", _STAGES)
-def test_every_codex_render_carries_the_host_kill_rule(stage: str) -> None:
-    """#4062: the shared preamble carries the host-kill rule into every render."""
-    assert HOST_KILL_RULE in _stage_preamble("impl", TICKET_PLACEHOLDER)
-    assert HOST_KILL_RULE in _render(stage)
-
-
-@pytest.mark.parametrize("stage", _STAGES)
-def test_every_codex_render_carries_the_git_stash_rule(stage: str) -> None:
-    """#1418: the shared preamble carries the stash rule into every render."""
-    assert GIT_STASH_RULE in _stage_preamble("impl", TICKET_PLACEHOLDER)
-    assert GIT_STASH_RULE in _render(stage)
-
-
-@pytest.mark.parametrize("stage", _STAGES)
-def test_every_codex_render_carries_the_process_wait_rule(stage: str) -> None:
-    """#3029: the shared preamble carries the process-wait rule into every render."""
-    assert PROCESS_WAIT_RULE in _stage_preamble("impl", TICKET_PLACEHOLDER)
-    assert PROCESS_WAIT_RULE in _render(stage)
+def test_every_codex_render_carries_the_shared_rules(stage: str) -> None:
+    """The shared preamble carries all three rules (#4062, #1418, #3029)."""
+    preamble = _stage_preamble("impl", TICKET_PLACEHOLDER)
+    rendered = _render(stage)
+    for rule in (HOST_KILL_RULE, GIT_STASH_RULE, PROCESS_WAIT_RULE):
+        assert rule in preamble
+        assert rule in rendered
 
 
 def test_finalize_names_the_schema_command() -> None:

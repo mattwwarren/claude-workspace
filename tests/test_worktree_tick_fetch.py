@@ -23,6 +23,7 @@ from cw.worktree._tick_fetch import (
     TICK_FETCH_TIMEOUT_SECONDS,
     active_warned,
 )
+from tests._shared.source_scan import mentions_identifier
 from tests._worktree_helpers import FakeClock, HangingRun, hanging_run
 
 if TYPE_CHECKING:
@@ -490,7 +491,8 @@ def _live_run_git_timeout_callers() -> set[str]:
     return {
         f"{path.relative_to(_SRC).as_posix()}:{func}"
         for path in sorted(_SRC.rglob("*.py"))
-        for func, callee in _timeout_call_sites(ast.parse(path.read_text()))
+        if mentions_identifier(source := path.read_text(encoding="utf-8"), "_run_git")
+        for func, callee in _timeout_call_sites(ast.parse(source))
         if callee == "_run_git"
     }
 
@@ -498,21 +500,10 @@ def _live_run_git_timeout_callers() -> set[str]:
 class TestNoMutatingCommandIsBounded:
     def test_only_run_network_git_passes_a_timeout_to_run_git(self) -> None:
         """A ``_run_git(..., timeout=...)`` anywhere else fails this pin."""
-        offenders = [
-            f"{path.relative_to(_SRC)}:{func}"
-            for path in sorted(_SRC.rglob("*.py"))
-            for func, callee in _timeout_call_sites(ast.parse(path.read_text()))
-            if callee == "_run_git"
-            and not (path.name == "_tick_fetch.py" and func == "run_network_git")
-            and f"{path.relative_to(_SRC).as_posix()}:{func}"
-            not in _OPERATOR_BOUNDED_CALLERS
-        ]
-
-        assert offenders == []
-
-    def test_the_operator_allowlist_entries_still_pass_a_timeout(self) -> None:
-        """A stale ``_OPERATOR_BOUNDED_CALLERS`` entry fails: the list only shrinks."""
-        assert _live_run_git_timeout_callers() >= _OPERATOR_BOUNDED_CALLERS
+        # Exact equality also rejects stale operator exemptions.
+        assert _live_run_git_timeout_callers() == _OPERATOR_BOUNDED_CALLERS | {
+            "worktree/_tick_fetch.py:run_network_git"
+        }
 
     def test_every_timeout_in_the_worktree_package_goes_through_the_seam(
         self,

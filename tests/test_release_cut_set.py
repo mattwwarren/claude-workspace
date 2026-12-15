@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._shared.source_scan import mentions_identifier
 from tests._shared.workflow_text import _REPO_ROOT
 
 pytestmark = pytest.mark.release_cut
@@ -110,7 +111,8 @@ def _marked_files() -> set[str]:
     return {
         _rel(path)
         for path in _test_files()
-        if MARKER in _module_pytestmark_names(path.read_text(encoding="utf-8"))
+        if mentions_identifier(source := path.read_text(encoding="utf-8"), MARKER)
+        and MARKER in _module_pytestmark_names(source)
     }
 
 
@@ -173,8 +175,9 @@ def test_marker_use_is_confined_to_registered_files() -> None:
     stray = [
         _rel(path)
         for path in _test_files()
-        if MARKER in _marks_used(path.read_text(encoding="utf-8"))
-        and _rel(path) not in RELEASE_CUT_FILES
+        if _rel(path) not in RELEASE_CUT_FILES
+        and mentions_identifier(source := path.read_text(encoding="utf-8"), MARKER)
+        and MARKER in _marks_used(source)
     ]
     assert not stray, (
         f"pytest.mark.release_cut used outside the registry: {stray}; "

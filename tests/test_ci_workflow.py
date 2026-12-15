@@ -15,8 +15,8 @@ Finally it pins the coverage wiring (#2249): the unit run measures both
 figure), and CI, the pre-push hook and CLAUDE.md gate 10 agree on both.
 
 It also pins the platform split: the full gate suite runs on Linux only, and
-the `test-macos` job runs just the `platform_sensitive` subset plus the
-integration tests, without coverage, on pull requests only. A new PR push
+the `test-macos` job runs a serial portability smoke suite without coverage
+on pull requests only. A new PR push
 cancels the PR's in-flight run. Runs on `main` get one concurrency group per
 commit (#4349): a shared group would let a newer merge cancel a pending run,
 and Release Tag tags only a commit whose CI run succeeded.
@@ -75,7 +75,6 @@ MACOS_RUNNER = "macos-latest"
 # The check name the old macOS matrix leg reported; branch protection requires it.
 MACOS_CHECK_NAME = "test (macos-latest, 3.13)"
 PLATFORM_MARKER = "platform_sensitive"
-MACOS_MARKER_EXPR = f"{PLATFORM_MARKER} or integration"
 PYPROJECT = ROOT / "pyproject.toml"
 PR_ONLY_IF = "github.event_name == 'pull_request'"
 CONCURRENCY_GROUP = (
@@ -383,6 +382,17 @@ def test_unit_step_measures_both_trees_without_blended_floor() -> None:
     assert argv[marker_at] == "not integration", argv
 
 
+def test_integration_step_reuses_unit_collection() -> None:
+    unit = shlex.split(_step(UNIT_STEP_NAME)["run"])
+    integration = shlex.split(_step(INTEGRATION_STEP_NAME)["run"])
+    assert "tests/" in unit
+    assert _flag_values(unit, "--integration-files=") == [
+        "$RUNNER_TEMP/integration.txt"
+    ]
+    assert "@$RUNNER_TEMP/integration.txt" in integration
+    assert "tests/" not in integration
+
+
 def test_ci_has_per_tree_coverage_floors_step() -> None:
     names = [step.get("name") for step in _steps()]
     assert names.count(FLOORS_STEP_NAME) == 1, names
@@ -582,10 +592,23 @@ def test_macos_job_runs_only_the_platform_subset_without_coverage() -> None:
     job = _job(MACOS_JOB_ID)
     assert job["runs-on"] == MACOS_RUNNER
     assert job["name"] == MACOS_CHECK_NAME
-    argv = _macos_pytest_argv()
-    marker_at = argv.index("-m") + 1
-    assert argv[marker_at] == MACOS_MARKER_EXPR, argv
-    assert not [arg for arg in argv if arg.startswith("--cov")], argv
+    assert _macos_pytest_argv() == [
+        "uv",
+        "run",
+        "pytest",
+        "@tests/macos-smoke.txt",
+        "--tb=short",
+        "-m",
+        PLATFORM_MARKER,
+    ]
+
+
+def test_macos_smoke_list_selects_individual_tests() -> None:
+    # A directory or module would pull whole suites back onto the runner.
+    nodes = (TESTS_DIR / "macos-smoke.txt").read_text(encoding="utf-8").splitlines()
+    assert nodes
+    for node in nodes:
+        assert re.fullmatch(r"tests/test_\w+\.py::(?:\w+::)*test_\w+", node), node
 
 
 def test_macos_job_runs_on_pull_requests_only() -> None:
@@ -628,10 +651,6 @@ def test_integration_step_is_not_verbose() -> None:
     ]
     assert verbose == []
     assert argv[argv.index("-m") + 1] == "integration"
-
-
-def test_macos_test_step_uses_logical_workers() -> None:
-    assert _xdist_workers(_macos_pytest_argv()) == "logical"
 
 
 def test_macos_job_installs_from_the_locked_lockfile() -> None:

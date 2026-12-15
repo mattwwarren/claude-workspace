@@ -11,12 +11,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Send-back wording covers every lane, and a regress that changes no code says so (#4052).** `cw review constrain` now names IMPL as a reader of the row (`queue_metadata.operator_directions`, #3761) on the claude and codex lanes (opencode IMPL receives none yet, #3059), and its mirror comment says it carries no authority. `cw dev-queue requeue --help` says `--review-feedback-file` takes only the JSON PR-review payload and points plain text at `cw review constrain`. The claude-native impl stage writes a `regress_no_code_change: <reason>` friction line when a regress ends with no code change (report only, no gate).
 
 - **CI and gate 10 use `-n logical` (#4349).** One xdist worker per logical CPU instead of `auto`, which counts physical cores. The CI unit, macOS and gate 10 runs all share the worker count.
+- **CI and gate 10 use `-n logical` (#4349).** One xdist worker per logical CPU instead of `auto`, which counts physical cores. The Linux CI unit run and gate 10 share the worker count.
+
+- **macOS CI runs a serial portability smoke suite.** Pull requests run selected OS checks from `tests/macos-smoke.txt`. Linux still runs the full unit and integration suites.
 
 - **Release Tag waits for CI and reruns nothing (#4349).** It runs when the `CI` run for a push to `main` completes and tags only a commit whose CI succeeded. A red CI on a release commit leaves Release Tag red (`release-not-tagged`); rerun CI to recover.
 
 - **Main CI runs no longer share a concurrency group (#4349).** A shared group let a newer merge cancel a pending run, so the release commit could be left untagged. Each `main` commit now keeps its CI run.
 
 - **The CI log prints coverage once and lists only files below 100% (#4349).** `[tool.coverage.report] skip_covered` also shortens local reports. The integration step is no longer verbose.
+
+- **Linux CI reuses test discovery.** The unit run records which modules contain integration tests so the integration step can load just those files. Repository checks reuse source scans, and the Git hook and server shutdown tests exercise fewer redundant cases.
 
 - **Operator note:** to recover a release, rerun CI (see `docs/release-playbook.md`). Local gate 10 now starts one worker per logical CPU.
 

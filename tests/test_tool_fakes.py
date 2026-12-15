@@ -28,6 +28,7 @@ from cw.gh import GhFailure
 from cw.sprint import GhClient, GhSurface
 from cw.stage_verification.finalize_result import FinalizeTurnDocument
 from tests import _changelog_repair_helpers, _tool_fakes
+from tests._shared.source_scan import mentions_identifier
 from tests._tool_fakes import (
     ARM_VIEW_ARMED,
     ARM_VIEW_OPEN,
@@ -655,7 +656,10 @@ class TestReExports:
 
 
 def _defined_shared_names(path: Path) -> list[tuple[str, int]]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    source = path.read_text(encoding="utf-8")
+    if not mentions_identifier(source, *_SHARED_NAMES):
+        return []
+    tree = ast.parse(source, filename=str(path))
     found: list[tuple[str, int]] = []
     # Module level only: a method that happens to share a name (a fixture
     # object's ``gh_calls()`` reader) is not a private copy of the helper.
@@ -853,6 +857,8 @@ def _reads_process_env(node: ast.AST) -> bool:
 
 def _open_coded_path_prepends(source: str, filename: str) -> list[int]:
     """Line numbers of ``setenv("PATH", ...)`` calls that read the current PATH."""
+    if not mentions_identifier(source, "setenv"):
+        return []
     tree = ast.parse(source, filename=filename)
     lines: list[int] = []
     for node in ast.walk(tree):

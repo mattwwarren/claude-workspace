@@ -88,7 +88,7 @@ jobs:
       - name: Test (unit) with coverage
         env:
           COVERAGE_CORE: sysmon
-        run: uv run pytest tests/ -n logical --tb=short -m 'not integration' --cov=cw --cov=.claude/scripts --cov-report=xml
+        run: uv run pytest tests/ -n logical --tb=short -m 'not integration' --cov=cw --cov=.claude/scripts --cov-report=xml --integration-files="$RUNNER_TEMP/integration.txt"
 
       # One floor per source tree, read from the `.coverage` file the unit step
       # just wrote (#2249). Ratchet: when a PR lifts `.claude/scripts` coverage,
@@ -98,8 +98,10 @@ jobs:
           uv run coverage report --include='src/cw/*' --fail-under=88
           uv run coverage report --include='.claude/scripts/*' --fail-under=84
 
+      # The unit run already collected every test. Reopen only modules with
+      # integration cases, including modules that mix both markers.
       - name: Test (integration)
-        run: uv run pytest tests/ --tb=short -m integration
+        run: uv run pytest @"$RUNNER_TEMP/integration.txt" --tb=short -m integration
 
       - name: Patch coverage (diff-cover vs origin/main)
         if: github.event_name == 'pull_request'
@@ -132,13 +134,9 @@ jobs:
             echo "::warning title=CHANGELOG merge-time freeze skipped::git fetch origin ${BASE_REF} failed; the check was not run"
           fi
 
-  # Portability check only: lint, types, coverage and the bulk of the unit
-  # suite are platform-independent and run once, in `test` above. This job runs
-  # the tests marked `platform_sensitive` (flock, fork, the process table, BSD
-  # shell userland) plus the integration tests. Mark a test file
-  # `platform_sensitive` when it exercises real OS behaviour that can differ
-  # on macOS; a mocked `platform.system()` does not count. PR-only: the squash
-  # merge's push to `main` carries the code this job already ran on the PR.
+  # Pass individual node IDs so pytest never collects the full tree on
+  # macOS. One process is enough for the portability smoke tests. Linux
+  # runs the complete unit and integration suites.
   # `name` keeps the check name the old matrix leg reported, which branch
   # protection requires.
   test-macos:
@@ -158,8 +156,8 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --dev --extra mcp
 
-      - name: Test (platform-sensitive + integration)
-        run: uv run pytest tests/ -n logical --tb=short -m 'platform_sensitive or integration'
+      - name: Test (macOS portability smoke)
+        run: uv run pytest @tests/macos-smoke.txt --tb=short -m platform_sensitive
 
   package-smoke:
     runs-on: ubuntu-latest
