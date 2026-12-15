@@ -272,6 +272,20 @@ jobs:
           inputs.dry_run != true
         run: |
           VERSION="${{ steps.guard.outputs.version }}"
+          # `--verify-tag` checks only that the tag exists. A recovery cut can tag a
+          # later commit while this release is still missing, and the notes here come
+          # from this checkout, so refuse a tag that points anywhere else. An annotated
+          # tag lists its commit on the peeled `^{}` line, which wins over the tag object.
+          TAG_REF="refs/tags/v$VERSION"
+          TAG_COMMIT=$(git ls-remote origin "$TAG_REF" "$TAG_REF^{}" \
+            | awk -v ref="$TAG_REF" '$2 == ref "^{}" { peeled = $1 } $2 == ref { direct = $1 } END { print (peeled != "" ? peeled : direct) }')
+          HEAD_COMMIT=$(git rev-parse HEAD)
+          if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+            MESSAGE="Tag v$VERSION points to '${TAG_COMMIT:-no commit}', not the checked-out commit $HEAD_COMMIT, so no GitHub Release was created for it. Publish the release from the commit the tag points to."
+            echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$MESSAGE"
+            exit 1
+          fi
           if [ "${{ steps.changelog.outputs.notes_found }}" == "true" ]; then
             gh release create "v$VERSION" --verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/changelog-notes.txt"
           else

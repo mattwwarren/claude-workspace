@@ -1007,15 +1007,50 @@ def _run_release_guard(
     return result, outputs, fake_bin
 
 
+def _repo_with_release_tag(
+    make_git_repo: Callable[..., Path], tmp_path: Path, *, tag_kind: str
+) -> Path:
+    """A checkout at the release commit whose `origin` already carries the tag.
+
+    *tag_kind* is `lightweight` or `annotated` (both at HEAD), or
+    `earlier-commit` / `annotated-earlier-commit` (the same tags on the commit
+    before HEAD, as a recovery cut of a different commit would leave them).
+    """
+    repo = _repo_with_remote(
+        make_git_repo,
+        tmp_path,
+        head_subject=f"chore(release): {RELEASE_TAG}",
+        pyproject_version=RELEASE_VERSION,
+        remote_tags=[],
+    )
+    target = "HEAD~1" if tag_kind.endswith("earlier-commit") else "HEAD"
+    annotate = ["-a", "-m", "release"] if tag_kind.startswith("annotated") else []
+    git_in(repo, "tag", *annotate, RELEASE_TAG, target)
+    git_in(repo, "push", "origin", RELEASE_TAG)
+    git_in(repo, "tag", "-d", RELEASE_TAG)
+    return repo
+
+
 def _run_create_release(
-    tmp_path: Path, *, notes_found: str, create_exit: int = 0
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    *,
+    notes_found: str,
+    create_exit: int = 0,
+    tag_kind: str = "lightweight",
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    repo = _repo_with_release_tag(make_git_repo, tmp_path, tag_kind=tag_kind)
     fake_bin = stub_gh_recording(tmp_path, create_exit=create_exit)
     runner_temp = _runner_temp(tmp_path, NOTES_TEXT)
+    summary = tmp_path / "summary.md"
     result, _outputs = _run_script(
         _create_release_script(),
-        tmp_path,
-        shim_env(fake_bin, RUNNER_TEMP=str(runner_temp)),
+        repo,
+        shim_env(
+            fake_bin,
+            RUNNER_TEMP=str(runner_temp),
+            GITHUB_STEP_SUMMARY=str(summary),
+        ),
         expressions={
             VERSION_EXPRESSION: RELEASE_VERSION,
             NOTES_FOUND_EXPRESSION: notes_found,
@@ -1041,9 +1076,11 @@ def test_release_guard_absent_release_outputs_exists_false(tmp_path: Path) -> No
 
 
 def test_create_release_with_notes_passes_extracted_notes_file(
-    tmp_path: Path,
+    make_git_repo: Callable[..., Path], tmp_path: Path
 ) -> None:
-    result, fake_bin, runner_temp = _run_create_release(tmp_path, notes_found="true")
+    result, fake_bin, runner_temp = _run_create_release(
+        make_git_repo, tmp_path, notes_found="true"
+    )
     assert result.returncode == 0, result.stderr
     assert_gh_calls(
         fake_bin,
@@ -1063,9 +1100,13 @@ def test_create_release_with_notes_passes_extracted_notes_file(
     assert "--generate-notes" not in gh_calls(fake_bin)[0]
 
 
-def test_create_release_without_notes_generates_notes(tmp_path: Path) -> None:
+def test_create_release_without_notes_generates_notes(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
     """A notes file on disk must not leak into the `notes_found=false` branch."""
-    result, fake_bin, _runner = _run_create_release(tmp_path, notes_found="false")
+    result, fake_bin, _runner = _run_create_release(
+        make_git_repo, tmp_path, notes_found="false"
+    )
     assert result.returncode == 0, result.stderr
     assert_gh_calls(
         fake_bin,
@@ -1084,13 +1125,49 @@ def test_create_release_without_notes_generates_notes(tmp_path: Path) -> None:
     assert "--notes-file" not in gh_calls(fake_bin)[0]
 
 
-def test_create_release_failure_fails_the_step(tmp_path: Path) -> None:
+def test_create_release_failure_fails_the_step(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
     """A failed `gh release create` must fail the job, not be swallowed."""
     result, fake_bin, _runner = _run_create_release(
-        tmp_path, notes_found="true", create_exit=1
+        make_git_repo, tmp_path, notes_found="true", create_exit=1
     )
     assert result.returncode != 0
     assert gh_calls(fake_bin), "the gh shim recorded no calls -- is it on PATH?"
+
+
+@pytest.mark.parametrize("tag_kind", ["lightweight", "annotated"])
+def test_create_release_publishes_a_tag_that_points_at_head(
+    make_git_repo: Callable[..., Path], tmp_path: Path, tag_kind: str
+) -> None:
+    """An annotated tag's own object id is not HEAD; its peeled commit is."""
+    result, fake_bin, _runner = _run_create_release(
+        make_git_repo, tmp_path, notes_found="true", tag_kind=tag_kind
+    )
+    assert result.returncode == 0, result.stderr
+    [call] = gh_calls(fake_bin)
+    assert call[:3] == ["release", "create", RELEASE_TAG]
+    assert "--verify-tag" in call
+
+
+@pytest.mark.parametrize("tag_kind", ["earlier-commit", "annotated-earlier-commit"])
+def test_create_release_refuses_a_tag_on_another_commit(
+    make_git_repo: Callable[..., Path], tmp_path: Path, tag_kind: str
+) -> None:
+    """A recovery cut can leave the tag on a later commit than this checkout."""
+    result, fake_bin, _runner = _run_create_release(
+        make_git_repo, tmp_path, notes_found="true", tag_kind=tag_kind
+    )
+    assert result.returncode == 1
+    assert gh_calls(fake_bin) == []
+    head = git_in(tmp_path / "workspace", "rev-parse", "HEAD")
+    [annotation] = [
+        line for line in result.stdout.splitlines() if line.startswith(ERROR_PREFIX)
+    ]
+    assert RELEASE_TAG in annotation
+    assert head in annotation
+    summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert head in summary
 
 
 def test_create_release_gated_on_absent_release_and_not_dry_run() -> None:
