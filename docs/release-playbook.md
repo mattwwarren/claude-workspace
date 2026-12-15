@@ -229,8 +229,9 @@ classifier, and the release-tag and gate workflows. Membership is pinned by
 marked file is missing from the registry or the reverse. A new changelog-machinery
 test file carries the marker and joins the registry; the guard enforces it.
 
-The set is a fast precaution, not the gate. `scripts/release.sh` runs the full
-suite itself; `release-tag.yml` runs none and relies on the commit's `CI` run.
+The set is a fast precaution, not the gate. `scripts/release.sh` runs its own
+lint, format, type-check and non-integration test gates; `release-tag.yml` runs
+none and relies on the commit's `CI` run.
 
 ### Keeping `uv.lock` in sync
 
