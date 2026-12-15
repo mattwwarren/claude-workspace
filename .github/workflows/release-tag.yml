@@ -294,9 +294,18 @@ jobs:
       # tags every `chore(release):` merge) they stayed open forever (#1799).
       # `release.yml` keeps its copy: idempotent, and still the closer for the
       # manual-tag path.
+      #
+      # A rerun of an old release commit's CI reaches this job again. Closing
+      # then would record later, unreleased changes as shipped, so an automatic
+      # run closes only when it published the release. A manual dispatch still
+      # closes, to recover from a failed close.
       - name: Close dispatch-drift issues
         id: close-drift-issues
-        if: steps.guard.outputs.match == 'true' && inputs.dry_run != true
+        if: >
+          steps.guard.outputs.match == 'true' &&
+          inputs.dry_run != true &&
+          (github.event_name == 'workflow_dispatch' ||
+          steps.release.outputs.exists == 'false')
         # The tag/release were already created by the earlier steps in this
         # job; a transient gh API hiccup while closing housekeeping issues
         # afterward shouldn't flip an otherwise-successful release job red.

@@ -586,6 +586,14 @@ def test_close_drift_step_gated_on_match_true_and_not_dry_run() -> None:
     assert "inputs.dry_run != true" in condition
 
 
+def test_close_drift_step_skips_an_automatic_rerun_of_a_published_release() -> None:
+    condition = " ".join(_step(CLOSE_DRIFT_STEP_ID)["if"].split())
+    assert condition.endswith(
+        "&& (github.event_name == 'workflow_dispatch' || "
+        "steps.release.outputs.exists == 'false')"
+    )
+
+
 def test_close_drift_step_tags_release_from_guard_output_not_ref_name() -> None:
     """`release.yml` can use `github.ref_name`; this workflow cannot.
 
