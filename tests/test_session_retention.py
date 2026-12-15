@@ -16,7 +16,14 @@ from cw.cli import main
 from cw.config import load_state, sessions_lock, state_dir, state_file
 from cw.dev_queue import save_dev_queue
 from cw.exceptions import CwLockReentrancyError
-from cw.models import CwState, DevQueueStore, QueueItemStatus, Session, SessionStatus
+from cw.models import (
+    CwState,
+    DevQueueStore,
+    QueueItemStatus,
+    Session,
+    SessionPurpose,
+    SessionStatus,
+)
 from cw.session_retention import (
     _SESSION_RETENTION_DAYS,
     _append_to_archive,
@@ -716,6 +723,27 @@ class TestFindSessionById:
         found = find_session_by_id("arch0001")
         assert found is not None
         assert found.id == "arch0001"
+
+    def test_find_session_by_id_reads_archived_retired_purpose(
+        self, tmp_config_dir: Path
+    ) -> None:
+        """An archive line carrying a retired purpose is coerced, not raised (#2130).
+
+        The archive read parses lines without the state migrator, so a
+        ``cw start``-era ``idea`` purpose must map to ``impl`` at the read site.
+        """
+        self._seed_two_archives()
+        archive = _archive_files()[0]
+        text = archive.read_text()
+        archive.write_text(
+            text.replace('"purpose":"impl"', '"purpose":"idea"').replace(
+                '"purpose": "impl"', '"purpose": "idea"'
+            )
+        )
+
+        found = find_session_by_id("arch0001")
+        assert found is not None
+        assert found.purpose is SessionPurpose.IMPL
 
     @staticmethod
     def _seed_two_archives() -> None:

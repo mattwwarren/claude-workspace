@@ -2737,20 +2737,6 @@
      "title": "RoleBinding",
      "type": "object"
     },
-    "SessionPurpose": {
-     "enum": [
-      "impl",
-      "idea",
-      "debt",
-      "orchestrate",
-      "fix",
-      "plan",
-      "review",
-      "finalize"
-     ],
-     "title": "SessionPurpose",
-     "type": "string"
-    },
     "Stage": {
      "description": "RFC 0005 pipeline stage. Mutated live by dispatch via\n``_stage_advance_unchecked`` as a task moves through the pipeline.",
      "enum": [
@@ -3020,13 +3006,6 @@
      ],
      "default": null,
      "title": "Worktree Base"
-    },
-    "auto_purposes": {
-     "items": {
-      "$ref": "#/$defs/SessionPurpose"
-     },
-     "title": "Auto Purposes",
-     "type": "array"
     },
     "purpose_prompts": {
      "additionalProperties": {

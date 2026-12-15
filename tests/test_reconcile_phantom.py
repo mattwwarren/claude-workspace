@@ -4094,7 +4094,7 @@ class TestUnresolvedSubagentSpawnDisposition:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A ticket-less DAEMON crash (ad-hoc ``cw start`` idea/debt worker)
+        """A ticket-less DAEMON crash (an ad-hoc worker with no ticket)
         with an unresolved spawn still reaches a terminal session state.
 
         There is no dev-queue row to park such a candidate under, so the
@@ -4118,7 +4118,7 @@ class TestUnresolvedSubagentSpawnDisposition:
 
         sess = _mk_session("uss-noticket-1", "gone-ref")
         sess.origin = SessionOrigin.DAEMON
-        sess.name = "client-a/idea"
+        sess.name = "client-a/impl"
         state = CwState(sessions=[sess])
         save_state(state)
 

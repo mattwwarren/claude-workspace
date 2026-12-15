@@ -218,7 +218,7 @@ class TestSessionShow:
         test_show_worktree_path_serialized_as_str above."""
         session = _make_session(
             tmp_path,
-            purpose=SessionPurpose.DEBT,
+            purpose=SessionPurpose.FIX,
             status=SessionStatus.COMPLETED,
             origin=SessionOrigin.DAEMON,
             completed_reason=CompletionReason.NORMAL,
@@ -228,7 +228,7 @@ class TestSessionShow:
         result = runner.invoke(main, ["session", "show", "abcd1234", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
-        assert data["purpose"] == "debt"
+        assert data["purpose"] == "fix"
         assert data["status"] == "completed"
         assert data["origin"] == "daemon"
         assert data["completed_reason"] == "normal"
@@ -532,11 +532,11 @@ class TestSessionList:
         impl = _make_session(
             tmp_path, session_id="sess0001", purpose=SessionPurpose.IMPL, name="c/impl"
         )
-        idea = _make_session(
-            tmp_path, session_id="sess0002", purpose=SessionPurpose.IDEA, name="c/idea"
+        fix = _make_session(
+            tmp_path, session_id="sess0002", purpose=SessionPurpose.FIX, name="c/fix"
         )
         _seed_sessions(impl)
-        _seed_sessions(idea)
+        _seed_sessions(fix)
         runner = CliRunner()
         result = runner.invoke(main, ["session", "list", "--purpose", "impl", "--json"])
         assert result.exit_code == 0

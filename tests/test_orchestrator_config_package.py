@@ -38,6 +38,9 @@ this file pins the things that suite cannot see:
    #4331 re-captured the ``ClientConfig`` validation entry (``guarded_paths``
    and its ``ReviewEngineConfig`` docstring paragraph left) and the three
    event-type lists (``review.engine_allowed`` left).
+   #2130 re-captured the ``ClientConfig`` validation entry (``auto_purposes``
+   left, and the ``SessionPurpose`` definition with it, since no field
+   references it any more).
 2. The import surface is frozen. ``EXPECTED_EXPORTS`` is hard-coded, not
    re-derived from the package, so a dropped re-export fails loudly, and every
    ``cw.models`` re-export is the same object as the package's.
@@ -160,6 +163,12 @@ def _canonical_dump(dump: dict[str, object]) -> dict[str, object]:
 
 class TestSchemaGolden:
     """The schemas and default dumps match the pre-split capture exactly."""
+
+    def test_client_config_has_no_retired_auto_purposes(self) -> None:
+        """#2130: the golden pins ``auto_purposes`` out of ``ClientConfig``."""
+        client = _golden()["validation"]["ClientConfig"]
+        assert "auto_purposes" not in client["properties"]
+        assert "SessionPurpose" not in client.get("$defs", {})
 
     def test_golden_layout(self) -> None:
         golden = _golden()
