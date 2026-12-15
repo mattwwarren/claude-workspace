@@ -1332,8 +1332,9 @@ class TestReleaseCutException:
             " `origin/<b>` into HEAD and re-home the branch's CHANGELOG bullets under"
             " `[Unreleased]`; JSON plus exit 0 (clean or moved) / 1 (conflict, or"
             " refused for a rebuild refusal, a branch that already contains"
-            " `origin/<b>`, an in-progress merge or a dirty tree: read `state`) / 3"
-            " (unavailable); never fetches a branch; fetches `origin`'s tags"
+            " `origin/<b>`, an in-progress merge, a dirty tree or a HEAD that moved"
+            " during the tag fetch: read `state`) / 3"
+            " (unavailable); never fetches a branch; fetches `origin`'s release tags"
             " before a merge |"
         ) in readme
         assert readme.index("`cw worktree merge-probe") < readme.index(
