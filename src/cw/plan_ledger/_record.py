@@ -10,13 +10,13 @@ The superseded file is deleted only after the save, so a crash anywhere
 leaves the row on a readable ledger and a re-run ingests idempotently.
 
 Lineages (R6): a new lineage starts when the row has no ledger or its ledger
-is ``completed``. A new lineage over a completed one carries forward, in
-``carried_obligations``, every earlier carried record and every finding not
-``resolved`` whose effective severity is ``SHOULD_FIX`` or whose kind is
-``decision``. Every carried record starts the new lineage with its round
-markers, stuck and dispute counters and review hash reset, so it can be
-transitioned and disputed again (#4254 R11). A lineage ends only through
-:func:`complete_lineage`, after a successful publish.
+is ``completed``. A new lineage over a completed one retains prior carried
+records in ``carried_obligations`` as history, and carries forward every
+finding not ``resolved`` whose effective severity is ``SHOULD_FIX`` or whose
+kind is ``decision``. Carried records start the new lineage with their round
+markers, stuck and dispute counters and review hash reset, so unresolved
+records can be transitioned and disputed again (#4254 R11). A lineage ends
+only through :func:`complete_lineage`, after a successful publish.
 
 Review rounds (#4254): a binding review advances the round and applies the
 reviewer's statuses; new findings are judged against the delta baseline;
@@ -158,14 +158,10 @@ def _open_lineage(
         return stored
     carried: tuple[LedgerFinding, ...] = ()
     if stored is not None:
+        history = stored.carried_obligations
         kept = tuple(record for record in stored.findings if _carries(record))
-        still_open = tuple(
-            record
-            for record in stored.carried_obligations
-            if record.status is not FindingStatus.RESOLVED
-        )
         carried = tuple(
-            record.model_copy(update=_CARRY_RESET) for record in (*still_open, *kept)
+            record.model_copy(update=_CARRY_RESET) for record in (*history, *kept)
         )
     return PlanLedger(
         ticket_id=task.ticket_id,
