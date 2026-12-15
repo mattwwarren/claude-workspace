@@ -1016,13 +1016,17 @@ def _run_release_guard(
 
 
 def _repo_with_release_tag(
-    make_git_repo: Callable[..., Path], tmp_path: Path, *, tag_kind: str
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    *,
+    annotated: bool,
+    earlier_commit: bool,
 ) -> Path:
     """A checkout at the release commit whose `origin` already carries the tag.
 
-    *tag_kind* is `lightweight` or `annotated` (both at HEAD), or
-    `earlier-commit` / `annotated-earlier-commit` (the same tags on the commit
-    before HEAD, as a recovery cut of a different commit would leave them).
+    *annotated* makes the tag annotated rather than lightweight.
+    *earlier_commit* puts it on the commit before HEAD, as a recovery cut of a
+    different commit would leave it, instead of on HEAD.
     """
     repo = _repo_with_remote(
         make_git_repo,
@@ -1031,8 +1035,8 @@ def _repo_with_release_tag(
         pyproject_version=RELEASE_VERSION,
         remote_tags=[],
     )
-    target = "HEAD~1" if tag_kind.endswith("earlier-commit") else "HEAD"
-    annotate = ["-a", "-m", "release"] if tag_kind.startswith("annotated") else []
+    target = "HEAD~1" if earlier_commit else "HEAD"
+    annotate = ["-a", "-m", "release"] if annotated else []
     git_in(repo, "tag", *annotate, RELEASE_TAG, target)
     git_in(repo, "push", "origin", RELEASE_TAG)
     git_in(repo, "tag", "-d", RELEASE_TAG)
@@ -1046,7 +1050,9 @@ def _run_create_release(
     notes_found: str,
     create_exit: int = 0,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
-    repo = _repo_with_release_tag(make_git_repo, tmp_path, tag_kind="lightweight")
+    repo = _repo_with_release_tag(
+        make_git_repo, tmp_path, annotated=False, earlier_commit=False
+    )
     fake_bin = stub_gh_recording(tmp_path, create_exit=create_exit)
     runner_temp = _runner_temp(tmp_path, NOTES_TEXT)
     result, _outputs = _run_script(
@@ -1605,14 +1611,22 @@ TAG_TARGET_IF = (
     f"{RELEASE_NOT_EXISTS_GATE}"
 )
 MISMATCH_TEXT = "points to"
-EARLIER_COMMIT_KINDS = ["earlier-commit", "annotated-earlier-commit"]
+AT_HEAD_TAGS = [
+    pytest.param(False, id="lightweight"),
+    pytest.param(True, id="annotated"),
+]
+EARLIER_COMMIT_TAGS = [
+    pytest.param(False, id="lightweight-earlier-commit"),
+    pytest.param(True, id="annotated-earlier-commit"),
+]
 
 
 def _run_tag_target(
     make_git_repo: Callable[..., Path],
     tmp_path: Path,
     *,
-    tag_kind: str,
+    annotated: bool,
+    earlier_commit: bool,
     dry_run: str,
     break_origin: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str], Path, Path]:
@@ -1621,7 +1635,9 @@ def _run_tag_target(
     Returns the result, the step outputs, the recording `gh` shim dir and the
     step summary file.
     """
-    repo = _repo_with_release_tag(make_git_repo, tmp_path, tag_kind=tag_kind)
+    repo = _repo_with_release_tag(
+        make_git_repo, tmp_path, annotated=annotated, earlier_commit=earlier_commit
+    )
     if break_origin:
         git_in(repo, "remote", "set-url", "origin", str(tmp_path / "no-such-origin"))
     fake_bin = stub_gh_recording(tmp_path)
@@ -1669,14 +1685,18 @@ def test_tag_target_step_is_read_only() -> None:
         assert write not in script
 
 
-@pytest.mark.parametrize("tag_kind", ["lightweight", "annotated"])
+@pytest.mark.parametrize("annotated", AT_HEAD_TAGS)
 @pytest.mark.parametrize("dry_run", ["true", "false", ""])
 def test_tag_target_accepts_a_tag_that_points_at_head(
-    make_git_repo: Callable[..., Path], tmp_path: Path, tag_kind: str, dry_run: str
+    make_git_repo: Callable[..., Path], tmp_path: Path, annotated: bool, dry_run: str
 ) -> None:
     """An annotated tag's own object id is not HEAD; its peeled commit is."""
     result, outputs, _fake_bin, _summary = _run_tag_target(
-        make_git_repo, tmp_path, tag_kind=tag_kind, dry_run=dry_run
+        make_git_repo,
+        tmp_path,
+        annotated=annotated,
+        earlier_commit=False,
+        dry_run=dry_run,
     )
     assert result.returncode == 0, result.stderr
     assert outputs["ok"] == "true"
@@ -1684,12 +1704,16 @@ def test_tag_target_accepts_a_tag_that_points_at_head(
     assert ERROR_PREFIX not in result.stdout
 
 
-@pytest.mark.parametrize("tag_kind", EARLIER_COMMIT_KINDS)
+@pytest.mark.parametrize("annotated", EARLIER_COMMIT_TAGS)
 def test_tag_target_fails_a_real_run_on_a_tag_at_another_commit(
-    make_git_repo: Callable[..., Path], tmp_path: Path, tag_kind: str
+    make_git_repo: Callable[..., Path], tmp_path: Path, annotated: bool
 ) -> None:
     result, outputs, fake_bin, summary = _run_tag_target(
-        make_git_repo, tmp_path, tag_kind=tag_kind, dry_run="false"
+        make_git_repo,
+        tmp_path,
+        annotated=annotated,
+        earlier_commit=True,
+        dry_run="false",
     )
     assert result.returncode == 1
     assert outputs["ok"] == "false"
@@ -1703,14 +1727,18 @@ def test_tag_target_fails_a_real_run_on_a_tag_at_another_commit(
     assert head in summary.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("tag_kind", EARLIER_COMMIT_KINDS)
+@pytest.mark.parametrize("annotated", EARLIER_COMMIT_TAGS)
 def test_dry_run_reports_a_tag_at_another_commit_without_failing_or_promising(
-    make_git_repo: Callable[..., Path], tmp_path: Path, tag_kind: str
+    make_git_repo: Callable[..., Path], tmp_path: Path, annotated: bool
 ) -> None:
     """A dry run must not fail for what a real run fails on, and must not
     preview a release or a drift closure that the real run would never reach."""
     result, outputs, _fake_bin, summary = _run_tag_target(
-        make_git_repo, tmp_path, tag_kind=tag_kind, dry_run="true"
+        make_git_repo,
+        tmp_path,
+        annotated=annotated,
+        earlier_commit=True,
+        dry_run="true",
     )
     assert result.returncode == 0, result.stderr
     assert outputs["ok"] == "false"
@@ -1770,7 +1798,8 @@ def test_tag_target_remote_lookup_failure_fails_the_step_not_the_comparison(
     result, outputs, _fake_bin, _summary = _run_tag_target(
         make_git_repo,
         tmp_path,
-        tag_kind="lightweight",
+        annotated=False,
+        earlier_commit=False,
         dry_run="false",
         break_origin=True,
     )
