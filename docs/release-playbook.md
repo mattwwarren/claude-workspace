@@ -181,10 +181,13 @@ the recovery depends on which run failed:
   issues opened for later, unreleased changes. The dry-run list cannot show
   those: `dispatch-guard.yml` opens an issue only when none is open, so a drift
   issue that predates the release also covers later changes. First check whether
-  guarded paths changed after the release:
+  guarded paths changed after the release. Refresh first, because a stale
+  `origin/main` or a missing local tag makes the check pass wrongly:
+  `git fetch origin main tag v<version>`, then
   `git log --oneline v<version>..origin/main -- src/cw/dispatch/ src/cw/reconcile/ src/cw/spawn.py`
-  (the paths `dispatch-guard.yml` watches). If it prints anything, leave the
-  issue open. Otherwise run the dispatch with `dry_run=true` first to see the
+  (the paths `dispatch-guard.yml` watches). If the fetch fails, or `git log`
+  fails, or `git log` prints anything, stop and leave the issue open for the
+  next release. Otherwise run the dispatch with `dry_run=true` first to see the
   list, then close.
 
 ### Release cut and in-flight PRs (#3190)

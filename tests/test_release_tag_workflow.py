@@ -1800,7 +1800,11 @@ def test_closer_failure_warning_says_to_check_for_later_guarded_changes() -> Non
         "git log --oneline v${{ steps.guard.outputs.version }}..origin/main -- "
         f"{_guarded_pathspecs()}"
     ) in text
-    assert "leave the issues open" in text
+    assert "git fetch origin main tag v${{ steps.guard.outputs.version }}" in text
+    assert (
+        "If the fetch fails, or git log fails, or git log prints anything, "
+        "stop and leave the issues open"
+    ) in text
 
 
 def test_playbook_tells_the_operator_to_check_guarded_paths_before_closing() -> None:
@@ -1808,7 +1812,11 @@ def test_playbook_tells_the_operator_to_check_guarded_paths_before_closing() -> 
     assert (
         f"git log --oneline v<version>..origin/main -- {_guarded_pathspecs()}" in text
     )
-    assert "leave the issue open" in text
+    assert "`git fetch origin main tag v<version>`" in text
+    assert (
+        "If the fetch fails, or `git log` fails, or `git log` prints anything, "
+        "stop and leave the issue open"
+    ) in text
 
 
 def test_playbook_rerun_lookup_keeps_only_automatic_release_runs() -> None:
