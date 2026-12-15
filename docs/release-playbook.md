@@ -183,9 +183,11 @@ the recovery depends on which run failed:
   issue that predates the release also covers later changes. First check whether
   guarded paths changed after the release. Refresh first, because a stale
   `origin/main` or a missing local tag makes the check pass wrongly:
-  `git fetch origin main tag v<version>`, then
-  `git log --oneline v<version>..origin/main -- src/cw/dispatch/ src/cw/reconcile/ src/cw/spawn.py`
-  (the paths `dispatch-guard.yml` watches). If the fetch fails, or `git log`
+  `git fetch origin +refs/heads/main:refs/remotes/origin/main tag v<version>`, then
+  `git log --oneline v<version>..origin/main -- :/src/cw/dispatch/ :/src/cw/reconcile/ :/src/cw/spawn.py`
+  (the paths `dispatch-guard.yml` watches; the `:/` prefix makes each path
+  relative to the repository root, so the check gives the same answer from any
+  subdirectory). If the fetch fails, or `git log`
   fails, or `git log` prints anything, stop and leave the issue open for the
   next release. Otherwise run the dispatch with `dry_run=true` first to see the
   list, then close.

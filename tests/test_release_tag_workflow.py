@@ -1815,10 +1815,29 @@ PLAYBOOK_PATH = ROOT / "docs" / "release-playbook.md"
 DISPATCH_GUARD_PATH = ROOT / ".github" / "workflows" / "dispatch-guard.yml"
 
 
-def _guarded_pathspecs() -> str:
-    """The pathspecs `dispatch-guard.yml` diffs, from its own `push.paths`."""
+TOP_RELATIVE_PREFIX = ":/"
+RECOVERY_FETCH = "git fetch origin +refs/heads/main:refs/remotes/origin/main tag v"
+
+
+def _guarded_pathspec_list() -> list[str]:
+    """Repository-root-relative pathspecs from `dispatch-guard.yml`'s `push.paths`.
+
+    A bare `src/cw/...` pathspec is relative to the cwd, so run from a
+    subdirectory it matches nothing and an empty `git log` reads as "safe".
+    """
     paths = _on_block(_load_workflow(DISPATCH_GUARD_PATH))["push"]["paths"]
-    return " ".join(path.removesuffix("**") for path in paths)
+    return [f"{TOP_RELATIVE_PREFIX}{path.removesuffix('**')}" for path in paths]
+
+
+def _guarded_pathspecs() -> str:
+    return " ".join(_guarded_pathspec_list())
+
+
+def test_guarded_pathspecs_are_all_repository_root_relative() -> None:
+    specs = _guarded_pathspec_list()
+    assert specs
+    assert all(spec.startswith(TOP_RELATIVE_PREFIX) for spec in specs), specs
+    assert not any(spec.startswith(f"{TOP_RELATIVE_PREFIX}/") for spec in specs)
 
 
 def _playbook() -> str:
@@ -1832,7 +1851,7 @@ def test_closer_failure_warning_says_to_check_for_later_guarded_changes() -> Non
         "git log --oneline v${{ steps.guard.outputs.version }}..origin/main -- "
         f"{_guarded_pathspecs()}"
     ) in text
-    assert "git fetch origin main tag v${{ steps.guard.outputs.version }}" in text
+    assert f"{RECOVERY_FETCH}${{{{ steps.guard.outputs.version }}}}" in text
     assert (
         "If the fetch fails, or git log fails, or git log prints anything, "
         "stop and leave the issues open"
@@ -1844,7 +1863,7 @@ def test_playbook_tells_the_operator_to_check_guarded_paths_before_closing() -> 
     assert (
         f"git log --oneline v<version>..origin/main -- {_guarded_pathspecs()}" in text
     )
-    assert "`git fetch origin main tag v<version>`" in text
+    assert f"`{RECOVERY_FETCH}<version>`" in text
     assert (
         "If the fetch fails, or `git log` fails, or `git log` prints anything, "
         "stop and leave the issue open"
