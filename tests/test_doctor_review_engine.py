@@ -3,8 +3,8 @@
 A ``review.engine`` runs in the claude-native review stage and, through the
 skill's ``cw-engine.json`` manifest on the default branch, on a codex review
 lane. The doctor warns, once per lane, when a lane cannot run it: five states
-against real git repos (claude-native nothing, codex loaded nothing, codex
-absent or invalid manifest, codex cannot-verify, opencode unsupported).
+against real git repos (claude-native nothing, codex loaded or absent nothing
+since #4332, codex invalid manifest, codex cannot-verify, opencode unsupported).
 """
 
 from __future__ import annotations
@@ -123,30 +123,27 @@ def test_codex_lane_with_a_loaded_manifest_emits_nothing(
     assert read_counter == [(repo.worktree, "main", _SKILL)]
 
 
-def test_codex_lane_with_no_manifest_warns(
+def test_codex_lane_with_no_manifest_emits_nothing(
     make_git_repo: Callable[..., Path],
+    read_counter: list[tuple[Path, str, str]],
 ) -> None:
+    """#4332: a skill with no manifest runs the one-turn round, so no warning."""
     repo = make_engine_repo(make_git_repo)
 
-    (result,) = _check_review_engine({"acme": _codex_client(repo.worktree)})
+    results = _check_review_engine({"acme": _codex_client(repo.worktree)})
 
-    assert result.name == "review-engine/acme/default"
-    assert (result.ok, result.warn) == (True, True)
-    assert "cause=no_codex_manifest" in result.detail
-    assert "review_engine_unsupported_backend" in result.detail
-    assert "cw-engine.json" in result.detail
-    assert "cannot be verified" not in result.detail
+    assert results == []
+    assert read_counter == [(repo.worktree, "main", _SKILL)]
 
 
-def test_codex_lane_with_a_single_file_command_skill_warns_as_absent(
+def test_codex_lane_with_a_single_file_command_skill_emits_nothing(
     make_git_repo: Callable[..., Path],
 ) -> None:
     repo = make_engine_repo(make_git_repo, layout=".claude/commands")
 
-    (result,) = _check_review_engine({"acme": _codex_client(repo.worktree)})
+    results = _check_review_engine({"acme": _codex_client(repo.worktree)})
 
-    assert "cause=no_codex_manifest" in result.detail
-    assert "single-file command" in result.detail
+    assert results == []
 
 
 def test_codex_lane_with_an_invalid_manifest_names_reason_and_field_path(
@@ -244,9 +241,12 @@ def test_codex_lane_in_a_repo_without_the_default_branch_is_unresolvable(
 
 def test_manifest_is_read_once_per_client_across_codex_lanes(
     make_git_repo: Callable[..., Path],
+    tmp_path: Path,
     read_counter: list[tuple[Path, str, str]],
 ) -> None:
-    repo = make_engine_repo(make_git_repo)
+    repo = make_engine_repo(
+        make_git_repo, engine_files=_stub_manifest_copy(tmp_path, manifest_version=2)
+    )
     lanes = [
         LaneConfig(name="one", pipeline=_pipeline("codex")),
         LaneConfig(name="two", pipeline=_pipeline("codex")),
@@ -286,9 +286,14 @@ def test_manifest_is_read_lazily_only_for_a_codex_lane(
 
 def test_manifest_is_read_once_per_client_not_shared_across_clients(
     make_git_repo: Callable[..., Path],
+    tmp_path: Path,
     read_counter: list[tuple[Path, str, str]],
 ) -> None:
-    first = make_engine_repo(make_git_repo, name="repo-a")
+    first = make_engine_repo(
+        make_git_repo,
+        name="repo-a",
+        engine_files=_stub_manifest_copy(tmp_path, manifest_version=2),
+    )
     second = make_engine_repo(make_git_repo, name="repo-b", engine_files=STUB_DIR)
 
     results = _check_review_engine(

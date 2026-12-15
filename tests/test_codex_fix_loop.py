@@ -647,14 +647,14 @@ class TestFixInvocation:
     ) -> None:
         """#3063 (R5): ``--json`` makes the fix stdout JSONL; classification holds.
 
-        ``_park_invocation_failure`` calls only ``_classify_codex_failure``, which
-        reads the exit code, timeout and ``-o`` file: the capacity and
+        ``_park_invocation_failure`` classifies through
+        ``_classify_codex_failure``, which reads the exit code, timeout and
+        ``-o`` file, and refines only a usage limit (#4171): the capacity and
         input-too-large refinements (``_is_model_capacity_error`` and friends)
         run on the reviewer roles and the PLAN, IMPL and FINALIZE turns, never
         here. So a capacity ``turn.failed`` on a fix turn is still a plain
         ``nonzero_exit`` / ``codex_error`` park, with the JSONL in the
-        diagnostics ``stdout_excerpt``. Wiring the refinement into the fix park
-        would be a behaviour change and is filed as debt, not done here.
+        diagnostics ``stdout_excerpt`` and codex's message in the details.
         """
         worktree = _worktree(make_git_repo, "wt-fix-capacity")
         capacity = codex_audit_fixture("capacity_turn_failed.jsonl")
@@ -668,6 +668,11 @@ class TestFixInvocation:
         assert out.blocker is not None
         assert out.blocker.reason == "codex_error"
         assert out.blocker.reason != CODEX_MODEL_CAPACITY
+        assert out.blocker.retry_eligible is not True
+        assert out.blocker.details.startswith(
+            "codex fix cycle 1 failed (codex_error): Selected model is at capacity. "
+            "Please try a different model"
+        )
         bundle = diagnostics_bundle_dir("s-fix-capacity")
         (path,) = bundle.glob("fix-cycle-1-nonzero_exit-*.json")
         assert "turn.failed" in path.read_text()

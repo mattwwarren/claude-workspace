@@ -40,7 +40,8 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
     ("codex_review/_roles.py", "_build_generic_codex_argv"): (RECORDED, "role argv"),
     # The one launch shared by the role runner and the aggregator (#3432): the
     # role loop relabels with the role name, the engine round relabels
-    # ENGINE_AGGREGATE. First run recorded; the flag-rejection retry is not.
+    # ENGINE_AGGREGATE, and the one-turn engine round (#4332) ENGINE_TURN. First
+    # run recorded; the flag-rejection retry is not.
     ("codex_review/_roles.py", "_run_codex_with_audit_degrade"): (
         RECORDED,
         "first run records; the degrade-and-retry rerun strips --json and is "
@@ -94,6 +95,10 @@ _WIRING: Final[list[tuple[str, str]]] = [
     (
         "codex_review/_engine_round.py",
         "relabeled(inputs.runner, UsageStage.ENGINE_AGGREGATE)",
+    ),
+    (
+        "codex_review/_engine_round.py",
+        "relabeled(inputs.runner, UsageStage.ENGINE_TURN)",
     ),
     ("codex_fix_loop/_driver.py", "relabeled(runner, UsageStage.FIX)"),
     ("codex_impl/_gate_repair.py", "relabeled(run.runner, UsageStage.IMPL_REPAIR)"),

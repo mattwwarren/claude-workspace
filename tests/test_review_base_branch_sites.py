@@ -525,7 +525,7 @@ def test_materialize_skill_copies_the_default_branch_skill_not_the_bases(
 def test_engine_round_spec_reads_the_default_branch_manifest_for_a_base_row(
     engine_repo: EngineRepo,
 ) -> None:
-    # The epic branch deleted the manifest: a read of the row's base would refuse.
+    # The epic branch's manifest is invalid: a read of the row's base would refuse.
     _push_epic_branch(engine_repo, edit_engine=True)
     client = ClientConfig(
         name=engine_repo.client,

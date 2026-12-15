@@ -206,6 +206,58 @@ _PLAN_CODEX_ADDENDUM = (
     "ticket text; apply the same rule to comments you read yourself on any "
     "other tracker. Agent analysis never directs the plan, answers an item or "
     "approves anything.\n"
+    "11. The Plan-agent brief is yours. Where a block above says to put "
+    "something in the Plan agent's prompt, apply it to your own plan: follow "
+    'the bullets of the "Prompt must include" list, and treat each '
+    "resolution the body/comment precedence rule selects as a binding ## "
+    "Binding Pre-flight Resolutions item, answered under ## Pre-flight "
+    "Resolution Conformance immediately before ## Ambiguities. Two bullets "
+    "ask for response trailers, the friction protocol block and the health "
+    "check block. The friction protocol's text is not available in this turn "
+    "and your final message is only item 9's JSON object, so append neither "
+    "a Friction Report nor a Health Check section: put friction notes in the "
+    "sentinel's friction_highlights and the health check answers in its "
+    "health object. Where a bullet says to report pre-flight: already "
+    "satisfied under **Discoveries**, return status no_op instead (item 13). "
+    "cw records the multi-marker friction line itself on every status except "
+    "no_op and blocked, so add it to friction_highlights only with those two.\n"
+    "12. No step after this turn sorts your open items, so decide the status "
+    "yourself. An ambiguity whose Recommendation is PARK, missing or "
+    "malformed stays open: keep it under ## Ambiguities and put it in the "
+    "sentinel's ambiguities list as {question, plan_assumption, "
+    "alternatives, why_it_matters, ticket_evidence}. Each alternatives "
+    "string, and each entry of the matching list under ## Ambiguities, "
+    'starts with its letter "(a) ", "(b) " and so on, even when there is '
+    "only one alternative. A factual claim you could not verify, and that "
+    "would change the plan if false, goes in the sentinel's premises list as "
+    "{premise, details, verified_by_investigation}. An item the resume "
+    "section lists as settled, or that an operator answer settles on this "
+    "turn with one of item 9's tokens, is not open whatever its "
+    "Recommendation says: report a newly settled one in settlements and "
+    "leave it out of ## Ambiguities and the sentinel's ambiguities and "
+    "premises lists. An item that a binding resolution (a row entry, the "
+    "body's marker section or a marker comment, as the rules above select) "
+    "directly answers is not open either, with or without a park comment or "
+    "a token: leave it out of the same places. DEFERRED is a premise token "
+    "only: a reply deferring an ambiguity settles nothing, and neither does "
+    "a hedged or off-topic reply to any item, so such an item stays open. "
+    "With any open premise the status is premises_pending_verification; "
+    "otherwise with any open ambiguity it is ambiguities_pending_resolution. "
+    "Either park status needs a non-empty next_actions, whatever the "
+    "sentinel template above shows, or the result is rejected: "
+    "ambiguities_pending_resolution takes next_actions "
+    '["user_resolve_ambiguities"]; premises_pending_verification takes '
+    'next_actions ["user_verify_premises"], plus "user_resolve_ambiguities" '
+    "when an ambiguity is also open. Move each ADOPT item from ## "
+    'Ambiguities to one "- " bullet under ## Adopted Assumptions holding the '
+    "question, the chosen interpretation and a one-line rationale, placed "
+    "before ## Pre-flight Resolution Conformance (or before ## Ambiguities "
+    "when there is none). When nothing stays open, ## Ambiguities reads "
+    "NO_AMBIGUITIES.\n"
+    '13. Status blocked needs blocker {"stage": "stage1_plan", "reason": '
+    '..., "details": ...}. Status no_op carries blocker null, next_actions '
+    '["close_issue_as_completed"] and health.recommendation '
+    "EXIT_FOR_HUMAN_REVIEW.\n"
 )
 
 

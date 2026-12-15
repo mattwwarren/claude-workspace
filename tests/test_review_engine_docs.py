@@ -32,6 +32,7 @@ from cw.review_engine.constants import (
     ENGINE_PREAMBLE,
     ENGINE_ROLE,
     ENGINE_ROLE_PREAMBLE,
+    ENGINE_SKILL_INSTRUCTION,
     FRICTION,
     EngineRoundFailure,
 )
@@ -388,6 +389,22 @@ def test_headless_contract_pins_the_codex_preambles_verbatim() -> None:
     assert "ENGINE_AGGREGATOR_PREAMBLE" in section
     assert "codex configuration" in section
     assert "reviewer_sandbox_mode" not in section
+
+
+def test_headless_contract_pins_the_one_turn_instruction_verbatim() -> None:
+    """#4332: 12.10 quotes the instruction the one-turn engine round sends."""
+    section = _flat(_contract_section("### 12.10 Engine-Skill Contract", "### 12.11"))
+    assert _flat(ENGINE_SKILL_INSTRUCTION) in section
+    assert "ENGINE_SKILL_INSTRUCTION" in section
+    assert "Codex lane without a manifest (#4332)" in section
+
+
+def test_changelog_carries_the_one_turn_engine_line() -> None:
+    bullet = changelog_entry("(#4332, RFC 0025 A1)")
+    assert "**Operator note:**" in bullet
+    assert "no_codex_manifest" in bullet
+    assert "engine_turn" in bullet
+    assert "(RFC 0018 A4, #3216)" not in bullet
 
 
 def test_headless_contract_documents_the_manifest() -> None:

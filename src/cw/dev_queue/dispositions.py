@@ -60,8 +60,9 @@ SIGNOFF_GATE_DISPOSITION = "signoff_gate"
 AWAITING_OPERATOR_DISPOSITION = "awaiting_operator"
 # #3216: a REVIEW row refused because its lane cannot run the configured repo
 # review engine (opencode/local, or a codex lane whose default-branch skill has
-# no usable cw-engine.json). Not a hold either: it waits on a config or
-# manifest fix, then a requeue.
+# an invalid cw-engine.json or one that does not declare codex; a skill with no
+# manifest runs the one-turn round, #4332). Not a hold either: it waits on a
+# config or manifest fix, then a requeue.
 REVIEW_ENGINE_UNSUPPORTED_DISPOSITION: Final = (
     REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON
 )

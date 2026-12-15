@@ -70,6 +70,7 @@ from tests._codex_review_helpers import (
     _populate_global_agents_dir,
     guard_repo,
 )
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.workflow_text import _REPO_ROOT, _section_between
 from tests._tool_fakes import (
     ScriptedCodexRunner,
@@ -222,6 +223,25 @@ class TestVerdicts:
         assert outcome.block is not None
         assert outcome.block.reason == CODEX_MODEL_CAPACITY
         assert outcome.block.retry_eligible is True
+
+    def test_a_binding_usage_limit_is_retryable_under_its_own_reason(
+        self, tmp_path: Path
+    ) -> None:
+        """#4171: the station blocks ``codex_usage_limit``, codex's message kept."""
+        runner = _runner(usage_limit_result(), _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _stations(runner, tmp_path)
+        assert outcome.block is not None
+        assert outcome.block.reason == "codex_usage_limit"
+        assert outcome.block.retry_eligible is True
+        assert outcome.block.details == (
+            f"{PLAN_REVIEWER} station failed: codex_usage_limit ({USAGE_LIMIT_MESSAGE})"
+        )
+
+    def test_an_advisory_usage_limit_does_not_block(self, tmp_path: Path) -> None:
+        runner = _runner(usage_limit_result(), _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _stations(runner, tmp_path, binding=False)
+        assert outcome.block is None
+        assert len(runner.calls) == 2
 
     def test_other_failure_is_codex_error(self, tmp_path: Path) -> None:
         crash = CodexRunResult(returncode=2, stdout="", stderr="boom")

@@ -67,4 +67,6 @@ Concern -> module:
   (``default_path``): ``default_paths``
 - anyio memory-object stream pairs closed at teardown (non-autouse
   ``memory_stream`` fixture): ``memory_streams`` (plugin)
+- codex usage-limit turn results over the hand-authored stream fixture
+  (``usage_limit_result``, ``USAGE_LIMIT_MESSAGE``): ``codex_limit_streams``
 """

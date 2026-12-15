@@ -58,7 +58,7 @@ M0_STAGE_KEYS = {
     "tracker_io",
     "session",
 }
-STAGE_KEYS = M0_STAGE_KEYS | {"impl_repair"}
+STAGE_KEYS = M0_STAGE_KEYS | {"impl_repair", "engine_turn"}
 TOKEN_KEYS = {"uncached_input_tokens", "output_tokens", "cached_input_tokens"}
 TICKET_KEYS = {
     "ticket",

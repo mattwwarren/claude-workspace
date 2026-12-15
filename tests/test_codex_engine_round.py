@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
@@ -34,20 +33,12 @@ from cw.codex_review._shard_run import ShardedRun
 from cw.codex_runner import CodexRunResult
 from cw.events import read_events
 from cw.exceptions import CwError
-from cw.models import CODEX_BACKEND
 from cw.models.engine_round import EngineRoundInput
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from cw.review_adjudication import VoidedFinding
-from cw.review_convergence import (
-    LEDGER_RELATIVE_PATH,
-    ResolvedBackend,
-    RoundFinding,
-    new_ledger,
-    record_round,
-    save_ledger,
-)
 from cw.review_engine.constants import (
     ENGINE_AGGREGATOR_PREAMBLE,
+    ENGINE_PREAMBLE,
     ENGINE_ROLE,
     ENGINE_ROLE_PREAMBLE,
     FRICTION,
@@ -71,12 +62,15 @@ from tests._codex_review_helpers import (
     _shard_limit_inputs,
     _stem_content,
 )
+from tests._review_convergence_helpers import codex_audit_fixture
 from tests._review_engine_helpers import (
     EngineRepo,
+    StubEngine,
     engine_finding,
     make_engine_repo,
     manifest_directory_engine,
 )
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.engine_round_helpers import (
     ENGINE_ROUND_LOGGER,
     ENGINE_ROUND_STUB,
@@ -90,11 +84,12 @@ from tests._shared.engine_round_helpers import (
     engine_runner,
     inputs_for,
     run_pass,
+    seed_delta_round,
     spec_for,
     task_for,
 )
 from tests._shared.git_repos import commit_tracked_file, git_in
-from tests._tool_fakes import ScriptedCodexRunner
+from tests._tool_fakes import ScriptedCodexRunner, stdin_contains
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -215,40 +210,8 @@ class TestPass:
         )
         first = run_pass(engine_repo, runner)
         assert first.verdict is not None
-        assert first.verdict.engine_review is not None
-        ledger = new_ledger(
-            ticket_id=engine_repo.ticket,
-            fork_point=engine_repo.diff_base,
-            checkpoint_3a_sha=engine_repo.head,
-            max_cycles=7,
-            loop_backend=CODEX_BACKEND,
-            confirm=ResolvedBackend("claude", False),
-        )
         finding = first.verdict.must_fix[0]
-        ledger, _ = record_round(
-            ledger,
-            kind="loop",
-            backend=CODEX_BACKEND,
-            reviewed_sha=engine_repo.head,
-            findings=[
-                RoundFinding(
-                    severity="MUST_FIX",
-                    file=finding.file,
-                    summary=finding.summary,
-                    fingerprint=finding.fingerprint,
-                    outcome="fix",
-                )
-            ],
-            roster=[ENGINE_ROLE],
-            now="2026-12-03T00:00:00Z",
-            engine=True,
-            engine_review=first.verdict.engine_review,
-        )
-        save_ledger(engine_repo.worktree / LEDGER_RELATIVE_PATH, ledger)
-        commit_tracked_file(engine_repo.worktree, "src/b.py", "y = 2\n")
-        moved = replace(
-            engine_repo, head=git_in(engine_repo.worktree, "rev-parse", "HEAD")
-        )
+        moved = seed_delta_round(engine_repo, first)
 
         runner = engine_runner(aggregation=_aggregation(acceptance=criteria))
         second = run_pass(moved, runner, cycle=1, round_id="next")
@@ -473,6 +436,42 @@ class TestShardedRoles:
         assert aggregator_stdins(runner) == []
 
 
+class TestUsageLimit:
+    """#4171: a usage limit parks ``codex_usage_limit``, retryable, not agent_block."""
+
+    def test_a_role_usage_limit_parks_retryable(self, engine_repo: EngineRepo) -> None:
+        runner = engine_runner(security=usage_limit_result())
+
+        outcome = run_pass(engine_repo, runner)
+
+        details = blocked_details(outcome, reason="codex_usage_limit", retry=True)
+        assert details.endswith(f"(codex_usage_limit) {USAGE_LIMIT_MESSAGE}")
+        assert aggregator_stdins(runner) == []
+
+    def test_an_aggregator_usage_limit_parks_retryable(
+        self, engine_repo: EngineRepo
+    ) -> None:
+        runner = engine_runner(aggregation=usage_limit_result())
+
+        outcome = run_pass(engine_repo, runner)
+
+        assert blocked_details(outcome, reason="codex_usage_limit", retry=True) == (
+            f"engine-aggregator (codex_usage_limit) {USAGE_LIMIT_MESSAGE}"
+        )
+
+    def test_a_generic_role_failure_carries_the_codex_message(
+        self, engine_repo: EngineRepo
+    ) -> None:
+        stdout = codex_audit_fixture("failed_turn.jsonl")
+        runner = engine_runner(security=CodexRunResult(1, stdout, ""))
+
+        outcome = run_pass(engine_repo, runner)
+
+        details = blocked_details(outcome, retry=False)
+        assert details.startswith("engine_role_failed: ")
+        assert details.endswith("(codex_error) <redacted upstream error>")
+
+
 class TestAggregatorFailures:
     @pytest.mark.parametrize(
         ("reply", "prefix", "retry"),
@@ -587,9 +586,10 @@ class TestAggregatorFailures:
 
         outcome = run_pass(engine_repo, runner)
 
-        assert (
-            blocked_details(outcome, retry=False)
-            == "engine_aggregation_failed: codex_input_too_large"
+        # #4171: codex's message follows the unchanged friction line.
+        assert blocked_details(outcome, retry=False) == (
+            "engine_aggregation_failed: codex_input_too_large "
+            "input_too_large: actual_chars 1379349 > max_chars 1048576"
         )
 
     def test_a_role_that_commits_is_refused_and_head_restored(
@@ -892,10 +892,10 @@ class TestManifestAtRoundTime:
             "codex", "manifest_invalid", "unreadable: -"
         )
 
-    def test_a_manifest_deleted_after_the_start_check_is_absent(
+    def test_a_manifest_deleted_after_the_start_check_runs_one_turn(
         self, engine_repo: EngineRepo, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """#3445: the round-time absent case shares the start-time text."""
+        """#4332: a round-time absent manifest runs the one-turn round."""
         real = materialize_skill
 
         def _drop_manifest(
@@ -921,19 +921,21 @@ class TestManifestAtRoundTime:
         monkeypatch.setattr(
             "cw.codex_review._engine_round.materialize_skill", _drop_manifest
         )
-        runner = engine_runner()
+
+        def _skill_writes_the_summary(
+            _argv: list[str], _stdin: str | None
+        ) -> CodexRunResult:
+            StubEngine(engine_repo).run(ROUND_ID)
+            return CodexRunResult(0, "", "")
+
+        runner = ScriptedCodexRunner().add(
+            stdin_contains(ENGINE_PREAMBLE), _skill_writes_the_summary
+        )
 
         outcome = run_pass(engine_repo, runner)
 
-        details = blocked_details(
-            outcome,
-            reason=REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON,
-            retry=False,
-        )
-        assert details == engine_refusal_details(
-            "codex", "no_codex_manifest", f"{SKILL} has no cw-engine.json"
-        )
-        assert runner.calls == []
+        assert outcome.result.status == "stage_complete"
+        assert len(runner.review_calls) == 1
 
 
 class TestFullDiffReview:

@@ -65,6 +65,7 @@ from tests._shared.cli_preflight import (
     _write_project_config_yaml,
     _write_tracker_config,
 )
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.outbox_builders import entries_for
 from tests._tool_fakes import (
     CodexReply,
@@ -1012,6 +1013,34 @@ def test_a_nonzero_turn_is_codex_error(harness: Callable[..., Harness]) -> None:
     assert result.blocker.retry_eligible is False
     first = stage_events()[0]
     assert (first[0], first[1]["stage"]) == ("stage.errored", "s1_plan_generated")
+
+
+def test_a_usage_limit_turn_is_retryable_with_its_message(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: the PLAN turn's usage limit blocks as such, with codex's message."""
+    h = harness()
+    h.runner.add(stdin_contains(PLAN_TURN), usage_limit_result())
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_usage_limit"
+    assert result.blocker.retry_eligible is True
+    assert result.blocker.details.startswith(
+        f"the PLAN turn hit a codex usage limit: {USAGE_LIMIT_MESSAGE}"
+    )
+
+
+def test_a_secret_on_the_plan_turn_stderr_is_redacted(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: the PLAN stderr tail is redacted like the other stages'."""
+    h = harness()
+    stderr = "password = hunter2hunter2"
+    h.runner.add(stdin_contains(PLAN_TURN), CodexRunResult(2, "", stderr))
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert "hunter2" not in result.blocker.details
 
 
 # --- tracker paths -----------------------------------------------------------

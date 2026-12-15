@@ -32,9 +32,10 @@ from tests._claude_review_helpers import RoleAwareClaudeRunner, review_envelope
 from tests._codex_review_helpers import _doc_json
 from tests._review_engine_helpers import (
     EngineRepo,
+    copy_engine_fixture,
     make_engine_repo,
 )
-from tests._shared.engine_round_helpers import SKILL, engine_runner
+from tests._shared.engine_round_helpers import ENGINE_ROUND_STUB, SKILL, engine_runner
 from tests._shared.git_repos import git_in
 from tests._shared.session_seeding import _make_daemon_session
 from tests._tool_fakes import ScriptedCodexRunner
@@ -70,6 +71,14 @@ def _client(repo: EngineRepo, *, confirm_backend: str | None = None) -> ClientCo
         default_branch="main",
         review=ReviewConfig.model_validate(review),
     )
+
+
+def _invalid_manifest_repo(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> EngineRepo:
+    """A repo whose manifest is present but invalid (#4332): the lane refuses it."""
+    engine = copy_engine_fixture(tmp_path, ENGINE_ROUND_STUB, manifest_version=2)
+    return make_engine_repo(make_git_repo, engine_files=engine, name="invalid-repo")
 
 
 def _task(repo: EngineRepo) -> TicketTask:
@@ -176,10 +185,10 @@ class TestWallClockBudget:
 
 
 class TestStartupRefusal:
-    def test_an_absent_manifest_parks_before_the_resume_check_and_any_codex_call(
-        self, make_git_repo: Callable[..., Path], no_real_claude: None
+    def test_an_invalid_manifest_parks_before_the_resume_check_and_any_codex_call(
+        self, make_git_repo: Callable[..., Path], tmp_path: Path, no_real_claude: None
     ) -> None:
-        repo = make_engine_repo(make_git_repo)
+        repo = _invalid_manifest_repo(make_git_repo, tmp_path)
         runner = engine_runner()
 
         with (
@@ -196,7 +205,7 @@ class TestStartupRefusal:
         assert outcome.result.blocker is not None
         assert outcome.result.blocker.reason == "review_engine_unsupported_backend"
         assert outcome.result.blocker.retry_eligible is False
-        assert "cause=no_codex_manifest" in outcome.result.blocker.details
+        assert "cause=manifest_invalid" in outcome.result.blocker.details
 
 
 class TestStagedSentinel:
@@ -236,9 +245,9 @@ class TestStagedSentinel:
         assert persisted.commits == []
 
     def test_a_startup_refusal_is_persisted_as_the_sessions_result(
-        self, make_git_repo: Callable[..., Path], no_real_claude: None
+        self, make_git_repo: Callable[..., Path], tmp_path: Path, no_real_claude: None
     ) -> None:
-        repo = make_engine_repo(make_git_repo)
+        repo = _invalid_manifest_repo(make_git_repo, tmp_path)
         save_state(CwState(sessions=[_make_daemon_session(id="bg-refuse")]))
         client = _client(repo)
         runner = engine_runner()

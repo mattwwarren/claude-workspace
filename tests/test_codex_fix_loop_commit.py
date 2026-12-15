@@ -55,6 +55,7 @@ from tests._shared.autofix_repo import (
     UNSORTED_SOURCE,
     ruff_is_clean,
 )
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.git_repos import git_in
 from tests._shared.review_builders import _make_finding
 from tests.test_codex_fix_loop import (
@@ -700,6 +701,54 @@ class TestInvocationFailure:
         assert "left uncommitted edits" not in out.blocker.details
         assert "refs/cw/refused-cycles/" in out.blocker.details
         assert_clean_after_refusal(worktree, start)
+
+    @staticmethod
+    def _limited_after(write: bool) -> Callable[[Path, list[str]], CodexRunResult]:
+        def _behave(path: Path, _argv: list[str]) -> CodexRunResult:
+            if write:
+                _write(path / "half.py", "half = 1\n")
+            return usage_limit_result()
+
+        return _behave
+
+    def test_a_usage_limit_with_a_restored_tree_parks_as_such(
+        self, make_git_repo: Callable[..., Path]
+    ) -> None:
+        """#4171: the reason, the ref and the provenance record say usage limit."""
+        worktree = _worktree(make_git_repo, "wt-usage-limit")
+        start = git_in(worktree, "rev-parse", "HEAD")
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[self._limited_after(True)])
+
+        out, _ = _run_loop(runner, worktree, session_id="s-usage-limit")
+
+        assert _blocker_reason(out) == "codex_usage_limit"
+        assert out.blocker is not None
+        assert out.blocker.retry_eligible is True
+        assert out.blocker.details.startswith(
+            "codex fix cycle 1 failed (codex_usage_limit): "
+            f"{USAGE_LIMIT_MESSAGE.rstrip('.')}. "
+        )
+        assert_clean_after_refusal(worktree, start)
+        assert refused_provenance(worktree).refusal.reason == "codex_usage_limit"
+
+    def test_a_usage_limit_that_left_edits_stays_codex_error(
+        self, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#4171 (A8): an unrestored tree keeps the ``codex_error`` park."""
+        worktree = _worktree(make_git_repo, "wt-usage-limit-dirty")
+        monkeypatch.setattr(
+            "cw.codex_fix_loop.cycle_restore.git_output",
+            _git_output_failing_on("reset"),
+        )
+        runner = _FixLoopRunner([_MF_DOC], fix_behaviors=[self._limited_after(True)])
+
+        out, _ = _run_loop(runner, worktree, session_id="s-usage-limit-dirty")
+
+        assert _blocker_reason(out) == "codex_error"
+        assert out.blocker is not None
+        assert out.blocker.retry_eligible is None
+        assert USAGE_LIMIT_MESSAGE.rstrip(".") in out.blocker.details
+        assert "left uncommitted edits" in out.blocker.details
 
     def test_a_failed_invocation_records_fix_stage_provenance(
         self, make_git_repo: Callable[..., Path]

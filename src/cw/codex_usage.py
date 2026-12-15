@@ -12,7 +12,14 @@ receives the accumulator as an explicit ``usage=`` argument and persists a
 Lock discipline (ADR-0019, R10): everything here is pure in-memory work. Each
 turn is parsed and recorded inside ``RecordingRunner.run`` and the snapshot is
 priced in :meth:`UsageAccumulator.snapshot`, both before any lock is taken.
-The module imports neither ``cw.executor`` nor ``cw.config``.
+The module does not import ``cw.executor``.
+
+The recording runner has one second job (#4171): a ``--json`` turn that failed
+on the codex usage limit arms the host-wide codex hold
+(:func:`cw.codex_limit_window.arm_codex_usage_limit`) before the stage
+completes. Every driver-stage turn, couriers included, passes here. That arm
+takes ``dispatch_state_lock`` briefly (it is the only lock this module takes)
+and never raises.
 
 ``cost_usd`` stays the producer's own figure: the priced estimate lands in
 ``Session.cost_breakdown`` only, keyed by the configured model string.
@@ -24,8 +31,10 @@ import logging
 import threading
 from typing import TYPE_CHECKING, Final
 
-from cw.codex_review._audit_events import parse_turn_usage
+from cw.codex_limit_window import arm_codex_usage_limit
+from cw.codex_review._audit_events import _extract_failure_message, parse_turn_usage
 from cw.codex_review._const import _JSON_FLAG
+from cw.codex_review._turn_errors import _is_codex_usage_limit_error
 from cw.models.usage import (
     USAGE_UNAVAILABLE_FRICTION_PREFIX,
     USAGE_UNAVAILABLE_WARNING,
@@ -124,6 +133,11 @@ class UsageAccumulator:
     def disabled(cls) -> UsageAccumulator:
         """Return an accumulator that records and warns about nothing."""
         return cls("", "", {}, enabled=False)
+
+    @property
+    def ticket_id(self) -> str:
+        """The ticket this run's turns belong to."""
+        return self._ticket_id
 
     @property
     def dirty(self) -> bool:
@@ -246,6 +260,13 @@ def _model_from_argv(argv: list[str]) -> str:
     return USAGE_UNKNOWN_MODEL
 
 
+def _arm_codex_hold(result: CodexRunResult, ticket_id: str) -> None:
+    """Arm the host-wide codex hold from a usage-limit *result* (#4171)."""
+    arm_codex_usage_limit(
+        _extract_failure_message(result.stdout) or "", ticket_id=ticket_id
+    )
+
+
 class RecordingRunner:
     """A ``CodexRunner`` that records each ``--json`` turn into an accumulator.
 
@@ -312,4 +333,6 @@ class RecordingRunner:
                 parse_turn_usage(result.stdout),
                 completed=result.returncode == 0 and not result.timed_out,
             )
+            if _is_codex_usage_limit_error(result):
+                _arm_codex_hold(result, self._accumulator.ticket_id)
         return result

@@ -80,8 +80,8 @@ _MATRIX: dict[str, dict[str, object]] = {
     },
     CODEX_BACKEND: {
         "stages": frozenset({Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE}),
-        "skills": False,
-        "subagents": False,
+        "skills": True,
+        "subagents": True,
         "binding_probe": BindingProbeKind.BACKEND_MCP_CONFIG,
         "clean_mode_review": True,
         "review_engine": True,

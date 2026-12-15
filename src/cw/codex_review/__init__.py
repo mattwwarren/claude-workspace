@@ -42,6 +42,7 @@ from __future__ import annotations
 
 from cw.codex_review._audit_events import (
     _EXPECTED_REVIEWER_ITEM_TYPES,
+    _extract_failure_message,
     _extract_terminal_error_message,
     _parse_codex_audit_events,
 )
@@ -86,6 +87,7 @@ from cw.codex_review._const import (
     CODEX_REVIEWER_LABEL,
     CODEX_TIMEOUT,
     CODEX_UNPUSHED_AT_EXIT,
+    CODEX_USAGE_LIMIT,
     FIX_CYCLE_COMMIT_PREFIX,
     FIX_LOOP_DIVERGING,
     INPUT_SIZES_PATTERN,
@@ -160,13 +162,19 @@ from cw.codex_review._roles import (
     _classify_codex_output_failure,
     _codex_scratch_dir,
     _is_audit_flag_rejection,
-    _is_model_capacity_error,
     _reasoning_effort_argv,
     _run_codex_role,
     _slug,
     run_codex_roles,
 )
 from cw.codex_review._shard import INPUT_TOO_LARGE_CAUSE, ReviewInputTooLargeError
+from cw.codex_review._turn_errors import (
+    TurnFailure,
+    _classify_turn_failure,
+    _is_codex_usage_limit_error,
+    _is_model_capacity_error,
+    _terminal_message_detail,
+)
 from cw.codex_review._verdict import (
     _CONFIDENCE_ANNOTATION,
     _format_failures_detail,
@@ -203,6 +211,7 @@ __all__ = [
     "CODEX_REVIEW_WORKTREE_MUTATED",
     "CODEX_TIMEOUT",
     "CODEX_UNPUSHED_AT_EXIT",
+    "CODEX_USAGE_LIMIT",
     "FIX_CYCLE_COMMIT_PREFIX",
     "FIX_LOOP_DIVERGING",
     "INPUT_SIZES_PATTERN",
@@ -240,6 +249,7 @@ __all__ = [
     "_TRANSIENT_FAILURE_REASONS",
     "ReviewConfigSource",
     "ReviewInputTooLargeError",
+    "TurnFailure",
     "_AgentSpecResolution",
     "_CodexFilesystemCapability",
     "_CodexFingerprint",
@@ -256,12 +266,15 @@ __all__ = [
     "_categorize_changed_files",
     "_classify_codex_failure",
     "_classify_codex_output_failure",
+    "_classify_turn_failure",
     "_codex_scratch_dir",
     "_exec_policy_argv",
+    "_extract_failure_message",
     "_extract_terminal_error_message",
     "_format_failures_detail",
     "_hit_from_entry",
     "_is_audit_flag_rejection",
+    "_is_codex_usage_limit_error",
     "_is_model_capacity_error",
     "_load_agent_spec_fallback_gate",
     "_load_claude_md_quality_gates",
@@ -291,6 +304,7 @@ __all__ = [
     "_select_output_instructions",
     "_select_reviewer_roles",
     "_slug",
+    "_terminal_message_detail",
     "format_input_sizes",
     "is_test_path",
     "make_codex_blocked",
