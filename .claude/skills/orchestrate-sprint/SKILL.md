@@ -177,8 +177,10 @@ gates listed under *The human decides* stay excluded.
   loop.
 - Recording a binding send-back for any lane (`/cw-followup`): save the
   constraint text with the Write tool to a scratch file, run
-  `cw review constrain <ID> -c <CLIENT> --file constraints.md` first, then
-  mirror its stdout to the ticket with your own tool. The row carries the
+  `cw review constrain <ID> -c <CLIENT> --file constraints.md` first. The mirror
+  it prints may be posted to the ticket with your own tool when the operator
+  wants the ticket to show it; posting it is optional, not a step that is
+  always taken. The row carries the
   authority on every lane and every tracker (IMPL reads it as operator
   directions on the claude and codex lanes; opencode IMPL receives no
   operator directions); the mirror carries no authority. Release

@@ -139,6 +139,23 @@ def test_send_back_section_limits_review_feedback_file_to_the_payload(
     assert _PAYLOAD_ONLY in _SECTIONS[surface]()
 
 
+# The printed mirror is optional on every surface: nothing reads it back.
+_MIRROR_OPTIONAL = {
+    "cw-orchestration": (
+        "posting it with your tracker's own tool is optional, for when the"
+        " operator wants the ticket to show it"
+    ),
+    "orchestrate-sprint": ("posting it is optional, not a step that is always taken"),
+    "cw-followup": "Posting its stdout to the ticket is optional",
+    "dispatch-runbook": "post it with your tracker's own tool if you want one",
+}
+
+
+@pytest.mark.parametrize("surface", sorted(_SECTIONS))
+def test_send_back_section_says_the_mirror_is_optional(surface: str) -> None:
+    assert _MIRROR_OPTIONAL[surface] in _SECTIONS[surface]()
+
+
 def test_cw_orchestration_names_impl_key_resolve_and_marker() -> None:
     section = _cw_orchestration()
 
