@@ -1197,6 +1197,18 @@ class TestSlowGate:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         _forbid_kill(monkeypatch)
+        # Collect the children so the test can wait on them: an unwaited Popen
+        # warns at garbage collection (#4350). wait() sends no signal, so the
+        # claim this test makes still holds.
+        real_popen = subprocess.Popen
+        children: list[Any] = []
+
+        def _spy(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+            proc = real_popen(argv, *args, **kwargs)
+            children.append(proc)
+            return proc
+
+        monkeypatch.setattr(subprocess, "Popen", _spy)
         hold = Hold(state)
         marker = state / "survivor"
         cmd = hold.shell(f"echo alive > {shlex.quote(str(marker))}")
@@ -1222,6 +1234,8 @@ class TestSlowGate:
             assert wait_for_path(marker)
         finally:
             hold.release.touch()
+            for child in children:
+                child.wait(timeout=90)
         assert marker.exists()
 
 

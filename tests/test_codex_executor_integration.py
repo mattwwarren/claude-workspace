@@ -15,6 +15,7 @@ import contextlib
 import os
 import shutil
 import signal
+import subprocess
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -24,6 +25,7 @@ import pytest
 
 from cw.auto_dev_result import AutoDevResult
 from cw.blocked_result import UNEXPECTED_ERROR
+from cw.codex_runner import RealCodexJobRunner
 from cw.config import load_state
 from cw.dev_queue import add_ticket
 from cw.executor import CodexExecutor
@@ -92,6 +94,26 @@ def _kill_pid(pid: int) -> None:
         os.killpg(pid, signal.SIGKILL)
 
 
+_CHILD_REAP_SECONDS = 30
+
+
+class _KeepingCodexJobRunner(RealCodexJobRunner):
+    """The real detached launcher, keeping each child handle for teardown (#4350)."""
+
+    def __init__(self) -> None:
+        self.children: list[subprocess.Popen[bytes]] = []
+
+    def launch(
+        self,
+        worktree: Path,
+        argv: list[str],
+        env: dict[str, str],
+    ) -> subprocess.Popen[bytes]:
+        child = super().launch(worktree, argv, env)
+        self.children.append(child)
+        return child
+
+
 def test_detached_codex_run_completes_session_without_parent(
     tmp_config_dir: Path,
     tmp_path: Path,
@@ -114,7 +136,10 @@ def test_detached_codex_run_completes_session_without_parent(
             created_at=task.created_at,
         )
     )
-    executor = CodexExecutor(config=StageExecutorConfig(backend=CODEX_BACKEND))
+    runner = _KeepingCodexJobRunner()
+    executor = CodexExecutor(
+        config=StageExecutorConfig(backend=CODEX_BACKEND), runner=runner
+    )
 
     # Parent-side pre-flight only: the child's own codex genuinely need not
     # exist (RealCodexRunner turns FileNotFoundError into a returncode-127
@@ -124,14 +149,20 @@ def test_detached_codex_run_completes_session_without_parent(
             stage=Stage.REVIEW, task=task, worktree=worktree, client=client
         )
 
-    session = next(s for s in load_state().sessions if s.id == sid)
-    assert session.local_liveness is not None
-    pid = session.local_liveness.pid
+    pid: int | None = None
     try:
+        session = next(s for s in load_state().sessions if s.id == sid)
+        assert session.local_liveness is not None
+        pid = session.local_liveness.pid
         assert session.local_liveness.backend == "codex"
         _wait_for_terminal(sid)
     finally:
-        _kill_pid(pid)
+        if pid is not None:
+            _kill_pid(pid)
+        # Wait on the launched Popen handles: an unwaited child warns at garbage
+        # collection (#4350). The group kill above already ended the child.
+        for child in runner.children:
+            child.wait(timeout=_CHILD_REAP_SECONDS)
 
     session = next(s for s in load_state().sessions if s.id == sid)
     assert session.status is SessionStatus.COMPLETED
