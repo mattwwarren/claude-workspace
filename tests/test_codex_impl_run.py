@@ -871,6 +871,50 @@ def test_stale_head_fails_closed_before_any_turn(
     assert h.runner.calls == []
 
 
+def test_a_descendant_repair_row_reaches_its_turn_and_pushes_both_commits(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4354: an unpushed earlier attempt is a resumed attempt, not a stale bind."""
+    h = harness(repair=True)
+    commit_tracked_file(h.worktree, "earlier.py")
+    h.turn()
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert len(h.impl_calls) == 1
+    assert h.origin_tip() == h.head()
+    assert h.commit_count() == 3
+    pushed = git_in(h.origin, "ls-tree", "-r", "--name-only", BRANCH).split()
+    assert {"earlier.py", WIDGET} <= set(pushed)
+
+
+def test_a_descendant_repair_row_with_a_dirty_tree_blocks_stale_before_the_turn(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(repair=True)
+    commit_tracked_file(h.worktree, "earlier.py")
+    (h.worktree / "stray.txt").write_text("x", encoding="utf-8")
+    result = h.run()
+    _assert_block(result, "impl_failed")
+    assert result.blocker is not None
+    assert result.blocker.details.startswith("review_feedback_stale")
+    assert "worktree is not clean" in result.blocker.details
+    assert h.runner.calls == []
+
+
+def test_a_descendant_repair_row_with_a_tolerated_untracked_path_reaches_its_turn(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness(repair=True)
+    h.client = _tolerating_client(h, "tol.txt")
+    commit_tracked_file(h.worktree, "earlier.py")
+    (h.worktree / "tol.txt").write_text("operator tool output\n", encoding="utf-8")
+    h.turn()
+    result = h.run()
+    assert result.status == "stage_complete"
+    assert len(h.impl_calls) == 1
+    assert git_in(h.worktree, "status", "--porcelain") == "?? tol.txt"
+
+
 # --- the turn itself ---------------------------------------------------------
 
 
