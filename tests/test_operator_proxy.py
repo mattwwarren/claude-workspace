@@ -76,6 +76,8 @@ _LOG_METHOD = "notifications/message"
 _CHANNEL_METHOD = "notifications/claude/channel"
 _LOGGER_NAME = "cw.operator_proxy"
 _STREAM_BUFFER = 10
+_FAILURES_BEFORE_PARK = 3
+_PARK_SECONDS = 1.0
 _POLL_ATTEMPTS = 1000
 _POLL_SECONDS = 0.005
 _REQUEST_IDS = itertools.count(10)
@@ -1519,7 +1521,15 @@ def test_live_unavailable_server_never_logs_a_full_connection_id(
     seen: list[str] = []
 
     async def _unavailable(request: Any) -> PlainTextResponse:
+        import anyio
+
         seen.append(request.query_params["connection_id"])
+        if len(seen) > _FAILURES_BEFORE_PARK:
+            # Park the next attempt with its connection open. With a zero
+            # reconnect delay the proxy is otherwise always mid-connect, and
+            # the stdin-EOF cancel can land after asyncio built the transport
+            # but before anyio wrapped it, which leaks the transport (#4350).
+            await anyio.sleep(_PARK_SECONDS)
         return PlainTextResponse("down", status_code=503)
 
     app = Starlette(routes=[Route(CONFIG.sse_path, _unavailable)])
@@ -1531,7 +1541,7 @@ def test_live_unavailable_server_never_logs_a_full_connection_id(
         channel_push = await client.next_message()
         pushed.extend((str(log_push.params), str(channel_push.params)))
         # A second failure is logged on the DEBUG path, with its traceback.
-        await _wait_until(lambda: len(seen) >= 3)
+        await _wait_until(lambda: len(seen) > _FAILURES_BEFORE_PARK)
         await client.close_stdin()
 
     caplog.set_level(logging.DEBUG)
