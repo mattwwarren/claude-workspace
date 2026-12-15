@@ -55,7 +55,7 @@ def test_the_disposition_and_reason_vocabularies_are_closed() -> None:
 
 @pytest.mark.parametrize(
     ("action", "reason"),
-    [(a, r) for a, reasons in LEGAL_REASONS.items() for r in reasons],
+    [(a, r) for a, reasons in LEGAL_REASONS.items() for r in sorted(reasons)],
 )
 def test_every_legal_pair_validates(action: Disposition, reason: VerdictReason) -> None:
     verdict = LedgerVerdict(action=action, reason=reason)

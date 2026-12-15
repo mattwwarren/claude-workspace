@@ -8,7 +8,7 @@ transcript with Agent ``tool_use`` blocks, and per-subagent ``.meta.json`` and
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,6 +18,7 @@ from cw.dev_queue.plan_station_evidence import (
     PLAN_SOUNDNESS_REVIEWER,
     native_stations_reviewed,
     normalize_plan_text,
+    reviewer_final_message,
 )
 from cw.models import Session, SessionPurpose
 from tests._shared.scope_park_builders import (
@@ -317,3 +318,115 @@ def test_trailing_newline_in_an_earlier_chunk_does_not_clobber_a_line(
         handle.write(json.dumps(head) + "\n")
 
     assert native_stations_reviewed(_session(worktree), _PLAN, since=_SINCE)
+
+
+# --- reviewer_final_message (RFC 0024 P8) --------------------------------------
+
+#: A captured subagent final assistant record (Claude Code 2.1.241), values
+#: redacted; the shape, nulls and extra keys are as the harness wrote them.
+_FINAL_RECORD: dict[str, object] = json.loads(
+    '{"parentUuid": "REDACTED", "isSidechain": true, "agentId": "REDACTED",'
+    ' "message": {"model": "claude-sonnet-5", "id": "REDACTED", "type": "message",'
+    ' "role": "assistant", "content": [{"type": "text", "text": "REDACTED"}],'
+    ' "stop_reason": "end_turn", "stop_sequence": null, "stop_details": null,'
+    ' "usage": {"input_tokens": 2, "cache_creation_input_tokens": 2481,'
+    ' "cache_read_input_tokens": 75819, "output_tokens": 2044,'
+    ' "output_tokens_details": {"thinking_tokens": 1172}, "server_tool_use":'
+    ' {"web_search_requests": 0, "web_fetch_requests": 0}, "service_tier":'
+    ' "REDACTED", "cache_creation": {"ephemeral_1h_input_tokens": 0,'
+    ' "ephemeral_5m_input_tokens": 2481}, "inference_geo": "REDACTED",'
+    ' "iterations": [{"input_tokens": 2, "output_tokens": 2044,'
+    ' "cache_read_input_tokens": 75819, "cache_creation_input_tokens": 2481,'
+    ' "cache_creation": {"ephemeral_5m_input_tokens": 2481,'
+    ' "ephemeral_1h_input_tokens": 0}, "type": "message"}], "speed": "REDACTED"},'
+    ' "diagnostics": null}, "requestId": "REDACTED", "attributionAgent": "REDACTED",'
+    ' "attributionSkill": "REDACTED", "type": "assistant", "uuid": "REDACTED",'
+    ' "timestamp": "2026-08-24T12:44:34.901Z", "effort": "REDACTED",'
+    ' "userType": "external", "entrypoint": "cli", "cwd": "REDACTED",'
+    ' "sessionId": "REDACTED", "version": "2.1.241", "gitBranch": "REDACTED",'
+    ' "slug": "REDACTED"}'
+)
+
+
+def _say(harness: PlanStationHarness, agent_id: str, text: str, minutes: int) -> None:
+    record = json.loads(json.dumps(_FINAL_RECORD))
+    message = record["message"]
+    message["content"][0]["text"] = text
+    stamp = _SINCE + timedelta(minutes=minutes)
+    record["timestamp"] = stamp.isoformat().replace("+00:00", "Z")
+    path = harness.subagents / f"agent-{agent_id}.jsonl"
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+
+def test_reviewer_final_message_reads_the_last_assistant_text(worktree: Path) -> None:
+    harness = _harness(worktree)
+    harness.spawn(PLAN_REVIEWER, "a1")
+    _say(harness, "a1", "thinking out loud", 6)
+    _say(harness, "a1", '{"reviewer_role": "Plan Reviewer"}', 7)
+    message = reviewer_final_message(_session(worktree), _MARKED, since=_SINCE)
+    assert message == '{"reviewer_role": "Plan Reviewer"}'
+
+
+def test_reviewer_final_message_takes_the_newest_reviewer(worktree: Path) -> None:
+    harness = _harness(worktree)
+    harness.spawn(PLAN_REVIEWER, "a1", minutes=5)
+    _say(harness, "a1", "older", 6)
+    harness.spawn(PLAN_REVIEWER, "a2", minutes=8)
+    _say(harness, "a2", "newer", 9)
+    assert reviewer_final_message(_session(worktree), _PLAN, since=_SINCE) == "newer"
+
+
+@pytest.mark.parametrize(
+    "case", ["unfinished", "other_plan", "forged_type", "forged_meta", "soundness"]
+)
+def test_reviewer_final_message_is_absent_without_evidence(
+    worktree: Path, case: str
+) -> None:
+    harness = _harness(worktree)
+    if case == "unfinished":
+        harness.spawn(PLAN_REVIEWER, "a1", finished=False)
+    elif case == "other_plan":
+        harness.spawn(PLAN_REVIEWER, "a1", text="# Plan: other\n")
+    elif case == "forged_type":
+        harness.spawn(PLAN_REVIEWER, "a1", meta_type=PLAN_SOUNDNESS_REVIEWER)
+    elif case == "forged_meta":
+        harness.spawn(PLAN_SOUNDNESS_REVIEWER, "a1", meta_type=PLAN_REVIEWER)
+    else:
+        harness.spawn(PLAN_SOUNDNESS_REVIEWER, "a1")
+    _say(harness, "a1", "{}", 6)
+    assert reviewer_final_message(_session(worktree), _PLAN, since=_SINCE) is None
+
+
+def test_reviewer_final_message_needs_a_text_and_a_session(worktree: Path) -> None:
+    harness = _harness(worktree)
+    harness.spawn(PLAN_REVIEWER, "a1")
+    session = _session(worktree)
+    assert reviewer_final_message(session, _PLAN, since=_SINCE) is None
+    assert reviewer_final_message(session, "", since=_SINCE) is None
+    later = _SINCE + timedelta(hours=1)
+    _say(harness, "a1", "{}", 6)
+    assert reviewer_final_message(session, _PLAN, since=later) is None
+    detached = session.model_copy(update={"worktree_path": None})
+    assert reviewer_final_message(detached, _PLAN, since=_SINCE) is None
+
+
+@pytest.mark.parametrize("broken", ["meta", "transcript", "parent"])
+def test_reviewer_final_message_skips_unreadable_records(
+    worktree: Path, broken: str
+) -> None:
+    harness = _harness(worktree)
+    harness.spawn(PLAN_REVIEWER, "a1")
+    _say(harness, "a1", "{}", 6)
+    if broken == "meta":
+        (harness.subagents / "agent-a1.meta.json").write_text("{", encoding="utf-8")
+    elif broken == "transcript":
+        transcript = harness.subagents / "agent-a1.jsonl"
+        transcript.unlink()
+        transcript.mkdir()
+    else:
+        harness.parent.chmod(0)
+    try:
+        assert reviewer_final_message(_session(worktree), _PLAN, since=_SINCE) is None
+    finally:
+        harness.parent.chmod(0o600)

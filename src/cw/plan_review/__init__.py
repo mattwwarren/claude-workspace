@@ -14,7 +14,10 @@ record-only rule classifier), :mod:`._friction` (the friction tokens),
 (the command input files and the dispute filter), :mod:`._view` (the ledger
 text both lanes render), :mod:`._next_action` (the state machine's next
 action), :mod:`._verdict` (the verdict contract and the blocking-findings
-renderer) and :mod:`._markers` (the sign-off marker lines).
+renderer), :mod:`._markers` (the sign-off marker lines), :mod:`._quotes`
+(the mechanical ticket-quote findings) and :mod:`._service` (the
+Claude-native lane's ``cw dev-queue plan-ledger`` service; imported by its
+CLI module directly, never re-exported here).
 
 A leaf: it never imports :mod:`cw.codex_plan`.
 """
@@ -81,6 +84,7 @@ from cw.plan_review._plan_schema import (
     PlanReviewerDocument,
     parse_plan_reviewer_output,
 )
+from cw.plan_review._quotes import QuoteVerdicts, UnmatchedQuote
 from cw.plan_review._verdict import (
     LEGAL_REASONS,
     BlockingSection,
@@ -136,10 +140,12 @@ __all__ = [
     "PlanFindingAssessment",
     "PlanReviewerDocument",
     "PlanSettlement",
+    "QuoteVerdicts",
     "ReviseReceipt",
     "RevisionDisputes",
     "SoundnessFinding",
     "SoundnessInput",
+    "UnmatchedQuote",
     "VerdictReason",
     "answered_decision_ids",
     "assess_document",

@@ -178,6 +178,83 @@ def _reviewed_stations(
     return reviewed
 
 
+def _final_text(subagent: Path) -> tuple[datetime, str] | None:
+    """The subagent's last assistant text and its time; ``None`` when absent."""
+    final: tuple[datetime, str] | None = None
+    for record in _records(subagent):
+        message = record.get("message")
+        stamp = _parse_ts(record.get("timestamp"))
+        if record.get("type") != "assistant" or stamp is None:
+            continue
+        content = message.get("content") if isinstance(message, dict) else None
+        texts = [
+            str(block.get("text"))
+            for block in (content if isinstance(content, list) else [])
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+        if texts:
+            final = (stamp, "".join(texts))
+    return final
+
+
+def _reviewer_messages(
+    project_dir: Path, csid: str, spawns: dict[str, str], plan: str
+) -> list[tuple[datetime, str]]:
+    found: list[tuple[datetime, str]] = []
+    for transcript in subagent_transcript_paths(project_dir, csid):
+        meta_path = transcript.with_name(transcript.stem + _META_SUFFIX)
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict) or meta.get("finished") is not True:
+            continue
+        if spawns.get(str(meta.get("toolUseId"))) != PLAN_REVIEWER:
+            continue
+        if meta.get("agentType") != PLAN_REVIEWER:
+            continue
+        try:
+            texts = _read_texts(transcript)
+            final = _final_text(transcript)
+        except OSError:
+            continue
+        if final is not None and any(normalize_plan_text(t) == plan for t in texts):
+            found.append(final)
+    return found
+
+
+def reviewer_final_message(
+    session: Session, plan_text: str, *, since: datetime
+) -> str | None:
+    """The newest finished Plan Reviewer's final message over *plan_text*.
+
+    The reviewer must be spawned by the session at or after *since* and must
+    have read text equal to *plan_text*; any unreadable or missing record is
+    ``None``, so ``cw dev-queue plan-ledger record`` falls back to
+    ``--reviewer-output``.
+    """
+    if session.worktree_path is None:
+        return None
+    project_dir = claude_project_dir(session.worktree_path)
+    transcript = locate_transcript(
+        project_dir=project_dir,
+        claude_session_id=session.claude_session_id,
+        surface_ref=session.surface_ref,
+        started_at=session.started_at,
+    )
+    plan = normalize_plan_text(plan_text)
+    if transcript is None or not plan:
+        return None
+    try:
+        spawns = _station_spawns(transcript, since)
+        found = _reviewer_messages(project_dir, transcript.stem, spawns, plan)
+    except OSError:
+        return None
+    if not found:
+        return None
+    return max(found, key=lambda item: item[0])[1]
+
+
 def native_stations_reviewed(
     session: Session, plan_text: str, *, since: datetime
 ) -> bool:
