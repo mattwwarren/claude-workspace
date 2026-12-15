@@ -33,6 +33,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
@@ -1403,11 +1404,13 @@ def test_ci_status_green_run_passes(
     assert result.returncode == 0, result.stderr
     assert outputs["green"] == "true"
     [call] = gh_calls(fake_bin)
-    endpoint = call[1]
-    assert "actions/workflows/ci.yml/runs" in endpoint
-    assert f"head_sha={head}" in endpoint
-    assert "event=push" in endpoint
-    assert "branch=main" in endpoint
+    parts = urlsplit(call[1])
+    assert parts.path == "repos/owner/repo/actions/workflows/ci.yml/runs"
+    assert parse_qs(parts.query, keep_blank_values=True) == {
+        "head_sha": [head],
+        "event": ["push"],
+        "branch": ["main"],
+    }
 
 
 def _unfinished_success_runs() -> str:
