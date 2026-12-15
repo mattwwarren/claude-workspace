@@ -593,11 +593,14 @@ def _row_digest() -> str | None:
     return digest
 
 
+@pytest.mark.parametrize("applied", [None, "none"])
 def test_an_unobserved_requeue_reemits_and_reposts_idempotently(
-    harness: Callable[..., Harness],
+    harness: Callable[..., Harness], applied: str | None
 ) -> None:
     h = harness()
     _park_observed(h)
+    if applied is not None:
+        _rewrite_book(h, applied=applied)
     marker = h.entries()[0].entry.marker
     h.runner.calls.clear()
     redispatch(h, observed=False)
@@ -609,19 +612,21 @@ def test_an_unobserved_requeue_reemits_and_reposts_idempotently(
     assert [entry.entry.marker for entry in h.entries()] == [marker]
 
 
+def _rewrite_book(h: Harness, **changes: object) -> None:
+    """Rewrite the draft's leading block with *changes*, keeping its body."""
+    draft = read_resume_draft(h.worktree)
+    assert draft is not None
+    book = replace(on_disk_leading_block(h.worktree), **changes)
+    write_plan_draft(h.worktree, draft.body, book=book)
+
+
 def test_an_already_applied_older_resolution_still_reemits(
     harness: Callable[..., Harness],
 ) -> None:
     resolutions = [_resolution(_BEFORE)]
     h = harness(task_updates={"operator_resolutions": resolutions})
     text = _park_observed(h)
-    draft = read_resume_draft(h.worktree)
-    assert draft is not None
-    book = replace(
-        on_disk_leading_block(h.worktree),
-        applied=operator_resolutions_source(resolutions),
-    )
-    write_plan_draft(h.worktree, draft.body, book=book)
+    _rewrite_book(h, applied=operator_resolutions_source(resolutions))
     h.runner.calls.clear()
     redispatch(h, comments=[_seen(text)])
     again = _run_later(h)
