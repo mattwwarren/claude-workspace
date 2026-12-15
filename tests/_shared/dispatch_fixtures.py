@@ -348,6 +348,13 @@ def seed_usage_limit_window(client: str, until: datetime) -> None:
     merge_and_save_usage_limited_until({client: until})
 
 
+def seed_codex_usage_limit_window(until: datetime) -> None:
+    """Persist the host-wide codex hold through its production writer (#4171)."""
+    from cw.codex_limit_window import merge_and_save_codex_usage_limited_until
+
+    merge_and_save_codex_usage_limited_until(until)
+
+
 def seed_stamped_row(
     client: str, ticket_id: str, *, next_eligible_at: datetime, **overrides: object
 ) -> None:

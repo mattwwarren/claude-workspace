@@ -410,6 +410,7 @@ class TestJson:
                 },
                 "pending_skips": [],
                 "usage_limit": None,
+                "codex_usage_limit": None,
             }
         }
 
@@ -1273,6 +1274,47 @@ class TestUsageLimitWindows:
 
         assert "Dev queue is empty." in output
         assert "Usage-limit windows:" in output
+
+    @staticmethod
+    def _seed_codex(until: datetime) -> None:
+        from tests._shared.dispatch_fixtures import seed_codex_usage_limit_window
+
+        with freeze_time(_NOW):
+            seed_codex_usage_limit_window(until)
+
+    def test_json_codex_hold_repeats_in_every_client_entry(self) -> None:
+        add_ticket(TicketTask(ticket_id="ACM-1", client="acme"))
+        add_ticket(TicketTask(ticket_id="BET-1", client="beta"))
+        self._seed_codex(_NOW + timedelta(hours=1))
+
+        data = _json()
+
+        hold = {"until": "2026-10-18T13:05:00Z"}
+        assert data["acme"]["codex_usage_limit"] == hold
+        assert data["beta"]["codex_usage_limit"] == hold
+
+    def test_json_codex_hold_alone_adds_no_entry(self) -> None:
+        self._seed_codex(_NOW + timedelta(hours=1))
+
+        assert _json() == {}
+
+    def test_json_lapsed_codex_hold_is_null(self) -> None:
+        add_ticket(TicketTask(ticket_id="ACM-1", client="acme"))
+        self._seed_codex(_NOW - timedelta(minutes=1))
+
+        assert _json()["acme"]["codex_usage_limit"] is None
+
+    def test_text_codex_line_alone_and_with_a_client_filter(self) -> None:
+        add_ticket(TicketTask(ticket_id="ACM-1", client="acme"))
+        self._seed_codex(_NOW + timedelta(hours=1))
+        codex_line = (
+            "  codex (host-wide): until 2026-10-18T13:05:00Z; lift it early with:"
+            " cw dev-queue usage-limit clear-codex"
+        )
+
+        for args in ((), ("--client", "acme")):
+            lines = _block(_status(*args).output, "Usage-limit windows:")
+            assert lines == ["Usage-limit windows:", codex_line]
 
 
 def _drift_park(ticket_id: str, session_id: str | None) -> TicketTask:

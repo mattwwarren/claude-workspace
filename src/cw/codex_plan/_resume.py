@@ -42,6 +42,7 @@ from cw.codex_plan._result import (
 )
 from cw.codex_plan._revise import revise_plan
 from cw.codex_plan._settle import park_state
+from cw.codex_plan._text_turn import refusal_block
 from cw.codex_plan._tracker import (
     BODY_SOURCE_PREFIX,
     COMMENT_SOURCE_PREFIX,
@@ -52,7 +53,6 @@ from cw.codex_plan._tracker import (
     observe_tracker,
     source_observed,
 )
-from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.dev_queue.approval import revoke_plan_approval
 from cw.exceptions import CwError
 from cw.plan_files import (
@@ -312,18 +312,19 @@ def _revise_for_resolutions(
     )
     if outcome.text is not None:
         return outcome.text
-    if outcome.capacity or outcome.exit is not None:
+    if outcome.backend_refusal or outcome.exit is not None:
         run.book.update(attempted=prior)
         released = _checkpoint(run, body)
         if released is not None:
             return released
-        return outcome.exit or run.blocked(
-            STAGE_PLAN_GENERATED,
-            CODEX_MODEL_CAPACITY,
-            "the resolutions revision hit a model capacity limit; the "
-            "reservation was released",
-            retry_eligible=True,
+        if outcome.exit is not None:
+            return outcome.exit
+        reason, details = refusal_block(
+            outcome,
+            "the resolutions revision",
+            suffix="; the reservation was released",
         )
+        return run.blocked(STAGE_PLAN_GENERATED, reason, details, retry_eligible=True)
     return _failed_revision(run, body, source, outcome.reason)
 
 

@@ -50,7 +50,8 @@ from cw.codex_plan._revise import (
     revise_plan,
 )
 from cw.codex_plan._stations import PLAN_REVIEWER, StationBlock
-from cw.codex_review import CODEX_ERROR, CODEX_MODEL_CAPACITY
+from cw.codex_plan._text_turn import refusal_block
+from cw.codex_review import CODEX_ERROR
 from cw.exceptions import CwError
 from cw.gh import BLOCKING_FINDINGS_HEADER
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
@@ -202,11 +203,12 @@ def _revise_once(
     )
     if outcome.exit is not None:
         return _with_station_record(outcome.exit, stations)
-    if outcome.capacity:
+    if outcome.backend_refusal:
+        reason, details = refusal_block(outcome, "the plan revision turn")
         exit_ = run.blocked(
             STAGE_PLAN_REVIEWED,
-            CODEX_MODEL_CAPACITY,
-            "the plan revision turn hit a model capacity limit",
+            reason,
+            details,
             retry_eligible=True,
             plan_draft_fingerprint=_write_draft_best_effort(run, plan_text),
         )

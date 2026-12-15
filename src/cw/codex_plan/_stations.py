@@ -56,6 +56,7 @@ from cw.codex_plan._soundness_waiver import waivable_documents
 from cw.codex_review import (
     CODEX_ERROR,
     CODEX_MODEL_CAPACITY,
+    CODEX_USAGE_LIMIT,
     PLAN_REVIEWER_ROLE,
     PLAN_SOUNDNESS_REVIEWER_ROLE,
     PLAN_STATION_AGENT_FILES,
@@ -103,8 +104,9 @@ STATION_BLOCK_REASONS: Final[dict[str, str]] = {
     PLAN_SOUNDNESS_REVIEWER: PLAN_UNSOUND_BLOCKER_REASON,
 }
 
-#: The only retry-eligible station failure: a provider capacity blip.
-_RETRYABLE_FAILURES: Final = frozenset({CODEX_MODEL_CAPACITY})
+#: The retry-eligible station failures: a provider capacity blip, and the codex
+#: account's usage limit (#4171). Each blocks under its own reason.
+_RETRYABLE_FAILURES: Final = frozenset({CODEX_MODEL_CAPACITY, CODEX_USAGE_LIMIT})
 
 _MUST_FIX: Final = "MUST_FIX"
 
@@ -293,7 +295,7 @@ def _failure_block(failure: ReviewerRunFailure) -> StationBlock:
     detail = f" ({failure.detail})" if failure.detail else ""
     details = f"{failure.role} station failed: {failure.reason}{detail}"
     if failure.reason in _RETRYABLE_FAILURES:
-        return StationBlock(CODEX_MODEL_CAPACITY, details, retry_eligible=True)
+        return StationBlock(failure.reason, details, retry_eligible=True)
     return StationBlock(CODEX_ERROR, details, retry_eligible=False)
 
 

@@ -18,6 +18,7 @@ from cw.codex_review import (
     CODEX_MODEL_CAPACITY,
     CODEX_REVIEW_UNPARSEABLE,
     CODEX_TIMEOUT,
+    CODEX_USAGE_LIMIT,
     _build_generic_codex_argv,
     _classify_codex_failure,
     _codex_scratch_dir,
@@ -62,6 +63,7 @@ from tests._codex_review_helpers import (
     _SequencedRunner,
     guard_repo,
 )
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.review_builders import _without_evidence
 from tests.test_codex_review_const import _LEAN_LITERAL
 
@@ -1174,6 +1176,43 @@ class TestIsModelCapacityError:
         assert _is_model_capacity_error(result) is False
 
 
+class TestRoleUsageLimit:
+    """#4171: a role's usage limit and codex's message as its detail."""
+
+    def test_a_usage_limit_role_carries_the_reason_and_message(
+        self, tmp_path: Path
+    ) -> None:
+        runner = _SequencedRunner([usage_limit_result()])
+        _doc, failure, _metrics, _rejected = _run_one_role(runner, tmp_path)
+        assert failure is not None
+        assert failure.reason == CODEX_USAGE_LIMIT
+        assert failure.detail == USAGE_LIMIT_MESSAGE
+
+    def test_parentheses_in_the_message_become_brackets(self, tmp_path: Path) -> None:
+        message = "You\u2019ve hit your usage limit (plus plan). Try again later."
+        runner = _SequencedRunner([usage_limit_result(message)])
+        _doc, failure, _metrics, _rejected = _run_one_role(runner, tmp_path)
+        assert failure is not None
+        assert "(" not in failure.detail
+        assert "[plus plan]" in failure.detail
+
+    def test_a_capacity_role_carries_the_message(self, tmp_path: Path) -> None:
+        stdout = _audit_fixture("capacity_turn_failed.jsonl")
+        runner = _SequencedRunner([CodexRunResult(1, stdout, "")])
+        _doc, failure, _metrics, _rejected = _run_one_role(runner, tmp_path)
+        assert failure is not None
+        assert failure.reason == CODEX_MODEL_CAPACITY
+        assert failure.detail.startswith("Selected model is at capacity.")
+
+    def test_a_timeout_with_a_message_carries_it(self, tmp_path: Path) -> None:
+        stdout = _audit_fixture("failed_turn.jsonl")
+        runner = _SequencedRunner([CodexRunResult(-1, stdout, "", timed_out=True)])
+        _doc, failure, _metrics, _rejected = _run_one_role(runner, tmp_path)
+        assert failure is not None
+        assert failure.reason == "codex_timeout"
+        assert failure.detail == "<redacted upstream error>"
+
+
 # ---------------------------------------------------------------------------
 # _input_too_large — the prompt-size reclassification (#2864)
 # ---------------------------------------------------------------------------
@@ -1248,7 +1287,8 @@ class TestInputTooLarge:
         )
         assert failure is not None
         assert failure.reason == CODEX_ERROR
-        assert failure.detail == ""
+        # #4171: a plain failure's detail is codex's own message.
+        assert failure.detail == "<redacted upstream error>"
 
     def test_clean_exit_is_never_reclassified(self) -> None:
         """A reviewer document that mentions the phrase is not a rejection."""

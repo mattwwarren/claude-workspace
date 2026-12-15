@@ -356,7 +356,7 @@ with `error_kind` the `blocker.reason` (an existing reason, for example
   "pending": 2,
   "running": 1,
   "cap": 3,
-  "skip_reason": "availability_gate | ssh_key_gate | disk_pressure_gate | freshness_gate | usage_limited | host_capacity_gated | cap_full | lane_cap_blocked | attempt_cap_blocked | stale_pr_blocked | binding_blocked | worktree_occupied | ticket_closed | scope_retry_unverified | spawn_error | lane_circuit_paused | spawn_error_backoff | no_pending | none"
+  "skip_reason": "availability_gate | ssh_key_gate | disk_pressure_gate | freshness_gate | usage_limited | host_capacity_gated | cap_full | lane_cap_blocked | attempt_cap_blocked | stale_pr_blocked | binding_blocked | worktree_occupied | ticket_closed | scope_retry_unverified | codex_usage_limited | spawn_error | lane_circuit_paused | spawn_error_backoff | no_pending | none"
 }
 ```
 **Semantics:** Emitted once per client per tick, except for idle repeats
@@ -430,7 +430,12 @@ no event at all. `scope_retry_unverified` (#4042) when the pre-spawn gate
 defers a claimed row whose open plan scope drift retry could not be re-read:
 payload carries `claimed: 0` and `ticket_id`, the row returns to PENDING for 60
 seconds and nothing is written to the retry's authority. A streak of 15 minutes
-also pages once (see `session.needs_attention`). None of these is a failure: no
+also pages once (see `session.needs_attention`). `codex_usage_limited` (#4171)
+when the host-wide codex usage-limit hold (`codex_usage_limited_until` in
+`dispatch_state.json`) leaves a PENDING row whose stage resolves to the codex
+backend unclaimed: payload carries `claimed: 0` and `ticket_id`, nothing is
+written to the row, and a Claude or opencode row behind it claims as usual.
+None of these is a failure: no
 attempt is charged and the lane circuit breaker is not incremented.
 
 Optional extra keys, grouped by which skip-reason path emits them: `lanes`
@@ -439,7 +444,7 @@ per-client skip path (`availability_gate`, `ssh_key_gate`,
 `disk_pressure_gate`, `freshness_gate`, `usage_limited`), but absent on the
 per-task ticks (`attempt_cap_blocked`, `stale_pr_blocked`,
 `binding_blocked`, `worktree_occupied`, `ticket_closed`,
-`scope_retry_unverified`).
+`scope_retry_unverified`, `codex_usage_limited`).
 `lane_occupants` (`dict[str, list[{"ticket_id": str, "status": str}]]`, a
 top-level key — deliberately *not* nested inside `lanes`, since
 `orchestrate.py`'s `_extract_lanes` hard-filters `lanes` values to
@@ -854,6 +859,27 @@ early (`cw dev-queue usage-limit clear`, #3547, recorded as
 `parsed_reset` far in the future is the line to check when dispatch looks
 idle. `--once` mode never arms a window and so never emits this.
 
+**Codex variant (#4171).** A codex turn that fails with "You've hit your usage
+limit" arms the host-wide codex hold (`codex_usage_limited_until` in
+`dispatch_state.json`) through `arm_codex_usage_limit` in
+`cw.codex_limit_window`, called by the detached codex job before its stage
+completes. Its payload has no `client` key, since codex auth is per host:
+```json
+{
+  "backend": "codex",
+  "ticket_id": "<ticket whose turn hit the limit>",
+  "until": "<iso8601>",
+  "source": "parsed_reset | flat_backoff"
+}
+```
+`parsed_reset` means the message named a reset time ("try again at 3:05 PM",
+read in the host's local zone, or "try again at Dec 15th, 2026 3:05 PM"),
+plus one minute; `flat_backoff` means it did not ("try again later") and the
+hold runs `usage_limit_backoff_seconds`. The hold is persisted first and the
+event follows, only when the write changed the hold: a re-arm inside a later
+live hold, or a failed write, emits nothing. A lapse of the codex hold emits
+no event.
+
 ### `dispatch.usage_limit_cleared`
 
 **Emitters:** two.
@@ -863,6 +889,9 @@ idle. `--once` mode never arms a window and so never emits this.
 - The operator clear (#3547): `cw dev-queue usage-limit clear`, via
   `apply_usage_limit_clear` in `cw.usage_limit_window`, with
   `trigger: "operator"`.
+- The operator codex clear (#4171): `cw dev-queue usage-limit clear-codex`,
+  via `record_codex_usage_limit_cleared` in `cw.codex_limit_window`, with
+  `trigger: "operator"` and `backend: "codex"`.
 
 **Payload (lapse):**
 ```json
@@ -904,6 +933,30 @@ prints that result and exits non-zero, and a re-run is safe and idempotent. A
 row-release failure is likewise reported after the audit event is recorded,
 with `rows_released` containing only rows released before the failure; a
 re-run can release the remainder.
+
+**Payload (operator codex clear, #4171):** every operator key, plus
+`backend`.
+```json
+{
+  "backend": "codex",
+  "trigger": "operator",
+  "clients_affected": [],
+  "sessions_affected": 0,
+  "detected_at": null,
+  "cleared_at": "<iso8601>",
+  "cleared_by": "",
+  "old_until": "<iso8601>",
+  "rows_released": [],
+  "forced": false,
+  "probe": "skipped"
+}
+```
+The codex hold is not per client, so `clients_affected` is empty; no codex arm
+time is recorded, so `detected_at` is `null`; the command resolves no
+operator login, so `cleared_by` is empty; held rows carry no stamp, so
+`rows_released` is empty; and no account probe runs. It is recorded only when
+a live hold was removed, after the sidecar write; if the event write fails the
+hold stays cleared and the command exits non-zero.
 
 **One audit line per lift.** The running loop suppresses its own lapse
 emission on the tick where it newly observes an operator clear mark, so an
@@ -1072,7 +1125,7 @@ CLI commands emit thin audit events; payloads carry the obvious fields:
 | `plan.approval_revoked` | `cw dev-queue revoke-plan-approval` | `{ticket_id, client, previous_fingerprint, revoked_at, initiating_service, resolutions_source, reason}` |
 | `plan.approval_body_drift_warned` | `cw dev-queue approve` (advisory-only; never blocks or mutates the approval) | `{ticket_id, client, persisted_body_sha, live_body_sha, plan_approved_fingerprint, actor}`. Both shas come from `cw.plan_fingerprint.compute_body_sha`, which strips trailing whitespace before hashing, so a trailing-newline difference never warns (#2761). |
 | `ticket.approval_failed` | scope-drift approval compensation | `{ticket_id, client, approval_event, approval_payload, error, rolled_back, recovery_required}` |
-| `ticket.requeued` | `cw dev-queue requeue`, `cw dev-queue drain --held` (RFC 0011 A4, #1161), and dispatch's automatic FINALIZE→IMPL regress path (#770) | `{ticket_id, client, from_stage, to_stage, reason, regressed}`; `cw dev-queue requeue --reset-attempts` adds `attempts_reset: true` and `prior_unproductive_attempts` (the counter before it was zeroed, #2695), present only when the flag was passed. `cw dev-queue recover-red-pr` (#2945) records `reason: "cli_recover_red_pr"` with `regressed: true` plus `pr_url`, `head_sha`, `failing_checks`, `was_armed` and `disarmed` (true once the read-back verified auto-merge off). `cw dev-queue recover-plan-scope-drift` (#4042) records `reason: "cli_recover_plan_scope_drift"`, one event per transition, with the keys listed under "Plan scope drift recovery payload" below |
+| `ticket.requeued` | `cw dev-queue requeue`, `cw dev-queue drain --held` (RFC 0011 A4, #1161), and dispatch's automatic FINALIZE→IMPL regress path (#770) | `{ticket_id, client, from_stage, to_stage, reason, regressed}`; `cw dev-queue requeue --reset-attempts` adds `attempts_reset: true` and `prior_unproductive_attempts` (the counter before it was zeroed, #2695), present only when the flag was passed. `cw dev-queue recover-red-pr` (#2945) records `reason: "cli_recover_red_pr"` with `regressed: true` plus `pr_url`, `head_sha`, `failing_checks`, `was_armed` and `disarmed` (true once the read-back verified auto-merge off). `cw dev-queue recover-plan-scope-drift` (#4042) records `reason: "cli_recover_plan_scope_drift"`, one event per transition, with the keys listed under "Plan scope drift recovery payload" below. Dispatch's same-stage retries (`from_stage` equals `to_stage`) carry `{ticket_id, client, from_stage, to_stage, reason, blocker_reason, session_id, unproductive_attempts}`: `reason: "provider_overload_retry"` (#1948, always charged) and `reason: "codex_usage_limit_retry"` (#4171, uncharged while the host-wide codex hold is live, charged with a WARNING when it is not) |
 | `ticket.unblocked` | `cw dev-queue unblock` | `{ticket_id, client}` |
 | `ticket.held` | `cw dev-queue hold` (`cw.dev_queue.hold.record_hold_event`, #2321), written after the queue write and before watch registration, for every mutating outcome (an `unchanged` repeat records none); also the claim-time merge-prerequisite gate (`cw.dispatch.claim.merge_prerequisite`, #3791), written after the park's queue write with `outcome: "held"`, `pr_repo: null`, `via_ticket: null` and the entry's verified slug as `repo` | `{ticket_id, client, pr_number, repo, outcome: "held" \| "updated", previous_pr, previous_disposition, previous_blocked_reason, converted_from_worker_park, cleared_session_id, pr_repo, previous_pr_repo, via_ticket}`. Since #3634: `pr_repo` is `null` for a same-repo reference and the `owner/repo` slug (gh's canonical case) for a cross-repo one; `previous_pr_repo` applies the same rule to the prior hold and is `null` when there was none (then `previous_pr` is `null` too) or it was same-repo; `via_ticket` is `null` unless the hold was made with `--until-ticket-merged`, when it is the dependency ticket's id. `pr_number` and `previous_pr` stay ints. The durable audit record of a hold: a same-status (`BLOCKED_ON_USER` to `BLOCKED_ON_USER`) overwrite emits no `task.transition`, so `previous_disposition`/`previous_blocked_reason` (set only when the row was already `BLOCKED_ON_USER`) live only here. Unlike the older `ticket.*` family it carries `correlation_id=ticket_id`. Not in the default operator-forward set. |
 

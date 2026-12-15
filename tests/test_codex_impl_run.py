@@ -73,9 +73,11 @@ from tests._codex_review_helpers import (
     rewrite_hook_body,
     seed_codex_impl_run,
 )
+from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.base_branch_builders import ROW_BASE, push_epic_base
 from tests._shared.bindings_builders import bindings_linear_mcp
 from tests._shared.cli_preflight import _write_tracker_config
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.git_repos import (
     commit_tracked_file,
     diverge_origin_default,
@@ -893,6 +895,38 @@ def test_codex_error_on_nonzero_exit(harness: Callable[..., Harness]) -> None:
     _assert_block(result, "codex_error")
     assert result.blocker is not None
     assert result.blocker.retry_eligible is False
+
+
+def test_usage_limit_is_retry_eligible_and_preserves_the_edits(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: the turn's own reason and message, edits pinned, tree reset."""
+    h = harness()
+    h.turn(result=usage_limit_result())
+    start = h.head()
+    result = h.run()
+    _assert_block(result, "codex_usage_limit")
+    assert result.blocker is not None
+    assert result.blocker.retry_eligible is True
+    assert result.blocker.details.startswith(
+        f"the IMPL turn hit a codex usage limit: {USAGE_LIMIT_MESSAGE}"
+    )
+    assert_clean_after_refusal(h.worktree, start)
+
+
+def test_a_generic_failure_carries_the_codex_message(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: codex's terminal message precedes the redacted stderr tail."""
+    h = harness()
+    stdout = codex_audit_fixture("failed_turn.jsonl")
+    h.runner.add(stdin_contains(IMPL_TURN), CodexRunResult(1, stdout, "tail"))
+    result = h.run()
+    _assert_block(result, "codex_error")
+    assert result.blocker is not None
+    assert result.blocker.details.startswith(
+        "the IMPL turn exited 1: <redacted upstream error>; stderr: tail"
+    )
 
 
 @pytest.mark.parametrize(

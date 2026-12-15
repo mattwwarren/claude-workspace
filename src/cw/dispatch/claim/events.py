@@ -225,6 +225,24 @@ def _emit_worktree_occupied_skip_event(client_name: str, ticket_id: str) -> None
     )
 
 
+def _emit_codex_usage_limited_skip_event(client_name: str, ticket_id: str) -> None:
+    """Emit a dispatch.tick event when the codex hold leaves a row PENDING (#4171).
+
+    Same per-task shape as :func:`_emit_worktree_occupied_skip_event`, outside
+    the precedence chain, no SESSION_NEEDS_ATTENTION sibling: the hold lapses
+    on its own, or ``cw dev-queue usage-limit clear-codex`` lifts it.
+    """
+    record_event(
+        OrchestratorEventType.DISPATCH_TICK,
+        {
+            "client": client_name,
+            "claimed": 0,
+            "skip_reason": DispatchSkipReason.CODEX_USAGE_LIMITED,
+            "ticket_id": ticket_id,
+        },
+    )
+
+
 def _emit_ticket_closed_cancel_event(
     client_name: str, ticket_id: str, cancel_reason: str
 ) -> None:

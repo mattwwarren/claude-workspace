@@ -114,6 +114,8 @@ def _park_fix_failure(
     reasoning_effort: str | None,
     left_edits: bool = False,
     restore_note: str | None = None,
+    refined_reason: str | None = None,
+    turn_message: str = "",
 ) -> tuple[AutoDevResult, ReviewVerdict | None]:
     """Park the ticket on a failed fix invocation, persisting a diagnostics bundle.
 
@@ -130,6 +132,11 @@ def _park_fix_failure(
     restore yields ``left_edits=False`` and the transient reason stays
     retry-eligible; ``restore_note`` (the patch path, or why the restore did
     not complete) is appended to the headline.
+
+    ``refined_reason`` (#4171, only ``codex_usage_limit``) replaces the
+    category's reason when the restore left the tree clean; with edits left
+    the park stays ``codex_error``. ``turn_message`` is codex's own redacted
+    failure message, appended to the headline for every reason.
 
     Why: unlike ``_clean_exit``/``_park_fence_breach``, this function does
     NOT stamp a finalized ``review`` onto the returned ``verdict`` (#1705) —
@@ -148,6 +155,8 @@ def _park_fix_failure(
     if verdict is not None:
         _finalize_snapshot(verdict, session_id=session_id, cycle=snapshot.cycle)
     reason = _CATEGORY_TO_REASON[category]
+    if refined_reason is not None and not left_edits:
+        reason = refined_reason
     failure = build_executor_failure(
         category=category,
         executor_name="codex",
@@ -168,6 +177,9 @@ def _park_fix_failure(
         session_id=session_id, role_slug=f"fix-cycle-{cycle}", failure=failure
     )
     headline = f"codex fix cycle {cycle} failed ({reason})"
+    if turn_message:
+        # The notes below start with ". ", so a trailing period would double.
+        headline = f"{headline}: {turn_message.rstrip('.')}"
     if left_edits:
         headline = (
             f"{headline}. The failed invocation left uncommitted edits in the "

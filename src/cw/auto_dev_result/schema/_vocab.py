@@ -441,6 +441,10 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             "codex_review_partial",
             "codex_review_unparseable",
             "codex_review_worktree_mutated",
+            # #4171: a codex turn hit the account usage limit; owned by
+            # cw.codex_review._const (lockstep-pinned in
+            # tests/test_auto_dev_result.py).
+            "codex_usage_limit",
             "fix_loop_diverging",
             "multiple_result_blocks",
             "no_result_emitted",

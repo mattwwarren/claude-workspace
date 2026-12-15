@@ -2376,6 +2376,9 @@ lane_circuit_auto_resume_max_minutes: 240
 # otherwise it waits this many seconds before retrying. The window is per
 # client: only the client that hit the limit is held back, and each open
 # window is recorded as a dispatch.usage_limit_armed event. See #1409.
+# The same fallback sizes the host-wide codex usage-limit hold when a codex
+# "hit your usage limit" message names no reset time; that hold covers every
+# codex-backend row on the host, not one client. See #4171.
 usage_limit_backoff_seconds: 3600
 
 # Elapsed seconds before reconcile routes an emitted-but-unrouted sentinel
