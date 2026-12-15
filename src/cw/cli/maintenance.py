@@ -534,11 +534,6 @@ def _print_init_next_steps(name: str, *, no_onboarding: bool) -> None:
 )
 @click.option("--branch", "-b", default="main", help="Default branch name.")
 @click.option(
-    "--purposes",
-    default=None,
-    help="Comma-separated session purposes (e.g. impl,idea,debt).",
-)
-@click.option(
     "--no-onboarding/--onboarding",
     default=False,
     help="Skip all agent-onboarding steps (MCP servers, allowlist, hooks, CLAUDE.md).",
@@ -554,7 +549,6 @@ def init(
     name: str | None,
     path: Path | None,
     branch: str,
-    purposes: str | None,
     no_onboarding: bool,
     onboard_only: bool,
 ) -> None:
@@ -611,15 +605,9 @@ def init(
         )
         raise CwError(msg)
 
-    purpose_list = None
-    if purposes:
-        purpose_list = [p.strip() for p in purposes.split(",")]
-
     # bounded=True (#2501): operator command; only input validation precedes
     # the clients lock, so a held lock is a clean retry rather than a hang.
-    init_client(
-        name, path, default_branch=branch, auto_purposes=purpose_list, bounded=True
-    )
+    init_client(name, path, default_branch=branch, bounded=True)
 
     click.echo(f"Added client '{name}' to configuration.")
 

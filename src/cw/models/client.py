@@ -22,7 +22,6 @@ from pydantic import (
 )
 
 from cw.models.bindings import BindingPreflight, Bindings
-from cw.models.enums import SessionPurpose
 from cw.models.large_tier_release import LargeTierRelease
 from cw.models.orchestrator_config import (
     CLAUDE_NATIVE_BACKEND,
@@ -41,12 +40,6 @@ from cw.models.worker_profile import WorkerProfile
 # not import the outbox package.
 OUTBOX_MAX_ENTRIES_PER_RUN_CEILING: Final = 100
 OUTBOX_MAX_ENTRIES_PER_RUN_DEFAULT: Final = 20
-
-DEFAULT_AUTO_PURPOSES: list[SessionPurpose] = [
-    SessionPurpose.IDEA,
-    SessionPurpose.IMPL,
-    SessionPurpose.DEBT,
-]
 
 
 class TrackerMcpGateConfig(BaseModel):
@@ -242,6 +235,12 @@ _BINDINGS_KEY: Final = "bindings"
 _TICKETS_KEY: Final = "tickets"
 #: The warning's client label when the input carries no string ``name``.
 _UNNAMED_CLIENT: Final = "<unnamed>"
+
+#: Client names already warned about the retired ``auto_purposes`` key (#2130,
+#: RFC 0013 A2), so a reload or a multi-client load warns once per client.
+_WARNED_RETIRED_AUTO_PURPOSES: set[str] = set()
+#: The client key retired with the ``cw start`` session surface (#2130).
+_RETIRED_AUTO_PURPOSES_KEY: Final = "auto_purposes"
 
 
 def _legacy_tickets_binding(gate: TrackerMcpGateConfig) -> dict[str, object]:
@@ -623,9 +622,6 @@ class ClientConfig(BaseModel):
     # TicketTask.branch takes precedence over this default (#2948).
     feature_branch_prefix: str = "dev"
     worktree_base: Path | None = None
-    auto_purposes: list[SessionPurpose] = Field(
-        default_factory=lambda: list(DEFAULT_AUTO_PURPOSES),
-    )
     purpose_prompts: dict[str, str] = Field(default_factory=dict)
     # When set, ``cw`` passes ``--model <worker_model>`` to ``claude --bg``
     # for DAEMON-origin spawns (auto-dev workers), forwarded at the single
@@ -814,6 +810,30 @@ class ClientConfig(BaseModel):
         name = data.get("name")
         _warn_legacy_tracker_gate(name if isinstance(name, str) else _UNNAMED_CLIENT)
         return migrated
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_auto_purposes(cls, data: object) -> object:
+        """Drop the retired ``auto_purposes`` key with one notice (#2130).
+
+        The key's value is discarded unvalidated, so even a bogus value loads.
+        Warns once per client name per process. Returns a copy; never mutates
+        the input, and never rewrites ``clients.yaml``.
+        """
+        if not isinstance(data, dict) or _RETIRED_AUTO_PURPOSES_KEY not in data:
+            return data
+        kept = {k: v for k, v in data.items() if k != _RETIRED_AUTO_PURPOSES_KEY}
+        name = data.get("name")
+        label = name if isinstance(name, str) else _UNNAMED_CLIENT
+        if label not in _WARNED_RETIRED_AUTO_PURPOSES:
+            _WARNED_RETIRED_AUTO_PURPOSES.add(label)
+            _log.warning(
+                "client %s: ignoring retired setting %s -- the cw start session "
+                "surface was removed (RFC 0013); delete it from clients.yaml",
+                label,
+                _RETIRED_AUTO_PURPOSES_KEY,
+            )
+        return kept
 
     @model_validator(mode="after")
     def _validate_path_config(self) -> ClientConfig:

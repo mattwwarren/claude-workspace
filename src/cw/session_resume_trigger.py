@@ -95,10 +95,10 @@ _PARK_NOT_RESOLVABLE_REASON = (
     " (inspect with `cw dev-queue show {ticket_id} -c {client}`)"
 )
 
-# Purposes that receive worktree cwd (impl works on the feature branch, idea
-# brainstorms within it; debt stays on the main workspace). Moved verbatim from
-# the deleted ``cw.session`` (RFC 0013 D-S4, #2129) with the resume helpers below.
-WORKTREE_PURPOSES: frozenset[str] = frozenset({"impl", "idea"})
+# Purposes that receive worktree cwd (impl works on the feature branch).
+# Moved verbatim from the deleted ``cw.session`` (RFC 0013 D-S4, #2129) with
+# the resume helpers below. ``idea`` left this set with #2130 (RFC 0013 A2).
+WORKTREE_PURPOSES: frozenset[str] = frozenset({"impl"})
 
 
 def _resolve_resume_cwd(session: Session, client: ClientConfig) -> Path:

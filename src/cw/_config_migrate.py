@@ -25,6 +25,11 @@ logger = logging.getLogger(__name__)
 
 _VALID_SESSION_ORIGINS = frozenset(v.value for v in SessionOrigin)
 
+# SessionPurpose values retired by #2130 (RFC 0013 A2), mapped to the nearest
+# live purpose. Only these two literals are coerced; any other unknown purpose
+# stays a loud ValidationError.
+_RETIRED_SESSION_PURPOSES: dict[str, str] = {"idea": "impl", "debt": "impl"}
+
 # Schema version at which surface_ref became hex-only; legacy multiplexer
 # surface_refs are cleared only during the upgrade pass from below this version.
 _HEX_SURFACE_REF_SCHEMA_VERSION = 5
@@ -80,6 +85,7 @@ def migrate_cw_state(raw: dict[str, Any]) -> dict[str, Any]:
             if on_disk_version < _EPOCH_LIVENESS_SCHEMA_VERSION:
                 _clear_stale_local_liveness(session_raw)
             _coerce_session_origin(session_raw)
+            coerce_session_purpose(session_raw)
             _fill_linkage_field_defaults(session_raw)
             _fill_last_result_default(session_raw)
             _fill_cost_fields_default(session_raw)
@@ -132,6 +138,26 @@ def _coerce_session_origin(session_raw: dict[str, Any]) -> None:
             origin,
         )
         session_raw["origin"] = SessionOrigin.USER.value
+
+
+def coerce_session_purpose(session_raw: dict[str, Any]) -> None:
+    """Map a retired ``purpose`` (``idea``/``debt``) to ``impl`` with a warning.
+
+    Shared by the sessions.json migrator (schema v21) and the archive read in
+    ``cw.session_retention.find_session_by_id``, which parses archive lines
+    without running the migrator. A hard failure would brick ``load_state``
+    for operators with ``cw start``-era sessions.
+    """
+    purpose = session_raw.get("purpose")
+    if isinstance(purpose, str) and purpose in _RETIRED_SESSION_PURPOSES:
+        replacement = _RETIRED_SESSION_PURPOSES[purpose]
+        logger.warning(
+            "session %s has retired purpose %r; coercing to %r",
+            session_raw.get("id", "<unknown>"),
+            purpose,
+            replacement,
+        )
+        session_raw["purpose"] = replacement
 
 
 def _fill_linkage_field_defaults(session_raw: dict[str, Any]) -> None:

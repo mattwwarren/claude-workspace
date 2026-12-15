@@ -7,32 +7,16 @@ from enum import StrEnum
 
 class SessionPurpose(StrEnum):
     IMPL = "impl"
-    IDEA = "idea"
-    DEBT = "debt"
     ORCHESTRATE = "orchestrate"
     # #2017 -- spawned via the fix_agent recipe (src/cw/reconcile/review_recipes/
-    # fix_agent.py), direct from the REVIEW stage's fix loop. Never a `cw
-    # start`/`--purpose` choice (see WORKER_PURPOSES exclusion below), same
-    # carve-out shape as ORCHESTRATE.
+    # fix_agent.py), direct from the REVIEW stage's fix loop. Not a user-chosen
+    # session purpose, same carve-out shape as ORCHESTRATE.
     FIX = "fix"
-    # #3054 -- stage-neutral codex sessions record their stage's purpose. Like
-    # FIX and ORCHESTRATE, never a `cw start --purpose` choice (WORKER_PURPOSES
-    # exclusion below). Declaration order is pinned by the schema golden.
+    # #3054 -- stage-neutral codex sessions record their stage's purpose.
+    # Declaration order is pinned by the schema golden.
     PLAN = "plan"
     REVIEW = "review"
     FINALIZE = "finalize"
-
-
-# Purposes a worker session can be dispatched/created with. ORCHESTRATE is
-# excluded: an ORCHESTRATE session is created only via `cw orchestrate start`
-# (#595 / Phase 4b), never selected as a worker --purpose. FIX is excluded for
-# the same reason (#2017): it is dispatched only by the fix_agent recipe.
-# PLAN, REVIEW and FINALIZE (#3054) are excluded likewise: codex sessions only.
-WORKER_PURPOSES: tuple[SessionPurpose, ...] = (
-    SessionPurpose.IMPL,
-    SessionPurpose.IDEA,
-    SessionPurpose.DEBT,
-)
 
 
 class SessionStatus(StrEnum):
@@ -52,8 +36,8 @@ class SessionStatus(StrEnum):
 # and doctor (GitHub #1674 — was independently duplicated as an inline tuple
 # or a locally-defined frozenset in several places before this constant
 # existed; consolidated at four of those call sites here, alongside
-# SessionStatus itself, following the WORKER_PURPOSES derived-constant
-# precedent above — reconcile/salvage.py:231 carries one remaining
+# SessionStatus itself, following the derived-constant precedent of
+# SessionStatus — reconcile/salvage.py:231 carries one remaining
 # unconsolidated copy, tracked separately, not folded into this ticket).
 TERMINAL_SESSION_STATUSES: frozenset[SessionStatus] = frozenset(
     {SessionStatus.COMPLETED, SessionStatus.TIMED_OUT}

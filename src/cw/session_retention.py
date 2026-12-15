@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
+from cw._config_migrate import coerce_session_purpose
 from cw.config import load_state, save_state, sessions_lock, state_dir, state_file
 from cw.dev_queue import load_dev_queue
 from cw.models import TERMINAL_SESSION_STATUSES, Session
@@ -336,11 +337,13 @@ def find_session_by_id(prefix: str, *, state: CwState | None = None) -> Session 
         return hot_match
 
     for archive_path in _archive_files_newest_first():
-        archived: list[Session] = [
-            Session.model_validate(json.loads(line))
-            for line in archive_path.read_text().splitlines()
-            if line.strip()
-        ]
+        archived: list[Session] = []
+        for line in archive_path.read_text().splitlines():
+            if not line.strip():
+                continue
+            raw = json.loads(line)
+            coerce_session_purpose(raw)
+            archived.append(Session.model_validate(raw))
         archive_match = _find_by_prefix(archived, prefix)
         if archive_match is not None:
             return archive_match
