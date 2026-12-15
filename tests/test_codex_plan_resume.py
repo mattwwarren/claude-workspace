@@ -27,6 +27,7 @@ from cw.codex_plan._reemit import REEMIT_HEADER
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
     RESUME_FRICTION,
+    STAGE_PLAN_GENERATED,
     ResumeDraft,
     write_plan_draft,
 )
@@ -43,6 +44,7 @@ from cw.codex_plan._resume import (
 from cw.codex_plan._revise import REVISION_HEADER
 from cw.codex_plan._run import _McpTarget, _record_ticket_snapshot, _Run
 from cw.codex_plan._settle import DEFERRED_STUB
+from cw.codex_plan._text_turn import RevisionOutcome
 from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.codex_runner import CodexRunResult
 from cw.context_queue_metadata import operator_resolutions_source
@@ -907,6 +909,26 @@ def test_a_usage_limit_releases_the_reservation(
         f"the resolutions revision hit a codex usage limit: {USAGE_LIMIT_MESSAGE}; "
         "the reservation was released"
     )
+    assert _book(h).attempted is None
+
+
+def test_a_launch_refused_revision_releases_the_reservation(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: an exit outcome takes the release branch and returns the exit."""
+    h = harness(task_updates=_rows("use redis"))
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+
+    def _refused(run: _Run, *_args: object, **_kwargs: object) -> RevisionOutcome:
+        exit_ = run.blocked(STAGE_PLAN_GENERATED, "codex_error", "argv refused")
+        return RevisionOutcome(None, "the revision turn could not launch", exit=exit_)
+
+    with patch("cw.codex_plan._resume.revise_plan", side_effect=_refused):
+        result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert result.blocker.details == "argv refused"
     assert _book(h).attempted is None
 
 
