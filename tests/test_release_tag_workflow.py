@@ -603,9 +603,12 @@ def test_close_drift_step_gated_on_match_true_and_not_dry_run() -> None:
 
 
 def test_close_drift_step_skips_an_automatic_rerun_of_a_published_release() -> None:
+    """The whole condition is pinned: turning either leading `&&` into `||`
+    would let a matching release commit close issues on an automatic rerun."""
     condition = _norm(_step(CLOSE_DRIFT_STEP_ID)["if"])
-    assert condition.endswith(
-        f"&& ({MANUAL_DISPATCH_GATE} || {RELEASE_NOT_EXISTS_GATE})"
+    assert condition == _norm(
+        f"{MATCH_TRUE_GATE} && {NOT_DRY_RUN_GATE} && "
+        f"({MANUAL_DISPATCH_GATE} || {RELEASE_NOT_EXISTS_GATE})"
     )
 
 
@@ -1309,10 +1312,13 @@ def test_ci_status_step_precedes_tag_and_release_creation() -> None:
 
 
 def test_ci_status_step_runs_only_for_dispatch_of_an_untagged_release() -> None:
-    condition = _norm(_step(CI_STATUS_STEP_ID)["if"])
-    assert MATCH_TRUE_GATE in condition
-    assert TAG_NOT_EXISTS_GATE in condition
-    assert MANUAL_DISPATCH_GATE in condition
+    """The whole condition and the `DRY_RUN` mapping are pinned: a real dispatch
+    must reach the check, and a dry-run dispatch only warns through it."""
+    step = _step(CI_STATUS_STEP_ID)
+    assert _norm(step["if"]) == _norm(
+        f"{MATCH_TRUE_GATE} && {TAG_NOT_EXISTS_GATE} && {MANUAL_DISPATCH_GATE}"
+    )
+    assert step["env"] == {"DRY_RUN": "${{ inputs.dry_run }}"}
 
 
 def test_decline_job_reports_only_unsuccessful_release_commit_runs() -> None:
