@@ -149,7 +149,8 @@ def test_disconnect_does_not_acknowledge() -> None:
     operator = _Subscription()
     write, read = anyio.create_memory_object_stream(0)
     read.close()
-    anyio.run(proxy._deliver, operator, write)
+    with write:
+        anyio.run(proxy._deliver, operator, write)
     assert operator.deliveries == [False]
 
 
@@ -180,6 +181,8 @@ def test_reconciliation_on_attach_and_reconnect(
         monkeypatch, lambda: proxy.run_proxy(operator, adapter="claude"), script
     )
     second.close()
+    stream.close()
+    next_stream.close()
 
 
 def test_handoff_to_idle_receiver(
@@ -230,6 +233,9 @@ def test_handoff_to_idle_receiver(
         monkeypatch, lambda: proxy.run_proxy(active, adapter="claude"), script
     )
     send.close()
+    stream.close()
+    reconciled.close()
+    observed.close()
     with pytest.raises(CwError):
         former.view(_TICKET)
 
@@ -298,8 +304,9 @@ def test_duplicate_enqueue_and_revocation_over_mcp(
     run_with_client(monkeypatch, lambda: proxy.run_proxy(operator), script)
     assert len(load_dev_queue().tasks) == 1
     write, read = anyio.create_memory_object_stream(1)
-    anyio.run(proxy._deliver, operator, write)
-    assert not read.statistics().current_buffer_used
+    with write, read:
+        anyio.run(proxy._deliver, operator, write)
+        assert not read.statistics().current_buffer_used
 
 
 @pytest.mark.platform_sensitive
@@ -446,3 +453,4 @@ def test_chat_link_to_mcp_recovery(
         monkeypatch, lambda: proxy.run_proxy(active, adapter="claude"), recover
     )
     send.close()
+    stream.close()

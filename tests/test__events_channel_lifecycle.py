@@ -147,6 +147,7 @@ def test_stdin_eof_exits_while_upstream_stays_open(
         _client_script,
     )
     send.close()
+    read.close()
 
 
 def test_stdin_eof_during_backoff_sleep_exits(
@@ -196,10 +197,11 @@ def test_relay_returns_false_when_stdio_closed() -> None:
     async def _run() -> bool:
         up_send, up_read = anyio.create_memory_object_stream[Any](1)
         out_send, out_read = anyio.create_memory_object_stream[Any](1)
-        await out_read.aclose()
-        await up_send.send(_event("probe.a"))
-        await up_send.aclose()
-        return await relay_upstream(up_read, out_send, _CLIENT, config=config)
+        with up_read, out_send:
+            await out_read.aclose()
+            await up_send.send(_event("probe.a"))
+            await up_send.aclose()
+            return await relay_upstream(up_read, out_send, _CLIENT, config=config)
 
     assert anyio.run(_run) is False
 
@@ -346,6 +348,7 @@ def test_bad_item_then_good_item(
             monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
         )
     send.close()
+    read.close()
     skips = [r for r in caplog.records if "skipping an upstream item" in r.getMessage()]
     assert len(skips) == 1
     assert skips[0].exc_info is not None
@@ -385,6 +388,7 @@ def test_non_dict_data_item_is_skipped(
             monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
         )
     send.close()
+    read.close()
     skips = [r for r in caplog.records if "skipping an upstream item" in r.getMessage()]
     assert len(skips) == 1
 
@@ -437,6 +441,7 @@ def test_short_lived_connections_keep_backing_off(
     run_with_client(
         monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
     )
+    closed_read.close()
 
 
 def test_healthy_connection_resets_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -460,6 +465,7 @@ def test_healthy_connection_resets_backoff(monkeypatch: pytest.MonkeyPatch) -> N
     run_with_client(
         monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
     )
+    closed_read.close()
 
 
 def test_server_not_up_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -493,6 +499,7 @@ def test_server_not_up_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(script.urls) == 3
     _assert_every_url_is_query_free(config, script.urls)
     send.close()
+    read.close()
 
 
 @pytest.mark.parametrize(
@@ -577,6 +584,7 @@ def test_first_connect_success_sends_no_notice(monkeypatch: pytest.MonkeyPatch) 
         monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
     )
     send.close()
+    read.close()
 
 
 def test_connect_timeout_retries(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -599,19 +607,21 @@ def test_connect_timeout_retries(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
     )
     send.close()
+    read.close()
 
 
 def test_exception_group_failure_is_retried_and_logged(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    memory_stream: Callable[[int], tuple[Any, Any]],
 ) -> None:
     config = _config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
     delays = record_sleeps(monkeypatch)
     group = ExceptionGroup("g", [ConnectionError("boom")])
-    script = scripted_sse(
-        monkeypatch, [Fail(group), Fail(group), Connect(_open_read())]
-    )
+    _send, read = memory_stream(1)
+    script = scripted_sse(monkeypatch, [Fail(group), Fail(group), Connect(read)])
 
     async def _client_script(client: ProxyClient) -> None:
         await client.handshake()
@@ -659,13 +669,6 @@ def test_base_exception_group_propagates(monkeypatch: pytest.MonkeyPatch) -> Non
     assert len(script.urls) == 1
 
 
-def _open_read() -> Any:
-    import anyio
-
-    _send, read = anyio.create_memory_object_stream[Any](1)
-    return read
-
-
 def test_every_attempt_url_is_query_free(monkeypatch: pytest.MonkeyPatch) -> None:
     """No attempt, first or later, sends a client_id, even after a success."""
     import anyio
@@ -676,10 +679,11 @@ def test_every_attempt_url_is_query_free(monkeypatch: pytest.MonkeyPatch) -> Non
     record_sleeps(monkeypatch)
     closed_send, closed_read = anyio.create_memory_object_stream[Any](1)
     closed_send.close()
+    first_read = closed_read.clone()
     script = scripted_sse(
         monkeypatch,
         [
-            Connect(closed_read.clone()),
+            Connect(first_read),
             Fail(ConnectionError("down")),
             Connect(closed_read),
         ],
@@ -693,17 +697,21 @@ def test_every_attempt_url_is_query_free(monkeypatch: pytest.MonkeyPatch) -> Non
     run_with_client(
         monkeypatch, lambda: run_proxy(_CLIENT, config=config), _client_script
     )
+    first_read.close()
+    closed_read.close()
     _assert_every_url_is_query_free(config, script.urls)
 
 
 def test_recovery_message_says_gap_events_were_not_sent(
     monkeypatch: pytest.MonkeyPatch,
+    memory_stream: Callable[[int], tuple[Any, Any]],
 ) -> None:
     config = _config()
     monkeypatch.delenv(config.client_id_env, raising=False)
     monkeypatch.delenv(config.base_url_env, raising=False)
     record_sleeps(monkeypatch)
-    scripted_sse(monkeypatch, [Fail(ConnectionError("down")), Connect(_open_read())])
+    _send, read = memory_stream(1)
+    scripted_sse(monkeypatch, [Fail(ConnectionError("down")), Connect(read)])
 
     async def _client_script(client: ProxyClient) -> None:
         await client.handshake()
@@ -752,9 +760,10 @@ def test_block_all_relay_returns_false_when_stdio_closed() -> None:
         out_send, out_read = anyio.create_memory_object_stream[Any](1)
         await out_read.aclose()
         up_send.close()
-        return await relay_upstream(
-            up_read, out_send, _CLIENT, config=config, block_all=True
-        )
+        with up_read, out_send:
+            return await relay_upstream(
+                up_read, out_send, _CLIENT, config=config, block_all=True
+            )
 
     assert anyio.run(_run) is False
 
@@ -842,6 +851,7 @@ def test_extension_registers_after_initialized_and_before_relay(
         _client_script,
     )
     send.close()
+    read.close()
     assert script.urls == [
         f"{config.default_base_url}{config.sse_path}?connection_id=abc"
     ]
@@ -889,6 +899,9 @@ def test_extension_registers_before_the_reconnect_notice(
         lambda: run_proxy(None, config=config, extension=extension),
         _client_script,
     )
+    first_read.close()
+    _second_send.close()
+    second_read.close()
 
 
 def test_reconnect_note_none_sends_no_reconnect_notice(
@@ -927,6 +940,8 @@ def test_reconnect_note_none_sends_no_reconnect_notice(
         _client_script,
     )
     second_send.close()
+    first_read.close()
+    second_read.close()
 
 
 def test_shut_extension_gate_forwards_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -956,6 +971,7 @@ def test_shut_extension_gate_forwards_nothing(monkeypatch: pytest.MonkeyPatch) -
         _client_script,
     )
     send.close()
+    read.close()
 
 
 def test_link_notice_client_comes_from_the_extension(

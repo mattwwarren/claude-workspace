@@ -65,4 +65,6 @@ Concern -> module:
   ``operator_registry``
 - never-created builder-default paths under the per-test ``HOME``
   (``default_path``): ``default_paths``
+- anyio memory-object stream pairs closed at teardown (non-autouse
+  ``memory_stream`` fixture): ``memory_streams`` (plugin)
 """

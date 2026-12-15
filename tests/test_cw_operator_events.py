@@ -785,9 +785,13 @@ def _drive_registered_route(
     app = find_mount_app(_operator_mod.build_operator_routes(registry), "/sse/operator")
     body: list[bytes] = []
 
+    finished = anyio.Event()
+
     async def _receive() -> dict[str, object]:
-        await anyio.sleep_forever()
-        raise AssertionError  # unreachable
+        # End the route by disconnect, not by cancelling its task group: a cancel
+        # leaves mcp's streams open (#4350).
+        await finished.wait()
+        return {"type": "http.disconnect"}
 
     async def _send(message: dict[str, object]) -> None:
         chunk = message.get("body")
@@ -799,7 +803,7 @@ def _drive_registered_route(
             async with anyio.create_task_group() as tg:
                 tg.start_soon(app, _scope(query), _receive, _send)
                 await script(body)
-                tg.cancel_scope.cancel()
+                finished.set()
 
     anyio.run(_run)
     return b"".join(body)

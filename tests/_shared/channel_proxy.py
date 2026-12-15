@@ -181,24 +181,25 @@ def run_with_client(
     async def _fake_stdio_server() -> AsyncIterator[Any]:
         to_proxy, proxy_read = anyio.create_memory_object_stream[Any](1000)
         proxy_write, from_proxy = anyio.create_memory_object_stream[Any](1000)
-        client = ProxyClient(to_proxy, from_proxy)
-        done = anyio.Event()
+        with to_proxy, proxy_read, proxy_write, from_proxy:
+            client = ProxyClient(to_proxy, from_proxy)
+            done = anyio.Event()
 
-        async def _run_script() -> None:
-            nonlocal finished
-            await script(client)
-            finished = True
-            done.set()
+            async def _run_script() -> None:
+                nonlocal finished
+                await script(client)
+                finished = True
+                done.set()
 
-        async with anyio.create_task_group() as tg:
-            tg.start_soon(_run_script)
-            try:
-                with anyio.fail_after(deadline):
-                    yield proxy_read, proxy_write
-                    with anyio.move_on_after(_SCRIPT_GRACE_SECONDS):
-                        await done.wait()
-            finally:
-                tg.cancel_scope.cancel()
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(_run_script)
+                try:
+                    with anyio.fail_after(deadline):
+                        yield proxy_read, proxy_write
+                        with anyio.move_on_after(_SCRIPT_GRACE_SECONDS):
+                            await done.wait()
+                finally:
+                    tg.cancel_scope.cancel()
 
     monkeypatch.setattr(stdio_mod, "stdio_server", _fake_stdio_server)
     run()
@@ -548,10 +549,11 @@ def drive_sse_route(
     }
 
     async def _receive() -> dict[str, Any]:
-        if disconnect:
-            return {"type": "http.disconnect"}
-        await anyio.sleep_forever()
-        raise AssertionError  # unreachable
+        # Ending the route by disconnect (not by cancelling its task group) lets
+        # mcp close the streams it owns; a cancel leaked two per call (#4350).
+        if not disconnect:
+            await delivered.wait()
+        return {"type": "http.disconnect"}
 
     async def _send(message: dict[str, Any]) -> None:
         chunk = message.get("body")
@@ -569,8 +571,6 @@ def drive_sse_route(
                 tg.start_soon(route_app, scope, _receive, _send)
                 await subscribed.wait()
                 marker.append(broadcast_after_subscribe())
-                await delivered.wait()
-                tg.cancel_scope.cancel()
 
     anyio.run(_run)
     return b"".join(body)

@@ -189,12 +189,6 @@ class _Notice:
     meta: dict[str, str]
 
 
-def _open_stream() -> tuple[Any, Any]:
-    import anyio
-
-    return anyio.create_memory_object_stream[Any](_STREAM_BUFFER)
-
-
 def _event(name: str, client: str = _ACME) -> Any:
     return _make_channel_session_message(
         CONFIG.notification_type, {"event": name, "client": client}
@@ -354,27 +348,36 @@ def _run_tools(
     notices: int = 0,
 ) -> None:
     """Run *body* once the proxy registered and its *notices* were read."""
-    send, read = _open_stream()
-    scripted_sse(monkeypatch, [Connect(read)])
+    import anyio
 
-    async def _script(client: ProxyClient) -> None:
-        await client.handshake()
-        await _wait_until(lambda: bool(fake.calls_named("put_scope")))
-        for _ in range(notices):
-            await _read_notice(client)
-        await body(client)
-        await client.close_stdin()
+    send, read = anyio.create_memory_object_stream[Any](_STREAM_BUFFER)
+    with send, read:
+        scripted_sse(monkeypatch, [Connect(read)])
 
-    _run_fake(
-        monkeypatch, fake, _script, client_id=client_id, dispatch_worker=dispatch_worker
-    )
-    send.close()
+        async def _script(client: ProxyClient) -> None:
+            await client.handshake()
+            await _wait_until(lambda: bool(fake.calls_named("put_scope")))
+            for _ in range(notices):
+                await _read_notice(client)
+            await body(client)
+            await client.close_stdin()
+
+        _run_fake(
+            monkeypatch,
+            fake,
+            _script,
+            client_id=client_id,
+            dispatch_worker=dispatch_worker,
+        )
 
 
-def _two_connections(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
-    """Two scripted upstream attempts; returns their send ends."""
-    first_send, first_read = _open_stream()
-    second_send, second_read = _open_stream()
+def _two_connections(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_stream: Callable[[int], tuple[Any, Any]],
+) -> tuple[Any, Any]:
+    """Two scripted upstream attempts; returns their send ends (closed at teardown)."""
+    first_send, first_read = memory_stream(_STREAM_BUFFER)
+    second_send, second_read = memory_stream(_STREAM_BUFFER)
     scripted_sse(monkeypatch, [Connect(first_read), Connect(second_read)])
     return first_send, second_send
 
@@ -579,11 +582,12 @@ def test_sse_url_carries_the_connection_id_and_no_client(
 
 
 def test_put_follows_initialized_and_precedes_the_first_relayed_event(
+    memory_stream: Callable[[int], tuple[Any, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import anyio
 
-    send, read = _open_stream()
+    send, read = memory_stream(_STREAM_BUFFER)
     fake = _ProbedFake(probe=lambda: send.statistics().current_buffer_used)
     sse = scripted_sse(monkeypatch, [Connect(read)])
 
@@ -606,10 +610,11 @@ def test_put_follows_initialized_and_precedes_the_first_relayed_event(
 
 
 def test_reconnect_puts_before_the_notice_and_never_resends_marks(
+    memory_stream: Callable[[int], tuple[Any, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = FakeRegistryClient()
-    first_send, second_send = _two_connections(monkeypatch)
+    first_send, second_send = _two_connections(monkeypatch, memory_stream)
 
     async def _script(client: ProxyClient) -> None:
         await client.handshake()
@@ -633,9 +638,12 @@ def test_reconnect_puts_before_the_notice_and_never_resends_marks(
     assert len(fake.calls_named("mark")) == 1
 
 
-def test_subscribe_survives_a_reconnect(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_subscribe_survives_a_reconnect(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_stream: Callable[[int], tuple[Any, Any]],
+) -> None:
     fake = FakeRegistryClient()
-    first_send, second_send = _two_connections(monkeypatch)
+    first_send, second_send = _two_connections(monkeypatch, memory_stream)
 
     async def _script(client: ProxyClient) -> None:
         await client.handshake()
@@ -675,10 +683,11 @@ def test_subscribe_survives_a_reconnect(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_accepted_registration_with_a_client_pushes_nothing(
+    memory_stream: Callable[[int], tuple[Any, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = FakeRegistryClient()
-    send, read = _open_stream()
+    send, read = memory_stream(_STREAM_BUFFER)
     scripted_sse(monkeypatch, [Connect(read)])
 
     async def _script(client: ProxyClient) -> None:
@@ -694,12 +703,14 @@ def test_accepted_registration_with_a_client_pushes_nothing(
 
 
 def test_accepted_registration_without_a_client_pushes_empty_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    memory_stream: Callable[[int], tuple[Any, Any]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _arrange_unresolved("unknown-cwd", tmp_path, monkeypatch)
     reason = _unknown_cwd_reason()
     fake = FakeRegistryClient()
-    first_send, second_send = _two_connections(monkeypatch)
+    first_send, second_send = _two_connections(monkeypatch, memory_stream)
 
     async def _script(client: ProxyClient) -> None:
         await client.handshake()
@@ -729,10 +740,12 @@ def test_accepted_registration_without_a_client_pushes_empty_once(
 
 
 def test_worker_registration_pushes_empty_at_warning(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    memory_stream: Callable[[int], tuple[Any, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     fake = FakeRegistryClient()
-    send, read = _open_stream()
+    send, read = memory_stream(_STREAM_BUFFER)
     scripted_sse(monkeypatch, [Connect(read)])
 
     async def _script(client: ProxyClient) -> None:
@@ -769,12 +782,15 @@ def test_worker_registration_pushes_empty_at_warning(
     ],
 )
 def test_rejected_registration_pushes_the_rejection_and_keeps_relaying(
-    status: int, code: str, monkeypatch: pytest.MonkeyPatch
+    memory_stream: Callable[[int], tuple[Any, Any]],
+    status: int,
+    code: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = FakeRegistryClient(
         put_results=[RegistryError(code, _UNKNOWN_CLIENT_DETAIL, status=status)]
     )
-    send, read = _open_stream()
+    send, read = memory_stream(_STREAM_BUFFER)
     scripted_sse(monkeypatch, [Connect(read)])
 
     async def _script(client: ProxyClient) -> None:
@@ -804,11 +820,12 @@ def test_rejected_registration_pushes_the_rejection_and_keeps_relaying(
 
 
 def test_rejected_registration_sends_no_reconnect_notice(
+    memory_stream: Callable[[int], tuple[Any, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rejection = RegistryError("unknown_client", _UNKNOWN_CLIENT_DETAIL, status=422)
     fake = FakeRegistryClient(put_results=[rejection, rejection])
-    first_send, second_send = _two_connections(monkeypatch)
+    first_send, second_send = _two_connections(monkeypatch, memory_stream)
 
     async def _script(client: ProxyClient) -> None:
         await client.handshake()
@@ -855,10 +872,11 @@ async def _assert_stream_consumed_and_not_forwarded(
 
 
 def test_old_server_pushes_unsupported_and_shuts_the_gate(
+    memory_stream: Callable[[int], tuple[Any, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = FakeRegistryClient(put_results=[_unsupported()])
-    send, read = _open_stream()
+    send, read = memory_stream(_STREAM_BUFFER)
     scripted_sse(monkeypatch, [Connect(read)])
 
     async def _script(client: ProxyClient) -> None:
@@ -882,11 +900,13 @@ def test_old_server_pushes_unsupported_and_shuts_the_gate(
 
 
 def test_old_server_with_an_unresolved_client_pushes_unsupported_then_empty(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    memory_stream: Callable[[int], tuple[Any, Any]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _arrange_unresolved("ambiguous-cwd", tmp_path, monkeypatch)
     fake = FakeRegistryClient(put_results=[_unsupported()])
-    send, read = _open_stream()
+    send, read = memory_stream(_STREAM_BUFFER)
     scripted_sse(monkeypatch, [Connect(read)])
 
     async def _script(client: ProxyClient) -> None:
@@ -927,10 +947,12 @@ def test_old_server_with_an_unresolved_client_pushes_unsupported_then_empty(
     ],
 )
 def test_transport_failure_reports_the_loss_and_retries(
-    error: RegistryError, monkeypatch: pytest.MonkeyPatch
+    memory_stream: Callable[[int], tuple[Any, Any]],
+    error: RegistryError,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = FakeRegistryClient(put_results=[error])
-    _send, read = _open_stream()
+    _send, read = memory_stream(_STREAM_BUFFER)
     scripted_sse(monkeypatch, [Connect(read)])
 
     async def _script(client: ProxyClient) -> None:
@@ -1238,6 +1260,7 @@ def test_empty_status_note_names_the_reason(
 
 
 def test_stdin_eof_exits_while_a_status_call_hangs(
+    memory_stream: Callable[[int], tuple[Any, Any]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from mcp import types
@@ -1245,7 +1268,7 @@ def test_stdin_eof_exits_while_a_status_call_hangs(
 
     gate = threading.Event()
     fake = FakeRegistryClient(status_gate=gate)
-    send, read = _open_stream()
+    send, read = memory_stream(_STREAM_BUFFER)
     scripted_sse(monkeypatch, [Connect(read)])
 
     async def _script(client: ProxyClient) -> None:
