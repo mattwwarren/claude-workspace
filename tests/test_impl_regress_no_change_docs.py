@@ -27,7 +27,7 @@ _SESSION = "sess-1"
 _MODE_VAR = "CW_IMPL_ARRIVAL_MODE"
 _NOT_COMPARABLE = "regress_no_code_change: unknown (arrival head not comparable)"
 _FENCE = r"""
-# Arrival run: first action of the stage, before the branch-freshness merge.
+# Arrival run: after the plan-obligations command, before the branch-freshness merge.
 # Completion run: after the final commit and push; only it prints a verdict.
 # For completion, set CW_IMPL_ARRIVAL_MODE=completion in the same Bash call.
 SID=$(jq -r '.session_id // empty' .claude/cw-context.json)
@@ -117,12 +117,27 @@ def test_prose_orders_the_two_runs_of_the_fence() -> None:
     prose = _prose()
 
     assert "Arrival run (the fence as written)" in prose
-    assert "right after the operator-directions command" in prose
+    assert (
+        "after the operator-directions command and the plan-obligations command"
+        " and its `{error}` exit, before the branch-freshness merge" in prose
+    )
     assert "its first field differs from the current" in prose
     assert "Completion run: after" in prose
     assert "after the final commit and push" in prose
     assert "Only this run prints a verdict" in prose
     assert "With no arrival record, or one recorded by another" in prose
+
+
+def test_arrival_run_follows_the_plan_obligations_command() -> None:
+    content = _raw_content()
+    prose = _prose()
+
+    assert content.index("### Plan obligations") < content.index(_HEADING)
+    assert prose.index("the plan-obligations command") < prose.index(
+        "before the branch-freshness merge and any edit"
+    )
+    assert "the operator-directions command" in prose
+    assert "first action of the stage" not in _section()
 
 
 def test_prose_says_what_to_record_for_each_verdict() -> None:
@@ -140,7 +155,7 @@ def test_prose_sets_completion_mode_in_the_same_bash_call() -> None:
     assert f"`{_MODE_VAR}` selects the run" in prose
     assert "Only the value `completion` selects the completion run" in prose
     assert "unset or any other value is the arrival run" in prose
-    assert f"put the line `{_MODE_VAR}=completion` above the fence" in prose
+    assert f"Put the line `{_MODE_VAR}=completion` above the fence" in prose
     assert "in the same Bash call" in prose
     assert _NOT_COMPARABLE in prose
 
