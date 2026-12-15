@@ -8,7 +8,9 @@ The codex PLAN stations call this module around the Plan Reviewer:
 - :func:`reviewer_gate` records the reviewer's outcome (binding or advisory)
   and returns the ledger's verdict: invalid statuses, a deadlock, open
   blocking gaps or open decisions. A binding write failure blocks
-  ``codex_error``; an advisory one is a friction token only.
+  ``codex_error``; an advisory one is a friction token only. Before a valid
+  binding review is recorded, a ``resolved`` on a decision this dispatch
+  did not attribute an answer to is recorded ``open`` instead (#4256).
 - :func:`record_revision_disputes` records one revise turn's disputes and the
   ids it was asked to fix.
 
