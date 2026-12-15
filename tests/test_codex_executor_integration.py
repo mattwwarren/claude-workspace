@@ -144,23 +144,28 @@ def test_detached_codex_run_completes_session_without_parent(
     # Parent-side pre-flight only: the child's own codex genuinely need not
     # exist (RealCodexRunner turns FileNotFoundError into a returncode-127
     # result, so the child parks with a terminal result of its own).
-    with patch("cw.executor.codex.shutil.which", return_value="/usr/bin/codex"):
-        sid = executor.spawn(
-            stage=Stage.REVIEW, task=task, worktree=worktree, client=client
-        )
-
     pid: int | None = None
     try:
+        with patch("cw.executor.codex.shutil.which", return_value="/usr/bin/codex"):
+            sid = executor.spawn(
+                stage=Stage.REVIEW, task=task, worktree=worktree, client=client
+            )
         session = next(s for s in load_state().sessions if s.id == sid)
         assert session.local_liveness is not None
         pid = session.local_liveness.pid
         assert session.local_liveness.backend == "codex"
         _wait_for_terminal(sid)
     finally:
+        # spawn() may raise WorkerLaunchedError after launching the detached
+        # worker, and a failed assertion can leave ``pid`` unread: kill every
+        # launched child's group from the recorded handles, not only the
+        # session's pid.
         if pid is not None:
             _kill_pid(pid)
+        for child in runner.children:
+            _kill_pid(child.pid)
         # Wait on the launched Popen handles: an unwaited child warns at garbage
-        # collection (#4350). The group kill above already ended the child.
+        # collection (#4350).
         for child in runner.children:
             child.wait(timeout=_CHILD_REAP_SECONDS)
 
