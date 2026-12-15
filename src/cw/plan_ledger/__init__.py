@@ -4,7 +4,9 @@ A content-addressed, per-ticket ledger of the codex Plan Reviewer's findings,
 kept under ``state_dir()/plan_ledgers/<client>/<ticket>/<digest>.json``. The
 queue row carries the current file's sha256 in ``TicketTask.plan_ledger_digest``
 (dev-queue schema v68). The codex PLAN exits record into it, and from P3
-(#4254) its open blocking gaps and decisions gate plan approval.
+(#4254) its open blocking gaps and decisions gate plan approval. From P4
+(#4256) an open decision parks for the developer, and the ledger keeps that
+park (``decision_park``) so an answer can be attributed to it.
 
 Submodule DAG (patch the submodule, not this package):
 
@@ -12,10 +14,12 @@ Submodule DAG (patch the submodule, not this package):
   (no cw I/O).
 - ``_sections``: a finding's plan line to a hashed plan section.
 - ``_review``: the review round state machine: statuses, the delta basis,
-  gating and deadlock (pure; uses ``_models`` and ``_sections``).
+  gating, decision-answer coercion and deadlock (pure; uses ``_models`` and
+  ``_sections``).
 - ``_store``: content-addressed read, write and delete (uses ``_models``).
-- ``_record``: ingest, lineages and the compare-and-set row write under
-  ``dev_queue_lock`` (uses ``_store``, ``_sections`` and ``_review``).
+- ``_record``: ingest, lineages, the decision park record and the
+  compare-and-set row write under ``dev_queue_lock`` (uses ``_store``,
+  ``_sections`` and ``_review``).
 - ``_obligations``: the open SHOULD_FIX findings an implementation and a code
   review must see, selected and rendered once (uses ``_store``; #4255).
 
@@ -37,6 +41,7 @@ from cw.plan_ledger._models import (
     MAX_LEDGER_FINDINGS,
     OBLIGATION_SEVERITY,
     PLAN_LEDGER_SCHEMA_VERSION,
+    DecisionPark,
     FindingKind,
     FindingStatus,
     LedgerError,
@@ -67,6 +72,7 @@ from cw.plan_ledger._record import (
     commit_ledger,
     complete_lineage,
     current_ledger,
+    record_decision_park,
     record_revision,
     record_station_review,
 )
@@ -78,6 +84,7 @@ from cw.plan_ledger._review import (
     approval_pending,
     blocking_gaps,
     changed_sections,
+    coerce_decision_statuses,
     deadlocked,
     duplicated_reopenings,
     ignored_statuses,
@@ -122,6 +129,7 @@ __all__ = [
     "PLAN_OBLIGATIONS_UNREADABLE",
     "SCOPE_OWNER_ACTION",
     "STUCK_ROUND_LIMIT",
+    "DecisionPark",
     "FindingKind",
     "FindingStatus",
     "FindingStatusReport",
@@ -141,6 +149,7 @@ __all__ = [
     "blocking_gaps",
     "canonical_ledger_json",
     "changed_sections",
+    "coerce_decision_statuses",
     "commit_ledger",
     "complete_lineage",
     "current_ledger",
@@ -158,6 +167,7 @@ __all__ = [
     "plan_obligations",
     "plan_sections",
     "read_ledger",
+    "record_decision_park",
     "record_revision",
     "record_section",
     "record_station_review",

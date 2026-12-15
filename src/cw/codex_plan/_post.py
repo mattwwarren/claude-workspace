@@ -31,6 +31,7 @@ __all__ = [
     "PARK_HEADER",
     "PLAN_COMMENT_KIND",
     "PlanCommentKind",
+    "decision_park_heading",
     "post_plan_comment",
     "render_park_comment",
 ]
@@ -39,6 +40,16 @@ __all__ = [
 PLAN_COMMENT_KIND: Final = "plan"
 
 PARK_HEADER: Final = "## Pending Verification Scan"
+
+
+def decision_park_heading(ordinal: int) -> str:
+    """The line that names a decision park's ordinal (#4256).
+
+    It makes each decision park's text distinct, so a re-park with an
+    unchanged draft still posts, and settlement attribution reads it to know
+    the newest park is this decision park.
+    """
+    return f"### Decision park {ordinal}"
 
 
 def _item_lines(number: int, item: dict[str, Any], lead_keys: Sequence[str]) -> str:
@@ -122,17 +133,24 @@ def render_park_comment(
     mismatch: bool = False,
     note: str | None = None,
     open_findings: Sequence[str] = (),
+    decision_ordinal: int | None = None,
 ) -> str:
     """The consolidated park comment for a park exit.
 
-    Sections, in order: the numbered open items, *note* (a capped or
+    Sections, in order: the numbered open items, the decision park line
+    (when *decision_ordinal* is given, #4256), *note* (a capped or
     stub-blocked round's ``### Round blocked`` explanation, #3464), ``### How
     to answer`` (when an item is open), the advisory station findings (when
     any), the findings still open on the plan findings ledger (when any,
-    #4254), ``### Approval requested`` (Large tier) and the draft. It never
-    prints the pre-flight resolutions marker literal.
+    #4254), ``### Approval requested`` (Large tier, never on a decision park)
+    and the draft. It never prints the pre-flight resolutions marker literal.
     """
     sections = [PARK_HEADER, _scan_items(result)]
+    if decision_ordinal is not None:
+        sections.append(
+            f"{decision_park_heading(decision_ordinal)}\n\n"
+            "The numbered items above are open decisions from plan review."
+        )
     if note is not None:
         sections.append(f"### Round blocked\n\n{note}")
     if result.ambiguities or result.premises:
@@ -146,7 +164,7 @@ def render_park_comment(
         sections.append(
             "### Findings still open on the ledger\n\n" + "\n".join(open_findings)
         )
-    if result.scope.tier == SCOPE_TIER_LARGE:
+    if decision_ordinal is None and result.scope.tier == SCOPE_TIER_LARGE:
         sections.append(
             _approval_requested(
                 ticket_id,

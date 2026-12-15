@@ -16,6 +16,9 @@ Pure: no cw I/O. It reads a :class:`PlanLedger` and returns updated copies;
 - **Gating.** :func:`blocking_gaps` and :func:`open_decisions` decide whether
   a plan may be approved. P2's rule downgrade (``effective_severity`` with
   ``outside_delta`` False) stays record-only.
+- **Decision answers.** :func:`coerce_decision_statuses` keeps a reviewer's
+  ``resolved`` on a decision only when the operator's answer to it was
+  attributed (#4256); otherwise the decision stays open.
 - **Deadlock.** A blocking gap whose section is unchanged across two
   post-revision reviews, or whose dispute was held twice, is deadlocked
   until a newer operator resolution releases it.
@@ -34,7 +37,7 @@ from cw.plan_ledger._models import FindingKind, FindingStatus, LedgerFinding, Pl
 from cw.plan_ledger._sections import PLAN_FILE_PATHS, PlanSection, plan_sections
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Collection, Iterable, Sequence
     from datetime import datetime
 
 #: Post-revision reviews of an unchanged section that deadlock a gap.
@@ -396,6 +399,34 @@ def open_decisions(ledger: PlanLedger) -> tuple[LedgerFinding, ...]:
         if record.status is not FindingStatus.RESOLVED
         and record.kind is FindingKind.DECISION
     )
+
+
+def coerce_decision_statuses(
+    ledger: PlanLedger,
+    reports: Sequence[FindingStatusReport],
+    answered: Collection[str],
+) -> tuple[tuple[FindingStatusReport, ...], tuple[str, ...]]:
+    """*reports* with each unanswered ``resolved`` decision turned ``open`` (#4256).
+
+    A ``resolved`` report on an unresolved decision (carried and reopened
+    ones included) whose id is not in *answered* becomes ``open`` with no
+    cause; the second value is those ids. Every other report, and the order,
+    is kept.
+    """
+    unresolved = {record.id for record in open_decisions(ledger)}
+    coerced: list[FindingStatusReport] = []
+    ids: list[str] = []
+    for report in reports:
+        if (
+            report.status == STATUS_RESOLVED
+            and report.finding_id in unresolved
+            and report.finding_id not in answered
+        ):
+            coerced.append(FindingStatusReport(report.finding_id, STATUS_OPEN))
+            ids.append(report.finding_id)
+        else:
+            coerced.append(report)
+    return tuple(coerced), tuple(ids)
 
 
 def deadlocked(ledger: PlanLedger) -> tuple[LedgerFinding, ...]:

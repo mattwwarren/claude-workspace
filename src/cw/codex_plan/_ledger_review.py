@@ -8,7 +8,9 @@ The codex PLAN stations call this module around the Plan Reviewer:
 - :func:`reviewer_gate` records the reviewer's outcome (binding or advisory)
   and returns the ledger's verdict: invalid statuses, a deadlock, open
   blocking gaps or open decisions. A binding write failure blocks
-  ``codex_error``; an advisory one is a friction token only.
+  ``codex_error``; an advisory one is a friction token only. Before a valid
+  binding review is recorded, a ``resolved`` on a decision this dispatch
+  did not attribute an answer to is recorded ``open`` instead (#4256).
 - :func:`record_revision_disputes` records one revise turn's disputes and the
   ids it was asked to fix.
 
@@ -28,6 +30,7 @@ from cw.auto_dev_result.schema._vocab import (
 )
 from cw.codex_plan._plan_rules import PLAN_RULE_LIST_VERSION
 from cw.codex_plan._result import (
+    PLAN_DECISION_UNATTRIBUTED_PREFIX,
     PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX,
     PLAN_DISPUTE_IGNORED_PREFIX,
     PLAN_LEDGER_NOT_RECORDED_PREFIX,
@@ -50,6 +53,7 @@ from cw.plan_ledger import (
     ReviewedFinding,
     blocking_gaps,
     changed_sections,
+    coerce_decision_statuses,
     current_ledger,
     ignored_statuses,
     open_decisions,
@@ -60,7 +64,7 @@ from cw.plan_ledger import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from cw.codex_plan._result import FindingDispute
     from cw.codex_plan._run import _Run
@@ -186,8 +190,11 @@ def reviewer_context(run: _Run, plan_text: str) -> str:
     return "\n\n".join(sections)
 
 
-def open_finding_lines(run: _Run) -> list[str]:
-    """One line per open ledger finding, for a park comment; ``[]`` unreadable."""
+def open_finding_lines(run: _Run, *, exclude: Collection[str] = ()) -> list[str]:
+    """One line per open ledger finding, for a park comment; ``[]`` unreadable.
+
+    *exclude* names ids the comment already lists (a decision park's items).
+    """
     try:
         ledger = current_ledger(run.client, run.task.ticket_id)
     except (LedgerError, OSError):
@@ -196,6 +203,7 @@ def open_finding_lines(run: _Run) -> list[str]:
         f"- {record.id} [{_shown_severity(record)} {record.kind.value}]"
         f" {record.summary} — {record.consequence} (fix: {record.suggested_fix})"
         for record in _open_records(ledger)
+        if record.id not in exclude
     ]
 
 
@@ -264,6 +272,16 @@ def _record(
         if binding and stations.plan_reviewed
         else ()
     )
+    statuses = stations.statuses
+    if binding and stations.plan_reviewed and not errors:
+        statuses, coerced = coerce_decision_statuses(
+            before, statuses, run.answered_decisions
+        )
+        run.ledger_friction.extend(
+            f"{PLAN_DECISION_UNATTRIBUTED_PREFIX}{PLAN_REVIEWER} {finding_id}"
+            " reason=no_attributable_answer"
+            for finding_id in coerced
+        )
     after = record_station_review(
         run.client,
         run.task.ticket_id,
@@ -273,7 +291,7 @@ def _record(
         findings=_reviewed_findings(stations),
         reviewed=stations.plan_reviewed and not errors,
         binding=binding,
-        statuses=stations.statuses,
+        statuses=statuses,
     )
     return before, after, errors
 

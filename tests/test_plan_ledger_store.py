@@ -10,6 +10,7 @@ import pytest
 from cw.config import state_dir
 from cw.plan_ledger import (
     PLAN_LEDGER_SCHEMA_VERSION,
+    DecisionPark,
     LedgerFinding,
     LedgerRefusedError,
     LedgerUntrustedError,
@@ -169,6 +170,7 @@ _V2_LEDGER_KEYS = (
     "pending_revision_ids",
     "deadlocked_ids",
     "deadlock_parked_at",
+    "decision_park",
 )
 
 
@@ -239,3 +241,40 @@ def test_schema_version_zero_is_invalid() -> None:
     data["schema_version"] = 0
     raw = json.dumps(data).encode("ascii")
     assert _untrusted(_plant(raw)) == "invalid"
+
+
+_PARK = {
+    "ordinal": 2,
+    "parked_at": "2026-12-15T10:00:00Z",
+    "finding_ids": ["PF-aaaaaaaa-1"],
+}
+
+
+def test_a_v2_ledger_without_a_decision_park_reads_with_none() -> None:
+    data = json.loads(canonical_ledger_json(make_ledger()))
+    del data["decision_park"]
+    raw = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
+    ledger = read_ledger(make_task(plan_ledger_digest=_plant(raw)))
+    assert ledger is not None
+    assert ledger.schema_version == 2
+    assert ledger.decision_park is None
+
+
+def test_a_decision_park_round_trips() -> None:
+    ledger = make_ledger(decision_park=DecisionPark.model_validate(_PARK))
+    read = read_ledger(make_task(plan_ledger_digest=write_ledger(ledger)))
+    assert read == ledger
+    assert read is not None
+    assert read.decision_park is not None
+    assert read.decision_park.finding_ids == ("PF-aaaaaaaa-1",)
+
+
+@pytest.mark.parametrize(
+    "park",
+    [{**_PARK, "extra": 1}, {**_PARK, "parked_at": "2026-12-15T10:00:00"}],
+    ids=["extra-key", "naive-time"],
+)
+def test_a_bad_decision_park_is_invalid(park: dict[str, object]) -> None:
+    data = json.loads(canonical_ledger_json(make_ledger()))
+    data["decision_park"] = park
+    assert _untrusted(_plant(json.dumps(data).encode("ascii"))) == "invalid"
