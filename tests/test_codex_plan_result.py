@@ -14,6 +14,8 @@ from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
     PLAN_MD_REPLACED_PREFIX,
     ROUND_ZERO_LINE,
+    DisputingReviseDocument,
+    FindingDispute,
     PlanTurn,
     PlanTurnDocument,
     PlanTurnFailure,
@@ -143,6 +145,46 @@ class TestParse:
         assert ReviseTurnDocument.model_validate_json('{"plan_markdown": "x"}')
         with pytest.raises(ValidationError):
             ReviseTurnDocument.model_validate_json('{"plan_markdown": "x", "y": 1}')
+
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            ({}, None),
+            ({"disputes": None}, None),
+            ({"disputes": []}, []),
+            (
+                {"disputes": [{"id": "PF-1", "evidence": "quoted the plan"}]},
+                [FindingDispute(id="PF-1", evidence="quoted the plan")],
+            ),
+        ],
+        ids=["absent", "null", "empty", "one"],
+    )
+    def test_the_disputing_revise_document_parses_with_or_without_disputes(
+        self, extra: dict[str, object], expected: list[FindingDispute] | None
+    ) -> None:
+        document = DisputingReviseDocument.model_validate_json(
+            json.dumps({"plan_markdown": "x", **extra})
+        )
+        assert document.plan_markdown == "x"
+        assert document.disputes == expected
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"plan_markdown": "x", "y": 1},
+            {
+                "plan_markdown": "x",
+                "disputes": [{"id": "PF-1", "evidence": "e", "y": 1}],
+            },
+            {"plan_markdown": "x", "disputes": [{"id": "PF-1"}]},
+        ],
+        ids=["extra-key", "extra-dispute-key", "dispute-without-evidence"],
+    )
+    def test_the_disputing_revise_document_rejects_a_bad_shape(
+        self, payload: dict[str, object]
+    ) -> None:
+        with pytest.raises(ValidationError):
+            DisputingReviseDocument.model_validate_json(json.dumps(payload))
 
     def test_document_of_the_wrong_shape_is_no_result(self, tmp_path: Path) -> None:
         parsed = _parse(tmp_path, json.dumps({"plan_markdown": "x"}))

@@ -309,6 +309,43 @@ class TestParkComment:
         assert "### Draft plan (unreviewed — context only)\n\nDRAFT BODY" in text
         assert "auto-dev-preflight-resolutions" not in text
 
+    def test_a_park_comment_lists_open_findings_after_the_advisory_section(
+        self, tmp_path: Path
+    ) -> None:
+        result = _result(tmp_path, tier="large", status="plan_pending_approval")
+        open_line = "- PF-1-a [MUST_FIX gap] Missing test — it breaks (fix: add it)"
+        text = render_park_comment(
+            ticket_id=_TICKET,
+            client_name="acme",
+            result=result,
+            draft_body="DRAFT",
+            approved_fingerprint=None,
+            advisory_findings=["- Plan Reviewer [SHOULD_FIX] tighten it"],
+            open_findings=[open_line, "- PF-1-b [SHOULD_FIX gap] Second"],
+        )
+        header = "### Findings still open on the ledger\n\n"
+        assert f"{header}{open_line}\n- PF-1-b [SHOULD_FIX gap] Second" in text
+        assert (
+            text.index("### Advisory plan-review findings")
+            < text.index(header)
+            < text.index("### Approval requested")
+            < text.index("### Draft plan")
+        )
+
+    def test_a_park_comment_without_open_findings_has_no_ledger_section(
+        self, tmp_path: Path
+    ) -> None:
+        result = _result(tmp_path, tier="large", status="plan_pending_approval")
+        text = render_park_comment(
+            ticket_id=_TICKET,
+            client_name="acme",
+            result=result,
+            draft_body="DRAFT",
+            approved_fingerprint=None,
+            advisory_findings=[],
+        )
+        assert "Findings still open on the ledger" not in text
+
     def test_approval_park_without_items(self, tmp_path: Path) -> None:
         result = _result(tmp_path, tier="large", status="plan_pending_approval")
         text = render_park_comment(

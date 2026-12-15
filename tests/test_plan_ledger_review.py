@@ -235,6 +235,7 @@ PREAMBLE = plan_sections(PLAN)[0]
     ("baseline", "section", "cause", "mechanical", "expected"),
     [
         ((), SUMMARY, None, False, True),  # first pass
+        ((), None, None, False, True),  # first pass, unanchored
         (BASELINE, CHANGED, None, False, True),  # changed section
         (BASELINE, PlanSection(None, "0" * 64), None, False, True),  # changed preamble
         (BASELINE, PREAMBLE, None, False, False),  # unchanged preamble
