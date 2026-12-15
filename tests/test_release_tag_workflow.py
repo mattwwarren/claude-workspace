@@ -1318,7 +1318,20 @@ def test_ci_status_api_failure_fails_the_step(
 
 
 def test_dry_run_summary_would_not_tag_when_ci_is_not_green(tmp_path: Path) -> None:
-    fake_bin = stub_gh_issue_list(tmp_path, list_json="[]")
+    fake_bin = stub_gh_issue_list(
+        tmp_path,
+        author=DISPATCH_DRIFT_AUTO_AUTHOR,
+        other_calls="log",
+        list_json=json.dumps(
+            [
+                {
+                    "number": 101,
+                    "body": DISPATCH_DRIFT_AUTO_MARKER,
+                    "author": {"login": DISPATCH_DRIFT_AUTO_AUTHOR},
+                }
+            ]
+        ),
+    )
     result = _run_dry_run_summary(
         fake_bin, tag_exists="false", release_exists="false", ci_green="false"
     )
@@ -1326,6 +1339,8 @@ def test_dry_run_summary_would_not_tag_when_ci_is_not_green(tmp_path: Path) -> N
     assert "WOULD create" not in result.stdout
     assert "CI has not succeeded for this commit" in result.stdout
     assert "would NOT create a release" in result.stdout
+    assert "WOULD close" not in result.stdout
+    assert "would NOT close dispatch-drift issues" in result.stdout
 
 
 def test_dry_run_summary_would_tag_when_ci_check_was_skipped(tmp_path: Path) -> None:
