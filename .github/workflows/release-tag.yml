@@ -164,8 +164,8 @@ jobs:
           fi
 
       # A manual dispatch has no triggering CI run, so ask for one. This exits
-      # non-zero rather than gating only the tag step, because
-      # `gh release create` creates a missing tag by itself.
+      # non-zero rather than gating only the tag step, so the run stops here with
+      # the reason, before release creation and the dispatch-drift closer.
       - name: Require a successful CI run for this commit
         id: ci-status
         if: >
@@ -196,8 +196,8 @@ jobs:
       # A rerun of this workflow replays its first event, so the job condition can
       # still read `success` after a later attempt of that CI run failed or was
       # cancelled (#4349). Read the run as it is now. This fails the job for the
-      # same `gh release create` reason as the step above; a failed lookup fails
-      # it too, through the shell's `-e`.
+      # same reason as the step above; a failed lookup fails it too, through the
+      # shell's `-e`.
       - name: Require the triggering CI run to still be successful
         id: triggering-run
         if: >
@@ -269,9 +269,9 @@ jobs:
         run: |
           VERSION="${{ steps.guard.outputs.version }}"
           if [ "${{ steps.changelog.outputs.notes_found }}" == "true" ]; then
-            gh release create "v$VERSION" --title "v$VERSION" --notes-file "$RUNNER_TEMP/changelog-notes.txt"
+            gh release create "v$VERSION" --verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/changelog-notes.txt"
           else
-            gh release create "v$VERSION" --title "v$VERSION" --generate-notes
+            gh release create "v$VERSION" --verify-tag --title "v$VERSION" --generate-notes
           fi
 
       - name: Release notes checkpoint
