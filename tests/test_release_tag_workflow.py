@@ -28,7 +28,6 @@ store cannot represent.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -1248,15 +1247,15 @@ def _run_ci_status(
     fake_bin = stub_gh_api(tmp_path, response=response, exit_code=exit_code)
     summary = tmp_path / "summary.md"
     summary.write_text("", encoding="utf-8")
-    result, outputs = _run_script(
-        _script(CI_STATUS_STEP_ID),
+    result, outputs = _run_step(
+        CI_STATUS_STEP_ID,
         repo,
-        {
-            "DRY_RUN": dry_run,
-            "GITHUB_REPOSITORY": "owner/repo",
-            "GITHUB_STEP_SUMMARY": str(summary),
-            "PATH": f"{fake_bin}:{os.environ['PATH']}",
-        },
+        shim_env(
+            fake_bin,
+            DRY_RUN=dry_run,
+            GITHUB_REPOSITORY="owner/repo",
+            GITHUB_STEP_SUMMARY=str(summary),
+        ),
     )
     return result, outputs, fake_bin, head, summary
 
