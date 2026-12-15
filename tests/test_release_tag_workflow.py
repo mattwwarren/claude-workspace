@@ -587,10 +587,9 @@ def test_close_drift_step_gated_on_match_true_and_not_dry_run() -> None:
 
 
 def test_close_drift_step_skips_an_automatic_rerun_of_a_published_release() -> None:
-    condition = " ".join(_step(CLOSE_DRIFT_STEP_ID)["if"].split())
+    condition = _norm(_step(CLOSE_DRIFT_STEP_ID)["if"])
     assert condition.endswith(
-        "&& (github.event_name == 'workflow_dispatch' || "
-        "steps.release.outputs.exists == 'false')"
+        f"&& ({MANUAL_DISPATCH_GATE} || {RELEASE_NOT_EXISTS_GATE})"
     )
 
 
@@ -926,6 +925,7 @@ TAG_CHECK_STEP_ID = "tag"
 CREATE_TAG_STEP_NAME = "Create and push tag"
 MATCH_TRUE_GATE = "steps.guard.outputs.match == 'true'"
 TAG_NOT_EXISTS_GATE = "steps.tag.outputs.exists == 'false'"
+MANUAL_DISPATCH_GATE = "github.event_name == 'workflow_dispatch'"
 
 
 # --- Group F: `gh`-calling release steps (#1626) ---
@@ -1112,7 +1112,7 @@ CI_STATUS_STEP_NAME = "Require a successful CI run for this commit"
 DECLINE_JOB = "release-not-tagged"
 RUN_NAME_EXPRESSION = "${{ github.event.workflow_run.head_sha || github.sha }}"
 TAG_JOB_IF = (
-    "github.event_name == 'workflow_dispatch' || "
+    f"{MANUAL_DISPATCH_GATE} || "
     "(github.event.workflow_run.conclusion == 'success' && "
     "github.event.workflow_run.event == 'push' && "
     "github.event.workflow_run.head_branch == 'main' && "
@@ -1193,7 +1193,7 @@ def test_ci_status_step_runs_only_for_dispatch_of_an_untagged_release() -> None:
     condition = _norm(_step(CI_STATUS_STEP_ID)["if"])
     assert MATCH_TRUE_GATE in condition
     assert TAG_NOT_EXISTS_GATE in condition
-    assert "github.event_name == 'workflow_dispatch'" in condition
+    assert MANUAL_DISPATCH_GATE in condition
 
 
 def test_decline_job_reports_only_unsuccessful_release_commit_runs() -> None:
