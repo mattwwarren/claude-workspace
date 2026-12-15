@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, ValidationError, WithJsonSchema
 
 from cw.codex_plan._plan_rules import PLAN_CHECKS
 from cw.openai_strict_schema import to_openai_strict_schema
+from cw.plan_ledger._models import FindingStatus
 from cw.review_findings import (
     Confidence,
     Finding,
@@ -47,7 +48,7 @@ PLAN_ONLY_KEYS: Final = (
 )
 
 #: The statuses a Plan Reviewer may give a ledger id (#4254).
-PLAN_STATUS_VALUES: Final = ("open", "resolved", "reopened")
+PLAN_STATUS_VALUES: Final = tuple(status.value for status in FindingStatus)
 
 _STATUSES_KEY: Final = "statuses"
 

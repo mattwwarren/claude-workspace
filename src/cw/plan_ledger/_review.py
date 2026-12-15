@@ -42,9 +42,9 @@ STUCK_ROUND_LIMIT: Final = 2
 #: Held disputes that deadlock a gap.
 HELD_DISPUTE_LIMIT: Final = 2
 
-STATUS_OPEN: Final = "open"
-STATUS_RESOLVED: Final = "resolved"
-STATUS_REOPENED: Final = "reopened"
+STATUS_OPEN: Final = FindingStatus.OPEN.value
+STATUS_RESOLVED: Final = FindingStatus.RESOLVED.value
+STATUS_REOPENED: Final = FindingStatus.REOPENED.value
 
 _MUST_FIX: Final = "MUST_FIX"
 _SHOULD_FIX: Final = "SHOULD_FIX"
