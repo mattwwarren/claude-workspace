@@ -206,12 +206,16 @@ jobs:
           github.event_name == 'workflow_run'
         env:
           RUN_ID: ${{ github.event.workflow_run.id }}
+          # The one definition of a CI run that may be tagged.
+          EXPECTED_STATUS: completed
+          EXPECTED_CONCLUSION: success
         run: |
           SHA=$(git rev-parse HEAD)
-          STATE=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
-            --jq '"\(.status) \(.conclusion) \(.head_sha)"')
-          if [ "$STATE" != "completed success $SHA" ]; then
-            MESSAGE="CI run $RUN_ID now reads '$STATE', not 'completed success $SHA', so it will not be tagged. A green run of that CI tags it; rerun with: gh run rerun $RUN_ID"
+          RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          if ! printf '%s' "$RUN" | jq -e --arg status "$EXPECTED_STATUS" --arg conclusion "$EXPECTED_CONCLUSION" --arg sha "$SHA" \
+            '.status == $status and .conclusion == $conclusion and .head_sha == $sha' >/dev/null; then
+            STATE=$(printf '%s' "$RUN" | jq -r '"\(.status) \(.conclusion) \(.head_sha)"')
+            MESSAGE="CI run $RUN_ID now reads '$STATE', not '$EXPECTED_STATUS $EXPECTED_CONCLUSION $SHA', so it will not be tagged. A green run of that CI tags it; rerun with: gh run rerun $RUN_ID"
             echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
             echo "::error::$MESSAGE"
             exit 1

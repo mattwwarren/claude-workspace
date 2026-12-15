@@ -1371,7 +1371,11 @@ def test_triggering_run_step_guards_automatic_runs_before_tag_and_release() -> N
         f"{MATCH_TRUE_GATE} && {TAG_NOT_EXISTS_GATE} && "
         "github.event_name == 'workflow_run'"
     )
-    assert step["env"] == {"RUN_ID": "${{ github.event.workflow_run.id }}"}
+    assert step["env"] == {
+        "RUN_ID": "${{ github.event.workflow_run.id }}",
+        "EXPECTED_STATUS": "completed",
+        "EXPECTED_CONCLUSION": "success",
+    }
     assert "${{" not in step["run"]
     assert "continue-on-error" not in step
     index = _step_index(TRIGGERING_RUN_STEP_ID)
@@ -1405,6 +1409,8 @@ def _run_triggering_run_check(
         shim_env(
             fake_bin,
             RUN_ID="4242",
+            EXPECTED_STATUS="completed",
+            EXPECTED_CONCLUSION="success",
             GITHUB_REPOSITORY="owner/repo",
             GITHUB_STEP_SUMMARY=str(tmp_path / "summary.md"),
         ),
