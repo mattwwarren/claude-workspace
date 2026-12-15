@@ -736,6 +736,78 @@ class TestFailureDetail:
         detail = merge_probe.failure_detail("merge", result, include_output=True)
         assert detail == "git merge exited 1: CONFLICT (content): x"
 
+    @pytest.mark.parametrize(
+        "diagnostic",
+        [
+            "commit-msg: subject must start with a type",
+            "error: gpg failed to sign the data",
+            "fatal: cannot lock ref 'HEAD'",
+        ],
+    )
+    @pytest.mark.parametrize("verbose", [False, True])
+    def test_a_diagnostic_after_a_passing_hook_is_kept_on_the_same_stream(
+        self, diagnostic: str, verbose: bool
+    ) -> None:
+        """A passing hook's suppression ends with its own block (#4070)."""
+        passed = "ruff...................................................Passed\n"
+        if verbose:
+            passed += "- hook id: ruff\n- duration: 0.05s\n\nall good\n\n"
+        result = subprocess.CompletedProcess([], 1, "", f"{passed}{diagnostic}\n")
+
+        detail = merge_probe.failure_detail("commit", result, include_output=True)
+
+        assert detail == f"git commit exited 1: {diagnostic}"
+
+    def test_a_skipped_hook_does_not_hide_a_later_diagnostic(self) -> None:
+        stderr = (
+            "ruff.............................(no files to check)Skipped\n"
+            "- hook id: ruff\n"
+            "fatal: nope\n"
+        )
+        result = subprocess.CompletedProcess([], 1, "", stderr)
+
+        detail = merge_probe.failure_detail("commit", result, include_output=True)
+
+        assert detail == "git commit exited 1: fatal: nope"
+
+    def test_a_passing_hooks_output_section_is_dropped_to_the_next_blank_line(
+        self,
+    ) -> None:
+        stderr = (
+            "gitleaks.................................................Passed\n"
+            "- hook id: gitleaks\n"
+            "- duration: 0.05s\n"
+            "\n"
+            "no leaks found\n"
+            "scanned 3 commits\n"
+            "\n"
+            "fatal: after the block\n"
+        )
+        result = subprocess.CompletedProcess([], 1, "", stderr)
+
+        detail = merge_probe.failure_detail("commit", result, include_output=True)
+
+        assert detail == "git commit exited 1: fatal: after the block"
+
+    @pytest.mark.parametrize(
+        ("line", "expected"),
+        [
+            ("ruff....Passed", merge_probe.HookStatus.PASSED),
+            ("ruff...(no files to check)Skipped", merge_probe.HookStatus.SKIPPED),
+            ("ruff....Failed", merge_probe.HookStatus.FAILED),
+            ("ruff....Unknown", None),
+            ("- hook id: ruff", None),
+        ],
+    )
+    def test_hook_status_classifies_a_status_line(
+        self, line: str, expected: merge_probe.HookStatus | None
+    ) -> None:
+        assert merge_probe.hook_status(line) is expected
+
+    def test_only_the_failed_status_is_a_failure(self) -> None:
+        failed = {status for status in merge_probe.HookStatus if status.failed}
+        assert failed == {merge_probe.HookStatus.FAILED}
+
     @pytest.mark.parametrize("tail", ["Failed", "x"])
     def test_a_long_dotted_line_is_scanned_in_linear_time(self, tail: str) -> None:
         line = "." * 40_000 + tail

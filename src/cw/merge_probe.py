@@ -48,6 +48,7 @@ from __future__ import annotations
 import re
 import subprocess
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import TYPE_CHECKING, Final, Literal
 
 from cw._git import FULL_COMMIT_ID_RE, run_git
@@ -80,19 +81,49 @@ OUTPUT_DETAIL_LIMIT: Final = 800
 #: pre-commit's informational line prefix; such a line is never a failure reason.
 _NOISE_PREFIX: Final = "[INFO]"
 
+
+class HookStatus(StrEnum):
+    """The verdict word ending pre-commit's per-hook status line (#4070).
+
+    The one definition of the vocabulary: :data:`_HOOK_STATUS` is built from it
+    and :attr:`failed` classifies it, so the line filter here and the block
+    splitter in ``cw.changelog_sync`` cannot disagree about which hook failed.
+    """
+
+    PASSED = "Passed"
+    SKIPPED = "Skipped"
+    FAILED = "Failed"
+
+    @property
+    def failed(self) -> bool:
+        """Whether the hook failed (any other verdict did not)."""
+        return self is HookStatus.FAILED
+
+
 #: pre-commit's per-hook status line, ``<name>....Passed|Skipped|Failed`` (#4070).
 #: ``\.{3}`` rather than ``\.{3,}``: with ``search``, a run of N dots followed by
 #: no status made the open-ended form quadratic in N; the last three dots of a
 #: longer run match the same lines in linear time.
-HOOK_STATUS: Final = re.compile(
-    r"\.{3}(?:\(no files to check\))?(?P<status>Passed|Skipped|Failed)$"
+_HOOK_STATUS: Final = re.compile(
+    r"\.{3}(?:\(no files to check\))?(?P<status>"
+    + "|".join(status.value for status in HookStatus)
+    + ")$"
 )
 
 #: ANSI CSI escapes, which ``pre-commit`` emits around a status when color is forced.
 _ANSI_ESCAPE: Final = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
-#: Status words of a hook that did not fail.
-_HOOK_OK_STATUSES: Final = frozenset({"Passed", "Skipped"})
+#: The ``- <key>: ...`` metadata lines pre-commit prints under a status line.
+_HOOK_METADATA: Final = re.compile(
+    r"- (?:hook id: |duration: |exit code: |files were modified by this hook)"
+)
+
+
+def hook_status(line: str) -> HookStatus | None:
+    """The verdict a pre-commit status *line* ends with; ``None`` if it is none."""
+    found = _HOOK_STATUS.search(line)
+    return HookStatus(found["status"]) if found is not None else None
+
 
 MergeTreeStatus = Literal["clean", "conflict", "unavailable"]
 ProbeState = Literal["up_to_date", "clean", "conflict", "unavailable"]
@@ -149,10 +180,12 @@ def _output_reason(result: subprocess.CompletedProcess[str]) -> str:
     """Every stderr line, then stdout, that says something about the failure (#4070).
 
     Dropped: ANSI escapes, blank lines, ``[INFO]`` chatter, and every hook block
-    that passed or was skipped (its status line and the ``- hook id:`` lines
-    that follow it up to the next status line), which would use up the cap ahead
+    that passed or was skipped (its status line, its ``- hook id:`` metadata
+    and its output up to the next blank line), which would use up the cap ahead
     of the failing hook's report and could make a passing hook's id look like a
-    failing one. Git runs a hook with its stdout redirected to stderr, so a
+    failing one. A line after that block that is not hook output, such as a
+    ``commit-msg`` rejection or a Git signing error, is kept. Git runs a hook
+    with its stdout redirected to stderr, so a
     pre-commit verdict arrives on stderr; stdout is kept for git's own report,
     such as a failed merge's ``CONFLICT`` lines, and is scanned for blocks on its
     own so a passing block never swallows it.
@@ -165,16 +198,47 @@ def _output_reason(result: subprocess.CompletedProcess[str]) -> str:
     return "\n".join(lines) if lines else "no output"
 
 
+class _Skip(StrEnum):
+    """Where :func:`_failing_lines` is inside a passed or skipped hook's block."""
+
+    NONE = "none"
+    STATUS = "status"  # the status line was read; metadata may follow
+    METADATA = "metadata"  # a ``- hook id:`` line was read; a blank line may follow
+    OUTPUT = "output"  # the hook's own output, up to the next blank line
+
+
+def _skip_after(state: _Skip, line: str) -> tuple[_Skip, bool]:
+    """The next skip state after *line*, and whether *line* belongs to the block.
+
+    pre-commit prints a verbose pass as the status line, the ``- `` metadata
+    lines, a blank line, the hook's output and a closing blank line. A line that
+    is none of those ends the block and is not part of it: it is git's own
+    report or another hook's, and it is kept.
+    """
+    if not line.strip():
+        if state in {_Skip.METADATA, _Skip.OUTPUT}:
+            return (_Skip.OUTPUT if state is _Skip.METADATA else _Skip.NONE), True
+        return _Skip.NONE, False
+    if state is _Skip.OUTPUT:
+        return _Skip.OUTPUT, True
+    if state in {_Skip.STATUS, _Skip.METADATA} and _HOOK_METADATA.match(line):
+        return _Skip.METADATA, True
+    return _Skip.NONE, False
+
+
 def _failing_lines(stream: str) -> list[str]:
     """The lines of one output *stream* outside every passed or skipped hook block."""
     kept: list[str] = []
-    passing = False
+    state = _Skip.NONE
     for raw in stream.splitlines():
         line = _ANSI_ESCAPE.sub("", raw)
-        status = HOOK_STATUS.search(line)
+        status = hook_status(line)
         if status is not None:
-            passing = status["status"] in _HOOK_OK_STATUSES
-        if not passing and line.strip() and not line.startswith(_NOISE_PREFIX):
+            state = _Skip.NONE if status.failed else _Skip.STATUS
+            owned = not status.failed
+        else:
+            state, owned = _skip_after(state, line)
+        if not owned and line.strip() and not line.startswith(_NOISE_PREFIX):
             kept.append(line)
     return kept
 

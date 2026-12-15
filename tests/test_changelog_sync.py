@@ -1251,7 +1251,7 @@ def test_a_failing_scanner_does_not_hide_the_freeze_hooks_rows(
     assert "output withheld" in result.detail
 
 
-def test_a_diagnostic_naming_a_scanner_file_withholds_only_its_own_block(
+def test_a_diagnostic_naming_a_scanner_file_is_not_a_scanner_report(
     straddle: ReleaseMovedRepo,
 ) -> None:
     ruff = (
@@ -1263,7 +1263,51 @@ def test_a_diagnostic_naming_a_scanner_file_withholds_only_its_own_block(
     result = sync_changelog(straddle.clone, "main")
 
     assert _ROW in result.detail
-    assert "F401" not in result.detail
+    assert "F401 unused import" in result.detail
+    assert "output withheld" not in result.detail
+
+
+def test_a_scanner_identified_by_hook_id_alone_is_withheld(
+    straddle: ReleaseMovedRepo,
+) -> None:
+    token = _slack_token()
+    scanner = (
+        "Scan staged files" + "." * 40 + "Failed\n- hook id: detect-secrets\n"
+        f"- exit code: 1\nFinding: {token}"
+    )
+    install_pre_commit_hook(straddle.clone, _printing_hook(scanner))
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert token not in result.detail
+    assert "output withheld" in result.detail
+
+
+def test_a_diagnostic_after_a_passing_hook_reaches_the_detail(
+    straddle: ReleaseMovedRepo,
+) -> None:
+    report = f"ruff{'.' * 55}Passed\ncommit-msg: subject must start with a type"
+    install_pre_commit_hook(straddle.clone, _printing_hook(report))
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert "commit-msg: subject must start with a type" in result.detail
+    assert "no output" not in result.detail
+
+
+@pytest.mark.parametrize(
+    ("text", "leftover"),
+    [
+        ("Authorization: Basic ZHVtbXk=", "ZHVtbXk="),
+        ("sk-" + "a" * 10 + "-" + "b" * 12, "b" * 12),
+    ],
+)
+def test_scrub_output_leaves_no_credential_suffix(text: str, leftover: str) -> None:
+    scrubbed = changelog_sync._scrub_output(f"row\n{text}")
+
+    assert leftover not in scrubbed
+    assert scrubbed.startswith("row\n")
 
 
 @pytest.mark.parametrize("colour", [False, True])

@@ -35,7 +35,7 @@ keeps main's line endings and a mixed-ending file is refused.
 
 Never spawns ``git merge-tree`` itself: :func:`cw.merge_probe.merge_tree` is
 the one spawner (ADR-0022 invariant 1). Imports only :mod:`cw._git`,
-:mod:`cw._text`, :mod:`cw.merge_probe`, :mod:`cw.changelog_rebuild`,
+:mod:`cw.merge_probe`, :mod:`cw.changelog_rebuild`,
 :mod:`cw.redact_post_text`, :mod:`cw.repair_disposition` and
 :mod:`cw.stage_verification.posted_text`.
 """
@@ -49,20 +49,19 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Final, cast
 
 from cw._git import run_git, run_git_unbounded
-from cw._text import redact
 from cw.changelog_rebuild import (
     ChangelogRebuildError,
     rebuild_changelog,
     released_sections_changed,
 )
 from cw.merge_probe import (
-    HOOK_STATUS,
     OUTPUT_DETAIL_LIMIT,
     PROBE_TIMEOUT_SECONDS,
     GitFailedError,
     already_merged,
     failure_detail,
     git_bounded,
+    hook_status,
     merge_tree,
     resolve_base,
 )
@@ -150,6 +149,7 @@ _ORIGIN_PREFIX: Final = "origin/"
 _OUTPUT_DETAIL_COMMANDS: Final = frozenset({"merge", "commit", "fetch"})
 #: pre-commit's own report lines, the only ones kept from a secret scanner's block.
 _HOOK_REPORT_LINE: Final = re.compile(r"- (?:hook id: \S+|exit code: \d+)\s*")
+_HOOK_ID_LINE: Final = re.compile(r"- hook id: (?P<id>\S+)\s*")
 _SCANNER_WITHHELD: Final = (
     "secret-scanning hook output withheld: it may echo the matched secret"
 )
@@ -230,11 +230,28 @@ def _failing_blocks(lines: list[str]) -> list[list[str]]:
     """
     blocks: list[list[str]] = [[]]
     for line in lines:
-        status = HOOK_STATUS.search(line)
-        if status is not None and status["status"] == "Failed":
+        status = hook_status(line)
+        if status is not None and status.failed:
             blocks.append([])
         blocks[-1].append(line)
     return [block for block in blocks if block]
+
+
+def _names_scanner(block: list[str]) -> bool:
+    """Whether *block* is a secret scanner's report.
+
+    A block that opens with a status line is that hook's: only its name and its
+    ``- hook id:`` say what it is, so a Ruff diagnostic that merely names a
+    ``test_gitleaks.py`` is not a scanner's report. A block with no status line
+    (git's own lines, or output that did not split) cannot be attributed, so
+    any scanner name in it withholds it whole.
+    """
+    if hook_status(block[0]) is None:
+        return is_secret_scanner("\n".join(block), "")
+    hook_ids = [
+        found["id"] for line in block if (found := _HOOK_ID_LINE.fullmatch(line))
+    ]
+    return is_secret_scanner("", " ".join([block[0].partition("...")[0], *hook_ids]))
 
 
 def _scrub_output(text: str) -> str:
@@ -242,21 +259,23 @@ def _scrub_output(text: str) -> str:
 
     ``redact`` alone misses a short ``password = ...`` value, AWS key ids and
     vendor tokens. No line filter knows every shape a secret scanner may echo, so
-    each failing hook's block that names a scanner is withheld whole, save its
-    hook id and exit code lines; the other hooks' blocks keep their rows. Output
-    that does not split into blocks is one block, so it is withheld whole when
-    it names a scanner. *text* must already be free of passing hooks' blocks
-    (:func:`cw.merge_probe.failure_detail` drops them), or a passing scanner
-    would withhold another hook's report. The shared public-post redactor runs
-    over everything kept, before any cap, so a token the cap would split is gone.
+    each failing hook's block that is a scanner's (:func:`_names_scanner`) is
+    withheld whole, save its hook id and exit code lines; the other hooks'
+    blocks keep their rows. Output that does not split into blocks is one block,
+    so it is withheld whole when it names a scanner. *text* must already be free
+    of passing hooks' blocks (:func:`cw.merge_probe.failure_detail` drops them),
+    or a passing scanner would withhold another hook's report. The shared
+    public-post redactor runs over everything kept, before any cap, so a token
+    the cap would split is gone. It already covers ``cw._text.redact``'s shapes,
+    in the order that leaves no tail behind, so no narrower pass runs first.
     """
     kept: list[str] = []
     for block in _failing_blocks(text.splitlines()):
-        if is_secret_scanner("\n".join(block), ""):
+        if _names_scanner(block):
             kept.extend(_withhold_scanner(block))
         else:
             kept.extend(block)
-    return redact_secrets(redact(withhold_secret_lines("\n".join(kept))))
+    return redact_secrets(withhold_secret_lines("\n".join(kept)))
 
 
 def _checked(
