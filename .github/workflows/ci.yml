@@ -8,9 +8,11 @@ on:
 
 # A new push to a PR cancels that PR's in-flight run: auto-dev workers push fix
 # commits back to back, and each superseded run otherwise billed to the end.
-# Runs on `main` are never cancelled, so every merged commit gets a full result.
+# Runs on `main` get one group per commit (#4349). A shared group keeps only one
+# pending run and cancels the older one even with cancel-in-progress false, and
+# Release Tag never tags a commit whose CI run was cancelled.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -79,12 +81,14 @@ jobs:
       # Measures both worker-loaded source trees so the diff-cover step below
       # sees `.claude/scripts` diffs too (#2249). No --cov-fail-under here: one
       # blended figure would let src/cw regress behind the scripts tree.
-      # `-n auto` parallelises across the runner's cores; COVERAGE_CORE=sysmon
-      # (3.12+) removes the default tracer's ~33% overhead.
+      # `-n logical` starts one worker per logical CPU (`auto` counts physical
+      # cores); COVERAGE_CORE=sysmon (3.12+) removes the default tracer's ~33%
+      # overhead. No terminal report here: the floors step prints one table per
+      # source tree (#4349).
       - name: Test (unit) with coverage
         env:
           COVERAGE_CORE: sysmon
-        run: uv run pytest tests/ -n auto --tb=short -m 'not integration' --cov=cw --cov=.claude/scripts --cov-report=term --cov-report=xml
+        run: uv run pytest tests/ -n logical --tb=short -m 'not integration' --cov=cw --cov=.claude/scripts --cov-report=xml
 
       # One floor per source tree, read from the `.coverage` file the unit step
       # just wrote (#2249). Ratchet: when a PR lifts `.claude/scripts` coverage,
@@ -95,7 +99,7 @@ jobs:
           uv run coverage report --include='.claude/scripts/*' --fail-under=84
 
       - name: Test (integration)
-        run: uv run pytest tests/ -v --tb=short -m integration
+        run: uv run pytest tests/ --tb=short -m integration
 
       - name: Patch coverage (diff-cover vs origin/main)
         if: github.event_name == 'pull_request'
@@ -155,7 +159,7 @@ jobs:
         run: uv sync --locked --dev --extra mcp
 
       - name: Test (platform-sensitive + integration)
-        run: uv run pytest tests/ -n auto --tb=short -m 'platform_sensitive or integration'
+        run: uv run pytest tests/ -n logical --tb=short -m 'platform_sensitive or integration'
 
   package-smoke:
     runs-on: ubuntu-latest

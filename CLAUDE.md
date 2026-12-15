@@ -82,7 +82,7 @@ uv run python .claude/scripts/check_imports.py                   # 6. Smoke-impo
 uv run python .claude/scripts/check_changelog_frozen.py          # 7. Freeze released CHANGELOG sections
 uv run pre-commit run actionlint --all-files                     # 8. Lint workflows (actionlint)
 uv run pre-commit run --all-files                                # 9. Hooks
-uv run --extra mcp pytest tests/ -n auto -m 'not integration' \
+uv run --extra mcp pytest tests/ -n logical -m 'not integration' \
   --cov=cw --cov=.claude/scripts --cov-report=xml && uv run coverage report --include='src/cw/*' --fail-under=88 && uv run coverage report --include='.claude/scripts/*' --fail-under=84  # 10. Unit + per-tree cov (src/cw ≥88%, .claude/scripts ≥84%)
 uv run pytest tests/ -m integration                              # 11. Integration
 uv run diff-cover coverage.xml --compare-branch=origin/main \
@@ -177,7 +177,7 @@ packages, the check prints the exact replacement lines to paste into
 `.pre-commit-config.yaml`. It does not pin transitive dependencies. It fires
 when `.pre-commit-config.yaml` or `uv.lock` is staged, and on `--all-files`.
 
-Gate 10 runs pytest under xdist (`-n auto`, as CI does) (#3070), for speed.
+Gate 10 runs pytest under xdist (`-n logical`, as CI does) (#3070), for speed.
 Headless workers run every gate as a gate job (`.claude/scripts/gate_job.py`),
 which has no time limit, so `quality_gates.timeouts` is a slow-gate signal
 only, never a budget.
