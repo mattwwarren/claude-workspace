@@ -66,9 +66,9 @@ PARK_GUIDANCE: dict[str, str] = {
     ),
     REVIEW_ENGINE_UNSUPPORTED_DISPOSITION: (
         "The client sets review.engine, but this REVIEW lane cannot run it: an"
-        " opencode or local lane never can, and a codex lane needs a valid"
-        " cw-engine.json beside SKILL.md on the default branch. Fix the lane"
-        " config (claude-native or codex), or add or repair cw-engine.json"
+        " opencode or local lane never can, and a codex lane refuses a"
+        " cw-engine.json that is invalid or does not declare codex. Fix the lane"
+        " config (claude-native or codex), or repair cw-engine.json"
         " (`cw review engine validate --kind manifest`), then"
         " `cw dev-queue requeue`."
     ),
