@@ -25,19 +25,17 @@ and the ledger, and names the run and the resume state only for typing.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING
 
-from cw.codex_plan._approval import parse_time
 from cw.codex_plan._exits import _bound, _Exit, _write_draft_best_effort
 from cw.codex_plan._ledger_review import open_finding_lines
-from cw.codex_plan._post import decision_park_heading, render_park_comment
+from cw.codex_plan._post import render_park_comment
 from cw.codex_plan._result import (
     PLAN_AMBIGUITIES_PENDING,
     STAGE_PLAN_REVIEWED,
     clean_plan_text,
     draft_fingerprint_on_disk,
 )
-from cw.codex_plan._settle import ROW_SETTLEMENT_PREFIX, parse_item_id
 from cw.codex_plan._tracker import SOURCE_NONE
 from cw.codex_review import CODEX_ERROR
 from cw.exceptions import CwError
@@ -48,46 +46,21 @@ from cw.plan_ledger import (
     open_decisions,
     record_decision_park,
 )
+from cw.plan_review import (
+    RESOLVE_NEXT_ACTION,
+    answered_decision_ids,
+    decision_items,
+    source_times,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Sequence
 
     from cw.auto_dev_result import AutoDevResult
-    from cw.codex_plan._result import PlanSettlement
     from cw.codex_plan._resume import TrackerState
     from cw.codex_plan._run import _Run
     from cw.codex_plan._settle import SettleOutcome
-    from cw.models.operator_resolution import OperatorResolution
     from cw.plan_ledger import DecisionPark, LedgerFinding
-
-#: The next action of a decision park, as the PLAN contract names it.
-RESOLVE_NEXT_ACTION: Final = "user_resolve_ambiguities"
-#: The second alternative every decision item offers.
-ALT_OTHER: Final = "(b) other: see the resolution text"
-_NO_SUMMARY: Final = "(no summary)"
-_ANSWER_LETTER: Final = "A"
-
-
-def _one_line(text: str) -> str:
-    """*text* with every whitespace run collapsed, so it stays one item line."""
-    return " ".join(text.split())
-
-
-def decision_items(records: Sequence[LedgerFinding]) -> list[dict[str, Any]]:
-    """One park item per decision, in ledger order; no finding id in any value."""
-    items: list[dict[str, Any]] = []
-    for record in records:
-        fix = _one_line(record.suggested_fix)
-        items.append(
-            {
-                "question": _one_line(record.summary) or _NO_SUMMARY,
-                "plan_assumption": fix,
-                "alternatives": [f"(a) {fix}", ALT_OTHER],
-                "why_it_matters": _one_line(record.consequence),
-                "ticket_evidence": _one_line(record.evidence),
-            }
-        )
-    return items
 
 
 def _parked(
@@ -211,58 +184,6 @@ def reemit_unanswered(
     return _Exit(result, post, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
 
 
-def source_times(
-    resolutions: Sequence[OperatorResolution],
-    comments: Sequence[Mapping[str, object]],
-) -> dict[str, datetime]:
-    """Each settlement source's time: ``row:<round>`` and comment ids.
-
-    A naive row time is UTC; a comment whose ``createdAt`` cannot be parsed
-    is left out, so a claim from it is not attributable (fail closed).
-    """
-    times = {
-        f"{ROW_SETTLEMENT_PREFIX}{entry.round}": _utc(entry.recorded_at)
-        for entry in resolutions
-    }
-    for comment in comments:
-        created = parse_time(comment.get("createdAt"))
-        if created is not None:
-            times[str(comment["id"])] = created
-    return times
-
-
-def answered_decision_ids(
-    park: DecisionPark,
-    accepted: Sequence[PlanSettlement],
-    times: Mapping[str, datetime],
-    newest_body: str | None,
-) -> frozenset[str]:
-    """The decision ids *accepted* settlements answer for the stored *park*.
-
-    The newest park comment must be this decision park (it carries the
-    ``### Decision park <n>`` line); each claim must name an ``A`` item of
-    the park's ordinal and number, from a source strictly newer than the
-    park.
-    """
-    heading = decision_park_heading(park.ordinal)
-    if newest_body is None or heading not in newest_body.splitlines():
-        return frozenset()
-    answered: set[str] = set()
-    for claim in accepted:
-        parsed = parse_item_id(claim.item_id)
-        if parsed is None:
-            continue
-        ordinal, letter, number = parsed
-        if letter != _ANSWER_LETTER or ordinal != park.ordinal:
-            continue
-        if not 1 <= number <= len(park.finding_ids):
-            continue
-        at = times.get(claim.source)
-        if at is not None and at > park.parked_at:
-            answered.add(park.finding_ids[number - 1])
-    return frozenset(answered)
-
-
 def note_answered_decisions(
     run: _Run, outcome: SettleOutcome, state: TrackerState
 ) -> None:
@@ -287,12 +208,7 @@ def note_answered_decisions(
 
 
 __all__ = [
-    "ALT_OTHER",
-    "RESOLVE_NEXT_ACTION",
-    "answered_decision_ids",
-    "decision_items",
     "note_answered_decisions",
     "park_exit",
     "reemit_unanswered",
-    "source_times",
 ]

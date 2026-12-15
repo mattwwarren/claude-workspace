@@ -28,15 +28,7 @@ from cw.auto_dev_result.schema._vocab import (
     PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
     PLAN_UNREVIEWABLE_BLOCKER_REASON,
 )
-from cw.codex_plan._plan_rules import PLAN_RULE_LIST_VERSION
-from cw.codex_plan._result import (
-    PLAN_DECISION_UNATTRIBUTED_PREFIX,
-    PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX,
-    PLAN_DISPUTE_IGNORED_PREFIX,
-    PLAN_LEDGER_NOT_RECORDED_PREFIX,
-    PLAN_STATUS_IGNORED_PREFIX,
-    draft_body,
-)
+from cw.codex_plan._result import draft_body
 from cw.codex_plan._stations import PLAN_REVIEWER, StationBlock
 from cw.codex_review import CODEX_ERROR
 from cw.exceptions import CwError
@@ -62,6 +54,14 @@ from cw.plan_ledger import (
     reopenable_ids,
     status_errors,
 )
+from cw.plan_review import (
+    PLAN_DECISION_UNATTRIBUTED_PREFIX,
+    PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_DISPUTE_IGNORED_PREFIX,
+    PLAN_LEDGER_NOT_RECORDED_PREFIX,
+    PLAN_STATUS_IGNORED_PREFIX,
+)
+from cw.plan_review._plan_rules import PLAN_RULE_LIST_VERSION
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence

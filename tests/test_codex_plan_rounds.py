@@ -19,11 +19,7 @@ from unittest.mock import patch
 import pytest
 from freezegun import freeze_time
 
-from cw.codex_plan._result import (
-    PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX,
-    PLAN_MD_RELATIVE_PATH,
-    write_plan_draft,
-)
+from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH, write_plan_draft
 from cw.codex_plan._revise import REVISION_HEADER
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_review import CODEX_MODEL_CAPACITY
@@ -31,6 +27,7 @@ from cw.codex_runner import CodexRunResult
 from cw.models.operator_resolution import OperatorResolution
 from cw.plan_fingerprint import LeadingBlock, compute_plan_draft_fingerprint
 from cw.plan_ledger import FindingStatus
+from cw.plan_review import PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX
 from tests._shared.plan_round_harness import (
     LARGE,
     PLAN,

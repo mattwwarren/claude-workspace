@@ -24,26 +24,14 @@ from freezegun import freeze_time
 
 from cw.auto_dev_result import AutoDevResult
 from cw.auto_dev_result.parse import extract_block
-from cw.codex_plan._decisions import (
-    ALT_OTHER,
-    RESOLVE_NEXT_ACTION,
-    answered_decision_ids,
-    decision_items,
-    source_times,
-)
-from cw.codex_plan._post import (
-    decision_park_heading,
-    post_plan_comment,
-    render_park_comment,
-)
+from cw.codex_plan._post import post_plan_comment, render_park_comment
 from cw.codex_plan._result import (
-    PLAN_DECISION_UNATTRIBUTED_PREFIX,
     PLAN_MD_RELATIVE_PATH,
     on_disk_leading_block,
     read_resume_draft,
     write_plan_draft,
 )
-from cw.codex_plan._settle import ParkState, parse_item_id, validate_settlements
+from cw.codex_plan._settle import ParkState, validate_settlements
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_runner import CodexRunResult
 from cw.context_queue_metadata import operator_resolutions_source
@@ -56,7 +44,12 @@ from cw.plan_ledger import (
     LedgerFinding,
     commit_ledger,
 )
-from tests._shared.plan_ledger_builders import make_ledger_finding
+from cw.plan_review import (
+    ALT_OTHER,
+    PLAN_DECISION_UNATTRIBUTED_PREFIX,
+    RESOLVE_NEXT_ACTION,
+    decision_park_heading,
+)
 from tests._shared.plan_park_builders import PARK_BODY, settlement_claim
 from tests._shared.plan_round_harness import (
     MUST_FIX,
@@ -693,97 +686,3 @@ def test_a_failed_park_record_blocks_codex_error(
     assert result.blocker.retry_eligible is False
     assert result.blocker.details == "plan ledger not recorded: OSError"
     assert h.entries() == []
-
-
-# --- pure attribution ----------------------------------------------------------
-
-
-_DECISION_PARK = DecisionPark(ordinal=1, parked_at=_PARKED, finding_ids=("PF-x-1",))
-_SECOND_PARK = DecisionPark(ordinal=2, parked_at=_PARKED, finding_ids=("PF-x-1",))
-_BODY_1 = f"{PARK_BODY}\n\n{decision_park_heading(1)}\n"
-_BODY_2 = f"{PARK_BODY}\n\n{decision_park_heading(2)}\n"
-_FRESH = {"row:1": _AFTER}
-
-
-@pytest.mark.parametrize(
-    ("claim", "times", "body", "park", "answered"),
-    [
-        ("A1", _FRESH, _BODY_1, _DECISION_PARK, {"PF-x-1"}),
-        ("R2.A1", _FRESH, _BODY_1, _DECISION_PARK, set()),
-        ("P1", _FRESH, _BODY_1, _DECISION_PARK, set()),
-        ("A2", _FRESH, _BODY_1, _DECISION_PARK, set()),
-        ("A1", {"row:1": _PARKED}, _BODY_1, _DECISION_PARK, set()),
-        ("A1", {}, _BODY_1, _DECISION_PARK, set()),
-        ("A1", _FRESH, PARK_BODY, _DECISION_PARK, set()),
-        ("A1", _FRESH, None, _DECISION_PARK, set()),
-        ("R2.A1", _FRESH, _BODY_2, _SECOND_PARK, {"PF-x-1"}),
-        ("A1", _FRESH, _BODY_2, _SECOND_PARK, set()),
-        ("R2.A1", _FRESH, _BODY_1, _SECOND_PARK, set()),
-    ],
-    ids=[
-        "answered",
-        "ordinal-mismatch",
-        "premise-letter",
-        "number-out-of-range",
-        "source-at-park-time",
-        "unknown-source",
-        "not-the-decision-park",
-        "no-park-body",
-        "qualified-at-two",
-        "bare-at-two",
-        "heading-of-another-ordinal",
-    ],
-)
-def test_answered_decision_ids(
-    claim: str,
-    times: dict[str, datetime],
-    body: str | None,
-    park: DecisionPark,
-    answered: set[str],
-) -> None:
-    claims = [settlement_claim(claim, "ADOPTED", "row:1")]
-    assert answered_decision_ids(park, claims, times, body) == answered
-
-
-def test_parse_item_id() -> None:
-    assert parse_item_id("A1") == (1, "A", 1)
-    assert parse_item_id("R3.P12") == (3, "P", 12)
-    assert parse_item_id("Q1") is None
-
-
-def test_source_times_reads_rows_and_comment_times() -> None:
-    naive = OperatorResolution(
-        text="x",
-        recorded_at=_PARKED.replace(tzinfo=None),
-        actor="op",
-        round=2,
-    )
-    comments: list[dict[str, object]] = [
-        {"id": "c1", "createdAt": "2026-12-15T11:00:00Z"},
-        {"id": "c2", "createdAt": "not a time"},
-        {"id": "c3"},
-    ]
-    assert source_times([naive], comments) == {
-        "row:2": _PARKED,
-        "c1": _AFTER,
-    }
-
-
-def test_decision_items_never_carry_finding_ids() -> None:
-    record = make_ledger_finding(
-        "PF-abcdef12-7",
-        kind="decision",
-        summary="  ",
-        suggested_fix="fix\nit",
-        consequence="why",
-        evidence="ev",
-    )
-    (item,) = decision_items([record])
-    assert item == {
-        "question": "(no summary)",
-        "plan_assumption": "fix it",
-        "alternatives": ["(a) fix it", ALT_OTHER],
-        "why_it_matters": "why",
-        "ticket_evidence": "ev",
-    }
-    assert "PF-" not in json.dumps(item)

@@ -10,7 +10,6 @@ import pytest
 from cw.auto_dev_result import AutoDevResult
 from cw.auto_dev_result.parse import extract_block
 from cw.codex_plan._post import PARK_HEADER
-from cw.codex_plan._result import PlanSettlement
 from cw.codex_plan._settle import (
     DEFERRED_STUB,
     ParkState,
@@ -21,6 +20,7 @@ from cw.codex_plan._settle import (
 )
 from cw.codex_plan._tracker import observe_tracker
 from cw.gh import agent_marked_body
+from cw.plan_review import PlanSettlement
 from cw.ticket_snapshot import Purpose, SnapshotContext, bound_comments
 from cw.tracker_post import split_text, wrap_part
 from tests._shared.plan_park_builders import PARK_BODY as _PARK_BODY

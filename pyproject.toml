@@ -272,6 +272,14 @@ ignore = [
     # `src/cw/review_findings/_models.py` TC001 case above.
     "TC001",
 ]
+"src/cw/codex_plan/_result.py" = [
+    # `PlanTurnDocument.settlements: list[PlanSettlement]` is a pydantic field
+    # annotation, so `cw.plan_review.PlanSettlement` must be importable at
+    # runtime for pydantic to resolve it at class-build time. Same case as the
+    # blocks above; it fires because RFC 0024 P8 (#4258) moved the model into
+    # the lane-neutral `cw.plan_review` package.
+    "TC001",
+]
 "src/cw/review_convergence/_identity.py" = [
     # `FindingIdentity.severity: Severity` is a pydantic field annotation, so
     # `cw.review_findings.Severity` must be importable at runtime for pydantic

@@ -19,10 +19,7 @@ import pytest
 from freezegun import freeze_time
 
 from cw.codex_plan._exits import _Exit
-from cw.codex_plan._plan_record import (
-    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
-    PLAN_SPEC_FRICTION_PREFIX,
-)
+from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
 from cw.codex_plan._reemit import REEMIT_HEADER
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
@@ -63,6 +60,7 @@ from cw.plan_fingerprint import (
     parse_leading_block,
     render_leading_block,
 )
+from cw.plan_review import PLAN_RULE_DOWNGRADE_FRICTION_PREFIX
 from cw.ticket_snapshot import SnapshotContext, write_snapshot
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._review_convergence_helpers import codex_audit_fixture

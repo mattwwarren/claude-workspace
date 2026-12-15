@@ -30,14 +30,7 @@ from cw.codex_plan._ledger_review import (
     reviewer_gate,
     row_resolutions,
 )
-from cw.codex_plan._plan_record import PLAN_RULE_DOWNGRADE_FRICTION_PREFIX
-from cw.codex_plan._result import (
-    PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX,
-    PLAN_DISPUTE_IGNORED_PREFIX,
-    PLAN_LEDGER_NOT_RECORDED_PREFIX,
-    PLAN_STATUS_IGNORED_PREFIX,
-    FindingDispute,
-)
+from cw.codex_plan._result import FindingDispute
 from cw.codex_plan._revise import REVISION_HEADER, render_revision_prompt
 from cw.codex_plan._revise import render_blocking_findings as render_blocking
 from cw.codex_plan._rounds import _unconverged
@@ -60,6 +53,13 @@ from cw.plan_ledger import (
     current_ledger,
     plan_sections,
     write_ledger,
+)
+from cw.plan_review import (
+    PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_DISPUTE_IGNORED_PREFIX,
+    PLAN_LEDGER_NOT_RECORDED_PREFIX,
+    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_STATUS_IGNORED_PREFIX,
 )
 from cw.usage_flow import MUST_FIX_LINE_PREFIX, OPEN_DECISIONS_DETAILS_HEADER
 from tests._codex_review_helpers import TEST_OWNER

@@ -10,10 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from cw.codex_plan._exits import _Exit
-from cw.codex_plan._plan_record import (
-    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
-    PLAN_SPEC_FRICTION_PREFIX,
-)
+from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
 from cw.codex_plan._result import (
     PLAN_MD_RELATIVE_PATH,
     STAGE_PLAN_REVIEWED,
@@ -36,6 +33,7 @@ from cw.plan_fingerprint import (
     compute_body_sha,
     compute_plan_draft_fingerprint,
 )
+from cw.plan_review import PLAN_RULE_DOWNGRADE_FRICTION_PREFIX
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result

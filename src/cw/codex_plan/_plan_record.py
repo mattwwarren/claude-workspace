@@ -2,7 +2,7 @@
 
 Two records: one friction token per station's agent spec (its source and a
 short sha256), and one per Plan Reviewer ``MUST_FIX`` that
-:func:`~cw.codex_plan._plan_assess.assess_finding` would downgrade. Both are
+:func:`~cw.plan_review._plan_assess.assess_finding` would downgrade. Both are
 record-only: no token's presence changes a block, a finding line or a comment.
 The third kind, a waiver token (#4250), records a gate outcome: it names an
 optional document the Soundness station was allowed to find missing. A
@@ -18,29 +18,28 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
 from cw.atomic import atomic_write_text
-from cw.codex_plan._plan_assess import assess_document
-from cw.codex_plan._plan_rules import PLAN_RULE_LIST_VERSION
-from cw.codex_review import PLAN_REVIEWER_ROLE, _persist_codex_role_document
+from cw.codex_review import _persist_codex_role_document
 from cw.executor_diagnostics import diagnostics_bundle_dir
+from cw.plan_review._friction import downgrade_token
+from cw.plan_review._plan_assess import assess_document
+from cw.plan_review._plan_rules import PLAN_RULE_LIST_VERSION
 from cw.review_engine.constants import role_slug
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from cw.codex_plan._plan_assess import PlanFindingAssessment
     from cw.executor_diagnostics import ExecutorName
+    from cw.plan_review._plan_assess import PlanFindingAssessment
     from cw.review_findings import AgentSpecSource, ReviewerFindingsDocument
 
 _log = logging.getLogger(__name__)
 
 PLAN_SPEC_FRICTION_PREFIX: Final = "plan spec: "
-PLAN_RULE_DOWNGRADE_FRICTION_PREFIX: Final = "plan rule downgrade (record-only): "
 #: A waiver token records a gate outcome (a degraded Soundness station passed on
 #: a confirmed-missing optional document), unlike the record-only tokens above.
 PLAN_SOUNDNESS_WAIVER_FRICTION_PREFIX: Final = (
@@ -51,8 +50,6 @@ PLAN_SOUNDNESS_WAIVER_FRICTION_PREFIX: Final = (
 SIDECAR_SCHEMA_VERSION: Final = 1
 #: Hex digits of a spec hash a friction token shows.
 _SHORT_SHA: Final = 12
-#: A value a friction token may show as is; anything else renders ``other``.
-_ID_SHAPE: Final = re.compile(r"[A-Za-z0-9.-]{1,16}")
 
 
 @dataclass(frozen=True)
@@ -73,25 +70,10 @@ def spec_record(role: str, text: str, source: AgentSpecSource) -> SpecRecord:
     return SpecRecord(role=role, source=source, sha256=_sha256(text))
 
 
-def _shown(value: str | None) -> str:
-    if value is None:
-        return "none"
-    return value if _ID_SHAPE.fullmatch(value) else "other"
-
-
 def _spec_token(record: SpecRecord) -> str:
     return (
         f"{PLAN_SPEC_FRICTION_PREFIX}{record.role} source={record.source} "
         f"sha256={record.sha256[:_SHORT_SHA]}"
-    )
-
-
-def _downgrade_token(assessment: PlanFindingAssessment) -> str:
-    return (
-        f"{PLAN_RULE_DOWNGRADE_FRICTION_PREFIX}{PLAN_REVIEWER_ROLE} "
-        f"finding={assessment.finding_index} check={_shown(assessment.check)} "
-        f"rule={_shown(assessment.rule_id)} reason={assessment.reason} "
-        f"{assessment.severity}->{assessment.effective_severity}"
     )
 
 
@@ -102,7 +84,7 @@ def station_friction(
 ) -> list[str]:
     """The stations' friction tokens: spec, downgrade, then waiver tokens."""
     tokens = list(dict.fromkeys(_spec_token(record) for record in spec_records))
-    tokens.extend(_downgrade_token(a) for a in assessments if a.downgraded)
+    tokens.extend(downgrade_token(a) for a in assessments if a.downgraded)
     tokens.extend(
         f"{PLAN_SOUNDNESS_WAIVER_FRICTION_PREFIX}{name}"
         for name in dict.fromkeys(waived_documents)
@@ -165,7 +147,6 @@ def persist_plan_reviewer_document(
 
 
 __all__ = [
-    "PLAN_RULE_DOWNGRADE_FRICTION_PREFIX",
     "PLAN_SOUNDNESS_WAIVER_FRICTION_PREFIX",
     "PLAN_SPEC_FRICTION_PREFIX",
     "SpecRecord",

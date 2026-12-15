@@ -142,9 +142,10 @@ if TYPE_CHECKING:
     from typing import Any
 
     from cw.auto_dev_result import AutoDevResult
-    from cw.codex_plan._result import PlanSettlement, ResumeDraft
+    from cw.codex_plan._result import ResumeDraft
     from cw.codex_runner import CodexRunner, CodexRunResult
     from cw.models import ClientConfig, TicketTask
+    from cw.plan_review import PlanSettlement
     from cw.ticket_snapshot import SnapshotContext, TicketSnapshot
 
 _log = logging.getLogger(__name__)

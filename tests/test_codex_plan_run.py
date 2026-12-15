@@ -20,15 +20,8 @@ from freezegun import freeze_time
 from cw.auto_dev_result import AutoDevResult
 from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_plan_stage
-from cw.codex_plan._plan_record import (
-    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
-    PLAN_SPEC_FRICTION_PREFIX,
-)
-from cw.codex_plan._plan_rules import PLAN_RULE_LIST_VERSION
-from cw.codex_plan._result import (
-    PLAN_LEDGER_NOT_RECORDED_PREFIX,
-    PLAN_MD_RELATIVE_PATH,
-)
+from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
+from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH
 from cw.codex_plan._revise import REVISION_HEADER
 from cw.codex_plan._settle import DEFERRED_STUB
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
@@ -53,6 +46,11 @@ from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
 from cw.plan_ledger import PlanLedger, read_ledger
+from cw.plan_review import (
+    PLAN_LEDGER_NOT_RECORDED_PREFIX,
+    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+)
+from cw.plan_review._plan_rules import PLAN_RULE_LIST_VERSION
 from cw.tracker import TRACKER_GITHUB_ISSUES, TRACKER_LINEAR
 from tests._backend_mcp_helpers import (
     McpStage,

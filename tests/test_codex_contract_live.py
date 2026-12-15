@@ -36,11 +36,6 @@ from typing import TYPE_CHECKING
 import pytest
 from pydantic import ValidationError
 
-from cw.codex_plan._plan_schema import (
-    PLAN_REVIEWER_OUTPUT_SCHEMA,
-    PlanStationDocument,
-    parse_plan_reviewer_output,
-)
 from cw.codex_plan._stations import PLAN_REVIEWER, build_station_prompt
 from cw.codex_review import (
     _OUTPUT_INSTRUCTIONS,
@@ -57,6 +52,11 @@ from cw.codex_review import (
 from cw.codex_review._audit_events import _parse_codex_audit_events
 from cw.codex_runner import CodexRunResult, RealCodexRunner
 from cw.openai_strict_schema import to_openai_strict_schema
+from cw.plan_review._plan_schema import (
+    PLAN_REVIEWER_OUTPUT_SCHEMA,
+    PlanStationDocument,
+    parse_plan_reviewer_output,
+)
 from cw.review_findings import ReviewerFindingsDocument, consolidate_verdict
 from tests._codex_review_helpers import TEST_OWNER, _task
 from tests._shared.git_repos import git_in
