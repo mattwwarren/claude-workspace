@@ -20,11 +20,13 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from cw import config
 from cw.config import CMD_KEY, PID_KEY, dispatch_loop_lock, dispatch_loop_lock_file
 from cw.exceptions import DispatchLoopLockedError
 
 if TYPE_CHECKING:
     from multiprocessing.synchronize import Event as EventType
+    from pathlib import Path
 
 pytestmark = pytest.mark.platform_sensitive
 
@@ -102,47 +104,32 @@ def test_malformed_or_empty_holder_content_falls_back_to_unknown(
         fd.close()
 
 
-def _hold_lock_forever(ready: EventType) -> None:
-    """Child entrypoint: acquire the lock, signal readiness, then block."""
+def _hold_lock_forever(ready: EventType, lock_path: Path) -> None:
+    # Spawn imports cw.config afresh, without the parent's tmp_config_dir patches.
+    config.STATE_DIR = lock_path.parent
+    config.DISPATCH_LOOP_LOCK = lock_path
     with dispatch_loop_lock():
         ready.set()
         time.sleep(30)
 
 
 def test_sigkill_leaves_no_stale_lock() -> None:
-    """A SIGKILLed holder leaves no stale lock — the kernel releases flock on death.
-
-    This is the one acceptance-criterion test that genuinely needs a second OS
-    process: flock is released when a process's fd table is torn down, which a
-    thread-based simulation cannot exercise.
-
-    Why ``get_context("fork")`` specifically: ``spawn`` would re-import
-    ``cw.config`` fresh in the child, losing the ``tmp_config_dir`` fixture's
-    monkeypatch of ``DISPATCH_LOOP_LOCK`` and pointing the child at the real
-    ``~/.local/share/cw`` lock path instead of the test's tmp dir. CI's
-    ``test-macos`` job runs this file (it is ``platform_sensitive``), and on
-    macOS ``fork``-based multiprocessing carries known caveats in
-    multi-threaded processes; this repo has no other
-    ``multiprocessing`` usage yet to confirm against. pytest itself does not
-    run multi-threaded by default, so no threads should be alive across this
-    fork -- if this test ever flakes specifically on the macOS CI job, that
-    assumption is the first thing to revisit.
-    """
-    ctx = multiprocessing.get_context("fork")
+    """The kernel releases the holder's flock on SIGKILL, without Python cleanup."""
+    ctx = multiprocessing.get_context("spawn")
     ready = ctx.Event()
-    proc = ctx.Process(target=_hold_lock_forever, args=(ready,))
+    proc = ctx.Process(
+        target=_hold_lock_forever, args=(ready, dispatch_loop_lock_file())
+    )
     proc.start()
     try:
         assert ready.wait(timeout=10), "child never acquired the lock"
-        # The child holds the lock; a same-process acquisition must be denied.
         with pytest.raises(DispatchLoopLockedError), dispatch_loop_lock():
             pass
-        assert proc.pid is not None
-        os.kill(proc.pid, signal.SIGKILL)
     finally:
+        if proc.is_alive():
+            proc.kill()
         proc.join(timeout=10)
-    assert not proc.is_alive()
-    # The kernel released the flock on the child's death — re-acquire freely.
+    assert proc.exitcode == -signal.SIGKILL
     with dispatch_loop_lock():
         pass
 
