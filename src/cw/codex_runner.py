@@ -237,8 +237,6 @@ class RealCodexRunner:
             proc.kill()
             # __exit__ closes the pipes without reading them (a grandchild may
             # still hold the write ends), then reaps the child.
-            # __exit__ closes the pipes without reading them (a grandchild may
-            # still hold the write ends), then reaps the child.
             with proc:
                 return CodexRunResult(
                     returncode=-1, stdout="", stderr="", timed_out=True

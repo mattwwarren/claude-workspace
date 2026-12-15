@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A timed-out codex run no longer leaves its pipes open (#4350).**
+- **A timed-out codex run no longer leaves its pipes open (#4350).** On a timeout `RealCodexRunner.run` now closes the child's stdin, stdout and stderr pipes and reaps it; the returned `timed_out` result is unchanged.
 
 - **The codex PLAN planner now receives its brief: the "Prompt must include" list, the body/comment precedence rule and the marker-count rule (#4356).** The rendered PLAN prompt dropped those blocks because `auto-dev-plan.md` carried them under one unranged element, so a codex planner was never asked for `## Patterns Found` or `## Touch-point Contract`, which codex review requires. The PLAN addendum now also states the park rule for open ambiguities and premises, the lettered-alternatives requirement, the park `next_actions` verbs and the `no_op` and `blocked` result shapes. Operators: a codex PLAN turn now writes these sections, so a plan that previously failed review for their absence will now pass them; no config change is needed.
 

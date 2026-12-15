@@ -522,7 +522,10 @@ def drive_sse_route(
     replaying (which calls the bus's own subscribe) still reaches the caller's
     history assertion instead of timing out. ``broadcast_after_subscribe``
     broadcasts one event and returns a marker the body must contain; the helper
-    waits for it, then cancels the route.
+    waits for it, then ends the route with ``http.disconnect``. The route is
+    not cancelled: cancelling its task group leaks the two memory streams mcp's
+    ``connect_sse`` owns, which only close when the route returns by itself
+    (#4350).
     """
     import queue
 
