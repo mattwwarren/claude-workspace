@@ -193,13 +193,8 @@ def _unusable(
     reason: VerdictReason,
     details: str,
     friction: list[str],
-    advisory: bool,
 ) -> LedgerVerdict:
     """A review that records nothing: ``plan_unreviewable``, count reset."""
-    if advisory:
-        return LedgerVerdict(
-            action=Disposition.PROCEED, reason=VerdictReason.ADVISORY, friction=friction
-        )
     used = _count(client, ticket_id)
     stored = reset_revisions(client, ticket_id)
     return LedgerVerdict(
@@ -441,7 +436,6 @@ def record_review(
             reason=unusable or VerdictReason.REVIEWER_OUTPUT_UNPARSEABLE,
             details=details,
             friction=friction,
-            advisory=advisory,
         )
     try:
         return _record(
@@ -504,7 +498,7 @@ def _record(
         plan_text=body,
         draft_fingerprint=compute_plan_draft_fingerprint(plan_text),
         findings=_reviewed(document, assessments, quote_verdicts, before),
-        reviewed=not errors,
+        reviewed=binding and not errors,
         binding=binding,
         statuses=statuses,
         park_when=decision if binding else None,

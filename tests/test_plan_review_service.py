@@ -419,10 +419,18 @@ def test_a_reviewer_that_is_not_ok_is_unreviewable(
     assert current_ledger(client, ACME_TICKET).findings == ()
 
 
-def test_an_unusable_advisory_review_proceeds(client: ClientConfig) -> None:
+def test_an_unusable_advisory_review_is_unreviewable(client: ClientConfig) -> None:
     verdict = _record(client, "not json", advisory=True)
-    assert verdict.action is Disposition.PROCEED
-    assert verdict.reason is VerdictReason.ADVISORY
+    assert verdict.action is Disposition.PLAN_UNREVIEWABLE
+    assert verdict.reason is VerdictReason.REVIEWER_OUTPUT_UNPARSEABLE
+
+
+def test_an_advisory_only_record_cannot_be_closed(client: ClientConfig) -> None:
+    _record(client, _message(), advisory=True)
+    assert not _stored().reviewed
+    with pytest.raises(LedgerError, match="reviewed"):
+        service.close_round(client, ACME_TICKET)
+    assert not _stored().completed
 
 
 def test_an_advisory_write_failure_is_a_friction_token(
