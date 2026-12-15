@@ -53,6 +53,7 @@ from cw.models import (
     CwState,
     QueueItemStatus,
     SessionOrigin,
+    SessionPurpose,
     SessionStatus,
 )
 from cw.native_daemon import get_native_daemon_client, resolve_permission_mode
@@ -98,7 +99,7 @@ _PARK_NOT_RESOLVABLE_REASON = (
 # Purposes that receive worktree cwd (impl works on the feature branch).
 # Moved verbatim from the deleted ``cw.session`` (RFC 0013 D-S4, #2129) with
 # the resume helpers below. ``idea`` left this set with #2130 (RFC 0013 A2).
-WORKTREE_PURPOSES: frozenset[str] = frozenset({"impl"})
+WORKTREE_PURPOSES: frozenset[str] = frozenset({SessionPurpose.IMPL.value})
 
 
 def _resolve_resume_cwd(session: Session, client: ClientConfig) -> Path:

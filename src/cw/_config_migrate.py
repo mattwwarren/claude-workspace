@@ -17,6 +17,7 @@ from cw.models import (
     CW_STATE_SCHEMA_VERSION,
     DEFAULT_LOCAL_LIVENESS_BACKEND,
     SessionOrigin,
+    SessionPurpose,
 )
 from cw.native_daemon import SHORT_SESSION_ID_RE
 
@@ -28,7 +29,10 @@ _VALID_SESSION_ORIGINS = frozenset(v.value for v in SessionOrigin)
 # SessionPurpose values retired by #2130 (RFC 0013 A2), mapped to the nearest
 # live purpose. Only these two literals are coerced; any other unknown purpose
 # stays a loud ValidationError.
-_RETIRED_SESSION_PURPOSES: dict[str, str] = {"idea": "impl", "debt": "impl"}
+_RETIRED_SESSION_PURPOSES: dict[str, str] = {
+    "idea": SessionPurpose.IMPL.value,
+    "debt": SessionPurpose.IMPL.value,
+}
 
 # Schema version at which surface_ref became hex-only; legacy multiplexer
 # surface_refs are cleared only during the upgrade pass from below this version.
