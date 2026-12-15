@@ -1841,12 +1841,12 @@ def test_guarded_pathspecs_are_all_repository_root_relative() -> None:
 
 
 def _playbook() -> str:
-    return " ".join(PLAYBOOK_PATH.read_text(encoding="utf-8").split())
+    return _norm(PLAYBOOK_PATH.read_text(encoding="utf-8"))
 
 
 def test_closer_failure_warning_says_to_check_for_later_guarded_changes() -> None:
     step = next(s for s in _steps() if s.get("name") == WARN_STEP_NAME)
-    text = " ".join(step["run"].split())
+    text = _norm(step["run"])
     assert (
         "git log --oneline v${{ steps.guard.outputs.version }}..origin/main -- "
         f"{_guarded_pathspecs()}"
