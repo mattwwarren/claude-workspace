@@ -6,12 +6,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from cw.plan_ledger._obligations import (
-    HANDLED_LINE,
-    NOT_NEEDED_LINE,
-    OUT_OF_SCOPE_LINE,
-    SCOPE_OWNER_ACTION,
-)
 
 from cw.bindings_block import render_bindings_block
 from cw.codex_impl._prompt import (
@@ -39,6 +33,12 @@ from cw.models import CODEX_BACKEND, Stage, TicketTask
 from cw.models.bindings import Harness
 from cw.models.review_feedback import ReviewFeedback
 from cw.plan_ledger import LedgerFinding, LedgerUntrustedError
+from cw.plan_ledger._obligations import (
+    HANDLED_LINE,
+    NOT_NEEDED_LINE,
+    OUT_OF_SCOPE_LINE,
+    SCOPE_OWNER_ACTION,
+)
 from cw.review_park_findings import write_park_findings
 from cw.stage_verification.impl_operator_directions import (
     GATE_PHRASE,

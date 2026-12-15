@@ -7,6 +7,12 @@ import logging
 from typing import TYPE_CHECKING
 
 import pytest
+
+from cw.plan_ledger import (
+    LedgerUntrustedError,
+    complete_lineage,
+    read_ledger,
+)
 from cw.plan_ledger._obligations import (
     HANDLED_LINE,
     MAX_OBLIGATION_FIELD_BYTES,
@@ -17,12 +23,6 @@ from cw.plan_ledger._obligations import (
     open_obligations,
     plan_obligations,
     review_obligations_text,
-)
-
-from cw.plan_ledger import (
-    LedgerUntrustedError,
-    complete_lineage,
-    read_ledger,
 )
 from tests._review_history_helpers import client_config
 from tests._shared.plan_ledger_builders import (
