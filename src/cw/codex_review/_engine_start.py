@@ -5,7 +5,9 @@ Run once, before any codex call, from ``codex_background._review_and_confirm``
 the lane reads the skill's ``cw-engine.json`` from the default branch and
 either returns the engine to run or refuses the row:
 
-- no manifest, an invalid one, or one whose ``backends`` lacks ``codex``:
+- no manifest runs the one-turn round (#4332, RFC 0025 A1), as does a valid one
+  that declares ``codex``;
+- an invalid manifest, or one whose ``backends`` lacks ``codex``:
   ``review_engine_unsupported_backend`` (``retry_eligible: false``);
 - an unresolvable default branch or skill: ``agent_block`` with the
   ``engine_unresolvable`` friction (``retry_eligible: true``), as on
@@ -47,7 +49,7 @@ def engine_round_spec(
         default_branch=client.default_branch,
     )
     read = read_default_branch_manifest(worktree, client.default_branch, engine.skill)
-    if read.status == ManifestStatus.LOADED:
+    if read.status in (ManifestStatus.LOADED, ManifestStatus.ABSENT):
         return EngineRoundSpec(context=context)
     if read.status == ManifestStatus.UNRESOLVABLE:
         return engine_unresolvable_blocked(
