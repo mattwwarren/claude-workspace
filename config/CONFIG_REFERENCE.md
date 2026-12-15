@@ -581,10 +581,10 @@ Each client can have sessions for different purposes:
 | `plan`, `review`, `finalize` | Stamped on codex stage sessions (#3054) |
 
 A purpose is a static spawn-time label; it is not the pipeline `stage`. The
-`cw start` session surface was removed (RFC 0013, #2130), so the retired
-`auto_purposes` client key is ignored with a log notice naming the client; delete
-it from `clients.yaml`. Persisted `idea` and `debt` sessions are coerced to `impl`
-on load.
+`cw start` session surface was removed (RFC 0013, #2130), so the retired client
+key for auto-started session purposes is ignored with a log notice naming the
+client and the key; delete it from `clients.yaml`. Persisted `idea` and `debt`
+sessions are coerced to `impl` on load.
 
 ### Downgrading to a pre-#3054 build
 
