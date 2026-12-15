@@ -8,7 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **CI and gate 10 use `-n logical` (#4349).** One xdist worker per logical CPU instead of `auto`, which counts physical cores. The CI unit, macOS and gate 10 runs all share the worker count.
+- **CI and gate 10 use `-n logical` (#4349).** One xdist worker per logical CPU instead of `auto`, which counts physical cores. The Linux CI unit run and gate 10 share the worker count.
+
+- **macOS CI runs a serial portability smoke suite.** Pull requests run selected OS checks from `tests/macos-smoke.txt`. Linux still runs the full unit and integration suites.
 
 - **Release Tag waits for CI and reruns nothing (#4349).** It runs when the `CI` run for a push to `main` completes and tags only a commit whose CI succeeded. A red CI on a release commit leaves Release Tag red (`release-not-tagged`); rerun CI to recover.
 
