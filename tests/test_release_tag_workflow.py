@@ -59,6 +59,7 @@ CHECKPOINT_STEP_ID = "notes-checkpoint"
 CLOSE_DRIFT_STEP_ID = "close-drift-issues"
 WARNING_PREFIX = "::warning::"
 ERROR_PREFIX = "::error::"
+PIPEFAIL_SHELL_FLAGS = ("-eo", "pipefail")
 
 
 def _workflow() -> dict[Any, Any]:
@@ -130,14 +131,29 @@ def _run_step(
     extra_env: dict[str, str] | None = None,
     *,
     expressions: dict[str, str] | None = None,
+    shell_flags: tuple[str, ...] = PIPEFAIL_SHELL_FLAGS,
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
     """Run a step's literal `run:` block in `repo`; return result + outputs.
 
     `extra_env` stands in for the step's `env:` block, which the literal
     `run:` text cannot supply on its own (see the checkpoint tests below).
-    `expressions` is forwarded to `_run_script`.
+    `expressions` and `shell_flags` are forwarded to `_run_script`.
     """
-    return _run_script(_script(step_id), repo, extra_env, expressions=expressions)
+    return _run_script(
+        _script(step_id),
+        repo,
+        extra_env,
+        expressions=expressions,
+        shell_flags=shell_flags,
+    )
+
+
+def _declared_shell_flags(step_id: str) -> tuple[str, ...]:
+    """The bash flags the runner gives this step, from its `shell:` key.
+
+    An unset `shell:` runs `bash -e`; `shell: bash` adds `-o pipefail`.
+    """
+    return PIPEFAIL_SHELL_FLAGS if _step(step_id).get("shell") == "bash" else ("-e",)
 
 
 def _run_script(
@@ -146,6 +162,7 @@ def _run_script(
     extra_env: dict[str, str] | None = None,
     *,
     expressions: dict[str, str] | None = None,
+    shell_flags: tuple[str, ...] = PIPEFAIL_SHELL_FLAGS,
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
     """Run a literal `run:` script in `repo`; return result + `$GITHUB_OUTPUT`.
 
@@ -167,11 +184,11 @@ def _run_script(
             **(extra_env or {}),
         }
         result = subprocess.run(
-            # -eo pipefail matches GitHub Actions' actual default `run:` shell
-            # (`bash --noprofile --norc -eo pipefail {0}`) -- without it, a
-            # grep-no-match mid-pipeline is silently swallowed here even
-            # though it aborts the step for real on the runner (#1531).
-            ["/bin/bash", "-eo", "pipefail", "-c", script],
+            # The default flags are `shell: bash`'s, stricter than the runner's
+            # unset-shell default (`bash -e`), so a mid-pipeline failure cannot
+            # hide here (#1531). A test about a step's own failure behaviour
+            # passes `_declared_shell_flags` instead.
+            ["/bin/bash", *shell_flags, "-c", script],
             cwd=str(repo),
             env=env,
             capture_output=True,
@@ -691,6 +708,28 @@ def test_close_drift_step_closes_nothing_when_no_drift_issues_open(
     )
     assert result.returncode == 0, result.stderr
     assert _close_calls(tmp_path) == []
+
+
+def test_close_drift_step_fails_when_listing_drift_issues_fails(
+    tmp_path: Path,
+) -> None:
+    """A failed listing must fail the step, or the warning step never runs and
+    a rerun skips the closer."""
+    fake_bin = stub_gh_recording(tmp_path, other_exit=4)
+    result, _outputs = _run_step(
+        CLOSE_DRIFT_STEP_ID,
+        tmp_path,
+        shim_env(
+            fake_bin,
+            RELEASE_TAG=CLOSE_RELEASE_TAG,
+            DISPATCH_DRIFT_LABEL=DRIFT_LABEL,
+            DISPATCH_DRIFT_AUTO_MARKER=DISPATCH_DRIFT_AUTO_MARKER,
+            DISPATCH_DRIFT_LEGACY_MARKER=DISPATCH_DRIFT_LEGACY_MARKER,
+        ),
+        shell_flags=_declared_shell_flags(CLOSE_DRIFT_STEP_ID),
+    )
+    assert result.returncode != 0
+    assert [call[:2] for call in gh_calls(fake_bin)] == [["issue", "list"]]
 
 
 def test_close_drift_step_queries_only_open_drift_labelled_issues() -> None:

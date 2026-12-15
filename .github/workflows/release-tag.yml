@@ -337,6 +337,10 @@ jobs:
         # job; a transient gh API hiccup while closing housekeeping issues
         # afterward shouldn't flip an otherwise-successful release job red.
         continue-on-error: true
+        # `shell: bash` adds `pipefail`, which the default shell lacks. Without
+        # it a failed `gh issue list` leaves the step successful, so the warning
+        # below never runs.
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # NOT `github.ref_name` (what release.yml uses): that workflow is
