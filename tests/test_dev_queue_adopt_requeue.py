@@ -66,6 +66,7 @@ from tests._review_convergence_helpers import (
     stopped_ledger,
 )
 from tests._shared.git_repos import git_in
+from tests._shared.source_scan import mentions_identifier
 from tests._ticket_view_helpers import patch_roster
 
 if TYPE_CHECKING:
@@ -920,7 +921,10 @@ class TestOtherCallers:
         offenders = {
             str(path.relative_to(_SRC))
             for path in sorted(_SRC.rglob("*.py"))
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if mentions_identifier(
+                source := path.read_text(encoding="utf-8"), *_ADOPT_KEYWORDS
+            )
+            for node in ast.walk(ast.parse(source))
             if isinstance(node, ast.Call)
             and any(kw.arg in _ADOPT_KEYWORDS for kw in node.keywords)
         }

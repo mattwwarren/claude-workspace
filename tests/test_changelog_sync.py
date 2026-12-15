@@ -38,6 +38,7 @@ from tests._changelog_cut_helpers import (
     pyproject,
 )
 from tests._shared.git_repos import git_in, init_bare_origin
+from tests._shared.source_scan import mentions_identifier
 
 pytestmark = pytest.mark.release_cut
 
@@ -564,7 +565,10 @@ def test_crlf_changelog_is_preserved_byte_for_byte(
 
 
 def _moved_names_taken_from_the_repair_helpers(path: Path) -> list[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
+    source = path.read_text(encoding="utf-8")
+    if not mentions_identifier(source, "_changelog_repair_helpers"):
+        return []
+    tree = ast.parse(source)
     found: list[str] = []
     for node in ast.walk(tree):
         if (

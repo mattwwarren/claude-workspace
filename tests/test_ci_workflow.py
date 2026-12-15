@@ -382,6 +382,17 @@ def test_unit_step_measures_both_trees_without_blended_floor() -> None:
     assert argv[marker_at] == "not integration", argv
 
 
+def test_integration_step_reuses_unit_collection() -> None:
+    unit = shlex.split(_step(UNIT_STEP_NAME)["run"])
+    integration = shlex.split(_step(INTEGRATION_STEP_NAME)["run"])
+    assert "tests/" in unit
+    assert _flag_values(unit, "--integration-files=") == [
+        "$RUNNER_TEMP/integration.txt"
+    ]
+    assert "@$RUNNER_TEMP/integration.txt" in integration
+    assert "tests/" not in integration
+
+
 def test_ci_has_per_tree_coverage_floors_step() -> None:
     names = [step.get("name") for step in _steps()]
     assert names.count(FLOORS_STEP_NAME) == 1, names

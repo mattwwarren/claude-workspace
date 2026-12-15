@@ -18,6 +18,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The CI log prints coverage once and lists only files below 100% (#4349).** `[tool.coverage.report] skip_covered` also shortens local reports. The integration step is no longer verbose.
 
+- **Linux CI reuses test discovery.** The unit run records which modules contain integration tests so the integration step can load just those files. Repository checks reuse source scans, and the Git hook and server shutdown tests exercise fewer redundant cases.
+
 - **Operator note:** to recover a release, rerun CI (see `docs/release-playbook.md`). Local gate 10 now starts one worker per logical CPU.
 
 ## [1.128.0] - 2026-12-15
