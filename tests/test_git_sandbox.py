@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import ast
 import contextlib
-import functools
 import os
 import subprocess
 import sys
@@ -1059,8 +1058,11 @@ def _launch_argv(node: ast.Call) -> ast.expr | None:
     """The argv of a ``subprocess`` launch call, or ``None`` if not a launch."""
     func = node.func
     if isinstance(func, ast.Attribute):
-        owner = ast.unparse(func.value)
-        if func.attr not in _LAUNCHERS or owner not in _SUBPROCESS_OWNERS:
+        if (
+            func.attr not in _LAUNCHERS
+            or not isinstance(func.value, ast.Name)
+            or func.value.id not in _SUBPROCESS_OWNERS
+        ):
             return None
     elif not (isinstance(func, ast.Name) and func.id == "clean_subprocess_run"):
         return None
@@ -1092,7 +1094,7 @@ class _SiteScan(ast.NodeVisitor):
     def __init__(self) -> None:
         self.scope: list[str] = []
         self.raw_allowed: list[bool] = []
-        self.parents: dict[int, ast.AST] = {}
+        self.parent: ast.AST | None = None
         self.launches: list[tuple[str, int]] = []
         self.non_literal: list[str] = []
         self.data: list[tuple[str, str]] = []
@@ -1125,9 +1127,10 @@ class _SiteScan(ast.NodeVisitor):
         self.scope.pop()
 
     def _children(self, node: ast.AST) -> None:
+        previous, self.parent = self.parent, node
         for child in ast.iter_child_nodes(node):
-            self.parents[id(child)] = node
             self.visit(child)
+        self.parent = previous
 
     def generic_visit(self, node: ast.AST) -> None:
         if isinstance(node, ast.Call):
@@ -1142,64 +1145,41 @@ class _SiteScan(ast.NodeVisitor):
                 ):
                     self.non_literal.append(self._qualname())
         if _is_git_literal(node) and id(node) not in self.launch_argvs:
-            parent = self.parents.get(id(node))
-            self.data.append((self._qualname(), _data_category(parent)))
+            self.data.append((self._qualname(), _data_category(self.parent)))
         self._children(node)
 
 
-@functools.cache
 def _scan(path: Path) -> _SiteScan:
     scan = _SiteScan()
     scan.visit(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
     return scan
 
 
-def _test_files() -> list[tuple[str, Path]]:
-    return [
-        (path.relative_to(_REPO_ROOT).as_posix(), path)
-        for path in sorted(_TESTS_DIR.rglob("*.py"))
-    ]
-
-
-def _data_sites() -> dict[tuple[str, str, str], int]:
-    counts: dict[tuple[str, str, str], int] = {}
-    for rel, path in _test_files():
-        for qualname, category in _scan(path).data:
-            key = (rel, qualname, category)
-            counts[key] = counts.get(key, 0) + 1
-    return counts
-
-
 class TestNoRawGitSites:
     """Static half of the raw-git guard: no literal git launch left in tests/."""
 
-    def test_no_literal_git_launch_outside_the_allowlist(self) -> None:
-        strays = [
-            f"{rel}:{line} ({qualname}) launches git raw; use tests/_git_sandbox.run"
-            for rel, path in _test_files()
-            if rel not in _LAUNCH_ALLOWLIST
-            for qualname, line in _scan(path).launches
-        ]
+    def test_git_sites_match_the_allowlists(self) -> None:
+        # One traversal on one worker. Caching visitors across three tests
+        # kept the entire test tree alive and repeated the scan under xdist.
+        strays: list[str] = []
+        non_literal: set[tuple[str, str]] = set()
+        data: dict[tuple[str, str, str], int] = {}
+        for path in sorted(_TESTS_DIR.rglob("*.py")):
+            rel = path.relative_to(_REPO_ROOT).as_posix()
+            scan = _scan(path)
+            if rel not in _LAUNCH_ALLOWLIST:
+                strays.extend(
+                    f"{rel}:{line} ({name}) runs raw git; use tests/_git_sandbox.run"
+                    for name, line in scan.launches
+                )
+            non_literal.update((rel, name) for name in scan.non_literal)
+            for name, category in scan.data:
+                key = (rel, name, category)
+                data[key] = data.get(key, 0) + 1
 
         assert not strays, "\n".join(strays)
-
-    def test_non_literal_launches_are_reviewed(self) -> None:
-        found = {
-            (rel, qualname)
-            for rel, path in _test_files()
-            for qualname in _scan(path).non_literal
-        }
-
-        assert found == _NON_LITERAL_ALLOWLIST
-
-    def test_git_argv_data_sites_match_the_allowlist(self) -> None:
-        """Every non-launch ``["git", ...]`` literal is reviewed argv data.
-
-        The allowlist key is line-independent: (file, enclosing qualname,
-        category) with a count. A new literal, or a launch rewritten as data,
-        fails here; so does a stale entry.
-        """
-        assert _data_sites() == _GIT_ARGV_DATA_ALLOWLIST
+        assert non_literal == _NON_LITERAL_ALLOWLIST
+        assert data == _GIT_ARGV_DATA_ALLOWLIST
 
     def test_the_scan_sees_each_form(self, tmp_path: Path) -> None:
         probe = tmp_path / "probe.py"
