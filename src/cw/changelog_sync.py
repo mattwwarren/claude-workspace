@@ -151,9 +151,9 @@ DETAIL_LIMIT: Final = OUTPUT_DETAIL_LIMIT
 _NOTE_REASON_LIMIT: Final = 200
 _ORIGIN_PREFIX: Final = "origin/"
 #: ``git`` subcommands whose whole failure output is kept, scrubbed (#4070): a
-#: failed merge or commit prints a hook's own report, and a failed fetch names
-#: the remote.
-_OUTPUT_DETAIL_COMMANDS: Final = frozenset({"merge", "commit", "fetch"})
+#: failed merge or commit prints a hook's own report. Any other command, the
+#: tag fetch included, keeps only its first stderr line.
+_OUTPUT_DETAIL_COMMANDS: Final = frozenset({"merge", "commit"})
 #: pre-commit's own report lines, the only ones kept from a secret scanner's block.
 _HOOK_REPORT_LINE: Final = re.compile(r"- (?:hook id: \S+|exit code: \d+)\s*")
 _HOOK_ID_LINE: Final = re.compile(r"- hook id: (?P<id>\S+)\s*")
@@ -626,7 +626,8 @@ def _fetch_release_tags(worktree: Path) -> list[str]:
     try:
         _checked(worktree, list(_TAG_FETCH_ARGV), TAG_FETCH_TIMEOUT_SECONDS)
     except GitFailedError as exc:
-        return [f"release tag fetch failed ({_note_reason(exc)})"]
+        # The first stderr line may quote the remote URL, so it is redacted here.
+        return [f"release tag fetch failed ({redact_secrets(_note_reason(exc))})"]
     return []
 
 

@@ -1445,6 +1445,28 @@ def test_a_failed_tag_fetch_is_noted_when_the_commit_then_fails(
     assert not _merge_head(clone)
 
 
+def test_a_failed_tag_fetch_note_is_one_redacted_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    stderr = (
+        "fatal: unable to access 'https://bob:hunter2abc@example.com/x.git/'\n"
+        "remote: second diagnostic line\n"
+    )
+
+    def _failing_fetch(
+        _worktree: Path, argv: list[str], _timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 128, "", stderr)
+
+    monkeypatch.setattr(changelog_sync, "git_bounded", _failing_fetch)
+
+    (note,) = changelog_sync._fetch_release_tags(tmp_path)
+
+    assert note.startswith("release tag fetch failed (git fetch exited 128: fatal:")
+    assert "hunter2abc" not in note
+    assert "second diagnostic" not in note
+
+
 def test_the_union_merge_fetches_release_tags_and_a_clean_answer_does_not(
     tmp_path: Path, make_git_repo: Callable[..., Path]
 ) -> None:
