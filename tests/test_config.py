@@ -1313,10 +1313,15 @@ class TestMigrateCwState:
         purposes = [s["purpose"] for s in migrated["sessions"]]
         assert purposes == ["impl", "impl", "impl"]
         assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION
-        retired_warnings = [
-            rec for rec in caplog.records if "retired purpose" in rec.message
+        warnings = [
+            rec.getMessage()
+            for rec in caplog.records
+            if rec.name == "cw._config_migrate" and rec.levelno == logging.WARNING
         ]
-        assert len(retired_warnings) == 2
+        for session_id, purpose in (("s1", "idea"), ("s2", "debt")):
+            named = [m for m in warnings if session_id in m and purpose in m]
+            assert len(named) == 1, warnings
+        assert not [m for m in warnings if "s3" in m], warnings
 
     def test_v21_payload_is_not_rewalked_for_purpose(self) -> None:
         raw = {"schema_version": 21, "sessions": [{"id": "s1", "purpose": "idea"}]}
