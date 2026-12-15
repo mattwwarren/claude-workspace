@@ -1206,20 +1206,16 @@ def test_decline_job_fails_loudly_with_the_rerun_command(tmp_path: Path) -> None
     run_script: str = _workflow()["jobs"][DECLINE_JOB]["steps"][0]["run"]
     assert "${{" not in run_script
     summary = tmp_path / "summary.md"
-    result = subprocess.run(
-        ["/bin/bash", "-eo", "pipefail", "-c", run_script],
-        env={
-            **_clean_git_env(),
+    result, _outputs = _run_script(
+        run_script,
+        tmp_path,
+        extra_env={
             "CONCLUSION": "cancelled",
             "HEAD_SHA": "abc123",
             "RUN_ID": "4242",
             "RUN_URL": "https://example.invalid/run/4242",
             "GITHUB_STEP_SUMMARY": str(summary),
         },
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
     )
     assert result.returncode == 1
     assert ERROR_PREFIX in result.stdout
