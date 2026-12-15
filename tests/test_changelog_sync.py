@@ -456,7 +456,8 @@ def test_unreadable_merge_state_and_failed_abort_names_both(
     ) -> subprocess.CompletedProcess[str]:
         if argv[-1] == "MERGE_HEAD":
             probes.append(argv)
-            if len(probes) > 1:
+            # Probes: before the tag fetch, after it, then the abort's own.
+            if len(probes) > 2:
                 msg = "git rev-parse timed out after 10s"
                 raise GitFailedError(msg)
             return real(worktree, argv, timeout)
@@ -469,7 +470,7 @@ def test_unreadable_merge_state_and_failed_abort_names_both(
 
     result = sync_changelog(straddle.clone, "main")
 
-    assert len(probes) == 2
+    assert len(probes) == 3
     assert result.state == "unavailable"
     assert "could not determine merge state" in result.detail
     assert "git merge --abort failed" in result.detail
@@ -493,7 +494,7 @@ def test_a_long_hook_report_does_not_cut_the_abort_notes(
     ) -> subprocess.CompletedProcess[str]:
         if argv[-1] == "MERGE_HEAD":
             probes.append(argv)
-            if state_unreadable and len(probes) > 1:
+            if state_unreadable and len(probes) > 2:
                 msg = "git rev-parse timed out after 10s"
                 raise GitFailedError(msg)
         if argv[:2] == ["merge", "--abort"]:
@@ -1175,6 +1176,120 @@ def test_a_passing_scanner_does_not_withhold_another_hooks_lines(
     assert "output withheld" not in result.detail
 
 
+_ROW = "  [entry_outside_unreleased] v1.2.0: x"
+_PASS_GITLEAKS = "gitleaks" + "." * 49 + "Passed"
+_FAIL_GITLEAKS = "gitleaks" + "." * 49 + "Failed"
+_FAIL_FROZEN = "changelog-frozen" + "." * 41 + "Failed"
+_FROZEN_BLOCK = f"{_FAIL_FROZEN}\n- hook id: changelog-frozen\n- exit code: 1\n{_ROW}"
+
+
+def _slack_token() -> str:
+    return "-".join(["xoxb", "1234567890", "1234567890", "a1b2c3d4e5f6"])
+
+
+def _fine_grained_token() -> str:
+    return "github_pat_" + "A1b2C3d4E5" * 3
+
+
+def _oauth_token() -> str:
+    return "gho_" + "a1B2" * 9
+
+
+_TOKENS = pytest.mark.parametrize(
+    "make_token", [_slack_token, _fine_grained_token, _oauth_token]
+)
+
+
+@_TOKENS
+def test_a_vendor_token_echoed_by_an_ordinary_hook_is_redacted(
+    straddle: ReleaseMovedRepo, make_token: Callable[[], str]
+) -> None:
+    token = make_token()
+    report = f"{_FAIL_FROZEN}\n- hook id: ruff\n- exit code: 1\nE501 line: {token}"
+    install_pre_commit_hook(straddle.clone, _printing_hook(report))
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert token not in result.detail
+    assert "<redacted>" in result.detail
+
+
+def test_a_fine_grained_token_straddling_the_cap_is_redacted_whole(
+    straddle: ReleaseMovedRepo,
+) -> None:
+    token = _fine_grained_token()
+    padding = "p" * (changelog_sync.DETAIL_LIMIT - 20 - len("git commit exited 1: \n"))
+    install_pre_commit_hook(straddle.clone, _printing_hook(f"{padding}\n{token}"))
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert "github_pat" not in result.detail
+    assert result.detail.endswith("<redacted>")
+
+
+@pytest.mark.parametrize("scanner_first", [True, False])
+def test_a_failing_scanner_does_not_hide_the_freeze_hooks_rows(
+    straddle: ReleaseMovedRepo, scanner_first: bool
+) -> None:
+    token = _slack_token()
+    scanner = (
+        f"{_FAIL_GITLEAKS}\n- hook id: gitleaks\n- exit code: 1\n\n"
+        f"Finding: RuleID slack\nSecret: {token}"
+    )
+    blocks = [scanner, _FROZEN_BLOCK] if scanner_first else [_FROZEN_BLOCK, scanner]
+    install_pre_commit_hook(straddle.clone, _printing_hook("\n".join(blocks)))
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert _ROW in result.detail
+    assert token not in result.detail
+    assert "Finding" not in result.detail
+    assert "- hook id: gitleaks\n- exit code: 1" in result.detail
+    assert "- hook id: changelog-frozen" in result.detail
+    assert "output withheld" in result.detail
+
+
+def test_a_diagnostic_naming_a_scanner_file_withholds_only_its_own_block(
+    straddle: ReleaseMovedRepo,
+) -> None:
+    ruff = (
+        "ruff" + "." * 55 + "Failed\n- hook id: ruff\n- exit code: 1\n"
+        "tests/test_gitleaks.py:3:1: F401 unused import"
+    )
+    install_pre_commit_hook(straddle.clone, _printing_hook(f"{ruff}\n{_FROZEN_BLOCK}"))
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert _ROW in result.detail
+    assert "F401" not in result.detail
+
+
+@pytest.mark.parametrize("colour", [False, True])
+def test_a_verbose_passing_scanner_does_not_withhold_the_freeze_rows(
+    straddle: ReleaseMovedRepo, colour: bool
+) -> None:
+    passed = _PASS_GITLEAKS
+    failed = _FAIL_FROZEN
+    if colour:
+        passed = passed.replace("Passed", "\x1b[42mPassed\x1b[m")
+        failed = failed.replace("Failed", "\x1b[41mFailed\x1b[m")
+    report = (
+        f"{passed}\n- hook id: gitleaks\n- duration: 0.05s\n"
+        f"{failed}\n- hook id: changelog-frozen\n- exit code: 1\n{_ROW}"
+    )
+    install_pre_commit_hook(straddle.clone, _printing_hook(report))
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert _ROW in result.detail
+    assert "output withheld" not in result.detail
+    assert "gitleaks" not in result.detail
+    assert "\x1b" not in result.detail
+
+
 def test_a_failed_merge_carries_its_stdout_lines(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1303,3 +1418,125 @@ def test_the_union_merge_fetches_release_tags_and_a_clean_answer_does_not(
 
     assert moved.state == "moved"
     assert _local_tags(clone) == ["v1.0.0"]
+
+
+def test_an_unrelated_remote_tag_is_not_fetched(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    scenario = two_release_straddle_repo(tmp_path, make_git_repo)
+    clone = scenario.clone
+    # A tag named like a remote-tracking branch would shadow it by short name.
+    shadow = f"origin/{_changelog_cut_helpers.BRANCH}"
+    git_in(clone, "tag", shadow, "HEAD")
+    git_in(clone, "push", "-q", "origin", f"refs/tags/{shadow}")
+    git_in(clone, "tag", "-d", shadow)
+    _drop_new_release_tags(clone)
+    install_pre_commit_hook(clone, _freeze_hook())
+
+    result = sync_changelog(clone, "main")
+
+    assert (result.state, result.detail) == ("moved", "")
+    assert _local_tags(clone) == ["v1.0.0", "v1.1.0", "v1.2.0"]
+
+
+def _during_fetch(
+    monkeypatch: pytest.MonkeyPatch, act: Callable[[], None]
+) -> list[list[str]]:
+    """Run *act* in place of the tag fetch; the abort attempts git sees."""
+    attempts: list[list[str]] = []
+    real = changelog_sync.git_bounded
+
+    def _record(
+        worktree: Path, argv: list[str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["merge", "--abort"]:
+            attempts.append(argv)
+        return real(worktree, argv, timeout)
+
+    def _fetch(_worktree: Path) -> list[str]:
+        act()
+        return []
+
+    monkeypatch.setattr(changelog_sync, "git_bounded", _record)
+    monkeypatch.setattr(changelog_sync, "_fetch_release_tags", _fetch)
+    return attempts
+
+
+def test_a_merge_started_during_the_fetch_is_neither_merged_into_nor_aborted(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone = straddle.clone
+    merges = _hooked_fake(monkeypatch, lambda _argv: None)
+    attempts = _during_fetch(
+        monkeypatch,
+        lambda: git_in(clone, "merge", "--no-ff", "--no-commit", "origin/main"),
+    )
+
+    result = sync_changelog(clone, "main")
+
+    assert result.state == "refused"
+    assert "in-progress merge" in result.detail
+    assert attempts == []
+    assert [argv for argv in merges if argv[0] in {"merge", "commit"}] == []
+    assert _merge_head(clone)  # the other process's merge is untouched
+    git_in(clone, "merge", "--abort")
+
+
+def test_a_head_that_moved_during_the_fetch_keeps_the_newer_commit(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone = straddle.clone
+    merges = _hooked_fake(monkeypatch, lambda _argv: None)
+    newer: list[str] = []
+    attempts = _during_fetch(
+        monkeypatch,
+        lambda: newer.append(commit_files(clone, {"src/newer.py": "N = 1\n"}, "newer")),
+    )
+
+    result = sync_changelog(clone, "main")
+
+    assert result.state == "refused"
+    assert "HEAD moved from" in result.detail
+    assert newer[0] in result.detail
+    assert attempts == []
+    assert [argv for argv in merges if argv[0] in {"merge", "commit"}] == []
+    assert git_in(clone, "rev-parse", "HEAD") == newer[0]
+    assert (clone / "src" / "newer.py").is_file()
+    assert not _merge_head(clone)
+
+
+def test_the_fetch_notes_stay_in_a_post_fetch_refusal(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clone = straddle.clone
+
+    def _fetch(_worktree: Path) -> list[str]:
+        commit_files(clone, {"src/newer.py": "N = 1\n"}, "newer")
+        return ["release tag fetch failed (offline)"]
+
+    monkeypatch.setattr(changelog_sync, "_fetch_release_tags", _fetch)
+
+    result = sync_changelog(clone, "main")
+
+    assert result.state == "refused"
+    assert result.detail.splitlines()[0] == "release tag fetch failed (offline)"
+
+
+def test_an_unreadable_head_after_the_fetch_is_unavailable(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = changelog_sync._head_sha
+    calls: list[int] = []
+
+    def _head(worktree: Path, timeout: float) -> str | None:
+        calls.append(1)
+        return real(worktree, timeout) if len(calls) == 1 else None
+
+    monkeypatch.setattr(changelog_sync, "_head_sha", _head)
+    monkeypatch.setattr(changelog_sync, "_fetch_release_tags", lambda _w: [])
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "unavailable"
+    assert "HEAD does not resolve after the release tag fetch" in result.detail
+    assert not _merge_head(straddle.clone)

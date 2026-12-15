@@ -36,7 +36,7 @@ keeps main's line endings and a mixed-ending file is refused.
 Never spawns ``git merge-tree`` itself: :func:`cw.merge_probe.merge_tree` is
 the one spawner (ADR-0022 invariant 1). Imports only :mod:`cw._git`,
 :mod:`cw._text`, :mod:`cw.merge_probe`, :mod:`cw.changelog_rebuild`,
-:mod:`cw.repair_disposition` and
+:mod:`cw.redact_post_text`, :mod:`cw.repair_disposition` and
 :mod:`cw.stage_verification.posted_text`.
 """
 
@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final, cast
 
@@ -56,6 +56,7 @@ from cw.changelog_rebuild import (
     released_sections_changed,
 )
 from cw.merge_probe import (
+    HOOK_STATUS,
     OUTPUT_DETAIL_LIMIT,
     PROBE_TIMEOUT_SECONDS,
     GitFailedError,
@@ -65,6 +66,7 @@ from cw.merge_probe import (
     merge_tree,
     resolve_base,
 )
+from cw.redact_post_text import redact_secrets
 from cw.repair_disposition import RepairDisposition
 from cw.stage_verification.posted_text import (
     is_secret_scanner,
@@ -117,16 +119,21 @@ UNION_COMMIT_MESSAGE: Final = (
 #: Bound on the release-tag fetch, the one network call.
 TAG_FETCH_TIMEOUT_SECONDS: Final = 30.0
 
-#: Tags only, so no branch or tracking ref moves. ``--no-prune`` because a
+#: Release tags only, so no branch or tracking ref moves and no unrelated tag
+#: lands in the shared checkout. The freeze check reads only ``vX.Y.Z`` tags, and
+#: a refspec allows one ``*`` and no character class, so ``v*`` is the narrowest
+#: name pattern: a tag named ``origin/<branch>`` would otherwise win over the
+#: remote-tracking branch of that short name. ``--no-prune`` because a
 #: ``fetch.prune`` config would otherwise delete local-only tags under this
-#: refspec.
+#: refspec; ``--no-recurse-submodules`` keeps this a metadata fetch.
 _TAG_FETCH_ARGV: Final = (
     "fetch",
     "--quiet",
     "--no-tags",
     "--no-prune",
+    "--no-recurse-submodules",
     "origin",
-    "refs/tags/*:refs/tags/*",
+    "refs/tags/v*:refs/tags/v*",
 )
 
 _CHANGELOG: Final = "CHANGELOG.md"
@@ -141,7 +148,7 @@ _ORIGIN_PREFIX: Final = "origin/"
 #: failed merge or commit prints a hook's own report, and a failed fetch names
 #: the remote.
 _OUTPUT_DETAIL_COMMANDS: Final = frozenset({"merge", "commit", "fetch"})
-#: pre-commit's own report lines, the only ones kept from a secret scanner's run.
+#: pre-commit's own report lines, the only ones kept from a secret scanner's block.
 _HOOK_REPORT_LINE: Final = re.compile(r"- (?:hook id: \S+|exit code: \d+)\s*")
 _SCANNER_WITHHELD: Final = (
     "secret-scanning hook output withheld: it may echo the matched secret"
@@ -160,8 +167,9 @@ class ChangelogSync:
     placed under ``[Unreleased]`` (``moved`` on the rebuild path only).
     A failed merge or commit (a pre-commit hook) carries the hook's own output
     lines in ``detail`` (#4070): secret-looking lines withheld, the rest
-    redacted, then capped at :data:`DETAIL_LIMIT`. A secret scanner's report
-    is withheld except its hook id and exit code lines.
+    redacted, then capped at :data:`DETAIL_LIMIT`. A failing secret scanner's
+    block is withheld except its hook id and exit code lines; the other
+    failing hooks' blocks keep their rows.
     """
 
     state: SyncState
@@ -209,19 +217,46 @@ def _answer(
     )
 
 
-def _scrub_output(text: str) -> str:
-    """A command's output made postable: secret lines withheld, then redacted.
+def _withhold_scanner(lines: list[str]) -> list[str]:
+    """A secret scanner's block as a notice plus its hook id and exit code lines."""
+    return [_SCANNER_WITHHELD, *filter(_HOOK_REPORT_LINE.fullmatch, lines)]
 
-    ``redact`` alone misses a short ``password = ...`` value and AWS key ids.
-    No line filter knows every token shape a secret scanner may echo, so its
-    report is withheld whole, save pre-commit's hook id and exit code lines.
-    *text* must already be free of passing hooks' status lines, or a passing
-    scanner would withhold another hook's report.
+
+def _failing_blocks(lines: list[str]) -> list[list[str]]:
+    """*lines* split before each ``<hook>....Failed`` status line.
+
+    The first block holds whatever precedes the first status line (git's own
+    lines, or the whole output when pre-commit's layout is not recognised).
     """
-    if is_secret_scanner(text, ""):
-        kept = filter(_HOOK_REPORT_LINE.fullmatch, text.splitlines())
-        text = "\n".join([_SCANNER_WITHHELD, *kept])
-    return redact(withhold_secret_lines(text))
+    blocks: list[list[str]] = [[]]
+    for line in lines:
+        status = HOOK_STATUS.search(line)
+        if status is not None and status["status"] == "Failed":
+            blocks.append([])
+        blocks[-1].append(line)
+    return [block for block in blocks if block]
+
+
+def _scrub_output(text: str) -> str:
+    """A command's output made postable: scanner blocks withheld, secrets redacted.
+
+    ``redact`` alone misses a short ``password = ...`` value, AWS key ids and
+    vendor tokens. No line filter knows every shape a secret scanner may echo, so
+    each failing hook's block that names a scanner is withheld whole, save its
+    hook id and exit code lines; the other hooks' blocks keep their rows. Output
+    that does not split into blocks is one block, so it is withheld whole when
+    it names a scanner. *text* must already be free of passing hooks' blocks
+    (:func:`cw.merge_probe.failure_detail` drops them), or a passing scanner
+    would withhold another hook's report. The shared public-post redactor runs
+    over everything kept, before any cap, so a token the cap would split is gone.
+    """
+    kept: list[str] = []
+    for block in _failing_blocks(text.splitlines()):
+        if is_secret_scanner("\n".join(block), ""):
+            kept.extend(_withhold_scanner(block))
+        else:
+            kept.extend(block)
+    return redact_secrets(redact(withhold_secret_lines("\n".join(kept))))
 
 
 def _checked(
@@ -580,8 +615,10 @@ def _merge_and_commit(worktree: Path, move: _Move, timeout: float) -> None:
     _hooked(worktree, ["commit", "-m", move.message])
 
 
-def _apply(worktree: Path, move: _Move, timeout: float) -> ChangelogSync:
-    """Steps 6-7: dirty check, tag fetch, merge, write, commit; abort on failure."""
+def _refusal(worktree: Path, move: _Move, timeout: float) -> ChangelogSync | None:
+    """An answer when the worktree may not take the move now (a merge in progress,
+    uncommitted tracked changes, or an unreadable state); ``None`` if it may.
+    """
     try:
         existing_merge = _merge_in_progress(worktree, timeout)
     except GitFailedError as exc:
@@ -613,7 +650,59 @@ def _apply(worktree: Path, move: _Move, timeout: float) -> ChangelogSync:
             disposition=DISPOSITION_DIRTY_WORKTREE,
             detail="tracked files have uncommitted changes; commit or stash them first",
         )
+    return None
+
+
+def _changed_during_fetch(
+    worktree: Path, move: _Move, timeout: float, fetch_notes: list[str]
+) -> ChangelogSync | None:
+    """An answer when the worktree changed while the tag fetch ran; else ``None``.
+
+    The fetch is bounded by 30 s, so the checks made before it can be stale: a
+    merge another process started would make this call's own merge fail, and the
+    abort would then discard that other merge; a moved HEAD would make the
+    prepared rebuild overwrite the newer ``CHANGELOG.md``. No merge was started
+    here, so nothing is aborted: the call answers and writes nothing.
+    """
+    answer = _refusal(worktree, move, timeout)
+    if answer is None:
+        head = _head_sha(worktree, timeout)
+        if head == move.head_sha:
+            return None
+        if head is None:
+            answer = _answer(
+                SyncState.UNAVAILABLE,
+                move.base_sha,
+                move.head_sha,
+                detail="HEAD does not resolve after the release tag fetch",
+            )
+        else:
+            answer = _answer(
+                SyncState.REFUSED,
+                move.base_sha,
+                move.head_sha,
+                detail=(
+                    f"HEAD moved from {move.head_sha} to {head} during the release"
+                    " tag fetch; run changelog-sync again"
+                ),
+            )
+    detail = "\n".join([*fetch_notes, answer.detail])
+    return replace(answer, detail=detail[:DETAIL_LIMIT])
+
+
+def _apply(worktree: Path, move: _Move, timeout: float) -> ChangelogSync:
+    """Steps 6-7: checks, tag fetch, re-checks, merge, write, commit; abort on failure.
+
+    The re-check after the fetch keeps an answer from a changed worktree from
+    ever reaching :func:`_abort` (see :func:`_changed_during_fetch`).
+    """
+    refusal = _refusal(worktree, move, timeout)
+    if refusal is not None:
+        return refusal
     fetch_notes = _fetch_release_tags(worktree)
+    changed = _changed_during_fetch(worktree, move, timeout, fetch_notes)
+    if changed is not None:
+        return changed
     try:
         _merge_and_commit(worktree, move, timeout)
     except (GitFailedError, OSError) as exc:
@@ -646,7 +735,9 @@ def sync_changelog(
     ``moved`` after one merge commit; ``conflict`` when ``origin/<base>``
     does not merge cleanly; ``refused`` for a rebuild refusal, a branch that
     already contains ``origin/<base>``, an in-progress merge, uncommitted
-    tracked changes, or ``union_conflict`` on the default branch (the ancestor
+    tracked changes, a HEAD that moved during the release tag fetch (the
+    checks are made again after it), or ``union_conflict`` on the default
+    branch (the ancestor
     refusal carries disposition ``changelog_released_section_touched``; the
     in-progress one carries none; the default-branch one carries
     ``default_branch_base``); ``unavailable`` for a git failure.

@@ -482,13 +482,23 @@ class TestArmRefusalRepair:
 
         assert outcome is not None
         assert outcome.block is not None
-        # Each line capped at 120 characters, then the whole at DETAIL_LIMIT.
+        # Each line capped at 120 characters, then the whole at 800: the figure
+        # is pinned here, not read from the production constant, so restoring the
+        # old 300 turns this test red.
+        shared_cap = 800
+        assert shared_cap == repair.DETAIL_LIMIT
         capped = "\n".join(line[:120] for line in detail.splitlines())
-        assert len(capped) > repair.DETAIL_LIMIT
-        assert outcome.block.details == (
+        assert len(capped) > shared_cap
+        details = outcome.block.details
+        assert details == (
             f"{FREEZE_PREFIX} changelog-sync unavailable (-):"
-            f" {capped[: repair.DETAIL_LIMIT]}\n{_arm_block(_FREEZE_STDERR).details}"
+            f" {capped[:shared_cap]}\n{_arm_block(_FREEZE_STDERR).details}"
         )
+        # Two complete violation rows lie wholly past character 300 of the detail.
+        start = details.index(header[:60])
+        beyond = [row for row in rows if row in details]
+        beyond = [row for row in beyond if details.index(row) - start >= 300]
+        assert len(beyond) >= 2
 
     def test_a_cut_hook_line_is_marked_in_the_arm_block(
         self,
