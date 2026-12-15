@@ -304,7 +304,6 @@ clients:
   my-project:
     workspace_path: /home/user/projects/my-project
     default_branch: main
-    auto_purposes: [impl, idea, debt]
     purpose_prompts:
       impl: |
         Focus on implementation. Follow existing patterns.

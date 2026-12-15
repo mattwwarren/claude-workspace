@@ -14,7 +14,6 @@ clients:
   # my-other-project:
   #   workspace_path: /path/to/repo
   #   default_branch: main
-  #   auto_purposes: [impl, idea, debt]    # which sessions auto-start (default: [idea, impl, debt])
   #   notifications: true                   # desktop notifications on session events
   #   auto_background_threshold: 50         # auto-background after N conversation turns
   #   worker_model: claude-sonnet-5-5  # pin Sonnet for auto-dev workers

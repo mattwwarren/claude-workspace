@@ -49,7 +49,6 @@ State is stored at `~/.local/share/cw/` (or `$XDG_DATA_HOME/cw/`).
 | `workspace_path` | path | *required* | Absolute path to the project repository |
 | `default_branch` | string | `"main"` | Default git branch |
 | `feature_branch_prefix` | string | `"dev"` | Prefix for the per-ticket feature branch the staged pipeline provisions and auto-dev workers push to: `<prefix>/<ticket_id>` (e.g. `dev/662`). A dev-queue row that records its own `branch` (schema v49, #2948) uses that branch instead; cw resolves both through one seam, `cw.models.resolve_feature_branch` |
-| `auto_purposes` | list | `[idea, impl, debt]` | Session purposes to auto-start with `cw start` |
 | `purpose_prompts` | dict | `{}` | Custom prompts per session purpose |
 | `worktree_base` | path | *none* | Base directory for git worktree isolation |
 | `notifications` | bool | `false` | Desktop notifications on session events. A top-level `notifications: true` key in `clients.yaml` (sibling of `clients:`) turns it on for every client that doesn't set it explicitly |
@@ -577,25 +576,24 @@ Each client can have sessions for different purposes:
 | Purpose | Description |
 |---------|-------------|
 | `impl` | Implementation — writing features, fixing bugs |
-| `idea` | Ideation — brainstorming, architecture, design |
-| `debt` | Debt — refactoring, cleanup, tech debt |
+| `orchestrate` | Stamped on the session created by `cw orchestrate start` / `cw orchestrator-start` |
+| `fix` | Stamped on a fix-agent session the REVIEW stage's fix loop dispatches |
+| `plan`, `review`, `finalize` | Stamped on codex stage sessions (#3054) |
 
-(Five more purposes exist that `auto_purposes` never selects: `orchestrate`,
-stamped on the session created by `cw orchestrate start` /
-`cw orchestrator-start`; `fix`, stamped on a fix-agent session the REVIEW
-stage's fix loop dispatches; and `plan`, `review` and `finalize`, stamped on
-codex stage sessions (#3054). `harden` and `impl` record `impl`. The new three
-are accepted in `auto_purposes` and never auto-selected, the same as `orchestrate`
-and `fix`. A purpose is a static spawn-time label; it is not the pipeline
-`stage`.)
+A purpose is a static spawn-time label; it is not the pipeline `stage`. The
+`cw start` session surface was removed (RFC 0013, #2130), so the retired
+`auto_purposes` client key is ignored with a log notice naming the client; delete
+it from `clients.yaml`. Persisted `idea` and `debt` sessions are coerced to `impl`
+on load.
 
 ### Downgrading to a pre-#3054 build
 
-The `CwState` schema was version `19` at #3054 and is `20` from #3063 (RFC 0018
-C4, `Session.usage`); a pre-#3054 build cannot parse the new `plan`, `review` or
-`finalize` enum values. Before downgrading, stop
+The `CwState` schema was version `19` at #3054, is `20` from #3063 (RFC 0018
+C4, `Session.usage`) and is `21` from #2130 (retired `idea`/`debt` purposes
+coerced to `impl` on first load); a pre-#3054 build cannot parse the new `plan`,
+`review` or `finalize` enum values. Before downgrading, stop
 the dispatch loop and run this gate from the #3054 (or newer) checkout. It is
-versioned and fail-closed: it requires `schema_version == 20`, refuses the
+versioned and fail-closed: it requires `schema_version == 21`, refuses the
 downgrade if any new-purpose session is non-terminal or still bound to a
 dev-queue row, writes a timestamped JSONL archive, and preserves a complete
 copy of the original `sessions.json` before rewriting it.
@@ -610,7 +608,7 @@ from cw.config import load_state, save_state, sessions_lock, state_dir, state_fi
 from cw.dev_queue import load_dev_queue
 from cw.reconcile import ticket_id_for_session
 
-EXPECTED_STATE_SCHEMA = 20
+EXPECTED_STATE_SCHEMA = 21
 NEW_PURPOSES = {"plan", "review", "finalize"}
 TERMINAL_STATUSES = {"completed", "timed_out"}
 
@@ -726,7 +724,6 @@ clients:
   frontend:
     workspace_path: /home/user/projects/frontend
     default_branch: main
-    auto_purposes: [impl, idea]
 
   backend:
     workspace_path: /home/user/projects/backend
@@ -3912,9 +3909,6 @@ cw init my-project --path /path/to/repo
 
 # Add with custom branch
 cw init my-project --path /path/to/repo --branch develop
-
-# Add with specific purposes
-cw init my-project --path /path/to/repo --purposes impl,idea
 
 # Interactive setup
 cw init
