@@ -9,7 +9,10 @@ import pytest
 
 from cw.doctor import _check_usage_limit_windows, run_doctor
 from cw.lane_pause import iso_z
-from tests._shared.dispatch_fixtures import seed_usage_limit_window
+from tests._shared.dispatch_fixtures import (
+    seed_codex_usage_limit_window,
+    seed_usage_limit_window,
+)
 
 _UNTIL = datetime.now(UTC) + timedelta(hours=2)
 
@@ -57,3 +60,20 @@ def test_sidecar_read_error_yields_no_check(
     monkeypatch.setattr("cw.usage_limit_window.load_usage_limited_until", _boom)
 
     assert _check_usage_limit_windows() == []
+
+
+def test_a_live_codex_hold_is_an_advisory(tmp_config_dir: Path) -> None:
+    """#4171: one ``codex-usage-limit`` check, after the client windows."""
+    seed_usage_limit_window("acme", _UNTIL)
+    seed_codex_usage_limit_window(_UNTIL)
+
+    results = _check_usage_limit_windows()
+
+    assert [r.name for r in results] == ["usage-limit/acme", "codex-usage-limit"]
+    codex = results[-1]
+    assert (codex.ok, codex.warn) == (True, True)
+    assert codex.detail == (
+        f"codex usage-limit hold is active until {iso_z(_UNTIL)} (host-wide,"
+        " codex-backend rows only); lift it early with:"
+        " cw dev-queue usage-limit clear-codex"
+    )
