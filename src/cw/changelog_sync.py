@@ -124,13 +124,15 @@ TAG_FETCH_TIMEOUT_SECONDS: Final = 30.0
 #: name pattern: a tag named ``origin/<branch>`` would otherwise win over the
 #: remote-tracking branch of that short name. ``--no-prune`` because a
 #: ``fetch.prune`` config would otherwise delete local-only tags under this
-#: refspec; ``--no-recurse-submodules`` keeps this a metadata fetch.
+#: refspec; ``--no-recurse-submodules`` keeps this a metadata fetch;
+#: ``--no-write-fetch-head`` leaves a ``FETCH_HEAD`` a caller saved untouched.
 _TAG_FETCH_ARGV: Final = (
     "fetch",
     "--quiet",
     "--no-tags",
     "--no-prune",
     "--no-recurse-submodules",
+    "--no-write-fetch-head",
     "origin",
     "refs/tags/v*:refs/tags/v*",
 )
@@ -672,39 +674,79 @@ def _refusal(worktree: Path, move: _Move, timeout: float) -> ChangelogSync | Non
     return None
 
 
+def _checked_out_ref(worktree: Path, timeout: float) -> str | None:
+    """The branch ref HEAD names (``refs/heads/x``), ``""`` when detached.
+
+    ``None`` when git could not say. One bounded ``symbolic-ref`` call: a commit
+    id cannot tell two branches at the same commit apart, and this merge's
+    commit lands on whichever branch is checked out.
+    """
+    try:
+        result = git_bounded(worktree, ["symbolic-ref", "--quiet", "HEAD"], timeout)
+    except GitFailedError:
+        return None
+    if result.returncode == 0:
+        return result.stdout.strip()
+    return "" if result.returncode == 1 else None
+
+
+def _describe_ref(ref: str | None) -> str:
+    if ref is None:
+        return "an unreadable HEAD"
+    return ref or "a detached HEAD"
+
+
+def _head_moved(
+    worktree: Path, move: _Move, ref_before: str | None, timeout: float
+) -> ChangelogSync | None:
+    """An answer when HEAD's commit or checked-out branch changed; else ``None``."""
+    head = _head_sha(worktree, timeout)
+    if head is None:
+        return _answer(
+            SyncState.UNAVAILABLE,
+            move.base_sha,
+            move.head_sha,
+            detail="HEAD does not resolve after the release tag fetch",
+        )
+    if head != move.head_sha:
+        detail = (
+            f"HEAD moved from {move.head_sha} to {head} during the release"
+            " tag fetch; run changelog-sync again"
+        )
+    else:
+        ref = _checked_out_ref(worktree, timeout)
+        if ref == ref_before:
+            return None
+        detail = (
+            f"the checked-out branch changed from {_describe_ref(ref_before)} to"
+            f" {_describe_ref(ref)} during the release tag fetch; run"
+            " changelog-sync again"
+        )
+    return _answer(SyncState.REFUSED, move.base_sha, move.head_sha, detail=detail)
+
+
 def _changed_during_fetch(
-    worktree: Path, move: _Move, timeout: float, fetch_notes: list[str]
+    worktree: Path,
+    move: _Move,
+    ref_before: str | None,
+    timeout: float,
+    fetch_notes: list[str],
 ) -> ChangelogSync | None:
     """An answer when the worktree changed while the tag fetch ran; else ``None``.
 
     The fetch is bounded by 30 s, so the checks made before it can be stale: a
     merge another process started would make this call's own merge fail, and the
     abort would then discard that other merge; a moved HEAD would make the
-    prepared rebuild overwrite the newer ``CHANGELOG.md``. No merge was started
-    here, so nothing is aborted: the call answers and writes nothing.
+    prepared rebuild overwrite the newer ``CHANGELOG.md``; a different branch
+    (or a detached HEAD) at the same commit would take this call's merge commit.
+    No merge was started here, so nothing is aborted: the call answers and
+    writes nothing. *ref_before* is :func:`_checked_out_ref` from before the fetch.
     """
     answer = _refusal(worktree, move, timeout)
     if answer is None:
-        head = _head_sha(worktree, timeout)
-        if head == move.head_sha:
-            return None
-        if head is None:
-            answer = _answer(
-                SyncState.UNAVAILABLE,
-                move.base_sha,
-                move.head_sha,
-                detail="HEAD does not resolve after the release tag fetch",
-            )
-        else:
-            answer = _answer(
-                SyncState.REFUSED,
-                move.base_sha,
-                move.head_sha,
-                detail=(
-                    f"HEAD moved from {move.head_sha} to {head} during the release"
-                    " tag fetch; run changelog-sync again"
-                ),
-            )
+        answer = _head_moved(worktree, move, ref_before, timeout)
+    if answer is None:
+        return None
     detail = "\n".join([*fetch_notes, answer.detail])
     return replace(answer, detail=detail[:DETAIL_LIMIT])
 
@@ -718,8 +760,9 @@ def _apply(worktree: Path, move: _Move, timeout: float) -> ChangelogSync:
     refusal = _refusal(worktree, move, timeout)
     if refusal is not None:
         return refusal
+    ref_before = _checked_out_ref(worktree, timeout)
     fetch_notes = _fetch_release_tags(worktree)
-    changed = _changed_during_fetch(worktree, move, timeout, fetch_notes)
+    changed = _changed_during_fetch(worktree, move, ref_before, timeout, fetch_notes)
     if changed is not None:
         return changed
     try:
@@ -754,12 +797,12 @@ def sync_changelog(
     ``moved`` after one merge commit; ``conflict`` when ``origin/<base>``
     does not merge cleanly; ``refused`` for a rebuild refusal, a branch that
     already contains ``origin/<base>``, an in-progress merge, uncommitted
-    tracked changes, a HEAD that moved during the release tag fetch (the
-    checks are made again after it), or ``union_conflict`` on the default
-    branch (the ancestor
-    refusal carries disposition ``changelog_released_section_touched``; the
-    in-progress one carries none; the default-branch one carries
-    ``default_branch_base``); ``unavailable`` for a git failure.
+    tracked changes, a HEAD or checked-out branch that changed during the
+    release tag fetch (the checks are made again after it), or
+    ``union_conflict`` on the default branch (the ancestor refusal carries
+    disposition ``changelog_released_section_touched``; the in-progress one
+    carries none; the default-branch one carries ``default_branch_base``);
+    ``unavailable`` for a git failure.
 
     ``union_conflict`` (#3861) opts into the sibling-bullet union merge: when
     HEAD and ``origin/<base>`` both changed ``CHANGELOG.md`` since the

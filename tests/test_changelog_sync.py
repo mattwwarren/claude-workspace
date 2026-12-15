@@ -1549,6 +1549,139 @@ def test_a_head_that_moved_during_the_fetch_keeps_the_newer_commit(
     assert not _merge_head(clone)
 
 
+def _branch_tips(clone: Path) -> str:
+    return git_in(clone, "for-each-ref", "--format=%(refname) %(objectname)")
+
+
+@pytest.mark.parametrize(
+    ("switch", "now"),
+    [
+        (("checkout", "-q", "-b", "other"), "refs/heads/other"),
+        (("checkout", "-q", "--detach"), "a detached HEAD"),
+    ],
+    ids=["other-branch", "detached"],
+)
+def test_a_branch_switched_to_during_the_fetch_at_the_same_commit_is_refused(
+    straddle: ReleaseMovedRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    switch: tuple[str, ...],
+    now: str,
+) -> None:
+    clone = straddle.clone
+    merges = _hooked_fake(monkeypatch, lambda _argv: None)
+    attempts = _during_fetch(monkeypatch, lambda: git_in(clone, *switch))
+    start = git_in(clone, "rev-parse", "HEAD")
+    branch = f"refs/heads/{_changelog_cut_helpers.BRANCH}"
+
+    result = sync_changelog(clone, "main")
+
+    assert result.state == "refused"
+    assert f"the checked-out branch changed from {branch} to {now}" in result.detail
+    assert attempts == []
+    assert [argv for argv in merges if argv[0] in {"merge", "commit"}] == []
+    assert git_in(clone, "rev-parse", "HEAD") == start
+    assert f"{branch} {start}" in _branch_tips(clone)
+    assert not _merge_head(clone)
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (subprocess.CompletedProcess([], 0, "refs/heads/x\n", ""), "refs/heads/x"),
+        (subprocess.CompletedProcess([], 1, "", ""), ""),
+        (subprocess.CompletedProcess([], 128, "", "fatal"), None),
+        (GitFailedError("git symbolic-ref timed out"), None),
+    ],
+    ids=["branch", "detached", "git-error", "unrunnable"],
+)
+def test_checked_out_ref_classifies_symbolic_ref(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    answer: subprocess.CompletedProcess[str] | GitFailedError,
+    expected: str | None,
+) -> None:
+    def _fake(
+        _worktree: Path, _argv: list[str], _timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        if isinstance(answer, GitFailedError):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(changelog_sync, "git_bounded", _fake)
+
+    assert changelog_sync._checked_out_ref(tmp_path, 1.0) == expected
+
+
+def test_an_unreadable_branch_after_the_fetch_is_refused(
+    straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = changelog_sync._checked_out_ref
+    calls: list[int] = []
+
+    def _ref(worktree: Path, timeout: float) -> str | None:
+        calls.append(1)
+        return real(worktree, timeout) if len(calls) == 1 else None
+
+    monkeypatch.setattr(changelog_sync, "_checked_out_ref", _ref)
+    monkeypatch.setattr(changelog_sync, "_fetch_release_tags", lambda _w: [])
+
+    result = sync_changelog(straddle.clone, "main")
+
+    assert result.state == "refused"
+    assert "to an unreadable HEAD during the release tag fetch" in result.detail
+    assert not _merge_head(straddle.clone)
+
+
+def _saved_fetch_head(clone: Path) -> Path:
+    """Plant a ``FETCH_HEAD`` a caller saved, as after ``git fetch origin <pr>``."""
+    path = Path(git_in(clone, "rev-parse", "--absolute-git-dir")) / "FETCH_HEAD"
+    path.write_text("deadbeef\t\tbranch 'pr' of saved\n", encoding="utf-8")
+    return path
+
+
+def test_a_saved_fetch_head_survives_a_successful_sync(
+    tmp_path: Path, make_git_repo: Callable[..., Path]
+) -> None:
+    scenario = two_release_straddle_repo(tmp_path, make_git_repo)
+    clone = scenario.clone
+    _drop_new_release_tags(clone)
+    install_pre_commit_hook(clone, _freeze_hook())
+    saved = _saved_fetch_head(clone)
+    content = saved.read_text(encoding="utf-8")
+
+    result = sync_changelog(clone, "main")
+
+    assert (result.state, result.detail) == ("moved", "")
+    assert _local_tags(clone) == ["v1.0.0", "v1.1.0", "v1.2.0"]  # the fetch ran
+    assert saved.read_text(encoding="utf-8") == content
+
+
+def test_a_saved_fetch_head_survives_a_refused_sync(
+    tmp_path: Path,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scenario = two_release_straddle_repo(tmp_path, make_git_repo)
+    clone = scenario.clone
+    _drop_new_release_tags(clone)
+    saved = _saved_fetch_head(clone)
+    content = saved.read_text(encoding="utf-8")
+    real = changelog_sync._fetch_release_tags
+
+    def _fetch_then_move(worktree: Path) -> list[str]:
+        notes = real(worktree)
+        commit_files(clone, {"src/newer.py": "N = 1\n"}, "newer")
+        return notes
+
+    monkeypatch.setattr(changelog_sync, "_fetch_release_tags", _fetch_then_move)
+
+    result = sync_changelog(clone, "main")
+
+    assert result.state == "refused"
+    assert _local_tags(clone) == ["v1.0.0", "v1.1.0", "v1.2.0"]  # the fetch ran
+    assert saved.read_text(encoding="utf-8") == content
+
+
 def test_the_fetch_notes_stay_in_a_post_fetch_refusal(
     straddle: ReleaseMovedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
