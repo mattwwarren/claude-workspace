@@ -28,32 +28,78 @@ from cw.codex_plan._revise import REVISION_HEADER
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.codex_runner import CodexRunResult
-from cw.dev_queue import load_dev_queue
-from cw.models import Stage
 from cw.models.operator_resolution import OperatorResolution
 from cw.plan_fingerprint import LeadingBlock, compute_plan_draft_fingerprint
-from cw.plan_ledger import FindingKind, FindingStatus, PlanLedger
-from tests._codex_review_helpers import seed_codex_stage_run
+from cw.plan_ledger import FindingStatus
+from tests._shared.plan_round_harness import (
+    LARGE,
+    PLAN,
+    REVISED,
+)
+from tests._shared.plan_round_harness import (
+    MUST_FIX as _MUST_FIX,
+)
+from tests._shared.plan_round_harness import (
+    PARKED_AT as _PARKED_AT,
+)
+from tests._shared.plan_round_harness import (
+    REDISPATCHED_AT as _REDISPATCHED_AT,
+)
+from tests._shared.plan_round_harness import (
+    RESOLVED_AT as _RESOLVED_AT,
+)
+from tests._shared.plan_round_harness import (
+    comment as _comment,
+)
+from tests._shared.plan_round_harness import (
+    conforming as _conforming,
+)
+from tests._shared.plan_round_harness import (
+    decision as _decision,
+)
+from tests._shared.plan_round_harness import (
+    errored as _errored,
+)
+from tests._shared.plan_round_harness import (
+    gap as _gap,
+)
+from tests._shared.plan_round_harness import (
+    gap_and_decision as _gap_and_decision,
+)
+from tests._shared.plan_round_harness import (
+    ledger as _ledger,
+)
+from tests._shared.plan_round_harness import (
+    must_fix as _must_fix,
+)
+from tests._shared.plan_round_harness import (
+    open_reply as _open,
+)
+from tests._shared.plan_round_harness import (
+    redispatch as _redispatch,
+)
+from tests._shared.plan_round_harness import (
+    revision as _revision,
+)
+from tests._shared.plan_round_harness import (
+    revision_calls as _revision_calls,
+)
+from tests._shared.plan_round_harness import (
+    snapshot as _snapshot,
+)
+from tests._shared.plan_round_harness import (
+    stations as _stations,
+)
+from tests._shared.plan_round_harness import (
+    take as _take,
+)
 from tests._shared.review_builders import reviewer_reply
-from tests._shared.ticket_context import issue_envelope_json
 from tests._tool_fakes import (
     revise_turn_result,
     station_findings_doc,
     stdin_contains,
 )
-from tests.test_codex_plan_revise import (
-    LARGE,
-    PLAN,
-    REVISED,
-    _errored,
-    _ledger,
-    _must_fix,
-    _revision,
-    _revision_calls,
-    _stations,
-)
 from tests.test_codex_plan_run import (
-    SID,
     TICKET,
     Harness,
     add_turn,
@@ -69,50 +115,9 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 __all__ = ["harness"]
 
-_MUST_FIX = "MUST_FIX"
 _CLIENT = "test"
 _RESOLVE = f"cw dev-queue resolve {TICKET} -c {_CLIENT} --file <decisions.md>"
-_VIEW = ("issue", "view", TICKET, "--json", "title,body,url,comments")
 _FINDING_REF = re.compile(r"\[MUST_FIX\] (PF-\S+)")
-_CONFORMANCE = "## Pre-flight Resolution Conformance\n\n- R1 [SATISFIED]\n\n"
-_PARKED_AT = "2026-12-15 10:00:00"
-_REDISPATCHED_AT = "2026-12-15 12:00:00"
-_RESOLVED_AT = datetime(2026, 12, 15, 11, 0, tzinfo=UTC)
-
-
-def _take(index: int) -> str:
-    """A plan whose text differs for every *index* (a different section hash)."""
-    return PLAN.replace("Add the widget.", f"Add widget take {index}.")
-
-
-def _conforming(text: str) -> str:
-    """*text* with the conformance section a resolutions-bound revision needs."""
-    return text.replace("## Ambiguities", f"{_CONFORMANCE}## Ambiguities")
-
-
-def _open() -> CodexReply:
-    return reviewer_reply(default_status="open")
-
-
-def _document(result: CodexRunResult) -> dict[str, Any]:
-    assert result.output_file_content is not None
-    document: dict[str, Any] = json.loads(result.output_file_content)
-    return document
-
-
-def _gap_and_decision() -> CodexRunResult:
-    """One review holding a MUST_FIX gap and an open MUST_FIX decision."""
-    document = _document(_must_fix())
-    decision = _document(
-        station_findings_doc(
-            PLAN_REVIEWER, severity=_MUST_FIX, plan_fields={"kind": "decision"}
-        )
-    )
-    decision["findings"][0]["summary"] = "Which store holds the widget?"
-    document["findings"].extend(decision["findings"])
-    return CodexRunResult(
-        returncode=0, stdout="", stderr="", output_file_content=json.dumps(document)
-    )
 
 
 def _disputing(
@@ -145,16 +150,6 @@ def _revise_with(h: Harness, reply: CodexReply, *, times: int | None = 1) -> Non
     h.runner.add(stdin_contains(REVISION_HEADER), reply, times=times)
 
 
-def _gap(ledger: PlanLedger) -> Any:
-    (gap,) = [f for f in ledger.findings if f.kind is FindingKind.GAP]
-    return gap
-
-
-def _decision(ledger: PlanLedger) -> Any:
-    (decision,) = [f for f in ledger.findings if f.kind is FindingKind.DECISION]
-    return decision
-
-
 def _gap_line(record: Any) -> str:
     return (
         f"- {PLAN_REVIEWER} [{record.original_severity}] {record.id}"
@@ -169,42 +164,6 @@ def _decision_section(record: Any) -> str:
         f" {record.summary} — {record.consequence}\n"
         f"Record each choice with: {_RESOLVE}"
     )
-
-
-def _comment(h: Harness) -> str:
-    (entry,) = h.entries()
-    return "".join(entry.parts)
-
-
-def _row() -> Any:
-    (task,) = load_dev_queue().tasks
-    return task
-
-
-def _snapshot(h: Harness) -> None:
-    """The GitHub snapshot read a resumed round makes (no comments)."""
-    h.gh.reply(*_VIEW, stdout=issue_envelope_json())
-
-
-def _redispatch(h: Harness, **updates: object) -> None:
-    """A second dispatch of the same row: its ledger digest and resolutions kept.
-
-    The first dispatch's draft stays in the worktree, so the second one is a
-    resumed round. *updates* override row fields.
-    """
-    row = _row()
-    seed_codex_stage_run(
-        worktree=h.worktree,
-        stage=Stage.PLAN,
-        ticket_id=TICKET,
-        session_id=SID,
-        task_updates={
-            "plan_ledger_digest": row.plan_ledger_digest,
-            "operator_resolutions": row.operator_resolutions,
-            **updates,
-        },
-    )
-    _snapshot(h)
 
 
 def test_success_in_round_three(harness: Callable[..., Harness]) -> None:

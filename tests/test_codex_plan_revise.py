@@ -30,14 +30,12 @@ from cw.codex_plan._revise import (
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_review import CODEX_MODEL_CAPACITY
 from cw.codex_runner import CodexRunResult
-from cw.dev_queue import load_dev_queue
 from cw.models.operator_resolution import OperatorResolution
 from cw.plan_fingerprint import (
     LeadingBlock,
     compute_body_sha,
     compute_plan_draft_fingerprint,
 )
-from cw.plan_ledger import PlanLedger, read_ledger
 from tests._backend_mcp_helpers import codex_tracker_client
 from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
@@ -46,19 +44,46 @@ from tests._shared.plan_approval_builders import (
     VIEW,
     parked_with_token,
 )
+from tests._shared.plan_round_harness import (
+    LARGE,
+    PLAN,
+    REVISED,
+)
+from tests._shared.plan_round_harness import (
+    MUST_FIX as _MUST_FIX,
+)
+from tests._shared.plan_round_harness import (
+    clean as _clean,
+)
+from tests._shared.plan_round_harness import (
+    errored as _errored,
+)
+from tests._shared.plan_round_harness import (
+    ledger as _ledger,
+)
+from tests._shared.plan_round_harness import (
+    must_fix as _must_fix,
+)
+from tests._shared.plan_round_harness import (
+    revision as _revision,
+)
+from tests._shared.plan_round_harness import (
+    revision_calls as _revision_calls,
+)
+from tests._shared.plan_round_harness import (
+    stations as _stations,
+)
 from tests._shared.review_builders import reviewer_reply
 from tests._shared.ticket_context import issue_envelope_json, observed_issue_envelope
 from tests._tool_fakes import (
     revise_turn_result,
     station_findings_doc,
-    stdin_contains,
 )
 from tests.test_codex_plan_run import (
     PLAN_TURN,
     Harness,
     add_turn,
     harness,
-    stage_events,
 )
 
 if TYPE_CHECKING:
@@ -71,62 +96,12 @@ pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 __all__ = ["harness"]
 
 if TYPE_CHECKING:
-    from tests._tool_fakes import CodexReply
+    pass
 
-PLAN = (
-    "## Summary\n\nAdd the widget.\n\n**Scope tier:** small\n\n"
-    "## Patterns Found\n\n- none\n\n## Touch-point Contract\n\n- none\n\n"
-    "## Files Modified\n\n- src/cw/widget.py (~40 lines)\n\n"
-    "## Non-Goals\n\n- none\n\n"
-    "## Self-Verified Premises\n\n- X holds — Evidence: y\n\n"
-    "## Ambiguities\n\nNO_AMBIGUITIES\n"
-)
-REVISED = PLAN.replace("Add the widget.", "Add the revised widget.")
-LARGE = PLAN.replace("small", "large")
 REVISED_LARGE = REVISED.replace("small", "large")
-_MUST_FIX = "MUST_FIX"
 _CONSUMED = "plan_comment_approval_consumed: comment=c9"
 _MISMATCH = "plan_approval_fingerprint_mismatch"
-
-
-def _stations(
-    h: Harness,
-    *,
-    reviewer: list[CodexReply],
-    soundness: CodexRunResult | None = None,
-) -> None:
-    h.runner.add(
-        stdin_contains(f"You are the {PLAN_SOUNDNESS_REVIEWER}"),
-        soundness or station_findings_doc(PLAN_SOUNDNESS_REVIEWER),
-    )
-    for reply in reviewer:
-        h.runner.add(stdin_contains(f"You are the {PLAN_REVIEWER}"), reply, times=1)
-
-
-def _must_fix(role: str = PLAN_REVIEWER) -> CodexRunResult:
-    return station_findings_doc(role, severity=_MUST_FIX)
-
-
-def _clean(role: str = PLAN_REVIEWER) -> CodexReply:
-    """A clean station reply; the Plan Reviewer resolves every listed id (#4254)."""
-    if role == PLAN_REVIEWER:
-        return reviewer_reply()
-    return station_findings_doc(role)
-
-
 _CAPACITY = CodexRunResult(1, codex_audit_fixture("capacity_turn_failed.jsonl"), "")
-
-
-def _revision(h: Harness, reply: CodexRunResult, *, times: int | None = None) -> None:
-    h.runner.add(stdin_contains(REVISION_HEADER), reply, times=times)
-
-
-def _revision_calls(h: Harness) -> list[dict[str, object]]:
-    return [c for c in h.runner.calls if REVISION_HEADER in str(c["stdin"])]
-
-
-def _errored() -> list[dict[str, object]]:
-    return [p for t, p, _ in stage_events() if t == "stage.errored"]
 
 
 def test_a_revision_that_clears_the_finding_completes(
@@ -582,13 +557,6 @@ class TestWorkingPlan:
         prompt = render_revision_prompt(body=PLAN, resolutions="- Round 1: X")
         assert "with one string field, plan_markdown" in prompt
         assert "disputes" not in prompt
-
-
-def _ledger() -> PlanLedger:
-    (row,) = load_dev_queue().tasks
-    ledger = read_ledger(row)
-    assert ledger is not None
-    return ledger
 
 
 def test_a_revision_records_both_rounds(harness: Callable[..., Harness]) -> None:
