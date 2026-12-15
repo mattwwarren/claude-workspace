@@ -780,32 +780,21 @@ def _drive_registered_route(
     """Run the real operator route until *script* (given the body so far) ends."""
     import anyio
 
-    from tests._shared.channel_proxy import find_mount_app
+    from tests._shared.channel_proxy import find_mount_app, run_sse_route
 
     app = find_mount_app(_operator_mod.build_operator_routes(registry), "/sse/operator")
     body: list[bytes] = []
 
-    finished = anyio.Event()
-
-    async def _receive() -> dict[str, object]:
-        # End the route by disconnect, not by cancelling its task group: a cancel
-        # leaves mcp's streams open (#4350).
-        await finished.wait()
-        return {"type": "http.disconnect"}
-
-    async def _send(message: dict[str, object]) -> None:
+    async def _send(message: dict[str, Any]) -> None:
         chunk = message.get("body")
         if isinstance(chunk, bytes):
             body.append(chunk)
 
-    async def _run() -> None:
-        with anyio.fail_after(10):
-            async with anyio.create_task_group() as tg:
-                tg.start_soon(app, _scope(query), _receive, _send)
-                await script(body)
-                finished.set()
+    async def _client() -> None:
+        await script(body)
 
-    anyio.run(_run)
+    # The route ends by disconnect, also when *script* raises (#4350).
+    anyio.run(run_sse_route, app, _scope(query), _send, _client)
     return b"".join(body)
 
 

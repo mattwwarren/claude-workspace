@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Self, cast, override
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from types import ModuleType
+    from types import ModuleType, TracebackType
 
     import pytest
 
@@ -55,6 +55,10 @@ _CLIENT_FRAMES = (
 _CLIENT_TIMEOUT_SECONDS = 5.0
 # How long a script may run on after the proxy returned (a final close_stdin).
 _SCRIPT_GRACE_SECONDS = 1.0
+# The whole of an SSE route drive: client script, disconnect, route return.
+_ROUTE_DEADLINE_SECONDS = 10.0
+# How long the broadcast marker may take to reach the route's body.
+_DELIVERY_TIMEOUT_SECONDS = 5.0
 
 
 def _noop_build_meta(_data: dict[str, Any]) -> dict[str, str]:
@@ -499,6 +503,70 @@ def find_mount_app(routes: Sequence[Any], path: str) -> Callable[..., Awaitable[
     raise AssertionError(msg)
 
 
+class _CapturedFailure:
+    """Hold an ``Exception`` raised in the block so it can be re-raised later.
+
+    Cancellation (a ``BaseException``) and exit signals pass through untouched.
+    """
+
+    def __init__(self) -> None:
+        self.exc: Exception | None = None
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> bool:
+        if isinstance(exc, Exception):
+            self.exc = exc
+            return True
+        return False
+
+
+async def run_sse_route(
+    route_app: Callable[..., Awaitable[None]],
+    scope: dict[str, Any],
+    send: Callable[[dict[str, Any]], Awaitable[None]],
+    client: Callable[[], Awaitable[None]],
+    *,
+    deadline: float = _ROUTE_DEADLINE_SECONDS,
+) -> None:
+    """Run a real SSE route beside *client*, then end it by ``http.disconnect``.
+
+    The route is never cancelled: cancelling its task group leaks the two memory
+    streams mcp's ``connect_sse`` owns, which only close when the route returns
+    by itself (#4350). So a client failure (a failed assertion, a delivery
+    timeout) is captured inside the task group, the disconnect is signalled
+    anyway, the route is given the *deadline* to finish, and the original
+    exception is re-raised once the group has exited, so the test reports the
+    real failure and no stream warning follows it into a later test.
+    """
+    import anyio
+
+    finished = anyio.Event()
+    captured = _CapturedFailure()
+
+    async def _receive() -> dict[str, Any]:
+        await finished.wait()
+        return {"type": "http.disconnect"}
+
+    with anyio.move_on_after(deadline) as budget:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(route_app, scope, _receive, send)
+            async with captured:
+                await client()
+            finished.set()
+    if captured.exc is not None:
+        raise captured.exc
+    if budget.cancelled_caught:
+        msg = f"the SSE route did not finish within {deadline}s"
+        raise TimeoutError(msg)
+
+
 def drive_sse_route(
     route_app: Callable[..., Awaitable[None]],
     *,
@@ -522,10 +590,10 @@ def drive_sse_route(
     replaying (which calls the bus's own subscribe) still reaches the caller's
     history assertion instead of timing out. ``broadcast_after_subscribe``
     broadcasts one event and returns a marker the body must contain; the helper
-    waits for it, then ends the route with ``http.disconnect``. The route is
-    not cancelled: cancelling its task group leaks the two memory streams mcp's
-    ``connect_sse`` owns, which only close when the route returns by itself
-    (#4350).
+    waits for it, then ends the route with ``http.disconnect``, also when the
+    broadcast raises or the marker never arrives (``run_sse_route``): the route
+    is never cancelled, because that leaks the two memory streams mcp's
+    ``connect_sse`` owns (#4350).
     """
     import queue
 
@@ -555,11 +623,7 @@ def drive_sse_route(
         "headers": [],
     }
 
-    async def _receive() -> dict[str, Any]:
-        # Ending the route by disconnect (not by cancelling its task group) lets
-        # mcp close the streams it owns; a cancel leaked two per call (#4350).
-        if not disconnect:
-            await delivered.wait()
+    async def _disconnected() -> dict[str, Any]:
         return {"type": "http.disconnect"}
 
     async def _send(message: dict[str, Any]) -> None:
@@ -569,15 +633,20 @@ def drive_sse_route(
             if marker and marker[0] in chunk:
                 delivered.set()
 
+    async def _client() -> None:
+        await subscribed.wait()
+        marker.append(broadcast_after_subscribe())
+        with anyio.fail_after(_DELIVERY_TIMEOUT_SECONDS):
+            await delivered.wait()
+
     async def _run() -> None:
-        with anyio.fail_after(10):
-            if disconnect:
-                await route_app(scope, _receive, _send)
-                return
-            async with anyio.create_task_group() as tg:
-                tg.start_soon(route_app, scope, _receive, _send)
-                await subscribed.wait()
-                marker.append(broadcast_after_subscribe())
+        if disconnect:
+            # Ending the route by disconnect (not by cancelling its task group)
+            # lets mcp close the streams it owns; a cancel leaked two (#4350).
+            with anyio.fail_after(_ROUTE_DEADLINE_SECONDS):
+                await route_app(scope, _disconnected, _send)
+            return
+        await run_sse_route(route_app, scope, _send, _client)
 
     anyio.run(_run)
     return b"".join(body)
