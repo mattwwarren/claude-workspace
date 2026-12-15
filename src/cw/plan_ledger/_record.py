@@ -29,12 +29,12 @@ from cw.dev_queue.crud import _find_ticket
 from cw.dev_queue.storage import dev_queue_lock, load_dev_queue, save_dev_queue
 from cw.models.branch import resolve_base_branch
 from cw.plan_ledger._models import (
+    OBLIGATION_SEVERITY,
     FindingKind,
     FindingStatus,
     LedgerError,
     LedgerFinding,
     LedgerTransitionError,
-    LedgerUntrustedError,
     PlanLedger,
     ReviewedFinding,
 )
@@ -48,8 +48,6 @@ if TYPE_CHECKING:
     from cw.models import ClientConfig, TicketTask
 
 _log = logging.getLogger("cw.plan_ledger")
-
-_CARRIED_SEVERITY = "SHOULD_FIX"
 
 
 def commit_ledger(ledger: PlanLedger, *, expected_digest: str | None) -> str:
@@ -104,18 +102,14 @@ def _row_and_ledger(
     if task is None:
         msg = f"no readable queue row for ticket {ticket_id}"
         raise LedgerError(msg)
-    try:
-        return task, read_ledger(task)
-    except OSError as exc:
-        msg = f"plan ledger unreadable: {type(exc).__name__}"
-        raise LedgerUntrustedError(msg, reason="invalid") from exc
+    return task, read_ledger(task)
 
 
 def _carries(record: LedgerFinding) -> bool:
     if record.status is FindingStatus.RESOLVED:
         return False
     return (
-        record.effective_severity == _CARRIED_SEVERITY
+        record.effective_severity == OBLIGATION_SEVERITY
         or record.kind is FindingKind.DECISION
     )
 

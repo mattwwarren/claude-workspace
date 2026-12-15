@@ -98,6 +98,7 @@ _SOURCES: dict[str, tuple[str, str | None, object]] = {
     ),
     "operator_constraints_text": ("operator_constraints", _CONSTRAINTS_HEADER, "OC"),
     "decided_scope_text": ("decided_scope", _DECIDED_SCOPE_HEADER, "DS"),
+    "plan_obligations_text": ("plan_obligations", "## Open Plan Obligations", "PO"),
 }
 
 

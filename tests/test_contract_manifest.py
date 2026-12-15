@@ -1546,6 +1546,10 @@ _C2_CODE_CELLS = {
         "src/cw/stage_verification/impl_operator_directions.py",
         "operator_directions",
     ),
+    "impl.plan-obligations": (
+        "src/cw/plan_ledger/_obligations.py",
+        "plan_obligations",
+    ),
     "impl.merge-conflict": (
         "src/cw/stage_verification/impl_feedback.py",
         "probe_default_branch",

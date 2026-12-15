@@ -57,6 +57,12 @@ OPERATOR_DIRECTIONS_KEY = "operator_directions"
 # so the pure serializer never sets it;
 # cw.stage_verification.impl_merge_conflict owns the value.
 MERGE_CONFLICT_KEY = "merge_conflict"
+# Derived at spawn (#4255), not by build_queue_metadata: for an IMPL or REVIEW
+# row, the plan findings still open on the ticket as `{text, count}`, or null
+# (no ledger, nothing open, or another stage), or `{error: <reason>}` when the
+# ledger could not be read. It reads the ledger store, so the pure serializer
+# never sets it; cw.plan_ledger owns the value.
+PLAN_OBLIGATIONS_KEY = "plan_obligations"
 # Top-level (not queue_metadata) key the worker reads for the branch its work
 # merges into (RFC 0020 A1, #3781). Always a non-empty string; see
 # context_base_branch. It stays out of build_queue_metadata for that reason.
