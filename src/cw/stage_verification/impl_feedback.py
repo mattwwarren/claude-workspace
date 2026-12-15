@@ -7,6 +7,12 @@ agent to: every lookup is live (never a cached PR record) and every mismatch or
 failure fails closed as ``impl_failed`` with details beginning
 :data:`STALE_PREFIX`.
 
+The local ``HEAD`` must equal ``reviewed_sha``, with one exception, the resumed
+attempt (#4354): an earlier attempt on the row committed in this worktree and
+stopped before pushing. ``HEAD`` then strictly descends from ``reviewed_sha``,
+the PR head is still ``reviewed_sha``, the branch is the PR's, and the worktree
+is clean; the bind passes and logs one WARNING naming the commits ahead.
+
 A row under an open plan scope drift retry (#4042) is first bound to the head
 and base the retry proof measured (:func:`verify_scope_retry`);
 :func:`verify_entry_bindings` runs both binds, in that order, before any merge or
@@ -31,7 +37,13 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final
 
-from cw._git import LOCAL_GIT_TIMEOUT_SECONDS, git_output, run_git
+from cw._git import (
+    LOCAL_GIT_TIMEOUT_SECONDS,
+    commit_range_summary,
+    git_output,
+    is_ancestor,
+    run_git,
+)
 from cw.gh import fetch_pr_view, fetch_repo_name_with_owner, github_pr_url
 from cw.merge_probe import merge_tree, probe_default_merge
 from cw.models.scope_recovery import (
@@ -39,7 +51,11 @@ from cw.models.scope_recovery import (
     SCOPE_RETRY_UNREADABLE_PREFIX,
     impl_retry,
 )
-from cw.stage_verification.baseline import unmerged_paths
+from cw.stage_verification.baseline import (
+    DirtyStart,
+    capture_cycle_baseline,
+    unmerged_paths,
+)
 from cw.stage_verification.impl_block import IMPL_FAILED, ImplBlock
 from cw.stage_verification.impl_merge_conflict import named_paths
 from cw.stage_verification.posted_text import redact_and_cap, redacted_tail
@@ -92,11 +108,77 @@ def _local_state(worktree: Path) -> tuple[str, str] | None:
     return head, branch
 
 
+def _unclean_why(worktree: Path, tolerated: frozenset[str]) -> str | None:
+    """Why *worktree* is not clean, or ``None`` when it is.
+
+    Reuses the cycle baseline's probe (markers, unmerged paths, dirty paths), so
+    the bind and the turn's own dirty-start rule agree on what clean means.
+    """
+    try:
+        start = capture_cycle_baseline(worktree, tolerated=tolerated)
+    except (subprocess.CalledProcessError, OSError):
+        return "the worktree state could not be read"
+    if isinstance(start, DirtyStart):
+        found = named_paths([*start.markers, *start.unmerged, *start.dirty])
+        return f"the worktree is not clean ({found})"
+    return None
+
+
+def _local_head_check(
+    worktree: Path,
+    feedback: ReviewFeedback,
+    view: dict[str, object],
+    local: tuple[str, str],
+    tolerated: frozenset[str],
+) -> tuple[bool, str]:
+    """``(holds, why)`` for the local ``HEAD`` against ``reviewed_sha``.
+
+    An equal ``HEAD`` holds with no git call. A different one is a resumed
+    attempt only when it strictly descends from ``reviewed_sha`` and the tree is
+    clean. The cheap preconditions (PR head, attached HEAD, branch) are checked
+    first and report ``(True, "")`` when they fail: each is a later entry of
+    :func:`_pr_mismatch` that fails on the same condition and names itself, so a
+    descendant ``HEAD`` reports ``holds`` only when the whole bind passes or a
+    later entry is certain to fail. The resumed WARNING therefore fires only on
+    a passing bind.
+    """
+    head, branch = local
+    sha = feedback.reviewed_sha
+    behind = f"local HEAD {head} != reviewed sha {sha}"
+    if head == sha:
+        return True, behind
+    if view.get("headRefOid") != sha or not branch or branch != view.get("headRefName"):
+        return True, ""
+    ancestry = is_ancestor(worktree, sha, head)
+    if ancestry is None:
+        return False, f"{behind} (ancestry could not be read)"
+    if not ancestry:
+        return False, behind
+    unclean = _unclean_why(worktree, tolerated)
+    if unclean is not None:
+        return False, f"local HEAD {head} is ahead of reviewed sha {sha} but {unclean}"
+    return True, behind
+
+
+def _warn_resumed(worktree: Path, sha: str, head: str) -> None:
+    ahead = "; ".join(commit_range_summary(worktree, sha, head).splitlines())
+    _log.warning(
+        "review feedback bound to a resumed attempt: local HEAD %s is ahead of "
+        "reviewed sha %s (unpushed commits: %s)",
+        head,
+        sha,
+        ahead,
+    )
+
+
 def _pr_mismatch(
-    feedback: ReviewFeedback, view: dict[str, object], local: tuple[str, str]
+    feedback: ReviewFeedback,
+    view: dict[str, object],
+    local: tuple[str, str],
+    head_check: tuple[bool, str],
 ) -> str | None:
     """Why the live PR view and the local worktree do not match *feedback*."""
-    head, branch = local
+    _head, branch = local
     checks = (
         (
             view.get("number") == feedback.pr_number,
@@ -111,10 +193,7 @@ def _pr_mismatch(
             f"live PR head {view.get('headRefOid')!r} != reviewed sha "
             f"{feedback.reviewed_sha}",
         ),
-        (
-            head == feedback.reviewed_sha,
-            f"local HEAD {head} != reviewed sha {feedback.reviewed_sha}",
-        ),
+        head_check,
         (bool(branch), "HEAD is detached"),
         (
             branch == view.get("headRefName"),
@@ -124,23 +203,19 @@ def _pr_mismatch(
     return next((why for holds, why in checks if not holds), None)
 
 
-def verify_review_feedback(task: TicketTask, worktree: Path) -> ImplBlock | None:
-    """Bind *task*'s review feedback to the live PR; ``None`` when it holds.
+def _bind_mismatch(
+    feedback: ReviewFeedback, worktree: Path, tolerated: frozenset[str]
+) -> str | None:
+    """Why *feedback* does not bind to the live PR and worktree, else ``None``.
 
-    Rows without feedback skip the bind. Live ``gh repo view`` must equal
-    ``feedback.repo``; live ``gh pr view`` (by URL, so ``gh`` infers the repo)
-    must return the PR number and URL, a ``headRefOid`` equal to
-    ``reviewed_sha`` and to the local ``HEAD``, and a ``headRefName`` equal to
-    the current branch. Any mismatch or lookup failure is ``impl_failed``.
+    A passing bind on a ``HEAD`` ahead of ``reviewed_sha`` (a resumed attempt)
+    logs the one WARNING here, after every check has held.
     """
-    feedback = task.review_feedback
-    if feedback is None:
-        return None
     repo = fetch_repo_name_with_owner(timeout=_GH_TIMEOUT_SECONDS, cwd=worktree)
     if repo is None:
-        return _stale("the live repository could not be read (gh repo view)")
+        return "the live repository could not be read (gh repo view)"
     if repo != feedback.repo:
-        return _stale(f"live repository {repo!r} != feedback repo {feedback.repo!r}")
+        return f"live repository {repo!r} != feedback repo {feedback.repo!r}"
     view = fetch_pr_view(
         github_pr_url(feedback.repo, feedback.pr_number),
         timeout=_GH_TIMEOUT_SECONDS,
@@ -148,11 +223,35 @@ def verify_review_feedback(task: TicketTask, worktree: Path) -> ImplBlock | None
         cwd=worktree,
     )
     if view is None:
-        return _stale("the live PR could not be read (gh pr view)")
+        return "the live PR could not be read (gh pr view)"
     local = _local_state(worktree)
     if local is None:
-        return _stale("the local HEAD and branch could not be read")
-    why = _pr_mismatch(feedback, view, local)
+        return "the local HEAD and branch could not be read"
+    head_check = _local_head_check(worktree, feedback, view, local, tolerated)
+    why = _pr_mismatch(feedback, view, local, head_check)
+    if why is None and local[0] != feedback.reviewed_sha:
+        _warn_resumed(worktree, feedback.reviewed_sha, local[0])
+    return why
+
+
+def verify_review_feedback(
+    task: TicketTask, worktree: Path, *, tolerated: frozenset[str] = frozenset()
+) -> ImplBlock | None:
+    """Bind *task*'s review feedback to the live PR; ``None`` when it holds.
+
+    Rows without feedback skip the bind. Live ``gh repo view`` must equal
+    ``feedback.repo``; live ``gh pr view`` (by URL, so ``gh`` infers the repo)
+    must return the PR number and URL, a ``headRefOid`` equal to
+    ``reviewed_sha``, and a ``headRefName`` equal to the current branch. The
+    local ``HEAD`` must equal ``reviewed_sha``, or be a resumed attempt (#4354):
+    strictly descending from it, with a clean worktree (*tolerated* paths aside)
+    and the PR head and branch as above; that logs one WARNING naming the
+    commits ahead. Any other mismatch or lookup failure is ``impl_failed``.
+    """
+    feedback = task.review_feedback
+    if feedback is None:
+        return None
+    why = _bind_mismatch(feedback, worktree, tolerated)
     return _stale(why) if why is not None else None
 
 
@@ -212,9 +311,16 @@ def verify_scope_retry(task: TicketTask, worktree: Path) -> ImplBlock | None:
     return None
 
 
-def verify_entry_bindings(task: TicketTask, worktree: Path) -> ImplBlock | None:
-    """The scope drift retry bind, then the review-feedback bind."""
-    return verify_scope_retry(task, worktree) or verify_review_feedback(task, worktree)
+def verify_entry_bindings(
+    task: TicketTask, worktree: Path, *, tolerated: frozenset[str] = frozenset()
+) -> ImplBlock | None:
+    """The scope drift retry bind, then the review-feedback bind.
+
+    *tolerated* reaches the review-feedback bind only; the retry bind stays strict.
+    """
+    return verify_scope_retry(task, worktree) or verify_review_feedback(
+        task, worktree, tolerated=tolerated
+    )
 
 
 @dataclass(frozen=True)

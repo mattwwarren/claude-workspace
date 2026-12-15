@@ -8,6 +8,7 @@ payloads (sparse, null-riddled); git is real and sandboxed.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,10 +32,14 @@ from cw.stage_verification.impl_feedback import (
     verify_review_feedback,
     verify_scope_retry,
 )
-from tests._codex_review_helpers import fresh_impl_repo
+from tests._codex_review_helpers import (
+    _seed_conflicting_cherry_pick,
+    fresh_impl_repo,
+)
 from tests._shared.git_repos import (
     commit_tracked_file,
     git_in,
+    leave_conflicting_merge,
     push_commit_to_origin,
     seed_shared_base,
 )
@@ -197,6 +202,277 @@ class TestVerifyReviewFeedback:
         gh.reply("repo", "view", stdout=json.dumps({"nameWithOwner": _REPO}))
         gh.reply("pr", "view", stdout=json.dumps({"number": _PR}))
         _stale(verify_review_feedback(_task(repo), repo))
+
+
+_IMPL_FEEDBACK = "cw.stage_verification.impl_feedback"
+
+
+def _ahead(repo: Path) -> tuple[str, str]:
+    """Record ``reviewed_sha``, then commit one file on top: ``(reviewed, head)``."""
+    reviewed = git_in(repo, "rev-parse", "HEAD")
+    commit_tracked_file(repo, "a.py")
+    return reviewed, git_in(repo, "rev-parse", "HEAD")
+
+
+def _make_dirty(repo: Path, tmp_path: Path, kind: str) -> None:
+    """Dirty a strict-descendant worktree; ``_ahead`` has already run."""
+    if kind == "modified":
+        (repo / "a.py").write_text("changed\n", encoding="utf-8")
+    elif kind == "staged":
+        (repo / "new.py").write_text("new\n", encoding="utf-8")
+        git_in(repo, "add", "new.py")
+    elif kind == "untracked":
+        (repo / "stray.txt").write_text("stray\n", encoding="utf-8")
+    elif kind == "merge":
+        commit_tracked_file(repo, "clash.py", "mine\n")
+        _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
+        leave_conflicting_merge(repo)
+    elif kind == "merge_head_alone":
+        # git refuses ``update-ref`` on MERGE_HEAD, so write the pseudo-ref file.
+        marker = repo / git_in(repo, "rev-parse", "--git-path", "MERGE_HEAD")
+        marker.write_text(git_in(repo, "rev-parse", "HEAD") + "\n", encoding="utf-8")
+    elif kind == "cherry_pick":
+        _seed_conflicting_cherry_pick(repo)
+    else:  # pragma: no cover - guards a typo in a parametrize list
+        raise AssertionError(kind)
+
+
+def _detail(block: ImplBlock | None) -> str:
+    _stale(block)
+    assert block is not None
+    return block.details
+
+
+class TestResumedAttempt:
+    """A clean strict descendant of ``reviewed_sha`` is a resumed attempt (#4354)."""
+
+    def test_strict_descendant_passes_and_logs_one_warning(
+        self, repo: Path, gh: FakeGhCli, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        reviewed = git_in(repo, "rev-parse", "HEAD")
+        commit_tracked_file(repo, "a.py")
+        commit_tracked_file(repo, "b.py")
+        _script(repo, gh, headRefOid=reviewed)
+        with caplog.at_level(logging.WARNING, logger=_IMPL_FEEDBACK):
+            assert (
+                verify_review_feedback(_task(repo, reviewed_sha=reviewed), repo) is None
+            )
+        records = [r for r in caplog.records if r.name == _IMPL_FEEDBACK]
+        assert len(records) == 1
+        message = records[0].getMessage()
+        assert reviewed in message
+        assert "add a.py" in message
+        assert "add b.py" in message
+
+    def test_equal_head_logs_no_warning(
+        self, repo: Path, gh: FakeGhCli, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _script(repo, gh)
+        with caplog.at_level(logging.WARNING, logger=_IMPL_FEEDBACK):
+            assert verify_review_feedback(_task(repo), repo) is None
+        assert [r for r in caplog.records if r.name == _IMPL_FEEDBACK] == []
+
+    def test_equal_head_with_merge_head_still_passes(
+        self, repo: Path, gh: FakeGhCli, tmp_path: Path
+    ) -> None:
+        commit_tracked_file(repo, "clash.py", "mine\n")
+        reviewed = git_in(repo, "rev-parse", "HEAD")
+        _origin_default_moves(repo, tmp_path, "clash.py", "theirs\n")
+        leave_conflicting_merge(repo)
+        _script(repo, gh, headRefOid=reviewed)
+        assert verify_review_feedback(_task(repo, reviewed_sha=reviewed), repo) is None
+
+    def test_no_ancestry_or_status_git_call_on_equal_head(
+        self, repo: Path, gh: FakeGhCli
+    ) -> None:
+        _script(repo, gh)
+        with (
+            patch(f"{_IMPL_FEEDBACK}.is_ancestor") as ancestry,
+            patch(f"{_IMPL_FEEDBACK}.capture_cycle_baseline") as baseline,
+        ):
+            assert verify_review_feedback(_task(repo), repo) is None
+        ancestry.assert_not_called()
+        baseline.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("kind", "needle"),
+        [
+            ("modified", "a.py"),
+            ("staged", "new.py"),
+            ("untracked", "stray.txt"),
+            ("merge", "MERGE_HEAD"),
+            ("merge_head_alone", "MERGE_HEAD"),
+            ("cherry_pick", "CHERRY_PICK_HEAD"),
+        ],
+    )
+    def test_dirty_descendant_is_stale(
+        self,
+        repo: Path,
+        gh: FakeGhCli,
+        tmp_path: Path,
+        kind: str,
+        needle: str,
+    ) -> None:
+        reviewed, _head = _ahead(repo)
+        _make_dirty(repo, tmp_path, kind)
+        _script(repo, gh, headRefOid=reviewed)
+        detail = _detail(
+            verify_review_feedback(_task(repo, reviewed_sha=reviewed), repo)
+        )
+        assert "worktree is not clean" in detail
+        assert needle in detail
+
+    def test_descendant_with_tolerated_dirty_path_passes(
+        self, repo: Path, gh: FakeGhCli
+    ) -> None:
+        reviewed, _head = _ahead(repo)
+        (repo / "tol.txt").write_text("tolerated\n", encoding="utf-8")
+        _script(repo, gh, headRefOid=reviewed)
+        task = _task(repo, reviewed_sha=reviewed)
+        assert (
+            verify_review_feedback(task, repo, tolerated=frozenset({"tol.txt"})) is None
+        )
+
+    def test_an_unlisted_dirty_path_beside_a_tolerated_one_is_stale(
+        self, repo: Path, gh: FakeGhCli
+    ) -> None:
+        reviewed, _head = _ahead(repo)
+        (repo / "tol.txt").write_text("tolerated\n", encoding="utf-8")
+        (repo / "stray.txt").write_text("stray\n", encoding="utf-8")
+        _script(repo, gh, headRefOid=reviewed)
+        task = _task(repo, reviewed_sha=reviewed)
+        detail = _detail(
+            verify_review_feedback(task, repo, tolerated=frozenset({"tol.txt"}))
+        )
+        assert "stray.txt" in detail
+
+    def test_verify_entry_bindings_forwards_tolerated(
+        self, repo: Path, gh: FakeGhCli
+    ) -> None:
+        reviewed, _head = _ahead(repo)
+        (repo / "tol.txt").write_text("tolerated\n", encoding="utf-8")
+        _script(repo, gh, headRefOid=reviewed)
+        task = _task(repo, reviewed_sha=reviewed)
+        assert (
+            verify_entry_bindings(task, repo, tolerated=frozenset({"tol.txt"})) is None
+        )
+        _stale(verify_entry_bindings(task, repo))
+
+    def test_descendant_with_moved_pr_head_is_stale(
+        self, repo: Path, gh: FakeGhCli
+    ) -> None:
+        reviewed, _head = _ahead(repo)
+        _script(repo, gh, headRefOid="b" * 40)
+        detail = _detail(
+            verify_review_feedback(_task(repo, reviewed_sha=reviewed), repo)
+        )
+        assert "live PR head" in detail
+
+    @pytest.mark.parametrize("where", ["pr_ref", "local_branch"])
+    def test_descendant_on_wrong_branch_is_stale(
+        self, repo: Path, gh: FakeGhCli, where: str
+    ) -> None:
+        reviewed, _head = _ahead(repo)
+        if where == "local_branch":
+            git_in(repo, "checkout", "-b", "dev/other")
+            _script(repo, gh, headRefOid=reviewed)
+        else:
+            _script(repo, gh, headRefOid=reviewed, headRefName="dev/other")
+        detail = _detail(
+            verify_review_feedback(_task(repo, reviewed_sha=reviewed), repo)
+        )
+        assert "current branch" in detail
+        assert "PR head ref" in detail
+
+    def test_detached_descendant_is_stale(self, repo: Path, gh: FakeGhCli) -> None:
+        reviewed, _head = _ahead(repo)
+        git_in(repo, "checkout", "--detach")
+        _script(repo, gh, headRefOid=reviewed)
+        detail = _detail(
+            verify_review_feedback(_task(repo, reviewed_sha=reviewed), repo)
+        )
+        assert "HEAD is detached" in detail
+
+    @pytest.mark.parametrize("case", ["moved_pr", "pr_ref", "detached"])
+    def test_a_failed_precondition_runs_no_git_probe(
+        self, repo: Path, gh: FakeGhCli, case: str
+    ) -> None:
+        reviewed, _head = _ahead(repo)
+        overrides: dict[str, Any] = {"headRefOid": reviewed}
+        if case == "moved_pr":
+            overrides["headRefOid"] = "b" * 40
+        elif case == "pr_ref":
+            overrides["headRefName"] = "dev/other"
+        else:
+            git_in(repo, "checkout", "--detach")
+        _script(repo, gh, **overrides)
+        with (
+            patch(f"{_IMPL_FEEDBACK}.is_ancestor") as ancestry,
+            patch(f"{_IMPL_FEEDBACK}.capture_cycle_baseline") as baseline,
+        ):
+            _stale(verify_review_feedback(_task(repo, reviewed_sha=reviewed), repo))
+        ancestry.assert_not_called()
+        baseline.assert_not_called()
+
+    def test_head_behind_reviewed_sha_is_stale(self, repo: Path, gh: FakeGhCli) -> None:
+        base = git_in(repo, "rev-parse", "HEAD")
+        commit_tracked_file(repo, "a.py")
+        newer = git_in(repo, "rev-parse", "HEAD")
+        git_in(repo, "reset", "--hard", base)
+        _script(repo, gh, headRefOid=newer)
+        detail = _detail(verify_review_feedback(_task(repo, reviewed_sha=newer), repo))
+        assert "local HEAD" in detail
+        assert "!= reviewed sha" in detail
+
+    def test_diverged_head_is_stale(self, repo: Path, gh: FakeGhCli) -> None:
+        base = git_in(repo, "rev-parse", "HEAD")
+        commit_tracked_file(repo, "a.py")
+        reviewed = git_in(repo, "rev-parse", "HEAD")
+        git_in(repo, "checkout", "-b", "tmp", base)
+        commit_tracked_file(repo, "b.py")
+        side = git_in(repo, "rev-parse", "HEAD")
+        git_in(repo, "checkout", "-B", _BRANCH, side)
+        _script(repo, gh, headRefOid=reviewed)
+        detail = _detail(
+            verify_review_feedback(_task(repo, reviewed_sha=reviewed), repo)
+        )
+        assert "!= reviewed sha" in detail
+        assert "current branch" not in detail
+
+    def test_ancestry_unreadable_is_stale(self, repo: Path, gh: FakeGhCli) -> None:
+        reviewed, _head = _ahead(repo)
+        _script(repo, gh, headRefOid=reviewed)
+        with patch(f"{_IMPL_FEEDBACK}.is_ancestor", return_value=None) as ancestry:
+            detail = _detail(
+                verify_review_feedback(_task(repo, reviewed_sha=reviewed), repo)
+            )
+        ancestry.assert_called_once()
+        assert "ancestry could not be read" in detail
+
+    @pytest.mark.parametrize(
+        "failure",
+        [subprocess.CalledProcessError(128, "status"), OSError("no git")],
+    )
+    def test_dirty_probe_git_failure_is_stale(
+        self, repo: Path, gh: FakeGhCli, failure: Exception
+    ) -> None:
+        reviewed, _head = _ahead(repo)
+        _script(repo, gh, headRefOid=reviewed)
+        with patch(f"{_IMPL_FEEDBACK}.capture_cycle_baseline", side_effect=failure):
+            detail = _detail(
+                verify_review_feedback(_task(repo, reviewed_sha=reviewed), repo)
+            )
+        assert "worktree state could not be read" in detail
+
+    def test_resumed_path_does_not_mutate_worktree(
+        self, repo: Path, gh: FakeGhCli
+    ) -> None:
+        reviewed, head = _ahead(repo)
+        _script(repo, gh, headRefOid=reviewed)
+        before = git_in(repo, "status", "--porcelain")
+        assert verify_review_feedback(_task(repo, reviewed_sha=reviewed), repo) is None
+        assert git_in(repo, "status", "--porcelain") == before
+        assert git_in(repo, "rev-parse", "HEAD") == head
 
 
 def _origin_default_moves(

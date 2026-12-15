@@ -155,7 +155,9 @@ def _guards(run: _Run) -> tuple[str | None, GitFacts] | ImplBlock:
             base_branch=run.base_branch,
         )
     if block is None:
-        block = verify_entry_bindings(run.task, run.worktree)
+        block = verify_entry_bindings(
+            run.task, run.worktree, tolerated=tolerated_paths(run.client)
+        )
     if block is not None:
         return block
     return plan_text, git_facts(run.worktree, run.base_branch)
