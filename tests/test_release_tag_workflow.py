@@ -801,6 +801,7 @@ def _render_dry_run_summary(
     release_exists: str,
     notes_found: str,
     ci_green: str = "true",
+    tag_target_ok: str = "",
 ) -> str:
     """Substitute the step's `${{ }}` tokens with literal values.
 
@@ -819,6 +820,7 @@ def _render_dry_run_summary(
         ("${{ steps.release.outputs.exists }}", release_exists),
         ("${{ steps.changelog.outputs.notes_found }}", notes_found),
         ("${{ steps.ci-status.outputs.green }}", ci_green),
+        ("${{ steps.tag-target.outputs.ok }}", tag_target_ok),
     ):
         script = script.replace(token, value)
     assert "${{" not in script, f"unsubstituted expression left in script: {script}"
@@ -832,6 +834,7 @@ def _run_dry_run_summary(
     tag_exists: str = "true",
     release_exists: str = "true",
     ci_green: str = "true",
+    tag_target_ok: str = "",
 ) -> subprocess.CompletedProcess[str]:
     script = _render_dry_run_summary(
         match=match,
@@ -840,6 +843,7 @@ def _run_dry_run_summary(
         release_exists=release_exists,
         notes_found="true",
         ci_green=ci_green,
+        tag_target_ok=tag_target_ok,
     )
     return subprocess.run(
         ["/bin/bash", "-eo", "pipefail", "-c", script],
@@ -1040,20 +1044,14 @@ def _run_create_release(
     *,
     notes_found: str,
     create_exit: int = 0,
-    tag_kind: str = "lightweight",
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
-    repo = _repo_with_release_tag(make_git_repo, tmp_path, tag_kind=tag_kind)
+    repo = _repo_with_release_tag(make_git_repo, tmp_path, tag_kind="lightweight")
     fake_bin = stub_gh_recording(tmp_path, create_exit=create_exit)
     runner_temp = _runner_temp(tmp_path, NOTES_TEXT)
-    summary = tmp_path / "summary.md"
     result, _outputs = _run_script(
         _create_release_script(),
         repo,
-        shim_env(
-            fake_bin,
-            RUNNER_TEMP=str(runner_temp),
-            GITHUB_STEP_SUMMARY=str(summary),
-        ),
+        shim_env(fake_bin, RUNNER_TEMP=str(runner_temp)),
         expressions={
             VERSION_EXPRESSION: RELEASE_VERSION,
             NOTES_FOUND_EXPRESSION: notes_found,
@@ -1139,38 +1137,12 @@ def test_create_release_failure_fails_the_step(
     assert gh_calls(fake_bin), "the gh shim recorded no calls -- is it on PATH?"
 
 
-@pytest.mark.parametrize("tag_kind", ["lightweight", "annotated"])
-def test_create_release_publishes_a_tag_that_points_at_head(
-    make_git_repo: Callable[..., Path], tmp_path: Path, tag_kind: str
-) -> None:
-    """An annotated tag's own object id is not HEAD; its peeled commit is."""
-    result, fake_bin, _runner = _run_create_release(
-        make_git_repo, tmp_path, notes_found="true", tag_kind=tag_kind
-    )
-    assert result.returncode == 0, result.stderr
-    [call] = gh_calls(fake_bin)
-    assert call[:3] == ["release", "create", RELEASE_TAG]
-    assert "--verify-tag" in call
-
-
-@pytest.mark.parametrize("tag_kind", ["earlier-commit", "annotated-earlier-commit"])
-def test_create_release_refuses_a_tag_on_another_commit(
-    make_git_repo: Callable[..., Path], tmp_path: Path, tag_kind: str
-) -> None:
-    """A recovery cut can leave the tag on a later commit than this checkout."""
-    result, fake_bin, _runner = _run_create_release(
-        make_git_repo, tmp_path, notes_found="true", tag_kind=tag_kind
-    )
-    assert result.returncode == 1
-    assert gh_calls(fake_bin) == []
-    head = git_in(tmp_path / "workspace", "rev-parse", "HEAD")
-    [annotation] = [
-        line for line in result.stdout.splitlines() if line.startswith(ERROR_PREFIX)
-    ]
-    assert RELEASE_TAG in annotation
-    assert head in annotation
-    summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
-    assert head in summary
+def test_create_release_has_no_tag_target_check_of_its_own() -> None:
+    """The tag-target check has one definition, in the `tag-target` step."""
+    script = _create_release_script()
+    assert "ls-remote" not in script
+    assert "rev-parse" not in script
+    assert "--verify-tag" in script
 
 
 def test_create_release_gated_on_absent_release_and_not_dry_run() -> None:
@@ -1615,3 +1587,191 @@ def test_dry_run_summary_would_tag_when_ci_check_was_skipped(tmp_path: Path) -> 
     )
     assert result.returncode == 0, result.stderr
     assert "WOULD create and push tag v1.33.0" in result.stdout
+
+
+# --- Group I: the existing tag must point at this commit (#4349) ---
+#
+# `--verify-tag` checks only that the tag exists, so the `tag-target` step refuses
+# a tag on another commit. It runs in a dry run too, where it reports instead of
+# failing, so the dry-run summary cannot promise what the real run would refuse.
+
+TAG_TARGET_STEP_ID = "tag-target"
+TAG_TARGET_STEP_NAME = "Verify the existing tag points at this commit"
+TAG_TARGET_IF = (
+    f"{MATCH_TRUE_GATE} && steps.tag.outputs.exists == 'true' && "
+    f"{RELEASE_NOT_EXISTS_GATE}"
+)
+MISMATCH_TEXT = "points to"
+EARLIER_COMMIT_KINDS = ["earlier-commit", "annotated-earlier-commit"]
+
+
+def _run_tag_target(
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    *,
+    tag_kind: str,
+    dry_run: str,
+    break_origin: bool = False,
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str], Path, Path]:
+    """Run `tag-target` with the runner's flags (`bash -e`, no `pipefail`).
+
+    Returns the result, the step outputs, the recording `gh` shim dir and the
+    step summary file.
+    """
+    repo = _repo_with_release_tag(make_git_repo, tmp_path, tag_kind=tag_kind)
+    if break_origin:
+        git_in(repo, "remote", "set-url", "origin", str(tmp_path / "no-such-origin"))
+    fake_bin = stub_gh_recording(tmp_path)
+    summary = tmp_path / "summary.md"
+    summary.write_text("", encoding="utf-8")
+    result, outputs = _run_step(
+        TAG_TARGET_STEP_ID,
+        repo,
+        shim_env(
+            fake_bin,
+            VERSION=RELEASE_VERSION,
+            DRY_RUN=dry_run,
+            GITHUB_STEP_SUMMARY=str(summary),
+        ),
+        shell_flags=_declared_shell_flags(TAG_TARGET_STEP_ID),
+    )
+    return result, outputs, fake_bin, summary
+
+
+def test_tag_target_step_runs_for_an_existing_tag_and_a_missing_release() -> None:
+    step = _step(TAG_TARGET_STEP_ID)
+    assert step["name"] == TAG_TARGET_STEP_NAME
+    assert _norm(step["if"]) == _norm(TAG_TARGET_IF)
+    assert step["env"] == {
+        "VERSION": "${{ steps.guard.outputs.version }}",
+        "DRY_RUN": "${{ inputs.dry_run }}",
+    }
+    assert "${{" not in step["run"]
+    assert "continue-on-error" not in step
+    assert "shell" not in step, "the no-pipefail default is what the step must survive"
+
+
+def test_tag_target_step_sits_between_the_release_lookups_and_release_creation() -> (
+    None
+):
+    index = _step_index(TAG_TARGET_STEP_ID)
+    assert _step_index(RELEASE_STEP_ID) < index
+    assert _step_index(CHANGELOG_STEP_ID) < index
+    assert index < _step_index_by_name(CREATE_RELEASE_STEP_NAME)
+
+
+def test_tag_target_step_is_read_only() -> None:
+    script = _script(TAG_TARGET_STEP_ID)
+    for write in ("git tag", "git push", "gh release", "gh issue"):
+        assert write not in script
+
+
+@pytest.mark.parametrize("tag_kind", ["lightweight", "annotated"])
+@pytest.mark.parametrize("dry_run", ["true", "false", ""])
+def test_tag_target_accepts_a_tag_that_points_at_head(
+    make_git_repo: Callable[..., Path], tmp_path: Path, tag_kind: str, dry_run: str
+) -> None:
+    """An annotated tag's own object id is not HEAD; its peeled commit is."""
+    result, outputs, _fake_bin, _summary = _run_tag_target(
+        make_git_repo, tmp_path, tag_kind=tag_kind, dry_run=dry_run
+    )
+    assert result.returncode == 0, result.stderr
+    assert outputs["ok"] == "true"
+    assert WARNING_PREFIX not in result.stdout
+    assert ERROR_PREFIX not in result.stdout
+
+
+@pytest.mark.parametrize("tag_kind", EARLIER_COMMIT_KINDS)
+def test_tag_target_fails_a_real_run_on_a_tag_at_another_commit(
+    make_git_repo: Callable[..., Path], tmp_path: Path, tag_kind: str
+) -> None:
+    result, outputs, fake_bin, summary = _run_tag_target(
+        make_git_repo, tmp_path, tag_kind=tag_kind, dry_run="false"
+    )
+    assert result.returncode == 1
+    assert outputs["ok"] == "false"
+    assert gh_calls(fake_bin) == []
+    head = git_in(tmp_path / "workspace", "rev-parse", "HEAD")
+    [annotation] = [
+        line for line in result.stdout.splitlines() if line.startswith(ERROR_PREFIX)
+    ]
+    assert RELEASE_TAG in annotation
+    assert head in annotation
+    assert head in summary.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("tag_kind", EARLIER_COMMIT_KINDS)
+def test_dry_run_reports_a_tag_at_another_commit_without_failing_or_promising(
+    make_git_repo: Callable[..., Path], tmp_path: Path, tag_kind: str
+) -> None:
+    """A dry run must not fail for what a real run fails on, and must not
+    preview a release or a drift closure that the real run would never reach."""
+    result, outputs, _fake_bin, summary = _run_tag_target(
+        make_git_repo, tmp_path, tag_kind=tag_kind, dry_run="true"
+    )
+    assert result.returncode == 0, result.stderr
+    assert outputs["ok"] == "false"
+    [annotation] = [
+        line for line in result.stdout.splitlines() if line.startswith(WARNING_PREFIX)
+    ]
+    head = git_in(tmp_path / "workspace", "rev-parse", "HEAD")
+    assert RELEASE_TAG in annotation
+    assert head in annotation
+    assert ERROR_PREFIX not in result.stdout
+    assert head in summary.read_text(encoding="utf-8")
+
+    drift_bin = stub_gh_issue_list(
+        tmp_path,
+        author=DISPATCH_DRIFT_AUTO_AUTHOR,
+        other_calls="log",
+        list_json=json.dumps(
+            [
+                {
+                    "number": 101,
+                    "body": DISPATCH_DRIFT_AUTO_MARKER,
+                    "author": {"login": DISPATCH_DRIFT_AUTO_AUTHOR},
+                }
+            ]
+        ),
+    )
+    preview = _run_dry_run_summary(
+        drift_bin,
+        tag_exists="true",
+        release_exists="false",
+        tag_target_ok=outputs["ok"],
+    )
+    assert preview.returncode == 0, preview.stderr
+    assert "WOULD create" not in preview.stdout
+    assert "WOULD close" not in preview.stdout
+    assert "points at another commit — would NOT create a release" in preview.stdout
+    assert "would NOT close dispatch-drift issues" in preview.stdout
+
+
+def test_dry_run_summary_previews_release_and_closure_when_the_tag_target_is_ok(
+    tmp_path: Path,
+) -> None:
+    fake_bin = stub_gh_issue_list(tmp_path, list_json="[]")
+    result = _run_dry_run_summary(
+        fake_bin, tag_exists="true", release_exists="false", tag_target_ok="true"
+    )
+    assert result.returncode == 0, result.stderr
+    assert "WOULD create release v1.33.0" in result.stdout
+    assert NO_DRIFT_LINE in result.stdout
+
+
+def test_tag_target_remote_lookup_failure_fails_the_step_not_the_comparison(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
+    """Without `pipefail` a failed `git ls-remote` piped into awk would leave an
+    empty tag commit and be reported as a tag on another commit."""
+    result, outputs, _fake_bin, _summary = _run_tag_target(
+        make_git_repo,
+        tmp_path,
+        tag_kind="lightweight",
+        dry_run="false",
+        break_origin=True,
+    )
+    assert result.returncode != 0
+    assert "ok" not in outputs
+    assert MISMATCH_TEXT not in result.stdout + result.stderr
+    assert "no-such-origin" in result.stderr
