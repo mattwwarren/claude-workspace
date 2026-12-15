@@ -390,13 +390,23 @@ elements:
   plan.body-comment-precedence:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "cw reads the snapshot through the trust evaluator; a marker-bearing body section outranks marker comments"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "cw reads the snapshot through the trust evaluator; a marker-bearing body section outranks marker comments; the rule text is rendered from the doc, and cw supplies only the source identity and the friction line"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.1-marker-comment:
     cells:
       claude-native: {disposition: implemented}
-      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "newest is the last marker comment in snapshot order, with the multi-marker friction line"}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_tracker.py, symbol: discover_resolutions_source}, note: "newest is the last marker comment in snapshot order, with the multi-marker friction line; the rule text is rendered from the doc, and cw supplies only the source identity and the friction line"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
+  plan.spawn-plan-agent:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: not-applicable, reason: "there is no spawned agent on codex; the turn is the Plan agent"}
+      opencode: {disposition: not-applicable, reason: "names Claude Code-only machinery (Agent tool, Skill tool, hooks); opencode prompts are self-contained (see the shared-fragment note in src/cw/opencode_runner.py)"}
+  plan.prompt-must-include:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_prompt.py, symbol: render_plan_prompt}}
+      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the hand-written prompt does not ask for pattern discovery or the touch-point contract"}
   plan.file-enumeration-under-explicit-files-modified:
     cells:
       claude-native: {disposition: implemented}
