@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.128.0] - 2026-12-15
+
 ### Changed
 
 - **Codex PLAN review rounds run on a delta basis, with deadlock detection (#4254, RFC 0024 P3).** The Plan Reviewer review loop now runs up to three revision turns instead of one. The reviewer returns a status for every open ledger finding, the reviser may dispute a finding with `{id, evidence}`, and a new `MUST_FIX` in a section the revision did not change, with no cited cause, is downgraded to `SHOULD_FIX` (friction token `plan delta downgrade: ...`). Two new blocker reasons, `plan_review_unconverged` (still open after the third revision) and `plan_review_deadlock` (a section unchanged across two post-revision reviews, or a dispute held twice), are not retry-eligible; `cw dev-queue resolve <T> -c <C> --file <decisions.md>` with new text releases a deadlock. Open decisions block `plan_unreviewable` and are listed under `Plan Reviewer open decisions:`. A failed ledger write on a binding review now blocks `codex_error` instead of adding a friction token (advisory reviews still only add the token). `cw dev-queue approve` re-queues a codex PLAN row whose ledger is pending, and refuses a reviewed plan whose PLAN lane is no longer codex (restore the codex PLAN backend and approve again, or `requeue --stage impl`); the auto-adopt gate recipe skips such a row. `cw usage flow` counts terminal `MUST_FIX` lines under all three plan-review reasons. The findings ledger schema is now 2, and findings recorded under schema 1 no longer gate: restart `cw dev-queue serve` after upgrading, because an older cw reads a v2 ledger as `too_new`.
