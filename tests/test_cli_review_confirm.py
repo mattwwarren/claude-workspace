@@ -95,6 +95,7 @@ from tests._review_convergence_helpers import (
     structurally_invalid_doc_json,
     write_ledger,
 )
+from tests._shared.codex_limit_streams import usage_limit_result
 from tests._shared.git_repos import commit_tracked_file, dirty_tracked_file, git_in
 
 if TYPE_CHECKING:
@@ -356,6 +357,11 @@ def _scn_partial(h: Harness) -> Result:
     return h.invoke(h.results(_ok_result(), rest=_capacity()))[0]
 
 
+def _scn_usage_limit(h: Harness) -> Result:
+    """#4171: every role hit the codex usage limit, a backend outage."""
+    return h.invoke(h.all_roles(usage_limit_result()))[0]
+
+
 def _scn_reviewers_failed(h: Harness) -> Result:
     return h.invoke(h.all_roles(_unparseable()))[0]
 
@@ -388,6 +394,7 @@ _EXIT_TABLE: dict[str, tuple[Callable[[Harness], Result], int]] = {
     "binary_missing": (_scn_binary_missing, 3),
     "crash": (_scn_crash, 3),
     "backend_error": (_scn_backend_error, 3),
+    "usage_limit": (_scn_usage_limit, 3),
     "partial": (_scn_partial, 4),
     "reviewers_failed": (_scn_reviewers_failed, 4),
     "discarded_findings": (_scn_discarded, 4),

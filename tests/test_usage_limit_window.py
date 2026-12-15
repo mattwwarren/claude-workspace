@@ -175,6 +175,31 @@ class TestViews:
         ]
         assert render_usage_limit_lines([]) == []
 
+    def test_render_codex_line_follows_the_client_windows(self) -> None:
+        """#4171: the host-wide codex hold renders last, alone or not."""
+        view = UsageLimitWindowView(
+            client=_ACME,
+            until=datetime(2026, 11, 1, 12, 0, tzinfo=UTC),
+            armed_at=None,
+            source=None,
+        )
+        codex = datetime(2026, 11, 1, 13, 0, tzinfo=UTC)
+        codex_line = (
+            "  codex (host-wide): until 2026-11-01T13:00:00Z; lift it early with:"
+            " cw dev-queue usage-limit clear-codex"
+        )
+
+        assert render_usage_limit_lines([], codex) == [
+            "Usage-limit windows:",
+            codex_line,
+        ]
+        assert render_usage_limit_lines([view], codex) == [
+            "Usage-limit windows:",
+            "  acme: until 2026-11-01T12:00:00Z (armed-at none, fleet-level;"
+            " source none)",
+            codex_line,
+        ]
+
 
 class TestPlan:
     def test_window_only(self, tmp_config_dir: Path) -> None:

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from cw.codex_review._roles import (
     _build_generic_codex_argv,
     _process_failure_reason,
+    _role_message_detail,
     _run_codex_with_audit_degrade,
 )
 from cw.read_only_guard import ENGINE_TURN_ROLE
@@ -36,18 +37,21 @@ if TYPE_CHECKING:
     from cw.read_only_guard import TurnOwner
 
 
-def _turn_failure(reason: str) -> SummaryFailure:
+def _turn_failure(reason: str, message: str = "") -> SummaryFailure:
     """The ``engine_turn_failed`` failure for a process failure *reason*.
 
     *reason* is :func:`~cw.codex_review._roles._process_failure_reason` of a
     failed turn, so only ``codex_timeout``, ``codex_model_capacity``,
-    ``codex_input_too_large`` and ``codex_error`` reach it. It rides on
-    ``failure_reason`` so retry eligibility never re-parses the friction text.
+    ``codex_usage_limit``, ``codex_input_too_large`` and ``codex_error`` reach
+    it. It rides on ``failure_reason`` so retry eligibility never re-parses the
+    friction text. Codex's own failure *message* (#4171) follows the friction
+    line when there is one.
     """
     failure = EngineRoundFailure.ENGINE_TURN_FAILED
-    return SummaryFailure(
-        failure, FRICTION[failure].format(reason=reason), failure_reason=reason
-    )
+    detail = FRICTION[failure].format(reason=reason)
+    if message:
+        detail = f"{detail} {message}"
+    return SummaryFailure(failure, detail, failure_reason=reason)
 
 
 def run_codex_engine_turn(
@@ -90,5 +94,7 @@ def run_codex_engine_turn(
         guard=owner.guard(worktree, ENGINE_TURN_ROLE),
     )
     if result.timed_out or result.returncode != 0:
-        return _turn_failure(_process_failure_reason(result))
+        return _turn_failure(
+            _process_failure_reason(result), _role_message_detail(result)
+        )
     return None

@@ -76,13 +76,11 @@ from cw.codex_finalize._ship import (
 )
 from cw.codex_plan._prompt import command_docs_root, ticket_text_from_snapshot
 from cw.codex_review import (
-    CODEX_ERROR,
-    CODEX_MODEL_CAPACITY,
     STAGE4A_MERGE_GATE,
     STAGE4B_PR_CREATE,
     STAGE5_POST_CREATE,
+    _classify_turn_failure,
     _codex_scratch_dir,
-    _is_model_capacity_error,
 )
 from cw.codex_review_signals import record_event_best_effort
 from cw.codex_stage_completion import (
@@ -143,7 +141,6 @@ from cw.stage_verification.finalize_result import (
     with_review_monitor_exclusion,
 )
 from cw.stage_verification.finalize_review_artifacts import adjudication_section
-from cw.stage_verification.posted_text import redacted_tail
 from cw.ticket_snapshot import snapshot_for_stage
 from cw.tolerated_paths import tolerated_paths
 from cw.tracker_io import courier_refresher
@@ -279,18 +276,16 @@ class _Run:
 
 
 def _turn_failure(run: CodexRunResult) -> FinalizeBlock | None:
-    """A failed launch: model capacity (retryable) or ``codex_error``."""
-    if run.returncode == 0 and not run.timed_out:
+    """A failed launch: usage limit, model capacity (both retryable) or error.
+
+    Classified by the shared :func:`~cw.codex_review._classify_turn_failure`,
+    which carries codex's message into the details (#4171).
+    """
+    failed = _classify_turn_failure(run, label="FINALIZE")
+    if failed is None:
         return None
-    if _is_model_capacity_error(run):
-        return FinalizeBlock(
-            CODEX_MODEL_CAPACITY,
-            "the FINALIZE turn hit a model capacity limit",
-            retry_eligible=True,
-        )
-    tail = redacted_tail(run.stderr)
     return FinalizeBlock(
-        CODEX_ERROR, f"the FINALIZE turn exited {run.returncode}: {tail}"
+        failed.reason, failed.details, retry_eligible=failed.retry_eligible
     )
 
 

@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from cw.auto_dev_result import REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON
 from cw.auto_dev_result.schema._vocab import AGENT_BLOCK_BLOCKER_REASON
-from cw.codex_review._const import _TRANSIENT_FAILURE_REASONS
+from cw.codex_review._const import _TRANSIENT_FAILURE_REASONS, CODEX_USAGE_LIMIT
 from cw.codex_review._context import EngineRoster, _prepare_review_pass
 from cw.codex_review._diff import _capture_head_sha
 from cw.codex_review._engine_aggregate import run_codex_aggregator
@@ -45,6 +45,8 @@ from cw.exceptions import CwError
 from cw.models import CODEX_BACKEND
 from cw.models.usage import UsageStage
 from cw.read_only_guard import (
+    AGGREGATOR_ROLE,
+    ENGINE_TURN_ROLE,
     READ_ONLY_ROLE_WROTE,
     ReadOnlyTurnRefusedError,
     TurnOwner,
@@ -261,15 +263,44 @@ def _unresolvable(
     return _blocked(inputs, cycle, result, EngineRoundFailure.ENGINE_UNRESOLVABLE.value)
 
 
-def _park(inputs: EnginePassInputs, cycle: int, reason: str, details: str) -> _Failure:
+def _park(
+    inputs: EnginePassInputs,
+    cycle: int,
+    reason: str,
+    details: str,
+    *,
+    retry_eligible: bool = False,
+) -> _Failure:
     result = make_codex_blocked(
         ticket_id=inputs.task.ticket_id,
         worktree=inputs.worktree,
         reason=reason,
         details=details,
-        retry_eligible=False,
+        retry_eligible=retry_eligible,
     )
     return _blocked(inputs, cycle, result, reason)
+
+
+def _usage_limit_park(
+    inputs: EnginePassInputs, cycle: int, role: str, message: str
+) -> _Failure:
+    """Park a round whose *role* turn hit the codex usage limit (#4171).
+
+    The round blocks under ``codex_usage_limit``, retryable, not as an
+    ``agent_block``: dispatch requeues it behind the host-wide codex hold.
+    """
+    details = f"{role} ({CODEX_USAGE_LIMIT}) {message}".rstrip()
+    return _park(inputs, cycle, CODEX_USAGE_LIMIT, details, retry_eligible=True)
+
+
+def _turn_usage_limit(
+    inputs: EnginePassInputs, cycle: int, role: str, failure: SummaryFailure | None
+) -> _Failure | None:
+    """The usage-limit park for a failed engine turn, or ``None`` for any other."""
+    if failure is None or failure.failure_reason != CODEX_USAGE_LIMIT:
+        return None
+    message = failure.detail.partition(CODEX_USAGE_LIMIT)[2].strip()
+    return _usage_limit_park(inputs, cycle, role, message)
 
 
 def _diff_base(
@@ -412,11 +443,16 @@ def _run_roles(
     refused = next((f for f in run.failures if f.reason == READ_ONLY_ROLE_WROTE), None)
     if refused is not None:
         return _park(inputs, cycle, READ_ONLY_ROLE_WROTE, refused.detail)
+    limited = next((f for f in run.failures if f.reason == CODEX_USAGE_LIMIT), None)
+    if limited is not None:
+        return _usage_limit_park(inputs, cycle, limited.role, limited.detail)
     failed = _role_failure(run)
     if failed is None:
         return run
     reason = EngineRoundFailure.ENGINE_ROLE_FAILED
     detail = FRICTION[reason].format(role=failed[0], reason=failed[1])
+    if run.failures and run.failures[0].detail:
+        detail = f"{detail} {run.failures[0].detail}"
     return _agent_block(inputs, cycle, reason, detail, failure_reason=failed[1])
 
 
@@ -469,7 +505,8 @@ def _run_aggregation(
     """The aggregation turn, then the shared precheck and summary checks.
 
     A read-only guard refusal of the aggregation turn (#4249) parks the round,
-    non-retryable, with the guard's reason and details.
+    non-retryable, with the guard's reason and details. A usage limit (#4171)
+    parks it retryable as ``codex_usage_limit``.
     """
     try:
         failure: SummaryFailure | None = run_codex_aggregator(
@@ -490,6 +527,9 @@ def _run_aggregation(
         )
     except ReadOnlyTurnRefusedError as exc:
         return _park(inputs, cycle, exc.reason, exc.details)
+    limited = _turn_usage_limit(inputs, cycle, AGGREGATOR_ROLE, failure)
+    if limited is not None:
+        return limited
     return _checked_summary(spec, inputs, cycle, loaded, failure)
 
 
@@ -539,6 +579,9 @@ def _run_one_turn(
         )
     except ReadOnlyTurnRefusedError as exc:
         return _park(inputs, cycle, exc.reason, exc.details)
+    limited = _turn_usage_limit(inputs, cycle, ENGINE_TURN_ROLE, failure)
+    if limited is not None:
+        return limited
     validated = _checked_summary(
         spec,
         inputs,
