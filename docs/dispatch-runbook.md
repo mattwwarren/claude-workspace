@@ -2718,8 +2718,8 @@ H2 on a clean REVIEW lane whose backend wrote no ledger carry
 
 ### Park: `read_only_role_wrote` (#4249)
 
-A read-only role (a codex reviewer, plan station, engine role or aggregator,
-the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
+A read-only role (a codex reviewer, plan station, engine role, aggregator or
+one-turn engine turn (`engine-turn`, #4332), the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
 worktree during its own turn. cw compared the worktree before and after the
 turn; when the write was attributable it pinned it, recorded one
 `read_only_role.refused` event, and reset the worktree to its before-state.
@@ -4706,15 +4706,20 @@ retry-eligible `engine_head_mismatch` and `engine_coverage_incomplete` members
 instead. A checker timeout is
 released by an operator requeue, not auto-retried.
 
-**Codex review lane with an engine (RFC 0018 A4, #3216).** A codex REVIEW
-lane on a client with `review.engine` runs the engine in process through the
-skill's `cw-engine.json` (`docs/headless-contract.md` section 12.14): one
-`codex exec` per declared role, then a read-only
-aggregation turn whose summary cw writes and validates. Every round reviews the
-full diff at the tip. A role or aggregation failure is `agent_block`, with
+**Codex review lane with an engine (RFC 0018 A4, #3216, #4332).** A codex
+REVIEW lane on a client with `review.engine` runs the engine in process, one of
+two ways chosen by the skill on the default branch. With a `cw-engine.json`
+(`docs/headless-contract.md` section 12.14): one `codex exec` per declared
+role, then a read-only aggregation turn whose summary cw writes and validates.
+With no manifest (section 12.10): one `codex exec` turn that reads the skill and
+writes the summary itself, which cw then validates. A round reviews the prior
+head when the ledger supports a delta, or the full diff at the tip otherwise.
+A role or aggregation failure is `agent_block`, with
 `engine_role_failed: ...` or `engine_aggregation_failed: ...` in
-`blocker.details`; only transient timeout, budget, and capacity failures are
-`retry_eligible: true`, while deterministic failures require triage. The default confirm backend
+`blocker.details`; a one-turn failure is `engine_turn_failed: <reason>` or
+`engine_no_summary: <path>`. Only transient timeout, budget, and capacity
+failures are `retry_eligible: true` (and `engine_no_summary` on the one-turn
+path), while deterministic failures require triage. The default confirm backend
 after a codex engine pass is Claude; set `review.confirm_backend: none` or
 `codex` for an all-codex lane.
 
@@ -4725,9 +4730,6 @@ backend and the cause:
 - `backend_unsupported`: an opencode REVIEW lane, refused in
   pre-flight before any agent runs. Move the lane's REVIEW executor to
   claude-native or codex, or remove `review.engine`.
-- `no_codex_manifest`: a codex lane whose default-branch skill has no
-  `cw-engine.json` (a single-file `.claude/commands/<n>.md` engine never has
-  one). Add the manifest beside `SKILL.md` on the default branch.
 - `codex_not_declared`: the manifest's `backends` does not list `codex`.
 - `manifest_invalid`: any other manifest rejection, named as
   `<reason>: <field_path>`. Check it locally with
@@ -4735,9 +4737,26 @@ backend and the cause:
 
 Then `cw dev-queue requeue <T> -c <C>`; a bare requeue without the fix parks
 again. `cw doctor` reports the lane as `review-engine/<client>/<lane>`.
-Migration note: before #3216 a codex lane with `review.engine` and no manifest
-ran the built-in roster with only a doctor warning; it now parks (operator
-decision R9).
+Migration note: since #4332 a skill with no manifest no longer parks (the old
+`no_codex_manifest` cause is not emitted); it runs the one-turn round. A row
+parked as `no_codex_manifest` earlier is released by `cw dev-queue requeue
+<T> -c <C>` alone, with no config change.
+
+**Troubleshoot the one-turn engine round (#4332).**
+
+- `engine_turn_failed: <reason>` with `codex_timeout` or `codex_model_capacity`
+  is transient and retried; `codex_error` and `codex_input_too_large` are not.
+  Read the codex stderr in the session log, then `cw dev-queue requeue`.
+- `engine_no_summary: <path>` with a clean exit means the skill did not write
+  its summary. The common cause is a read-only codex sandbox: the skill must
+  write `.cw/review-engine/<round-id>/summary.json`, so set a writable
+  `sandbox_mode` in the codex configuration (`config/CONFIG_REFERENCE.md`,
+  "Codex Sandbox (inherited)"). The failure is retry-eligible, so the queue
+  retries it; without the sandbox change the retry fails the same way.
+- The turn's usage is recorded as the `engine_turn` key in
+  `Session.usage.by_stage`. As with `impl_repair` below, restart every cw
+  process sharing the state dir on the new code and do not downgrade: an older
+  process fails to load `sessions.json` once a session holds the key.
 
 **Park: `review_confirm_must_fix` (RFC 0017, #3042).** On a claude-native
 client with `review.engine` set and a `codex` confirm backend (and, since
