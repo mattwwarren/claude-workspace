@@ -2,7 +2,8 @@
 
 Pure: no cw I/O. A :class:`PlanLedger` is immutable; :meth:`PlanLedger.transition`
 and :meth:`PlanLedger.dispute` return an updated copy and persist nothing
-(``cw.plan_ledger._record.commit_ledger`` does that).
+(``cw.plan_ledger._record.commit_ledger`` does that). A ledger's optional
+:class:`DecisionPark` (#4256) is additive: the schema version stays 2.
 
 Every error message carries ids and counts only, never finding text.
 """
@@ -161,6 +162,22 @@ def _check_pair(
         raise LedgerTransitionError(msg, reason="unknown")
 
 
+class DecisionPark(BaseModel):
+    """The newest decision park of a lineage (#4256).
+
+    Item number ``n`` of the park comment is ``finding_ids[n - 1]``: the
+    numbering is positional, so the map is the id order itself. ``ordinal``
+    is the park comment's ordinal among the ticket's park comments, and an
+    answer counts only from a source newer than ``parked_at``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ordinal: int = Field(ge=1)
+    parked_at: AwareDatetime
+    finding_ids: tuple[str, ...] = Field(min_length=1)
+
+
 class PlanLedger(BaseModel):
     """One ticket's ledger: a lineage of Plan Reviewer findings across rounds."""
 
@@ -183,6 +200,8 @@ class PlanLedger(BaseModel):
     pending_revision_ids: tuple[str, ...] = ()
     deadlocked_ids: tuple[str, ...] = ()
     deadlock_parked_at: AwareDatetime | None = None
+    #: Optional and additive (#4256): the schema version stays 2.
+    decision_park: DecisionPark | None = None
 
     @model_validator(mode="after")
     def _unique_ids(self) -> Self:

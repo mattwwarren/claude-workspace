@@ -111,6 +111,7 @@ _REMAINING_CODEX_MODULES = {
         "__init__",
         "_approval",
         "_argv",
+        "_decisions",
         "_exits",
         "_ledger_review",
         "_plan_assess",

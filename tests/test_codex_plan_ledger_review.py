@@ -63,13 +63,15 @@ from cw.plan_ledger import (
 )
 from cw.usage_flow import MUST_FIX_LINE_PREFIX, OPEN_DECISIONS_DETAILS_HEADER
 from tests._codex_review_helpers import TEST_OWNER
+from tests._shared.plan_round_harness import PLAN
+from tests._shared.plan_round_harness import ledger as _ledger
+from tests._shared.plan_round_harness import stations as _stations
 from tests._shared.review_builders import reviewer_reply
 from tests._tool_fakes import (
     ScriptedCodexRunner,
     station_findings_doc,
     stdin_contains,
 )
-from tests.test_codex_plan_revise import PLAN, _ledger, _stations
 from tests.test_codex_plan_run import SID, Harness, add_turn, harness
 from tests.test_plan_ledger_models import LINEAGE, _record
 from tests.test_plan_ledger_models import _ledger as _build_ledger
