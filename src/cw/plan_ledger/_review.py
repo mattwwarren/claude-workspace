@@ -203,7 +203,13 @@ def _is_plan_file(file: str) -> bool:
 
 def record_section(record: LedgerFinding, plan_text: str) -> PlanSection | None:
     """A ledgered record's section in *plan_text*; ``None`` when it has none."""
-    sections = plan_sections(plan_text)
+    return _record_section_in(record, plan_sections(plan_text))
+
+
+def _record_section_in(
+    record: LedgerFinding, sections: Sequence[PlanSection]
+) -> PlanSection | None:
+    """Locate a record in a section list already built for this plan."""
     if record.section_heading is not None:
         wanted = record.review_section_hash or record.section_hash
         by_hash = next((s for s in sections if s.sha256 == wanted), None)
@@ -299,9 +305,12 @@ def apply_statuses(
 
 
 def _settled(
-    record: LedgerFinding, plan_text: str, whole: str, pending: set[str]
+    record: LedgerFinding,
+    sections: Sequence[PlanSection],
+    whole: str,
+    pending: set[str],
 ) -> LedgerFinding:
-    section = record_section(record, plan_text)
+    section = _record_section_in(record, sections)
     current = section.sha256 if section is not None else whole
     unchanged = record.review_section_hash == current
     if record.id in pending:
@@ -323,9 +332,10 @@ def settle_round(ledger: PlanLedger, plan_text: str) -> PlanLedger:
     the new delta baseline.
     """
     whole = compute_plan_draft_fingerprint(plan_text)
+    sections = plan_sections(plan_text)
     pending = set(ledger.pending_revision_ids)
     findings = tuple(
-        _settled(record, plan_text, whole, pending)
+        _settled(record, sections, whole, pending)
         if not record.record_only
         and record.kind is FindingKind.GAP
         and record.status is not FindingStatus.RESOLVED
@@ -336,7 +346,7 @@ def settle_round(ledger: PlanLedger, plan_text: str) -> PlanLedger:
         update={
             "findings": findings,
             "pending_revision_ids": (),
-            "reviewed_sections": plan_sections(plan_text),
+            "reviewed_sections": sections,
         }
     )
 

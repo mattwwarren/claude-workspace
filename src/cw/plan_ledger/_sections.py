@@ -63,6 +63,19 @@ def _heading_section(lines: list[str], headings: list[int], start: int) -> PlanS
     return _hashed(lines[start].rstrip(), lines[start:end])
 
 
+def _heading_sections(lines: list[str], headings: list[int]) -> tuple[PlanSection, ...]:
+    """Hash heading sections using adjacent boundaries in a single pass."""
+    return tuple(
+        _hashed(
+            lines[start].rstrip(),
+            lines[
+                start : headings[index + 1] if index + 1 < len(headings) else len(lines)
+            ],
+        )
+        for index, start in enumerate(headings)
+    )
+
+
 def section_for(plan_text: str, *, file: str, line: int | None) -> PlanSection:
     """The section of *plan_text* holding 1-based *line* of *file*."""
     whole = PlanSection(None, compute_plan_draft_fingerprint(plan_text))
@@ -97,7 +110,7 @@ def plan_sections(plan_text: str) -> tuple[PlanSection, ...]:
     body = _body_start(plan_text)
     headings = [index for index in _headings(lines) if index >= body]
     preamble = _preamble(lines, headings, body)
-    sections = [_heading_section(lines, headings, start) for start in headings]
+    sections = _heading_sections(lines, headings)
     return (*([preamble] if preamble is not None else []), *sections)
 
 
