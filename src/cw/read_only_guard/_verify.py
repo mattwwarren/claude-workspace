@@ -1,8 +1,8 @@
 """The read-only turn guard: snapshot before, verify after (#4249, R3, R4, R9, R10).
 
 Every read-only model turn (reviewer roles, plan stations, engine roles and
-the aggregator, the PLAN and FINALIZE turns, Claude reviewers, the courier and
-the capability probe) runs inside one guard::
+the aggregator, the one-turn engine turn, the PLAN and FINALIZE turns, Claude
+reviewers, the courier and the capability probe) runs inside one guard::
 
     guard.before()
     try:
@@ -69,6 +69,7 @@ _SHORT_SHA = 12
 PLAN_ROLE = "codex-plan"
 FINALIZE_ROLE = "codex-finalize"
 AGGREGATOR_ROLE = "engine-aggregator"
+ENGINE_TURN_ROLE = "engine-turn"
 COURIER_ROLE = "tracker-courier"
 PROBE_ROLE = "capability-probe"
 

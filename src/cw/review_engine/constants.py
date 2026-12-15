@@ -39,6 +39,12 @@ ENGINE_PREAMBLE: Final = (
     "coverage PARTIAL or FAILED."
 )
 
+#: The line that follows ``ENGINE_PREAMBLE`` on the one-turn codex engine round
+#: (#4332, RFC 0025 A1): the skill is read from the materialized path and
+#: followed, and the skill writes ``summary.json`` itself. ``{skill_md}`` is
+#: the materialized ``SKILL.md`` path. Section 12.10 quotes it verbatim.
+ENGINE_SKILL_INSTRUCTION: Final = "Read the skill file at {skill_md} and follow it."
+
 #: Preamble each codex engine role receives (RFC 0018 A4, #3216). It
 #: is the first text under the role prompt's ``## Agent Specification``
 #: heading. ``docs/headless-contract.md`` section 12.10 quotes it verbatim.
@@ -99,6 +105,8 @@ class EngineRoundFailure(StrEnum):
     ENGINE_AGGREGATION_FAILED = "engine_aggregation_failed"
     #: Codex lane only (#3885): the completion checker failed or was unusable.
     ENGINE_COMPLETION_CHECK_FAILED = "engine_completion_check_failed"
+    #: Codex lane only (#4332): the one-turn engine turn exited non-zero or timed out.
+    ENGINE_TURN_FAILED = "engine_turn_failed"
 
 
 class EngineRouteRefusalCode(StrEnum):
@@ -133,6 +141,7 @@ FRICTION: Final[dict[EngineRoundFailure, str]] = {
     EngineRoundFailure.ENGINE_COMPLETION_CHECK_FAILED: (
         "engine_completion_check_failed: {reason}"
     ),
+    EngineRoundFailure.ENGINE_TURN_FAILED: "engine_turn_failed: {reason}",
 }
 
 #: ``{reason}`` values ``engine_completion_check_failed`` carries (#3885).

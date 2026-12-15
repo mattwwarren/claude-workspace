@@ -26,6 +26,7 @@ from cw.read_only_guard._snapshot import (
 from cw.read_only_guard._verify import (
     AGGREGATOR_ROLE,
     COURIER_ROLE,
+    ENGINE_TURN_ROLE,
     FINALIZE_ROLE,
     MAX_DETAIL_PATHS,
     PLAN_ROLE,
@@ -43,6 +44,7 @@ __all__ = [
     "AGGREGATOR_ROLE",
     "AUTHORITATIVE_CW_ARTIFACTS",
     "COURIER_ROLE",
+    "ENGINE_TURN_ROLE",
     "FINALIZE_ROLE",
     "MAX_DETAIL_PATHS",
     "PLAN_ROLE",
