@@ -85,8 +85,13 @@ from cw.dev_queue import (
     load_dev_queue,
     save_dev_queue,
 )
+from cw.dev_queue.plan_ledger_gate import (
+    plan_lane_clears_ledger,
+    plan_ledger_holds,
+    plan_ledger_pending,
+)
 from cw.events import record_event
-from cw.exceptions import CwError
+from cw.exceptions import ApproveGateError, CwError
 from cw.gh import fetch_approved_plan_comment
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
 from cw.queue_rows import resolve_hold_finalize
@@ -106,6 +111,7 @@ from cw.reconcile.gate_predicates import (
     _row_eligible,
 )
 from cw.reconcile.gate_recipe_comments import (
+    _SNAPSHOT_KEY_LEDGER_PENDING,
     defer_gate_recipe_comment_jobs,
     post_auto_adopt_comment,
     post_auto_approve_comment,
@@ -260,6 +266,17 @@ def _finalize_hold_armed(
     return resolve_hold_finalize(task, clients, config) is not None
 
 
+def _ledger_strands(task: TicketTask, clients: dict[str, ClientConfig]) -> bool:
+    """True iff the ledger holds *task* on a lane that cannot clear it.
+
+    Such a row is skipped by the act phase, so routing must page for it.
+    """
+    if not plan_ledger_pending(task):
+        return False
+    client = clients.get(task.client)
+    return client is None or not plan_lane_clears_ledger(task, client)
+
+
 def gate_recipe_will_release(
     task: TicketTask,
     last_result: dict[str, object] | None,
@@ -297,6 +314,7 @@ def gate_recipe_will_release(
             and _row_eligible(task, Stage.PLAN)
             and _plan_predicate_holds(plan_snapshot, task)
             and _recipe_gate_open(config, task, clients, RECIPE_AUTO_ADOPT_PLAN)
+            and not _ledger_strands(task, clients)
         )
     return False
 
@@ -767,6 +785,38 @@ def _act_auto_approve_review(
     return approved
 
 
+def _ledger_snapshot(
+    task: TicketTask,
+    clients: dict[str, ClientConfig] | None,
+    snapshot: dict[str, object],
+) -> dict[str, object] | None:
+    """*snapshot*, marked when the ledger holds the row; None when it is stranded.
+
+    ``plan_reviewed`` keeps its value: ``_approve_ticket_locked`` consults the
+    ledger itself and requeues PLAN. A stranded row (reviewed plan, lane that
+    cannot clear the ledger) gets no event, mutation or failure latch.
+    """
+    client = clients.get(task.client) if clients else None
+    try:
+        held = (
+            plan_ledger_holds(
+                task,
+                client,
+                reviewed=lambda: snapshot.get(_SNAPSHOT_KEY_REVIEWED) is True,
+            )
+            if client is not None
+            else plan_ledger_pending(task)
+        )
+    except ApproveGateError:
+        _log.warning(
+            "gate_recipe_plan_ledger_stranded ticket_id=%s client=%s",
+            task.ticket_id,
+            task.client,
+        )
+        return None
+    return {**snapshot, _SNAPSHOT_KEY_LEDGER_PENDING: True} if held else snapshot
+
+
 def _act_auto_adopt_plan(
     candidates: list[GateRecipeCandidate],
     *,
@@ -825,7 +875,9 @@ def _act_auto_adopt_plan(
             gate_snapshot = _plan_gate_snapshot(session.last_result)
             if gate_snapshot is None or not _plan_predicate_holds(gate_snapshot, task):
                 continue
-            snapshot = candidate.evidence
+            snapshot = _ledger_snapshot(task, clients, candidate.evidence)
+            if snapshot is None:
+                continue
             record_event(
                 OrchestratorEventType.GATE_AUTO_APPROVED,
                 {
