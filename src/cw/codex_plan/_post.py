@@ -121,13 +121,15 @@ def render_park_comment(
     advisory_findings: Sequence[str],
     mismatch: bool = False,
     note: str | None = None,
+    open_findings: Sequence[str] = (),
 ) -> str:
     """The consolidated park comment for a park exit.
 
     Sections, in order: the numbered open items, *note* (a capped or
     stub-blocked round's ``### Round blocked`` explanation, #3464), ``### How
     to answer`` (when an item is open), the advisory station findings (when
-    any), ``### Approval requested`` (Large tier) and the draft. It never
+    any), the findings still open on the plan findings ledger (when any,
+    #4254), ``### Approval requested`` (Large tier) and the draft. It never
     prints the pre-flight resolutions marker literal.
     """
     sections = [PARK_HEADER, _scan_items(result)]
@@ -139,6 +141,10 @@ def render_park_comment(
         sections.append(
             "### Advisory plan-review findings (address in the same round)\n\n"
             + "\n".join(advisory_findings)
+        )
+    if open_findings:
+        sections.append(
+            "### Findings still open on the ledger\n\n" + "\n".join(open_findings)
         )
     if result.scope.tier == SCOPE_TIER_LARGE:
         sections.append(

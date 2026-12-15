@@ -17,6 +17,12 @@ verdict; the model is never asked to stamp one. On a completing exit the
 stations are binding (a non-clean verdict blocks, and the soundness station
 does not run after a blocking Plan Reviewer); on a park exit they are
 advisory, and their findings ride in the park comment.
+
+From #4254 the Plan Reviewer is ledgered: the caller passes the ledger's
+context (inserted before the output instructions) and a reviewer gate, which
+records the review and returns the ledger's verdict in place of the severity
+block. A structural block still wins over a ledger verdict, a ledger
+``codex_error`` wins over both, and any gate block stops the loop.
 """
 
 from __future__ import annotations
@@ -39,6 +45,7 @@ from cw.codex_plan._plan_record import (
 from cw.codex_plan._plan_rules import render_rule_list
 from cw.codex_plan._plan_schema import (
     PLAN_REVIEWER_OUTPUT_SCHEMA,
+    PlanStationDocument,
     parse_plan_reviewer_output,
 )
 from cw.codex_plan._soundness_schema import (
@@ -64,9 +71,11 @@ from cw.dev_queue.lifecycle import (
     _PLAN_SPEC_MARKER_VERSION,
 )
 from cw.models.usage import UsageStage
+from cw.plan_ledger import FindingStatusReport
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from datetime import date
     from pathlib import Path
 
@@ -116,6 +125,23 @@ STATION_OUTPUT_INSTRUCTIONS: Final = (
     "[RISK] prefix on its summary.\n"
 )
 
+#: The ledger part of the Plan Reviewer's output instruction (#4254).
+PLAN_LEDGER_OUTPUT_INSTRUCTIONS: Final = (
+    "Also return statuses: a list of {id, status, cause}, with exactly one "
+    'entry for every id listed under "Open findings", and [] when none is '
+    "listed. status is open or resolved, with cause null. For an id listed "
+    'under "Resolved findings" that a change has broken again, add an entry '
+    "with status reopened and a cause naming that change; add no other entry "
+    "for a resolved id. Mark a decision resolved only when the plan applies a "
+    'choice recorded under "Operator Resolutions" or no longer needs one. Do '
+    "not report a listed open id again as a finding. Each finding also has "
+    "cause: null when its text is "
+    'in a section listed under "Changed Sections" or there is no such list; '
+    "otherwise say how a change broke that unchanged text, or null when no "
+    "change did. cause never changes severity: report severity as you judge "
+    "it.\n"
+)
+
 #: The Plan Reviewer's output instruction: the shared one, its own finding
 #: fields, then the closed rule list (#4246).
 PLAN_REVIEWER_OUTPUT_INSTRUCTIONS: Final = (
@@ -128,6 +154,7 @@ PLAN_REVIEWER_OUTPUT_INSTRUCTIONS: Final = (
     "rule_evidence quotes the plan verbatim; for a missing section or entry, "
     "it states what is absent.\n\n"
     f"{render_rule_list()}"
+    "\n\n" + PLAN_LEDGER_OUTPUT_INSTRUCTIONS
 )
 
 #: The Plan Soundness station's output instruction: the shared one, then its
@@ -153,6 +180,10 @@ class StationBlock:
     does not list them twice (#3527). Only a MUST_FIX block carries the
     station's *role* and its verbatim *must_fix* lines (#3464): the revision
     cycle and the blocking-findings comment act on nothing else.
+
+    A ledger verdict (#4254) also carries *asked_ids*, the ledger ids the
+    revision is asked to fix, and *decision_section*, the open decisions
+    (never in *must_fix*, so the reviser is never asked to fix one).
     """
 
     reason: str
@@ -161,6 +192,8 @@ class StationBlock:
     restates_findings: bool = False
     role: str | None = None
     must_fix: tuple[str, ...] = ()
+    asked_ids: tuple[str, ...] = ()
+    decision_section: str = ""
 
 
 @dataclass(frozen=True)
@@ -187,6 +220,10 @@ class StationsOutcome:
     #: The optional documents a Soundness station waived (#4250); a gate
     #: outcome, carried into ``friction_highlights`` by :meth:`friction`.
     waived_documents: tuple[str, ...] = ()
+    #: The Plan Reviewer's ledger statuses and, one per reviewer finding,
+    #: its cause (#4254).
+    statuses: tuple[FindingStatusReport, ...] = ()
+    causes: tuple[str | None, ...] = ()
 
     @property
     def clean(self) -> bool:
@@ -209,21 +246,35 @@ class StationsOutcome:
         )
 
 
-def build_station_prompt(role: str, spec: str, plan_text: str) -> str:
-    """The station's prompt: its agent spec, the plan, then the output rules."""
+if TYPE_CHECKING:
+    #: The Plan Reviewer's ledger hook (#4254): records the reviewer-only
+    #: outcome and returns the ledger's verdict, or ``None``.
+    ReviewerGate = Callable[[StationsOutcome], StationBlock | None]
+
+
+def build_station_prompt(
+    role: str, spec: str, plan_text: str, *, context: str = ""
+) -> str:
+    """The station's prompt: its agent spec, the plan, then the output rules.
+
+    *context* (the findings ledger, #4254) goes between the plan and the
+    output rules, for the Plan Reviewer only.
+    """
     spec_section = spec.strip() or "(no agent specification was found)"
+    is_reviewer = role == PLAN_REVIEWER
     instructions = (
         PLAN_REVIEWER_OUTPUT_INSTRUCTIONS
-        if role == PLAN_REVIEWER
+        if is_reviewer
         else PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS
     )
+    ledger = f"{context.rstrip()}\n\n" if is_reviewer and context.strip() else ""
     return (
         f"You are the {role}, reviewing an implementation plan before any code "
         "is written. This is one turn. Do not write; cw verifies and refuses any "
         "change.\n\n"
         f"## Agent Specification\n\n{spec_section}\n\n"
         f"## Plan Under Review\n\n{plan_text.rstrip()}\n\n"
-        f"{instructions}"
+        f"{ledger}{instructions}"
     )
 
 
@@ -246,23 +297,56 @@ def _failure_block(failure: ReviewerRunFailure) -> StationBlock:
     return StationBlock(CODEX_ERROR, details, retry_eligible=False)
 
 
+@dataclass(frozen=True)
+class _ReviewerRecord:
+    """What the Plan Reviewer's one document gives the findings ledger."""
+
+    findings: tuple[Finding, ...] = ()
+    reviewed: bool = False
+    statuses: tuple[FindingStatusReport, ...] = ()
+    causes: tuple[str | None, ...] = ()
+
+
+def _ledger_values(
+    document: ReviewerFindingsDocument,
+) -> tuple[tuple[FindingStatusReport, ...], tuple[str | None, ...]]:
+    """The document's statuses and per-finding causes (#4254)."""
+    if not isinstance(document, PlanStationDocument):
+        return (), ()
+    statuses = tuple(
+        FindingStatusReport(entry.id, entry.status, entry.cause)
+        for entry in document.statuses
+    )
+    causes = tuple(
+        finding.cause if isinstance(finding.cause, str) else None
+        for finding in document.plan_findings
+    )
+    return statuses, causes
+
+
 def _reviewer_record(
     documents: list[ReviewerFindingsDocument],
     failures: list[ReviewerRunFailure],
     rejected: list[RejectedFinding],
-) -> tuple[tuple[Finding, ...], bool]:
+) -> _ReviewerRecord:
     """The Plan Reviewer's typed findings and whether it reviewed the plan.
 
-    ``((), False)`` on a failure, a document count other than one, or a
-    document of another role; otherwise its findings, reviewed only when
-    its status is ``ok`` and no item was rejected.
+    Empty on a failure, a document count other than one, or a document of
+    another role; otherwise its findings, statuses and causes, reviewed only
+    when its status is ``ok`` and no item was rejected.
     """
     if failures or len(documents) != 1:
-        return (), False
+        return _ReviewerRecord()
     document = documents[0]
     if document.reviewer_role != PLAN_REVIEWER:
-        return (), False
-    return tuple(document.findings), document.status == "ok" and not rejected
+        return _ReviewerRecord()
+    statuses, causes = _ledger_values(document)
+    return _ReviewerRecord(
+        tuple(document.findings),
+        document.status == "ok" and not rejected,
+        statuses,
+        causes,
+    )
 
 
 def _classify(
@@ -272,12 +356,15 @@ def _classify(
     rejected: list[RejectedFinding],
     *,
     waived: bool,
+    severity_gate: bool = True,
 ) -> tuple[StationBlock | None, list[str]]:
     """One station's verdict: a block (or ``None`` when clean) and its findings.
 
     *waived* (#4250) lets a ``degraded`` document pass: it was already checked
     by :func:`~cw.codex_plan._soundness_waiver.waivable_documents`, which
     admits only a document with no findings and no rejected item.
+    *severity_gate* False (a ledgered Plan Reviewer, #4254) skips only the
+    MUST_FIX block: the ledger's verdict replaces it.
     """
     if failures or len(documents) != 1:
         if failures:
@@ -303,7 +390,7 @@ def _classify(
         for finding in document.findings
         if finding.severity == _MUST_FIX
     ]
-    if blocking:
+    if blocking and severity_gate:
         details = f"{role} MUST_FIX findings:\n" + "\n".join(blocking)
         block = StationBlock(
             reason,
@@ -317,6 +404,111 @@ def _classify(
     return None, lines
 
 
+@dataclass
+class _Tally:
+    """What the station loop has accumulated so far."""
+
+    findings: list[str] = field(default_factory=list)
+    assessments: list[PlanFindingAssessment] = field(default_factory=list)
+    records: list[SpecRecord] = field(default_factory=list)
+    reviewer: _ReviewerRecord = field(default_factory=_ReviewerRecord)
+    waived_documents: list[str] = field(default_factory=list)
+
+    def outcome(self, block: StationBlock | None) -> StationsOutcome:
+        return StationsOutcome(
+            block,
+            tuple(self.findings),
+            tuple(self.assessments),
+            tuple(self.records),
+            reviewer_findings=self.reviewer.findings,
+            plan_reviewed=self.reviewer.reviewed,
+            waived_documents=tuple(self.waived_documents),
+            statuses=self.reviewer.statuses,
+            causes=self.reviewer.causes,
+        )
+
+
+def _gated(
+    tally: _Tally, block: StationBlock | None, gate: ReviewerGate
+) -> tuple[StationBlock | None, bool]:
+    """The reviewer's block after the ledger gate, and whether the loop stops.
+
+    The gate sees the reviewer-only outcome. Its block applies when there is
+    no structural block or it is a ``codex_error``; any gate block stops the
+    loop, so an advisory run never loses an untrusted-ledger block.
+    """
+    verdict = gate(tally.outcome(block))
+    if verdict is None:
+        return block, False
+    if block is None or verdict.reason == CODEX_ERROR:
+        return verdict, True
+    return block, True
+
+
+def _run_station(
+    role: str,
+    *,
+    runner: CodexRunner,
+    worktree: Path,
+    plan_text: str,
+    model: str | None,
+    reasoning_effort: str | None,
+    session_id: str,
+    owner: TurnOwner,
+    fallback: bool,
+    context: str,
+    tally: _Tally,
+) -> tuple[
+    list[ReviewerFindingsDocument], list[ReviewerRunFailure], list[RejectedFinding]
+]:
+    """Launch one station; record its spec and assessments on *tally*."""
+    resolution = _resolve_agent_spec(
+        worktree,
+        role,
+        global_fallback_enabled=fallback,
+        agent_files=PLAN_STATION_AGENT_FILES,
+    )
+    # Recorded before the launch, so a station that fails still has one.
+    record = spec_record(role, resolution.text, resolution.status.source)
+    tally.records.append(record)
+    is_reviewer = role == PLAN_REVIEWER
+    documents, failures, _metrics, rejected = run_codex_roles(
+        runner=relabeled(runner, UsageStage.PLAN_STATION),
+        worktree=worktree,
+        roles=[role],
+        prompts_by_role={
+            role: build_station_prompt(
+                role, resolution.text, plan_text, context=context
+            )
+        },
+        model=model,
+        reasoning_effort=reasoning_effort,
+        wall_clock_budget_seconds=None,
+        session_id=session_id,
+        # Each station's own schema and parser: the Plan Reviewer's (#4246)
+        # and the Soundness station's typed verdict (#4250). One role per
+        # call, so neither reaches the other station. Only the Plan
+        # Reviewer persists (its classification sidecar).
+        output_schema=(
+            PLAN_REVIEWER_OUTPUT_SCHEMA if is_reviewer else PLAN_SOUNDNESS_OUTPUT_SCHEMA
+        ),
+        parser=(
+            parse_plan_reviewer_output if is_reviewer else parse_plan_soundness_output
+        ),
+        persist=(
+            functools.partial(
+                persist_plan_reviewer_document, plan_text=plan_text, spec=record
+            )
+            if is_reviewer
+            else None
+        ),
+        owner=owner,
+    )
+    for document in documents:
+        tally.assessments.extend(assess_document(document, plan_text))
+    return documents, failures, rejected
+
+
 def run_plan_stations(
     *,
     runner: CodexRunner,
@@ -327,6 +519,8 @@ def run_plan_stations(
     session_id: str,
     binding: bool,
     owner: TurnOwner,
+    reviewer_context: str = "",
+    reviewer_gate: ReviewerGate | None = None,
 ) -> StationsOutcome:
     """Run both stations over *plan_text*; never mark a plan reviewed otherwise.
 
@@ -334,97 +528,54 @@ def run_plan_stations(
     block and later stations do not run. Advisory (a park exit): every station
     runs and only its findings are kept; the outcome blocks only on a station
     the read-only guard refused (*owner*, #4249), which stops the loop on
-    either kind of run.
+    either kind of run. *reviewer_context* and *reviewer_gate* ledger the
+    Plan Reviewer (#4254); a gate block stops the loop on either kind of run.
     """
     fallback = _load_agent_spec_fallback_gate(worktree)
-    findings: list[str] = []
-    assessments: list[PlanFindingAssessment] = []
-    records: list[SpecRecord] = []
-    reviewer_findings: tuple[Finding, ...] = ()
-    plan_reviewed = False
-    waived_documents: list[str] = []
+    tally = _Tally()
     for role in PLAN_STATIONS:
-        resolution = _resolve_agent_spec(
-            worktree,
-            role,
-            global_fallback_enabled=fallback,
-            agent_files=PLAN_STATION_AGENT_FILES,
-        )
-        # Recorded before the launch, so a station that fails still has one.
-        record = spec_record(role, resolution.text, resolution.status.source)
-        records.append(record)
         is_reviewer = role == PLAN_REVIEWER
-        documents, failures, _metrics, rejected = run_codex_roles(
-            runner=relabeled(runner, UsageStage.PLAN_STATION),
+        documents, failures, rejected = _run_station(
+            role,
+            runner=runner,
             worktree=worktree,
-            roles=[role],
-            prompts_by_role={
-                role: build_station_prompt(role, resolution.text, plan_text)
-            },
+            plan_text=plan_text,
             model=model,
             reasoning_effort=reasoning_effort,
-            wall_clock_budget_seconds=None,
             session_id=session_id,
-            # Each station's own schema and parser: the Plan Reviewer's (#4246)
-            # and the Soundness station's typed verdict (#4250). One role per
-            # call, so neither reaches the other station. Only the Plan
-            # Reviewer persists (its classification sidecar).
-            output_schema=(
-                PLAN_REVIEWER_OUTPUT_SCHEMA
-                if is_reviewer
-                else PLAN_SOUNDNESS_OUTPUT_SCHEMA
-            ),
-            parser=(
-                parse_plan_reviewer_output
-                if is_reviewer
-                else parse_plan_soundness_output
-            ),
-            persist=(
-                functools.partial(
-                    persist_plan_reviewer_document, plan_text=plan_text, spec=record
-                )
-                if is_reviewer
-                else None
-            ),
             owner=owner,
+            fallback=fallback,
+            context=reviewer_context,
+            tally=tally,
         )
-        for document in documents:
-            assessments.extend(assess_document(document, plan_text))
         if is_reviewer:
-            reviewer_findings, plan_reviewed = _reviewer_record(
-                documents, failures, rejected
-            )
+            tally.reviewer = _reviewer_record(documents, failures, rejected)
         waived = (
             ()
             if is_reviewer
             else waivable_documents(worktree, documents, failures, rejected)
         )
-        waived_documents.extend(waived)
+        tally.waived_documents.extend(waived)
+        gate = reviewer_gate if is_reviewer else None
         block, lines = _classify(
-            role, documents, failures, rejected, waived=bool(waived)
+            role,
+            documents,
+            failures,
+            rejected,
+            waived=bool(waived),
+            severity_gate=gate is None,
         )
-        findings.extend(lines)
-        if block is not None and (binding or block.reason == READ_ONLY_ROLE_WROTE):
-            return StationsOutcome(
-                block,
-                tuple(findings),
-                tuple(assessments),
-                tuple(records),
-                reviewer_findings=reviewer_findings,
-                plan_reviewed=plan_reviewed,
-                waived_documents=tuple(waived_documents),
-            )
+        tally.findings.extend(lines)
+        stop = False
+        if gate is not None:
+            block, stop = _gated(tally, block, gate)
+        if block is not None and (
+            stop or binding or block.reason == READ_ONLY_ROLE_WROTE
+        ):
+            return tally.outcome(block)
         if block is not None and not binding and not block.restates_findings:
-            findings.append(f"- {block.details}")
-    return StationsOutcome(
-        None,
-        tuple(findings),
-        tuple(assessments),
-        tuple(records),
-        reviewer_findings=reviewer_findings,
-        plan_reviewed=plan_reviewed,
-        waived_documents=tuple(waived_documents),
-    )
+            tally.findings.append(f"- {block.details}")
+    return tally.outcome(None)
 
 
 def stamp_markers(plan_text: str, *, today: date) -> str:

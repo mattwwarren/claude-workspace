@@ -98,7 +98,7 @@ from cw.codex_plan._resume import (
     tracker_state,
     unconverged_details,
 )
-from cw.codex_plan._revise import revision_cycle
+from cw.codex_plan._rounds import review_rounds
 from cw.codex_plan._settle import (
     SettleOutcome,
     unresolved_stubs,
@@ -480,7 +480,7 @@ def _route(
     status = check.result.status
     if status not in PARK_STATUSES:
         revise = functools.partial(
-            revision_cycle, target=round_.target, approval=round_.approval
+            review_rounds, target=round_.target, approval=round_.approval
         )
         return _complete(run, check.result, plan_text, revise=revise)
     if cap_check(run.book, status):
