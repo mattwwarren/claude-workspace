@@ -38,6 +38,7 @@ from cw.dev_queue.storage import dev_queue_lock, load_dev_queue, save_dev_queue
 from cw.models.branch import resolve_base_branch
 from cw.plan_ledger._models import (
     OBLIGATION_SEVERITY,
+    DecisionPark,
     FindingKind,
     FindingStatus,
     LedgerError,
@@ -423,6 +424,30 @@ def record_revision(
             "pending_revision_ids": tuple(asked_ids),
             "revision": ledger.revision + 1,
         }
+    )
+    commit_ledger(updated, expected_digest=task.plan_ledger_digest)
+    return updated
+
+
+def record_decision_park(
+    client: ClientConfig,
+    ticket_id: str,
+    *,
+    ordinal: int,
+    finding_ids: Sequence[str],
+) -> PlanLedger:
+    """Record a decision park (#4256): its ordinal, ids and ``parked_at`` (now).
+
+    Replaces any earlier park of the lineage. Raises like
+    :func:`record_station_review`.
+    """
+    task, stored = _row_and_ledger(client.name, ticket_id)
+    ledger = _open_lineage(stored, task, resolve_base_branch(client, task))
+    park = DecisionPark(
+        ordinal=ordinal, parked_at=datetime.now(UTC), finding_ids=tuple(finding_ids)
+    )
+    updated = ledger.model_copy(
+        update={"decision_park": park, "revision": ledger.revision + 1}
     )
     commit_ledger(updated, expected_digest=task.plan_ledger_digest)
     return updated
