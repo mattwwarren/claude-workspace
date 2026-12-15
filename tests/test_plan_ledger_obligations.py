@@ -24,6 +24,7 @@ from cw.plan_ledger._obligations import (
     plan_obligations,
     review_obligations_text,
 )
+from cw.stage_verification.posted_text import WITHHELD
 from tests._review_history_helpers import client_config
 from tests._shared.plan_ledger_builders import (
     PLAN_A,
@@ -197,14 +198,24 @@ class TestRendering:
         assert "\n  summary: first ## Heading last\n" in obligations.text
         assert "\n## Heading" not in obligations.text
 
-    def test_a_secret_shaped_value_is_redacted(self) -> None:
-        task = _task(make_ledger_finding(suggested_fix="use token=abc123secret now"))
+    @pytest.mark.parametrize(
+        ("secret_value", "secret"),
+        [
+            ("use token=abc123secret now", "abc123secret"),
+            ("set password=foo", "foo"),
+            ("use key AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+        ],
+    )
+    def test_secret_shaped_values_are_withheld(
+        self, secret_value: str, secret: str
+    ) -> None:
+        task = _task(make_ledger_finding(suggested_fix=secret_value))
 
         obligations = plan_obligations(task)
 
         assert obligations is not None
-        assert "abc123secret" not in obligations.text
-        assert "<redacted>" in obligations.text
+        assert secret not in obligations.text
+        assert WITHHELD in obligations.text
 
     def test_an_oversized_field_is_truncated(self) -> None:
         task = _task(make_ledger_finding(summary="x" * 5000))

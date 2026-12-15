@@ -30,7 +30,10 @@ from cw.plan_ledger._models import (
     PlanLedger,
 )
 from cw.plan_ledger._store import read_ledger
-from cw.stage_verification.posted_text import redact_and_cap_bytes
+from cw.stage_verification.posted_text import (
+    redact_and_cap_bytes,
+    withhold_secret_lines,
+)
 
 if TYPE_CHECKING:
     from cw.models import TicketTask
@@ -82,7 +85,8 @@ def open_obligations(ledger: PlanLedger) -> tuple[LedgerFinding, ...]:
 def _clean(value: str) -> str:
     """*value* on one line, redacted and capped, so it cannot forge structure."""
     return redact_and_cap_bytes(
-        " ".join(value.split()), cap_bytes=MAX_OBLIGATION_FIELD_BYTES
+        withhold_secret_lines(" ".join(value.split())),
+        cap_bytes=MAX_OBLIGATION_FIELD_BYTES,
     )
 
 
