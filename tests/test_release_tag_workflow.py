@@ -38,7 +38,7 @@ import pytest
 import yaml
 
 from tests._shared.git_repos import _clean_git_env, git_in
-from tests._shared.workflow_text import _norm, _on_block
+from tests._shared.workflow_text import _load_workflow, _norm, _on_block
 from tests._tool_fakes import (
     assert_gh_calls,
     gh_calls,
@@ -1190,7 +1190,7 @@ def test_triggers_are_completed_ci_runs_on_main_and_manual_dispatch() -> None:
 
 
 def test_workflow_run_trigger_names_the_ci_workflow() -> None:
-    ci_name = yaml.safe_load(CI_WORKFLOW_PATH.read_text())["name"]
+    ci_name = _load_workflow(CI_WORKFLOW_PATH)["name"]
     assert ci_name in _on_block(_workflow())["workflow_run"]["workflows"]
 
 
