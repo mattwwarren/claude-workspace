@@ -66,6 +66,7 @@ from cw.codex_review import (
     CODEX_FIX_HOOK_FAILED,
     CODEX_FIX_SCOPE_VIOLATION,
     CODEX_MUST_FIX_MECHANICALLY_REJECTED,
+    CODEX_USAGE_LIMIT,
     FIX_LOOP_DIVERGING,
 )
 from cw.codex_review._verdict._synthesis import _SCOPE_TIER_UNRESOLVABLE
@@ -1015,6 +1016,8 @@ class TestKnownBlockerReasons:
         assert FIX_LOOP_DIVERGING in KNOWN_BLOCKER_REASONS
         # #4249: the read-only guard's refusal reason.
         assert READ_ONLY_ROLE_WROTE in KNOWN_BLOCKER_REASONS
+        # #4171: the codex usage-limit park, pinned to the _const copy.
+        assert CODEX_USAGE_LIMIT in KNOWN_BLOCKER_REASONS
         # #2633: the four new fix-loop guard reasons, plus the sensitive-path
         # park that rendered "(unrecognized)" before it was registered.
         assert {

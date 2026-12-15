@@ -63,6 +63,8 @@ from cw.plan_fingerprint import (
 )
 from cw.ticket_snapshot import SnapshotContext, write_snapshot
 from tests._backend_mcp_helpers import codex_tracker_client
+from tests._review_convergence_helpers import codex_audit_fixture
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.ticket_context import (
     _AUTHORED_BODY,
     issue_envelope_json,
@@ -745,6 +747,21 @@ def test_a_failed_non_row_revision_blocks_after_the_revoke(
     assert _book(h).attempted == ResolutionsAttempt("comment:B", "failed")
 
 
+def test_a_failed_revision_names_the_codex_message(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: a generic failed revision turn's reason carries codex's message."""
+    h = harness(task_updates=_approve())
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h, (_marker_comment("B", "2026-11-02T00:00:00Z"),))
+    _revision(h, CodexRunResult(1, codex_audit_fixture("failed_turn.jsonl"), ""))
+    result = h.run()
+    assert result.blocker is not None
+    assert "the revision turn exited 1: <redacted upstream error>;" in (
+        result.blocker.details
+    )
+
+
 _CAPACITY_TURN = CodexRunResult(
     returncode=1,
     stdout=(
@@ -861,13 +878,35 @@ def test_a_capacity_failure_releases_the_reservation(
     _seed(h, LeadingBlock(applied="none"))
     _snap(h)
     _revision(
-        h, revise_turn_result("", returncode=1, stderr="ERROR: model is at capacity")
+        h, CodexRunResult(1, codex_audit_fixture("capacity_turn_failed.jsonl"), "")
     )
-    with patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True):
-        result = h.run()
+    result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == CODEX_MODEL_CAPACITY
     assert result.blocker.retry_eligible is True
+    assert result.blocker.details == (
+        "the resolutions revision hit a model capacity limit: Selected model is at "
+        "capacity. Please try a different model.; the reservation was released"
+    )
+    assert _book(h).attempted is None
+
+
+def test_a_usage_limit_releases_the_reservation(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: a usage limit takes the release branch, like capacity."""
+    h = harness(task_updates=_rows("use redis"))
+    _seed(h, LeadingBlock(applied="none"))
+    _snap(h)
+    _revision(h, usage_limit_result())
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_usage_limit"
+    assert result.blocker.retry_eligible is True
+    assert result.blocker.details == (
+        f"the resolutions revision hit a codex usage limit: {USAGE_LIMIT_MESSAGE}; "
+        "the reservation was released"
+    )
     assert _book(h).attempted is None
 
 

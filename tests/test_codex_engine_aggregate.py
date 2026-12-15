@@ -21,7 +21,7 @@ from cw.codex_review._engine_aggregate import (
     _aggregation_failure,
     run_codex_aggregator,
 )
-from cw.codex_review._roles import _AUDIT_ARGV_FLAGS
+from cw.codex_review._roles import _AUDIT_ARGV_FLAGS, _role_message_detail
 from cw.codex_review._shard import ReviewInputTooLargeError
 from cw.codex_runner import CodexRunResult, relabeled
 from cw.codex_usage import UsageAccumulator
@@ -47,6 +47,7 @@ from tests._review_engine_helpers import (
     engine_finding,
     make_aggregation_output,
 )
+from tests._shared.codex_limit_streams import usage_limit_result
 from tests._tool_fakes import ScriptedCodexRunner, any_call, codex_usage_stdout
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -102,11 +103,15 @@ def _failure_text(reason: str) -> str:
     return FRICTION[EngineRoundFailure.ENGINE_AGGREGATION_FAILED].format(reason=reason)
 
 
-def _aggregation_failed(reason: str) -> SummaryFailure:
-    """The failure, carrying *reason* structurally as well as in the text."""
+def _aggregation_failed(reason: str, message: str = "") -> SummaryFailure:
+    """The failure, carrying *reason* structurally as well as in the text.
+
+    *message* is codex's own failure message (#4171), after the friction line.
+    """
+    text = _failure_text(reason)
     return SummaryFailure(
         EngineRoundFailure.ENGINE_AGGREGATION_FAILED,
-        _failure_text(reason),
+        f"{text} {message}" if message else text,
         failure_reason=reason,
     )
 
@@ -371,6 +376,7 @@ class TestReasonVocabulary:
             (CodexRunResult(1, "", "boom"), "codex_error"),
             (CodexRunResult(1, _CAPACITY_STDOUT, ""), "codex_model_capacity"),
             (CodexRunResult(1, _TOO_LARGE_STDOUT, ""), "codex_input_too_large"),
+            (usage_limit_result(), "codex_usage_limit"),
             (_ok(None), "missing_output"),
             (_ok(""), "empty_output"),
             (_ok("{nope"), "invalid_json"),
@@ -382,6 +388,7 @@ class TestReasonVocabulary:
             "nonzero",
             "capacity",
             "input-too-large",
+            "usage-limit",
             "missing",
             "empty",
             "invalid-json",
@@ -395,7 +402,8 @@ class TestReasonVocabulary:
 
         assert isinstance(failure, SummaryFailure)
         assert failure.reason is EngineRoundFailure.ENGINE_AGGREGATION_FAILED
-        assert failure == _aggregation_failed(reason)
+        message = _role_message_detail(reply)
+        assert failure == _aggregation_failed(reason, message)
         assert reason in AGGREGATION_FAILED_REASONS
 
 

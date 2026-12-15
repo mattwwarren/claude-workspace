@@ -51,6 +51,8 @@ _TURN_COMPLETED = "turn.completed"
 _TURN_FAILED = "turn.failed"
 _ITEM_STARTED = "item.started"
 _ITEM_COMPLETED = "item.completed"
+# A top-level stream error, printed before a ``turn.failed`` (#4171).
+_ERROR_EVENT = "error"
 
 # The item type whose presence proves the role actually executed a command.
 _COMMAND_ITEM_TYPE = "command_execution"
@@ -178,6 +180,27 @@ def _extract_terminal_error_message(stdout: str) -> str | None:
         raw = error.get("message")
         if isinstance(raw, str):
             message = raw
+    return message
+
+
+def _extract_failure_message(stdout: str) -> str | None:
+    """The message codex gave for a failed turn, or ``None`` (#4171).
+
+    :func:`_extract_terminal_error_message` when the stream carries one, else
+    the top-level ``message`` of the last ``type: error`` event: codex prints
+    an ``error`` event before its ``turn.failed``, and a stream cut off between
+    the two still names the cause. Same tolerance contract: never raises,
+    never logs.
+    """
+    terminal = _extract_terminal_error_message(stdout)
+    if terminal is not None:
+        return terminal
+    message: str | None = None
+    for event in _iter_events(stdout):
+        if event.get("type") != _ERROR_EVENT:
+            continue
+        raw = event.get("message")
+        message = raw if isinstance(raw, str) else None
     return message
 
 

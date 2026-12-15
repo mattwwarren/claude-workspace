@@ -9,9 +9,23 @@ turn can classify without importing the review-role runner.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from cw.codex_review._audit_events import _extract_terminal_error_message
+from cw.codex_review._audit_events import (
+    _extract_failure_message,
+    _extract_terminal_error_message,
+)
+from cw.codex_review._const import (
+    CODEX_ERROR,
+    CODEX_MODEL_CAPACITY,
+    CODEX_USAGE_LIMIT,
+)
+from cw.stage_verification.posted_text import (
+    redact_and_cap,
+    redacted_tail,
+    withhold_secret_lines,
+)
 
 if TYPE_CHECKING:
     from cw.codex_runner import CodexRunResult
@@ -25,6 +39,27 @@ if TYPE_CHECKING:
 # failure into an auto-retried one. A false negative is safe — the role parks
 # as CODEX_ERROR, exactly today's behavior.
 _MODEL_CAPACITY_MARKER = "at capacity"
+
+# The phrase every codex-cli 0.177.1 usage-limit message carries (#4171):
+# "You\u2019ve hit your usage limit." and its per-model and purchase-credits
+# variants. Lowercase and apostrophe-free, so the curly U+2019 codex prints
+# cannot defeat the match. Spend-cap, quota and workspace-credit wordings that
+# lack it stay CODEX_ERROR on purpose.
+_USAGE_LIMIT_MARKER = "hit your usage limit"
+
+# The cap on the codex message posted in blocker details. One line of 500, so
+# the longest observed usage-limit wording keeps its "try again at" time; the
+# posted-text default of 120 per line would cut it off.
+_MESSAGE_MAX_CHARS = 500
+
+
+@dataclass(frozen=True)
+class TurnFailure:
+    """A classified failed codex turn: the blocker reason, details and retry flag."""
+
+    reason: str
+    details: str
+    retry_eligible: bool
 
 
 def _is_model_capacity_error(result: CodexRunResult) -> bool:
@@ -53,3 +88,70 @@ def _is_model_capacity_error(result: CodexRunResult) -> bool:
         return False
     message = _extract_terminal_error_message(result.stdout)
     return message is not None and _MODEL_CAPACITY_MARKER in message.lower()
+
+
+def _is_codex_usage_limit_error(result: CodexRunResult) -> bool:
+    """True when *result* failed because the codex account hit its usage limit.
+
+    Same shape as :func:`_is_model_capacity_error`: a non-zero, non-timed-out
+    exit whose failure message (the terminal ``turn.failed``, else the last
+    ``error`` event) carries :data:`_USAGE_LIMIT_MARKER`. Raw stdout and
+    stderr are never searched, so an agent message quoting the phrase cannot
+    hold the fleet (#4171).
+    """
+    if result.timed_out or result.returncode == 0:
+        return False
+    message = _extract_failure_message(result.stdout)
+    return message is not None and _USAGE_LIMIT_MARKER in message.lower()
+
+
+def _terminal_message_detail(stdout: str) -> str:
+    """The postable form of codex's failure message in *stdout*, or ``""``.
+
+    Secret-looking lines are withheld first, then the message is folded onto
+    one line and redacted and capped at :data:`_MESSAGE_MAX_CHARS`, so it can
+    ride in blocker details and a tracker comment (#4171).
+    """
+    message = _extract_failure_message(stdout)
+    if message is None:
+        return ""
+    one_line = " ".join(withhold_secret_lines(message).split())
+    return redact_and_cap(
+        one_line, max_line_chars=_MESSAGE_MAX_CHARS, max_total_chars=_MESSAGE_MAX_CHARS
+    )
+
+
+def _with_message(text: str, message: str) -> str:
+    """*text*, with ``: <message>`` appended when there is a message."""
+    return f"{text}: {message}" if message else text
+
+
+def _classify_turn_failure(result: CodexRunResult, *, label: str) -> TurnFailure | None:
+    """Classify a failed stage turn (``None`` for a clean exit) (#4171).
+
+    The order is usage limit, model capacity, then the generic
+    ``codex_error``; each carries codex's own message in ``details``. *label*
+    names the turn (``IMPL``, ``PLAN``, ``FINALIZE``) in the headline.
+    """
+    if result.returncode == 0 and not result.timed_out:
+        return None
+    message = _terminal_message_detail(result.stdout)
+    if _is_codex_usage_limit_error(result):
+        return TurnFailure(
+            CODEX_USAGE_LIMIT,
+            _with_message(f"the {label} turn hit a codex usage limit", message),
+            retry_eligible=True,
+        )
+    if _is_model_capacity_error(result):
+        return TurnFailure(
+            CODEX_MODEL_CAPACITY,
+            _with_message(f"the {label} turn hit a model capacity limit", message),
+            retry_eligible=True,
+        )
+    headline = f"the {label} turn exited {result.returncode}"
+    tail = redacted_tail(result.stderr)
+    if message:
+        return TurnFailure(
+            CODEX_ERROR, f"{headline}: {message}; stderr: {tail}", retry_eligible=False
+        )
+    return TurnFailure(CODEX_ERROR, f"{headline}: {tail}", retry_eligible=False)

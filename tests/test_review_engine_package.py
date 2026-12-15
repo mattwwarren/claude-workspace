@@ -166,6 +166,7 @@ def test_codex_failure_reason_vocabularies_are_pinned() -> None:
         "codex_error",
         "codex_model_capacity",
         "codex_input_too_large",
+        "codex_usage_limit",
         "missing_output",
         "empty_output",
         "invalid_json",

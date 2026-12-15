@@ -17,11 +17,18 @@ from pydantic import ValidationError
 
 from cw.codex_plan._exits import _Exit
 from cw.codex_plan._result import ReviseTurnDocument
-from cw.codex_review import _is_model_capacity_error
+from cw.codex_review import (
+    CODEX_MODEL_CAPACITY,
+    CODEX_USAGE_LIMIT,
+    _is_codex_usage_limit_error,
+    _is_model_capacity_error,
+    _terminal_message_detail,
+)
 from cw.openai_strict_schema import to_openai_strict_schema
 
 if TYPE_CHECKING:
     from cw.codex_plan._run import _McpTarget, _Run
+    from cw.codex_runner import CodexRunResult
 
 #: The strict ``-o`` schema the text turn answers with.
 REVISE_TURN_SCHEMA: Final[dict[str, Any]] = to_openai_strict_schema(
@@ -33,14 +40,53 @@ REVISE_TURN_SCHEMA: Final[dict[str, Any]] = to_openai_strict_schema(
 class RevisionOutcome:
     """A text turn's result: the returned text, or why there is none.
 
-    ``capacity`` marks a provider capacity failure (retryable); ``exit`` is a
-    cw-built exit the turn itself returned (a tracker-MCP argv refusal).
+    ``backend_refusal`` names a retryable backend refusal
+    (``codex_usage_limit`` or ``codex_model_capacity``, #4171); ``message`` is
+    codex's own redacted failure message; ``exit`` is a cw-built exit the turn
+    itself returned (a tracker-MCP argv refusal).
     """
 
     text: str | None
     reason: str = ""
-    capacity: bool = False
+    backend_refusal: str | None = None
+    message: str = ""
     exit: _Exit | None = None
+
+
+#: The short note each backend refusal leaves in ``RevisionOutcome.reason``.
+_REFUSAL_NOTES: Final = {
+    CODEX_USAGE_LIMIT: "codex usage limit",
+    CODEX_MODEL_CAPACITY: "model capacity",
+}
+#: The phrase each backend refusal reads as in blocker details.
+_REFUSAL_PHRASES: Final = {
+    CODEX_USAGE_LIMIT: "hit a codex usage limit",
+    CODEX_MODEL_CAPACITY: "hit a model capacity limit",
+}
+
+
+def refusal_block(
+    outcome: RevisionOutcome, subject: str, *, suffix: str = ""
+) -> tuple[str, str]:
+    """The blocker reason and details for *outcome*'s backend refusal (#4171).
+
+    *subject* names the turn (``"the plan revision turn"``); codex's message
+    follows the phrase, and *suffix* follows the message.
+    """
+    reason = outcome.backend_refusal or CODEX_MODEL_CAPACITY
+    details = f"{subject} {_REFUSAL_PHRASES[reason]}"
+    if outcome.message:
+        details = f"{details}: {outcome.message}"
+    return reason, f"{details}{suffix}"
+
+
+def _refusal_of(turn: CodexRunResult) -> str | None:
+    """The backend refusal *turn* failed with, or ``None`` for any other failure."""
+    if _is_codex_usage_limit_error(turn):
+        return CODEX_USAGE_LIMIT
+    if _is_model_capacity_error(turn):
+        return CODEX_MODEL_CAPACITY
+    return None
 
 
 def _parse(content: str | None) -> str | None:
@@ -64,13 +110,20 @@ def plan_text_turn(
     if isinstance(turn, _Exit):
         return RevisionOutcome(None, f"the {label} turn could not launch", exit=turn)
     if turn.returncode != 0 or turn.timed_out:
-        if _is_model_capacity_error(turn):
-            return RevisionOutcome(None, "model capacity", capacity=True)
-        return RevisionOutcome(None, f"the {label} turn exited {turn.returncode}")
+        message = _terminal_message_detail(turn.stdout)
+        refusal = _refusal_of(turn)
+        if refusal is not None:
+            return RevisionOutcome(
+                None, _REFUSAL_NOTES[refusal], backend_refusal=refusal, message=message
+            )
+        reason = f"the {label} turn exited {turn.returncode}"
+        if message:
+            reason = f"{reason}: {message}"
+        return RevisionOutcome(None, reason, message=message)
     text = _parse(turn.output_file_content)
     if text is None:
         return RevisionOutcome(None, f"the {label} turn wrote no valid document")
     return RevisionOutcome(text)
 
 
-__all__ = ["REVISE_TURN_SCHEMA", "RevisionOutcome", "plan_text_turn"]
+__all__ = ["REVISE_TURN_SCHEMA", "RevisionOutcome", "plan_text_turn", "refusal_block"]

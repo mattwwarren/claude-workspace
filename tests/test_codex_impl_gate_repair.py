@@ -34,6 +34,7 @@ from tests._codex_review_helpers import (
     refused_provenance,
 )
 from tests._shared.bindings_builders import bindings_github_cli
+from tests._shared.codex_limit_streams import usage_limit_result
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._tool_fakes import (
     codex_usage_stdout,
@@ -374,8 +375,11 @@ def test_a_repair_that_moves_head_blocks_without_a_ref(
             "codex_model_capacity",
             True,
         ),
+        # #4171: the usage-limit reason survives the REPAIR_FAILED retyping.
+        (usage_limit_result(), "codex_usage_limit", True),
         (CodexRunResult(returncode=2, stdout="", stderr="boom"), "codex_error", False),
     ],
+    ids=["capacity", "usage-limit", "error"],
 )
 def test_a_repair_launch_failure_is_reported_through_turn_failure(
     harness: Callable[..., Harness],

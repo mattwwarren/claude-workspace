@@ -26,6 +26,7 @@ from cw.codex_review._roles import (
     _codex_scratch_dir,
     _parse_codex_output,
     _process_failure_reason,
+    _role_message_detail,
     _run_codex_with_audit_degrade,
 )
 from cw.codex_review._shard import ReviewInputTooLargeError
@@ -57,19 +58,21 @@ _SCHEMA_FILENAME = "aggregation-schema.json"
 _OUTPUT_FILENAME = "aggregation-output.json"
 
 
-def _aggregation_failure(reason: str) -> SummaryFailure:
+def _aggregation_failure(reason: str, message: str = "") -> SummaryFailure:
     """The ``engine_aggregation_failed`` failure for a vocabulary *reason*.
 
     An unknown *reason* is an internal-contract violation (#3441): every
-    producer in this module maps onto ``AGGREGATION_FAILED_REASONS``.
+    producer in this module maps onto ``AGGREGATION_FAILED_REASONS``. Codex's
+    own failure *message* (#4171), when there is one, follows the friction line.
     """
     if reason not in AGGREGATION_FAILED_REASONS:
         msg = f"unknown aggregation failure reason: {reason!r}"
         raise ValueError(msg)
     failure = EngineRoundFailure.ENGINE_AGGREGATION_FAILED
-    return SummaryFailure(
-        failure, FRICTION[failure].format(reason=reason), failure_reason=reason
-    )
+    detail = FRICTION[failure].format(reason=reason)
+    if message:
+        detail = f"{detail} {message}"
+    return SummaryFailure(failure, detail, failure_reason=reason)
 
 
 def _no_summary(summary_path: Path) -> SummaryFailure:
@@ -183,7 +186,9 @@ def run_codex_aggregator(
     if isinstance(result, SummaryFailure):
         return result
     if result.timed_out or result.returncode != 0:
-        return _aggregation_failure(_process_failure_reason(result))
+        return _aggregation_failure(
+            _process_failure_reason(result), _role_message_detail(result)
+        )
     output, output_reason = _parse_codex_output(
         result.output_file_content, validator=EngineAggregationOutput.model_validate
     )
