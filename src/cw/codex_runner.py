@@ -235,8 +235,14 @@ class RealCodexRunner:
             stdout, stderr = proc.communicate(input=stdin, timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait()
-            return CodexRunResult(returncode=-1, stdout="", stderr="", timed_out=True)
+            # __exit__ closes the pipes without reading them (a grandchild may
+            # still hold the write ends), then reaps the child.
+            # __exit__ closes the pipes without reading them (a grandchild may
+            # still hold the write ends), then reaps the child.
+            with proc:
+                return CodexRunResult(
+                    returncode=-1, stdout="", stderr="", timed_out=True
+                )
         return CodexRunResult(
             returncode=proc.returncode,
             stdout=stdout,

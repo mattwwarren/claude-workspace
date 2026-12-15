@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
@@ -200,6 +200,33 @@ def test_run_codex_timeout(tmp_path: Path) -> None:
     # "sleep 60" will be killed by a 0-second timeout.
     result = runner.run(tmp_path, ["sleep", "60"], 0)
     assert result.timed_out is True
+
+
+def test_run_codex_timeout_closes_pipes_and_reaps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A timed-out run closes all three pipes and reaps its child (#4350)."""
+    import subprocess
+
+    real_popen = subprocess.Popen
+    spawned: list[Any] = []
+
+    def _recording_popen(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        proc = real_popen(argv, *args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", _recording_popen)
+    result = RealCodexRunner().run(tmp_path, ["sleep", "60"], 0, stdin="x")
+    assert result.timed_out is True
+    (proc,) = spawned
+    assert proc.returncode is not None
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    assert proc.stderr is not None
+    assert proc.stdin.closed
+    assert proc.stdout.closed
+    assert proc.stderr.closed
 
 
 def test_real_runner_reads_output_file(tmp_path: Path) -> None:
