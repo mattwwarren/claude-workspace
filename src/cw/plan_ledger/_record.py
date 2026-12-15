@@ -158,7 +158,9 @@ def _open_lineage(
         return stored
     carried: tuple[LedgerFinding, ...] = ()
     if stored is not None:
-        history = stored.carried_obligations
+        history = tuple(
+            record for record in stored.carried_obligations if _carries(record)
+        )
         kept = tuple(record for record in stored.findings if _carries(record))
         carried = tuple(
             record.model_copy(update=_CARRY_RESET) for record in (*history, *kept)

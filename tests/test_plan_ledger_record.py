@@ -576,7 +576,7 @@ def test_a_restated_resolved_finding_is_recorded_again(client: ClientConfig) -> 
     assert again.findings[1].source_key == gap.source_key
 
 
-def test_a_new_lineage_retains_resolved_carried_history(client: ClientConfig) -> None:
+def test_a_new_lineage_drops_resolved_carried_history(client: ClientConfig) -> None:
     (should,) = _record(client, PLAN_A, _finding("later")).findings
     complete_lineage(client, ACME_TICKET)
     second = _record(
@@ -585,7 +585,7 @@ def test_a_new_lineage_retains_resolved_carried_history(client: ClientConfig) ->
     assert second.carried_obligations[0].status is FindingStatus.RESOLVED
     complete_lineage(client, ACME_TICKET)
     third = _record(client, PLAN_C)
-    assert third.carried_obligations == _reset(*second.carried_obligations)
+    assert third.carried_obligations == ()
 
 
 def test_a_carried_record_is_transitionable_in_a_new_lineage(
