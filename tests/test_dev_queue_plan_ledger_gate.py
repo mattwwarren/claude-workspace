@@ -9,7 +9,7 @@ rather than requeued into a loop.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import pytest
 
@@ -61,9 +61,17 @@ _ECHO = (
 )
 
 
-def _write_client(tmp_path: Path, *, codex: bool) -> None:
+_CODEX: Final = "codex"
+_CLAUDE_NATIVE: Final = "claude-native"
+_OPENCODE: Final = "opencode"
+
+
+def _write_client(tmp_path: Path, *, backend: str) -> None:
+    """The acme client with its PLAN lane on *backend* (claude-native: the default)."""
     extra: dict[str, object] = (
-        {"pipeline": {"executors": {"plan": {"backend": "codex"}}}} if codex else {}
+        {}
+        if backend == _CLAUDE_NATIVE
+        else {"pipeline": {"executors": {"plan": {"backend": backend}}}}
     )
     write_clients_yaml(
         ClientSpec(
@@ -78,7 +86,7 @@ def _write_client(tmp_path: Path, *, codex: bool) -> None:
 
 @pytest.fixture(autouse=True)
 def _operator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGhCli:
-    _write_client(tmp_path, codex=True)
+    _write_client(tmp_path, backend=_CODEX)
     patch_roster(monkeypatch, set())
     _enter_operator_machine(monkeypatch, tmp_path)
     stub_fetch_plan(monkeypatch, None, target=_LIFECYCLE_FETCH)
@@ -176,6 +184,14 @@ class TestPlanLedgerHolds:
     def test_a_codex_lane_clears_the_ledger(self) -> None:
         assert plan_lane_clears_ledger(_task(None), get_client(ACME)) is True
 
+    def test_a_claude_native_lane_clears_the_ledger(self, tmp_path: Path) -> None:
+        _write_client(tmp_path, backend=_CLAUDE_NATIVE)
+        assert plan_lane_clears_ledger(_task(None), get_client(ACME)) is True
+
+    def test_an_opencode_lane_does_not_clear_the_ledger(self, tmp_path: Path) -> None:
+        _write_client(tmp_path, backend=_OPENCODE)
+        assert plan_lane_clears_ledger(_task(None), get_client(ACME)) is False
+
     def test_a_clean_row_is_not_held_and_never_reads_the_plan(self) -> None:
         def reviewed() -> bool:
             msg = "reviewed must not be consulted for a clean ledger"
@@ -199,19 +215,19 @@ class TestPlanLedgerHolds:
             is True
         )
 
-    def test_an_unreviewed_pending_row_on_a_non_codex_lane_is_not_held(
+    def test_an_unreviewed_pending_row_on_an_opencode_lane_is_not_held(
         self, tmp_path: Path
     ) -> None:
-        _write_client(tmp_path, codex=False)
+        _write_client(tmp_path, backend=_OPENCODE)
         client = get_client(ACME)
         task = _task(_blocking_gap_digest())
         assert plan_lane_clears_ledger(task, client) is False
         assert plan_ledger_holds(task, client, reviewed=lambda: False) is False
 
-    def test_a_reviewed_pending_row_on_a_non_codex_lane_is_refused(
+    def test_a_reviewed_pending_row_on_an_opencode_lane_is_refused(
         self, tmp_path: Path
     ) -> None:
-        _write_client(tmp_path, codex=False)
+        _write_client(tmp_path, backend=_OPENCODE)
         with pytest.raises(ApproveGateError) as exc_info:
             plan_ledger_holds(
                 _task(_blocking_gap_digest()), get_client(ACME), reviewed=lambda: True
@@ -220,6 +236,7 @@ class TestPlanLedgerHolds:
         assert f"Cannot approve ticket '{ACME_TICKET}'" in message
         assert f"cw dev-queue approve {ACME_TICKET} -c {ACME}" in message
         assert f"cw dev-queue requeue {ACME_TICKET} -c {ACME} --stage impl" in message
+        assert "no plan-review lane that can clear it" in message
 
 
 class TestApproveOnACodexLane:
@@ -269,10 +286,36 @@ class TestApproveOnACodexLane:
         assert "plan not yet quality-reviewed" not in result.stdout
 
 
-class TestApproveOnANonCodexLane:
+class TestApproveOnAClaudeNativeLane:
     @pytest.fixture(autouse=True)
     def _claude_lane(self, tmp_path: Path) -> None:
-        _write_client(tmp_path, codex=False)
+        _write_client(tmp_path, backend=_CLAUDE_NATIVE)
+
+    def test_approve_requeues_plan_despite_a_signed_plan_comment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stub_fetch_plan(monkeypatch, plan_body(), target=_LIFECYCLE_FETCH)
+        _seed_plan_row(_blocking_gap_digest())
+        result = approve_ticket(ACME_TICKET, ACME)
+        assert result["plan_requeued"] is True
+        assert result[PLAN_LEDGER_PENDING_KEY] is True
+        row = queue_row()
+        assert (row.stage, row.status) == (Stage.PLAN, QueueItemStatus.PENDING)
+
+    def test_approve_advances_when_the_ledger_is_clean(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stub_fetch_plan(monkeypatch, plan_body(), target=_LIFECYCLE_FETCH)
+        _seed_plan_row(write_ledger(_ledger(_record())))
+        result = approve_ticket(ACME_TICKET, ACME)
+        assert result["plan_requeued"] is False
+        assert queue_row().stage == Stage.IMPL
+
+
+class TestApproveOnAnOpencodeLane:
+    @pytest.fixture(autouse=True)
+    def _opencode_lane(self, tmp_path: Path) -> None:
+        _write_client(tmp_path, backend=_OPENCODE)
 
     def test_approve_refuses_a_reviewed_plan_whose_lane_cannot_clear_the_ledger(
         self, monkeypatch: pytest.MonkeyPatch
@@ -292,7 +335,7 @@ class TestApproveOnANonCodexLane:
         assert queue_row().model_dump() == before_row
         assert _all_events() == before_events
 
-    def test_approve_still_requeues_an_unreviewed_plan_on_a_non_codex_lane(
+    def test_approve_still_requeues_an_unreviewed_plan_on_an_opencode_lane(
         self,
     ) -> None:
         _seed_plan_row(_blocking_gap_digest())
@@ -325,7 +368,7 @@ class TestApproveOnANonCodexLane:
         stub_fetch_plan(monkeypatch, plan_body(), target=_LIFECYCLE_FETCH)
         _seed_plan_row(_blocking_gap_digest())
         assert invoke_dev_queue("approve", ACME_TICKET, "-c", ACME).exit_code != 0
-        _write_client(tmp_path, codex=True)
+        _write_client(tmp_path, backend=_CODEX)
         result = invoke_dev_queue("approve", ACME_TICKET, "-c", ACME)
         assert result.exit_code == 0, result.output
         assert _ECHO in result.stdout

@@ -3230,17 +3230,24 @@ class TestDetectAdoptPlanTrackerAware:
         assert calls == ["GEN-1"]
 
 
-_CODEX_PLAN = {"pipeline": {"executors": {"plan": {"backend": "codex"}}}}
+_CLAUDE_NATIVE = "claude-native"
 
 
-def _ledger_client_yaml(tmp_path: Path, *, codex: bool) -> None:
+def _plan_backend_extra(backend: str) -> dict[str, object]:
+    """The client extra putting the PLAN lane on *backend* (claude-native: default)."""
+    if backend == _CLAUDE_NATIVE:
+        return {}
+    return {"pipeline": {"executors": {"plan": {"backend": backend}}}}
+
+
+def _ledger_client_yaml(tmp_path: Path, *, backend: str) -> None:
     write_clients_yaml(
         ClientSpec(
             "acme",
             tmp_path,
             default_branch="main",
             lanes=_GATE_LANES,
-            extra=_CODEX_PLAN if codex else {},
+            extra=_plan_backend_extra(backend),
         )
     )
 
@@ -3257,10 +3264,14 @@ def _pending_ledger_digest() -> str:
     )
 
 
-def _ledger_clients(*, codex: bool) -> dict[str, ClientConfig]:
+def _ledger_clients(*, backend: str) -> dict[str, ClientConfig]:
     from cw.models import StageExecutorConfig, StagePipelineConfig
 
-    executors = {Stage.PLAN: StageExecutorConfig(backend="codex")} if codex else {}
+    executors = (
+        {}
+        if backend == _CLAUDE_NATIVE
+        else {Stage.PLAN: StageExecutorConfig(backend=backend)}
+    )
     return {
         "acme": _SEAM1_CLIENTS["acme"].model_copy(
             update={"pipeline": StagePipelineConfig(executors=executors)}
@@ -3269,12 +3280,17 @@ def _ledger_clients(*, codex: bool) -> dict[str, ClientConfig]:
 
 
 class TestAdoptPlanLedger:
+    @pytest.mark.parametrize("backend", ["codex", _CLAUDE_NATIVE])
     def test_adopt_requeues_plan_when_the_ledger_is_pending(
-        self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        backend: str,
     ) -> None:
         from cw.events import read_events
 
-        _ledger_client_yaml(tmp_path, codex=True)
+        _ledger_client_yaml(tmp_path, backend=backend)
         stub_fetch_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -3301,7 +3317,7 @@ class TestAdoptPlanLedger:
     ) -> None:
         from cw.events import read_events
 
-        _ledger_client_yaml(tmp_path, codex=True)
+        _ledger_client_yaml(tmp_path, backend="codex")
         stub_fetch_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN)
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -3325,7 +3341,7 @@ class TestAdoptPlanLedger:
     ) -> None:
         from cw.events import read_events
 
-        _ledger_client_yaml(tmp_path, codex=False)
+        _ledger_client_yaml(tmp_path, backend="opencode")
         stub_fetch_plan(monkeypatch, plan_body())
         task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -3356,10 +3372,10 @@ class TestAdoptPlanLedger:
             for r in caplog.records
         )
 
-    def test_an_unreviewed_row_on_a_non_codex_lane_still_requeues(
+    def test_an_unreviewed_row_on_an_opencode_lane_still_requeues(
         self, tmp_config_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _ledger_client_yaml(tmp_path, codex=False)
+        _ledger_client_yaml(tmp_path, backend="opencode")
         stub_fetch_plan(monkeypatch, None)
         task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
         save_dev_queue(DevQueueStore(tasks=[task]))
@@ -3375,7 +3391,7 @@ class TestAdoptPlanLedger:
     ) -> None:
         from cw.events import read_events
 
-        _ledger_client_yaml(tmp_path, codex=True)
+        _ledger_client_yaml(tmp_path, backend="codex")
         task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
         save_dev_queue(DevQueueStore(tasks=[task]))
         save_state(CwState(sessions=[_make_session(last_result=_plan_result())]))
@@ -3399,13 +3415,16 @@ class TestAdoptPlanLedger:
     def test_will_release_is_false_for_a_stranded_ledger_row(self) -> None:
         task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
         assert not gate_recipe_will_release(
-            task, _plan_result(), _ledger_clients(codex=False), _config()
+            task, _plan_result(), _ledger_clients(backend="opencode"), _config()
         )
 
-    def test_will_release_is_true_for_a_ledger_row_on_a_codex_lane(self) -> None:
+    @pytest.mark.parametrize("backend", ["codex", _CLAUDE_NATIVE])
+    def test_will_release_is_true_for_a_ledger_row_on_a_ledger_lane(
+        self, backend: str
+    ) -> None:
         task = _make_task(stage=Stage.PLAN, plan_ledger_digest=_pending_ledger_digest())
         assert gate_recipe_will_release(
-            task, _plan_result(), _ledger_clients(codex=True), _config()
+            task, _plan_result(), _ledger_clients(backend=backend), _config()
         )
 
     def test_will_release_is_false_for_a_ledger_row_with_an_unknown_client(
@@ -3418,6 +3437,6 @@ class TestAdoptPlanLedger:
         assert gate_recipe_will_release(
             _make_task(stage=Stage.PLAN),
             _plan_result(),
-            _ledger_clients(codex=False),
+            _ledger_clients(backend=_CLAUDE_NATIVE),
             _config(),
         )
