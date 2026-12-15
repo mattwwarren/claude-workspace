@@ -94,6 +94,11 @@ jobs:
       # Keep pre-marker guard issues eligible while the provenance marker is
       # being introduced by recognizing the exact attribution the old guard wrote.
       DISPATCH_DRIFT_LEGACY_MARKER: "Opened automatically by the [Dispatch Guard workflow](/.github/workflows/dispatch-guard.yml). Closes when a release tag is pushed."
+      # The one definition of a CI run that may be tagged. Both the manual lookup
+      # (`ci-status`) and the automatic one (`triggering-run`) read these, so the
+      # two eligibility checks cannot drift apart (#4349).
+      EXPECTED_STATUS: completed
+      EXPECTED_CONCLUSION: success
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
         with:
@@ -177,7 +182,7 @@ jobs:
         run: |
           SHA=$(git rev-parse HEAD)
           GREEN=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&branch=main" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
+            --jq "[.workflow_runs[] | select(.status == \"$EXPECTED_STATUS\" and .conclusion == \"$EXPECTED_CONCLUSION\")] | length")
           if [ "$GREEN" -gt 0 ]; then
             echo "green=true" >> "$GITHUB_OUTPUT"
             echo "CI succeeded on main for $SHA."
@@ -206,9 +211,6 @@ jobs:
           github.event_name == 'workflow_run'
         env:
           RUN_ID: ${{ github.event.workflow_run.id }}
-          # The one definition of a CI run that may be tagged.
-          EXPECTED_STATUS: completed
-          EXPECTED_CONCLUSION: success
         run: |
           SHA=$(git rev-parse HEAD)
           RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")

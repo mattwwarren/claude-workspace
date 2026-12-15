@@ -1256,6 +1256,13 @@ CANCELLED_RUNS = (FIXTURES_DIR / "gh_api_ci_runs_cancelled.json").read_text(
 EMPTY_RUNS = (FIXTURES_DIR / "gh_api_ci_runs_empty.json").read_text(encoding="utf-8")
 SUCCESS_RUN = (FIXTURES_DIR / "gh_api_ci_run_success.json").read_text(encoding="utf-8")
 TRIGGERING_RUN_STEP_ID = "triggering-run"
+EXPECTED_STATUS = "completed"
+EXPECTED_CONCLUSION = "success"
+# The values the runner supplies from the job-level `env:` block.
+TAGGABLE_RUN_ENV = {
+    "EXPECTED_STATUS": EXPECTED_STATUS,
+    "EXPECTED_CONCLUSION": EXPECTED_CONCLUSION,
+}
 
 
 def test_triggers_are_completed_ci_runs_on_main_and_manual_dispatch() -> None:
@@ -1319,6 +1326,24 @@ def test_ci_status_step_runs_only_for_dispatch_of_an_untagged_release() -> None:
         f"{MATCH_TRUE_GATE} && {TAG_NOT_EXISTS_GATE} && {MANUAL_DISPATCH_GATE}"
     )
     assert step["env"] == {"DRY_RUN": "${{ inputs.dry_run }}"}
+
+
+def test_job_defines_the_taggable_ci_run_once_for_both_lookups() -> None:
+    """The manual and the automatic lookup read one job-level definition."""
+    env = _workflow()["jobs"][JOB]["env"]
+    assert env["EXPECTED_STATUS"] == EXPECTED_STATUS
+    assert env["EXPECTED_CONCLUSION"] == EXPECTED_CONCLUSION
+    for step_id in (CI_STATUS_STEP_ID, TRIGGERING_RUN_STEP_ID):
+        assert "EXPECTED_STATUS" not in _step(step_id).get("env", {})
+        assert "EXPECTED_CONCLUSION" not in _step(step_id).get("env", {})
+        script = _script(step_id)
+        assert "$EXPECTED_STATUS" in script
+        assert "$EXPECTED_CONCLUSION" in script
+
+
+def test_manual_lookup_does_not_hardcode_the_success_conclusion() -> None:
+    assert '"success"' not in _script(CI_STATUS_STEP_ID)
+    assert '"completed"' not in _script(CI_STATUS_STEP_ID)
 
 
 def test_decline_job_reports_only_unsuccessful_release_commit_runs() -> None:
@@ -1388,6 +1413,7 @@ def _run_ci_status(
         repo,
         shim_env(
             fake_bin,
+            **TAGGABLE_RUN_ENV,
             DRY_RUN=dry_run,
             GITHUB_REPOSITORY="owner/repo",
             GITHUB_STEP_SUMMARY=str(summary),
@@ -1412,8 +1438,18 @@ def test_ci_status_green_run_passes(
     assert "branch=main" in endpoint
 
 
+def _unfinished_success_runs() -> str:
+    """The captured green run, altered so its status is not the expected one."""
+    captured: dict[str, Any] = json.loads(SUCCESS_RUNS)
+    for run in captured["workflow_runs"]:
+        run["status"] = "in_progress"
+    return json.dumps(captured)
+
+
 @pytest.mark.parametrize(
-    "response", [CANCELLED_RUNS, EMPTY_RUNS], ids=["cancelled", "empty"]
+    "response",
+    [CANCELLED_RUNS, EMPTY_RUNS, _unfinished_success_runs()],
+    ids=["cancelled", "empty", "unfinished"],
 )
 def test_ci_status_without_success_fails_a_real_dispatch(
     make_git_repo: Callable[..., Path], tmp_path: Path, response: str
@@ -1454,11 +1490,8 @@ def test_triggering_run_step_guards_automatic_runs_before_tag_and_release() -> N
         f"{MATCH_TRUE_GATE} && {TAG_NOT_EXISTS_GATE} && "
         "github.event_name == 'workflow_run'"
     )
-    assert step["env"] == {
-        "RUN_ID": "${{ github.event.workflow_run.id }}",
-        "EXPECTED_STATUS": "completed",
-        "EXPECTED_CONCLUSION": "success",
-    }
+    # The taggable-run definition lives in the job env, not here.
+    assert step["env"] == {"RUN_ID": "${{ github.event.workflow_run.id }}"}
     assert "${{" not in step["run"]
     assert "continue-on-error" not in step
     index = _step_index(TRIGGERING_RUN_STEP_ID)
@@ -1491,9 +1524,8 @@ def _run_triggering_run_check(
         repo,
         shim_env(
             fake_bin,
+            **TAGGABLE_RUN_ENV,
             RUN_ID="4242",
-            EXPECTED_STATUS="completed",
-            EXPECTED_CONCLUSION="success",
             GITHUB_REPOSITORY="owner/repo",
             GITHUB_STEP_SUMMARY=str(tmp_path / "summary.md"),
         ),
