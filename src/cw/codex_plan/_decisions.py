@@ -273,8 +273,6 @@ def note_answered_decisions(
     not carried over (fail closed). An unreadable ledger adds nothing; the
     ledger gate reports it.
     """
-    if not outcome.accepted:
-        return
     try:
         ledger = current_ledger(run.client, run.task.ticket_id)
     except (LedgerError, OSError):

@@ -31,7 +31,11 @@ from cw.codex_plan._decisions import (
     decision_items,
     source_times,
 )
-from cw.codex_plan._post import decision_park_heading, render_park_comment
+from cw.codex_plan._post import (
+    decision_park_heading,
+    post_plan_comment,
+    render_park_comment,
+)
 from cw.codex_plan._result import (
     PLAN_DECISION_UNATTRIBUTED_PREFIX,
     PLAN_MD_RELATIVE_PATH,
@@ -45,7 +49,13 @@ from cw.codex_runner import CodexRunResult
 from cw.context_queue_metadata import operator_resolutions_source
 from cw.gh import agent_marked_body
 from cw.models.operator_resolution import OperatorResolution
-from cw.plan_ledger import DecisionPark, FindingKind, FindingStatus, LedgerFinding
+from cw.plan_ledger import (
+    DecisionPark,
+    FindingKind,
+    FindingStatus,
+    LedgerFinding,
+    commit_ledger,
+)
 from tests._shared.plan_ledger_builders import make_ledger_finding
 from tests._shared.plan_park_builders import PARK_BODY, settlement_claim
 from tests._shared.plan_round_harness import (
@@ -62,6 +72,8 @@ from tests._shared.plan_round_harness import (
     redispatch,
     revision,
     revision_calls,
+    row,
+    snapshot,
     stations,
     take,
 )
@@ -73,7 +85,14 @@ from tests._tool_fakes import (
     station_findings_doc,
     stdin_contains,
 )
-from tests.test_codex_plan_run import PLAN_TURN, TICKET, Harness, add_turn, harness
+from tests.test_codex_plan_run import (
+    PLAN_TURN,
+    TICKET,
+    Harness,
+    add_turn,
+    harness,
+    persisted_result,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -88,6 +107,7 @@ _PARK_SEEN_AT = "2026-12-15T10:30:00Z"
 _PENDING = "ambiguities_pending_resolution"
 _ITEM_LINE = re.compile(r"^\d+\. ", re.MULTILINE)
 _SOUNDNESS = f"You are the {PLAN_SOUNDNESS_REVIEWER}"
+_POST = "cw.codex_plan._run.post_plan_comment"
 _TOKEN = (
     f"{PLAN_DECISION_UNATTRIBUTED_PREFIX}{PLAN_REVIEWER} {{}}"
     " reason=no_attributable_answer"
@@ -274,8 +294,6 @@ def test_a_decision_only_round_parks_every_decision_at_any_severity(
 
 
 def _persisted(h: Harness) -> AutoDevResult:
-    from tests.test_codex_plan_run import persisted_result
-
     del h
     return persisted_result()
 
@@ -543,8 +561,6 @@ def test_a_changed_answer_reaches_the_stage_as_a_reopening(
 
 def _park_observed(h: Harness) -> str:
     """Dispatch 1 with a readable snapshot, so the next one has a fingerprint."""
-    from tests._shared.plan_round_harness import snapshot
-
     snapshot(h)
     return _park_first(h)
 
@@ -560,7 +576,9 @@ def test_an_unanswered_park_reemits_with_no_model_turn(
     for _ in range(3):
         h.runner.calls.clear()
         redispatch(h, comments=[_seen(text)])
-        again = _run_later(h)
+        with patch(_POST, wraps=post_plan_comment) as post:
+            again = _run_later(h)
+        post.assert_not_called()
         assert h.runner.calls == []
         assert again.status == _PENDING
         assert again.ambiguities == first.ambiguities
@@ -571,8 +589,6 @@ def test_an_unanswered_park_reemits_with_no_model_turn(
 
 
 def _row_digest() -> str | None:
-    from tests._shared.plan_round_harness import row
-
     digest: str | None = row().plan_ledger_digest
     return digest
 
@@ -585,7 +601,9 @@ def test_an_unobserved_requeue_reemits_and_reposts_idempotently(
     marker = h.entries()[0].entry.marker
     h.runner.calls.clear()
     redispatch(h, observed=False)
-    again = _run_later(h)
+    with patch(_POST, wraps=post_plan_comment) as post:
+        again = _run_later(h)
+    post.assert_called_once()
     assert h.runner.calls == []
     assert again.status == _PENDING
     assert [entry.entry.marker for entry in h.entries()] == [marker]
@@ -626,6 +644,29 @@ def test_a_requeue_with_news_runs_the_normal_flow(
     else:
         at = _BEFORE if case == "unapplied-older-resolution" else _AFTER
         _answer_round(h, resolutions=[_resolution(at)], comments=[_seen(text)])
+    stations(h, reviewer=[open_reply()])
+    _run_later(h)
+    assert h.runner.calls != []
+
+
+def test_a_park_whose_decision_was_resolved_runs_the_normal_flow(
+    harness: Callable[..., Harness],
+) -> None:
+    h = harness()
+    text = _park_observed(h)
+    stored = ledger()
+    (decision,) = _decisions(stored)
+    resolved = stored.transition(
+        decision.id,
+        lineage_id=stored.lineage_id,
+        from_status="open",
+        to_status="resolved",
+        expected_revision=stored.revision,
+    )
+    commit_ledger(resolved, expected_digest=_row_digest())
+    h.runner.calls.clear()
+    redispatch(h, comments=[_seen(text)])
+    _scan(h, PLAN)
     stations(h, reviewer=[open_reply()])
     _run_later(h)
     assert h.runner.calls != []
