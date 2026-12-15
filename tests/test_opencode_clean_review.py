@@ -949,7 +949,7 @@ class TestEngineContextLeavesOpencodeUntouched:
                         "convergence": "clean",
                         "max_cycles": None,
                         "confirm_backend": None,
-                        "engine": {"skill": "repo-review", "guarded_paths": []},
+                        "engine": {"skill": "repo-review"},
                     },
                 }
             ),

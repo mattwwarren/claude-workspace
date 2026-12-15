@@ -65,6 +65,7 @@ from tests._shared.cli_preflight import (
     _write_project_config_yaml,
     _write_tracker_config,
 )
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.outbox_builders import entries_for
 from tests._tool_fakes import (
     CodexReply,
@@ -1014,6 +1015,34 @@ def test_a_nonzero_turn_is_codex_error(harness: Callable[..., Harness]) -> None:
     assert (first[0], first[1]["stage"]) == ("stage.errored", "s1_plan_generated")
 
 
+def test_a_usage_limit_turn_is_retryable_with_its_message(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: the PLAN turn's usage limit blocks as such, with codex's message."""
+    h = harness()
+    h.runner.add(stdin_contains(PLAN_TURN), usage_limit_result())
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_usage_limit"
+    assert result.blocker.retry_eligible is True
+    assert result.blocker.details.startswith(
+        f"the PLAN turn hit a codex usage limit: {USAGE_LIMIT_MESSAGE}"
+    )
+
+
+def test_a_secret_on_the_plan_turn_stderr_is_redacted(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: the PLAN stderr tail is redacted like the other stages'."""
+    h = harness()
+    stderr = "password = hunter2hunter2"
+    h.runner.add(stdin_contains(PLAN_TURN), CodexRunResult(2, "", stderr))
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert "hunter2" not in result.blocker.details
+
+
 # --- tracker paths -----------------------------------------------------------
 
 
@@ -1568,9 +1597,10 @@ def test_an_untrusted_ledger_fails_closed(
 
 
 @freeze_time(NOW)
-def test_a_ledger_over_a_cap_is_not_recorded_and_does_not_block(
+def test_a_binding_ledger_over_a_cap_is_not_recorded_and_blocks(
     harness: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A binding review the ledger refuses fails the stage (#4254 R7)."""
     monkeypatch.setattr("cw.plan_ledger._models.MAX_LEDGER_FINDINGS", 0)
     h = harness()
     add_stations(
@@ -1578,11 +1608,16 @@ def test_a_ledger_over_a_cap_is_not_recorded_and_does_not_block(
         reviewer=station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
     )
     result = h.run()
-    assert result.status == "stage_complete"
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert result.blocker.retry_eligible is False
+    assert result.blocker.details == "plan ledger not recorded: LedgerRefusedError"
     assert _not_recorded(result) == [
         f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}LedgerRefusedError"
     ]
     assert _ledger_row().plan_ledger_digest is None
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
 
 
 @freeze_time(NOW)
@@ -1594,7 +1629,7 @@ def test_a_ledger_over_a_cap_is_not_recorded_and_does_not_block(
     ],
     ids=["write", "lock"],
 )
-def test_a_failed_ledger_write_is_a_friction_token(
+def test_a_failed_binding_ledger_write_blocks_codex_error(
     harness: Callable[..., Harness],
     monkeypatch: pytest.MonkeyPatch,
     target: str,
@@ -1605,9 +1640,25 @@ def test_a_failed_ledger_write_is_a_friction_token(
     h = harness()
     add_stations(add_turn(h.runner))
     result = h.run()
-    assert result.status == "stage_complete"
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert result.blocker.retry_eligible is False
     assert _not_recorded(result) == [f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}{name}"]
     assert _ledger_row().plan_ledger_digest is None
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+
+
+@freeze_time(NOW)
+def test_a_failed_advisory_ledger_write_is_a_friction_token(
+    harness: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("cw.plan_ledger._record.write_ledger", _write_fails)
+    h = harness()
+    add_stations(add_turn(h.runner, **_PARK_TURN))
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    assert _not_recorded(result) == [f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}OSError"]
 
 
 @freeze_time(NOW)

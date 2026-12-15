@@ -71,7 +71,7 @@ _FIVE_DOCS = (
     "ship-it.md",
 )
 _RANGE_COUNTS = {
-    "auto-dev-plan.md": 32,
+    "auto-dev-plan.md": 35,
     "auto-dev-impl.md": 14,
     "auto-dev-finalize.md": 35,
     "prep-pr.md": 5,
@@ -960,3 +960,81 @@ def test_finalize_render_drops_the_ci_wait_block() -> None:
     }
     assert "finalize.wait-for-ci" not in ids
     assert "finalize.post-ship-pipeline-bookkeeping" in ids
+
+
+# ---------------------------------------------------------------------------
+# #4356: the codex PLAN planner brief and its addendum
+# ---------------------------------------------------------------------------
+
+
+def _codex_plan_required_headings() -> set[str]:
+    """Every heading codex review and revision require of a PLAN turn, from code."""
+    from cw.codex_plan._plan_rules import PLAN_RULES
+    from cw.codex_plan._revise import CONFORMANCE_HEADING, REQUIRED_HEADINGS
+
+    headings = set(REQUIRED_HEADINGS) | {CONFORMANCE_HEADING}
+    for rule in PLAN_RULES.values():
+        headings.update(re.findall(r"`(## [^`]+)`", rule.bullet_prefix))
+    return headings
+
+
+def _plan_block_text(manifest: Manifest | None = None) -> str:
+    blocks = stage_blocks(
+        "plan", CODEX_BACKEND, docs_root=_COMMANDS_ROOT, manifest=manifest
+    )
+    return "\n".join(block.text for block in blocks)
+
+
+def test_plan_blocks_ask_for_every_heading_codex_review_requires() -> None:
+    """#4356: the planner is asked for each heading codex review requires."""
+    text = _plan_block_text()
+    missing = sorted(h for h in _codex_plan_required_headings() if h not in text)
+    assert not missing, missing
+
+
+def test_plan_heading_check_is_not_vacuous() -> None:
+    """Dropping the brief range makes exactly the two brief-only headings missing."""
+    variant = _manifest_variant(
+        **{"plan.prompt-must-include": {"disposition": "not-applicable", "reason": "x"}}
+    )
+    text = _plan_block_text(variant)
+    missing = {h for h in _codex_plan_required_headings() if h not in text}
+    assert missing == {"## Patterns Found", "## Touch-point Contract"}
+
+
+def test_plan_blocks_carry_the_brief_and_the_resolution_precedence() -> None:
+    """#4356: the brief, the precedence rule and the marker-count bullet render."""
+    text = _plan_block_text()
+    for needle in (
+        "**Prompt must include:**",
+        "**Pattern discovery",
+        "**Body/comment precedence",
+        "- **exactly 1 marker comment",
+    ):
+        assert needle in text, needle
+    full = _render("plan")
+    assert "Spawn a Plan agent**" not in full
+    assert "Spawn a **Plan** agent" not in full
+
+
+def test_plan_addendum_states_the_open_item_and_result_shapes() -> None:
+    """#4356: addendum items 11-13 give the park rule, shapes, verbs and blocker."""
+    addendum = _normalized(_stage_addendum("plan"))
+    for needle in (
+        "Recommendation is PARK",
+        "{question, plan_assumption, alternatives, why_it_matters, ticket_evidence}",
+        "{premise, details, verified_by_investigation}",
+        "premises_pending_verification",
+        "ambiguities_pending_resolution takes next_actions "
+        '["user_resolve_ambiguities"]',
+        'premises_pending_verification takes next_actions ["user_verify_premises"]',
+        '"user_resolve_ambiguities" when an ambiguity is also open',
+        "## Adopted Assumptions",
+        "close_issue_as_completed",
+        '"stage": "stage1_plan"',
+        "is not open whatever its Recommendation says",
+        'starts with its letter "(a) "',
+        "even when there is only one alternative",
+        "is not open either, with or without a park comment or a token",
+    ):
+        assert needle in addendum, needle

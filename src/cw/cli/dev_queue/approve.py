@@ -38,6 +38,7 @@ from cw.dev_queue.approval import (
     REVIEW_LESS_RELEASE_KEY,
 )
 from cw.dev_queue.next_commands import human_gate_settled_notice, is_human_kept_gate
+from cw.dev_queue.plan_ledger_gate import PLAN_LEDGER_PENDING_KEY
 from cw.dev_queue.plan_signing import resolve_plan_signer
 from cw.dev_queue.scope_drift_guard import (
     PARK_CHANGED,
@@ -110,6 +111,35 @@ _APPROVE_IN_WORKER_MSG = (
 
 # How much of the bound head SHA the --scope-drift success message shows.
 _HEAD_SHA_DISPLAY_LEN = 12
+
+
+def _plan_requeue_note(
+    ticket_id: str, resolved: str, result: dict[str, str | bool | None]
+) -> str | None:
+    """The echo for a PLAN requeue that is not the plain unreviewed-plan one.
+
+    Two causes, each with its own recovery: a returned plan nothing could sign
+    (#4042), and a plan findings ledger that holds the row (#4254). None for
+    every other result.
+    """
+    if result.get(RETURNED_PLAN_UNSIGNED_KEY):
+        return (
+            f"Re-queued {ticket_id} ({resolved}) at the plan stage: no reviewed"
+            " returned plan to sign, so nothing was signed or approved. Run"
+            " `approve` again once planning parks a reviewed plan."
+        )
+    if result.get(PLAN_LEDGER_PENDING_KEY):
+        return (
+            f"Re-queued {ticket_id} ({resolved}) at the plan stage: the plan"
+            " findings ledger holds an open blocking finding or decision, or"
+            " could not be read, so the plan does not advance. The approval is"
+            " recorded on the dev-queue row; it does not clear the ledger."
+            " Dispatch to review the plan again; if that run parks on an open"
+            " decision, answer it with"
+            f" `cw dev-queue resolve {ticket_id} -c {resolved}"
+            " --file <decisions.md>`."
+        )
+    return None
 
 
 def _bound_fingerprint(result: dict[str, str | bool | None]) -> str | None:
@@ -661,12 +691,8 @@ def dev_queue_approve(
             f" {result['from_stage']} awaiting operator signoff before it ships."
             " Run 'approve' again to clear the gate."
         )
-    elif unsigned:
-        click.echo(
-            f"Re-queued {ticket_id} ({resolved}) at the plan stage: no reviewed"
-            " returned plan to sign, so nothing was signed or approved. Run"
-            " `approve` again once planning parks a reviewed plan."
-        )
+    elif (requeue_note := _plan_requeue_note(ticket_id, resolved, result)) is not None:
+        click.echo(requeue_note)
     elif result["plan_requeued"]:
         click.echo(
             f"Approved {ticket_id} ({resolved}): plan not yet quality-reviewed"

@@ -200,6 +200,13 @@ CODEX_BUDGET_EXHAUSTED = "budget_exhausted"
 #   _classify_codex_failure), so borrowing it would make a role that ran and
 #   got a turn indistinguishable from one never attempted.
 CODEX_MODEL_CAPACITY = "codex_model_capacity"
+# The codex account hit its usage limit (#4171): codex exits non-zero with a
+# terminal message containing "hit your usage limit", optionally naming the
+# reset time. A reclassification of ``nonzero_exit`` like CODEX_MODEL_CAPACITY.
+# It is transient (the limit resets) and a backend outage (nothing the prompt
+# can change), and dispatch routes it to a same-stage requeue held behind the
+# host-wide codex window (``cw.codex_limit_window``).
+CODEX_USAGE_LIMIT = "codex_usage_limit"
 # The backend refused the prompt for its size (#2864): codex exits non-zero
 # with an ``input_too_large`` message naming ``actual_chars`` and
 # ``max_chars``. A reclassification of ``nonzero_exit``, like
@@ -388,15 +395,16 @@ _CODEX_FINALIZE_BLOCKED_NEXT_ACTIONS: list[str] = [
 # unavailable`` park), not a content failure (exit 4). The Claude round
 # (``cw.claude_review.core``) and the codex path of ``cw review confirm`` both
 # classify against this one set so the two cannot disagree.
-BACKEND_DOWN_REASONS = frozenset({CODEX_ERROR, CODEX_MODEL_CAPACITY})
+BACKEND_DOWN_REASONS = frozenset({CODEX_ERROR, CODEX_MODEL_CAPACITY, CODEX_USAGE_LIMIT})
 
 # Failure reasons transient enough that a retry might succeed without any
 # code/config change on our side (the role either never got a turn at all,
 # codex itself timed out, or codex reported that the provider was momentarily
-# out of capacity) — used to set Blocker.retry_eligible so reconcile can
+# out of capacity, or the account hit its usage limit, #4171) — used to set
+# Blocker.retry_eligible so reconcile can
 # self-heal instead of parking the ticket (MUST_FIX 2; #1836 added the third).
 _TRANSIENT_FAILURE_REASONS = frozenset(
-    {CODEX_TIMEOUT, CODEX_BUDGET_EXHAUSTED, CODEX_MODEL_CAPACITY}
+    {CODEX_TIMEOUT, CODEX_BUDGET_EXHAUSTED, CODEX_MODEL_CAPACITY, CODEX_USAGE_LIMIT}
 )
 
 # Shared-deadline loop floor (Comment 3): never hand codex a per-role timeout

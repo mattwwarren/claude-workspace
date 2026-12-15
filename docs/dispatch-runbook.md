@@ -245,7 +245,7 @@ ledger round withholds a later round's gap finding (`withheld (not_blocking)`)
 until `cw review settle`, matching the codex-lane contest rule. Decision contests
 and operator checklists are not delivered. A claude-native park that posts the
 `## Blocking Review Findings` comment (`review_blocked`, `plan_deviation`,
-`review_engine_modified`, `review_confirm_must_fix`) is delivered too (#3762):
+`review_confirm_must_fix`) is delivered too (#3762):
 `cw post-comment` saves the redacted comment body, capped at 64 KiB and stamped
 with the ticket and the head at post time, to `.cw/review-park-findings.json`,
 and a REVIEW regress into IMPL delivers that text (it wins over a codex verdict
@@ -1055,7 +1055,7 @@ directly (see §6 in [`session-disposition.md`](session-disposition.md)).
 | `merge_pending` | PR created but CI/merge gate not yet cleared (#899). Not a failure — the task parks with `pr_url` preserved; monitor/merge the PR. Do **not** re-dispatch. |
 | `scope_exceeded` | Scope rejection; the orchestrator relaxes the constraint and re-dispatches, or closes the ticket only when its acceptance criteria are verified satisfied (cite the merged PR/commit in the close comment) or it is verified duplicate/obsolete (cite the superseding ticket). |
 | `forbidden_area` | Forbidden-area rejection; the orchestrator updates constraints or reroutes. |
-| `blocked` | Triage `blocker.reason`. Check `blocker.retry_eligible` and `blocker.recovery_hint`. `blocker.reason: "plan_unreviewable"` / `"plan_unsound"` mean plan review needs orchestrator judgment — if the pipeline bounces repeatedly on an intricate ticket, use the **spec-driven subagent escape hatch** (§7) rather than retrying. A `blocked` at FINALIZE with `blocker.reason: "agent_block"` self-heals: dispatch auto-regresses the ticket to IMPL (up to 2 regressions, #770) — no operator action. |
+| `blocked` | Triage `blocker.reason`. Check `blocker.retry_eligible` and `blocker.recovery_hint`. `blocker.reason: "plan_unreviewable"` / `"plan_unsound"` mean plan review needs orchestrator judgment. On a codex PLAN lane, `"plan_review_unconverged"` (an open blocking finding after the third revision) and `"plan_review_deadlock"` (an unchanged section or a dispute held twice) are not retry-eligible: read the findings in `blocker.details`, then answer with `cw dev-queue resolve <T> -c <C> --file <decisions.md>` (a deadlock needs new text; see the "Review rounds" bullet of the codex PLAN section below) — if the pipeline bounces repeatedly on an intricate ticket, use the **spec-driven subagent escape hatch** (§7) rather than retrying. A `blocked` at FINALIZE with `blocker.reason: "agent_block"` self-heals: dispatch auto-regresses the ticket to IMPL (up to 2 regressions, #770) — no operator action. |
 | `merge_gate_blocked` | A prior pipeline PR is still open. The orchestrator merges or closes it, then re-dispatches. The row has no PR of its own to repair, so its release is a plain `cw dev-queue requeue`, not a regress. Each consecutive park on the same gate backs the row off before it can be claimed again: 60 s, doubling to a 900 s cap (#2717). The page's `breadcrumbs` read `occurrence=N next_eligible_at=<ISO>`. `cw dev-queue requeue` bypasses the wait, and under `reap_policy: auto` the Variant B release clears it once the blocking PR is MERGED or CLOSED. The delays are fixed constants, not configurable; set the per-client `gate_block_backoff_enabled` setting to `false` to disable the rollout; the next claim ignores a gate-owned wait already stamped on a row (a usage-limit or spawn-error window still holds). While waiting, `cw dev-queue show` and lane summaries label the row `spawn_error_backoff`. To stop the park altogether for a client, set `merge_gate_enabled: false` in `clients.yaml` (#2851, operator-only; `cw doctor` lists it as `merge-gate/<client>`); the worker then skips Stage 4a, notes `merge gate disabled by client config` in `friction_highlights`, and never emits this status. Risk: a PR that conflicts with an open sibling is created anyway, and whichever merges second needs a manual rebase. |
 | `stale_dispatch` | **This** ticket already has an open, unmerged PR from an earlier dispatch (#1862) — distinct from `merge_gate_blocked`, which is about a *different* ticket's PR. The session found it and refused rather than re-implementing work already in review; `blocker.details` names the PR. Land or close that PR, then `cw dev-queue requeue <T> -c <client>`. Re-dispatching first just reproduces the refusal. |
 
@@ -1438,7 +1438,7 @@ common wedge conditions:
   operator gate: disposition `finalize_gate_held`, `stale_dispatch_gate`,
   `attempt_cap_blocked`, the RFC 0016 adoption parks, `review_approval_gate`,
   `review_capability_unmet` (#3790),
-  `review_engine_modified`, `binding_unreachable`, `binding_unbound` or
+  `binding_unreachable`, `binding_unbound` or
   `binding_tool_missing` (RFC 0019 H2b #3744; the legacy `tracker_mcp_gate`
   reads as `binding_unreachable`; #3055: fix the branch settings file or the
   backend's MCP config, then `cw dev-queue requeue`) or
@@ -2718,8 +2718,8 @@ H2 on a clean REVIEW lane whose backend wrote no ledger carry
 
 ### Park: `read_only_role_wrote` (#4249)
 
-A read-only role (a codex reviewer, plan station, engine role or aggregator,
-the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
+A read-only role (a codex reviewer, plan station, engine role, aggregator or
+one-turn engine turn (`engine-turn`, #4332), the codex PLAN or FINALIZE turn, or a Claude confirm role) wrote to the
 worktree during its own turn. cw compared the worktree before and after the
 turn; when the write was attributable it pinned it, recorded one
 `read_only_role.refused` event, and reset the worktree to its before-state.
@@ -4706,38 +4706,20 @@ retry-eligible `engine_head_mismatch` and `engine_coverage_incomplete` members
 instead. A checker timeout is
 released by an operator requeue, not auto-retried.
 
-**Park: `review_engine_modified` (RFC 0017, #3039).** A client with
-`review.engine` set runs its own review skill as the Claude-native round
-engine. The review stage runs `cw review engine preflight` first; when the
-branch diff touches the engine skill directory or a `guarded_paths` entry it
-exits 3, because the engine would be judging its own change. The row parks
-`BLOCKED_ON_USER` with `blocker.reason: "review_engine_modified"`,
-`retry_eligible: false`, and a `## Blocking Review Findings` comment that lists
-the `touched` paths. Doctor and `show` list the park like any other
-`BLOCKED_ON_USER` reason.
-
-- Inspect the head. If the engine change is acceptable, run
-  `cw review engine allow --ticket <T> --head-sha <sha> --reason "<why>" -c <C>`
-  (the full 40-hex head; the command is operator-only and refused inside a
-  dispatch worker, and it requires the row to be parked with this reason), then
-  `cw dev-queue requeue <T> -c <C>`. The allow is pinned to that exact head and
-  emits `review.engine_allowed`; a later commit parks again and needs a new
-  allow.
-- If the change to the engine is not acceptable, send it back with
-  `cw dev-queue requeue <T> -c <C> --stage impl --regress`.
-- Files the engine reads or runs outside the skill directory and
-  `guarded_paths` are not guarded; keep `guarded_paths` complete.
-
-**Codex review lane with an engine (RFC 0018 A4, #3216).** A codex REVIEW
-lane on a client with `review.engine` runs the engine in process through the
-skill's `cw-engine.json` (`docs/headless-contract.md` section 12.14): the D-13
-preflight on every round, one `codex exec` per declared role, then a read-only
-aggregation turn whose summary cw writes and validates. Every round reviews the
-full diff at the tip. A role or aggregation failure is `agent_block`, with
+**Codex review lane with an engine (RFC 0018 A4, #3216, #4332).** A codex
+REVIEW lane on a client with `review.engine` runs the engine in process, one of
+two ways chosen by the skill on the default branch. With a `cw-engine.json`
+(`docs/headless-contract.md` section 12.14): one `codex exec` per declared
+role, then a read-only aggregation turn whose summary cw writes and validates.
+With no manifest (section 12.10): one `codex exec` turn that reads the skill and
+writes the summary itself, which cw then validates. A round reviews the prior
+head when the ledger supports a delta, or the full diff at the tip otherwise.
+A role or aggregation failure is `agent_block`, with
 `engine_role_failed: ...` or `engine_aggregation_failed: ...` in
-`blocker.details`; only transient timeout, budget, and capacity failures are
-`retry_eligible: true`, while deterministic failures require triage. A touched
-engine path parks as `review_engine_modified` exactly as above. The default confirm backend
+`blocker.details`; a one-turn failure is `engine_turn_failed: <reason>` or
+`engine_no_summary: <path>`. Only transient timeout, budget, and capacity
+failures are `retry_eligible: true` (and `engine_no_summary` on the one-turn
+path), while deterministic failures require triage. The default confirm backend
 after a codex engine pass is Claude; set `review.confirm_backend: none` or
 `codex` for an all-codex lane.
 
@@ -4748,9 +4730,6 @@ backend and the cause:
 - `backend_unsupported`: an opencode REVIEW lane, refused in
   pre-flight before any agent runs. Move the lane's REVIEW executor to
   claude-native or codex, or remove `review.engine`.
-- `no_codex_manifest`: a codex lane whose default-branch skill has no
-  `cw-engine.json` (a single-file `.claude/commands/<n>.md` engine never has
-  one). Add the manifest beside `SKILL.md` on the default branch.
 - `codex_not_declared`: the manifest's `backends` does not list `codex`.
 - `manifest_invalid`: any other manifest rejection, named as
   `<reason>: <field_path>`. Check it locally with
@@ -4758,9 +4737,26 @@ backend and the cause:
 
 Then `cw dev-queue requeue <T> -c <C>`; a bare requeue without the fix parks
 again. `cw doctor` reports the lane as `review-engine/<client>/<lane>`.
-Migration note: before #3216 a codex lane with `review.engine` and no manifest
-ran the built-in roster with only a doctor warning; it now parks (operator
-decision R9).
+Migration note: since #4332 a skill with no manifest no longer parks (the old
+`no_codex_manifest` cause is not emitted); it runs the one-turn round. A row
+parked as `no_codex_manifest` earlier is released by `cw dev-queue requeue
+<T> -c <C>` alone, with no config change.
+
+**Troubleshoot the one-turn engine round (#4332).**
+
+- `engine_turn_failed: <reason>` with `codex_timeout` or `codex_model_capacity`
+  is transient and retried; `codex_error` and `codex_input_too_large` are not.
+  Read the codex stderr in the session log, then `cw dev-queue requeue`.
+- `engine_no_summary: <path>` with a clean exit means the skill did not write
+  its summary. The common cause is a read-only codex sandbox: the skill must
+  write `.cw/review-engine/<round-id>/summary.json`, so set a writable
+  `sandbox_mode` in the codex configuration (`config/CONFIG_REFERENCE.md`,
+  "Codex Sandbox (inherited)"). The failure is retry-eligible, so the queue
+  retries it; without the sandbox change the retry fails the same way.
+- The turn's usage is recorded as the `engine_turn` key in
+  `Session.usage.by_stage`. As with `impl_repair` below, restart every cw
+  process sharing the state dir on the new code and do not downgrade: an older
+  process fails to load `sessions.json` once a session holds the key.
 
 **Park: `review_confirm_must_fix` (RFC 0017, #3042).** On a claude-native
 client with `review.engine` set and a `codex` confirm backend (and, since
@@ -5172,13 +5168,14 @@ document; cw, outside the turn, does everything else:
   from the worktree by `lstat` and untracked at `HEAD`). The plan passes, and
   `friction_highlights` carries `plan soundness degraded passed (optional
   document missing): <document>`. A present document, a `RISK` or `MUST_FIX`
-  verdict, a rejected finding or any other cause still blocks. A Plan Reviewer `MUST_FIX` first gets
-  one revision turn (a second read-only turn with its own `{plan_markdown}`
-  schema, validated by the Working-plan rule), then gate set B, the approval
+  verdict, a rejected finding or any other cause still blocks. A blocking
+  Plan Reviewer finding gets up to three revision turns (see "Review rounds"
+  below), each a read-only turn with its own `{plan_markdown, disputes}`
+  schema validated by the Working-plan rule, then gate set B, the approval
   check and the stations again; a Plan Soundness `MUST_FIX` blocks
-  `plan_unsound` at once. A `MUST_FIX` that persists blocks with the draft
-  fingerprint (`stage.errored` `error_kind: plan_revision_failed` when a
-  revision ran). cw stamps both sign-off markers into
+  `plan_unsound` at once, with no revision. A finding that persists blocks
+  with the draft fingerprint (`stage.errored` `error_kind:
+  plan_revision_failed` when a revision ran). cw stamps both sign-off markers into
   `.cw/plan.md` from clean verdicts only. On a park the stations are advisory
   and their findings ride in the park comment.
 - **Findings ledger (#4245, RFC 0024 P1).** Every codex PLAN exit that ran
@@ -5190,14 +5187,97 @@ document; cw, outside the turn, does everything else:
   (`retry_eligible: false`), before any park comment, revision turn or
   `.cw/plan.md` write; requeueing hits the same block. A write that is
   refused (over a size or count cap) or fails (disk error, lock timeout, the
-  row moved underneath it) never blocks: the previous ledger and digest stay,
-  nothing is truncated, and the result carries
-  `plan_ledger_not_recorded: <error class>`. A published plan completes the
+  row moved underneath it) on an advisory review never blocks: the previous
+  ledger and digest stay, nothing is truncated, and the result carries
+  `plan_ledger_not_recorded: <error class>`. Since #4254, the same failure on
+  a binding review (the Plan Reviewer review that gates the plan, including
+  the one after each revision) blocks `codex_error`, `retry_eligible: false`,
+  details `plan ledger not recorded: <error class>`, with no `.cw/plan.md`
+  written. A published plan completes the
   lineage; the next PLAN starts a new one that carries every unresolved
   `SHOULD_FIX` and `decision` finding forward as `carried_obligations`.
   There is no recovery command yet (#4291): the only supported manual recovery for
   an untrusted ledger is `cw dev-queue remove <T> -c <C>` and re-adding the
   ticket, which discards the row's other state too.
+- **Review rounds (#4254, RFC 0024 P3).** The binding Plan Reviewer review
+  runs on a delta basis: its prompt carries the whole plan, the ledger and the
+  changed sections.
+  - **Rounds.** Up to 3 revision turns (the revision after a `resolve`
+    resolutions turn is not charged). Each binding review advances the
+    ledger round. The reviewer returns one status per open ledger id (`open`
+    or `resolved`), and `reopened` with a cause for a resolved id a change
+    broke again. A missing, duplicate or unknown status, or `open` on a
+    resolved id, blocks `plan_unreviewable` with `Plan Reviewer returned
+    invalid statuses: ...` and no revision. A single `resolved` on an already
+    resolved id is ignored and adds the friction token `plan status ignored:
+    Plan Reviewer <id> reason=already_resolved`.
+  - **Disputes.** The reviser may return `disputes: [{id, evidence}]` for a
+    finding it holds is wrong. A disputed finding stays open and blocking
+    until the reviewer resolves it. A dispute for an unlisted, duplicate or
+    blank id is ignored with a `plan dispute ignored:` token.
+  - **Delta basis.** After the first binding review, a new finding in a
+    section the revision did not change, with no cited cause, is downgraded
+    `MUST_FIX` to `SHOULD_FIX` and does not gate (friction token
+    `plan delta downgrade: Plan Reviewer <id> reason=outside_changed_sections
+    MUST_FIX->SHOULD_FIX`; a reopening without a cause is
+    `reason=reopened_without_cause`). Citation findings and a first pass
+    still gate. This is separate from the record-only `plan rule downgrade`
+    token, which never gates.
+  - **Deadlock.** A blocking finding whose section is unchanged across two
+    post-revision reviews, or whose dispute is held twice (counted within one
+    ledger lineage), parks `plan_review_deadlock` (not retry-eligible). The
+    details, the posted `## Blocking Review Findings` comment and `blocker`
+    carry the reviewer's evidence, the planner's dispute and the rule that
+    fired. A finding still open after the third revision parks
+    `plan_review_unconverged`.
+  - **Release.** `cw dev-queue resolve <T> -c <C> --file <decisions.md>`
+    releases a deadlock: the resolution text reaches the reviewer and the
+    reviser, and the stuck and dispute counters of the deadlocked ids reset.
+    The text must differ from the previous resolution, or nothing is
+    appended and the deadlock repeats. A finding the reviewer resolves
+    clears the deadlock with no `resolve`.
+  - **Open decisions.** An open `decision` finding blocks `plan_unreviewable`
+    with no revision, until the reviewer marks it `resolved` (the plan applies
+    a choice recorded under Operator Resolutions, or no longer needs one).
+    The block lists them under `Plan Reviewer open decisions:`, also on a gap,
+    deadlock or unconverged block, and ends with the `resolve` command that
+    records the choices. Decision lines read `- Plan Reviewer (decision)
+    [...] <id> ...`, so `cw usage flow` counts the `- Plan Reviewer
+    [MUST_FIX] ` gap lines under all three plan-review reasons
+    (`plan_unreviewable`, `plan_review_unconverged`, `plan_review_deadlock`)
+    and never a decision line.
+  - **`cw dev-queue approve`.** A PLAN row whose ledger is pending (an open
+    blocking gap or open decision, or an unreadable ledger) on a codex PLAN
+    lane is re-queued at PLAN even with a signed plan comment; the approval is
+    recorded on the row but does not clear the ledger. The auto-adopt gate
+    recipe does the same and records `plan_ledger_pending: True` in its
+    event. The claim-time approved-draft bypass is also skipped.
+  - **Lane no longer codex.** If a reviewed plan's ledger is pending and the
+    row's PLAN lane no longer runs codex, no run on that lane can clear the
+    ledger: `approve` refuses with nothing changed, and the auto-adopt recipe
+    skips the row (and the park pages the operator). Either restore the
+    lane's `codex` PLAN backend (or, while the row is PENDING, move it to a
+    codex lane) and run `approve` again, or override with `cw dev-queue
+    requeue <T> -c <C> --stage impl` (needs a signed-off plan and no returned
+    plan awaiting signature).
+  - **Upgrade.** The ledger schema is 2. Findings recorded under schema 1 are
+    record-only: they stay in the ledger as history but do not gate, and the
+    next binding review is a full read that records what still applies. Restart
+    `cw dev-queue serve` after upgrading: an older cw reads a v2 ledger as
+    `too_new`.
+  The ledger's open SHOULD_FIX findings now reach implementation and code review
+  (#4255, RFC 0024 P7): an IMPL run that cannot read the ledger blocks
+  `impl_failed` with details `plan_obligations_unreadable: <reason>` (the codex
+  lane before its turn, the claude-native lane from the `plan_obligations` key
+  of `.claude/cw-context.json`), and a review prompt shows a "could not be
+  read" line instead of the list. The manual recovery is the same. An
+  obligation that needs a file outside the plan's files is left untouched by the
+  worker. The orchestrator reads it in the IMPL session's recorded result, as
+  `next_actions` entries `scope_owner_plan_obligation: <id> <path>`
+  (`stage_complete` only) and `friction_highlights` lines
+  `plan_obligation: <id> out_of_scope: <path> <reason>`, with
+  `cw session result <session-id> --field next_actions --field
+  friction_highlights`. Nothing in cw acts on them automatically.
 - **Format re-emit (#4247, RFC 0024 D-P8).** A codex PLAN whose text fails only one of `scope_tier_line`, `files_modified_heading` or `working_plan_heading` gets one read-only re-emit turn per dispatch, shared across revisions. cw accepts the re-emit only when it keeps every line but the named fixes and every gate passes on it; otherwise the original text and its block stand. The re-emit is not charged as an unproductive attempt, and its tokens are recorded under the PLAN stage.
 - **Artifacts and resume (#3464).** cw owns the leading bookkeeping block of
   `.cw/plan-draft.md` and renders it in grammar order on every write (a fresh
@@ -7020,6 +7100,55 @@ re-arms the window after a clear; the remedy is to re-run the clear:
 
 A mid-turn act decided BEFORE the clear is treated as moot instead: it does
 not re-arm the window and requeues its row with no stamp.
+
+#### The host-wide codex hold (#4171)
+
+Codex auth is per host, not per client, so a codex usage limit holds every
+codex-backend row on the host through one deadline: the
+`codex_usage_limited_until` key in `dispatch_state.json`. The per-client
+`usage_limited_until` map above is Claude's and is neither read nor written by
+the codex hold.
+
+- **Arm.** A codex turn whose terminal message contains "hit your usage limit"
+  arms the hold from the detached codex job, before the stage completes. The
+  deadline is the reset the message names ("try again at 3:05 PM", read in the
+  host's local zone, or "try again at Dec 15th, 2026 3:05 PM"), plus one
+  minute; with no time ("try again later") it is `usage_limit_backoff_seconds`
+  from now. The hold only grows: a later arm with an earlier deadline changes
+  nothing. Each arm that changes it logs `codex usage limit reported for
+  <ticket>: holding codex-backend dispatch until <iso>; lift early with: cw
+  dev-queue usage-limit clear-codex` and records `dispatch.usage_limit_armed`
+  with `backend: "codex"`.
+- **What is held.** The claim leaves every PENDING row whose current stage
+  resolves to the codex backend unclaimed, with no write and no attempt
+  charged; each one emits `dispatch.tick` with `skip_reason:
+  codex_usage_limited`. Claude and opencode rows, including those behind a
+  held row in the same lane, claim as usual, and a held row takes no lane
+  slot. RUNNING codex sessions are not stopped.
+- **The failed row.** The stage parks `blocker.reason: "codex_usage_limit"`
+  and dispatch requeues it PENDING at the same stage (`ticket.requeued` with
+  `reason: "codex_usage_limit_retry"`). It is uncharged while the hold is
+  live. When no hold is live (the arm write failed, an operator cleared it,
+  or the reset already passed), the requeue charges one unproductive attempt
+  and logs `dispatch: codex usage limit on <ticket> but no codex hold is live
+  ...`, so the attempt ceiling still bounds a relaunch loop.
+- **Inspect.** `cw dev-queue status` prints `  codex (host-wide): until <iso>;
+  lift it early with: cw dev-queue usage-limit clear-codex` under
+  `Usage-limit windows:`, also with `--client`; `--json` adds
+  `codex_usage_limit: {"until": <iso>}` (or `null`) to every client entry.
+  `cw doctor` reports the advisory `codex-usage-limit` check.
+- **Clear early.** `cw dev-queue usage-limit clear-codex [--dry-run]` removes
+  the key. It takes no client and runs no probe, so run it only after the
+  codex limit has really reset; a row that hits the limit again re-arms the
+  hold. It records `dispatch.usage_limit_cleared` with `backend: "codex"` and
+  `trigger: "operator"`, and a running dispatch loop re-reads the hold on its
+  next tick. A lapsed hold needs no clear: every reader ignores a deadline
+  already passed.
+- **Per-model limits.** A per-model limit ("usage limit for <model>") arms the
+  same fleet-wide hold, so every codex-backend row is held, not only the rows
+  on that model. `clear-codex` gives no lasting relief for it: the next row on
+  that model hits the limit again and re-arms the hold. Wait for the reset, or
+  move the affected lanes off that model.
 
 ---
 

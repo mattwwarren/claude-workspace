@@ -595,9 +595,7 @@ def _engine_spec(repo: EngineRepo) -> EngineRoundSpec:
     return EngineRoundSpec(
         context=EngineContext(
             skill="repo-review",
-            guarded_paths=(),
             ticket_id=repo.ticket,
-            client=repo.client,
             default_branch="main",
         )
     )

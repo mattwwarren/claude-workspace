@@ -83,6 +83,7 @@ _ALLOWLIST: Final[dict[str, int]] = {
     "cw/codex_legacy_recovery.py": 1,
     "cw/contract_manifest/_check.py": 1,
     "cw/contract_manifest/_stages.py": 1,
+    "cw/dev_queue/plan_ledger_gate.py": 1,
     "cw/dev_queue/requeue/review_delivery.py": 2,
     "cw/doctor/codex_fix_loop.py": 1,
     "cw/doctor/review_convergence.py": 2,

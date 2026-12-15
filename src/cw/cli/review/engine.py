@@ -14,10 +14,10 @@ manifest_version=1 backends=codex roles=<n>``, plus `` completion_check=<path>``
 when the manifest sets that optional key; a rejection renders the same stderr
 lines under the same cap. ``--kind summary`` is the default.
 
-``preflight``, ``materialize``, ``record`` and ``allow`` (#3039) are the
-commands the Claude-native review stage sequences. Each prints one JSON object
-and maps its exit code as ``cw.review_engine.constants`` documents: 0 ok, 3 park
-or a recorded round failure, 1 a fault.
+``materialize`` and ``record`` (#3039) are the commands the Claude-native
+review stage sequences. Each prints one JSON object and maps its exit code as
+``cw.review_engine.constants`` documents: 0 ok, 3 a recorded round failure, 1 a
+fault.
 
 ``validate`` is read-only: it emits no event and writes nothing. It takes no
 stdin (``-`` is an ordinary path) and has no ``--json``. It renders its own
@@ -33,15 +33,10 @@ from pathlib import Path
 import click
 
 from cw.cli._base import handle_errors
-from cw.cli._worker_guard import refuse_inside_dispatch_worker
 from cw.cli.review._group import review
-from cw.config import load_effective_config
-from cw.dev_queue.crud import resolve_client
-from cw.dev_queue.review_engine_allow import record_review_engine_allow
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH
 from cw.review_engine.constants import (
     ENGINE_ROLE,
-    EXIT_PARK,
     EXIT_ROUND_FAILED,
     EngineRoundFailure,
 )
@@ -51,7 +46,6 @@ from cw.review_engine.materialize import (
     check_round_id,
     materialize_skill,
 )
-from cw.review_engine.preflight import run_preflight
 from cw.review_engine.prior import render_delta_instructions, round_input_path
 from cw.review_engine.record import record_engine_round
 from cw.review_engine.skill import SkillResolutionError
@@ -69,9 +63,6 @@ _VALIDATE_HELP = (
     "Validate an engine summary JSON file against the cw-owned schema. "
     "Exits 0 when valid, 1 on any rejection."
 )
-_ALLOW_IN_WORKER_MSG = (
-    "cw review engine allow is operator-only: refused inside a dispatch worker"
-)
 
 
 @review.group(name="engine")
@@ -79,7 +70,8 @@ def engine() -> None:
     """Validate and inspect repo review engine summaries (RFC 0017).
 
     The summary schema is cw-owned; the repo's own review skill is the engine
-    that writes it. ``validate`` is the only subcommand.
+    that writes it. ``validate`` checks a summary or manifest; ``materialize``
+    and ``record`` run one engine round.
     """
 
 
@@ -211,52 +203,8 @@ def _validate_engine_workspace(
 
 _CONTEXT_OPTION_HELP = (
     "The worker context file, relative to --worktree unless absolute. "
-    "Carries review.engine, the ticket and the client."
+    "Carries review.engine and the ticket."
 )
-
-
-@engine.command(name="preflight")
-@click.option(
-    "--diff-base",
-    required=True,
-    help="The base commit the branch diffs from (the fork point).",
-)
-@click.option(
-    "--context",
-    "context_path",
-    default=HOOK_CONTEXT_RELATIVE_PATH,
-    show_default=True,
-    type=click.Path(path_type=Path),
-    help=_CONTEXT_OPTION_HELP,
-)
-@click.option(
-    "--worktree",
-    type=click.Path(path_type=Path, file_okay=False),
-    default=Path(),
-    show_default=True,
-)
-@click.option(
-    "--default-branch",
-    default=None,
-    help="Default branch to read the engine skill from (default: the snapshot).",
-)
-@handle_errors
-def preflight_command(
-    diff_base: str,
-    context_path: Path,
-    worktree: Path,
-    default_branch: str | None,
-) -> None:
-    """Park or run the engine round: does the branch touch the engine skill?
-
-    Exit 0 runs the round. Exit 3 parks it (review_engine_modified): the JSON
-    lists the touched paths. Anything else exits 1.
-    """
-    context = _load_context(worktree, context_path, default_branch)
-    result = run_preflight(worktree, diff_base=diff_base, context=context)
-    click.echo(result.model_dump_json())
-    if result.decision == "park":
-        raise click.exceptions.Exit(EXIT_PARK)
 
 
 @engine.command(name="materialize")
@@ -394,29 +342,3 @@ def record_command(
     click.echo(json.dumps(asdict(result)))
     if result.result == "failed":
         raise click.exceptions.Exit(EXIT_ROUND_FAILED)
-
-
-@engine.command(name="allow")
-@click.option("--ticket", "ticket_id", required=True, help="The parked ticket.")
-@click.option("--head-sha", required=True, help="The full 40-hex HEAD to allow.")
-@click.option(
-    "--reason", required=True, help="Why the engine-path change is acceptable."
-)
-@click.option(
-    "--client", "-c", "client", default=None, help="Client the ticket belongs to."
-)
-@handle_errors
-def allow_command(
-    ticket_id: str, head_sha: str, reason: str, client: str | None
-) -> None:
-    """Allow one engine round on HEAD for a row parked review_engine_modified.
-
-    Operator-only: refused inside a dispatch worker. Requeue the row afterwards
-    with `cw dev-queue requeue`. A later commit needs a new allow.
-    """
-    refuse_inside_dispatch_worker(_ALLOW_IN_WORKER_MSG)
-    resolved = resolve_client(ticket_id, load_effective_config(), client)
-    recorded = record_review_engine_allow(
-        ticket_id, resolved, head_sha, reason, bounded=True
-    )
-    click.echo(json.dumps(recorded))

@@ -147,7 +147,9 @@ _OLD_PATHS = sorted(_OWNER.keys() - _NOT_REEXPORTED)
 # #2321 adds DEPENDENCY_HOLD_DISPOSITION, HoldResult and hold_ticket (100).
 # #3744 adds the three BINDING_*_DISPOSITION constants (103).
 # #4267 adds GATE_NOT_RUN_DISPOSITION (104).
-_DEV_QUEUE_ALL_SIZE = 104
+# #4331 drops REVIEW_ENGINE_MODIFIED_DISPOSITION and the review_engine_allow
+# functions (101).
+_DEV_QUEUE_ALL_SIZE = 101
 
 
 def _owner(name: str) -> ModuleType:

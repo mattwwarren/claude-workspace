@@ -98,18 +98,16 @@ from cw.codex_plan._resume import (
     tracker_state,
     unconverged_details,
 )
-from cw.codex_plan._revise import revision_cycle
+from cw.codex_plan._rounds import review_rounds
 from cw.codex_plan._settle import (
     SettleOutcome,
     unresolved_stubs,
     validate_settlements,
 )
 from cw.codex_review import (
-    CODEX_ERROR,
-    CODEX_MODEL_CAPACITY,
     STAGE1_PLAN,
+    _classify_turn_failure,
     _codex_scratch_dir,
-    _is_model_capacity_error,
 )
 from cw.codex_review_signals import record_event_best_effort
 from cw.codex_stage_completion import (
@@ -408,21 +406,19 @@ class _Run:
             return self.blocked(STAGE_PLAN_GENERATED, exc.reason, exc.details)
 
     def turn_failure(self, run: CodexRunResult) -> _Exit | None:
-        """A failed launch: model capacity (retryable) or ``codex_error``."""
-        if run.returncode == 0 and not run.timed_out:
+        """A failed launch: usage limit, model capacity (both retryable) or error.
+
+        Classified by the shared :func:`~cw.codex_review._classify_turn_failure`,
+        which redacts stderr and carries codex's message (#4171).
+        """
+        failed = _classify_turn_failure(run, label="PLAN")
+        if failed is None:
             return None
-        if _is_model_capacity_error(run):
-            return self.blocked(
-                STAGE_PLAN_GENERATED,
-                CODEX_MODEL_CAPACITY,
-                "the PLAN turn hit a model capacity limit",
-                retry_eligible=True,
-            )
-        tail = run.stderr.strip()[-500:]
         return self.blocked(
             STAGE_PLAN_GENERATED,
-            CODEX_ERROR,
-            f"the PLAN turn exited {run.returncode}: {tail}",
+            failed.reason,
+            failed.details,
+            retry_eligible=failed.retry_eligible,
         )
 
 
@@ -480,7 +476,7 @@ def _route(
     status = check.result.status
     if status not in PARK_STATUSES:
         revise = functools.partial(
-            revision_cycle, target=round_.target, approval=round_.approval
+            review_rounds, target=round_.target, approval=round_.approval
         )
         return _complete(run, check.result, plan_text, revise=revise)
     if cap_check(run.book, status):

@@ -117,6 +117,10 @@ def with_operator_ids(
     return client.model_copy(update={"bindings": bindings})
 
 
+#: The client ``seed_codex_stage_run`` seeds the harness row under.
+SEEDED_CLIENT = "test"
+
+
 def parked_with_token(
     h: Harness,
     plan: str,
@@ -136,7 +140,9 @@ def parked_with_token(
     if with_token:
         comments.append(("c9", token_body(), APPROVAL_AT))
     h.gh.reply(*VIEW, stdout=issue_envelope_json(comments))
-    client = codex_tracker_client(h.worktree)
+    # The seeded row's client name, so the findings ledger finds the row
+    # (#4254): a binding ledger write that cannot find it blocks.
+    client = codex_tracker_client(h.worktree).model_copy(update={"name": SEEDED_CLIENT})
     h.client = (
         client if operator_ids is None else with_operator_ids(client, operator_ids)
     )

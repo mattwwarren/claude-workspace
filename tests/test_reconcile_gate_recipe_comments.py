@@ -305,6 +305,7 @@ class TestPostAutoAdoptComment:
             forbidden_touched=False,
             plan_draft_fingerprint="f" * 64,
             plan_reviewed=True,
+            plan_ledger_pending=False,
         )
         assert entries_for("acme") == []
         ((entry, parts),) = entries_for("beta")
@@ -316,6 +317,23 @@ class TestPostAutoAdoptComment:
         assert entry.redacted is False
         assert "- scope: large (12 files, ~640 lines)" in parts[0]
         assert f"- plan_draft_fingerprint: {'f' * 64}" in parts[0]
+        assert "- plan_reviewed: True\n- plan_ledger_pending: False\n" in parts[0]
+
+    def test_a_ledger_held_snapshot_names_both_facts_and_the_cause(self) -> None:
+        post_auto_adopt_comment(
+            "GEN-2",
+            {**_ADOPT_SNAPSHOT, "plan_ledger_pending": True},
+            client="acme",
+            session_id="sess-9",
+            recipe=RECIPE_AUTO_ADOPT_PLAN,
+        )
+
+        ((_, parts),) = entries_for("acme")
+        assert "- plan_reviewed: True\n- plan_ledger_pending: True\n" in parts[0]
+        assert (
+            "An unreviewed plan, or one the plan findings ledger holds, returns"
+            " to the plan stage" in " ".join(parts[0].split())
+        )
 
     def test_a_missing_snapshot_key_renders_none_rather_than_raising(self) -> None:
         """The adopt template reads the snapshot with ``.get``: an absent key
@@ -331,6 +349,7 @@ class TestPostAutoAdoptComment:
 
         ((_, parts),) = entries_for("acme")
         assert "- scope: None (None files, ~None lines)" in parts[0]
+        assert "- plan_ledger_pending: False" in parts[0]
 
     def test_an_overlong_session_id_is_logged_not_raised(
         self, caplog: pytest.LogCaptureFixture

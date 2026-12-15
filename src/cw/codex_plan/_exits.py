@@ -14,12 +14,16 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from cw.codex_plan._plan_rules import PLAN_RULE_LIST_VERSION
+from cw.codex_plan._ledger_review import (
+    not_recorded,
+    open_finding_lines,
+    reviewer_context,
+    reviewer_gate,
+)
 from cw.codex_plan._post import PlanCommentKind, render_park_comment
 from cw.codex_plan._result import (
     DECISIONS_NOT_RECORDED_PREFIX,
     PLAN_BLOCKED,
-    PLAN_LEDGER_NOT_RECORDED_PREFIX,
     PLAN_NO_OP,
     STAGE_PLAN_GENERATED,
     STAGE_PLAN_REVIEWED,
@@ -27,7 +31,6 @@ from cw.codex_plan._result import (
     PlanDraftError,
     backup_plan_md,
     clean_plan_text,
-    draft_body,
     draft_fingerprint_on_disk,
     existing_plan_md_fingerprint,
     plan_md_replaced_token,
@@ -36,26 +39,17 @@ from cw.codex_plan._result import (
     write_plan_md,
 )
 from cw.codex_plan._stations import (
-    PLAN_REVIEWER,
-    StationBlock,
     StationsOutcome,
     run_plan_stations,
     stamp_markers,
 )
-from cw.codex_review import CODEX_ERROR
 from cw.dev_queue.lifecycle import _plan_body_signoff_ok
 from cw.dev_queue.operator_constraints import record_plan_constraints
 from cw.exceptions import CwError
 from cw.models import OrchestratorEventType, Stage
 from cw.plan_decisions import parse_plan_decisions
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
-from cw.plan_ledger import (
-    FindingKind,
-    LedgerUntrustedError,
-    ReviewedFinding,
-    complete_lineage,
-    record_station_review,
-)
+from cw.plan_ledger import complete_lineage
 from cw.stage_verification.plan_gates import (
     CODEX_PLAN_ARTIFACT_MISSING,
     check_artifact,
@@ -163,7 +157,12 @@ def _blocked_with_draft(
 
 
 def _run_stations(run: _Run, plan_text: str, *, binding: bool) -> StationsOutcome:
-    """Both stations over *plan_text*, guarded as the run's ticket (#4249)."""
+    """Both stations over *plan_text*, guarded as the run's ticket (#4249).
+
+    The Plan Reviewer is ledgered (#4245, #4254): it reads the ledger's
+    context and its outcome goes through the ledger gate, so an untrusted
+    ledger or a failed binding write comes back as a ``codex_error`` block.
+    """
     return run_plan_stations(
         runner=run.runner,
         worktree=run.worktree,
@@ -173,6 +172,8 @@ def _run_stations(run: _Run, plan_text: str, *, binding: bool) -> StationsOutcom
         session_id=run.sid,
         binding=binding,
         owner=run.owner,
+        reviewer_context=reviewer_context(run, plan_text),
+        reviewer_gate=reviewer_gate(run, plan_text, binding=binding),
     )
 
 
@@ -217,77 +218,6 @@ def _record_decisions(run: _Run, plan_text: str) -> str | None:
     return None
 
 
-def _not_recorded(run: _Run, exc: Exception) -> None:
-    """Log and record a ledger write that did not happen; the stage goes on."""
-    _log.warning(
-        "plan ledger not recorded ticket_id=%s client=%s error=%s",
-        run.task.ticket_id,
-        run.client.name,
-        type(exc).__name__,
-    )
-    run.ledger_friction.append(f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}{type(exc).__name__}")
-
-
-def _reviewed_findings(stations: StationsOutcome) -> list[ReviewedFinding]:
-    """The Plan Reviewer's findings, with P2's classification when it ran.
-
-    ``assessments[i]`` classifies ``reviewer_findings[i]`` (#4246): both come
-    from the one Plan Reviewer document, one to one.
-    """
-    if not stations.assessments:
-        return [ReviewedFinding(finding=f) for f in stations.reviewer_findings]
-    return [
-        ReviewedFinding(
-            finding=finding,
-            kind=FindingKind(assessment.kind),
-            effective_severity=assessment.effective_severity,
-            rule_id=assessment.rule_id,
-            rule_list_version=PLAN_RULE_LIST_VERSION,
-        )
-        for finding, assessment in zip(
-            stations.reviewer_findings, stations.assessments, strict=True
-        )
-    ]
-
-
-def _ledger_stations(
-    run: _Run, plan_text: str, stations: StationsOutcome
-) -> StationsOutcome:
-    """Record this run's Plan Reviewer outcome in the findings ledger (#4245).
-
-    An untrusted ledger fails closed: the outcome comes back blocked
-    ``codex_error`` (not retry-eligible). Any other refusal or failure (a
-    cap, an OSError, a lock timeout, a stale compare-and-set) is a WARNING
-    and a friction token, and the outcome is returned unchanged.
-    """
-    if not stations.plan_reviewed and not stations.reviewer_findings:
-        return stations
-    try:
-        record_station_review(
-            run.client,
-            run.task.ticket_id,
-            station=PLAN_REVIEWER,
-            plan_text=plan_text,
-            draft_fingerprint=compute_plan_draft_fingerprint(draft_body(plan_text)),
-            findings=_reviewed_findings(stations),
-            reviewed=stations.plan_reviewed,
-        )
-    except LedgerUntrustedError as exc:
-        _log.warning(
-            "plan ledger untrusted ticket_id=%s client=%s reason=%s",
-            run.task.ticket_id,
-            run.client.name,
-            exc.reason,
-        )
-        block = StationBlock(
-            CODEX_ERROR, f"plan ledger untrusted: {exc.reason}", retry_eligible=False
-        )
-        return replace(stations, block=block)
-    except (CwError, OSError) as exc:
-        _not_recorded(run, exc)
-    return stations
-
-
 def _close_ledger(run: _Run) -> None:
     """Complete the ledger's lineage once the plan is published (#4245).
 
@@ -296,16 +226,14 @@ def _close_ledger(run: _Run) -> None:
     try:
         complete_lineage(run.client, run.task.ticket_id)
     except (CwError, OSError) as exc:
-        _not_recorded(run, exc)
+        not_recorded(run, exc)
 
 
 def _advisory_stations(
     run: _Run, plan_text: str, prior: StationsOutcome | None = None
 ) -> StationsOutcome:
     """The advisory stations, ledgered before *prior*'s records are carried."""
-    stations = _ledger_stations(
-        run, plan_text, _run_stations(run, plan_text, binding=False)
-    )
+    stations = _run_stations(run, plan_text, binding=False)
     return stations if prior is None else stations.carrying(prior)
 
 
@@ -323,6 +251,9 @@ def _park(
     """
     draft_fingerprint = _write_draft_best_effort(run, plan_text)
     result = _bound(run, check.result, bind_draft=draft_fingerprint is not None)
+    # Read before the advisory run: these are the ids its reviewer is told
+    # not to restate (#4254).
+    open_findings = open_finding_lines(run)
     stations = _advisory_stations(run, plan_text, prior)
     refused = _advisory_refusal(run, stations, draft_fingerprint)
     if refused is not None:
@@ -335,6 +266,7 @@ def _park(
         approved_fingerprint=run.task.plan_approved_fingerprint,
         advisory_findings=stations.findings,
         mismatch=check.mismatch is not None,
+        open_findings=open_findings,
     )
     exit_ = _Exit(result, comment, run.worktree / PLAN_DRAFT_RELATIVE_PATH, "park")
     return _with_station_record(exit_, stations)
@@ -358,6 +290,7 @@ def _consolidated_block(
     """
     draft_fingerprint = _write_draft_best_effort(run, plan_text)
     parked = _bound(run, check.result, bind_draft=draft_fingerprint is not None)
+    open_findings = open_finding_lines(run)
     stations = _advisory_stations(run, plan_text)
     refused = _advisory_refusal(run, stations, draft_fingerprint)
     if refused is not None:
@@ -371,6 +304,7 @@ def _consolidated_block(
         advisory_findings=stations.findings,
         mismatch=check.mismatch is not None,
         note=note,
+        open_findings=open_findings,
     )
     exit_ = run.blocked(
         STAGE_SCAN_COMPLETE,
@@ -388,11 +322,11 @@ def _consolidated_block(
 def binding_stations(run: _Run, plan_text: str) -> StationsOutcome:
     """Run both stations over *plan_text*, binding (the first block stops).
 
-    The outcome is ledgered (#4245) before it is returned, so an untrusted
-    ledger comes back as a ``codex_error`` block with no ``must_fix``, which
-    starts no revision turn.
+    The Plan Reviewer's verdict is the ledger's (#4254); a ledger failure
+    comes back as a ``codex_error`` block with no ``must_fix``, which starts
+    no revision turn.
     """
-    return _ledger_stations(run, plan_text, _run_stations(run, plan_text, binding=True))
+    return _run_stations(run, plan_text, binding=True)
 
 
 def _complete(
@@ -404,10 +338,11 @@ def _complete(
 ) -> _Exit:
     """A completing exit: binding stations, the stamped plan, the decisions.
 
-    *revise* (#3464) is the revision cycle a station block goes through
-    first (``None``: no cycle); it returns the plan text and stations outcome
-    to continue with, or an exit of its own. An existing ``.cw/plan.md`` (the
-    normal state after a regress into PLAN) is replaced only once both
+    *revise* (#3464) is the review rounds loop a station block goes through
+    first (``None``: none; :func:`cw.codex_plan._rounds.review_rounds`,
+    #4254); it returns the plan text and stations outcome to continue with,
+    or an exit of its own. An existing ``.cw/plan.md`` (the normal state
+    after a regress into PLAN) is replaced only once both
     stations are clean and both markers verify; it is snapshotted first and
     the replacement is audited as a friction token (#3498).
 

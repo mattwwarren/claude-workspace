@@ -21,8 +21,7 @@ from typing import TYPE_CHECKING, Final
 
 from cw.codex_plan._exits import _gate
 from cw.codex_plan._result import clean_plan_text
-from cw.codex_plan._text_turn import RevisionOutcome, plan_text_turn
-from cw.codex_review import CODEX_MODEL_CAPACITY
+from cw.codex_plan._text_turn import RevisionOutcome, plan_text_turn, refusal_block
 from cw.stage_verification.plan_gates import (
     SCOPE_TIER_LINE_GATE,
     WORKING_PLAN_HEADING_GATE,
@@ -125,8 +124,9 @@ def reemit_format(
     """Spend the dispatch's one re-emit on *text*; ``None`` when it is already spent.
 
     On success the outcome carries the cleaned, accepted text. An exit or a
-    capacity failure is passed through for the caller to block on. Any other
-    failure returns a rejection, which the caller uses to keep the original.
+    backend refusal (capacity or usage limit) is passed through for the caller
+    to block on. Any other failure returns a rejection, which the caller uses
+    to keep the original.
     """
     if run.reemit.used:
         return None
@@ -134,7 +134,7 @@ def reemit_format(
     original = clean_plan_text(text)
     prompt = render_reemit_prompt(text=original, defects=defects)
     outcome = plan_text_turn(run, target, prompt, label="format re-emit")
-    if outcome.exit is not None or outcome.capacity or outcome.text is None:
+    if outcome.exit is not None or outcome.backend_refusal or outcome.text is None:
         _note(run, f"not applied gates={_gates_text(defects)} ({outcome.reason})")
         return outcome
     cleaned = clean_plan_text(outcome.text)
@@ -168,8 +168,8 @@ def repair_gate_set_b(
     """Re-emit a mechanically defective plan once, or return *plan_text* unchanged.
 
     Returning *plan_text* lets the existing gate set B block with its original
-    details. A capacity failure of the re-emit turn is the only refusal this
-    makes itself, and it is retry-eligible.
+    details. A backend refusal of the re-emit turn (capacity or usage limit) is
+    the only refusal this makes itself, and it is retry-eligible.
     """
     defects = _repairable_defects(run, result, clean_plan_text(plan_text))
     if defects is None:
@@ -200,23 +200,26 @@ def _repaired_text(
     stage: str,
     fingerprint: str | None,
 ) -> str | _Exit:
-    """The accepted text, the re-emit's exit or capacity block, or *plan_text*."""
+    """The accepted text, the re-emit's exit or refusal block, or *plan_text*."""
     if outcome is None:
         return plan_text
     if outcome.exit is not None:
         return outcome.exit
-    if outcome.capacity:
-        return _capacity_block(run, stage, fingerprint)
+    if outcome.backend_refusal:
+        return _refusal_block(run, outcome, stage, fingerprint)
     if outcome.text is None:
         return plan_text
     return outcome.text
 
 
-def _capacity_block(run: _Run, stage: str, fingerprint: str | None) -> _Exit:
+def _refusal_block(
+    run: _Run, outcome: RevisionOutcome, stage: str, fingerprint: str | None
+) -> _Exit:
+    reason, details = refusal_block(outcome, "the format re-emit turn")
     return run.blocked(
         stage,
-        CODEX_MODEL_CAPACITY,
-        "the format re-emit turn hit a model capacity limit",
+        reason,
+        details,
         retry_eligible=True,
         plan_draft_fingerprint=fingerprint,
     )
@@ -276,7 +279,7 @@ def repair_revision_headings(
     )
     if outcome is None:
         return RevisionOutcome(None, rejection)
-    if outcome.exit is not None or outcome.capacity:
+    if outcome.exit is not None or outcome.backend_refusal:
         return outcome
     if outcome.text is None:
         return RevisionOutcome(None, rejection)

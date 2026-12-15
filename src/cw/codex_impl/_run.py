@@ -57,7 +57,7 @@ from cw.codex_fix_loop.provenance import (
 )
 from cw.codex_impl._argv import build_impl_argv, require_impl_approval_argv
 from cw.codex_impl._post import STAGE_IMPL_STARTED, early_stamp, finish
-from cw.codex_impl._post_turn import _STDERR_TAIL_CHARS, _after_turn, _push
+from cw.codex_impl._post_turn import _after_turn, _push
 from cw.codex_impl._pre_turn import (
     _CYCLE,
     _prepare,
@@ -77,11 +77,9 @@ from cw.codex_impl._result import (
 from cw.codex_impl._resume import advance_payload
 from cw.codex_plan._prompt import command_docs_root, ticket_text_from_snapshot
 from cw.codex_review import (
-    CODEX_ERROR,
-    CODEX_MODEL_CAPACITY,
     STAGE2_IMPL,
+    _classify_turn_failure,
     _codex_scratch_dir,
-    _is_model_capacity_error,
 )
 from cw.codex_review_signals import record_event_best_effort
 from cw.codex_stage_completion import (
@@ -97,6 +95,7 @@ from cw.models import CODEX_BACKEND, OrchestratorEventType
 from cw.models.bindings import Harness
 from cw.models.branch import resolve_base_branch
 from cw.models.enums import StageIdentifier
+from cw.plan_ledger import PLAN_OBLIGATIONS_UNREADABLE, LedgerUntrustedError
 from cw.stage_verification.baseline import stage_cycle
 from cw.stage_verification.fence import staged_set_breach
 from cw.stage_verification.impl_block import (
@@ -354,6 +353,10 @@ class _Run:
             return ImplBlock(
                 PLAN_MISSING_CONTEXT_BLOCKER_REASON, f"render failed: {exc}"
             )
+        except LedgerUntrustedError as exc:
+            return ImplBlock(
+                IMPL_FAILED, f"{PLAN_OBLIGATIONS_UNREADABLE}: {exc.reason}"
+            )
 
     def turn(self, prompt: str, scratch: Path) -> CodexRunResult | ImplBlock:
         """Launch the one write-capable IMPL turn in the worktree, with no timeout."""
@@ -374,17 +377,17 @@ class _Run:
 
     @staticmethod
     def turn_failure(run: CodexRunResult) -> ImplBlock | None:
-        """A failed launch: model capacity (retryable) or ``codex_error``."""
-        if run.returncode == 0 and not run.timed_out:
+        """A failed launch: usage limit, model capacity (both retryable) or error.
+
+        The classification and its codex message come from the shared
+        :func:`~cw.codex_review._classify_turn_failure` (#4171).
+        """
+        failed = _classify_turn_failure(run, label="IMPL")
+        if failed is None:
             return None
-        if _is_model_capacity_error(run):
-            return ImplBlock(
-                CODEX_MODEL_CAPACITY,
-                "the IMPL turn hit a model capacity limit",
-                retry_eligible=True,
-            )
-        tail = redact_and_cap(run.stderr.strip()[-_STDERR_TAIL_CHARS:])
-        return ImplBlock(CODEX_ERROR, f"the IMPL turn exited {run.returncode}: {tail}")
+        return ImplBlock(
+            failed.reason, failed.details, retry_eligible=failed.retry_eligible
+        )
 
     def head_block(self, flow: _Flow) -> ImplBlock | None:
         """Refuse a turn that moved HEAD before cw could stage its changes."""

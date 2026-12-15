@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from cw.auto_dev_result.schema._vocab import (
+    PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
     PLAN_UNREVIEWABLE_BLOCKER_REASON,
     PLAN_UNSOUND_BLOCKER_REASON,
 )
@@ -37,18 +38,23 @@ from cw.codex_plan._result import (
     PLAN_SOUNDNESS_MARKER_VERSION,
     PLAN_SPEC_MARKER_VERSION,
 )
+from cw.codex_plan._soundness_schema import PLAN_SOUNDNESS_OUTPUT_SCHEMA
 from cw.codex_plan._stations import (
+    PLAN_LEDGER_OUTPUT_INSTRUCTIONS,
     PLAN_REVIEWER,
+    PLAN_REVIEWER_OUTPUT_INSTRUCTIONS,
     PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS,
     PLAN_SOUNDNESS_REVIEWER,
     PLAN_STATIONS,
     STATION_BLOCK_REASONS,
     STATION_OUTPUT_INSTRUCTIONS,
+    StationBlock,
     build_station_prompt,
     run_plan_stations,
     stamp_markers,
 )
 from cw.codex_review import (
+    CODEX_ERROR,
     CODEX_MODEL_CAPACITY,
     PLAN_REVIEWER_ROLE,
     PLAN_SOUNDNESS_REVIEWER_ROLE,
@@ -63,6 +69,7 @@ from cw.dev_queue.lifecycle import (
 )
 from cw.executor_diagnostics import diagnostics_bundle_dir
 from cw.models.usage import UsageStage
+from cw.plan_ledger import FindingStatusReport
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 from tests._codex_review_helpers import (
     TEST_OWNER,
@@ -70,6 +77,7 @@ from tests._codex_review_helpers import (
     _populate_global_agents_dir,
     guard_repo,
 )
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.workflow_text import _REPO_ROOT, _section_between
 from tests._tool_fakes import (
     ScriptedCodexRunner,
@@ -80,7 +88,7 @@ from tests._tool_fakes import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from cw.codex_plan._stations import StationsOutcome
+    from cw.codex_plan._stations import ReviewerGate, StationsOutcome
 
 _PLAN = "## Summary\n\nThe plan.\n\n**Scope tier:** small\n"
 _TODAY = date(2026, 11, 10)
@@ -222,6 +230,25 @@ class TestVerdicts:
         assert outcome.block is not None
         assert outcome.block.reason == CODEX_MODEL_CAPACITY
         assert outcome.block.retry_eligible is True
+
+    def test_a_binding_usage_limit_is_retryable_under_its_own_reason(
+        self, tmp_path: Path
+    ) -> None:
+        """#4171: the station blocks ``codex_usage_limit``, codex's message kept."""
+        runner = _runner(usage_limit_result(), _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _stations(runner, tmp_path)
+        assert outcome.block is not None
+        assert outcome.block.reason == "codex_usage_limit"
+        assert outcome.block.retry_eligible is True
+        assert outcome.block.details == (
+            f"{PLAN_REVIEWER} station failed: codex_usage_limit ({USAGE_LIMIT_MESSAGE})"
+        )
+
+    def test_an_advisory_usage_limit_does_not_block(self, tmp_path: Path) -> None:
+        runner = _runner(usage_limit_result(), _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _stations(runner, tmp_path, binding=False)
+        assert outcome.block is None
+        assert len(runner.calls) == 2
 
     def test_other_failure_is_codex_error(self, tmp_path: Path) -> None:
         crash = CodexRunResult(returncode=2, stdout="", stderr="boom")
@@ -1241,3 +1268,318 @@ class TestOptionalDocumentWaiver:
         prior = dataclasses.replace(current, waived_documents=("CLAUDE.md",))
         carried = current.carrying(prior)
         assert carried.waived_documents == ("CLAUDE.md", "ARCHITECTURE.md")
+
+
+# --- #4254: the ledgered Plan Reviewer ----------------------------------------
+
+
+def _statuses_doc(
+    statuses: object, *, severity: str | None = None, **plan_fields: object
+) -> CodexRunResult:
+    return station_findings_doc(
+        PLAN_REVIEWER,
+        severity=severity,
+        plan_fields=plan_fields or None,
+        document_fields={"statuses": statuses},
+    )
+
+
+def _gated_stations(
+    runner: ScriptedCodexRunner,
+    worktree: Path,
+    gate: ReviewerGate | None,
+    *,
+    binding: bool = True,
+    context: str = "",
+) -> StationsOutcome:
+    return run_plan_stations(
+        runner=runner,
+        worktree=worktree if (worktree / ".git").exists() else guard_repo(worktree),
+        plan_text=_PLAN,
+        model="gpt-plan",
+        reasoning_effort="high",
+        session_id="sess-st",
+        binding=binding,
+        owner=TEST_OWNER,
+        reviewer_context=context,
+        reviewer_gate=gate,
+    )
+
+
+def _gate_block(reason: str, *, retry_eligible: bool = False) -> StationBlock:
+    return StationBlock(
+        reason, f"gate says {reason}", retry_eligible=retry_eligible, role=PLAN_REVIEWER
+    )
+
+
+class TestLedgerSchema:
+    def test_statuses_is_a_nullable_array_of_strict_entries(self) -> None:
+        statuses = PLAN_REVIEWER_OUTPUT_SCHEMA["properties"]["statuses"]
+        assert statuses["anyOf"][1] == {"type": "null"}
+        assert statuses["anyOf"][0]["type"] == "array"
+        assert statuses["anyOf"][0]["items"] == {"$ref": "#/$defs/PlanStatusEntry"}
+        assert "statuses" in PLAN_REVIEWER_OUTPUT_SCHEMA["required"]
+        entry = PLAN_REVIEWER_OUTPUT_SCHEMA["$defs"]["PlanStatusEntry"]
+        assert entry["properties"]["status"]["enum"] == [
+            "open",
+            "resolved",
+            "reopened",
+        ]
+        assert entry["properties"]["id"]["type"] == "string"
+        assert entry["required"] == ["id", "status", "cause"]
+        assert entry["properties"]["cause"]["anyOf"] == [
+            {"type": "string"},
+            {"type": "null"},
+        ]
+
+    def test_a_finding_cause_is_string_or_null_and_required(self) -> None:
+        finding = PLAN_REVIEWER_OUTPUT_SCHEMA["$defs"]["PlanFinding"]
+        assert finding["properties"]["cause"]["anyOf"] == [
+            {"type": "string"},
+            {"type": "null"},
+        ]
+        assert "cause" in finding["required"]
+
+    def test_the_soundness_station_has_no_statuses(self) -> None:
+        assert "statuses" not in PLAN_SOUNDNESS_OUTPUT_SCHEMA["properties"]
+
+
+class TestStatusParser:
+    def test_statuses_and_causes_are_read(self) -> None:
+        reply = _statuses_doc(
+            [
+                {"id": "PF-1", "status": "open", "cause": None},
+                {"id": "PF-2", "status": "reopened", "cause": "section edited"},
+            ],
+            severity="SHOULD_FIX",
+            cause="the heading was edited",
+        )
+        parsed = parse_plan_reviewer_output(reply.output_file_content)
+        assert parsed is not None
+        document, rejected = parsed
+        assert isinstance(document, PlanStationDocument)
+        assert rejected == []
+        assert [(s.id, s.status, s.cause) for s in document.statuses] == [
+            ("PF-1", "open", None),
+            ("PF-2", "reopened", "section edited"),
+        ]
+        assert [p.cause for p in document.plan_findings] == ["the heading was edited"]
+
+    @pytest.mark.parametrize("statuses", [None, "absent"], ids=["null", "absent"])
+    def test_null_or_absent_statuses_are_empty(self, statuses: object) -> None:
+        reply = _statuses_doc(statuses)
+        content = reply.output_file_content
+        assert content is not None
+        if statuses == "absent":
+            payload = json.loads(content)
+            del payload["statuses"]
+            content = json.dumps(payload)
+        parsed = parse_plan_reviewer_output(content)
+        assert parsed is not None
+        document, _rejected = parsed
+        assert isinstance(document, PlanStationDocument)
+        assert document.statuses == []
+
+    @pytest.mark.parametrize(
+        "statuses",
+        ["resolved", {"id": "PF-1"}, 3],
+        ids=["string", "object", "number"],
+    )
+    def test_a_non_list_statuses_gives_none(self, statuses: object) -> None:
+        reply = _statuses_doc(statuses)
+        assert parse_plan_reviewer_output(reply.output_file_content) is None
+
+    def test_an_invalid_entry_gives_none(self) -> None:
+        reply = _statuses_doc([{"status": "open"}])
+        assert parse_plan_reviewer_output(reply.output_file_content) is None
+
+    def test_a_non_string_cause_reads_as_none(self, tmp_path: Path) -> None:
+        reply = _statuses_doc([], severity="SHOULD_FIX", cause=7)
+        outcome = _stations(
+            _runner(reply, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path, binding=False
+        )
+        assert outcome.causes == (None,)
+
+    def test_the_outcome_carries_statuses_and_one_cause_per_finding(
+        self, tmp_path: Path
+    ) -> None:
+        reply = _statuses_doc(
+            [{"id": "PF-9", "status": "resolved", "cause": None}],
+            severity="SHOULD_FIX",
+            cause="a change broke it",
+        )
+        outcome = _stations(
+            _runner(reply, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path, binding=False
+        )
+        assert outcome.statuses == (FindingStatusReport("PF-9", "resolved", None),)
+        assert outcome.causes == ("a change broke it",)
+
+    def test_a_failed_reviewer_carries_no_statuses(self, tmp_path: Path) -> None:
+        crash = CodexRunResult(returncode=2, stdout="", stderr="boom")
+        outcome = _stations(
+            _runner(crash, _clean(PLAN_SOUNDNESS_REVIEWER)), tmp_path, binding=False
+        )
+        assert outcome.statuses == ()
+        assert outcome.causes == ()
+
+
+class TestReviewerContext:
+    def test_the_context_sits_between_the_plan_and_the_output_rules(self) -> None:
+        context = "## Findings Ledger\n\n### Open findings\n\n(none)"
+        prompt = build_station_prompt(PLAN_REVIEWER, "SPEC", _PLAN, context=context)
+        assert (
+            prompt.index("## Plan Under Review")
+            < prompt.index("## Findings Ledger")
+            < prompt.index("## Output")
+        )
+        assert f"{context}\n\n{PLAN_REVIEWER_OUTPUT_INSTRUCTIONS}" in prompt
+        assert prompt.endswith(PLAN_REVIEWER_OUTPUT_INSTRUCTIONS)
+
+    def test_the_soundness_prompt_ignores_the_context(self) -> None:
+        with_context = build_station_prompt(
+            PLAN_SOUNDNESS_REVIEWER, "SPEC", _PLAN, context="## Findings Ledger"
+        )
+        assert with_context == build_station_prompt(
+            PLAN_SOUNDNESS_REVIEWER, "SPEC", _PLAN
+        )
+        assert "Findings Ledger" not in with_context
+
+    @pytest.mark.parametrize("context", ["", "  \n"])
+    def test_an_empty_context_leaves_the_prompt_unchanged(self, context: str) -> None:
+        assert build_station_prompt(
+            PLAN_REVIEWER, "SPEC", _PLAN, context=context
+        ) == build_station_prompt(PLAN_REVIEWER, "SPEC", _PLAN)
+
+    def test_the_reviewer_instructions_end_with_the_ledger_instructions(self) -> None:
+        assert PLAN_REVIEWER_OUTPUT_INSTRUCTIONS.endswith(
+            "\n\n" + PLAN_LEDGER_OUTPUT_INSTRUCTIONS
+        )
+        assert PLAN_LEDGER_OUTPUT_INSTRUCTIONS not in STATION_OUTPUT_INSTRUCTIONS
+        assert "statuses" not in PLAN_SOUNDNESS_OUTPUT_INSTRUCTIONS
+
+    def test_only_the_reviewer_launch_carries_the_context(self, tmp_path: Path) -> None:
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+        _gated_stations(runner, tmp_path, None, context="## Findings Ledger\nLEDGER")
+        reviewer_stdin, soundness_stdin = (str(c["stdin"]) for c in runner.calls)
+        assert "## Findings Ledger\nLEDGER" in reviewer_stdin
+        assert "LEDGER" not in soundness_stdin
+
+
+class TestReviewerGate:
+    def test_the_gate_replaces_the_severity_block(self, tmp_path: Path) -> None:
+        """A MUST_FIX with a gate that returns None runs Soundness."""
+        seen: list[StationsOutcome] = []
+
+        def gate(outcome: StationsOutcome) -> StationBlock | None:
+            seen.append(outcome)
+            return None
+
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _gated_stations(runner, tmp_path, gate)
+        assert outcome.block is None
+        assert len(runner.calls) == 2
+        (reviewer_view,) = seen
+        assert reviewer_view.block is None
+        assert reviewer_view.plan_reviewed is True
+        (finding,) = reviewer_view.reviewer_findings
+        assert finding.severity == "MUST_FIX"
+
+    def test_a_soundness_must_fix_still_blocks_at_once(self, tmp_path: Path) -> None:
+        runner = _runner(
+            _clean(PLAN_REVIEWER),
+            station_findings_doc(PLAN_SOUNDNESS_REVIEWER, severity="MUST_FIX"),
+        )
+        outcome = _gated_stations(runner, tmp_path, lambda _o: None)
+        assert outcome.block is not None
+        assert outcome.block.reason == PLAN_UNSOUND_BLOCKER_REASON
+
+    def test_the_gate_is_not_called_for_the_soundness_station(
+        self, tmp_path: Path
+    ) -> None:
+        calls: list[StationsOutcome] = []
+
+        def gate(outcome: StationsOutcome) -> StationBlock | None:
+            calls.append(outcome)
+            return None
+
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+        assert _gated_stations(runner, tmp_path, gate).clean
+        assert len(calls) == 1
+
+    @pytest.mark.parametrize("binding", [True, False])
+    def test_a_gate_block_stops_the_loop(self, tmp_path: Path, binding: bool) -> None:
+        verdict = _gate_block(PLAN_UNREVIEWABLE_BLOCKER_REASON)
+        runner = _runner(_clean(PLAN_REVIEWER), _clean(PLAN_SOUNDNESS_REVIEWER))
+        outcome = _gated_stations(runner, tmp_path, lambda _o: verdict, binding=binding)
+        assert outcome.block == verdict
+        assert len(runner.calls) == 1
+
+    def test_the_gate_sees_statuses_and_causes(self, tmp_path: Path) -> None:
+        seen: list[StationsOutcome] = []
+
+        def gate(outcome: StationsOutcome) -> StationBlock | None:
+            seen.append(outcome)
+            return None
+
+        reply = _statuses_doc(
+            [{"id": "PF-1", "status": "resolved", "cause": None}],
+            severity="SHOULD_FIX",
+            cause="changed it",
+        )
+        runner = _runner(reply, _clean(PLAN_SOUNDNESS_REVIEWER))
+        _gated_stations(runner, tmp_path, gate)
+        (view,) = seen
+        assert view.statuses == (FindingStatusReport("PF-1", "resolved", None),)
+        assert view.causes == ("changed it",)
+
+    @pytest.mark.parametrize("binding", [True, False])
+    def test_a_structural_block_wins_over_a_gate_verdict(
+        self, tmp_path: Path, binding: bool
+    ) -> None:
+        degraded = station_findings_doc(
+            PLAN_REVIEWER, status="degraded", detail="could not read"
+        )
+        runner = _runner(degraded, _clean(PLAN_SOUNDNESS_REVIEWER))
+        verdict = _gate_block(PLAN_REVIEW_DEADLOCK_BLOCKER_REASON)
+        outcome = _gated_stations(runner, tmp_path, lambda _o: verdict, binding=binding)
+        assert outcome.block is not None
+        assert outcome.block.reason == PLAN_UNREVIEWABLE_BLOCKER_REASON
+        assert "returned status degraded" in outcome.block.details
+        assert len(runner.calls) == 1
+
+    @pytest.mark.parametrize("binding", [True, False])
+    def test_a_gate_codex_error_wins_over_a_structural_block(
+        self, tmp_path: Path, binding: bool
+    ) -> None:
+        """An advisory run keeps an untrusted-ledger block instead of losing it."""
+        degraded = station_findings_doc(
+            PLAN_REVIEWER, status="degraded", detail="could not read"
+        )
+        runner = _runner(degraded, _clean(PLAN_SOUNDNESS_REVIEWER))
+        error = _gate_block(CODEX_ERROR)
+        outcome = _gated_stations(runner, tmp_path, lambda _o: error, binding=binding)
+        assert outcome.block == error
+        assert len(runner.calls) == 1
+
+    def test_an_advisory_clean_gate_runs_both_stations(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _gated_stations(runner, tmp_path, lambda _o: None, binding=False)
+        assert outcome.block is None
+        assert len(runner.calls) == 2
+        assert any("MUST_FIX finding from" in line for line in outcome.findings)
+
+    def test_without_a_gate_a_must_fix_still_blocks(self, tmp_path: Path) -> None:
+        runner = _runner(
+            station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+            _clean(PLAN_SOUNDNESS_REVIEWER),
+        )
+        outcome = _gated_stations(runner, tmp_path, None)
+        assert outcome.block is not None
+        assert outcome.block.reason == PLAN_UNREVIEWABLE_BLOCKER_REASON
+        assert len(runner.calls) == 1

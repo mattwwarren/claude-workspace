@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from cw.auto_dev_result import (
     AWAITING_CI_EVIDENCE_BLOCKER_REASON,
@@ -41,9 +41,11 @@ from cw.auto_dev_result import (
     parse_depends_on_pr_ref,
 )
 from cw.branch_ahead import merge_in_progress
+from cw.codex_limit_window import load_codex_usage_limited_until
 from cw.codex_review import (
     CODEX_MUST_FIX_MECHANICALLY_REJECTED,
     CODEX_REVIEW_UNPARSEABLE,
+    CODEX_USAGE_LIMIT,
 )
 from cw.dev_queue import (
     DEPENDENCY_HOLD_DISPOSITION,
@@ -77,6 +79,8 @@ from cw.unavailability import FAMILY_PROVIDER_OVERLOAD
 from cw.worktree import resolve_task_worktree
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cw.models import (
         ClientConfig,
         TicketTask,
@@ -358,6 +362,100 @@ def _stamp_scope_drift_park(
     supersede_receipts(task, "superseded", datetime.now(UTC))
 
 
+class _SameStageRetry(NamedTuple):
+    """A blocker reason routed back to PENDING at the same stage."""
+
+    #: The ``ticket.requeued`` ``reason``.
+    requeue_reason: str
+    #: Whether this requeue charges an unproductive attempt.
+    charge: Callable[[TicketTask], bool]
+
+
+def _always_charge(_task: TicketTask) -> bool:
+    return True
+
+
+def _charge_without_codex_hold(task: TicketTask) -> bool:
+    """Charge a codex usage-limit requeue only when no codex hold is live (#4171).
+
+    While the hold is live the claim screen keeps the row PENDING until it
+    lapses, so the requeue is free. With no live hold (the arm write failed,
+    the operator cleared it, or the reset already passed) the row would be
+    claimable at once, so the attempt is charged and the attempt ceiling still
+    bounds a relaunch loop. The read is the unlocked sidecar read: it takes no
+    lock and runs no subprocess, so it is safe under ``dev_queue_lock`` and
+    ``sessions_lock`` (ADR-0019).
+    """
+    if load_codex_usage_limited_until() is not None:
+        return False
+    _log.warning(
+        "dispatch: codex usage limit on %s but no codex hold is live (arm write "
+        "failed, hold cleared, or reset already passed); requeuing at %s with an "
+        "attempt charged",
+        task.ticket_id,
+        task.stage,
+    )
+    return True
+
+
+# Reason-keyed same-stage retries: ``blocker.retry_eligible`` is never read
+# here (see the #1948 notes on :func:`_requeue_same_stage`).
+_SAME_STAGE_RETRIES: dict[str, _SameStageRetry] = {
+    FAMILY_PROVIDER_OVERLOAD: _SameStageRetry(
+        "provider_overload_retry", _always_charge
+    ),
+    CODEX_USAGE_LIMIT: _SameStageRetry(
+        "codex_usage_limit_retry", _charge_without_codex_hold
+    ),
+}
+
+
+def _requeue_same_stage(
+    task: TicketTask, blocker_reason: str, retry: _SameStageRetry
+) -> None:
+    """Return *task* to PENDING at its own stage, recording ``ticket.requeued``.
+
+    #1948: worker-declared provider overload (API 529) is transient and
+    provider-side; same-stage retry, NOT a _stage_regress -- task.stage is
+    untouched (no pipeline boundary crossed), so none of _stage_regress's
+    re-entry machinery (regress_attempts, regressed_into_stage,
+    pending_operator_comment, finalize_regress_branch_head) applies. Narrow
+    reason-keyed -- blocker.retry_eligible is never read (operator's
+    #1923-round-3 resolution, carried forward: a generic read would silently
+    start auto-reverting local_main_diverged_from_origin/operator_unavailable,
+    which OPERATOR_UNAVAILABLE_BLOCKER_REASONS deliberately excludes). Bound:
+    the global attempt ceiling (unproductive_attempts / claim.py's
+    resolve_attempt_ceiling), deliberately NOT
+    regress_attempts/FINALIZE_REGRESS_CAP -- this performs no stage regress,
+    so nothing else bounds it. Provider overload always charges (not
+    claim_unproductive): a provider outage killing the RUNNING exit is
+    unproductive by definition regardless of whatever partial evidence landed
+    before the API died.
+
+    #4171: a codex usage limit is the same shape, charged only without a live
+    codex hold (:func:`_charge_without_codex_hold`).
+    """
+    prior_session_id = task.session_id
+    transition_task_status(
+        task, QueueItemStatus.PENDING, unproductive=retry.charge(task)
+    )
+    task.session_id = None
+    task.stage_base_ref = None
+    record_event(
+        OrchestratorEventType.TICKET_REQUEUED,
+        {
+            "ticket_id": task.ticket_id,
+            "client": task.client,
+            "from_stage": task.stage,
+            "to_stage": task.stage,
+            "reason": retry.requeue_reason,
+            "blocker_reason": blocker_reason,
+            "session_id": prior_session_id,
+            "unproductive_attempts": task.unproductive_attempts,
+        },
+    )
+
+
 def _route_stage_failure(
     task: TicketTask,
     clients: dict[str, ClientConfig],
@@ -476,43 +574,9 @@ def _route_stage_failure(
         # PENDING-only reclaim ignores, which is what stops a second REVIEW
         # session being dispatched before the fix agent has even spawned.
         return
-    if status == "blocked" and blocker_reason == FAMILY_PROVIDER_OVERLOAD:
-        # #1948: worker-declared provider overload (API 529) is transient and
-        # provider-side; same-stage retry, NOT a _stage_regress -- task.stage
-        # is untouched (no pipeline boundary crossed), so none of
-        # _stage_regress's re-entry machinery (regress_attempts,
-        # regressed_into_stage, pending_operator_comment,
-        # finalize_regress_branch_head) applies. Narrow reason-keyed --
-        # blocker.retry_eligible is never read (operator's #1923-round-3
-        # resolution, carried forward: a generic read would silently start
-        # auto-reverting local_main_diverged_from_origin/operator_unavailable,
-        # which OPERATOR_UNAVAILABLE_BLOCKER_REASONS deliberately excludes).
-        # Bound: the global attempt ceiling (unproductive_attempts /
-        # claim.py's resolve_attempt_ceiling), deliberately NOT
-        # regress_attempts/FINALIZE_REGRESS_CAP -- that cap exists because
-        # _stage_regress already double-bounds against it (lifecycle.py:757);
-        # this branch performs no stage regress, so nothing else bounds it.
-        # unproductive=True hardcoded (not claim_unproductive): mirrors Rule
-        # 4/5's no_op/stale_dispatch hardcodes -- a provider outage killing
-        # the RUNNING exit is unproductive by definition regardless of
-        # whatever partial evidence landed before the API died.
-        prior_session_id = task.session_id
-        transition_task_status(task, QueueItemStatus.PENDING, unproductive=True)
-        task.session_id = None
-        task.stage_base_ref = None
-        record_event(
-            OrchestratorEventType.TICKET_REQUEUED,
-            {
-                "ticket_id": task.ticket_id,
-                "client": task.client,
-                "from_stage": task.stage,
-                "to_stage": task.stage,
-                "reason": "provider_overload_retry",
-                "blocker_reason": blocker_reason,
-                "session_id": prior_session_id,
-                "unproductive_attempts": task.unproductive_attempts,
-            },
-        )
+    retry = _SAME_STAGE_RETRIES.get(blocker_reason or "")
+    if status == "blocked" and retry is not None:
+        _requeue_same_stage(task, blocker_reason or "", retry)
         return
     # #2717: a gate-block park appends `occurrence=N next_eligible_at=<iso>`
     # (and stamps the backoff); a bare note when there is no blocker reason.

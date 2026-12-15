@@ -9,6 +9,7 @@ import pytest
 
 import cw.codex_usage as module
 from cw._lock_guard import LockRank, is_rank_held
+from cw.codex_limit_window import load_codex_usage_limited_until
 from cw.codex_review._audit_events import parse_turn_usage
 from cw.codex_runner import CodexRunResult, FakeCodexRunner, relabeled
 from cw.codex_usage import (
@@ -28,6 +29,7 @@ from cw.models.usage import (
     UsageUnavailableReason,
 )
 from tests._review_convergence_helpers import codex_audit_fixture
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_stdout
 from tests._tool_fakes import ScriptedCodexRunner, codex_usage_stdout
 
 # Illustrative operator prices, USD per million tokens.
@@ -419,6 +421,67 @@ class TestRecordingRunner:
 
         assert result is reply
         assert acc.snapshot() is not None
+
+
+class TestCodexUsageLimitArm:
+    """#4171: a ``--json`` usage-limit turn arms the host-wide codex hold."""
+
+    @pytest.fixture
+    def armed(self, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+        calls: list[tuple[str, str]] = []
+
+        def _arm(message: str, *, ticket_id: str) -> None:
+            calls.append((message, ticket_id))
+
+        monkeypatch.setattr(module, "arm_codex_usage_limit", _arm)
+        return calls
+
+    def test_a_usage_limit_turn_arms_with_the_raw_message(
+        self, armed: list[tuple[str, str]]
+    ) -> None:
+        inner = FakeCodexRunner(returncode=1, stdout=usage_limit_stdout())
+
+        result = _runner(_acc(), inner).run(Path("/tmp"), list(_JSON_ARGV), None)
+
+        assert result.returncode == 1
+        assert armed == [(USAGE_LIMIT_MESSAGE, "T-1")]
+
+    def test_a_turn_without_json_never_arms(self, armed: list[tuple[str, str]]) -> None:
+        inner = FakeCodexRunner(returncode=1, stdout=usage_limit_stdout())
+
+        _runner(_acc(), inner).run(Path("/tmp"), ["codex", "exec"], None)
+
+        assert armed == []
+
+    @pytest.mark.parametrize(
+        ("returncode", "timed_out"), [(0, False), (-1, True)], ids=["clean", "timeout"]
+    )
+    def test_a_clean_or_timed_out_turn_never_arms(
+        self, armed: list[tuple[str, str]], returncode: int, timed_out: bool
+    ) -> None:
+        inner = FakeCodexRunner(
+            returncode=returncode, stdout=usage_limit_stdout(), timed_out=timed_out
+        )
+
+        _runner(_acc(), inner).run(Path("/tmp"), list(_JSON_ARGV), None)
+
+        assert armed == []
+
+    def test_another_failure_never_arms(self, armed: list[tuple[str, str]]) -> None:
+        inner = FakeCodexRunner(
+            returncode=1, stdout=codex_audit_fixture("capacity_turn_failed.jsonl")
+        )
+
+        _runner(_acc(), inner).run(Path("/tmp"), list(_JSON_ARGV), None)
+
+        assert armed == []
+
+    def test_the_hold_lands_in_the_sidecar(self) -> None:
+        inner = FakeCodexRunner(returncode=1, stdout=usage_limit_stdout())
+
+        _runner(_acc(), inner).run(Path("/tmp"), list(_JSON_ARGV), None)
+
+        assert load_codex_usage_limited_until() is not None
 
 
 class TestRelabeled:

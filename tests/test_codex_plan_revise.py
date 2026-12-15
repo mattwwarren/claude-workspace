@@ -1,4 +1,4 @@
-"""Tests for cw.codex_plan._revise: the Step 1f.4 revision cycle (#3464)."""
+"""Tests for cw.codex_plan._revise: the Step 1f.4 revision turn (#3464, #4254)."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from cw.codex_plan._revise import (
 )
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_review import CODEX_MODEL_CAPACITY
+from cw.codex_runner import CodexRunResult
 from cw.dev_queue import load_dev_queue
 from cw.models.operator_resolution import OperatorResolution
 from cw.plan_fingerprint import (
@@ -38,7 +39,14 @@ from cw.plan_fingerprint import (
 )
 from cw.plan_ledger import PlanLedger, read_ledger
 from tests._backend_mcp_helpers import codex_tracker_client
-from tests._shared.plan_approval_builders import VIEW, parked_with_token
+from tests._review_convergence_helpers import codex_audit_fixture
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
+from tests._shared.plan_approval_builders import (
+    SEEDED_CLIENT,
+    VIEW,
+    parked_with_token,
+)
+from tests._shared.review_builders import reviewer_reply
 from tests._shared.ticket_context import issue_envelope_json, observed_issue_envelope
 from tests._tool_fakes import (
     revise_turn_result,
@@ -58,10 +66,12 @@ if TYPE_CHECKING:
 
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._run import _Run
-    from cw.codex_runner import CodexRunResult
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 __all__ = ["harness"]
+
+if TYPE_CHECKING:
+    from tests._tool_fakes import CodexReply
 
 PLAN = (
     "## Summary\n\nAdd the widget.\n\n**Scope tier:** small\n\n"
@@ -82,7 +92,7 @@ _MISMATCH = "plan_approval_fingerprint_mismatch"
 def _stations(
     h: Harness,
     *,
-    reviewer: list[CodexRunResult],
+    reviewer: list[CodexReply],
     soundness: CodexRunResult | None = None,
 ) -> None:
     h.runner.add(
@@ -97,12 +107,18 @@ def _must_fix(role: str = PLAN_REVIEWER) -> CodexRunResult:
     return station_findings_doc(role, severity=_MUST_FIX)
 
 
-def _clean(role: str = PLAN_REVIEWER) -> CodexRunResult:
+def _clean(role: str = PLAN_REVIEWER) -> CodexReply:
+    """A clean station reply; the Plan Reviewer resolves every listed id (#4254)."""
+    if role == PLAN_REVIEWER:
+        return reviewer_reply()
     return station_findings_doc(role)
 
 
-def _revision(h: Harness, reply: CodexRunResult) -> None:
-    h.runner.add(stdin_contains(REVISION_HEADER), reply)
+_CAPACITY = CodexRunResult(1, codex_audit_fixture("capacity_turn_failed.jsonl"), "")
+
+
+def _revision(h: Harness, reply: CodexRunResult, *, times: int | None = None) -> None:
+    h.runner.add(stdin_contains(REVISION_HEADER), reply, times=times)
 
 
 def _revision_calls(h: Harness) -> list[dict[str, object]]:
@@ -118,7 +134,7 @@ def test_a_revision_that_clears_the_finding_completes(
 ) -> None:
     h = harness()
     add_turn(h.runner, PLAN)
-    _stations(h, reviewer=[_must_fix(), _clean()])
+    _stations(h, reviewer=[_must_fix(), reviewer_reply()])
     _revision(h, revise_turn_result(REVISED))
     result = h.run()
     assert result.status == "stage_complete"
@@ -138,22 +154,29 @@ def test_a_persisting_must_fix_posts_the_blocking_findings(
 ) -> None:
     h = harness()
     add_turn(h.runner, PLAN)
-    _stations(h, reviewer=[_must_fix(), _must_fix()])
-    _revision(h, revise_turn_result(REVISED))
+    still_open = reviewer_reply(default_status="open")
+    _stations(h, reviewer=[_must_fix(), still_open, still_open, still_open])
+    for index in range(3):
+        revised = PLAN.replace("Add the widget.", f"Add widget take {index}.")
+        _revision(h, revise_turn_result(revised), times=1)
     result = h.run()
     assert result.blocker is not None
-    assert result.blocker.reason == "plan_unreviewable"
+    assert result.blocker.reason == "plan_review_unconverged"
+    assert result.blocker.details.startswith(
+        "plan review unresolved after 3 revisions:\n- Plan Reviewer [MUST_FIX] PF-"
+    )
+    assert len(_revision_calls(h)) == 3
     assert result.plan_draft_fingerprint == compute_plan_draft_fingerprint(
         h.draft_path().read_text(encoding="utf-8")
     )
-    assert "Add the revised widget." in h.draft_path().read_text(encoding="utf-8")
+    assert "Add widget take 2." in h.draft_path().read_text(encoding="utf-8")
     assert f"blocking findings posted: {PLAN_REVIEWER}" in result.friction_highlights
     (entry,) = h.entries()
     assert entry.entry.marker.startswith("blocking-")
     text = "".join(entry.parts)
     assert text.startswith("## Blocking Review Findings\n\n")
     assert f"### {PLAN_REVIEWER} — MUST_FIX" in text
-    assert _errored()[-1]["error_kind"] == "plan_revision_failed"
+    assert _errored()[-1]["error_kind"] == "plan_review_unconverged"
     assert _errored()[-1]["stage"] == "s1_plan_reviewed"
 
 
@@ -264,7 +287,7 @@ def test_a_revision_that_leaves_the_draft_fingerprint_keeps_the_comment_approval
     harness: Callable[..., Harness],
 ) -> None:
     h = _comment_approved(harness())
-    _stations(h, reviewer=[_must_fix(), _clean()])
+    _stations(h, reviewer=[_must_fix(), reviewer_reply()])
     _revision(h, revise_turn_result(LARGE))
     result = h.run()
     assert result.status == "stage_complete"
@@ -287,8 +310,10 @@ def test_a_revised_plan_stays_approved_while_the_alternate_holds(
     book = LeadingBlock(last_evaluated=f"operator_comment=none|body_sha={body_sha}")
     write_plan_draft(h.worktree, drifted, book=book)
     h.gh.reply(*VIEW, stdout=issue_envelope_json())
-    h.client = codex_tracker_client(h.worktree)
-    _stations(h, reviewer=[_must_fix(), _clean()])
+    h.client = codex_tracker_client(h.worktree).model_copy(
+        update={"name": SEEDED_CLIENT}
+    )
+    _stations(h, reviewer=[_must_fix(), reviewer_reply()])
     _revision(h, revise_turn_result(REVISED_LARGE))
     result = h.run()
     assert h.plan_calls == []
@@ -303,12 +328,28 @@ def test_a_capacity_failure_in_the_revision_is_retryable(
     h = harness()
     add_turn(h.runner, PLAN)
     _stations(h, reviewer=[_must_fix()])
-    _revision(h, revise_turn_result("", returncode=1))
-    with patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True):
-        result = h.run()
+    _revision(h, _CAPACITY)
+    result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == CODEX_MODEL_CAPACITY
     assert result.blocker.retry_eligible is True
+
+
+def test_a_usage_limit_in_the_revision_blocks_as_such(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: the revision turn's usage limit, with codex's message."""
+    h = harness()
+    add_turn(h.runner, PLAN)
+    _stations(h, reviewer=[_must_fix()])
+    _revision(h, usage_limit_result())
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_usage_limit"
+    assert result.blocker.retry_eligible is True
+    assert result.blocker.details.startswith(
+        f"the plan revision turn hit a codex usage limit: {USAGE_LIMIT_MESSAGE}"
+    )
 
 
 def test_the_comment_enqueue_fault_is_swallowed(
@@ -316,12 +357,14 @@ def test_the_comment_enqueue_fault_is_swallowed(
 ) -> None:
     h = harness()
     add_turn(h.runner, PLAN)
-    _stations(h, reviewer=[_must_fix(), _must_fix()])
+    still_open = reviewer_reply(default_status="open")
+    _stations(h, reviewer=[_must_fix(), still_open, still_open])
     _revision(h, revise_turn_result(REVISED))
-    with patch("cw.outbox_producer.enqueue", side_effect=OSError("disk")):
+    with patch("cw.outbox_producer.enqueue", side_effect=OSError("disk")) as enqueue:
         result = h.run()
     assert result.blocker is not None
-    assert result.blocker.reason == "plan_unreviewable"
+    assert result.blocker.reason == "plan_review_deadlock"
+    assert enqueue.called
 
 
 def test_row_resolutions_are_injected_into_the_revision(
@@ -335,7 +378,7 @@ def test_row_resolutions_are_injected_into_the_revision(
     )
     h = harness(task_updates={"operator_resolutions": [row]})
     add_turn(h.runner, PLAN)
-    _stations(h, reviewer=[_must_fix(), _clean()])
+    _stations(h, reviewer=[_must_fix(), reviewer_reply()])
     _revision(h, revise_turn_result(REVISED))
     h.run()
     (call,) = _revision_calls(h)
@@ -367,7 +410,7 @@ def test_a_revision_keeps_the_first_rounds_records(
 ) -> None:
     h = harness()
     add_turn(h.runner, PLAN)
-    _stations(h, reviewer=[_must_fix(), _clean()])
+    _stations(h, reviewer=[_must_fix(), reviewer_reply()])
     _revision(h, revise_turn_result(REVISED))
     result = h.run()
     assert result.status == "stage_complete"
@@ -380,11 +423,13 @@ def test_a_persisting_must_fix_records_both_rounds(
 ) -> None:
     h = harness()
     add_turn(h.runner, PLAN)
-    _stations(h, reviewer=[_must_fix(), _must_fix()])
+    still_open = reviewer_reply(default_status="open", severity=_MUST_FIX)
+    _stations(h, reviewer=[_must_fix(), still_open, still_open])
     _revision(h, revise_turn_result(REVISED))
     result = h.run()
     assert result.blocker is not None
-    assert len(_downgrade_tokens(result)) == 2
+    assert result.blocker.reason == "plan_review_deadlock"
+    assert len(_downgrade_tokens(result)) == 3
     assert _spec_roles(result) == [PLAN_REVIEWER]
 
 
@@ -395,8 +440,8 @@ def _soundness_block(h: Harness) -> AbstractContextManager[object]:
 
 def _capacity(h: Harness) -> AbstractContextManager[object]:
     _stations(h, reviewer=[_must_fix()])
-    _revision(h, revise_turn_result("", returncode=1))
-    return patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True)
+    _revision(h, _CAPACITY)
+    return nullcontext()
 
 
 def _invalid_revision(h: Harness) -> AbstractContextManager[object]:
@@ -418,7 +463,7 @@ def _refused_revision(run: _Run, *_args: object, **_kwargs: object) -> RevisionO
 
 def _launch_refused(h: Harness) -> AbstractContextManager[object]:
     _stations(h, reviewer=[_must_fix()])
-    return patch("cw.codex_plan._revise.revise_plan", side_effect=_refused_revision)
+    return patch("cw.codex_plan._rounds.revise_plan", side_effect=_refused_revision)
 
 
 def _refused_reemit(run: _Run, *_args: object, **_kwargs: object) -> _Exit:
@@ -428,7 +473,7 @@ def _refused_reemit(run: _Run, *_args: object, **_kwargs: object) -> _Exit:
 def _reemit_exit(h: Harness) -> AbstractContextManager[object]:
     _stations(h, reviewer=[_must_fix()])
     _revision(h, revise_turn_result(PLAN))
-    return patch("cw.codex_plan._revise.repair_gate_set_b", side_effect=_refused_reemit)
+    return patch("cw.codex_plan._rounds.repair_gate_set_b", side_effect=_refused_reemit)
 
 
 @pytest.mark.parametrize(
@@ -529,7 +574,14 @@ class TestWorkingPlan:
         assert prompt.startswith(REVISION_HEADER)
         assert "## Binding Pre-flight Resolutions\n\n- Round 1: X" in prompt
         assert "## Review findings to address (MUST_FIX)\n\n- finding" in prompt
+        assert "Return one JSON object with two fields." in prompt
+        assert "disputes: a list of {id, evidence}" in prompt
         assert PLAN_TURN not in prompt
+
+    def test_a_prompt_without_findings_keeps_one_field(self) -> None:
+        prompt = render_revision_prompt(body=PLAN, resolutions="- Round 1: X")
+        assert "with one string field, plan_markdown" in prompt
+        assert "disputes" not in prompt
 
 
 def _ledger() -> PlanLedger:
@@ -542,9 +594,7 @@ def _ledger() -> PlanLedger:
 def test_a_revision_records_both_rounds(harness: Callable[..., Harness]) -> None:
     h = harness()
     add_turn(h.runner, PLAN)
-    _stations(
-        h, reviewer=[_must_fix(), station_findings_doc(PLAN_REVIEWER, severity="NIT")]
-    )
+    _stations(h, reviewer=[_must_fix(), reviewer_reply(severity="NIT")])
     _revision(h, revise_turn_result(REVISED))
     result = h.run()
     assert result.status == "stage_complete"

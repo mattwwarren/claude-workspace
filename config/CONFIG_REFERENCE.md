@@ -92,8 +92,6 @@ review:
   convergence: clean
   engine:
     skill: repo-review
-    guarded_paths:
-      - scripts/review/**
 ```
 
 - **Default `null`.** The block's presence is the opt-in. There is no
@@ -104,15 +102,6 @@ review:
   included) and a leading `.`, `_` or `-` are rejected, and the error names the
   value. The `plugin:skill` form is not accepted: the repo provides the skill
   files, and cw probes for nothing.
-- **`guarded_paths: list[str] = []`.** Repo-relative globs for files outside
-  the skill directory that the engine depends on, such as validator scripts. A
-  later stage treats a diff touching them like a diff touching the skill. Each
-  entry follows the `mechanical_conflict_repair.paths` rules: no empty entry,
-  no leading `/`, no `.` or `..` segment (so no `./a`), no backslash, and no
-  trailing `/` (write `dir/**`). The error names the entry, as
-  `guarded_paths entry '<entry>' ...`. At most `MAX_ENGINE_GUARDED_PATHS = 32`
-  entries; over the cap the error reads
-  `guarded_paths has 33 entries; the cap is 32 (first excess entry: index 32, '<entry>')`.
 - **`requires_runtime_capabilities: list[str] = []` (#3790).** Runtime-capability
   slugs this engine needs a REVIEW runner to declare. A slug is lowercase letters,
   digits, `_`, `.` or `-`, starting with a letter or digit, at most 64 characters,
@@ -135,19 +124,25 @@ review:
   either key order, with
   `review.engine requires review.convergence: clean (got blocking)`. A
   re-raised deferred fingerprint staying deferred needs the clean-mode ledger.
-- **Claude-native and codex review lanes (#3216).** A codex lane runs the
-  engine through the skill's `cw-engine.json` manifest on the default branch
+- **Claude-native and codex review lanes (#3216, #4332).** A codex lane runs
+  the engine one of two ways, chosen by the skill on the default branch. With a
+  `cw-engine.json` manifest beside `SKILL.md`
   (`docs/headless-contract.md` section 12.14): one `codex exec` per declared
-  role, then one read-only aggregation turn, every round over the full diff.
-  A codex lane whose skill has no usable manifest, and every opencode REVIEW
-  lane, parks its REVIEW rows as `review_engine_unsupported_backend`
-  (`retry_eligible: false`) instead of running the built-in roster. There is
-  no load-time lane cross-check. `cw doctor` reports each such lane as the
-  advisory warning `review-engine/<client>/<lane>` (names only, not gated on
-  `is_clean`): a codex lane with an absent or invalid manifest (naming the
-  cause and `reason: field_path`), a codex lane whose manifest cannot be read
-  ("cannot be verified", never a pass), and any opencode lane. A
-  claude-native lane, or a codex lane whose manifest loads, gets no warning.
+  role, then one read-only aggregation turn. With no manifest (#4332, RFC 0025
+  A1, section 12.10): one `codex exec` turn that reads the skill and writes the
+  summary itself. Either way a round reviews the prior head when the ledger
+  supports a delta (section 12.10), or the full branch diff otherwise.
+  A codex lane whose manifest is invalid or does not declare codex, and every
+  opencode REVIEW lane, parks its REVIEW rows as
+  `review_engine_unsupported_backend` (`retry_eligible: false`) instead of
+  running the built-in roster. There is no load-time lane cross-check.
+  `cw doctor` reports each such lane as the advisory warning
+  `review-engine/<client>/<lane>` (names only, not gated on `is_clean`): a
+  codex lane with an invalid manifest (naming the cause and
+  `reason: field_path`), a codex lane whose manifest cannot be read ("cannot be
+  verified", never a pass), and any opencode lane. A claude-native lane, a
+  codex lane whose manifest loads, and a codex lane with no manifest get no
+  warning.
   `cw review converge config` emits the `engine` and `engine_error` keys for
   `--loop-backend claude-native` and `codex`, and null for the others.
 - **An all-codex engine lane needs `review.confirm_backend: none` or `codex`.** See "All-codex lane (RFC 0018 D1, #3064)" below for the full lane setup.
@@ -156,23 +151,16 @@ review:
   confirm; the ledger converges on the engine round) or `codex` to keep every
   review call on codex.
 - **Delivery in `.claude/cw-context.json` (schema 19).** `ReviewConfig.to_context()`
-  stamps `review.engine` as `{skill, guarded_paths}` (or `null`) from schema
+  stamps `review.engine` as `{skill}` (or `null`) from schema
   version 19; a context below 19 reads as no engine. The round commands
-  (`cw review engine preflight`, `materialize`, `record`) and `converge config`
+  (`cw review engine materialize`, `record`) and `converge config`
   read it from there, because the context is the one channel a dispatched
   worker can read.
 - **The skill is read from the default branch.** `materialize` copies the
   skill directory out of the default branch's git tree, never from the working
-  tree, and `preflight` derives the guard set from the same copy. A branch that
-  edits the skill, or any `guarded_paths` entry, is parked as
-  `review_engine_modified` instead of being judged by its own change. The
-  operator inspects the head, runs `cw review engine allow --ticket <T>
-  --head-sha <sha> --reason "<why>" -c <C>`, then `cw dev-queue requeue <T> -c
-  <C>`; the allow covers that exact head only.
-- **Known limitation: unguarded files.** Files the engine reads or runs that
-  are outside the skill directory and outside `guarded_paths` are not guarded.
-  A branch can change them without a park, so list every such file in
-  `guarded_paths`; cw does not discover them.
+  tree, so a branch that edits the skill is still reviewed by the
+  default-branch copy. Files the engine reads or runs outside the skill
+  directory run as the ticket branch has them.
 - **Residual risk: a stale context below schema 19.** A worker session that
   started before an upgrade keeps the context it was spawned with. Dispatch
   re-stamps the context on every spawn, so only a session running across the
@@ -972,6 +960,8 @@ capability probe are unchanged.
   `cli_version`, `configured_model` (`codex-default` when no `-m`),
   `reasoning_effort`, `instruction_sources` (per role), `disabled_features`,
   `mcp` and `not_recorded` (`effective_model`, `enabled_tool_classes`).
+  The one-turn engine round (#4332) writes no review profile: it runs no
+  reviewer role and its turn uses no lean profile.
 
 ### Model Prices and Usage Accounting
 
@@ -1050,6 +1040,11 @@ sandbox.
 - IMPL and fix turns edit files, so the sandbox codex selects must allow
   writing the worktree. Set `sandbox_mode` in your codex configuration before
   upgrading if codex's default would not.
+- The one-turn engine turn (#4332) is the exception among the read-only roles:
+  the skill must write `.cw/review-engine/<round-id>/summary.json`, so a
+  read-only sandbox blocks that write and the round ends as `engine_no_summary`.
+  Set a writable `sandbox_mode` for a codex lane that runs a manifest-less
+  engine.
 - The removed stage keys `reviewer_sandbox_mode` and `fix_sandbox_mode` fail
   config load, at client and lane level, with a message naming the removal.
   Delete them from `clients.yaml`.
@@ -2381,6 +2376,9 @@ lane_circuit_auto_resume_max_minutes: 240
 # otherwise it waits this many seconds before retrying. The window is per
 # client: only the client that hit the limit is held back, and each open
 # window is recorded as a dispatch.usage_limit_armed event. See #1409.
+# The same fallback sizes the host-wide codex usage-limit hold when a codex
+# "hit your usage limit" message names no reset time; that hold covers every
+# codex-backend row on the host, not one client. See #4171.
 usage_limit_backoff_seconds: 3600
 
 # Elapsed seconds before reconcile routes an emitted-but-unrouted sentinel

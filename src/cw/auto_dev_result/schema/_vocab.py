@@ -184,6 +184,15 @@ TRACKER_TOOL_UNAVAILABLE_BLOCKER_REASON: Literal["tracker_tool_unavailable"] = (
 # the codex PLAN executor's binding stations park with them (#3499).
 PLAN_UNREVIEWABLE_BLOCKER_REASON: Literal["plan_unreviewable"] = "plan_unreviewable"
 PLAN_UNSOUND_BLOCKER_REASON: Literal["plan_unsound"] = "plan_unsound"
+# The codex PLAN review rounds' two hard exits (RFC 0024 P3, #4254): the
+# revision cap reached with blocking findings still open, and a deadlock (a
+# section unchanged across two post-revision reviews, or a dispute held twice).
+PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON: Literal["plan_review_unconverged"] = (
+    "plan_review_unconverged"
+)
+PLAN_REVIEW_DEADLOCK_BLOCKER_REASON: Literal["plan_review_deadlock"] = (
+    "plan_review_deadlock"
+)
 # The generic agent-side block: producer skills emit it, and the codex lanes
 # emit it for engine-round, unresolvable-engine and finalize failures. Named so
 # those producers share one spelling (#3438).
@@ -256,19 +265,15 @@ EXTERNAL_STATE_BLOCKER_REASON: Literal["external_state_block"] = "external_state
 # `cw dev-queue approve --scope-drift` can gate on it: that path applies only
 # to a row parked with exactly this blocked_reason (#2337).
 PLAN_SCOPE_DRIFT_BLOCKER_REASON: Literal["plan_scope_drift"] = "plan_scope_drift"
-# blocker.reason the Claude-native review stage emits when preflight finds a
-# repo review engine skill path touched by the branch (#3039, RFC 0017 I1). The
-# row parks until `cw review engine allow` names the HEAD.
-REVIEW_ENGINE_MODIFIED_BLOCKER_REASON: Literal["review_engine_modified"] = (
-    "review_engine_modified"
-)
 # blocker.reason a review lane emits when the client configures a repo review
 # engine its backend cannot run (#3216, RFC 0018 A4): opencode and local refuse
 # in the dispatch pre-flight (cause=backend_unsupported); the codex lane
 # refuses at the start of the background run when the default-branch skill has
-# no usable cw-engine.json (cause=no_codex_manifest, codex_not_declared or
-# manifest_invalid). Never retryable: the operator fixes the config or the
-# manifest, then requeues.
+# an invalid cw-engine.json or one that does not declare codex
+# (cause=manifest_invalid or codex_not_declared; no_codex_manifest is no longer
+# emitted since #4332, a skill with no manifest runs one codex turn, though
+# older parked rows carry it). Never retryable: the operator fixes the config or
+# the manifest, then requeues.
 # Compatibility export: the canonical value lives in the neutral stage
 # pre-flight vocabulary so producers and readers share one definition.
 REVIEW_ENGINE_UNSUPPORTED_BACKEND_BLOCKER_REASON: Literal[
@@ -354,13 +359,14 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             "plan_deviation",
             REVIEW_OPERATOR_ACTIONABLE_BLOCKER_REASON,
             PLAN_SCOPE_DRIFT_BLOCKER_REASON,
-            REVIEW_ENGINE_MODIFIED_BLOCKER_REASON,
             REVIEW_CONFIRM_MUST_FIX_BLOCKER_REASON,
             GATE_TIMEOUT_BLOCKER_REASON,
             GATE_NOT_RUN_BLOCKER_REASON,
             AWAITING_CI_EVIDENCE_BLOCKER_REASON,
             PLAN_UNREVIEWABLE_BLOCKER_REASON,
             PLAN_UNSOUND_BLOCKER_REASON,
+            PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON,
+            PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
             "ambiguity_scan_unconverged",
             "deferred_stub_unresolved",
             "scope_tier_stale",
@@ -435,6 +441,10 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             "codex_review_partial",
             "codex_review_unparseable",
             "codex_review_worktree_mutated",
+            # #4171: a codex turn hit the account usage limit; owned by
+            # cw.codex_review._const (lockstep-pinned in
+            # tests/test_auto_dev_result.py).
+            "codex_usage_limit",
             "fix_loop_diverging",
             "multiple_result_blocks",
             "no_result_emitted",

@@ -22,6 +22,7 @@ from cw.codex_review import (
     CODEX_INPUT_TOO_LARGE,
     CODEX_MAX_PROMPT_CHARS,
     CODEX_MODEL_CAPACITY,
+    CODEX_USAGE_LIMIT,
     INPUT_SIZES_PATTERN,
     STAGE4A_MERGE_GATE,
     STAGE4B_PR_CREATE,
@@ -35,6 +36,10 @@ from cw.codex_review._const import (
     _lean_profile_argv,
 )
 from cw.executor_diagnostics import ExecutorFailureCategory
+from cw.review_engine.constants import (
+    AGGREGATION_FAILED_REASONS,
+    AGGREGATION_REASON_CODEX_USAGE_LIMIT,
+)
 
 
 def test_category_to_reason_mapping_is_total() -> None:
@@ -76,6 +81,15 @@ def test_finalize_stage_constants_are_the_wire_values() -> None:
 def test_codex_model_capacity_is_transient() -> None:
     """#1836: a provider-capacity blip must be retry-eligible, not parked."""
     assert CODEX_MODEL_CAPACITY in _TRANSIENT_FAILURE_REASONS
+
+
+def test_codex_usage_limit_is_transient_and_backend_down() -> None:
+    """#4171: a usage limit resets on its own and says the backend is unusable."""
+    assert CODEX_USAGE_LIMIT == "codex_usage_limit"
+    assert CODEX_USAGE_LIMIT in _TRANSIENT_FAILURE_REASONS
+    assert CODEX_USAGE_LIMIT in BACKEND_DOWN_REASONS
+    assert AGGREGATION_REASON_CODEX_USAGE_LIMIT == CODEX_USAGE_LIMIT
+    assert CODEX_USAGE_LIMIT in AGGREGATION_FAILED_REASONS
 
 
 def test_codex_model_capacity_is_its_own_reason_code() -> None:

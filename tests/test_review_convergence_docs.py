@@ -1360,7 +1360,7 @@ def test_sparse_skip_token_is_never_appended_in_clean_mode() -> None:
     content = _cmd(REVIEW)
     window = _after(
         content,
-        "**Clean mode (#2787): the sparse-feedback skip never fires.**",
+        "**Clean mode: the sparse-feedback skip never fires.**",
         span=900,
     )
     assert "`rereview_skipped_sparse` is never appended in clean mode" in window

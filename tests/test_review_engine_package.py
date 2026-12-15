@@ -40,10 +40,8 @@ EXPECTED_ALL = {
 HEAVY = (
     "context",
     "skill",
-    "preflight",
     "materialize",
     "record",
-    "allow",
     "validate",
     "manifest_source",
 )
@@ -119,6 +117,7 @@ def test_failure_and_refusal_vocabularies_are_pinned() -> None:
         "engine_role_failed",
         "engine_aggregation_failed",
         "engine_completion_check_failed",
+        "engine_turn_failed",
     }
     assert {r.value for r in EngineRouteRefusalCode} == {
         "engine_reject_forbidden",
@@ -167,6 +166,7 @@ def test_codex_failure_reason_vocabularies_are_pinned() -> None:
         "codex_error",
         "codex_model_capacity",
         "codex_input_too_large",
+        "codex_usage_limit",
         "missing_output",
         "empty_output",
         "invalid_json",

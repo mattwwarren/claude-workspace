@@ -59,16 +59,19 @@ CLAUDE_NATIVE_CAPABILITIES = HarnessCapabilities(
 CODEX_CAPABILITIES = HarnessCapabilities(
     harness=Harness.CODEX,
     stages=frozenset({Stage.PLAN, Stage.IMPL, Stage.REVIEW, Stage.FINALIZE}),
-    skills=False,
-    subagents=False,
+    skills=True,
+    subagents=True,
     binding_probe=BindingProbeKind.BACKEND_MCP_CONFIG,
     clean_mode_review=True,
     review_engine=True,
     repair_entry=RepairEntry.SUPPORTED,
     tool_narrowing=ToolNarrowing.PER_TOOL,
     # RFC 0022 P2 (#4105): MCP is INHERENT, since `_disable_others`
-    # (tracker_io/_argv.py:120) already disables every non-target server on each
-    # codex argv. Skills are NONE: codex has no skill loader to restrict.
+    # (tracker_io/_argv.py:120) disables every non-target server on the
+    # lean-profile argv; the one-turn engine turn (#4332) and the plan stations
+    # run on the developer's configuration. Skills are NONE: cw passes no
+    # skill-narrowing flag. `skills` and `subagents` are True because the engine
+    # turn runs a skill that may spawn sub-agents (RFC 0025 D-1).
     mcp_context_narrowing=ContextNarrowing.INHERENT,
     skill_context_narrowing=ContextNarrowing.NONE,
     usage_source=UsageSource.CODEX_JSON_EVENTS,
