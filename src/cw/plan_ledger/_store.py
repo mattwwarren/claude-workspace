@@ -118,7 +118,7 @@ def read_ledger(task: TicketTask) -> PlanLedger | None:
     """Return the row's stored ledger, or None when the row has no digest.
 
     Raises :class:`LedgerUntrustedError` (``missing``, ``mismatch``,
-    ``invalid`` or ``too_new``). Any other OSError propagates raw.
+    ``invalid`` or ``too_new``). An OSError on the file read is ``invalid``.
     """
     digest = task.plan_ledger_digest
     if digest is None:
@@ -132,6 +132,9 @@ def read_ledger(task: TicketTask) -> PlanLedger | None:
     except FileNotFoundError as exc:
         msg = "plan ledger file is missing"
         raise LedgerUntrustedError(msg, reason="missing") from exc
+    except OSError as exc:
+        msg = f"plan ledger unreadable: {type(exc).__name__}"
+        raise LedgerUntrustedError(msg, reason="invalid") from exc
     if hashlib.sha256(raw).hexdigest() != digest:
         msg = "plan ledger bytes do not hash to the row digest"
         raise LedgerUntrustedError(msg, reason="mismatch")
