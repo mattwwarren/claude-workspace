@@ -158,7 +158,7 @@ def _extract_terminal_error_message(stdout: str) -> str | None:
     Deliberately **not** folded into :class:`ReviewerRunMetrics` (#1836): that
     bag's documented invariant (R3, #1710) is that it is purely observational
     — no health, blocking, or gate decision reads any of it — and this value's
-    entire purpose is to drive one (``_roles._is_model_capacity_error`` ->
+    entire purpose is to drive one (``_turn_errors._is_model_capacity_error`` ->
     retry-eligibility). A free function keeps audit telemetry and failure
     classification on the separate sides of the boundary the module already
     implies.

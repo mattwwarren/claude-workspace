@@ -160,13 +160,13 @@ from cw.codex_review._roles import (
     _classify_codex_output_failure,
     _codex_scratch_dir,
     _is_audit_flag_rejection,
-    _is_model_capacity_error,
     _reasoning_effort_argv,
     _run_codex_role,
     _slug,
     run_codex_roles,
 )
 from cw.codex_review._shard import INPUT_TOO_LARGE_CAUSE, ReviewInputTooLargeError
+from cw.codex_review._turn_errors import _is_model_capacity_error
 from cw.codex_review._verdict import (
     _CONFIDENCE_ANNOTATION,
     _format_failures_detail,
