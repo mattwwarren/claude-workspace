@@ -1311,38 +1311,18 @@ class TestStubGhApi:
         self, tmp_path: Path
     ) -> None:
         body = '{"workflow_runs":[{"conclusion":"success"}]}'
-        _tool_fakes.stub_gh_api(tmp_path, response=body)
-        env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
-        result = subprocess.run(
+        env = shim_env(_tool_fakes.stub_gh_api(tmp_path, response=body))
+        result = _run(
             ["gh", "api", "repos/o/r/actions", "--jq", ".workflow_runs[0].conclusion"],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
+            env,
         )
         assert (result.returncode, result.stdout.strip()) == (0, "success")
 
-        rejected = subprocess.run(
-            ["gh", "issue", "list"],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        rejected = _run(["gh", "issue", "list"], env)
         assert rejected.returncode == 2
 
         failing_dir = tmp_path / "failing"
         failing_dir.mkdir()
-        _tool_fakes.stub_gh_api(failing_dir, response="", exit_code=4)
-        failing_env = {
-            **os.environ,
-            "PATH": f"{failing_dir / 'bin'}:{os.environ['PATH']}",
-        }
-        failed = subprocess.run(
-            ["gh", "api", "x"],
-            env=failing_env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        failing_bin = _tool_fakes.stub_gh_api(failing_dir, response="", exit_code=4)
+        failed = _run(["gh", "api", "x"], shim_env(failing_bin))
         assert failed.returncode == 4

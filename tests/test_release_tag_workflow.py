@@ -1222,7 +1222,7 @@ def test_decline_job_fails_loudly_with_the_rerun_command(tmp_path: Path) -> None
         check=False,
     )
     assert result.returncode == 1
-    assert "::error::" in result.stdout
+    assert ERROR_PREFIX in result.stdout
     text = summary.read_text(encoding="utf-8")
     for needle in (
         "cancelled",
@@ -1291,7 +1291,7 @@ def test_ci_status_without_success_fails_a_real_dispatch(
         make_git_repo, tmp_path, response=response, dry_run="false"
     )
     assert result.returncode == 1
-    assert "::error::" in result.stdout
+    assert ERROR_PREFIX in result.stdout
     assert outputs["green"] == "false"
     assert head in summary.read_text(encoding="utf-8")
 
@@ -1304,7 +1304,7 @@ def test_ci_status_without_success_only_warns_in_dry_run(
     )
     assert result.returncode == 0, result.stderr
     assert outputs["green"] == "false"
-    assert "::warning::" in result.stdout
+    assert WARNING_PREFIX in result.stdout
 
 
 def test_ci_status_api_failure_fails_the_step(

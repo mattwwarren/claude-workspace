@@ -194,6 +194,21 @@ def _recording_prelude() -> str:
     return "\n".join(lines) + "\n"
 
 
+def _capture_option(option: str, variable: str) -> str:
+    """Script lines that set *variable* to the argument following *option*."""
+    return (
+        f"{variable}=\n"
+        "previous=\n"
+        'for arg in "$@"; do\n'
+        f'  if [ "$previous" = "{option}" ]; then\n'
+        f'    {variable}="$arg"\n'
+        "    break\n"
+        "  fi\n"
+        '  previous="$arg"\n'
+        "done\n"
+    )
+
+
 # Characters a ``RecordingShim`` response key may not carry: it is spliced
 # into a double-quoted ``case`` pattern.
 _UNSAFE_KEY_CHARS = frozenset('"$`\\*?[')
@@ -469,19 +484,8 @@ def stub_gh_issue_list(
         'if [ "$1 $2" != "issue list" ]; then\n'
         f"{other}"
         "fi\n"
-        "jq_filter=\n"
-        "app_filter=\n"
-        "previous=\n"
-        'for arg in "$@"; do\n'
-        '  if [ "$previous" = "--app" ]; then\n'
-        '    app_filter="$arg"\n'
-        "  fi\n"
-        '  if [ "$previous" = "--jq" ]; then\n'
-        '    jq_filter="$arg"\n'
-        "    break\n"
-        "  fi\n"
-        '  previous="$arg"\n'
-        "done\n"
+        f"{_capture_option('--app', 'app_filter')}"
+        f"{_capture_option('--jq', 'jq_filter')}"
         'if [ "$app_filter" != "github-actions" ]; then\n'
         '  echo "missing --app github-actions filter" >&2\n'
         "  exit 2\n"
@@ -2015,15 +2019,7 @@ def stub_gh_api(tmp_path: Path, *, response: str, exit_code: int = 0) -> Path:
         '  echo "unexpected gh invocation: $@" >&2\n'
         "  exit 2\n"
         "fi\n"
-        "jq_filter=\n"
-        "previous=\n"
-        'for arg in "$@"; do\n'
-        '  if [ "$previous" = "--jq" ]; then\n'
-        '    jq_filter="$arg"\n'
-        "    break\n"
-        "  fi\n"
-        '  previous="$arg"\n'
-        "done\n"
+        f"{_capture_option('--jq', 'jq_filter')}"
         f"if [ {exit_code} -ne 0 ]; then\n"
         f"  exit {exit_code}\n"
         "fi\n"
