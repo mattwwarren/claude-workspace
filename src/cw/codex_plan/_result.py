@@ -90,6 +90,10 @@ PLAN_STATUS_IGNORED_PREFIX: Final = "plan status ignored: "
 #: A revise-turn dispute cw did not record (#4254): unlisted, duplicate or
 #: blank.
 PLAN_DISPUTE_IGNORED_PREFIX: Final = "plan dispute ignored: "
+#: A reviewer ``resolved`` on a decision with no attributable operator answer,
+#: recorded as ``open`` instead (#4256):
+#: ``<prefix>Plan Reviewer <id> reason=no_attributable_answer``.
+PLAN_DECISION_UNATTRIBUTED_PREFIX: Final = "plan decision answer unattributed: "
 #: A completing run replaced an existing ``.cw/plan.md`` (#3498):
 #: ``plan_md_replaced: old=<fp|unreadable> new=<fp> backup=<ok|failed>``.
 PLAN_MD_REPLACED_PREFIX: Final = "plan_md_replaced: "

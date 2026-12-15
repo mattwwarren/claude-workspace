@@ -74,7 +74,7 @@ def has_approval_token(body: str) -> bool:
     )
 
 
-def _parse_time(value: object) -> datetime | None:
+def parse_time(value: object) -> datetime | None:
     """An ISO-8601 instant, naive values read as UTC; ``None`` when unparsable."""
     if not isinstance(value, str):
         return None
@@ -101,7 +101,7 @@ def no_authority_delta(
         else approved_at.replace(tzinfo=UTC)
     )
     for comment in observation.comments:
-        created = _parse_time(comment.get("createdAt"))
+        created = parse_time(comment.get("createdAt"))
         if created is None or created > cutoff:
             return False
     return True
@@ -237,5 +237,6 @@ __all__ = [
     "is_double_duty",
     "is_stale",
     "no_authority_delta",
+    "parse_time",
     "persisted_body_sha",
 ]

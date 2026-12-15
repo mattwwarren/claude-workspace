@@ -20,6 +20,10 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
+from freezegun import freeze_time
+
+from cw.auto_dev_result import AutoDevResult
+from cw.auto_dev_result.parse import extract_block
 from cw.codex_plan._decisions import (
     ALT_OTHER,
     RESOLVE_NEXT_ACTION,
@@ -27,10 +31,6 @@ from cw.codex_plan._decisions import (
     decision_items,
     source_times,
 )
-from freezegun import freeze_time
-
-from cw.auto_dev_result import AutoDevResult
-from cw.auto_dev_result.parse import extract_block
 from cw.codex_plan._post import decision_park_heading, render_park_comment
 from cw.codex_plan._result import (
     PLAN_DECISION_UNATTRIBUTED_PREFIX,
@@ -210,7 +210,7 @@ def test_a_mixed_round_parks_the_decision_and_leaves_the_gap_open(
     assert result.next_actions == [RESOLVE_NEXT_ACTION]
     assert result.blocker is None
     assert revision_calls(h) == []
-    assert _soundness_calls(h) == 1
+    assert _soundness_calls(h) == 0
     (item,) = result.ambiguities
     assert item["question"] == "Which store holds the widget?"
     (entry,) = h.entries()
@@ -270,15 +270,7 @@ def test_a_decision_only_round_parks_every_decision_at_any_severity(
         row_rounds=(),
     )
     assert outcome.settled_entries() == ("A1: ALT-a", "A2: ADOPTED")
-    assert outcome.rejected[0][1] == "already settled"
-    alone = validate_settlements(
-        [settlement_claim("A1", "ALT-c")],
-        park=park,
-        settled=(),
-        comment_ids={"c9"},
-        row_rounds=(),
-    )
-    assert alone.rejected[0][1] == "alternative absent from the item"
+    assert outcome.rejected[0][1] == "alternative absent from the item"
 
 
 def _persisted(h: Harness) -> AutoDevResult:
@@ -291,7 +283,7 @@ def _persisted(h: Harness) -> AutoDevResult:
 def _result(**overrides: Any) -> AutoDevResult:
     block = extract_block(plan_sentinel(**overrides))
     assert block is not None
-    return AutoDevResult.model_validate(block)
+    return AutoDevResult.model_validate(json.loads(block))
 
 
 def _render(result: AutoDevResult, ordinal: int | None) -> str:

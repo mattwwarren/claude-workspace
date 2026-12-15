@@ -1,21 +1,25 @@
-"""The codex PLAN review rounds (RFC 0024 P3, #4254).
+"""The codex PLAN review rounds (RFC 0024 P3, #4254; P4, #4256).
 
 A binding station block enters :func:`review_rounds`, which loops while the
 stations still block, in this order:
 
 1. ``plan_review_deadlock`` (the ledger stamped a deadlock): park with the
    ``## Blocking Review Findings`` comment naming both sides and the rule.
-2. A block with no MUST_FIX lines (structural, capacity, an untrusted
-   ledger, invalid statuses, open decisions only) goes back to the caller,
-   which blocks on it.
-3. A Plan Soundness MUST_FIX blocks ``plan_unsound`` at once.
-4. After :data:`MAX_PLAN_REVISIONS` revisions, ``plan_review_unconverged``.
-5. Otherwise one more revision: the reviser fixes or disputes each listed
+2. An open decision on the ledger (a Plan Reviewer block with a decision
+   section): the decision park (:func:`cw.codex_plan._decisions.park_exit`),
+   ``ambiguities_pending_resolution``, with the open gaps left unrevised.
+3. A block with no MUST_FIX lines (structural, capacity, an untrusted
+   ledger, invalid statuses) goes back to the caller, which blocks on it.
+4. A Plan Soundness MUST_FIX blocks ``plan_unsound`` at once.
+5. After :data:`MAX_PLAN_REVISIONS` revisions, ``plan_review_unconverged``.
+6. Otherwise one more revision: the reviser fixes or disputes each listed
    finding, the disputes and asked ids are recorded, then gate set B, the
    approval check and the binding stations run again.
 
 The resolutions revision (the resume gate's, :mod:`cw.codex_plan._resume`)
-never enters this loop, so it is not charged to the budget.
+never enters this loop, so it is not charged to the budget; nor is the
+decision park charged to the scan round counter. A resumed dispatch after a
+decision park starts a fresh revision budget.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from cw.auto_dev_result.schema._vocab import (
     PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON,
 )
 from cw.codex_plan._approval import NO_APPROVAL, ApprovalFacts
+from cw.codex_plan._decisions import park_exit
 from cw.codex_plan._exits import (
     _Exit,
     _gate,
@@ -111,16 +116,23 @@ def _unconverged(block: StationBlock) -> StationBlock:
 
 
 def _terminal(
-    run: _Run, plan_text: str, stations: StationsOutcome, revisions: int
+    run: _Run,
+    result: AutoDevResult,
+    plan_text: str,
+    stations: StationsOutcome,
+    revisions: int,
+    park_ordinal: int,
 ) -> tuple[str, StationsOutcome] | _Exit | StationBlock:
     """The round's end, if it ends here; else the block one more revision fixes."""
     block = stations.block
-    if block is None or (
-        block.reason != PLAN_REVIEW_DEADLOCK_BLOCKER_REASON and not block.must_fix
-    ):
+    if block is None:
         return plan_text, stations
     if block.reason == PLAN_REVIEW_DEADLOCK_BLOCKER_REASON:
         exit_ = _deadlock_exit(run, plan_text, block)
+    elif block.decision_section and block.role == PLAN_REVIEWER:
+        exit_ = park_exit(run, result, plan_text, park_ordinal=park_ordinal)
+    elif not block.must_fix:
+        return plan_text, stations
     elif block.role != PLAN_REVIEWER:
         exit_ = blocking_findings_exit(
             run, plan_text, block, revision_ran=revisions > 0
@@ -237,11 +249,16 @@ def review_rounds(
     *,
     target: _McpTarget,
     approval: ApprovalFacts = NO_APPROVAL,
+    park_ordinal: int = 0,
 ) -> tuple[str, StationsOutcome] | _Exit:
-    """Step 1f.4 on a binding station block (see the module docstring)."""
+    """Step 1f.4 on a binding station block (see the module docstring).
+
+    *park_ordinal* is the round's park comment count; a decision park is the
+    next one.
+    """
     revisions = 0
     while True:
-        end = _terminal(run, plan_text, stations, revisions)
+        end = _terminal(run, result, plan_text, stations, revisions, park_ordinal)
         if not isinstance(end, StationBlock):
             return end
         revisions += 1

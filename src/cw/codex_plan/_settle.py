@@ -252,6 +252,18 @@ def validate_settlements(
     return SettleOutcome(accepted=tuple(accepted), rejected=tuple(rejected))
 
 
+def parse_item_id(item_id: str) -> tuple[int, str, int] | None:
+    """``(park ordinal, letter, number)`` of an item id; ``None`` when not one.
+
+    A bare id (``A1``) is park ordinal 1; ``R<k>.A1`` is ordinal ``k``.
+    """
+    match = _ITEM_ID.fullmatch(item_id)
+    if match is None:
+        return None
+    ordinal = int(match.group("round")) if match.group("round") else 1
+    return ordinal, match.group("letter"), int(match.group("number"))
+
+
 def unresolved_stubs(plan_text: str) -> list[str]:
     """The ``## Deferred Premises`` lines still carrying :data:`DEFERRED_STUB`."""
     stubs: list[str] = []
@@ -271,6 +283,7 @@ __all__ = [
     "ParkState",
     "SettleOutcome",
     "park_state",
+    "parse_item_id",
     "unlabelled",
     "unresolved_stubs",
     "validate_settlements",
