@@ -162,22 +162,37 @@ def row() -> Any:
     return task
 
 
-def snapshot(h: Harness, comments: Sequence[tuple[str, str, str]] = ()) -> None:
-    """The GitHub snapshot read a resumed round makes, with *comments*."""
-    h.gh.reply(*_VIEW, stdout=issue_envelope_json(comments))
+def snapshot(
+    h: Harness,
+    comments: Sequence[tuple[str, str, str]] = (),
+    *,
+    body: str | None = None,
+    observed: bool = True,
+) -> None:
+    """The GitHub snapshot read a resumed round makes, with *comments*.
+
+    *body* replaces the issue body; *observed* False makes the read fail, so
+    the round's tracker state is unobserved.
+    """
+    if not observed:
+        h.gh.reply(*_VIEW, returncode=1, stderr="gh: unavailable")
+        return
+    h.gh.reply(*_VIEW, stdout=issue_envelope_json(comments, body=body))
 
 
 def redispatch(
     h: Harness,
     *,
     comments: Sequence[tuple[str, str, str]] = (),
+    body: str | None = None,
+    observed: bool = True,
     **updates: object,
 ) -> None:
     """A second dispatch of the same row: its ledger digest and resolutions kept.
 
     The first dispatch's draft stays in the worktree, so the second one is a
-    resumed round. *updates* override row fields; *comments* are the
-    snapshot's ``(id, body, createdAt)`` comments.
+    resumed round. *updates* override row fields; *comments*, *body* and
+    *observed* shape the snapshot (:func:`snapshot`).
     """
     current = row()
     seed_codex_stage_run(
@@ -191,7 +206,7 @@ def redispatch(
             **updates,
         },
     )
-    snapshot(h, comments)
+    snapshot(h, comments, body=body, observed=observed)
 
 
 __all__ = [

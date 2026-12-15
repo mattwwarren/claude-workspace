@@ -64,9 +64,6 @@ from tests._shared.plan_round_harness import (
     gap as _gap,
 )
 from tests._shared.plan_round_harness import (
-    gap_and_decision as _gap_and_decision,
-)
-from tests._shared.plan_round_harness import (
     ledger as _ledger,
 )
 from tests._shared.plan_round_harness import (
@@ -157,10 +154,18 @@ def _gap_line(record: Any) -> str:
     )
 
 
+def _shown_severity(record: Any) -> str:
+    """The severity a decision line shows: the delta's downgrade, if any."""
+    shown: str = (
+        record.effective_severity if record.outside_delta else record.original_severity
+    )
+    return shown
+
+
 def _decision_section(record: Any) -> str:
     return (
         f"{PLAN_REVIEWER} open decisions:\n"
-        f"- {PLAN_REVIEWER} (decision) [{record.original_severity}] {record.id}"
+        f"- {PLAN_REVIEWER} (decision) [{_shown_severity(record)}] {record.id}"
         f" {record.summary} — {record.consequence}\n"
         f"Record each choice with: {_RESOLVE}"
     )
@@ -189,7 +194,7 @@ def test_unresolved_at_the_cap_parks_unconverged(
 ) -> None:
     h = harness()
     add_turn(h.runner, PLAN)
-    _stations(h, reviewer=[_gap_and_decision(), _open(), _open(), _open()])
+    _stations(h, reviewer=[_must_fix(), _open(), _open(), _open()])
     for index in range(3):
         _revision(h, revise_turn_result(_take(index)), times=1)
     result = h.run()
@@ -197,15 +202,13 @@ def test_unresolved_at_the_cap_parks_unconverged(
     assert result.blocker.reason == "plan_review_unconverged"
     assert len(_revision_calls(h)) == 3
     ledger = _ledger()
-    section = _decision_section(_decision(ledger))
     assert result.blocker.details.startswith(
         "plan review unresolved after 3 revisions:\n- Plan Reviewer [MUST_FIX] PF-"
     )
-    assert result.blocker.details.endswith(f"\n{section}")
+    assert "open decisions" not in result.blocker.details
     text = _comment(h)
     assert text.startswith("## Blocking Review Findings\n\n")
     assert f"### {PLAN_REVIEWER} — MUST_FIX\n\n{_gap_line(_gap(ledger))}" in text
-    assert text.endswith(f"\n\n{section}\n")
     assert _errored()[-1]["error_kind"] == "plan_review_unconverged"
     assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
     assert not ledger.completed
@@ -216,7 +219,12 @@ def test_deadlock_before_the_cap_on_an_unchanged_section(
 ) -> None:
     h = harness()
     add_turn(h.runner, PLAN)
-    _stations(h, reviewer=[_gap_and_decision(), _open(), _open()])
+    # The decision appears in the same review that stamps the deadlock, so
+    # the deadlock wins over the decision park and still lists it.
+    late_decision = reviewer_reply(
+        default_status="open", severity=_MUST_FIX, plan_fields={"kind": "decision"}
+    )
+    _stations(h, reviewer=[_must_fix(), _open(), late_decision])
     _revision(h, revise_turn_result(REVISED))
     result = h.run()
     assert result.blocker is not None
@@ -340,32 +348,6 @@ def test_a_row_resolution_releases_the_deadlock_and_reaches_the_reviewer(
     ]
     assert "## Operator Resolutions\n\n- Round 1: use redis" in reviewer_prompts[-1]
     assert "## Operator Resolutions" not in reviewer_prompts[0]
-
-
-def test_an_open_decision_blocks_with_no_revision(
-    harness: Callable[..., Harness],
-) -> None:
-    h = harness()
-    add_turn(h.runner, PLAN)
-    _stations(
-        h,
-        reviewer=[
-            station_findings_doc(
-                PLAN_REVIEWER, severity=_MUST_FIX, plan_fields={"kind": "decision"}
-            )
-        ],
-    )
-    _revision(h, revise_turn_result(REVISED))
-    result = h.run()
-    assert result.blocker is not None
-    assert result.blocker.reason == "plan_unreviewable"
-    assert result.blocker.retry_eligible is False
-    assert _revision_calls(h) == []
-    ledger = _ledger()
-    assert result.blocker.details == _decision_section(_decision(ledger))
-    assert h.entries() == []
-    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
-    assert not ledger.completed
 
 
 def test_a_missing_status_blocks_like_a_rejected_finding(
