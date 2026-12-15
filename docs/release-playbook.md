@@ -150,8 +150,17 @@ the recovery depends on which run failed:
   by its name, which carries the tested commit:
   `gh run list --workflow "Release Tag" --limit 50 --json databaseId,displayTitle,conclusion --jq '.[] | select(.displayTitle | endswith("<full-release-sha>"))'`,
   then `gh run rerun <run-id>`. The tag and release guards keep this idempotent.
-  If the rerun fails the same way (for example the tag push is refused), cut
-  the tag with `scripts/release.sh <version>` from that commit.
+  If the rerun fails the same way, check whether the tag reached `origin`
+  (`git ls-remote --tags origin v<version>`):
+  - **Tag missing** (for example the tag push is refused): cut it with
+    `scripts/release.sh <version>` from that commit.
+  - **Tag exists** and only the GitHub Release is missing: `scripts/release.sh`
+    fails on an existing tag, so do not use it. Check that the tag points at the
+    release commit (`git fetch origin tag v<version>`, then
+    `git rev-list -n1 v<version>`), then run
+    `gh workflow run release-tag.yml --ref v<version> -f dry_run=false`, which
+    skips tag creation and creates the release. That dispatch also runs the
+    repo-wide drift closer (see the drift bullet below).
 - **Manual dispatch** with `dry_run=false` refuses an untagged commit that has
   no successful `CI` run on `main`.
 - **Dispatch-drift issues were left open** (the closer failed partway, or the
