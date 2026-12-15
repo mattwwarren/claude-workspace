@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Literal
 from cw.binding_probe import BindingProbe, ProbeCause, Reach, probe_binding
 from cw.binding_tools import ToolCheck, ToolState, check_tools
 from cw.dispatch.claim.codex_capability import _cached_codex_capability_diagnosis
+from cw.dispatch.claim.events import _emit_codex_usage_limited_skip_event
 from cw.dispatch.claim.outcome import park_before_spawn, reset_park_streak
 from cw.dispatch.claim.scope_recovery_gate import hold_unready_scope_recovery
 from cw.executor import resolve_executor_config
@@ -42,6 +43,7 @@ from cw.tracker import TRACKER_GITHUB_ISSUES, resolve_tracker
 from cw.tracker_io._argv import is_valid_name
 
 if TYPE_CHECKING:
+    from datetime import datetime
     from pathlib import Path
 
     from cw.dispatch.claim.outcome import _SpawnOutcome
@@ -392,6 +394,37 @@ def resolve_binding_hits(
     return hits
 
 
+def _stage_runs_on_codex(task: TicketTask, client: ClientConfig) -> bool:
+    """Whether *task*'s current stage resolves to the codex backend."""
+    return resolve_executor_config(task.stage, task, client).backend == CODEX_BACKEND
+
+
+def skip_for_codex_usage_limit(
+    task: TicketTask,
+    *,
+    client: ClientConfig,
+    client_name: str,
+    until: datetime | None,
+    now: datetime,
+) -> bool:
+    """Whether the live codex hold leaves *task* PENDING this tick (#4171).
+
+    The claim's screen against the host-wide hold of
+    :mod:`cw.codex_limit_window`. Only a row whose stage resolves to the codex
+    backend is held; a Claude or opencode row behind it claims as usual, and a
+    held row takes no slot. A held row writes nothing and is charged nothing:
+    one per-ticket ``dispatch.tick`` with ``skip_reason: codex_usage_limited``
+    records it. *until* is the hold read once per client per tick, outside the
+    queue lock.
+    """
+    if until is None or now >= until:
+        return False
+    if not _stage_runs_on_codex(task, client):
+        return False
+    _emit_codex_usage_limited_skip_event(client_name, task.ticket_id)
+    return True
+
+
 def preflight_before_spawn(
     task: TicketTask, client: ClientConfig
 ) -> _SpawnOutcome | None:
@@ -407,7 +440,7 @@ def preflight_before_spawn(
     held = hold_unready_scope_recovery(task, client)
     if held is not None:
         return held
-    if resolve_executor_config(task.stage, task, client).backend != CODEX_BACKEND:
+    if not _stage_runs_on_codex(task, client):
         return None
     probe = _cached_codex_capability_diagnosis()
     if probe.diagnosis is None:

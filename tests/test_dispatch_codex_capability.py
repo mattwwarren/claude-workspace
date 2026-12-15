@@ -34,8 +34,8 @@ from cw.dispatch import (
 )
 from cw.dispatch.claim.codex_capability import (
     _CODEX_CAPABILITY_PROBE_TIMEOUT_TTL_SECONDS,
-    skip_for_codex_usage_limit,
 )
+from cw.dispatch.claim.preflight_reach import skip_for_codex_usage_limit
 from cw.events import read_events
 from cw.executor import (
     CODEX_VERSION_PROBE_TIMEOUT,
@@ -334,7 +334,7 @@ class TestCodexUsageLimitScreen:
         held: bool,
     ) -> None:
         monkeypatch.setattr(
-            "cw.dispatch.claim.codex_capability.resolve_executor_config",
+            "cw.dispatch.claim.preflight_reach.resolve_executor_config",
             lambda *_a, **_k: StageExecutorConfig(backend=backend),
         )
         now = datetime.now(UTC)
@@ -412,7 +412,7 @@ class TestCodexUsageLimitScreen:
         priority: list[str] | None,
     ) -> None:
         monkeypatch.setattr(
-            "cw.dispatch.claim.codex_capability.resolve_executor_config",
+            "cw.dispatch.claim.preflight_reach.resolve_executor_config",
             lambda *_a, **_k: StageExecutorConfig(backend=CODEX_BACKEND),
         )
         add_ticket(TicketTask(ticket_id="GEN-CUL-4", client="test-client"))

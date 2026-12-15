@@ -34,7 +34,6 @@ from cw.dev_queue.dispositions import (
 )
 from cw.dev_queue.gate_backoff import clear_gate_block_wait, gate_wait_released
 from cw.dev_queue.next_commands import dev_queue_command
-from cw.dispatch.claim.codex_capability import skip_for_codex_usage_limit
 from cw.dispatch.claim.events import (
     _emit_attempt_cap_attention_event,
     _emit_attempt_cap_blocked_event,
@@ -48,7 +47,10 @@ from cw.dispatch.claim.events import (
     emit_adoption_attention_event,
 )
 from cw.dispatch.claim.merge_prerequisite import park_unmet_merge_prerequisite
-from cw.dispatch.claim.preflight_reach import BINDING_STAGES
+from cw.dispatch.claim.preflight_reach import (
+    BINDING_STAGES,
+    skip_for_codex_usage_limit,
+)
 from cw.dispatch.claim.review_capability import park_review_capability_unmet
 from cw.dispatch.ticket_state_gate import TICKET_CLOSED_CANCEL_REASON
 from cw.dispatch_state_ticket_state import (
