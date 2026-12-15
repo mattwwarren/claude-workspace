@@ -150,6 +150,11 @@ the recovery depends on which run failed:
   by its name, which carries the tested commit:
   `gh run list --workflow "Release Tag" --limit 50 --json databaseId,displayTitle,conclusion --jq '.[] | select(.displayTitle | endswith("<full-release-sha>"))'`,
   then `gh run rerun <run-id>`. The tag and release guards keep this idempotent.
+  A rerun replays the original event, so before it creates a missing tag an
+  automatic run reads the triggering CI run as it is now. It fails unless that
+  run is completed, successful and for the checked-out commit. If a later attempt
+  of that CI run failed, was cancelled or has not finished, get CI green instead
+  (the first bullet above); the green run tags the commit.
   If the rerun fails the same way, check whether the tag reached `origin`
   (`git ls-remote --tags origin v<version>`):
   - **Tag missing** (for example the tag push is refused): cut it with

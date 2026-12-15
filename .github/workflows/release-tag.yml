@@ -75,7 +75,7 @@ jobs:
     # No gates run here (#4349); CI already tested this commit.
     timeout-minutes: 10
     permissions:
-      # `actions: read` lets a manual dispatch look up the CI result.
+      # `actions: read` lets the job look up the CI result.
       actions: read
       contents: write
       # `issues: write` is for the "Close dispatch-drift issues" step below;
@@ -192,6 +192,31 @@ jobs:
               exit 1
             fi
           fi
+
+      # A rerun of this workflow replays its first event, so the job condition can
+      # still read `success` after a later attempt of that CI run failed or was
+      # cancelled (#4349). Read the run as it is now. This fails the job for the
+      # same `gh release create` reason as the step above; a failed lookup fails
+      # it too, through the shell's `-e`.
+      - name: Require the triggering CI run to still be successful
+        id: triggering-run
+        if: >
+          steps.guard.outputs.match == 'true' &&
+          steps.tag.outputs.exists == 'false' &&
+          github.event_name == 'workflow_run'
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          SHA=$(git rev-parse HEAD)
+          STATE=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" \
+            --jq '"\(.status) \(.conclusion) \(.head_sha)"')
+          if [ "$STATE" != "completed success $SHA" ]; then
+            MESSAGE="CI run $RUN_ID now reads '$STATE', not 'completed success $SHA', so it will not be tagged. A green run of that CI tags it; rerun with: gh run rerun $RUN_ID"
+            echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$MESSAGE"
+            exit 1
+          fi
+          echo "CI run $RUN_ID is still successful for $SHA."
 
       - name: Create and push tag
         if: >

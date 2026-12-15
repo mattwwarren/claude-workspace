@@ -1133,6 +1133,8 @@ CANCELLED_RUNS = (FIXTURES_DIR / "gh_api_ci_runs_cancelled.json").read_text(
     encoding="utf-8"
 )
 EMPTY_RUNS = (FIXTURES_DIR / "gh_api_ci_runs_empty.json").read_text(encoding="utf-8")
+SUCCESS_RUN = (FIXTURES_DIR / "gh_api_ci_run_success.json").read_text(encoding="utf-8")
+TRIGGERING_RUN_STEP_ID = "triggering-run"
 
 
 def test_triggers_are_completed_ci_runs_on_main_and_manual_dispatch() -> None:
@@ -1228,6 +1230,20 @@ def test_decline_job_fails_loudly_with_the_rerun_command(tmp_path: Path) -> None
         assert needle in text
 
 
+def _untagged_release_repo(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> tuple[Path, str]:
+    """A repo whose HEAD is an untagged release commit, plus that commit's SHA."""
+    repo = _repo_with_remote(
+        make_git_repo,
+        tmp_path,
+        head_subject="chore(release): v1.33.0",
+        pyproject_version="1.33.0",
+        remote_tags=[],
+    )
+    return repo, git_in(repo, "rev-parse", "HEAD")
+
+
 def _run_ci_status(
     make_git_repo: Callable[..., Path],
     tmp_path: Path,
@@ -1236,14 +1252,7 @@ def _run_ci_status(
     dry_run: str,
     exit_code: int = 0,
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str], Path, str, Path]:
-    repo = _repo_with_remote(
-        make_git_repo,
-        tmp_path,
-        head_subject="chore(release): v1.33.0",
-        pyproject_version="1.33.0",
-        remote_tags=[],
-    )
-    head = git_in(repo, "rev-parse", "HEAD")
+    repo, head = _untagged_release_repo(make_git_repo, tmp_path)
     fake_bin = stub_gh_api(tmp_path, response=response, exit_code=exit_code)
     summary = tmp_path / "summary.md"
     summary.write_text("", encoding="utf-8")
@@ -1310,6 +1319,102 @@ def test_ci_status_api_failure_fails_the_step(
     )
     assert result.returncode != 0
     assert outputs.get("green") != "true"
+
+
+def test_triggering_run_step_guards_automatic_runs_before_tag_and_release() -> None:
+    step = _step(TRIGGERING_RUN_STEP_ID)
+    assert _norm(step["if"]) == (
+        f"{MATCH_TRUE_GATE} && {TAG_NOT_EXISTS_GATE} && "
+        "github.event_name == 'workflow_run'"
+    )
+    assert step["env"] == {"RUN_ID": "${{ github.event.workflow_run.id }}"}
+    assert "${{" not in step["run"]
+    assert "continue-on-error" not in step
+    index = _step_index(TRIGGERING_RUN_STEP_ID)
+    assert _step_index(TAG_CHECK_STEP_ID) < index
+    assert index < _step_index_by_name(CREATE_TAG_STEP_NAME)
+    assert index < _step_index_by_name(CREATE_RELEASE_STEP_NAME)
+
+
+def _run_triggering_run_check(
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    *,
+    overrides: dict[str, Any],
+    exit_code: int = 0,
+) -> tuple[subprocess.CompletedProcess[str], Path, str]:
+    """Run the step against the captured run, with *overrides* applied to it.
+
+    The captured `head_sha` is swapped for the test repo's HEAD first, so an
+    empty *overrides* is the green case.
+    """
+    repo, head = _untagged_release_repo(make_git_repo, tmp_path)
+    captured: dict[str, Any] = json.loads(SUCCESS_RUN)
+    fake_bin = stub_gh_api(
+        tmp_path,
+        response=json.dumps({**captured, "head_sha": head, **overrides}),
+        exit_code=exit_code,
+    )
+    result, _outputs = _run_step(
+        TRIGGERING_RUN_STEP_ID,
+        repo,
+        shim_env(
+            fake_bin,
+            RUN_ID="4242",
+            GITHUB_REPOSITORY="owner/repo",
+            GITHUB_STEP_SUMMARY=str(tmp_path / "summary.md"),
+        ),
+    )
+    return result, fake_bin, head
+
+
+def test_triggering_run_still_successful_passes(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
+    result, fake_bin, _head = _run_triggering_run_check(
+        make_git_repo, tmp_path, overrides={}
+    )
+    assert result.returncode == 0, result.stderr
+    assert ERROR_PREFIX not in result.stdout
+    [call] = gh_calls(fake_bin)
+    assert call[:2] == ["api", "repos/owner/repo/actions/runs/4242"]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"run_attempt": 2, "conclusion": "failure"},
+        {"run_attempt": 2, "conclusion": "cancelled"},
+        {"run_attempt": 2, "status": "in_progress", "conclusion": None},
+        {"head_sha": "0" * 40},
+    ],
+    ids=["failed", "cancelled", "unfinished", "other-commit"],
+)
+def test_triggering_run_no_longer_successful_fails_the_job(
+    make_git_repo: Callable[..., Path],
+    tmp_path: Path,
+    overrides: dict[str, Any],
+) -> None:
+    result, _fake_bin, head = _run_triggering_run_check(
+        make_git_repo, tmp_path, overrides=overrides
+    )
+    assert result.returncode == 1
+    [annotation] = [
+        line for line in result.stdout.splitlines() if line.startswith(ERROR_PREFIX)
+    ]
+    assert head in annotation
+    assert "gh run rerun 4242" in annotation
+    assert head in (tmp_path / "summary.md").read_text(encoding="utf-8")
+
+
+def test_triggering_run_lookup_failure_fails_the_job(
+    make_git_repo: Callable[..., Path], tmp_path: Path
+) -> None:
+    result, fake_bin, _head = _run_triggering_run_check(
+        make_git_repo, tmp_path, overrides={}, exit_code=4
+    )
+    assert result.returncode == 4
+    assert gh_calls(fake_bin)
 
 
 def test_dry_run_summary_would_not_tag_when_ci_is_not_green(tmp_path: Path) -> None:
