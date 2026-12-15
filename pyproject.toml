@@ -360,6 +360,11 @@ ignore = [
 # .load_state inside _approve_ticket_locked. Deferred imports are the
 # sanctioned mechanism, not a workaround.
 "src/cw/dev_queue/approval.py" = ["PLC0415"]
+# plan_ledger_gate defers cw.plan_ledger and cw.executor inside functions:
+# both reach back into cw.dev_queue, whose __init__ imports approval, and
+# approval imports this module, so a top-level import is a cycle. The
+# deferred imports are the sanctioned mechanism.
+"src/cw/dev_queue/plan_ledger_gate.py" = ["PLC0415"]
 # review_attestation defers cw.dispatch.review_gates (the pure sentinel
 # predicates _resolve_review_reviewed_sha / _should_gate_for_review_health)
 # inside _clean_head, and cw.executor.resolve_executor_config inside _backend:

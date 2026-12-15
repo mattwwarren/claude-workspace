@@ -2617,6 +2617,46 @@ class TestDispatchTickAutoBypassesApprovedPlan:
         bypass_events_after = [p for _, p, cid in stage_changed if cid == "GEN-BYPASS"]
         assert len(bypass_events_after) == 1
 
+    def test_plan_stage_claim_no_bypass_when_the_ledger_is_pending(
+        self,
+        sample_client_config: ClientConfig,
+        simple_config: OrchestratorConfig,
+    ) -> None:
+        """A signed-off plan on disk does not skip PLAN while the findings
+        ledger holds an open blocking gap (#4254): the worker still spawns at
+        PLAN, so the codex plan run can clear the ledger."""
+        from cw.plan_ledger import write_ledger
+        from cw.worktree import create_worktree
+        from tests._shared.review_builders import plan_body
+        from tests.test_plan_ledger_models import _ledger, _record
+
+        write_clients_yaml(sample_client_config)
+        branch = f"{sample_client_config.feature_branch_prefix}/GEN-LEDGER"
+        worktree = create_worktree(sample_client_config, branch, allow_dirty_reuse=True)
+        cw_dir = worktree / ".cw"
+        cw_dir.mkdir(parents=True, exist_ok=True)
+        (cw_dir / "plan.md").write_text(plan_body(), encoding="utf-8")
+        digest = write_ledger(
+            _ledger(
+                _record(original_severity="MUST_FIX", effective_severity="MUST_FIX"),
+                ticket_id="GEN-LEDGER",
+                client="test-client",
+            )
+        )
+        add_ticket(
+            TicketTask(
+                ticket_id="GEN-LEDGER", client="test-client", plan_ledger_digest=digest
+            )
+        )
+
+        daemon = FakeNativeDaemonClient()
+        spawned = dispatch_tick(simple_config, native_daemon=daemon).spawned
+
+        assert spawned == 1
+        assert daemon.spawn_calls[0][1] == "/auto-dev-plan GEN-LEDGER --headless"
+        (running,) = load_dev_queue().running()
+        assert running.stage == Stage.PLAN
+
     def test_plan_stage_claim_no_bypass_when_no_plan_md(
         self,
         sample_client_config: ClientConfig,

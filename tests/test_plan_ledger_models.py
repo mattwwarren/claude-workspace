@@ -19,6 +19,7 @@ from tests._shared.plan_ledger_builders import (
     FINGERPRINT,
     LINEAGE,
     OTHER_LINEAGE,
+    SECTION,
 )
 from tests._shared.plan_ledger_builders import (
     make_ledger as _ledger,
@@ -59,13 +60,17 @@ def test_new_ledger_defaults() -> None:
     ledger = PlanLedger(
         ticket_id="ACM-1", client="acme", base_branch="main", lineage_id=LINEAGE
     )
-    assert ledger.schema_version == ledger_models.PLAN_LEDGER_SCHEMA_VERSION == 1
+    assert ledger.schema_version == ledger_models.PLAN_LEDGER_SCHEMA_VERSION == 2
     assert (ledger.revision, ledger.round, ledger.next_seq) == (0, 0, 1)
     assert ledger.draft_fingerprint is None
     assert not ledger.reviewed
     assert not ledger.completed
     assert ledger.findings == ()
     assert ledger.carried_obligations == ()
+    assert ledger.reviewed_sections == ()
+    assert ledger.pending_revision_ids == ()
+    assert ledger.deadlocked_ids == ()
+    assert ledger.deadlock_parked_at is None
 
 
 def test_record_defaults() -> None:
@@ -75,6 +80,13 @@ def test_record_defaults() -> None:
     assert record.dispute_count == 0
     assert record.rule_id is None
     assert record.reopen_evidence is None
+    assert not record.mechanical
+    assert not record.record_only
+    assert not record.outside_delta
+    assert record.cause is None
+    assert record.dispute_evidence == ()
+    assert record.stuck_rounds == 0
+    assert record.review_section_hash is None
 
 
 def test_lineage_id_must_be_32_hex() -> None:
@@ -200,7 +212,10 @@ def test_wrong_from_status_is_stale() -> None:
 def test_dispute_counts_and_keeps_status() -> None:
     ledger = _ledger()
     disputed = ledger.dispute(
-        "PF-aaaaaaaa-1", lineage_id=LINEAGE, expected_revision=ledger.revision
+        "PF-aaaaaaaa-1",
+        lineage_id=LINEAGE,
+        expected_revision=ledger.revision,
+        evidence="why",
     )
     assert disputed.findings[0].dispute_count == 1
     assert disputed.findings[0].status is FindingStatus.OPEN
@@ -212,11 +227,17 @@ def test_dispute_counts_and_keeps_status() -> None:
 def test_dispute_twice_in_a_round_is_duplicate() -> None:
     ledger = _ledger()
     once = ledger.dispute(
-        "PF-aaaaaaaa-1", lineage_id=LINEAGE, expected_revision=ledger.revision
+        "PF-aaaaaaaa-1",
+        lineage_id=LINEAGE,
+        expected_revision=ledger.revision,
+        evidence="why",
     )
     with pytest.raises(LedgerTransitionError) as exc_info:
         once.dispute(
-            "PF-aaaaaaaa-1", lineage_id=LINEAGE, expected_revision=once.revision
+            "PF-aaaaaaaa-1",
+            lineage_id=LINEAGE,
+            expected_revision=once.revision,
+            evidence="again",
         )
     assert _reason_of(exc_info) == "duplicate"
 
@@ -235,22 +256,73 @@ def test_dispute_refusals(
     ledger = _ledger()
     with pytest.raises(LedgerTransitionError) as exc_info:
         ledger.dispute(
-            finding_id, lineage_id=lineage, expected_revision=ledger.revision + offset
+            finding_id,
+            lineage_id=lineage,
+            expected_revision=ledger.revision + offset,
+            evidence="why",
         )
     assert _reason_of(exc_info) == reason
 
 
-def test_carried_ids_are_not_transition_or_dispute_targets() -> None:
+def test_carried_ids_can_be_transitioned_and_disputed() -> None:
     carried = _record("PF-bbbbbbbb-1")
     ledger = _ledger(carried_obligations=(carried,))
-    with pytest.raises(LedgerTransitionError) as exc_info:
-        _move(ledger, "open", "resolved", finding_id="PF-bbbbbbbb-1")
-    assert _reason_of(exc_info) == "missing"
+    moved = _move(ledger, "open", "resolved", finding_id="PF-bbbbbbbb-1")
+    assert moved.carried_obligations[0].status is FindingStatus.RESOLVED
+    assert moved.findings == ledger.findings
+    disputed = ledger.dispute(
+        "PF-bbbbbbbb-1",
+        lineage_id=LINEAGE,
+        expected_revision=ledger.revision,
+        evidence="why",
+    )
+    assert disputed.carried_obligations[0].dispute_count == 1
+
+
+def test_dispute_stores_each_evidence() -> None:
+    ledger = _ledger()
+    once = ledger.dispute(
+        "PF-aaaaaaaa-1", lineage_id=LINEAGE, expected_revision=3, evidence="one"
+    )
+    later = once.model_copy(update={"round": 2})
+    twice = later.dispute(
+        "PF-aaaaaaaa-1", lineage_id=LINEAGE, expected_revision=4, evidence="two"
+    )
+    assert twice.findings[0].dispute_evidence == ("one", "two")
+    assert twice.findings[0].dispute_count == 2
+
+
+def test_dispute_with_blank_evidence_is_unknown() -> None:
+    ledger = _ledger()
     with pytest.raises(LedgerTransitionError) as exc_info:
         ledger.dispute(
-            "PF-bbbbbbbb-1", lineage_id=LINEAGE, expected_revision=ledger.revision
+            "PF-aaaaaaaa-1", lineage_id=LINEAGE, expected_revision=3, evidence="  "
         )
-    assert _reason_of(exc_info) == "missing"
+    assert _reason_of(exc_info) == "unknown"
+
+
+def test_resolving_clears_dispute_and_stuck_counters() -> None:
+    record = _record(
+        dispute_count=2,
+        stuck_rounds=2,
+        review_section_hash=SECTION,
+        dispute_evidence=("kept",),
+    )
+    resolved = _move(_ledger(record), "open", "resolved").findings[0]
+    assert (resolved.dispute_count, resolved.stuck_rounds) == (0, 0)
+    assert resolved.review_section_hash is None
+    assert resolved.dispute_evidence == ("kept",)
+
+
+@pytest.mark.parametrize(
+    "updates", [{"cause": "abcd"}, {"dispute_evidence": ("a", "abcd")}]
+)
+def test_cause_and_dispute_evidence_count_toward_the_evidence_cap(
+    monkeypatch: pytest.MonkeyPatch, updates: dict[str, object]
+) -> None:
+    monkeypatch.setattr(ledger_models, "MAX_EVIDENCE_BYTES", 3)
+    with pytest.raises(LedgerRefusedError):
+        enforce_caps(_ledger(_record(**updates)))
 
 
 def test_duplicate_finding_ids_fail_validation() -> None:

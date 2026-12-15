@@ -184,6 +184,15 @@ TRACKER_TOOL_UNAVAILABLE_BLOCKER_REASON: Literal["tracker_tool_unavailable"] = (
 # the codex PLAN executor's binding stations park with them (#3499).
 PLAN_UNREVIEWABLE_BLOCKER_REASON: Literal["plan_unreviewable"] = "plan_unreviewable"
 PLAN_UNSOUND_BLOCKER_REASON: Literal["plan_unsound"] = "plan_unsound"
+# The codex PLAN review rounds' two hard exits (RFC 0024 P3, #4254): the
+# revision cap reached with blocking findings still open, and a deadlock (a
+# section unchanged across two post-revision reviews, or a dispute held twice).
+PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON: Literal["plan_review_unconverged"] = (
+    "plan_review_unconverged"
+)
+PLAN_REVIEW_DEADLOCK_BLOCKER_REASON: Literal["plan_review_deadlock"] = (
+    "plan_review_deadlock"
+)
 # The generic agent-side block: producer skills emit it, and the codex lanes
 # emit it for engine-round, unresolvable-engine and finalize failures. Named so
 # those producers share one spelling (#3438).
@@ -356,6 +365,8 @@ KNOWN_BLOCKER_REASONS: frozenset[str] = (
             AWAITING_CI_EVIDENCE_BLOCKER_REASON,
             PLAN_UNREVIEWABLE_BLOCKER_REASON,
             PLAN_UNSOUND_BLOCKER_REASON,
+            PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON,
+            PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
             "ambiguity_scan_unconverged",
             "deferred_stub_unresolved",
             "scope_tier_stale",

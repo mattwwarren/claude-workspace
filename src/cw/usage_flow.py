@@ -37,6 +37,11 @@ from cw.auto_dev_result import (
     Status,
     is_known_blocker_reason,
 )
+from cw.auto_dev_result.schema._vocab import (
+    PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
+    PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON,
+    PLAN_UNREVIEWABLE_BLOCKER_REASON,
+)
 from cw.codex_review import CODEX_ERROR
 from cw.models import OrchestratorEventType, Stage
 from cw.models.usage import UsageStage, UsageState
@@ -73,7 +78,18 @@ UNKNOWN_OUTCOME_KEY: Final = "unknown"
 #: The line ``cw.codex_plan._stations`` writes per terminal Plan Reviewer
 #: MUST_FIX into ``blocker.details`` (``f"- {role} [{severity}] ..."``).
 MUST_FIX_LINE_PREFIX: Final = "- Plan Reviewer [MUST_FIX] "
-_UNREVIEWABLE: Final = "plan_unreviewable"
+#: The sub-header ``cw.codex_plan._ledger_review`` puts over a block's open
+#: decision lines (``- Plan Reviewer (decision) [...] ...``). Decision lines never
+#: start with ``MUST_FIX_LINE_PREFIX``, so they are not counted as gaps.
+OPEN_DECISIONS_DETAILS_HEADER: Final = "Plan Reviewer open decisions:"
+#: The plan-review block reasons whose details list the terminal findings.
+_REVIEW_BLOCK_REASONS: Final = frozenset(
+    {
+        PLAN_UNREVIEWABLE_BLOCKER_REASON,
+        PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON,
+        PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
+    }
+)
 
 _REASON_RE: Final = re.compile(r"^[a-z][a-z0-9_]*$")
 _STATUSES: Final = frozenset(get_args(Status))
@@ -351,13 +367,13 @@ def _add_outcome(acc: _TicketAcc, result: Mapping[str, object] | None) -> None:
     blocker = result.get("blocker")
     reason = blocker.get("reason") if isinstance(blocker, dict) else None
     acc.outcomes[_allowed_reason(reason)] += 1
-    if reason != _UNREVIEWABLE or not isinstance(blocker, dict):
+    if reason not in _REVIEW_BLOCK_REASONS or not isinstance(blocker, dict):
         return
     details = blocker.get("details")
     lines = details.splitlines() if isinstance(details, str) else []
     found = sum(1 for line in lines if line.startswith(MUST_FIX_LINE_PREFIX))
     acc.must_fix += found
-    acc.must_fix_unparsed += found == 0
+    acc.must_fix_unparsed += found == 0 and OPEN_DECISIONS_DETAILS_HEADER not in lines
 
 
 def _reason_key(reason: object) -> str:
