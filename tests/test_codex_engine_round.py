@@ -62,6 +62,7 @@ from tests._codex_review_helpers import (
     _shard_limit_inputs,
     _stem_content,
 )
+from tests._review_convergence_helpers import codex_audit_fixture
 from tests._review_engine_helpers import (
     EngineRepo,
     StubEngine,
@@ -69,6 +70,7 @@ from tests._review_engine_helpers import (
     make_engine_repo,
     manifest_directory_engine,
 )
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.engine_round_helpers import (
     ENGINE_ROUND_LOGGER,
     ENGINE_ROUND_STUB,
@@ -434,6 +436,42 @@ class TestShardedRoles:
         assert aggregator_stdins(runner) == []
 
 
+class TestUsageLimit:
+    """#4171: a usage limit parks ``codex_usage_limit``, retryable, not agent_block."""
+
+    def test_a_role_usage_limit_parks_retryable(self, engine_repo: EngineRepo) -> None:
+        runner = engine_runner(security=usage_limit_result())
+
+        outcome = run_pass(engine_repo, runner)
+
+        details = blocked_details(outcome, reason="codex_usage_limit", retry=True)
+        assert details.endswith(f"(codex_usage_limit) {USAGE_LIMIT_MESSAGE}")
+        assert aggregator_stdins(runner) == []
+
+    def test_an_aggregator_usage_limit_parks_retryable(
+        self, engine_repo: EngineRepo
+    ) -> None:
+        runner = engine_runner(aggregation=usage_limit_result())
+
+        outcome = run_pass(engine_repo, runner)
+
+        assert blocked_details(outcome, reason="codex_usage_limit", retry=True) == (
+            f"engine-aggregator (codex_usage_limit) {USAGE_LIMIT_MESSAGE}"
+        )
+
+    def test_a_generic_role_failure_carries_the_codex_message(
+        self, engine_repo: EngineRepo
+    ) -> None:
+        stdout = codex_audit_fixture("failed_turn.jsonl")
+        runner = engine_runner(security=CodexRunResult(1, stdout, ""))
+
+        outcome = run_pass(engine_repo, runner)
+
+        details = blocked_details(outcome, retry=False)
+        assert details.startswith("engine_role_failed: ")
+        assert details.endswith("(codex_error) <redacted upstream error>")
+
+
 class TestAggregatorFailures:
     @pytest.mark.parametrize(
         ("reply", "prefix", "retry"),
@@ -548,9 +586,10 @@ class TestAggregatorFailures:
 
         outcome = run_pass(engine_repo, runner)
 
-        assert (
-            blocked_details(outcome, retry=False)
-            == "engine_aggregation_failed: codex_input_too_large"
+        # #4171: codex's message follows the unchanged friction line.
+        assert blocked_details(outcome, retry=False) == (
+            "engine_aggregation_failed: codex_input_too_large "
+            "input_too_large: actual_chars 1379349 > max_chars 1048576"
         )
 
     def test_a_role_that_commits_is_refused_and_head_restored(

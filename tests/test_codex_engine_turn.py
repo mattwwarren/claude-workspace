@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from cw.codex_review._roles import _AUDIT_ARGV_FLAGS
+from cw.codex_review._roles import _AUDIT_ARGV_FLAGS, _role_message_detail
 from cw.codex_runner import CodexRunResult
 from cw.codex_usage import UsageAccumulator
 from cw.config import diagnostics_dir
@@ -40,6 +40,7 @@ from tests._review_engine_helpers import (
     make_summary,
     summary_bytes,
 )
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.engine_round_helpers import (
     ENGINE_ROUND_LOGGER,
     ROUND_ID,
@@ -338,7 +339,20 @@ class TestOneTurnFailures:
     ) -> None:
         outcome = run_pass(skill_repo, _runner(reply))
 
-        assert blocked_details(outcome, retry=retry) == f"engine_turn_failed: {reason}"
+        message = _role_message_detail(reply)
+        expected = f"engine_turn_failed: {reason}"
+        # #4171: codex's own message follows the friction line.
+        assert blocked_details(outcome, retry=retry) == (
+            f"{expected} {message}" if message else expected
+        )
+
+    def test_a_usage_limit_parks_retryable(self, skill_repo: EngineRepo) -> None:
+        """#4171: the one turn's usage limit parks ``codex_usage_limit``."""
+        outcome = run_pass(skill_repo, _runner(usage_limit_result()))
+
+        assert blocked_details(outcome, reason="codex_usage_limit", retry=True) == (
+            f"engine-turn (codex_usage_limit) {USAGE_LIMIT_MESSAGE}"
+        )
 
     def test_a_failed_turn_that_wrote_a_summary_is_still_engine_turn_failed(
         self, skill_repo: EngineRepo

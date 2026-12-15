@@ -199,11 +199,14 @@ def hook_failure_breach(
     cycle: int,
     *,
     repair: RepairOutcome = "not_attempted",
+    turn_message: str = "",
 ) -> FenceBreach:
     """Return the ``codex_fix_hook_failed`` park for a rejected fix commit.
 
     *repair* names what the one repair turn did (#2987); it appends exactly one
-    line, and the existing details and hint text stay verbatim.
+    line, and the existing details and hint text stay verbatim. A failed repair
+    turn's *turn_message* (#4171) adds one ``Repair turn error:`` line after
+    it, except on a secret-scanner park, which posts no output.
     """
     output = _combined(exc)
     hooks = failed_hooks(exc)
@@ -227,6 +230,8 @@ def hook_failure_breach(
             f"characters):\n{summarize_hook_output(output)}\n\n{_LOG_POINTER}\n"
             f"{_REPAIR_LINES[repair]}"
         )
+        if turn_message:
+            details = f"{details}\nRepair turn error: {turn_message}"
     hint = (
         "Run the repository's commit hooks on the change (`git commit`, or "
         "`pre-commit run` for pre-commit-managed hooks) to see the full output, "

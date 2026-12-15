@@ -36,6 +36,7 @@ from cw.codex_review._const import (
     CODEX_ERROR,
     CODEX_INPUT_TOO_LARGE,
     CODEX_MODEL_CAPACITY,
+    CODEX_USAGE_LIMIT,
     _exec_policy_argv,
     _is_spawn_error,
     _lean_profile_argv,
@@ -49,6 +50,11 @@ from cw.codex_review._context import (
 from cw.codex_review._role_persist import (
     _persist_codex_role_diagnostics,
     _persist_codex_role_document,
+)
+from cw.codex_review._turn_errors import (
+    _is_codex_usage_limit_error,
+    _is_model_capacity_error,
+    _terminal_message_detail,
 )
 from cw.codex_runner import relabeled
 from cw.config import state_dir
@@ -119,16 +125,6 @@ _FLAG_REJECTION_MARKERS = (
 # on codex's terminal-event vocabulary (#1710 review finding).
 _TERMINAL_EVENTS = frozenset({_TURN_COMPLETED, _TURN_FAILED})
 
-# The one phrase observed in a real provider-capacity refusal (#1836): codex
-# exits 1 with a terminal turn.failed whose error.message reads "Selected model
-# is at capacity. Please try a different model." Deliberately this single
-# narrow substring and not a marker tuple ("rate limit", "overloaded", ...):
-# the wording is codex/provider-controlled and unobserved beyond this one
-# capture, and every phrase added here converts some class of permanent
-# failure into an auto-retried one. A false negative is safe — the role parks
-# as CODEX_ERROR, exactly today's behavior.
-_MODEL_CAPACITY_MARKER = "at capacity"
-
 # The marker of a prompt-size rejection (#2864), quoted from the ticket's
 # observed message ``input_too_large: actual_chars 1379349 > max_chars
 # 1048576``. Its production channel is unverified, so it is looked for in the
@@ -138,6 +134,8 @@ _INPUT_TOO_LARGE_MARKER = "input_too_large"
 # The two sizes of that message, parsed best effort: a marker without them
 # still reclassifies, with an empty detail.
 _INPUT_SIZE_PATTERN = re.compile(r"actual_chars\s+(\d+)\s*>\s*max_chars\s+(\d+)")
+# Turns a codex message's parentheses into brackets (see _role_message_detail).
+_PAREN_TO_BRACKET = str.maketrans("()", "[]")
 
 
 def _codex_scratch_dir(session_id: str) -> Path:
@@ -333,35 +331,6 @@ def _is_audit_flag_rejection(result: CodexRunResult) -> bool:
     )
 
 
-def _is_model_capacity_error(result: CodexRunResult) -> bool:
-    """True when *result*'s terminal ``turn.failed`` reports a capacity blip.
-
-    Sibling of :func:`_is_audit_flag_rejection` in shape and philosophy — a
-    narrow, false-negative-safe content sniff over a ``CodexRunResult`` — but
-    it gates a *reason* reclassification rather than a retry of the
-    invocation: a provider momentarily out of capacity is definitionally
-    transient, so it must reach ``Blocker.retry_eligible`` as
-    :data:`CODEX_MODEL_CAPACITY` instead of parking the ticket as the generic,
-    non-transient ``CODEX_ERROR`` (#1836).
-
-    Read strictly off the parsed JSONL stream's terminal ``error.message``,
-    never off raw stdout or stderr: a reviewer document (or a log line) that
-    merely mentions the phrase must not make a permanent failure look
-    retry-eligible.
-
-    Known blind spot, matching today's behavior rather than regressing it: a
-    capacity failure surfacing only on :func:`_run_codex_role`'s
-    degrade-and-retry invocation — where :func:`_is_audit_flag_rejection`
-    stripped ``--json``, so codex emits no event stream — is invisible to this
-    sniff and falls back to ``CODEX_ERROR``. No code change covers that
-    without a stderr sniff whose real wording nobody has captured.
-    """
-    if result.timed_out or result.returncode == 0:
-        return False
-    message = _extract_terminal_error_message(result.stdout)
-    return message is not None and _MODEL_CAPACITY_MARKER in message.lower()
-
-
 def _input_too_large(result: CodexRunResult) -> str | None:
     """The detail of a prompt-size rejection in *result*, or ``None`` (#2864).
 
@@ -387,29 +356,43 @@ def _input_too_large(result: CodexRunResult) -> str | None:
     return None
 
 
+def _role_message_detail(result: CodexRunResult) -> str:
+    """Codex's failure message as a role ``detail``, or ``""`` (#4171).
+
+    Parentheses become brackets: ``cw review confirm`` reads every ``(word)``
+    in a failure summary as a reason, so a message must not carry one.
+    """
+    return _terminal_message_detail(result.stdout).translate(_PAREN_TO_BRACKET)
+
+
 def _refined_nonzero_reason(result: CodexRunResult) -> tuple[str | None, str]:
     """The reason override and detail for a ``nonzero_exit`` failure.
 
-    ``(CODEX_MODEL_CAPACITY, "")`` for a capacity blip (#1836),
-    ``(CODEX_INPUT_TOO_LARGE, <sizes or "">)`` for a prompt-size rejection
-    (#2864), and ``(None, "")`` to keep the mapped reason. Split out of
-    :func:`_run_codex_role` to keep it under the complexity limits.
+    ``CODEX_USAGE_LIMIT`` for the account's usage limit (#4171),
+    ``CODEX_MODEL_CAPACITY`` for a capacity blip (#1836), each with codex's
+    message as the detail; ``(CODEX_INPUT_TOO_LARGE, <sizes or "">)`` for a
+    prompt-size rejection (#2864); and ``(None, <message>)`` to keep the
+    mapped reason. Split out of :func:`_run_codex_role` to keep it under the
+    complexity limits.
     """
+    if _is_codex_usage_limit_error(result):
+        return CODEX_USAGE_LIMIT, _role_message_detail(result)
     if _is_model_capacity_error(result):
-        return CODEX_MODEL_CAPACITY, ""
+        return CODEX_MODEL_CAPACITY, _role_message_detail(result)
     detail = _input_too_large(result)
     if detail is not None:
         return CODEX_INPUT_TOO_LARGE, detail
-    return None, ""
+    return None, _role_message_detail(result)
 
 
 def _process_failure_reason(result: CodexRunResult) -> str:
     """The failure reason of a timed-out or non-zero codex *result*.
 
     Classify, map through ``_CATEGORY_TO_REASON``, then refine a
-    ``nonzero_exit`` to a capacity or input-too-large reason. Shared by the
-    engine aggregation turn and the one-turn engine round; :func:`_run_codex_role`
-    keeps its own sequence because it also needs the category and the detail.
+    ``nonzero_exit`` to a usage-limit, capacity or input-too-large reason.
+    Shared by the engine aggregation turn and the one-turn engine round;
+    :func:`_run_codex_role` keeps its own sequence because it also needs the
+    category and the detail.
     """
     category = _classify_codex_failure(result)
     reason = _CATEGORY_TO_REASON[category]
@@ -628,6 +611,8 @@ def _run_codex_role(
         # the diagnostics bundle keyed by it) is untouched.
         refined, detail = _refined_nonzero_reason(result)
         reason = refined or reason
+    elif category == "timeout":
+        detail = _role_message_detail(result)
     # #2029: only a schema mismatch had a readable payload to lose findings
     # from. A timeout or spawn error produced no output document at all, so
     # "nothing to tally" and "tallied nothing" stay distinguishable.

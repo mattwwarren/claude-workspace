@@ -54,10 +54,13 @@ from cw.codex_fix_loop.park import _park_fence_breach, _park_fix_failure
 from cw.codex_fix_loop.provenance import fix_seed
 from cw.codex_review import (
     _CATEGORY_TO_REASON,
+    CODEX_USAGE_LIMIT,
     FIX_CYCLE_COMMIT_PREFIX,
     _classify_codex_failure,
     _exec_policy_argv,
+    _is_codex_usage_limit_error,
     _reasoning_effort_argv,
+    _terminal_message_detail,
 )
 from cw.codex_review._const import _JSON_FLAG
 from cw.opencode_runner import HOST_KILL_RULE
@@ -512,14 +515,20 @@ class _CycleContext:
         stderr: str,
         exit_code: int | None,
         check_left_edits: bool = False,
+        refined_reason: str | None = None,
+        turn_message: str = "",
     ) -> _Park:
         """Park the cycle on a failed fix invocation or git step.
 
         Restores first (#2967); ``check_left_edits`` then probes whether the
         tree is still dirty, so a verified restore makes a transient reason
-        retry-eligible again.
+        retry-eligible again. ``refined_reason`` and ``turn_message`` (#4171)
+        pass through to :func:`_park_fix_failure`; the restore record names
+        the refined reason.
         """
-        restore = self._restore(_CATEGORY_TO_REASON[category], stderr or stdout)
+        restore = self._restore(
+            refined_reason or _CATEGORY_TO_REASON[category], stderr or stdout
+        )
         left_edits = check_left_edits and _left_edits(self.worktree, self.tolerated)
         return _park_fix_failure(
             task=self.task,
@@ -535,6 +544,8 @@ class _CycleContext:
             reasoning_effort=self.reasoning_effort,
             left_edits=left_edits,
             restore_note=failure_note(restore),
+            refined_reason=refined_reason,
+            turn_message=turn_message,
         )
 
     def park_git_error(self, exc: subprocess.CalledProcessError) -> _Park:
@@ -578,13 +589,20 @@ def _left_edits(worktree: Path, tolerated: frozenset[str]) -> bool:
 
 
 def _park_invocation_failure(ctx: _CycleContext, result: CodexRunResult) -> _Park:
-    """Park a failed fix invocation, noting edits it left behind (#2633)."""
+    """Park a failed fix invocation, noting edits it left behind (#2633).
+
+    Only a usage limit is refined (#4171); capacity and input-too-large keep
+    ``codex_error`` here. Codex's message rides in the details.
+    """
+    limited = _is_codex_usage_limit_error(result)
     return ctx.park_failure(
         _classify_codex_failure(result),
         stdout=result.stdout,
         stderr=result.stderr,
         exit_code=result.returncode,
         check_left_edits=True,
+        refined_reason=CODEX_USAGE_LIMIT if limited else None,
+        turn_message=_terminal_message_detail(result.stdout),
     )
 
 
@@ -743,7 +761,12 @@ def _run_repair_turn(
         _restage(ctx.worktree, baseline.review_artifacts)
     except subprocess.CalledProcessError as git_exc:
         return ctx.park_git_error(git_exc)
-    return ctx.park_breach(hook_failure_breach(exc, ctx.cycle, repair="turn_failed"))
+    if _is_codex_usage_limit_error(result):
+        return _park_invocation_failure(ctx, result)
+    message = _terminal_message_detail(result.stdout)
+    return ctx.park_breach(
+        hook_failure_breach(exc, ctx.cycle, repair="turn_failed", turn_message=message)
+    )
 
 
 def _recommit_after_repair(

@@ -268,6 +268,60 @@ class TestSynthesizeCodexReviewResult:
         assert result.blocker.retry_eligible is False
         assert result.blocker.details == detail
 
+    @pytest.mark.parametrize(
+        "documents",
+        [[], [_make_reviewer_doc(_make_finding(severity="SHOULD_FIX"))]],
+        ids=["unparseable", "partial"],
+    )
+    def test_a_usage_limit_blocks_the_round_before_any_verdict(
+        self, make_git_repo: Callable[[str], Path], documents: list[object]
+    ) -> None:
+        """#4171: neither unparseable nor partial; retryable, message kept."""
+        result, verdict = synthesize_codex_review_result(
+            task=_task(),
+            worktree=make_git_repo("wt-synth-usage-limit"),
+            documents=documents,
+            failures=[
+                ReviewerRunFailure(
+                    role="Security Reviewer", reason="codex_usage_limit", detail="m"
+                )
+            ],
+            diff=_make_diff(),
+            reviewed_sha="sha",
+            session_id="s-synth",
+            default_branch="main",
+            fix_loop_enabled=False,
+        )
+        assert verdict is None
+        assert result.blocker is not None
+        assert result.blocker.reason == "codex_usage_limit"
+        assert result.blocker.retry_eligible is True
+        assert result.blocker.details.startswith(
+            "Security Reviewer (codex_usage_limit) m"
+        )
+
+    def test_a_guard_refusal_outranks_a_usage_limit(
+        self, make_git_repo: Callable[[str], Path]
+    ) -> None:
+        result, _verdict = synthesize_codex_review_result(
+            task=_task(),
+            worktree=make_git_repo("wt-synth-refused-limit"),
+            documents=[],
+            failures=[
+                ReviewerRunFailure(role="R", reason="codex_usage_limit"),
+                ReviewerRunFailure(
+                    role="Security Reviewer", reason=READ_ONLY_ROLE_WROTE, detail="d"
+                ),
+            ],
+            diff=_make_diff(),
+            reviewed_sha="sha",
+            session_id="s-synth",
+            default_branch="main",
+            fix_loop_enabled=False,
+        )
+        assert result.blocker is not None
+        assert result.blocker.reason == READ_ONLY_ROLE_WROTE
+
     @pytest.mark.parametrize("prefix", ["", "shard 1/2: "])
     def test_a_guard_snapshot_failure_blocks_as_codex_error(
         self, make_git_repo: Callable[[str], Path], prefix: str

@@ -29,6 +29,7 @@ from cw.codex_plan._revise import (
 )
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
 from cw.codex_review import CODEX_MODEL_CAPACITY
+from cw.codex_runner import CodexRunResult
 from cw.dev_queue import load_dev_queue
 from cw.models.operator_resolution import OperatorResolution
 from cw.plan_fingerprint import (
@@ -38,6 +39,8 @@ from cw.plan_fingerprint import (
 )
 from cw.plan_ledger import PlanLedger, read_ledger
 from tests._backend_mcp_helpers import codex_tracker_client
+from tests._review_convergence_helpers import codex_audit_fixture
+from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.plan_approval_builders import VIEW, parked_with_token
 from tests._shared.ticket_context import issue_envelope_json, observed_issue_envelope
 from tests._tool_fakes import (
@@ -58,7 +61,6 @@ if TYPE_CHECKING:
 
     from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._run import _Run
-    from cw.codex_runner import CodexRunResult
 
 pytestmark = pytest.mark.usefixtures("isolated_backend_layers")
 __all__ = ["harness"]
@@ -99,6 +101,9 @@ def _must_fix(role: str = PLAN_REVIEWER) -> CodexRunResult:
 
 def _clean(role: str = PLAN_REVIEWER) -> CodexRunResult:
     return station_findings_doc(role)
+
+
+_CAPACITY = CodexRunResult(1, codex_audit_fixture("capacity_turn_failed.jsonl"), "")
 
 
 def _revision(h: Harness, reply: CodexRunResult) -> None:
@@ -303,12 +308,28 @@ def test_a_capacity_failure_in_the_revision_is_retryable(
     h = harness()
     add_turn(h.runner, PLAN)
     _stations(h, reviewer=[_must_fix()])
-    _revision(h, revise_turn_result("", returncode=1))
-    with patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True):
-        result = h.run()
+    _revision(h, _CAPACITY)
+    result = h.run()
     assert result.blocker is not None
     assert result.blocker.reason == CODEX_MODEL_CAPACITY
     assert result.blocker.retry_eligible is True
+
+
+def test_a_usage_limit_in_the_revision_blocks_as_such(
+    harness: Callable[..., Harness],
+) -> None:
+    """#4171: the revision turn's usage limit, with codex's message."""
+    h = harness()
+    add_turn(h.runner, PLAN)
+    _stations(h, reviewer=[_must_fix()])
+    _revision(h, usage_limit_result())
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_usage_limit"
+    assert result.blocker.retry_eligible is True
+    assert result.blocker.details.startswith(
+        f"the plan revision turn hit a codex usage limit: {USAGE_LIMIT_MESSAGE}"
+    )
 
 
 def test_the_comment_enqueue_fault_is_swallowed(
@@ -395,8 +416,8 @@ def _soundness_block(h: Harness) -> AbstractContextManager[object]:
 
 def _capacity(h: Harness) -> AbstractContextManager[object]:
     _stations(h, reviewer=[_must_fix()])
-    _revision(h, revise_turn_result("", returncode=1))
-    return patch("cw.codex_plan._text_turn._is_model_capacity_error", return_value=True)
+    _revision(h, _CAPACITY)
+    return nullcontext()
 
 
 def _invalid_revision(h: Harness) -> AbstractContextManager[object]:

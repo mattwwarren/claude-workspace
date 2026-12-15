@@ -25,6 +25,7 @@ from cw.codex_review import (
     CODEX_MUST_FIX_FINDINGS,
     CODEX_REVIEW_UNPARSEABLE,
     CODEX_REVIEW_WORKTREE_MUTATED,
+    CODEX_USAGE_LIMIT,
 )
 from cw.codex_review._context._agent_spec import _REVIEWER_ROLE_AGENT_FILES
 from cw.codex_review._context._prompt_text import _OUTPUT_INSTRUCTIONS_CLAUDE
@@ -206,10 +207,12 @@ class TestRunClaudeReview:
         assert round_.backend_down is False
         assert round_.verdict is None
 
-    def test_the_backend_down_reason_set_is_the_two_backend_side_reasons(
+    def test_the_backend_down_reason_set_is_the_three_backend_side_reasons(
         self,
     ) -> None:
-        assert {CODEX_ERROR, CODEX_MODEL_CAPACITY} == BACKEND_DOWN_REASONS
+        assert {CODEX_ERROR, CODEX_MODEL_CAPACITY, CODEX_USAGE_LIMIT} == (
+            BACKEND_DOWN_REASONS
+        )
 
     def test_an_exhausted_budget_is_not_backend_down(
         self, wt: Path, monkeypatch: pytest.MonkeyPatch

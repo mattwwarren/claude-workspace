@@ -47,6 +47,7 @@ from cw.cli._freshness import (
     _is_freshness_failure_detail,
 )
 from cw.cli.config_cmds import _client_ceiling
+from cw.codex_limit_window import load_codex_usage_limited_until
 from cw.config import (
     _load_concurrency_overrides,
     load_clients,
@@ -653,6 +654,8 @@ def _status_json(client: str | None) -> dict[str, dict[str, object]]:
     names += sorted({t.client for t in tasks} - set(names))
     windows = {v.client: v for v in usage_limit_window_views(client)}
     names += sorted(set(windows) - set(names))
+    codex_until = load_codex_usage_limited_until()
+    codex_hold = None if codex_until is None else {"until": iso_z(codex_until)}
     payload: dict[str, dict[str, object]] = {}
     for name in names:
         tick = tick_data.get(name)
@@ -677,6 +680,7 @@ def _status_json(client: str | None) -> dict[str, dict[str, object]]:
             ),
             "pending_skips": _pending_skips_json(held.get(name, [])),
             "usage_limit": windows[name].to_json() if name in windows else None,
+            "codex_usage_limit": codex_hold,
         }
     return payload
 
@@ -839,8 +843,10 @@ def dev_queue_status(client: str | None, output_json: bool, show_all: bool) -> N
 
 
 def _echo_usage_limit_windows(client: str | None) -> None:
-    """Print the active usage-limit windows, if any (#3547)."""
-    lines = render_usage_limit_lines(usage_limit_window_views(client))
+    """Print the active usage-limit windows and the codex hold, if any (#3547)."""
+    lines = render_usage_limit_lines(
+        usage_limit_window_views(client), load_codex_usage_limited_until()
+    )
     if lines:
         click.echo("")
         for line in lines:

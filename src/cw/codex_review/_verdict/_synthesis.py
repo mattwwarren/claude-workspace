@@ -37,6 +37,7 @@ from cw.codex_review._const import (
     CODEX_REVIEW_UNPARSEABLE,
     CODEX_REVIEWER_FAILURE_DISCARDED_FINDINGS,
     CODEX_REVIEWER_LABEL,
+    CODEX_USAGE_LIMIT,
     STAGE1_PLAN,
     STAGE2_IMPL,
     STAGE3_REVIEW,
@@ -411,7 +412,9 @@ def _no_review_result(
 
     A role the read-only guard refused (#4249) outranks every document: the
     round blocks ``read_only_role_wrote``, non-retryable, with that failure's
-    detail only (role, HEAD change, paths). Otherwise zero documents block
+    detail only (role, HEAD change, paths). A role that hit the codex usage
+    limit (#4171) blocks ``codex_usage_limit``, retryable, whatever documents
+    other roles wrote. Otherwise zero documents block
     ``CODEX_REVIEW_UNPARSEABLE`` with the failures folded into the details.
     """
     refused = next(
@@ -442,6 +445,17 @@ def _no_review_result(
             worktree=worktree,
             reason=CODEX_ERROR,
             details=SNAPSHOT_FAILED,
+        )
+    if any(failure.reason == CODEX_USAGE_LIMIT for failure in failures):
+        # #4171: a usage limit discards the whole round, documents included;
+        # a partial or unparseable verdict would park the row for an operator
+        # when the hold and requeue re-run it once the limit resets.
+        return make_codex_blocked(
+            ticket_id=task.ticket_id,
+            worktree=worktree,
+            reason=CODEX_USAGE_LIMIT,
+            details=_format_failures_detail(failures, session_id=session_id),
+            retry_eligible=True,
         )
     if documents:
         return None
@@ -483,6 +497,8 @@ def synthesize_codex_review_result(
     Disposition:
     - a role the read-only guard refused (#4249) → blocked/read_only_role_wrote,
       ``retry_eligible=False``, no verdict, whatever documents other roles wrote.
+    - a role hit the codex usage limit (#4171) → blocked/codex_usage_limit,
+      ``retry_eligible=True``, no verdict, whatever documents other roles wrote.
     - zero documents (all roles failed/skipped) → blocked/CODEX_REVIEW_UNPARSEABLE,
       with ``failures`` folded into ``details`` and ``retry_eligible=True`` when
       at least one failure is transient (``codex_timeout``/``budget_exhausted``/
