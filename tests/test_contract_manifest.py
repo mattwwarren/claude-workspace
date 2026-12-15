@@ -2122,8 +2122,8 @@ _C1_RESUME_CELLS = {
     ),
     "plan.headless-only-checkpoint-revised-draft": (
         "implemented",
-        "src/cw/codex_plan/_revise.py",
-        "revision_cycle",
+        "src/cw/codex_plan/_rounds.py",
+        "review_rounds",
     ),
     "orch.fast-path-composition-requires-third-condition": (
         "implemented",
