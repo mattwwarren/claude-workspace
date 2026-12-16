@@ -473,7 +473,12 @@ class LiveAsgiServer:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.bind(("127.0.0.1", 0))
         self.port = sock.getsockname()[1]
-        config = uvicorn.Config(self._app, log_level=self._log_level, lifespan="off")
+        # ws="none": these servers speak HTTP/SSE only. The default "auto" imports
+        # websockets.legacy, which warns, and -W error (#4350) then kills the
+        # server thread before it starts.
+        config = uvicorn.Config(
+            self._app, log_level=self._log_level, lifespan="off", ws="none"
+        )
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(
             target=self._server.run, kwargs={"sockets": [sock]}, daemon=True
