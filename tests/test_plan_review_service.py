@@ -559,16 +559,155 @@ def _resolved() -> dict[str, str]:
     return dict.fromkeys(_open_ids(), "resolved")
 
 
+def _seed_resolutions(*rounds: tuple[int, datetime]) -> None:
+    """Replace the row's resolutions with one per ``(round, recorded_at)`` pair."""
+    resolutions = [
+        OperatorResolution(text="pick ADOPTED", recorded_at=at, actor="op", round=n)
+        for n, at in rounds
+    ]
+    seed_queue([queue_row().model_copy(update={"operator_resolutions": resolutions})])
+
+
 def _answer(plan: str, item_id: str, *, after: timedelta) -> str:
     """Record a row resolution *after* the park and settle *item_id* in *plan*."""
     park = _stored().decision_park
     assert park is not None
-    resolution = OperatorResolution(
-        text="pick ADOPTED", recorded_at=park.parked_at + after, actor="op", round=1
-    )
-    seed_queue([queue_row().model_copy(update={"operator_resolutions": [resolution]})])
+    _seed_resolutions((1, park.parked_at + after))
     block = render_leading_block(LeadingBlock(scan_round=1))
     return block + settled_line(item_id, "ADOPTED") + plan
+
+
+def _draft(*entries: str, plan: str = PLAN_A) -> str:
+    """*plan* under a leading block carrying *entries* as settled lines."""
+    return render_leading_block(LeadingBlock(scan_round=1, settled=entries)) + plan
+
+
+def _park_comment(ordinal: int) -> str:
+    return f"## Decisions\n\n{decision_park_heading(ordinal)}\n"
+
+
+def _unattributed(verdict: LedgerVerdict) -> list[str]:
+    prefix = PLAN_DECISION_UNATTRIBUTED_PREFIX
+    return [token for token in verdict.friction if token.startswith(prefix)]
+
+
+def test_a_scan_settlement_does_not_answer_a_later_decision_park(
+    client: ClientConfig,
+) -> None:
+    """``A1: ADOPTED`` from a scan park predates the decision park it collides with."""
+    _seed_resolutions((1, datetime.now(UTC) - timedelta(hours=1)))
+    draft = _draft("A1: ADOPTED")
+    _record(client, _message(_decision("first?")), draft)
+    park = _stored().decision_park
+    assert park is not None
+    _seed_resolutions(
+        (1, datetime.now(UTC) - timedelta(hours=1)),
+        (2, park.parked_at + timedelta(minutes=1)),
+    )
+    verdict = _record(
+        client, _message(statuses=_resolved()), draft, park_comment=_park_comment(1)
+    )
+    (decision_id,) = park.finding_ids
+    assert _unattributed(verdict) == [
+        f"{PLAN_DECISION_UNATTRIBUTED_PREFIX}{_ROLE} {decision_id}"
+        " reason=no_attributable_answer"
+    ]
+    first = next(r for r in _stored().findings if r.summary == "first?")
+    assert first.status is FindingStatus.OPEN
+    assert verdict.park_ordinal == 2
+    assert verdict.decision_item_ids == ["R2.A1"]
+
+
+@pytest.mark.parametrize("answer", ["A1: ADOPTED", "A1: ALT-a"])
+def test_the_same_id_settled_after_the_park_answers_it(
+    client: ClientConfig, answer: str
+) -> None:
+    _seed_resolutions((1, datetime.now(UTC) - timedelta(hours=1)))
+    _record(client, _message(_decision("first?")), _draft("A1: ADOPTED"))
+    park = _stored().decision_park
+    assert park is not None
+    _seed_resolutions(
+        (1, datetime.now(UTC) - timedelta(hours=1)),
+        (2, park.parked_at + timedelta(minutes=1)),
+    )
+    verdict = _record(
+        client,
+        _message(statuses=_resolved()),
+        _draft("A1: ADOPTED", answer),
+        park_comment=_park_comment(1),
+    )
+    assert _unattributed(verdict) == []
+    first = next(r for r in _stored().findings if r.summary == "first?")
+    assert first.status is FindingStatus.RESOLVED
+    assert verdict.action is Disposition.PROCEED
+
+
+def test_settled_lines_of_different_ages_keep_their_own_dates(
+    client: ClientConfig,
+) -> None:
+    _seed_resolutions((1, datetime.now(UTC) - timedelta(hours=1)))
+    _record(
+        client,
+        _message(_decision("first?"), _decision("second?")),
+        _draft("A1: ADOPTED"),
+    )
+    park = _stored().decision_park
+    assert park is not None
+    _seed_resolutions(
+        (1, datetime.now(UTC) - timedelta(hours=1)),
+        (2, park.parked_at + timedelta(minutes=1)),
+    )
+    _record(
+        client,
+        _message(statuses=_resolved()),
+        _draft("A1: ADOPTED", "A2: ADOPTED"),
+        park_comment=_park_comment(1),
+    )
+    status = {r.summary: r.status for r in _stored().findings}
+    assert status == {"first?": FindingStatus.OPEN, "second?": FindingStatus.RESOLVED}
+    stamps = _stored().settled_lines
+    assert stamps is not None
+    assert [line.source for line in stamps] == ["row:1", "row:2"]
+
+
+def test_a_park_with_unobserved_lines_fails_closed(client: ClientConfig) -> None:
+    _record(client, _message(_decision("first?")))
+    stored = _stored()
+    ledger_record.commit_ledger(
+        stored.model_copy(
+            update={"settled_lines": None, "revision": stored.revision + 1}
+        ),
+        expected_digest=queue_row().plan_ledger_digest,
+    )
+    plan = _answer(PLAN_B, "A1", after=timedelta(minutes=1))
+    verdict = _record(
+        client, _message(statuses=_resolved()), plan, park_comment=_park_comment(1)
+    )
+    first = next(r for r in _stored().findings if r.summary == "first?")
+    assert first.status is FindingStatus.OPEN
+    assert len(_unattributed(verdict)) == 1
+    stamps = _stored().settled_lines
+    assert stamps is not None
+    assert [line.source for line in stamps] == [None]
+
+
+def test_an_advisory_record_stamps_a_new_line(client: ClientConfig) -> None:
+    _seed_resolutions((1, datetime.now(UTC)))
+    _record(client, _message())
+    assert _stored().settled_lines == ()
+    _record(client, _message(), _draft("A1: ADOPTED"), advisory=True)
+    stamps = _stored().settled_lines
+    assert stamps is not None
+    assert [(line.entry, line.source) for line in stamps] == [("A1: ADOPTED", "row:1")]
+
+
+def test_a_line_without_a_row_resolution_is_never_a_claim(
+    client: ClientConfig,
+) -> None:
+    _record(client, _message(_decision("first?")), _draft("A1: ADOPTED"))
+    stamps = _stored().settled_lines
+    assert stamps is not None
+    assert [line.source for line in stamps] == [None]
 
 
 def test_an_attributed_answer_resolves_and_a_new_park_counts_up(
@@ -698,6 +837,48 @@ def test_context_carries_the_ledger_the_verdicts_and_the_instructions(
     )
     assert service.VERDICTS_NONE in none
     assert service.VERDICTS_UNAVAILABLE in service.context_text(
+        client, ACME_TICKET, PLAN_B, None
+    )
+
+
+def _resolve_stored(finding_id: str) -> None:
+    """Resolve *finding_id* on the stored ledger, outside any review."""
+    stored = _stored()
+    resolved = stored.transition(
+        finding_id,
+        lineage_id=stored.lineage_id,
+        from_status="open",
+        to_status="resolved",
+        expected_revision=stored.revision,
+    )
+    ledger_record.commit_ledger(
+        resolved, expected_digest=queue_row().plan_ledger_digest
+    )
+
+
+def test_context_lists_the_open_decision_park_item_ids(client: ClientConfig) -> None:
+    _record(client, _message(_finding()))
+    assert "## Decision Park" not in service.context_text(
+        client, ACME_TICKET, PLAN_B, None
+    )
+    _record(
+        client,
+        _message(_decision("first?"), _decision("second?"), statuses=_open_ids()),
+    )
+    text = service.context_text(client, ACME_TICKET, PLAN_B, None)
+    assert "## Decision Park" in text
+    assert f"{decision_park_heading(1)}\n" in text
+    assert "- A1: first?\n- A2: second?" in text
+    assert service.DECISION_PARK_NOT_FINDING_IDS in text
+    park = _stored().decision_park
+    assert park is not None
+    first_id, second_id = park.finding_ids
+    _resolve_stored(first_id)
+    text = service.context_text(client, ACME_TICKET, PLAN_B, None)
+    assert "- A1: first?" not in text
+    assert "- A2: second?" in text
+    _resolve_stored(second_id)
+    assert "## Decision Park" not in service.context_text(
         client, ACME_TICKET, PLAN_B, None
     )
 

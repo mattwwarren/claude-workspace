@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
@@ -30,6 +31,7 @@ from cw.plan_ledger import (
     ParkDirective,
     PlanLedger,
     ReviewedFinding,
+    SettledLine,
     blocking_gaps,
     coerce_decision_statuses,
     complete_lineage,
@@ -107,6 +109,12 @@ VERDICTS_NONE: Final = "none (script ran, exit 0)"
 #: The two message sources ``record`` reads a review from.
 SOURCE_SUBAGENT_RECORD: Final = "subagent_record"
 SOURCE_FILE: Final = "file"
+DECISION_PARK_HEADER: Final = "## Decision Park"
+#: Keeps the Plan Reviewer from reporting a status for an answer item id.
+DECISION_PARK_NOT_FINDING_IDS: Final = (
+    "These are answer item ids for the orchestrator's settlement step, not"
+    " ledger finding ids: never put one in `statuses`."
+)
 #: The dispatch-ending actions that reset the revision count with the review.
 _ENDING: Final = frozenset({NextAction.DEADLOCK, NextAction.UNCONVERGED})
 
@@ -141,6 +149,32 @@ def _verdicts_block(quote_verdicts: QuoteVerdicts | None) -> str:
     return f"{_VERDICTS_HEADER}\n\n{text}"
 
 
+def _decision_park_section(ledger: PlanLedger) -> str:
+    """The stored decision park's still-open item ids and questions (#4395).
+
+    Item ``n`` is the 1-based position in the park's ``finding_ids``; a
+    resolved item is skipped without renumbering the rest. Empty with no
+    park or nothing open.
+    """
+    park = ledger.decision_park
+    if park is None:
+        return ""
+    open_by_id = {record.id: record for record in open_decisions(ledger)}
+    lines: list[str] = []
+    for number, finding_id in enumerate(park.finding_ids, start=1):
+        record = open_by_id.get(finding_id)
+        if record is None:
+            continue
+        (item,) = decision_items([record])
+        lines.append(f"- {decision_item_id(park.ordinal, number)}: {item['question']}")
+    if not lines:
+        return ""
+    heading = decision_park_heading(park.ordinal)
+    return "\n".join(
+        [DECISION_PARK_HEADER, DECISION_PARK_NOT_FINDING_IDS, heading, *lines]
+    )
+
+
 def context_text(
     client: ClientConfig,
     ticket_id: str,
@@ -157,6 +191,7 @@ def context_text(
     ledger = current_ledger(client, ticket_id)
     sections = [
         view.reviewer_context(ledger, _body(plan_text), _resolutions(task)),
+        _decision_park_section(ledger),
         _verdicts_block(quote_verdicts),
         PLAN_REVIEWER_CLAUDE_OUTPUT_INSTRUCTIONS,
     ]
@@ -211,27 +246,63 @@ def _unusable(
     )
 
 
-def _claims(task: TicketTask, plan_text: str) -> list[PlanSettlement]:
-    """The draft's settled lines, sourced to the newest row resolution."""
+def _newest_row_source(task: TicketTask) -> str | None:
+    """``row:<round>`` of the row's newest resolution; ``None`` with none."""
     if not task.operator_resolutions:
-        return []
+        return None
     newest = max(task.operator_resolutions, key=lambda r: r.recorded_at)
-    source = f"{ROW_SETTLEMENT_PREFIX}{newest.round}"
+    return f"{ROW_SETTLEMENT_PREFIX}{newest.round}"
+
+
+def _stamped_lines(
+    task: TicketTask, ledger: PlanLedger, plan_text: str
+) -> tuple[SettledLine, ...]:
+    """The stored stamps plus one per draft line not seen before (#4395).
+
+    Lines match by (entry, occurrence), so a repeated line is a new line. A
+    stamp is never dropped or re-dated. A stored park with no stamps on
+    record (written before stamps existed, or by the codex lane) cannot
+    place the draft's lines before or after it, so they get no source.
+    """
+    stored = ledger.settled_lines or ()
+    unplaceable = ledger.settled_lines is None and ledger.decision_park is not None
+    source = None if unplaceable else _newest_row_source(task)
+    unseen = Counter(parse_leading_block(plan_text).settled) - Counter(
+        line.entry for line in stored
+    )
+    return (
+        *stored,
+        *(SettledLine(entry=entry, source=source) for entry in unseen.elements()),
+    )
+
+
+def _claims(lines: Sequence[SettledLine], plan_text: str) -> list[PlanSettlement]:
+    """One claim per stamped line with a source that is still in the draft."""
+    present = Counter(parse_leading_block(plan_text).settled)
     claims: list[PlanSettlement] = []
-    for entry in parse_leading_block(plan_text).settled:
-        item_id, _sep, token = entry.partition(": ")
-        claims.append(PlanSettlement(item_id=item_id, token=token, source=source))
+    for line in lines:
+        if present[line.entry] == 0:
+            continue
+        present[line.entry] -= 1
+        if line.source is None:
+            continue
+        item_id, _sep, token = line.entry.partition(": ")
+        claims.append(PlanSettlement(item_id=item_id, token=token, source=line.source))
     return claims
 
 
 def _answered(
-    task: TicketTask, ledger: PlanLedger, plan_text: str, park_comment: str | None
+    task: TicketTask,
+    ledger: PlanLedger,
+    lines: Sequence[SettledLine],
+    plan_text: str,
+    park_comment: str | None,
 ) -> frozenset[str]:
     park = ledger.decision_park
     if park is None:
         return frozenset()
     times = source_times(task.operator_resolutions, ())
-    return answered_decision_ids(park, _claims(task, plan_text), times, park_comment)
+    return answered_decision_ids(park, _claims(lines, plan_text), times, park_comment)
 
 
 def _reviewed(
@@ -491,13 +562,14 @@ def _record(
     body = _body(plan_text)
     task = _row(client, ticket_id)
     before = current_ledger(client, ticket_id)
+    stamps = _stamped_lines(task, before, plan_text)
     assessments = assess_document(document, body)
     friction = [downgrade_token(a) for a in assessments if a.downgraded]
     statuses = _statuses(document, quote_verdicts, before)
     binding = not advisory
     errors = status_errors(before, statuses) if binding else ()
     if binding and not errors:
-        answered = _answered(task, before, plan_text, park_comment)
+        answered = _answered(task, before, stamps, plan_text, park_comment)
         statuses, coerced = coerce_decision_statuses(before, statuses, answered)
         friction.extend(
             f"{PLAN_DECISION_UNATTRIBUTED_PREFIX}{PLAN_REVIEWER} {finding_id}"
@@ -516,6 +588,7 @@ def _record(
         binding=binding,
         statuses=statuses,
         park_when=decision if binding else None,
+        settled_lines=stamps,
     )
     friction.extend(view.delta_tokens(before, stored))
     if advisory:
