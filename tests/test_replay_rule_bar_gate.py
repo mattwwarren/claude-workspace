@@ -87,6 +87,15 @@ def _label_human(out: Path, *, every_entry: bool) -> None:
         path.write_text(yaml.safe_dump(doc), encoding="utf-8")
 
 
+def _make_downgrades(out: Path) -> None:
+    """Make every MUST_FIX a rule downgrade (a Citation finding is exempt)."""
+    path = out / "assignments.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for entry in doc["entries"].values():
+        entry["category"] = "Other"
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+
+
 def _ticket(number: object = 4400, state: object = "open") -> dict[str, object]:
     return {"ticket": {"number": number, "state": state}}
 
@@ -114,8 +123,10 @@ class TestShippedOnlyFlagging:
     ) -> None:
         out = Path(frozen["out"])
         _fill(out, material="material")
+        _make_downgrades(out)
         assert _replay(out, tmp_path) == 0
         obligations = _report(tmp_path)["obligations"]
+        assert obligations["downgrade"]["total"] == 2
         assert obligations["original"]["flagged"] == 1
         assert obligations["downgrade"]["flagged"] == 0
         assert obligations["flagged_shipped"] == 1
