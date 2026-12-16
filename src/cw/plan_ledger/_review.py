@@ -15,7 +15,8 @@ Pure: no cw I/O. It reads a :class:`PlanLedger` and returns updated copies;
   flagged ``outside_delta``.
 - **Gating.** :func:`blocking_gaps` and :func:`open_decisions` decide whether
   a plan may be approved. P2's rule downgrade (``effective_severity`` with
-  ``outside_delta`` False) stays record-only.
+  ``outside_delta`` False) gates only while :data:`RULE_BAR_ACTIVE` is on; a
+  delta downgrade never gates.
 - **Decision answers.** :func:`coerce_decision_statuses` keeps a reviewer's
   ``resolved`` on a decision only when the operator's answer to it was
   attributed (#4256); otherwise the decision stays open.
@@ -39,6 +40,8 @@ from cw.plan_ledger._sections import PLAN_FILE_PATHS, PlanSection, plan_sections
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Sequence
     from datetime import datetime
+
+    from cw.review_findings import Severity
 
 #: Post-revision reviews of an unchanged section that deadlock a gap.
 STUCK_ROUND_LIMIT: Final = 2
@@ -378,6 +381,17 @@ def changed_sections(
     return changed, deleted
 
 
+#: Whether the rule classifier's effective severity gates planning, on both
+#: plan lanes (RFC 0024 P10). Read only by :func:`gating_severity`. #4400
+#: turns it on once the committed P9 replay report's gate is ready.
+RULE_BAR_ACTIVE: Final[bool] = False
+
+
+def gating_severity(record: LedgerFinding) -> Severity:
+    """*record*'s severity under the rule bar, leaving the delta basis aside."""
+    return record.effective_severity if RULE_BAR_ACTIVE else record.original_severity
+
+
 def blocking_gaps(ledger: PlanLedger) -> tuple[LedgerFinding, ...]:
     """This lineage's open MUST_FIX gaps inside the delta: they block approval."""
     return tuple(
@@ -386,7 +400,7 @@ def blocking_gaps(ledger: PlanLedger) -> tuple[LedgerFinding, ...]:
         if not record.record_only
         and record.status is not FindingStatus.RESOLVED
         and record.kind is FindingKind.GAP
-        and record.original_severity == _MUST_FIX
+        and gating_severity(record) == _MUST_FIX
         and not record.outside_delta
     )
 

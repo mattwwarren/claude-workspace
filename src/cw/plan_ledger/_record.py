@@ -52,6 +52,7 @@ from cw.plan_ledger._review import (
     apply_statuses,
     deadlocked,
     duplicated_reopenings,
+    gating_severity,
     in_delta,
     release_deadlock,
     settle_round,
@@ -233,6 +234,8 @@ def _covers(record: LedgerFinding, incoming: LedgerFinding) -> bool:
     if incoming.original_severity != _MUST_FIX:
         return True
     if record.original_severity != _MUST_FIX:
+        return False
+    if gating_severity(incoming) == _MUST_FIX and gating_severity(record) != _MUST_FIX:
         return False
     return incoming.outside_delta or not record.outside_delta
 
