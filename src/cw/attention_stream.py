@@ -23,6 +23,8 @@ resumes; else the start is "now", the newest inbox event. A first arm over an
 empty inbox saves ``cursor: null`` with ``armed_empty: true``, and the next
 arm resolves that to "now" again rather than replaying the inbox from the
 start (events appended while no watcher ran are skipped, as on a first arm).
+A session delivery target records an empty start explicitly and resumes from
+the beginning in this case, so a failed first delivery can be retried.
 A ``--since`` or any other start away from the saved cursor drops the saved
 latch (pages may repeat), as does a saved latch with a missing or different
 version marker.
@@ -282,7 +284,9 @@ class AttentionStream:
         since: str | None,
         force: bool,
         pid: int | None = None,
+        deliver: Callable[[list[str]], None] | None = None,
     ) -> None:
+        self._deliver = deliver
         self._scope = scope
         self._since = since
         self._force = force
@@ -303,6 +307,11 @@ class AttentionStream:
         saved = record.get("cursor") if record is not None else None
         if isinstance(saved, str):
             return START_RESUME, saved
+        # A session target may have failed its very first batch. Preserve the
+        # empty starting position across restarts in that mode.
+        extra = record.get("extra") if record else None
+        if self._deliver and isinstance(extra, dict) and extra.get("delivery_empty"):
+            return START_RESUME, None
         return START_NOW, last_event_id()
 
     def _refusing_owner(self, extra: dict[str, object]) -> int | None:
@@ -322,6 +331,7 @@ class AttentionStream:
                 "owner_pid": self._pid,
                 "scope": self._scope.to_dict(),
                 "armed_empty": cursor is None,
+                "delivery_empty": cursor is None and self._deliver is not None,
             },
         )
 
@@ -468,6 +478,8 @@ class AttentionStream:
                 next_scan = clock() + STUCK_SCAN_SECONDS
             if lines:
                 _emit(out, lines)
+                if self._deliver is not None:
+                    self._deliver(lines)
             if self._unsaved:
                 self._save(self._follower.cursor)
                 self._unsaved = False

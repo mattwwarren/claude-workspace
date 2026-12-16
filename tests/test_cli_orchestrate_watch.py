@@ -7,6 +7,7 @@ ends the command with the scope line and one exit line on stdout.
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -14,8 +15,9 @@ from click.testing import CliRunner, Result
 
 from cw.attention_watch import ScopeSource, WatchScope
 from cw.cli import main
+from cw.events import record_event
 from cw.focus import set_focus
-from cw.models import DEFAULT_LANE
+from cw.models import DEFAULT_LANE, OrchestratorEventType
 from tests._ticket_view_helpers import ACME, install_acme_client
 
 if TYPE_CHECKING:
@@ -32,6 +34,7 @@ def _acme(
 ) -> None:
     install_acme_client(tmp_path, monkeypatch, lanes=(DEFAULT_LANE, _FAST))
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.setattr("cw.cli._worker_guard.in_dispatch_worker", lambda: False)
 
 
 @pytest.fixture
@@ -178,7 +181,10 @@ class TestHelp:
             "Stream actionable orchestrator events, one line each, until stopped.",
             "silence means healthy.",
             "The first line printed is the resolved scope (client, lanes, tickets).",
-            "nothing replayed, nothing lost.",
+            "resumes from the last saved batch.",
+            "an unacknowledged batch may have arrived.",
+            "--codex SOCKET THREAD_ID",
+            "--opencode SERVER SESSION_ID",
             "Client to watch (default: the client in this session's focus pointer).",
             "Watch this lane (repeatable). Default: the focus-pointer lane, else"
             " every lane.",
@@ -192,3 +198,73 @@ class TestHelp:
             " pid also looks alive, so a stale record needs this flag.",
         ):
             assert _normalized(expected) in text, expected
+
+
+def test_conflicting_targets() -> None:
+    result = _watch("-c", ACME, "--codex", "/socket", "t", "--opencode", "url", "s")
+    assert result.exit_code == 2
+    assert "Choose only one" in result.output
+
+
+@pytest.mark.parametrize(
+    ("flag", "adapter"),
+    [("--codex", "CodexDelivery"), ("--opencode", "OpenCodeDelivery")],
+)
+def test_target_batches_only_actionable_events(
+    monkeypatch: pytest.MonkeyPatch, flag: str, adapter: str
+) -> None:
+    sent: list[str] = []
+    closed: list[bool] = []
+
+    class Target:
+        def __init__(self, endpoint: str, session: str) -> None:
+            assert (endpoint, session) == ("local", "target")
+
+        def send(self, message: str) -> None:
+            sent.append(message)
+
+        def close(self) -> None:
+            closed.append(True)
+
+    ticks = iter([True, False])
+
+    def tick(_interval: float) -> None:
+        if not next(ticks):
+            raise KeyboardInterrupt
+        for ticket in ("1", "2", "2"):
+            record_event(
+                OrchestratorEventType.SESSION_NEEDS_ATTENTION,
+                {"client": ACME, "ticket_id": ticket, "paused_status": "blocked"},
+            )
+
+    monkeypatch.setattr(f"cw.cli.watch_delivery.{adapter}", Target)
+    monkeypatch.setattr("cw.cli.orchestrate.time.sleep", tick)
+    result = _watch("-c", ACME, flag, "local", "target")
+    assert result.exit_code == 130, result.output
+    assert closed == [True]
+    assert len(sent) == 1
+    assert "WATCH |" not in sent[0]
+    assert "untrusted" in sent[0]
+    batch = json.loads(sent[0].splitlines()[-1])
+    assert batch["client"] == ACME
+    first, second = batch["alerts"]
+    assert "#1" in first
+    assert "#2" in second
+
+
+def test_invalid_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    def reject(*_args: str) -> None:
+        msg = "bad target"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr("cw.cli.watch_delivery.CodexDelivery", reject)
+    result = _watch("-c", ACME, "--codex", "/socket", "t")
+    assert result.exit_code == 1
+    assert "bad target" in result.output
+
+
+def test_dispatch_worker_cannot_page_operator(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("cw.cli._worker_guard.in_dispatch_worker", lambda: True)
+    result = _watch("-c", ACME, "--codex", "/socket", "t")
+    assert result.exit_code == 1
+    assert "dispatch worker cannot send attention" in result.output
