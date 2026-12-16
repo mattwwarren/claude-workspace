@@ -1495,9 +1495,9 @@ class TestLiveWorktreePaths:
                 worktree_path=live,
             ),
             Session(
-                name="c/idea",
+                name="c/fix",
                 client="c",
-                purpose=SessionPurpose.IDEA,
+                purpose=SessionPurpose.FIX,
                 status=SessionStatus.COMPLETED,
                 origin=SessionOrigin.DAEMON,
                 workspace_path=Path("/repo"),

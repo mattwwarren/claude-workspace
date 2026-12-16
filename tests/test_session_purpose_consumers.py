@@ -5,9 +5,8 @@ REVIEW session reaches: persistence, the ``impl`` lookup that must no longer
 match it, the purpose prompt, and the client-config purpose validation.
 
 #3253 adds the consumers the #3054 plan listed that had no test yet: the
-``cw start --purpose`` rejection, ``start_session`` not resuming a REVIEW
-session, the operator-close audit purpose, the ``DEFAULT_AUTO_PURPOSES`` pin,
-the ``cw list`` purpose column, ``summarise_session``, and the
+``start_session`` not resuming a REVIEW session, the operator-close audit
+purpose, the ``cw list`` purpose column, ``summarise_session``, and the
 ORCHESTRATE-only exclusions in ``compute_drift``, ``_is_unobservable_session``,
 ``_is_null_liveness_candidate`` and ``routed_marker_rejection``. The consumers
 whose builders live in another test module are tested there instead
@@ -25,12 +24,10 @@ import pytest
 from click.testing import CliRunner
 
 from cw.cli import main
-from cw.config import _validate_purposes, load_state, save_state
+from cw.config import load_state, save_state
 from cw.doctor.wedge.orphans import _is_null_liveness_candidate
-from cw.exceptions import CwError
 from cw.history import HistoryEvent
 from cw.models import (
-    DEFAULT_AUTO_PURPOSES,
     CwState,
     Session,
     SessionPurpose,
@@ -80,15 +77,6 @@ def test_impl_lookup_no_longer_matches_codex_review_session(
     assert found.id == "codex-rev"
 
 
-def test_auto_purposes_accepts_new_values() -> None:
-    _validate_purposes(["review", "plan", "finalize"])
-
-
-def test_auto_purposes_still_rejects_unknown_value() -> None:
-    with pytest.raises(CwError, match="Invalid purpose 'bogus'"):
-        _validate_purposes(["bogus"])
-
-
 # ---- #3253: the remaining #3054 consumers -------------------------------------
 
 
@@ -107,16 +95,6 @@ def test_operator_close_audit_records_the_review_purpose() -> None:
         record=_capture,
     )
     assert [event.purpose for event in captured] == [SessionPurpose.REVIEW]
-
-
-def test_default_auto_purposes_exclude_new_purposes() -> None:
-    """Item 13: auto-started purposes stay IDEA, IMPL, DEBT."""
-    assert DEFAULT_AUTO_PURPOSES == [
-        SessionPurpose.IDEA,
-        SessionPurpose.IMPL,
-        SessionPurpose.DEBT,
-    ]
-    assert not set(NEW_PURPOSES) & set(DEFAULT_AUTO_PURPOSES)
 
 
 def test_cw_list_prints_finalize_in_the_purpose_column(tmp_config_dir: Path) -> None:

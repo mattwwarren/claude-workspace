@@ -37,7 +37,6 @@ _PKG_DIR = _package_root(_PKG)
 # Owning submodule for every name on the package surface.
 _OWNER: dict[str, str] = {
     "SessionPurpose": "session",
-    "WORKER_PURPOSES": "session",
     "SessionStatus": "session",
     "TERMINAL_SESSION_STATUSES": "session",
     "CompletionReason": "session",
@@ -68,7 +67,6 @@ _CW_MODELS_NAMES = (
     "OCCUPIED_LANE_STATUSES",
     "TERMINAL_QUEUE_STATUSES",
     "TERMINAL_SESSION_STATUSES",
-    "WORKER_PURPOSES",
     "CodexHarvestOutcome",
     "CompletionReason",
     "DispatchSkipReason",

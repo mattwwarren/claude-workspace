@@ -1261,7 +1261,7 @@ class TestMovedResumeHelpers:
         assert trigger._resolve_resume_cwd(session, sample_client) == worktree
         assert guarded == [worktree]
 
-    @pytest.mark.parametrize("purpose", ["debt", "review", "plan", "finalize"])
+    @pytest.mark.parametrize("purpose", ["fix", "review", "plan", "finalize"])
     def test_user_non_worktree_purpose_skips_the_main_checkout_guard(
         self, sample_client: ClientConfig, purpose: str
     ) -> None:
@@ -1294,10 +1294,10 @@ class TestMovedResumeHelpers:
         from cw.models import Session, SessionOrigin, SessionPurpose, SessionStatus
 
         session = Session(
-            id="user-debt",
-            name="test-client/debt",
+            id="user-impl",
+            name="test-client/impl",
             client="test-client",
-            purpose=SessionPurpose.DEBT,
+            purpose=SessionPurpose.IMPL,
             status=SessionStatus.IDLE,
             workspace_path=sample_client.workspace_path,
             origin=SessionOrigin.USER,

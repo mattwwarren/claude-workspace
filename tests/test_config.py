@@ -56,7 +56,6 @@ from cw.exceptions import (
 )
 from cw.models import (
     CW_STATE_SCHEMA_VERSION,
-    DEFAULT_AUTO_PURPOSES,
     CwState,
     Session,
     SessionOrigin,
@@ -229,10 +228,11 @@ class TestLoadClients:
         result = load_clients()
         assert result == {}
 
-    def test_auto_purposes_from_yaml(
+    def test_stale_auto_purposes_is_dropped_with_one_notice(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
@@ -243,11 +243,56 @@ class TestLoadClients:
             f"    workspace_path: {ws_dir}\n"
             "    auto_purposes: [impl, idea]\n"
         )
-        result = load_clients()
-        assert len(result["sigma"].auto_purposes) == 2
-        assert SessionPurpose.DEBT not in result["sigma"].auto_purposes
+        with caplog.at_level("WARNING", logger="cw.models.client"):
+            result = load_clients()
+        assert not hasattr(result["sigma"], "auto_purposes")
+        notices = [
+            r
+            for r in caplog.records
+            if "sigma" in r.getMessage() and "auto_purposes" in r.getMessage()
+        ]
+        assert len(notices) == 1
 
-    def test_default_auto_purposes_when_not_specified(
+    def test_stale_auto_purposes_notice_is_once_per_client_across_loads(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        clients_file = tmp_config_dir / ".config" / "cw" / "clients.yaml"
+        clients_file.write_text(
+            "clients:\n"
+            "  sigma:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    auto_purposes: [impl]\n"
+            "  tau:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    auto_purposes: [impl]\n"
+        )
+        with caplog.at_level("WARNING", logger="cw.models.client"):
+            load_clients()
+            load_clients()
+        messages = [r.getMessage() for r in caplog.records]
+        assert sum("sigma" in m for m in messages) == 1
+        assert sum("tau" in m for m in messages) == 1
+
+    def test_client_without_auto_purposes_logs_nothing(
+        self,
+        tmp_config_dir: Path,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        ws_dir = tmp_path / "ws"
+        ws_dir.mkdir()
+        clients_file = tmp_config_dir / ".config" / "cw" / "clients.yaml"
+        clients_file.write_text(f"clients:\n  acme:\n    workspace_path: {ws_dir}\n")
+        with caplog.at_level("WARNING", logger="cw.models.client"):
+            load_clients()
+        assert not [r for r in caplog.records if "auto_purposes" in r.getMessage()]
+
+    def test_stale_auto_purposes_with_invalid_value_is_dropped(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
@@ -255,9 +300,14 @@ class TestLoadClients:
         ws_dir = tmp_path / "ws"
         ws_dir.mkdir()
         clients_file = tmp_config_dir / ".config" / "cw" / "clients.yaml"
-        clients_file.write_text(f"clients:\n  acme:\n    workspace_path: {ws_dir}\n")
+        clients_file.write_text(
+            "clients:\n"
+            "  bravo:\n"
+            f"    workspace_path: {ws_dir}\n"
+            "    auto_purposes: [bogus]\n"
+        )
         result = load_clients()
-        assert result["acme"].auto_purposes == DEFAULT_AUTO_PURPOSES
+        assert "bravo" in result
 
     def test_load_clients_with_worker_model(
         self,
@@ -951,26 +1001,7 @@ class TestShowConfig:
         assert str(acme_dir) in output
         assert "develop" in output
 
-    def test_with_custom_purposes(
-        self,
-        tmp_config_dir: Path,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        ws_dir = tmp_path / "ws"
-        ws_dir.mkdir()
-        clients_file = tmp_config_dir / ".config" / "cw" / "clients.yaml"
-        clients_file.write_text(
-            "clients:\n"
-            "  sigma:\n"
-            f"    workspace_path: {ws_dir}\n"
-            "    auto_purposes: [impl, idea]\n"
-        )
-        show_config()
-        output = capsys.readouterr().out
-        assert "purposes: impl, idea" in output
-
-    def test_default_purposes_not_shown(
+    def test_purposes_line_is_never_shown(
         self,
         tmp_config_dir: Path,
         tmp_path: Path,
@@ -1135,18 +1166,10 @@ class TestInitClient:
         clients = load_clients()
         assert clients["test"].default_branch == "develop"
 
-    def test_init_with_purposes(
-        self,
-        tmp_config_dir: Path,
-        make_git_repo: Callable[[str], Path],
-    ) -> None:
-        repo = make_git_repo("repo")
+    def test_init_client_has_no_auto_purposes_parameter(self) -> None:
+        import inspect
 
-        init_client("test", repo, auto_purposes=["impl", "idea"])
-
-        clients = load_clients()
-        purposes = [p.value for p in clients["test"].auto_purposes]
-        assert purposes == ["impl", "idea"]
+        assert "auto_purposes" not in inspect.signature(init_client).parameters
 
     def test_xdg_config_home_respected(
         self,
@@ -1193,15 +1216,6 @@ class TestInitClient:
 
         clients = load_clients()
         assert "test" in clients
-
-    def test_init_rejects_invalid_purposes(
-        self,
-        tmp_config_dir: Path,
-        make_git_repo: Callable[[str], Path],
-    ) -> None:
-        repo = make_git_repo("repo")
-        with pytest.raises(CwError, match="Invalid purpose"):
-            init_client("test", repo, auto_purposes=["impl", "bogus"])
 
     def test_init_rejects_malformed_config(
         self,
@@ -1282,6 +1296,72 @@ class TestMigrateCwState:
         raw = {"sessions": [{"id": "s1", "origin": "daemon"}]}
         migrated = migrate_cw_state(raw)
         assert migrated["sessions"][0]["origin"] == "daemon"
+
+    def test_retired_purposes_coerced_to_impl(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        raw = {
+            "schema_version": 20,
+            "sessions": [
+                {"id": "s1", "purpose": "idea"},
+                {"id": "s2", "purpose": "debt"},
+                {"id": "s3", "purpose": "impl"},
+            ],
+        }
+        with caplog.at_level("WARNING", logger="cw._config_migrate"):
+            migrated = migrate_cw_state(raw)
+        purposes = [s["purpose"] for s in migrated["sessions"]]
+        assert purposes == ["impl", "impl", "impl"]
+        assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION
+        warnings = [
+            rec.getMessage()
+            for rec in caplog.records
+            if rec.name == "cw._config_migrate" and rec.levelno == logging.WARNING
+        ]
+        for session_id, purpose in (("s1", "idea"), ("s2", "debt")):
+            named = [m for m in warnings if session_id in m and purpose in m]
+            assert len(named) == 1, warnings
+        assert not [m for m in warnings if "s3" in m], warnings
+
+    def test_v21_payload_is_not_rewalked_for_purpose(self) -> None:
+        raw = {"schema_version": 21, "sessions": [{"id": "s1", "purpose": "idea"}]}
+        migrated = migrate_cw_state(raw)
+        assert migrated["sessions"][0]["purpose"] == "idea"
+
+    def test_load_state_survives_retired_purposes(self, tmp_config_dir: Path) -> None:
+        state_dir = tmp_config_dir / ".local" / "share" / "cw"
+        state_file = state_dir / "sessions.json"
+        state_file.write_text(
+            '{"schema_version": 20, "sessions": [{'
+            '"id": "stale01",'
+            '"name": "cw/impl",'
+            '"client": "cw",'
+            '"purpose": "debt",'
+            f'"workspace_path": "{state_dir}"'
+            "}]}"
+        )
+        state = load_state()
+        assert state.sessions[0].purpose == SessionPurpose.IMPL
+
+    def test_unknown_purpose_still_fails_loudly(self, tmp_config_dir: Path) -> None:
+        import pydantic
+
+        state_dir = tmp_config_dir / ".local" / "share" / "cw"
+        state_file = state_dir / "sessions.json"
+        state_file.write_text(
+            '{"schema_version": 20, "sessions": [{'
+            '"id": "bogus01",'
+            '"name": "cw/bogus",'
+            '"client": "cw",'
+            '"purpose": "bogus",'
+            f'"workspace_path": "{state_dir}"'
+            "}]}"
+        )
+        with pytest.raises(pydantic.ValidationError):
+            load_state()
+
+    def test_current_schema_version_is_21(self) -> None:
+        assert CW_STATE_SCHEMA_VERSION == 21
 
     def test_load_state_survives_unknown_origin(self, tmp_config_dir: Path) -> None:
         # Simulate a sessions.json from a diverged branch that contains
@@ -1816,7 +1896,7 @@ class TestMigrateCwState:
         migrated = migrate_cw_state(raw)
 
         assert migrated["sessions"][0]["usage"] is None
-        assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION == 20
+        assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION
 
     def test_v19_session_usage_preserved_idempotently(self) -> None:
         """An existing usage value survives a migration pass (#3063)."""
