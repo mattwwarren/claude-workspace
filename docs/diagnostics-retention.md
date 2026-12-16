@@ -63,7 +63,7 @@ never blocks the station.
 ```json
 {
   "schema_version": 1,
-  "rule_list_version": 1,
+  "rule_list_version": 2,
   "role": "Plan Reviewer",
   "spec_source": "repo",
   "spec_sha256": "<64 hex>",
@@ -85,7 +85,9 @@ prose field (`file`, `summary`, `consequence`, `suggested_fix`, `evidence`,
 `rule_evidence`); `check`, `category` and `rule_id` are the model's stripped
 strings (`null` when blank or not a string), unsanitized. The full text,
 plan fields included, is in the sibling `-document-` file's `plan_findings`.
-The effective severity is a record only; gating uses the original severity.
+The sidecar never gates. The ledger gates at the original severity while
+`RULE_BAR_ACTIVE` (`cw.plan_ledger._review`) is off, and at the effective
+severity once it is on (RFC 0024 P10).
 
 ## Retention
 

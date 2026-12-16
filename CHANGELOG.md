@@ -14,6 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The plan rule bar is built but off (#4257, RFC 0024 P10).** `RULE_BAR_ACTIVE` decides for both plan lanes whether the rule classifier's effective severity gates; it ships `False` (#4400 turns it on). The downgrade token is now `plan rule downgrade: `. Plan Reviewer rule list 2 adds `C1.10` for plans that depend on shared state without detecting a change. The P9 replay's private inputs and report are schema 2: obligations deferred to a named ticket count as handled, only shipped findings are flagged, and a human-attested sample completes the canonical set.
+
 - **Codex reviews inherit developer settings (#4393).** Reviewers now use configured project instructions, hooks, MCP servers, plugins and other Codex features. Check which tools are enabled for unattended use. cw keeps its headless approval policy and checkout integrity checks. The reviewer profile overrides and cached filesystem probe are gone.
 - **Completed reviews with limited coverage can advance (#4393).** A degraded reviewer still reports its reason and reduced confidence. Missing optional mutation proof no longer parks an otherwise clean review before attestation. Failed reviews, zero reviewers and blocking findings still stop advancement. Requeue affected tickets at REVIEW after upgrading.
 
