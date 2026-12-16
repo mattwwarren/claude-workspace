@@ -26,8 +26,20 @@ name: Release Tag
 # same tag around the same time (which DOES trigger release.yml, since that
 # push is not GITHUB_TOKEN-authored).
 
+# Tags only a release commit whose `CI` run on `main` succeeded (#4349). It runs
+# no tests or gates of its own: CI already tested the commit.
+#
+# `workflow_run` runs this file from the default branch with a write token, and
+# `github.sha` is then the default head, not the commit CI tested. The `branches`
+# filter also matches a fork PR whose branch is named `main`, so the job
+# conditions below are the security boundary. Never execute code from the
+# checked-out tree in this workflow.
+run-name: Release Tag for ${{ github.event.workflow_run.head_sha || github.sha }}
+
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -36,17 +48,14 @@ on:
         type: boolean
         default: true
 
-# Per-commit group (#3088): a later push to `main` has a different group, so it
-# can never queue behind, or replace, a pending release run for this commit.
-# Duplicate runs for the SAME commit (push plus manual dispatch) still serialize,
-# which is all the group needs: tag and release creation are idempotent.
-# `cancel-in-progress: false` is explicit so a running release is never cancelled
-# by a newer one. Consequence: a non-release push may run while a release run is
-# still gating, so the advisory "version bump landed without tagging" warning can
-# fire transiently before the tag exists (accepted; advisory only). v1.90.0's
-# cancelled run was the job timeout (#3088), not concurrency.
+# Per-commit group (#3088, #4349): a later push to `main` has a different group,
+# so it can never queue behind, or replace, a pending release run for this commit.
+# Duplicate runs for the SAME commit still serialize, which is all the group needs:
+# tag and release creation are idempotent. `cancel-in-progress: false` is explicit
+# so a running release is never cancelled by a newer one. An older commit's CI can
+# finish after a newer release is tagged, so the version-drift warning stays advisory.
 concurrency:
-  group: release-tag-${{ github.sha }}
+  group: release-tag-${{ github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -54,13 +63,20 @@ permissions:
 
 jobs:
   tag-release:
+    # Only a successful push CI run on `main` from this repository may tag. A
+    # manual dispatch goes on to the ci-status step, which looks up that run.
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
-    # Observed green runs: chore(release) publish 292-325 s (v1.61.0-v1.63.0); skip path ~8-11 s (#1937).
-    # v1.90.0 (#3088): the serial quality gate hit the old 15 min limit and the
-    # step was cancelled at "15m0s". CI's xdist unit run takes ~6.5-9 min; 30 is
-    # the repo ceiling (tests/test_ci_workflow.py MAX_JOB_TIMEOUT_MINUTES).
-    timeout-minutes: 30
+    # No gates run here (#4349); CI already tested this commit.
+    timeout-minutes: 10
     permissions:
+      # `actions: read` lets the job look up the CI result.
+      actions: read
       contents: write
       # `issues: write` is for the "Close dispatch-drift issues" step below;
       # the workflow-level block stays at `contents: read`.
@@ -78,8 +94,15 @@ jobs:
       # Keep pre-marker guard issues eligible while the provenance marker is
       # being introduced by recognizing the exact attribution the old guard wrote.
       DISPATCH_DRIFT_LEGACY_MARKER: "Opened automatically by the [Dispatch Guard workflow](/.github/workflows/dispatch-guard.yml). Closes when a release tag is pushed."
+      # The one definition of a CI run that may be tagged. Both the manual lookup
+      # (`ci-status`) and the automatic one (`triggering-run`) read these, so the
+      # two eligibility checks cannot drift apart (#4349).
+      EXPECTED_STATUS: completed
+      EXPECTED_CONCLUSION: success
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Check commit subject for release version
         id: guard
@@ -145,40 +168,61 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # Quality gates ported from release.yml's now-deleted verify job
-      # (#1841) — the automated tag path never reached them because
-      # GITHUB_TOKEN-authored tag pushes don't retrigger release.yml
-      # (same anti-recursion class as #1799). They run here, ahead of tag
-      # creation, so a failing gate stops the release before the tag ships
-      # rather than after. Gated on the guard like every other real-work
-      # step: this job fires on every push to `main`, and installing a
-      # toolchain on ordinary merges would burn runner minutes for nothing.
-      # Also skipped when the tag already exists (idempotent re-run) --
-      # matches "Create and push tag"'s own gate, so a re-run after a
-      # tag already shipped doesn't re-pay for the full toolchain + gates.
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      # A manual dispatch has no triggering CI run, so ask for one. This exits
+      # non-zero rather than gating only the tag step, so the run stops here with
+      # the reason, before release creation and the dispatch-drift closer.
+      - name: Require a successful CI run for this commit
+        id: ci-status
         if: >
           steps.guard.outputs.match == 'true' &&
-          steps.tag.outputs.exists == 'false'
-
-      - name: Install dependencies
-        if: >
-          steps.guard.outputs.match == 'true' &&
-          steps.tag.outputs.exists == 'false'
-        run: uv sync --dev --extra mcp
-
-      # pytest runs under xdist (#3088): the serial run outgrew the job bound.
-      # No --cov here, matching the verify-job port.
-      - name: Run quality gates
-        id: quality-gates
-        if: >
-          steps.guard.outputs.match == 'true' &&
-          steps.tag.outputs.exists == 'false'
+          steps.tag.outputs.exists == 'false' &&
+          github.event_name == 'workflow_dispatch'
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          uv run ruff check src/ tests/
-          uv run ruff format --check src/ tests/
-          uv run mypy --strict src/
-          uv run pytest tests/ -n auto -v
+          SHA=$(git rev-parse HEAD)
+          GREEN=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&branch=main" \
+            --jq "[.workflow_runs[] | select(.status == \"$EXPECTED_STATUS\" and .conclusion == \"$EXPECTED_CONCLUSION\")] | length")
+          if [ "$GREEN" -gt 0 ]; then
+            echo "green=true" >> "$GITHUB_OUTPUT"
+            echo "CI succeeded on main for $SHA."
+          else
+            echo "green=false" >> "$GITHUB_OUTPUT"
+            MESSAGE="No successful CI run on main for $SHA, so it will not be tagged."
+            echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$DRY_RUN" == "true" ]; then
+              echo "::warning::$MESSAGE"
+            else
+              echo "::error::$MESSAGE"
+              exit 1
+            fi
+          fi
+
+      # A rerun of this workflow replays its first event, so the job condition can
+      # still read `success` after a later attempt of that CI run failed or was
+      # cancelled (#4349). Read the run as it is now. This fails the job for the
+      # same reason as the step above; a failed lookup fails it too, through the
+      # shell's `-e`.
+      - name: Require the triggering CI run to still be successful
+        id: triggering-run
+        if: >
+          steps.guard.outputs.match == 'true' &&
+          steps.tag.outputs.exists == 'false' &&
+          github.event_name == 'workflow_run'
+        env:
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          SHA=$(git rev-parse HEAD)
+          RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          if ! printf '%s' "$RUN" | jq -e --arg status "$EXPECTED_STATUS" --arg conclusion "$EXPECTED_CONCLUSION" --arg sha "$SHA" \
+            '.status == $status and .conclusion == $conclusion and .head_sha == $sha' >/dev/null; then
+            STATE=$(printf '%s' "$RUN" | jq -r '"\(.status) \(.conclusion) \(.head_sha)"')
+            MESSAGE="CI run $RUN_ID now reads '$STATE', not '$EXPECTED_STATUS $EXPECTED_CONCLUSION $SHA', so it will not be tagged. A green run of that CI tags it; rerun with: gh run rerun $RUN_ID"
+            echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$MESSAGE"
+            exit 1
+          fi
+          echo "CI run $RUN_ID is still successful for $SHA."
 
       - name: Create and push tag
         if: >
@@ -223,6 +267,46 @@ jobs:
             echo "notes_found=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # `--verify-tag` below checks only that the tag exists. A recovery cut can tag
+      # a later commit while this release is still missing, and the notes come from
+      # this checkout, so refuse a tag that points anywhere else. The check runs in
+      # a dry run too, so its summary cannot promise a release the real run would
+      # refuse; a dry run reports the mismatch instead of failing on it. It is
+      # read-only (`git ls-remote`, `git rev-parse`).
+      - name: Verify the existing tag points at this commit
+        id: tag-target
+        if: >
+          steps.guard.outputs.match == 'true' &&
+          steps.tag.outputs.exists == 'true' &&
+          steps.release.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.guard.outputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          TAG_REF="refs/tags/v$VERSION"
+          # Capture the lookup on its own line: this shell has no `pipefail`, so a
+          # failed `git ls-remote` piped into awk would leave an empty TAG_COMMIT
+          # and be misreported as a tag on another commit.
+          REMOTE_TAGS=$(git ls-remote origin "$TAG_REF" "$TAG_REF^{}")
+          # An annotated tag lists its commit on the peeled `^{}` line, which wins
+          # over the tag object.
+          TAG_COMMIT=$(printf '%s\n' "$REMOTE_TAGS" | awk -v ref="$TAG_REF" '$2 == ref "^{}" { peeled = $1 } $2 == ref { direct = $1 } END { print (peeled != "" ? peeled : direct) }')
+          HEAD_COMMIT=$(git rev-parse HEAD)
+          if [ "$TAG_COMMIT" == "$HEAD_COMMIT" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "Tag v$VERSION points at the checked-out commit $HEAD_COMMIT."
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            MESSAGE="Tag v$VERSION points to '${TAG_COMMIT:-no commit}', not the checked-out commit $HEAD_COMMIT, so no GitHub Release was created for it. Publish the release from the commit the tag points to."
+            echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$DRY_RUN" == "true" ]; then
+              echo "::warning::$MESSAGE"
+            else
+              echo "::error::$MESSAGE"
+              exit 1
+            fi
+          fi
+
       - name: Create GitHub Release
         if: >
           steps.guard.outputs.match == 'true' &&
@@ -231,9 +315,9 @@ jobs:
         run: |
           VERSION="${{ steps.guard.outputs.version }}"
           if [ "${{ steps.changelog.outputs.notes_found }}" == "true" ]; then
-            gh release create "v$VERSION" --title "v$VERSION" --notes-file "$RUNNER_TEMP/changelog-notes.txt"
+            gh release create "v$VERSION" --verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/changelog-notes.txt"
           else
-            gh release create "v$VERSION" --title "v$VERSION" --generate-notes
+            gh release create "v$VERSION" --verify-tag --title "v$VERSION" --generate-notes
           fi
 
       - name: Release notes checkpoint
@@ -281,17 +365,32 @@ jobs:
       # tags every `chore(release):` merge) they stayed open forever (#1799).
       # `release.yml` keeps its copy: idempotent, and still the closer for the
       # manual-tag path.
+      #
+      # A rerun of an old release commit's CI reaches this job again. Closing
+      # then would record later, unreleased changes as shipped, so an automatic
+      # run closes only when it published the release. A manual dispatch still
+      # closes, to recover from a failed close. From `main` it can do so only
+      # while `main`'s head is still the release commit (the guard step reads
+      # the HEAD subject); after that, dispatch with `--ref` at the tag.
       - name: Close dispatch-drift issues
         id: close-drift-issues
-        if: steps.guard.outputs.match == 'true' && inputs.dry_run != true
+        if: >
+          steps.guard.outputs.match == 'true' &&
+          inputs.dry_run != true &&
+          (github.event_name == 'workflow_dispatch' ||
+          steps.release.outputs.exists == 'false')
         # The tag/release were already created by the earlier steps in this
         # job; a transient gh API hiccup while closing housekeeping issues
         # afterward shouldn't flip an otherwise-successful release job red.
         continue-on-error: true
+        # `shell: bash` adds `pipefail`, which the default shell lacks. Without
+        # it a failed `gh issue list` leaves the step successful, so the warning
+        # below never runs.
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # NOT `github.ref_name` (what release.yml uses): that workflow is
-          # tag-triggered, this one is branch-triggered, so the tag exists
+          # tag-triggered, this one is CI-run-triggered, so the tag exists
           # here only as `v` + the guard step's parsed version.
           RELEASE_TAG: v${{ steps.guard.outputs.version }}
         run: |
@@ -314,7 +413,7 @@ jobs:
       - name: Warn if dispatch-drift closer failed
         if: steps.close-drift-issues.outcome == 'failure'
         run: |
-          echo "::warning::Close dispatch-drift issues step failed — open dispatch-drift issues may not have been closed for this release. Check the step log and close manually if needed."
+          echo "::warning::Close dispatch-drift issues step failed — open dispatch-drift issues may not have been closed for this release. A rerun of an automatic run does not close them once the release exists. Close them by hand, or run: gh workflow run release-tag.yml --ref v${{ steps.guard.outputs.version }} -f dry_run=false. That query is repo-wide, and the dry-run list cannot show later changes that an older open issue also covers. First refresh with: git fetch origin +refs/heads/main:refs/remotes/origin/main tag v${{ steps.guard.outputs.version }}. Then run: git log --oneline v${{ steps.guard.outputs.version }}..origin/main -- :/src/cw/dispatch/ :/src/cw/reconcile/ :/src/cw/spawn.py. If the fetch fails, or git log fails, or git log prints anything, stop and leave the issues open for the next release. Otherwise run it with dry_run=true first, then dry_run=false."
 
       - name: Dry-run summary
         if: inputs.dry_run == true
@@ -325,27 +424,68 @@ jobs:
             echo "Commit subject matched release pattern for v$VERSION"
             if [ "${{ steps.tag.outputs.exists }}" == "true" ]; then
               echo "Tag v$VERSION already exists — would NOT create/push a tag"
+            elif [ "${{ steps.ci-status.outputs.green }}" == "false" ]; then
+              echo "CI has not succeeded for this commit — would NOT create/push a tag"
             else
               echo "Tag v$VERSION does not exist — WOULD create and push tag v$VERSION"
             fi
             if [ "${{ steps.release.outputs.exists }}" == "true" ]; then
               echo "Release v$VERSION already exists — would NOT create a release"
+            elif [ "${{ steps.ci-status.outputs.green }}" == "false" ]; then
+              echo "CI has not succeeded for this commit — would NOT create a release"
+            elif [ "${{ steps.tag-target.outputs.ok }}" == "false" ]; then
+              echo "Tag v$VERSION points at another commit — would NOT create a release"
             elif [ "${{ steps.changelog.outputs.notes_found }}" == "true" ]; then
               echo "WOULD create release v$VERSION with CHANGELOG-derived notes"
             else
               echo "WOULD create release v$VERSION with autogenerated notes (no CHANGELOG section found)"
             fi
-            # Read-only by construction — `gh issue list`, never `gh issue
-            # close`. The query is repo-global (not scoped to this ref), so a
-            # close reachable from the dry-run arm would sweep every open
-            # drift issue on a run contracted to change nothing.
-            DRIFT_ISSUES=$(gh issue list --label "$DISPATCH_DRIFT_LABEL" --state open --app github-actions --limit 1000 --json number,body --jq ".[] | select(((.body // \"\") | contains(\"$DISPATCH_DRIFT_AUTO_MARKER\")) or ((.body // \"\") | contains(\"$DISPATCH_DRIFT_LEGACY_MARKER\"))) | .number")
-            if [ -z "$DRIFT_ISSUES" ]; then
-              echo "No open dispatch-drift issues — WOULD close 0 issues"
+            # A real dispatch exits at ci-status when CI is not green, and at
+            # tag-target when the tag is on another commit, so it closes nothing
+            # in either case.
+            if [ "${{ steps.ci-status.outputs.green }}" == "false" ]; then
+              echo "CI has not succeeded for this commit — would NOT close dispatch-drift issues"
+            elif [ "${{ steps.tag-target.outputs.ok }}" == "false" ]; then
+              echo "Tag v$VERSION points at another commit — would NOT close dispatch-drift issues"
             else
-              COUNT=$(echo "$DRIFT_ISSUES" | wc -l | tr -d ' ')
-              echo "WOULD close $COUNT open dispatch-drift issue(s): $(echo "$DRIFT_ISSUES" | sed 's/^/#/' | paste -sd' ' -)"
+              # Read-only by construction — `gh issue list`, never `gh issue
+              # close`. The query is repo-global (not scoped to this ref), so a
+              # close reachable from the dry-run arm would sweep every open
+              # drift issue on a run contracted to change nothing.
+              DRIFT_ISSUES=$(gh issue list --label "$DISPATCH_DRIFT_LABEL" --state open --app github-actions --limit 1000 --json number,body --jq ".[] | select(((.body // \"\") | contains(\"$DISPATCH_DRIFT_AUTO_MARKER\")) or ((.body // \"\") | contains(\"$DISPATCH_DRIFT_LEGACY_MARKER\"))) | .number")
+              if [ -z "$DRIFT_ISSUES" ]; then
+                echo "No open dispatch-drift issues — WOULD close 0 issues"
+              else
+                COUNT=$(echo "$DRIFT_ISSUES" | wc -l | tr -d ' ')
+                echo "WOULD close $COUNT open dispatch-drift issue(s): $(echo "$DRIFT_ISSUES" | sed 's/^/#/' | paste -sd' ' -)"
+              fi
             fi
           else
             echo "Commit subject did NOT match release pattern — no action would be taken"
           fi
+
+  # The tag-release job is skipped when CI fails on a release commit, which would
+  # otherwise leave no trace (#4349). This job turns that refusal into a red run.
+  release-not-tagged:
+    if: >
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_commit.message, 'chore(release):')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Report that no tag was cut
+        env:
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          MESSAGE="CI concluded '$CONCLUSION' for release commit $HEAD_SHA, so no tag or release was created. Re-run CI with: gh run rerun $RUN_ID (a green run tags it). CI run: $RUN_URL"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::$MESSAGE"
+          exit 1

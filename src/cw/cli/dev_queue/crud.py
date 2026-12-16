@@ -37,6 +37,7 @@ from cw.models import (
     SessionOrigin,
     Stage,
 )
+from cw.models.operator_constraint import OPERATOR_CONSTRAIN_COMMAND
 from cw.models.review_feedback import ReviewFeedback
 from cw.native_daemon import get_native_daemon_client
 from cw.ticket_view import ViewSources
@@ -396,7 +397,13 @@ def dev_queue_move(
         path_type=Path,
     ),
     default=None,
-    help=("Attach one bounded review report while requeueing explicitly at impl."),
+    help=(
+        "Attach one bounded review report while requeueing explicitly at impl."
+        " The file must be the JSON PR-review payload (repo, pr_number,"
+        " reviewed_sha, captured_at, report), not Markdown; to send change text"
+        f" back with no PR, record it with `{OPERATOR_CONSTRAIN_COMMAND}` and"
+        " requeue with plain `--stage impl --regress`."
+    ),
 )
 @click.option(
     "--regress",

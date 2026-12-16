@@ -42,13 +42,11 @@ from cw.exceptions import (
     UnknownClientError,
 )
 from cw.models import (
-    DEFAULT_AUTO_PURPOSES,
     ClientConfig,
     ConcurrencyOverrides,
     CwState,
     LaneConfig,
     OrchestratorConfig,
-    SessionPurpose,
 )
 
 if TYPE_CHECKING:
@@ -894,9 +892,6 @@ def show_config() -> None:
         else:
             click.echo(f"    path:   {client.workspace_path}")
             click.echo(f"    branch: {client.default_branch}")
-        if client.auto_purposes != DEFAULT_AUTO_PURPOSES:
-            purposes_str = ", ".join(p.value for p in client.auto_purposes)
-            click.echo(f"    purposes: {purposes_str}")
         if client.worktree_base:
             click.echo(f"    worktrees: {client.worktree_base}")
 
@@ -916,29 +911,15 @@ def _is_git_repo(path: Path) -> bool:
         return result.returncode == 0
 
 
-_VALID_PURPOSES = frozenset(p.value for p in SessionPurpose)
-
-
-def _validate_purposes(purposes: list[str]) -> None:
-    """Validate that all purpose strings are known SessionPurpose values."""
-    for p in purposes:
-        if p not in _VALID_PURPOSES:
-            valid = ", ".join(sorted(_VALID_PURPOSES))
-            msg = f"Invalid purpose '{p}'. Valid purposes: {valid}"
-            raise CwError(msg)
-
-
 def _validate_init_inputs(
     name: str,
     workspace_path: Path,
     default_branch: str,
-    auto_purposes: list[str] | None,
 ) -> None:
     """Validate all inputs for init_client.
 
-    Performs format validation (name, branch, purposes) and filesystem
-    checks (directory exists, git repository). The git check invokes
-    a subprocess.
+    Performs format validation (name, branch) and filesystem checks
+    (directory exists, git repository). The git check invokes a subprocess.
     """
     if not _SAFE_CLIENT_NAME.match(name):
         msg = (
@@ -954,9 +935,6 @@ def _validate_init_inputs(
         )
         raise CwError(msg)
 
-    if auto_purposes:
-        _validate_purposes(auto_purposes)
-
     if not workspace_path.is_dir():
         msg = f"Path does not exist or is not a directory: {workspace_path}"
         raise CwError(msg)
@@ -971,7 +949,6 @@ def init_client(
     workspace_path: Path,
     *,
     default_branch: str = "main",
-    auto_purposes: list[str] | None = None,
     bounded: bool = False,
 ) -> None:
     """Add a new client to clients.yaml.
@@ -980,7 +957,7 @@ def init_client(
     ruamel.yaml round-trip parsing to preserve existing comments. *bounded*
     is forwarded to :func:`clients_lock` (``cw init`` passes ``True``).
     """
-    _validate_init_inputs(name, workspace_path, default_branch, auto_purposes)
+    _validate_init_inputs(name, workspace_path, default_branch)
 
     # Ensure config dir exists
     config_dir().mkdir(parents=True, exist_ok=True)
@@ -1017,8 +994,6 @@ def init_client(
         entry = CommentedMap()
         entry["workspace_path"] = str(workspace_path)
         entry["default_branch"] = default_branch
-        if auto_purposes:
-            entry["auto_purposes"] = auto_purposes
 
         clients_map[name] = entry
 

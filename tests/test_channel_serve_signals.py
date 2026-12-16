@@ -214,53 +214,31 @@ _PR_ROUTE = _Route(_PR_CONFIG.sse_path, _MESSAGES_PATH)
 _QUEUE_ROUTE = _Route(_QUEUE_CONFIG.sse_path, _MESSAGES_PATH)
 _OPERATOR_ROUTE = _Route(_OPERATOR_CONFIG.sse_path, "/messages/operator/")
 
-# (id prefix, server args, route)
-_ROUTES: list[tuple[str, tuple[str, ...], _Route]] = [
-    ("pr", _PR, _PR_ROUTE),
-    ("queue", _QUEUE, _QUEUE_ROUTE),
-    ("queue-operator", _QUEUE, _OPERATOR_ROUTE),
-    # The cw-operator proxy's connection (#3979): a registry entry per connection.
-    (
-        "queue-operator-conn",
-        _QUEUE,
-        _OPERATOR_ROUTE._replace(query="?connection_id=conn-4030abcd"),
-    ),
-]
-_SERVERS: list[tuple[str, tuple[str, ...]]] = [("pr", _PR), ("queue", _QUEUE)]
-_SINGLE: list[tuple[str, tuple[signal.Signals, ...]]] = [
-    ("SIGTERM", (signal.SIGTERM,)),
-    ("SIGINT", (signal.SIGINT,)),
-]
-_DOUBLE: tuple[str, tuple[signal.Signals, ...]] = (
-    "double-SIGINT",
-    (signal.SIGINT, signal.SIGINT),
-)
-
-# (case id, server args, route or None for no client, disconnect_before_signal,
-# signals)
-_Case = tuple[str, tuple[str, ...], _Route | None, bool, tuple[signal.Signals, ...]]
-_CASES: list[_Case] = (
-    [
-        (f"{name}-noclient-{sig_id}", args, None, False, sigs)
-        for name, args in _SERVERS
-        for sig_id, sigs in _SINGLE
-    ]
-    + [
-        (f"{name}-connected-{sig_id}", args, route, False, sigs)
-        for name, args, route in _ROUTES
-        for sig_id, sigs in [*_SINGLE, _DOUBLE]
-    ]
-    + [
-        (f"{name}-departed-{sig_id}", args, route, True, sigs)
-        for name, args, route in _ROUTES
-        for sig_id, sigs in _SINGLE
-    ]
-)
+_CONNECTION_ROUTE = _OPERATOR_ROUTE._replace(query="?connection_id=conn-4030abcd")
+_TERM = (signal.SIGTERM,)
+_INT = (signal.SIGINT,)
 
 
+# Both servers share shutdown handling. Exercise each route with a live
+# connection and each server with idle and departed clients. Repeat SIGINT
+# on the route that also has a per-connection registry entry (#3979).
 @pytest.mark.parametrize(
     ("args", "route", "disconnect_before_signal", "signals"),
-    [pytest.param(a, r, d, g, id=i) for i, a, r, d, g in _CASES],
+    [
+        pytest.param(_PR, None, False, _TERM, id="pr-idle-term"),
+        pytest.param(_QUEUE, None, False, _INT, id="queue-idle-int"),
+        pytest.param(_PR, _PR_ROUTE, False, _INT, id="pr-connected-int"),
+        pytest.param(_QUEUE, _QUEUE_ROUTE, False, _TERM, id="queue-connected-term"),
+        pytest.param(_QUEUE, _OPERATOR_ROUTE, False, _INT, id="operator-connected-int"),
+        pytest.param(
+            _QUEUE, _CONNECTION_ROUTE, False, _INT * 2, id="connection-double-int"
+        ),
+        pytest.param(_PR, _PR_ROUTE, True, _TERM, id="pr-departed-term"),
+        pytest.param(_QUEUE, _QUEUE_ROUTE, True, _INT, id="queue-departed-int"),
+        pytest.param(
+            _QUEUE, _CONNECTION_ROUTE, True, _TERM, id="connection-departed-term"
+        ),
+    ],
 )
 def test_serve_stops_on_signal(
     args: tuple[str, ...],

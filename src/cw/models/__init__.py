@@ -53,7 +53,7 @@ each submodule only imports from those above it (no cycles):
   ``bindings`` block (RFC 0019 R1, #3702). Depends only on
   ``orchestrator_config.constants`` and ``cw.tracker``; imported by submodule
   path, not re-exported.
-- ``client`` — ``ClientConfig`` and ``DEFAULT_AUTO_PURPOSES``.
+- ``client`` — ``ClientConfig``.
 - ``branch`` — ``resolve_feature_branch`` and ``resolve_base_branch``, the per-row
   branch seams (#2948, #3779).
   Imports ``client`` and ``tasks`` only under ``TYPE_CHECKING``.
@@ -68,7 +68,7 @@ every ``from cw.models import X`` import site keeps working unchanged.
 from __future__ import annotations
 
 from cw.models.branch import resolve_base_branch, resolve_feature_branch
-from cw.models.client import DEFAULT_AUTO_PURPOSES, ClientConfig
+from cw.models.client import ClientConfig
 from cw.models.codex_legacy_recovery import (
     CODEX_LEGACY_RECOVERY_SCHEMA_VERSION,
     CodexLegacyDisposition,
@@ -82,7 +82,6 @@ from cw.models.enums import (
     OCCUPIED_LANE_STATUSES,
     TERMINAL_QUEUE_STATUSES,
     TERMINAL_SESSION_STATUSES,
-    WORKER_PURPOSES,
     CodexHarvestOutcome,
     CompletionReason,
     DispatchSkipReason,
@@ -191,7 +190,6 @@ __all__ = [
     "CODEX_LEGACY_RECOVERY_SCHEMA_VERSION",
     "CONTEXT_JSON_RELATIVE_PATH",
     "CW_STATE_SCHEMA_VERSION",
-    "DEFAULT_AUTO_PURPOSES",
     "DEFAULT_DISK_PRESSURE_MIN_FREE_GB",
     "DEFAULT_DISK_PRESSURE_MIN_FREE_INODES",
     "DEFAULT_DISK_PRESSURE_MIN_FREE_INODE_FRACTION",
@@ -215,7 +213,6 @@ __all__ = [
     "STAGED_EMIT_RESULT_KEY",
     "TERMINAL_QUEUE_STATUSES",
     "TERMINAL_SESSION_STATUSES",
-    "WORKER_PURPOSES",
     "WORKER_TMPDIR_RELATIVE_PATH",
     "_DEFAULT_OPERATOR_EVENT_TYPES",
     "_DEFAULT_OPERATOR_TASK_TRANSITION_STATUSES",

@@ -203,16 +203,16 @@ class TestSeedDaemonSession:
         sess = _seed_daemon_session(
             tmp_path,
             tmp_config_dir,
-            purpose=SessionPurpose.IDEA,
+            purpose=SessionPurpose.FIX,
             worktree_path=Path("/tmp/seed-wt"),
         )
-        assert sess.purpose is SessionPurpose.IDEA
+        assert sess.purpose is SessionPurpose.FIX
         assert sess.worktree_path == Path("/tmp/seed-wt")
         # The session was saved to state.
         loaded = load_state()
         assert len(loaded.sessions) == 1
         assert loaded.sessions[0].id == sess.id
-        assert loaded.sessions[0].purpose is SessionPurpose.IDEA
+        assert loaded.sessions[0].purpose is SessionPurpose.FIX
 
 
 class TestOptionalBinaryAbsenceGuard:

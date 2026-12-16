@@ -374,7 +374,6 @@ clients:
   my-project:
     workspace_path: /path/to/repo
     default_branch: main
-    auto_purposes: [impl, idea, debt]
     worker_model: claude-sonnet-5-5   # pin model for autonomous workers
     worker_effort: high               # --effort for autonomous workers (inherit = no flag)
     lanes:
@@ -394,7 +393,6 @@ Key fields:
 | `worker_model` | Model for DAEMON-origin workers (`claude --bg`). USER-origin sessions inherit the operator's default. |
 | `worker_effort` | Effort for DAEMON-origin workers (`--effort`): `low`, `medium`, `high`, `xhigh`, `max`, or `inherit` (no flag). Default `medium` on `claude-opus-5-5` pins only. USER-origin sessions ignore it. |
 | `lanes` | Named dispatch lanes with `max_parallel`, `reap_policy`, and `priority` |
-| `auto_purposes` | Session purposes to start with `cw start`: `impl`, `idea`, `debt`. Two more exist that `auto_purposes` never selects: `orchestrate` (`cw orchestrate start`) and `fix` (the REVIEW stage's fix-agent sessions). A purpose is a static spawn label, not the pipeline `stage`. |
 
 See [config/CONFIG_REFERENCE.md](config/CONFIG_REFERENCE.md) for all options and worktree-mode configuration.
 

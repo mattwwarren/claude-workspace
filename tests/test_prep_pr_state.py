@@ -820,7 +820,7 @@ EXPECTED_REPO_GATES: list[tuple[str, str]] = [
     ("pre-commit-run-2", HOOK_SUITE_COMMAND),
     (
         "pytest-not-integration",
-        "uv run --extra mcp pytest tests/ -n auto -m 'not integration' "
+        "uv run --extra mcp pytest tests/ -n logical -m 'not integration' "
         "--cov=cw --cov=.claude/scripts --cov-report=xml "
         "&& uv run coverage report --include='src/cw/*' --fail-under=88 "
         "&& uv run coverage report --include='.claude/scripts/*' --fail-under=84",
@@ -848,9 +848,14 @@ _SYNC_GATE_INDEX = 1
 
 
 def _real_repo_gates(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Run the real ``detect-gates`` against this repo's CLAUDE.md (full result)."""
+    """Run the real ``detect-gates`` against this repo's CLAUDE.md (full result).
+
+    The explicit path reads this checkout's copy. With no path, detect-gates
+    reads the default branch's committed CLAUDE.md, which lags a gate change
+    until it merges (#4349), so the pin would fail on the PR that changes it.
+    """
     monkeypatch.chdir(_REPO_ROOT)
-    return cast("dict[str, Any]", _mod.detect_gates())
+    return cast("dict[str, Any]", _mod.detect_gates(_REPO_ROOT / "CLAUDE.md"))
 
 
 class TestRealClaudeMdGates:
@@ -867,17 +872,18 @@ class TestRealClaudeMdGates:
 
     def test_unit_gate_runs_under_xdist(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # #3070: a serial gate 10 outgrew the 600s foreground cap that clamps every
-        # gate. The pytest segment must carry `-n auto`, as CI's unit run does; the
-        # `coverage report` chain after `&&` is not part of the pytest argv.
+        # gate. The pytest segment must carry `-n logical`, as CI's unit run
+        # does (#4349); the `coverage report` chain after `&&` is not part of the
+        # pytest argv.
         gates = _real_repo_gates(monkeypatch)["gates"]
         (unit,) = [g for g in gates if g["name"] == "pytest-not-integration"]
         argv = shlex.split(unit["command"].split("&&")[0])
         assert "-n" in argv, (
-            "gate 10 must run pytest under xdist (`-n auto`, #3070); a serial run "
+            "gate 10 must run pytest under xdist (`-n logical`, #3070); a serial run "
             "exceeds the 600s foreground ceiling. " + _PIN_GUIDANCE
         )
-        assert argv[argv.index("-n") + 1] == "auto", (
-            "gate 10 must use `-n auto` (#3070), not another worker count. "
+        assert argv[argv.index("-n") + 1] == "logical", (
+            "gate 10 must use `-n logical` (#3070, #4349), not another worker count. "
             + _PIN_GUIDANCE
         )
 

@@ -82,8 +82,8 @@ def _route_phantom_by_policy(
     exception to that policy (see docs/dispatch-runbook.md §7).
 
     The override requires a ``ticket_id``: there is no dev-queue row to park a
-    ticket-less DAEMON session (an ad-hoc ``cw start`` ``idea``/``debt``
-    worker) under, so such a candidate falls through to the ordinary
+    ticket-less DAEMON session (an ad-hoc ticket-less worker) under, so such
+    a candidate falls through to the ordinary
     policy-resolution branch below instead — the same place it landed before
     #1646 existed. A version of this override that unconditionally intercepted
     every unresolved-spawn candidate, ticket-less or not, would silently drop

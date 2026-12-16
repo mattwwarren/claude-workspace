@@ -14,7 +14,6 @@ import yaml
 from pydantic import ValidationError
 
 from cw.models import (
-    DEFAULT_AUTO_PURPOSES,
     DEFAULT_LANE,
     DEV_QUEUE_SCHEMA_VERSION,
     MUST_FIX_OVERRIDE_KEY,
@@ -82,11 +81,19 @@ def _reset_retired_review_key_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
 class TestSessionPurpose:
     def test_enum_values(self) -> None:
         assert SessionPurpose.IMPL.value == "impl"
-        assert SessionPurpose.IDEA.value == "idea"
-        assert SessionPurpose.DEBT.value == "debt"
 
     def test_all_values(self) -> None:
-        assert len(SessionPurpose) == 8
+        assert len(SessionPurpose) == 6
+        assert [p.value for p in SessionPurpose] == [
+            "impl",
+            "orchestrate",
+            "fix",
+            "plan",
+            "review",
+            "finalize",
+        ]
+        assert "idea" not in {p.value for p in SessionPurpose}
+        assert "debt" not in {p.value for p in SessionPurpose}
         assert SessionPurpose.PLAN.value == "plan"
         assert SessionPurpose.REVIEW.value == "review"
         assert SessionPurpose.FINALIZE.value == "finalize"
@@ -251,28 +258,40 @@ class TestClientConfig:
         )
         assert c.feature_branch_prefix == "feat"
 
-    def test_default_auto_purposes(self) -> None:
-        c = ClientConfig(name="test", workspace_path=Path("/dev/null"))
-        assert c.auto_purposes == [
-            SessionPurpose.IDEA,
-            SessionPurpose.IMPL,
-            SessionPurpose.DEBT,
+    def test_client_config_has_no_auto_purposes_field(self) -> None:
+        assert "auto_purposes" not in ClientConfig.model_fields
+
+    def test_retired_auto_purposes_key_is_stripped(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        data = {
+            "name": "retired-x",
+            "workspace_path": "/dev/null",
+            "auto_purposes": ["impl"],
+        }
+        other = {**data, "name": "retired-y"}
+        with caplog.at_level("WARNING", logger="cw.models.client"):
+            ClientConfig.model_validate(data)
+            ClientConfig.model_validate(data)
+            ClientConfig.model_validate(other)
+            ClientConfig.model_validate(other)
+        assert "auto_purposes" in data  # input never mutated
+        notices = [
+            r.getMessage() for r in caplog.records if r.name == "cw.models.client"
         ]
+        assert len(notices) == 2
+        assert "retired-x" in notices[0]
+        assert "retired-y" in notices[1]
+        assert all("auto_purposes" in notice for notice in notices)
 
-    def test_custom_auto_purposes(self) -> None:
-        c = ClientConfig(
-            name="test",
-            workspace_path=Path("/dev/null"),
-            auto_purposes=[SessionPurpose.IMPL, SessionPurpose.IDEA],
-        )
-        assert len(c.auto_purposes) == 2
-        assert SessionPurpose.DEBT not in c.auto_purposes
-
-    def test_auto_purposes_instances_are_independent(self) -> None:
-        c1 = ClientConfig(name="a", workspace_path=Path("/dev/null"))
-        c2 = ClientConfig(name="b", workspace_path=Path("/dev/null"))
-        c1.auto_purposes.append(SessionPurpose.IMPL)
-        assert len(c2.auto_purposes) == len(DEFAULT_AUTO_PURPOSES)
+    def test_retired_auto_purposes_accepts_bogus_value(self) -> None:
+        data = {
+            "name": "bogus-x",
+            "workspace_path": "/dev/null",
+            "auto_purposes": ["bogus"],
+        }
+        c = ClientConfig.model_validate(data)
+        assert c.name == "bogus-x"
 
     def test_default_purpose_prompts(self) -> None:
         c = ClientConfig(name="test", workspace_path=Path("/dev/null"))
@@ -1213,7 +1232,7 @@ class TestCwState:
     def test_find_by_id(self, sample_state: CwState) -> None:
         result = sample_state.find_by_name_or_id("sess0002")
         assert result is not None
-        assert result.name == "test-client/idea"
+        assert result.name == "test-client/fix"
 
     def test_find_by_name_or_id_returns_none(self, sample_state: CwState) -> None:
         result = sample_state.find_by_name_or_id("nonexistent")
@@ -1273,9 +1292,9 @@ class TestCwState:
                 ),
                 Session(
                     id="s2",
-                    name="c/debt",
+                    name="c/fix",
                     client="c",
-                    purpose=SessionPurpose.DEBT,
+                    purpose=SessionPurpose.FIX,
                     status=SessionStatus.ACTIVE,
                     workspace_path=Path("/dev/null"),
                 ),
@@ -1314,9 +1333,9 @@ class TestSessionLinkageFields:
             workspace_path=Path("/dev/null"),
         )
         s2 = Session(
-            name="c/idea",
+            name="c/review",
             client="c",
-            purpose=SessionPurpose.IDEA,
+            purpose=SessionPurpose.REVIEW,
             workspace_path=Path("/dev/null"),
         )
         s1.worker_session_ids.append("abc123")
@@ -2178,7 +2197,7 @@ class TestOrchestratorConfigCeilingMigration:
         assert config.default_ceiling == 1
 
 
-# --- SessionPurpose.ORCHESTRATE and WORKER_PURPOSES ---
+# --- SessionPurpose.ORCHESTRATE and FIX ---
 
 
 def test_session_purpose_orchestrate_exists() -> None:
@@ -2188,31 +2207,11 @@ def test_session_purpose_orchestrate_exists() -> None:
     assert SessionPurpose.ORCHESTRATE.value == "orchestrate"
 
 
-def test_worker_purposes_excludes_orchestrate() -> None:
-    """WORKER_PURPOSES tuple contains IMPL/IDEA/DEBT but not ORCHESTRATE."""
-    from cw.models import WORKER_PURPOSES
-
-    assert SessionPurpose.ORCHESTRATE not in WORKER_PURPOSES
-    assert SessionPurpose.IMPL in WORKER_PURPOSES
-    assert SessionPurpose.IDEA in WORKER_PURPOSES
-    assert SessionPurpose.DEBT in WORKER_PURPOSES
-
-
 def test_session_purpose_fix_exists() -> None:
     """SessionPurpose.FIX has value 'fix'."""
     purpose: str = SessionPurpose.FIX
     assert purpose == "fix"
     assert SessionPurpose.FIX.value == "fix"
-
-
-def test_worker_purposes_excludes_fix() -> None:
-    """WORKER_PURPOSES tuple contains IMPL/IDEA/DEBT but not FIX (#2017)."""
-    from cw.models import WORKER_PURPOSES
-
-    assert SessionPurpose.FIX not in WORKER_PURPOSES
-    assert SessionPurpose.IMPL in WORKER_PURPOSES
-    assert SessionPurpose.IDEA in WORKER_PURPOSES
-    assert SessionPurpose.DEBT in WORKER_PURPOSES
 
 
 def test_session_lane_defaults_to_none() -> None:
@@ -3875,7 +3874,6 @@ class TestPackageExportCompleteness:
             "CompletionReason",
             "ConcurrencyOverrides",
             "CwState",
-            "DEFAULT_AUTO_PURPOSES",
             "DEFAULT_DISK_PRESSURE_MIN_FREE_GB",
             "DEFAULT_DISK_PRESSURE_MIN_FREE_INODES",
             "DEFAULT_DISK_PRESSURE_MIN_FREE_INODE_FRACTION",
@@ -3942,7 +3940,6 @@ class TestPackageExportCompleteness:
             "TicketTask",
             "UnresolvedEntry",
             "UsageLimitAct",
-            "WORKER_PURPOSES",
             "WORKER_TMPDIR_RELATIVE_PATH",
             "WatchedPr",
             "_DEFAULT_OPERATOR_EVENT_TYPES",

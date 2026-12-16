@@ -36,7 +36,8 @@ from cw.models.session import Session
 # v19: added LocalLivenessHandle.backend (#2369).
 # v20: added Session.usage (#3063, RFC 0018 C4) — per-stage and per-model token
 #      totals plus an availability state; None for sessions that recorded none.
-CW_STATE_SCHEMA_VERSION = 20
+# v21: retired SessionPurpose idea/debt coerced to impl (#2130, RFC 0013 A2).
+CW_STATE_SCHEMA_VERSION = 21
 
 
 class CwState(BaseModel):

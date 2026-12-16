@@ -34,6 +34,10 @@ earlier review) is never operator direction; only the row's recorded directions
 are. Never build such a file, and never pass one to the implementation agent as
 direction. `.cw/plan.md` stays the approved plan, and ticket comments keep the
 standing this command and the comment provenance rule in `auto-dev.md` give them.
+A ticket comment that rule reads as agent analysis (it carries
+`<!-- cw-agent-authored -->`, a pipeline fixed header, or discloses agent
+authorship) is never operator direction; send-back is recorded with
+`cw review constrain` or `cw dev-queue resolve`.
 
 **Passing the text on.** An operator records the entries with
 `cw dev-queue resolve` (a resolution) and `cw review constrain` (a constraint).
@@ -286,6 +290,46 @@ plan's files trips Step 2.5 gate 2 (plan scope conformance), and the operator
 releases that with `cw dev-queue approve <ticket> --scope-drift <paths>`. The
 rule is decided by cw, not by this stage: a null key means cw withheld the
 findings, and the agent reports the withheld reason in friction, never guesses it.
+
+### Regress that ends with no code change
+
+When `queue_metadata.regressed_into_stage` is non-empty, record whether this run changed code. Shell state does not survive between Bash calls or a resume, so `.cw/arrival-head` (untracked) stores `<session_id> <sha>`, with `session_id` from `.claude/cw-context.json`. Run the one fence below twice; `CW_IMPL_ARRIVAL_MODE` selects the run. Only the value `completion` selects the completion run; unset or any other value is the arrival run:
+
+- Arrival run (the fence as written): after the operator-directions command and the plan-obligations command and its `{error}` exit, before the branch-freshness merge and any edits. It records `git rev-parse HEAD` only when the file is absent or its first field differs from the current `session_id`, so a resume keeps the original.
+- Completion run: after the final commit and push. Put the line `CW_IMPL_ARRIVAL_MODE=completion` above the fence in the same Bash call. Only this run prints a verdict. With no arrival record, or one recorded by another `session_id`, it prints `regress_no_code_change: unknown (arrival head not recorded)`.
+
+Exit 0 from `git diff --quiet` means the tree is unchanged since arrival, so a marker-only `Auto-Dev-Stage: impl-complete` commit counts as no code change; exit 1 means code changed. An empty saved sha or any other `git diff` exit prints `regress_no_code_change: unknown (arrival head not comparable)`.
+
+```bash
+# Arrival run: after the plan-obligations command, before the branch-freshness merge.
+# Completion run: after the final commit and push; only it prints a verdict.
+# For completion, set CW_IMPL_ARRIVAL_MODE=completion in the same Bash call.
+SID=$(jq -r '.session_id // empty' .claude/cw-context.json)
+OLD=$(cut -d' ' -f1 .cw/arrival-head 2>/dev/null)
+if [ "$CW_IMPL_ARRIVAL_MODE" != completion ]; then
+  if [ -n "$SID" ] && [ "$OLD" != "$SID" ]; then
+    printf '%s %s\n' "$SID" "$(git rev-parse HEAD)" > .cw/arrival-head
+  fi
+elif [ -n "$SID" ] && [ "$OLD" = "$SID" ]; then
+  ARRIVAL=$(cut -s -d' ' -f2 .cw/arrival-head)
+  RC=none
+  if [ -n "$ARRIVAL" ]; then
+    git diff --quiet "$ARRIVAL" HEAD
+    RC=$?
+  fi
+  # Exit 0 means the tree is unchanged since arrival. A marker-only commit
+  # counts as no code change.
+  case $RC in
+    0) echo "no code change" ;;
+    1) echo "code changed" ;;
+    *) echo "regress_no_code_change: unknown (arrival head not comparable)" ;;
+  esac
+else
+  echo "regress_no_code_change: unknown (arrival head not recorded)"
+fi
+```
+
+When the completion run printed `no code change`, record one line in `friction_highlights`: `regress_no_code_change: <reason>`. The reason names what asked for the change (`operator_directions`, `regress_review_findings`, `review_feedback` or a ticket comment) and why nothing was edited: `already_satisfied`, `not_binding` (only an agent-authored comment asked; it carries no authority, and `cw review constrain` or `cw dev-queue resolve` makes a send-back binding), `conflicts_with_plan`, or `nothing_delivered`. When it printed `code changed`, write no such line. When it printed any `unknown` line, copy that line into `friction_highlights` as printed. The line is report only: it changes no gate and parks nothing. Claude-native IMPL path only.
 
 <!-- el: impl.merge-conflict -->
 ### Merge conflict with the base branch

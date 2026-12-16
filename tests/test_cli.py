@@ -7313,9 +7313,9 @@ class TestCompleteCallbacks:
                 ),
                 Session(
                     id="comp0002",
-                    name="test-client/idea",
+                    name="test-client/impl-done",
                     client="test-client",
-                    purpose=SessionPurpose.IDEA,
+                    purpose=SessionPurpose.IMPL,
                     status=SessionStatus.COMPLETED,
                     workspace_path=sample_client.workspace_path,
                 ),
@@ -7328,7 +7328,7 @@ class TestCompleteCallbacks:
         )
         names = [item.value for item in items]
         assert "test-client/impl" in names
-        assert "test-client/idea" not in names
+        assert "test-client/impl-done" not in names
 
     def test_complete_session_prefix_filter(
         self,
@@ -7587,7 +7587,7 @@ class TestInitCli:
         assert "cw init my-repo --onboard-only" in result.output
         assert "cw start my-repo" not in result.output
 
-    def test_init_with_branch_and_purposes(
+    def test_init_with_branch(
         self,
         tmp_config_dir: Path,
         make_git_repo: Callable[[str], Path],
@@ -7604,8 +7604,6 @@ class TestInitCli:
                 str(repo),
                 "--branch",
                 "develop",
-                "--purposes",
-                "impl,idea",
                 "--no-onboarding",
             ],
         )
@@ -7614,7 +7612,30 @@ class TestInitCli:
         clients = load_clients()
         assert "my-repo" in clients
         assert clients["my-repo"].default_branch == "develop"
-        assert len(clients["my-repo"].auto_purposes) == 2
+
+    def test_init_rejects_purposes_option(
+        self,
+        tmp_config_dir: Path,
+        make_git_repo: Callable[[str], Path],
+    ) -> None:
+        repo = make_git_repo("my-repo")
+
+        runner = CliRunner()
+        result = runner.invoke(
+            main,
+            [
+                "init",
+                "my-repo",
+                "--path",
+                str(repo),
+                "--purposes",
+                "impl",
+                "--no-onboarding",
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert "No such option" in result.output
+        assert "purposes" not in {p.name for p in main.commands["init"].params}
 
     def test_init_interactive(
         self,

@@ -771,6 +771,17 @@ def _reset_legacy_tracker_gate_warnings(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.fixture(autouse=True)
+def _reset_retired_auto_purposes_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test an empty retired ``auto_purposes`` warn-once set (#2130).
+
+    ``cw.models.client`` warns once per process per client name when it drops
+    the retired key; without a reset the first test to load such a client
+    would silence every later test's notice assertion.
+    """
+    monkeypatch.setattr("cw.models.client._WARNED_RETIRED_AUTO_PURPOSES", set())
+
+
+@pytest.fixture(autouse=True)
 def _reset_reachability_warn_state(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give each test an empty binding-reachability warn-once map (#3744).
 
