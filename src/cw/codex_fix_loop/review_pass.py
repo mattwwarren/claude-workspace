@@ -138,8 +138,6 @@ def _rereview(
         worktree,
         base_branch,
         config_branch=default_branch,
-        runner=runner,
-        session_id=session_id,
         delta_from_sha=previous_reviewed_sha,
         prior_open_findings=prior_open_findings,
         snapshots=snapshots,
@@ -174,7 +172,6 @@ def _rereview(
         # already-entered fix loop (run_review_with_fix_loop's for-loop).
         fix_loop_enabled=True,
         metrics_by_role=run.metrics_by_role,
-        capability=prepared.capability,
         agent_spec_status=prepared.agent_spec_status,
         review_config=prepared.review_config,
         # #1814: re-fetched and re-applied every cycle, not carried over from

@@ -160,15 +160,7 @@ def _render_degraded_roles_note(verdict: ReviewVerdict) -> list[str]:
 
 
 def _render_capability_note(verdict: ReviewVerdict) -> list[str]:
-    """Render the probed filesystem-capability mode the review ran under.
-
-    Deferred from #1709 pending #1705's rewrite of this function (#1725).
-    ``capability_mode`` is ``None`` for any run that never probed (e.g. a
-    test verdict built without capability wiring) --
-    that must render nothing, not "unknown", per #1709/#1725: an unprobed run
-    and a probed-but-unclassifiable run are different facts, and only the
-    probe (``_classify_capability_failure``) is allowed to say "unknown".
-    """
+    """Render historical probe results. Reviews since #4393 omit these fields."""
     if verdict.capability_mode is None:
         return []
     if verdict.capability_mode == "capable":

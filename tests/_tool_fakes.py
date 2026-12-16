@@ -20,8 +20,7 @@ not one class:
     ``cw.native_daemon``) and :func:`fake_claude_cli` for one-shot calls.
 ``codex``
     ``FakeFireAndForgetRunner`` (re-exported from ``cw.executor.core``), the
-    :func:`fake_codex_job_runner` fixture and the autouse
-    :func:`_mock_codex_capability_probe`. The tracker-IO turn (#3057) runs
+    :func:`fake_codex_job_runner` fixture. The tracker-IO turn (#3057) runs
     through ``cw.codex_runner.FakeCodexRunner``; :func:`marked_parts` and
     :func:`tracker_io_turn_result` build its emitted parts and result JSON.
 ``opencode``, ``uv``, ``pre-commit``
@@ -1290,39 +1289,6 @@ def fake_codex_job_runner(
             proc.wait()
 
 
-@pytest.fixture(autouse=True)
-def _mock_codex_capability_probe(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Default the codex filesystem-capability fingerprint probe (#1709).
-
-    Without this, every test that reaches ``_prepare_review_pass`` for the
-    first time in a process would shell out to the *host machine's* real
-    ``codex --version``, making the runtime fingerprint (and therefore
-    cache-hit/miss behavior) depend on whatever happens to be installed.
-    Patching both seams autouse makes the fingerprint deterministic; the probe
-    itself still runs for real against the mocked boundary.
-
-    The patch targets are ``_capability``'s own module-level seam functions,
-    NOT ``cw.codex_review._capability.subprocess.run`` / ``.shutil.which``:
-    those attribute paths resolve to the *global* ``subprocess``/``shutil``
-    module objects, so patching them autouse would replace ``subprocess.run``
-    process-wide and break every git helper in this suite.
-
-    ``tests/test_codex_capability.py`` re-patches the same two names directly
-    for its binary-absent/timeout/non-zero-exit/unparseable cases; pytest's
-    patch stack lets the test-level patch win. Registered suite-wide by its
-    binding in ``tests/_shared/autouse_isolation.py``.
-    """
-    monkeypatch.setattr(
-        "cw.codex_review._capability._which_codex", lambda: "/usr/bin/codex"
-    )
-    monkeypatch.setattr(
-        "cw.codex_review._capability._run_codex_version",
-        lambda _timeout_seconds: subprocess.CompletedProcess(
-            args=[], returncode=0, stdout="codex-cli 0.144.5\n", stderr=""
-        ),
-    )
-
-
 # --- scripted codex runner -----------------------------------------------------
 
 #: What a :class:`ScriptedCodexRunner` rule matches on: ``(argv, stdin)``.
@@ -1360,15 +1326,10 @@ class ScriptedCodexRunner:
     spent after N answers (``None``: unlimited). A call no rule answers raises
     ``AssertionError`` naming it, so a test never passes on an unplanned call.
 
-    Records every call in ``calls`` (the ``FakeCodexRunner`` shape, plus
-    ``probe``) and writes nothing itself: a result's ``output_file_content`` is
+    Records every call in ``calls``. A result's ``output_file_content`` is
     handed back as-is, which is what the real runner reads from the ``-o`` file.
     A reply may be a callable, which is how a test makes a call touch the
     worktree.
-
-    The filesystem-capability probe call ``_prepare_review_pass`` makes with no
-    cached verdict is answered here (capable) without a rule, and flagged
-    ``probe=True``; ``review_calls`` lists every other call.
     """
 
     def __init__(self) -> None:
@@ -1382,11 +1343,6 @@ class ScriptedCodexRunner:
         self._rules.append(_CodexRule(matcher, reply, times))
         return self
 
-    @property
-    def review_calls(self) -> list[dict[str, object]]:
-        """Every recorded call except the capability probe."""
-        return [call for call in self.calls if not call["probe"]]
-
     def run(
         self,
         worktree: Path,
@@ -1395,22 +1351,14 @@ class ScriptedCodexRunner:
         *,
         stdin: str | None = None,
     ) -> CodexRunResult:
-        from cw.codex_review._capability import _PROBE_SENTINEL
-
-        probe = "--skip-git-repo-check" in argv and "--output-schema" not in argv
         self.calls.append(
             {
                 "argv": list(argv),
                 "cwd": worktree,
                 "timeout": timeout_seconds,
                 "stdin": stdin,
-                "probe": probe,
             }
         )
-        if probe:
-            return CodexRunResult(
-                returncode=0, stdout=f"{_PROBE_SENTINEL}\n", stderr=""
-            )
         for rule in self._rules:
             if rule.remaining == 0 or not rule.matcher(argv, stdin):
                 continue

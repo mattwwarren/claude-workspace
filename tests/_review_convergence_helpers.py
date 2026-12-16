@@ -26,8 +26,7 @@ from click.testing import CliRunner
 from cw._git import git_output, run_git
 from cw.cli import main
 from cw.codex_clean_confirm import CONFIRM_DEFER_RATIONALE
-from cw.codex_review import CODEX_REVIEW_UNPARSEABLE, _prepare_review_pass
-from cw.codex_runner import FakeCodexRunner
+from cw.codex_review import CODEX_REVIEW_UNPARSEABLE
 from cw.models import ClientConfig
 from cw.models.client import ReviewConfig
 from cw.models.engine_round import EngineRoundBasis
@@ -73,7 +72,6 @@ if TYPE_CHECKING:
     from click.testing import Result
 
     from cw.models.review_attestation import AttestationDeferral, AttestationFinding
-    from cw.models.tasks import TicketTask
     from cw.review_adjudication import AdjudicationOutcome
     from cw.review_convergence import (
         ConfirmBackend,
@@ -928,25 +926,6 @@ def codex_audit_fixture(name: str) -> str:
     """The text of the captured ``tests/fixtures/codex_audit_events/<name>``."""
     return (Path(__file__).parent / "fixtures" / "codex_audit_events" / name).read_text(
         encoding="utf-8"
-    )
-
-
-def warm_codex_capability(repo: Path, task: TicketTask) -> None:
-    """Run one throwaway ``_prepare_review_pass`` to warm the #1709 capability cache.
-
-    The first ``_prepare_review_pass`` in a process misses the cache and
-    ``_probe_filesystem_capability`` then spends a slot of the runner it is
-    given, so a ``_SequencedRunner`` would hand its first queued result to the
-    probe instead of a reviewer role. Call this before the first ``confirm``
-    invocation (precedent: ``tests/test_codex_review_core.py``).
-    """
-    _prepare_review_pass(
-        task,
-        repo,
-        "main",
-        config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="warm-capability",
     )
 
 

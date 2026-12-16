@@ -282,7 +282,6 @@ def test_rereview_plain_path_measures_prepare_and_synthesis_against_the_base(
             delta_diff=None,
             diff="d",
             reviewed_sha="r",
-            capability=None,
             agent_spec_status=None,
             review_config=None,
             voided_findings=[],

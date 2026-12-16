@@ -22,7 +22,7 @@ _STEP_1F3 = "**Step 1f.3 — Gating:**"
 _STEP_1F4 = "**Step 1f.4 — Plan revision"
 _CODIFY = "**Codify lessons"
 _CHECKPOINT = "**Headless only — checkpoint the revised draft (#1778).**"
-_ASYNC_NOTE = "**Async dispatch note (verified 2026-08-19).**"
+_ASYNC_NOTE = "**Async dispatch note.**"
 _STUB = "**Ticket-quote pre-pass (#1502).**"
 _VERDICTS_INPUT = "**Mechanical ticket-quote verdicts:**"
 _EACH_PROMPT = "**Each prompt must include:**"
@@ -212,6 +212,22 @@ def test_the_revision_hands_disputes_to_revise() -> None:
     assert "--disputes .cw/plan-disputes.json" in section
     assert "`plan_revision_failed`" in section
     assert "three revisions per dispatch" in section
+
+
+def test_soundness_record_never_runs_on_the_advisory_run() -> None:
+    """#4395: Soundness rejects --advisory, so the advisory run skips its record."""
+    section = _step_1f2()
+    assert (
+        "Soundness (never on the advisory run, which only collects its findings):"
+    ) in section
+
+
+def test_step_1f4_names_the_interactive_report_source() -> None:
+    """#4395: an interactive run has no verdict; the reviewer's report is the source."""
+    assert (
+        "the verdict's `comment` (the verbatim findings; interactive: the"
+        " reviewer's own report)"
+    ) in _step_1f4()
 
 
 def test_the_doc_carries_no_rule_id() -> None:

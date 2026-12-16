@@ -2,7 +2,7 @@
 
 Every read-only model turn (reviewer roles, plan stations, engine roles and
 the aggregator, the one-turn engine turn, the PLAN and FINALIZE turns, Claude
-reviewers, the courier and the capability probe) runs inside one guard::
+reviewers and the courier) runs inside one guard::
 
     guard.before()
     try:
@@ -71,7 +71,6 @@ FINALIZE_ROLE = "codex-finalize"
 AGGREGATOR_ROLE = "engine-aggregator"
 ENGINE_TURN_ROLE = "engine-turn"
 COURIER_ROLE = "tracker-courier"
-PROBE_ROLE = "capability-probe"
 
 _WARNING = (
     "read-only role write refused: ticket=%s client=%s role=%s head=%s -> %s "
@@ -208,32 +207,25 @@ class ReadOnlyTurnGuard:
         except CwError:
             raise _snapshot_failed(self._refusal) from None
 
-    def _after(self) -> tuple[TurnSnapshot, TurnSnapshot] | None:
-        try:
-            first = take_snapshot(
-                self.worktree, tolerated=self.tolerated, log_tolerated=True
-            )
-            again = take_snapshot(self.worktree, tolerated=self.tolerated)
-        except CwError:
-            return None
-        return first, again
-
     def verify(self) -> None:
         """Compare the after-state with the before-state; refuse any write."""
         before = self._before
         if before is None:
             msg = "ReadOnlyTurnGuard.verify() called before before()"
             raise RuntimeError(msg)
-        pair = self._after()
-        if pair is None:
-            raise _unverifiable(self._refusal, before.head)
-        after, again = pair
-        if after == before and again == before:
-            return
-        changed = after if after != before else again
-        diff = diff_snapshots(before, changed)
         try:
-            committed = committed_paths(self.worktree, before.head, changed.head)
+            after = take_snapshot(
+                self.worktree, tolerated=self.tolerated, log_tolerated=True
+            )
+            if after == before:
+                return
+            # Only recovery needs to establish that the change is stable.
+            again = take_snapshot(self.worktree, tolerated=self.tolerated)
+        except CwError:
+            raise _unverifiable(self._refusal, before.head) from None
+        diff = diff_snapshots(before, after)
+        try:
+            committed = committed_paths(self.worktree, before.head, after.head)
         except (subprocess.CalledProcessError, OSError):
             committed = ()
         paths = sorted(set(diff.paths) | set(committed))

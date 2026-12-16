@@ -531,6 +531,24 @@ class TestConverge:
             for line in friction
         )
 
+    def test_failed_confirm_cannot_converge_on_resume(self, wt: Path) -> None:
+        """#4393: a failed document still means the diff went unread."""
+
+        def failed_role(role: str) -> ClaudeRunResult:
+            doc = _doc_json(role=role, status="failed")
+            return ClaudeRunResult(0, review_envelope(doc), "")
+
+        client = _client(wt)
+        runner = RoleAwareClaudeRunner(failed_role)
+        first = _apply(wt, client, runner)
+        replay = _resume(wt, client, runner)
+        assert replay is not None
+        for outcome in (first, replay):
+            assert outcome.result.blocker is not None
+            assert "failed_role:" in (outcome.result.blocker.details or "")
+            assert outcome.result.review.converged is False
+        assert _ledger(wt).last_clean_sha is None
+
     def test_only_the_five_fields_are_merged(self, wt: Path) -> None:
         result, verdict = _codex(wt)
         before = result.review.model_copy(update={"fix_cycles_used": 2})

@@ -17,8 +17,7 @@ from cw.codex_review import (
     run_review,
 )
 from cw.codex_review import core as codex_review_core
-from cw.codex_review._capability import _build_probe_argv
-from cw.codex_runner import CodexRunResult, FakeCodexRunner
+from cw.codex_runner import CodexRunResult
 from cw.events import read_events
 from cw.models.enums import OrchestratorEventType
 from cw.read_only_guard import TurnOwner
@@ -67,8 +66,6 @@ def test_run_review_threads_session_id_and_reasoning_effort_to_run_codex_role(
 
     monkeypatch.setattr("cw.codex_review._roles._run_codex_role", _spy_run_codex_role)
     run_review(
-        # One queued result for the cold-cache filesystem-capability probe
-        # (#1709); _run_codex_role is monkeypatched, so no role consumes a slot.
         runner=_SequencedRunner([_ok_result()]),
         task=_task(),
         worktree=worktree,
@@ -120,7 +117,7 @@ def test_run_review_owns_every_role_guard_as_the_task(
 
 
 # ---------------------------------------------------------------------------
-# The probe and every role carry only the approval policy (#1767, #4253)
+# Every role carries only the approval policy (#1767, #4253)
 # ---------------------------------------------------------------------------
 
 
@@ -142,15 +139,12 @@ def _assert_all_carry_the_policy(argvs: list[list[str]]) -> None:
 
 
 class TestRunReviewExecPolicy:
-    def test_unsharded_run_review_carries_the_policy_to_probe_and_roles(
+    def test_unsharded_run_review_carries_the_policy_to_roles(
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = make_git_repo("wt-run-review-policy")
         git_in(repo, "checkout", "-b", "feature")
         commit_tracked_file(repo, "mod.py", "def broken():\n")
-        # A cold cache: the probe takes the first slot, then one slot per role
-        # (an ``_ok_result`` stdout carries no sentinel, which is a
-        # determinate "incapable" verdict).
         runner = _SequencedRunner([_ok_result() for _ in range(8)])
         run_review(
             runner=runner,
@@ -165,17 +159,16 @@ class TestRunReviewExecPolicy:
             fix_loop_enabled=False,
         )
         argvs = _argvs(runner)
-        assert argvs[0] == _build_probe_argv()
         assert len(argvs) > 1
+        assert all("--output-schema" in argv for argv in argvs)
         _assert_all_carry_the_policy(argvs)
 
     def test_sharded_run_review_carries_the_policy_to_every_shard(
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-shard-policy")
-        setup = _sharded_setup(repo, "s-shard-policy")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
-        # _sharded_setup warmed the only fingerprint, so no probe slot.
         runner = _SequencedRunner(_all_ok(roles, shards))
         _result, verdict = run_review(
             runner=runner,
@@ -216,15 +209,11 @@ class TestPrepareReviewPass:
         git_in(repo, "add", "mod.py")
         git_in(repo, "commit", "-m", "add mod.py")
 
-        # This throwaway pass also warms the #1709 capability cache, so the
-        # real run_review below gets a cache hit and spends no runner slot.
         prepared = _prepare_review_pass(
             _task(),
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare-run",
         )
         results = [_ok_result() for _ in prepared.roles]
         results[0] = _ok_result(
@@ -288,8 +277,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-voided-run",
         )
         results = [_ok_result() for _ in prepared.roles]
         results[0] = _ok_result(
@@ -359,8 +346,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-dispositions-run",
         )
         assert prepared.finding_dispositions
         results = [_ok_result() for _ in prepared.roles]
@@ -414,8 +399,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-dispositions-refused",
         )
         assert prepared.refused_dispositions == refused
         results = [_ok_result() for _ in prepared.roles]
@@ -482,8 +465,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id=session_id,
         )
         results = [_ok_result() for _ in prepared.roles]
         results[0] = _ok_result(
@@ -601,14 +582,11 @@ def test_run_review_threads_metrics_onto_verdict_agents_run(
     git_in(repo, "add", "mod.py")
     git_in(repo, "commit", "-m", "add mod.py")
 
-    # Warms the #1709 capability cache; run_review below is then a cache hit.
     prepared = _prepare_review_pass(
         _task(),
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="s-run-review-metrics",
     )
     jsonl = _AUDIT_FIXTURE.read_text(encoding="utf-8")
     runner = _SequencedRunner([_ok_result(stdout=jsonl) for _ in prepared.roles])
@@ -658,8 +636,6 @@ def _run_review_with(
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id=session_id,
     )
     runner = _SequencedRunner([_ok_result() for _ in prepared.roles])
     return run_review(
@@ -694,8 +670,6 @@ def test_run_review_forwards_no_suppression_by_default(
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="s-sup-default",
     )
     run_review(
         runner=_SequencedRunner([_ok_result() for _ in prepared.roles]),
@@ -762,7 +736,7 @@ class TestShardedRunReview:
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-shard-run")
-        setup = _sharded_setup(repo, "s-shard-run")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
         runner = _SequencedRunner(_all_ok(roles, shards))
 
@@ -787,7 +761,7 @@ class TestShardedRunReview:
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-shard-dirty")
-        setup = _sharded_setup(repo, "s-shard-dirty")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
         target = setup.plans[1].files[0]
         results = _all_ok(roles, shards)
@@ -807,7 +781,7 @@ class TestShardedRunReview:
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-shard-partial")
-        setup = _sharded_setup(repo, "s-shard-partial")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
         results = _all_ok(roles, shards)
         results[len(roles)] = CodexRunResult(returncode=1, stdout="", stderr="boom")
@@ -827,7 +801,7 @@ class TestShardedRunReview:
     ) -> None:
         """Phase 1 item 3b: the accepted duplicate on a failure path."""
         repo = _large_diff_repo(make_git_repo, "wt-shard-dup")
-        setup = _sharded_setup(repo, "s-shard-dup")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
         results = _all_ok(roles, shards)
         results[0] = _ok_result(
@@ -852,7 +826,7 @@ class TestShardedRunReview:
         self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-shard-budget")
-        setup = _sharded_setup(repo, "s-shard-budget")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
         runner = _SequencedRunner(_all_ok(roles, shards))
         budget = 3600
@@ -882,7 +856,7 @@ class TestShardedRunReview:
         self, make_git_repo: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-shard-spent")
-        setup = _sharded_setup(repo, "s-shard-spent")
+        setup = _sharded_setup(repo)
         roles = setup.prepared.roles
         # Only the first shard's calls can run: the stepping clock spends the
         # whole budget before the second shard asks for its share.
@@ -913,8 +887,6 @@ class TestShardedRunReview:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-huge",
         )
         overhead, costs = _shard_limit_inputs(prepared)
         small = max(cost for path, cost in costs.items() if path != "huge/blob.py")
@@ -938,8 +910,6 @@ class TestShardedRunReview:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-none",
         )
         planned: list[object] = []
         monkeypatch.setattr(
@@ -965,8 +935,6 @@ class TestShardedRunReview:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-fits",
         )
         runner = _SequencedRunner([_ok_result(role) for role in prepared.roles])
 

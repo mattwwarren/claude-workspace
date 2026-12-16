@@ -541,8 +541,6 @@ class TestCodexContractProductionPromptCanary:
             repo,
             "main",
             config_branch="main",
-            runner=_RecordingCodexRunner(),
-            session_id="s-production-prompt-canary",
         )
         # R2: a seeded .py defect under small-scope (_task()'s default
         # scope_hint=None) selects Code Quality + SysAdmin (mandatory)

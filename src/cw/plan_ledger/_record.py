@@ -64,7 +64,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
     from cw.models import ClientConfig, TicketTask
-    from cw.plan_ledger._models import ParkDirective
+    from cw.plan_ledger._models import ParkDirective, SettledLine
     from cw.review_findings import Severity
 
 _log = logging.getLogger("cw.plan_ledger")
@@ -300,14 +300,18 @@ def _ingest(
     binding: bool = False,
     statuses: Sequence[FindingStatusReport] = (),
     resolved_at: Sequence[datetime] = (),
+    settled_lines: Sequence[SettledLine] | None = None,
 ) -> PlanLedger:
     """*ledger* with this review recorded; the same object when nothing changed.
 
     A binding review always advances the round; an advisory one only on a
     new draft. Statuses apply only on a binding review whose statuses were
     valid (*reviewed*); otherwise only the duplicated reopenings apply.
+    *settled_lines* replaces the stored stamps; ``None`` keeps them.
     """
     working = release_deadlock(ledger, resolved_at)
+    if settled_lines is not None:
+        working = working.model_copy(update={"settled_lines": tuple(settled_lines)})
     new_draft = ledger.draft_fingerprint != draft_fingerprint
     round_ = ledger.round + 1 if binding or new_draft else ledger.round
     working = working.model_copy(update={"round": round_})
@@ -338,6 +342,7 @@ def _ingest(
         and reviewed_now == ledger.reviewed
         and working.deadlocked_ids == ledger.deadlocked_ids
         and working.deadlock_parked_at == ledger.deadlock_parked_at
+        and working.settled_lines == ledger.settled_lines
     ):
         return ledger
     return working.model_copy(
@@ -380,13 +385,16 @@ def record_station_review(
     binding: bool = False,
     statuses: Sequence[FindingStatusReport] = (),
     park_when: Callable[[PlanLedger], ParkDirective | None] | None = None,
+    settled_lines: Sequence[SettledLine] | None = None,
 ) -> PlanLedger:
     """Record one station review of one draft; return the ledger as stored.
 
     *binding* marks the gating review of a draft (#4254): it advances the
     round, applies *statuses* when *reviewed*, settles the stuck counters
     and stamps any deadlock. An operator resolution newer than a deadlock
-    park releases it first.
+    park releases it first. *settled_lines* (the Claude lane, #4395) are
+    stored in the same commit; ``None`` (the codex lane) keeps the stored
+    stamps.
 
     Raises :class:`LedgerUntrustedError` when the stored ledger fails a read
     check, :class:`LedgerError` with no readable row, and whatever the store
@@ -405,6 +413,7 @@ def record_station_review(
         binding=binding,
         statuses=statuses,
         resolved_at=[entry.recorded_at for entry in task.operator_resolutions],
+        settled_lines=settled_lines,
     )
     if binding and park_when is not None:
         directive = park_when(updated)
@@ -466,13 +475,18 @@ def record_decision_park(
 ) -> PlanLedger:
     """Record a decision park (#4256): its ordinal, ids and ``parked_at`` (now).
 
-    Replaces any earlier park of the lineage. Raises like
+    Replaces any earlier park of the lineage. Only the codex lane calls this,
+    and it does not stamp settled lines, so the stored stamps are dropped:
+    a later Claude-lane record cannot place a line it first sees after this
+    park, and fails closed on it (#4395). Raises like
     :func:`record_station_review`.
     """
     task, stored = _row_and_ledger(client.name, ticket_id)
     ledger = _open_lineage(stored, task, resolve_base_branch(client, task))
     parked = _with_park(ledger, ordinal=ordinal, finding_ids=finding_ids)
-    updated = parked.model_copy(update={"revision": ledger.revision + 1})
+    updated = parked.model_copy(
+        update={"revision": ledger.revision + 1, "settled_lines": None}
+    )
     commit_ledger(updated, expected_digest=task.plan_ledger_digest)
     return updated
 

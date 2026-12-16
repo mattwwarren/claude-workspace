@@ -613,7 +613,6 @@ def _synthesize(
         default_branch=inputs.base_branch,
         fix_loop_enabled=inputs.fix_loop_enabled,
         metrics_by_role=run.metrics_by_role,
-        capability=prepared.capability,
         agent_spec_status=prepared.agent_spec_status,
         review_config=prepared.review_config,
         # R20: cw never rejects an engine finding, so neither suppression seam
@@ -637,8 +636,6 @@ def _prepare(inputs: EnginePassInputs, loaded: _Loaded) -> _ReviewPassInputs:
         inputs.worktree,
         loaded.setup.diff_base if loaded.setup is not None else inputs.base_branch,
         config_branch=inputs.config_branch,
-        runner=inputs.runner,
-        session_id=inputs.session_id,
         delta_from_sha=loaded.setup.basis.prior_head
         if loaded.setup is not None
         else None,

@@ -22,13 +22,6 @@ than swallowed: :func:`_resolve_agent_spec` logs a warning when a spec is
 absent everywhere, and the per-role :class:`AgentSpecStatus` it returns is
 carried onto the verdict and rendered into the posted review comment.
 
-What is **not** unconditional is whether codex can read anything *else*. That
-varies by runtime — a snap-confined install cannot reach ``bwrap`` and fails
-closed, while a non-snap install on the same machine reads the worktree fine
-(#1709). ``_capability`` probes which one this is, and
-:func:`_select_output_instructions` picks the matching ``_OUTPUT_INSTRUCTIONS``
-variant, so a capable runtime is no longer told it cannot read.
-
 Also owns file categorization, the small-/large-scope reviewer-selection
 tables, and codex output-document parsing. Consumed by ``core`` (prompt
 assembly) and ``_roles`` (doc parsing).
@@ -84,12 +77,8 @@ from cw.codex_review._context._prompt_render import (
     _render_adjudicated_findings_block,
 )
 from cw.codex_review._context._prompt_text import (
-    _CAPABLE_ONLY_MARKER,
     _DELTA_MODE_MARKER,
-    _INLINED_ONLY_MARKER,
     _OUTPUT_INSTRUCTIONS,
-    _OUTPUT_INSTRUCTIONS_CAPABLE,
-    _OUTPUT_INSTRUCTIONS_INLINED_ONLY,
     _select_output_instructions,
 )
 from cw.codex_review._context._repo_config import (
@@ -125,13 +114,9 @@ __all__ = [
     "PLAN_SOUNDNESS_REVIEWER_ROLE",
     "PLAN_STATION_AGENT_FILES",
     "REVIEW_CONFIG_UNAVAILABLE_CATEGORY",
-    "_CAPABLE_ONLY_MARKER",
     "_DELTA_MODE_MARKER",
     "_GLOBAL_AGENTS_DIR",
-    "_INLINED_ONLY_MARKER",
     "_OUTPUT_INSTRUCTIONS",
-    "_OUTPUT_INSTRUCTIONS_CAPABLE",
-    "_OUTPUT_INSTRUCTIONS_INLINED_ONLY",
     "_REVIEWER_ROLE_AGENT_FILES",
     "_SENSITIVE_HEADER",
     "EngineRoster",

@@ -65,7 +65,6 @@ from tests._codex_review_helpers import (
 )
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.review_builders import _without_evidence
-from tests.test_codex_review_const import _LEAN_LITERAL
 
 _AUDIT_FIXTURE_DIR = Path(__file__).parent / "fixtures" / "codex_audit_events"
 
@@ -179,133 +178,6 @@ class TestBuildGenericCodexArgv:
         # The trailing "-m <model>" append contract is unchanged.
         if model is not None:
             assert argv[-2:] == ["-m", model]
-
-
-class TestLeanProfileInReviewerArgv:
-    """The lean block (#1711) sits right after the policy pair, before ``--json``."""
-
-    def test_lean_block_follows_the_policy_pair(self, tmp_path: Path) -> None:
-        argv = _build_generic_codex_argv(
-            model="gpt-5",
-            reasoning_effort="high",
-            schema_path=tmp_path / "s.json",
-            output_path=tmp_path / "o.json",
-        )
-        assert argv[2:4] == _exec_policy_argv()
-        assert argv[4 : 4 + len(_LEAN_LITERAL)] == _LEAN_LITERAL
-        assert argv[4 + len(_LEAN_LITERAL)] == "--json"
-        assert argv[-2:] == ["-m", "gpt-5"]
-        assert "--sandbox" not in argv
-        assert argv.count("approval_policy=never") == 1
-
-
-def _lean_argv(tmp_path: Path, *, lean_profile: bool = True) -> list[str]:
-    return _build_generic_codex_argv(
-        model=None,
-        reasoning_effort=None,
-        schema_path=tmp_path / "s.json",
-        output_path=tmp_path / "o.json",
-        lean_profile=lean_profile,
-    )
-
-
-_BLANKET_MCP_OVERRIDE = "mcp_servers={}"
-
-
-class TestExecPolicyArgv:
-    def test_seam_emits_only_the_approval_override(self) -> None:
-        assert _exec_policy_argv() == ["-c", "approval_policy=never"]
-
-
-class TestLeanLaunchDisablesDeclaredMcp:
-    """Lean launches disable each user/system-layer MCP server by name (#4253).
-
-    ``-c mcp_servers={}`` alone leaves a configured server enabled
-    (codex-cli 0.177.1), and a later blanket override would wipe an earlier
-    by-name one, so the disables follow it.
-    """
-
-    def test_two_declared_servers_are_each_disabled_after_the_blanket(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        codex_home = tmp_path / "codex-two-servers"
-        codex_home.mkdir()
-        (codex_home / "config.toml").write_text(
-            '[mcp_servers.linear]\ncommand = "x"\n\n'
-            '[mcp_servers.second]\ncommand = "y"\n',
-            encoding="utf-8",
-        )
-        monkeypatch.setenv("CODEX_HOME", str(codex_home))
-
-        argv = _lean_argv(tmp_path)
-
-        lean_end = 4 + len(_LEAN_LITERAL)
-        assert argv[4:lean_end] == _LEAN_LITERAL
-        blanket = argv.index(_BLANKET_MCP_OVERRIDE)
-        json_at = argv.index("--json")
-        for name in ("linear", "second"):
-            token = f"mcp_servers.{name}.enabled=false"
-            assert argv.count(token) == 1
-            at = argv.index(token)
-            assert argv[at - 1] == "-c"
-            assert blanket < at < json_at
-        assert argv[lean_end:json_at] == [
-            "-c",
-            "mcp_servers.linear.enabled=false",
-            "-c",
-            "mcp_servers.second.enabled=false",
-        ]
-
-    def test_station_argv_has_no_mcp_override(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        stage_mcp_config(monkeypatch, tmp_path, CODEX_BACKEND, "enabled")
-        argv = _lean_argv(tmp_path, lean_profile=False)
-        assert not any(token.startswith("mcp_servers") for token in argv)
-
-    def test_malformed_layer_contributes_no_names(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        stage_mcp_config(monkeypatch, tmp_path, CODEX_BACKEND, "malformed")
-        argv = _lean_argv(tmp_path)
-        assert not any(token.endswith(".enabled=false") for token in argv)
-        assert argv[4 : 4 + len(_LEAN_LITERAL)] == _LEAN_LITERAL
-
-    def test_undisableable_name_fails_the_role_without_launching(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        # The inner quotes make a server literally named ``bad.name``.
-        stage_mcp_config(
-            monkeypatch, tmp_path, CODEX_BACKEND, "enabled", server='"bad.name"'
-        )
-        runner = _SequencedRunner([])
-        with caplog.at_level(logging.WARNING, logger="cw.codex_review._roles"):
-            docs, failures, _metrics, _rejected = run_codex_roles(
-                runner=runner,
-                worktree=guard_repo(tmp_path),
-                owner=TEST_OWNER,
-                roles=["Code Quality Reviewer"],
-                prompts_by_role={"Code Quality Reviewer": "p"},
-                model=None,
-                reasoning_effort=None,
-                wall_clock_budget_seconds=None,
-                session_id="s-bad-mcp",
-            )
-        assert docs == []
-        (failure,) = failures
-        assert failure.role == "Code Quality Reviewer"
-        assert failure.reason == CODEX_ERROR
-        assert failure.detail is not None
-        assert "bad.name" in failure.detail
-        assert runner.calls == []
-        messages = [r.getMessage() for r in caplog.records]
-        assert any(
-            "Code Quality Reviewer" in m and "bad.name" in m and "not launched" in m
-            for m in messages
-        ), messages
 
 
 # ---------------------------------------------------------------------------
@@ -719,17 +591,26 @@ def _run_one_role(
     )
 
 
-@pytest.mark.parametrize("role", ["Plan Reviewer", "Plan Soundness Reviewer"])
-def test_plan_station_roles_do_not_receive_the_reviewer_profile(
-    tmp_path: Path, role: str
+@pytest.mark.parametrize(
+    "role", ["Code Quality Reviewer", "Plan Reviewer", "Plan Soundness Reviewer"]
+)
+def test_review_inherits_developer_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str
 ) -> None:
+    # Even names that cw cannot address with a CLI override work unchanged.
+    stage_mcp_config(
+        monkeypatch, tmp_path, CODEX_BACKEND, "enabled", server='"bad.name"'
+    )
     runner = _SequencedRunner([_ok_result()])
-    _run_one_role(runner, tmp_path, role=role)
-
-    argv = runner.calls[0]["argv"]
+    _run_one_role(runner, tmp_path, session_id="s-inherit", role=role)
+    (call,) = runner.calls
+    argv = call["argv"]
     assert isinstance(argv, list)
+    assert argv[2:4] == _exec_policy_argv()
+    assert argv.count("-c") == 1
+    assert "--disable" not in argv
     assert "--strict-config" not in argv
-    assert "project_doc_max_bytes=0" not in argv
+    assert "--ignore-user-config" not in argv
 
 
 def test_run_codex_role_spawn_error_surfaces_codex_error_reason(
@@ -830,32 +711,6 @@ def test_run_codex_role_capacity_phrasing_in_stderr_only_still_codex_error(
     )
     assert failure is not None
     assert failure.reason == CODEX_ERROR
-
-
-def test_rejected_lean_flag_is_not_retried_and_fails_loud(tmp_path: Path) -> None:
-    """#1711 R9: a codex too old for ``--strict-config`` fails the role at once.
-
-    ``_is_audit_flag_rejection`` retries only on ``--json`` / ``--ephemeral``,
-    so the lean flags are never stripped: one runner call, ``codex_error``.
-    """
-    stderr = "error: unexpected argument '--strict-config' found"
-    result = CodexRunResult(returncode=2, stdout="", stderr=stderr)
-    assert _is_audit_flag_rejection(result) is False
-    runner = _SequencedRunner([result])
-    _doc, failure, _metrics, _rejected = _run_one_role(
-        runner, tmp_path, session_id="sess-lean-skew"
-    )
-    assert len(runner.calls) == 1
-    assert failure is not None
-    assert failure.reason == CODEX_ERROR
-    assert _bundle_file(
-        "sess-lean-skew", "code-quality-reviewer", "nonzero_exit"
-    ).exists()
-    argv = runner.calls[0]["argv"]
-    assert isinstance(argv, list)
-    for flag in ("--strict-config", "--json", "--ephemeral"):
-        assert flag in argv
-    assert "--ignore-user-config" not in argv
 
 
 # ---------------------------------------------------------------------------

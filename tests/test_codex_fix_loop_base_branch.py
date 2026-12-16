@@ -130,8 +130,6 @@ def _drive(repo: Path, *, base_branch: str) -> None:
         repo,
         base_branch,
         config_branch=TRUST_ROOT,
-        runner=FakeCodexRunner(),
-        session_id="s-base-warm",
     )
     roles = prepared.roles
     cycle_zero = [_ok_result(role) for role in roles]

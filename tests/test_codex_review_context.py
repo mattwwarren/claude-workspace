@@ -3,7 +3,6 @@ assembly, incl. ``_prepare_review_pass`` (#1236)."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 from datetime import UTC, datetime
@@ -33,17 +32,9 @@ from cw.codex_review import (
     is_test_path,
     resolve_review_config_source,
 )
-from cw.codex_review._capability import (
-    _PROBE_SENTINEL,
-    _CodexFilesystemCapability,
-    _CodexFingerprint,
-)
 from cw.codex_review._context import (
-    _CAPABLE_ONLY_MARKER,
     _DELTA_MODE_MARKER,
-    _INLINED_ONLY_MARKER,
-    _OUTPUT_INSTRUCTIONS_CAPABLE,
-    _OUTPUT_INSTRUCTIONS_INLINED_ONLY,
+    _OUTPUT_INSTRUCTIONS,
     _REVIEWER_ROLE_AGENT_FILES,
     EngineRoster,
     _load_finding_dispositions,
@@ -51,7 +42,6 @@ from cw.codex_review._context import (
     _load_pending_operator_comment_marker,
     _load_voided_findings,
     _render_adjudicated_findings_block,
-    _select_output_instructions,
 )
 from cw.codex_review._context._agent_spec import TRANSITIVE_IMPACT_REVIEWER_ROLE
 from cw.codex_review._context._prompt_text import (
@@ -64,7 +54,6 @@ from cw.codex_review._context._prompt_text import (
     _OUTPUT_SPEC_PRECEDENCE,
     _TRANSITIVE_IMPACT_RESPONSIBILITY,
 )
-from cw.codex_runner import FakeCodexRunner
 from cw.events import read_events
 from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH, SessionOrigin
@@ -772,8 +761,6 @@ class TestLoadVoidedFindings:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-voided",
         )
         assert prepared.voided_findings == [entry]
 
@@ -1420,7 +1407,7 @@ class TestBuildReviewerPrompt:
 
 
 # ---------------------------------------------------------------------------
-# Capability-driven output-instruction selection (#1709)
+# Backend-specific output instructions
 # ---------------------------------------------------------------------------
 
 
@@ -1467,56 +1454,17 @@ class TestTransitiveImpactFraming:
 
 
 class TestSelectOutputInstructions:
-    def test_capable_selects_the_capable_variant(self) -> None:
-        assert _select_output_instructions(True) is _OUTPUT_INSTRUCTIONS_CAPABLE
-
-    def test_incapable_selects_the_inlined_only_variant(self) -> None:
-        assert _select_output_instructions(False) is _OUTPUT_INSTRUCTIONS_INLINED_ONLY
-
-    def test_inlined_only_variant_is_the_back_compat_alias(self) -> None:
-        """``_OUTPUT_INSTRUCTIONS`` must stay byte-identical to the pre-#1709
-        single-variant text so the #1548 regression-lock above keeps meaning
-        what it meant."""
-        from cw.codex_review._context import _OUTPUT_INSTRUCTIONS
-
-        assert _OUTPUT_INSTRUCTIONS == _OUTPUT_INSTRUCTIONS_INLINED_ONLY
-
-    def test_both_variants_keep_the_shared_schema_and_precedence_rules(self) -> None:
-        for variant in (
-            _OUTPUT_INSTRUCTIONS_CAPABLE,
-            _OUTPUT_INSTRUCTIONS_INLINED_ONLY,
-        ):
+    def test_review_uses_available_reads_without_assuming_access(self) -> None:
+        for variant in (_OUTPUT_INSTRUCTIONS, _OUTPUT_INSTRUCTIONS_CLAUDE):
+            assert "Use repository reads where available" in variant
+            assert "probed" not in variant
             assert 'status="degraded"' in variant
             assert 'confidence: "LOW"' in variant
             assert "advisory here, not blocking" in variant
             assert "Report no prose outside the JSON object." in variant
-            # #1806: `detail` is required and non-empty whenever status is
-            # "degraded" or "failed" -- must appear in both variants.
             assert (
                 "`detail` is REQUIRED and MUST be non-empty whenever `status` "
                 'is "degraded" or "failed"' in variant
-            )
-            # #2292: sandbox baseline, non-degradation, and degraded/failed
-            # boundary clarifications -- must appear in both variants.
-            assert (
-                "Do not write; cw verifies and refuses any change. This is a review "
-                "turn: running the test suite, `uv`, a linter, or a type-checker "
-                "is not expected of you unless the reviewer role's own rubric "
-                "explicitly mandates that check." in variant
-            )
-            assert (
-                "Being unable to run a gate the rubric does not mandate is not "
-                'degradation — report `status="ok"` for that gate and, if useful, '
-                "note the sandbox limitation in `detail`." in variant
-            )
-            assert (
-                "Total inability to execute a mandated gate is still "
-                "`degraded`, never `failed`." in variant
-            )
-            assert (
-                '`status="failed"` is reserved for being unable to evaluate the '
-                "diff itself — the diff is missing or unreadable, a required file "
-                "is inaccessible, or your own output would be malformed." in variant
             )
 
 
@@ -1553,137 +1501,6 @@ class TestOutputSchemaRulesSandboxClarification:
         )
 
 
-class TestBuildReviewerPromptCapability:
-    """R8 anti-vacuous seam: each capability value must produce a prompt that
-    carries its own marker and NOT the other's. Either direction of regression
-    (always-capable, always-inlined) fails one of these two tests."""
-
-    def _prompt(self, *, capable: bool) -> str:
-        return _build_reviewer_prompt(
-            "SysAdmin Reviewer",
-            agent_spec_text="SPEC",
-            diff=_make_diff(),
-            changed_files=["src/cw/foo.py"],
-            plan_text=None,
-            ticket_text=None,
-            project_rubrics=None,
-            repo_policy_section=None,
-            sensitive_hits=[],
-            capable=capable,
-        )
-
-    def test_capable_prompt_grants_read_only_repo_access(self) -> None:
-        prompt = self._prompt(capable=True)
-        assert _CAPABLE_ONLY_MARKER in prompt
-        assert _INLINED_ONLY_MARKER not in prompt
-
-    def test_incapable_prompt_keeps_the_inlined_only_premise(self) -> None:
-        prompt = self._prompt(capable=False)
-        assert _INLINED_ONLY_MARKER in prompt
-        assert _CAPABLE_ONLY_MARKER not in prompt
-
-    def test_capable_defaults_to_false(self) -> None:
-        """The parameter is additive-with-default so ``TestBuildReviewerPrompt``'s
-        variant-agnostic call sites stay byte-identical; production always
-        passes it explicitly."""
-        prompt = _build_reviewer_prompt(
-            "SysAdmin Reviewer",
-            agent_spec_text="SPEC",
-            diff=_make_diff(),
-            changed_files=["src/cw/foo.py"],
-            plan_text=None,
-            ticket_text=None,
-            project_rubrics=None,
-            repo_policy_section=None,
-            sensitive_hits=[],
-        )
-        assert _INLINED_ONLY_MARKER in prompt
-
-
-def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def _variant_prompt(*, capable: bool) -> str:
-    """A minimal reviewer prompt built with the default backend."""
-    return _build_reviewer_prompt(
-        "SysAdmin Reviewer",
-        agent_spec_text="SPEC",
-        diff=_make_diff(),
-        changed_files=["src/cw/foo.py"],
-        plan_text=None,
-        ticket_text=None,
-        project_rubrics=None,
-        repo_policy_section=None,
-        sensitive_hits=[],
-        capable=capable,
-    )
-
-
-class TestCodexPromptBytesPinned:
-    """#2808: the codex prompt text is pinned byte for byte, so rebuilding the
-    shared schema rules from a backend-aware builder cannot change a single
-    character codex receives. Digests captured on the pre-#2808 tree."""
-
-    def test_schema_rules_bytes_are_pinned(self) -> None:
-        from cw.codex_review._context._prompt_text import _OUTPUT_SCHEMA_RULES
-
-        # re-pinned on purpose by #4253 (no read-only sandbox claim)
-        assert len(_OUTPUT_SCHEMA_RULES) == 2644
-        assert _sha256(_OUTPUT_SCHEMA_RULES) == (
-            "f1010663d49e8d0762a99dfa3c0756e4f27466650d84ea83c16dbe6729e96f57"
-        )
-
-    def test_capable_variant_bytes_are_pinned(self) -> None:
-        # re-pinned on purpose by #4253 (no read-only sandbox claim)
-        assert _sha256(_OUTPUT_INSTRUCTIONS_CAPABLE) == (
-            "a63a4ec6e935c38e5583c98c819601b8cb847a714b2b5c81a9c1ab31393c4e02"
-        )
-
-    def test_inlined_only_variant_bytes_are_pinned(self) -> None:
-        # re-pinned on purpose by #4253 (no read-only sandbox claim)
-        assert _sha256(_OUTPUT_INSTRUCTIONS_INLINED_ONLY) == (
-            "17c8165d1f766e5ecdec5d892212ad2ec2828333631bf125ee9c18bd9ea32b89"
-        )
-
-    @pytest.mark.parametrize(
-        ("capable", "variant"),
-        [
-            (True, _OUTPUT_INSTRUCTIONS_CAPABLE),
-            (False, _OUTPUT_INSTRUCTIONS_INLINED_ONLY),
-        ],
-    )
-    def test_default_prompt_ends_with_the_pinned_variant(
-        self, *, capable: bool, variant: str
-    ) -> None:
-        assert _variant_prompt(capable=capable).endswith(variant)
-
-    @pytest.mark.parametrize(
-        ("capable", "variant"),
-        [
-            (True, _OUTPUT_INSTRUCTIONS_CAPABLE),
-            (False, _OUTPUT_INSTRUCTIONS_INLINED_ONLY),
-        ],
-    )
-    def test_explicit_codex_backend_prompt_ends_with_the_pinned_variant(
-        self, *, capable: bool, variant: str
-    ) -> None:
-        prompt = _build_reviewer_prompt(
-            "SysAdmin Reviewer",
-            agent_spec_text="SPEC",
-            diff=_make_diff(),
-            changed_files=["src/cw/foo.py"],
-            plan_text=None,
-            ticket_text=None,
-            project_rubrics=None,
-            repo_policy_section=None,
-            sensitive_hits=[],
-            capable=capable,
-            backend="codex",
-        )
-        assert prompt.endswith(variant)
-
-
 class TestClaudeOutputInstructions:
     """#2808: the Claude confirm reviewer returns its document through the
     ``--json-schema`` envelope with only Read/Grep/Glob, so its prompt must not
@@ -1701,7 +1518,6 @@ class TestClaudeOutputInstructions:
             project_rubrics=None,
             repo_policy_section=None,
             sensitive_hits=[],
-            capable=True,
             backend="claude",
         )
 
@@ -1722,20 +1538,8 @@ class TestClaudeOutputInstructions:
         assert "Report no prose outside the JSON object." in prompt
         assert _OUTPUT_SPEC_PRECEDENCE in prompt
 
-    def test_carries_the_capable_marker_only(self) -> None:
-        prompt = self._prompt()
-        assert _CAPABLE_ONLY_MARKER in prompt
-        assert _INLINED_ONLY_MARKER not in prompt
-
     def test_ends_with_the_claude_variant(self) -> None:
         assert self._prompt().endswith(_OUTPUT_INSTRUCTIONS_CLAUDE)
-
-    @pytest.mark.parametrize("capable", [True, False])
-    def test_selector_ignores_capability_for_claude(self, *, capable: bool) -> None:
-        assert (
-            _select_output_instructions(capable, "claude")
-            is _OUTPUT_INSTRUCTIONS_CLAUDE
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -2056,8 +1860,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare",
         )
 
         # A python-only small-scope change selects code/sysadmin + data-safety
@@ -2092,8 +1894,6 @@ class TestPrepareReviewPass:
             repo,
             default_branch,
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-large-diff",
             delta_from_sha=delta_from_sha,
             engine_roster=engine_roster,
         )
@@ -2194,8 +1994,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-render",
         )
         assert prepared.changed_files == ("mod.py",)
         assert (
@@ -2216,8 +2014,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-shard",
         )
         empty = prepared.render_prompts(CapturedDiff(text=""), [])
         assert set(empty) == set(prepared.prompts_by_role)
@@ -2227,62 +2023,6 @@ class TestPrepareReviewPass:
                 + len("\n".join(prepared.changed_files))
                 + len(prepared.diff.text)
             )
-
-    def test_default_still_runs_the_capability_probe(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        """#2791 regression pin: no ``capability`` argument keeps the probe."""
-        repo = self._repo_with_change(make_git_repo, "wt-probe-default", None)
-        runner = FakeCodexRunner()
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=runner,
-            session_id="s-probe",
-        )
-        assert len(runner.calls) == 1
-        assert prepared.capability.capable is False
-
-    def test_a_supplied_capability_skips_the_probe(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        """#2791: the Claude confirm supplies its own capability, no runner."""
-        repo = self._repo_with_change(make_git_repo, "wt-probe-skip", None)
-        capability = _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude")
-        )
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=None,
-            session_id="s-skip",
-            capability=capability,
-        )
-        assert prepared.capability is capability
-        assert all(_CAPABLE_ONLY_MARKER in p for p in prepared.prompts_by_role.values())
-
-    def test_a_supplied_capability_never_touches_a_runner(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        repo = self._repo_with_change(make_git_repo, "wt-probe-unused", None)
-        runner = FakeCodexRunner()
-        capability = _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude")
-        )
-        _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=runner,
-            session_id="s-unused",
-            capability=capability,
-        )
-        assert runner.calls == []
 
     def test_default_backend_prompts_end_with_the_codex_variant(
         self, make_git_repo: Callable[[str], Path]
@@ -2294,14 +2034,10 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=None,
-            session_id="s-backend-default",
-            capability=self._claude_capability(),
         )
         assert prepared.prompts_by_role
         assert all(
-            p.endswith(_OUTPUT_INSTRUCTIONS_CAPABLE)
-            for p in prepared.prompts_by_role.values()
+            p.endswith(_OUTPUT_INSTRUCTIONS) for p in prepared.prompts_by_role.values()
         )
 
     def test_claude_backend_prompts_end_with_the_claude_variant(
@@ -2313,9 +2049,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=None,
-            session_id="s-backend-claude",
-            capability=self._claude_capability(),
             backend="claude",
         )
         assert prepared.prompts_by_role
@@ -2323,26 +2056,6 @@ class TestPrepareReviewPass:
             p.endswith(_OUTPUT_INSTRUCTIONS_CLAUDE)
             for p in prepared.prompts_by_role.values()
         )
-
-    @staticmethod
-    def _claude_capability() -> _CodexFilesystemCapability:
-        return _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude")
-        )
-
-    def test_neither_runner_nor_capability_is_a_value_error(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        repo = self._repo_with_change(make_git_repo, "wt-probe-none", None)
-        with pytest.raises(ValueError, match="runner or a capability"):
-            _prepare_review_pass(
-                _task(),
-                repo,
-                "main",
-                config_branch="main",
-                runner=None,
-                session_id="s-none",
-            )
 
     def _repo_with_change(
         self, make_git_repo: Callable[[str], Path], name: str, tracker: str | None
@@ -2384,8 +2097,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1730-comments",
             snapshots=served.ctx,
         )
 
@@ -2410,8 +2121,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-fetch-once",
             snapshots=served.ctx,
         )
 
@@ -2434,8 +2143,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1730-linear",
             snapshots=served.ctx,
         )
 
@@ -2457,8 +2164,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1730-banner",
             snapshots=served.ctx,
         )
 
@@ -2481,8 +2186,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1730-no-banner",
             snapshots=served.ctx,
         )
 
@@ -2491,55 +2194,6 @@ class TestPrepareReviewPass:
             prompt = prepared.prompts_by_role[role]
             assert "SENDBACK-MARKER-1730" in prompt
             assert "Pending Operator Send-Back" not in prompt
-
-    def test_capable_probe_threads_into_every_role_prompt(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        """A runtime whose probe returns the sentinel gets the capable prompt
-        variant on EVERY selected role, and the verdict-bound capability on the
-        prepared inputs (#1709)."""
-        repo = make_git_repo("wt-prepare-capable")
-        git_in(repo, "checkout", "-b", "feature")
-        (repo / "mod.py").write_text("def broken():\n", encoding="utf-8")
-        git_in(repo, "add", "mod.py")
-        git_in(repo, "commit", "-m", "add mod.py")
-
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(stdout=f"codex\n{_PROBE_SENTINEL}\n"),
-            session_id="s-prepare-capable",
-        )
-
-        assert prepared.capability.capable is True
-        assert prepared.roles
-        for role in prepared.roles:
-            assert _CAPABLE_ONLY_MARKER in prepared.prompts_by_role[role]
-            assert _INLINED_ONLY_MARKER not in prepared.prompts_by_role[role]
-
-    def test_incapable_probe_threads_the_inlined_only_variant(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        repo = make_git_repo("wt-prepare-incapable")
-        git_in(repo, "checkout", "-b", "feature")
-        (repo / "mod.py").write_text("def broken():\n", encoding="utf-8")
-        git_in(repo, "add", "mod.py")
-        git_in(repo, "commit", "-m", "add mod.py")
-
-        prepared = _prepare_review_pass(
-            _task(),
-            repo,
-            "main",
-            config_branch="main",
-            runner=FakeCodexRunner(stdout="NO_FILESYSTEM_ACCESS\n"),
-            session_id="s-prepare-incapable",
-        )
-
-        assert prepared.capability.capable is False
-        for role in prepared.roles:
-            assert _INLINED_ONLY_MARKER in prepared.prompts_by_role[role]
 
     def test_lint_grounding_included_when_pyproject_and_claude_md_present(
         self, make_git_repo: Callable[[str], Path]
@@ -2566,8 +2220,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare-lint-grounding",
         )
 
         assert prepared.roles
@@ -2590,8 +2242,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare-no-lint-grounding",
         )
 
         assert prepared.roles
@@ -2614,8 +2264,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare-agent-spec-repo",
         )
         for role in prepared.roles:
             _write(
@@ -2627,8 +2275,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare-agent-spec-repo",
         )
 
         assert prepared.roles
@@ -2655,8 +2301,6 @@ class TestPrepareReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-prepare-agent-spec-none",
         )
 
         assert prepared.roles
@@ -2728,8 +2372,6 @@ class TestRowConstraintsInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2964-linear",
         )
 
         assert prepared.roles
@@ -2754,8 +2396,6 @@ class TestRowConstraintsInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2964-github",
             snapshots=served.ctx,
         )
 
@@ -2774,16 +2414,12 @@ class TestRowConstraintsInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2964-a",
         )
         empty = _prepare_review_pass(
             _make_ticket_task(ticket_id="T-1", client="test", operator_constraints=[]),
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2964-b",
         )
 
         for role, prompt in bare.prompts_by_role.items():
@@ -2799,8 +2435,6 @@ class TestRowConstraintsInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2964-shard",
         )
         shard = prepared.render_prompts(CapturedDiff(text=""), [])
         assert shard
@@ -2878,8 +2512,6 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-decided",
         )
 
         assert prepared.roles
@@ -2901,8 +2533,6 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-order",
         )
 
         for role in prepared.roles:
@@ -2920,8 +2550,6 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-split",
         )
 
         for role in prepared.roles:
@@ -2944,8 +2572,6 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-opsonly",
         )
 
         for prompt in prepared.prompts_by_role.values():
@@ -2960,16 +2586,12 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-a",
         )
         empty = _prepare_review_pass(
             _make_ticket_task(ticket_id="T-1", client="test", operator_constraints=[]),
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-b",
         )
 
         for role, prompt in bare.prompts_by_role.items():
@@ -2985,11 +2607,6 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=None,
-            session_id="s-2984-claude",
-            capability=_CodexFilesystemCapability(
-                True, None, _CodexFingerprint(None, "claude", "claude")
-            ),
             backend="claude",
         )
 
@@ -3007,8 +2624,6 @@ class TestDecidedScopeInReviewPrompt:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2984-shard",
         )
         shard = prepared.render_prompts(CapturedDiff(text=""), [])
 
@@ -3101,8 +2716,6 @@ class TestDeltaModeReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-d0",
         )
 
         assert prepared.delta_diff is None
@@ -3123,16 +2736,12 @@ class TestDeltaModeReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-d1",
         )
         delta = _prepare_review_pass(
             _task(),
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-d1",
             delta_from_sha=first,
         )
 
@@ -3170,8 +2779,6 @@ class TestDeltaModeReviewPass:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-d2",
             delta_from_sha=first,
             prior_open_findings=[_make_finding(summary="STILL BROKEN HERE")],
         )
@@ -3511,8 +3118,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id=f"s-2701-row-{tracker}",
         )
 
         assert prepared.finding_dispositions == ledger
@@ -3554,8 +3159,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id=f"s-2701-newest-{winner}",
             snapshots=self._ctx,
         )
 
@@ -3578,8 +3181,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2701-marker-only",
             snapshots=self._ctx,
         )
 
@@ -3597,8 +3198,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1838-stored",
         )
 
         assert prepared.finding_dispositions == ledger
@@ -3622,8 +3221,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1838-merge",
             snapshots=self._ctx,
         )
 
@@ -3638,8 +3235,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1838-absent",
         )
 
         assert prepared.finding_dispositions == {}
@@ -3667,8 +3262,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1838-persist",
             snapshots=self._ctx,
         )
 
@@ -3735,8 +3328,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2232-thread-revert",
             snapshots=self._ctx,
         )
 
@@ -3760,8 +3351,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2232-thread-settle",
             snapshots=self._ctx,
         )
 
@@ -3788,8 +3377,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2232-thread-idempotent",
             snapshots=self._ctx,
         )
 
@@ -3830,8 +3417,6 @@ class TestPrepareReviewPassFindingDispositions:
                 repo,
                 "main",
                 config_branch="main",
-                runner=FakeCodexRunner(),
-                session_id="s-2232-thread-emit-fails",
                 snapshots=self._ctx,
             )
 
@@ -3881,8 +3466,6 @@ class TestPrepareReviewPassFindingDispositions:
                 repo,
                 "main",
                 config_branch="main",
-                runner=FakeCodexRunner(),
-                session_id="s-1838-evict",
                 snapshots=self._ctx,
             )
 
@@ -3918,8 +3501,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1838-mixed",
             snapshots=self._ctx,
         )
 
@@ -3945,8 +3526,6 @@ class TestPrepareReviewPassFindingDispositions:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-1838-replace",
             snapshots=self._ctx,
         )
 
@@ -3988,8 +3567,6 @@ class TestPerPassSnapshotRefresh:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-3712",
             snapshots=ctx,
         )
 

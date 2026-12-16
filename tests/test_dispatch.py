@@ -15732,23 +15732,17 @@ class TestApplyStagedDecision:
         assert task.disposition != "review_pending_approval"
         assert task.stage == Stage.REVIEW
 
-    def test_codex_review_degraded_document_parks_without_signoff(
+    @pytest.mark.parametrize("role", ["Architecture Reviewer", "Test Reviewer"])
+    @pytest.mark.parametrize("failed", [False, True])
+    def test_codex_review_health_routes_without_signoff(
         self,
         tmp_path: Path,
         make_git_repo: Callable[..., Path],
         monkeypatch: pytest.MonkeyPatch,
+        role: str,
+        failed: bool,
     ) -> None:
-        """#1702 end-to-end: a real degraded reviewer document, run through the
-        UNMODIFIED codex producer, parks at the routing layer.
-
-        Proves the wiring between ``_derive_health``'s real output and the new
-        gate -- not just a hand-built ``last_result`` dict.
-
-        ``reviewer_role="Architecture Reviewer"`` dates from the #1856
-        carve-out, removed by #4253: every role's ``status="degraded"`` now
-        parks (see
-        ``test_test_reviewer_only_degraded_document_parks_end_to_end`` below).
-        """
+        """#4393: a completed review with limitations advances for every role."""
         from cw.codex_review import synthesize_codex_review_result
         from cw.dispatch import apply_staged_decision
         from tests._codex_review_helpers import _task as _codex_task
@@ -15760,7 +15754,7 @@ class TestApplyStagedDecision:
             worktree=worktree,
             documents=[
                 _make_reviewer_doc(
-                    status="degraded", reviewer_role="Architecture Reviewer"
+                    status="failed" if failed else "degraded", reviewer_role=role
                 )
             ],
             failures=[],
@@ -15770,15 +15764,8 @@ class TestApplyStagedDecision:
             default_branch="main",
             fix_loop_enabled=False,
         )
-        # The producer is untouched by this ticket: assert its real output shape
-        # before feeding it through routing.
         assert result.status == "stage_complete"
-        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
-
-        # #2123: the real producer now stamps review.reviewed_sha from the
-        # reviewed_sha passed above, so match the measured HEAD to it — the
-        # staleness gate runs ahead of review-health and would otherwise
-        # preempt the park this test pins.
+        # Match the measured HEAD so the staleness gate does not preempt health.
         assert result.review.reviewed_sha == "sha"
         _stub_review_head_sha(monkeypatch, "sha")
 
@@ -15788,56 +15775,13 @@ class TestApplyStagedDecision:
             task, result.status, result.model_dump(mode="json"), self._clients(tmp_path)
         )
 
-        assert task.status == QueueItemStatus.BLOCKED_ON_USER
-        assert task.disposition == "review_health_gate"
-        assert task.stage == Stage.REVIEW
-
-    def test_test_reviewer_only_degraded_document_parks_end_to_end(
-        self,
-        tmp_path: Path,
-        make_git_repo: Callable[..., Path],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """#4253 end-to-end: a Test-Reviewer-only ``status="degraded"``
-        document triggers the review-health-gate park. The #1856 carve-out
-        that let it through rested on cw's read-only reviewer sandbox, which
-        cw no longer chooses. Mirrors
-        ``test_codex_review_degraded_document_parks_without_signoff`` above,
-        but with the fixture-default Test Reviewer role, run through the same
-        real ``synthesize_codex_review_result`` -> ``apply_staged_decision``
-        path.
-        """
-        from cw.codex_review import synthesize_codex_review_result
-        from cw.dispatch import apply_staged_decision
-        from tests._codex_review_helpers import _task as _codex_task
-        from tests._shared.review_builders import _make_diff, _make_reviewer_doc
-
-        worktree = make_git_repo("wt-1856-test-reviewer-only-degraded")
-        result, _verdict = synthesize_codex_review_result(
-            task=_codex_task(),
-            worktree=worktree,
-            documents=[_make_reviewer_doc(status="degraded")],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-1856",
-            default_branch="main",
-            fix_loop_enabled=False,
-        )
-        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
-        # #2123: match the measured HEAD to the sha the producer stamped, so
-        # the park this test asserts is not preempted by the staleness gate.
-        assert result.review.reviewed_sha == "sha"
-        _stub_review_head_sha(monkeypatch, "sha")
-
-        task = self._make_running_task("RHG-E2E-2", stage=Stage.REVIEW)
-        apply_staged_decision(
-            task, result.status, result.model_dump(mode="json"), self._clients(tmp_path)
-        )
-
-        assert task.status == QueueItemStatus.BLOCKED_ON_USER
-        assert task.disposition == "review_health_gate"
-        assert task.stage == Stage.REVIEW
+        if failed:
+            assert task.status == QueueItemStatus.BLOCKED_ON_USER
+            assert task.disposition == "review_health_gate"
+            assert task.stage == Stage.REVIEW
+        else:
+            assert task.status == QueueItemStatus.PENDING
+            assert task.stage == Stage.FINALIZE
 
 
 # ---------------------------------------------------------------------------

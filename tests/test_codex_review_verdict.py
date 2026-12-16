@@ -43,10 +43,6 @@ from cw.codex_review import (
     render_verdict_comment,
     synthesize_codex_review_result,
 )
-from cw.codex_review._capability import (
-    _CodexFilesystemCapability,
-    _CodexFingerprint,
-)
 from cw.codex_review._verdict._health import _format_degraded_document_highlights
 from cw.codex_review._verdict._render import (
     _REFUSED_DISPOSITION_HEADING,
@@ -809,21 +805,6 @@ class TestSynthesizeCodexReviewResultHealth:
         status: str,
         reviewer_role: str,
     ) -> None:
-        # #1551: a reviewer document that is not status="ok" means that
-        # role's coverage was reduced (degraded) or it self-reported failure
-        # (failed) even though it still parsed into a document — neither case
-        # produced a MUST_FIX finding or a ReviewerRunFailure, so the old
-        # hardcoded HIGH/PROCEED silently reported full confidence over a
-        # review that wasn't actually clean. status="failed" requires empty
-        # findings (_check_failed_has_no_findings), so both branches share
-        # the same no-findings, no-failures shape here.
-        #
-        # "degraded" is pinned to Architecture Reviewer (the #1856/#2174
-        # carve-out that once exempted three roles was removed by #4253; see
-        # TestFormerlyExemptRolesDegradeHealth below) -- this test proves the
-        # general claim that a degraded/failed reviewer downgrades health. "failed"
-        # stays on the fixture-default Test Reviewer role to prove a
-        # self-reported failure still downgrades health regardless of role.
         worktree = make_git_repo(f"wt-synth-health-{status}")
         doc = _make_reviewer_doc(status=status, reviewer_role=reviewer_role)
         result, verdict = synthesize_codex_review_result(
@@ -838,9 +819,13 @@ class TestSynthesizeCodexReviewResultHealth:
             fix_loop_enabled=False,
         )
         assert result.status == "stage_complete"
-        assert result.health.lowest_agent_confidence == "MEDIUM"
+        assert result.health.lowest_agent_confidence == (
+            "LOW" if status == "failed" else "MEDIUM"
+        )
         assert result.health.any_incomplete_risk is True
-        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
+        assert result.health.recommendation == (
+            "EXIT_FOR_HUMAN_REVIEW" if status == "failed" else "PROCEED"
+        )
         assert verdict is not None
 
     def test_multiple_ok_documents_stay_high_confidence(
@@ -920,12 +905,6 @@ class TestSynthesizeCodexReviewResultHealth:
     def test_degraded_document_detail_survives_full_synthesis_pipeline(
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
-        # #1775: proves the detail-copy fix reaches the real call path (not
-        # just consolidate_verdict in isolation), and that existing health
-        # behavior for a degraded document is unchanged by the addition.
-        # #1856: reviewer_role pinned off "Test Reviewer" so this keeps
-        # testing the general degraded-detail-copy path rather than
-        # colliding with the new Test-Reviewer-degraded carve-out.
         worktree = make_git_repo("wt-synth-health-detail")
         doc = _make_reviewer_doc(
             status="degraded",
@@ -946,7 +925,7 @@ class TestSynthesizeCodexReviewResultHealth:
         assert result.status == "stage_complete"
         assert result.health.lowest_agent_confidence == "MEDIUM"
         assert result.health.any_incomplete_risk is True
-        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
+        assert result.health.recommendation == "PROCEED"
         assert verdict is not None
         assert verdict.agents_run[0].detail == "sandbox lacked filesystem access"
 
@@ -1057,13 +1036,7 @@ _FORMERLY_EXEMPT_ROLES = ("Code Quality Reviewer", "SysAdmin Reviewer", "Test Re
 
 
 class TestFormerlyExemptRolesDegradeHealth:
-    """#4253: no role is exempt from the health gate any more.
-
-    The #1856/#2174 carve-out rested on cw's read-only reviewer sandbox.
-    cw no longer chooses a sandbox, so a ``degraded`` Test, Code Quality or
-    SysAdmin Reviewer downgrades health like any other role, and still keeps
-    its friction highlight.
-    """
+    """A degraded role lowers confidence and keeps its advisory highlight."""
 
     @pytest.mark.parametrize("reviewer_role", _FORMERLY_EXEMPT_ROLES)
     def test_degraded_status_downgrades_health_and_keeps_its_highlight(
@@ -1089,7 +1062,7 @@ class TestFormerlyExemptRolesDegradeHealth:
         assert result.status == "stage_complete"
         assert result.health.lowest_agent_confidence == "MEDIUM"
         assert result.health.any_incomplete_risk is True
-        assert result.health.recommendation == "EXIT_FOR_HUMAN_REVIEW"
+        assert result.health.recommendation == "PROCEED"
         assert result.health.agent_health_summary == [
             AgentHealthEntry(agent_id=reviewer_role, confidence="MEDIUM")
         ]
@@ -4175,88 +4148,6 @@ class TestEmptyDiffRecoveryHint:
 
 
 # ---------------------------------------------------------------------------
-# Filesystem-capability recording on the verdict (#1709)
-# ---------------------------------------------------------------------------
-
-
-def _capability(*, capable: bool, reason: str | None) -> _CodexFilesystemCapability:
-    return _CodexFilesystemCapability(
-        capable=capable,
-        reason=reason,
-        fingerprint=_CodexFingerprint(
-            cli_version="0.147.0",
-            platform="Linux",
-            install_type="other",
-        ),
-    )
-
-
-class TestVerdictRecordsCapabilityMode:
-    """The selected capability mode must be recoverable from the artifact a
-    human reads, not just from a log line that scrolled away (#1709)."""
-
-    def test_degraded_capability_recorded_on_verdict(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        worktree = make_git_repo("wt-cap-degraded")
-        _result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[_make_reviewer_doc()],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-cap-degraded",
-            default_branch="main",
-            fix_loop_enabled=False,
-            capability=_capability(capable=False, reason="unknown"),
-        )
-        assert verdict is not None
-        assert verdict.capability_mode == "degraded"
-        assert verdict.capability_reason == "unknown"
-
-    def test_capable_capability_recorded_on_verdict(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        worktree = make_git_repo("wt-cap-capable")
-        _result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[_make_reviewer_doc()],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-cap-capable",
-            default_branch="main",
-            fix_loop_enabled=False,
-            capability=_capability(capable=True, reason=None),
-        )
-        assert verdict is not None
-        assert verdict.capability_mode == "capable"
-        assert verdict.capability_reason is None
-
-    def test_absent_capability_leaves_fields_unset(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        """The kwarg is optional (additive): callers that do not probe — e.g.
-        the direct-synthesis tests above — record nothing rather than a
-        misleading default."""
-        worktree = make_git_repo("wt-cap-absent")
-        _result, verdict = synthesize_codex_review_result(
-            task=_task(),
-            worktree=worktree,
-            documents=[_make_reviewer_doc()],
-            failures=[],
-            diff=_make_diff(),
-            reviewed_sha="sha",
-            session_id="s-cap-absent",
-            default_branch="main",
-            fix_loop_enabled=False,
-        )
-        assert verdict is not None
-        assert verdict.capability_mode is None
-        assert verdict.capability_reason is None
-
 
 # ---------------------------------------------------------------------------
 # _render_debt_note / previous_reviewed_sha (#1837)

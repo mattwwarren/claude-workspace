@@ -24,7 +24,6 @@ import cw.config
 from cw.cli import main
 from cw.cli.review._settle_store import client_tracker
 from cw.codex_review import _prepare_review_pass
-from cw.codex_runner import FakeCodexRunner
 from cw.dev_queue import find_ticket_row, load_dev_queue
 from cw.events import read_events
 from cw.gh import agent_marked_body
@@ -669,8 +668,6 @@ class TestNoTrackerIO:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-2701-e2e",
         )
 
         assert prepared.finding_dispositions == task.finding_dispositions

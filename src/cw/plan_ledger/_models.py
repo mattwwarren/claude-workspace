@@ -179,6 +179,21 @@ class DecisionPark(BaseModel):
     finding_ids: tuple[str, ...] = Field(min_length=1)
 
 
+class SettledLine(BaseModel):
+    """One ``plan-stage-settled`` draft entry as cw first saw it (#4395).
+
+    ``entry`` is the line's ``<item id>: <token>`` value. ``source`` is
+    ``row:<round>`` of the newest row resolution when the line was first
+    seen, or ``None`` when it had none or could not be placed; it is never
+    re-stamped, so a line's date is the one it had at first sight.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    entry: str
+    source: str | None
+
+
 class ParkDirective(BaseModel):
     """A binding review's dispatch-ending verdict, folded into its commit.
 
@@ -218,6 +233,10 @@ class PlanLedger(BaseModel):
     #: The Claude-native lane's revisions spent on this lineage (RFC 0024 P8).
     #: Optional and additive: the schema version stays 2.
     revisions_used: int = Field(default=0, ge=0)
+    #: The draft's settled lines, each stamped at first sight (#4395); ``None``
+    #: means no Claude-lane review has read the draft since the last codex
+    #: park. Optional and additive: the schema version stays 2.
+    settled_lines: tuple[SettledLine, ...] | None = None
 
     @model_validator(mode="after")
     def _unique_ids(self) -> Self:

@@ -29,7 +29,7 @@ from cw.codex_review import (
     make_codex_blocked,
     synthesize_codex_review_result,
 )
-from cw.codex_runner import CodexRunResult, FakeCodexRunner
+from cw.codex_runner import CodexRunResult
 from cw.models import ClientConfig
 from cw.models.client import ReviewConfig
 from cw.review_convergence import UnreadFindings, unread_from_verdict
@@ -48,7 +48,6 @@ from tests._codex_review_helpers import (
     _stem_content,
     _task,
 )
-from tests._review_convergence_helpers import warm_codex_capability
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.review_builders import _make_diff, _make_reviewer_doc
 
@@ -81,8 +80,6 @@ def _roles(repo: Path, session_id: str) -> list[str]:
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id=session_id,
     )
     return prepared.roles
 
@@ -220,7 +217,7 @@ class TestShardedUnreviewedShardCycleZero:
         # 100-line files: the derived limit must also fit the re-review's
         # delta-mode overhead, since #2877 applies the limit to re-reviews too.
         repo = _large_diff_repo(make_git_repo, "wt-gap-shard", lines=100)
-        setup = _sharded_setup(repo, "s-gap-shard")
+        setup = _sharded_setup(repo)
         roles = setup.prepared.roles
         cycle_zero: list[CodexRunResult] = []
         for index in range(len(setup.plans)):
@@ -318,7 +315,6 @@ class TestModesPinned:
         exclude = repo / ".git" / "info" / "exclude"
         exclude.parent.mkdir(exist_ok=True)
         exclude.write_text(".cw/\n", encoding="utf-8")
-        warm_codex_capability(repo, _task())
         roles = _roles(repo, "s-gap-modes")
         claude = RoleAwareClaudeRunner(
             lambda role: ClaudeRunResult(0, review_envelope(_doc_json(role=role)), "")

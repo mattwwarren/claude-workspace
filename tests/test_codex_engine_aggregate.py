@@ -151,11 +151,9 @@ class TestArgvAndEnvelope:
 
         assert not [name for name in parameters if "sandbox" in name]
 
-    def test_aggregation_argv_disables_a_declared_mcp_server(
+    def test_aggregation_argv_inherits_a_declared_mcp_server(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # #4253: the aggregator shares the lean builder, so a user-layer
-        # server is disabled by name.
         stage_mcp_config(monkeypatch, tmp_path, CODEX_BACKEND, "enabled")
         runner = _runner(_ok(_REAL_PASS))
 
@@ -170,10 +168,7 @@ class TestArgvAndEnvelope:
         (call,) = runner.calls
         argv = call["argv"]
         assert isinstance(argv, list)
-        assert "mcp_servers.linear.enabled=false" in argv
-        assert argv.index("mcp_servers={}") < argv.index(
-            "mcp_servers.linear.enabled=false"
-        )
+        assert not any(token.startswith("mcp_servers") for token in argv)
 
     def test_stdin_is_the_envelope_in_manifest_role_order(self, tmp_path: Path) -> None:
         runner = _runner(_ok(_REAL_PASS))

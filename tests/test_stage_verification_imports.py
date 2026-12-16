@@ -1,14 +1,14 @@
 """Import boundary for ``cw.stage_verification`` (RFC 0019 H3, #3710).
 
 The stage-verification package is harness-neutral: no module in it may import a
-codex runner, driver, lane config, usage, argv/prompt builder or profile module.
+codex runner, driver, lane config, usage, argv or prompt builder.
 That is enforced here as a DIRECT-import scan at any nesting depth (module
 scope, function scope and ``TYPE_CHECKING`` bodies), with a shrink-only
 allowlist (one-name growth for #3686, removed with #3718) for the codex coupling
 that remains.
 
 Caveat: the rule is direct, not transitive. ``cw.codex_review.__init__`` pulls
-``_roles`` and ``core`` (which reach ``codex_runner`` and ``_profile``), and
+``_roles`` and ``core`` (which reach ``codex_runner``), and
 ``cw.codex_review_persist`` imports ``codex_runner``. A transitive purity test
 is unreachable without moving ``codex_review`` constants. Remaining coupling is
 recorded in ``_ALLOWED`` and tracked by follow-up #3718 for
@@ -140,7 +140,6 @@ _FORBIDDEN_EXACT = frozenset(
         "cw.codex_lane_config",
         "cw.codex_usage",
         "cw.executor.codex",
-        "cw.codex_review._profile",
         "cw.codex_review._roles",
         "cw.codex_review._shard_run",
     }
@@ -276,14 +275,14 @@ def test_checker_flags_forbidden_shapes() -> None:
         "    from cw.codex_review import _roles\n"
         "from typing import TYPE_CHECKING\n"
         "if TYPE_CHECKING:\n"
-        "    from cw.codex_review._profile import P\n"
+        "    from cw.codex_review._shard_run import P\n"
     )
     targets = _scan_source(source, f"{_PACKAGE}.synthetic")
     flagged = [t for t in targets if _is_forbidden(t)]
     assert "cw.codex_runner" in flagged
     assert "cw.codex_finalize._argv" in flagged
     assert "cw.codex_review._roles" in flagged
-    assert "cw.codex_review._profile" in flagged
+    assert "cw.codex_review._shard_run" in flagged
 
 
 def test_checker_passes_clean_source_and_resolves_symbols() -> None:

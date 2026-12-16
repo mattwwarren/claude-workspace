@@ -13,7 +13,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cw.codex_review._context import _prepare_review_pass
-from cw.codex_review._profile import _persist_review_profile, build_review_profile
 from cw.codex_review._roles import run_codex_roles
 from cw.codex_review._shard import plan_prompt_shards
 from cw.codex_review._shard_run import ShardedRun, run_sharded_roles
@@ -58,13 +57,8 @@ def run_prepared_roles(
     is empty. A planner that cannot fit the input raises
     :class:`~cw.codex_review._shard.ReviewInputTooLargeError` before any codex
     call. *owner*, the read-only guard's identity (#4249), reaches every role
-    on both paths. Writes the
-    lean-profile diagnostics record once per pass (#1711).
+    on both paths.
     """
-    _persist_review_profile(
-        session_id,
-        build_review_profile(prepared, model=model, reasoning_effort=reasoning_effort),
-    )
     shards = (
         plan_prompt_shards(prepared, max_prompt_chars)
         if max_prompt_chars is not None
@@ -189,8 +183,6 @@ def run_review(
         worktree,
         base_branch,
         config_branch=default_branch,
-        runner=runner,
-        session_id=session_id,
         resolution=resolution,
         snapshots=snapshots,
     )
@@ -218,7 +210,6 @@ def run_review(
         default_branch=base_branch,
         fix_loop_enabled=fix_loop_enabled,
         metrics_by_role=run.metrics_by_role,
-        capability=prepared.capability,
         agent_spec_status=prepared.agent_spec_status,
         review_config=prepared.review_config,
         voided_findings=prepared.voided_findings,

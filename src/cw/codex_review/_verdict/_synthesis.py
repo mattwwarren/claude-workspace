@@ -74,7 +74,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cw.auto_dev_result import StageReached
-    from cw.codex_review._capability import _CodexFilesystemCapability
     from cw.models import TicketTask
     from cw.review_adjudication import VoidedFinding
     from cw.review_finding_dispositions import FindingDisposition
@@ -104,32 +103,12 @@ _SCOPE_TIER_UNRESOLVABLE = "scope_tier_unresolvable"
 _REVIEW_OPERATOR_ACTIONABLE = REVIEW_OPERATOR_ACTIONABLE_BLOCKER_REASON
 
 
-def _with_capability(
-    verdict: ReviewVerdict, capability: _CodexFilesystemCapability | None
-) -> ReviewVerdict:
-    """Return *verdict* with the probed capability mode recorded on it (#1709).
-
-    ``consolidate_verdict`` is executor-neutral and knows nothing about codex
-    sandboxes, so the two fields are stamped on afterwards rather than threaded
-    through it. ``None`` in, unchanged verdict out — a caller that never probed
-    must not be reported as having run in some mode.
-    """
-    if capability is None:
-        return verdict
-    return verdict.model_copy(
-        update={
-            "capability_mode": "capable" if capability.capable else "degraded",
-            "capability_reason": capability.reason,
-        }
-    )
-
-
 def _with_agent_spec_status(
     verdict: ReviewVerdict, agent_spec_status: list[AgentSpecStatus] | None
 ) -> ReviewVerdict:
     """Return *verdict* with the per-role agent-spec resolution stamped on it.
 
-    Same shape and same reason as :func:`_with_capability` (#1773):
+    Per-role resolution (#1773):
     ``consolidate_verdict`` is executor-neutral and knows nothing about where
     ``.claude/agents/`` lives, so the record is stamped on afterwards. ``None``
     in, unchanged verdict out — a caller that resolved no specs must not be
@@ -480,7 +459,6 @@ def synthesize_codex_review_result(
     default_branch: str,
     fix_loop_enabled: bool,
     metrics_by_role: dict[str, ReviewerRunMetrics] | None = None,
-    capability: _CodexFilesystemCapability | None = None,
     agent_spec_status: list[AgentSpecStatus] | None = None,
     review_config: ReviewConfigStatus | None = None,
     voided_findings: list[VoidedFinding] | None = None,
@@ -557,16 +535,9 @@ def synthesize_codex_review_result(
     is built there, so the telemetry has nowhere to attach. Nothing in the
     disposition table or :func:`_derive_health` reads it (R2).
 
-    ``capability`` (#1709) is the probed filesystem-capability verdict the
-    reviewer prompts were built against. Same shape and same non-influence as
-    ``metrics_by_role``: recorded onto the ``ReviewVerdict``, never read by the
-    disposition table or :func:`_derive_health`. It is optional so callers with
-    no such concept (and the direct-synthesis tests) record nothing rather than
-    a mode nobody probed.
-
     ``agent_spec_status`` (#1773) is the per-role agent-spec resolution record
     the reviewer prompts were built from. Same shape and same non-influence as
-    ``capability``: recorded onto the ``ReviewVerdict`` (and from there onto
+    ``metrics_by_role``: recorded onto the ``ReviewVerdict`` (and from there onto
     the rendered comment), never read by the disposition table or
     :func:`_derive_health` — a reviewer that ran unspecified still produced a
     document, and its degradation is reported, not adjudicated here.
@@ -661,18 +632,15 @@ def synthesize_codex_review_result(
     )
     verdict = _with_review_config(
         _with_agent_spec_status(
-            _with_capability(
-                consolidate_verdict(
-                    documents,
-                    diff,
-                    reviewed_sha,
-                    worktree=worktree,
-                    failed_reviewers=failures,
-                    metrics_by_role=metrics_by_role,
-                    pre_validation_rejected=pre_validation_rejected,
-                    planned_files=planned_files,
-                ),
-                capability,
+            consolidate_verdict(
+                documents,
+                diff,
+                reviewed_sha,
+                worktree=worktree,
+                failed_reviewers=failures,
+                metrics_by_role=metrics_by_role,
+                pre_validation_rejected=pre_validation_rejected,
+                planned_files=planned_files,
             ),
             agent_spec_status,
         ),

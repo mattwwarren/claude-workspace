@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING
 
 from cw.codex_review import _load_ticket_context
 from cw.codex_review._context import _prepare_review_pass
-from cw.codex_runner import FakeCodexRunner
 from cw.ticket_snapshot import render_context
 from tests._codex_review_helpers import _task
 from tests._shared.git_repos import git_in
@@ -175,8 +174,6 @@ def test_intake_example_adds_product_manager_to_small_tier_roster(
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="s-intake-roster",
     )
 
     assert prepared.roles == _SMALL_TIER_WITH_TICKET
@@ -197,8 +194,6 @@ def test_roster_without_context_json_omits_product_manager(
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="s-no-context-roster",
     )
 
     assert prepared.roles == _SMALL_TIER_NO_TICKET

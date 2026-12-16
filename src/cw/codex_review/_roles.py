@@ -21,7 +21,6 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from cw.backend_mcp_config import declared_server_names
 from cw.codex_review._audit_events import (
     _TURN_COMPLETED,
     _TURN_FAILED,
@@ -33,20 +32,14 @@ from cw.codex_review._const import (
     _CATEGORY_TO_REASON,
     _MIN_ROLE_TIMEOUT_SECONDS,
     CODEX_BUDGET_EXHAUSTED,
-    CODEX_ERROR,
     CODEX_INPUT_TOO_LARGE,
     CODEX_MODEL_CAPACITY,
     CODEX_USAGE_LIMIT,
     _exec_policy_argv,
     _is_spawn_error,
-    _lean_profile_argv,
     format_input_sizes,
 )
-from cw.codex_review._context import (
-    PLAN_REVIEWER_ROLE,
-    PLAN_SOUNDNESS_REVIEWER_ROLE,
-    _parse_reviewer_document,
-)
+from cw.codex_review._context import _parse_reviewer_document
 from cw.codex_review._role_persist import (
     _persist_codex_role_diagnostics,
     _persist_codex_role_document,
@@ -58,7 +51,6 @@ from cw.codex_review._turn_errors import (
 )
 from cw.codex_runner import relabeled
 from cw.config import state_dir
-from cw.models.orchestrator_config.constants import CODEX_BACKEND
 from cw.openai_strict_schema import to_openai_strict_schema
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE, ReadOnlyTurnRefusedError
 from cw.review_engine.constants import role_slug
@@ -103,9 +95,6 @@ _log = logging.getLogger(__name__)
 #: Filesystem-safe slug for a reviewer role name. One definition, shared with
 #: the engine manifest loader through the light constants module (#3216).
 _slug = role_slug
-# Plan stations share the role runner but are a separate, unchanged launch
-# lane; every ordinary review/confirm/re-review role uses the fixed profile.
-_PLAN_STATION_ROLES = frozenset({PLAN_REVIEWER_ROLE, PLAN_SOUNDNESS_REVIEWER_ROLE})
 
 # clap-style "you passed a flag I don't know" phrasings. An older codex-cli
 # that predates --json/--ephemeral rejects the whole invocation with one of
@@ -171,7 +160,6 @@ def _build_generic_codex_argv(
     reasoning_effort: str | None,
     schema_path: Path | None = None,
     output_path: Path | None = None,
-    lean_profile: bool = True,
 ) -> list[str]:
     """Return the generic ``codex exec`` argv (no ``review``/``--base``).
 
@@ -194,31 +182,14 @@ def _build_generic_codex_argv(
     written normally. They are inserted before ``--output-schema`` so the
     trailing ``-m <model>`` append contract stays intact. The optional
     reasoning-effort pin (:func:`_reasoning_effort_argv`) sits in the same
-    pre-schema slot for the same reason. The lean profile block (#1711,
-    ``_lean_profile_argv``) sits between the policy pair and ``--json``,
-    followed by a ``-c mcp_servers.<name>.enabled=false`` for each MCP server
-    the user and system codex layers declare: ``-c mcp_servers={}`` alone
-    leaves them enabled. A declared name ``-c`` cannot address raises
-    ``TrackerIoConfigError``. ``lean_profile`` is false for the two
-    plan-station roles, which use this shared runner without belonging to the
-    reviewer-profile rollout, and for the one-turn engine turn, which runs the
-    skill on the developer's configuration.
+    pre-schema slot for the same reason. Codex loads the developer's project
+    instructions, MCP servers, and feature settings.
     """
-    lean: list[str] = []
-    if lean_profile:
-        # Deferred: cw.tracker_io imports cw.codex_review at module top.
-        from cw.tracker_io._argv import _disable_others
-
-        lean = [
-            *_lean_profile_argv(),
-            *_disable_others("", declared_server_names(CODEX_BACKEND) or ()),
-        ]
     # Approval override: one seam, see _const._exec_policy_argv.
     argv = [
         "codex",
         "exec",
         *_exec_policy_argv(),
-        *lean,
         *_AUDIT_ARGV_FLAGS,
         *_reasoning_effort_argv(reasoning_effort),
     ]
@@ -453,29 +424,6 @@ def _guard_refusal(
     )
 
 
-def _mcp_config_refusal(
-    role: str, session_id: str, exc: ValueError
-) -> tuple[None, ReviewerRunFailure, ReviewerRunMetrics, list[RejectedFinding]]:
-    """A role whose lean argv could not disable a declared MCP server (#4253).
-
-    Nothing ran, so there is no stream and no diagnostics bundle. The
-    exception message names the server.
-    """
-    _log.warning(
-        "codex review role %r (session %r) not launched: %s: %s",
-        role,
-        session_id,
-        CODEX_ERROR,
-        exc,
-    )
-    return (
-        None,
-        ReviewerRunFailure(role=role, reason=CODEX_ERROR, detail=str(exc)),
-        _parse_codex_audit_events("", duration_seconds=0.0),
-        [],
-    )
-
-
 def _run_codex_role(
     *,
     runner: CodexRunner,
@@ -526,9 +474,7 @@ def _run_codex_role(
     via ``_log.warning`` before constructing the ``ReviewerRunFailure``, and
     persists a typed diagnostics bundle (classified into the finer #1239
     taxonomy) under ``session_id``'s diagnostics dir on every failure branch
-    where codex ran. A guard refusal and an MCP server name the lean profile
-    cannot disable (#4253, ``codex_error``) launch nothing, so they write no
-    bundle.
+    except a guard refusal, which has its own diagnostics.
 
     Degrade-and-retry (#1710): when the first invocation fails specifically
     because codex did not recognize ``--json``/``--ephemeral``
@@ -549,19 +495,12 @@ def _run_codex_role(
     parse = parser or _parse_reviewer_document
     persist_document = persist or _persist_codex_role_document
     schema_path.write_text(json.dumps(schema), encoding="utf-8")
-    # Deferred: cw.tracker_io imports cw.codex_review at module top.
-    from cw.tracker_io._argv import TrackerIoConfigError
-
-    try:
-        argv = _build_generic_codex_argv(
-            model=model,
-            reasoning_effort=reasoning_effort,
-            schema_path=schema_path,
-            output_path=output_path,
-            lean_profile=role not in _PLAN_STATION_ROLES,
-        )
-    except TrackerIoConfigError as exc:
-        return _mcp_config_refusal(role, session_id, exc)
+    argv = _build_generic_codex_argv(
+        model=model,
+        reasoning_effort=reasoning_effort,
+        schema_path=schema_path,
+        output_path=output_path,
+    )
     start = time.monotonic()
     try:
         result, argv = _run_codex_with_audit_degrade(

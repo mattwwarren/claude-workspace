@@ -85,8 +85,6 @@ def _prepared(repo: Path, session_id: str) -> _ReviewPassInputs:
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id=session_id,
     )
 
 

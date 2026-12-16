@@ -179,8 +179,13 @@ def _reviewed_stations(
 
 
 def _final_text(subagent: Path) -> tuple[datetime, str] | None:
-    """The subagent's last assistant text and its time; ``None`` when absent."""
-    final: tuple[datetime, str] | None = None
+    """The subagent's final message and its time; ``None`` when absent.
+
+    The latest ``SubagentHandback`` report wins over any assistant text,
+    including text written after it; without one, the last assistant text.
+    """
+    handback_final: tuple[datetime, str] | None = None
+    text_final: tuple[datetime, str] | None = None
     for record in _records(subagent):
         message = record.get("message")
         stamp = _parse_ts(record.get("timestamp"))
@@ -194,12 +199,12 @@ def _final_text(subagent: Path) -> tuple[datetime, str] | None:
         ]
         handback = _handback_message(blocks)
         if handback is not None:
-            final = (stamp, handback)
+            handback_final = (stamp, handback)
             continue
         texts = [str(b.get("text")) for b in blocks if b.get("type") == "text"]
         if texts:
-            final = (stamp, "".join(texts))
-    return final
+            text_final = (stamp, "".join(texts))
+    return handback_final or text_final
 
 
 def _handback_message(blocks: list[dict[str, object]]) -> str | None:

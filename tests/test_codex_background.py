@@ -3726,4 +3726,4 @@ def test_the_review_stage_builds_one_refreshing_context_with_a_courier(
     # The captured courier runs a refresh turn through the stage's runner.
     snapshot = courier(seeded_row(), client)
     assert snapshot.title == "COURIER-TITLE-3760"
-    assert len(runner.review_calls) == 1
+    assert len(runner.calls) == 1
