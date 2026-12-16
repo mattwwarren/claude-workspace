@@ -224,6 +224,23 @@ def test_omitted_verdicts_leave_check_5_to_the_reviewer(client: ClientConfig) ->
     assert record.summary == "reviewer's own quote finding"
 
 
+def test_matching_ticket_quotes_do_not_close_a_reviewer_check_1_citation(
+    client: ClientConfig,
+) -> None:
+    citation = {
+        **_REVIEWER_CHECK_5,
+        "summary": "Plan cites a section that does not exist",
+        "evidence": "The cited API description is absent from the plan.",
+        "check": "1",
+    }
+    verdict = _record(client, _message(citation), _verdicts())
+
+    (record,) = _stored().findings
+    assert verdict.action is Disposition.REVISE
+    assert record.status is FindingStatus.OPEN
+    assert record.summary == "Plan cites a section that does not exist"
+
+
 def test_a_fixed_quote_resolves_its_record(client: ClientConfig) -> None:
     _record(client, _message(), _verdicts(_entry()))
     (record,) = _stored().findings
