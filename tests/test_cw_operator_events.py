@@ -801,8 +801,10 @@ def _drive_registered_route(
 async def _until(predicate: Callable[[], bool]) -> None:
     import anyio
 
-    # Polls a condition set by another task; the caller's fail_after bounds it.
-    for _ in range(1000):
+    # Polls a condition set by another task. Two seconds, well inside the
+    # client's budget in run_sse_route, so a stuck condition raises this
+    # AssertionError rather than a budget timeout (#4350).
+    for _ in range(200):
         if predicate():
             return
         await anyio.sleep(0.01)
@@ -819,6 +821,28 @@ async def _assert_held_while_unregistered() -> None:
 
 class TestOperatorRouteDisconnect:
     """R2 depends on it: a client that goes is dropped even if sent nothing."""
+
+    def test_failing_client_script_closes_its_streams(
+        self, tmp_events_dir: Path
+    ) -> None:
+        """A failing client script ends the route with no unclosed stream (#4350)."""
+        import gc
+        import warnings
+
+        pytest.importorskip("starlette", reason="requires mcp extras")
+
+        async def _script(_body: list[bytes]) -> None:
+            await _until(lambda: False)
+
+        registry = SubscriptionRegistry()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with pytest.raises(AssertionError):
+                _drive_registered_route(registry, b"connection_id=", _script)
+            gc.collect()
+        leaked = [w for w in caught if "unclosed" in str(w.message).lower()]
+        assert leaked == []
+        assert _operator_mod._subscribers == []
 
     def test_disconnect_with_connection_id_empties_the_registry(
         self, tmp_events_dir: Path, monkeypatch: pytest.MonkeyPatch

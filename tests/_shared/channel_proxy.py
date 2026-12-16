@@ -57,6 +57,9 @@ _CLIENT_TIMEOUT_SECONDS = 5.0
 _SCRIPT_GRACE_SECONDS = 1.0
 # The whole of an SSE route drive: client script, disconnect, route return.
 _ROUTE_DEADLINE_SECONDS = 10.0
+# The client script's own budget inside an SSE route drive: shorter than the
+# route deadline, so a hung client fails first and the route still disconnects.
+_CLIENT_BUDGET_SECONDS = 5.0
 # How long the broadcast marker may take to reach the route's body.
 _DELIVERY_TIMEOUT_SECONDS = 5.0
 
@@ -554,11 +557,14 @@ async def run_sse_route(
         await finished.wait()
         return {"type": "http.disconnect"}
 
+    # The client gets its own budget, shorter than the route's, so a hung client
+    # fails inside the group and the disconnect still ends the route (#4350).
     with anyio.move_on_after(deadline) as budget:
         async with anyio.create_task_group() as tg:
             tg.start_soon(route_app, scope, _receive, send)
             async with captured:
-                await client()
+                with anyio.fail_after(_CLIENT_BUDGET_SECONDS):
+                    await client()
             finished.set()
     if captured.exc is not None:
         raise captured.exc
