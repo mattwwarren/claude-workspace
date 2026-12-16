@@ -186,6 +186,10 @@ def _count(client: ClientConfig, ticket_id: str) -> int:
     return current_ledger(client, ticket_id).revisions_used
 
 
+#: Friction prefix for an advisory run's unusable reviewer output.
+ADVISORY_UNUSABLE_PREFIX = "plan reviewer advisory output unusable: reason="
+
+
 def _unusable(
     client: ClientConfig,
     ticket_id: str,
@@ -430,10 +434,20 @@ def record_review(
     """
     document, friction, unusable, details = _parsed(message, source)
     if document is None or unusable is not None:
+        reason = unusable or VerdictReason.REVIEWER_OUTPUT_UNPARSEABLE
+        if advisory:
+            # An advisory run never blocks and never resets the count: the
+            # unusable output is a friction token, nothing more.
+            token = f"{ADVISORY_UNUSABLE_PREFIX}{reason.value}"
+            return LedgerVerdict(
+                action=Disposition.PROCEED,
+                reason=VerdictReason.ADVISORY,
+                friction=[*friction, token],
+            )
         return _unusable(
             client,
             ticket_id,
-            reason=unusable or VerdictReason.REVIEWER_OUTPUT_UNPARSEABLE,
+            reason=reason,
             details=details,
             friction=friction,
         )

@@ -8,14 +8,16 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 from cw.auto_dev_result.schema._vocab import PLAN_REVIEW_DEADLOCK_BLOCKER_REASON
+from cw.codex_plan import _rounds
 from cw.codex_plan._ledger_review import ledger_verdict
-from cw.codex_plan._stations import PLAN_REVIEWER, StationBlock
+from cw.codex_plan._stations import PLAN_REVIEWER, StationBlock, StationsOutcome
 from cw.plan_ledger import blocking_gaps, open_decisions
 from cw.plan_review import MAX_PLAN_REVISIONS, NextAction, next_action
 from cw.plan_review._view import gap_line
 from tests._shared.plan_ledger_builders import make_ledger, make_ledger_finding
 
 if TYPE_CHECKING:
+    from cw.auto_dev_result.schema import AutoDevResult
     from cw.codex_plan._run import _Run
     from cw.plan_ledger import LedgerFinding, PlanLedger
 
@@ -132,7 +134,7 @@ _RUN = cast(
     ],
 )
 def test_a_ledger_block_takes_the_pre_change_exit(
-    name: str, revisions: int, expected: str
+    name: str, revisions: int, expected: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ledger = _LEDGERS[name]
     block = ledger_verdict(_RUN, ledger)
@@ -144,8 +146,36 @@ def test_a_ledger_block_takes_the_pre_change_exit(
     assert bool(block.decision_section) == bool(open_decisions(ledger))
     deadlocked = block.reason == PLAN_REVIEW_DEADLOCK_BLOCKER_REASON
     assert deadlocked == bool(ledger.deadlocked_ids)
-    assert _pre_change_exit(block, revisions) == expected
+    assert _terminal_exit(block, revisions, monkeypatch) == expected
     assert _EXIT_OF[next_action(ledger, revisions)] == expected
+
+
+def _terminal_exit(
+    block: StationBlock, revisions: int, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """The exit label the real ``codex_plan._rounds._terminal`` takes for *block*.
+
+    The three exit helpers are stubbed to name themselves, so the label is what
+    ``_terminal`` itself chose; a returned block means "revise".
+    """
+    rounds = "cw.codex_plan._rounds"
+    monkeypatch.setattr(f"{rounds}._deadlock_exit", lambda *_a: _DEADLOCK_EXIT)
+    monkeypatch.setattr(f"{rounds}.park_exit", lambda *_a, **_k: _PARK_EXIT)
+    monkeypatch.setattr(
+        f"{rounds}.blocking_findings_exit", lambda *_a, **_k: _UNCONVERGED_EXIT
+    )
+    monkeypatch.setattr(
+        f"{rounds}._with_station_record", lambda exit_, _stations: exit_
+    )
+    outcome = StationsOutcome(block=block)
+    taken = _rounds._terminal(
+        _RUN, cast("AutoDevResult", None), "plan", outcome, revisions, 0
+    )
+    if isinstance(taken, StationBlock):
+        return _REVISE
+    if isinstance(taken, tuple):
+        return _CALLER
+    return str(taken)
 
 
 def test_a_clean_ledger_gives_no_block() -> None:

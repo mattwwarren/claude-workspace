@@ -33,6 +33,10 @@ _PLAN_FILE: Final = ".cw/plan.md"
 _MUST_FIX: Final = "MUST_FIX"
 _OPEN: Final = FindingStatus.OPEN.value
 _RESOLVED: Final = FindingStatus.RESOLVED.value
+#: The summary every ticket-quote finding carries. A reviewer's own Citation
+#: finding can be mechanical too (exempt from the rule bar), so the summary
+#: is what tells a quote record apart.
+_QUOTE_SUMMARY: Final = "Ticket quote not reproduced verbatim: "
 #: The check a ticket-quote finding belongs to.
 QUOTE_CHECK: Final = "5"
 
@@ -64,7 +68,7 @@ def _finding(entry: UnmatchedQuote) -> ReviewedFinding:
             "file": _PLAN_FILE,
             "line_start": None,
             "line_end": None,
-            "summary": f"Ticket quote not reproduced verbatim: {entry.fragment}",
+            "summary": f"{_QUOTE_SUMMARY}{entry.fragment}",
             "consequence": (
                 f"The plan cites ticket line {entry.line} ({entry.trigger}) in "
                 "words the ticket does not contain."
@@ -85,11 +89,18 @@ def _finding(entry: UnmatchedQuote) -> ReviewedFinding:
 
 
 def _open_mechanical(ledger: PlanLedger) -> dict[str, str]:
-    """Open mechanical record ids by the quote their evidence stores."""
+    """Open ticket-quote record ids by the quote their evidence stores.
+
+    Only a record that carries a ticket quote counts: a mechanical record
+    without the quote summary (a reviewer's exempt Citation) keeps the
+    status the reviewer gave it.
+    """
     return {
         record.evidence: record.id
         for record in ledger.findings
-        if record.mechanical and record.status is not FindingStatus.RESOLVED
+        if record.mechanical
+        and record.summary.startswith(_QUOTE_SUMMARY)
+        and record.status is not FindingStatus.RESOLVED
     }
 
 

@@ -351,6 +351,30 @@ def test_unconverged_reports_the_pre_reset_count_in_one_commit(
     assert _stored().revisions_used == 0
 
 
+def test_a_deadlock_reports_the_pre_reset_count_in_one_commit(
+    client: ClientConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _record(client, _message(_finding()))
+    (finding_id,) = _open_ids()
+    service.revise_round(
+        client,
+        ACME_TICKET,
+        RevisionDisputes(disputes=[PlanDispute(id=finding_id, evidence="one")]),
+    )
+    _record(client, _message(statuses={finding_id: "open"}), PLAN_B)
+    service.revise_round(
+        client,
+        ACME_TICKET,
+        RevisionDisputes(disputes=[PlanDispute(id=finding_id, evidence="two")]),
+    )
+    commits = _commits(monkeypatch)
+    verdict = _record(client, _message(statuses={finding_id: "open"}), PLAN_C)
+    assert verdict.action is Disposition.PLAN_REVIEW_DEADLOCK
+    assert verdict.revisions_used == 2
+    assert len(commits) == 1
+    assert _stored().revisions_used == 0
+
+
 def test_a_non_ending_record_keeps_the_count(client: ClientConfig) -> None:
     _record(client, _message(_finding()))
     service.revise_round(client, ACME_TICKET, None)
@@ -419,10 +443,19 @@ def test_a_reviewer_that_is_not_ok_is_unreviewable(
     assert current_ledger(client, ACME_TICKET).findings == ()
 
 
-def test_an_unusable_advisory_review_is_unreviewable(client: ClientConfig) -> None:
+def test_an_unusable_advisory_review_never_blocks_or_resets(
+    client: ClientConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _record(client, _message(_finding()))
+    service.revise_round(client, ACME_TICKET, None)
+    commits = _commits(monkeypatch)
     verdict = _record(client, "not json", advisory=True)
-    assert verdict.action is Disposition.PLAN_UNREVIEWABLE
-    assert verdict.reason is VerdictReason.REVIEWER_OUTPUT_UNPARSEABLE
+    assert verdict.action is Disposition.PROCEED
+    assert verdict.reason is VerdictReason.ADVISORY
+    assert verdict.revisions_used == 0
+    assert any(t.startswith(service.ADVISORY_UNUSABLE_PREFIX) for t in verdict.friction)
+    assert commits == []
+    assert _stored().revisions_used == 1
 
 
 def test_an_advisory_only_record_cannot_be_closed(client: ClientConfig) -> None:
@@ -558,6 +591,29 @@ def test_an_attributed_answer_resolves_and_a_new_park_counts_up(
     assert not [
         t for t in verdict.friction if t.startswith(PLAN_DECISION_UNATTRIBUTED_PREFIX)
     ]
+
+
+def test_a_second_park_is_answerable_by_the_next_round(client: ClientConfig) -> None:
+    """An earlier park, then a decisions park: its printed ids read back."""
+    _record(client, _message(_decision("first?")))
+    parked = _record(
+        client,
+        _message(_decision("second?"), statuses=_resolved()),
+        _answer(PLAN_B, "A1", after=timedelta(minutes=1)),
+        park_comment=f"## Decisions\n\n{decision_park_heading(1)}\n\nA1 ...",
+    )
+    assert parked.action is Disposition.AMBIGUITIES_PENDING_RESOLUTION
+    assert parked.park_ordinal == 2
+    assert parked.decision_item_ids == ["R2.A1"]
+    answered = _record(
+        client,
+        _message(statuses=_resolved()),
+        _answer(PLAN_C, "R2.A1", after=timedelta(minutes=2)),
+        park_comment=f"## Decisions\n\n{decision_park_heading(2)}\n\nR2.A1 ...",
+    )
+    second = next(r for r in _stored().findings if r.summary == "second?")
+    assert second.status is FindingStatus.RESOLVED
+    assert answered.action is Disposition.PROCEED
 
 
 @pytest.mark.parametrize("case", ["old", "other_ordinal", "no_comment", "no_heading"])

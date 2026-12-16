@@ -187,14 +187,34 @@ def _final_text(subagent: Path) -> tuple[datetime, str] | None:
         if record.get("type") != "assistant" or stamp is None:
             continue
         content = message.get("content") if isinstance(message, dict) else None
-        texts = [
-            str(block.get("text"))
-            for block in (content if isinstance(content, list) else [])
-            if isinstance(block, dict) and block.get("type") == "text"
+        blocks = [
+            b
+            for b in (content if isinstance(content, list) else [])
+            if isinstance(b, dict)
         ]
+        handback = _handback_message(blocks)
+        if handback is not None:
+            final = (stamp, handback)
+            continue
+        texts = [str(b.get("text")) for b in blocks if b.get("type") == "text"]
         if texts:
             final = (stamp, "".join(texts))
     return final
+
+
+def _handback_message(blocks: list[dict[str, object]]) -> str | None:
+    """The ``message`` of a ``SubagentHandback`` call in *blocks*, if any.
+
+    A reviewer may hand its report back through the ``SubagentHandback`` tool
+    rather than as its final text; that tool's ``message`` is the report.
+    """
+    for block in blocks:
+        if block.get("type") != "tool_use" or block.get("name") != "SubagentHandback":
+            continue
+        tool_input = block.get("input")
+        if isinstance(tool_input, dict) and isinstance(tool_input.get("message"), str):
+            return str(tool_input["message"])
+    return None
 
 
 def _reviewer_messages(

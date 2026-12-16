@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from cw.plan_review import LedgerVerdict
 
 _QUOTE = "the widget must be blue"
+_QUOTE_SUMMARY = "Ticket quote not reproduced verbatim: must be blue"
 
 
 def _entry(quote: str = _QUOTE) -> UnmatchedQuote:
@@ -78,11 +79,16 @@ def test_each_unmatched_quote_is_one_mechanical_must_fix() -> None:
 
 
 def test_a_quote_already_open_on_the_ledger_is_not_raised_again() -> None:
-    ledger = make_ledger(make_ledger_finding(mechanical=True, evidence=_QUOTE))
+    ledger = make_ledger(
+        make_ledger_finding(mechanical=True, evidence=_QUOTE, summary=_QUOTE_SUMMARY)
+    )
     assert quote_findings(_verdicts(_entry()), ledger) == []
     resolved = make_ledger(
         make_ledger_finding(
-            mechanical=True, evidence=_QUOTE, status=FindingStatus.RESOLVED
+            mechanical=True,
+            evidence=_QUOTE,
+            summary=_QUOTE_SUMMARY,
+            status=FindingStatus.RESOLVED,
         )
     )
     assert len(quote_findings(_verdicts(_entry()), resolved)) == 1
@@ -108,9 +114,29 @@ def test_a_reviewer_check_5_citation_is_exempt_from_the_rule_bar() -> None:
     assert assess_finding(finding, PLAN_A).effective_severity == "MUST_FIX"
 
 
+def test_an_open_reviewer_citation_stays_open_when_every_quote_matches() -> None:
+    """A reviewer's exempt Check 1 Citation is mechanical but carries no quote."""
+    citation = make_ledger_finding(
+        "PF-aaaaaaaa-1",
+        mechanical=True,
+        evidence=_QUOTE,
+        summary="Plan cites a section that does not exist",
+    )
+    reports = (FindingStatusReport("PF-aaaaaaaa-1", "open"),)
+    coerced = coerce_mechanical_statuses(_verdicts(), make_ledger(citation), reports)
+    assert [(r.finding_id, r.status) for r in coerced] == [("PF-aaaaaaaa-1", "open")]
+
+
 def test_mechanical_statuses_follow_the_verdicts() -> None:
-    still = make_ledger_finding("PF-aaaaaaaa-1", mechanical=True, evidence=_QUOTE)
-    fixed = make_ledger_finding("PF-aaaaaaaa-2", mechanical=True, evidence="gone")
+    still = make_ledger_finding(
+        "PF-aaaaaaaa-1", mechanical=True, evidence=_QUOTE, summary=_QUOTE_SUMMARY
+    )
+    fixed = make_ledger_finding(
+        "PF-aaaaaaaa-2",
+        mechanical=True,
+        evidence="gone",
+        summary=_QUOTE_SUMMARY,
+    )
     plain = make_ledger_finding("PF-aaaaaaaa-3")
     ledger = make_ledger(still, fixed, plain)
     reports = (

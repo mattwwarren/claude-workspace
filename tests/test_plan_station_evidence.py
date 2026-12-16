@@ -368,6 +368,30 @@ def test_reviewer_final_message_reads_the_last_assistant_text(worktree: Path) ->
     assert message == '{"reviewer_role": "Plan Reviewer"}'
 
 
+def test_reviewer_final_message_reads_a_subagent_handback(worktree: Path) -> None:
+    """A report handed back through SubagentHandback is the reviewer's message."""
+    harness = _harness(worktree)
+    harness.spawn(PLAN_REVIEWER, "a1")
+    _say(harness, "a1", "thinking out loud", 6)
+    record = json.loads(json.dumps(_FINAL_RECORD))
+    record["message"]["content"] = [
+        {
+            "type": "tool_use",
+            "id": "tu1",
+            "name": "SubagentHandback",
+            "input": {"message": '{"reviewer_role": "Plan Reviewer"}'},
+        }
+    ]
+    record["timestamp"] = (
+        (_SINCE + timedelta(minutes=7)).isoformat().replace("+00:00", "Z")
+    )
+    path = harness.subagents / "agent-a1.jsonl"
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record) + "\n")
+    message = reviewer_final_message(_session(worktree), _MARKED, since=_SINCE)
+    assert message == '{"reviewer_role": "Plan Reviewer"}'
+
+
 def test_reviewer_final_message_takes_the_newest_reviewer(worktree: Path) -> None:
     harness = _harness(worktree)
     harness.spawn(PLAN_REVIEWER, "a1", minutes=5)
