@@ -214,6 +214,22 @@ def test_the_revision_hands_disputes_to_revise() -> None:
     assert "three revisions per dispatch" in section
 
 
+def test_soundness_record_never_runs_on_the_advisory_run() -> None:
+    """#4395: Soundness rejects --advisory, so the advisory run skips its record."""
+    section = _step_1f2()
+    assert (
+        "Soundness (never on the advisory run, which only collects its findings):"
+    ) in section
+
+
+def test_step_1f4_names_the_interactive_report_source() -> None:
+    """#4395: an interactive run has no verdict; the reviewer's report is the source."""
+    assert (
+        "the verdict's `comment` (the verbatim findings; interactive: the"
+        " reviewer's own report)"
+    ) in _step_1f4()
+
+
 def test_the_doc_carries_no_rule_id() -> None:
     assert not re.search(r"\bC\d\.\d", _windows())
 

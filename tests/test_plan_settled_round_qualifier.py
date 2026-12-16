@@ -130,6 +130,33 @@ def test_settled_means_full_id_already_present_and_never_duplicated() -> None:
     assert "skip the write when that exact id is already present" in step5
 
 
+def test_a_decisions_park_reads_its_open_ids_from_context() -> None:
+    """#4395: a decisions park's ids come from `plan-ledger context`, never derived."""
+    paragraph = _paragraph(_appendix("plan"), ORDINAL_ANCHOR)
+    assert "`### Decision park <n>` line is a decisions park" in paragraph
+    assert "never derive its ids" in paragraph
+    assert "`cw dev-queue plan-ledger context " in paragraph
+    assert "under `## Decision Park`" in paragraph
+    assert "A decisions park is the exception: every id `context` lists is open" in (
+        paragraph
+    )
+    assert "a decisions park's ids are the ones `plan-ledger record` prints" not in (
+        paragraph
+    )
+
+
+def test_step5_re_adds_a_decisions_park_line_before_the_tail_lines() -> None:
+    """#4395: a decision answer is a new line, placed inside the grammar."""
+    step5 = _step_item(_step1c0_block(), "5. For each settled")
+    assert "except for a decisions-park item, whose line is always added again" in (
+        step5
+    )
+    assert (
+        "before any `resolutions-attempted` or `approval-revoked` line, else"
+        " immediately before the existing `plan-stage-resolutions-applied` line"
+    ) in step5
+
+
 def test_legacy_bare_ids_parse_as_round_one() -> None:
     assert "A bare id written by an earlier version reads as round 1" in (
         _paragraph(_appendix("plan"), ORDINAL_ANCHOR)
