@@ -98,7 +98,11 @@ def _check_station_options(
         if soundness_findings is None:
             msg = "--station soundness requires --soundness-findings"
             raise click.UsageError(msg)
-        given = sorted(name for name, value in reviewer_only.items() if value)
+        given = sorted(
+            name
+            for name, value in reviewer_only.items()
+            if value is not None and value is not False
+        )
         if given:
             msg = f"{', '.join(given)} cannot be used with --station soundness"
             raise click.UsageError(msg)
@@ -204,14 +208,13 @@ def record_command(
         newest_park = (
             None if park_comment is None else _read(park_comment, "--park-comment")
         )
+        record_message = _record_message(cfg, ticket, plan_text)
         file_message = (
-            None
-            if reviewer_output is None
-            else _read(reviewer_output, "--reviewer-output")
+            _read(reviewer_output, "--reviewer-output")
+            if record_message is None and reviewer_output is not None
+            else None
         )
-        message, source = resolve_reviewer_output(
-            _record_message(cfg, ticket, plan_text), file_message
-        )
+        message, source = resolve_reviewer_output(record_message, file_message)
         verdict = record_review(
             cfg,
             ticket,
