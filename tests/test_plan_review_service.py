@@ -701,6 +701,20 @@ def test_an_advisory_record_stamps_a_new_line(client: ClientConfig) -> None:
     assert [(line.entry, line.source) for line in stamps] == [("A1: ADOPTED", "row:1")]
 
 
+def test_a_stamped_line_counts_only_while_in_the_draft(client: ClientConfig) -> None:
+    _record(client, _message(_decision("first?")))
+    _answer(PLAN_A, "A1", after=timedelta(minutes=1))
+    _record(client, _message(), _draft("A1: ADOPTED"), advisory=True)
+    stamps = _stored().settled_lines
+    assert stamps is not None
+    assert [line.source for line in stamps] == ["row:1"]
+    verdict = _record(
+        client, _message(statuses=_resolved()), _draft(), park_comment=_park_comment(1)
+    )
+    assert len(_unattributed(verdict)) == 1
+    assert _stored().settled_lines == stamps
+
+
 def test_a_line_without_a_row_resolution_is_never_a_claim(
     client: ClientConfig,
 ) -> None:
