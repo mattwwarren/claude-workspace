@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.129.0] - 2026-12-16
+
 ### Added
 
 - **A Claude-native plan-review lane clears the same ledger as codex (#4258).** `cw.plan_review` now holds the plan rules, schema, assess and decision leaves, plus a plan-ledger service and CLI with one `next_action` state machine, a verdict contract and a ledger revision count. The auto-dev plan stage gates on that ledger whichever backend reviews the plan.
@@ -19,7 +21,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Send-back wording covers every lane, and a regress that changes no code says so (#4052).** `cw review constrain` now names IMPL as a reader of the row (`queue_metadata.operator_directions`, #3761) on the claude and codex lanes (opencode IMPL receives none yet, #3059), and its mirror comment says it carries no authority. `cw dev-queue requeue --help` says `--review-feedback-file` takes only the JSON PR-review payload and points plain text at `cw review constrain`. The claude-native impl stage writes a `regress_no_code_change: <reason>` friction line when a regress ends with no code change (report only, no gate).
 
-- **CI and gate 10 use `-n logical` (#4349).** One xdist worker per logical CPU instead of `auto`, which counts physical cores. The CI unit, macOS and gate 10 runs all share the worker count.
 - **CI and gate 10 use `-n logical` (#4349).** One xdist worker per logical CPU instead of `auto`, which counts physical cores. The Linux CI unit run and gate 10 share the worker count.
 
 - **macOS CI runs a serial portability smoke suite.** Pull requests run selected OS checks from `tests/macos-smoke.txt`. Linux still runs the full unit and integration suites.
