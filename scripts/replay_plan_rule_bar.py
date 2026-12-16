@@ -47,8 +47,12 @@ from cw.plan_review import (
 from cw.reconcile import ticket_id_for_session
 from cw.usage_flow import MUST_FIX_LINE_PREFIX
 
-SCHEMA_VERSION: Final = 1
-REPORT_SCHEMA_VERSION: Final = 1
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / ".claude" / "scripts"))
+
+import replay_rule_bar_gate as rule_bar_gate
+
+SCHEMA_VERSION: Final = 2
+REPORT_SCHEMA_VERSION: Final = 2
 REPO_ROOT: Final = Path(__file__).resolve().parent.parent
 PRIVATE_DIR_MODE: Final = 0o700
 SHA256_HEX_LEN: Final = 64
@@ -89,7 +93,7 @@ ASSIGNERS: Final = ("model", "human")
 DETERMINATIONS: Final = ("assigned", "undetermined")
 FITS: Final = ("real", "spurious", "unknown")
 MATERIAL_VALUES: Final = ("material", "not_material", "unknown")
-HANDLING_VALUES: Final = ("verified", "not_handled", "unknown")
+HANDLING_VALUES: Final = ("verified", "deferred", "not_handled", "unknown")
 CASE_LABELS: Final = (
     "media_type_grammar",
     "warm_index_after_eviction",
@@ -116,6 +120,7 @@ CANONICAL_REASON: Final = {
     "missing": "Canonical set: missing. The gate is closed for this reason.",
     "incomplete": "Canonical set: incomplete. The gate is closed for this reason.",
     "complete": "Canonical set: complete.",
+    "sampled": "Canonical set: complete by attested sample.",
 }
 CAVEAT: Final = (
     "An absence rule needs no plan and no quote to keep a MUST_FIX, so the "
@@ -527,6 +532,7 @@ class Inputs:
     assignments_digest: str
     outcomes_digest: str
     root: Path
+    attestation: dict[str, Any] | None
 
 
 def _mapping(value: object, what: str) -> dict[str, Any]:
@@ -626,6 +632,18 @@ def _check_evidence(key: str, evidence: object) -> dict[str, Any]:
     return row
 
 
+def _check_deferral(key: str, evidence: object) -> None:
+    """Validate the ``{ticket: {number, state}}`` evidence of a deferred outcome."""
+    row = _mapping(evidence, f"outcome {key} evidence")
+    _exact(row, rule_bar_gate.DEFERRAL_KEYS, f"outcome {key} evidence")
+    ticket = _mapping(row["ticket"], f"outcome {key} evidence ticket")
+    _exact(ticket, rule_bar_gate.TICKET_KEYS, f"outcome {key} evidence ticket")
+    problem = rule_bar_gate.ticket_problem(ticket)
+    if problem is not None:
+        _message = f"outcome {key}: {problem}"
+        raise _input_error(_message)
+
+
 def _base_ref(repo: Path) -> str | None:
     done = run_git(
         ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
@@ -669,11 +687,17 @@ def _check_outcome(key: str, entry: object, shipped: bool) -> bool:
         _message = f"outcome {key}: material must be material, not_material or unknown"
         raise _input_error(_message)
     if row["handling"] not in HANDLING_VALUES:
-        _message = f"outcome {key}: handling must be verified, not_handled or unknown"
+        _message = (
+            f"outcome {key}: handling must be verified, deferred, not_handled or "
+            "unknown"
+        )
         raise _input_error(_message)
     if row["case"] is not None and row["case"] not in CASE_LABELS:
         _message = f"outcome {key}: unknown case label"
         raise _input_error(_message)
+    if row["handling"] == "deferred":
+        _check_deferral(key, row["evidence"])
+        return True
     evidence = (
         None if row["evidence"] is None else _check_evidence(key, row["evidence"])
     )
@@ -717,14 +741,29 @@ def _load_inputs(root: Path) -> Inputs:
     o_bytes = (root / "outcomes.yaml").read_bytes()
     assignments_doc = _mapping(yaml.safe_load(a_bytes), "assignments.yaml")
     outcomes_doc = _mapping(yaml.safe_load(o_bytes), "outcomes.yaml")
+    assignments = _assignment_map(assignments_doc, corpus, manifest_digest)
+    outcomes = _outcome_map(outcomes_doc, corpus, manifest_digest)
+    expected: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "inputs_manifest_sha256": manifest_digest,
+        "assignments_sha256": _sha256_bytes(a_bytes),
+        "outcomes_sha256": _sha256_bytes(o_bytes),
+    }
+    try:
+        attestation = rule_bar_gate.load_attestation(
+            root, expected, {r["key"] for r in corpus["findings"]}
+        )
+    except ValueError as exc:
+        raise _input_error(str(exc)) from exc
     return Inputs(
         corpus=corpus,
-        assignments=_assignment_map(assignments_doc, corpus, manifest_digest),
-        outcomes=_outcome_map(outcomes_doc, corpus, manifest_digest),
+        assignments=assignments,
+        outcomes=outcomes,
         manifest_digest=manifest_digest,
         assignments_digest=_sha256_bytes(a_bytes),
         outcomes_digest=_sha256_bytes(o_bytes),
         root=root,
+        attestation=attestation,
     )
 
 
@@ -816,13 +855,16 @@ class Row:
     handling: str
     origin: str | None
     evidence_unresolved: bool
+    deferral_handled: bool = False
 
     @property
     def flagged(self) -> bool:
         return (
             self.origin is not None
+            and self.shipped
             and self.material in ("material", "unknown")
             and self.handling != "verified"
+            and not self.deferral_handled
         )
 
 
@@ -892,6 +934,8 @@ def _row(record: dict[str, Any], inputs: Inputs, plans: dict[str, str]) -> Row:
         handling=handling,
         origin=origin,
         evidence_unresolved=unresolved,
+        deferral_handled=handling == "deferred"
+        and rule_bar_gate.deferral_handled(outcome["evidence"]),
     )
 
 
@@ -976,29 +1020,6 @@ def _basis(
     return "mixed"
 
 
-def _canonical(inputs: Inputs) -> dict[str, Any]:
-    must = list(inputs.assignments)
-    keys = list(inputs.outcomes)
-    human = sum(1 for k in must if inputs.assignments[k]["assigner"] == "human") + sum(
-        1 for k in keys if inputs.outcomes[k]["assigner"] == "human"
-    )
-    required = len(must) + len(keys)
-    status = (
-        "missing" if human == 0 else ("complete" if human == required else "incomplete")
-    )
-    return {
-        "status": status,
-        "assignments_required": len(must),
-        "assignments_human": sum(
-            1 for k in must if inputs.assignments[k]["assigner"] == "human"
-        ),
-        "outcomes_required": len(keys),
-        "outcomes_human": sum(
-            1 for k in keys if inputs.outcomes[k]["assigner"] == "human"
-        ),
-    }
-
-
 def build_report(inputs: Inputs) -> dict[str, Any]:
     """Score the frozen corpus with the recorded set. Pure; no output."""
     plans_dir = inputs.root / "plans"
@@ -1007,7 +1028,11 @@ def build_report(inputs: Inputs) -> dict[str, Any]:
     }
     rows = [_row(record, inputs, plans) for record in inputs.corpus["findings"]]
     basis = _basis(inputs.assignments, inputs.outcomes)
-    canonical = _canonical(inputs)
+    canonical = rule_bar_gate.canonical_block(
+        [e["assigner"] for e in inputs.assignments.values()],
+        [e["assigner"] for e in inputs.outcomes.values()],
+        inputs.attestation,
+    )
     cases = [_case_block(rows, label, basis) for label in CASE_LABELS]
     blocking = sorted(
         {CANONICAL_BLOCKS[canonical["status"]]}
@@ -1033,7 +1058,7 @@ def build_report(inputs: Inputs) -> dict[str, Any]:
         "excluded_findings": inputs.corpus["excluded_findings"],
         "canonical": canonical,
         "strata": {s: _stratum_block(rows, s, basis) for s in STRATA},
-        "obligations": {"basis": basis}
+        "obligations": {"basis": basis, "flagged_shipped": sum(r.flagged for r in rows)}
         | {o: _obligation_block(rows, o) for o in ORIGINS},
         "cases": cases,
         "gate": {"basis": basis, "ready": not blocking, "blocking": blocking},
@@ -1083,6 +1108,7 @@ def render_md(report: dict[str, Any]) -> str:
         "/ "
         f"{canon['assignments_human']}, outcomes {canon['outcomes_required']} / "
         f"{canon['outcomes_human']} (basis: `{basis}`)",
+        *rule_bar_gate.gate_md_lines(report),
         "",
         "## Strata",
         "",
@@ -1127,6 +1153,7 @@ def render_md(report: dict[str, Any]) -> str:
             f"{block['evidence_unresolved']}, "
             f"unshipped {block['unshipped']}."
         )
+    lines += rule_bar_gate.obligation_md_lines(report)
     lines += ["", "## Cases", ""]
     lines.extend(
         _table(
