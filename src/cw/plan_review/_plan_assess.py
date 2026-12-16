@@ -16,11 +16,11 @@ import dataclasses
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal
 
-from cw.codex_plan._plan_rules import ABSENCE_RULE_IDS, PLAN_RULES
-from cw.codex_plan._plan_schema import PlanStationDocument
+from cw.plan_review._plan_rules import ABSENCE_RULE_IDS, PLAN_RULES
+from cw.plan_review._plan_schema import PlanStationDocument
 
 if TYPE_CHECKING:
-    from cw.codex_plan._plan_schema import PlanFinding
+    from cw.plan_review._plan_schema import PlanFinding
     from cw.review_findings import ReviewerFindingsDocument, Severity
 
 #: The shortest ``rule_evidence`` (stripped) that counts as evidence.

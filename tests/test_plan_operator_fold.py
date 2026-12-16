@@ -107,7 +107,7 @@ def test_fold_bounds_failsoft_and_bookkeeping() -> None:
     """Test 4: one attempt, independent bounds, fail-soft, no grammar change."""
     section = _fold_section()
     assert "one attempt per dispatch" in section
-    assert "independent of the 1-cycle budget" in section
+    assert "independent of Step 1f's revision budget" in section
     assert "1a.0b's per-source cap" in section
     assert "persists no bookkeeping line" in section
     assert "no new `blocker.reason`" in section

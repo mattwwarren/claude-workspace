@@ -14,8 +14,9 @@ from typing import Any
 import pytest
 import yaml
 
-from cw.codex_plan import PLAN_CATEGORIES, PLAN_CHECKS, PLAN_KINDS, draft_body
+from cw.codex_plan import draft_body
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.plan_review import PLAN_CATEGORIES, PLAN_CHECKS, PLAN_KINDS
 from tests._shared.git_repos import git_in
 from tests._shared.guard_fences import load_guard_script_module
 from tests._shared.json_walk import json_strings

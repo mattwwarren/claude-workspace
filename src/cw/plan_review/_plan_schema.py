@@ -13,7 +13,7 @@ every consumer of a station document works unchanged) that also carries the
 plan fields of each surviving finding, index-aligned with ``findings``.
 
 The plan-only fields are typed ``object`` so parsing never rejects a finding
-over them; :func:`cw.codex_plan._plan_assess.assess_finding` is the one place
+over them; :func:`cw.plan_review._plan_assess.assess_finding` is the one place
 that normalizes them.
 """
 
@@ -24,9 +24,9 @@ from typing import Annotated, Any, Final
 
 from pydantic import BaseModel, Field, ValidationError, WithJsonSchema
 
-from cw.codex_plan._plan_rules import PLAN_CHECKS
 from cw.openai_strict_schema import to_openai_strict_schema
 from cw.plan_ledger._models import FindingStatus
+from cw.plan_review._plan_rules import PLAN_CHECKS
 from cw.review_findings import (
     Confidence,
     Finding,

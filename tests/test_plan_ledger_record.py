@@ -20,6 +20,7 @@ from cw.plan_ledger import (
     LedgerRefusedError,
     LedgerTransitionError,
     LedgerUntrustedError,
+    ParkDirective,
     PlanLedger,
     ReviewedFinding,
     blocking_gaps,
@@ -31,6 +32,7 @@ from cw.plan_ledger import (
     read_ledger,
     record_revision,
     record_station_review,
+    reset_revisions,
     section_for,
     write_ledger,
 )
@@ -55,6 +57,7 @@ from tests._ticket_view_helpers import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from cw.models import ClientConfig
@@ -712,3 +715,124 @@ def test_a_restated_record_only_finding_is_recorded_again(
     again = _record(client, PLAN_A, _gap())
     assert len(again.findings) == 2
     assert blocking_gaps(again) == (again.findings[1],)
+
+
+# --- the Claude lane's revision count and folded park (RFC 0024 P8) -----------
+
+
+def _decision(summary: str = "pick one") -> ReviewedFinding:
+    return ReviewedFinding(
+        finding=_make_finding(severity="MUST_FIX", summary=summary),
+        kind=FindingKind.DECISION,
+    )
+
+
+def _count_commits(monkeypatch: pytest.MonkeyPatch) -> list[PlanLedger]:
+    commits: list[PlanLedger] = []
+    real = ledger_record.commit_ledger
+
+    def spy(ledger: PlanLedger, *, expected_digest: str | None) -> str:
+        commits.append(ledger)
+        return real(ledger, expected_digest=expected_digest)
+
+    monkeypatch.setattr(ledger_record, "commit_ledger", spy)
+    return commits
+
+
+def _record_with(
+    client: ClientConfig,
+    hook: Callable[[PlanLedger], ParkDirective | None] | None,
+    *findings: ReviewedFinding,
+    binding: bool = True,
+) -> PlanLedger:
+    return record_station_review(
+        client,
+        ACME_TICKET,
+        station=STATION,
+        plan_text=PLAN_A,
+        draft_fingerprint=compute_plan_draft_fingerprint(PLAN_A),
+        findings=findings,
+        reviewed=True,
+        binding=binding,
+        park_when=hook,
+    )
+
+
+def test_record_revision_counts_unless_told_not_to(client: ClientConfig) -> None:
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    counted = record_revision(client, ACME_TICKET, asked_ids=[gap.id], disputes={})
+    assert counted.revisions_used == 1
+    uncounted = record_revision(
+        client, ACME_TICKET, asked_ids=[gap.id], disputes={}, count_revision=False
+    )
+    assert uncounted.revisions_used == 1
+    assert uncounted.revision == counted.revision + 1
+    assert _stored().revisions_used == 1
+
+
+def test_reset_revisions_zeroes_the_count(client: ClientConfig) -> None:
+    assert reset_revisions(client, ACME_TICKET) is None
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    record_revision(client, ACME_TICKET, asked_ids=[gap.id], disputes={})
+    reset = reset_revisions(client, ACME_TICKET)
+    assert reset is not None
+    assert reset.revisions_used == 0
+    assert _stored() == reset
+
+
+def test_a_reset_directive_lands_in_the_review_commit(
+    client: ClientConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    record_revision(client, ACME_TICKET, asked_ids=[gap.id], disputes={})
+    seen: list[int] = []
+
+    def hook(ledger: PlanLedger) -> ParkDirective:
+        seen.append(ledger.revisions_used)
+        return ParkDirective()
+
+    before = _stored()
+    commits = _count_commits(monkeypatch)
+    stored = _record_with(client, hook)
+    assert seen == [1]
+    assert len(commits) == 1
+    assert stored.revisions_used == 0
+    assert stored.decision_park is None
+    assert stored.revision == before.revision + 1
+    assert _stored() == stored
+
+
+def test_a_park_directive_stores_the_park_in_the_same_commit(
+    client: ClientConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = _record(client, PLAN_A, _decision("a"), _decision("b"), binding=True)
+    ids = tuple(record.id for record in seed.findings)
+    commits = _count_commits(monkeypatch)
+    first = _record_with(client, lambda _l: ParkDirective(decision_ids=ids))
+    assert len(commits) == 1
+    assert first.decision_park is not None
+    assert first.decision_park.ordinal == 1
+    assert first.decision_park.finding_ids == ids
+    assert first.revision == seed.revision + 1
+    second = _record_with(client, lambda _l: ParkDirective(decision_ids=ids[:1]))
+    assert second.decision_park is not None
+    assert second.decision_park.ordinal == 2
+    assert second.decision_park.finding_ids == ids[:1]
+    assert len(commits) == 2
+
+
+def test_no_directive_and_advisory_records_leave_the_count(
+    client: ClientConfig,
+) -> None:
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    record_revision(client, ACME_TICKET, asked_ids=[gap.id], disputes={})
+    assert _record_with(client, lambda _l: None).revisions_used == 1
+    calls: list[PlanLedger] = []
+
+    def hook(ledger: PlanLedger) -> ParkDirective:
+        calls.append(ledger)
+        return ParkDirective()
+
+    advisory = _record_with(client, hook, binding=False)
+    assert calls == []
+    assert advisory.revisions_used == 1

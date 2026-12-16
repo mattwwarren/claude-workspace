@@ -61,9 +61,10 @@ from cw.plan_ledger._store import delete_ledger, read_ledger, write_ledger
 from cw.ticket_snapshot._record import current_row
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from cw.models import ClientConfig, TicketTask
+    from cw.plan_ledger._models import ParkDirective
     from cw.review_findings import Severity
 
 _log = logging.getLogger("cw.plan_ledger")
@@ -348,6 +349,25 @@ def _ingest(
     )
 
 
+def _with_park(
+    ledger: PlanLedger, *, ordinal: int, finding_ids: Sequence[str]
+) -> PlanLedger:
+    """*ledger* carrying a decision park of *finding_ids* at *ordinal*, now."""
+    park = DecisionPark(
+        ordinal=ordinal, parked_at=datetime.now(UTC), finding_ids=tuple(finding_ids)
+    )
+    return ledger.model_copy(update={"decision_park": park})
+
+
+def _with_directive(ledger: PlanLedger, directive: ParkDirective) -> PlanLedger:
+    """*ledger* after a dispatch-ending verdict: count reset, park stored."""
+    updated = ledger.model_copy(update={"revisions_used": 0})
+    if not directive.decision_ids:
+        return updated
+    stored = ledger.decision_park.ordinal if ledger.decision_park else 0
+    return _with_park(updated, ordinal=stored + 1, finding_ids=directive.decision_ids)
+
+
 def record_station_review(
     client: ClientConfig,
     ticket_id: str,
@@ -359,6 +379,7 @@ def record_station_review(
     reviewed: bool,
     binding: bool = False,
     statuses: Sequence[FindingStatusReport] = (),
+    park_when: Callable[[PlanLedger], ParkDirective | None] | None = None,
 ) -> PlanLedger:
     """Record one station review of one draft; return the ledger as stored.
 
@@ -385,6 +406,10 @@ def record_station_review(
         statuses=statuses,
         resolved_at=[entry.recorded_at for entry in task.operator_resolutions],
     )
+    if binding and park_when is not None:
+        directive = park_when(updated)
+        if directive is not None:
+            updated = _with_directive(updated, directive)
     if updated is stored:
         return updated
     commit_ledger(updated, expected_digest=task.plan_ledger_digest)
@@ -403,12 +428,14 @@ def record_revision(
     *,
     asked_ids: Sequence[str],
     disputes: Mapping[str, str],
+    count_revision: bool = True,
 ) -> PlanLedger:
     """Record one revise turn: its disputes and the ids it was asked to fix.
 
     The asked ids become ``pending_revision_ids``, so the next binding
-    review counts them as post-revision. Raises like
-    :func:`record_station_review`.
+    review counts them as post-revision. ``revisions_used`` grows by one
+    unless *count_revision* is false (the codex lane keeps its own counter).
+    Raises like :func:`record_station_review`.
     """
     task, stored = _row_and_ledger(client.name, ticket_id)
     ledger = _open_lineage(stored, task, resolve_base_branch(client, task))
@@ -423,6 +450,7 @@ def record_revision(
         update={
             "pending_revision_ids": tuple(asked_ids),
             "revision": ledger.revision + 1,
+            "revisions_used": ledger.revisions_used + int(count_revision),
         }
     )
     commit_ledger(updated, expected_digest=task.plan_ledger_digest)
@@ -443,14 +471,25 @@ def record_decision_park(
     """
     task, stored = _row_and_ledger(client.name, ticket_id)
     ledger = _open_lineage(stored, task, resolve_base_branch(client, task))
-    park = DecisionPark(
-        ordinal=ordinal, parked_at=datetime.now(UTC), finding_ids=tuple(finding_ids)
-    )
-    updated = ledger.model_copy(
-        update={"decision_park": park, "revision": ledger.revision + 1}
-    )
+    parked = _with_park(ledger, ordinal=ordinal, finding_ids=finding_ids)
+    updated = parked.model_copy(update={"revision": ledger.revision + 1})
     commit_ledger(updated, expected_digest=task.plan_ledger_digest)
     return updated
+
+
+def reset_revisions(client: ClientConfig, ticket_id: str) -> PlanLedger | None:
+    """Zero the row's ``revisions_used``; None when the row has no ledger.
+
+    A standalone commit, for a dispatch-ending verdict that records no review.
+    """
+    task, stored = _row_and_ledger(client.name, ticket_id)
+    if stored is None or stored.revisions_used == 0:
+        return stored
+    reset = stored.model_copy(
+        update={"revisions_used": 0, "revision": stored.revision + 1}
+    )
+    commit_ledger(reset, expected_digest=task.plan_ledger_digest)
+    return reset
 
 
 def complete_lineage(client: ClientConfig, ticket_id: str) -> PlanLedger | None:

@@ -3,8 +3,10 @@
 A plan row whose ledger still holds an open blocking gap or decision must not
 advance on an approval: ``approve``, the auto-adopt gate recipe and the
 claim-time IMPL bypass all ask this leaf. A pending row goes back to PLAN only
-when its PLAN lane can clear the ledger (a codex lane); a reviewed plan on any
-other lane is refused, not requeued, because no run on that lane could clear it.
+when its PLAN lane can clear the ledger (a codex or claude-native lane, both of
+which record plan reviews on it, RFC 0024 P8); a reviewed plan on any other
+lane (opencode) is refused, not requeued, because no run on that lane could
+clear it.
 
 The ``cw.plan_ledger`` and ``cw.executor`` imports are deferred into the
 functions: both reach back into ``cw.dev_queue``, whose ``__init__`` imports
@@ -18,7 +20,7 @@ from typing import TYPE_CHECKING, Final
 
 from cw.dev_queue.next_commands import dev_queue_command
 from cw.exceptions import ApproveGateError
-from cw.models import CODEX_BACKEND, Stage
+from cw.models import CLAUDE_NATIVE_BACKEND, CODEX_BACKEND, Stage
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -52,10 +54,14 @@ def plan_ledger_pending(task: TicketTask) -> bool:
 
 
 def plan_lane_clears_ledger(task: TicketTask, client: ClientConfig) -> bool:
-    """True when *task*'s PLAN lane runs codex, the only lane that clears a ledger."""
+    """True when *task*'s PLAN lane records plan reviews on the ledger.
+
+    The codex and claude-native lanes do; opencode runs no plan stations.
+    """
     from cw.executor import resolve_executor_config
 
-    return resolve_executor_config(Stage.PLAN, task, client).backend == CODEX_BACKEND
+    backend = resolve_executor_config(Stage.PLAN, task, client).backend
+    return backend in (CODEX_BACKEND, CLAUDE_NATIVE_BACKEND)
 
 
 def plan_ledger_holds(
@@ -73,9 +79,9 @@ def plan_ledger_holds(
     msg = (
         f"Cannot approve ticket '{task.ticket_id}': the plan findings ledger holds"
         " an open blocking finding or decision, or could not be read, and this"
-        " row's PLAN lane does not run codex, so no run on it can clear the"
-        " ledger. Nothing was changed. Either set the lane's plan backend back to"
-        " codex (`cw dev-queue move` only moves a PENDING row) and run"
+        " row's PLAN lane has no plan-review lane that can clear it. Nothing was"
+        " changed. Either set the lane's plan backend to codex or claude-native"
+        " (`cw dev-queue move` only moves a PENDING row) and run"
         f" `{approve}` again, or override the ledger with `{override}` (needs a"
         " signed-off plan and no returned plan awaiting signature)."
     )

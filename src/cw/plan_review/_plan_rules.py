@@ -4,7 +4,7 @@ Each ``**Reject (MUST_FIX) if:**`` bullet of the repo's
 ``.claude/agents/plan-reviewer.md`` gets a positional id, ``C<check>.<n>``,
 pinned here as code. The codex Plan Reviewer station injects
 :func:`render_rule_list` into its prompt and names one of these ids on every
-``MUST_FIX`` finding; :mod:`cw.codex_plan._plan_assess` reads the id back.
+``MUST_FIX`` finding; :mod:`cw.plan_review._plan_assess` reads the id back.
 
 The table is versioned: a test pins its digest per
 :data:`PLAN_RULE_LIST_VERSION`, and another pins it one-to-one against the
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -148,15 +148,27 @@ ABSENCE_RULE_IDS: Final = frozenset(
 )
 
 
-def render_rule_list() -> str:
-    """The closed rule list the Plan Reviewer prompt carries."""
+#: The Check 5 sentence per plan lane: codex gets no mechanical ticket-quote
+#: verdicts, the Claude lane does (``cw dev-queue plan-ledger``).
+_CHECK5_SENTENCE: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "codex": "cw does not supply the Mechanical ticket-quote verdicts input "
+        "on this lane, so Check 5 is N/A.",
+        "claude": "cw supplies the Mechanical ticket-quote verdicts input on this "
+        "lane: Check 5 applies to it, and you never re-verify a quote yourself. "
+        "When that input says `unavailable`, Check 5 is N/A.",
+    }
+)
+
+
+def render_rule_list(lane: Literal["codex", "claude"]) -> str:
+    """The closed rule list the Plan Reviewer prompt carries on *lane*."""
     lines = [
         f"## Closed rule list (version {PLAN_RULE_LIST_VERSION})",
         "",
         "This list is authoritative for rule ids, even where the Agent "
-        "Specification above words or numbers its checks differently. cw does "
-        "not supply the Mechanical ticket-quote verdicts input on this lane, so "
-        "Check 5 is N/A.",
+        "Specification above words or numbers its checks differently. "
+        + _CHECK5_SENTENCE[lane],
         "",
     ]
     lines.extend(

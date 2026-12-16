@@ -75,10 +75,11 @@ OTHER_KEY: Final = "other"
 #: Key of a plan session with no ``last_result``.
 UNKNOWN_OUTCOME_KEY: Final = "unknown"
 
-#: The line ``cw.codex_plan._stations`` writes per terminal Plan Reviewer
-#: MUST_FIX into ``blocker.details`` (``f"- {role} [{severity}] ..."``).
+#: The line ``cw.plan_review._view`` renders per terminal Plan Reviewer
+#: MUST_FIX (``f"- {role} [{severity}] ..."``): the codex lane writes it into
+#: ``blocker.details``, the Claude lane from ``LedgerVerdict.details``.
 MUST_FIX_LINE_PREFIX: Final = "- Plan Reviewer [MUST_FIX] "
-#: The sub-header ``cw.codex_plan._ledger_review`` puts over a block's open
+#: The sub-header ``cw.plan_review._view`` puts over a block's open
 #: decision lines (``- Plan Reviewer (decision) [...] ...``). Since open decisions
 #: park (#4256), only a deadlock block carries them. Decision lines never start
 #: with ``MUST_FIX_LINE_PREFIX``, so they are not counted as gaps.

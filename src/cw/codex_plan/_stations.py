@@ -36,17 +36,10 @@ from cw.auto_dev_result.schema._vocab import (
     PLAN_UNREVIEWABLE_BLOCKER_REASON,
     PLAN_UNSOUND_BLOCKER_REASON,
 )
-from cw.codex_plan._plan_assess import assess_document
 from cw.codex_plan._plan_record import (
     persist_plan_reviewer_document,
     spec_record,
     station_friction,
-)
-from cw.codex_plan._plan_rules import render_rule_list
-from cw.codex_plan._plan_schema import (
-    PLAN_REVIEWER_OUTPUT_SCHEMA,
-    PlanStationDocument,
-    parse_plan_reviewer_output,
 )
 from cw.codex_plan._soundness_schema import (
     PLAN_SOUNDNESS_OUTPUT_SCHEMA,
@@ -65,14 +58,21 @@ from cw.codex_review import (
     run_codex_roles,
 )
 from cw.codex_runner import relabeled
-from cw.dev_queue.lifecycle import (
-    _PLAN_SOUNDNESS_MARKER,
-    _PLAN_SOUNDNESS_MARKER_VERSION,
-    _PLAN_SPEC_MARKER,
-    _PLAN_SPEC_MARKER_VERSION,
-)
 from cw.models.usage import UsageStage
 from cw.plan_ledger import FindingStatusReport
+from cw.plan_review._instructions import (
+    PLAN_LEDGER_OUTPUT_INSTRUCTIONS,
+    PLAN_REVIEWER_FINDING_FIELDS,
+    STATION_OUTPUT_INSTRUCTIONS,
+)
+from cw.plan_review._markers import marker_line
+from cw.plan_review._plan_assess import assess_document
+from cw.plan_review._plan_rules import render_rule_list
+from cw.plan_review._plan_schema import (
+    PLAN_REVIEWER_OUTPUT_SCHEMA,
+    PlanStationDocument,
+    parse_plan_reviewer_output,
+)
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
 
 if TYPE_CHECKING:
@@ -80,9 +80,10 @@ if TYPE_CHECKING:
     from datetime import date
     from pathlib import Path
 
-    from cw.codex_plan._plan_assess import PlanFindingAssessment
     from cw.codex_plan._plan_record import SpecRecord
     from cw.codex_runner import CodexRunner
+    from cw.plan_ledger import PlanLedger
+    from cw.plan_review._plan_assess import PlanFindingAssessment
     from cw.read_only_guard import TurnOwner
     from cw.review_findings import (
         Finding,
@@ -110,53 +111,14 @@ _RETRYABLE_FAILURES: Final = frozenset({CODEX_MODEL_CAPACITY, CODEX_USAGE_LIMIT}
 
 _MUST_FIX: Final = "MUST_FIX"
 
-#: The fixed output instruction every station prompt ends with; the Plan
-#: Reviewer's prompt extends it (:data:`PLAN_REVIEWER_OUTPUT_INSTRUCTIONS`).
-STATION_OUTPUT_INSTRUCTIONS: Final = (
-    "## Output\n\n"
-    "You review the plan above; you do not edit it and you write no files. "
-    "Return one JSON document matching the output schema: reviewer_role (your "
-    "role name), status (ok, degraded or failed), detail (what you checked; "
-    "required when there are no findings, and the reason when degraded or "
-    "failed) and findings. Each finding has severity (MUST_FIX, SHOULD_FIX, "
-    "DEBT, NIT or PRINCIPLE), file (the plan path .cw/plan.md, or the source "
-    "path the finding is about), line_start and line_end (null when not "
-    "anchored to a line), summary, consequence, suggested_fix, evidence and "
-    "confidence (HIGH, MEDIUM or LOW). Use MUST_FIX only for a finding that "
-    "must block the plan. Report an uncodified risk as SHOULD_FIX with a "
-    "[RISK] prefix on its summary.\n"
-)
-
-#: The ledger part of the Plan Reviewer's output instruction (#4254).
-PLAN_LEDGER_OUTPUT_INSTRUCTIONS: Final = (
-    "Also return statuses: a list of {id, status, cause}, with exactly one "
-    'entry for every id listed under "Open findings", and [] when none is '
-    "listed. status is open or resolved, with cause null. For an id listed "
-    'under "Resolved findings" that a change has broken again, add an entry '
-    "with status reopened and a cause naming that change; add no other entry "
-    "for a resolved id. Mark a decision resolved only when the plan applies a "
-    'choice recorded under "Operator Resolutions" or no longer needs one. Do '
-    "not report a listed open id again as a finding. Each finding also has "
-    "cause: null when its text is "
-    'in a section listed under "Changed Sections" or there is no such list; '
-    "otherwise say how a change broke that unchanged text, or null when no "
-    "change did. cause never changes severity: report severity as you judge "
-    "it.\n"
-)
-
-#: The Plan Reviewer's output instruction: the shared one, its own finding
-#: fields, then the closed rule list (#4246).
+#: The Plan Reviewer's output instruction on the codex lane: the shared one,
+#: its own finding fields, then the closed rule list (#4246).
 PLAN_REVIEWER_OUTPUT_INSTRUCTIONS: Final = (
     f"{STATION_OUTPUT_INSTRUCTIONS}\n"
-    'Each finding also has check ("1" to "5"), category (Citation, Format-Only '
-    "or Other), rule_id (one id from the closed list below, or null), "
-    "rule_evidence and kind (gap, or decision when resolving it needs a choice "
-    "the developer has not made). A MUST_FIX names the rule it applies, from "
-    "the same check it declares. For a rule about content present in the plan, "
-    "rule_evidence quotes the plan verbatim; for a missing section or entry, "
-    "it states what is absent.\n\n"
-    f"{render_rule_list()}"
-    "\n\n" + PLAN_LEDGER_OUTPUT_INSTRUCTIONS
+    + PLAN_REVIEWER_FINDING_FIELDS
+    + render_rule_list("codex")
+    + "\n\n"
+    + PLAN_LEDGER_OUTPUT_INSTRUCTIONS
 )
 
 #: The Plan Soundness station's output instruction: the shared one, then its
@@ -185,7 +147,9 @@ class StationBlock:
 
     A ledger verdict (#4254) also carries *asked_ids*, the ledger ids the
     revision is asked to fix, and *decision_section*, the open decisions
-    (never in *must_fix*, so the reviser is never asked to fix one).
+    (never in *must_fix*, so the reviser is never asked to fix one), and
+    *ledger*, the stored ledger it was judged on (RFC 0024 P8), from which
+    the round loop takes :func:`cw.plan_review.next_action`.
     """
 
     reason: str
@@ -196,6 +160,7 @@ class StationBlock:
     must_fix: tuple[str, ...] = ()
     asked_ids: tuple[str, ...] = ()
     decision_section: str = ""
+    ledger: PlanLedger | None = None
 
 
 @dataclass(frozen=True)
@@ -582,10 +547,8 @@ def run_plan_stations(
 
 def stamp_markers(plan_text: str, *, today: date) -> str:
     """Prepend both sign-off markers, each on its own line, to *plan_text*."""
-    stamp = today.isoformat()
     return (
-        f"{_PLAN_SPEC_MARKER}: {stamp} {_PLAN_SPEC_MARKER_VERSION} -->\n"
-        f"{_PLAN_SOUNDNESS_MARKER}: {stamp} "
-        f"{_PLAN_SOUNDNESS_MARKER_VERSION} -->\n\n"
+        f"{marker_line('plan-spec', today)}\n"
+        f"{marker_line('plan-soundness', today)}\n\n"
         f"{plan_text.lstrip()}"
     )

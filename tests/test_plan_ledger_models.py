@@ -391,3 +391,26 @@ def test_refusal_message_carries_no_finding_text(
     with pytest.raises(LedgerRefusedError) as exc_info:
         enforce_caps(_ledger(_record(evidence="HIDDEN-EVIDENCE")))
     assert "HIDDEN" not in str(exc_info.value)
+
+
+def test_revisions_used_defaults_to_zero_and_keeps_schema_two() -> None:
+    ledger = _ledger()
+    assert ledger.revisions_used == 0
+    assert ledger.schema_version == 2
+    assert ledger_models.PLAN_LEDGER_SCHEMA_VERSION == 2
+    assert _ledger(revisions_used=3).revisions_used == 3
+
+
+def test_revisions_used_is_never_negative() -> None:
+    with pytest.raises(ValidationError):
+        _ledger(revisions_used=-1)
+
+
+def test_park_directive_is_frozen_and_closed() -> None:
+    directive = ledger_models.ParkDirective()
+    assert directive.decision_ids == ()
+    with pytest.raises(ValidationError):
+        ledger_models.ParkDirective.model_validate({"decision_ids": [], "x": 1})
+    field = "decision_ids"
+    with pytest.raises(ValidationError):
+        setattr(directive, field, ("a",))

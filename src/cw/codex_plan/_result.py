@@ -48,6 +48,7 @@ from cw.plan_fingerprint import (
     parse_leading_block,
     render_leading_block,
 )
+from cw.plan_review import PlanSettlement
 from cw.stage_verification.plan_gates import (
     PLAN_PENDING_APPROVAL,
     PLAN_STAGE_COMPLETE,
@@ -77,23 +78,6 @@ RESUME_FRICTION: Final = (
     "resumed plan from .cw/plan-draft.md — prior blocked/parked attempt"
 )
 DECISIONS_NOT_RECORDED_PREFIX: Final = "plan_decisions_not_recorded: "
-#: The findings ledger (#4245) refused or failed a write:
-#: ``plan_ledger_not_recorded: <exception class>``. On an advisory run or a
-#: lineage close the stage goes on; a binding review blocks (#4254).
-PLAN_LEDGER_NOT_RECORDED_PREFIX: Final = "plan_ledger_not_recorded: "
-#: A MUST_FIX the delta basis downgraded (#4254), distinct from P2's rule
-#: downgrade: ``plan delta downgrade: Plan Reviewer <id> reason=<reason>
-#: MUST_FIX->SHOULD_FIX``.
-PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX: Final = "plan delta downgrade: "
-#: A ``resolved`` status on an already-resolved id, ignored (#4254).
-PLAN_STATUS_IGNORED_PREFIX: Final = "plan status ignored: "
-#: A revise-turn dispute cw did not record (#4254): unlisted, duplicate or
-#: blank.
-PLAN_DISPUTE_IGNORED_PREFIX: Final = "plan dispute ignored: "
-#: A reviewer ``resolved`` on a decision with no attributable operator answer,
-#: recorded as ``open`` instead (#4256):
-#: ``<prefix>Plan Reviewer <id> reason=no_attributable_answer``.
-PLAN_DECISION_UNATTRIBUTED_PREFIX: Final = "plan decision answer unattributed: "
 #: A completing run replaced an existing ``.cw/plan.md`` (#3498):
 #: ``plan_md_replaced: old=<fp|unreadable> new=<fp> backup=<ok|failed>``.
 PLAN_MD_REPLACED_PREFIX: Final = "plan_md_replaced: "
@@ -128,21 +112,6 @@ _SENTINEL_OPEN: Final = "<<<AUTO_DEV_RESULT"
 # Any 64-char lowercase hex digest: bind_claimed_fingerprint reads a non-null
 # claim only as "a draft is in hand" and replaces it with its own digest.
 _FINGERPRINT_CLAIM: Final = "0" * 64
-
-
-class PlanSettlement(BaseModel):
-    """One operator reply the turn transcribed into a settlement token (#3464).
-
-    A claim, never a fact: cw validates every field against the grammar, the
-    park comment it computed and the operator-authority sources before it
-    writes a ``plan-stage-settled`` line.
-    """
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    item_id: str
-    token: str
-    source: str
 
 
 class PlanTurnDocument(BaseModel):

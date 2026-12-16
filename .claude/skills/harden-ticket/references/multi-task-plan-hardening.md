@@ -3,8 +3,8 @@
 Lessons from building out RFC 0011 / the `/sprint-buildout` plan (7 TDD tasks,
 #1174–#1180). The plan doc's literal code blocks are transcribed **verbatim**
 by the headless `/auto-dev` worker, so a defect in the plan is a defect in the
-implementation — and the plan reviewer allows only **one** revision cycle, so
-each defect it finds costs a full ~10-minute dispatch.
+implementation — and the plan reviewer's revision rounds are bounded (three per
+dispatch), so a defect it keeps finding still costs a full ~10-minute dispatch.
 
 ## The core rule
 

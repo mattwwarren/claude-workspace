@@ -509,7 +509,7 @@ elements:
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the PLAN prompt runs no review stations and writes no signoff marker (it would assert a review that did not run); its audit copy ends with the cw-opencode-plan marker the IMPL prompt reads alongside plan-spec-reviewed (B1, pinned by tests/test_opencode_prompt_consistency.py)"}
   plan.blocking-findings-comment-rule:
     cells:
-      claude-native: {disposition: implemented}
+      claude-native: {disposition: implemented, note: "on a dispatched row, cw dev-queue plan-ledger record renders the comment body (--comment-out) from the findings ledger; the parent posts it through cw post-comment"}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_revise.py, symbol: blocking_findings_exit}, note: "a Plan Reviewer MUST_FIX still open after three revisions (plan_review_unconverged), a deadlock (plan_review_deadlock, via _rounds.deadlock_comment) or a Plan Soundness MUST_FIX posts the Blocking Review Findings comment under a blocking- marker, with any open decisions listed after it"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the opencode PLAN prompt has no plan-review stations"}
   plan.ticket-quote-pre-pass:
@@ -519,7 +519,7 @@ elements:
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "the opencode PLAN prompt has no plan-review stations"}
   plan.headless-only-checkpoint-revised-draft:
     cells:
-      claude-native: {disposition: implemented}
+      claude-native: {disposition: implemented, note: "on a dispatched row, each revision is recorded by cw dev-queue plan-ledger revise, which counts it in the ledger's revisions_used (three per dispatch)"}
       codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_plan/_rounds.py, symbol: review_rounds}, note: "the review rounds loop checkpoints each revised draft (_after_revision) before the stations re-run; up to three revisions, then a blocking station parks via blocking_findings_exit or the deadlock comment, or the decision park (_decisions.park_exit)"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   plan.tier-re-verification-before-stamp:

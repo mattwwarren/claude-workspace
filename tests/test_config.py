@@ -2647,9 +2647,10 @@ _BOUNDED_TRUE_ALLOWLIST: dict[tuple[str, str], int] = {
     # gh fetch and the content-addressed store write precede the lock; an orphan
     # store file is harmless. Never reached from dispatch_tick (no cw/dispatch entry).
     ("cw/ticket_snapshot/_record.py", "record_snapshot"): 1,
-    # codex PLAN findings ledger (RFC 0024 P1, #4245): reached from the codex
-    # PLAN subprocess only; only a content-addressed store write precedes the
-    # lock, and a LockTimeoutError there becomes a friction token.
+    # plan findings ledger (RFC 0024 P1, #4245; P8): reached from the codex
+    # PLAN subprocess and from `cw dev-queue plan-ledger`; only a
+    # content-addressed store write precedes the lock, and a LockTimeoutError
+    # there becomes a friction token (codex) or a CLI exit 1 (plan-ledger).
     ("cw/plan_ledger/_record.py", "commit_ledger"): 1,
     # `cw dev-queue ...` operator commands, dev_queue lock (#2501)
     ("cw/cli/dev_queue/crud.py", "dev_queue_add"): 1,

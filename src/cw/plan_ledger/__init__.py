@@ -3,7 +3,9 @@
 A content-addressed, per-ticket ledger of the codex Plan Reviewer's findings,
 kept under ``state_dir()/plan_ledgers/<client>/<ticket>/<digest>.json``. The
 queue row carries the current file's sha256 in ``TicketTask.plan_ledger_digest``
-(dev-queue schema v68). The codex PLAN exits record into it, and from P3
+(dev-queue schema v68). Both plan lanes record into it (the codex PLAN exits
+and, from P8, the Claude-native lane through ``cw dev-queue plan-ledger``,
+which also keeps the lane's ``revisions_used``), and from P3
 (#4254) its open blocking gaps and decisions gate plan approval. From P4
 (#4256) an open decision parks for the developer, and the ledger keeps that
 park (``decision_park``) so an answer can be attributed to it.
@@ -51,6 +53,7 @@ from cw.plan_ledger._models import (
     LedgerTransitionReason,
     LedgerUntrustedError,
     LedgerUntrustedReason,
+    ParkDirective,
     PlanLedger,
     ReviewedFinding,
     canonical_ledger_json,
@@ -75,6 +78,7 @@ from cw.plan_ledger._record import (
     record_decision_park,
     record_revision,
     record_station_review,
+    reset_revisions,
 )
 from cw.plan_ledger._review import (
     HELD_DISPUTE_LIMIT,
@@ -140,6 +144,7 @@ __all__ = [
     "LedgerTransitionReason",
     "LedgerUntrustedError",
     "LedgerUntrustedReason",
+    "ParkDirective",
     "PlanLedger",
     "PlanObligations",
     "PlanSection",
@@ -173,6 +178,7 @@ __all__ = [
     "record_station_review",
     "release_deadlock",
     "reopenable_ids",
+    "reset_revisions",
     "review_obligations_text",
     "section_for",
     "settle_round",

@@ -187,14 +187,16 @@ def test_delta_rule_marker_present_differs_is_delta_both_subcases() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_revision_branch_cites_step1f4_and_format_only_precedent_by_name() -> None:
-    """The revision branch cites Step 1f.4's re-spawn contract and the
-    Format-only-revision independent-axis precedent, both by name."""
+def test_revision_branch_cites_step1f4_and_the_ledger_budget() -> None:
+    """The revision branch cites Step 1f.4's re-spawn contract by name and
+    stays off the ledger's revision budget (RFC 0024 P8)."""
     section = _step1a0b_appendix_section()
     window = _after(section, "**On delta: revise.**", span=1400)
     assert "Step 1f.4" in window
-    assert "Format-only revision (defense-in-depth) precedent" in window
-    assert "independent of, and does not consume, the standard 1-cycle" in window
+    assert (
+        "independent of, and does not consume, the ledger's `revisions_used` "
+        "revision budget" in window
+    )
 
 
 def test_revision_branch_invalidates_both_signoff_markers() -> None:
@@ -383,16 +385,19 @@ def test_where_it_is_computed_is_count_agnostic() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_draft_persistence_rule_names_all_three_step1f3_exit_clauses() -> None:
-    """The miscounted 'two Step 1f.3 writes' is now three, named explicitly:
-    plan_unreviewable, plus TWO distinguishable plan_unsound mentions (1st
-    cycle, persists-after-cycle) -- not a bare 'two' count anywhere nearby."""
+def test_draft_persistence_rule_names_every_step1f3_exit_clause() -> None:
+    """The rule names every Step 1f.3 headless blocked exit write by reason
+    (RFC 0024 P8 adds the two ledger-verdict exits) -- not a bare count."""
     section = _step1c_headless_section()
-    window = _after(section, "**Draft-persistence rule", span=700)
-    assert "three Step 1f.3 headless `blocked` exit writes" in window
-    assert "`plan_unreviewable`" in window
-    assert "`plan_unsound` on its 1st MUST_FIX cycle" in window
-    assert "`plan_unsound` when MUST_FIX persists after that cycle" in window
+    window = _after(section, "**Draft-persistence rule", span=900)
+    assert "every Step 1f.3 headless `blocked` exit write" in window
+    for reason in (
+        "plan_unreviewable",
+        "plan_unsound",
+        "plan_review_deadlock",
+        "plan_review_unconverged",
+    ):
+        assert f"`{reason}`" in window
     assert "the two Step 1f.3" not in window
 
 

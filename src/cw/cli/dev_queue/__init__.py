@@ -29,6 +29,9 @@ below is what registers those commands. Submodules:
   to record the fix-agent handoff on the row from ``cw-context.json`` (#2651).
 - ``plan_decisions`` — ``record-plan-decisions``, run by the plan stage to
   record the approved plan's decided sections on the row (#2984).
+- ``plan_ledger`` — the ``plan-ledger`` group (RFC 0024 P8): ``context``,
+  ``record``, ``revise`` and ``close``, the claude-native plan lane's findings
+  ledger commands.
 - ``prerequisite`` — the ``prerequisite`` command (#3791): declare or remove a
   verified same-repo PR that must merge before the row dispatches again.
 - ``recover`` — the recovery commands: ``recover-red-pr`` disarms a shipped red
@@ -60,6 +63,7 @@ from cw.cli.dev_queue import (  # noqa: F401  (command registration side effects
     fix_handoff,
     hold,
     plan_decisions,
+    plan_ledger,
     prerequisite,
     prune,
     recover,

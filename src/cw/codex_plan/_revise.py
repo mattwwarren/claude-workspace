@@ -36,8 +36,8 @@ from cw.codex_plan._result import (
     clean_plan_text,
 )
 from cw.codex_plan._text_turn import RevisionOutcome, plan_text_turn
-from cw.gh import BLOCKING_FINDINGS_HEADER
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
+from cw.plan_review import BlockingSection, render_blocking_comment
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -218,12 +218,12 @@ def render_blocking_findings(blocks: Sequence[StationBlock]) -> str:
 
     A block's open decisions (#4254) follow its section as their own paragraph.
     """
-    sections = [BLOCKING_FINDINGS_HEADER]
-    for block in blocks:
-        sections.append(f"### {block.role} — MUST_FIX\n\n" + "\n".join(block.must_fix))
-        if block.decision_section:
-            sections.append(block.decision_section)
-    return "\n\n".join(sections) + "\n"
+    return render_blocking_comment(
+        [
+            BlockingSection(str(block.role), block.must_fix, block.decision_section)
+            for block in blocks
+        ]
+    )
 
 
 def blocking_findings_exit(

@@ -10,12 +10,11 @@ already defines it.
 
 Background: a Plan Reviewer finding that is purely a format/shape regression of an
 already-content-verified section was unconditionally MUST_FIX, even when the
-underlying facts were still accurate. This could burn the plan's single
-revision-cycle budget on a cosmetic issue, leaving zero budget for a genuinely
-substantive MUST_FIX that surfaces later. The fix adds (1) a format-only severity
-floor to Plan Reviewer's Check 1 Reject/MUST_FIX criteria, and (2) an independent,
-one-shot revision-cycle axis in auto-dev-plan.md's Step 1f.3/1f.4 for the case
-where every persisting MUST_FIX finding is category ``Format-Only``.
+underlying facts were still accurate. The fix added (1) a format-only severity
+floor to Plan Reviewer's Check 1 Reject/MUST_FIX criteria, and (2) a one-shot
+Format-Only revision cycle in auto-dev-plan.md's Step 1f.3/1f.4. RFC 0024 P8
+retired (2): a dispatched headless row now gates on the findings ledger, whose
+rule bar downgrades an unruled MUST_FIX and allows three revisions.
 """
 
 from pathlib import Path
@@ -81,35 +80,6 @@ def test_reviewer_carveout_scoped_to_required_sections_only() -> None:
     assert "does not extend to Checks 2-5" in window
 
 
-def test_plan_step1f3_grants_independent_format_only_cycle() -> None:
-    """Step 1f.3 gates all-Format-Only MUST_FIX to Step 1f.4 without standard budget."""
-    content = _cmd("auto-dev-plan.md")
-    anchor = (
-        "**MUST_FIX where every persisting finding's category is exactly "
-        "`Format-Only`, format-only cycle not yet used (any scope, any mode)** "
-        "→ spawn plan-revision agent (Step 1f.4)"
-    )
-    assert anchor in content
-    window = _after(content, anchor, span=350)
-    assert "does not require or consume the standard revision-cycle budget" in window
-
-
-def test_plan_step1f4_format_only_cycle_does_not_decrement_standard_budget() -> None:
-    """Step 1f.4's format-only cycle is tracked on an independent budget axis."""
-    content = _cmd("auto-dev-plan.md")
-    window = _after(content, FORMAT_ONLY_REVISION_ANCHOR, span=1000)
-    assert "independent axis" in window
-    assert "does **not** decrement, the standard 1-cycle budget" in window
-
-
-def test_plan_step1f4_format_only_cycle_capped_at_one() -> None:
-    """The format-only cycle is capped at 1 attempt, falling through if exhausted."""
-    content = _cmd("auto-dev-plan.md")
-    window = _after(content, FORMAT_ONLY_REVISION_ANCHOR, span=1000)
-    assert "capped at **1 attempt**" in window
-    assert "fall through to the standard" in window
-
-
 def test_plan_step1f4_sonnet_pin_preserved() -> None:
     """Regression guard: the sonnet pin substring test_auto_dev_model_pins.py checks."""
     content = _cmd("auto-dev-plan.md")
@@ -119,18 +89,24 @@ def test_plan_step1f4_sonnet_pin_preserved() -> None:
     )
 
 
-def test_plan_substantive_must_fix_branches_unchanged() -> None:
-    """Regression guard: existing substantive MUST_FIX gating bullets are untouched."""
+def test_plan_interactive_must_fix_branches_unchanged() -> None:
+    """Regression guard: the interactive MUST_FIX gating bullets are kept verbatim.
+
+    A dispatched headless row gates on the ``cw dev-queue plan-ledger record``
+    verdict (RFC 0024 P8), so the Format-Only one-shot cycle and the headless
+    persists-after-1-cycle bullet are gone; the interactive fallback stays.
+    """
     content = _cmd("auto-dev-plan.md")
     assert (
         "**MUST_FIX, 1st cycle, Small or interactive** → spawn plan-revision "
         "agent (Step 1f.4), re-review once."
     ) in content
     assert (
-        "**MUST_FIX persists after 1 revision cycle, headless** → EXIT "
-        '`blocked` with `blocker.reason: "plan_unreviewable"`. Do NOT post '
-        "the stale plan to the ticket."
+        "**MUST_FIX persists after 1 revision cycle, interactive** → "
+        "AskUserQuestion: post stale plan to the ticket anyway / abandon ticket."
     ) in content
+    assert "format-only cycle" not in content
+    assert FORMAT_ONLY_REVISION_ANCHOR not in content
 
 
 def test_plan_spec_marker_stays_v2() -> None:

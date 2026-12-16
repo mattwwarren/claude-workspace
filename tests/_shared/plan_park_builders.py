@@ -12,8 +12,8 @@ from __future__ import annotations
 from typing import Final
 
 from cw.codex_plan._post import PARK_HEADER
-from cw.codex_plan._result import PlanSettlement
 from cw.gh import AGENT_COMMENT_MARKER
+from cw.plan_review import PlanSettlement
 from tests._shared.ticket_context import make_comment
 
 #: A scan park's body: two numbered items and no ``### Decision park`` line.

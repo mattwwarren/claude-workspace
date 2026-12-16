@@ -20,7 +20,6 @@ from cw.auto_dev_result.schema._vocab import (
     PLAN_UNREVIEWABLE_BLOCKER_REASON,
 )
 from cw.codex_plan._ledger_review import (
-    OPEN_DECISIONS_HEADER,
     ledger_verdict,
     not_recorded,
     open_finding_lines,
@@ -30,14 +29,7 @@ from cw.codex_plan._ledger_review import (
     reviewer_gate,
     row_resolutions,
 )
-from cw.codex_plan._plan_record import PLAN_RULE_DOWNGRADE_FRICTION_PREFIX
-from cw.codex_plan._result import (
-    PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX,
-    PLAN_DISPUTE_IGNORED_PREFIX,
-    PLAN_LEDGER_NOT_RECORDED_PREFIX,
-    PLAN_STATUS_IGNORED_PREFIX,
-    FindingDispute,
-)
+from cw.codex_plan._result import FindingDispute
 from cw.codex_plan._revise import REVISION_HEADER, render_revision_prompt
 from cw.codex_plan._revise import render_blocking_findings as render_blocking
 from cw.codex_plan._rounds import _unconverged
@@ -60,6 +52,14 @@ from cw.plan_ledger import (
     current_ledger,
     plan_sections,
     write_ledger,
+)
+from cw.plan_review import (
+    OPEN_DECISIONS_HEADER,
+    PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_DISPUTE_IGNORED_PREFIX,
+    PLAN_LEDGER_NOT_RECORDED_PREFIX,
+    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+    PLAN_STATUS_IGNORED_PREFIX,
 )
 from cw.usage_flow import MUST_FIX_LINE_PREFIX, OPEN_DECISIONS_DETAILS_HEADER
 from tests._codex_review_helpers import TEST_OWNER
@@ -1142,3 +1142,13 @@ def test_a_revision_without_disputes_still_records_the_asked_ids(
     record_revision_disputes(run, [_id(1)], [])
     assert run.ledger_friction == []
     assert _ledger().pending_revision_ids == (_id(1),)
+
+
+def test_a_codex_revision_never_counts_the_claude_lane_budget(
+    harness: Callable[..., Harness],
+) -> None:
+    h = _seeded(harness, _preset(_gap(1)))
+    run = _run(h)
+    for _ in range(4):
+        record_revision_disputes(run, [_id(1)], [])
+    assert _ledger().revisions_used == 0

@@ -959,8 +959,8 @@ def test_finalize_render_drops_the_ci_wait_block() -> None:
 
 def _codex_plan_required_headings() -> set[str]:
     """Every heading codex review and revision require of a PLAN turn, from code."""
-    from cw.codex_plan._plan_rules import PLAN_RULES
     from cw.codex_plan._revise import CONFORMANCE_HEADING, REQUIRED_HEADINGS
+    from cw.plan_review._plan_rules import PLAN_RULES
 
     headings = set(REQUIRED_HEADINGS) | {CONFORMANCE_HEADING}
     for rule in PLAN_RULES.values():

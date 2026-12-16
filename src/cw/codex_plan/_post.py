@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from cw.auto_dev_result import SCOPE_TIER_LARGE
 from cw.codex_plan._approval import APPROVAL_LINE
 from cw.codex_stage_post import post_stage_comment
+from cw.plan_review import decision_park_heading
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -31,7 +32,6 @@ __all__ = [
     "PARK_HEADER",
     "PLAN_COMMENT_KIND",
     "PlanCommentKind",
-    "decision_park_heading",
     "post_plan_comment",
     "render_park_comment",
 ]
@@ -40,16 +40,6 @@ __all__ = [
 PLAN_COMMENT_KIND: Final = "plan"
 
 PARK_HEADER: Final = "## Pending Verification Scan"
-
-
-def decision_park_heading(ordinal: int) -> str:
-    """The line that names a decision park's ordinal (#4256).
-
-    It makes each decision park's text distinct, so a re-park with an
-    unchanged draft still posts, and settlement attribution reads it to know
-    the newest park is this decision park.
-    """
-    return f"### Decision park {ordinal}"
 
 
 def _item_lines(number: int, item: dict[str, Any], lead_keys: Sequence[str]) -> str:

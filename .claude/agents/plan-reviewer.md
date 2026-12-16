@@ -136,6 +136,10 @@ grep -rn "def _patch_\|def _make_\|def _build_" <test_dir>
 - Absent input (`none`, `unavailable`, or not supplied) is N/A.
 - The reviewer never re-verifies a quote, does no general fact-checking of prose claims, and cannot waive an entry: an `unmatched` entry is MUST_FIX even if the quote looks plausible, and a `Decided:` label does not remove it.
 
+## MUST_FIX requires a rule id and check-specific evidence
+
+A MUST_FIX finding names the one rule it applies (`rule_id`, from the closed rule list for the check it declares) and carries `rule_evidence`: a verbatim plan quote for content that is present, or a statement of what is absent for a missing section or entry. A MUST_FIX with no rule id, a rule from another check, or evidence that does not support the rule is recorded as SHOULD_FIX. On a dispatched headless row the closed rule list and the exact JSON shape come from the `cw dev-queue plan-ledger context` output appended to your prompt; follow it over the Output Template below.
+
 ## Verdict Format
 
 Output the verdict at the top, then findings grouped by category. Match the existing reviewer format conventions used by Code Quality Reviewer and SysAdmin Reviewer.
