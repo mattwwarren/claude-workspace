@@ -86,30 +86,15 @@ def test_next_action_order(name: str, revisions: int, expected: NextAction) -> N
 _DEADLOCK_EXIT = "deadlock"
 _PARK_EXIT = "park"
 _CALLER = "caller"
-_UNSOUND_EXIT = "blocking"
-_UNCONVERGED_EXIT = "unconverged"
+#: ``blocking_findings_exit``: both the unconverged and the unsound exit.
+_BLOCKING_EXIT = "blocking"
 _REVISE = "revise"
-
-
-def _pre_change_exit(block: StationBlock, revisions: int) -> str:
-    """The pre-P8 inline order of ``_rounds._terminal``, written out."""
-    if block.reason == PLAN_REVIEW_DEADLOCK_BLOCKER_REASON:
-        return _DEADLOCK_EXIT
-    if block.decision_section and block.role == PLAN_REVIEWER:
-        return _PARK_EXIT
-    if not block.must_fix:
-        return _CALLER
-    if block.role != PLAN_REVIEWER:
-        return _UNSOUND_EXIT
-    if revisions >= MAX_PLAN_REVISIONS:
-        return _UNCONVERGED_EXIT
-    return _REVISE
 
 
 _EXIT_OF = {
     NextAction.DEADLOCK: _DEADLOCK_EXIT,
     NextAction.DECISION_PARK: _PARK_EXIT,
-    NextAction.UNCONVERGED: _UNCONVERGED_EXIT,
+    NextAction.UNCONVERGED: _BLOCKING_EXIT,
     NextAction.REVISE: _REVISE,
 }
 
@@ -130,7 +115,7 @@ _RUN = cast(
         ("mixed", 0, _PARK_EXIT),
         ("gaps", 0, _REVISE),
         ("gaps", 2, _REVISE),
-        ("gaps", 3, _UNCONVERGED_EXIT),
+        ("gaps", 3, _BLOCKING_EXIT),
     ],
 )
 def test_a_ledger_block_takes_the_pre_change_exit(
@@ -162,7 +147,7 @@ def _terminal_exit(
     monkeypatch.setattr(f"{rounds}._deadlock_exit", lambda *_a: _DEADLOCK_EXIT)
     monkeypatch.setattr(f"{rounds}.park_exit", lambda *_a, **_k: _PARK_EXIT)
     monkeypatch.setattr(
-        f"{rounds}.blocking_findings_exit", lambda *_a, **_k: _UNCONVERGED_EXIT
+        f"{rounds}.blocking_findings_exit", lambda *_a, **_k: _BLOCKING_EXIT
     )
     monkeypatch.setattr(
         f"{rounds}._with_station_record", lambda exit_, _stations: exit_
@@ -183,27 +168,43 @@ def test_a_clean_ledger_gives_no_block() -> None:
 
 
 @pytest.mark.parametrize(
-    "block",
+    ("block", "expected"),
     [
-        StationBlock(
-            "plan_unreviewable",
-            "invalid statuses",
-            retry_eligible=False,
-            role=PLAN_REVIEWER,
+        (
+            StationBlock(
+                "plan_unreviewable",
+                "invalid statuses",
+                retry_eligible=False,
+                role=PLAN_REVIEWER,
+            ),
+            _CALLER,
         ),
-        StationBlock("codex_error", "boom", retry_eligible=False),
-        StationBlock(
-            "plan_unsound",
-            "x",
-            retry_eligible=False,
-            role="Plan Soundness Reviewer",
-            must_fix=("- line",),
+        (StationBlock("codex_error", "boom", retry_eligible=False), _CALLER),
+        (
+            StationBlock(
+                "plan_unsound",
+                "x",
+                retry_eligible=False,
+                role="Plan Soundness Reviewer",
+                must_fix=("- line",),
+            ),
+            _BLOCKING_EXIT,
+        ),
+        (
+            StationBlock(
+                "plan_unreviewable",
+                "gap",
+                retry_eligible=False,
+                role=PLAN_REVIEWER,
+                must_fix=("- line",),
+            ),
+            _REVISE,
         ),
     ],
-    ids=["invalid-statuses", "codex-error", "soundness"],
+    ids=["invalid-statuses", "codex-error", "soundness", "reviewer-must-fix"],
 )
 def test_a_block_without_a_ledger_keeps_the_inline_branches(
-    block: StationBlock,
+    block: StationBlock, expected: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert block.ledger is None
-    assert _pre_change_exit(block, 0) in {_CALLER, _UNSOUND_EXIT}
+    assert _terminal_exit(block, 0, monkeypatch) == expected

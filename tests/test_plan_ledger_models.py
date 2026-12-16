@@ -68,6 +68,7 @@ def test_new_ledger_defaults() -> None:
     assert ledger.findings == ()
     assert ledger.carried_obligations == ()
     assert ledger.reviewed_sections == ()
+    assert ledger.settled_lines is None
     assert ledger.pending_revision_ids == ()
     assert ledger.deadlocked_ids == ()
     assert ledger.deadlock_parked_at is None

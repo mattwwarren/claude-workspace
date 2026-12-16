@@ -184,6 +184,28 @@ def _open() -> dict[str, str]:
             ],
             "--park-comment",
         ),
+        (
+            [
+                "--station",
+                "soundness",
+                "--soundness-findings",
+                "x",
+                "--quote-verdicts",
+                "",
+            ],
+            "--quote-verdicts",
+        ),
+        (
+            [
+                "--station",
+                "soundness",
+                "--soundness-findings",
+                "x",
+                "--park-comment",
+                "",
+            ],
+            "--park-comment",
+        ),
     ],
 )
 def test_record_rejects_mixed_station_options(
@@ -386,7 +408,16 @@ def test_the_subagent_record_wins_over_the_file(
         return _message()
 
     monkeypatch.setattr(plan_ledger_cli, "reviewer_final_message", final)
-    verdict = _record(runner, tmp_path, _message(_finding()))
+    result = _run(
+        runner,
+        "record",
+        "--plan",
+        _file(tmp_path, "plan-draft.md", PLAN_A),
+        "--reviewer-output",
+        str(tmp_path / "missing-reviewer-output.json"),
+    )
+    assert result.exit_code == 0, result.output
+    verdict = LedgerVerdict.model_validate_json(result.stdout)
     assert verdict.action.value == "proceed"
     assert len(seen) == 1
 

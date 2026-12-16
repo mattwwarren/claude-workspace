@@ -56,6 +56,7 @@ from cw.plan_ledger._models import (
     ParkDirective,
     PlanLedger,
     ReviewedFinding,
+    SettledLine,
     canonical_ledger_json,
     enforce_caps,
 )
@@ -149,6 +150,7 @@ __all__ = [
     "PlanObligations",
     "PlanSection",
     "ReviewedFinding",
+    "SettledLine",
     "apply_statuses",
     "approval_pending",
     "blocking_gaps",
