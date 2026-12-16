@@ -977,26 +977,6 @@ class TestScriptedCodexRunner:
         with pytest.raises(AssertionError, match="no rule answers"):
             self._run(runner)
 
-    def test_the_capability_probe_is_answered_and_excluded_from_review_calls(
-        self,
-    ) -> None:
-        runner = ScriptedCodexRunner()
-        probe_argv = [
-            "codex",
-            "exec",
-            "-c",
-            "approval_policy=never",
-            "--skip-git-repo-check",
-        ]
-
-        probe = runner.run(self._WORKTREE, probe_argv, 120, stdin="p")
-        runner.add(any_call, CodexRunResult(0, "", ""))
-        self._run(runner)
-
-        assert "CW_CODEX_FS_PROBE" in probe.stdout
-        assert [call["probe"] for call in runner.calls] == [True, False]
-        assert len(runner.review_calls) == 1
-
 
 class TestFinalizeFakes:
     """The codex FINALIZE executor's shared fakes (#3062)."""

@@ -24,8 +24,7 @@ from cw.codex_review import (
     ReviewInputTooLargeError,
     _prepare_review_pass,
 )
-from cw.codex_review._capability import _PROBE_ARGV
-from cw.codex_runner import CodexRunResult, FakeCodexRunner
+from cw.codex_runner import CodexRunResult
 from tests._codex_review_helpers import (
     _all_ok,
     _large_diff_repo,
@@ -40,7 +39,6 @@ from tests._codex_review_helpers import (
 )
 from tests._review_convergence_helpers import (
     codex_audit_fixture,
-    warm_codex_capability,
 )
 from tests._shared.git_repos import commit_tracked_file
 
@@ -84,7 +82,7 @@ def _run_lane(
 
 
 def _reviewer_calls(runner: _SequencedRunner) -> list[dict[str, object]]:
-    return [call for call in runner.calls if call["argv"] != list(_PROBE_ARGV)]
+    return runner.calls
 
 
 class TestShardedCycleZero:
@@ -92,7 +90,7 @@ class TestShardedCycleZero:
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-lane-shard")
-        setup = _sharded_setup(repo, "s-lane-shard")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
         runner = _SequencedRunner(_all_ok(roles, shards))
 
@@ -115,7 +113,7 @@ class TestShardedCycleZero:
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-lane-shard-dirty")
-        setup = _sharded_setup(repo, "s-lane-shard-dirty")
+        setup = _sharded_setup(repo)
         roles, shards = setup.prepared.roles, len(setup.plans)
         target = setup.plans[1].files[0]
         results = _all_ok(roles, shards)
@@ -151,8 +149,6 @@ class TestUnshardableCycleZero:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-lane-huge",
         )
         overhead, costs = _shard_limit_inputs(prepared)
         small = max(cost for path, cost in costs.items() if path != _HUGE_FILE)
@@ -186,7 +182,6 @@ class TestUnshardableCycleZero:
         self, make_git_repo: Callable[[str], Path]
     ) -> None:
         repo = _large_diff_repo(make_git_repo, "wt-lane-overhead")
-        warm_codex_capability(repo, _task())
         runner = _SequencedRunner([])
 
         result, verdict = _run_lane(repo, runner, limit=1, session_id="s-lane-over")
@@ -231,8 +226,6 @@ class TestWithinTheLimit:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-lane-fits",
         )
         longest = max(len(p) for p in prepared.prompts_by_role.values())
         limit = None if over_longest is None else longest + over_longest
@@ -262,8 +255,6 @@ class TestBackendRejection:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-lane-rej",
         )
         rejected = CodexRunResult(
             returncode=1,

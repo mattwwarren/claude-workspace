@@ -194,7 +194,7 @@ def test_no_profile_detail_has_no_profile_clause(backend: str) -> None:
     ("backend", "suffix"),
     [
         (CLAUDE_NATIVE_BACKEND, f"; {_APPLIED}; {_ABILITY}"),
-        (CODEX_BACKEND, f"; {_PARTLY}; {_ABILITY}"),
+        (CODEX_BACKEND, f"; {_UNSUPPORTED}; {_ABILITY}"),
         (OPENCODE_BACKEND, f"; {_UNSUPPORTED}; {_ABILITY}"),
     ],
 )
@@ -209,7 +209,7 @@ def test_extras_not_honoured_on_codex_in_configured_order() -> None:
     profile = WorkerProfile(extra_mcp_servers=["c", "b"], extra_plugins=["x@m"])
     result = _profiled(CODEX_BACKEND, profile)
     assert "; extras c, b, x@m not honoured on codex (ceiling)" in result.detail
-    assert _PARTLY in result.detail
+    assert _UNSUPPORTED in result.detail
     assert result.ok is True
 
 
@@ -289,7 +289,7 @@ def test_mixed_lane_each_backend_row_has_its_own_clause() -> None:
     by_name = {r.name: r for r in _check_harness_capabilities({"client-a": client})}
     codex_row = by_name["harness-capabilities/client-a/default/codex"]
     opencode_row = by_name["harness-capabilities/client-a/default/opencode"]
-    assert _PARTLY in codex_row.detail
+    assert _UNSUPPORTED in codex_row.detail
     assert "not honoured on codex (ceiling)" in codex_row.detail
     assert _UNSUPPORTED in opencode_row.detail
     assert "not honoured on opencode (ceiling)" in opencode_row.detail

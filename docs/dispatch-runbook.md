@@ -1796,10 +1796,21 @@ happened, and a `requeue --stage finalize` runs no new review round. Use the
 override to ship past this verdict. Use settle so the next round stops raising
 the finding. They can be combined.
 
+### Codex review coverage (#4393)
+
+A reviewer that evaluated the diff but reports a limitation (`degraded`)
+leaves its reason in the review diagnostics and friction highlights. An
+otherwise clean review can proceed to attestation. A `failed` reviewer,
+zero reviewers or an explicit `EXIT_FOR_HUMAN_REVIEW` still blocks advancement.
+
+For an older `review_health_gate` park caused solely by unavailable mutation
+proof, upgrade the review runner and requeue at REVIEW. Let the review issue
+its attestation before FINALIZE. Skipping ahead leaves that attestation missing.
+
 ### Codex headless approval override
 
 Every `codex exec` cw launches (reviewer roles, fix cycles, PLAN, IMPL,
-FINALIZE, tracker IO, the filesystem-capability probe) carries
+FINALIZE and tracker IO) carries
 `-c approval_policy=never` (#1767), and since #4253 that is the only
 execution-policy flag: cw passes no `--sandbox`, so the developer's codex
 configuration decides the sandbox. An escalation request, a write the sandbox

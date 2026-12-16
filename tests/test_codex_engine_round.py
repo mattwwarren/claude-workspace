@@ -111,7 +111,7 @@ _MUST_FIX = engine_finding(
 
 
 def _stdins(runner: ScriptedCodexRunner) -> list[str]:
-    return [str(call["stdin"]) for call in runner.review_calls]
+    return [str(call["stdin"]) for call in runner.calls]
 
 
 def _role_stdins(runner: ScriptedCodexRunner) -> list[str]:
@@ -394,8 +394,6 @@ class TestShardedRoles:
             repo.worktree,
             "main",
             config_branch="main",
-            runner=ScriptedCodexRunner(),
-            session_id="s-limit",
             engine_roster=roster,
         )
         overhead, costs = _shard_limit_inputs(prepared)
@@ -935,7 +933,7 @@ class TestManifestAtRoundTime:
         outcome = run_pass(engine_repo, runner)
 
         assert outcome.result.status == "stage_complete"
-        assert len(runner.review_calls) == 1
+        assert len(runner.calls) == 1
 
 
 class TestFullDiffReview:

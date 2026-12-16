@@ -81,9 +81,19 @@ def _guarded(repo: Path, turn: Callable[[], object], owner: TurnOwner = _OWNER) 
 
 class TestVerify:
     def test_a_clean_turn_passes_and_records_nothing(
-        self, repo: Path, events: list[Any]
+        self, repo: Path, events: list[Any], monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        real = _verify.take_snapshot
+        calls = 0
+
+        def counted(worktree: Path, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            return real(worktree, **kwargs)
+
+        monkeypatch.setattr(_verify, "take_snapshot", counted)
         _guarded(repo, lambda: None)
+        assert calls == 2
         assert events == []
 
     def test_a_commit_with_clean_status_is_refused(
@@ -339,7 +349,7 @@ class TestScratchGuard:
 
     def test_an_unreadable_scratch_dir(self, tmp_path: Path, events: list[Any]) -> None:
         scratch = tmp_path / "scratch"
-        guard = _OWNER.scratch_guard(scratch, "capability-probe", exclude=frozenset())
+        guard = _OWNER.scratch_guard(scratch, "tracker-courier", exclude=frozenset())
         with pytest.raises(ReadOnlyTurnRefusedError) as before_info:
             guard.before()
         assert before_info.value.snapshot_failed

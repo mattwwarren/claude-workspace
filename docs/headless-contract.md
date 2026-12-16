@@ -500,6 +500,13 @@ A degraded agent is one that returned ANY of:
 
 ### 5.3 `health.agent_health_summary` — Phase C per-agent breakdown (issue #174)
 
+For the structured Codex review and Claude confirm roles, a completed
+`degraded` review contributes MEDIUM confidence and `any_incomplete_risk:
+true`. Its detail remains visible. On an otherwise clean review this yields
+`PROCEED`, so a missing optional mutation check cannot force a requeue.
+A `failed` role contributes LOW confidence and `EXIT_FOR_HUMAN_REVIEW`.
+Execution failures and blocking findings retain their own routing.
+
 **Gap addressed:** When the §5.1 health aggregation rule downgrades to `review_pending_approval`, the orchestrator sees `health.downgrade_applied=true` and `health.lowest_agent_confidence=LOW` but cannot tell *which* agent caused the degradation — a retry targeting the specific agent is not possible without that detail.
 
 **`agent_health_summary`** is an array of per-agent snapshots collected across all agents that ran during the pipeline (plan, impl, reviewers, fix-loop cycles, prep-pr):
@@ -1615,7 +1622,7 @@ and `args_line`.
   engine record`; it never writes, patches or completes the summary. The argv is
   `codex exec` with the approval override, `--json`, `--ephemeral`, the
   reasoning-effort pin and `-m <model>` when configured, and no
-  `--output-schema`, no `-o` and no lean profile, so the skill runs on the
+  `--output-schema` or `-o`, so the skill runs on the
   developer's codex configuration and may spawn sub-agents. The turn is
   bracketed by the read-only guard as role `engine-turn` (#4249): a write
   parks the round as `read_only_role_wrote`. The sandbox must let the skill
@@ -1881,7 +1888,7 @@ and Rule 3) and `_record_review_approval` (`approve` and the
 
 - the sentinel reports success (`status` in `STAGE_SUCCESS_STATUSES` or
   `review_pending_approval`);
-- review health is not degraded (not `EXIT_FOR_HUMAN_REVIEW`, `agents_run != 0`);
+- review health permits advancement (no `EXIT_FOR_HUMAN_REVIEW`, `agents_run != 0`), including a completed review with advisory coverage limitations (#4393);
 - `review.reviewed_sha` is present and 40 lowercase hex; it becomes `head_sha`;
 - for a clean-mode client, the convergence ledger is present, belongs to this
   ticket, is converged and its `last_clean_sha` equals `reviewed_sha`;

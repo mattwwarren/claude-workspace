@@ -18,7 +18,6 @@ import pytest
 from cw.codex_review._roles import _AUDIT_ARGV_FLAGS, _role_message_detail
 from cw.codex_runner import CodexRunResult
 from cw.codex_usage import UsageAccumulator
-from cw.config import diagnostics_dir
 from cw.models.review_engine_summary import REVIEW_ENGINE_SUMMARY_SCHEMA_VERSION
 from cw.models.usage import UsageStage
 from cw.read_only_guard import READ_ONLY_ROLE_WROTE
@@ -99,7 +98,7 @@ def _runner(
 
 
 def _stdin(runner: ScriptedCodexRunner) -> str:
-    (call,) = runner.review_calls
+    (call,) = runner.calls
     return str(call["stdin"])
 
 
@@ -115,7 +114,7 @@ class TestOneTurnRound:
 
         outcome = run_pass(skill_repo, runner)
 
-        assert len(runner.review_calls) == 1
+        assert len(runner.calls) == 1
         assert outcome.result.status == "stage_complete"
         assert outcome.verdict is not None
         assert outcome.verdict.blocking is False
@@ -152,7 +151,7 @@ class TestOneTurnRound:
         [(None, None, _BASE_ARGV), ("gpt-x", "high", _PINNED_ARGV)],
         ids=["unpinned", "pinned"],
     )
-    def test_the_argv_carries_no_schema_output_or_lean_profile(
+    def test_the_argv_carries_no_schema_or_output(
         self,
         skill_repo: EngineRepo,
         model: str | None,
@@ -166,7 +165,7 @@ class TestOneTurnRound:
 
         run_pass(skill_repo, runner, inputs=inputs)
 
-        (call,) = runner.review_calls
+        (call,) = runner.calls
         assert call["argv"] == expected
         assert set(_AUDIT_ARGV_FLAGS) <= set(expected)
 
@@ -178,7 +177,7 @@ class TestOneTurnRound:
 
         run_pass(skill_repo, runner, inputs=inputs)
 
-        (call,) = runner.review_calls
+        (call,) = runner.calls
         assert call["timeout"] == 123
         assert call["cwd"] == skill_repo.worktree
 
@@ -209,8 +208,8 @@ class TestOneTurnRound:
         )
         second = run_pass(moved, second_runner, cycle=1, round_id="next")
 
-        assert len(first_runner.review_calls) == 1
-        assert len(second_runner.review_calls) == 1
+        assert len(first_runner.calls) == 1
+        assert len(second_runner.calls) == 1
         assert second.verdict is not None
         checkpoint = second.verdict.engine_review
         assert checkpoint is not None
@@ -232,13 +231,7 @@ class TestOneTurnRound:
         outcome = run_pass(repo, runner)
 
         assert outcome.result.status == "stage_complete"
-        assert len(runner.review_calls) == 1
-
-    def test_no_review_profile_is_written(self, skill_repo: EngineRepo) -> None:
-        run_pass(skill_repo, _runner(_turn(skill_repo)))
-
-        profile = diagnostics_dir("s-engine") / "codex-review-profile.json"
-        assert not profile.exists()
+        assert len(runner.calls) == 1
 
     def test_the_turn_is_recorded_as_the_engine_turn_stage(
         self, skill_repo: EngineRepo

@@ -229,22 +229,6 @@ class TestRunClaudeReview:
         assert blocker.reason == CODEX_REVIEW_UNPARSEABLE
         assert blocker.retry_eligible is True
 
-    def test_the_codex_capability_probe_never_runs(
-        self, wt: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        def _no_probe(**_kwargs: object) -> object:
-            msg = "the codex capability probe must not run for a Claude round"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(
-            "cw.codex_review._context.core._probe_filesystem_capability", _no_probe
-        )
-        runner = _RoleAwareRunner(_clean)
-        round_ = _review(wt, runner)
-        assert round_.verdict is not None
-        assert len(runner.roles) == len(set(runner.roles))
-        assert all("CW_CODEX_FS_PROBE" not in p for p in runner.prompts)
-
     def test_role_prompts_carry_the_claude_output_instructions(self, wt: Path) -> None:
         """#2808: the Claude confirm is told about its own output channel and
         tools, never codex's ``-o`` file or sandbox. Only the ``## Output``

@@ -88,11 +88,8 @@ def test_schema_rules_splice_the_bar_after_a_whole_sentence() -> None:
         assert "case above. Severity bar (#3996)" in rules
 
 
-@pytest.mark.parametrize("capable", [True, False])
 @pytest.mark.parametrize("role", sorted(_REVIEWER_ROLE_AGENT_FILES))
-def test_every_reviewer_prompt_carries_both_constants(
-    *, role: str, capable: bool
-) -> None:
+def test_every_reviewer_prompt_carries_both_constants(*, role: str) -> None:
     prompt = _build_reviewer_prompt(
         role,
         agent_spec_text="SPEC",
@@ -103,7 +100,6 @@ def test_every_reviewer_prompt_carries_both_constants(
         project_rubrics=None,
         repo_policy_section=None,
         sensitive_hits=[],
-        capable=capable,
     )
     assert REVIEW_SEVERITY_BAR in prompt
     assert REVIEW_TRIGGER_IN_CONSEQUENCE in prompt

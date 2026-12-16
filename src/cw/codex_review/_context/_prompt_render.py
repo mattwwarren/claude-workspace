@@ -206,7 +206,6 @@ def _build_reviewer_prompt(
     project_rubrics: str | None,
     repo_policy_section: str | None,
     sensitive_hits: list[_SensitiveHit],
-    capable: bool = False,
     lint_grounding: str | None = None,
     operator_comments_text: str | None = None,
     pending_operator_comment: bool = False,
@@ -221,19 +220,9 @@ def _build_reviewer_prompt(
 ) -> str:
     """Materialize one reviewer's full prompt, inlining every needed section.
 
-    *capable* selects which ``_OUTPUT_INSTRUCTIONS`` variant closes the prompt
-    (#1709). It defaults to ``False`` — the pre-#1709 text — purely so this
-    function's variant-agnostic unit tests stay byte-identical; the sole
-    production caller (:func:`~cw.codex_review._context.core._prepare_review_pass`)
-    always passes the probed value explicitly, so the default never fires in
-    production.
-
     *lint_grounding* (#1744) is the rendered repo-lint-configuration block —
     the repo's ruff opt-outs and complexity thresholds — so reviewers stop
     raising MUST_FIX findings against rules the repo has explicitly ignored.
-    Same safe-default convention as *capable*: defaults to ``None`` for the
-    variant-agnostic unit tests; ``_prepare_review_pass`` always passes it
-    explicitly.
 
     *operator_comments_text* (#1730) is the live-fetched ticket comment thread,
     and *pending_operator_comment* the per-arrival marker saying this REVIEW
@@ -253,9 +242,7 @@ def _build_reviewer_prompt(
 
     *backend* (#2808) names the reviewer backend the prompt is for:
     ``"claude"`` closes the prompt with the Claude output instructions (its
-    ``--json-schema`` channel and Read/Grep/Glob tools, regardless of
-    *capable*). Same safe-default convention: it defaults to ``"codex"``, so
-    every codex caller's prompt stays byte-identical.
+    ``--json-schema`` channel and Read/Grep/Glob tools). Defaults to ``"codex"``.
 
     *branch_context* (#2980) is the conflict-resolution round's per-file
     branch hunks: after the diff come the resolution instructions and the hunks of
@@ -321,7 +308,7 @@ def _build_reviewer_prompt(
     parts.append("## Changed Files\n" + "\n".join(changed))
     parts.append(f"## Diff\n{diff.text}")
     parts.extend(_branch_context_section(changed, branch_context or {}))
-    parts.append(_select_output_instructions(capable, backend))
+    parts.append(_select_output_instructions(backend))
     if delta_mode:
         parts.append(_DELTA_MODE_INSTRUCTIONS)
     return "\n\n".join(parts)
@@ -373,7 +360,6 @@ def _render_role_prompts(
     ticket_text: str | None,
     project_rubrics: str | None,
     sensitive_hits: list[_SensitiveHit],
-    capable: bool,
     lint_grounding: str | None,
     operator_comments_text: str | None,
     pending_operator_comment: bool,
@@ -404,7 +390,6 @@ def _render_role_prompts(
             project_rubrics=project_rubrics,
             repo_policy_section=repo_policy.get(role),
             sensitive_hits=sensitive_hits,
-            capable=capable,
             lint_grounding=lint_grounding,
             operator_comments_text=operator_comments_text,
             pending_operator_comment=pending_operator_comment,

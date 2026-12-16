@@ -45,7 +45,7 @@ from cw.codex_review import (
     make_codex_blocked,
 )
 from cw.codex_review._shard import ReviewInputTooLargeError, plan_prompt_shards
-from cw.codex_runner import CodexRunResult, FakeCodexRunner
+from cw.codex_runner import CodexRunResult
 from cw.dev_queue import load_dev_queue
 from cw.events import read_events
 from cw.exceptions import CwError
@@ -227,8 +227,6 @@ def _prepared_after_commits(h: Harness) -> _ReviewPassInputs:
         h.repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="confirm-shard",
     )
 
 

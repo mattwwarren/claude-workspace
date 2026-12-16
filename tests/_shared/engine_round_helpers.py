@@ -229,7 +229,7 @@ def run_fix_loop(
 
 
 def aggregator_stdins(runner: ScriptedCodexRunner) -> list[str]:
-    stdins = [str(call["stdin"]) for call in runner.review_calls]
+    stdins = [str(call["stdin"]) for call in runner.calls]
     return [s for s in stdins if s.startswith(ENGINE_AGGREGATOR_PREAMBLE)]
 
 
@@ -251,7 +251,7 @@ def assert_blocked_before_aggregation(
 ) -> None:
     """A blocked round ran the role turns, then stopped: no aggregator turn, no
     ``summary.json`` in the round dir, and no event recorded."""
-    role_stdins = [str(call["stdin"]) for call in runner.review_calls]
+    role_stdins = [str(call["stdin"]) for call in runner.calls]
     assert any(SECURITY_MARK in s for s in role_stdins), "security role never ran"
     assert any(QUALITY_MARK in s for s in role_stdins), "quality role never ran"
     assert aggregator_stdins(runner) == []

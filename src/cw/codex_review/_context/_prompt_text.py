@@ -1,8 +1,7 @@
 """Static reviewer-prompt template text and the variant-selection helpers.
 
 Every literal a materialized reviewer prompt is assembled from that does not
-depend on the worktree: the two capability-keyed codex ``_OUTPUT_INSTRUCTIONS``
-variants, the Claude variant (#2808), their shared schema/precedence rules, the
+depend on the worktree: the Codex and Claude output instructions, shared rules,
 delta-review and cross-round adjudication headers, the lint-grounding
 instruction, and the inlined replacements for the agent specs' dangling
 ``.claude/docs`` references.
@@ -67,27 +66,10 @@ _PYLINT_THRESHOLD_CODES: dict[str, str] = {
     "max-returns": "PLR0911",
 }
 
-# The one sentence that differs between the two `_OUTPUT_INSTRUCTIONS`
-# variants, named so the prompt text and its regression tests cannot drift
-# apart (R8: each variant must carry its own marker and NOT the other's).
-_INLINED_ONLY_MARKER = "do not rely on filesystem access"
-_CAPABLE_ONLY_MARKER = "filesystem access to the repository worktree is available"
-
-_INLINED_ONLY_PREAMBLE = (
+_REVIEW_PREAMBLE = (
     "## Output\n"
-    "Evaluate the diff strictly from the material inlined above — "
-    f"{_INLINED_ONLY_MARKER}. "
-)
-
-_CAPABLE_PREAMBLE = (
-    "## Output\n"
-    f"This runtime was probed and confirmed capable: {_CAPABLE_ONLY_MARKER} to "
-    "you, and you MAY use it when it makes a finding stronger — searching for "
-    "a changed symbol's other consumers, checking prior art before calling "
-    "something a new abstraction, or verifying a regression repo-wide. Do not "
-    "write; cw verifies and refuses any change. The material inlined above "
-    "remains the authoritative context; reading is a supplement to it, never a "
-    "replacement for evaluating the diff. "
+    "Evaluate the inlined diff. Use repository reads where available to "
+    "verify findings and check other consumers of changed symbols. "
 )
 
 
@@ -131,8 +113,8 @@ def _build_output_schema_rules(
 
 
 # Schema/degraded/escalation rules. The contract text is shared by every
-# variant by construction, so neither a capability change nor a backend change
-# can quietly alter the contract a reviewer's output is validated against;
+# variant by construction, so a backend change
+# cannot quietly alter the contract a reviewer's output is validated against;
 # only the output channel, tool posture and limitation noun vary by backend.
 # Codex writes its document to the `-o` file, in whatever sandbox the
 # developer's codex configuration selects (#4253); the turn is told not to
@@ -176,8 +158,6 @@ _OUTPUT_SPEC_PRECEDENCE = (
     "ReviewerFindingsDocument contract governs exclusively."
 )
 
-# The delta-mode-only marker, named for the same reason the two capability
-# markers above are: the prompt text and its regression test cannot drift.
 _DELTA_MODE_MARKER = "the diff above is a DELTA, not the full pull request"
 
 # #1838: the cross-round adjudication block's header, named for the same reason
@@ -301,37 +281,19 @@ _BRANCH_CONTEXT_HEADER = (
     "## Branch hunks in the files the resolution touches (already reviewed clean)"
 )
 
-_OUTPUT_INSTRUCTIONS_INLINED_ONLY = (
-    f"{_INLINED_ONLY_PREAMBLE}{_OUTPUT_SCHEMA_RULES}\n\n{_OUTPUT_SPEC_PRECEDENCE}"
+_OUTPUT_INSTRUCTIONS = (
+    f"{_REVIEW_PREAMBLE}{_OUTPUT_SCHEMA_RULES}\n\n{_OUTPUT_SPEC_PRECEDENCE}"
 )
 
-_OUTPUT_INSTRUCTIONS_CAPABLE = (
-    f"{_CAPABLE_PREAMBLE}{_OUTPUT_SCHEMA_RULES}\n\n{_OUTPUT_SPEC_PRECEDENCE}"
-)
-
-# The Claude confirm always holds read-only repo access through its tools, so
-# it gets the capable preamble with its own channel/posture rules (#2808).
 _OUTPUT_INSTRUCTIONS_CLAUDE = (
-    f"{_CAPABLE_PREAMBLE}{_CLAUDE_OUTPUT_SCHEMA_RULES}\n\n{_OUTPUT_SPEC_PRECEDENCE}"
+    f"{_REVIEW_PREAMBLE}{_CLAUDE_OUTPUT_SCHEMA_RULES}\n\n{_OUTPUT_SPEC_PRECEDENCE}"
 )
 
-# Back-compat alias: byte-identical to the single pre-#1709 variant, so the
-# #1548 regression-lock test keeps asserting against the same string.
-_OUTPUT_INSTRUCTIONS = _OUTPUT_INSTRUCTIONS_INLINED_ONLY
 
-
-def _select_output_instructions(capable: bool, backend: ExecutorName = "codex") -> str:
-    """Pick the output-instruction variant matching this runtime.
-
-    ``backend="claude"`` always selects the Claude variant: its tool access is
-    fixed, so *capable* is ignored. Any other backend gets the codex text,
-    keyed on *capable*.
-    """
+def _select_output_instructions(backend: ExecutorName = "codex") -> str:
     if backend == "claude":
         return _OUTPUT_INSTRUCTIONS_CLAUDE
-    return (
-        _OUTPUT_INSTRUCTIONS_CAPABLE if capable else _OUTPUT_INSTRUCTIONS_INLINED_ONLY
-    )
+    return _OUTPUT_INSTRUCTIONS
 
 
 _CODEX_OUTPUT_FORMAT_ROLES: frozenset[str] = frozenset(

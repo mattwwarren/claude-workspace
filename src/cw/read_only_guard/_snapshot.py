@@ -14,7 +14,7 @@ read), and it never takes part in equality. It is the evidence the restore uses
 to never delete a file that existed before the turn.
 
 :func:`scratch_snapshot` is the git-free variant for turns that run in a
-scratch directory (courier, capability probe; R9).
+scratch directory (courier; R9).
 
 Imports of :mod:`cw.stage_verification.baseline` and
 :mod:`cw.codex_fix_loop.gate_autofix` are function-local: both reach

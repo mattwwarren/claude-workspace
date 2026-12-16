@@ -28,7 +28,7 @@ from cw.codex_fix_loop.snapshot import _verdict_snapshot_filename
 from cw.codex_review import CODEX_REVIEW_PARTIAL, _prepare_review_pass
 from cw.codex_review._engine_round import EngineRoundSpec
 from cw.codex_review._shard import ReviewInputTooLargeError, plan_prompt_shards
-from cw.codex_runner import CodexRunResult, FakeCodexRunner
+from cw.codex_runner import CodexRunResult
 from cw.models import ClientConfig
 from cw.models.client import ReviewConfig
 from cw.review_engine.context import EngineContext
@@ -135,7 +135,7 @@ def _lane(make_git_repo: Callable[[str], Path], name: str) -> _Lane:
     """A four-file, 100-line repo; the limit is its longest cycle-0 prompt.
 
     The planner returns no shards when the longest prompt is within the limit,
-    so cycle 0 runs unsharded. This also warms the capability cache.
+    so cycle 0 runs unsharded.
     """
     repo = _large_diff_repo(make_git_repo, name, lines=_LINES)
     add_bare_origin(repo)
@@ -144,8 +144,6 @@ def _lane(make_git_repo: Callable[[str], Path], name: str) -> _Lane:
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id=name,
     )
     limit = max(len(p) for p in prepared.prompts_by_role.values())
     return _Lane(repo, prepared.roles, limit, prepared.reviewed_sha)
@@ -368,8 +366,6 @@ class TestUnshardableDelta:
             repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="s-rr-over",
         )
         lane = _Lane(
             repo,
@@ -661,7 +657,7 @@ class TestEngineRereviewPromptTooLarge:
                 ).blocker.details.split(": ", 1)[0]
             )
         )
-        assert runner.review_calls == []
+        assert runner.calls == []
         (warning,) = [
             r.getMessage()
             for r in caplog.records
@@ -729,7 +725,7 @@ class TestEngineRereviewPromptTooLarge:
             "codex review prompt too large (input_too_large): "
         )
         assert "nothing was reviewed, truncated or retried" in result.blocker.details
-        assert runner.review_calls == []
+        assert runner.calls == []
         assert any(
             "cycle 0 review prompt too large" in r.getMessage()
             for r in caplog.records

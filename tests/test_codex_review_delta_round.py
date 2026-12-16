@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 import pytest
 
 from cw.claude_review import FakeClaudeRunner, run_claude_review
-from cw.claude_review.core import _CLAUDE_CAPABILITY
 from cw.codex_review import _prepare_review_pass, run_review
 from cw.codex_review._context import _DELTA_MODE_MARKER
 from cw.codex_review._context._prompt_render import (
@@ -148,8 +147,6 @@ def _prepared(resolved: _Resolved, session_id: str) -> _ReviewPassInputs:
         resolved.repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id=session_id,
         resolution=resolved.spec,
     )
 
@@ -234,8 +231,6 @@ class TestPrepareReviewPass:
                 resolved.repo,
                 "main",
                 config_branch="main",
-                runner=runner,
-                session_id="resolution-exclusive",
                 delta_from_sha=resolved.spec.branch_tip,
                 resolution=resolved.spec,
             )
@@ -252,8 +247,6 @@ class TestPrepareReviewPass:
             resolved.repo,
             "main",
             config_branch="main",
-            runner=FakeCodexRunner(),
-            session_id="resolution-no-spec",
         )
 
         assert dict(prepared.branch_context) == {}
@@ -291,15 +284,16 @@ def _prompt(
 # Re-captured ON PURPOSE by #3996: the shared output-schema rules now carry the
 # severity bar and the trigger rule, so these values are no longer the
 # pre-#2980 capture above. Re-captured on purpose by #4253: the review
-# prompt no longer claims a read-only sandbox.
+# prompt no longer claims a read-only sandbox. #4393 replaced both probe
+# variants with a common conditional repository-read instruction.
 _GOLDEN = {
     "codex": (
-        4381,
-        "f7047edbd93546573d185d235757e3e05a3b6be26e7218d314fc9d80b4f72a5a",
+        4413,
+        "67167b9f67b687efdad3047368ca111dfce8a54d1f8ab84af0c1345d601e49d4",
     ),
     "claude": (
-        4854,
-        "ef927ee8c17cb79c24a785aa122a7928209559db5442d517743646324845cc79",
+        4476,
+        "aaeb0c3ad07017db35c19dcf9cdb5ea47cc1f244c3b9e7cd125c724e7ae9aec3",
     ),
 }
 
@@ -312,9 +306,7 @@ def _digest(text: str) -> tuple[int, str]:
 
 class TestPromptRegression:
     @pytest.mark.parametrize("backend", sorted(_GOLDEN))
-    def test_a_prompt_without_context_matches_the_pre_change_golden(
-        self, backend: str
-    ) -> None:
+    def test_a_prompt_without_context_matches_the_golden(self, backend: str) -> None:
         assert _digest(_prompt(["x.py"], backend=backend)) == _GOLDEN[backend]
 
     def test_a_prompt_without_context_is_byte_identical(self) -> None:
@@ -399,9 +391,6 @@ class TestClaudePromptLimit:
             resolved.repo,
             "main",
             config_branch="main",
-            runner=None,
-            session_id="resolution-claude-limit",
-            capability=_CLAUDE_CAPABILITY,
             backend="claude",
             resolution=resolved.spec,
         )
@@ -562,20 +551,14 @@ class TestAutofixKind:
     ) -> None:
         resolved = _autofix_spec(make_git_repo, f"autofix-{backend}")
         spec = resolved.spec
-        extra: dict[str, Any] = (
-            {"runner": None, "capability": _CLAUDE_CAPABILITY, "backend": "claude"}
-            if backend == "claude"
-            else {"runner": FakeCodexRunner()}
-        )
 
         prepared = _prepare_review_pass(
             _task(),
             resolved.repo,
             "main",
             config_branch="main",
-            session_id=f"autofix-{backend}",
             resolution=spec,
-            **extra,
+            backend="claude" if backend == "claude" else "codex",
         )
 
         expected = git_in(

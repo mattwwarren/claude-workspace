@@ -675,7 +675,6 @@ def _stub_to_synthesis(
     prepared = SimpleNamespace(
         diff="d",
         reviewed_sha="s" * 40,
-        capability=None,
         agent_spec_status=None,
         review_config=None,
         voided_findings=[],
@@ -850,7 +849,6 @@ def test_engine_synthesis_measures_scope_against_the_base(
     prepared = SimpleNamespace(
         diff="",
         reviewed_sha="r",
-        capability=None,
         agent_spec_status=None,
         review_config=None,
     )
