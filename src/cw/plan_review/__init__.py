@@ -8,7 +8,7 @@ and the output instructions.
 
 Modules: :mod:`._plan_rules` (the closed rule list), :mod:`._plan_schema`
 (the reviewer output schema and parser), :mod:`._plan_assess` (the
-record-only rule classifier), :mod:`._friction` (the friction tokens),
+rule classifier), :mod:`._friction` (the friction tokens),
 :mod:`._decisions` (the decision-park leaves and the settlement claim),
 :mod:`._instructions` (the reviewer output instructions), :mod:`._inputs`
 (the command input files and the dispute filter), :mod:`._view` (the ledger

@@ -33,9 +33,9 @@ PLAN_DISPUTE_IGNORED_PREFIX: Final = "plan dispute ignored: "
 #: recorded as ``open`` instead (#4256):
 #: ``<prefix>Plan Reviewer <id> reason=no_attributable_answer``.
 PLAN_DECISION_UNATTRIBUTED_PREFIX: Final = "plan decision answer unattributed: "
-#: A Plan Reviewer MUST_FIX the rule classifier would downgrade (#4246),
-#: record-only.
-PLAN_RULE_DOWNGRADE_FRICTION_PREFIX: Final = "plan rule downgrade (record-only): "
+#: A Plan Reviewer MUST_FIX the rule classifier downgrades (#4246); it stops
+#: gating only while the rule bar is on.
+PLAN_RULE_DOWNGRADE_FRICTION_PREFIX: Final = "plan rule downgrade: "
 #: The Claude-native Plan Reviewer's final message did not parse as a reviewer
 #: document (a code fence, prose around the JSON, or the wrong shape).
 PLAN_REVIEWER_OUTPUT_UNPARSED_PREFIX: Final = "plan reviewer output not parsed: "
@@ -51,7 +51,7 @@ def _shown(value: str | None) -> str:
 
 
 def downgrade_token(assessment: PlanFindingAssessment) -> str:
-    """The record-only token for one rule-downgraded Plan Reviewer finding."""
+    """The token for one rule-downgraded Plan Reviewer finding."""
     return (
         f"{PLAN_RULE_DOWNGRADE_FRICTION_PREFIX}{PLAN_REVIEWER} "
         f"finding={assessment.finding_index} check={_shown(assessment.check)} "

@@ -168,9 +168,10 @@ class StationsOutcome:
     """The stations' result: a block, or clean, plus every finding line seen.
 
     *assessments* (the Plan Reviewer's finding classifications) and
-    *spec_records* (one per station launched) are record-only (#4246): they
-    reach ``friction_highlights`` through :meth:`friction` and never change
-    the block or the finding lines.
+    *spec_records* (one per station launched) reach ``friction_highlights``
+    through :meth:`friction`; the assessments' effective severity is stored on
+    the ledger, which gates on it only while the rule bar is on (#4246). They
+    never change the station-level block or the finding lines.
 
     *reviewer_findings* are the Plan Reviewer's typed findings (never the
     Soundness station's), and *plan_reviewed* is True only when the Plan
