@@ -31,7 +31,7 @@ from tests.test_plan_stage_settlement import (
 GRAMMAR_ANCHOR = f"**Settlement marker grammar (`{SETTLED_MARKER}`, #1683).**"
 ROUND_QUALIFIED_ANCHOR = "**Round-qualified item ids (#2626).**"
 SETTLE_ANCHOR = "> **Fingerprint settle (#2626).**"
-ORDINAL_ANCHOR = "**Park ordinal and item ids (#2626).**"
+ORDINAL_ANCHOR = "**Park ordinal and item ids.**"
 
 _BODY = "# Plan\n\nreconciled draft body\n"
 _BODY_SHA = hashlib.sha256(_BODY.encode("utf-8")).hexdigest()
