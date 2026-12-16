@@ -825,7 +825,10 @@ class TestOperatorRouteDisconnect:
     def test_failing_client_script_closes_its_streams(
         self, tmp_events_dir: Path
     ) -> None:
-        """A failing client script ends the route with no unclosed stream (#4350)."""
+        """A failing client script ends the route with no warning at all (#4350).
+
+        An unclosed stream is one of those warnings.
+        """
         import gc
         import warnings
 
@@ -835,13 +838,14 @@ class TestOperatorRouteDisconnect:
             await _until(lambda: False)
 
         registry = SubscriptionRegistry()
+        # Finalize earlier tests' garbage outside the window below.
+        gc.collect()
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             with pytest.raises(AssertionError):
                 _drive_registered_route(registry, b"connection_id=", _script)
             gc.collect()
-        leaked = [w for w in caught if "unclosed" in str(w.message).lower()]
-        assert leaked == []
+        assert [str(w.message) for w in caught] == []
         assert _operator_mod._subscribers == []
 
     def test_disconnect_with_connection_id_empties_the_registry(
