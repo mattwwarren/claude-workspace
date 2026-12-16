@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
 TICKET_STATES: Final = ("open", "completed", "not_planned", "duplicate", "missing")
 HANDLED_TICKET_STATES: Final = ("open", "completed")
+HANDLING_DEFERRED: Final = "deferred"
 DEFERRAL_KEYS: Final = frozenset({"ticket"})
 TICKET_KEYS: Final = frozenset({"number", "state"})
 ATTESTATION_FILE: Final = "attestation.yaml"
@@ -190,7 +191,8 @@ def obligation_md_lines(report: dict[str, Any]) -> list[str]:
         return []
     basis = report["basis"]
     deferred = {
-        o: obligations[o]["handling"]["deferred"] for o in ("downgrade", "original")
+        o: obligations[o]["handling"][HANDLING_DEFERRED]
+        for o in ("downgrade", "original")
     }
     return [
         f"- Deferred to a named ticket: downgrade {deferred['downgrade']}, original "

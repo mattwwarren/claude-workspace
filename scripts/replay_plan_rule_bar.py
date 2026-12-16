@@ -93,7 +93,12 @@ ASSIGNERS: Final = ("model", "human")
 DETERMINATIONS: Final = ("assigned", "undetermined")
 FITS: Final = ("real", "spurious", "unknown")
 MATERIAL_VALUES: Final = ("material", "not_material", "unknown")
-HANDLING_VALUES: Final = ("verified", "deferred", "not_handled", "unknown")
+HANDLING_VALUES: Final = (
+    "verified",
+    rule_bar_gate.HANDLING_DEFERRED,
+    "not_handled",
+    "unknown",
+)
 CASE_LABELS: Final = (
     "media_type_grammar",
     "warm_index_after_eviction",
@@ -695,7 +700,7 @@ def _check_outcome(key: str, entry: object, shipped: bool) -> bool:
     if row["case"] is not None and row["case"] not in CASE_LABELS:
         _message = f"outcome {key}: unknown case label"
         raise _input_error(_message)
-    if row["handling"] == "deferred":
+    if row["handling"] == rule_bar_gate.HANDLING_DEFERRED:
         _check_deferral(key, row["evidence"])
         return True
     evidence = (
@@ -934,7 +939,7 @@ def _row(record: dict[str, Any], inputs: Inputs, plans: dict[str, str]) -> Row:
         handling=handling,
         origin=origin,
         evidence_unresolved=unresolved,
-        deferral_handled=handling == "deferred"
+        deferral_handled=handling == rule_bar_gate.HANDLING_DEFERRED
         and rule_bar_gate.deferral_handled(outcome["evidence"]),
     )
 
