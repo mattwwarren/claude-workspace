@@ -56,7 +56,7 @@ def test_async_dispatch_notes_disambiguate_agent_tool_scope() -> None:
     subagent spawns only, pointing back at Worker Execution Discipline for
     the raw-Bash rule."""
     sites = [
-        (_cmd("auto-dev-plan.md"), "**Async dispatch note (verified 2026-08-19).**"),
+        (_cmd("auto-dev-plan.md"), "**Async dispatch note.**"),
         (_cmd("auto-dev-impl.md"), "**Async dispatch note (verified 2026-08-19).**"),
         (
             _appendix("impl"),

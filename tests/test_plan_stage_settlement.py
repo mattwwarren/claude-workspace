@@ -884,7 +884,7 @@ def test_settled_item_cannot_yield_second_resolution_evidence_candidate() -> Non
 
     # (3) The resolution_evidence candidate is scoped to this round's own
     #     step 4/5 transcription pass, never a prior-round marker found present.
-    window = _after(block, "**Resolution-evidence candidate (#1896).**", span=900)
+    window = _after(block, "**Resolution-evidence candidate.**", span=900)
     assert "settles ≥1 item in this round's own transcription pass" in window
     assert "Scoped strictly to items settled by step 4's transcription in " in window
     assert "this round's own pass" in window
