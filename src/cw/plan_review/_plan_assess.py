@@ -53,7 +53,7 @@ _DOWNGRADE_REASONS: Final[frozenset[AssessmentReason]] = frozenset(
 
 @dataclass(frozen=True)
 class PlanFindingAssessment:
-    """One Plan Reviewer finding's classification (record-only in P2)."""
+    """One Plan Reviewer finding's classification."""
 
     severity: Severity
     effective_severity: Severity

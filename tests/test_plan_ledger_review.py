@@ -31,6 +31,7 @@ from cw.plan_ledger import (
     settle_round,
     status_errors,
 )
+from cw.plan_ledger import _review as ledger_review
 from cw.plan_ledger._review import STUCK_ROUND_LIMIT
 from tests.test_plan_ledger_models import _ledger, _record
 
@@ -321,12 +322,42 @@ def test_unanchored_and_deleted_heading_records_have_no_section() -> None:
 # --- gating ----------------------------------------------------------------------
 
 
-def test_a_p2_record_only_downgrade_still_gates() -> None:
+@pytest.mark.parametrize("active", [False, True])
+def test_gating_severity_follows_the_rule_bar(
+    monkeypatch: pytest.MonkeyPatch, active: bool
+) -> None:
+    monkeypatch.setattr(ledger_review, "RULE_BAR_ACTIVE", active)
     record = _anchored(OPEN_1, effective_severity="SHOULD_FIX")
+    assert ledger_review.gating_severity(record) == (
+        "SHOULD_FIX" if active else "MUST_FIX"
+    )
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_a_rule_downgrade_gates_only_while_the_bar_is_off(
+    monkeypatch: pytest.MonkeyPatch, active: bool
+) -> None:
+    monkeypatch.setattr(ledger_review, "RULE_BAR_ACTIVE", active)
+    record = _anchored(OPEN_1, effective_severity="SHOULD_FIX")
+    ledger = _ledger(record)
+    assert blocking_gaps(ledger) == (() if active else (record,))
+    assert approval_pending(ledger) is (not active)
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_a_mapped_must_fix_gates_in_both_states(
+    monkeypatch: pytest.MonkeyPatch, active: bool
+) -> None:
+    monkeypatch.setattr(ledger_review, "RULE_BAR_ACTIVE", active)
+    record = _anchored(OPEN_1)
     assert blocking_gaps(_ledger(record)) == (record,)
 
 
-def test_a_delta_downgrade_does_not_gate() -> None:
+@pytest.mark.parametrize("active", [False, True])
+def test_a_delta_downgrade_does_not_gate(
+    monkeypatch: pytest.MonkeyPatch, active: bool
+) -> None:
+    monkeypatch.setattr(ledger_review, "RULE_BAR_ACTIVE", active)
     record = _anchored(OPEN_1, effective_severity="SHOULD_FIX", outside_delta=True)
     assert blocking_gaps(_ledger(record)) == ()
 
@@ -403,6 +434,15 @@ def test_a_dispute_held_twice_deadlocks() -> None:
     assert deadlocked(_ledger(_anchored(OPEN_1, dispute_count=1))) == ()
     held = _anchored(OPEN_1, dispute_count=2)
     assert deadlocked(_ledger(held)) == (held,)
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_a_downgraded_gap_deadlocks_only_while_the_bar_is_off(
+    monkeypatch: pytest.MonkeyPatch, active: bool
+) -> None:
+    monkeypatch.setattr(ledger_review, "RULE_BAR_ACTIVE", active)
+    held = _anchored(OPEN_1, effective_severity="SHOULD_FIX", dispute_count=2)
+    assert deadlocked(_ledger(held)) == (() if active else (held,))
 
 
 def test_a_should_fix_never_deadlocks() -> None:

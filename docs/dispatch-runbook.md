@@ -5232,8 +5232,18 @@ document; cw, outside the turn, does everything else:
     `plan delta downgrade: Plan Reviewer <id> reason=outside_changed_sections
     MUST_FIX->SHOULD_FIX`; a reopening without a cause is
     `reason=reopened_without_cause`). Citation findings and a first pass
-    still gate. This is separate from the record-only `plan rule downgrade`
-    token, which never gates.
+    still gate. This is separate from the rule classifier's
+    `plan rule downgrade: ` token (see **Rule bar.**).
+  - **Rule bar (RFC 0024 P10).** A `MUST_FIX` the closed rule list does not
+    support is recorded at effective severity `SHOULD_FIX` with a
+    `plan rule downgrade: ` token. `RULE_BAR_ACTIVE`
+    (`cw.plan_ledger._review`, shipped `False`) decides for both PLAN lanes
+    whether that effective severity gates. It is a code constant, so turning
+    it on needs a release and a `cw dev-queue serve` restart. No ledger is
+    rewritten: from the restart an open downgraded gap stops blocking,
+    `approve` and the auto-adopt recipe stop treating it as pending, and it
+    stays an open implementation obligation. A stored deadlock on such a
+    record clears at the next binding review.
   - **Deadlock.** A blocking finding whose section is unchanged across two
     post-revision reviews, or whose dispute is held twice (counted within one
     ledger lineage), parks `plan_review_deadlock` (not retry-eligible). The

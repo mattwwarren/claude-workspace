@@ -22,10 +22,12 @@ from cw.plan_ledger import (
     LedgerError,
     PlanLedger,
     current_ledger,
+    open_obligations,
     read_ledger,
     record_revision,
 )
 from cw.plan_ledger import _record as ledger_record
+from cw.plan_ledger import _review as ledger_review
 from cw.plan_review import (
     PLAN_DECISION_UNATTRIBUTED_PREFIX,
     PLAN_DISPUTE_IGNORED_PREFIX,
@@ -172,13 +174,38 @@ def test_a_binding_gap_asks_for_a_revision(client: ClientConfig) -> None:
     assert verdict.comment.startswith(f"### {_ROLE} — MUST_FIX\n\n- {_ROLE} [MUST_FIX]")
     assert verdict.revisions_used == 0
     assert verdict.round == stored.round == 1
-    # The downgrade seam runs once and is record-only: the gate reads the original.
+    # The downgrade seam runs once; the gate reads the original while the bar is off.
     assert record.original_severity == "MUST_FIX"
     assert record.effective_severity == "SHOULD_FIX"
     assert [
         t for t in verdict.friction if t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
     ]
     assert stored.reviewed
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_a_rule_downgrade_asks_for_a_revision_only_while_the_bar_is_off(
+    monkeypatch: pytest.MonkeyPatch, client: ClientConfig, active: bool
+) -> None:
+    monkeypatch.setattr(ledger_review, "RULE_BAR_ACTIVE", active)
+    verdict = _record(client, _message(_finding()))
+    (record,) = _stored().findings
+    if active:
+        assert verdict.action is Disposition.PROCEED
+        assert verdict.reason is VerdictReason.CLEAN
+        assert verdict.marker
+        assert verdict.ids == []
+        assert service.close_round(client, ACME_TICKET).completed
+    else:
+        assert verdict.action is Disposition.REVISE
+        assert verdict.reason is VerdictReason.OPEN_GAPS
+    assert any(
+        t.startswith("plan rule downgrade: ")
+        and t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
+        for t in verdict.friction
+    )
+    assert record.effective_severity == "SHOULD_FIX"
+    assert record in open_obligations(_stored())
 
 
 def test_an_advisory_record_never_gates(client: ClientConfig) -> None:

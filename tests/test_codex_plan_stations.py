@@ -476,15 +476,26 @@ class TestUsageRecording:
         assert snapshot.usage.unavailable_turns == 2
 
 
-# --- #4246: the Plan Reviewer rule classifier (record-only) -------------------
+# --- #4246: the Plan Reviewer rule classifier ----------------------------------
 
 _REJECT_HEADER = "**Reject (MUST_FIX) if:**"
 _INLINE_REJECT = "**Reject (MUST_FIX) if** "
 #: The digest of the rule table per list version; a table edit needs a new one.
 _PINNED_DIGESTS = {
     1: "06b653137fc74211418d2a52c3f92be5a3a00e5be6e6e5d7a7daf4850d9fde3d",
+    2: "3979505806cda04ed9d02d670a04aba74d6d46676fd2e4b0e99e0fbd871fdc1b",
 }
-_ABSENCE_IDS = {"C1.4", "C1.8", "C1.9", "C2.1", "C2.2", "C3.1", "C4.1", "C4.3"}
+_ABSENCE_IDS = {
+    "C1.4",
+    "C1.8",
+    "C1.9",
+    "C1.10",
+    "C2.1",
+    "C2.2",
+    "C3.1",
+    "C4.1",
+    "C4.3",
+}
 _RULE_PLAN = "## Touch-point Contract\n\nThe plan calls the existing helper here.\n"
 _QUOTE = "The plan calls the existing helper"
 _EMPTY_SHA = hashlib.sha256(b"").hexdigest()
@@ -577,7 +588,7 @@ class TestPlanRuleTable:
             encoding="utf-8"
         )
         expected = _reject_bullets(spec)
-        assert len(expected) == 20
+        assert len(expected) == 21
         table = {
             key: (rule.check, rule.bullet_prefix) for key, rule in PLAN_RULES.items()
         }
@@ -865,7 +876,7 @@ class TestRecordOnly:
         assert outcome.block.reason == PLAN_UNREVIEWABLE_BLOCKER_REASON
         assert outcome.assessments[0].reason == "unknown"
         assert _downgrades(outcome) == [
-            "plan rule downgrade (record-only): Plan Reviewer finding=0 check=1 "
+            "plan rule downgrade: Plan Reviewer finding=0 check=1 "
             "rule=ARCH-2 reason=unknown MUST_FIX->SHOULD_FIX"
         ]
 
@@ -1028,7 +1039,7 @@ class TestClassificationSidecar:
         (path,) = _bundle_files("plan-reviewer-classification-*.json")
         assert json.loads(path.read_text(encoding="utf-8")) == {
             "schema_version": 1,
-            "rule_list_version": 1,
+            "rule_list_version": 2,
             "role": PLAN_REVIEWER,
             "spec_source": "none",
             "spec_sha256": _EMPTY_SHA,

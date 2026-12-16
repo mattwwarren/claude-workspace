@@ -24,6 +24,7 @@ from cw.plan_ledger import (
     ReviewedFinding,
     blocking_gaps,
     changed_sections,
+    gating_severity,
     open_decisions,
     reopenable_ids,
 )
@@ -54,9 +55,9 @@ def resolve_command_text(ticket_id: str, client_name: str) -> str:
 
 
 def shown_severity(record: LedgerFinding) -> str:
-    """The gating severity: a delta downgrade shows, P2's rule downgrade does not."""
+    """The severity a view shows: a delta downgrade always, a rule one per the bar."""
     return (
-        record.effective_severity if record.outside_delta else record.original_severity
+        record.effective_severity if record.outside_delta else gating_severity(record)
     )
 
 
