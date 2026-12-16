@@ -20,15 +20,8 @@ from freezegun import freeze_time
 from cw.auto_dev_result import AutoDevResult
 from cw.blocked_result import UNEXPECTED_ERROR
 from cw.codex_driver import run_codex_plan_stage
-from cw.codex_plan._plan_record import (
-    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
-    PLAN_SPEC_FRICTION_PREFIX,
-)
-from cw.codex_plan._plan_rules import PLAN_RULE_LIST_VERSION
-from cw.codex_plan._result import (
-    PLAN_LEDGER_NOT_RECORDED_PREFIX,
-    PLAN_MD_RELATIVE_PATH,
-)
+from cw.codex_plan._plan_record import PLAN_SPEC_FRICTION_PREFIX
+from cw.codex_plan._result import PLAN_MD_RELATIVE_PATH
 from cw.codex_plan._revise import REVISION_HEADER
 from cw.codex_plan._settle import DEFERRED_STUB
 from cw.codex_plan._stations import PLAN_REVIEWER, PLAN_SOUNDNESS_REVIEWER
@@ -53,6 +46,11 @@ from cw.models.orchestrator_config.stage import ModelPrice
 from cw.models.usage import UsageStage, UsageState, UsageUnavailableReason
 from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
 from cw.plan_ledger import PlanLedger, read_ledger
+from cw.plan_review import (
+    PLAN_LEDGER_NOT_RECORDED_PREFIX,
+    PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
+)
+from cw.plan_review._plan_rules import PLAN_RULE_LIST_VERSION
 from cw.tracker import TRACKER_GITHUB_ISSUES, TRACKER_LINEAR
 from tests._backend_mcp_helpers import (
     McpStage,
@@ -1597,9 +1595,10 @@ def test_an_untrusted_ledger_fails_closed(
 
 
 @freeze_time(NOW)
-def test_a_ledger_over_a_cap_is_not_recorded_and_does_not_block(
+def test_a_binding_ledger_over_a_cap_is_not_recorded_and_blocks(
     harness: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A binding review the ledger refuses fails the stage (#4254 R7)."""
     monkeypatch.setattr("cw.plan_ledger._models.MAX_LEDGER_FINDINGS", 0)
     h = harness()
     add_stations(
@@ -1607,11 +1606,16 @@ def test_a_ledger_over_a_cap_is_not_recorded_and_does_not_block(
         reviewer=station_findings_doc(PLAN_REVIEWER, severity="SHOULD_FIX"),
     )
     result = h.run()
-    assert result.status == "stage_complete"
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert result.blocker.retry_eligible is False
+    assert result.blocker.details == "plan ledger not recorded: LedgerRefusedError"
     assert _not_recorded(result) == [
         f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}LedgerRefusedError"
     ]
     assert _ledger_row().plan_ledger_digest is None
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
 
 
 @freeze_time(NOW)
@@ -1623,7 +1627,7 @@ def test_a_ledger_over_a_cap_is_not_recorded_and_does_not_block(
     ],
     ids=["write", "lock"],
 )
-def test_a_failed_ledger_write_is_a_friction_token(
+def test_a_failed_binding_ledger_write_blocks_codex_error(
     harness: Callable[..., Harness],
     monkeypatch: pytest.MonkeyPatch,
     target: str,
@@ -1634,9 +1638,25 @@ def test_a_failed_ledger_write_is_a_friction_token(
     h = harness()
     add_stations(add_turn(h.runner))
     result = h.run()
-    assert result.status == "stage_complete"
+    assert result.status == "blocked"
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert result.blocker.retry_eligible is False
     assert _not_recorded(result) == [f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}{name}"]
     assert _ledger_row().plan_ledger_digest is None
+    assert not (h.worktree / PLAN_MD_RELATIVE_PATH).exists()
+
+
+@freeze_time(NOW)
+def test_a_failed_advisory_ledger_write_is_a_friction_token(
+    harness: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("cw.plan_ledger._record.write_ledger", _write_fails)
+    h = harness()
+    add_stations(add_turn(h.runner, **_PARK_TURN))
+    result = h.run()
+    assert result.status == "ambiguities_pending_resolution"
+    assert _not_recorded(result) == [f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}OSError"]
 
 
 @freeze_time(NOW)

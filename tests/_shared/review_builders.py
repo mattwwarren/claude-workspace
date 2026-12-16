@@ -25,7 +25,9 @@ from cw.review_findings import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Mapping, Sequence
+
+    from cw.codex_runner import CodexRunResult
 
 
 def plan_body(*, spec: bool = True, soundness: bool = True) -> str:
@@ -434,3 +436,77 @@ def write_review_verdict_envelope(
         render_review_verdict_envelope(verdict, ticket_id=ticket_id), encoding="utf-8"
     )
     return path
+
+
+_OPEN_FINDINGS_HEADING = "### Open findings"
+_RESOLVED_FINDINGS_HEADING = "### Resolved findings"
+
+
+def _listed_ids(stdin: str, heading: str) -> list[str]:
+    """The ``PF-`` ids listed under *heading* in a Plan Reviewer prompt."""
+    ids: list[str] = []
+    inside = False
+    for line in stdin.splitlines():
+        if line.startswith("#"):
+            inside = line.strip() == heading
+            continue
+        if inside and line.startswith("- PF-"):
+            ids.append(line[2:].split(" ", 1)[0])
+    return ids
+
+
+def open_finding_ids(stdin: str) -> list[str]:
+    """The ``PF-`` ids a Plan Reviewer prompt lists under ``### Open findings``.
+
+    Ledger ids carry a random lineage prefix (#4254), so a scripted station
+    reply reads them from the prompt it answers.
+    """
+    return _listed_ids(stdin, _OPEN_FINDINGS_HEADING)
+
+
+def resolved_finding_ids(stdin: str) -> list[str]:
+    """The ``PF-`` ids a Plan Reviewer prompt lists under ``### Resolved findings``."""
+    return _listed_ids(stdin, _RESOLVED_FINDINGS_HEADING)
+
+
+def reviewer_reply(
+    *,
+    default_status: str = "resolved",
+    overrides: Mapping[int, str] | None = None,
+    severity: str | None = None,
+    plan_fields: Mapping[str, object] | None = None,
+    reopen: Mapping[int, str] | None = None,
+) -> Callable[[list[str], str | None], CodexRunResult]:
+    """A Plan Reviewer reply giving every listed open id a status (#4254).
+
+    *overrides* is keyed by position in the prompt's open list; *severity*
+    and *plan_fields* add one finding, as ``station_findings_doc`` does.
+    *reopen* (#4256) is keyed by position in the prompt's resolved list and
+    gives that id ``reopened`` with the mapped cause.
+    """
+    from tests._tool_fakes import station_findings_doc
+
+    def reply(_argv: list[str], stdin: str | None) -> CodexRunResult:
+        ids = open_finding_ids(stdin or "")
+        statuses: list[dict[str, object]] = [
+            {
+                "id": finding_id,
+                "status": (overrides or {}).get(index, default_status),
+                "cause": None,
+            }
+            for index, finding_id in enumerate(ids)
+        ]
+        if reopen:
+            resolved = resolved_finding_ids(stdin or "")
+            statuses.extend(
+                {"id": resolved[index], "status": "reopened", "cause": cause}
+                for index, cause in reopen.items()
+            )
+        return station_findings_doc(
+            "Plan Reviewer",
+            severity=severity,
+            plan_fields=plan_fields,
+            document_fields={"statuses": statuses},
+        )
+
+    return reply

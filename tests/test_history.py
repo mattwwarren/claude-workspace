@@ -129,7 +129,7 @@ def test_record_event_appends(tmp_config_dir: Path) -> None:
     event = HistoryEvent(
         event_type=EventType.SESSION_STARTED,
         client="test-client",
-        purpose="debt",
+        purpose="fix",
     )
     record_event("test-client", event)
 

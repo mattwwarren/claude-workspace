@@ -3,32 +3,50 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 
 from cw.exceptions import CwError
+from cw.models.operator_resolution import OperatorResolution
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
 from cw.plan_ledger import (
     FindingKind,
     FindingStatus,
+    FindingStatusReport,
     LedgerError,
     LedgerFinding,
     LedgerRefusedError,
     LedgerTransitionError,
     LedgerUntrustedError,
+    ParkDirective,
     PlanLedger,
     ReviewedFinding,
+    blocking_gaps,
     commit_ledger,
     complete_lineage,
+    current_ledger,
     ledger_path,
+    plan_sections,
     read_ledger,
+    record_revision,
     record_station_review,
+    reset_revisions,
     section_for,
+    write_ledger,
 )
 from cw.plan_ledger import _models as ledger_models
 from cw.plan_ledger import _record as ledger_record
 from tests._review_history_helpers import client_config
+from tests._shared.plan_ledger_builders import (
+    FINDING_EVIDENCE_TEXT,
+    PLAN_A,
+    STATION,
+)
+from tests._shared.plan_ledger_builders import (
+    make_reviewed_finding as _finding,
+)
 from tests._shared.review_builders import _make_finding
 from tests._ticket_view_helpers import (
     ACME,
@@ -39,29 +57,14 @@ from tests._ticket_view_helpers import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from cw.models import ClientConfig
 
-STATION = "Plan Reviewer"
-PLAN_A = "## Summary\n\nAdd the widget.\n\n## Files Modified\n\n- src/cw/widget.py\n"
 PLAN_B = PLAN_A.replace("Add the widget.", "Add the gadget.")
 PLAN_C = PLAN_A.replace("Add the widget.", "Add the sprocket.")
 FINDING_SUMMARY_TEXT = "SUMMARY-TEXT-NOT-FOR-LOGS"
-FINDING_EVIDENCE_TEXT = "EVIDENCE-TEXT-NOT-FOR-LOGS"
-
-
-def _finding(summary: str, severity: str = "SHOULD_FIX") -> ReviewedFinding:
-    return ReviewedFinding(
-        finding=_make_finding(
-            summary=summary,
-            severity=severity,
-            file=".cw/plan.md",
-            line_start=3,
-            line_end=3,
-            evidence=FINDING_EVIDENCE_TEXT,
-        )
-    )
 
 
 def _record(
@@ -69,6 +72,8 @@ def _record(
     plan: str = PLAN_A,
     *findings: ReviewedFinding,
     reviewed: bool = True,
+    binding: bool = False,
+    statuses: tuple[FindingStatusReport, ...] = (),
 ) -> PlanLedger:
     return record_station_review(
         client,
@@ -78,6 +83,24 @@ def _record(
         draft_fingerprint=compute_plan_draft_fingerprint(plan),
         findings=findings,
         reviewed=reviewed,
+        binding=binding,
+        statuses=statuses,
+    )
+
+
+def _reset(*records: LedgerFinding) -> tuple[LedgerFinding, ...]:
+    """*records* as a new lineage carries them: markers and counters reset."""
+    return tuple(
+        record.model_copy(
+            update={
+                "last_transition_round": None,
+                "last_dispute_round": None,
+                "stuck_rounds": 0,
+                "dispute_count": 0,
+                "review_section_hash": None,
+            }
+        )
+        for record in records
     )
 
 
@@ -296,16 +319,13 @@ def test_a_tampered_ledger_is_untrusted(client: ClientConfig) -> None:
     assert path.read_text(encoding="ascii") == "{}"
 
 
-def test_an_unreadable_ledger_is_untrusted_invalid(
-    client: ClientConfig, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_an_unreadable_ledger_is_untrusted_invalid(client: ClientConfig) -> None:
     _record(client, PLAN_A)
-
-    def _denied(_task: object) -> None:
-        msg = "permission denied"
-        raise PermissionError(msg)
-
-    monkeypatch.setattr(ledger_record, "read_ledger", _denied)
+    digest = queue_row().plan_ledger_digest
+    assert digest is not None
+    path = ledger_path(ACME, ACME_TICKET, digest)
+    path.unlink()
+    path.mkdir()
     with pytest.raises(LedgerUntrustedError) as exc_info:
         _record(client, PLAN_B)
     assert exc_info.value.reason == "invalid"
@@ -372,7 +392,8 @@ def test_carried_obligations(client: ClientConfig) -> None:
     assert old_digest is not None
     fresh = _record(client, PLAN_C, _finding("new"))
     assert fresh.lineage_id != done.lineage_id
-    assert fresh.carried_obligations == done.findings[:4]
+    assert fresh.carried_obligations == _reset(*done.findings[:4])
+    assert done.findings[1].last_transition_round == 2
     assert fresh.carried_obligations[1].status is FindingStatus.REOPENED
     assert _ids(fresh.findings) == [f"PF-{fresh.lineage_id[:8]}-1"]
     assert not ledger_path(ACME, ACME_TICKET, old_digest).exists()
@@ -383,7 +404,7 @@ def test_carried_records_survive_a_second_completion(client: ClientConfig) -> No
     second = _record(client, PLAN_C, _finding("new"))
     complete_lineage(client, ACME_TICKET)
     third = _record(client, PLAN_A)
-    assert third.carried_obligations == (*done.findings[:4], *second.findings)
+    assert third.carried_obligations == _reset(*done.findings[:4], *second.findings)
 
 
 def test_a_carried_source_key_is_recorded_again(client: ClientConfig) -> None:
@@ -449,3 +470,369 @@ def test_logs_carry_no_finding_text(
 
 def test_ledger_errors_are_cw_errors() -> None:
     assert issubclass(LedgerError, CwError)
+
+
+def _status(
+    finding_id: str, status: str, cause: str | None = None
+) -> FindingStatusReport:
+    return FindingStatusReport(finding_id, status, cause)
+
+
+def _resolve_row(at: datetime) -> None:
+    row = queue_row()
+    resolution = OperatorResolution(text="go", recorded_at=at, actor="op", round=1)
+    seed_queue([row.model_copy(update={"operator_resolutions": [resolution]})])
+
+
+def _gap(summary: str = "gap") -> ReviewedFinding:
+    return _finding(summary, "MUST_FIX")
+
+
+def _deadlocked_by_disputes(client: ClientConfig) -> str:
+    """A MUST_FIX gap whose dispute was held twice; returns its id."""
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    for evidence in ("not a gap", "still not a gap"):
+        record_revision(
+            client, ACME_TICKET, asked_ids=[gap.id], disputes={gap.id: evidence}
+        )
+        _record(client, PLAN_A, binding=True, statuses=(_status(gap.id, "open"),))
+    return gap.id
+
+
+def test_a_binding_review_of_the_same_draft_advances_the_round(
+    client: ClientConfig,
+) -> None:
+    assert _record(client, PLAN_A, binding=True).round == 1
+    assert _record(client, PLAN_A, binding=True).round == 2
+    assert _record(client, PLAN_A).round == 2
+
+
+def test_an_advisory_review_applies_no_status_and_counts_nothing(
+    client: ClientConfig,
+) -> None:
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    record_revision(client, ACME_TICKET, asked_ids=[gap.id], disputes={})
+    advisory = _record(client, PLAN_A, statuses=(_status(gap.id, "resolved"),))
+    (record,) = advisory.findings
+    assert record.status is FindingStatus.OPEN
+    assert record.stuck_rounds == 0
+    assert advisory.round == 1
+    assert advisory.pending_revision_ids == (gap.id,)
+
+
+def test_record_revision_stores_pending_ids_and_dispute_evidence(
+    client: ClientConfig,
+) -> None:
+    ledger = _record(client, PLAN_A, _gap("a"), _gap("b"), binding=True)
+    first, second = _ids(ledger.findings)
+    revised = record_revision(
+        client, ACME_TICKET, asked_ids=[first, second], disputes={first: "why"}
+    )
+    assert revised.pending_revision_ids == (first, second)
+    assert revised.findings[0].dispute_evidence == ("why",)
+    assert revised.findings[0].dispute_count == 1
+    assert revised.findings[1].dispute_count == 0
+    assert _stored() == revised
+
+
+def test_the_same_dispute_across_stored_rounds_deadlocks(client: ClientConfig) -> None:
+    finding_id = _deadlocked_by_disputes(client)
+    stored = _stored()
+    assert stored.deadlocked_ids == (finding_id,)
+    assert stored.deadlock_parked_at is not None
+    assert stored.findings[0].dispute_count == 2
+
+
+def test_a_deadlock_is_stamped_and_released_by_a_newer_resolution(
+    client: ClientConfig,
+) -> None:
+    finding_id = _deadlocked_by_disputes(client)
+    parked = _stored().deadlock_parked_at
+    assert parked is not None
+    _resolve_row(parked - timedelta(seconds=1))
+    assert _record(client, PLAN_A).deadlocked_ids == (finding_id,)
+    _resolve_row(parked + timedelta(seconds=1))
+    released = _record(client, PLAN_A)
+    assert released.deadlocked_ids == ()
+    assert released.deadlock_parked_at is None
+    (record,) = released.findings
+    assert (record.dispute_count, record.stuck_rounds) == (0, 0)
+    assert record.dispute_evidence == ("not a gap", "still not a gap")
+
+
+def test_a_resolved_finding_clears_the_stamped_deadlock(client: ClientConfig) -> None:
+    finding_id = _deadlocked_by_disputes(client)
+    cleared = _record(
+        client, PLAN_A, binding=True, statuses=(_status(finding_id, "resolved"),)
+    )
+    assert cleared.deadlocked_ids == ()
+    assert cleared.deadlock_parked_at is None
+
+
+def test_a_restated_resolved_finding_is_recorded_again(client: ClientConfig) -> None:
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    again = _record(
+        client, PLAN_A, _gap(), binding=True, statuses=(_status(gap.id, "resolved"),)
+    )
+    assert len(again.findings) == 2
+    assert again.findings[1].status is FindingStatus.OPEN
+    assert again.findings[1].source_key == gap.source_key
+
+
+def test_a_new_lineage_drops_resolved_carried_history(client: ClientConfig) -> None:
+    (should,) = _record(client, PLAN_A, _finding("later")).findings
+    complete_lineage(client, ACME_TICKET)
+    second = _record(
+        client, PLAN_B, binding=True, statuses=(_status(should.id, "resolved"),)
+    )
+    assert second.carried_obligations[0].status is FindingStatus.RESOLVED
+    complete_lineage(client, ACME_TICKET)
+    third = _record(client, PLAN_C)
+    assert third.carried_obligations == ()
+
+
+def test_a_carried_record_is_transitionable_in_a_new_lineage(
+    client: ClientConfig,
+) -> None:
+    (should,) = _record(client, PLAN_A, _finding("later")).findings
+    record_revision(client, ACME_TICKET, asked_ids=[], disputes={should.id: "why"})
+    _move(_stored(), should.id, "open", "open")
+    marked = _stored().findings[0]
+    assert (marked.last_transition_round, marked.last_dispute_round) == (1, 1)
+    complete_lineage(client, ACME_TICKET)
+    seen = current_ledger(client, ACME_TICKET)
+    (carried,) = seen.carried_obligations
+    assert carried == _reset(marked)[0]
+    assert carried.dispute_evidence == ("why",)
+    _record(client, PLAN_B, binding=True, statuses=(_status(should.id, "open"),))
+    record_revision(client, ACME_TICKET, asked_ids=[], disputes={should.id: "again"})
+    complete_lineage(client, ACME_TICKET)
+    third = _record(
+        client, PLAN_C, binding=True, statuses=(_status(should.id, "resolved"),)
+    )
+    assert third.carried_obligations[0].status is FindingStatus.RESOLVED
+
+
+def test_a_duplicated_reopening_is_still_recorded(client: ClientConfig) -> None:
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    resolved = _record(
+        client, PLAN_A, binding=True, statuses=(_status(gap.id, "resolved"),)
+    )
+    after = _record(
+        client,
+        PLAN_A,
+        binding=True,
+        reviewed=False,
+        statuses=(
+            _status(gap.id, "resolved"),
+            _status(gap.id, "reopened", "broke again"),
+        ),
+    )
+    assert after.findings[0].status is FindingStatus.REOPENED
+    assert after.findings[0].reopen_evidence == "broke again"
+    assert after.reviewed_sections == resolved.reviewed_sections
+
+
+def test_reviewed_sections_change_only_on_a_valid_binding_review(
+    client: ClientConfig,
+) -> None:
+    assert _record(client, PLAN_A).reviewed_sections == ()
+    assert _record(client, PLAN_A, binding=True, reviewed=False).reviewed_sections == ()
+    baseline = _record(client, PLAN_A, binding=True).reviewed_sections
+    assert baseline == plan_sections(PLAN_A)
+    assert _record(client, PLAN_B).reviewed_sections == baseline
+    assert _record(client, PLAN_B, binding=True).reviewed_sections == plan_sections(
+        PLAN_B
+    )
+
+
+def test_a_same_draft_repeat_is_dropped_only_when_it_adds_nothing(
+    client: ClientConfig,
+) -> None:
+    first = _record(client, PLAN_A, _finding("x"))
+    assert len(_record(client, PLAN_A, _finding("x")).findings) == 1
+    worse = _record(client, PLAN_A, _gap("x"))
+    assert [r.original_severity for r in worse.findings] == ["SHOULD_FIX", "MUST_FIX"]
+    decision = ReviewedFinding(
+        finding=_make_finding(
+            summary="x", severity="MUST_FIX", file=".cw/plan.md", line_start=3
+        ),
+        kind=FindingKind.DECISION,
+    )
+    assert len(_record(client, PLAN_A, decision).findings) == 3
+    assert first.findings[0] == worse.findings[0]
+    complete_lineage(client, ACME_TICKET)
+    upward = _record(client, PLAN_B, _finding("y"), _gap("y"))
+    assert len(upward.findings) == 2
+    complete_lineage(client, ACME_TICKET)
+    downward = _record(client, PLAN_C, _gap("z"), _finding("z"))
+    assert len(downward.findings) == 1
+
+
+def test_a_restatement_after_a_revision_gets_a_second_id(client: ClientConfig) -> None:
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    record_revision(client, ACME_TICKET, asked_ids=[gap.id], disputes={})
+    again = _record(
+        client, PLAN_B, _gap(), binding=True, statuses=(_status(gap.id, "open"),)
+    )
+    first, second = again.findings
+    assert first.id != second.id
+    assert blocking_gaps(again) == (first, second)
+    resolved = _record(
+        client,
+        PLAN_B,
+        binding=True,
+        statuses=(_status(first.id, "resolved"), _status(second.id, "open")),
+    )
+    assert blocking_gaps(resolved) == (resolved.findings[1],)
+
+
+def test_a_worse_restatement_after_a_revision_gates_under_a_second_id(
+    client: ClientConfig,
+) -> None:
+    (should,) = _record(client, PLAN_A, _finding("x"), binding=True).findings
+    again = _record(
+        client, PLAN_B, _gap("x"), binding=True, statuses=(_status(should.id, "open"),)
+    )
+    old, new = again.findings
+    assert old.original_severity == "SHOULD_FIX"
+    assert blocking_gaps(again) == (new,)
+
+
+def test_a_restated_record_only_finding_is_recorded_again(
+    client: ClientConfig,
+) -> None:
+    first = _record(client, PLAN_A, _gap())
+    legacy = first.model_copy(
+        update={
+            "findings": tuple(
+                r.model_copy(update={"record_only": True}) for r in first.findings
+            )
+        }
+    )
+    digest = write_ledger(legacy)
+    seed_queue([queue_row().model_copy(update={"plan_ledger_digest": digest})])
+    again = _record(client, PLAN_A, _gap())
+    assert len(again.findings) == 2
+    assert blocking_gaps(again) == (again.findings[1],)
+
+
+# --- the Claude lane's revision count and folded park (RFC 0024 P8) -----------
+
+
+def _decision(summary: str = "pick one") -> ReviewedFinding:
+    return ReviewedFinding(
+        finding=_make_finding(severity="MUST_FIX", summary=summary),
+        kind=FindingKind.DECISION,
+    )
+
+
+def _count_commits(monkeypatch: pytest.MonkeyPatch) -> list[PlanLedger]:
+    commits: list[PlanLedger] = []
+    real = ledger_record.commit_ledger
+
+    def spy(ledger: PlanLedger, *, expected_digest: str | None) -> str:
+        commits.append(ledger)
+        return real(ledger, expected_digest=expected_digest)
+
+    monkeypatch.setattr(ledger_record, "commit_ledger", spy)
+    return commits
+
+
+def _record_with(
+    client: ClientConfig,
+    hook: Callable[[PlanLedger], ParkDirective | None] | None,
+    *findings: ReviewedFinding,
+    binding: bool = True,
+) -> PlanLedger:
+    return record_station_review(
+        client,
+        ACME_TICKET,
+        station=STATION,
+        plan_text=PLAN_A,
+        draft_fingerprint=compute_plan_draft_fingerprint(PLAN_A),
+        findings=findings,
+        reviewed=True,
+        binding=binding,
+        park_when=hook,
+    )
+
+
+def test_record_revision_counts_unless_told_not_to(client: ClientConfig) -> None:
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    counted = record_revision(client, ACME_TICKET, asked_ids=[gap.id], disputes={})
+    assert counted.revisions_used == 1
+    uncounted = record_revision(
+        client, ACME_TICKET, asked_ids=[gap.id], disputes={}, count_revision=False
+    )
+    assert uncounted.revisions_used == 1
+    assert uncounted.revision == counted.revision + 1
+    assert _stored().revisions_used == 1
+
+
+def test_reset_revisions_zeroes_the_count(client: ClientConfig) -> None:
+    assert reset_revisions(client, ACME_TICKET) is None
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    record_revision(client, ACME_TICKET, asked_ids=[gap.id], disputes={})
+    reset = reset_revisions(client, ACME_TICKET)
+    assert reset is not None
+    assert reset.revisions_used == 0
+    assert _stored() == reset
+
+
+def test_a_reset_directive_lands_in_the_review_commit(
+    client: ClientConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    record_revision(client, ACME_TICKET, asked_ids=[gap.id], disputes={})
+    seen: list[int] = []
+
+    def hook(ledger: PlanLedger) -> ParkDirective:
+        seen.append(ledger.revisions_used)
+        return ParkDirective()
+
+    before = _stored()
+    commits = _count_commits(monkeypatch)
+    stored = _record_with(client, hook)
+    assert seen == [1]
+    assert len(commits) == 1
+    assert stored.revisions_used == 0
+    assert stored.decision_park is None
+    assert stored.revision == before.revision + 1
+    assert _stored() == stored
+
+
+def test_a_park_directive_stores_the_park_in_the_same_commit(
+    client: ClientConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = _record(client, PLAN_A, _decision("a"), _decision("b"), binding=True)
+    ids = tuple(record.id for record in seed.findings)
+    commits = _count_commits(monkeypatch)
+    first = _record_with(client, lambda _l: ParkDirective(decision_ids=ids))
+    assert len(commits) == 1
+    assert first.decision_park is not None
+    assert first.decision_park.ordinal == 1
+    assert first.decision_park.finding_ids == ids
+    assert first.revision == seed.revision + 1
+    second = _record_with(client, lambda _l: ParkDirective(decision_ids=ids[:1]))
+    assert second.decision_park is not None
+    assert second.decision_park.ordinal == 2
+    assert second.decision_park.finding_ids == ids[:1]
+    assert len(commits) == 2
+
+
+def test_no_directive_and_advisory_records_leave_the_count(
+    client: ClientConfig,
+) -> None:
+    (gap,) = _record(client, PLAN_A, _gap(), binding=True).findings
+    record_revision(client, ACME_TICKET, asked_ids=[gap.id], disputes={})
+    assert _record_with(client, lambda _l: None).revisions_used == 1
+    calls: list[PlanLedger] = []
+
+    def hook(ledger: PlanLedger) -> ParkDirective:
+        calls.append(ledger)
+        return ParkDirective()
+
+    advisory = _record_with(client, hook, binding=False)
+    assert calls == []
+    assert advisory.revisions_used == 1

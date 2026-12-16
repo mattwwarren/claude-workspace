@@ -1055,7 +1055,7 @@ directly (see §6 in [`session-disposition.md`](session-disposition.md)).
 | `merge_pending` | PR created but CI/merge gate not yet cleared (#899). Not a failure — the task parks with `pr_url` preserved; monitor/merge the PR. Do **not** re-dispatch. |
 | `scope_exceeded` | Scope rejection; the orchestrator relaxes the constraint and re-dispatches, or closes the ticket only when its acceptance criteria are verified satisfied (cite the merged PR/commit in the close comment) or it is verified duplicate/obsolete (cite the superseding ticket). |
 | `forbidden_area` | Forbidden-area rejection; the orchestrator updates constraints or reroutes. |
-| `blocked` | Triage `blocker.reason`. Check `blocker.retry_eligible` and `blocker.recovery_hint`. `blocker.reason: "plan_unreviewable"` / `"plan_unsound"` mean plan review needs orchestrator judgment — if the pipeline bounces repeatedly on an intricate ticket, use the **spec-driven subagent escape hatch** (§7) rather than retrying. A `blocked` at FINALIZE with `blocker.reason: "agent_block"` self-heals: dispatch auto-regresses the ticket to IMPL (up to 2 regressions, #770) — no operator action. |
+| `blocked` | Triage `blocker.reason`. Check `blocker.retry_eligible` and `blocker.recovery_hint`. `blocker.reason: "plan_unreviewable"` / `"plan_unsound"` mean plan review needs orchestrator judgment. On either PLAN lane (codex, or claude-native through `cw dev-queue plan-ledger`), `"plan_review_unconverged"` (an open blocking finding after the third revision) and `"plan_review_deadlock"` (an unchanged section or a dispute held twice) are not retry-eligible: read the findings in `blocker.details`, then answer with `cw dev-queue resolve <T> -c <C> --file <decisions.md>` (a deadlock needs new text; see the "Review rounds" bullet of the codex PLAN section below) — if the pipeline bounces repeatedly on an intricate ticket, use the **spec-driven subagent escape hatch** (§7) rather than retrying. A `blocked` at FINALIZE with `blocker.reason: "agent_block"` self-heals: dispatch auto-regresses the ticket to IMPL (up to 2 regressions, #770) — no operator action. |
 | `merge_gate_blocked` | A prior pipeline PR is still open. The orchestrator merges or closes it, then re-dispatches. The row has no PR of its own to repair, so its release is a plain `cw dev-queue requeue`, not a regress. Each consecutive park on the same gate backs the row off before it can be claimed again: 60 s, doubling to a 900 s cap (#2717). The page's `breadcrumbs` read `occurrence=N next_eligible_at=<ISO>`. `cw dev-queue requeue` bypasses the wait, and under `reap_policy: auto` the Variant B release clears it once the blocking PR is MERGED or CLOSED. The delays are fixed constants, not configurable; set the per-client `gate_block_backoff_enabled` setting to `false` to disable the rollout; the next claim ignores a gate-owned wait already stamped on a row (a usage-limit or spawn-error window still holds). While waiting, `cw dev-queue show` and lane summaries label the row `spawn_error_backoff`. To stop the park altogether for a client, set `merge_gate_enabled: false` in `clients.yaml` (#2851, operator-only; `cw doctor` lists it as `merge-gate/<client>`); the worker then skips Stage 4a, notes `merge gate disabled by client config` in `friction_highlights`, and never emits this status. Risk: a PR that conflicts with an open sibling is created anyway, and whichever merges second needs a manual rebase. |
 | `stale_dispatch` | **This** ticket already has an open, unmerged PR from an earlier dispatch (#1862) — distinct from `merge_gate_blocked`, which is about a *different* ticket's PR. The session found it and refused rather than re-implementing work already in review; `blocker.details` names the PR. Land or close that PR, then `cw dev-queue requeue <T> -c <client>`. Re-dispatching first just reproduces the refusal. |
 
@@ -4521,17 +4521,17 @@ fresh as the last stage that rewrote it. What each stage does on re-entry:
   round's prompt (#2213). The codex comment path is `github-issues`-only — a
   `codex` REVIEW backend on any other tracker has no in-process fetch op and
   cannot deliver comments. Binding constraints recorded with
-  `cw review constrain` are different: they reach the codex review prompt and
-  the codex fix loop from the cw row on **every** tracker, independent of the
+  `cw review constrain` are different: they reach the codex review prompt, the codex fix loop and the impl stage
+  from the cw row on **every** tracker, independent of the
   provenance marker and the operator login (#2964). The comment path is
   unchanged.
 
-**Binding constraints for the codex lane (#2964).** When a send-back must
-bind the codex reviewer and fix loop (for example "do not add `foo_bar`"),
+**Binding constraints for any lane (#2964, #4052).** When a send-back must
+bind the codex reviewer, its fix loop and IMPL (for example "do not add `foo_bar`"),
 save the constraint text with the Write tool to a scratch file and run
 `cw review constrain <T> -c <client> --file constraints.md` from the
 orchestrator session (refused only inside a headless worker). It appends one
-entry to the row's `operator_constraints`; the row is the source of truth.
+entry to the row's `operator_constraints`; the row is the source of truth. A plain requeue releases it: `cw dev-queue requeue <T> -c <client> --stage impl --regress` (IMPL reads it as `queue_metadata.operator_directions`, #3761, on the claude and codex lanes; opencode IMPL receives no operator directions, #3059); `--review-feedback-file` takes only the JSON PR-review payload. A comment the provenance rule reads as agent analysis (for example one carrying `<!-- cw-agent-authored -->`) carries no authority on any lane.
 The codex review prompt renders it as `## Binding Operator Constraints`, and
 the fix loop parses its prohibition sentences and parks a cycle that
 introduces a forbidden token or mechanism (`codex_fix_constraint_violation`).
@@ -5168,13 +5168,14 @@ document; cw, outside the turn, does everything else:
   from the worktree by `lstat` and untracked at `HEAD`). The plan passes, and
   `friction_highlights` carries `plan soundness degraded passed (optional
   document missing): <document>`. A present document, a `RISK` or `MUST_FIX`
-  verdict, a rejected finding or any other cause still blocks. A Plan Reviewer `MUST_FIX` first gets
-  one revision turn (a second read-only turn with its own `{plan_markdown}`
-  schema, validated by the Working-plan rule), then gate set B, the approval
+  verdict, a rejected finding or any other cause still blocks. A blocking
+  Plan Reviewer finding gets up to three revision turns (see "Review rounds"
+  below), each a read-only turn with its own `{plan_markdown, disputes}`
+  schema validated by the Working-plan rule, then gate set B, the approval
   check and the stations again; a Plan Soundness `MUST_FIX` blocks
-  `plan_unsound` at once. A `MUST_FIX` that persists blocks with the draft
-  fingerprint (`stage.errored` `error_kind: plan_revision_failed` when a
-  revision ran). cw stamps both sign-off markers into
+  `plan_unsound` at once, with no revision. A finding that persists blocks
+  with the draft fingerprint (`stage.errored` `error_kind:
+  plan_revision_failed` when a revision ran). cw stamps both sign-off markers into
   `.cw/plan.md` from clean verdicts only. On a park the stations are advisory
   and their findings ride in the park comment.
 - **Findings ledger (#4245, RFC 0024 P1).** Every codex PLAN exit that ran
@@ -5186,14 +5187,125 @@ document; cw, outside the turn, does everything else:
   (`retry_eligible: false`), before any park comment, revision turn or
   `.cw/plan.md` write; requeueing hits the same block. A write that is
   refused (over a size or count cap) or fails (disk error, lock timeout, the
-  row moved underneath it) never blocks: the previous ledger and digest stay,
-  nothing is truncated, and the result carries
-  `plan_ledger_not_recorded: <error class>`. A published plan completes the
+  row moved underneath it) on an advisory review never blocks: the previous
+  ledger and digest stay, nothing is truncated, and the result carries
+  `plan_ledger_not_recorded: <error class>`. Since #4254, the same failure on
+  a binding review (the Plan Reviewer review that gates the plan, including
+  the one after each revision) blocks `codex_error`, `retry_eligible: false`,
+  details `plan ledger not recorded: <error class>`, with no `.cw/plan.md`
+  written. A published plan completes the
   lineage; the next PLAN starts a new one that carries every unresolved
   `SHOULD_FIX` and `decision` finding forward as `carried_obligations`.
   There is no recovery command yet (#4291): the only supported manual recovery for
   an untrusted ledger is `cw dev-queue remove <T> -c <C>` and re-adding the
   ticket, which discards the row's other state too.
+- **Review rounds (#4254, RFC 0024 P3).** The binding Plan Reviewer review
+  runs on a delta basis: its prompt carries the whole plan, the ledger and the
+  changed sections.
+  - **Rounds.** Up to 3 revision turns (the revision after a `resolve`
+    resolutions turn is not charged). Each binding review advances the
+    ledger round. The reviewer returns one status per open ledger id (`open`
+    or `resolved`), and `reopened` with a cause for a resolved id a change
+    broke again. A missing, duplicate or unknown status, or `open` on a
+    resolved id, blocks `plan_unreviewable` with `Plan Reviewer returned
+    invalid statuses: ...` and no revision. A single `resolved` on an already
+    resolved id is ignored and adds the friction token `plan status ignored:
+    Plan Reviewer <id> reason=already_resolved`.
+  - **Disputes.** The reviser may return `disputes: [{id, evidence}]` for a
+    finding it holds is wrong. A disputed finding stays open and blocking
+    until the reviewer resolves it. A dispute for an unlisted, duplicate or
+    blank id is ignored with a `plan dispute ignored:` token.
+  - **Delta basis.** After the first binding review, a new finding in a
+    section the revision did not change, with no cited cause, is downgraded
+    `MUST_FIX` to `SHOULD_FIX` and does not gate (friction token
+    `plan delta downgrade: Plan Reviewer <id> reason=outside_changed_sections
+    MUST_FIX->SHOULD_FIX`; a reopening without a cause is
+    `reason=reopened_without_cause`). Citation findings and a first pass
+    still gate. This is separate from the record-only `plan rule downgrade`
+    token, which never gates.
+  - **Deadlock.** A blocking finding whose section is unchanged across two
+    post-revision reviews, or whose dispute is held twice (counted within one
+    ledger lineage), parks `plan_review_deadlock` (not retry-eligible). The
+    details, the posted `## Blocking Review Findings` comment and `blocker`
+    carry the reviewer's evidence, the planner's dispute and the rule that
+    fired. A finding still open after the third revision parks
+    `plan_review_unconverged`.
+  - **Release.** `cw dev-queue resolve <T> -c <C> --file <decisions.md>`
+    releases a deadlock: the resolution text reaches the reviewer and the
+    reviser, and the stuck and dispute counters of the deadlocked ids reset.
+    The text must differ from the previous resolution, or nothing is
+    appended and the deadlock repeats. A finding the reviewer resolves
+    clears the deadlock with no `resolve`.
+  - **Open decisions.** At the first binding review that leaves an open
+    `decision` finding (any severity, carried ones included), after the
+    deadlock check and before any gap revision, the codex PLAN stage parks
+    `ambiguities_pending_resolution` with `next_actions:
+    ["user_resolve_ambiguities"]`. One park comment carries every open
+    decision as a numbered item (numbered from 1, separate from the ledger
+    finding ids) with alternatives `(a)` (the reviewer's suggested fix) and
+    `(b)` (other: see the resolution text), then a `### Decision park <n>`
+    line naming the park's ordinal. Open gaps stay open on the ledger and are
+    not revised first; no advisory station runs and the scan round counter is
+    not charged. The resumed dispatch gets a fresh revision budget.
+  - **Answering a decision park.** Record the choices with `cw dev-queue
+    resolve <T> -c <C> --file <decisions.md>` and re-dispatch. The reviewer's
+    `resolved` on a decision counts only when, in the same dispatch the
+    reviewer runs, the PLAN turn settled that park's item from a source newer
+    than the park, claimed against the decision park comment itself.
+    Otherwise the status is recorded `open` with the friction token `plan
+    decision answer unattributed: Plan Reviewer <id>
+    reason=no_attributable_answer` and the decision re-parks under the next
+    ordinal (items `R<k>.A<n>`), so answer the new park. A settlement
+    accepted in a dispatch that then ends in a scan park is not carried
+    over. A partial answer re-parks the remainder, renumbered from 1; the
+    first answer to an item stands, and a changed answer reaches the stage
+    as the reviewer reopening the decision.
+  - **Unanswered requeue.** A re-dispatch with no resolution newer than the
+    park, no unapplied resolutions source and no tracker delta re-emits the
+    same park with no model turn, and posts it only when the ticket does not
+    already show it.
+  - **Decision lines.** A deadlock block still lists the open decisions
+    under `Plan Reviewer open decisions:`, ending with the `resolve` command.
+    Decision lines read `- Plan Reviewer (decision) [...] <id> ...`, so `cw
+    usage flow` counts the `- Plan Reviewer [MUST_FIX] ` gap lines under all
+    three plan-review reasons (`plan_unreviewable`, `plan_review_unconverged`,
+    `plan_review_deadlock`) and never a decision line.
+  - **`cw dev-queue approve`.** A PLAN row whose ledger is pending (an open
+    blocking gap or open decision, or an unreadable ledger) on a codex or
+    claude-native PLAN lane is re-queued at PLAN even with a signed plan comment; the approval is
+    recorded on the row but does not clear the ledger. The auto-adopt gate
+    recipe does the same and records `plan_ledger_pending: True` in its
+    event. The claim-time approved-draft bypass is also skipped.
+  - **Lane with no plan-review backend.** If a reviewed plan's ledger is
+    pending and the row's PLAN lane runs a backend with no plan-review lane
+    (opencode), no run on that lane can clear the ledger: `approve` refuses
+    with nothing changed, and the auto-adopt recipe skips the row (and the
+    park pages the operator). Either set the lane's PLAN backend to `codex` or
+    `claude-native` (or, while the row is PENDING, move it to such a lane)
+    and run `approve` again, or override with `cw dev-queue
+    requeue <T> -c <C> --stage impl` (needs a signed-off plan and no returned
+    plan awaiting signature).
+  - **Upgrade.** The ledger schema is 2. Findings recorded under schema 1 are
+    record-only: they stay in the ledger as history but do not gate, and the
+    next binding review is a full read that records what still applies. Restart
+    `cw dev-queue serve` after upgrading: an older cw reads a v2 ledger as
+    `too_new`. The optional `decision_park` field and the `revisions_used`
+    count are additive and keep schema 2, but a cw older than them reads a ledger this cw wrote as
+    `invalid`, not `too_new`, so upgrade every cw that dispatches or serves
+    the queue together.
+  The ledger's open SHOULD_FIX findings now reach implementation and code review
+  (#4255, RFC 0024 P7): an IMPL run that cannot read the ledger blocks
+  `impl_failed` with details `plan_obligations_unreadable: <reason>` (the codex
+  lane before its turn, the claude-native lane from the `plan_obligations` key
+  of `.claude/cw-context.json`), and a review prompt shows a "could not be
+  read" line instead of the list. The manual recovery is the same. An
+  obligation that needs a file outside the plan's files is left untouched by the
+  worker. The orchestrator reads it in the IMPL session's recorded result, as
+  `next_actions` entries `scope_owner_plan_obligation: <id> <path>`
+  (`stage_complete` only) and `friction_highlights` lines
+  `plan_obligation: <id> out_of_scope: <path> <reason>`, with
+  `cw session result <session-id> --field next_actions --field
+  friction_highlights`. Nothing in cw acts on them automatically.
 - **Format re-emit (#4247, RFC 0024 D-P8).** A codex PLAN whose text fails only one of `scope_tier_line`, `files_modified_heading` or `working_plan_heading` gets one read-only re-emit turn per dispatch, shared across revisions. cw accepts the re-emit only when it keeps every line but the named fixes and every gate passes on it; otherwise the original text and its block stand. The re-emit is not charged as an unproductive attempt, and its tokens are recorded under the PLAN stage.
 - **Artifacts and resume (#3464).** cw owns the leading bookkeeping block of
   `.cw/plan-draft.md` and renders it in grammar order on every write (a fresh

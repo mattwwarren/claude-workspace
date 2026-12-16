@@ -47,7 +47,6 @@ from cw.models.enums.queue_status import (
 from cw.models.enums.reap import ReapPolicy, ReapReason
 from cw.models.enums.session import (
     TERMINAL_SESSION_STATUSES,
-    WORKER_PURPOSES,
     CompletionReason,
     LastResultSource,
     LivenessBucket,
@@ -64,7 +63,6 @@ __all__ = [
     "TERMINAL_SESSION_STATUSES",
     "WATCHED_PR_SOURCE_DEPENDENCY_HOLD",
     "WATCHED_TYPES",
-    "WORKER_PURPOSES",
     "CodexHarvestOutcome",
     "CompletionReason",
     "DispatchSkipReason",

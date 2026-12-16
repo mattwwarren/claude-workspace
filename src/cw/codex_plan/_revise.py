@@ -12,47 +12,38 @@ accumulator section the prior draft carried still carried, and the
 ``## Self-Verified Premises`` entries byte-for-byte. On any failure the
 prior draft is kept.
 
-The review cycle (:func:`revision_cycle`): a binding Plan Reviewer MUST_FIX
-gets exactly one revision, then gate set B, the approval check and the
-stations again. A Plan Soundness MUST_FIX blocks ``plan_unsound`` at once
-(no revision on a headless round). A MUST_FIX that persists posts the
-``## Blocking Review Findings`` comment (``blocking-`` marker); any other
-station block takes no revision and posts nothing.
+A findings revision (#4254) answers with the disputing schema: the reviser
+fixes each listed finding or disputes it with evidence. The review rounds
+that drive it live in :mod:`cw.codex_plan._rounds`; this module keeps the
+turn, the Working-plan rule and the ``## Blocking Review Findings`` comment
+(``blocking-`` marker).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from typing import TYPE_CHECKING, Final
 
-from cw.codex_plan._approval import NO_APPROVAL, ApprovalFacts
 from cw.codex_plan._exits import (
     _Exit,
-    _gate,
-    _park,
     _with_friction,
-    _with_station_record,
     _write_draft_best_effort,
-    binding_stations,
 )
-from cw.codex_plan._reemit import repair_gate_set_b, repair_revision_headings
+from cw.codex_plan._reemit import repair_revision_headings
 from cw.codex_plan._result import (
-    PARK_STATUSES,
     STAGE_PLAN_REVIEWED,
     clean_plan_text,
 )
-from cw.codex_plan._stations import PLAN_REVIEWER
-from cw.codex_plan._text_turn import RevisionOutcome, plan_text_turn, refusal_block
-from cw.gh import BLOCKING_FINDINGS_HEADER
-from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH, compute_plan_draft_fingerprint
-from cw.stage_verification.plan_gates import check_large_tier_approval
+from cw.codex_plan._text_turn import RevisionOutcome, plan_text_turn
+from cw.plan_fingerprint import PLAN_DRAFT_RELATIVE_PATH
+from cw.plan_review import BlockingSection, render_blocking_comment
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from cw.auto_dev_result import AutoDevResult
     from cw.codex_plan._run import _McpTarget, _Run
-    from cw.codex_plan._stations import StationBlock, StationsOutcome
+    from cw.codex_plan._stations import StationBlock
 
 #: The revision prompt's first line. It never contains the PLAN addendum
 #: header, so a revision turn is never mistaken for a scan turn.
@@ -78,6 +69,20 @@ _BOOKKEEPING_PREFIX: Final = "<!-- plan-stage-"
 #: The ``stage.errored`` kind of an exhausted cycle whose revision ran.
 PLAN_REVISION_FAILED: Final = "plan_revision_failed"
 BLOCKING_FRICTION_PREFIX: Final = "blocking findings posted: "
+_PLAIN_ANSWER: Final = (
+    "Return one JSON object with one string field, plan_markdown: the whole "
+    "revised plan body, with no leading plan-stage- bookkeeping line and no "
+    "sign-off marker."
+)
+_DISPUTING_ANSWER: Final = (
+    "Return one JSON object with two fields. plan_markdown: the whole revised "
+    "plan body, with no leading plan-stage- bookkeeping line and no sign-off "
+    "marker. disputes: a list of {id, evidence}, [] when you dispute nothing. "
+    "Dispute a finding only when it is wrong: give its PF- id from the "
+    "findings below and evidence that shows why, quoting the plan or a source "
+    "file and line. A disputed finding stays open until the reviewer resolves "
+    "it. Fix every finding you do not dispute."
+)
 
 
 def _headings(text: str) -> list[str]:
@@ -138,13 +143,16 @@ def render_revision_prompt(
     findings: Sequence[str] = (),
     resolutions: str | None = None,
 ) -> str:
-    """The revision turn's stdin: the draft, what to address, and the rules."""
+    """The revision turn's stdin: the draft, what to address, and the rules.
+
+    With *findings* the turn may dispute a finding (#4254), so the answer
+    sentence names both fields; without, it is unchanged.
+    """
+    answer = _DISPUTING_ANSWER if findings else _PLAIN_ANSWER
     parts = [
         f"{REVISION_HEADER}.\n\n"
         "You revise one plan. You write no files and run no state-changing "
-        "command; cw validates and writes your answer. Return one JSON object "
-        "with one string field, plan_markdown: the whole revised plan body, "
-        "with no leading plan-stage- bookkeeping line and no sign-off marker.\n",
+        f"command; cw validates and writes your answer. {answer}\n",
         "Keep every one of these headings: "
         + ", ".join((*REQUIRED_HEADINGS, *ACCUMULATOR_HEADINGS))
         + " (the last four only when the draft has them). Carry every "
@@ -183,14 +191,16 @@ def revise_plan(
     prompt = render_revision_prompt(
         body=body, findings=findings, resolutions=resolutions
     )
-    outcome = plan_text_turn(run, target, prompt, label="revision")
+    outcome = plan_text_turn(
+        run, target, prompt, label="revision", disputing=bool(findings)
+    )
     if outcome.text is None:
         return outcome
     revised = outcome.text
     resolved = resolutions is not None
     rejection = check_working_plan(body, revised, resolutions=resolved)
     if rejection is not None:
-        return repair_revision_headings(
+        repaired = repair_revision_headings(
             run,
             target,
             text=revised,
@@ -199,17 +209,21 @@ def revise_plan(
             rerun=functools.partial(check_working_plan, body, resolutions=resolved),
             sentinel_tier=sentinel_tier,
         )
-    return RevisionOutcome(clean_plan_text(revised))
+        return dataclasses.replace(repaired, disputes=outcome.disputes)
+    return RevisionOutcome(clean_plan_text(revised), disputes=outcome.disputes)
 
 
 def render_blocking_findings(blocks: Sequence[StationBlock]) -> str:
-    """The #1815 comment: one ``### <Station> — MUST_FIX`` section per station."""
-    sections = [BLOCKING_FINDINGS_HEADER]
-    sections.extend(
-        f"### {block.role} — MUST_FIX\n\n" + "\n".join(block.must_fix)
-        for block in blocks
+    """The #1815 comment: one ``### <Station> — MUST_FIX`` section per station.
+
+    A block's open decisions (#4254) follow its section as their own paragraph.
+    """
+    return render_blocking_comment(
+        [
+            BlockingSection(str(block.role), block.must_fix, block.decision_section)
+            for block in blocks
+        ]
     )
-    return "\n\n".join(sections) + "\n"
 
 
 def blocking_findings_exit(
@@ -233,107 +247,8 @@ def blocking_findings_exit(
     )
 
 
-def _row_resolutions(run: _Run) -> str | None:
-    ordered = sorted(run.task.operator_resolutions, key=lambda r: r.round)
-    return "\n".join(f"- Round {r.round}: {r.text}" for r in ordered) or None
-
-
-def _after_revision(
-    run: _Run,
-    result: AutoDevResult,
-    revised: str,
-    approval: ApprovalFacts,
-    target: _McpTarget,
-    *,
-    prior: StationsOutcome,
-) -> tuple[str, StationsOutcome] | _Exit:
-    """Checkpoint, format repair, gate set B, the approval check, then the stations.
-
-    The approval facts were established on the pre-revision plan; a revised
-    plan that no longer matches the parked fingerprint consumes a comment
-    approval here (#3465 R4). A re-emitted text is checkpointed again before
-    the gates run on it. Every exit, and the returned outcome, carries
-    *prior*'s (the first round's) station records (#4246).
-    """
-    fingerprint = _write_draft_best_effort(run, revised)
-    repaired = repair_gate_set_b(
-        run,
-        result,
-        revised,
-        target,
-        stage=STAGE_PLAN_REVIEWED,
-        fingerprint=fingerprint,
-    )
-    if isinstance(repaired, _Exit):
-        return _with_station_record(repaired, prior)
-    if repaired != revised:
-        revised = repaired
-        _write_draft_best_effort(run, revised)
-    failure = _gate(result, revised)
-    if failure is not None:
-        return _with_station_record(
-            run.gate_blocked(failure, STAGE_PLAN_REVIEWED), prior
-        )
-    check = check_large_tier_approval(
-        result,
-        run.task,
-        compute_plan_draft_fingerprint(revised),
-        alternate=approval.alternate,
-        comment=approval.comment_approval(revised),
-    )
-    if check.result.status in PARK_STATUSES:
-        return _park(run, revised, check, prior=prior)
-    stations = binding_stations(run, revised).carrying(prior)
-    block = stations.block
-    if block is not None and block.must_fix:
-        exit_ = blocking_findings_exit(run, revised, block, revision_ran=True)
-        return _with_station_record(exit_, stations)
-    return revised, stations
-
-
-def revision_cycle(
-    run: _Run,
-    result: AutoDevResult,
-    plan_text: str,
-    stations: StationsOutcome,
-    *,
-    target: _McpTarget,
-    approval: ApprovalFacts = NO_APPROVAL,
-) -> tuple[str, StationsOutcome] | _Exit:
-    """Step 1f.4 on a binding station block (see the module docstring)."""
-    block = stations.block
-    if block is None or not block.must_fix:
-        return plan_text, stations
-    if block.role != PLAN_REVIEWER:
-        exit_ = blocking_findings_exit(run, plan_text, block, revision_ran=False)
-        return _with_station_record(exit_, stations)
-    outcome = revise_plan(
-        run,
-        target,
-        body=plan_text,
-        findings=block.must_fix,
-        resolutions=_row_resolutions(run),
-        sentinel_tier=result.scope.tier,
-    )
-    if outcome.exit is not None:
-        return _with_station_record(outcome.exit, stations)
-    if outcome.backend_refusal:
-        reason, details = refusal_block(outcome, "the plan revision turn")
-        exit_ = run.blocked(
-            STAGE_PLAN_REVIEWED,
-            reason,
-            details,
-            retry_eligible=True,
-            plan_draft_fingerprint=_write_draft_best_effort(run, plan_text),
-        )
-        return _with_station_record(exit_, stations)
-    if outcome.text is None:
-        exit_ = blocking_findings_exit(run, plan_text, block, revision_ran=True)
-        return _with_station_record(exit_, stations)
-    return _after_revision(run, result, outcome.text, approval, target, prior=stations)
-
-
 __all__ = [
+    "BLOCKING_FRICTION_PREFIX",
     "REQUIRED_HEADINGS",
     "REVISION_HEADER",
     "RevisionOutcome",
@@ -341,5 +256,4 @@ __all__ = [
     "check_working_plan",
     "render_revision_prompt",
     "revise_plan",
-    "revision_cycle",
 ]

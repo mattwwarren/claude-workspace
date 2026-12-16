@@ -11,6 +11,7 @@ from cw.cli.spawn import _spawn_close_impl
 from cw.models import HOOK_CONTEXT_RELATIVE_PATH, SessionStatus
 from cw.native_daemon import FakeNativeDaemonClient
 from cw.orchestrator_session import (
+    monitor_launch_args,
     orchestrator_mcp_config_path,
     write_orchestrator_mcp_config,
 )
@@ -27,6 +28,18 @@ def test_close_removes_orchestrator_mcp_config(
 ) -> None:
     _seed_daemon_session(tmp_path, tmp_config_dir, session_id="orch0001")
     path = write_orchestrator_mcp_config("orch0001", "test-client")
+
+    _spawn_close_impl(session_id="orch0001", native_daemon=mock_native_daemon)
+
+    assert not path.exists()
+
+
+def test_close_removes_orchestrator_plugin(
+    tmp_path: Path, tmp_config_dir: Path, mock_native_daemon: FakeNativeDaemonClient
+) -> None:
+    _seed_daemon_session(tmp_path, tmp_config_dir, session_id="orch0001")
+    path = Path(monitor_launch_args("orch0001", "test-client")[-1])
+    assert path.exists()
 
     _spawn_close_impl(session_id="orch0001", native_daemon=mock_native_daemon)
 

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from cw.auto_dev_result import SCOPE_TIER_LARGE
 from cw.codex_plan._approval import APPROVAL_LINE
 from cw.codex_stage_post import post_stage_comment
+from cw.plan_review import decision_park_heading
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -121,16 +122,25 @@ def render_park_comment(
     advisory_findings: Sequence[str],
     mismatch: bool = False,
     note: str | None = None,
+    open_findings: Sequence[str] = (),
+    decision_ordinal: int | None = None,
 ) -> str:
     """The consolidated park comment for a park exit.
 
-    Sections, in order: the numbered open items, *note* (a capped or
+    Sections, in order: the numbered open items, the decision park line
+    (when *decision_ordinal* is given, #4256), *note* (a capped or
     stub-blocked round's ``### Round blocked`` explanation, #3464), ``### How
     to answer`` (when an item is open), the advisory station findings (when
-    any), ``### Approval requested`` (Large tier) and the draft. It never
-    prints the pre-flight resolutions marker literal.
+    any), the findings still open on the plan findings ledger (when any,
+    #4254), ``### Approval requested`` (Large tier, never on a decision park)
+    and the draft. It never prints the pre-flight resolutions marker literal.
     """
     sections = [PARK_HEADER, _scan_items(result)]
+    if decision_ordinal is not None:
+        sections.append(
+            f"{decision_park_heading(decision_ordinal)}\n\n"
+            "The numbered items above are open decisions from plan review."
+        )
     if note is not None:
         sections.append(f"### Round blocked\n\n{note}")
     if result.ambiguities or result.premises:
@@ -140,7 +150,11 @@ def render_park_comment(
             "### Advisory plan-review findings (address in the same round)\n\n"
             + "\n".join(advisory_findings)
         )
-    if result.scope.tier == SCOPE_TIER_LARGE:
+    if open_findings:
+        sections.append(
+            "### Findings still open on the ledger\n\n" + "\n".join(open_findings)
+        )
+    if decision_ordinal is None and result.scope.tier == SCOPE_TIER_LARGE:
         sections.append(
             _approval_requested(
                 ticket_id,

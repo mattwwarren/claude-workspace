@@ -48,6 +48,7 @@ from cw.plan_fingerprint import (
     parse_leading_block,
     render_leading_block,
 )
+from cw.plan_review import PlanSettlement
 from cw.stage_verification.plan_gates import (
     PLAN_PENDING_APPROVAL,
     PLAN_STAGE_COMPLETE,
@@ -77,9 +78,6 @@ RESUME_FRICTION: Final = (
     "resumed plan from .cw/plan-draft.md — prior blocked/parked attempt"
 )
 DECISIONS_NOT_RECORDED_PREFIX: Final = "plan_decisions_not_recorded: "
-#: The findings ledger (#4245) refused or failed a write; the stage goes on:
-#: ``plan_ledger_not_recorded: <exception class>``.
-PLAN_LEDGER_NOT_RECORDED_PREFIX: Final = "plan_ledger_not_recorded: "
 #: A completing run replaced an existing ``.cw/plan.md`` (#3498):
 #: ``plan_md_replaced: old=<fp|unreadable> new=<fp> backup=<ok|failed>``.
 PLAN_MD_REPLACED_PREFIX: Final = "plan_md_replaced: "
@@ -116,21 +114,6 @@ _SENTINEL_OPEN: Final = "<<<AUTO_DEV_RESULT"
 _FINGERPRINT_CLAIM: Final = "0" * 64
 
 
-class PlanSettlement(BaseModel):
-    """One operator reply the turn transcribed into a settlement token (#3464).
-
-    A claim, never a fact: cw validates every field against the grammar, the
-    park comment it computed and the operator-authority sources before it
-    writes a ``plan-stage-settled`` line.
-    """
-
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-
-    item_id: str
-    token: str
-    source: str
-
-
 class PlanTurnDocument(BaseModel):
     """The PLAN turn's ``-o`` document: plan text, framed sentinel, settlements.
 
@@ -151,6 +134,25 @@ class ReviseTurnDocument(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     plan_markdown: str
+
+
+class FindingDispute(BaseModel):
+    """One revise-turn dispute: a ledger id and the evidence it is wrong (#4254)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    id: str
+    evidence: str
+
+
+class DisputingReviseDocument(ReviseTurnDocument):
+    """A findings revision's ``-o`` document: the plan plus its disputes (#4254).
+
+    ``disputes`` is nullable because strict mode makes a defaulted field so;
+    ``None`` and ``[]`` both mean none.
+    """
+
+    disputes: list[FindingDispute] | None = None
 
 
 @dataclass(frozen=True)

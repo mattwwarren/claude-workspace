@@ -31,7 +31,9 @@ import yaml
 
 from cw._git import is_ancestor, run_git
 from cw.atomic import atomic_write_bytes
-from cw.codex_plan import (
+from cw.codex_plan import draft_body
+from cw.plan_fingerprint import compute_plan_draft_fingerprint
+from cw.plan_review import (
     ABSENCE_RULE_IDS,
     PLAN_CATEGORIES,
     PLAN_CHECKS,
@@ -40,10 +42,8 @@ from cw.codex_plan import (
     PLAN_RULES,
     PlanFinding,
     assess_finding,
-    draft_body,
     render_rule_list,
 )
-from cw.plan_fingerprint import compute_plan_draft_fingerprint
 from cw.reconcile import ticket_id_for_session
 from cw.usage_flow import MUST_FIX_LINE_PREFIX
 
@@ -467,7 +467,7 @@ def _cmd_freeze(args: argparse.Namespace) -> int:
         "m0_manifest_sha256": _sha256_file(snap / "MANIFEST.sha256"),
         "plan_manifest_sha256": args.plan_manifest_sha256,
         "rule_list_version": PLAN_RULE_LIST_VERSION,
-        "rule_list_sha256": _sha256_bytes(render_rule_list().encode("utf-8")),
+        "rule_list_sha256": _sha256_bytes(render_rule_list("codex").encode("utf-8")),
         "excluded_findings": excluded,
         "findings": ordered,
     }
@@ -708,7 +708,7 @@ def _load_inputs(root: Path) -> Inputs:
     corpus = json.loads((root / "corpus.json").read_text(encoding="utf-8"))
     if corpus.get("rule_list_version") != PLAN_RULE_LIST_VERSION or corpus.get(
         "rule_list_sha256"
-    ) != _sha256_bytes(render_rule_list().encode("utf-8")):
+    ) != _sha256_bytes(render_rule_list("codex").encode("utf-8")):
         _message = (
             "rule-list drift: the frozen corpus was built from a different rule list"
         )

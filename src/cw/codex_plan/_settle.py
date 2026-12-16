@@ -1,7 +1,7 @@
 """Validate the PLAN turn's settlement claims and check the deferred stubs (#3464).
 
 The read-only turn transcribes operator replies into closed-vocabulary
-settlement tokens (:class:`~cw.codex_plan._result.PlanSettlement`); every
+settlement tokens (:class:`~cw.plan_review.PlanSettlement`); every
 claim is checked here before cw writes a ``plan-stage-settled`` line. A claim
 cw cannot verify is unmappable: the item stays open and re-parks, bounded by
 the round cap (fail closed).
@@ -26,21 +26,19 @@ from typing import TYPE_CHECKING, Final
 
 from cw.codex_plan._post import PARK_HEADER
 from cw.plan_fingerprint import settled_line
+from cw.plan_review import ITEM_ID, ROW_SETTLEMENT_PREFIX
 from cw.tracker_post import strip_trailing_marker
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
 
-    from cw.codex_plan._result import PlanSettlement
+    from cw.plan_review import PlanSettlement
     from cw.ticket_snapshot import SnapshotComment, TicketSnapshot
 
-#: The source spelling of a row resolution (``row:<round>``).
-ROW_SETTLEMENT_PREFIX: Final = "row:"
 #: The stub text a deferred premise carries until a scan classifies it.
 DEFERRED_STUB: Final = "PENDING — agent must supply on next scan"
 _DEFERRED_HEADING: Final = "## Deferred Premises"
 
-_ITEM_ID = re.compile(r"(?:R(?P<round>[0-9]+)\.)?(?P<letter>[AP])(?P<number>[0-9]+)")
 _ALT_TOKEN = re.compile(r"ALT-(?P<letter>[a-z])")
 _NUMBERED_LINE = re.compile(r"^(?P<number>[0-9]+)\. ")
 #: The ``(part i of n)`` label ``cw.tracker_post.wrap_part`` puts first in a split.
@@ -215,7 +213,7 @@ def _rejection(
     """Why *claim* is unmappable, or ``None`` when cw accepts it."""
     if park.ordinal == 0:
         return "no park comment"
-    match = _ITEM_ID.fullmatch(claim.item_id)
+    match = ITEM_ID.fullmatch(claim.item_id)
     if match is None:
         return "not an item id"
     return _grammar_rejection(claim, match, park) or _context_rejection(
@@ -267,7 +265,6 @@ def unresolved_stubs(plan_text: str) -> list[str]:
 
 __all__ = [
     "DEFERRED_STUB",
-    "ROW_SETTLEMENT_PREFIX",
     "ParkState",
     "SettleOutcome",
     "park_state",

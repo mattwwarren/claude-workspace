@@ -2,10 +2,10 @@ version: 1
 docs:
   plan:
     file: .claude/commands/auto-dev-plan.md
-    sha256: 5b67ea529cbecf2077ae0cfcb814ae71948b64b3e09ab922da8d775968ecf7e3
-    chars: 143545
-    uncited_chars: 43611
-    rfc_paragraph_chars: 111442
+    sha256: ddd3eb9152eb45b50c31daa50bd6ba066d7eb8be33946aa529222ecc4d697ae9
+    chars: 143026
+    uncited_chars: 45555
+    rfc_paragraph_chars: 106273
     rows:
     - id: plan-15a5494c
       start_line: 13
@@ -24,8 +24,8 @@ docs:
         rejects use of the cached .cw/context.json fields (codex lane prefetch in cw.codex_plan._prompt
         does not cover this prose).
     - id: plan-21f81b7a
-      start_line: 35
-      end_line: 35
+      start_line: 46
+      end_line: 46
       kind: list-item
       chars: 1788
       refs:
@@ -39,8 +39,8 @@ docs:
       note: Resume check and friction entry are claude-lane prose; the codex read_resume_draft path does
         not cover the claude worker, and nothing validates the round-counter read.
     - id: plan-e6daec82
-      start_line: 42
-      end_line: 42
+      start_line: 53
+      end_line: 53
       kind: list-item
       chars: 1136
       refs:
@@ -54,8 +54,8 @@ docs:
       note: PIPELINE_FIXED_HEADERS in src/cw/gh/issues.py is the machine-readable header set, but nothing
         blocks the claude worker from treating a pipeline comment as an existing plan.
     - id: plan-eecc07f0
-      start_line: 46
-      end_line: 50
+      start_line: 57
+      end_line: 61
       kind: list-item
       chars: 1449
       refs:
@@ -68,8 +68,8 @@ docs:
       note: Decision branching (extract vs regenerate, plan_source value) is model judgment; no validator
         checks the branch taken.
     - id: plan-a886dc56
-      start_line: 57
-      end_line: 57
+      start_line: 68
+      end_line: 68
       kind: paragraph
       chars: 901
       refs:
@@ -84,8 +84,8 @@ docs:
       note: Marker grep scope (live fetch, body plus comments, exclusion of the Multi-Marker Gate Blocked
         header) is performed by the model; no mechanism enforces it in the claude lane.
     - id: plan-9655ac06
-      start_line: 62
-      end_line: 62
+      start_line: 73
+      end_line: 73
       kind: paragraph
       chars: 1867
       refs:
@@ -99,8 +99,8 @@ docs:
         but reading them first, injecting by round, and the friction entry are worker obligations with
         no validator.
     - id: plan-9b5e950c
-      start_line: 66
-      end_line: 66
+      start_line: 78
+      end_line: 78
       kind: paragraph
       chars: 842
       refs:
@@ -115,8 +115,8 @@ docs:
       note: Body-over-comment precedence and excluding body markers from the tally are model procedure
         in the claude lane; only the codex lane has code (discover_resolutions_source).
     - id: plan-8fc0696e
-      start_line: 70
-      end_line: 70
+      start_line: 85
+      end_line: 85
       kind: list-item
       chars: 1359
       refs:
@@ -131,8 +131,8 @@ docs:
         worker; the codex lane implements it in src/cw/codex_plan/_tracker.py but that does not bind this
         doc's worker.
     - id: plan-1feead3f
-      start_line: 106
-      end_line: 106
+      start_line: 127
+      end_line: 127
       kind: list-item
       chars: 1191
       refs:
@@ -147,8 +147,8 @@ docs:
         drift against the Files Modified section, but exit 2 for a missing or unparseable section fails
         open, and the bullet form, path-first order, and test/__init__.py inclusion are not rejected.'
     - id: plan-a1ec216b
-      start_line: 109
-      end_line: 109
+      start_line: 130
+      end_line: 130
       kind: list-item
       chars: 1117
       refs:
@@ -161,8 +161,8 @@ docs:
       note: Recommendation line format is checked only by prose procedure (Step 4a.0 partition, malformed
         becomes PARK); grep of src/cw and .claude/scripts for Recommendation finds no parser.
     - id: plan-ef3b9b59
-      start_line: 122
-      end_line: 122
+      start_line: 143
+      end_line: 143
       kind: paragraph
       chars: 1150
       refs:
@@ -175,8 +175,8 @@ docs:
       note: Best-effort checkpoint write of .cw/plan-draft.md by the model; nothing records or requires
         it.
     - id: plan-84942768
-      start_line: 143
-      end_line: 143
+      start_line: 164
+      end_line: 164
       kind: paragraph
       chars: 1081
       refs:
@@ -190,8 +190,8 @@ docs:
       note: 'Partly covered: src/cw/plan_fingerprint.py leading_bookkeeping_end parses the closed grammar,
         but an off-grammar line is only treated as hash material, not rejected, in the claude lane.'
     - id: plan-0c63de1d
-      start_line: 165
-      end_line: 165
+      start_line: 186
+      end_line: 186
       kind: paragraph
       chars: 936
       refs:
@@ -204,8 +204,8 @@ docs:
       note: Round-qualified id spelling is regex-parsed in src/cw/plan_fingerprint.py (_SETTLED_LINE)
         but a non-conforming id is not rejected for the claude worker; the park ordinal k is model-computed.
     - id: plan-1f68b6a3
-      start_line: 170
-      end_line: 170
+      start_line: 191
+      end_line: 191
       kind: paragraph
       chars: 592
       refs:
@@ -219,8 +219,8 @@ docs:
       note: 'Partly covered: plan_fingerprint.parse_leading_block and render_leading_block fix the order,
         used by the codex lane''s write_plan_draft; claude-lane rewrites are model-authored and not validated.'
     - id: plan-d98ef6e5
-      start_line: 184
-      end_line: 184
+      start_line: 205
+      end_line: 205
       kind: paragraph
       chars: 538
       refs:
@@ -235,8 +235,8 @@ docs:
       note: cw computes operator_resolutions_source and the applied-line regex accepts row:<N>[:<sha>],
         but the worker transcribing the source into the attempted marker is not checked.
     - id: plan-fe64deed
-      start_line: 188
-      end_line: 188
+      start_line: 209
+      end_line: 209
       kind: paragraph
       chars: 667
       refs:
@@ -250,8 +250,8 @@ docs:
       note: The round counter and cap of 2 are enforced by the model per the Step 4c cap check; cw only
         passes the line through (plan_fingerprint._ROUND_LINE) and the codex lane writes round 0.
     - id: plan-ce2341d9
-      start_line: 198
-      end_line: 198
+      start_line: 219
+      end_line: 219
       kind: paragraph
       chars: 3792
       refs:
@@ -268,8 +268,8 @@ docs:
       pinned_by:
       - tests/test_check_premise_evidence.py
     - id: plan-fbc8f222
-      start_line: 200
-      end_line: 210
+      start_line: 221
+      end_line: 231
       kind: paragraph
       chars: 3728
       refs:
@@ -289,8 +289,8 @@ docs:
         put in the prompt. The ticket ref is part of the literal heading name `## Premises To Re-Verify
         (stale carried-forward, #2343)`.'
     - id: plan-77da1dc3
-      start_line: 216
-      end_line: 216
+      start_line: 237
+      end_line: 237
       kind: paragraph
       chars: 548
       refs:
@@ -303,8 +303,8 @@ docs:
       note: 'Partly covered: PIPELINE_FIXED_HEADERS in src/cw/gh/issues.py makes readers drop comments
         with this header, but nothing checks the claude worker actually posts under it.'
     - id: plan-ef2bba59
-      start_line: 218
-      end_line: 221
+      start_line: 239
+      end_line: 242
       kind: paragraph
       chars: 1563
       refs:
@@ -317,38 +317,33 @@ docs:
       incidental: true
       note: Interactive-path AskUserQuestion handling and the Impact/Resolution skip rules are model procedure;
         no mechanical check.
-    - id: plan-4f2b0449
-      start_line: 227
-      end_line: 227
+    - id: plan-94b47522
+      start_line: 248
+      end_line: 248
       kind: paragraph
-      chars: 1446
+      chars: 1405
       refs:
       - '#1683'
       contract_id: null
       snippet: '**Draft-persistence rule (every Stage-1 human-gated headless exit with a plan in hand).**
         Before ANY headless EXIT that'
       disposition: guidance
-      incidental: true
-      note: Draft-persistence before headless exits is a model write to .cw/plan-draft.md; cw only reads
-        it back (bind_claimed_fingerprint fails when a claimed draft is missing, which covers the fingerprint
-        claim, not the persistence obligation).
-    - id: plan-aa9e27b9
-      start_line: 229
-      end_line: 229
+      incidental: false
+    - id: plan-d6730e60
+      start_line: 250
+      end_line: 250
       kind: paragraph
-      chars: 1242
+      chars: 1021
       refs:
       - '#2154'
       contract_id: null
       snippet: '**Draft-rewrite rule (every write to `.cw/plan-draft.md`, #2154).** Any step that rewrites
         `.cw/plan-draft.md` — not onl'
       disposition: guidance
-      incidental: true
-      note: Carry-forward of bookkeeping lines on every draft rewrite is model procedure; no validator
-        compares the rewritten block.
+      incidental: false
     - id: plan-6cb9f8f5
-      start_line: 231
-      end_line: 231
+      start_line: 252
+      end_line: 252
       kind: paragraph
       chars: 2031
       refs:
@@ -363,8 +358,8 @@ docs:
         orchestrator prose in the claude lane; the codex lane has stations code but nothing binds this
         worker.
     - id: plan-0e3bb2f5
-      start_line: 233
-      end_line: 234
+      start_line: 254
+      end_line: 255
       kind: paragraph
       chars: 926
       refs:
@@ -379,11 +374,11 @@ docs:
       note: 'Consolidated park is an instruction to read the appendix section and assemble one comment;
         cw signal-park stamps the park but does not check the comment content. The ref is part of the
         quoted appendix section title `Consolidated park (single-exit rule, #1650)`.'
-    - id: plan-61267fc9
-      start_line: 236
-      end_line: 245
+    - id: plan-38016133
+      start_line: 257
+      end_line: 266
       kind: paragraph
-      chars: 3013
+      chars: 2985
       refs:
       - '#1500'
       - '#1274'
@@ -391,12 +386,10 @@ docs:
       snippet: '**Step 4a.0 — Recommendation format check (pre-partition, headless only, #1500).** - Before
         the partition below, if an `'
       disposition: guidance
-      incidental: true
-      note: Single bounded re-prompt for missing Recommendation lines, identity matching and the friction
-        entry are model procedure; no code parses Recommendation lines.
+      incidental: false
     - id: plan-08442c64
-      start_line: 249
-      end_line: 253
+      start_line: 270
+      end_line: 274
       kind: paragraph
       chars: 1808
       refs:
@@ -410,8 +403,8 @@ docs:
         applies them by reading the prose (grep of src/ and .claude/scripts for the adoption vocabulary
         and malformed_recommendation_count finds no implementation).
     - id: plan-8d1187cb
-      start_line: 257
-      end_line: 259
+      start_line: 278
+      end_line: 280
       kind: paragraph
       chars: 808
       refs:
@@ -423,8 +416,8 @@ docs:
       incidental: false
       note: Worked examples of the prose-adoption rule; nothing mechanical backs them.
     - id: plan-ab04b0c9
-      start_line: 261
-      end_line: 261
+      start_line: 282
+      end_line: 282
       kind: paragraph
       chars: 960
       refs:
@@ -439,8 +432,8 @@ docs:
       pinned_by:
       - tests/test_premise_impact_gate.py
     - id: plan-33072d31
-      start_line: 263
-      end_line: 263
+      start_line: 284
+      end_line: 284
       kind: paragraph
       chars: 1971
       refs:
@@ -456,8 +449,8 @@ docs:
       pinned_by:
       - tests/test_premise_impact_gate.py
     - id: plan-84b5152e
-      start_line: 265
-      end_line: 265
+      start_line: 286
+      end_line: 286
       kind: paragraph
       chars: 3864
       refs:
@@ -475,8 +468,8 @@ docs:
       pinned_by:
       - tests/test_premise_binding_resolution_gate.py
     - id: plan-27c276c8
-      start_line: 267
-      end_line: 267
+      start_line: 288
+      end_line: 288
       kind: paragraph
       chars: 2196
       refs:
@@ -491,8 +484,8 @@ docs:
       pinned_by:
       - tests/test_premise_evidence_binding.py
     - id: plan-13a52f68
-      start_line: 269
-      end_line: 269
+      start_line: 290
+      end_line: 290
       kind: paragraph
       chars: 1410
       refs:
@@ -507,8 +500,8 @@ docs:
       pinned_by:
       - tests/test_premise_impact_gate.py
     - id: plan-098f4724
-      start_line: 271
-      end_line: 271
+      start_line: 292
+      end_line: 292
       kind: paragraph
       chars: 866
       refs:
@@ -520,8 +513,8 @@ docs:
       incidental: true
       note: Telemetry tally computed by the model; no validator recomputes malformed_recommendation_count.
     - id: plan-fa343ece
-      start_line: 273
-      end_line: 283
+      start_line: 294
+      end_line: 304
       kind: paragraph
       chars: 10230
       refs:
@@ -547,8 +540,8 @@ docs:
         are model-applied edits to the plan text; the ref sits in the literal heading ''Premises To Re-Verify
         (stale carried-forward, #2343)''.'
     - id: plan-923488aa
-      start_line: 285
-      end_line: 285
+      start_line: 306
+      end_line: 306
       kind: paragraph
       chars: 574
       refs:
@@ -561,8 +554,8 @@ docs:
       note: Ordering statement for the stub check and cap check; on the claude lane both are performed
         by the model (the codex lane implements them in src/cw/codex_plan/_resume.py cap_check).
     - id: plan-3919f49b
-      start_line: 287
-      end_line: 307
+      start_line: 308
+      end_line: 328
       kind: paragraph
       chars: 8067
       refs:
@@ -579,8 +572,8 @@ docs:
         in src/cw/auto_dev_result/schema/_vocab.py) and cw body-sha computes the sha, but nothing enforces
         the cap or the stub check.
     - id: plan-989a422b
-      start_line: 309
-      end_line: 310
+      start_line: 330
+      end_line: 331
       kind: paragraph
       chars: 786
       refs:
@@ -593,8 +586,8 @@ docs:
       note: Exit/continue keying on parked and unverified is model-applied; the schema's premises-array
         invariant only rejects an empty premises_pending_verification array.
     - id: plan-1df9e571
-      start_line: 318
-      end_line: 321
+      start_line: 339
+      end_line: 342
       kind: paragraph
       chars: 3525
       refs:
@@ -608,8 +601,8 @@ docs:
       note: Placeholder-substitution instructions for the stage.entered payload and the exit bullets are
         model-applied prose.
     - id: plan-5ea76520
-      start_line: 323
-      end_line: 323
+      start_line: 344
+      end_line: 344
       kind: paragraph
       chars: 574
       refs:
@@ -621,8 +614,8 @@ docs:
       incidental: true
       note: Comment-note wording is model-written; no code posts or validates it.
     - id: plan-6d5a2ef3
-      start_line: 325
-      end_line: 325
+      start_line: 346
+      end_line: 346
       kind: paragraph
       chars: 858
       refs:
@@ -636,8 +629,8 @@ docs:
       pinned_by:
       - tests/test_premise_impact_gate.py
     - id: plan-5a83f367
-      start_line: 331
-      end_line: 331
+      start_line: 352
+      end_line: 352
       kind: paragraph
       chars: 271
       refs:
@@ -651,8 +644,8 @@ docs:
         called from cw result emit), but the obligation that sites cite the rule by name rather than restate
         it is a doc-authoring convention.
     - id: plan-bcc6b4c8
-      start_line: 338
-      end_line: 338
+      start_line: 359
+      end_line: 359
       kind: paragraph
       chars: 201
       refs:
@@ -665,8 +658,8 @@ docs:
       note: cw recomputes the fingerprint fresh at emit, but nothing rejects a model that persists an
         extra bookkeeping line in the draft (it would simply become hash material).
     - id: plan-1e2f3385
-      start_line: 343
-      end_line: 343
+      start_line: 364
+      end_line: 364
       kind: paragraph
       chars: 737
       refs:
@@ -680,8 +673,8 @@ docs:
         it); the prohibition on reading the fingerprint back from a comment is not mechanically enforced
         on the claude lane.
     - id: plan-b5275fba
-      start_line: 350
-      end_line: 350
+      start_line: 371
+      end_line: 371
       kind: paragraph
       chars: 549
       refs:
@@ -695,8 +688,8 @@ docs:
         _RESOLUTIONS_APPLIED_LINE, tested in tests/test_plan_fingerprint.py TestRowResolutionsSource),
         but that a resolution stays out of the draft and the Step 1a.0b keep/revoke decision are model-applied.
     - id: plan-c397180b
-      start_line: 359
-      end_line: 361
+      start_line: 380
+      end_line: 382
       kind: list-item
       chars: 503
       refs:
@@ -709,8 +702,8 @@ docs:
       note: Forbidden-area detection is a model-set scope.forbidden_touched boolean; no code detects migrations/auth
         paths (grep of src/ finds no detector, only the schema field).
     - id: plan-6155302d
-      start_line: 369
-      end_line: 370
+      start_line: 390
+      end_line: 391
       kind: list-item
       chars: 849
       refs:
@@ -723,8 +716,8 @@ docs:
       note: The --forbidden detector tokens are interpreted by the model from auto-dev-plan.md; no src/
         code implements them.
     - id: plan-d4c734d6
-      start_line: 385
-      end_line: 385
+      start_line: 406
+      end_line: 406
       kind: paragraph
       chars: 857
       refs:
@@ -739,8 +732,8 @@ docs:
         in src/cw/stage_verification/plan_gates.py is called only from src/cw/codex_plan); on the claude
         lane the model reads cw-context.json and applies the clauses.
     - id: plan-f70d7d6c
-      start_line: 387
-      end_line: 388
+      start_line: 408
+      end_line: 409
       kind: paragraph
       chars: 2648
       refs:
@@ -756,8 +749,8 @@ docs:
         the claude lane relies on the model evaluating them, though cw dev-queue approve stamps the row
         fields.
     - id: plan-9db91054
-      start_line: 393
-      end_line: 393
+      start_line: 414
+      end_line: 414
       kind: paragraph
       chars: 473
       refs:
@@ -770,8 +763,8 @@ docs:
       note: alternate_holds in src/cw/codex_plan/_approval.py implements it for codex only; the claude
         lane is model-evaluated.
     - id: plan-eac60e5a
-      start_line: 400
-      end_line: 400
+      start_line: 421
+      end_line: 421
       kind: paragraph
       chars: 72
       refs:
@@ -783,8 +776,8 @@ docs:
       note: Heading for the closed token grammar; has_approval_token in src/cw/codex_plan/_approval.py
         enforces it for codex only, nothing validates it on the claude lane.
     - id: plan-69371641
-      start_line: 406
-      end_line: 406
+      start_line: 427
+      end_line: 427
       kind: paragraph
       chars: 293
       refs:
@@ -797,8 +790,8 @@ docs:
       note: Codex lane checks the token in src/cw/codex_plan/_approval.py; the claude lane reads comments
         by prose only, and no claude-lane code treats the --post-marker comment as non-evidence.
     - id: plan-0193fd38
-      start_line: 411
-      end_line: 411
+      start_line: 432
+      end_line: 432
       kind: paragraph
       chars: 450
       refs:
@@ -811,8 +804,8 @@ docs:
       note: Manifest cites codex_plan/_approval.is_double_duty, which covers only the codex lane; the
         claude-native worker applies the rule by reading the prose.
     - id: plan-08a0c3b9
-      start_line: 416
-      end_line: 416
+      start_line: 437
+      end_line: 437
       kind: paragraph
       chars: 557
       refs:
@@ -825,8 +818,8 @@ docs:
       note: Manifest cites codex_plan/_approval.is_stale, which covers only the codex lane; the claude-native
         worker applies the rule by reading the prose.
     - id: plan-8be8109b
-      start_line: 421
-      end_line: 421
+      start_line: 442
+      end_line: 442
       kind: paragraph
       chars: 2073
       refs:
@@ -840,8 +833,8 @@ docs:
       note: check_large_tier_approval in stage_verification/plan_gates.py is called only from codex_plan;
         the claude lane has no code that quotes both fingerprints or evaluates the alternate.
     - id: plan-de81c52c
-      start_line: 426
-      end_line: 426
+      start_line: 447
+      end_line: 447
       kind: paragraph
       chars: 792
       refs:
@@ -854,8 +847,8 @@ docs:
       note: alternate_holds in codex_plan/_approval.py covers the codex lane only; the claude lane relies
         on the prose.
     - id: plan-c1ff4c7a
-      start_line: 443
-      end_line: 452
+      start_line: 464
+      end_line: 473
       kind: paragraph
       chars: 740
       refs:
@@ -868,23 +861,9 @@ docs:
       note: AutoDevResult validators (schema/_result.py _check_status_pairings, _check_next_actions_invariants)
         enforce pr null and terminal-reject next_actions for stale_dispatch, but nothing forces the model
         to choose stale_dispatch or the pr_already_open reason.
-    - id: plan-06563729
-      start_line: 478
-      end_line: 478
-      kind: paragraph
-      chars: 91
-      refs:
-      - '#175'
-      - '#176'
-      contract_id: null
-      snippet: 'Dispatch shape depends on mode (see issues #175 / #176 for the orphan hazard this avoids):'
-      disposition: guidance
-      incidental: true
-      note: The Stop hook (cw signal-stop) defers completion while subagents run, which limits the orphan
-        hazard, but nothing enforces serial spawning in headless mode.
     - id: plan-6443920a
-      start_line: 485
-      end_line: 485
+      start_line: 506
+      end_line: 506
       kind: paragraph
       chars: 200
       refs:
@@ -896,88 +875,48 @@ docs:
       incidental: true
       note: check_ticket_quotes.py checks quotes when run, but the doc is a trigger stub and the script
         is fail-open; nothing makes the model run it before each Plan Reviewer spawn.
-    - id: plan-fc090ebd
-      start_line: 500
-      end_line: 500
+    - id: plan-b358106e
+      start_line: 523
+      end_line: 523
       kind: paragraph
-      chars: 1821
+      chars: 1403
       refs:
       - '#1815'
       - '#2810'
       - '#1650'
       - '#2097'
       contract_id: plan.blocking-findings-comment-rule
-      snippet: '**Blocking-findings comment rule (#1815).** When a headless EXIT below leaves Stage 1
-        carrying a persisting MUST_FIX (`b'
+      snippet: '**Blocking-findings comment rule (#1815).** When a headless `blocked` EXIT below carries
+        a non-empty verdict `comment`,'
       disposition: guidance
       incidental: false
-      note: cw post-comment (src/cw/cli/post_comment.py) appends the cw-agent-authored marker and redacts,
-        covering the marker clause only; posting the findings, the header, station substitution and the
-        friction_highlights line are unenforced. The Tracker post seam (#2810) title is a name referenced
-        here.
-    - id: plan-baa8ffd8
-      start_line: 528
-      end_line: 528
+    - id: plan-e8484d81
+      start_line: 554
+      end_line: 554
       kind: paragraph
-      chars: 523
-      refs:
-      - '#2211'
-      contract_id: null
-      snippet: 'Re-spawn the **Plan** agent (`subagent_type: "Plan", model: "sonnet"`) (#2211) with the
-        current plan, the verbatim findi'
-      disposition: guidance
-      incidental: true
-      note: cw agent-spawn-pre refuses a forked or untyped spawn, covering typing only; the model pin,
-        the single revision cycle cap and re-running only triggering stations are unenforced in the claude
-        lane.
-    - id: plan-3382d19f
-      start_line: 532
-      end_line: 532
-      kind: paragraph
-      chars: 1301
-      refs:
-      - '#1502'
-      - '#1523'
-      contract_id: null
-      snippet: '**Citation-only revision (#1502, #1523).** Fires only when Step 1f.3 routes here because
-        every persisting Plan Reviewer'
-      disposition: guidance
-      incidental: true
-      note: 'The citation-only revision cycle and its 1-attempt cap are orchestrator prose in the claude
-        lane; codex_plan has no wiring for the ticket-quote pre-pass either (manifest plan.ticket-quote-pre-pass
-        defers to #3909).'
-    - id: plan-a19bc19b
-      start_line: 536
-      end_line: 536
-      kind: paragraph
-      chars: 832
+      chars: 737
       refs:
       - '#1778'
       contract_id: plan.headless-only-checkpoint-revised-draft
       snippet: '**Headless only — checkpoint the revised draft (#1778).** Immediately after the plan-revision
         agent returns a new plan t'
       disposition: guidance
-      incidental: true
-      note: codex_plan/_revise.py revision_cycle checkpoints drafts for the codex lane only; nothing in
-        the claude lane writes or checks the .cw/plan-draft.md checkpoint.
-    - id: plan-067521b1
-      start_line: 553
-      end_line: 553
+      incidental: false
+    - id: plan-527af226
+      start_line: 571
+      end_line: 571
       kind: paragraph
-      chars: 930
+      chars: 898
       refs:
       - '#1897'
       contract_id: plan.tier-re-verification-before-stamp
       snippet: '**Step 1g.0 — Tier re-verification before stamp (#1897).** Immediately before writing
         the `**Scope tier:**` line below,'
       disposition: guidance
-      incidental: true
-      note: check_scope_tier in stage_verification/plan_gates.py is called only from codex_plan and only
-        cross-checks the sentinel tier against the plan's tier line; the claude lane has no re-verification
-        before the stamp.
+      incidental: false
     - id: plan-88989753
-      start_line: 557
-      end_line: 557
+      start_line: 575
+      end_line: 575
       kind: list-item
       chars: 1281
       refs:
@@ -992,8 +931,8 @@ docs:
         detects the stale tier or enforces the draft write, the comment post or the stage.errored event
         in the claude lane. Names the Tracker post seam (#2810) and the #1815 convention.'
     - id: plan-26ae11dd
-      start_line: 568
-      end_line: 568
+      start_line: 586
+      end_line: 586
       kind: paragraph
       chars: 607
       refs:
@@ -1007,8 +946,8 @@ docs:
         functions only in the codex lane (plan_gates.check_scope_tier, check_large_tier_approval); the
         claude lane relies on the prose.
     - id: plan-484ace90
-      start_line: 573
-      end_line: 573
+      start_line: 591
+      end_line: 591
       kind: paragraph
       chars: 465
       refs:
@@ -1021,8 +960,8 @@ docs:
       note: codex_plan/_result.py write_plan_md persists plan.md for the codex lane only; no claude-lane
         check that .cw/plan.md exists when the plan stage completes.
     - id: plan-daa0f505
-      start_line: 579
-      end_line: 579
+      start_line: 597
+      end_line: 597
       kind: paragraph
       chars: 594
       refs:
@@ -1035,23 +974,21 @@ docs:
       note: cw dev-queue record-plan-decisions (src/cw/cli/dev_queue/plan_decisions.py) enforces idempotence,
         the plan-stage-only refusal and exit 3 on caps, but nothing makes the model run it or append the
         plan_decisions_not_recorded friction line.
-    - id: plan-a49ab90b
-      start_line: 581
-      end_line: 581
+    - id: plan-25c9332e
+      start_line: 599
+      end_line: 599
       kind: paragraph
-      chars: 541
+      chars: 828
       refs:
       - '#2097'
       contract_id: plan.then
       snippet: '**THEN** post the same plan as a comment on the ticket (the `tickets` role''s create-comment
         operation; skip for free-tex'
       disposition: guidance
-      incidental: true
-      note: post_issue_comment appends the agent marker for cw-posted comments, but the plan post here
-        goes through the tickets role's create-comment operation, so the marker line is the model's job.
+      incidental: false
     - id: plan-316b4ab9
-      start_line: 584
-      end_line: 584
+      start_line: 602
+      end_line: 602
       kind: paragraph
       chars: 426
       refs:
@@ -1064,8 +1001,8 @@ docs:
       note: The background-tool guard (cw background-tool-guard-pre) is a separate hook covering Bash
         backgrounding generally, not the sized timeout or the blocked/agent_block exit on this post.
     - id: plan-c7e56331
-      start_line: 633
-      end_line: 633
+      start_line: 651
+      end_line: 651
       kind: paragraph
       chars: 541
       refs:
@@ -1080,8 +1017,8 @@ docs:
         result_emit), but the transcript sentinel remains a fallback, so running emit first and framing
         last in the final message are unenforced.
     - id: plan-dbb4fc10
-      start_line: 638
-      end_line: 638
+      start_line: 656
+      end_line: 656
       kind: paragraph
       chars: 366
       refs:
@@ -1094,8 +1031,8 @@ docs:
       note: Codex and opencode carry the rule in prompts only (manifest cites _PLAN_CODEX_ADDENDUM); no
         mechanism detects a headless worker ending its turn with a question.
     - id: plan-2cc9388e
-      start_line: 682
-      end_line: 682
+      start_line: 700
+      end_line: 700
       kind: paragraph
       chars: 927
       refs:
@@ -1110,8 +1047,8 @@ docs:
         recomputes it from the draft, but plan_draft_fingerprint defaults to None, so omitting the key
         is not rejected.
     - id: plan-0d2eeec0
-      start_line: 686
-      end_line: 686
+      start_line: 704
+      end_line: 704
       kind: paragraph
       chars: 2171
       refs:
@@ -1129,10 +1066,10 @@ docs:
         on a Step 4c EXIT.
   impl:
     file: .claude/commands/auto-dev-impl.md
-    sha256: 79e5d115aafce3c46ef3ffe9dff7a5901418bba3c95db00c2db21818f3ea0539
-    chars: 89279
-    uncited_chars: 55998
-    rfc_paragraph_chars: 50212
+    sha256: 67580b0c158fdfd3480e35ab1f322c579a1005ab058dcfbcb3d61c17610eaebd
+    chars: 105656
+    uncited_chars: 80257
+    rfc_paragraph_chars: 47019
     rows:
     - id: impl-a1de00f5
       start_line: 10
@@ -1164,8 +1101,8 @@ docs:
       pinned_by:
       - tests/test_impl_operator_directions_docs.py
     - id: impl-c7f53bbe
-      start_line: 38
-      end_line: 49
+      start_line: 42
+      end_line: 53
       kind: paragraph
       chars: 870
       refs:
@@ -1181,8 +1118,8 @@ docs:
       pinned_by:
       - tests/test_impl_operator_directions_docs.py
     - id: impl-f088c71d
-      start_line: 59
-      end_line: 59
+      start_line: 100
+      end_line: 100
       kind: paragraph
       chars: 929
       refs:
@@ -1200,8 +1137,8 @@ docs:
       pinned_by:
       - tests/test_impl_plan_recovery_tracker_aware.py
     - id: impl-cecac603
-      start_line: 63
-      end_line: 63
+      start_line: 104
+      end_line: 104
       kind: paragraph
       chars: 3644
       refs:
@@ -1220,8 +1157,8 @@ docs:
         is a known vocabulary value (src/cw/auto_dev_result/schema/_vocab.py), not that the fetch happened.
         The row quotes the section title 'Guard-script path resolution and staleness marker (#2141)'.
     - id: impl-56218acb
-      start_line: 116
-      end_line: 116
+      start_line: 207
+      end_line: 207
       kind: heading
       chars: 56
       refs:
@@ -1232,34 +1169,22 @@ docs:
       incidental: false
       note: Heading only; its title is quoted with the ref by the orientation row. Backend refusal in
         the section body is covered by cw (see the Scope row), the claude-native steps are prose.
-    - id: impl-35b5f7c0
-      start_line: 145
-      end_line: 149
+    - id: impl-9fc979ba
+      start_line: 236
+      end_line: 239
       kind: list-item
-      chars: 346
+      chars: 284
       refs:
       - '#2983'
       - '#3059'
       contract_id: null
       snippet: '- Scope: this repair entry is specified for the claude-native impl path only. The OpenCode
         executor refuses any row carr'
-      disposition: enforced
-      incidental: true
-      evidence:
-      - kind: src
-        path: src/cw/stage_preflight/decision.py
-        symbol: first_unmet
-        what: An IMPL row carrying feedback on a harness whose capabilities block it (opencode blocks
-          any feedback, local blocks adopted rows) returns an Unmet with reason repair_entry_unsupported_backend,
-          which the executors turn into a blocked result before any agent runs.
-      - kind: test
-        path: tests/test_stage_preflight.py
-        symbol: test_a_feedback_impl_row_is_refused_where_the_harness_blocks_it
-        what: Asserts first_unmet refuses a feedback IMPL row with repair_entry_unsupported_backend for
-          both blocks_any_feedback and blocks_adopted.
+      disposition: guidance
+      incidental: false
     - id: impl-767b2209
-      start_line: 154
-      end_line: 154
+      start_line: 244
+      end_line: 244
       kind: heading
       chars: 37
       refs:
@@ -1271,8 +1196,8 @@ docs:
       note: Heading only; the section body is prose for the implementation agent (gate 2 still runs via
         the scope-conformance script).
     - id: impl-6676b166
-      start_line: 180
-      end_line: 180
+      start_line: 270
+      end_line: 270
       kind: heading
       chars: 36
       refs:
@@ -1284,8 +1209,8 @@ docs:
       note: Heading only; cw derives queue_metadata.regress_review_findings at spawn but the section body
         is prose.
     - id: impl-3adbcf98
-      start_line: 182
-      end_line: 196
+      start_line: 272
+      end_line: 286
       kind: paragraph
       chars: 1095
       refs:
@@ -1302,8 +1227,8 @@ docs:
       pinned_by:
       - tests/test_impl_regress_findings.py
     - id: impl-2df44cd6
-      start_line: 206
-      end_line: 206
+      start_line: 359
+      end_line: 359
       kind: heading
       chars: 91
       refs:
@@ -1314,8 +1239,8 @@ docs:
       incidental: true
       note: Heading only; the presence check is a prose bash snippet the model runs.
     - id: impl-dd7899d5
-      start_line: 222
-      end_line: 226
+      start_line: 375
+      end_line: 379
       kind: paragraph
       chars: 351
       refs:
@@ -1328,8 +1253,8 @@ docs:
       note: A pointer to the appendix section (verified present) with a read-it-now instruction; no mechanism
         checks the read. The row quotes the appendix section title containing '#766'.
     - id: impl-46142d18
-      start_line: 249
-      end_line: 252
+      start_line: 402
+      end_line: 405
       kind: paragraph
       chars: 310
       refs:
@@ -1346,8 +1271,8 @@ docs:
       pinned_by:
       - tests/test_cli_subagent_policy.py
     - id: impl-f91773cf
-      start_line: 255
-      end_line: 261
+      start_line: 408
+      end_line: 414
       kind: paragraph
       chars: 508
       refs:
@@ -1372,8 +1297,8 @@ docs:
         symbol: TestClassifyNamedSpawn.test_named_spawn_is_denied
         what: Asserts a named spawn gets the refusal reason.
     - id: impl-a0eb5d1d
-      start_line: 282
-      end_line: 291
+      start_line: 435
+      end_line: 444
       kind: paragraph
       chars: 831
       refs:
@@ -1391,8 +1316,8 @@ docs:
       pinned_by:
       - tests/test_impl_read_only_helper_docs.py
     - id: impl-900bf91f
-      start_line: 303
-      end_line: 303
+      start_line: 448
+      end_line: 448
       kind: heading
       chars: 47
       refs:
@@ -1403,8 +1328,8 @@ docs:
       incidental: true
       note: Heading only; the section body is prose rules for the model.
     - id: impl-290c4c0e
-      start_line: 314
-      end_line: 318
+      start_line: 459
+      end_line: 463
       kind: paragraph
       chars: 309
       refs:
@@ -1418,8 +1343,8 @@ docs:
       note: 'A pointer to the appendix section (verified present) with a read-it-now instruction; the
         rules after it are prose. The row quotes the appendix section title ''the #402 breach this codifies''.'
     - id: impl-ca94bb37
-      start_line: 331
-      end_line: 331
+      start_line: 476
+      end_line: 476
       kind: heading
       chars: 62
       refs:
@@ -1432,8 +1357,8 @@ docs:
       pinned_by:
       - tests/test_impl_guard_staleness_docs.py
     - id: impl-ea31bba2
-      start_line: 333
-      end_line: 337
+      start_line: 478
+      end_line: 482
       kind: paragraph
       chars: 401
       refs:
@@ -1449,8 +1374,8 @@ docs:
       pinned_by:
       - tests/test_impl_guard_staleness_docs.py
     - id: impl-e988efaa
-      start_line: 444
-      end_line: 444
+      start_line: 589
+      end_line: 589
       kind: paragraph
       chars: 1313
       refs:
@@ -1464,8 +1389,8 @@ docs:
         and fail closed, but the model decides to call them, hard-stop with the remedy line and validate
         the key in each fence; those steps are prose.
     - id: impl-9e4b7402
-      start_line: 447
-      end_line: 447
+      start_line: 592
+      end_line: 592
       kind: paragraph
       chars: 490
       refs:
@@ -1478,8 +1403,8 @@ docs:
       note: cw resolve-installed exists and exits non-zero on a miss, but the retry-then-block (impl_failed)
         steps are model-run prose that nothing checks.
     - id: impl-ef116fcc
-      start_line: 456
-      end_line: 464
+      start_line: 608
+      end_line: 616
       kind: list-item
       chars: 660
       refs:
@@ -1494,8 +1419,8 @@ docs:
       note: Pointer telling the model to read the appendix before any resume decision; the staleness script
         is invoked from prose and no claude-lane mechanism forces the read.
     - id: impl-45fc77a4
-      start_line: 477
-      end_line: 477
+      start_line: 629
+      end_line: 629
       kind: list-item
       chars: 461
       refs:
@@ -1509,8 +1434,8 @@ docs:
       note: Prompt-composition instruction for the implementer prompt; nothing validates what the worker
         passes on.
     - id: impl-474be9d3
-      start_line: 480
-      end_line: 480
+      start_line: 633
+      end_line: 633
       kind: list-item
       chars: 309
       refs:
@@ -1523,23 +1448,9 @@ docs:
       note: cw worktree merge-probe computes the conflict state, but the fetch, the merge-only-on-conflict
         decision and the merge are run by the model from the fence; the heading name in the runbook carries
         the ref.
-    - id: impl-1caabdc9
-      start_line: 501
-      end_line: 501
-      kind: paragraph
-      chars: 477
-      refs:
-      - '#2421'
-      contract_id: null
-      snippet: A merge conflict here is a BLOCK in friction — the worktree starts from a conflicted state
-        and cannot proceed. Exception
-      disposition: guidance
-      incidental: false
-      note: Friction BLOCK on a merge conflict and the regress-into-IMPL exception are prose-judged; the
-        dispatch backstop only covers the later unconcluded-merge case.
     - id: impl-9dbb4e5e
-      start_line: 528
-      end_line: 530
+      start_line: 683
+      end_line: 685
       kind: list-item
       chars: 209
       refs:
@@ -1556,8 +1467,8 @@ docs:
       pinned_by:
       - tests/test_not_main_checkout_docs.py
     - id: impl-8cb6db92
-      start_line: 531
-      end_line: 557
+      start_line: 686
+      end_line: 712
       kind: fence
       chars: 1388
       refs:
@@ -1572,8 +1483,8 @@ docs:
       pinned_by:
       - tests/test_not_main_checkout_docs.py
     - id: impl-ab8540ef
-      start_line: 558
-      end_line: 570
+      start_line: 713
+      end_line: 725
       kind: paragraph
       chars: 1084
       refs:
@@ -1588,71 +1499,9 @@ docs:
         exit-blocked-with-impl_failed reasons, skip-when-absent and stale-marker stop are model obligations.
       pinned_by:
       - tests/test_not_main_checkout_docs.py
-    - id: impl-dee41b88
-      start_line: 581
-      end_line: 581
-      kind: list-item
-      chars: 1333
-      refs:
-      - '#2421'
-      - '#2421'
-      contract_id: impl.pre-completion-merge-guard
-      snippet: '- **Pre-completion merge guard (#2421):** Before declaring `stage_complete` (and before
-        the push instruction above, if r'
-      disposition: guidance
-      incidental: false
-      note: Dispatch backstop (dispatch/impl_gates.py _should_gate_for_unconcluded_finalize_regress_merge)
-        parks a row with MERGE_HEAD still set, but resolving, committing, re-running gates, pushing and
-        emitting merge_in_progress are model obligations.
-    - id: impl-036e1b1a
-      start_line: 694
-      end_line: 694
-      kind: paragraph
-      chars: 592
-      refs:
-      - '#2436'
-      contract_id: impl.gate-helper-missing
-      snippet: '**Gate helper missing (#2436).** A fence that cannot resolve `gate_key.py` (after the
-        `cw resolve-installed` poll; its s'
-      disposition: guidance
-      incidental: true
-      note: cw resolve-installed polls and logs candidates, but the fence's exit and the headless EXIT
-        blocked impl_failed with the exact details string are prose obligations.
-      pinned_by:
-      - tests/test_gate_key_fences.py
-    - id: impl-ff2ebf7d
-      start_line: 698
-      end_line: 698
-      kind: paragraph
-      chars: 1136
-      refs:
-      - '#2676'
-      - '#2436'
-      - '#3210'
-      contract_id: impl.absent-owner-record
-      snippet: '**Absent owner record (#2676).** A gate path that exists while `cw-gate-owner-$GATE_KEY.json`
-        does not is treated as uno'
-      disposition: enforced
-      incidental: false
-      evidence:
-      - kind: script
-        path: .claude/scripts/gate_key.py
-        symbol: claim
-        what: claim publishes an owner record over an existing gate path that has no record and touches
-          nothing, so an absent record is treated as unowned.
-      - kind: script
-        path: .claude/scripts/gate_key.py
-        symbol: release
-        what: release removes the owner record only when it carries the presented per-claim generation,
-          so a cleanup from an older claim leaves a newer record.
-      - kind: test
-        path: tests/test_gate_key.py
-        symbol: test_claim_over_an_existing_gate_path_with_no_record_takes_it_and_touches_nothing
-        what: Pins that a claim over a record-less gate path succeeds with exit 0, records the generation
-          and leaves the path in place.
     - id: impl-f860e273
-      start_line: 708
-      end_line: 711
+      start_line: 805
+      end_line: 808
       kind: paragraph
       chars: 315
       refs:
@@ -1666,8 +1515,8 @@ docs:
       note: Informational pointer to the appendix section; the second check exists (dispatch/review_gates.py
         _should_gate_for_empty_diff) but the row imposes no obligation to enforce.
     - id: impl-b6883db9
-      start_line: 715
-      end_line: 715
+      start_line: 812
+      end_line: 812
       kind: list-item
       chars: 82
       refs:
@@ -1681,40 +1530,22 @@ docs:
         run_scope_conformance).
       pinned_by:
       - tests/test_scope_conformance_gate_docs.py
-    - id: impl-d1746972
-      start_line: 716
-      end_line: 814
+    - id: impl-d011d014
+      start_line: 813
+      end_line: 905
       kind: fence
-      chars: 6009
+      chars: 5266
       refs:
       - '#2944'
       - '#2337'
       contract_id: null
-      snippet: '```bash # Self-contained: shell state does not persist between fenced Bash calls, and
-        # the ambient cwd may be $TMPWT. E'
-      disposition: guidance
-      incidental: true
-      note: Shell fence invoking the scope-conformance script and the approval-ancestry check; logic lives
-        in the prose fence, doc-invoked.
-      pinned_by:
-      - tests/test_scope_conformance_gate_docs.py
-    - id: impl-abf5bffe
-      start_line: 815
-      end_line: 815
-      kind: paragraph
-      chars: 1253
-      refs:
-      - '#2141'
-      contract_id: null
-      snippet: Resolution follows "Guard-script path resolution and staleness marker (#2141)" above for
-        the marker gate, but this call
+      snippet: '```bash { IFS= read -r -d '''' GATE_BODY <<''CW_STEP25_GATE2'' || : # Self-contained:
+        shell state does not persist between f'
       disposition: guidance
       incidental: false
-      note: Explanation of why the fence derives SESSION_WT from the worktree list; describes prose-run
-        shell, no independent mechanism.
     - id: impl-b0b10337
-      start_line: 833
-      end_line: 833
+      start_line: 926
+      end_line: 926
       kind: paragraph
       chars: 1308
       refs:
@@ -1730,8 +1561,8 @@ docs:
       pinned_by:
       - tests/test_scope_conformance_gate_docs.py
     - id: impl-d7342451
-      start_line: 835
-      end_line: 835
+      start_line: 928
+      end_line: 928
       kind: paragraph
       chars: 643
       refs:
@@ -1743,37 +1574,21 @@ docs:
       incidental: true
       note: Repair-entry skip is implemented inside the prose fence (jq test on cw-context.json) and the
         friction key is recorded by the model.
-    - id: impl-a9c8561a
-      start_line: 837
-      end_line: 845
+    - id: impl-f178333c
+      start_line: 930
+      end_line: 938
       kind: paragraph
-      chars: 679
+      chars: 857
       refs:
       - '#1779'
       contract_id: null
-      snippet: 'Disposition by exit code: **exit 0 with an empty `extra_files`** — the delivered file
-        set matches the plan''s enumeration'
+      snippet: For the appendix disposition below, use the printed `SCOPE_CONFORMANCE_OUTPUT` and `SCOPE_CONFORMANCE_EXIT`
+        values from
       disposition: guidance
       incidental: false
-      note: Disposition-by-exit-code pointer to the appendix; the model must read it and pick blocker
-        reasons.
-    - id: impl-4108cfe9
-      start_line: 850
-      end_line: 874
-      kind: fence
-      chars: 2464
-      refs:
-      - '#2179'
-      contract_id: null
-      snippet: '```bash # Self-contained: re-derive the gate key; the setup fence''s $TMPWT does not persist.
-        GUARD_ROOT=$(git rev-parse'
-      disposition: guidance
-      incidental: true
-      note: Gate 3 fence; cw tests-prepare is the typed reader but the fence and its exit codes are model-run
-        shell.
     - id: impl-c7e56331
-      start_line: 949
-      end_line: 949
+      start_line: 1126
+      end_line: 1126
       kind: paragraph
       chars: 541
       refs:
@@ -1788,8 +1603,8 @@ docs:
         falls back to the transcript frame, but running it, fixing and re-running, and framing as the
         final characters are prose obligations.
     - id: impl-b22895b6
-      start_line: 953
-      end_line: 953
+      start_line: 1130
+      end_line: 1130
       kind: paragraph
       chars: 328
       refs:
@@ -1804,10 +1619,10 @@ docs:
         only through blocker with status blocked, or records a question as a violation.'
   review:
     file: .claude/commands/auto-dev-review.md
-    sha256: 0eb64b1adb8ef8562a4aeb842ccfde603749ea4779dbf7acbd06c62f42eaaf18
-    chars: 154234
-    uncited_chars: 74298
-    rfc_paragraph_chars: 105031
+    sha256: 12b3e528aaab28d408ae91f4cfb01a22d3d88dc203ea6e40beb52165ace0f2c4
+    chars: 161121
+    uncited_chars: 86276
+    rfc_paragraph_chars: 100976
     rows:
     - id: review-0e2c2931
       start_line: 12
@@ -1856,8 +1671,8 @@ docs:
         _stage_regress, src/cw/queue_rows.py) but nothing checks that the model read the comments first.
         The cited src/cw/dispatch/claim.py no longer exists (now the claim/ package and queue_rows.py).
     - id: review-0c186b36
-      start_line: 27
-      end_line: 27
+      start_line: 29
+      end_line: 29
       kind: paragraph
       chars: 826
       refs:
@@ -1870,8 +1685,8 @@ docs:
       note: cw review converge config reports dispatch_refusal, but refusing and never degrading to blocking
         is the model's act.
     - id: review-25109fd6
-      start_line: 32
-      end_line: 32
+      start_line: 34
+      end_line: 34
       kind: paragraph
       chars: 2158
       refs:
@@ -1885,8 +1700,8 @@ docs:
       note: The fail-closed branching on a converge config error and the engine clause are model-executed
         prose; the sentinel fields are not cross-checked against the client context.
     - id: review-e0f2fe94
-      start_line: 56
-      end_line: 56
+      start_line: 58
+      end_line: 58
       kind: paragraph
       chars: 611
       refs:
@@ -1898,21 +1713,21 @@ docs:
       incidental: true
       note: Sequence of converge config, init and status commands is run by the model; the commands record
         state but nothing forces the model to run them.
-    - id: review-bbc09e40
-      start_line: 59
-      end_line: 59
+    - id: review-7cd04e75
+      start_line: 63
+      end_line: 63
       kind: list-item
-      chars: 250
+      chars: 183
       refs:
       - '#2800'
       contract_id: null
       snippet: '- `loop_round`: run the normal Step 3a spawn below. First pin the review diff base in
-        the ledger (#2800), reading the ex'
+        the ledger (#2800) and take the ro'
       disposition: guidance
-      incidental: true
+      incidental: false
     - id: review-82b617d8
-      start_line: 73
-      end_line: 73
+      start_line: 79
+      end_line: 79
       kind: paragraph
       chars: 418
       refs:
@@ -1925,8 +1740,8 @@ docs:
       note: Routing to the engine step is a model decision; the codex lane has its own run_engine_pass
         but that is a different lane.
     - id: review-91fd17d5
-      start_line: 76
-      end_line: 76
+      start_line: 82
+      end_line: 82
       kind: paragraph
       chars: 385
       refs:
@@ -1940,8 +1755,8 @@ docs:
         the marker or findings directory.
       pinned_by: []
     - id: review-e4b99d34
-      start_line: 98
-      end_line: 98
+      start_line: 104
+      end_line: 104
       kind: paragraph
       chars: 1362
       refs:
@@ -1955,8 +1770,8 @@ docs:
         and _require_pending); the spawn type, model, isolation worktree and degraded-lane rules are model
         instructions.
     - id: review-5191a4a1
-      start_line: 110
-      end_line: 110
+      start_line: 116
+      end_line: 116
       kind: paragraph
       chars: 341
       refs:
@@ -1969,8 +1784,8 @@ docs:
       note: record_document and record_failure reject a role that is not pending (_require_pending), but
         running reconcile first and dispatching only pending roles is the model's job.
     - id: review-72040af1
-      start_line: 113
-      end_line: 113
+      start_line: 119
+      end_line: 119
       kind: list-item
       chars: 167
       refs:
@@ -1983,8 +1798,8 @@ docs:
       note: record_document rejects non-JSON content but the coordinator must choose to run the re-prompt
         procedure and never treat prose as clean.
     - id: review-3dacc369
-      start_line: 118
-      end_line: 118
+      start_line: 124
+      end_line: 124
       kind: paragraph
       chars: 111
       refs:
@@ -1995,26 +1810,9 @@ docs:
         hazard this avoids):'
       disposition: guidance
       incidental: false
-    - id: review-f18527cf
-      start_line: 124
-      end_line: 124
-      kind: paragraph
-      chars: 914
-      refs:
-      - '#175'
-      - '#176'
-      - '#176'
-      contract_id: review.async-dispatch-note
-      snippet: '**Async dispatch note (verified 2026-08-19).** The Agent tool is asynchronous unconditionally
-        — `run_in_background` is n'
-      disposition: guidance
-      incidental: false
-      note: Explanatory note. The stop-hook deferral on background_tasks exists (src/cw/cli/stop_hook),
-        but the row's operative scope limit (not extending to raw Bash) is only partly mechanical via
-        a separate row.
     - id: review-c8e462fc
-      start_line: 127
-      end_line: 127
+      start_line: 133
+      end_line: 133
       kind: paragraph
       chars: 936
       refs:
@@ -2028,8 +1826,8 @@ docs:
       note: The allowed-tools frontmatter omits SendMessage, but allowed-tools grants permission and does
         not remove the tool; no validator blocks a teammate-style reviewer dispatch.
     - id: review-211e27de
-      start_line: 136
-      end_line: 136
+      start_line: 140
+      end_line: 140
       kind: paragraph
       chars: 605
       refs:
@@ -2043,8 +1841,8 @@ docs:
       note: Capturing PRE_DISPATCH_TREE and POST_CONSOLIDATE_TREE and requiring them empty is a model
         instruction; no cw command records or checks them.
     - id: review-33f58b7c
-      start_line: 149
-      end_line: 149
+      start_line: 153
+      end_line: 153
       kind: paragraph
       chars: 149
       refs:
@@ -2055,8 +1853,8 @@ docs:
       disposition: guidance
       incidental: true
     - id: review-e7782096
-      start_line: 158
-      end_line: 158
+      start_line: 162
+      end_line: 162
       kind: list-item
       chars: 260
       refs:
@@ -2068,8 +1866,8 @@ docs:
       disposition: guidance
       incidental: true
     - id: review-7ccec21c
-      start_line: 169
-      end_line: 169
+      start_line: 182
+      end_line: 182
       kind: list-item
       chars: 149
       refs:
@@ -2080,8 +1878,8 @@ docs:
       disposition: guidance
       incidental: true
     - id: review-e3da75d3
-      start_line: 202
-      end_line: 202
+      start_line: 215
+      end_line: 215
       kind: list-item
       chars: 50
       refs:
@@ -2091,8 +1889,8 @@ docs:
       disposition: guidance
       incidental: true
     - id: review-13b15907
-      start_line: 214
-      end_line: 214
+      start_line: 227
+      end_line: 227
       kind: list-item
       chars: 209
       refs:
@@ -2105,23 +1903,9 @@ docs:
       note: ReviewerFindingsDocument._check_ok_empty_findings_has_justification (src/cw/review_findings/_models.py)
         rejects an ok empty frame with blank detail and record_document rejects non-JSON, but recording
         prose or NO_ISSUES as unparseable is the coordinator's act.
-    - id: review-cccfe47c
-      start_line: 233
-      end_line: 233
-      kind: paragraph
-      chars: 376
-      refs:
-      - '#1237'
-      contract_id: review.output-contract
-      snippet: '**Output contract.** Every reviewer''s response MUST end with a `<<<REVIEW_FINDINGS ...
-        REVIEW_FINDINGS>>>` block — the s'
-      disposition: guidance
-      incidental: false
-      note: record_document validates a persisted document against ReviewerFindingsDocument, but a reviewer
-        that ends without the block is only caught if the coordinator runs the failure procedure.
     - id: review-050eac47
-      start_line: 235
-      end_line: 235
+      start_line: 248
+      end_line: 248
       kind: paragraph
       chars: 217
       refs:
@@ -2132,8 +1916,8 @@ docs:
       disposition: guidance
       incidental: true
     - id: review-1a566290
-      start_line: 237
-      end_line: 237
+      start_line: 250
+      end_line: 250
       kind: blockquote
       chars: 810
       refs:
@@ -2146,8 +1930,8 @@ docs:
       note: The severity bar is a grading instruction to the reviewer; no validator checks consequence
         or trigger text.
     - id: review-ebeca4fb
-      start_line: 255
-      end_line: 255
+      start_line: 268
+      end_line: 268
       kind: paragraph
       chars: 788
       refs:
@@ -2161,8 +1945,8 @@ docs:
         but when the reviewer may set it, quoting the choice and not filing reverse-only findings are
         not checked.
     - id: review-a3bb6f4b
-      start_line: 258
-      end_line: 258
+      start_line: 271
+      end_line: 271
       kind: paragraph
       chars: 1060
       refs:
@@ -2175,8 +1959,8 @@ docs:
       note: Finding._normalize_no_diff_anchor_location folds a cited file and lines into suggested_fix
         and resets to N/A, and evidence must be non-blank, but when no_diff_anchor may be set is not checked.
     - id: review-1f533b18
-      start_line: 260
-      end_line: 260
+      start_line: 273
+      end_line: 273
       kind: paragraph
       chars: 1812
       refs:
@@ -2192,8 +1976,8 @@ docs:
         and evidence matching is classified in consolidate; quoting from the inlined diff rather than
         disk and choosing degraded over ok are model obligations.
     - id: review-2399f3a2
-      start_line: 263
-      end_line: 263
+      start_line: 276
+      end_line: 276
       kind: paragraph
       chars: 555
       refs:
@@ -2206,8 +1990,8 @@ docs:
       note: held_disposition (src/cw/review_findings/_decided.py) holds a MUST_FIX evidence_gap for the
         operator and defers a SHOULD_FIX, but when the reviewer may set evidence_gap is unchecked.
     - id: review-8071a556
-      start_line: 266
-      end_line: 266
+      start_line: 279
+      end_line: 279
       kind: paragraph
       chars: 886
       refs:
@@ -2220,24 +2004,9 @@ docs:
       note: record_failure (src/cw/review_workspace/_rounds.py) appends the reviewer_failed friction note
         itself and ReviewerRunFailure.reason is an open string; picking truncated_response versus unparseable_response
         is the coordinator's judgment.
-    - id: review-9436ba92
-      start_line: 269
-      end_line: 269
-      kind: paragraph
-      chars: 1317
-      refs:
-      - '#3096'
-      contract_id: review.frame-missing-re-prompt
-      snippet: '**Frame-missing re-prompt (#3096).** A response with no `<<<REVIEW_FINDINGS` token at
-        all is re-prompted exactly once be'
-      disposition: guidance
-      incidental: true
-      note: record_reprompt (src/cw/review_workspace/_rounds.py) grants once, exits 3 on a repeat and
-        writes the reviewer_reprompted friction note; respawning as a fresh Agent, falling back to record-failure
-        and never synthesizing a document are model obligations.
     - id: review-a15178f9
-      start_line: 274
-      end_line: 274
+      start_line: 289
+      end_line: 289
       kind: heading
       chars: 46
       refs:
@@ -2249,8 +2018,8 @@ docs:
       note: Heading of the Step 3a.5 engine-round procedure; the steps are sequenced by the model and
         each cw review engine/workspace command validates only its own inputs.
     - id: review-f96ad1b8
-      start_line: 301
-      end_line: 301
+      start_line: 313
+      end_line: 313
       kind: list-item
       chars: 469
       refs:
@@ -2264,26 +2033,23 @@ docs:
         the model's shell; nothing validates it.
       pinned_by:
       - tests/test_reviewed_sha_capture_contract_docs.py
-    - id: review-a9b24052
-      start_line: 305
-      end_line: 305
+    - id: review-d41b7fca
+      start_line: 317
+      end_line: 317
       kind: list-item
-      chars: 681
+      chars: 607
       refs:
       - '#2800'
       - '#2101'
       - '#2943'
       contract_id: null
       snippet: 3. Run, always passing `--base "$FORK_POINT"` in blocking mode, or `--base "$DIFF_BASE"`
-        in clean mode (#2800) (the same
+        in clean mode (#2800) (never `-
       disposition: guidance
-      incidental: true
-      note: cw review consolidate requires exactly one of --base/--no-base-check (_require_base_xor_no_base_check)
-        and rejects a diff that differs from git diff base...sha, and --plan raises PlanReadError when
-        the file is absent; but nothing stops the model passing --no-base-check or a wrong base.
+      incidental: false
     - id: review-a908f24b
-      start_line: 318
-      end_line: 318
+      start_line: 330
+      end_line: 330
       kind: paragraph
       chars: 1105
       refs:
@@ -2298,8 +2064,8 @@ docs:
         rescue) are real consolidate behavior, but the operative obligation (treat non-zero as a hard
         error, do not re-adjudicate raw prose) is model conduct.
     - id: review-aea0479c
-      start_line: 320
-      end_line: 320
+      start_line: 332
+      end_line: 332
       kind: paragraph
       chars: 445
       refs:
@@ -2312,8 +2078,8 @@ docs:
       note: cw review check-voided does the suppression when run, but nothing forces the model to run
         it or to pass live-fetched comment bodies.
     - id: review-529711dc
-      start_line: 324
-      end_line: 327
+      start_line: 336
+      end_line: 339
       kind: paragraph
       chars: 749
       refs:
@@ -2326,8 +2092,8 @@ docs:
       note: check-voided exit and unmatched_voided_count behavior match the text, but using the printed
         verdict and appending adjudications verbatim are model obligations.
     - id: review-9e12fb2f
-      start_line: 330
-      end_line: 330
+      start_line: 342
+      end_line: 342
       kind: paragraph
       chars: 286
       refs:
@@ -2340,8 +2106,8 @@ docs:
       note: cw review converge suppress stamps settled findings when run; nothing forces the model to
         run it or to place it between check-voided and bucket sorting.
     - id: review-7460033d
-      start_line: 336
-      end_line: 354
+      start_line: 348
+      end_line: 366
       kind: list-item
       chars: 9703
       refs:
@@ -2369,8 +2135,8 @@ docs:
         produces the fields mechanically but no validator enforces the handling. The text names #1714
         as a rule label.'
     - id: review-01d20fe5
-      start_line: 357
-      end_line: 358
+      start_line: 369
+      end_line: 370
       kind: paragraph
       chars: 1477
       refs:
@@ -2388,8 +2154,8 @@ docs:
         blocking findings and stamp cw signal-park is not enforced. The text cites the Tracker post seam
         (#2810) and Park marker (#2228) clause by their titled names.
     - id: review-eaac1c2e
-      start_line: 364
-      end_line: 364
+      start_line: 376
+      end_line: 376
       kind: list-item
       chars: 647
       refs:
@@ -2402,8 +2168,8 @@ docs:
       note: Verifying a rationale against .cw/plan.md is pure coordinating-session judgment; grep of src/cw
         and .claude/scripts finds none of the trigger phrases.
     - id: review-2979a3fb
-      start_line: 365
-      end_line: 365
+      start_line: 377
+      end_line: 377
       kind: list-item
       chars: 1472
       refs:
@@ -2417,8 +2183,8 @@ docs:
         of an engine finding and apply_adjudication applies the recorded outcome; the bar itself is not
         mechanical.'
     - id: review-81a39039
-      start_line: 367
-      end_line: 367
+      start_line: 379
+      end_line: 379
       kind: list-item
       chars: 1594
       refs:
@@ -2431,8 +2197,8 @@ docs:
       note: cw review consolidate --plan stamps in_plan_scope mechanically (_in_plan_scope), but the bucket
         precedence and plan_deviation resolution are model judgment.
     - id: review-51fe7afd
-      start_line: 369
-      end_line: 370
+      start_line: 381
+      end_line: 382
       kind: list-item
       chars: 2264
       refs:
@@ -2450,8 +2216,8 @@ docs:
         destructive_directive_requires_operator exists only as a blocker.reason vocabulary entry in src/cw/auto_dev_result/schema/_vocab.py,
         with no detector.
     - id: review-ffcdf2b3
-      start_line: 378
-      end_line: 378
+      start_line: 390
+      end_line: 390
       kind: list-item
       chars: 1025
       refs:
@@ -2466,8 +2232,8 @@ docs:
         outcome is recorded, and the Adjudication validator rejects operator_action with an anchored file.
         Quoting the decision, the 4a precedence and posting the comment are model conduct.'
     - id: review-94865624
-      start_line: 380
-      end_line: 380
+      start_line: 392
+      end_line: 392
       kind: list-item
       chars: 955
       refs:
@@ -2481,8 +2247,8 @@ docs:
         and defers a SHOULD_FIX gap whatever outcome is recorded. Naming the unrun check in the rationale
         and the 4a/4e precedence are model conduct.'
     - id: review-d48159cf
-      start_line: 382
-      end_line: 382
+      start_line: 394
+      end_line: 394
       kind: list-item
       chars: 1191
       refs:
@@ -2496,8 +2262,8 @@ docs:
         friction_highlights sentinel and cw signal-park are not enforced. The text cites the Park marker
         (#2228) clause by its titled name.
     - id: review-e461a2a0
-      start_line: 384
-      end_line: 384
+      start_line: 396
+      end_line: 396
       kind: list-item
       chars: 790
       refs:
@@ -2511,8 +2277,8 @@ docs:
         but this row only tells the reviewing session not to reach for plan_deviation for size and to
         cite the gate; that is conduct.
     - id: review-74e7f9d5
-      start_line: 386
-      end_line: 386
+      start_line: 398
+      end_line: 398
       kind: paragraph
       chars: 535
       refs:
@@ -2526,8 +2292,8 @@ docs:
         and the NIT/PRINCIPLE and non-fixed carve-outs are the model''s. Bucket choice is coordinating-session
         judgment.'
     - id: review-f84c2551
-      start_line: 392
-      end_line: 392
+      start_line: 404
+      end_line: 404
       kind: list-item
       chars: 1119
       refs:
@@ -2541,8 +2307,8 @@ docs:
         operator_action and _check_operator_action_has_no_diff_anchor requires file N/A; the bucket choice,
         NON_DEFERRABLE exit and posting remain model judgment.'
     - id: review-af746dae
-      start_line: 397
-      end_line: 398
+      start_line: 409
+      end_line: 410
       kind: paragraph
       chars: 969
       refs:
@@ -2558,8 +2324,8 @@ docs:
         any validator found; the text cites the Tracker post seam (#2810) and Park marker (#2228) clause
         by their titled names.
     - id: review-a0733f84
-      start_line: 411
-      end_line: 411
+      start_line: 423
+      end_line: 423
       kind: paragraph
       chars: 369
       refs:
@@ -2572,8 +2338,8 @@ docs:
       note: Introduces cw review adjudicate (exists in src/cw/cli/review/commands.py); the text is mostly
         history of why it exists, and nothing forces the model to run it.
     - id: review-6cc3fd14
-      start_line: 424
-      end_line: 424
+      start_line: 436
+      end_line: 436
       kind: paragraph
       chars: 610
       refs:
@@ -2600,8 +2366,8 @@ docs:
         symbol: TestReviewAdjudicateCommand.test_deferred_findings_out_appends_across_calls
         what: A second adjudicate call keeps the first call's entry and stamps round 2 on the new one.
     - id: review-38586e5f
-      start_line: 428
-      end_line: 428
+      start_line: 440
+      end_line: 440
       kind: list-item
       chars: 206
       refs:
@@ -2614,8 +2380,8 @@ docs:
       note: check-voided can re-render the record when re-run, but re-running it with NEW_VOIDED_FINDINGS
         and posting the file unconditionally are model obligations.
     - id: review-c4d12d62
-      start_line: 432
-      end_line: 432
+      start_line: 444
+      end_line: 444
       kind: paragraph
       chars: 1994
       refs:
@@ -2630,8 +2396,8 @@ docs:
         the file verbatim, the friction_highlights entries and the allow-listed (not cw post-comment)
         route are model conduct. The text cites the Tracker post seam (#2810) by its titled name.
     - id: review-0b153e3f
-      start_line: 434
-      end_line: 436
+      start_line: 446
+      end_line: 448
       kind: list-item
       chars: 2249
       refs:
@@ -2647,8 +2413,8 @@ docs:
         Linear emit/file/record flow are model conduct. The ''RFC 0017 (pending merge)'' parenthetical
         looks stale since docs/rfcs/0017-repo-review-engine.md exists.'
     - id: review-d9dac8cf
-      start_line: 439
-      end_line: 439
+      start_line: 451
+      end_line: 451
       kind: paragraph
       chars: 210
       refs:
@@ -2674,8 +2440,8 @@ docs:
         symbol: test_reject_refused_for_every_severity_and_rule
         what: Behavior test that reject is refused for every engine finding severity and rule.
     - id: review-545b03b9
-      start_line: 447
-      end_line: 447
+      start_line: 459
+      end_line: 459
       kind: paragraph
       chars: 1031
       refs:
@@ -2688,23 +2454,21 @@ docs:
       note: 'Partly covered: finish_workspace in src/cw/review_workspace/_rounds.py refuses status completed
         with pending roles, failures or degraded documents; running reconcile/finish, dispatching pending
         roles and never emitting a successful result after a failed reviewer are model conduct.'
-    - id: review-df03bd3b
-      start_line: 450
-      end_line: 450
+    - id: review-37e56dbe
+      start_line: 462
+      end_line: 462
       kind: paragraph
-      chars: 480
+      chars: 642
       refs:
       - '#2787'
       contract_id: review.clean-mode-only-record-round
       snippet: '**Clean mode only (#2787) — record the round with `cw review converge record-round`.**
-        After `cw review adjudicate` has'
+        After `cw review adjudicate` prin'
       disposition: guidance
-      incidental: true
-      note: record-round refuses an undecided finding, wrong confirm sha or backend and unread findings,
-        but running it after adjudication and obeying its decision are model obligations.
+      incidental: false
     - id: review-3f672520
-      start_line: 456
-      end_line: 456
+      start_line: 468
+      end_line: 468
       kind: list-item
       chars: 716
       refs:
@@ -2718,8 +2482,8 @@ docs:
         but taking the review_operator_actionable exit and carrying settle_payload into blocker.details
         is model conduct.
     - id: review-78edfe3f
-      start_line: 458
-      end_line: 458
+      start_line: 470
+      end_line: 470
       kind: list-item
       chars: 351
       refs:
@@ -2733,8 +2497,8 @@ docs:
         (src/cw/cli/review/converge.py); taking the review_confirm_must_fix exit and never entering Step
         3b are model conduct.
     - id: review-ffe7849d
-      start_line: 460
-      end_line: 460
+      start_line: 472
+      end_line: 472
       kind: list-item
       chars: 1396
       refs:
@@ -2747,8 +2511,8 @@ docs:
       note: The refusals themselves are code (review_convergence/_engine.py _guard_unread raises unread_findings:/failed_role:),
         but the blocked exit, no-retry, friction lines and requeue are model-driven prose.
     - id: review-6b3217ca
-      start_line: 484
-      end_line: 490
+      start_line: 496
+      end_line: 502
       kind: paragraph
       chars: 478
       refs:
@@ -2760,8 +2524,8 @@ docs:
       incidental: true
       note: Pointer to the appendix section; do-not-hand-repair is a prose instruction with no mechanism.
     - id: review-700116a8
-      start_line: 525
-      end_line: 525
+      start_line: 537
+      end_line: 537
       kind: list-item
       chars: 416
       refs:
@@ -2773,37 +2537,9 @@ docs:
       incidental: true
       note: cw dev-queue record-fix-handoff refuses an unreadable, non-UTF-8 or blank prompt file, but
         the prompt content and the Write-tool-only rule are not validated.
-    - id: review-954be6ea
-      start_line: 537
-      end_line: 537
-      kind: paragraph
-      chars: 817
-      refs:
-      - '#2979'
-      contract_id: null
-      snippet: This is not a park. `cw.reconcile.fix_dispatch` picks the record up on the next reconcile
-        tick and dispatches the fix ag
-      disposition: guidance
-      incidental: true
-      note: Descriptive of reconcile fix_dispatch and merge_probe behavior (read and matching code); carries
-        no model-side obligation beyond not treating the handoff as a park.
-    - id: review-9100915e
-      start_line: 586
-      end_line: 586
-      kind: paragraph
-      chars: 1688
-      refs:
-      - '#2787'
-      contract_id: null
-      snippet: '**Clean mode (#2787): the sparse-feedback skip never fires.** When `converge config` reports
-        `clean`, skip the whole ski'
-      disposition: guidance
-      incidental: true
-      note: Clean-mode re-review choices (skipping the sparse skip, roster, diff-base re-pin, fresh ROUND_ID)
-        are model procedure; rereview_skipped_sparse appears nowhere in src or scripts.
     - id: review-03b199d0
-      start_line: 608
-      end_line: 608
+      start_line: 656
+      end_line: 656
       kind: paragraph
       chars: 271
       refs:
@@ -2825,8 +2561,8 @@ docs:
         what: Exercises record_round and asserts the report decision is stop_max_cycles once the cap is
           spent.
     - id: review-c3aae01c
-      start_line: 629
-      end_line: 629
+      start_line: 677
+      end_line: 677
       kind: heading
       chars: 47
       refs:
@@ -2837,8 +2573,8 @@ docs:
       incidental: true
       note: Section heading; the procedure under it is model-driven.
     - id: review-da7c4044
-      start_line: 670
-      end_line: 674
+      start_line: 718
+      end_line: 722
       kind: list-item
       chars: 2611
       refs:
@@ -2854,8 +2590,8 @@ docs:
         ledger) but the result_blocker_reason triage before record-round and the blocked exits are model
         prose.
     - id: review-a5784a60
-      start_line: 681
-      end_line: 681
+      start_line: 729
+      end_line: 729
       kind: list-item
       chars: 1120
       refs:
@@ -2868,8 +2604,8 @@ docs:
       note: Multi-step park procedure (post history comment, signal-park, friction, blocked sentinel);
         the commands it invokes enforce their own parts only when the model runs them.
     - id: review-bf0fd5a2
-      start_line: 685
-      end_line: 685
+      start_line: 733
+      end_line: 733
       kind: list-item
       chars: 1513
       refs:
@@ -2882,8 +2618,8 @@ docs:
       note: The stop decision is code (record-round route_engine_confirm), but the blocking-findings comment,
         signal-park, friction line and blocked sentinel are model-performed.
     - id: review-64e52b4c
-      start_line: 688
-      end_line: 688
+      start_line: 736
+      end_line: 736
       kind: heading
       chars: 64
       refs:
@@ -2894,8 +2630,8 @@ docs:
       incidental: true
       note: Step heading; cw review verify-fixes does the downgrade only when the model runs it.
     - id: review-73da373b
-      start_line: 700
-      end_line: 700
+      start_line: 748
+      end_line: 748
       kind: paragraph
       chars: 709
       refs:
@@ -2917,8 +2653,8 @@ docs:
         what: Asserts the gate fires when the reviewed sha is not the HEAD and the move is not a tolerated
           merge.
     - id: review-3d6ca490
-      start_line: 704
-      end_line: 704
+      start_line: 752
+      end_line: 752
       kind: paragraph
       chars: 504
       refs:
@@ -2932,8 +2668,8 @@ docs:
         verify_fixed_dispositions), but only when the model runs it; the friction_highlights append is
         model-only.
     - id: review-df6ba7ab
-      start_line: 706
-      end_line: 706
+      start_line: 754
+      end_line: 754
       kind: paragraph
       chars: 415
       refs:
@@ -2946,8 +2682,8 @@ docs:
       note: Schema accepts downgraded_disposition_count as int or None (advisory, nothing gates); copying
         the command's value verbatim is model-only.
     - id: review-0226aaa4
-      start_line: 711
-      end_line: 711
+      start_line: 759
+      end_line: 759
       kind: paragraph
       chars: 1066
       refs:
@@ -2961,8 +2697,8 @@ docs:
       note: No validator or dispatch check links an operator_action adjudication to the review_operator_actionable
         blocked exit; the existence test and exit are model-performed.
     - id: review-00dfe003
-      start_line: 714
-      end_line: 714
+      start_line: 762
+      end_line: 762
       kind: paragraph
       chars: 784
       refs:
@@ -2976,8 +2712,8 @@ docs:
       note: 'Claude lane relies on the prose; only the codex synthesis has a mechanical equivalent. The
         #2984 ref names the contest trigger the rule is about.'
     - id: review-3a7907b0
-      start_line: 717
-      end_line: 717
+      start_line: 765
+      end_line: 765
       kind: paragraph
       chars: 588
       refs:
@@ -2991,8 +2727,8 @@ docs:
       note: 'Claude lane relies on the prose; only the codex synthesis (_verdict_block_reason) has a mechanical
         equivalent. The #3793 ref names the evidence-gap trigger the rule is about.'
     - id: review-8e13ecd6
-      start_line: 722
-      end_line: 722
+      start_line: 770
+      end_line: 770
       kind: paragraph
       chars: 89
       refs:
@@ -3003,8 +2739,8 @@ docs:
       incidental: true
       note: Lead-in line for the clean-mode Step 3c bullets that follow.
     - id: review-ca13677c
-      start_line: 725
-      end_line: 725
+      start_line: 773
+      end_line: 773
       kind: list-item
       chars: 1564
       refs:
@@ -3017,8 +2753,8 @@ docs:
       note: cw review converge finalize fetches and refuses on tip problems (code), but running it, looping
         another round, the agent_block exit and the friction line are model-performed.
     - id: review-4928cc83
-      start_line: 727
-      end_line: 727
+      start_line: 775
+      end_line: 775
       kind: list-item
       chars: 1099
       refs:
@@ -3031,8 +2767,8 @@ docs:
       note: cw post-comment and the tracker post seam enforce parts (tracker_not_github refusal, marker
         append), but posting the history comment and copying the finalize friction lines are model-performed.
     - id: review-480cb67c
-      start_line: 738
-      end_line: 738
+      start_line: 786
+      end_line: 786
       kind: list-item
       chars: 265
       refs:
@@ -3044,8 +2780,8 @@ docs:
       incidental: true
       note: Scope-tier resolution order is model procedure.
     - id: review-7f2c257f
-      start_line: 740
-      end_line: 746
+      start_line: 788
+      end_line: 794
       kind: paragraph
       chars: 1409
       refs:
@@ -3058,8 +2794,8 @@ docs:
       note: Stage-3 tier downgrade check, plan.md marker rewrite and friction entry are model-only; stage3_tier_downgrade
         appears in no src or script.
     - id: review-0df7306a
-      start_line: 758
-      end_line: 758
+      start_line: 806
+      end_line: 806
       kind: paragraph
       chars: 1469
       refs:
@@ -3073,8 +2809,8 @@ docs:
         itself says it is not identical (content-empty commits); the producer-side diff-stat check is
         model-performed.
     - id: review-3692a76d
-      start_line: 761
-      end_line: 761
+      start_line: 809
+      end_line: 809
       kind: paragraph
       chars: 352
       refs:
@@ -3087,8 +2823,8 @@ docs:
       note: Sourcing review.deferred from the adjudicate output is a model instruction; the schema field
         is a plain int with no cross-check.
     - id: review-e40e3a2c
-      start_line: 764
-      end_line: 764
+      start_line: 812
+      end_line: 812
       kind: paragraph
       chars: 903
       refs:
@@ -3109,8 +2845,8 @@ docs:
         symbol: TestReviewStalenessToleratedMerge.test_a_missing_reviewed_sha_gates
         what: Asserts a sentinel without reviewed_sha gates.
     - id: review-25401323
-      start_line: 767
-      end_line: 767
+      start_line: 815
+      end_line: 815
       kind: paragraph
       chars: 383
       refs:
@@ -3123,8 +2859,8 @@ docs:
       note: Field is int-or-None and purely advisory in the schema; emitting it as a number and never
         omitting it is model-only.
     - id: review-5299cc83
-      start_line: 770
-      end_line: 770
+      start_line: 818
+      end_line: 818
       kind: paragraph
       chars: 583
       refs:
@@ -3138,8 +2874,8 @@ docs:
         sha and confirm_backend; final_round_clean_sha equals reviewed_sha) but nothing requires the five
         fields to be present in clean mode.
     - id: review-c7e56331
-      start_line: 775
-      end_line: 775
+      start_line: 823
+      end_line: 823
       kind: paragraph
       chars: 541
       refs:
@@ -3153,8 +2889,8 @@ docs:
       note: 'cw result emit validates the payload strictly and exits 1 with field.path: message lines,
         but no mechanism checks that the AUTO_DEV_RESULT frame is the final characters of the message.'
     - id: review-0e7253cc
-      start_line: 778
-      end_line: 778
+      start_line: 826
+      end_line: 826
       kind: paragraph
       chars: 420
       refs:
@@ -3169,10 +2905,10 @@ docs:
         is model discipline.
   finalize:
     file: .claude/commands/auto-dev-finalize.md
-    sha256: 5e649c8a3e56e02421d57473d7f99061804316b5b438677175b7c2628fd41074
-    chars: 154305
-    uncited_chars: 82895
-    rfc_paragraph_chars: 87362
+    sha256: 9a0172a3afa92d5244ddc553f33e36183d73b8ee1b56db24597352a708d5aa0a
+    chars: 172967
+    uncited_chars: 113071
+    rfc_paragraph_chars: 82031
     rows:
     - id: finalize-64630d79
       start_line: 13
@@ -3218,8 +2954,8 @@ docs:
         the doc's own fence on the claude lane, so a skipped fence is not caught; only the codex lane
         runs it from src (run_must_fix_override).
     - id: finalize-f11cd30c
-      start_line: 160
-      end_line: 160
+      start_line: 164
+      end_line: 164
       kind: paragraph
       chars: 515
       refs:
@@ -3233,8 +2969,8 @@ docs:
         the large-tier predicate, but the worker-side exit-status classification of a missing or old cw
         lives in the doc fence.
     - id: finalize-b8bdd551
-      start_line: 177
-      end_line: 177
+      start_line: 181
+      end_line: 181
       kind: paragraph
       chars: 1336
       refs:
@@ -3248,8 +2984,8 @@ docs:
         the release routing is only partly derived by cw (dev_queue/finalize_park.py), not the numstat
         or friction text obligations.
     - id: finalize-5213dca0
-      start_line: 183
-      end_line: 183
+      start_line: 187
+      end_line: 187
       kind: heading
       chars: 83
       refs:
@@ -3261,8 +2997,8 @@ docs:
       note: Heading of Step 4.0b; verify-tip is run from the doc fence on the claude lane, with no cw
         mechanism that blocks an auto-merge arm if the worker skips it.
     - id: finalize-e560e0be
-      start_line: 192
-      end_line: 192
+      start_line: 196
+      end_line: 196
       kind: paragraph
       chars: 2089
       refs:
@@ -3280,8 +3016,8 @@ docs:
         is a model-run obligation; the row also quotes the runbook section title Default-branch merge
         policy (#2979).
     - id: finalize-910f23e2
-      start_line: 197
-      end_line: 197
+      start_line: 201
+      end_line: 201
       kind: paragraph
       chars: 244
       refs:
@@ -3295,8 +3031,8 @@ docs:
       note: Park-template override instructions the worker must follow by hand; cw only reads the result
         (dev_queue/gates.py stale_tip_reason).
     - id: finalize-14a1f15e
-      start_line: 203
-      end_line: 203
+      start_line: 207
+      end_line: 207
       kind: paragraph
       chars: 1314
       refs:
@@ -3308,11 +3044,11 @@ docs:
       incidental: true
       note: Park fields and release routing are model-emitted; ledger tolerance of tolerated merges is
         cw behavior but the obligations here are procedural prose.
-    - id: finalize-85d67030
-      start_line: 208
-      end_line: 208
+    - id: finalize-d4310a56
+      start_line: 212
+      end_line: 212
       kind: paragraph
-      chars: 1800
+      chars: 1785
       refs:
       - '#2980'
       contract_id: finalize.conflict-resolution-round
@@ -3320,12 +3056,9 @@ docs:
         and its JSON c'
       disposition: guidance
       incidental: false
-      note: delta-confirm re-runs the eligibility assessment and refuses a mismatch or a demoted ledger
-        (ledger_not_confirmable), but the verify-tip, delta-confirm, verify-tip ordering and polling procedure
-        is model-run; other rows cross-reference this block by its name including the ticket number.
     - id: finalize-e8f5581b
-      start_line: 219
-      end_line: 219
+      start_line: 223
+      end_line: 223
       kind: paragraph
       chars: 854
       refs:
@@ -3338,8 +3071,8 @@ docs:
       note: Explanation of accepted cost and the review.default_merge_tolerance escape hatch; no mechanism
         enforces the described behavior as an obligation.
     - id: finalize-fa938433
-      start_line: 231
-      end_line: 231
+      start_line: 235
+      end_line: 235
       kind: paragraph
       chars: 401
       refs:
@@ -3352,8 +3085,8 @@ docs:
       note: cw dev-queue adopted-prs supplies the inventory (src/cw/cli/dev_queue/adopted_prs.py), but
         the prefix-or-adopted filter is applied by the doc fence on the claude lane.
     - id: finalize-5e9ffa04
-      start_line: 251
-      end_line: 251
+      start_line: 255
+      end_line: 255
       kind: list-item
       chars: 361
       refs:
@@ -3366,8 +3099,8 @@ docs:
       note: Interactive-only fix mode; the subagent_type part is blocked by the agent-spawn-pre hook in
         headless workers (src/cw/cli/_subagent_policy.py) but model, merge and feedback handling are prose.
     - id: finalize-faf41c8f
-      start_line: 269
-      end_line: 269
+      start_line: 273
+      end_line: 273
       kind: paragraph
       chars: 190
       refs:
@@ -3380,8 +3113,8 @@ docs:
       note: Lead-in to the merge-gate fence; the content-aware behavior is implemented by .claude/scripts/check_merge_gate_overlap.py
         invoked from the doc fence.
     - id: finalize-e728e60e
-      start_line: 276
-      end_line: 485
+      start_line: 280
+      end_line: 489
       kind: fence
       chars: 11306
       refs:
@@ -3398,8 +3131,8 @@ docs:
       note: The bash fence is itself the claude-lane implementation of the merge gate and is run by the
         model; the codex lane has a separate src implementation (finalize_merge_gate.run_merge_gate).
     - id: finalize-a99e0c4a
-      start_line: 493
-      end_line: 493
+      start_line: 497
+      end_line: 497
       kind: list-item
       chars: 545
       refs:
@@ -3412,8 +3145,8 @@ docs:
       note: Describes how the doc fence fails closed on adopted-PR inventory errors; cw dev-queue adopted-prs
         only supplies the exit status, the STEP4A_BLOCKED handling is model-run.
     - id: finalize-4fe51697
-      start_line: 497
-      end_line: 497
+      start_line: 501
+      end_line: 501
       kind: list-item
       chars: 469
       refs:
@@ -3425,8 +3158,8 @@ docs:
       incidental: true
       note: Handling for the absent-script case of the doc fence; friction logging is model-run.
     - id: finalize-6b2ecabc
-      start_line: 513
-      end_line: 513
+      start_line: 517
+      end_line: 517
       kind: list-item
       chars: 741
       refs:
@@ -3439,8 +3172,8 @@ docs:
       note: merge_gate_enabled is carried in cw-context (src/cw/context_schema.py v16), but the skip,
         friction log and Step 4b continuation are doc-fence behavior on the claude lane.
     - id: finalize-41fd9b0d
-      start_line: 518
-      end_line: 518
+      start_line: 522
+      end_line: 522
       kind: paragraph
       chars: 739
       refs:
@@ -3453,8 +3186,8 @@ docs:
       note: Regenerate-not-hand-resolve is advice for the worker; no check verifies ignored paths were
         regenerated on the claude lane.
     - id: finalize-63f1e64a
-      start_line: 534
-      end_line: 540
+      start_line: 538
+      end_line: 544
       kind: paragraph
       chars: 581
       refs:
@@ -3468,8 +3201,8 @@ docs:
       note: Ordering instruction (run Step 4c.1 before spawning) with no mechanical check; the EnterWorktree
         deny (src/cw/spawn.py worker_disallowed_tools_arg) only makes the hang fail fast.
     - id: finalize-907e945a
-      start_line: 548
-      end_line: 548
+      start_line: 552
+      end_line: 552
       kind: heading
       chars: 85
       refs:
@@ -3483,8 +3216,8 @@ docs:
       note: Heading of the isolation gate; nothing checks the Agent isolation flag, only EnterWorktree
         is denied for workers (#3957).
     - id: finalize-98f5ae28
-      start_line: 550
-      end_line: 559
+      start_line: 554
+      end_line: 563
       kind: blockquote
       chars: 822
       refs:
@@ -3499,23 +3232,21 @@ docs:
       note: Hang rationale; the EnterWorktree call it blames is now denied for dispatch workers (src/cw/spawn.py
         worker_disallowed_tools_arg) so it fails fast, but the nested-worktree branch collision and the
         isolation-flag rule are still prose-only.
-    - id: finalize-47ea2d48
-      start_line: 578
-      end_line: 581
+    - id: finalize-c8f6735d
+      start_line: 614
+      end_line: 617
       kind: paragraph
-      chars: 283
+      chars: 315
       refs:
       - '#2211'
       contract_id: null
-      snippet: 'Only now, with `IN_DISPATCH_WORKTREE` decided by Step 4c.1, spawn the agent. Spawn a **general-purpose**
-        agent (`model:'
+      snippet: Only now, with `IN_DISPATCH_WORKTREE` decided by Step 4c.1, and, headless, Step 4c.1b done,
+        spawn the agent. Spawn a **g
       disposition: guidance
-      incidental: true
-      note: subagent_type is enforced by the agent-spawn-pre hook in headless workers (src/cw/cli/_subagent_policy.py);
-        the sonnet model, /prep-pr scope and isolation flag are not.
+      incidental: false
     - id: finalize-2eb7761c
-      start_line: 595
-      end_line: 595
+      start_line: 631
+      end_line: 631
       kind: paragraph
       chars: 499
       refs:
@@ -3528,8 +3259,8 @@ docs:
       note: Pointer to the appendix section Step 4c.2 auto permission-mode limitation, which exists in
         auto-dev-finalize-appendix.md; the ref names the limitation itself.
     - id: finalize-da1c93c2
-      start_line: 599
-      end_line: 599
+      start_line: 635
+      end_line: 635
       kind: paragraph
       chars: 629
       refs:
@@ -3543,8 +3274,8 @@ docs:
       incidental: true
       note: Claude-lane title composition is model-run; only the codex lane composes it in src (finalize_result.compose_pr_title).
     - id: finalize-822312d1
-      start_line: 610
-      end_line: 654
+      start_line: 649
+      end_line: 693
       kind: fence
       chars: 2162
       refs:
@@ -3562,8 +3293,8 @@ docs:
         the push-ahead-before-checkout -B, the fetch-failure skip and the conditional merge are a bash
         fence the model runs, with no validator.
     - id: finalize-dabdf863
-      start_line: 655
-      end_line: 657
+      start_line: 694
+      end_line: 696
       kind: paragraph
       chars: 1422
       refs:
@@ -3576,24 +3307,9 @@ docs:
       note: 'cw worktree merge-probe computes the state, but reading PROBE_RC/PROBE_STATE, logging merge_probe_unavailable,
         the BLOCK on a conflicted merge and the BLOCK on a failed ahead-push are model decisions; the
         quoted docs/dispatch-runbook.md heading carries the #2979 ref.'
-    - id: finalize-e986cb39
-      start_line: 664
-      end_line: 665
-      kind: paragraph
-      chars: 671
-      refs:
-      - '#1414'
-      contract_id: null
-      snippet: If the push fails, or the verify comparison mismatches → do NOT invoke `/prep-pr`. STOP
-        and return a BLOCK whose text in
-      disposition: guidance
-      incidental: true
-      note: The BLOCK-on-failed-push-or-mismatch and the no-timeout-wrapper note are prose only; the push_auth_failed
-        classification of the returned text is the Unavailability classifier, which the claude lane runs
-        from prose.
     - id: finalize-29cd1cd4
-      start_line: 693
-      end_line: 693
+      start_line: 736
+      end_line: 736
       kind: paragraph
       chars: 1789
       refs:
@@ -3608,8 +3324,8 @@ docs:
       note: The external_state_block classification is a model judgement on BLOCK text in the claude lane;
         only the codex lane has code (src/cw/stage_verification/finalize_gates.py reproduces_on_base).
     - id: finalize-886f1b0a
-      start_line: 698
-      end_line: 698
+      start_line: 741
+      end_line: 741
       kind: paragraph
       chars: 1889
       refs:
@@ -3628,8 +3344,8 @@ docs:
         the trigger conditions were evaluated or the comment posted. The appendix heading and the Tracker
         post seam (#2810) heading are quoted with their refs.
     - id: finalize-7b35a60b
-      start_line: 703
-      end_line: 703
+      start_line: 746
+      end_line: 746
       kind: paragraph
       chars: 1405
       refs:
@@ -3644,29 +3360,9 @@ docs:
       note: The signature match and the push_auth_failed sentinel are model-run from the appendix table
         in the claude lane; the code analogue src/cw/stage_verification/finalize_result.py classify_unavailability
         serves only the codex lane.
-    - id: finalize-474a5469
-      start_line: 707
-      end_line: 707
-      kind: paragraph
-      chars: 4374
-      refs:
-      - '#3380'
-      - '#4049'
-      - '#3372'
-      - '#2625'
-      - '#2794'
-      - '#3380'
-      contract_id: finalize.create-path-gate-timeout-classifier
-      snippet: '**Create-path gate-timeout classifier (#3380):** Headless only. Right after the Unavailability
-        classifier above has not'
-      disposition: guidance
-      incidental: false
-      note: Conditions (a) to (d) and the git status cleanliness probe are judged by the model from child
-        text and its own tool results; no validator checks the gate_timeout promotion. The appendix subsection
-        'Create path variant (#3380)' is quoted by name.
     - id: finalize-a4afe271
-      start_line: 710
-      end_line: 710
+      start_line: 753
+      end_line: 753
       kind: paragraph
       chars: 310
       refs:
@@ -3679,28 +3375,9 @@ docs:
       note: prep_pr_finalize.py verify does the check when run (and codex does it in src/cw/stage_verification/finalize_arm.py
         verify_pr_state), but no code in src/cw re-checks autoMergeRequest after a claude-lane finalize
         returns, so the re-run depends on the model following the prose.
-    - id: finalize-c5adcd36
-      start_line: 723
-      end_line: 723
-      kind: list-item
-      chars: 2559
-      refs:
-      - '#2625'
-      - '#2625'
-      - '#2794'
-      - '#3380'
-      - '#4049'
-      contract_id: finalize.classifier-denied-arm-checked-first
-      snippet: '- **Classifier-denied arm (#2625) — checked first.** Headless: inspect the `/prep-pr`
-        subagent''s returned text, and the'
-      disposition: guidance
-      incidental: true
-      note: The ordering of the denied-arm check, the denial-phrase match, the verify-before-collapse
-        order and the variant (d) sentinel are all model-executed prose in the claude lane; the codex
-        lane has no classifier to deny the arm.
     - id: finalize-d50ef406
-      start_line: 726
-      end_line: 726
+      start_line: 769
+      end_line: 769
       kind: list-item
       chars: 834
       refs:
@@ -3713,11 +3390,11 @@ docs:
       note: arm-automerge itself fails closed (pr.auto_merge, head pin, CI hold, merge freeze) when run,
         but gating the re-arm on automerge-enabled being the SOLE failed check, and the null pr_number
         skip, are model decisions.
-    - id: finalize-f7856a31
-      start_line: 775
-      end_line: 775
+    - id: finalize-31b32714
+      start_line: 818
+      end_line: 818
       kind: paragraph
-      chars: 1366
+      chars: 1561
       refs:
       - '#3190'
       - '#3861'
@@ -3725,12 +3402,10 @@ docs:
       snippet: 'Dispositions by `arm-automerge` exit: **0** (`armed` / `merged`) → re-run the `verify`
         above; emit the sentinel only if'
       disposition: guidance
-      incidental: true
-      note: Exit codes come from prep_pr_finalize.py cmd_arm_automerge, but mapping each exit to a sentinel,
-        a refusal path or Step 4c.5 is a model decision with no validator.
+      incidental: false
     - id: finalize-7601d0e3
-      start_line: 777
-      end_line: 777
+      start_line: 820
+      end_line: 820
       kind: paragraph
       chars: 457
       refs:
@@ -3764,8 +3439,8 @@ docs:
       pinned_by:
       - tests/test_auto_dev_finalize_automerge_verification.py
     - id: finalize-06db7517
-      start_line: 786
-      end_line: 786
+      start_line: 829
+      end_line: 829
       kind: paragraph
       chars: 550
       refs:
@@ -3779,8 +3454,8 @@ docs:
         arm, but running ci-hold status and emitting the awaiting_ci_evidence sentinel with the right
         flavor is model-run prose.
     - id: finalize-f8b9d6ec
-      start_line: 793
-      end_line: 793
+      start_line: 836
+      end_line: 836
       kind: paragraph
       chars: 379
       refs:
@@ -3793,8 +3468,8 @@ docs:
       note: 'A pointer to the appendix sentinel template; reading it and not improvising the sentinel
         is a prose obligation. The appendix section heading is quoted with its #3618 ref.'
     - id: finalize-7635640d
-      start_line: 802
-      end_line: 802
+      start_line: 847
+      end_line: 847
       kind: paragraph
       chars: 544
       refs:
@@ -3811,8 +3486,8 @@ docs:
         BEHIND); the gh pr view table is run and applied by the model in the claude lane, and the quoted
         runbook heading carries the #2979 ref.'
     - id: finalize-02ae3763
-      start_line: 823
-      end_line: 823
+      start_line: 868
+      end_line: 868
       kind: paragraph
       chars: 401
       refs:
@@ -3825,8 +3500,8 @@ docs:
       note: 'cw review converge verify-tip computes delta_confirm_eligible (src/cw/cli/review/converge_tip.py),
         but running confirm-job delta and parking as review_tip_check: stale are model steps.'
     - id: finalize-1034333a
-      start_line: 828
-      end_line: 828
+      start_line: 873
+      end_line: 873
       kind: paragraph
       chars: 63
       refs:
@@ -3838,8 +3513,8 @@ docs:
       note: A section label for the semantic auto-resolve procedure whose steps follow in the doc; no
         operative obligation of its own is mechanically enforced.
     - id: finalize-3200b3c0
-      start_line: 833
-      end_line: 833
+      start_line: 878
+      end_line: 878
       kind: paragraph
       chars: 1162
       refs:
@@ -3853,8 +3528,8 @@ docs:
         and obey it; the destructive-directive BLOCK (destructive_directive_requires_operator) is a prose
         gate in auto-dev.md.
     - id: finalize-06f26b38
-      start_line: 835
-      end_line: 835
+      start_line: 880
+      end_line: 880
       kind: paragraph
       chars: 265
       refs:
@@ -3876,8 +3551,8 @@ docs:
         symbol: test_entry_added_to_released_section_fails
         what: Asserts an entry added to a released section fails the check.
     - id: finalize-96fabdad
-      start_line: 855
-      end_line: 861
+      start_line: 916
+      end_line: 922
       kind: fence
       chars: 279
       refs:
@@ -3890,8 +3565,8 @@ docs:
       note: A model-run bash step that writes the conflicted-file list consumed by classify_merge_conflict.py;
         no validator checks that it ran.
     - id: finalize-2a0cb955
-      start_line: 903
-      end_line: 910
+      start_line: 964
+      end_line: 971
       kind: fence
       chars: 470
       refs:
@@ -3905,8 +3580,8 @@ docs:
         is mirrored by src/cw/stage_verification/finalize_conflict_resolve.py AUTO_RESOLVED_TRAILER for
         the codex lane only.'
     - id: finalize-e7e01fb3
-      start_line: 914
-      end_line: 914
+      start_line: 975
+      end_line: 975
       kind: paragraph
       chars: 134
       refs:
@@ -3919,8 +3594,8 @@ docs:
       note: An instruction to resolve prep_pr_state.py with the repo-first probe and stop on a stale copy;
         the probe runs in the model's bash, so nothing enforces it.
     - id: finalize-40ef1ccc
-      start_line: 916
-      end_line: 928
+      start_line: 977
+      end_line: 989
       kind: fence
       chars: 607
       refs:
@@ -3933,23 +3608,9 @@ docs:
       note: A resolver fence the model runs; the gate-timeout subcommand it greps for still exists in
         .claude/scripts/prep_pr_state.py, so the staleness check is current, but nothing enforces that
         the fence ran.
-    - id: finalize-10155e55
-      start_line: 953
-      end_line: 953
-      kind: paragraph
-      chars: 609
-      refs:
-      - '#1049'
-      contract_id: null
-      snippet: '**Push-auth-failure check (#1049):** before re-verifying mergeability, check this push''s
-        output against the **full signa'
-      disposition: guidance
-      incidental: true
-      note: Matching the push output against the signature table and emitting the push_auth_failed sentinel
-        is model-run in the claude lane; only the codex lane has code (finalize_result.py classify_unavailability).
     - id: finalize-556595a0
-      start_line: 977
-      end_line: 977
+      start_line: 1045
+      end_line: 1045
       kind: paragraph
       chars: 557
       refs:
@@ -3961,85 +3622,9 @@ docs:
       incidental: true
       note: Scope statement for the reuse-path quality gates; the claude lane runs them from prose and
         only the codex lane has code (src/cw/stage_verification/finalize_gates.py run_finalize_quality_gates).
-    - id: finalize-9f297aaf
-      start_line: 1021
-      end_line: 1021
-      kind: paragraph
-      chars: 324
-      refs:
-      - '#2251'
-      contract_id: finalize.headless-ceiling
-      snippet: '**Headless ceiling.** The foreground ceiling for each gate is its own total budget from
-        `gate-timeout`. Never `run_in_ba'
-      disposition: guidance
-      incidental: true
-      note: Never run_in_background is blocked for headless workers by cw.cli._background_tool_policy.classify_background_tool
-        (background-tool-guard-pre hook), but using the gate-timeout budget as the foreground ceiling
-        and the timeout-is-not-failure cross-reference are prose only.
-    - id: finalize-c04726bd
-      start_line: 1023
-      end_line: 1023
-      kind: paragraph
-      chars: 1082
-      refs:
-      - '#3372'
-      - '#4049'
-      contract_id: null
-      snippet: '**Timeout classification (#3372).** A gate times out only when one of two cut-off sources
-        cut the call off at the foregr'
-      disposition: guidance
-      incidental: true
-      note: Cut-off-signal classification, the 30-second wrapper rule and dirty-tree-wins are applied
-        by the worker reading the prose; no code classifies a gate timeout on the claude lane.
-    - id: finalize-7c229198
-      start_line: 1030
-      end_line: 1030
-      kind: paragraph
-      chars: 667
-      refs:
-      - '#3380'
-      contract_id: null
-      snippet: 'Read it now if a gate times out in a headless run: the appendix section "Step 4c.6 reuse-path
-        gate timeout", which holds'
-      disposition: guidance
-      incidental: true
-      note: Routing is code (FINALIZE_REGRESS_BLOCKER_REASONS in src/cw/auto_dev_result/schema/_vocab.py
-        holds only agent_block, so a gate_timeout blocker is not regressed and parks via dispatch/routing/stage_failure.py),
-        but reading the appendix section and the create-path classifier promotion to gate_timeout are
-        worker prose.
-    - id: finalize-601a76b7
-      start_line: 1036
-      end_line: 1036
-      kind: paragraph
-      chars: 884
-      refs:
-      - '#2320'
-      contract_id: finalize.failure-headless
-      snippet: '**Failure, headless.** Any gate fails or dirties the worktree → EXIT `blocked` with `blocker.reason:
-        "agent_block"`, `pr'
-      disposition: guidance
-      incidental: true
-      note: Regress of agent_block to IMPL bounded by FINALIZE_REGRESS_CAP is code (dispatch/routing/stage_failure.py),
-        but emitting blocked/agent_block with pr_info, making no fix commit and the base-branch-state
-        classification are worker prose.
-    - id: finalize-61514b14
-      start_line: 1041
-      end_line: 1041
-      kind: paragraph
-      chars: 556
-      refs:
-      - '#2944'
-      contract_id: finalize.adopted-row-limitation-reuse-path-gates
-      snippet: '**Adopted-row limitation (known, documented, not designed around).** An adopted row whose
-        reuse-path gate **fails** (a g'
-      disposition: guidance
-      incidental: false
-      note: 'Documented known limitation, not a mechanism: the regress and cap behavior is code (_stage_regress
-        in src/cw/dev_queue/lifecycle.py does not carry review_feedback, so an adopted green row has no
-        repair entry), but nothing enforces or records the plan_missing park as a rule.'
     - id: finalize-0b220687
-      start_line: 1087
-      end_line: 1089
+      start_line: 1157
+      end_line: 1159
       kind: paragraph
       chars: 1698
       refs:
@@ -4055,8 +3640,8 @@ docs:
         src/cw/cli/_subagent_policy.py, but the haiku model, the isolation key choice, the max 2 capture
         attempts and the Hold/Ship-anyway outcomes are prose only.
     - id: finalize-1902172f
-      start_line: 1097
-      end_line: 1099
+      start_line: 1167
+      end_line: 1169
       kind: paragraph
       chars: 2237
       refs:
@@ -4073,8 +3658,8 @@ docs:
         on exit 1; the codex-lane gate (finalize_review_artifacts.run_debt_refile) does not bind the claude
         worker.
     - id: finalize-1a00fe7d
-      start_line: 1119
-      end_line: 1119
+      start_line: 1189
+      end_line: 1189
       kind: list-item
       chars: 871
       refs:
@@ -4087,8 +3672,8 @@ docs:
       note: Composing the PR body from the saved current body plus .cw/deferred-findings.md via the Write
         tool is worker prose; the codex-lane write_pr_body does not bind the claude worker.
     - id: finalize-f29f6c48
-      start_line: 1137
-      end_line: 1137
+      start_line: 1207
+      end_line: 1207
       kind: paragraph
       chars: 1057
       refs:
@@ -4103,8 +3688,8 @@ docs:
       note: Verbatim-copy rule for stamped entries and ticket/fingerprint/rule_id lines is worker prose;
         nothing validates the PR body copy on the claude lane.
     - id: finalize-b1c73564
-      start_line: 1141
-      end_line: 1141
+      start_line: 1211
+      end_line: 1211
       kind: paragraph
       chars: 260
       refs:
@@ -4117,8 +3702,8 @@ docs:
       note: Building the Operator override section from $MUST_FIX_OVERRIDE_OUTPUT rather than review-verdict.md
         is worker prose.
     - id: finalize-7315c38d
-      start_line: 1160
-      end_line: 1160
+      start_line: 1230
+      end_line: 1230
       kind: paragraph
       chars: 429
       refs:
@@ -4131,8 +3716,8 @@ docs:
       note: cw review signoff render (src/cw/cli/review/signoff.py) computes the section, but the worker
         must choose the body file, run the one gh pr edit, handle the rc branches and copy friction lines.
     - id: finalize-b21eb0c0
-      start_line: 1176
-      end_line: 1176
+      start_line: 1246
+      end_line: 1246
       kind: paragraph
       chars: 686
       refs:
@@ -4146,8 +3731,8 @@ docs:
         but the worker must run it at the right point on both paths and copy friction lines; no check
         fails when it is skipped.
     - id: finalize-96896a92
-      start_line: 1180
-      end_line: 1180
+      start_line: 1250
+      end_line: 1250
       kind: list-item
       chars: 1495
       refs:
@@ -4162,8 +3747,8 @@ docs:
         worker is told to invoke in order; the ordering, Hold skip, exit-code branching and BLOCK handling
         are prose.
     - id: finalize-643cba38
-      start_line: 1182
-      end_line: 1182
+      start_line: 1252
+      end_line: 1252
       kind: paragraph
       chars: 1020
       refs:
@@ -4178,8 +3763,8 @@ docs:
         friction entry are worker prose; adopted-row recognition via queue_metadata.branch is a field
         read the worker performs.
     - id: finalize-a6a92188
-      start_line: 1235
-      end_line: 1235
+      start_line: 1305
+      end_line: 1305
       kind: paragraph
       chars: 1204
       refs:
@@ -4192,8 +3777,8 @@ docs:
       note: The refusal is produced by arm-automerge and cw worktree changelog-sync, but the single-use
         sequencing, plain push, fence re-run and generic-branch fallback are worker prose.
     - id: finalize-39a92f47
-      start_line: 1237
-      end_line: 1237
+      start_line: 1307
+      end_line: 1307
       kind: paragraph
       chars: 1253
       refs:
@@ -4206,8 +3791,8 @@ docs:
       note: The conflicting-PR repair sequence (fetch, changelog-sync --union-conflict once, push, re-run
         fence, re-arm once) is worker prose around cw worktree changelog-sync.
     - id: finalize-7dfa8030
-      start_line: 1239
-      end_line: 1239
+      start_line: 1309
+      end_line: 1309
       kind: paragraph
       chars: 793
       refs:
@@ -4220,8 +3805,8 @@ docs:
       note: Treating a classifier-denied arm as variant (d), never retrying or routing around it, is worker
         prose.
     - id: finalize-ed547e7d
-      start_line: 1243
-      end_line: 1243
+      start_line: 1313
+      end_line: 1313
       kind: paragraph
       chars: 267
       refs:
@@ -4233,8 +3818,8 @@ docs:
       incidental: true
       note: Reading back whether the arm took, and the skip conditions, are worker prose.
     - id: finalize-9d1a0655
-      start_line: 1268
-      end_line: 1268
+      start_line: 1338
+      end_line: 1338
       kind: list-item
       chars: 564
       refs:
@@ -4248,8 +3833,8 @@ docs:
         role is worker prose; the marker constant AGENT_COMMENT_MARKER exists in src/cw/gh/issues.py but
         nothing checks the worker's comment body.
     - id: finalize-70f16992
-      start_line: 1310
-      end_line: 1310
+      start_line: 1380
+      end_line: 1380
       kind: list-item
       chars: 254
       refs:
@@ -4262,8 +3847,8 @@ docs:
       note: subagent_type presence is enforced for headless spawns by classify_spawn in src/cw/cli/_subagent_policy.py,
         but model sonnet, the fix action and the max 2 attempts then park are prose only (Stage 5 is interactive-only).
     - id: finalize-41cd2d26
-      start_line: 1315
-      end_line: 1315
+      start_line: 1385
+      end_line: 1385
       kind: list-item
       chars: 289
       refs:
@@ -4276,8 +3861,8 @@ docs:
       note: subagent_type presence is enforced for headless spawns by classify_spawn in src/cw/cli/_subagent_policy.py,
         but model sonnet, replying to each comment and looping back to the CI wait are prose only.
     - id: finalize-c7e56331
-      start_line: 1330
-      end_line: 1330
+      start_line: 1400
+      end_line: 1400
       kind: paragraph
       chars: 541
       refs:
@@ -4292,8 +3877,8 @@ docs:
         field.path errors with no state change, but the run-from-worktree-root, re-run-until-0 and frame-as-final-characters
         obligations are worker prose.
     - id: finalize-2d26d9f4
-      start_line: 1334
-      end_line: 1334
+      start_line: 1404
+      end_line: 1404
       kind: paragraph
       chars: 339
       refs:

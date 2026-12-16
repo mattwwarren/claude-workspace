@@ -18,7 +18,7 @@ and restores it after teardown. Every nested test, including its
 ``git_in``/``make_git_repo`` setup, therefore runs with a leaked ``GIT_DIR``,
 and the guard and runner -- not just the scrub -- are what keep it contained.
 
-Integration-marked: it shells out to a nested pytest and takes minutes, so it
+Integration-marked: it shells out to a nested pytest, so it
 runs under ``-m integration`` only. The nested run passes ``-m "not
 integration"``, which keeps it from re-entering this test.
 """
@@ -39,16 +39,16 @@ pytestmark = pytest.mark.integration
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# Git-heavy unit files the hook runs. ``-m "not integration"`` keeps the nested
-# run from re-entering this module.
+# Exercise each Git path with the hook environment restored. Whole modules
+# would also repeat unrelated checks, including the full test-tree AST scan.
 SLICE: tuple[str, ...] = (
-    "tests/test_git.py",
-    "tests/test_worktree_freshness.py",
-    "tests/test_worktree_refresh.py",
-    "tests/test_merge_probe.py",
-    "tests/test_git_ceiling.py",
-    "tests/test_git_sandbox.py",
-    "tests/test_mechanical_repair_real_git.py",
+    "tests/test_git.py::TestRunGit::test_it_runs_git_in_the_cwd_it_was_given",
+    "tests/test_worktree_freshness.py::TestIsMainBehindOrigin::test_fresh_main_returns_false",
+    "tests/test_worktree_refresh.py::TestCreateWorktreeReuseRefresh::test_behind_worktree_fast_forwarded_on_reuse[False]",
+    "tests/test_merge_probe.py::TestProbeStates::test_clean_for_a_disjoint_change",
+    "tests/test_git_ceiling.py::TestInstalledHook::test_ceiling_survives_the_git_env_strip",
+    "tests/test_git_sandbox.py::TestRunner::test_child_env_is_the_sandbox_env",
+    "tests/test_mechanical_repair_real_git.py::test_repairs_declared_path_conflict_end_to_end",
 )
 
 _NESTED_TIMEOUT_S = 540
@@ -218,9 +218,8 @@ def test_unit_slice_inside_a_pre_push_hook_leaves_every_repo_config_alone(
     assert pushed.returncode == 0, f"{pushed.stderr}\n--- nested ---\n{log[-4000:]}"
     assert files["marker"].read_text(encoding="utf-8").startswith("GIT_DIR=")
     assert files["code_file"].read_text(encoding="utf-8").strip() == "0"
-    assert files["seen"].read_text(encoding="utf-8").strip(), (
-        "GIT_DIR never re-injected"
-    )
+    seen = files["seen"].read_text(encoding="utf-8").splitlines()
+    assert set(seen) == set(SLICE), "each nested test must inherit the hook GIT_DIR"
     assert (common / "config").read_bytes() == before["scratch"]
     assert (origin / "config").read_bytes() == before["origin"]
     # core.bare only, not the whole file: cw writes the shared config itself

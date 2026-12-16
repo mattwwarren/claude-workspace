@@ -28,6 +28,7 @@ from cw.gh import GhFailure
 from cw.sprint import GhClient, GhSurface
 from cw.stage_verification.finalize_result import FinalizeTurnDocument
 from tests import _changelog_repair_helpers, _tool_fakes
+from tests._shared.source_scan import mentions_identifier
 from tests._tool_fakes import (
     ARM_VIEW_ARMED,
     ARM_VIEW_OPEN,
@@ -81,6 +82,7 @@ _HOME = "tests/_tool_fakes.py"
 _SHARED_NAMES = frozenset(
     {
         "FakeGh",
+        "stub_gh_api",
         "_FakeGh",
         "_ReadyGh",
         "ReadyGh",
@@ -312,6 +314,7 @@ class TestShellShims:
             "stub_gh_ci",
             "stub_gh_issue_create",
             "stub_gh_issue_list",
+            "stub_gh_api",
             "__init__",
         } <= set(writers)
         assert [name for name, records in writers.items() if not records] == []
@@ -653,7 +656,10 @@ class TestReExports:
 
 
 def _defined_shared_names(path: Path) -> list[tuple[str, int]]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    source = path.read_text(encoding="utf-8")
+    if not mentions_identifier(source, *_SHARED_NAMES):
+        return []
+    tree = ast.parse(source, filename=str(path))
     found: list[tuple[str, int]] = []
     # Module level only: a method that happens to share a name (a fixture
     # object's ``gh_calls()`` reader) is not a private copy of the helper.
@@ -851,6 +857,8 @@ def _reads_process_env(node: ast.AST) -> bool:
 
 def _open_coded_path_prepends(source: str, filename: str) -> list[int]:
     """Line numbers of ``setenv("PATH", ...)`` calls that read the current PATH."""
+    if not mentions_identifier(source, "setenv"):
+        return []
     tree = ast.parse(source, filename=filename)
     lines: list[int] = []
     for node in ast.walk(tree):
@@ -1302,3 +1310,26 @@ def test_stub_prep_pr_finalize_refuses_the_first_arms_then_answers(
     assert json.loads(replies[0][1])["gh_stderr"] == first
     assert json.loads(replies[1][1])["gh_stderr"] == second
     assert len(stub.calls()) == 3
+
+
+class TestStubGhApi:
+    def test_records_argv_applies_jq_and_passes_exit_through(
+        self, tmp_path: Path
+    ) -> None:
+        body = '{"workflow_runs":[{"conclusion":"success"}]}'
+        fake_bin = _tool_fakes.stub_gh_api(tmp_path, response=body)
+        env = shim_env(fake_bin)
+        query = ["api", "repos/o/r/actions", "--jq", ".workflow_runs[0].conclusion"]
+        result = _run(["gh", *query], env)
+        assert (result.returncode, result.stdout.strip()) == (0, "success")
+
+        rejected = _run(["gh", "issue", "list"], env)
+        assert rejected.returncode == 2
+        assert_gh_calls(fake_bin, [query, ["issue", "list"]])
+
+        failing_dir = tmp_path / "failing"
+        failing_dir.mkdir()
+        failing_bin = _tool_fakes.stub_gh_api(failing_dir, response="", exit_code=4)
+        failed = _run(["gh", "api", "x"], shim_env(failing_bin))
+        assert failed.returncode == 4
+        assert_gh_calls(failing_bin, [["api", "x"]])

@@ -24,6 +24,7 @@ for it. Refusals name the row's legal next command through ``next_commands``
 
 from __future__ import annotations
 
+import functools
 import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -41,6 +42,7 @@ from cw.dev_queue.lifecycle import (
     _tracker_allows_github_fetch,
 )
 from cw.dev_queue.next_commands import dev_queue_command, is_human_kept_gate
+from cw.dev_queue.plan_ledger_gate import PLAN_LEDGER_PENDING_KEY, plan_ledger_holds
 from cw.dev_queue.plan_promotion import DEV_QUEUE_APPROVE_ACTOR, promote_plan_draft
 from cw.dev_queue.plan_signing import _stamp_plan_approval, settle_plan_signature
 from cw.dev_queue.refusal import (
@@ -865,6 +867,17 @@ def _approve_ticket_locked(
     ):
         return _review_less_release_result(store, task, client_name, client_cfg)
     _raise_if_terminal_stage(ticket_id, session, task, stages)
+    # A refusal here leaves nothing behind: it runs before any stamp or write.
+    reviewed = functools.cache(
+        lambda: (
+            plan_reviewed
+            if plan_reviewed is not None
+            else _plan_is_reviewed(task, client_cfg)
+        )
+    )
+    ledger_pending = task.stage == Stage.PLAN and plan_ledger_holds(
+        task, client_cfg, reviewed=reviewed
+    )
 
     from_stage = task.stage.value
     # Stamped before the branch chain (which never touches these fields) so
@@ -908,11 +921,7 @@ def _approve_ticket_locked(
     ):
         _park_signoff_gate(task)
         awaiting_signoff = True
-    elif task.stage == Stage.PLAN and not (
-        plan_reviewed
-        if plan_reviewed is not None
-        else _plan_is_reviewed(task, client_cfg)
-    ):
+    elif task.stage == Stage.PLAN and (ledger_pending or not reviewed()):
         _reset_for_same_stage_requeue(task)
         plan_requeued = True
     else:
@@ -980,4 +989,5 @@ def _approve_ticket_locked(
             if plan_requeued and awaits_plan_signature(task)
             else {}
         ),
+        **({PLAN_LEDGER_PENDING_KEY: True} if ledger_pending else {}),
     }

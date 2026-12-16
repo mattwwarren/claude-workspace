@@ -19,11 +19,15 @@ fingerprint equality with the row approval, or the operator-authority alternate
 comment is newer than the row approval and the persisted ``body_sha`` equals the
 live body's. A row delta never takes the alternate. cw persists the
 ``body_sha`` component that the alternate reads.
+
+A requeue of an unanswered decision park (no newer resolution, no unapplied
+source, no tracker delta) re-emits that park before any of this (#4256).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
@@ -31,6 +35,7 @@ from typing import TYPE_CHECKING, Any, Final
 from cw.auto_dev_result import AutoDevResult, Health
 from cw.auto_dev_result.schema._vocab import AGENT_BLOCK_BLOCKER_REASON
 from cw.codex_plan._approval import alternate_holds
+from cw.codex_plan._decisions import reemit_unanswered
 from cw.codex_plan._exits import _Exit, _with_friction
 from cw.codex_plan._result import (
     PLAN_AMBIGUITIES_PENDING,
@@ -449,7 +454,16 @@ def resume_gate(
     comment or body source is a non-row delta when nothing channel-based was
     applied, or when the applied comment or body source is still observed and
     differs. An applied comment or body source that is not observed parks.
+    An unanswered decision park is re-emitted first, with no turn (#4256).
     """
+    parked = reemit_unanswered(
+        run,
+        resume.body,
+        state,
+        synthesize=functools.partial(synthesize_fast_path_result, run, resume.body),
+    )
+    if parked is not None:
+        return parked
     applied = run.book.block.applied
     current = state.source.current
     body = resume.body

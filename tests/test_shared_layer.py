@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 import cw
+from tests._shared.source_scan import mentions_identifier
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _TESTS_DIR = _REPO_ROOT / "tests"
@@ -252,10 +253,15 @@ def test_no_module_imports_tests_conftest() -> None:
     """Shared code is imported from its ``tests/_shared`` home, never conftest."""
     offenders = []
     for path in sorted(_TESTS_DIR.rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if not mentions_identifier(source, "conftest"):
+            continue
         rel_path = path.relative_to(_REPO_ROOT)
         offenders.extend(
             f"{rel_path.as_posix()}:{line}"
-            for line in _resolved_conftest_imports(rel_path, _parse(path))
+            for line in _resolved_conftest_imports(
+                rel_path, ast.parse(source, filename=str(path))
+            )
         )
     assert offenders == []
 
@@ -264,6 +270,7 @@ def test_no_module_imports_tests_conftest() -> None:
     ("source", "flagged"),
     [
         ("from tests.conftest import x", True),
+        ("from tests.\uff43onftest import x", True),
         ("from .conftest import x", True),
         ("from . import conftest", True),
         ("from tests import conftest", True),
@@ -274,6 +281,7 @@ def test_no_module_imports_tests_conftest() -> None:
 )
 def test_conftest_import_detector_flags_every_form(source: str, flagged: bool) -> None:
     """Positive control: the detector above sees every import form."""
+    assert not flagged or mentions_identifier(source, "conftest")
     hits = _resolved_conftest_imports(Path("tests/test_x.py"), ast.parse(source))
     assert bool(hits) is flagged
 

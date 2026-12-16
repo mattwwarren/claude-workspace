@@ -10,7 +10,6 @@ import pytest
 from cw.auto_dev_result import AutoDevResult
 from cw.auto_dev_result.parse import extract_block
 from cw.codex_plan._post import PARK_HEADER
-from cw.codex_plan._result import PlanSettlement
 from cw.codex_plan._settle import (
     DEFERRED_STUB,
     ParkState,
@@ -20,30 +19,15 @@ from cw.codex_plan._settle import (
     validate_settlements,
 )
 from cw.codex_plan._tracker import observe_tracker
-from cw.gh import AGENT_COMMENT_MARKER, agent_marked_body
+from cw.gh import agent_marked_body
+from cw.plan_review import PlanSettlement
 from cw.ticket_snapshot import Purpose, SnapshotContext, bound_comments
 from cw.tracker_post import split_text, wrap_part
+from tests._shared.plan_park_builders import PARK_BODY as _PARK_BODY
+from tests._shared.plan_park_builders import park_comment_raw as _park
+from tests._shared.plan_park_builders import settlement_claim as _claim
 from tests._shared.ticket_context import make_comment, make_snapshot_from
 from tests._tool_fakes import plan_sentinel
-
-_PARK_BODY = (
-    f"{PARK_HEADER}\n\n1. Which store?\n   - alternatives: (a) redis (b) disk\n"
-    f"2. X holds\n\n### How to answer\n\n...\n\n{AGENT_COMMENT_MARKER}"
-)
-
-
-def _park(comment_id: str, created_at: str, body: str = _PARK_BODY) -> object:
-    return make_comment(
-        comment_id,
-        body=body,
-        author_id="bot",
-        created_at=created_at,
-        agent_authored=True,
-    )
-
-
-def _claim(item_id: str, token: str, source: str = "c9") -> PlanSettlement:
-    return PlanSettlement(item_id=item_id, token=token, source=source)
 
 
 def _state(ordinal: int = 1) -> ParkState:

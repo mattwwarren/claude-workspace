@@ -37,20 +37,30 @@ from cw.stage_verification.plan_gates import (
 )
 from tests._review_convergence_helpers import codex_audit_fixture
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
+from tests._shared.plan_round_harness import (
+    PLAN,
+    REVISED,
+)
+from tests._shared.plan_round_harness import (
+    clean as _clean,
+)
+from tests._shared.plan_round_harness import (
+    must_fix as _must_fix,
+)
+from tests._shared.plan_round_harness import (
+    revision as _revision,
+)
+from tests._shared.plan_round_harness import (
+    revision_calls as _revision_calls,
+)
+from tests._shared.plan_round_harness import (
+    stations as _stations,
+)
 from tests._tool_fakes import (
     plan_sentinel,
     plan_turn_result,
     revise_turn_result,
     stdin_contains,
-)
-from tests.test_codex_plan_revise import (
-    PLAN,
-    REVISED,
-    _clean,
-    _must_fix,
-    _revision,
-    _revision_calls,
-    _stations,
 )
 from tests.test_codex_plan_run import (
     LARGE_PLAN,

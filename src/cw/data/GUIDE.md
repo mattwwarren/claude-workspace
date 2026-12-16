@@ -51,7 +51,7 @@ a sentinel carries one — and they never share values, so always say which.
 - **Worktree** — the git checkout a worker is homed in, one per client and
   ticket. **Occupied** means a live session or roster worker is homed there.
 - **Purpose** — a static label stamped on a session at spawn (`impl`,
-  `orchestrate`, `fix`; `idea`/`debt` are interactive-only). It never changes
+  `orchestrate`, `fix`, and the codex stage purposes). It never changes
   and is *not* the pipeline stage: read `stage` for where the work is.
 - **Stage** — where a task is in the pipeline: `harden` → `plan` → `impl` →
   `review` → `finalize`. Both the task and the session carry it. The

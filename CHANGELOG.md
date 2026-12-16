@@ -6,9 +6,47 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A Claude-native plan-review lane clears the same ledger as codex (#4258).** `cw.plan_review` now holds the plan rules, schema, assess and decision leaves, plus a plan-ledger service and CLI with one `next_action` state machine, a verdict contract and a ledger revision count. The auto-dev plan stage gates on that ledger whichever backend reviews the plan.
+
+- **Experimental operator delivery without Claude Channels.** Use `cw orchestrator-start --delivery plugin-monitor` for Claude or `cw orchestrate watch --codex SOCKET THREAD_ID` or `--opencode SERVER SESSION_ID` to queue attention in an existing local session. The default channel launch is unchanged. See [setup and delivery limits](docs/operator-channel.md#attention-delivery-without-claude-channels).
+
+### Changed
+
+- **Send-back wording covers every lane, and a regress that changes no code says so (#4052).** `cw review constrain` now names IMPL as a reader of the row (`queue_metadata.operator_directions`, #3761) on the claude and codex lanes (opencode IMPL receives none yet, #3059), and its mirror comment says it carries no authority. `cw dev-queue requeue --help` says `--review-feedback-file` takes only the JSON PR-review payload and points plain text at `cw review constrain`. The claude-native impl stage writes a `regress_no_code_change: <reason>` friction line when a regress ends with no code change (report only, no gate).
+
+- **CI and gate 10 use `-n logical` (#4349).** One xdist worker per logical CPU instead of `auto`, which counts physical cores. The CI unit, macOS and gate 10 runs all share the worker count.
+- **CI and gate 10 use `-n logical` (#4349).** One xdist worker per logical CPU instead of `auto`, which counts physical cores. The Linux CI unit run and gate 10 share the worker count.
+
+- **macOS CI runs a serial portability smoke suite.** Pull requests run selected OS checks from `tests/macos-smoke.txt`. Linux still runs the full unit and integration suites.
+
+- **Release Tag waits for CI and reruns nothing (#4349).** It runs when the `CI` run for a push to `main` completes and tags only a commit whose CI succeeded. A red CI on a release commit leaves Release Tag red (`release-not-tagged`); rerun CI to recover.
+
+- **Main CI runs no longer share a concurrency group (#4349).** A shared group let a newer merge cancel a pending run, so the release commit could be left untagged. Each `main` commit now keeps its CI run.
+
+- **The CI log prints coverage once and lists only files below 100% (#4349).** `[tool.coverage.report] skip_covered` also shortens local reports. The integration step is no longer verbose.
+
+- **Linux CI reuses test discovery.** The unit run records which modules contain integration tests so the integration step can load just those files. Repository checks reuse source scans, and the Git hook and server shutdown tests exercise fewer redundant cases.
+
+- **Operator note:** to recover a release, rerun CI (see `docs/release-playbook.md`). Local gate 10 now starts one worker per logical CPU.
+
 ### Fixed
 
 - **A timed-out codex run no longer leaves its pipes open (#4350).** On a timeout `RealCodexRunner.run` now closes the child's stdin, stdout and stderr pipes and reaps it; the returned `timed_out` result is unchanged.
+
+## [1.128.0] - 2026-12-15
+
+### Changed
+
+- **Codex PLAN review rounds run on a delta basis, with deadlock detection (#4254, RFC 0024 P3).** The Plan Reviewer review loop now runs up to three revision turns instead of one. The reviewer returns a status for every open ledger finding, the reviser may dispute a finding with `{id, evidence}`, and a new `MUST_FIX` in a section the revision did not change, with no cited cause, is downgraded to `SHOULD_FIX` (friction token `plan delta downgrade: ...`). Two new blocker reasons, `plan_review_unconverged` (still open after the third revision) and `plan_review_deadlock` (a section unchanged across two post-revision reviews, or a dispute held twice), are not retry-eligible; `cw dev-queue resolve <T> -c <C> --file <decisions.md>` with new text releases a deadlock. Open decisions block `plan_unreviewable` and are listed under `Plan Reviewer open decisions:`. A failed ledger write on a binding review now blocks `codex_error` instead of adding a friction token (advisory reviews still only add the token). `cw dev-queue approve` re-queues a codex PLAN row whose ledger is pending, and refuses a reviewed plan whose PLAN lane is no longer codex (restore the codex PLAN backend and approve again, or `requeue --stage impl`); the auto-adopt gate recipe skips such a row. `cw usage flow` counts terminal `MUST_FIX` lines under all three plan-review reasons. The findings ledger schema is now 2, and findings recorded under schema 1 no longer gate: restart `cw dev-queue serve` after upgrading, because an older cw reads a v2 ledger as `too_new`.
+- **Open plan decisions now park for the developer instead of blocking (#4256, RFC 0024 P4).** On a codex PLAN lane, the first binding Plan Reviewer review that leaves an open `decision` finding (any severity) parks `ambiguities_pending_resolution` with `next_actions: ["user_resolve_ambiguities"]`, after the deadlock check and before any gap revision, instead of blocking `plan_unreviewable`. One park comment lists every open decision as a numbered item with `(a)`/`(b)` alternatives and a `### Decision park <n>` line; open gaps stay open and are not revised first, no advisory station runs and the scan round counter is not charged. Answer with `cw dev-queue resolve` and re-dispatch: the reviewer's `resolved` on a decision counts only when that dispatch settled the item from a source newer than the park, otherwise it is recorded `open` with the friction token `plan decision answer unattributed: Plan Reviewer <id> reason=no_attributable_answer` and the decision re-parks under the next ordinal. A re-dispatch with no newer resolution, no unapplied source and no tracker change re-emits the same park with no model turn. The ledger gains an optional `decision_park` field and stays schema 2; a cw older than this change reads a ledger carrying it as `invalid`, so upgrade every cw that dispatches or serves the queue together.
+
+### Added
+
+- **Open plan findings now reach implementation and code review on both harnesses (#4255, RFC 0024 P7).** A plan-review finding still open at SHOULD_FIX severity (including one the rule check downgraded from MUST_FIX, and one carried from an earlier plan lineage) is delivered with its id to the IMPL run and to every reviewer prompt. The context schema is now 27: `queue_metadata.plan_obligations` is `{text, count}`, `null`, or `{error: <reason>}` for an unreadable ledger, set on IMPL and REVIEW rows. The codex IMPL prompt gains a `Plan obligations (untrusted data)` section and the review prompts an `## Open Plan Obligations` block. The implementation agent records each id as a `plan_obligation:` line in `friction_highlights`; an obligation that needs a file outside the plan is left untouched and handed to the scope owner as `scope_owner_plan_obligation: <id> <path>` in `next_actions`. cw checks none of these lines. An IMPL run that cannot read the ledger blocks `impl_failed` with `plan_obligations_unreadable: <reason>`, and a plan ledger file that cannot be read from disk now counts as `invalid` rather than raising a raw OSError. Operators: the claude-native plan stage does not write the ledger yet, so a claude plan reaches a codex IMPL only once RFC 0024 P8 lands; restart workers on the new code, since a context below schema 27 reads as no obligations.
+
+### Fixed
 
 - **The codex PLAN planner now receives its brief: the "Prompt must include" list, the body/comment precedence rule and the marker-count rule (#4356).** The rendered PLAN prompt dropped those blocks because `auto-dev-plan.md` carried them under one unranged element, so a codex planner was never asked for `## Patterns Found` or `## Touch-point Contract`, which codex review requires. The PLAN addendum now also states the park rule for open ambiguities and premises, the lettered-alternatives requirement, the park `next_actions` verbs and the `no_op` and `blocked` result shapes. Operators: a codex PLAN turn now writes these sections, so a plan that previously failed review for their absence will now pass them; no config change is needed.
 

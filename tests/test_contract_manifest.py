@@ -1546,6 +1546,10 @@ _C2_CODE_CELLS = {
         "src/cw/stage_verification/impl_operator_directions.py",
         "operator_directions",
     ),
+    "impl.plan-obligations": (
+        "src/cw/plan_ledger/_obligations.py",
+        "plan_obligations",
+    ),
     "impl.merge-conflict": (
         "src/cw/stage_verification/impl_feedback.py",
         "probe_default_branch",
@@ -2122,8 +2126,8 @@ _C1_RESUME_CELLS = {
     ),
     "plan.headless-only-checkpoint-revised-draft": (
         "implemented",
-        "src/cw/codex_plan/_revise.py",
-        "revision_cycle",
+        "src/cw/codex_plan/_rounds.py",
+        "review_rounds",
     ),
     "orch.fast-path-composition-requires-third-condition": (
         "implemented",

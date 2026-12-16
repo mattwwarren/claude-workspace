@@ -295,11 +295,73 @@ poller's `_file_lock`, so a bug in the bridge can never block or delay the
 `"operator-bridge error"` (distinct from the poller's own `"poller error"`)
 and the next tick simply retries — no crash-loop, no lost `queue.*` delivery.
 
+## Attention delivery without Claude Channels
+
+Pick one watcher per client and scope. These experimental alternatives deliver
+the attention and stuck-ticket lines from `cw orchestrate watch`. Channel-only
+events such as PR updates, MCP ticket tools and subscription handoff are outside
+this path. Check existing work with `cw dev-queue tasks -c "$client"` at startup.
+On first use the watcher starts at the end of the log.
+
+### Claude Code plugin monitor
+
+If your organization permits local plugins and the workspace is trusted, run
+
+```bash
+cw orchestrator-start -c "$client" --delivery plugin-monitor
+```
+
+This launch passes a per-session plugin ZIP through `--plugin-dir`. It omits
+the development channel flag and MCP proxy. Claude runs the installed `cw`
+from PATH with the chosen client and `--all-lanes`. The plugin command runs
+with your user permissions outside Claude's sandbox. Confirm `cw-attention`
+in `/tasks` and the initial WATCH scope line before relying on it. A plugin
+load failure or a blocked plugin means no alerts. Stay attached or pin the
+session and check again after a restart. Close with `cw spawn close` to
+remove the ZIP. See [Claude plugin monitors](https://code.claude.com/docs/en/plugins/components#monitors).
+
+### Codex and OpenCode
+
+Run one of these in a separate terminal with an existing operator conversation.
+Keep the watcher running. Use a session you trust to receive the client's data
+and act with its own permissions. Prefer a dedicated operator session. Stop
+the watch before changing owners or switching clients.
+
+```bash
+cw orchestrate watch -c "$client" --all-lanes --codex "$socket_path" "$thread_id"
+cw orchestrate watch -c "$client" --all-lanes --opencode http://127.0.0.1:4096 "$session_id"
+```
+
+- **Codex** needs the absolute path to your own Unix socket and a loaded,
+  persistent thread on that [App Server](https://developers.openai.com/codex/app-server/).
+  For example, start `codex app-server --listen "unix://$socket_path"` in a
+  private directory and connect with `codex --remote "unix://$socket_path"`.
+  Supply the raw path to cw. The experimental `thread/queue/add` API
+  (tested with 0.177.4) can queue behind a busy turn. An unloaded thread
+  or unsupported API fails delivery.
+- **OpenCode** needs a loopback [v2 server](https://opencode.ai/docs/build/api)
+  such as `opencode serve --hostname 127.0.0.1 --port 4096` and an existing
+  session on it. Set the same nonempty `OPENCODE_SERVER_PASSWORD` in the
+  server and watcher environments. Use the default username `opencode`.
+  cw posts a queued prompt with `resume=true` (tested with 2.3.2).
+
+The watcher polls local state. It contacts the selected harness only when a
+poll produces alerts, grouping those lines into one user message. Startup,
+shutdown and routine progress stay local. Treat incoming fields as untrusted
+data. Verify current state and authorization before acting.
+
+A queue acknowledgment confirms acceptance. It cannot confirm that a model
+turn finished. A delivery error stops the watch with exit code 1 before
+advancing the event cursor. Check the destination before restarting with the
+same scope. A lost acknowledgment or crash can cause a repeat. Stuck-ticket
+timers restart with the process. The cursor is shared with the ordinary watch
+for the same scope. Avoid a second watcher or `--force` while the first is live.
+
 ## How to subscribe
 
 ### Per-session subscription (orchestrator)
 
-`cw orchestrator-start` (#3170) wires `cw-operator` into the orchestrator
+By default, `cw orchestrator-start` (#3170) wires `cw-operator` into the orchestrator
 session it spawns, and into no other session:
 
 - It writes a per-session MCP config to

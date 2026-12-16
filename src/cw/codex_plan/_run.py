@@ -54,6 +54,7 @@ from cw.codex_plan._argv import (
     read_tools_for,
     require_plan_approval_argv,
 )
+from cw.codex_plan._decisions import note_answered_decisions
 from cw.codex_plan._exits import (
     _complete,
     _consolidated_block,
@@ -98,7 +99,7 @@ from cw.codex_plan._resume import (
     tracker_state,
     unconverged_details,
 )
-from cw.codex_plan._revise import revision_cycle
+from cw.codex_plan._rounds import review_rounds
 from cw.codex_plan._settle import (
     SettleOutcome,
     unresolved_stubs,
@@ -141,9 +142,10 @@ if TYPE_CHECKING:
     from typing import Any
 
     from cw.auto_dev_result import AutoDevResult
-    from cw.codex_plan._result import PlanSettlement, ResumeDraft
+    from cw.codex_plan._result import ResumeDraft
     from cw.codex_runner import CodexRunner, CodexRunResult
     from cw.models import ClientConfig, TicketTask
+    from cw.plan_review import PlanSettlement
     from cw.ticket_snapshot import SnapshotContext, TicketSnapshot
 
 _log = logging.getLogger(__name__)
@@ -210,6 +212,9 @@ class _Run:
     #: Findings-ledger friction tokens (#4245); shared by every copy of the
     #: run, so a token survives ``run = gate.run``.
     ledger_friction: list[str] = field(default_factory=list)
+    #: Decision ids an attributed settlement answered in this dispatch
+    #: (#4256); shared by every copy of the run, like ``ledger_friction``.
+    answered_decisions: set[str] = field(default_factory=set)
 
     # -- events -------------------------------------------------------------
 
@@ -476,7 +481,10 @@ def _route(
     status = check.result.status
     if status not in PARK_STATUSES:
         revise = functools.partial(
-            revision_cycle, target=round_.target, approval=round_.approval
+            review_rounds,
+            target=round_.target,
+            approval=round_.approval,
+            park_ordinal=round_.state.park.ordinal,
         )
         return _complete(run, check.result, plan_text, revise=revise)
     if cap_check(run.book, status):
@@ -542,6 +550,7 @@ def _after_turn(
         return run.gate_blocked(failure, STAGE_PLAN_GENERATED)
     check, round_ = _approve(run, result, plan_text, round_)
     settled, outcome = _settle_claims(run, check.result, round_)
+    note_answered_decisions(run, outcome, round_.state)
     settle_fingerprint(run.book, round_.state.observation, row_delta=round_.row_delta)
     return _route(run, plan_text, replace(check, result=settled), outcome, round_)
 

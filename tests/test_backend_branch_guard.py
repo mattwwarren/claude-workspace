@@ -39,8 +39,6 @@ import ast
 from collections import Counter
 from typing import TYPE_CHECKING, Final
 
-import pytest
-
 from tests._shared.workflow_text import _SRC_ROOT, _iter_src_files
 
 if TYPE_CHECKING:
@@ -83,6 +81,7 @@ _ALLOWLIST: Final[dict[str, int]] = {
     "cw/codex_legacy_recovery.py": 1,
     "cw/contract_manifest/_check.py": 1,
     "cw/contract_manifest/_stages.py": 1,
+    "cw/dev_queue/plan_ledger_gate.py": 1,
     "cw/dev_queue/requeue/review_delivery.py": 2,
     "cw/doctor/codex_fix_loop.py": 1,
     "cw/doctor/review_convergence.py": 2,
@@ -258,14 +257,13 @@ def _tracker_counts() -> dict[str, int]:
     return {rel: entry[0] for rel, entry in _TRACKER_ALLOWLIST.items()}
 
 
-def test_no_new_backend_name_comparison() -> None:
-    compares, _ = _scan()
+def test_backend_and_tracker_comparisons_match_allowlists() -> None:
+    # Check both directions in the same pass, including stale entries.
+    compares, trackers = _scan()
     assert _violations(compares, _ALLOWLIST) == []
-
-
-def test_no_new_tracker_comparison() -> None:
-    _, trackers = _scan()
     assert _violations(trackers, _tracker_counts()) == []
+    assert compares["cw/models/bindings.py"] == _ALLOWLIST["cw/models/bindings.py"]
+    assert all(count > 0 for count in _tracker_counts().values())
 
 
 def test_the_backend_allowlist_total_is_capped() -> None:
@@ -306,20 +304,6 @@ def test_the_exempt_prefix_set_is_pinned() -> None:
         "cw/tracker.py",
         "cw/tracker_io/",
     ]
-
-
-def test_the_scan_is_not_vacuous() -> None:
-    compares, _ = _scan()
-    assert compares["cw/models/bindings.py"] == _ALLOWLIST["cw/models/bindings.py"]
-
-
-@pytest.mark.parametrize("rel", sorted(_TRACKER_ALLOWLIST))
-def test_each_tracker_entry_matches_a_real_site(rel: str) -> None:
-    """Per-entry vacuity control: every listed tracker file really has its count."""
-    _, trackers = _scan()
-    count, _ = _TRACKER_ALLOWLIST[rel]
-    assert trackers[rel] == count
-    assert count > 0
 
 
 def test_the_collectors_flag_every_detected_shape() -> None:

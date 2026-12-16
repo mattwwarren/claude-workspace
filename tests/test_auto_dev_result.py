@@ -1077,6 +1077,18 @@ class TestKnownBlockerReasons:
         assert PLAN_UNREVIEWABLE_BLOCKER_REASON in KNOWN_BLOCKER_REASONS
         assert PLAN_UNSOUND_BLOCKER_REASON in KNOWN_BLOCKER_REASONS
 
+    def test_plan_review_round_reasons_are_named_and_registered(self) -> None:
+        """#4254: the review rounds' unconverged and deadlock exits."""
+        from cw.auto_dev_result.schema._vocab import (
+            PLAN_REVIEW_DEADLOCK_BLOCKER_REASON,
+            PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON,
+        )
+
+        assert PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON == "plan_review_unconverged"
+        assert PLAN_REVIEW_DEADLOCK_BLOCKER_REASON == "plan_review_deadlock"
+        assert PLAN_REVIEW_UNCONVERGED_BLOCKER_REASON in KNOWN_BLOCKER_REASONS
+        assert PLAN_REVIEW_DEADLOCK_BLOCKER_REASON in KNOWN_BLOCKER_REASONS
+
 
 class TestCodexFinalizeReasonLockstep:
     """#3062: ``_vocab`` restates the codex FINALIZE executor's owner constants.

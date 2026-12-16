@@ -24,6 +24,7 @@ import logging
 from functools import partial
 from typing import TYPE_CHECKING, Protocol
 
+from cw.dev_queue.plan_ledger_gate import PLAN_LEDGER_PENDING_KEY
 from cw.outbox_producer import (
     SKIP_ALREADY_POSTED,
     SKIP_ENQUEUE_FAILED,
@@ -46,6 +47,10 @@ if TYPE_CHECKING:
     from cw.reconcile.deferred import DeferredReconcileJobs
 
 _log = logging.getLogger(__name__)
+
+# The ledger-held key of the adopt predicate snapshot: the same string the
+# approve result carries, so producer (gate_recipes) and this consumer agree.
+_SNAPSHOT_KEY_LEDGER_PENDING = PLAN_LEDGER_PENDING_KEY
 
 # Digest characters kept in a gate comment's outbox marker. Eight is enough:
 # the marker already carries the recipe and the session id, so the digest only
@@ -82,9 +87,10 @@ approved automatically (no human review) by RFC 0009 gate-recipe automation:
 - forbidden_touched: {forbidden_touched}
 - plan_draft_fingerprint: {plan_draft_fingerprint}
 - plan_reviewed: {plan_reviewed}
+- plan_ledger_pending: {plan_ledger_pending}
 
-An unreviewed plan returns to the plan stage, which runs Plan Quality Review
-before implementation starts. See event
+An unreviewed plan, or one the plan findings ledger holds, returns to the plan
+stage, which runs Plan Quality Review before implementation starts. See event
 `GATE_AUTO_APPROVED` for the full audit trail.
 """
 
@@ -246,5 +252,6 @@ def post_auto_adopt_comment(
         forbidden_touched=snapshot.get(_SNAPSHOT_KEY_FORBIDDEN),
         plan_draft_fingerprint=snapshot.get(_SNAPSHOT_KEY_FINGERPRINT),
         plan_reviewed=snapshot.get(_SNAPSHOT_KEY_REVIEWED),
+        plan_ledger_pending=snapshot.get(_SNAPSHOT_KEY_LEDGER_PENDING, False),
     )
     _enqueue_gate_comment(ticket_id, client, recipe, session_id, body)

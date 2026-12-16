@@ -30,6 +30,7 @@ repos:
           - types-PyYAML==6.0.12.20250915
           - types-psutil==7.2.2.20260518
           - ruamel.yaml==0.19.1
+          - websockets==16.1.1
         args: [--strict, --python-version=3.13]
         pass_filenames: false
         entry: mypy src/
@@ -98,7 +99,7 @@ repos:
       # `.claude/scripts`, #2249) as .github/workflows/ci.yml. It enforces no
       # per-tree floor; CI's "Coverage floors" step does. `--extra mcp` makes
       # `uv run` re-sync the mcp extra to the lock, as in CLAUDE.md gate 10
-      # (#2242). It also runs under xdist (`-n auto`) like gate 10 and CI: a
+      # (#2242). It also runs under xdist (`-n logical`) like gate 10 and CI: a
       # serial run exceeds the 600s foreground cap (#3070).
       # The leading `unset` (#3076): git exports GIT_DIR into a pre-push hook
       # run from a linked worktree, and pytest would pass it to every test
@@ -111,7 +112,7 @@ repos:
       - id: diff-cover
         name: diff-cover (vs origin/main, 90%)
         stages: [pre-push]
-        entry: bash -c 'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; git fetch --quiet origin main && uv run --extra mcp pytest tests/ -n auto -q -m "not integration" --cov=cw --cov=.claude/scripts --cov-report=xml --cov-report=term && uv run diff-cover coverage.xml --compare-branch=origin/main --fail-under=90'
+        entry: bash -c 'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; git fetch --quiet origin main && uv run --extra mcp pytest tests/ -n logical -q -m "not integration" --cov=cw --cov=.claude/scripts --cov-report=xml --cov-report=term && uv run diff-cover coverage.xml --compare-branch=origin/main --fail-under=90'
         language: system
         pass_filenames: false
         always_run: true

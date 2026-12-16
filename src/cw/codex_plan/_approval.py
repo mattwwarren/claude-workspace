@@ -27,14 +27,16 @@ from cw.plan_fingerprint import (
     compute_plan_draft_fingerprint,
     parse_last_evaluated_body_sha,
 )
+from cw.plan_review import parse_time
 from cw.stage_verification.plan_gates import CommentApproval
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from cw.codex_plan._result import PlanSettlement, ResumeDraft
+    from cw.codex_plan._result import ResumeDraft
     from cw.codex_plan._tracker import AuthorityComment, TrackerObservation
     from cw.models import TicketTask
+    from cw.plan_review import PlanSettlement
 
 #: The approval comment token an operator posts on a parked plan (exact line).
 APPROVAL_LINE: Final = "<!-- auto-dev-comment-approval -->"
@@ -74,17 +76,6 @@ def has_approval_token(body: str) -> bool:
     )
 
 
-def _parse_time(value: object) -> datetime | None:
-    """An ISO-8601 instant, naive values read as UTC; ``None`` when unparsable."""
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
-
-
 def no_authority_delta(
     approved_at: datetime | None, observation: TrackerObservation
 ) -> bool:
@@ -101,7 +92,7 @@ def no_authority_delta(
         else approved_at.replace(tzinfo=UTC)
     )
     for comment in observation.comments:
-        created = _parse_time(comment.get("createdAt"))
+        created = parse_time(comment.get("createdAt"))
         if created is None or created > cutoff:
             return False
     return True

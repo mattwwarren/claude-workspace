@@ -15,6 +15,7 @@ from cw.models import Stage
 from cw.models.usage import UsageStage, UsageState
 from cw.orchestrator_rollout import OrchestratorSummary
 from cw.usage_flow import (
+    OPEN_DECISIONS_DETAILS_HEADER,
     FlowReport,
     FlowTokens,
     TicketFlow,
@@ -584,6 +585,56 @@ class TestPlanOutcomes:
         assert _one(report).terminal_must_fix == 1
         assert _one(report).terminal_must_fix_unparsed == 1
         assert "terminal MUST_FIX: >=1" in "\n".join(flow_lines(report))
+
+    @pytest.mark.parametrize(
+        "reason",
+        ["plan_unreviewable", "plan_review_unconverged", "plan_review_deadlock"],
+    )
+    def test_terminal_must_fix_counts_the_review_round_reasons(
+        self, reason: str
+    ) -> None:
+        details = f"{MUST_FIX_LINE}PF-x-1 gap one\n{MUST_FIX_LINE}PF-x-2 gap two"
+        a = flow_session("a", last_result=sentinel("blocked", reason, details))
+
+        row = _one(_build(completed=[a]))
+
+        assert row.terminal_must_fix == 2
+        assert row.terminal_must_fix_unparsed == 0
+
+    def test_a_decisions_only_block_is_not_unparsed(self) -> None:
+        details = "\n".join(
+            [
+                OPEN_DECISIONS_DETAILS_HEADER,
+                "- Plan Reviewer (decision) [MUST_FIX] PF-x-1 pick one \u2014 blocks",
+                "Record each choice with: cw dev-queue resolve T -c C --file d.md",
+            ]
+        )
+        a = flow_session(
+            "a", last_result=sentinel("blocked", "plan_unreviewable", details)
+        )
+
+        row = _one(_build(completed=[a]))
+
+        assert row.terminal_must_fix is None
+        assert row.terminal_must_fix_unparsed == 0
+
+    def test_mixed_gap_and_decision_details_count_only_gap_lines(self) -> None:
+        details = "\n".join(
+            [
+                "Plan Reviewer MUST_FIX findings:",
+                f"{MUST_FIX_LINE}PF-x-1 gap \u2014 consequence (fix: f)",
+                OPEN_DECISIONS_DETAILS_HEADER,
+                "- Plan Reviewer (decision) [MUST_FIX] PF-x-2 pick \u2014 blocks",
+            ]
+        )
+        a = flow_session(
+            "a", last_result=sentinel("blocked", "plan_review_unconverged", details)
+        )
+
+        row = _one(_build(completed=[a]))
+
+        assert row.terminal_must_fix == 1
+        assert row.terminal_must_fix_unparsed == 0
 
     def test_no_unreviewable_block_is_none(self) -> None:
         a = flow_session("a", last_result=sentinel("stage_complete"))
