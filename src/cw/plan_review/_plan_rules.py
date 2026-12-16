@@ -30,7 +30,7 @@ class PlanRule:
 
 
 #: Bumped whenever :data:`PLAN_RULES` changes; recorded in every sidecar.
-PLAN_RULE_LIST_VERSION: Final = 1
+PLAN_RULE_LIST_VERSION: Final = 2
 
 #: The checks a Plan Reviewer finding may declare.
 PLAN_CHECKS: Final = ("1", "2", "3", "4", "5")
@@ -78,6 +78,13 @@ PLAN_RULES: Final[Mapping[str, PlanRule]] = MappingProxyType(
         ),
         "C1.9": PlanRule(
             "1", "A binding resolution item has no conformance line (MISSING)."
+        ),
+        "C1.10": PlanRule(
+            "1",
+            "A step reads or writes state that another process, session or "
+            "stage also writes (a shared file, a queue row, a ledger, a cache, "
+            "a tracker comment) and the plan does not name how it detects that "
+            "the state moved since it last read it.",
         ),
         "C2.1": PlanRule(
             "2",
@@ -144,7 +151,7 @@ PLAN_RULES: Final[Mapping[str, PlanRule]] = MappingProxyType(
 #: Rules about something missing from the plan: their ``rule_evidence``
 #: states the absence, so it is held to the length test only.
 ABSENCE_RULE_IDS: Final = frozenset(
-    {"C1.4", "C1.8", "C1.9", "C2.1", "C2.2", "C3.1", "C4.1", "C4.3"}
+    {"C1.4", "C1.8", "C1.9", "C1.10", "C2.1", "C2.2", "C3.1", "C4.1", "C4.3"}
 )
 
 
