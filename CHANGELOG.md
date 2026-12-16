@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Experimental operator delivery without Claude Channels.** Use `cw orchestrator-start --delivery plugin-monitor` for Claude or `cw orchestrate watch --codex SOCKET THREAD_ID` or `--opencode SERVER SESSION_ID` to queue attention in an existing local session. The default channel launch is unchanged. See [setup and delivery limits](docs/operator-channel.md#attention-delivery-without-claude-channels).
+
 ### Changed
 
 - **Send-back wording covers every lane, and a regress that changes no code says so (#4052).** `cw review constrain` now names IMPL as a reader of the row (`queue_metadata.operator_directions`, #3761) on the claude and codex lanes (opencode IMPL receives none yet, #3059), and its mirror comment says it carries no authority. `cw dev-queue requeue --help` says `--review-feedback-file` takes only the JSON PR-review payload and points plain text at `cw review constrain`. The claude-native impl stage writes a `regress_no_code_change: <reason>` friction line when a regress ends with no code change (report only, no gate).

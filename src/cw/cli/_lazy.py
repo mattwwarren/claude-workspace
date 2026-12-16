@@ -192,10 +192,7 @@ LAZY_COMMANDS: Final[dict[str, LazyCommand]] = {
     "orchestrator-start": LazyCommand(
         "cw.cli.orchestrate",
         "orchestrator_start",
-        (
-            "Spawn a long-running cw orchestrator session driven by the"
-            " cw-operator channel."
-        ),
+        "Spawn a cw orchestrator with channel or plugin monitor delivery.",
     ),
     "outbox": LazyCommand(
         "cw.cli.outbox",

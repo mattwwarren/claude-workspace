@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -122,6 +123,46 @@ def test_launch_argv_loads_cw_operator_via_per_session_mcp_config(
     assert daemon.spawn_permission_modes[0] == "acceptEdits"
 
 
+def test_plugin_monitor_scopes_watch_without_channel_or_second_monitor(
+    daemon: FakeNativeDaemonClient,
+    make_git_repo: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    attach_recorder: _AttachRecorder,
+) -> None:
+    ws = make_git_repo("ws-monitor")
+    write_clients_yaml(ClientSpec("watch-client", ws))
+    _tty(monkeypatch)
+    attach_recorder.result = 0
+
+    def _no_probe(_base_url: str) -> bool:
+        pytest.fail("plugin delivery must not probe the channel")
+
+    monkeypatch.setattr("cw.cli.orchestrate.operator_channel_reachable", _no_probe)
+    result = _invoke("-c", "watch-client", "--delivery", "plugin-monitor")
+
+    assert result.exit_code == 0, result.output
+    assert attach_recorder.refs == ["00000001"]
+    sid = _spawned_id(result)
+    path = state_dir() / "orchestrator" / f"{sid}.monitor.zip"
+    assert _orchestrator_files() == [path]
+    extra = daemon.spawn_extra_args[0]
+    assert extra is not None
+    assert extra[-4:] == ["--agent", "cw-orchestrator", "--plugin-dir", str(path)]
+    assert not any("channel" in arg or "mcp-config" in arg for arg in extra[:-1])
+    with zipfile.ZipFile(path) as archive:
+        manifest = json.loads(archive.read(".claude-plugin/plugin.json"))
+    (monitor,) = manifest["experimental"]["monitors"]
+    assert monitor["when"] == "always"
+    assert (
+        monitor["command"] == "cw orchestrate watch --client=watch-client --all-lanes"
+    )
+    assert "Verify cw-attention" in result.output
+    prompt = daemon.spawn_calls[0][1]
+    assert "Do not arm or re-arm" in prompt
+    assert "`cw dev-queue tasks -c watch-client`" in prompt
+    assert "`cw orchestrate retire`" in prompt
+
+
 @pytest.mark.parametrize("reachable", [True, False])
 def test_prompt_reads_state_at_start_and_arms_monitor_only_when_down(
     daemon: FakeNativeDaemonClient,
@@ -222,8 +263,9 @@ def test_reachable_server_prints_no_warning(
     assert len(daemon.spawn_calls) == 1
 
 
-def test_spawn_failure_removes_mcp_config(
-    make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("delivery", ["channel", "plugin-monitor"])
+def test_spawn_failure_removes_delivery_config(
+    delivery: str, make_git_repo: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ws = make_git_repo("ws-fail")
     write_clients_yaml(ClientSpec("c", ws))
@@ -236,7 +278,7 @@ def test_spawn_failure_removes_mcp_config(
 
     monkeypatch.setattr("cw.cli.orchestrate.spawn_create_impl", _boom)
 
-    result = _invoke("-c", "c")
+    result = _invoke("-c", "c", "--delivery", delivery)
 
     assert result.exit_code != 0
     assert "spawn failed" in result.output
