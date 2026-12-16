@@ -290,7 +290,12 @@ you'll just starve yourself of attention bandwidth.
 
 ### Phase 4 — Monitor (steady state)
 
-**Started via `cw orchestrator-start`.** That session is subscribed to the
+**Existing attention watch.** With the cw-attention plugin or an external
+Codex or OpenCode watch targeting this session, skip the Monitor below.
+Check the scope and current tasks once. Triage incoming attention against
+current ticket state and report a missing or stopped watch.
+
+**Started via `cw orchestrator-start`.** By default that session is subscribed to the
 client-scoped `cw-operator` channel through a per-session `--mcp-config` file,
 so attention events arrive as `<channel source="cw-operator">` pushes: skip
 the Monitor below and triage each push as it lands. Pushes are live only, so
