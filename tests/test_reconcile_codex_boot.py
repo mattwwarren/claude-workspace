@@ -1292,6 +1292,9 @@ class TestCodexProcessesIn:
         finally:
             proc.kill()
             proc.wait()
+            # Close the stdout pipe once the child is reaped (#4350).
+            if proc.stdout is not None:
+                proc.stdout.close()
 
     def test_a_process_that_vanishes_mid_scan_is_inconclusive(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

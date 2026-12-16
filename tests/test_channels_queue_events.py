@@ -1052,6 +1052,9 @@ class TestPollOnceLockGuard:
         t2.start()
         t1.join(timeout=5)
         t2.join(timeout=5)
+        # A hung thread would otherwise pass the assert below (#4350).
+        assert not t1.is_alive()
+        assert not t2.is_alive()
 
         # With lock guard: only ONE ticket_enqueued event for T-concurrent
         enqueued = [

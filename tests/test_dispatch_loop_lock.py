@@ -11,22 +11,19 @@ from __future__ import annotations
 
 import fcntl
 import json
-import multiprocessing
 import os
+import select
 import signal
+import subprocess
 import sys
-import time
-from typing import TYPE_CHECKING
+import textwrap
 
 import pytest
 
-from cw import config
+from cw import config as cw_config
 from cw.config import CMD_KEY, PID_KEY, dispatch_loop_lock, dispatch_loop_lock_file
 from cw.exceptions import DispatchLoopLockedError
-
-if TYPE_CHECKING:
-    from multiprocessing.synchronize import Event as EventType
-    from pathlib import Path
+from tests._shared.workflow_text import _SRC_ROOT
 
 pytestmark = pytest.mark.platform_sensitive
 
@@ -104,32 +101,60 @@ def test_malformed_or_empty_holder_content_falls_back_to_unknown(
         fd.close()
 
 
-def _hold_lock_forever(ready: EventType, lock_path: Path) -> None:
-    # Spawn imports cw.config afresh, without the parent's tmp_config_dir patches.
-    config.STATE_DIR = lock_path.parent
-    config.DISPATCH_LOOP_LOCK = lock_path
-    with dispatch_loop_lock():
-        ready.set()
+# The holder runs in a fresh interpreter, not a fork: a forked child inherits the
+# parent's threads and state, and the macOS CI job runs this file (#4350). The
+# child points cw.config at the test's paths from argv, takes the lock, reports
+# it on stdout and then sleeps until it is killed.
+_HOLD_SCRIPT = textwrap.dedent(
+    """
+    import sys, time
+    from pathlib import Path
+    import cw.config as config
+    config.STATE_DIR = Path(sys.argv[1])
+    config.DISPATCH_LOOP_LOCK = Path(sys.argv[2])
+    with config.dispatch_loop_lock():
+        print("locked", flush=True)
         time.sleep(30)
+    """
+)
+_READY_TIMEOUT_S = 10
 
 
 def test_sigkill_leaves_no_stale_lock() -> None:
-    """The kernel releases the holder's flock on SIGKILL, without Python cleanup."""
-    ctx = multiprocessing.get_context("spawn")
-    ready = ctx.Event()
-    proc = ctx.Process(
-        target=_hold_lock_forever, args=(ready, dispatch_loop_lock_file())
+    """A SIGKILLed holder leaves no stale lock: the kernel releases flock on death.
+
+    This is the one acceptance-criterion test that genuinely needs a second OS
+    process: flock is released when a process's fd table is torn down, which a
+    thread-based simulation cannot exercise. The holder is a ``subprocess``
+    child with ``PYTHONPATH`` set to this checkout's ``src/``, so it imports the
+    same ``cw`` as the test.
+    """
+    lock_path = dispatch_loop_lock_file()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "PYTHONPATH": str(_SRC_ROOT)}
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_SCRIPT, str(cw_config.STATE_DIR), str(lock_path)],
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
     )
-    proc.start()
+    assert proc.stdout is not None
     try:
-        assert ready.wait(timeout=10), "child never acquired the lock"
+        readable, _, _ = select.select([proc.stdout], [], [], _READY_TIMEOUT_S)
+        assert readable, "child never acquired the lock"
+        assert proc.stdout.readline().strip() == "locked"
+        # The child holds the lock; a same-process acquisition must be denied.
         with pytest.raises(DispatchLoopLockedError), dispatch_loop_lock():
             pass
+        proc.send_signal(signal.SIGKILL)
+        returncode = proc.wait(timeout=10)
     finally:
-        if proc.is_alive():
+        if proc.poll() is None:
             proc.kill()
-        proc.join(timeout=10)
-    assert proc.exitcode == -signal.SIGKILL
+            proc.wait(timeout=10)
+        proc.stdout.close()
+    assert returncode == -signal.SIGKILL
+    # The kernel released the flock on the child's death — re-acquire freely.
     with dispatch_loop_lock():
         pass
 

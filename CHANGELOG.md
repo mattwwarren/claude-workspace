@@ -36,6 +36,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A timed-out codex run no longer leaves its pipes open (#4350).** On a timeout `RealCodexRunner.run` now closes the child's stdin, stdout and stderr pipes and reaps it; the returned `timed_out` result is unchanged.
 - **A settled plan line keeps the date from when cw first saw it (#4395).** The Claude plan lane used to date every `plan-stage-settled` line from the newest row resolution, so a scan-park answer such as `A1: ADOPTED` could answer a later decision park's `A1`. Each line is now stamped once on the plan ledger. A decision answer that repeats an earlier line is written again as a new line.
 - **Plan-review follow-ups from #4258 (#4395).** `cw dev-queue plan-ledger context` lists the open decision-park item ids under `## Decision Park`. The advisory run skips the Soundness `record`, and an interactive revision reads the reviewer's own report. A `SubagentHandback` report wins over assistant text written after it. `record` reads `--reviewer-output` only when the subagent record resolves nothing, and an option given as an empty string now counts as given when `record` rejects options of the other station.
 - **Operator note:** the plan ledger gains an optional `settled_lines` field and keeps schema 2. An older cw reads such a ledger as `invalid`, so upgrade every cw that dispatches or serves the queue together. A decision park open across the upgrade may park once more.

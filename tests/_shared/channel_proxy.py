@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Self, cast, override
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from types import ModuleType
+    from types import ModuleType, TracebackType
 
     import pytest
 
@@ -55,6 +55,13 @@ _CLIENT_FRAMES = (
 _CLIENT_TIMEOUT_SECONDS = 5.0
 # How long a script may run on after the proxy returned (a final close_stdin).
 _SCRIPT_GRACE_SECONDS = 1.0
+# The whole of an SSE route drive: client script, disconnect, route return.
+_ROUTE_DEADLINE_SECONDS = 10.0
+# The client script's own budget inside an SSE route drive: shorter than the
+# route deadline, so a hung client fails first and the route still disconnects.
+_CLIENT_BUDGET_SECONDS = 5.0
+# How long the broadcast marker may take to reach the route's body.
+_DELIVERY_TIMEOUT_SECONDS = 5.0
 
 
 def _noop_build_meta(_data: dict[str, Any]) -> dict[str, str]:
@@ -181,24 +188,25 @@ def run_with_client(
     async def _fake_stdio_server() -> AsyncIterator[Any]:
         to_proxy, proxy_read = anyio.create_memory_object_stream[Any](1000)
         proxy_write, from_proxy = anyio.create_memory_object_stream[Any](1000)
-        client = ProxyClient(to_proxy, from_proxy)
-        done = anyio.Event()
+        with to_proxy, proxy_read, proxy_write, from_proxy:
+            client = ProxyClient(to_proxy, from_proxy)
+            done = anyio.Event()
 
-        async def _run_script() -> None:
-            nonlocal finished
-            await script(client)
-            finished = True
-            done.set()
+            async def _run_script() -> None:
+                nonlocal finished
+                await script(client)
+                finished = True
+                done.set()
 
-        async with anyio.create_task_group() as tg:
-            tg.start_soon(_run_script)
-            try:
-                with anyio.fail_after(deadline):
-                    yield proxy_read, proxy_write
-                    with anyio.move_on_after(_SCRIPT_GRACE_SECONDS):
-                        await done.wait()
-            finally:
-                tg.cancel_scope.cancel()
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(_run_script)
+                try:
+                    with anyio.fail_after(deadline):
+                        yield proxy_read, proxy_write
+                        with anyio.move_on_after(_SCRIPT_GRACE_SECONDS):
+                            await done.wait()
+                finally:
+                    tg.cancel_scope.cancel()
 
     monkeypatch.setattr(stdio_mod, "stdio_server", _fake_stdio_server)
     run()
@@ -401,6 +409,8 @@ class LocalSseServer:
             self._server.server_close()
         if self._thread is not None:
             self._thread.join(timeout=5)
+            # A hung server thread would otherwise pass the test silently (#4350).
+            assert not self._thread.is_alive()
         self._server = None
         self._thread = None
 
@@ -463,7 +473,12 @@ class LiveAsgiServer:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.bind(("127.0.0.1", 0))
         self.port = sock.getsockname()[1]
-        config = uvicorn.Config(self._app, log_level=self._log_level, lifespan="off")
+        # ws="none": these servers speak HTTP/SSE only. The default "auto" imports
+        # websockets.legacy, which warns, and -W error (#4350) then kills the
+        # server thread before it starts.
+        config = uvicorn.Config(
+            self._app, log_level=self._log_level, lifespan="off", ws="none"
+        )
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(
             target=self._server.run, kwargs={"sockets": [sock]}, daemon=True
@@ -481,6 +496,8 @@ class LiveAsgiServer:
         self._server.should_exit = True
         if self._thread is not None:
             self._thread.join(_CLIENT_TIMEOUT_SECONDS)
+            # A hung server thread would otherwise pass the test silently (#4350).
+            assert not self._thread.is_alive()
 
 
 def find_mount_app(routes: Sequence[Any], path: str) -> Callable[..., Awaitable[None]]:
@@ -492,6 +509,73 @@ def find_mount_app(routes: Sequence[Any], path: str) -> Callable[..., Awaitable[
             return cast("Callable[..., Awaitable[None]]", route.app)
     msg = f"no Mount at {path!r} in {[getattr(r, 'path', r) for r in routes]}"
     raise AssertionError(msg)
+
+
+class _CapturedFailure:
+    """Hold an ``Exception`` raised in the block so it can be re-raised later.
+
+    Cancellation (a ``BaseException``) and exit signals pass through untouched.
+    """
+
+    def __init__(self) -> None:
+        self.exc: Exception | None = None
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> bool:
+        if isinstance(exc, Exception):
+            self.exc = exc
+            return True
+        return False
+
+
+async def run_sse_route(
+    route_app: Callable[..., Awaitable[None]],
+    scope: dict[str, Any],
+    send: Callable[[dict[str, Any]], Awaitable[None]],
+    client: Callable[[], Awaitable[None]],
+    *,
+    deadline: float = _ROUTE_DEADLINE_SECONDS,
+) -> None:
+    """Run a real SSE route beside *client*, then end it by ``http.disconnect``.
+
+    The route is never cancelled: cancelling its task group leaks the two memory
+    streams mcp's ``connect_sse`` owns, which only close when the route returns
+    by itself (#4350). So a client failure (a failed assertion, a delivery
+    timeout) is captured inside the task group, the disconnect is signalled
+    anyway, the route is given the *deadline* to finish, and the original
+    exception is re-raised once the group has exited, so the test reports the
+    real failure and no stream warning follows it into a later test.
+    """
+    import anyio
+
+    finished = anyio.Event()
+    captured = _CapturedFailure()
+
+    async def _receive() -> dict[str, Any]:
+        await finished.wait()
+        return {"type": "http.disconnect"}
+
+    # The client gets its own budget, shorter than the route's, so a hung client
+    # fails inside the group and the disconnect still ends the route (#4350).
+    with anyio.move_on_after(deadline) as budget:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(route_app, scope, _receive, send)
+            async with captured:
+                with anyio.fail_after(_CLIENT_BUDGET_SECONDS):
+                    await client()
+            finished.set()
+    if captured.exc is not None:
+        raise captured.exc
+    if budget.cancelled_caught:
+        msg = f"the SSE route did not finish within {deadline}s"
+        raise TimeoutError(msg)
 
 
 def drive_sse_route(
@@ -517,7 +601,10 @@ def drive_sse_route(
     replaying (which calls the bus's own subscribe) still reaches the caller's
     history assertion instead of timing out. ``broadcast_after_subscribe``
     broadcasts one event and returns a marker the body must contain; the helper
-    waits for it, then cancels the route.
+    waits for it, then ends the route with ``http.disconnect``, also when the
+    broadcast raises or the marker never arrives (``run_sse_route``): the route
+    is never cancelled, because that leaks the two memory streams mcp's
+    ``connect_sse`` owns (#4350).
     """
     import queue
 
@@ -547,11 +634,8 @@ def drive_sse_route(
         "headers": [],
     }
 
-    async def _receive() -> dict[str, Any]:
-        if disconnect:
-            return {"type": "http.disconnect"}
-        await anyio.sleep_forever()
-        raise AssertionError  # unreachable
+    async def _disconnected() -> dict[str, Any]:
+        return {"type": "http.disconnect"}
 
     async def _send(message: dict[str, Any]) -> None:
         chunk = message.get("body")
@@ -560,17 +644,20 @@ def drive_sse_route(
             if marker and marker[0] in chunk:
                 delivered.set()
 
+    async def _client() -> None:
+        await subscribed.wait()
+        marker.append(broadcast_after_subscribe())
+        with anyio.fail_after(_DELIVERY_TIMEOUT_SECONDS):
+            await delivered.wait()
+
     async def _run() -> None:
-        with anyio.fail_after(10):
-            if disconnect:
-                await route_app(scope, _receive, _send)
-                return
-            async with anyio.create_task_group() as tg:
-                tg.start_soon(route_app, scope, _receive, _send)
-                await subscribed.wait()
-                marker.append(broadcast_after_subscribe())
-                await delivered.wait()
-                tg.cancel_scope.cancel()
+        if disconnect:
+            # Ending the route by disconnect (not by cancelling its task group)
+            # lets mcp close the streams it owns; a cancel leaked two (#4350).
+            with anyio.fail_after(_ROUTE_DEADLINE_SECONDS):
+                await route_app(scope, _disconnected, _send)
+            return
+        await run_sse_route(route_app, scope, _send, _client)
 
     anyio.run(_run)
     return b"".join(body)

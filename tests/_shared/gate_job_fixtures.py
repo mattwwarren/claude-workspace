@@ -37,6 +37,9 @@ PENDING_EXIT = 75
 _START_WAIT_SECONDS = "0.2"
 _SETTLE_SECONDS = 5.0
 _SETTLE_POLL_SECONDS = 0.05
+# Bounds the teardown wait on a runner Popen; a timeout means a runner in a repo
+# the fixture does not track, and should fail loudly (#4350).
+_REAP_TIMEOUT_S = 5.0
 # A test gate nobody releases: at 0.05s a poll, at least two minutes.
 _MAX_GATE_POLLS = 2400
 ORPHANED_GATE_EXIT = 97
@@ -93,6 +96,15 @@ class GateJobs:
         self._repos: list[Path] = []
         self._releases: list[Path] = []
         self.module = load_gate_job_module()
+        self._modules: list[ModuleType] = [self.module]
+
+    def adopt(self, module: ModuleType) -> None:
+        """Register another loaded ``gate_job`` instance for the teardown reap.
+
+        Each instance keeps its own ``_CHILDREN``; a runner launched through an
+        instance this object does not know would never be waited (#4350).
+        """
+        self._modules.append(module)
 
     def release_file(self, tag: str) -> Path:
         return self._tmp_path / f"gate-release-{tag}"
@@ -186,6 +198,13 @@ class GateJobs:
         if survivors:
             msg = f"gate job process groups survived teardown: {survivors}"
             raise AssertionError(msg)
+        # Reap every runner Popen the instances launched: _reap() drops only the
+        # children whose returncode is already set, so an unwaited child would
+        # warn "subprocess N is still running" at garbage collection (#4350).
+        for module in self._modules:
+            for child in module._CHILDREN:
+                child.wait(timeout=_REAP_TIMEOUT_S)
+            module._CHILDREN.clear()
 
     def _end_group(self, directory: Path) -> bool:
         """Let the job's group finish, else signal it; False if it survives."""

@@ -39,7 +39,6 @@ cw = "cw.cli:main"
 dev = [
     "pytest>=8.0",
     "pytest-mock>=3.12",
-    "pytest-asyncio>=0.24",
     "freezegun>=1.2",
     "pre-commit>=3.6",
     "ruff>=0.15.14",
@@ -127,6 +126,11 @@ skip_covered = true
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = ["-m", "not integration"]
+# Every warning fails the run, including unraisable exceptions (unclosed
+# streams, pipes, files) and unhandled thread exceptions (#4350). An ignore
+# entry is only for a warning raised inside a third-party package, one per
+# entry, with its reason.
+filterwarnings = ["error"]
 # Why: a full-suite run left ~220K files under pytest's default basetemp on
 # the shared 1M-inode /tmp tmpfs; three runs exhausted it on 2026-09-27,
 # taking down every headless worker on the host (#2474).

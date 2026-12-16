@@ -16,7 +16,7 @@ import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -43,6 +43,9 @@ from tests._shared.channel_proxy import (
     _make_test_config,
     capture_sse_url,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # ---------------------------------------------------------------------------
 # TestImportSurface
@@ -259,16 +262,22 @@ class TestRelayUpstream:
 
         send_in, recv_in = anyio.create_memory_object_stream[Any](max_buffer_size=10)
         send_out, recv_out = anyio.create_memory_object_stream[Any](max_buffer_size=10)
-        for m in messages:
-            await send_in.send(m)
-        await send_in.aclose()
+        with send_in, recv_in, send_out, recv_out:
+            for m in messages:
+                await send_in.send(m)
+            await send_in.aclose()
 
-        await relay_upstream(
-            recv_in, send_out, client_id, config=config, repo=repo, block_all=block_all
-        )
-        await send_out.aclose()
+            await relay_upstream(
+                recv_in,
+                send_out,
+                client_id,
+                config=config,
+                repo=repo,
+                block_all=block_all,
+            )
+            await send_out.aclose()
 
-        return [item async for item in recv_out]
+            return [item async for item in recv_out]
 
     async def _drain(
         self,
@@ -354,14 +363,15 @@ class TestRelayUpstream:
         async def _run() -> tuple[bool, list[Any]]:
             send_in, recv_in = anyio.create_memory_object_stream[Any](10)
             send_out, recv_out = anyio.create_memory_object_stream[Any](10)
-            for m in messages:
-                await send_in.send(m)
-            await send_in.aclose()
-            ended = await relay_upstream(
-                recv_in, send_out, None, config=config, gate=lambda: False
-            )
-            await send_out.aclose()
-            return ended, [item async for item in recv_out]
+            with send_in, recv_in, send_out, recv_out:
+                for m in messages:
+                    await send_in.send(m)
+                await send_in.aclose()
+                ended = await relay_upstream(
+                    recv_in, send_out, None, config=config, gate=lambda: False
+                )
+                await send_out.aclose()
+                return ended, [item async for item in recv_out]
 
         ended, sent = anyio.run(_run)
         assert ended is True
@@ -376,13 +386,14 @@ class TestRelayUpstream:
         async def _run() -> int:
             send_in, recv_in = anyio.create_memory_object_stream[Any](10)
             send_out, recv_out = anyio.create_memory_object_stream[Any](10)
-            await send_in.send(msg)
-            await send_in.aclose()
-            await relay_upstream(
-                recv_in, send_out, None, config=config, gate=lambda: True
-            )
-            await send_out.aclose()
-            return len([item async for item in recv_out])
+            with send_in, recv_in, send_out, recv_out:
+                await send_in.send(msg)
+                await send_in.aclose()
+                await relay_upstream(
+                    recv_in, send_out, None, config=config, gate=lambda: True
+                )
+                await send_out.aclose()
+                return len([item async for item in recv_out])
 
         assert anyio.run(_run) == 1
 
@@ -916,7 +927,9 @@ class TestWireContractIsLiveOnly:
 
 class TestHandshakeEra:
     def test_probe_refused_then_channel_declared_and_pushed(
-        self, monkeypatch: pytest.MonkeyPatch
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        memory_stream: Callable[[int], tuple[Any, Any]],
     ) -> None:
         """run_proxy against a real client's opening frames (#3968).
 
@@ -954,7 +967,7 @@ class TestHandshakeEra:
                         )
                     replies.append((await from_proxy.receive()).message)
 
-        upstream_send, upstream_read = anyio.create_memory_object_stream[Any](1)
+        upstream_send, upstream_read = memory_stream(1)
 
         @asynccontextmanager
         async def _fake_sse_client(_url: str, **_kw: Any) -> Any:
@@ -964,9 +977,10 @@ class TestHandshakeEra:
         async def _fake_stdio_server() -> Any:
             to_proxy, proxy_read = anyio.create_memory_object_stream[Any](1)
             proxy_write, from_proxy = anyio.create_memory_object_stream[Any](1)
-            async with anyio.create_task_group() as tg:
-                tg.start_soon(_drive, to_proxy, from_proxy, upstream_send)
-                yield proxy_read, proxy_write
+            with to_proxy, proxy_read, proxy_write, from_proxy:
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(_drive, to_proxy, from_proxy, upstream_send)
+                    yield proxy_read, proxy_write
 
         monkeypatch.setattr(sse_mod, "sse_client", _fake_sse_client)
         monkeypatch.setattr(stdio_mod, "stdio_server", _fake_stdio_server)
@@ -999,7 +1013,7 @@ class TestHandshakeEra:
             to_proxy, proxy_read = anyio.create_memory_object_stream[Any](1)
             proxy_write, from_proxy = anyio.create_memory_object_stream[Any](1)
             await to_proxy.aclose()
-            async with from_proxy:
+            async with from_proxy, proxy_read:
                 with anyio.fail_after(5):
                     await serve_handshake_only(
                         server,

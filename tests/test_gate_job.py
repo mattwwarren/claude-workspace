@@ -58,6 +58,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gate_jobs: GateJobs) -
     git_in(root, "add", "seed.txt")
     git_in(root, "commit", "-q", "-m", "seed")
     gate_jobs.track(root)
+    gate_jobs.adopt(_gj)
     monkeypatch.chdir(root)
     return root
 
@@ -66,6 +67,21 @@ def _start(name: str, command: str, *, wait: str = "0.3") -> int:
     return _gj.main(
         ["run", "--name", name, "--command", command, "--wait-seconds", wait]
     )
+
+
+def test_teardown_reaps_the_runner_of_each_module_instance(
+    repo: Path, gate_jobs: GateJobs
+) -> None:
+    """Each module instance's runner Popen is waited at teardown, not left (#4350)."""
+    gate_jobs.start(repo, "lint", gate_jobs.command("reap-fixture"))
+    fixture_child = gate_jobs.module._CHILDREN[-1]
+    _start("fmt", gate_jobs.command("reap-direct"))
+    direct_child = _gj._CHILDREN[-1]
+    gate_jobs.release("reap-fixture")
+    gate_jobs.release("reap-direct")
+    gate_jobs.cleanup()
+    assert fixture_child.returncode is not None
+    assert direct_child.returncode is not None
 
 
 def _poll(job: str, *flags: str, wait: str = "10") -> int:

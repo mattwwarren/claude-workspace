@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import queue
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -20,9 +20,10 @@ class TestSendOrClose:
     def test_success_path(self) -> None:
         async def _run() -> tuple[bool, str]:
             send, recv = anyio.create_memory_object_stream[Any](max_buffer_size=5)
-            ok = await _send_or_close(send, "hello")
-            received = await recv.receive()
-            return ok, received
+            with send, recv:
+                ok = await _send_or_close(send, "hello")
+                received = await recv.receive()
+                return ok, received
 
         ok, received = anyio.run(_run)
         assert ok is True
@@ -30,17 +31,19 @@ class TestSendOrClose:
 
     def test_closed_resource_error_path(self) -> None:
         async def _run() -> bool:
-            send, _recv = anyio.create_memory_object_stream[Any](max_buffer_size=5)
-            await send.aclose()
-            return await _send_or_close(send, "hello")
+            send, recv = anyio.create_memory_object_stream[Any](max_buffer_size=5)
+            with recv:
+                await send.aclose()
+                return await _send_or_close(send, "hello")
 
         assert anyio.run(_run) is False
 
     def test_broken_resource_error_path(self) -> None:
         async def _run() -> bool:
             send, recv = anyio.create_memory_object_stream[Any](max_buffer_size=5)
-            await recv.aclose()
-            return await _send_or_close(send, "hello")
+            with send:
+                await recv.aclose()
+                return await _send_or_close(send, "hello")
 
         assert anyio.run(_run) is False
 
@@ -55,9 +58,14 @@ class _FakeSse:
     peer departing); ``write_recv`` is what the peer reads back.
     """
 
-    def __init__(self, *, connect_error: Exception | None = None) -> None:
-        self.read_send, self.read_recv = anyio.create_memory_object_stream[Any](0)
-        self.write_send, self.write_recv = anyio.create_memory_object_stream[Any](8)
+    def __init__(
+        self,
+        make_stream: Callable[[int], tuple[Any, Any]],
+        *,
+        connect_error: Exception | None = None,
+    ) -> None:
+        self.read_send, self.read_recv = make_stream(0)
+        self.write_send, self.write_recv = make_stream(8)
         self._connect_error = connect_error
 
     @asynccontextmanager
@@ -88,9 +96,11 @@ class _FakeMcpServer:
 
 
 class TestServeSseSession:
-    def test_returns_when_peer_departs_with_no_event(self) -> None:
+    def test_returns_when_peer_departs_with_no_event(
+        self, memory_stream: Callable[[int], tuple[Any, Any]]
+    ) -> None:
         async def _run() -> tuple[list[Any], queue.SimpleQueue[dict[str, Any]]]:
-            sse = _FakeSse()
+            sse = _FakeSse(memory_stream)
             subscribed = anyio.Event()
             q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
             closed: list[Any] = []
@@ -121,11 +131,13 @@ class TestServeSseSession:
         assert len(closed) == 1
         assert closed[0] is q
 
-    def test_delivers_queued_event_then_ends(self) -> None:
+    def test_delivers_queued_event_then_ends(
+        self, memory_stream: Callable[[int], tuple[Any, Any]]
+    ) -> None:
         pytest.importorskip("mcp", reason="requires mcp extras")
 
         async def _run() -> tuple[Any, list[Any], list[Any]]:
-            sse = _FakeSse()
+            sse = _FakeSse(memory_stream)
             subscribed = anyio.Event()
             q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
             q.put({"k": "v"})
@@ -162,11 +174,13 @@ class TestServeSseSession:
         assert notification.params["data"] == {"k": "v"}
         assert len(closed) == 1
 
-    def test_ends_when_write_peer_is_gone(self) -> None:
+    def test_ends_when_write_peer_is_gone(
+        self, memory_stream: Callable[[int], tuple[Any, Any]]
+    ) -> None:
         pytest.importorskip("mcp", reason="requires mcp extras")
 
         async def _run() -> list[Any]:
-            sse = _FakeSse()
+            sse = _FakeSse(memory_stream)
             subscribed = anyio.Event()
             q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
             closed: list[Any] = []
@@ -196,14 +210,16 @@ class TestServeSseSession:
 
         assert len(anyio.run(_run)) == 1
 
-    def test_unsubscribes_when_session_raises(self) -> None:
+    def test_unsubscribes_when_session_raises(
+        self, memory_stream: Callable[[int], tuple[Any, Any]]
+    ) -> None:
         q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
         closed: list[Any] = []
 
         async def _run() -> None:
             with anyio.fail_after(5):
                 await serve_sse_session(
-                    _FakeSse(),
+                    _FakeSse(memory_stream),
                     {},
                     None,
                     None,
@@ -216,7 +232,9 @@ class TestServeSseSession:
             anyio.run(_run)
         assert closed == [q]
 
-    def test_connect_failure_never_subscribes(self) -> None:
+    def test_connect_failure_never_subscribes(
+        self, memory_stream: Callable[[int], tuple[Any, Any]]
+    ) -> None:
         opened: list[Any] = []
         closed: list[Any] = []
 
@@ -227,7 +245,7 @@ class TestServeSseSession:
         async def _run() -> None:
             with anyio.fail_after(5):
                 await serve_sse_session(
-                    _FakeSse(connect_error=ValueError("no connect")),
+                    _FakeSse(memory_stream, connect_error=ValueError("no connect")),
                     {},
                     None,
                     None,
@@ -249,7 +267,7 @@ class TestDrainToPeer:
         async def _run() -> Any:
             send, recv = anyio.create_memory_object_stream[Any](8)
             q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
-            with anyio.fail_after(5):
+            with send, recv, anyio.fail_after(5):
                 async with anyio.create_task_group() as tg:
                     tg.start_soon(_drain_to_peer, q, send, "t")
                     await anyio.sleep(0)
@@ -268,11 +286,13 @@ class TestDrainToPeer:
 class TestNextRecordHook:
     """A route's ``next_record`` hook replaces the default queue read (#3979)."""
 
-    def test_hook_records_are_sent_and_hook_none_skips(self) -> None:
+    def test_hook_records_are_sent_and_hook_none_skips(
+        self, memory_stream: Callable[[int], tuple[Any, Any]]
+    ) -> None:
         pytest.importorskip("mcp", reason="requires mcp extras")
 
         async def _run() -> tuple[Any, list[Any]]:
-            sse = _FakeSse()
+            sse = _FakeSse(memory_stream)
             subscribed = anyio.Event()
             q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
             closed: list[Any] = []
@@ -314,11 +334,13 @@ class TestNextRecordHook:
         assert msg.message.params["data"] == {"shaped": 1}
         assert len(closed) == 1
 
-    def test_closed_peer_under_hook_ends_session(self) -> None:
+    def test_closed_peer_under_hook_ends_session(
+        self, memory_stream: Callable[[int], tuple[Any, Any]]
+    ) -> None:
         pytest.importorskip("mcp", reason="requires mcp extras")
 
         async def _run() -> list[Any]:
-            sse = _FakeSse()
+            sse = _FakeSse(memory_stream)
             subscribed = anyio.Event()
             q: queue.SimpleQueue[dict[str, Any]] = queue.SimpleQueue()
             closed: list[Any] = []

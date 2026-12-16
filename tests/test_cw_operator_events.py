@@ -780,36 +780,31 @@ def _drive_registered_route(
     """Run the real operator route until *script* (given the body so far) ends."""
     import anyio
 
-    from tests._shared.channel_proxy import find_mount_app
+    from tests._shared.channel_proxy import find_mount_app, run_sse_route
 
     app = find_mount_app(_operator_mod.build_operator_routes(registry), "/sse/operator")
     body: list[bytes] = []
 
-    async def _receive() -> dict[str, object]:
-        await anyio.sleep_forever()
-        raise AssertionError  # unreachable
-
-    async def _send(message: dict[str, object]) -> None:
+    async def _send(message: dict[str, Any]) -> None:
         chunk = message.get("body")
         if isinstance(chunk, bytes):
             body.append(chunk)
 
-    async def _run() -> None:
-        with anyio.fail_after(10):
-            async with anyio.create_task_group() as tg:
-                tg.start_soon(app, _scope(query), _receive, _send)
-                await script(body)
-                tg.cancel_scope.cancel()
+    async def _client() -> None:
+        await script(body)
 
-    anyio.run(_run)
+    # The route ends by disconnect, also when *script* raises (#4350).
+    anyio.run(run_sse_route, app, _scope(query), _send, _client)
     return b"".join(body)
 
 
 async def _until(predicate: Callable[[], bool]) -> None:
     import anyio
 
-    # Polls a condition set by another task; the caller's fail_after bounds it.
-    for _ in range(1000):
+    # Polls a condition set by another task. Two seconds, well inside the
+    # client's budget in run_sse_route, so a stuck condition raises this
+    # AssertionError rather than a budget timeout (#4350).
+    for _ in range(200):
         if predicate():
             return
         await anyio.sleep(0.01)
@@ -826,6 +821,32 @@ async def _assert_held_while_unregistered() -> None:
 
 class TestOperatorRouteDisconnect:
     """R2 depends on it: a client that goes is dropped even if sent nothing."""
+
+    def test_failing_client_script_closes_its_streams(
+        self, tmp_events_dir: Path
+    ) -> None:
+        """A failing client script ends the route with no warning at all (#4350).
+
+        An unclosed stream is one of those warnings.
+        """
+        import gc
+        import warnings
+
+        pytest.importorskip("starlette", reason="requires mcp extras")
+
+        async def _script(_body: list[bytes]) -> None:
+            await _until(lambda: False)
+
+        registry = SubscriptionRegistry()
+        # Finalize earlier tests' garbage outside the window below.
+        gc.collect()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with pytest.raises(AssertionError):
+                _drive_registered_route(registry, b"connection_id=", _script)
+            gc.collect()
+        assert [str(w.message) for w in caught] == []
+        assert _operator_mod._subscribers == []
 
     def test_disconnect_with_connection_id_empties_the_registry(
         self, tmp_events_dir: Path, monkeypatch: pytest.MonkeyPatch

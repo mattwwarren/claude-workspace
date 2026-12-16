@@ -25,6 +25,7 @@ from tests._shared.channel_proxy import (
 from tests._ticket_view_helpers import seed_queue, write_lane_client
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 pytest.importorskip("mcp")
@@ -149,16 +150,18 @@ def test_disconnect_does_not_acknowledge() -> None:
     operator = _Subscription()
     write, read = anyio.create_memory_object_stream(0)
     read.close()
-    anyio.run(proxy._deliver, operator, write)
+    with write:
+        anyio.run(proxy._deliver, operator, write)
     assert operator.deliveries == [False]
 
 
 def test_reconciliation_on_attach_and_reconnect(
     monkeypatch: pytest.MonkeyPatch,
+    memory_stream: Callable[[int], tuple[Any, Any]],
 ) -> None:
     operator = _Subscription()
-    first, stream = anyio.create_memory_object_stream(1)
-    second, next_stream = anyio.create_memory_object_stream(1)
+    first, stream = memory_stream(1)
+    _second, next_stream = memory_stream(1)
     sleeps = record_sleeps(monkeypatch)
     upstream = scripted_sse(
         monkeypatch, [Connect(stream), Fail(OSError()), Connect(next_stream)]
@@ -179,11 +182,12 @@ def test_reconciliation_on_attach_and_reconnect(
     run_with_client(
         monkeypatch, lambda: proxy.run_proxy(operator, adapter="claude"), script
     )
-    second.close()
 
 
 def test_handoff_to_idle_receiver(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    memory_stream: Callable[[int], tuple[Any, Any]],
 ) -> None:
     from cw.operator_continuity import Operator
 
@@ -192,9 +196,9 @@ def test_handoff_to_idle_receiver(
     seed_queue([task])
     former = Operator.grant(_CLIENT, _TICKET, "x" * 48, outcomes=True)
     active = Operator.grant(_CLIENT, _TICKET, "y" * 48, outcomes=True)
-    send, stream = anyio.create_memory_object_stream(0)
+    send, stream = memory_stream(0)
     scripted_sse(monkeypatch, [Connect(stream)])
-    reconciled, observed = anyio.create_memory_object_stream(10)
+    reconciled, observed = memory_stream(10)
     deliver = Operator.deliver
 
     def measured(self: Operator, callback: Any) -> None:
@@ -229,7 +233,6 @@ def test_handoff_to_idle_receiver(
     run_with_client(
         monkeypatch, lambda: proxy.run_proxy(active, adapter="claude"), script
     )
-    send.close()
     with pytest.raises(CwError):
         former.view(_TICKET)
 
@@ -298,8 +301,9 @@ def test_duplicate_enqueue_and_revocation_over_mcp(
     run_with_client(monkeypatch, lambda: proxy.run_proxy(operator), script)
     assert len(load_dev_queue().tasks) == 1
     write, read = anyio.create_memory_object_stream(1)
-    anyio.run(proxy._deliver, operator, write)
-    assert not read.statistics().current_buffer_used
+    with write, read:
+        anyio.run(proxy._deliver, operator, write)
+        assert not read.statistics().current_buffer_used
 
 
 @pytest.mark.platform_sensitive
@@ -386,7 +390,9 @@ def _complete_retry(tmp_path: Path, claim: tuple[str, str, str]) -> None:
 
 
 def test_chat_link_to_mcp_recovery(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    memory_stream: Callable[[int], tuple[Any, Any]],
 ) -> None:
     from cw.operator_continuity import Operator
     from tests import test_operator_continuity as chat
@@ -407,7 +413,7 @@ def test_chat_link_to_mcp_recovery(
     run_with_client(monkeypatch, lambda: proxy.run_proxy(first), enqueue)
     chat._five_roles(tmp_path)
     active = Operator.grant(*scope, chat._SECOND, review_recovery=True)
-    send, stream = anyio.create_memory_object_stream(0)
+    send, stream = memory_stream(0)
     scripted_sse(monkeypatch, [Connect(stream)])
     attached = anyio.Event()
     deliver = Operator.deliver
@@ -445,4 +451,3 @@ def test_chat_link_to_mcp_recovery(
     run_with_client(
         monkeypatch, lambda: proxy.run_proxy(active, adapter="claude"), recover
     )
-    send.close()
