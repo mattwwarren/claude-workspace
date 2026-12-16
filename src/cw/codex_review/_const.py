@@ -38,9 +38,7 @@ CODEX_REVIEWER_LABEL = "Codex"
 
 # Exit code Popen/RealCodexRunner reports when the codex binary is not on PATH
 # (FileNotFoundError -> CodexRunResult(returncode=127, ...)); paired with a
-# "command not found" stderr it classifies as a spawn_error (#1239). Lives here
-# rather than in ``_roles`` because ``_capability`` needs it too and cannot
-# import ``_roles`` (``_roles`` -> ``_context`` -> ``_capability`` would cycle).
+# "command not found" stderr it classifies as a spawn_error (#1239).
 _COMMAND_NOT_FOUND_RETURNCODE = 127
 
 # The stderr text paired with that exit code. Shared by the claude runner that
@@ -52,9 +50,7 @@ _COMMAND_NOT_FOUND_MARKER = "command not found"
 # `codex --version` output line (#1238). Real CLI banners are name-prefixed
 # (e.g. ``codex-cli 0.136.0``, confirmed live), not a bare version string —
 # search the whole line rather than assuming the version is the first
-# whitespace token. Shared by ``cw.executor``'s binary-presence probe and
-# ``_capability``'s filesystem-capability probe (#1709) — both parse the same
-# ``codex --version`` banner shape, so the pattern lives once, here.
+# whitespace token.
 _CODEX_VERSION_RE = re.compile(r"\d+(?:\.\d+){2}")
 
 # Headless approval override (#1767, operator Decision 2026-11-09, option (a)).
@@ -88,7 +84,7 @@ def _exec_policy_argv() -> list[str]:
     """Return ``["-c", "approval_policy=never"]``, a fresh list each call.
 
     The one seam every ``codex exec`` argv builder (reviewer roles, fix
-    cycles, capability probe, PLAN, IMPL, FINALIZE, tracker IO) emits its
+    cycles, PLAN, IMPL, FINALIZE, tracker IO) emits its
     approval policy through. cw chooses no sandbox (#4253).
     """
     return list(_APPROVAL_POLICY_ARGV)
@@ -102,43 +98,6 @@ def _exec_policy_argv() -> list[str]:
 _JSON_FLAG = "--json"
 _EPHEMERAL_FLAG = "--ephemeral"
 _AUDIT_ARGV_FLAGS = (_JSON_FLAG, _EPHEMERAL_FLAG)
-
-# The lean reviewer profile (#1711), probed on codex-cli 0.167.0 only. Reviewer
-# argvs append it right after the policy pair and before ``--json``. The
-# developer's ``config.toml`` is loaded (#4253: cw no longer ignores user
-# config); the ``-c`` overrides here still win over it. The retry strips only
-# ``_AUDIT_ARGV_FLAGS``, so a codex that rejects a lean flag fails the role
-# loudly. ``personality`` is left out: 0.167.0 lists it as removed.
-# ``-c mcp_servers={}`` clears nothing by itself (codex-cli 0.177.1 leaves a
-# configured server enabled), so the reviewer builder follows it with a
-# ``-c mcp_servers.<name>.enabled=false`` per user- and system-layer server.
-_STRICT_CONFIG_FLAG = "--strict-config"
-_PROJECT_DOC_ARGV = ("-c", "project_doc_max_bytes=0")
-_NO_MCP_ARGV = ("-c", "mcp_servers={}")
-_LEAN_DISABLED_FEATURES = (
-    "hooks",
-    "memories",
-    "multi_agent",
-    "multi_agent_v2",
-    "plugins",
-    "plugin_sharing",
-    "browser_use",
-    "browser_use_external",
-    "browser_use_full_cdp_access",
-    "computer_use",
-)
-
-
-def _lean_profile_argv() -> list[str]:
-    """Return the lean profile block, a fresh list each call (#1711)."""
-    argv = [
-        _STRICT_CONFIG_FLAG,
-        *_PROJECT_DOC_ARGV,
-        *_NO_MCP_ARGV,
-    ]
-    for feature in _LEAN_DISABLED_FEATURES:
-        argv += ["--disable", feature]
-    return argv
 
 
 class _SpawnProbeResult(Protocol):
@@ -155,16 +114,7 @@ class _SpawnProbeResult(Protocol):
 
 
 def _is_spawn_error(result: _SpawnProbeResult) -> bool:
-    """True when *result* is a runner failing to spawn at all (binary missing).
-
-    Shared by ``_roles._classify_codex_failure`` (the fine-grained diagnostics
-    taxonomy) and ``_capability._is_probe_error`` (#1709) — both need to
-    recognize the same "codex binary not on PATH" signature, and a predicate
-    kept in two places can silently drift as codex's failure signatures
-    change. Does not check ``result.timed_out``: callers that also need to
-    treat a timeout as "no answer" check that separately, since a spawn
-    failure and a timeout are distinct outcomes worth telling apart upstream.
-    """
+    """True when *result* is a runner failing to spawn at all (binary missing)."""
     return (
         result.returncode == _COMMAND_NOT_FOUND_RETURNCODE
         and _COMMAND_NOT_FOUND_MARKER in result.stderr

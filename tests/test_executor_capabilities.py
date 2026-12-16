@@ -87,7 +87,7 @@ _MATRIX: dict[str, dict[str, object]] = {
         "review_engine": True,
         "repair_entry": RepairEntry.SUPPORTED,
         "tool_narrowing": ToolNarrowing.PER_TOOL,
-        "mcp_context_narrowing": ContextNarrowing.INHERENT,
+        "mcp_context_narrowing": ContextNarrowing.NONE,
         "skill_context_narrowing": ContextNarrowing.NONE,
         "usage_source": UsageSource.CODEX_JSON_EVENTS,
     },
@@ -287,9 +287,9 @@ def test_plan_station_evidence_names_who_proves_the_stations_ran(
     assert plan_station_evidence(backend) == expected
 
 
-def test_codex_mcp_inherent_matches_argv_disablement(tmp_path: Path) -> None:
-    """RFC 0022 P2 (#4105): codex MCP is INHERENT (other servers disabled)."""
-    assert CODEX_CAPABILITIES.mcp_context_narrowing is ContextNarrowing.INHERENT
+def test_codex_impl_still_narrows_mcp(tmp_path: Path) -> None:
+    """Implementation restricts MCP even though reviewers inherit native settings."""
+    assert CODEX_CAPABILITIES.mcp_context_narrowing is ContextNarrowing.NONE
     argv = build_impl_argv(
         schema_path=tmp_path / "s.json",
         output_path=tmp_path / "o.json",

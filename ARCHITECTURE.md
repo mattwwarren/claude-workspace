@@ -317,8 +317,11 @@ authoritative `.cw/` artifacts and every ignore source; ignored caches are not
 a change. A refusal outranks the turn's own result. An attributable write is
 pinned under `refs/cw/read-only-role-writes/`, audited by one
 `read_only_role.refused` event and only then reset; anything else is preserved
-and the stage stops (`read_only_role_wrote`). The tracker courier and the
-capability probe run in scratch directories under a git-free scratch guard.
+and the stage stops (`read_only_role_wrote`). The tracker courier runs in
+a scratch directory under a git-free scratch guard. Codex reviewers inherit
+the developer's Codex settings and run directly without a filesystem probe.
+On an unchanged checkout one before and one after snapshot suffice. Recovery
+rechecks a changed checkout for concurrent edits before restoring anything.
 `tests/test_read_only_guard_sites.py` classifies every launch site from the
 shared scan as guarded or a write role, so an unguarded new launch fails CI.
 

@@ -122,11 +122,8 @@ def _build_fix_codex_argv(
 ) -> list[str]:
     """Return the ``codex exec`` argv for a fix invocation (write-capable).
 
-    Structurally distinct from ``codex_review._build_generic_codex_argv``: it
-    carries no lean profile, runs in the sandbox the developer's codex
-    configuration selects (cw passes no ``--sandbox``, #4253), and omits
-    ``--output-schema``/``-o`` entirely — a fix invocation mutates the
-    worktree, it does not emit a structured document.
+    Like reviewer turns, fix turns inherit the developer's sandbox. They
+    omit ``--output-schema`` and ``-o`` because the result is a worktree edit.
     """
     # Approval override: one seam, see _const._exec_policy_argv.
     argv = [

@@ -191,8 +191,7 @@ def test_run_codex_review_stage_completes_session_via_door_with_fake_runner(
     assert result.review.fix_cycles_used == 0
     # Every selected role is fed its prompt over stdin.
     assert all(call["stdin"] for call in runner.calls)
-    # -1 for the filesystem-capability probe call (#1709) on a cold cache.
-    assert result.review.agents_run == len(runner.calls) - 1
+    assert result.review.agents_run == len(runner.calls)
     post_mock.assert_called_once()
     assert post_mock.call_args.args[0] == "T-1"
     body = post_mock.call_args.args[1]
@@ -200,11 +199,11 @@ def test_run_codex_review_stage_completes_session_via_door_with_fake_runner(
     assert "disabled" in body.lower()
 
 
-def test_review_stage_records_each_role_turn_and_skips_the_capability_probe(
+def test_review_stage_records_each_role_turn(
     tmp_config_dir: Path,
     make_worktree_with_change: Callable[..., Path],
 ) -> None:
-    """#3063: role turns record as REVIEW_ROLE; the ``--json``-less probe is skipped."""
+    """#3063: role turns record as REVIEW_ROLE."""
     worktree = _worktree_with_change(make_worktree_with_change, "wt-driver-usage")
     seed_codex_stage_run(worktree=worktree)
     runner = FakeCodexRunner(
@@ -222,7 +221,7 @@ def test_review_stage_records_each_role_turn_and_skips_the_capability_probe(
     assert list(session.usage.by_stage) == [UsageStage.REVIEW_ROLE]
     roles_run = _persisted_result().review.agents_run
     assert session.usage.by_stage[UsageStage.REVIEW_ROLE].turns == roles_run
-    assert len(runner.calls) == roles_run + 1
+    assert len(runner.calls) == roles_run
 
 
 def test_review_stage_without_usage_stdout_carries_the_friction_token(
@@ -446,7 +445,7 @@ def test_run_codex_review_stage_should_fix_only_stays_complete(
     assert result.review.must_fix_initial == 0
     assert result.review.should_fix == 1
     assert result.review.deferred == 0
-    assert result.review.agents_run == len(runner.calls) - 1
+    assert result.review.agents_run == len(runner.calls)
 
 
 def test_run_codex_review_stage_threads_reasoning_effort_from_resolved_executor_config(

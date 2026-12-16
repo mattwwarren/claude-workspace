@@ -1,11 +1,4 @@
-"""Reviewer-roster health signals derived from per-role document status.
-
-The clean-review ``Health`` derivation and the two failure predicates the
-synthesis disposition table reads: whether any run failure is retry-eligible,
-and how a reviewer's own ``status`` maps onto reduced coverage. Every non-``ok``
-document counts: the read-only-sandbox exemption for three roles was removed
-with cw's ``--sandbox`` flag (#4253).
-"""
+"""Map reviewer status to confidence and distinguish coverage gaps from failures."""
 
 from __future__ import annotations
 
@@ -53,12 +46,6 @@ def _format_failures_detail(
     return append_diagnostics_pointer(summary, session_id=session_id)
 
 
-# #2094: the only mapping from a reviewer's self-reported status to the
-# closed AgentHealthEntry.confidence vocabulary. "ok" -> HIGH mirrors
-# _derive_health's own "nothing wrong found" baseline; "degraded" -> MEDIUM
-# and "failed" -> LOW mirror the coarser MEDIUM the aggregate gate already
-# assigns to any non-"ok" document, refined here per-document instead of
-# collapsed to one roster-wide signal.
 _STATUS_TO_CONFIDENCE: dict[ReviewerHealthStatus, Literal["HIGH", "MEDIUM", "LOW"]] = {
     "ok": "HIGH",
     "degraded": "MEDIUM",
@@ -95,52 +82,27 @@ def _format_degraded_document_highlights(
 
 
 def _derive_health(documents: list[ReviewerFindingsDocument]) -> Health:
-    """Derive the clean-review ``Health`` signal from reviewer document status.
+    """Keep coverage gaps visible without vetoing a completed review (#4393).
 
-    Reached only after the caller has already established there is no
-    MUST_FIX finding and no :class:`ReviewerRunFailure` — i.e. "clean" here
-    means "nothing wrong was found," not "full coverage was achieved."
-    ``failures`` is deliberately not a parameter: every call site reaches
-    this helper only after ``if failures: ...`` has already returned, so
-    ``failures == []`` is already an established invariant here.
-
-    Any document whose ``status`` is not ``"ok"`` — a ``degraded`` role that
-    could not complete a required check, or a self-reported ``failed``
-    document that still parsed — means that role's coverage was reduced even
-    though it produced neither a MUST_FIX finding nor a run failure. Reporting
-    that as full HIGH-confidence PROCEED would be exactly the "spuriously
-    clean sentinel" risk the surrounding disposition logic exists to catch.
-
-    See :func:`~cw.codex_review._verdict._render._notes._render_degraded_roles_note`
-    (#1775) for where a degraded role's stated reason
-    (``ReviewerRunRecord.detail``) surfaces on the rendered comment — this
-    function only derives the health signal, it does not render anything.
-
-    No role is exempt (#4253): the Test, Code Quality and SysAdmin Reviewer
-    exemption (#1856, #2174) rested on cw's read-only reviewer sandbox, which
-    cw no longer chooses, so a ``"degraded"`` document from any role
-    downgrades health.
-
-    ``agent_health_summary`` (#2094) carries one :class:`AgentHealthEntry`
-    per *document*, unconditionally, with its real status/confidence.
+    Synthesis already handles run failures and MUST_FIX findings. A degraded
+    document covers the diff with limitations, while a failed document means
+    the role could not evaluate it. Only the latter requires a human.
     """
-    agent_health_summary = [
-        AgentHealthEntry(
-            agent_id=doc.reviewer_role,
-            confidence=_STATUS_TO_CONFIDENCE[doc.status],
-        )
-        for doc in documents
-    ]
-    if any(doc.status != "ok" for doc in documents):
-        return Health(
-            lowest_agent_confidence="MEDIUM",
-            any_incomplete_risk=True,
-            recommendation="EXIT_FOR_HUMAN_REVIEW",
-            agent_health_summary=agent_health_summary,
-        )
+    statuses = {doc.status for doc in documents}
+    worst: ReviewerHealthStatus = "ok"
+    if "failed" in statuses:
+        worst = "failed"
+    elif "degraded" in statuses:
+        worst = "degraded"
     return Health(
-        lowest_agent_confidence="HIGH",
-        any_incomplete_risk=False,
-        recommendation="PROCEED",
-        agent_health_summary=agent_health_summary,
+        lowest_agent_confidence=_STATUS_TO_CONFIDENCE[worst],
+        any_incomplete_risk=worst != "ok",
+        recommendation="EXIT_FOR_HUMAN_REVIEW" if worst == "failed" else "PROCEED",
+        agent_health_summary=[
+            AgentHealthEntry(
+                agent_id=doc.reviewer_role,
+                confidence=_STATUS_TO_CONFIDENCE[doc.status],
+            )
+            for doc in documents
+        ],
     )

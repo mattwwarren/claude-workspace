@@ -30,7 +30,6 @@ from cw.codex_review._context._prompt_text import _TRANSITIVE_IMPACT_RESPONSIBIL
 from cw.codex_review._context._roster import resolve_roster
 from tests._codex_review_helpers import _populate_global_agents_dir, _task, _write
 from tests._shared.workflow_text import _cmd
-from tests._tool_fakes import ScriptedCodexRunner
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -285,8 +284,6 @@ class TestPrepareReviewPassWithARoster:
             worktree,
             "main",
             config_branch="main",
-            runner=ScriptedCodexRunner(),
-            session_id="s-roster",
             engine_roster=_ROSTER,
         )
 
@@ -324,8 +321,6 @@ class TestPrepareReviewPassWithARoster:
             worktree,
             "main",
             config_branch="main",
-            runner=ScriptedCodexRunner(),
-            session_id="s-roster-poison",
             engine_roster=_ROSTER,
         )
 
@@ -342,8 +337,6 @@ class TestPrepareReviewPassWithARoster:
             worktree,
             "main",
             config_branch="main",
-            runner=ScriptedCodexRunner(),
-            session_id="s-roster-full",
             delta_from_sha=None,
             engine_roster=_ROSTER,
         )
@@ -356,23 +349,18 @@ class TestPrepareReviewPassWithARoster:
         make_git_repo_with_origin: Callable[..., tuple[Path, Path]],
     ) -> None:
         worktree, _origin = make_git_repo_with_origin("wt-roster-none")
-        runner = ScriptedCodexRunner()
 
         default = _prepare_review_pass(
             _task(),
             worktree,
             "main",
             config_branch="main",
-            runner=runner,
-            session_id="s-none",
         )
         explicit = _prepare_review_pass(
             _task(),
             worktree,
             "main",
             config_branch="main",
-            runner=runner,
-            session_id="s-none",
             engine_roster=None,
         )
 

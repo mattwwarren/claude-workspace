@@ -31,7 +31,7 @@ from cw.codex_fix_loop.provenance import (
 )
 from cw.codex_review import _prepare_review_pass, run_review
 from cw.codex_review._shard import plan_prompt_shards, split_diff_by_file
-from cw.codex_runner import CodexRunResult, FakeCodexRunner
+from cw.codex_runner import CodexRunResult
 from cw.config import save_state
 from cw.dev_queue import save_dev_queue
 from cw.gh import is_agent_authored
@@ -111,12 +111,7 @@ def rewrite_hook_body(relpath: str, line: str) -> str:
 def _is_fix_argv(argv: list[str]) -> bool:
     """True when *argv* is a fix-cycle ``codex exec`` invocation (#1767).
 
-    Keyed on flags: a reviewer argv always carries ``--output-schema`` and a
-    capability-probe argv always carries ``--skip-git-repo-check``, while the
-    fix argv carries neither. cw passes no ``--sandbox`` (#4253), so no flag
-    value tells a fix apart. A negative predicate: a future builder without
-    either flag would classify as a fix, which the discriminator pin in
-    ``tests/test_codex_sandbox_argv_defaults.py`` exists to catch.
+    Reviewer argv carries ``--output-schema``. A fix cycle omits it.
     """
     return "--output-schema" not in argv and "--skip-git-repo-check" not in argv
 
@@ -131,14 +126,7 @@ def _is_call_fix(call: dict[str, object]) -> bool:
 def _mk_codex_proc(
     stdout: str = "", returncode: int = 0
 ) -> subprocess.CompletedProcess[str]:
-    """A ``codex --version`` :class:`subprocess.CompletedProcess` double.
-
-    Shared by ``test_codex_executor.py``'s ``TestCodexCapabilityDiagnosis``
-    (binary presence/version probe) and ``test_codex_capability.py``'s
-    fingerprint tests (#1709) — the two probes are different subsystems but
-    build the identical ``CompletedProcess`` shape, so the builder lives here
-    rather than being copied a third time.
-    """
+    """A ``codex --version`` :class:`subprocess.CompletedProcess` double."""
     return subprocess.CompletedProcess(
         args=[], returncode=returncode, stdout=stdout, stderr=""
     )
@@ -350,15 +338,13 @@ class _Sharded(NamedTuple):
     plans: list[_ShardPlan]
 
 
-def _sharded_setup(repo: Path, session_id: str) -> _Sharded:
-    """Warm the capability cache and derive a limit that shards *repo*'s diff."""
+def _sharded_setup(repo: Path) -> _Sharded:
+    """Derive a limit that shards *repo*'s diff."""
     prepared = _prepare_review_pass(
         _task(),
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id=session_id,
     )
     overhead, costs = _shard_limit_inputs(prepared)
     limit = overhead + 2 * max(costs.values())

@@ -60,15 +60,6 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
         RECORDED,
         "TRACKER_IO via flush_late_usage (courier turns unrecorded, ADR-0023)",
     ),
-    # Not a turn: the capability probe has no --json and is skipped.
-    ("codex_review/_capability.py", "_build_probe_argv"): (
-        UNREACHABLE,
-        "capability probe argv, not a turn",
-    ),
-    ("codex_review/_capability.py", "_guarded_probe_run"): (
-        UNREACHABLE,
-        "capability probe run, not a turn; the recorder skips it (no --json)",
-    ),
     # Not codex: the claude -p lane records on ReviewerRunMetrics only (R11).
     ("claude_review/_roles.py", "_guarded_turn"): (
         UNREACHABLE,

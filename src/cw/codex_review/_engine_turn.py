@@ -70,9 +70,8 @@ def run_codex_engine_turn(
 
     The prompt is the engine preamble, the one-line instruction naming
     *skill_md*, and the args line (which names the summary path), followed by
-    any *delta_instructions*. The argv carries no output schema, no ``-o`` file
-    and no lean profile, so the skill runs on the developer's codex
-    configuration. A timed-out or non-zero turn is ``engine_turn_failed``
+    any *delta_instructions*. The argv carries no output schema or ``-o`` file.
+    A timed-out or non-zero turn is ``engine_turn_failed``
     whether or not it wrote a summary. The turn runs under *owner*'s read-only
     guard as ``engine-turn``; a refusal raises ``ReadOnlyTurnRefusedError`` to
     the caller.
@@ -82,9 +81,7 @@ def run_codex_engine_turn(
         f"{ENGINE_SKILL_INSTRUCTION.format(skill_md=skill_md)}\n\n"
         f"{args_line}{delta_instructions}"
     )
-    argv = _build_generic_codex_argv(
-        model=model, reasoning_effort=reasoning_effort, lean_profile=False
-    )
+    argv = _build_generic_codex_argv(model=model, reasoning_effort=reasoning_effort)
     result, _argv = _run_codex_with_audit_degrade(
         runner,
         worktree,

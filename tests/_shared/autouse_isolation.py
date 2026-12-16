@@ -468,12 +468,7 @@ def _mock_disk_usage(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-# Moved to ``tests/_tool_fakes.py`` (#3078). Bound here so pytest registers
-# them from this plugin's namespace: the codex capability probe stays autouse
-# suite-wide and ``fake_codex_job_runner`` stays requestable by name.
-_mock_codex_capability_probe = _tool_fakes._mock_codex_capability_probe
-
-
+# Register shared fixtures from this plugin namespace (#3078).
 fake_codex_job_runner = _tool_fakes.fake_codex_job_runner
 gh = _tool_fakes.gh
 
@@ -482,7 +477,7 @@ gh = _tool_fakes.gh
 def _isolate_global_agents_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Point the agent-spec global fallback at an empty directory (#1773).
 
-    Sibling of ``_mock_codex_capability_probe``: ``_resolve_agent_spec`` falls
+    ``_resolve_agent_spec`` falls
     back to ``~/.claude/agents/<role>.md`` when the worktree has no usable
     repo-local copy, and a developer machine's real ``~/.claude/agents/`` is
     populated. Without this, every test that reaches ``_prepare_review_pass``
@@ -689,7 +684,7 @@ def _isolate_process_table(
     zombie ``codex`` makes every unpatched scan on the host inconclusive, so
     the result depended on the machine, not the test.
 
-    Sibling of ``_mock_codex_capability_probe``. Patched at ``psutil`` rather
+    Patched at ``psutil`` rather
     than at ``_codex_processes_in`` so tests that fake the table with their
     own ``psutil.process_iter`` patch keep working (a later patch wins). A
     test that needs the real reader scopes its results to pids it owns with

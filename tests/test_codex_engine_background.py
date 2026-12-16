@@ -128,7 +128,7 @@ class TestEngineRoundMakesNoClaudeCall:
         )
 
         assert fake.calls == []
-        stdins = [str(call["stdin"]) for call in runner.review_calls]
+        stdins = [str(call["stdin"]) for call in runner.calls]
         assert len(stdins) == 3
         assert stdins[2].startswith(ENGINE_AGGREGATOR_PREAMBLE)
         assert ENGINE_ROLE_PREAMBLE in stdins[0]
@@ -157,7 +157,7 @@ class TestEngineRoundMakesNoClaudeCall:
             assert ENGINE_ROLE_PREAMBLE not in prompt
             assert ENGINE_AGGREGATOR_PREAMBLE not in prompt
             assert "cw-engine.json" not in prompt
-        assert len(runner.review_calls) == 3
+        assert len(runner.calls) == 3
         assert outcome.result.blocker is None
 
 
@@ -177,7 +177,7 @@ class TestWallClockBudget:
                 budget=_BUDGET,
             )
 
-        timeouts = [call["timeout"] for call in runner.review_calls]
+        timeouts = [call["timeout"] for call in runner.calls]
         *role_timeouts, aggregator_timeout = timeouts
         assert aggregator_timeout == _BUDGET
         assert len(role_timeouts) == 2

@@ -6,13 +6,11 @@ capture, role selection, prompts), the reviewer document parser, consolidation
 and :func:`synthesize_codex_review_result`. Only the role runner is Claude's
 own (:mod:`cw.claude_review._roles`).
 
-Three things differ from a codex pass:
+Two things differ from a codex pass:
 
 - The diff base is ``base_ref`` when given (the convergence ledger's pinned
   ``diff_base``, the merge-base with the default branch, #2800), while
   ``default_branch`` still feeds scope measurement.
-- No codex capability probe runs: Claude's ``Read``/``Grep``/``Glob`` reach the
-  worktree by construction, so a fixed capable verdict is supplied.
 - Every blocker's ``details`` starts ``backend=claude; `` and a rendered
   verdict is titled ``## Claude Review Verdict``, so a Claude failure is never
   read as a codex one.
@@ -27,7 +25,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 from cw.claude_review._roles import run_claude_roles
-from cw.codex_review._capability import _CodexFilesystemCapability, _CodexFingerprint
 from cw.codex_review._const import BACKEND_DOWN_REASONS
 from cw.codex_review._context import _prepare_review_pass
 from cw.codex_review._shard import ReviewInputTooLargeError
@@ -57,19 +54,6 @@ CLAUDE_BACKEND_DETAILS_PREFIX = "backend=claude; "
 #: Prefix of the session id a confirm round files its diagnostics bundles under
 #: (``cw review confirm`` and the codex-lane gate both build ``<prefix><sid>``).
 CONFIRM_SESSION_ID_PREFIX = "confirm-"
-
-# Recorded on the verdict the same way a probed codex verdict is. Built from
-# the real fields; the fingerprint names the backend so it never matches a
-# cached codex verdict.
-_CLAUDE_CAPABILITY = _CodexFilesystemCapability(
-    capable=True,
-    reason=None,
-    fingerprint=_CodexFingerprint(
-        cli_version=None,
-        platform="claude",
-        install_type="claude",
-    ),
-)
 
 
 class ClaudeReviewRound(NamedTuple):
@@ -180,9 +164,6 @@ def run_claude_review(
         worktree,
         base_ref or base_branch,
         config_branch=default_branch,
-        runner=None,
-        session_id=session_id,
-        capability=_CLAUDE_CAPABILITY,
         backend="claude",
         resolution=resolution,
         snapshots=snapshots,
@@ -224,7 +205,6 @@ def run_claude_review(
         default_branch=base_branch,
         fix_loop_enabled=False,
         metrics_by_role=outcome.metrics_by_role,
-        capability=prepared.capability,
         agent_spec_status=prepared.agent_spec_status,
         review_config=prepared.review_config,
         voided_findings=prepared.voided_findings,

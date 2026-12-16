@@ -417,8 +417,8 @@ entry or a duplicate entry fails. It does not check that a server is declared
 in any backend config, and it reads no home-directory file.
 
 **Ceiling.** The profile is a ceiling, never a grant: it only ever narrows
-what a worker loads. The codex turns keep their MCP disablement, and extras do
-not widen it.
+what a worker loads. Codex reviewer turns inherit their MCP settings from Codex.
+Worker profiles do not change them.
 
 **Compatibility.** An older cw rejects the `worker_profile` key
 (`extra="forbid"`), so roll the cw upgrade out before adding the block.
@@ -426,9 +426,7 @@ not widen it.
 `attempt_ceiling`, refuses `worker_profile`, and leaves an existing block
 alone.
 
-A "worker profile" is unrelated to the
-[Codex Lean Reviewer Profile](#codex-lean-reviewer-profile) and to codex
-`--profile`.
+A "worker profile" is unrelated to codex `--profile`.
 
 #### What a profiled spawn does
 
@@ -500,12 +498,11 @@ harness-capabilities`), and both are closed `ContextNarrowing` values:
 | Harness | `mcp_context_narrowing` | `skill_context_narrowing` |
 |---|---|---|
 | claude-native | `narrowable` | `narrowable` |
-| codex | `inherent` | `none` |
+| codex | `none` | `none` |
 | opencode | `none` | `none` |
 
 `narrowable` means the harness can restrict what a session loads. `inherent`
-means it already loads less than any profile could allow (codex disables every
-non-target MCP server on each argv). `none` means it cannot restrict it. These
+means it already loads less than any profile could allow. `none` means it cannot restrict it. These
 fields declare ability only, and no gate reads them. P3 (#4106) applies the
 MCP half of a profile at claude-native spawn; P4 (#4107) adds the skill half.
 
@@ -914,51 +911,19 @@ clients:
               reasoning_effort: max
 ```
 
-### Codex Lean Reviewer Profile
+### Codex reviewer settings
 
-Every codex reviewer role (#1711) runs `codex exec` with a fixed, cw-owned lean
-profile, placed right after the `-c approval_policy=never` pair:
-`--strict-config`, `-c project_doc_max_bytes=0`, `-c mcp_servers={}` and one
-`--disable` for each of `hooks`, `memories`, `multi_agent`, `multi_agent_v2`,
-`plugins`, `plugin_sharing`, `browser_use`, `browser_use_external`,
-`browser_use_full_cdp_access` and `computer_use`, followed by one
-`-c mcp_servers.<name>.enabled=false` for each MCP server the user and system
-codex layers declare. It is hard-coded: no per-lane override and no opt-out.
-Since #4253 the profile no longer passes `--ignore-user-config`: the
-developer's `config.toml` is loaded, and the `-c` overrides above still win
-over it. The profile is limited to codex review roles and confirm/re-review
-roles; plan stations, plan, impl, finalize, tracker-IO, the fix loop and the
-capability probe are unchanged.
+Review and confirm roles use the developer's Codex configuration (#4393).
+Codex loads project instructions, hooks, MCP servers, plugins, memories and
+subagents according to that configuration. Review the tools and hooks enabled
+for unattended use. The checkout check cannot undo external side effects.
+Dedicated tracker calls still restrict which servers they load.
 
-- **What reaches the reviewer:** the agent spec, `.claude/review-extras.md`,
-  and the repo policy cw inlines into the prompt, plus whatever the developer's
-  codex configuration sets that the profile does not override.
-- **AGENTS.md:** `project_doc_max_bytes=0` drops any `AGENTS.md`-based policy
-  of a client repo, because no cw module inlines `AGENTS.md`. Put required
-  review policy in `.claude/review-extras.md` or `.claude/review-policy.md`.
-- **`~/.codex/config.toml`:** reviewers load it, as every other codex role
-  does. `--strict-config` now also validates it and a repository's
-  `.codex/config.toml`, so a key codex does not recognize fails the reviewer
-  roles as `codex_error`.
-- **MCP:** `-c mcp_servers={}` alone leaves configured servers enabled
-  (codex-cli 0.177.1), so cw also passes `-c mcp_servers.<name>.enabled=false`
-  for every server the user and system layers declare, as PLAN, IMPL and
-  FINALIZE do. A server declared only in a repository's `.codex/config.toml`
-  stays as that file sets it. A declared name outside `[A-Za-z0-9_-]+` fails
-  each reviewer role as `codex_error`, which `cw review confirm` reports as
-  exit 3 (`backend_error`) with the server named in the detail. An unreadable
-  layer contributes no names.
-- **Version skew:** flags were probed on codex-cli 0.167.0 only. A codex that
-  rejects one fails the role as `codex_error`: the audit-flag retry strips only
-  `--json` and `--ephemeral`, and there is no minimum-version gate.
-- **Diagnostics:** each pass writes `codex-review-profile.json` beside
-  `codex-capability.json` in the session diagnostics dir. Fields:
-  `profile_version` (2 since #4253, which records `codex_user_config=loaded`),
-  `cli_version`, `configured_model` (`codex-default` when no `-m`),
-  `reasoning_effort`, `instruction_sources` (per role), `disabled_features`,
-  `mcp` and `not_recorded` (`effective_model`, `enabled_tool_classes`).
-  The one-turn engine round (#4332) writes no review profile: it runs no
-  reviewer role and its turn uses no lean profile.
+cw supplies the role, diff, review policy and output schema. It requests JSON
+events and ephemeral sessions, passes model and reasoning effort when set,
+and keeps the [headless approval policy](#headless-approval-policy).
+The reviewer evaluates the diff directly. There is no separate filesystem
+probe or cached choice of review mode.
 
 ### Model Prices and Usage Accounting
 
@@ -1027,7 +992,7 @@ with no `model_prices` entry shows tokens only (`no price`), never `$0.00`.
 cw passes no `--sandbox` to codex (#4253, RFC 0024 S2). The developer's codex
 configuration, including a repository's `.codex/config.toml`, decides the
 sandbox for every codex role: reviewer roles, the fix loop, PLAN and its review
-stations, IMPL, FINALIZE, tracker IO and the capability probe. If the project
+stations, IMPL, FINALIZE and tracker IO. If the project
 is untrusted, or no `sandbox_mode` is configured, codex applies its own default
 sandbox.
 
@@ -1050,7 +1015,7 @@ sandbox.
 #### Headless approval policy
 
 Every `codex exec` cw launches (reviewer roles, fix cycles, PLAN, IMPL,
-FINALIZE, tracker IO, the capability probe) carries `-c approval_policy=never`,
+FINALIZE and tracker IO) carries `-c approval_policy=never`,
 and since #4253 that is the only execution-policy flag cw passes. It is not configurable and
 needs no YAML. An escalation request (a write the sandbox blocked, retried with
 a request for permission) is denied instead of answered by the host's own

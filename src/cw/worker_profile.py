@@ -7,8 +7,8 @@ logging and no harness capability knowledge.
 The result is a ceiling, never a grant. The claude-native spawn uses
 :mod:`cw.worker_profile_launch` for MCP servers and
 :mod:`cw.worker_skill_settings` for skills and plugins. The codex and opencode argv
-builders do not import this module, so codex turns keep their MCP disablement
-whatever the profile lists.
+builders do not import this module. Codex reviewers inherit MCP settings
+from Codex regardless of the worker profile.
 
 Rules, in order:
 

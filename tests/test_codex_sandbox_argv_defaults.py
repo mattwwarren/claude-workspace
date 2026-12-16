@@ -27,12 +27,6 @@ from cw.codex_finalize._argv import build_finalize_argv
 from cw.codex_fix_loop.commit import _build_fix_codex_argv
 from cw.codex_impl._argv import build_impl_argv
 from cw.codex_plan._argv import build_plan_argv
-from cw.codex_review._capability import (
-    _PROBE_ARGV,
-    _PROBE_SENTINEL,
-    _build_probe_argv,
-    _probe_filesystem_capability,
-)
 from cw.codex_review._roles import _build_generic_codex_argv, run_codex_roles
 from cw.codex_runner import FakeCodexRunner
 from cw.tracker_io._argv import build_tracker_io_argv
@@ -43,7 +37,6 @@ from tests._codex_review_helpers import (
     guard_repo,
 )
 from tests.test_codex_fix_loop import _MF_DOC, _run_loop, _worktree
-from tests.test_codex_review_const import _LEAN_LITERAL
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -54,7 +47,6 @@ _SEAM_MODULE = "codex_review/_const.py"
 _LAUNCH_SITES = frozenset(
     {
         "codex_review/_roles.py",
-        "codex_review/_capability.py",
         "codex_fix_loop/commit.py",
         "tracker_io/_argv.py",
         "codex_plan/_argv.py",
@@ -63,11 +55,6 @@ _LAUNCH_SITES = frozenset(
     }
 )
 _OVERRIDE = ["-c", "approval_policy=never"]
-#: Substrings of the lean-profile flags (#1711) that only the seam may spell.
-_LEAN_FLAG_FRAGMENTS = (
-    "--strict-config",
-    "project_doc_max_bytes",
-)
 #: Flags cw no longer passes (#4253); no src constant may equal either.
 _REMOVED_FLAGS = ("--sandbox", "--ignore-user-config")
 
@@ -90,7 +77,6 @@ _REVIEWER_LITERAL = [
     "exec",
     "-c",
     "approval_policy=never",
-    *_LEAN_LITERAL,
     "--json",
     "--ephemeral",
     "-c",
@@ -107,7 +93,6 @@ _REVIEWER_UNPINNED_LITERAL = [
     "exec",
     "-c",
     "approval_policy=never",
-    *_LEAN_LITERAL,
     "--json",
     "--ephemeral",
     "--output-schema",
@@ -160,13 +145,6 @@ _IMPL_LITERAL = [
 ]
 #: The FINALIZE turn's argv: the same shape as PLAN (#3062).
 _FINALIZE_LITERAL = _PLAN_LITERAL
-_PROBE_LITERAL = [
-    "codex",
-    "exec",
-    "-c",
-    "approval_policy=never",
-    "--skip-git-repo-check",
-]
 
 
 def _impl_argv() -> list[str]:
@@ -213,11 +191,7 @@ class TestDefaultArgvLiterals:
     def test_fix_default_argv(self) -> None:
         assert _fix_argv() == _FIX_LITERAL
 
-    def test_probe_default_argv(self) -> None:
-        assert list(_PROBE_ARGV) == _PROBE_LITERAL
-
     def test_plan_default_argv(self) -> None:
-        # The plan, impl, finalize and probe literals stay lean-free (#1711).
         argv = build_plan_argv(
             schema_path=_S,
             output_path=_O,
@@ -242,9 +216,6 @@ class TestDefaultArgvLiterals:
     def test_impl_default_argv(self) -> None:
         assert _impl_argv() == _IMPL_LITERAL
 
-    def test_probe_builder_matches_the_constant(self) -> None:
-        assert _build_probe_argv() == _PROBE_LITERAL
-
 
 # ---------------------------------------------------------------------------
 # The fix/review discriminator is tied to the real builders
@@ -261,7 +232,6 @@ class TestFixDiscriminatorPin:
     def test_only_the_fix_argv_is_a_fix(self) -> None:
         assert _is_fix_argv(_fix_argv()) is True
         assert _is_fix_argv(_reviewer_argv()) is False
-        assert _is_fix_argv(_build_probe_argv()) is False
         assert _is_fix_argv(_impl_argv()) is False
 
 
@@ -285,16 +255,6 @@ class TestEveryLaunchSiteCarriesTheOverride:
             reasoning_effort=None,
             wall_clock_budget_seconds=None,
             session_id="s-site-reviewer",
-        )
-        (argv,) = _argvs(runner)
-        _assert_exec_policy(argv)
-
-    def test_probe_launch(self) -> None:
-        runner = FakeCodexRunner(stdout=f"{_PROBE_SENTINEL}\n")
-        _probe_filesystem_capability(
-            owner=TEST_OWNER,
-            runner=runner,
-            session_id="s-site-probe",
         )
         (argv,) = _argvs(runner)
         _assert_exec_policy(argv)
@@ -478,17 +438,3 @@ class TestNoSandboxLiteralOutsideTheSeam:
             if node.value == flag
         ]
         assert not holders, holders
-
-    @pytest.mark.parametrize("fragment", _LEAN_FLAG_FRAGMENTS)
-    def test_lean_flag_literal_lives_only_in_the_seam_module(
-        self, fragment: str
-    ) -> None:
-        # Substring containment: the project-doc flag is spelled
-        # ``project_doc_max_bytes=0``, so equality would never match it.
-        holders = {
-            rel
-            for rel, tree in _modules()
-            for node in _str_constants(tree)
-            if fragment in node.value
-        }
-        assert holders == {_SEAM_MODULE}

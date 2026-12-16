@@ -89,7 +89,6 @@ from cw.review_convergence._backend import _FAMILYLESS_LOOPS, _LOOP_FAMILY
 from cw.review_convergence._tip import has_independent_confirm
 from cw.review_finding_dispositions import debt_key
 from cw.review_findings import ReviewVerdict, ShardRecord, consolidate_verdict
-from tests._codex_review_helpers import _task
 from tests._review_convergence_helpers import (
     DEFAULT_SHA,
     FORK_POINT,
@@ -121,7 +120,6 @@ from tests._review_convergence_helpers import (
     stopped_ledger,
     structurally_invalid_doc_json,
     tolerated_merge_script,
-    warm_codex_capability,
     write_ledger,
 )
 from tests._shared.git_repos import commit_tracked_file, git_in, push_commit_to_origin
@@ -3055,14 +3053,6 @@ class TestSharedHelpers:
     def test_ledger_with_rounds_asserts_intermediate_rounds_continue(self) -> None:
         with pytest.raises(AssertionError):
             ledger_with_rounds([], [round_finding()])
-
-    def test_warm_codex_capability_runs_one_pass(
-        self, make_git_repo: Callable[[str], Path]
-    ) -> None:
-        repo = make_git_repo("warm-capability")
-        git_in(repo, "checkout", "-b", "feature")
-        commit_tracked_file(repo, "mod.py")
-        warm_codex_capability(repo, _task())
 
 
 class TestEdgeCases:

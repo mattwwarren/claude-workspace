@@ -51,7 +51,6 @@ from cw.codex_review import (
 )
 from cw.codex_review import _roles as codex_roles
 from cw.codex_review import core as codex_review_core
-from cw.codex_review._capability import _PROBE_ARGV
 from cw.codex_review._engine_round import EngineRoundSpec
 from cw.codex_runner import CodexRunResult
 from cw.codex_usage import UsageAccumulator
@@ -219,7 +218,7 @@ _MF_MECH_REJECTED_DOC = _doc([_MF_MECHANICAL_DEFECT])
 class _FixLoopRunner:
     """CodexRunner double for the fix loop.
 
-    Review and probe calls return the review doc for the current pass; the
+    Review calls return the review doc for the current pass; the
     pass index advances after each fix invocation. Fix calls (told apart by
     the shared :func:`_is_fix_argv`, never by a sandbox value) run the queued
     behavior — a
@@ -2022,11 +2021,7 @@ class TestFixLoopDisabledGate:
         assert loop_runner.fix_calls == 0
         # One review pass worth of per-role calls (however many roles
         # run_review selects) — no re-review, since no fix cycle ran.
-        # +1 for the #1709 filesystem-capability probe: loop_runner runs first
-        # on a cold per-test cache and pays the probe; plain_runner's later call
-        # is a warm cache hit. The probe's argv carries --skip-git-repo-check,
-        # so _FixLoopRunner books it as a review call.
-        assert loop_runner.review_calls == plain_runner.review_calls + 1
+        assert loop_runner.review_calls == plain_runner.review_calls
         assert loop_result.review.fix_cycles_used == 0
         # No commits landed — the disabled gate never invoked the fix loop.
         assert git_in(worktree, "rev-parse", "HEAD") == head_before
@@ -2659,18 +2654,7 @@ class TestFixLoopExecPolicy:
         argvs = [_argv_of(c) for c in runner.calls]
         assert argvs
         assert all(_carries_exec_policy(a) for a in argvs)
-        kinds = [
-            "probe"
-            if "--skip-git-repo-check" in a
-            else "fix"
-            if _is_fix_argv(a)
-            else "review"
-            for a in argvs
-        ]
-        # Probe first (cold cache), cycle-0 roles, the fix, re-review roles;
-        # the re-review's probe is a warm cache hit.
-        assert kinds[0] == "probe"
-        assert kinds.count("probe") == 1
+        kinds = ["fix" if _is_fix_argv(a) else "review" for a in argvs]
         assert kinds.count("fix") == 1
         fix_at = kinds.index("fix")
         assert "review" in kinds[:fix_at]
@@ -2724,28 +2708,18 @@ class TestFixLoopCarriesAuditMetrics:
         assert all(r.thread_id == "<THREAD_ID>" for r in verdict.agents_run)
 
 
-# ---------------------------------------------------------------------------
-# Filesystem-capability probe is spent once per invocation (#1709)
-# ---------------------------------------------------------------------------
-
-
-class TestCapabilityProbeIsCachedAcrossCycles:
-    """The probe is a real ``codex exec`` round-trip, so a fix loop that
-    re-prepares a review pass every cycle must not pay for it every cycle."""
-
-    def test_probe_runs_exactly_once_across_a_two_cycle_loop(
+class TestRereviewSpecStatus:
+    def test_agent_spec_status_survives_a_two_cycle_loop(
         self, make_git_repo: Callable[..., Path]
     ) -> None:
-        worktree = _worktree(make_git_repo, "wt-probe-once")
+        worktree = _worktree(make_git_repo, "wt-rereview-spec")
         runner = _FixLoopRunner([_MF_DOC, _CLEAN_DOC], [_editor()])
-        out, verdict = _run_loop(runner, worktree, session_id="s-probe-once")
+        out, verdict = _run_loop(runner, worktree, session_id="s-rereview-spec")
 
         assert out.status == "stage_complete"
         # Cycle 0's review pass plus _rereview's per-cycle pass both call
         # _prepare_review_pass; only the first misses the cache.
         assert runner.fix_calls == 1
-        probe_calls = [c for c in runner.calls if c["argv"] == list(_PROBE_ARGV)]
-        assert len(probe_calls) == 1
         # #1773: _rereview's own synthesis hop threads the prepared pass's
         # agent-spec status through to the verdict it returns, exactly as
         # run_review's does.

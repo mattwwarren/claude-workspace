@@ -43,7 +43,7 @@ _STDERR_CAP = 4000
 def _which_claude() -> str | None:
     """Resolve the ``claude`` binary's path.
 
-    A module-level seam (like ``cw.codex_review._capability._which_codex``):
+    A module-level seam:
     ``claude`` is not in the test suite's optional-binary denylist, so every
     test that reaches a binary check patches this name instead.
     """

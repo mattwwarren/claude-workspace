@@ -9,9 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cw.codex_review import _prepare_review_pass
-from cw.codex_review._capability import _CodexFilesystemCapability, _CodexFingerprint
 from cw.codex_review._context import EngineRoster
-from cw.codex_runner import FakeCodexRunner
 from cw.review_findings import CapturedDiff
 from tests._codex_review_helpers import _task, exclude_cw_dir
 from tests._shared.git_repos import commit_small_py_files
@@ -81,11 +79,6 @@ def _prepare(
             repo,
             "main",
             config_branch="main",
-            runner=None,
-            session_id="s-4255",
-            capability=_CodexFilesystemCapability(
-                True, None, _CodexFingerprint(None, "claude", "claude")
-            ),
             backend="claude",
             engine_roster=engine_roster,
         )
@@ -94,8 +87,6 @@ def _prepare(
         repo,
         "main",
         config_branch="main",
-        runner=FakeCodexRunner(),
-        session_id="s-4255",
         engine_roster=engine_roster,
     )
 

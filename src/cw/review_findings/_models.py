@@ -740,11 +740,11 @@ class ReviewVerdict(BaseModel):
     ``blocking``/``must_fix``/``reviewed_sha`` are the exact 3 keys #1108
     requires; the rest is the executor-neutral superset.
 
-    ``capability_mode``/``capability_reason`` record which filesystem-capability
+    Legacy ``capability_mode``/``capability_reason`` preserve the filesystem
     mode the reviewers actually ran under (#1709) — ``"capable"`` or
     ``"degraded"``, with the classified reason on the degraded branch. Both stay
-    ``None`` for executors that have no such concept rather than
-    defaulting to a mode nobody probed. Purely recorded: nothing in
+    ``None`` for new reviews, which no longer probe access before
+    running the roles. Purely recorded: nothing in
     ``consolidate_verdict`` or the health derivation reads them.
 
     ``is_terminal_snapshot`` (#1763) means "this snapshot represents the

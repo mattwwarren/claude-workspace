@@ -9,7 +9,7 @@ shape (#4249): the call sits in the body of a ``try`` whose ``finally`` calls
 ``<guard>.verify()``, and the named function calls ``<guard>.before()`` first.
 
 The guarded run sites are the small helpers each seam extracted to stay inside
-the complexity limits (``_run_guarded_turn``, ``_guarded_probe_run``,
+the complexity limits (``_run_guarded_turn``,
 ``_guarded_run``, ``_guarded_turn``), not their callers; the plan's table named
 the callers.
 """
@@ -50,11 +50,6 @@ _SITES: Final[dict[tuple[str, str], tuple[str, str]]] = {
         "tracker courier turn (scratch guard)",
     ),
     ("tracker_io/_argv.py", "build_tracker_io_argv"): (GUARDED, "courier argv"),
-    ("codex_review/_capability.py", "_guarded_probe_run"): (
-        GUARDED,
-        "capability probe (scratch guard)",
-    ),
-    ("codex_review/_capability.py", "_build_probe_argv"): (GUARDED, "probe argv"),
     ("claude_review/_roles.py", "_guarded_turn"): (GUARDED, "claude reviewer role"),
     ("codex_impl/_run.py", "turn"): (WRITE_ROLE, "IMPL writes the change"),
     ("codex_impl/_argv.py", "build_impl_argv"): (WRITE_ROLE, "IMPL argv"),
@@ -78,7 +73,6 @@ _RUN_SITES: Final[list[tuple[str, str, str]]] = [
     ("codex_plan/_run.py", "_guarded_run", "same"),
     ("codex_finalize/_run.py", "turn", "same"),
     ("tracker_io/_turn.py", "_run_guarded_turn", "same"),
-    ("codex_review/_capability.py", "_guarded_probe_run", "same"),
     ("claude_review/_roles.py", "_guarded_turn", "_run_claude_role"),
 ]
 

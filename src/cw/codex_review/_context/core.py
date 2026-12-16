@@ -30,7 +30,6 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
 from cw.blocked_result import resolve_tier
-from cw.codex_review._capability import _probe_filesystem_capability
 from cw.codex_review._context._default_branch_config import (
     REVIEW_EXTRAS_PATH,
     resolve_review_config_source,
@@ -64,7 +63,6 @@ from cw.models.operator_constraint import (
 )
 from cw.models.orchestrator_config.constants import TICKET_BODY_KEY, TICKET_TITLE_KEY
 from cw.plan_ledger import review_obligations_text
-from cw.read_only_guard import TurnOwner
 from cw.review_adjudication import parse_voided_findings_block
 from cw.review_convergence import AUTOFIX_KIND
 from cw.review_finding_dispositions import (
@@ -86,9 +84,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
 
-    from cw.codex_review._capability import _CodexFilesystemCapability
     from cw.codex_review._context._roster import EngineRoster
-    from cw.codex_runner import CodexRunner
     from cw.executor_diagnostics import ExecutorName
     from cw.models import TicketTask
     from cw.review_adjudication import VoidedFinding
@@ -289,17 +285,13 @@ class _ReviewPassInputs(NamedTuple):
     re-run a fresh review pass each cycle without re-inlining ``run_review``'s
     input-assembly body.
 
-    ``capability`` (#1709) is the probed filesystem-capability verdict the
-    prompts were built against — returned so the caller can record it on the
-    verdict rather than re-deriving (or, worse, re-probing) it.
-
     ``agent_spec_status`` (#1773) is the per-role agent-spec resolution record,
-    in ``roles`` order — same shape and same reason as ``capability``: the
-    prompts were built from it, so the caller records it on the verdict rather
-    than re-reading the filesystem to reconstruct where each spec came from.
+    in ``roles`` order. The prompts were built from it, so the caller records
+    it on the verdict rather than re-reading the filesystem to reconstruct
+    where each spec came from.
 
     ``voided_findings`` (#1814) is the operator-settled REJECT record fetched
-    off the ticket thread. Unlike the three above it never reaches a prompt —
+    off the ticket thread. It never reaches a prompt —
     it is consumed after synthesis, by ``apply_voided_suppression``. It rides
     here anyway so the fetch happens once per pass, at the one place both
     ``run_review`` and the fix loop's per-cycle re-review already share.
@@ -352,7 +344,6 @@ class _ReviewPassInputs(NamedTuple):
     prompts_by_role: dict[str, str]
     diff: CapturedDiff
     reviewed_sha: str
-    capability: _CodexFilesystemCapability
     agent_spec_status: list[AgentSpecStatus]
     voided_findings: list[VoidedFinding]
     finding_dispositions: dict[str, FindingDisposition]
@@ -512,11 +503,8 @@ def _prepare_review_pass(
     base_branch: str,
     *,
     config_branch: str,
-    runner: CodexRunner | None,
-    session_id: str,
     delta_from_sha: str | None = None,
     prior_open_findings: list[Finding] | None = None,
-    capability: _CodexFilesystemCapability | None = None,
     backend: ExecutorName = "codex",
     resolution: ResolutionSpec | None = None,
     engine_roster: EngineRoster | None = None,
@@ -525,21 +513,13 @@ def _prepare_review_pass(
     """Assemble one review pass's inputs: capture diff, select roles, build prompts.
 
     Extracted from ``run_review``'s former input-assembly body (everything
-    before ``run_codex_roles`` was called). Before #1709 it had no side effects
-    beyond the read-only git/\u200bfilesystem reads it already performed. Shared by
+    before ``run_codex_roles`` was called). Shared by
     ``run_review`` and ``cw.codex_fix_loop``'s per-cycle re-review (#1392).
 
     Lives in this package's ``core`` because it is the orchestration entry point
     every other ``_context`` submodule feeds: it drives role selection, the
     repo-config and sensitive-file reads, agent-spec resolution, and prompt
     assembly, and owns none of them.
-
-    ``runner``/``session_id`` (#1709) drive the filesystem-capability probe,
-    which is what changed that: on a cold fingerprint cache it spends one real
-    ``codex exec`` round-trip and writes the verdict to disk. Every subsequent
-    call — notably the fix loop's per-cycle re-review — is a cache hit that
-    runs nothing, which is why the probe lives here rather than at each call
-    site.
 
     ``delta_from_sha``/``prior_open_findings`` (#1837) turn this into a
     fix-loop re-review pass: role selection, sensitive-hit scanning, and every
@@ -552,12 +532,6 @@ def _prepare_review_pass(
     scope-violation gate uses its own cycle-0-captured file set). Both
     parameters default to ``None``, so ``run_review``'s cycle-0 call site is
     unchanged.
-
-    ``capability`` (#2791) lets a non-codex reviewer (the Claude confirm round,
-    whose ``Read``/``Grep``/``Glob`` tools reach the worktree by construction)
-    supply its own verdict: the codex probe then never runs, and ``runner``
-    may be ``None``. With no ``capability`` the probe runs as before and a
-    ``runner`` is required (``ValueError`` otherwise).
 
     ``backend`` (#2808) names the reviewer backend every prompt is built for,
     so the Claude confirm round's prompts describe its own output channel and
@@ -599,15 +573,6 @@ def _prepare_review_pass(
     if resolution is not None and delta_from_sha is not None:
         msg = "resolution and delta_from_sha are mutually exclusive"
         raise ValueError(msg)
-    if capability is None:
-        if runner is None:
-            msg = "_prepare_review_pass needs a runner or a capability"
-            raise ValueError(msg)
-        capability = _probe_filesystem_capability(
-            runner=runner,
-            session_id=session_id,
-            owner=TurnOwner.for_task(task),
-        )
     # Refresh first: it re-renders `.cw/context.json`, which the next read loads.
     snapshot = snapshots.resolve(task, "review")
     delta_diff: CapturedDiff | None = None
@@ -675,7 +640,6 @@ def _prepare_review_pass(
         ticket_text=ticket_text,
         project_rubrics=project_rubrics,
         sensitive_hits=sensitive_hits,
-        capable=capability.capable,
         lint_grounding=lint_grounding,
         operator_comments_text=operator_comments_text,
         pending_operator_comment=pending_operator_comment,
@@ -695,7 +659,6 @@ def _prepare_review_pass(
         prompts_by_role=prompts_by_role,
         diff=diff,
         reviewed_sha=reviewed_sha,
-        capability=capability,
         agent_spec_status=agent_spec_status,
         voided_findings=voided_findings,
         finding_dispositions=finding_dispositions,

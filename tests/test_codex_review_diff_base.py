@@ -23,7 +23,6 @@ import pytest
 from cw._git import git_output
 from cw.codex_fix_loop.divergence import pre_loop_diff_lines
 from cw.codex_review import CODEX_FIX_REVERTED_BRANCH, _capture_diff
-from cw.codex_review._capability import _CodexFilesystemCapability, _CodexFingerprint
 from cw.codex_review._context import _prepare_review_pass
 from cw.stage_verification.fence import check_fix_fence
 from cw.worktree import _parse_numstat_totals
@@ -195,18 +194,12 @@ class TestEndToEnd:
     def test_the_review_pass_diff_is_the_confirm_round_diff(
         self, repo: Path, merged: MergedMainBranch
     ) -> None:
-        capability = _CodexFilesystemCapability(
-            True, None, _CodexFingerprint(None, "claude", "claude")
-        )
 
         prepared = _prepare_review_pass(
             _task(),
             repo,
             "main",
             config_branch="main",
-            runner=None,
-            session_id="s-diff-base",
-            capability=capability,
         )
 
         assert prepared.diff.text == _diff_from(repo, live_merge_base(repo))
