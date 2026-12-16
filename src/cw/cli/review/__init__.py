@@ -24,7 +24,8 @@ grown to 951 lines, into focused submodules:
   contract (0 verdict, 3 backend down, 4 round failed on a healthy backend).
 - ``constrain`` — the ``cw review constrain`` command (#2964): records a
   binding operator constraint on the dev-queue row, which the codex review
-  prompt and fix loop read on every tracker, and prints a mirror comment.
+  prompt, the codex fix loop and IMPL (operator directions) read on every
+  tracker, and prints a mirror comment.
   Append-only (retraction is tracked in #2968).
 - ``converge`` — the ``cw review converge`` group (#2787) and its ledger
   subcommands (``config``, ``init``, ``suppress``, ``record-round``,

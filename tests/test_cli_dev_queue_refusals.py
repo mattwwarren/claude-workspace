@@ -24,6 +24,7 @@ from cw.dev_queue import (
 from cw.events import read_events
 from cw.exceptions import RequeueStageError
 from cw.models import OrchestratorEventType, QueueItemStatus, SessionStatus, Stage
+from cw.models.operator_constraint import OPERATOR_CONSTRAIN_COMMAND
 from cw.native_daemon import FakeNativeDaemonClient
 from tests._cli_review_helpers import _enter_operator_machine
 from tests._ticket_view_helpers import (
@@ -519,6 +520,18 @@ class TestRequeueResetAttempts:
         result = invoke_dev_queue("requeue", "--help")
         assert result.exit_code == 0, result.output
         assert _RESET_HELP in " ".join(result.output.split())
+
+    def test_requeue_help_limits_review_feedback_file_to_the_payload(self) -> None:
+        result = invoke_dev_queue("requeue", "--help")
+        assert result.exit_code == 0, result.output
+        text = " ".join(result.output.split())
+        assert "--review-feedback-file" in text
+        assert "must be the JSON PR-review payload" in text
+        assert "not Markdown" in text
+        assert (
+            f"with no PR, record it with `{OPERATOR_CONSTRAIN_COMMAND}` and"
+            " requeue with plain `--stage impl --regress`"
+        ) in text
 
 
 class TestUnblockAndMoveRefusals:

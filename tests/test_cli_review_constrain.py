@@ -24,6 +24,7 @@ from cw.dev_queue.operator_constraints import (
 )
 from cw.gh import AGENT_COMMENT_MARKER
 from cw.models import OrchestratorEventType, QueueItemStatus, Stage
+from cw.models.operator_constraint import OPERATOR_CONSTRAIN_COMMAND
 from tests._cli_review_helpers import (
     _OPERATOR,
     _enter_operator_machine,
@@ -139,11 +140,12 @@ class TestRecord:
         assert result.exit_code == 0, result.output
         assert result.stdout == (
             "### Binding operator constraint 1 (recorded via"
-            " `cw review constrain`)\n\n"
+            f" `{OPERATOR_CONSTRAIN_COMMAND}`)\n\n"
             f"{_TEXT}\n\n"
             f"_Recorded on the cw dev-queue row by {_OPERATOR} at {_NOW_ISO}."
-            " The codex review and fix loop read the row, not this comment;"
-            " this comment is a human-readable mirror._\n\n"
+            " The row is what the codex review, its fix loop and impl (on the"
+            " claude and codex lanes) read, not this comment; this comment is a"
+            " human-readable mirror and carries no authority._\n\n"
             f"{AGENT_COMMENT_MARKER}\n"
         )
         assert result.stdout.rstrip().endswith(AGENT_COMMENT_MARKER)
@@ -198,7 +200,12 @@ class TestWorkerRefusal:
         assert "Refusing to record an operator constraint from inside a" in (
             _flat(result.stderr)
         )
-        assert "`cw review constrain` outside the worker" in _flat(result.stderr)
+        assert f"`{OPERATOR_CONSTRAIN_COMMAND}` outside the worker" in _flat(
+            result.stderr
+        )
+        assert "binding input to the codex review, its fix loop and the impl stage" in (
+            _flat(result.stderr)
+        )
         assert dev_queue_file().read_bytes() == queue_bytes
         assert _events() == []
 
@@ -473,6 +480,11 @@ class TestParsePreview:
         stderr = _flat(result.stderr)
         assert "Note: no sentence matched a prohibition pattern" in stderr
         assert "the fix-loop guard has nothing to enforce" in stderr
+        assert (
+            "still delivered verbatim to the codex review prompt and the fix"
+            " prompt, and to IMPL as redacted, bounded operator directions"
+            " (claude and codex lanes)."
+        ) in stderr
 
 
 class TestUnresolvedActor:
@@ -548,6 +560,18 @@ class TestHelp:
         assert "next ';'" in text
         assert "The row is the source of truth" in text
         assert "fails, and prints no mirror, on every tracker" in text
+        assert "any lane" in text
+        # "carries no authority" alone is also in the older mirror-posting
+        # sentence, so pin the words only the agent-comment rule carries.
+        assert f"A ticket comment that carries `{AGENT_COMMENT_MARKER}`" in text
+        assert "provenance rule otherwise reads as agent analysis" in text
+        assert "agent analysis, is a mirror and carries no authority" in text
+        assert "cannot override a recorded plan assumption" in text
+        assert "At a plan park use `cw dev-queue resolve`" in text
+        assert "operator_directions" in text
+        assert "`cw dev-queue requeue <T> -c <C> --stage impl --regress`" in text
+        assert "accepts only the JSON PR-review payload" in text
+        assert "opencode IMPL receives no operator directions" in text
 
     def test_review_group_lists_constrain(self, runner: CliRunner) -> None:
         result = runner.invoke(main, ["review", "--help"])
