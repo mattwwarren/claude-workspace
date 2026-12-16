@@ -1180,3 +1180,37 @@ class TestSharedHelpers:
 
         assert kept.to_dict() == {}
         assert "no longer in the inbox" in caplog.text
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_failed_delivery_replays_on_restart(empty: bool) -> None:
+    if not empty:
+        _arm()
+    sent: list[list[str]] = []
+
+    def reject(_lines: list[str]) -> None:
+        msg = "delivery refused"
+        raise RuntimeError(msg)
+
+    def run_once(deliver: Callable[[list[str]], None]) -> _Run:
+        return _run(
+            AttentionStream(
+                _scope(),
+                stuck_after_minutes=15,
+                since=None,
+                force=False,
+                pid=_PID,
+                deliver=deliver,
+            ),
+            sleeps=2,
+            on_sleep=lambda n: _page() if n == 1 else None,
+        )
+
+    failed = run_once(reject)
+    assert failed.code == EXIT_ERROR
+    assert "delivery refused" in failed.lines[-1]
+    replay = run_once(sent.append)
+    assert sent == [failed.body] == [replay.body]
+    assert len(sent[0]) == 1
+    assert not run_once(sent.append).body
+    assert len(sent) == 1

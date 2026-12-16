@@ -42,7 +42,7 @@ from cw.models import (
     SessionStatus,
 )
 from cw.native_daemon import NativeDaemonClient, get_native_daemon_client
-from cw.orchestrator_session import remove_orchestrator_mcp_config
+from cw.orchestrator_session import remove_orchestrator_config
 from cw.reconcile import ticket_id_for_session
 from cw.reconcile.emitted_result import route_emitted_result
 from cw.reconcile.session_close import record_operator_close
@@ -172,7 +172,7 @@ def _spawn_close_impl(
     close keeps ``reap_reason=routed_result_stranded``; ``None`` leaves the
     recorded value unchanged.
 
-    The session's per-session orchestrator MCP config (#3170), if any, is
+    The session's per-session orchestrator delivery config, if any, is
     removed after the lock releases, and so are cw's own hook and context files
     (#3967) when the session is homed on the client's main checkout and the
     context file still names it. A dispatch worker's worktree is left alone.
@@ -240,10 +240,10 @@ def _spawn_close_impl(
             sess.reap_reason = reap_reason or sess.reap_reason
             save_state(state)
 
-    # #3170: an orchestrator-start session's per-session cw-operator MCP config
+    # #3170: an orchestrator-start session's per-session delivery config
     # is keyed on its cw id. Removed on every close, re-close included; a no-op
     # for any other session, and a failure is logged, never raised.
-    remove_orchestrator_mcp_config(resolved_id)
+    remove_orchestrator_config(resolved_id)
     # #3967: a legacy session homed on the main checkout left cw's files there,
     # and they block Bash in that checkout (cw guard-cwd). Runs on re-close too.
     remove_main_checkout_hook_files(sess)
