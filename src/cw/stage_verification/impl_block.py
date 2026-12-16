@@ -16,6 +16,11 @@ IMPL_FAILED: Final = "impl_failed"
 PLAN_MISSING: Final = "plan_missing"
 IMPL_BLOCKED: Final = "blocked"
 
+#: The codex IMPL gate repair friction token prefix (#4248); the suffix is a
+#: ``GateRepairOutcome`` value. Kept here so the usage report reads it without
+#: importing the codex IMPL package (#4259).
+GATE_REPAIR_FRICTION_PREFIX: Final = "impl_gate_repair"
+
 
 class RefusalKind(StrEnum):
     """What kind of refusal an :class:`ImplBlock` is (RFC 0024 I1, #4248).

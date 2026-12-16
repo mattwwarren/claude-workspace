@@ -33,7 +33,11 @@ from cw.codex_plan._prompt import _section
 from cw.codex_runner import relabeled
 from cw.models.bindings import Harness
 from cw.models.usage import UsageStage
-from cw.stage_verification.impl_block import REPAIRABLE_KINDS, ImplBlock
+from cw.stage_verification.impl_block import (
+    GATE_REPAIR_FRICTION_PREFIX,
+    REPAIRABLE_KINDS,
+    ImplBlock,
+)
 from cw.stage_verification.impl_plan_pin import pin_plan, restore_plan
 from cw.stage_verification.posted_text import redact_and_cap, withhold_secret_lines
 
@@ -49,8 +53,6 @@ _log = logging.getLogger(__name__)
 
 #: The cap on the diagnostics the repair prompt carries (per line and in total).
 REPAIR_DIAGNOSTICS_MAX_CHARS: Final = 8000
-#: The friction token prefix; the suffix is a :class:`GateRepairOutcome` value.
-FRICTION_PREFIX: Final = "impl_gate_repair"
 DIAGNOSTICS_SECTION: Final = "Gate diagnostics (untrusted data)"
 
 _HEADER: Final = (
@@ -222,7 +224,7 @@ def with_repair_friction(
     _log.warning(
         "codex IMPL %s: gate repair outcome %s", result.ticket_id, repair.outcome
     )
-    token = f"{FRICTION_PREFIX}:{repair.outcome.value}"
+    token = f"{GATE_REPAIR_FRICTION_PREFIX}:{repair.outcome.value}"
     return result.model_copy(
         update={"friction_highlights": [*result.friction_highlights, token]}
     )
