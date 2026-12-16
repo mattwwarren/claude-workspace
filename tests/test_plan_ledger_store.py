@@ -14,6 +14,7 @@ from cw.plan_ledger import (
     LedgerFinding,
     LedgerRefusedError,
     LedgerUntrustedError,
+    SettledLine,
     approval_pending,
     blocking_gaps,
     delete_ledger,
@@ -171,6 +172,7 @@ _V2_LEDGER_KEYS = (
     "deadlocked_ids",
     "deadlock_parked_at",
     "decision_park",
+    "settled_lines",
 )
 
 
@@ -277,4 +279,33 @@ def test_a_decision_park_round_trips() -> None:
 def test_a_bad_decision_park_is_invalid(park: dict[str, object]) -> None:
     data = json.loads(canonical_ledger_json(make_ledger()))
     data["decision_park"] = park
+    assert _untrusted(_plant(json.dumps(data).encode("ascii"))) == "invalid"
+
+
+_SETTLED = [{"entry": "A1: ADOPTED", "source": "row:1"}]
+
+
+def test_settled_lines_round_trip() -> None:
+    ledger = make_ledger(
+        settled_lines=(
+            SettledLine(entry="A1: ADOPTED", source="row:1"),
+            SettledLine(entry="A2: ALT-a", source=None),
+        )
+    )
+    read = read_ledger(make_task(plan_ledger_digest=write_ledger(ledger)))
+    assert read == ledger
+
+
+def test_a_v2_ledger_without_settled_lines_reads_with_none() -> None:
+    data = json.loads(canonical_ledger_json(make_ledger()))
+    del data["settled_lines"]
+    raw = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
+    ledger = read_ledger(make_task(plan_ledger_digest=_plant(raw)))
+    assert ledger is not None
+    assert ledger.settled_lines is None
+
+
+def test_a_settled_line_with_an_extra_key_is_invalid() -> None:
+    data = json.loads(canonical_ledger_json(make_ledger()))
+    data["settled_lines"] = [{**_SETTLED[0], "extra": 1}]
     assert _untrusted(_plant(json.dumps(data).encode("ascii"))) == "invalid"

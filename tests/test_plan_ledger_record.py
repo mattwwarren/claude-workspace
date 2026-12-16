@@ -23,6 +23,7 @@ from cw.plan_ledger import (
     ParkDirective,
     PlanLedger,
     ReviewedFinding,
+    SettledLine,
     blocking_gaps,
     commit_ledger,
     complete_lineage,
@@ -30,6 +31,7 @@ from cw.plan_ledger import (
     ledger_path,
     plan_sections,
     read_ledger,
+    record_decision_park,
     record_revision,
     record_station_review,
     reset_revisions,
@@ -74,6 +76,7 @@ def _record(
     reviewed: bool = True,
     binding: bool = False,
     statuses: tuple[FindingStatusReport, ...] = (),
+    settled_lines: tuple[SettledLine, ...] | None = None,
 ) -> PlanLedger:
     return record_station_review(
         client,
@@ -85,6 +88,7 @@ def _record(
         reviewed=reviewed,
         binding=binding,
         statuses=statuses,
+        settled_lines=settled_lines,
     )
 
 
@@ -836,3 +840,38 @@ def test_no_directive_and_advisory_records_leave_the_count(
     advisory = _record_with(client, hook, binding=False)
     assert calls == []
     assert advisory.revisions_used == 1
+
+
+# --- settled-line stamps (#4395) ------------------------------------------------
+
+_STAMPS = (SettledLine(entry="A1: ADOPTED", source="row:1"),)
+
+
+def test_passed_settled_lines_are_stored(client: ClientConfig) -> None:
+    stored = _record(client, PLAN_A, binding=True, settled_lines=_STAMPS)
+    assert stored.settled_lines == _STAMPS
+    assert _stored().settled_lines == _STAMPS
+
+
+def test_a_record_without_settled_lines_keeps_the_stored_stamps(
+    client: ClientConfig,
+) -> None:
+    _record(client, PLAN_A, binding=True, settled_lines=_STAMPS)
+    assert _record(client, PLAN_B, binding=True).settled_lines == _STAMPS
+    assert _stored().settled_lines == _STAMPS
+
+
+def test_an_advisory_record_that_only_stamps_commits(client: ClientConfig) -> None:
+    first = _record(client, PLAN_A, binding=True)
+    stamped = _record(client, PLAN_A, settled_lines=_STAMPS)
+    assert stamped.revision == first.revision + 1
+    assert _stored().settled_lines == _STAMPS
+
+
+def test_a_codex_decision_park_drops_the_stamps(client: ClientConfig) -> None:
+    (gap,) = _record(
+        client, PLAN_A, _gap(), binding=True, settled_lines=_STAMPS
+    ).findings
+    parked = record_decision_park(client, ACME_TICKET, ordinal=1, finding_ids=[gap.id])
+    assert parked.settled_lines is None
+    assert _stored().settled_lines is None
