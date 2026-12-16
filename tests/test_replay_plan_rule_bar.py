@@ -6,6 +6,7 @@ built under ``tmp_path``. Nothing here reads the private M0 corpus.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from pathlib import Path
@@ -16,7 +17,14 @@ import yaml
 
 from cw.codex_plan import draft_body
 from cw.plan_fingerprint import compute_plan_draft_fingerprint
-from cw.plan_review import PLAN_CATEGORIES, PLAN_CHECKS, PLAN_KINDS
+from cw.plan_ledger import _review as ledger_review
+from cw.plan_review import (
+    PLAN_CATEGORIES,
+    PLAN_CHECKS,
+    PLAN_KINDS,
+    PLAN_RULE_LIST_VERSION,
+    render_rule_list,
+)
 from tests._shared.git_repos import git_in
 from tests._shared.guard_fences import load_guard_script_module
 from tests._shared.json_walk import json_strings
@@ -573,7 +581,9 @@ class TestReplay:
         report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
         assert report["basis"] == "model"
         assert report["experiment"] is True
+        assert report["schema_version"] == 2
         assert report["canonical"]["status"] == "missing"
+        assert report["canonical"]["attested_sample_size"] == 0
         assert report["gate"]["ready"] is False
         assert "canonical_set_missing" in report["gate"]["blocking"]
         assert "material_obligation_unverified" in report["gate"]["blocking"]
@@ -630,7 +640,7 @@ class TestReplayFixtures:
                 doc_phase="final",
                 severity="MUST_FIX",
                 plan=None,
-                shipped=False,
+                shipped=True,
                 verdict=verdict,
                 reason=reason,
                 rule_id=scenario["rule_id"],
@@ -642,6 +652,7 @@ class TestReplayFixtures:
                 evidence_unresolved=False,
             )
             assert row.flagged is scenario["flagged"]
+            assert dataclasses.replace(row, shipped=False).flagged is False
 
 
 class TestEvidenceResolution:
@@ -769,6 +780,11 @@ def _allowed_vocabulary() -> set[str]:
         "verified",
         "not_handled",
         "unknown",
+        "deferred",
+        "sampled",
+        "flagged_shipped",
+        "attested_sample_minimum",
+        "attested_sample_size",
         "material",
         "not_material",
         "kept",
@@ -879,6 +895,9 @@ class TestCommittedReport:
         assert report["canonical"]["status"] == "missing"
         assert report["canonical"]["assignments_human"] == 0
         assert report["canonical"]["outcomes_human"] == 0
+        assert report["schema_version"] == 1
+        assert "attested_sample_size" not in report["canonical"]
+        assert "flagged_shipped" not in report["obligations"]
 
     def test_gate_is_closed_with_consistent_codes(self, report: dict[str, Any]) -> None:
         gate = report["gate"]
@@ -894,3 +913,54 @@ class TestCommittedReport:
         allowed = _allowed_vocabulary() | set(_mod.PLAN_RULES)
         for text in json_strings(report):
             assert text in allowed or _is_hex64(text), text
+
+
+def _activation_refusals(active: bool, gate: dict[str, Any]) -> list[str]:
+    """What stops the rule bar from being on: the gate's blockers, or not ready."""
+    if not active:
+        return []
+    refusals = list(gate["blocking"])
+    if not gate["ready"]:
+        refusals.append("gate_not_ready")
+    return refusals
+
+
+class TestActivationRefusal:
+    @pytest.mark.parametrize(
+        ("active", "gate", "expected"),
+        [
+            (False, {"ready": False, "blocking": ["canonical_set_missing"]}, []),
+            (
+                True,
+                {"ready": False, "blocking": ["material_obligation_unverified"]},
+                ["material_obligation_unverified", "gate_not_ready"],
+            ),
+            (
+                True,
+                {"ready": False, "blocking": ["canonical_set_missing"]},
+                ["canonical_set_missing", "gate_not_ready"],
+            ),
+            (True, {"ready": False, "blocking": []}, ["gate_not_ready"]),
+            (True, {"ready": True, "blocking": []}, []),
+        ],
+    )
+    def test_activation_refusal_names_each_blocker(
+        self, active: bool, gate: dict[str, Any], expected: list[str]
+    ) -> None:
+        assert _activation_refusals(active, gate) == expected
+
+    def test_the_rule_bar_is_not_active_while_the_replay_gate_is_closed(
+        self,
+    ) -> None:
+        """R3: the shipped constant may not outrun the committed report's gate."""
+        gate = json.loads(_COMMITTED_JSON.read_text(encoding="utf-8"))["gate"]
+        assert _activation_refusals(ledger_review.RULE_BAR_ACTIVE, gate) == []
+        assert _activation_refusals(True, gate)
+
+    def test_committed_report_predates_the_current_rule_list(self) -> None:
+        """R8: stale until #4400 regenerates the report and updates this test."""
+        report = json.loads(_COMMITTED_JSON.read_text(encoding="utf-8"))
+        assert report["rule_list_version"] == 1
+        assert PLAN_RULE_LIST_VERSION == 2
+        current = hashlib.sha256(render_rule_list("codex").encode("utf-8")).hexdigest()
+        assert report["rule_list_sha256"] != current

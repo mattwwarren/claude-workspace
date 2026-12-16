@@ -50,9 +50,11 @@ from cw.plan_ledger import (
     LedgerError,
     PlanLedger,
     current_ledger,
+    open_obligations,
     plan_sections,
     write_ledger,
 )
+from cw.plan_ledger import _review as ledger_review
 from cw.plan_review import (
     OPEN_DECISIONS_HEADER,
     PLAN_DELTA_DOWNGRADE_FRICTION_PREFIX,
@@ -400,20 +402,23 @@ def test_an_untrusted_ledger_gives_an_empty_context_and_no_lines(
     assert open_finding_lines(run) == []
 
 
+@pytest.mark.parametrize("active", [False, True])
 def test_reviewer_context_shows_the_gating_severity(
-    harness: Callable[..., Harness],
+    monkeypatch: pytest.MonkeyPatch, harness: Callable[..., Harness], active: bool
 ) -> None:
-    """P2's record-only downgrade shows MUST_FIX; a delta downgrade SHOULD_FIX."""
+    """A rule downgrade shows MUST_FIX off and SHOULD_FIX on; a delta one SHOULD_FIX."""
+    monkeypatch.setattr(ledger_review, "RULE_BAR_ACTIVE", active)
     rule_downgrade = _rec(1, original_severity=_MUST_FIX)
     delta_downgrade = _rec(2, original_severity=_MUST_FIX, outside_delta=True)
     h = _seeded(harness, _preset(rule_downgrade, delta_downgrade))
     run = _run(h)
+    shown = _SHOULD_FIX if active else _MUST_FIX
     context = reviewer_context(run, PLAN)
-    assert f"- {_id(1)} [MUST_FIX gap]" in context
+    assert f"- {_id(1)} [{shown} gap]" in context
     assert f"- {_id(2)} [SHOULD_FIX gap]" in context
     lines = open_finding_lines(run)
     assert [line.split(" ", 3)[1:3] for line in lines] == [
-        [_id(1), "[MUST_FIX"],
+        [_id(1), f"[{shown}"],
         [_id(2), "[SHOULD_FIX"],
     ]
 
@@ -701,6 +706,42 @@ def test_the_delta_downgrade_token_differs_from_the_rule_downgrade_token(
     assert record.outside_delta
     assert record.effective_severity == _SHOULD_FIX
     assert record.original_severity == _MUST_FIX
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_a_rule_downgrade_gates_the_codex_lane_only_while_the_bar_is_off(
+    monkeypatch: pytest.MonkeyPatch, harness: Callable[..., Harness], active: bool
+) -> None:
+    monkeypatch.setattr(ledger_review, "RULE_BAR_ACTIVE", active)
+    outcome, runner, _ = _review(harness(), _doc([_finding()]))
+    if active:
+        assert outcome.block is None
+        assert len(runner.calls) == 2
+    else:
+        block = _block(outcome)
+        assert block.reason == PLAN_UNREVIEWABLE_BLOCKER_REASON
+        assert len(block.must_fix) == 1
+        assert len(runner.calls) == 1
+    (token,) = [
+        t
+        for t in outcome.friction()
+        if t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
+    ]
+    assert token.startswith("plan rule downgrade: ")
+    (record,) = _ledger().findings
+    assert record in open_obligations(_ledger())
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_a_mapped_must_fix_gates_the_codex_lane(
+    monkeypatch: pytest.MonkeyPatch, harness: Callable[..., Harness], active: bool
+) -> None:
+    monkeypatch.setattr(ledger_review, "RULE_BAR_ACTIVE", active)
+    mapped = _finding(
+        rule_id="C1.4", rule_evidence="no Touch-point Contract section is present"
+    )
+    outcome, _runner, _ = _review(harness(), _doc([mapped]))
+    assert _block(outcome).reason == PLAN_UNREVIEWABLE_BLOCKER_REASON
 
 
 def test_a_new_finding_with_a_cause_gates(harness: Callable[..., Harness]) -> None:

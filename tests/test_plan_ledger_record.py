@@ -40,6 +40,7 @@ from cw.plan_ledger import (
 )
 from cw.plan_ledger import _models as ledger_models
 from cw.plan_ledger import _record as ledger_record
+from cw.plan_ledger import _review as ledger_review
 from tests._review_history_helpers import client_config
 from tests._shared.plan_ledger_builders import (
     FINDING_EVIDENCE_TEXT,
@@ -191,6 +192,24 @@ def test_supplied_p2_values_are_stored(client: ClientConfig) -> None:
     assert record.original_severity == "MUST_FIX"
     assert record.effective_severity == "SHOULD_FIX"
     assert (record.rule_id, record.rule_list_version) == ("1.2", 1)
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_a_mapped_restatement_of_a_downgraded_gap_gates_when_the_bar_is_on(
+    monkeypatch: pytest.MonkeyPatch, client: ClientConfig, active: bool
+) -> None:
+    monkeypatch.setattr(ledger_review, "RULE_BAR_ACTIVE", active)
+    downgraded = ReviewedFinding(
+        finding=_make_finding(severity="MUST_FIX"), effective_severity="SHOULD_FIX"
+    )
+    restated = ReviewedFinding(finding=_make_finding(severity="MUST_FIX"))
+    _record(client, PLAN_A, downgraded)
+    ledger = _record(client, PLAN_A, restated)
+    if active:
+        assert len(ledger.findings) == 2
+        assert blocking_gaps(ledger) == (ledger.findings[1],)
+    else:
+        assert len(ledger.findings) == 1
 
 
 def test_reingest_of_the_same_draft_changes_nothing(client: ClientConfig) -> None:
