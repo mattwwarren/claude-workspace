@@ -1,9 +1,12 @@
 """Builders for the ``cw usage-report --flow`` tests (#4244).
 
 Sessions with a ``last_result``, the event types the flow fold reads, dated
-event-archive files (``_archive``, moved from ``tests/test_event_archive_retention.py``)
-and codex rollout lines. Rollout line shapes follow a captured orchestrator
-rollout with every value replaced; only the keys the reader looks at are kept.
+event-archive files (``_archive``, moved from
+``tests/test_event_archive_retention.py``), the report builders the flow
+test files share (``_covered``, ``_build``, ``_plan_usage``, ``_one``, moved
+from ``tests/test_usage_flow.py``, #4259) and codex rollout lines. Rollout
+line shapes follow a captured orchestrator rollout with every value replaced;
+only the keys the reader looks at are kept.
 """
 
 from __future__ import annotations
@@ -12,16 +15,21 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from cw.event_archive_retention import EventHistory
 from cw.models import OrchestratorEvent, OrchestratorEventType, Stage
 from cw.models.session import SessionStatus
-from tests._shared.session_seeding import _make_daemon_session
+from cw.models.usage import UsageStage
+from cw.usage_flow import build_flow_report
+from tests._shared.session_seeding import _make_daemon_session, _make_usage, _tot
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
     from pathlib import Path
 
     from cw.models import Session
     from cw.models.usage import SessionUsage
+    from cw.orchestrator_rollout import OrchestratorSummary
+    from cw.usage_flow import FlowReport, TicketFlow
 
 #: Window used across the flow tests: ``[WINDOW_START, WINDOW_END)``.
 WINDOW_START = datetime(2026, 12, 1, 12, tzinfo=UTC)
@@ -178,6 +186,52 @@ def sentinel(
     if reason is not None:
         result["blocker"] = {"reason": reason, "details": details}
     return result
+
+
+# --- report builders (moved from tests/test_usage_flow.py, #4259) -------------
+
+
+def _covered(
+    dispatched: Iterable[Session], events: Iterable[OrchestratorEvent] = ()
+) -> EventHistory:
+    return EventHistory(
+        events=tuple(events),
+        oldest=BEFORE_WINDOW,
+        spawned_session_ids=frozenset(s.id for s in dispatched),
+    )
+
+
+def _build(
+    *,
+    completed: Sequence[Session] = (),
+    dispatched: Sequence[Session] = (),
+    events: Iterable[OrchestratorEvent] = (),
+    history: EventHistory | None = None,
+    orchestrator: OrchestratorSummary | None = None,
+) -> FlowReport:
+    return build_flow_report(
+        completed=completed,
+        dispatched=dispatched,
+        known_session_ids=frozenset(s.id for s in (*completed, *dispatched)),
+        history=history if history is not None else _covered(dispatched, events),
+        window_start=WINDOW_START,
+        window_end=WINDOW_END,
+        orchestrator=orchestrator,
+    )
+
+
+def _plan_usage(plan_turns: int, *, stations: int = 0, reviews: int = 0) -> object:
+    by_stage = {UsageStage.PLAN: _tot(100, 10, cached=40, turns=plan_turns)}
+    if stations:
+        by_stage[UsageStage.PLAN_STATION] = _tot(50, 5, cached=10, turns=stations)
+    if reviews:
+        by_stage[UsageStage.REVIEW_ROLE] = _tot(20, 2, cached=0, turns=reviews)
+    return _make_usage(by_model={"m": _tot(1, 1)}, by_stage=by_stage)
+
+
+def _one(report: FlowReport) -> TicketFlow:
+    assert len(report.tickets) == 1
+    return report.tickets[0]
 
 
 # --- codex rollout lines -----------------------------------------------------
