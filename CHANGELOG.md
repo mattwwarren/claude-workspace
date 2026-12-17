@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **An unrun test or gate is not a degraded review (#4071).** The shared Claude-native reviewer prompt now says that running tests, coverage, a linter, a type checker or a build is optional. A reviewer that could not run one only because its environment lacks the dependencies keeps `status: "ok"` with a `read-only:` detail, and the coordinator records `reviewer_read_only: <role>` in the sentinel `friction_highlights`. Every other cause of `degraded` still blocks, and `cw review workspace finish` is unchanged. The Test Reviewer spec no longer mandates a coverage run. No `src/cw` behaviour changes beyond the contract manifest row.
+
 - **The plan rule bar is built but off (#4257, RFC 0024 P10).** `RULE_BAR_ACTIVE` decides for both plan lanes whether the rule classifier's effective severity gates; it ships `False` (#4400 turns it on). The downgrade token is now `plan rule downgrade: `. Plan Reviewer rule list 2 adds `C1.10` for plans that depend on shared state without detecting a change. The P9 replay's private inputs and report are schema 2: obligations deferred to a named ticket count as handled, only shipped findings are flagged, and a human-attested sample completes the canonical set.
 
 ## [1.129.0] - 2026-12-16
