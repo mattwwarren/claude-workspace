@@ -1,5 +1,7 @@
 """Seam assertions for the ``cw.models.orchestrator_config`` package split (#2497).
 
+The golden schema includes plan.ledger_recorded from #4259.
+
 ``cw.models.orchestrator_config`` was a single 1313-line module. The split is a
 pure move, so the behavioral suite (``tests/test_models.py``) stays as it is;
 this file pins the things that suite cannot see:

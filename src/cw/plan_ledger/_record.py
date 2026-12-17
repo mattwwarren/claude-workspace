@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Final
 from cw.dev_queue.crud import _find_ticket
 from cw.dev_queue.storage import dev_queue_lock, load_dev_queue, save_dev_queue
 from cw.models.branch import resolve_base_branch
+from cw.plan_ledger._events import emit_decision_park, emit_review, emit_revision
 from cw.plan_ledger._models import (
     OBLIGATION_SEVERITY,
     DecisionPark,
@@ -425,6 +426,7 @@ def record_station_review(
     if updated is stored:
         return updated
     commit_ledger(updated, expected_digest=task.plan_ledger_digest)
+    emit_review(ledger, updated, binding=binding)
     return updated
 
 
@@ -466,6 +468,7 @@ def record_revision(
         }
     )
     commit_ledger(updated, expected_digest=task.plan_ledger_digest)
+    emit_revision(updated)
     return updated
 
 
@@ -491,6 +494,7 @@ def record_decision_park(
         update={"revision": ledger.revision + 1, "settled_lines": None}
     )
     commit_ledger(updated, expected_digest=task.plan_ledger_digest)
+    emit_decision_park(updated)
     return updated
 
 

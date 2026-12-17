@@ -12,8 +12,9 @@ claude-native plan stage (Steps 1f.2 to 1f.4 and 1g of ``auto-dev-plan.md``):
 Exit 0 prints one document on stdout. Any ``CwError`` (no row, an untrusted
 or unwritable ledger, a refusal, an invalid input file) exits 1 with the
 message on stderr and nothing on stdout. ``record``, ``revise`` and ``close``
-write the ledger, so they refuse while the dispatch loop is unsafe; the
-ledger commit is their only write, and none of them emits an event.
+write the ledger, so they refuse while the dispatch loop is unsafe. Plan Reviewer
+``record`` and ``revise`` emit `plan.ledger_recorded` best effort after commit. An
+event failure never fails a ledger write.
 """
 
 from __future__ import annotations

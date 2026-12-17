@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `cw usage-report --flow` reports plan rounds, revision requests, parks, MUST_FIX counts by rule and kind, downgrades and IMPL repair outcomes. Pass `--flow-baseline PATH` to compare per-plan token spend and regressions against a saved flow object. The nested flow schema is now version 2 (#4259, RFC 0024 M1).
+
 ### Changed
 
 - **An unrun test or gate is not a degraded review (#4071).** The shared Claude-native reviewer prompt now says that running tests, coverage, a linter, a type checker or a build is optional. A reviewer that could not run one only because its environment lacks the dependencies keeps `status: "ok"` with a `read-only:` detail, and the coordinator records `reviewer_read_only: <role>` in the sentinel `friction_highlights`. Every other cause of `degraded` still blocks, and `cw review workspace finish` is unchanged. The Test Reviewer spec no longer mandates a coverage run. No `src/cw` behaviour changes beyond the contract manifest row.

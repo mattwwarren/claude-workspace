@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import dataclasses
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from cw.event_archive_retention import EventHistory
 from cw.models.usage import UsageStage, UsageState
 from cw.orchestrator_rollout import OrchestratorSummary
 from cw.usage_flow import FlowReport, FlowTokens, build_flow_report
+from cw.usage_flow_baseline import compare_to_baseline, load_baseline
 from cw.usage_flow_render import flow_lines, flow_to_json
 from tests._shared.flow_builders import (
     BEFORE_WINDOW,
     WINDOW_END,
     WINDOW_START,
+    _build,
     flow_session,
+    ledger_recorded,
+    must_fix_entry,
     sentinel,
 )
-from tests._shared.session_seeding import _make_usage, _tot
+from tests._shared.session_seeding import _make_claude_usage, _make_usage, _tot
+from tests._shared.workflow_text import _REPO_ROOT
 
 if TYPE_CHECKING:
     from cw.models import Session
@@ -102,7 +109,12 @@ class TestText:
         assert "question replies: 6" in text
         assert "typed messages: 3 (kickoff excluded: 1)" in text
         assert "planning: uncached 60, output 10, cached 40" in text
-        assert "not recorded (unknown, never zero): plan_rounds" in text
+        assert (
+            "not recorded (unknown, never zero): human_replies_per_ticket\n" in text
+            or text.endswith(
+                "not recorded (unknown, never zero): human_replies_per_ticket"
+            )
+        )
 
     def test_unknown_orchestrator(self) -> None:
         text = _text(_report())
@@ -129,3 +141,172 @@ class TestJson:
         assert isinstance(totals, dict)
 
         assert list(totals["stages"]) == [s.value for s in UsageStage]
+
+
+# --- stage-local recovery and the baseline comparison (#4259) ---------------------
+
+_M0 = _REPO_ROOT / "docs" / "rfc-0024-m0-baseline-2026-12.json"
+_STAGE_LOCAL_TITLE = "Stage-local recovery"
+
+
+def _line(text: str, start: str) -> str:
+    return next(line for line in text.splitlines() if line.startswith(start))
+
+
+class TestStageLocalText:
+    def test_unknown_counts_print_unknown(self) -> None:
+        text = _text(_report(flow_session("s")))
+
+        assert _STAGE_LOCAL_TITLE in text
+        row = _line(text.split(_STAGE_LOCAL_TITLE, 1)[1], "  T01")
+        assert row.split()[1:] == ["unknown"] * 7
+        assert "MUST_FIX by rule/kind (new Plan Reviewer findings): unknown" in text
+        assert "IMPL repair outcomes: unknown" in text
+
+    def test_recorded_counts_and_fleet_maps(self) -> None:
+        s = flow_session("s")
+        events = [
+            ledger_recorded(must_fix=[must_fix_entry("C1.4", effective="SHOULD_FIX")]),
+            ledger_recorded(action="revision"),
+            ledger_recorded(action="decision_park"),
+        ]
+
+        text = _text(_build(completed=[s], dispatched=[s], events=events))
+
+        section = text.split(_STAGE_LOCAL_TITLE, 1)[1]
+        assert _line(section, "  T01").split()[1:] == [
+            "1",  # plan rounds
+            "1",  # revisions (recorded)
+            "0",  # deadlock parks
+            "1",  # decision parks
+            "1",  # would-be downgrades
+            "0",  # applied downgrades
+            "unknown",  # repair turns
+        ]
+        assert "MUST_FIX by rule/kind (new Plan Reviewer findings): C1.4/gap: 1" in text
+
+    def test_the_m0_columns_stay_separate(self) -> None:
+        text = _text(_report(flow_session("s")))
+
+        header = _line(text, "  ticket  dispatches")
+        for name in (
+            "station calls",
+            "dispatches",
+            "requeues (proxy)",
+            "resolutions (proxy)",
+        ):
+            assert header.count(name) == 1, name
+        assert "unique human replies: unknown" in text
+
+
+def _accepted() -> FlowReport:
+    s = flow_session(
+        "s",
+        usage=_make_usage(
+            by_model={"m": _tot(1, 1)},
+            by_stage={UsageStage.PLAN: _tot(100, 10, cached=40)},
+        ),
+        last_result=sentinel("stage_complete"),
+    )
+    return _report(s)
+
+
+def _compared(report: FlowReport) -> FlowReport:
+    comparison = compare_to_baseline(report, load_baseline(_M0))
+    return dataclasses.replace(report, comparison=comparison)
+
+
+class TestComparisonText:
+    def test_no_baseline_prints_nothing(self) -> None:
+        report = _accepted()
+
+        assert "Comparison with baseline" not in _text(report)
+        assert flow_to_json(report)["comparison"] is None
+
+    def test_the_comparison_block(self) -> None:
+        text = _text(_compared(_accepted()))
+
+        assert (
+            "Comparison with baseline 2026-12-12T14:14:30+00:00 to"
+            " 2026-12-13T11:44:23+00:00 (baseline schema_version 1):"
+        ) in text
+        assert "delta = current - baseline; >= marks a lower bound" in text
+        row = _line(text, "  planning uncached input per accepted plan")
+        assert row.split()[-3:] == ["2,771,096", "60", "-2,771,036"]
+        assert _line(text, "  accepted plans").split()[-3:] == ["8", "1", "-7"]
+        assert _line(text, "  regressions").split()[-3:] == ["0", "0", "+0"]
+
+    def test_a_lower_bound_side_has_an_unknown_delta(self) -> None:
+        accepted = flow_session(
+            "s",
+            usage=_make_usage(
+                by_model={"m": _tot(1, 1)},
+                by_stage={UsageStage.PLAN: _tot(100, 10, cached=40)},
+            ),
+            last_result=sentinel("stage_complete"),
+        )
+        claude = flow_session("c", ticket=None, usage=_make_claude_usage(_tot(9, 1)))
+        report = _build(completed=[accepted, claude], dispatched=[accepted])
+
+        text = _text(_compared(report))
+
+        row = _line(text, "  planning output per accepted plan")
+        assert row.split()[-3:] == ["434,033", ">=10", "unknown"]
+        row = _line(text, "  all stages output per accepted plan")
+        assert row.split()[-1].startswith("-")
+
+
+class TestComparisonJson:
+    def test_the_comparison_object(self) -> None:
+        payload = flow_to_json(_compared(_accepted()))
+
+        comparison = payload["comparison"]
+        assert isinstance(comparison, dict)
+        assert comparison["baseline"] == {
+            "schema_version": 1,
+            "window": {
+                "start": "2026-12-12T14:14:30+00:00",
+                "end": "2026-12-13T11:44:23+00:00",
+            },
+        }
+        figures = comparison["figures"]
+        assert list(figures) == [
+            "planning",
+            "all_stages",
+            "accepted_plans",
+            "regressions",
+        ]
+        assert figures["planning"] == {
+            "baseline": {
+                "uncached_input_tokens": 2771096,
+                "output_tokens": 434033,
+                "cached_input_tokens": 18768288,
+                "lower_bound": False,
+            },
+            "current": {
+                "uncached_input_tokens": 60,
+                "output_tokens": 10,
+                "cached_input_tokens": 40,
+                "lower_bound": False,
+            },
+            "delta": {
+                "uncached_input_tokens": 60 - 2771096,
+                "output_tokens": 10 - 434033,
+                "cached_input_tokens": 40 - 18768288,
+            },
+        }
+        assert figures["accepted_plans"] == {"baseline": 8, "current": 1, "delta": -7}
+        assert figures["regressions"] == {"baseline": 0, "current": 0, "delta": 0}
+
+    def test_unknown_sides_are_null(self) -> None:
+        payload = flow_to_json(_compared(_report()))
+
+        comparison = payload["comparison"]
+        assert isinstance(comparison, dict)
+        planning = comparison["figures"]["planning"]
+        assert planning["current"] is None
+        assert planning["delta"] is None
+
+
+def test_m0_path_exists() -> None:
+    assert Path(_M0).is_file()

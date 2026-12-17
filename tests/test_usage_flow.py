@@ -16,10 +16,7 @@ from cw.models.usage import UsageStage, UsageState
 from cw.orchestrator_rollout import OrchestratorSummary
 from cw.usage_flow import (
     OPEN_DECISIONS_DETAILS_HEADER,
-    FlowReport,
     FlowTokens,
-    TicketFlow,
-    build_flow_report,
 )
 from cw.usage_flow_render import flow_lines, flow_to_json
 from tests._shared.flow_builders import (
@@ -28,6 +25,9 @@ from tests._shared.flow_builders import (
     MUST_FIX_LINE,
     WINDOW_END,
     WINDOW_START,
+    _build,
+    _one,
+    _plan_usage,
     constraint,
     flow_session,
     requeued,
@@ -41,9 +41,8 @@ from tests._shared.session_seeding import _make_claude_usage, _make_usage, _tot
 from tests._shared.workflow_text import _REPO_ROOT
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable
 
-    from cw.models import OrchestratorEvent, Session
 
 # --- the Output schema, written out independently of the code ----------------
 
@@ -144,14 +143,20 @@ def _check_stages(value: object, stage_keys: set[str] = STAGE_KEYS) -> None:
 def assert_flow_schema(payload: object, stage_keys: set[str] = STAGE_KEYS) -> None:
     """Every Output-schema key at every level, and no other key."""
     assert isinstance(payload, dict)
-    assert set(payload) == TOP_KEYS
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] in (1, 2)
+    v2 = payload["schema_version"] == 2
+    additions = (
+        (NOT_RECORDED_KEYS - {"human_replies_per_ticket"}) | {"plan_revisions_recorded"}
+        if v2
+        else set()
+    )
+    assert set(payload) == TOP_KEYS | ({"comparison"} if v2 else set())
     assert set(payload["window"]) == {"start", "end"}
     for row in payload["tickets"]:
-        assert set(row) == TICKET_KEYS
+        assert set(row) == TICKET_KEYS | additions
         _check_stages(row["stages"], stage_keys)
         _check_tokens(row["tokens"])
-    assert set(payload["totals"]) == TOTALS_KEYS
+    assert set(payload["totals"]) == TOTALS_KEYS | additions
     _check_stages(payload["totals"]["stages"], stage_keys)
     assert set(payload["unattributed"]) == UNATTRIBUTED_KEYS
     _check_stages(payload["unattributed"]["stages"], stage_keys)
@@ -160,53 +165,7 @@ def assert_flow_schema(payload: object, stage_keys: set[str] = STAGE_KEYS) -> No
         _check_tokens(value)
     assert set(payload["orchestrator"]) == ORCHESTRATOR_KEYS
     _check_tokens(payload["orchestrator"]["tokens"])
-    assert set(payload["not_recorded"]) == NOT_RECORDED_KEYS
-
-
-# --- builders -----------------------------------------------------------------
-
-
-def _covered(
-    dispatched: Iterable[Session], events: Iterable[OrchestratorEvent] = ()
-) -> EventHistory:
-    return EventHistory(
-        events=tuple(events),
-        oldest=BEFORE_WINDOW,
-        spawned_session_ids=frozenset(s.id for s in dispatched),
-    )
-
-
-def _build(
-    *,
-    completed: Sequence[Session] = (),
-    dispatched: Sequence[Session] = (),
-    events: Iterable[OrchestratorEvent] = (),
-    history: EventHistory | None = None,
-    orchestrator: OrchestratorSummary | None = None,
-) -> FlowReport:
-    return build_flow_report(
-        completed=completed,
-        dispatched=dispatched,
-        known_session_ids=frozenset(s.id for s in (*completed, *dispatched)),
-        history=history if history is not None else _covered(dispatched, events),
-        window_start=WINDOW_START,
-        window_end=WINDOW_END,
-        orchestrator=orchestrator,
-    )
-
-
-def _plan_usage(plan_turns: int, *, stations: int = 0, reviews: int = 0) -> object:
-    by_stage = {UsageStage.PLAN: _tot(100, 10, cached=40, turns=plan_turns)}
-    if stations:
-        by_stage[UsageStage.PLAN_STATION] = _tot(50, 5, cached=10, turns=stations)
-    if reviews:
-        by_stage[UsageStage.REVIEW_ROLE] = _tot(20, 2, cached=0, turns=reviews)
-    return _make_usage(by_model={"m": _tot(1, 1)}, by_stage=by_stage)
-
-
-def _one(report: FlowReport) -> TicketFlow:
-    assert len(report.tickets) == 1
-    return report.tickets[0]
+    assert set(payload["not_recorded"]) == NOT_RECORDED_KEYS - additions
 
 
 # --- per-ticket counts ------------------------------------------------------
@@ -354,6 +313,7 @@ class TestSchema:
     def test_empty_report_has_every_key(self) -> None:
         payload = flow_to_json(_build())
 
+        assert payload["schema_version"] == 2
         assert_flow_schema(payload)
         assert payload["tickets"] == []
         assert payload["totals"]["tickets"] == 0

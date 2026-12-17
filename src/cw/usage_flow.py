@@ -46,6 +46,7 @@ from cw.codex_review import CODEX_ERROR
 from cw.models import OrchestratorEventType, Stage
 from cw.models.usage import UsageStage, UsageState
 from cw.reconcile import ticket_id_for_session
+from cw.usage_flow_stage_local import StageLocalAcc, StageLocalCounts, sum_counts
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -54,21 +55,11 @@ if TYPE_CHECKING:
     from cw.models import OrchestratorEvent, Session
     from cw.models.usage import SessionUsage, TokenTotals
     from cw.orchestrator_rollout import OrchestratorSummary
+    from cw.usage_flow_baseline import FlowComparison
 
-FLOW_SCHEMA_VERSION: Final = 1
+FLOW_SCHEMA_VERSION: Final = 2
 
-#: Metrics no record holds yet; always emitted as ``null`` (M1 fills them).
-NOT_RECORDED_KEYS: Final = (
-    "plan_rounds",
-    "deadlock_parks",
-    "decision_parks",
-    "must_fix_by_rule_and_kind",
-    "would_be_downgrades",
-    "applied_downgrades",
-    "impl_repair_turns",
-    "impl_repair_outcomes",
-    "human_replies_per_ticket",
-)
+NOT_RECORDED_KEYS: Final = ("human_replies_per_ticket",)
 
 #: Bucket for a reason or status outside the allowlist.
 OTHER_KEY: Final = "other"
@@ -100,6 +91,7 @@ _PLAN_CONSTRAINT_KINDS: Final = frozenset(
 )
 _COUNTED_EVENTS: Final = frozenset(
     {
+        OrchestratorEventType.PLAN_LEDGER_RECORDED,
         OrchestratorEventType.TICKET_REQUEUED,
         OrchestratorEventType.OPERATOR_RESOLUTION_RECORDED,
         OrchestratorEventType.OPERATOR_CONSTRAINT_RECORDED,
@@ -157,6 +149,7 @@ class TicketFlow:
     terminal_must_fix_unparsed: int
     stages: Stages
     tokens: FlowTokens | None
+    stage_local: StageLocalCounts
     #: Always ``None``: no record attributes a human reply to a ticket.
     unique_human_replies: None = None
 
@@ -185,6 +178,7 @@ class FlowTotals:
     terminal_must_fix: int | None
     terminal_must_fix_unparsed: int
     stages: Stages
+    stage_local: StageLocalCounts
     tokens: FlowTokens | None
     accepted_plans: int | None
 
@@ -211,6 +205,7 @@ class FlowReport:
     per_accepted_plan: PerAcceptedPlan
     #: ``None`` when no rollout was given: every orchestrator figure is unknown.
     orchestrator: OrchestratorSummary | None
+    comparison: FlowComparison | None = None
 
 
 # --- arithmetic ---------------------------------------------------------------
@@ -318,6 +313,7 @@ class _UsageAcc:
 class _TicketAcc:
     first_start: datetime | None = None
     first_event: datetime | None = None
+    stage_local: StageLocalAcc = field(default_factory=StageLocalAcc)
     dispatches: int = 0
     in_flight: int = 0
     usage: _UsageAcc = field(default_factory=_UsageAcc)
@@ -386,7 +382,9 @@ def _add_event(acc: _TicketAcc, event: OrchestratorEvent) -> None:
     payload = event.payload
     acc.seen(event.created_at)
     digest = payload.get("text_sha256")
-    if event.type is OrchestratorEventType.TICKET_REQUEUED:
+    if event.type is OrchestratorEventType.PLAN_LEDGER_RECORDED:
+        acc.stage_local.add_ledger_event(payload)
+    elif event.type is OrchestratorEventType.TICKET_REQUEUED:
         acc.requeue_reasons[_reason_key(payload.get("reason"))] += 1
     elif event.type is OrchestratorEventType.OPERATOR_RESOLUTION_RECORDED:
         if isinstance(digest, str):
@@ -436,6 +434,8 @@ class _Fold:
         acc.usage.add(session.usage)
         if session.stage is Stage.PLAN:
             _add_outcome(acc, session.last_result)
+        elif session.stage is Stage.IMPL:
+            acc.stage_local.add_impl_session(session)
 
     def event(self, event: OrchestratorEvent) -> None:
         client, ticket = event.payload.get("client"), event.payload.get("ticket_id")
@@ -473,6 +473,9 @@ def _ticket(label: str, acc: _TicketAcc, covered: bool) -> TicketFlow:
 
     return TicketFlow(
         ticket=label,
+        stage_local=acc.stage_local.counts(
+            covered=covered, deadlocks=acc.outcomes[PLAN_REVIEW_DEADLOCK_BLOCKER_REASON]
+        ),
         dispatches=acc.dispatches,
         in_flight=acc.in_flight,
         completed_sessions=usage.completed,
@@ -555,6 +558,7 @@ def _totals(
         terminal_must_fix_unparsed=sum(r.terminal_must_fix_unparsed for r in rows),
         stages=stages,
         tokens=_stage_total(stages),
+        stage_local=sum_counts(r.stage_local for r in rows),
         accepted_plans=sum(1 for r in rows if r.accepted_plan) if covered else None,
     )
 
@@ -634,3 +638,8 @@ def build_flow_report(
         per_accepted_plan=_per_accepted_plan(totals),
         orchestrator=orchestrator,
     )
+
+
+def lower_bounds(incomplete_sessions: int, unsplit_sessions: int) -> tuple[bool, bool]:
+    """Whether planning and all-stage spend, respectively, are lower bounds."""
+    return incomplete_sessions > 0 or unsplit_sessions > 0, incomplete_sessions > 0

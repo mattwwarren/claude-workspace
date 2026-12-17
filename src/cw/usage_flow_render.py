@@ -5,16 +5,17 @@ from its fold. ``None`` renders as ``unknown`` in text and ``null`` in JSON,
 never as zero. A figure that is a lower bound (``incomplete_sessions`` or, for
 call counts and per-stage tokens, ``unsplit_sessions`` above 0) stays a plain
 number in JSON and prints with ``>=`` in text. Every JSON key is always
-present, whatever the content.
+present. Comparison token sides also carry a lower_bound flag.
 """
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import TYPE_CHECKING, Final
 
 from cw.models.usage import UsageStage
 from cw.orchestrator_rollout import UNKNOWN_ORCHESTRATOR
-from cw.usage_flow import FLOW_SCHEMA_VERSION, NOT_RECORDED_KEYS
+from cw.usage_flow import FLOW_SCHEMA_VERSION, NOT_RECORDED_KEYS, lower_bounds
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
         TicketFlow,
         UnattributedFlow,
     )
+    from cw.usage_flow_baseline import FlowComparison, TokenFigure, TokenSide
 
 _UNKNOWN: Final = "unknown"
 _LOWER: Final = ">="
@@ -160,8 +162,9 @@ def _outcome_lines(report: FlowReport) -> list[str]:
 
 def _per_plan_lines(report: FlowReport) -> list[str]:
     totals, per = report.totals, report.per_accepted_plan
-    incomplete = totals.incomplete_sessions > 0
-    planning_lower = incomplete or totals.unsplit_sessions > 0
+    planning_lower, incomplete = lower_bounds(
+        totals.incomplete_sessions, totals.unsplit_sessions
+    )
     return [
         "Per accepted plan (pooled spend over accepted plans):",
         f"  planning: {_tokens_text(per.planning, lower=planning_lower)}",
@@ -182,6 +185,124 @@ def _orchestrator_lines(
         f"  unique human replies: {_cell(totals.unique_human_replies)}",
         f"  tokens: {_tokens_text(known.tokens, lower=False)}",
     ]
+
+
+def _local_lines(report: FlowReport) -> list[str]:
+    rows = []
+    entries = [(row.ticket, row.stage_local) for row in report.tickets]
+    entries.append(("total", report.totals.stage_local))
+    for label, local in entries:
+        rows.append(
+            [
+                label,
+                _cell(local.plan_rounds),
+                _cell(local.plan_revisions_recorded),
+                _cell(local.deadlock_parks),
+                _cell(local.decision_parks),
+                _cell(local.would_be_downgrades),
+                _cell(local.applied_downgrades),
+                _cell(local.impl_repair_turns),
+            ]
+        )
+    totals = report.totals.stage_local
+    return [
+        "Stage-local recovery:",
+        *_table(
+            (
+                "ticket",
+                "plan rounds",
+                "revisions (recorded)",
+                "deadlock parks",
+                "decision parks",
+                "would-be downgrades",
+                "applied downgrades",
+                "repair turns",
+            ),
+            rows,
+        ),
+        "MUST_FIX by rule/kind (new Plan Reviewer findings): "
+        f"{_map_text(totals.must_fix_by_rule_and_kind)}",
+        f"IMPL repair outcomes: {_map_text(totals.impl_repair_outcomes)}",
+    ]
+
+
+def _signed(value: int | None) -> str:
+    return _UNKNOWN if value is None else f"{value:+,}"
+
+
+def _comparison_lines(comparison: FlowComparison | None) -> list[str]:
+    if comparison is None:
+        return []
+    rows = []
+    for stage, figure in (
+        ("planning", comparison.planning),
+        ("all stages", comparison.all_stages),
+    ):
+        for name, key in (
+            ("uncached input", "uncached_input_tokens"),
+            ("output", "output_tokens"),
+            ("cached reads", "cached_input_tokens"),
+        ):
+            cells = [
+                _cell(getattr(side.tokens, key), lower=side.lower_bound)
+                if side
+                else _UNKNOWN
+                for side in (figure.baseline, figure.current)
+            ]
+            rows.append(
+                [
+                    f"{stage} {name} per accepted plan",
+                    *cells,
+                    _signed(getattr(figure.delta, key) if figure.delta else None),
+                ]
+            )
+    for label, count in (
+        ("accepted plans", comparison.accepted_plans),
+        ("regressions", comparison.regressions),
+    ):
+        rows.append(
+            [label, _cell(count.baseline), _cell(count.current), _signed(count.delta)]
+        )
+    return [
+        f"Comparison with baseline {comparison.baseline_window_start} to "
+        f"{comparison.baseline_window_end} (baseline schema_version "
+        f"{comparison.baseline_schema_version}):",
+        "  delta = current - baseline; >= marks a lower bound. "
+        "An unknown or lower-bound side makes the delta unknown.",
+        *_table(("figure", "baseline", "current", "delta"), rows),
+    ]
+
+
+def _side_json(side: TokenSide | None) -> dict[str, object] | None:
+    return {**asdict(side.tokens), "lower_bound": side.lower_bound} if side else None
+
+
+def _figure_json(figure: TokenFigure) -> dict[str, object]:
+    return {
+        "baseline": _side_json(figure.baseline),
+        "current": _side_json(figure.current),
+        "delta": _tokens_json(figure.delta),
+    }
+
+
+def _comparison_json(comparison: FlowComparison | None) -> dict[str, object] | None:
+    if comparison is None:
+        return None
+    return {
+        "baseline": {
+            "schema_version": comparison.baseline_schema_version,
+            "window": {
+                "start": comparison.baseline_window_start,
+                "end": comparison.baseline_window_end,
+            },
+        },
+        "figures": {
+            "planning": _figure_json(comparison.planning),
+            "all_stages": _figure_json(comparison.all_stages),
+            "accepted_plans": asdict(comparison.accepted_plans),
+            "regressions": asdict(comparison.regressions),
+        },
+    }
 
 
 def flow_lines(report: FlowReport) -> list[str]:
@@ -215,7 +336,9 @@ def flow_lines(report: FlowReport) -> list[str]:
         *_table(_TOKEN_HEADERS, tokens),
         *_stage_lines(totals),
         *_outcome_lines(report),
+        *_local_lines(report),
         *_per_plan_lines(report),
+        *_comparison_lines(report.comparison),
         *_orchestrator_lines(report.orchestrator, totals),
         f"not recorded (unknown, never zero): {', '.join(NOT_RECORDED_KEYS)}",
     ]
@@ -252,6 +375,7 @@ def _shared_json(row: TicketFlow | FlowTotals) -> dict[str, object]:
         "dispatches": row.dispatches,
         "in_flight": row.in_flight,
         **_usage_json(row),
+        **asdict(row.stage_local),
         "station_calls": row.station_calls,
         "review_role_calls": row.review_role_calls,
         "plan_revisions_proxy": row.plan_revisions_proxy,
@@ -309,6 +433,7 @@ def flow_to_json(report: FlowReport) -> dict[str, object]:
     unattributed = report.unattributed
     return {
         "schema_version": FLOW_SCHEMA_VERSION,
+        "comparison": _comparison_json(report.comparison),
         "window": {
             "start": report.window_start.isoformat(),
             "end": report.window_end.isoformat(),

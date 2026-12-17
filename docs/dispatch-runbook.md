@@ -4359,7 +4359,7 @@ still writes no cw state.
   usage stage. Rows are labelled `T01`, `T02`, ... in first-dispatch order,
   even without `--include-identifiers`, and hold no client, ticket id, session,
   path, actor, message or finding text. The labels hide names, not activity.
-  `--json` nests the section under `flow`, with its own `schema_version: 1`;
+  `--json` nests the section under `flow`, with its own `schema_version: 2`;
   without `--flow` the output is unchanged.
   - A dispatch is a ticketed session (`<client>/auto-dev/<ticket>`) started in
     the window; one not completed by the window end is in flight and adds no
@@ -4383,9 +4383,52 @@ still writes no cw state.
     is treated as format drift: the message and ask counts are `null` and only
     the token delta is reported. Only counts are reported, never message text
     or the path.
-  - The `not_recorded` keys (plan rounds, deadlock and decision parks, MUST_FIX
-    by rule, downgrades, IMPL repair turns, human replies per ticket) are always
-    `null`: nothing records them yet.
+  - Only `human_replies_per_ticket` remains in `not_recorded`. The optional
+    rollout gives a fleet-wide reply count.
+  - **Stage-local recovery (#4259).** `plan_rounds` counts committed binding
+    Plan Reviewer reviews. An advisory review of a new draft can also advance
+    `PlanLedger.round` but does not count as a binding round.
+    `plan_revisions_recorded` counts committed revision requests on both lanes.
+    `decision_parks` counts a new park stored in a Claude binding review or
+    a separate Codex decision park. Re-emitting an unanswered park adds none.
+    `deadlock_parks` counts plan sessions ending in `plan_review_deadlock`.
+  - `must_fix_by_rule_and_kind` counts newly recorded Plan Reviewer MUST_FIX
+    findings from binding and advisory reviews, including those outside the
+    delta. A finding raised anew on a new draft counts again. Keys combine the
+    rule id (`none` if absent, `other` if malformed) and kind, e.g. `C1.4/gap`.
+    `would_be_downgrades` and `applied_downgrades` count lower effective
+    severities inside the delta while the rule bar was off and on respectively.
+    Applied downgrades stay zero until activation (#4400).
+  - Ledger figures need event coverage and at least one ledger event for
+    the ticket. A positive deadlock count stands even without ledger events.
+    Events are best effort. Missing events may cause undercounts.
+  - `impl_repair_turns` counts Codex IMPL sessions with `impl_repair` usage
+    or an `impl_gate_repair:` token, once per session. `impl_repair_outcomes`
+    groups them by the first token suffix, `unknown` if missing or `other`
+    for malformed names. Zero requires an observed IMPL session with usage
+    and a result. Stage-local totals sum observed rows only, returning
+    unknown if no row has a value.
+  - `--flow-baseline PATH` reads a saved version 1 or 2 flow object.
+    `flow.comparison` is null without this flag. With it, `baseline` gives
+    the schema version and window. Each entry in `figures` gives baseline,
+    current and delta (current minus baseline) for planning and all-stage
+    spend per accepted plan, accepted plans and regressions. A missing side
+    or a token side with `lower_bound: true` makes that delta unknown. One
+    unsplit Claude session, even unattributed, makes the planning delta
+    unknown. One incomplete session makes both token deltas unknown.
+  - For M1b (#4403), restart older cw processes before starting the after
+    window. An older inbox auto-pruner rewrites only parsed events and can
+    delete the new event type. Start after the recording release is live
+    everywhere to avoid undercounting. Cover a real sprint, record whether
+    the rule bar was active and save only the nested flow object. The
+    RFC's effect remains unmeasured until M1b closes.
+
+    ```sh
+    cw usage-report --flow --since "$START" --until "$END" \
+      --client "$CLIENT" --orchestrator-rollout "$ROLLOUT" \
+      --flow-baseline docs/rfc-0024-m0-baseline-2026-12.json --json | jq .flow
+    ```
+
   - The RFC 0024 M0 baseline, with its method and definitions, is
     [rfc-0024-m0-baseline-2026-12.md](rfc-0024-m0-baseline-2026-12.md).
 
@@ -5210,6 +5253,8 @@ document; cw, outside the turn, does everything else:
   There is no recovery command yet (#4291): the only supported manual recovery for
   an untrusted ledger is `cw dev-queue remove <T> -c <C>` and re-adding the
   ticket, which discards the row's other state too.
+  Both lanes emit `plan.ledger_recorded` best effort after committing a review,
+  revision or decision park. A failed event never fails the ledger write.
 - **Review rounds (#4254, RFC 0024 P3).** The binding Plan Reviewer review
   runs on a delta basis: its prompt carries the whole plan, the ledger and the
   changed sections.
