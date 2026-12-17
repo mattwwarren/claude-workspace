@@ -117,12 +117,12 @@ def _awaits_value(line: str) -> bool:
     return rest == "" or _BEARER.fullmatch(rest) is not None
 
 
-def withhold_secret_lines(text: str, *, unescape: bool = False) -> str:
+def withhold_secret_lines(text: str) -> str:
     """Replace secret lines of *text* with WITHHELD, and a value after a bare marker.
 
     A blank line is kept and does not clear the pending state, so the value after
     it is still withheld. A plain value line clears the state: withholding is
-    bounded to one non-blank line per marker. *unescape* checks each line with
+    bounded to one non-blank line per marker. Check every line with
     ``\\"`` read as ``"``, for JSON-escaped output.
     """
     out: list[str] = []
@@ -131,7 +131,7 @@ def withhold_secret_lines(text: str, *, unescape: bool = False) -> str:
         if not line.strip():
             out.append(line)
             continue
-        probe = line.replace('\\"', '"') if unescape else line
+        probe = line.replace('\\"', '"')
         secret = looks_like_secret(probe)
         if owed or secret:
             out.append(WITHHELD)

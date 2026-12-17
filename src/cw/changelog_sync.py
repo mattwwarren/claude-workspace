@@ -43,7 +43,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Final, cast
 
 from cw._git import run_git, run_git_unbounded
-from cw._text import redact
+from cw._text import redact, withhold_secret_lines
 from cw.changelog_rebuild import (
     ChangelogRebuildError,
     rebuild_changelog,
@@ -160,7 +160,7 @@ def _answer(
         disposition,
         conflicted_files,
         inserted,
-        redact(detail)[:_DETAIL_LIMIT],
+        redact(withhold_secret_lines(detail))[:_DETAIL_LIMIT],
     )
 
 

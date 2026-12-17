@@ -107,7 +107,7 @@ def redacted_tail(text: str, *, max_line_chars: int = ADDED_LINE_MAX_CHARS) -> s
     bare marker (``token:`` then the value) is withheld too. *max_line_chars*
     is the per-line cap applied after the 500-character tail is taken.
     """
-    safe = withhold_secret_lines(text.strip(), unescape=True)
+    safe = withhold_secret_lines(text.strip())
     return redact_and_cap(
         redact(safe)[-OUTPUT_TAIL_CHARS:], max_line_chars=max_line_chars
     )

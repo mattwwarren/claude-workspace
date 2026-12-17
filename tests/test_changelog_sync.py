@@ -1041,3 +1041,11 @@ class TestAnswerRedactsBeforeCut:
         )
         assert "ghp_" not in result.detail
         assert "<redacted>" in result.detail
+
+    def test_escaped_json_assignment_before_cut_is_withheld(self) -> None:
+        text = r"{\"password\": \"" + "X" * changelog_sync._DETAIL_LIMIT + r"\"}"
+        result = changelog_sync._answer(
+            changelog_sync.SyncState.UNAVAILABLE, None, None, detail=text
+        )
+        assert "XXXX" not in result.detail
+        assert "withheld" in result.detail

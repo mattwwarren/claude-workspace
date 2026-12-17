@@ -4549,3 +4549,8 @@ def test_script_withholding_scan_is_linear_on_adversarial_input() -> None:
     started = time.perf_counter()
     _mod._withhold_secret_lines(line)
     assert time.perf_counter() - started < 0.5
+
+
+def test_cap_gh_stderr_withholds_escaped_json_before_cut() -> None:
+    text = r"{\"password\": \"" + "X" * _mod.GH_STDERR_LIMIT + r"\"}"
+    assert _mod._cap_gh_stderr(text) == _mod.WITHHELD_LINE

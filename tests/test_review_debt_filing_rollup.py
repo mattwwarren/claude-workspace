@@ -128,6 +128,11 @@ class TestRender:
         assert "aaaa" not in long_item.text
         assert "(evidence truncated)" in long_item.text
 
+    def test_escaped_json_assignment_in_evidence_is_protected(self) -> None:
+        text = r"{\"password\": \"" + "X" * ROLLUP_EVIDENCE_MAX_CHARS + r"\"}"
+        item = render_item(_debt_entry(evidence=text), _debt_ctx())
+        assert "XXXX" not in item.text
+
     def test_item_text_is_redacted_but_the_marker_is_not(self) -> None:
         entry = _debt_entry(rationale="see /home/alice/secret")
         item = render_item(entry, _debt_ctx())

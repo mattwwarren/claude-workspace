@@ -197,7 +197,7 @@ class TestNextLineWithholding:
         assert _NEXT_LINE_VALUE not in out
 
     def test_redacted_tail_withholds_json_escaped_marker_value(self) -> None:
-        # withhold_secret_lines checks raw lines only; the JSON unescape is tail-only.
+        assert _NEXT_LINE_VALUE not in withhold_secret_lines(_JSON_ESCAPED_SHAPE)
         assert _NEXT_LINE_VALUE not in redacted_tail(_JSON_ESCAPED_SHAPE)
 
     def test_chain_withholds_each_marker_value(self) -> None:

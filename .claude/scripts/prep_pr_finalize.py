@@ -228,10 +228,11 @@ def _withhold_secret_lines(text: str) -> str:
         if not line.strip():
             out.append(line)
             continue
-        secret = _looks_like_secret(line)
+        probe = line.replace('\\"', '"')
+        secret = _looks_like_secret(probe)
         if owed or secret:
             out.append(WITHHELD_LINE)
-            owed = secret and _awaits_value(line)
+            owed = secret and _awaits_value(probe)
         else:
             out.append(line)
     return "\n".join(out)

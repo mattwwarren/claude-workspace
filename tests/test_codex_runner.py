@@ -299,3 +299,12 @@ class TestRealRunnerWithholdsNextLineValues:
         assert "beta" not in result.stderr
         assert "gamma" not in result.stderr
         assert "withheld" in result.stderr
+
+
+def test_real_runner_withholds_escaped_json_before_cut(tmp_path: Path) -> None:
+    stderr = r"{\"password\": \"" + "X" * 4050 + r"\"}"
+    script = "import sys; sys.stderr.write(" + repr(stderr) + ")"
+    result = RealCodexRunner().run(tmp_path, [sys.executable, "-c", script], 30)
+    assert result.returncode == 0
+    assert "XXXX" not in result.stderr
+    assert "withheld" in result.stderr
