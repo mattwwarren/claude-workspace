@@ -1323,3 +1323,59 @@ class TestRedactionAnchors:
 
         monkeypatch.setattr("cw.redact_post_text.run_git", _no_git)
         assert _mod.git_toplevel() is None
+
+
+class TestJwtScanIsLinear:
+    """A long URL-safe run with no dots is scanned once (#4043 review, MUST_FIX)."""
+
+    def test_long_dotless_run_of_jwt_prefixes_is_scanned_in_budget(self) -> None:
+        import time
+
+        run = "eyJ" * 32000  # 96 KB, no dot: each `eyJ` used to rescan the run.
+        started = time.perf_counter()
+        out = _mod.redact_post_text(run, home="/nonexistent-home", worktrees=[])
+        elapsed = time.perf_counter() - started
+        assert out == run  # no JWT shape: nothing to redact
+        assert elapsed < 0.5
+
+    def test_a_real_jwt_at_the_start_of_a_run_is_still_redacted(self) -> None:
+        jwt = (
+            "eyJ" + "hbGciOiJIUzI1" + ".eyJ" + "zdWIiOiIxMjM0" + ".sig" + "nature12345"
+        )
+        out = _mod.redact_post_text(
+            f"token seen: {jwt} end", home="/nonexistent-home", worktrees=[]
+        )
+        assert jwt not in out
+        assert "<redacted>" in out
+
+    @pytest.mark.parametrize(
+        "glued",
+        ["\\n", "id-", "session_", "cookie%3D", "\x1b[32m"],
+        ids=["escaped-newline", "dash", "underscore", "url-encoded", "ansi"],
+    )
+    def test_a_jwt_glued_to_preceding_run_characters_is_redacted(
+        self, glued: str
+    ) -> None:
+        parts = [
+            "eyJ" + "hbGciOiJIUzI1",
+            "eyJ" + "zdWIiOiIxMjM0",
+            "sig" + "nature12345",
+        ]
+        out = _mod.redact_secrets(f"seen {glued}{'.'.join(parts)} end")
+        for part in parts:
+            assert part not in out
+        assert "<redacted>" in out
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "eyJ" * 32000 + ".abcdefgh.x",
+            "-eyJ" * 24000 + ".abcdefgh",
+            ("eyJ" * 20 + ".") * 1600,
+        ],
+        ids=["short-third-segment", "short-second-dot", "many-dotted-runs"],
+    )
+    def test_many_jwt_prefixes_with_dots_are_scanned_in_budget(self, text: str) -> None:
+        run_within_cpu_budget(
+            lambda: _mod.redact_secrets(text), ceiling_s=LONG_RUN_MAX_CPU_SECONDS
+        )

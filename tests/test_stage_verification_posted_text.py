@@ -19,6 +19,7 @@ from cw.stage_verification.posted_text import (
     redacted_tail,
     withhold_secret_lines,
 )
+from tests._shared.secret_cut_cases import NEXT_LINE_SECRET_CASES, NEXT_LINE_VALUE
 
 _TOKEN = "ghp_" + "a" * 36
 
@@ -171,3 +172,100 @@ def test_is_secret_scanner_matches_output_or_hook_name(
     output: str, hook_names: str, expected: bool
 ) -> None:
     assert is_secret_scanner(output, hook_names) is expected
+
+
+# Next-line withholding (#4043): a secret ending at its operator has its value on
+# the next line, which the per-line check alone cannot see.
+_NEXT_LINE_VALUE = NEXT_LINE_VALUE
+_NEXT_LINE_SHAPES = [
+    *NEXT_LINE_SECRET_CASES,
+    pytest.param("token:\n\n" + _NEXT_LINE_VALUE, id="blank-between"),
+]
+_JSON_ESCAPED_SHAPE = '{\\"token\\":\n' + _NEXT_LINE_VALUE
+
+
+class TestNextLineWithholding:
+    @pytest.mark.parametrize("text", _NEXT_LINE_SHAPES)
+    def test_redacted_tail_withholds_the_value_line(self, text: str) -> None:
+        out = redacted_tail(text)
+        assert _NEXT_LINE_VALUE not in out
+        assert WITHHELD in out
+
+    @pytest.mark.parametrize("text", _NEXT_LINE_SHAPES)
+    def test_withhold_secret_lines_withholds_the_value_line(self, text: str) -> None:
+        out = withhold_secret_lines(text)
+        assert _NEXT_LINE_VALUE not in out
+
+    def test_redacted_tail_withholds_json_escaped_marker_value(self) -> None:
+        assert _NEXT_LINE_VALUE not in withhold_secret_lines(_JSON_ESCAPED_SHAPE)
+        assert _NEXT_LINE_VALUE not in redacted_tail(_JSON_ESCAPED_SHAPE)
+
+    def test_chain_withholds_each_marker_value(self) -> None:
+        text = "token:\npassword =\nsynthetic-pw"
+        out = redacted_tail(text)
+        assert "synthetic-pw" not in out
+
+    def test_no_over_withholding_after_an_inline_value(self) -> None:
+        assert withhold_secret_lines("token = abc\nnext line") == (
+            f"{WITHHELD}\nnext line"
+        )
+
+    def test_error_marker_keeps_the_following_line(self) -> None:
+        assert withhold_secret_lines("Error:\nvalue") == "Error:\nvalue"
+
+    def test_marker_as_last_line_withholds_only_itself(self) -> None:
+        assert withhold_secret_lines("ok\ntoken:") == f"ok\n{WITHHELD}"
+
+    def test_withholding_stops_after_one_non_secret_value_line(self) -> None:
+        out = withhold_secret_lines("token:\nvalue\nnext")
+        assert out == f"{WITHHELD}\n{WITHHELD}\nnext"
+
+    def test_describe_added_line_still_withholds_without_a_next_line(self) -> None:
+        assert describe_added_line("token =") == WITHHELD
+
+
+def test_aws_key_id_line_does_not_withhold_the_next_line() -> None:
+    # An AWS key id has no operator to await a value after, so nothing is owed.
+    key_id = "AKIA" + "A" * 16
+    assert withhold_secret_lines(f"{key_id}\nnext line") == f"{WITHHELD}\nnext line"
+
+
+class TestScannerCpuBudget:
+    """The scanner is linear on adversarial input (#4043 review, MUST_FIX)."""
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "passwordtoken" * 4000,
+            "my_secret_token_" * 3000 + " no operator",
+            "a.token-" * 8000,
+            "password:" * 6000,
+        ],
+        ids=["keywords-run", "identifier-no-op", "dotted-dash-run", "colon-run"],
+    )
+    def test_long_adversarial_line_scans_in_budget(self, line: str) -> None:
+        import time
+
+        started = time.perf_counter()
+        withhold_secret_lines(line)
+        elapsed = time.perf_counter() - started
+        # Quadratic scans took seconds at 20-40 KB; linear is a few milliseconds.
+        assert elapsed < 1.0
+
+
+class TestAssignmentScan:
+    def test_non_secret_identifier_does_not_hide_a_secret_annotation(self) -> None:
+        # `run:` is not a secret word, but its annotation span must not swallow
+        # the `password=` assignment that follows it.
+        assert withhold_secret_lines("run: password=synthetic-pw") == WITHHELD
+
+    def test_inline_value_ending_in_equals_keeps_the_next_diagnostic_line(
+        self,
+    ) -> None:
+        # A base64-padded inline value ends in `=`; it is not a bare marker, so the
+        # following diagnostic line is not a value and must survive.
+        out = withhold_secret_lines("token=QUJD==\nnext diagnostic line")
+        assert out == f"{WITHHELD}\nnext diagnostic line"
+
+    def test_secret_word_inside_a_longer_identifier_still_withholds(self) -> None:
+        assert withhold_secret_lines("my-api-key=abc") == WITHHELD

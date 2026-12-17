@@ -6,6 +6,7 @@ following tests/test_prep_pr_state.py's convention.
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import os
@@ -28,6 +29,7 @@ from tests._changelog_cut_helpers import (
 )
 from tests._shared.cli_preflight import _write_project_config_yaml
 from tests._shared.git_repos import git_in
+from tests._shared.secret_cut_cases import NEXT_LINE_SECRET_CASES, NEXT_LINE_VALUE
 from tests._tool_fakes import (
     ARM_VIEW_ARMED,
     ARM_VIEW_OPEN,
@@ -4267,3 +4269,288 @@ def test_verify_reads_a_drop_through_the_real_review_monitor_status(
     check, _summary = _check_monitor(required=True)
 
     assert (check.name, check.passed) == ("monitor_dropped", True)
+
+
+def test_local_secret_patterns_match_cw_text() -> None:
+    """The standalone script's redactor copy is pinned to ``cw._text`` (#4043)."""
+    from cw._text import _SECRET_PATTERNS as CW_PATTERNS
+
+    mod = _load_module()
+    assert [p.pattern for p in mod._SECRET_PATTERNS] == [p.pattern for p in CW_PATTERNS]
+    assert [p.flags for p in mod._SECRET_PATTERNS] == [p.flags for p in CW_PATTERNS]
+
+
+def test_cap_gh_stderr_redacts_before_the_cut() -> None:
+    """A token straddling ``GH_STDERR_LIMIT`` leaves no fragment (#4043)."""
+    mod = _load_module()
+    token = "ghp_" + "a" * 36
+    out = mod._cap_gh_stderr("x" * (mod.GH_STDERR_LIMIT - 20) + token)
+    assert "aaaa" not in out
+    assert "<redacted>" in out
+
+
+class TestGhStderrRedactedAtEveryCallSite:
+    """Each real ``gh_stderr`` cut redacts before it cuts (#4043).
+
+    The straddling text starts a token 20 characters before ``GH_STDERR_LIMIT``,
+    so a cut-then-redact site leaves a ``ghp_`` + 16-character fragment that no
+    pattern matches. The script is standalone, so no cw redactor is on any path.
+    """
+
+    _TOKEN = "ghp_" + "a" * 36
+
+    def _straddling(self, head: str = "") -> str:
+        limit: int = _mod.GH_STDERR_LIMIT
+        return head + "x" * (limit - len(head) - 20) + self._TOKEN
+
+    def _assert_redacted(self, text: str) -> None:
+        assert "aaaa" not in text
+        assert "<redacted>" in text
+        assert len(text) <= _mod.GH_STDERR_LIMIT
+
+    def test_arm_automerge_merge_stderr(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        merge = _cp(returncode=1, stderr=self._straddling())
+        _patch_run(monkeypatch, _always_failing_gh(merge))
+
+        result = _mod.arm_automerge(
+            42, head_sha=_SHA, attempts=1, backoff_seconds=0.0, sleep=lambda _s: None
+        )
+
+        self._assert_redacted(result.gh_stderr)
+
+    def test_finish_failed_read_back_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        read_error = self._straddling()
+
+        def _handler(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["gh", "pr", "merge"]:
+                return _cp()
+            return _cp(returncode=1, stderr=read_error)
+
+        _patch_run(monkeypatch, _handler)
+
+        result = _mod.arm_automerge(
+            42, head_sha=_SHA, attempts=1, backoff_seconds=0.0, sleep=lambda _s: None
+        )
+
+        assert result.gh_exit_code == 0
+        assert "read-back failed" in result.detail
+        self._assert_redacted(result.gh_stderr)
+
+    def test_mark_ready_flip_stderr(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _handler(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+            if cmd[:3] == ["gh", "pr", "ready"]:
+                return _cp(returncode=1, stderr=self._straddling())
+            return _cp(stdout='{"isDraft": true}')
+
+        _patch_run(monkeypatch, _handler)
+
+        result = _mod.mark_ready(42)
+
+        assert result.flipped is True
+        self._assert_redacted(result.gh_stderr)
+
+    def test_mark_ready_unreadable_is_draft_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_run(
+            monkeypatch, lambda _cmd: _cp(returncode=1, stderr=self._straddling())
+        )
+
+        result = _mod.mark_ready(42)
+
+        assert result.flipped is False
+        self._assert_redacted(result.gh_stderr)
+
+    def test_base_refusal_unreadable_base(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        head = f"{_mod.BASE_UNREADABLE_PREFIX}: PR #7 base could not be read ("
+        reason = "x" * (_mod.GH_STDERR_LIMIT - len(head) - 20) + self._TOKEN
+        monkeypatch.setattr(_mod, "_read_base_ref", lambda _n, _p: ("", reason))
+        args = argparse.Namespace(pr_number=7, attempts=1, expect_base="main")
+
+        refusal = _mod._base_refusal(args, tmp_path)
+
+        assert refusal is not None
+        assert refusal.gh_stderr.startswith(_mod.BASE_UNREADABLE_PREFIX)
+        self._assert_redacted(refusal.gh_stderr)
+
+    def test_base_refusal_result_is_redacted_directly(self) -> None:
+        args = argparse.Namespace(pr_number=7, attempts=1)
+
+        refusal = _mod._base_refusal_result(
+            args,
+            _mod.BASE_MISMATCH_PREFIX,
+            self._straddling(f"{_mod.BASE_MISMATCH_PREFIX}: "),
+        )
+
+        self._assert_redacted(refusal.gh_stderr)
+
+    def test_ui_evidence_refusal(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(_mod, "_git_toplevel", lambda _p: tmp_path)
+        monkeypatch.setattr(
+            _mod.ui_evidence,
+            "hold_reason",
+            lambda *_a, **_k: self._straddling("ui_evidence_missing: "),
+        )
+        args = argparse.Namespace(pr_number=7, attempts=1, require_ui_evidence=tmp_path)
+
+        refusal = _mod._ui_evidence_refusal(args, tmp_path)
+
+        assert refusal is not None
+        self._assert_redacted(refusal.gh_stderr)
+
+
+class TestRefusalPrefixSurvivesWithholding:
+    """A secret-shaped cause never takes the routing prefix with it (#4043)."""
+
+    _CAUSE = "error validating token: synthetic-pw"
+
+    @pytest.mark.parametrize(
+        "prefix",
+        [_mod.BASE_UNREADABLE_PREFIX, _mod.BASE_MISMATCH_PREFIX],
+    )
+    def test_base_refusal_result(self, prefix: str) -> None:
+        args = argparse.Namespace(pr_number=7, attempts=1)
+
+        refusal = _mod._base_refusal_result(
+            args, prefix, f"{prefix}: PR #7 ({self._CAUSE}); not arming"
+        )
+
+        assert refusal.gh_stderr.startswith(f"{prefix}: ")
+        assert "synthetic-pw" not in refusal.gh_stderr
+        assert _mod.WITHHELD_LINE in refusal.gh_stderr
+
+    @pytest.mark.parametrize(
+        "prefix", [_mod.ui_evidence.UNREADABLE, _mod.ui_evidence.MISSING]
+    )
+    def test_ui_evidence_refusal(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prefix: str
+    ) -> None:
+        monkeypatch.setattr(_mod, "_git_toplevel", lambda _p: tmp_path)
+        monkeypatch.setattr(
+            _mod.ui_evidence,
+            "hold_reason",
+            lambda *_a, **_k: f"{prefix}: PR #7: {self._CAUSE}; not arming",
+        )
+        args = argparse.Namespace(pr_number=7, attempts=1, require_ui_evidence=tmp_path)
+
+        refusal = _mod._ui_evidence_refusal(args, tmp_path)
+
+        assert refusal is not None
+        assert refusal.gh_stderr.startswith(f"{prefix}: ")
+        assert "synthetic-pw" not in refusal.gh_stderr
+        assert _mod.WITHHELD_LINE in refusal.gh_stderr
+
+
+# --- next-line withholding and redact-before-cut (#4043 review) -------------
+
+_LEAK_TOKEN = "ghp_" + "a" * 36
+
+
+def _freeze_stdout(tag: str) -> str:
+    return json.dumps(
+        {"ok": False, "violations": [{"tag": tag, "kind": "k", "detail": ""}]}
+    )
+
+
+def test_freeze_row_secret_straddling_the_head_cap_leaves_no_fragment() -> None:
+    # The row's token starts 20 characters before the head cap. The rows are
+    # redacted before the slice, so the cut lands after the placeholder, not in it.
+    empty = _mod._refusal_text(_freeze_stdout(""), "main")
+    assert empty is not None
+    fixed = len(empty) - len(" ()")
+    available = _mod.GH_STDERR_LIMIT - fixed
+    tag = "x" * (available - 20) + _LEAK_TOKEN + "y" * 300
+    out = _mod._refusal_text(_freeze_stdout(tag), "main")
+    assert out is not None
+    assert len(out) <= _mod.GH_STDERR_LIMIT
+    assert "aaaa" not in out
+    assert "ghp" not in out
+    assert "<redacted>" in out
+
+
+def test_freeze_row_spaced_assignment_is_withheld() -> None:
+    # `redact` alone misses the spaced form, and a freeze refusal goes straight
+    # to `ArmResult.gh_stderr`, so only the row's withholding removes it.
+    out = _mod._refusal_text(_freeze_stdout("password = synthetic-pw"), "main")
+    assert out is not None
+    assert "synthetic-pw" not in out
+    assert _mod.WITHHELD_LINE in out
+    assert out.startswith(_mod.MERGE_FREEZE_PREFIX)
+
+
+def test_cap_gh_stderr_withholds_a_next_line_value_before_the_cut() -> None:
+    out = _mod._cap_gh_stderr("token:\nalpha beta gamma")
+    assert "beta" not in out
+    assert "gamma" not in out
+    assert _mod.WITHHELD_LINE in out
+
+
+def test_cap_gh_stderr_withholds_a_spaced_assignment() -> None:
+    out = _mod._cap_gh_stderr("password = synthetic-pw")
+    assert "synthetic" not in out
+    assert out == _mod.WITHHELD_LINE
+
+
+def test_cap_gh_stderr_straddling_token_leaves_no_fragment() -> None:
+    text = "x" * (_mod.GH_STDERR_LIMIT - 20) + _LEAK_TOKEN
+    out = _mod._cap_gh_stderr(text)
+    assert "aaaa" not in out
+    assert "<redacted>" in out
+    assert len(out) <= _mod.GH_STDERR_LIMIT
+
+
+# A marker whose value is itself a marker: the withholding has to carry on.
+_CHAINED_MARKER_CASE = pytest.param(
+    "token:\npassword =\n" + NEXT_LINE_VALUE, id="chained-markers"
+)
+
+
+@pytest.mark.parametrize("text", [*NEXT_LINE_SECRET_CASES, _CHAINED_MARKER_CASE])
+def test_cap_gh_stderr_drops_every_next_line_value(text: str) -> None:
+    # Absence, not parity: parity passes if both copies regress together.
+    assert NEXT_LINE_VALUE not in _mod._cap_gh_stderr(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *NEXT_LINE_SECRET_CASES,
+        _CHAINED_MARKER_CASE,
+        "token:\nalpha beta gamma",
+        "password = synthetic-pw",
+        "run: password=abc\nnext line",
+        "Error:\nvalue",
+        "token = abc\nnext line",
+        "token=QUJD==\nnext diagnostic line",
+        "x_token: str = abc\nnext",
+        "token =\n\n  val\nnext",
+        "ok line\nno secret here",
+        "AKIA" + "ABCDEFGHIJKLMNOP",
+    ],
+)
+def test_script_withholding_matches_cw_text_scanner(text: str) -> None:
+    """Pins the local copy of cw._text's scanner against the shared one (#4043)."""
+    from cw._text import WITHHELD, withhold_secret_lines
+
+    assert _mod.WITHHELD_LINE == WITHHELD
+    assert _mod._withhold_secret_lines(text) == withhold_secret_lines(text)
+
+
+def test_script_withholding_scan_is_linear_on_adversarial_input() -> None:
+    import time
+
+    line = "my_secret_token_" * 3000 + " no operator"
+    started = time.perf_counter()
+    _mod._withhold_secret_lines(line)
+    assert time.perf_counter() - started < 0.5
+
+
+def test_cap_gh_stderr_withholds_escaped_json_before_cut() -> None:
+    text = r"{\"password\": \"" + "X" * _mod.GH_STDERR_LIMIT + r"\"}"
+    assert _mod._cap_gh_stderr(text) == _mod.WITHHELD_LINE

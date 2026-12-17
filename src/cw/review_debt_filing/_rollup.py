@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
+from cw._text import withhold_secret_lines
 from cw.gh import AGENT_COMMENT_MARKER
 from cw.review_debt_filing._constants import (
     EVIDENCE_PLACEHOLDER,
@@ -89,8 +90,10 @@ def _neutral(text: str) -> str:
 def _evidence_block(entry: DebtEntry, ctx: FilingContext) -> list[str]:
     """The fenced, indented evidence lines of one item."""
     evidence = entry.evidence if entry.evidence.strip() else EVIDENCE_PLACEHOLDER
+    # Redact before the cut, so a secret straddling the cap leaves no fragment.
+    evidence = _neutral(withhold_secret_lines(redact(evidence, ctx)))
     truncated = len(evidence) > ROLLUP_EVIDENCE_MAX_CHARS
-    evidence = _neutral(redact(evidence[:ROLLUP_EVIDENCE_MAX_CHARS], ctx)).rstrip("\n")
+    evidence = evidence[:ROLLUP_EVIDENCE_MAX_CHARS].rstrip("\n")
     fence = _fence(evidence)
     body = [f"{_INDENT}{fence}text"]
     body += [f"{_INDENT}{line}" if line else "" for line in evidence.splitlines()]

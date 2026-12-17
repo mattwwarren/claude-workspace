@@ -11,6 +11,9 @@ so an empty result cannot pass a leak assertion vacuously.
 
 No fixtures live here, so the module is imported directly rather than
 registered in conftest's ``pytest_plugins``.
+
+``NEXT_LINE_SECRET_CASES`` (#4043) are secrets that end at their operator, so
+the value sits on the next line and a per-line check cannot see it.
 """
 
 from __future__ import annotations
@@ -26,4 +29,12 @@ CUT_LEAK_MARKER: Final = "qzqz"
 CUT_SECRET_CASES: Final = [
     pytest.param("password=" + "qz" * 300, WITHHELD, id="assignment"),
     pytest.param("Bearer " + "qz" * 300, "<redacted>", id="bearer"),
+]
+
+NEXT_LINE_VALUE: Final = "synthetic-pw"
+
+NEXT_LINE_SECRET_CASES: Final = [
+    pytest.param("token:\n" + NEXT_LINE_VALUE, id="colon-marker"),
+    pytest.param("error token =\n  " + NEXT_LINE_VALUE, id="spaced-marker"),
+    pytest.param("x_token: Bearer\n" + NEXT_LINE_VALUE, id="bearer-scheme"),
 ]

@@ -346,6 +346,55 @@ class TestMergeDefaultOnConflict:
         assert isinstance(outcome, ImplBlock)
         assert outcome.details.startswith("git merge origin/main failed")
 
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_failed_merge_redacts_a_secret_straddling_the_cut(
+        self, repo: Path, secret: str, marker: str
+    ) -> None:
+        # stderr is fed to ``run_git`` directly, so ``merge_probe`` is not on the path.
+        measured = MergeTreeResult("conflict", "a" * 40, (), "")
+        failed = subprocess.CompletedProcess([], 128, "", secret)
+        with (
+            patch(
+                "cw.stage_verification.impl_feedback.merge_tree", return_value=measured
+            ),
+            patch(
+                "cw.stage_verification.impl_feedback.untracked_clobbers",
+                return_value=[],
+            ),
+            patch("cw.stage_verification.impl_feedback.run_git", return_value=failed),
+        ):
+            outcome = merge_default_on_conflict(
+                repo, base_branch="main", commit="a" * 40
+            )
+        assert isinstance(outcome, ImplBlock)
+        assert CUT_LEAK_MARKER not in outcome.details
+        assert marker in outcome.details
+
+    def test_a_failed_merge_tail_cap_is_500_characters(self, repo: Path) -> None:
+        # Six 100-character lines: 605 characters, over the 500 cap and under the
+        # 120-character per-line cap. The posted tail is exactly the last 500
+        # characters: the old 300 cap would keep 300, so the assertion fails on it.
+        stderr = "\n".join("e" * 100 for _ in range(6))
+        expected_tail = stderr[-500:]
+        assert len(expected_tail) == 500
+        measured = MergeTreeResult("conflict", "a" * 40, (), "")
+        failed = subprocess.CompletedProcess([], 128, "", stderr)
+        with (
+            patch(
+                "cw.stage_verification.impl_feedback.merge_tree", return_value=measured
+            ),
+            patch(
+                "cw.stage_verification.impl_feedback.untracked_clobbers",
+                return_value=[],
+            ),
+            patch("cw.stage_verification.impl_feedback.run_git", return_value=failed),
+        ):
+            outcome = merge_default_on_conflict(
+                repo, base_branch="main", commit="a" * 40
+            )
+        assert isinstance(outcome, ImplBlock)
+        assert outcome.details.endswith(f"failed: {expected_tail}")
+
     @pytest.mark.parametrize(
         ("ignored", "incoming"),
         [

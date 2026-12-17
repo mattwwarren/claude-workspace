@@ -33,6 +33,7 @@ from cw.stage_verification.impl_staleness import (
 )
 from tests._shared.git_repos import commit_tracked_file, git_in
 from tests._shared.scope_grant_builders import install_real_guard_script
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._shared.stop_hook_context import _write_hook_context_file
 from tests._shared.ticket_context import make_comment
 
@@ -135,6 +136,16 @@ class TestCheckStalenessDispositions:
         assert result.block.reason == IMPL_FAILED
         assert "exit 5" in result.block.details
         assert "boom" in result.block.details
+
+    @pytest.mark.parametrize(("secret", "marker"), CUT_SECRET_CASES)
+    def test_a_failing_exit_redacts_a_secret_straddling_the_cut(
+        self, repo: Path, tmp_path: Path, secret: str, marker: str
+    ) -> None:
+        _stub(f"import sys\nsys.stderr.write({secret!r})\nsys.exit(1)\n")
+        result = _check(repo, tmp_path)
+        assert result.block is not None
+        assert CUT_LEAK_MARKER not in result.block.details
+        assert marker in result.block.details
 
     def test_non_json_output_blocks(self, repo: Path, tmp_path: Path) -> None:
         _stub("print('not json')\n")
