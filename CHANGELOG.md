@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.130.0] - 2026-12-16
+
 ### Added
 
 - `cw usage-report --flow` reports plan rounds, revision requests, parks, MUST_FIX counts by rule and kind, downgrades and IMPL repair outcomes. Pass `--flow-baseline PATH` to compare per-plan token spend and regressions against a saved flow object. The nested flow schema is now version 2 (#4259, RFC 0024 M1).
