@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.131.0] - 2026-12-16
+
 ### Changed
 
 - **Both planning lanes now use effective severity (#4400).** A finding downgraded by the plan rule classifier no longer blocks approval. It remains an implementation obligation, and the review records each downgrade. The replay passed with a 15-case human spot-check and no unresolved flagged findings on shipped tickets. Restart `cw dev-queue serve` after upgrading.
