@@ -24,7 +24,7 @@ from tests._codex_review_helpers import seed_codex_stage_run
 from tests._shared.review_builders import reviewer_reply
 from tests._shared.ticket_context import issue_envelope_json
 from tests._tool_fakes import station_findings_doc, stdin_contains
-from tests.test_codex_plan_run import SID, TICKET, stage_events
+from tests.test_codex_plan_run import MISSING_TEST_RULE, SID, TICKET, stage_events
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -68,7 +68,11 @@ def stations(
 
 def must_fix(role: str = PLAN_REVIEWER) -> CodexRunResult:
     """A station reply with one MUST_FIX finding."""
-    return station_findings_doc(role, severity=MUST_FIX)
+    return station_findings_doc(
+        role,
+        severity=MUST_FIX,
+        plan_fields=MISSING_TEST_RULE if role == PLAN_REVIEWER else None,
+    )
 
 
 def clean(role: str = PLAN_REVIEWER) -> CodexReply:

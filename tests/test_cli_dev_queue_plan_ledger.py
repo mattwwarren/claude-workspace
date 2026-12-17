@@ -99,6 +99,16 @@ def _finding(summary: str = "gap one", **fields: object) -> dict[str, object]:
     return data
 
 
+def _binding_gap() -> dict[str, object]:
+    return _finding(
+        "Missing widget tests",
+        check="2",
+        rule_id="C2.1",
+        rule_evidence="Files Modified lists src/cw/widget.py but no test file.",
+        suggested_fix="List tests/test_widget.py in Files Modified.",
+    )
+
+
 def _message(
     *findings: dict[str, object], statuses: dict[str, str] | None = None
 ) -> str:
@@ -249,7 +259,7 @@ def test_an_invalid_json_file_exits_one_naming_the_option(
     runner: CliRunner, tmp_path: Path, sub: str, option: str, extra: list[str]
 ) -> None:
     _seed(tmp_path)
-    _record(runner, tmp_path, _message(_finding()))
+    _record(runner, tmp_path, _message(_binding_gap()))
     bad = _file(tmp_path, "bad.json", '{"unexpected": true}')
     plan = [] if sub == "revise" else ["--plan", _file(tmp_path, "p.md", PLAN_A)]
     result = _run(runner, sub, *plan, *extra, option, bad)
@@ -272,7 +282,7 @@ def test_context_prints_the_ledger_verdicts_and_instructions(
     runner: CliRunner, tmp_path: Path
 ) -> None:
     _seed(tmp_path)
-    _record(runner, tmp_path, _message(_finding()))
+    _record(runner, tmp_path, _message(_binding_gap()))
     (finding_id,) = _open()
     plan = _file(tmp_path, "p.md", _PLANS[1])
     unmatched = {
@@ -310,12 +320,12 @@ def test_record_prints_the_verdict_and_writes_the_comment(
     _seed(tmp_path)
     out = tmp_path / "plan-blocking-findings.md"
     verdict = _record(
-        runner, tmp_path, _message(_finding()), PLAN_A, "--comment-out", str(out)
+        runner, tmp_path, _message(_binding_gap()), PLAN_A, "--comment-out", str(out)
     )
     assert verdict.action.value == "revise"
-    assert [
-        t for t in verdict.friction if t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
-    ]
+    assert not any(
+        t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX) for t in verdict.friction
+    )
     text = out.read_text(encoding="utf-8")
     assert text == verdict.comment
     assert BLOCKING_FINDINGS_HEADER not in text.splitlines()
@@ -332,6 +342,21 @@ def test_record_prints_the_verdict_and_writes_the_comment(
     assert f"{BLOCKING_FINDINGS_HEADER}\n\n{text}" == render_blocking_findings([block])
 
 
+def test_an_unmapped_gap_records_a_downgrade_without_a_blocking_comment(
+    runner: CliRunner, tmp_path: Path
+) -> None:
+    _seed(tmp_path)
+    out = tmp_path / "plan-blocking-findings.md"
+    verdict = _record(
+        runner, tmp_path, _message(_finding()), PLAN_A, "--comment-out", str(out)
+    )
+    assert verdict.action.value == "proceed"
+    assert any(
+        t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX) for t in verdict.friction
+    )
+    assert not out.exists()
+
+
 def test_a_clean_record_writes_no_comment_file(
     runner: CliRunner, tmp_path: Path
 ) -> None:
@@ -346,7 +371,7 @@ def test_unconverged_details_are_counted_by_usage_flow(
     runner: CliRunner, tmp_path: Path
 ) -> None:
     _seed(tmp_path)
-    verdict = _record(runner, tmp_path, _message(_finding()))
+    verdict = _record(runner, tmp_path, _message(_binding_gap()))
     for plan in _PLANS[1:4]:
         _revise(runner)
         verdict = _record(runner, tmp_path, _message(statuses=_open()), plan)
@@ -429,7 +454,7 @@ def test_the_file_is_read_when_the_record_resolves_nothing(
     monkeypatch.setattr(
         plan_ledger_cli, "reviewer_final_message", lambda *_a, **_k: None
     )
-    assert _record(runner, tmp_path, _message(_finding())).action.value == "revise"
+    assert _record(runner, tmp_path, _message(_binding_gap())).action.value == "revise"
 
 
 def test_a_row_without_a_session_reads_only_the_file(
@@ -442,7 +467,7 @@ def test_a_row_without_a_session_reads_only_the_file(
         raise AssertionError(msg)
 
     monkeypatch.setattr(plan_ledger_cli, "find_session_by_id", no_lookup)
-    assert _record(runner, tmp_path, _message(_finding())).action.value == "revise"
+    assert _record(runner, tmp_path, _message(_binding_gap())).action.value == "revise"
 
 
 def test_neither_source_exits_one_naming_the_fallback(
@@ -462,7 +487,7 @@ def test_revise_prints_the_receipt_and_its_friction(
     runner: CliRunner, tmp_path: Path
 ) -> None:
     _seed(tmp_path)
-    _record(runner, tmp_path, _message(_finding()))
+    _record(runner, tmp_path, _message(_binding_gap()))
     (finding_id,) = _open()
     disputes = {
         "disputes": [
@@ -491,7 +516,7 @@ def test_close_refuses_without_a_clean_verdict(
 ) -> None:
     _seed(tmp_path)
     if setup == "revise":
-        _record(runner, tmp_path, _message(_finding()))
+        _record(runner, tmp_path, _message(_binding_gap()))
     elif setup == "park":
         _record(runner, tmp_path, _message(_finding("pick?", kind="decision")))
     result = _run(runner, "close")
@@ -529,7 +554,7 @@ def test_only_record_and_revise_emit_a_ledger_event(
     plan = _file(tmp_path, "p.md", PLAN_A)
     assert _run(runner, "context", "--plan", plan).exit_code == 0
     assert _new_events(before) == []
-    _record(runner, tmp_path, _message(_finding()))
+    _record(runner, tmp_path, _message(_binding_gap()))
     _revise(runner)
     after_revise = len(read_events())
     assert _run(runner, "close").exit_code == 1

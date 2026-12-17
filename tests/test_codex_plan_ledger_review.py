@@ -74,7 +74,7 @@ from tests._tool_fakes import (
     station_findings_doc,
     stdin_contains,
 )
-from tests.test_codex_plan_run import SID, Harness, add_turn, harness
+from tests.test_codex_plan_run import MISSING_TEST_RULE, SID, Harness, add_turn, harness
 from tests.test_plan_ledger_models import LINEAGE, _record
 from tests.test_plan_ledger_models import _ledger as _build_ledger
 
@@ -747,7 +747,10 @@ def test_a_mapped_must_fix_gates_the_codex_lane(
 def test_a_new_finding_with_a_cause_gates(harness: Callable[..., Harness]) -> None:
     h = _seeded(harness, _preset())
     outcome, _runner, run = _review(
-        h, _doc([_finding(cause="the Summary section was rewritten")])
+        h,
+        _doc(
+            [_finding(cause="the Summary section was rewritten", **MISSING_TEST_RULE)]
+        ),
     )
     assert _block(outcome).must_fix
     assert run.ledger_friction == []
@@ -832,7 +835,9 @@ def test_a_first_pass_gap_blocks_with_its_line_and_asked_id(
     harness: Callable[..., Harness],
 ) -> None:
     h = _seeded(harness, _preset(baseline=None))
-    outcome, runner, _ = _review(h, _doc([_finding(summary="Missing X")]))
+    outcome, runner, _ = _review(
+        h, _doc([_finding(summary="Missing X", **MISSING_TEST_RULE)])
+    )
     block = _block(outcome)
     line = (
         f"- {PLAN_REVIEWER} [MUST_FIX] {_id(1)} Missing X"
@@ -854,7 +859,8 @@ def test_a_decision_block_lists_decisions_and_has_empty_must_fix(
 ) -> None:
     h = _seeded(harness, _preset(baseline=None))
     outcome, _runner, _ = _review(
-        h, _doc([_finding(summary="Pick a store", kind="decision")])
+        h,
+        _doc([_finding(summary="Pick a store", kind="decision", **MISSING_TEST_RULE)]),
     )
     block = _block(outcome)
     section = _decision_section(

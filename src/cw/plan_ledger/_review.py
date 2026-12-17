@@ -14,9 +14,8 @@ Pure: no cw I/O. It reads a :class:`PlanLedger` and returns updated copies;
   review did not see. Outside the delta a MUST_FIX becomes SHOULD_FIX and is
   flagged ``outside_delta``.
 - **Gating.** :func:`blocking_gaps` and :func:`open_decisions` decide whether
-  a plan may be approved. P2's rule downgrade (``effective_severity`` with
-  ``outside_delta`` False) gates only while :data:`RULE_BAR_ACTIVE` is on; a
-  delta downgrade never gates.
+  a plan may be approved. A rule-downgraded gap stops blocking when
+  :data:`RULE_BAR_ACTIVE` is on. A delta downgrade never blocks.
 - **Decision answers.** :func:`coerce_decision_statuses` keeps a reviewer's
   ``resolved`` on a decision only when the operator's answer to it was
   attributed (#4256); otherwise the decision stays open.
@@ -382,9 +381,8 @@ def changed_sections(
 
 
 #: Whether the rule classifier's effective severity gates planning, on both
-#: plan lanes (RFC 0024 P10). Read only by :func:`gating_severity`. #4400
-#: turns it on once the committed P9 replay report's gate is ready.
-RULE_BAR_ACTIVE: Final[bool] = False
+#: plan lanes (RFC 0024 P10). Activation requires a ready P9 replay (#4400).
+RULE_BAR_ACTIVE: Final[bool] = True
 
 
 def gating_severity(record: LedgerFinding) -> Severity:

@@ -88,6 +88,16 @@ def _finding(summary: str = "gap one", **fields: object) -> dict[str, object]:
     return data
 
 
+def _binding_gap() -> dict[str, object]:
+    return _finding(
+        "Missing widget tests",
+        check="2",
+        rule_id="C2.1",
+        rule_evidence="Files Modified lists src/cw/widget.py but no test file.",
+        suggested_fix="List tests/test_widget.py in Files Modified.",
+    )
+
+
 def _decision(summary: str = "Which store holds the widget?") -> dict[str, object]:
     return _finding(summary, kind="decision")
 
@@ -153,7 +163,7 @@ def _commits(monkeypatch: pytest.MonkeyPatch) -> list[PlanLedger]:
 
 def _revise_to(client: ClientConfig, plans: list[str]) -> LedgerVerdict:
     """Revise once per plan in *plans*, keeping every finding open each time."""
-    verdict = _record(client, _message(_finding()))
+    verdict = _record(client, _message(_binding_gap()))
     for plan in plans:
         assert verdict.action is Disposition.REVISE
         service.revise_round(client, ACME_TICKET, None)
@@ -165,7 +175,7 @@ def _revise_to(client: ClientConfig, plans: list[str]) -> LedgerVerdict:
 
 
 def test_a_binding_gap_asks_for_a_revision(client: ClientConfig) -> None:
-    verdict = _record(client, _message(_finding()))
+    verdict = _record(client, _message(_binding_gap()))
     stored = _stored()
     (record,) = stored.findings
     assert verdict.action is Disposition.REVISE
@@ -174,12 +184,12 @@ def test_a_binding_gap_asks_for_a_revision(client: ClientConfig) -> None:
     assert verdict.comment.startswith(f"### {_ROLE} — MUST_FIX\n\n- {_ROLE} [MUST_FIX]")
     assert verdict.revisions_used == 0
     assert verdict.round == stored.round == 1
-    # The downgrade seam runs once; the gate reads the original while the bar is off.
     assert record.original_severity == "MUST_FIX"
-    assert record.effective_severity == "SHOULD_FIX"
-    assert [
-        t for t in verdict.friction if t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX)
-    ]
+    assert record.effective_severity == "MUST_FIX"
+    assert record.rule_id == "C2.1"
+    assert not any(
+        t.startswith(PLAN_RULE_DOWNGRADE_FRICTION_PREFIX) for t in verdict.friction
+    )
     assert stored.reviewed
 
 
@@ -209,7 +219,7 @@ def test_a_rule_downgrade_asks_for_a_revision_only_while_the_bar_is_off(
 
 
 def test_an_advisory_record_never_gates(client: ClientConfig) -> None:
-    verdict = _record(client, _message(_finding()), advisory=True)
+    verdict = _record(client, _message(_binding_gap()), advisory=True)
     assert verdict.action is Disposition.PROCEED
     assert verdict.reason is VerdictReason.ADVISORY
     assert len(verdict.open_findings) == 1
@@ -226,7 +236,10 @@ def test_missing_null_and_unknown_plan_fields_are_normalized(
         _finding("missing"),
     )
     verdict = _record(client, message)
-    assert verdict.action is Disposition.REVISE
+    assert verdict.action is Disposition.PROCEED
+    assert {record.effective_severity for record in _stored().findings} == {
+        "SHOULD_FIX"
+    }
     assert {record.kind for record in _stored().findings} == {FindingKind.GAP}
 
 
@@ -242,7 +255,7 @@ def test_a_clean_review_proceeds_and_close_completes(client: ClientConfig) -> No
 
 
 def test_an_already_resolved_status_is_an_ignored_token(client: ClientConfig) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     (finding_id,) = _open_ids()
     service.revise_round(client, ACME_TICKET, None)
     _record(client, _message(statuses={finding_id: "resolved"}), PLAN_B)
@@ -256,7 +269,7 @@ def test_an_already_resolved_status_is_an_ignored_token(client: ClientConfig) ->
 
 
 def test_revise_counts_and_records_the_asked_gaps(client: ClientConfig) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     (finding_id,) = _open_ids()
     receipt = service.revise_round(client, ACME_TICKET, None)
     assert receipt.asked_ids == [finding_id]
@@ -270,7 +283,7 @@ def test_revise_counts_and_records_the_asked_gaps(client: ClientConfig) -> None:
 def test_a_codex_revision_leaves_the_count_and_advances_the_revision(
     client: ClientConfig,
 ) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     before = _stored()
     asked = list(_open_ids())
     for _ in range(3):
@@ -288,7 +301,7 @@ def test_a_codex_revision_leaves_the_count_and_advances_the_revision(
 def test_revise_keeps_the_first_dispute_and_drops_the_rest(
     client: ClientConfig,
 ) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     (finding_id,) = _open_ids()
     disputes = RevisionDisputes(
         disputes=[
@@ -323,7 +336,7 @@ def test_revision_disputes_are_strict(payload: dict[str, object]) -> None:
 
 
 def test_a_dispute_held_twice_deadlocks(client: ClientConfig) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     (finding_id,) = _open_ids()
     for evidence, plan in (("one", PLAN_B), ("two", PLAN_C)):
         held = RevisionDisputes(
@@ -361,7 +374,7 @@ def test_revise_refuses_unless_the_next_action_is_revise(
 def test_unconverged_reports_the_pre_reset_count_in_one_commit(
     client: ClientConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     for plan in (PLAN_B, PLAN_C):
         service.revise_round(client, ACME_TICKET, None)
         _record(client, _message(statuses=_open_ids()), plan)
@@ -381,7 +394,7 @@ def test_unconverged_reports_the_pre_reset_count_in_one_commit(
 def test_a_deadlock_reports_the_pre_reset_count_in_one_commit(
     client: ClientConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     (finding_id,) = _open_ids()
     service.revise_round(
         client,
@@ -403,7 +416,7 @@ def test_a_deadlock_reports_the_pre_reset_count_in_one_commit(
 
 
 def test_a_non_ending_record_keeps_the_count(client: ClientConfig) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     service.revise_round(client, ACME_TICKET, None)
     verdict = _record(client, _message(statuses=_open_ids()), PLAN_B)
     assert verdict.action is Disposition.REVISE
@@ -413,7 +426,7 @@ def test_a_non_ending_record_keeps_the_count(client: ClientConfig) -> None:
 def test_invalid_statuses_reset_in_the_review_commit(
     client: ClientConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     service.revise_round(client, ACME_TICKET, None)
     commits = _commits(monkeypatch)
     verdict = _record(client, _message(statuses={"PF-nope-1": "open"}), PLAN_B)
@@ -432,7 +445,7 @@ def test_invalid_statuses_reset_in_the_review_commit(
 def test_wrapped_reviewer_output_fails_closed(
     client: ClientConfig, monkeypatch: pytest.MonkeyPatch, wrap: str, source: str
 ) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     service.revise_round(client, ACME_TICKET, None)
     commits = _commits(monkeypatch)
     before = _stored()
@@ -473,7 +486,7 @@ def test_a_reviewer_that_is_not_ok_is_unreviewable(
 def test_an_unusable_advisory_review_never_blocks_or_resets(
     client: ClientConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     service.revise_round(client, ACME_TICKET, None)
     commits = _commits(monkeypatch)
     verdict = _record(client, "not json", advisory=True)
@@ -501,10 +514,10 @@ def test_an_advisory_write_failure_is_a_friction_token(
         raise LedgerError(msg)
 
     monkeypatch.setattr(service, "record_station_review", refuse)
-    verdict = _record(client, _message(_finding()), advisory=True)
+    verdict = _record(client, _message(_binding_gap()), advisory=True)
     assert verdict.friction == [f"{PLAN_LEDGER_NOT_RECORDED_PREFIX}LedgerError"]
     with pytest.raises(LedgerError, match="store refused"):
-        _record(client, _message(_finding()))
+        _record(client, _message(_binding_gap()))
 
 
 # --- Plan Soundness -------------------------------------------------------------
@@ -518,7 +531,7 @@ def _unsound() -> SoundnessInput:
 def test_soundness_must_fix_resets_and_reports_the_count(
     client: ClientConfig,
 ) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     service.revise_round(client, ACME_TICKET, None)
     verdict = service.record_soundness(client, ACME_TICKET, _unsound())
     assert verdict.action is Disposition.PLAN_UNSOUND
@@ -557,7 +570,7 @@ def test_a_decision_park_is_stored_in_the_review_commit(
     seeded = datetime.now(UTC)
     findings = [_decision("first?"), _decision("second?")]
     if with_gap:
-        findings.append(_finding())
+        findings.append(_binding_gap())
     commits = _commits(monkeypatch)
     verdict = _record(client, _message(*findings))
     stored = _stored()
@@ -817,7 +830,7 @@ def test_an_unattributable_answer_stays_open(client: ClientConfig, case: str) ->
 
 
 def test_a_non_park_verdict_keeps_the_stored_park(client: ClientConfig) -> None:
-    _record(client, _message(_decision("first?"), _finding()))
+    _record(client, _message(_decision("first?"), _binding_gap()))
     park = _stored().decision_park
     assert park is not None
     (decision_id,) = park.finding_ids
@@ -843,7 +856,7 @@ def test_close_refuses_without_a_clean_binding_verdict(
     client: ClientConfig, setup: str
 ) -> None:
     if setup == "revise":
-        _record(client, _message(_finding()))
+        _record(client, _message(_binding_gap()))
     elif setup == "park":
         _record(client, _message(_decision()))
     elif setup == "deadlock":
@@ -861,7 +874,7 @@ def test_close_refuses_without_a_clean_binding_verdict(
 def test_context_carries_the_ledger_the_verdicts_and_the_instructions(
     client: ClientConfig,
 ) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     (finding_id,) = _open_ids()
     unmatched = UnmatchedQuote(quote="q", fragment="f", line=3, trigger="says")
     text = service.context_text(
@@ -898,7 +911,7 @@ def _resolve_stored(finding_id: str) -> None:
 
 
 def test_context_lists_the_open_decision_park_item_ids(client: ClientConfig) -> None:
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     assert "## Decision Park" not in service.context_text(
         client, ACME_TICKET, PLAN_B, None
     )
@@ -929,7 +942,7 @@ def test_context_carries_the_row_resolutions(client: ClientConfig) -> None:
         text="use the store", recorded_at=datetime.now(UTC), actor="op", round=1
     )
     seed_queue([queue_row().model_copy(update={"operator_resolutions": [resolution]})])
-    _record(client, _message(_finding()))
+    _record(client, _message(_binding_gap()))
     text = service.context_text(client, ACME_TICKET, PLAN_B, None)
     assert "- Round 1: use the store" in text
 
