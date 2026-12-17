@@ -664,3 +664,32 @@ class TestFlow:
 
         assert result.exit_code == 1
         assert "cannot read cw state (JSONDecodeError)" in result.output
+
+
+class TestFlowBaseline:
+    def test_needs_flow(self, tmp_config_dir: Path) -> None:
+        result = _run("--flow-baseline", "missing.json")
+        assert result.exit_code == 2
+        assert "--flow-baseline needs --flow." in result.output
+
+    def test_bad_file(self, tmp_config_dir: Path) -> None:
+        result = _run("--flow", "--flow-baseline", "secret-dir.json")
+        assert result.exit_code == 1
+        assert "flow baseline" in result.output
+        assert "secret-dir" not in result.output
+
+    def test_saved_baseline(self, tmp_config_dir: Path) -> None:
+        _seed_flow_state()
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "docs"
+            / "rfc-0024-m0-baseline-2026-12.json"
+        )
+        args = ("--flow", "--flow-baseline", str(path), *_FLOW_WINDOW)
+        flow = _obj(_json(*args)["flow"])
+        assert flow["schema_version"] == 2
+        figures = _obj(_obj(flow["comparison"])["figures"])
+        assert _obj(figures["accepted_plans"])["baseline"] == 8
+        result = _run(*args)
+        assert result.exit_code == 0
+        assert "Comparison with baseline" in result.stdout

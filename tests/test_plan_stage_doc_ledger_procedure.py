@@ -167,7 +167,7 @@ def test_the_error_kind_rule_matches_codex() -> None:
     )
     assert "a non-zero exit of `context`, `record` or `revise`" in rule
     assert "no valid plan exits `plan_unreviewable` with `plan_revision_failed`" in rule
-    assert "The `plan-ledger` commands emit no events." in rule
+    assert "`plan-ledger` never emits stage events." in rule
     for kind in (
         "plan_review_deadlock",
         "plan_review_unconverged",

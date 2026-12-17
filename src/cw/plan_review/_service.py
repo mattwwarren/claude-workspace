@@ -5,8 +5,8 @@ the CLI is a thin wrapper, every input and output is a pydantic model. The
 service records into the same findings ledger and decides by the same
 :func:`~cw.plan_review.next_action` as the codex PLAN lane.
 
-No function here emits an event or an audit row: the ledger commit is the
-only write, and the parent stage emits ``stage.errored`` for a blocked exit.
+Plan Reviewer ``record`` and ``revise`` emit ``plan.ledger_recorded`` best effort.
+An event failure never fails a ledger write. The parent emits stage events.
 """
 
 from __future__ import annotations

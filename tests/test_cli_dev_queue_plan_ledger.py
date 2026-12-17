@@ -9,7 +9,7 @@ them is covered in ``tests/test_plan_review_service.py``.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 from click.testing import CliRunner
@@ -20,7 +20,7 @@ from cw.codex_plan._revise import render_blocking_findings
 from cw.codex_plan._stations import StationBlock
 from cw.events import read_events
 from cw.gh.issues import BLOCKING_FINDINGS_HEADER
-from cw.models import Stage
+from cw.models import OrchestratorEventType, Stage
 from cw.plan_ledger import read_ledger
 from cw.plan_review import (
     PLAN_DISPUTE_IGNORED_PREFIX,
@@ -514,24 +514,37 @@ def test_close_completes_after_a_clean_record(
     assert stored.completed
 
 
-# --- no events, loop guard ------------------------------------------------------------
+# --- the one ledger event (#4259), loop guard -----------------------------------------
 
 
-def test_no_command_emits_an_event(runner: CliRunner, tmp_path: Path) -> None:
+def _new_events(before: int) -> list[tuple[OrchestratorEventType, object]]:
+    return [(e.type, e.payload.get("action")) for e in read_events()[before:]]
+
+
+def test_only_record_and_revise_emit_a_ledger_event(
+    runner: CliRunner, tmp_path: Path
+) -> None:
     _seed(tmp_path)
     before = len(read_events())
     plan = _file(tmp_path, "p.md", PLAN_A)
-    results: list[Any] = [
-        _run(runner, "context", "--plan", plan),
-        _record(runner, tmp_path, _message(_finding())),
-        _revise(runner),
-        _run(runner, "close"),
-    ]
-    assert results[-1].exit_code == 1
+    assert _run(runner, "context", "--plan", plan).exit_code == 0
+    assert _new_events(before) == []
+    _record(runner, tmp_path, _message(_finding()))
+    _revise(runner)
+    after_revise = len(read_events())
+    assert _run(runner, "close").exit_code == 1
+    assert len(read_events()) == after_revise
     resolved = _message(statuses=dict.fromkeys(_open(), "resolved"))
     _record(runner, tmp_path, resolved, _PLANS[1])
+    after_record = len(read_events())
     assert _run(runner, "close").exit_code == 0
-    assert len(read_events()) == before
+    assert len(read_events()) == after_record
+    recorded = OrchestratorEventType.PLAN_LEDGER_RECORDED
+    assert _new_events(before) == [
+        (recorded, "review"),
+        (recorded, "revision"),
+        (recorded, "review"),
+    ]
 
 
 @pytest.mark.parametrize("sub", ["record", "revise", "close"])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -16,6 +17,7 @@ from cw.exceptions import CwError
 from cw.orchestrator_rollout import read_orchestrator_rollout
 from cw.session_retention import archive_file_count_since
 from cw.usage_flow import build_flow_report
+from cw.usage_flow_baseline import compare_to_baseline, load_baseline
 from cw.usage_report import (
     UsageWindow,
     build_usage_report,
@@ -85,6 +87,11 @@ _ARCHIVE_NOTICE = (
     ),
 )
 @click.option(
+    "--flow-baseline",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Compare with a saved flow JSON object. Needs --flow.",
+)
+@click.option(
     "--orchestrator-rollout",
     type=click.Path(dir_okay=False, path_type=Path),
     default=None,
@@ -103,6 +110,7 @@ def usage_report(
     include_identifiers: bool,
     clients: tuple[str, ...],
     flow: bool,
+    flow_baseline: Path | None,
     orchestrator_rollout: Path | None,
     as_json: bool,
 ) -> None:
@@ -126,6 +134,9 @@ def usage_report(
     message text or finding text. The labels hide names, not activity: someone
     who knows the order tickets were dispatched in can match a row to its ticket.
 
+    --flow-baseline compares per-accepted-plan spend, accepted plans and
+    regressions with a saved flow object. Lower bounds have no spend delta.
+
     Read-only: reads the live session state and writes no cw state. With --flow it
     also reads the event inbox (holding the inbox lock while reading, which
     creates the lock file if missing), the dated event archives and, when
@@ -135,6 +146,9 @@ def usage_report(
     if days is not None and since is not None:
         msg = "--days cannot be combined with --since."
         raise click.UsageError(msg)
+    if flow_baseline is not None and not flow:
+        msg = "--flow-baseline needs --flow."
+        raise click.UsageError(msg)
     if orchestrator_rollout is not None and not flow:
         msg = "--orchestrator-rollout needs --flow."
         raise click.UsageError(msg)
@@ -143,6 +157,7 @@ def usage_report(
     window = resolve_window(
         now=datetime.now(UTC), days=days, since=since_ts, until=until_ts
     )
+    baseline = load_baseline(flow_baseline) if flow_baseline is not None else None
     try:
         state = load_state()
         archived = archive_file_count_since(window.start)
@@ -158,6 +173,10 @@ def usage_report(
     except (OSError, ValueError) as exc:
         msg = f"cannot read cw state ({type(exc).__name__})"
         raise CwError(msg) from exc
+    if baseline is not None and flow_report is not None:
+        flow_report = replace(
+            flow_report, comparison=compare_to_baseline(flow_report, baseline)
+        )
     report = build_usage_report(
         selected,
         window,

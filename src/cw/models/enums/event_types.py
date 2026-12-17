@@ -124,6 +124,8 @@ class OrchestratorEventType(StrEnum):
     # body changed since the plan stage last evaluated it. Never blocks.
     PLAN_APPROVAL_BODY_DRIFT_WARNED = "plan.approval_body_drift_warned"
     PLAN_DRAFT_PROMOTED = "plan.draft_promoted"
+    # Usage report counts only, emitted after a ledger write (#4259).
+    PLAN_LEDGER_RECORDED = "plan.ledger_recorded"
     # Companion correction when a ticket approval event was written but the
     # queue mutation did not remain durable (#2337).
     TICKET_APPROVAL_FAILED = "ticket.approval_failed"

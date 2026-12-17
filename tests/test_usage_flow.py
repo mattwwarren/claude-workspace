@@ -143,14 +143,20 @@ def _check_stages(value: object, stage_keys: set[str] = STAGE_KEYS) -> None:
 def assert_flow_schema(payload: object, stage_keys: set[str] = STAGE_KEYS) -> None:
     """Every Output-schema key at every level, and no other key."""
     assert isinstance(payload, dict)
-    assert set(payload) == TOP_KEYS
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] in (1, 2)
+    v2 = payload["schema_version"] == 2
+    additions = (
+        (NOT_RECORDED_KEYS - {"human_replies_per_ticket"}) | {"plan_revisions_recorded"}
+        if v2
+        else set()
+    )
+    assert set(payload) == TOP_KEYS | ({"comparison"} if v2 else set())
     assert set(payload["window"]) == {"start", "end"}
     for row in payload["tickets"]:
-        assert set(row) == TICKET_KEYS
+        assert set(row) == TICKET_KEYS | additions
         _check_stages(row["stages"], stage_keys)
         _check_tokens(row["tokens"])
-    assert set(payload["totals"]) == TOTALS_KEYS
+    assert set(payload["totals"]) == TOTALS_KEYS | additions
     _check_stages(payload["totals"]["stages"], stage_keys)
     assert set(payload["unattributed"]) == UNATTRIBUTED_KEYS
     _check_stages(payload["unattributed"]["stages"], stage_keys)
@@ -159,7 +165,7 @@ def assert_flow_schema(payload: object, stage_keys: set[str] = STAGE_KEYS) -> No
         _check_tokens(value)
     assert set(payload["orchestrator"]) == ORCHESTRATOR_KEYS
     _check_tokens(payload["orchestrator"]["tokens"])
-    assert set(payload["not_recorded"]) == NOT_RECORDED_KEYS
+    assert set(payload["not_recorded"]) == NOT_RECORDED_KEYS - additions
 
 
 # --- per-ticket counts ------------------------------------------------------
@@ -307,6 +313,7 @@ class TestSchema:
     def test_empty_report_has_every_key(self) -> None:
         payload = flow_to_json(_build())
 
+        assert payload["schema_version"] == 2
         assert_flow_schema(payload)
         assert payload["tickets"] == []
         assert payload["totals"]["tickets"] == 0

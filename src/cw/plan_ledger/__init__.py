@@ -19,6 +19,7 @@ Submodule DAG (patch the submodule, not this package):
   gating, decision-answer coercion and deadlock (pure; uses ``_models`` and
   ``_sections``).
 - ``_store``: content-addressed read, write and delete (uses ``_models``).
+- ``_events``: best-effort flow counts after a commit (uses ``_review``).
 - ``_record``: ingest, lineages, the decision park record and the
   compare-and-set row write under ``dev_queue_lock`` (uses ``_store``,
   ``_sections`` and ``_review``).

@@ -144,6 +144,50 @@ def stage_changed(
     )
 
 
+def must_fix_entry(
+    rule_id: str | None = None,
+    kind: str = "gap",
+    *,
+    effective: str = "MUST_FIX",
+    outside_delta: bool = False,
+) -> dict[str, object]:
+    """One ``must_fix`` entry of a ``plan.ledger_recorded`` review payload."""
+    return {
+        "rule_id": rule_id,
+        "kind": kind,
+        "effective_severity": effective,
+        "outside_delta": outside_delta,
+    }
+
+
+def ledger_recorded(
+    ticket: str = "T-1",
+    action: str = "review",
+    *,
+    binding: bool = True,
+    rule_bar_active: bool = False,
+    decision_park: bool = False,
+    must_fix: Iterable[dict[str, object]] = (),
+    **kw: object,
+) -> OrchestratorEvent:
+    """A ``plan.ledger_recorded`` event (#4259), shaped as the emitter writes it."""
+    if action == "review":
+        kw.update(
+            binding=binding,
+            rule_bar_active=rule_bar_active,
+            decision_park=decision_park,
+            must_fix=list(must_fix),
+        )
+    elif action == "decision_park":
+        kw["decision_park"] = True
+    return event(
+        OrchestratorEventType.PLAN_LEDGER_RECORDED,
+        ticket_id=ticket,
+        action=action,
+        **kw,
+    )
+
+
 def jsonl(events: Iterable[OrchestratorEvent]) -> str:
     return "".join(e.model_dump_json() + "\n" for e in events)
 
