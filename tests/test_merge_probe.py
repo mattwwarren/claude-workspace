@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from cw import merge_probe
+from cw._git import run_git
 from cw._text import WITHHELD
 from cw.merge_probe import (
     PROBE_TIMEOUT_SECONDS,
@@ -609,7 +610,6 @@ class TestFailureDetailRedactsBeforeCut:
         token = "ghp_" + "a" * 36
         prefix = "git merge-tree exited 129: "
         line = "x" * (merge_probe._DETAIL_LIMIT - len(prefix) - 20) + token
-        real = merge_probe.run_git
 
         def _fake(
             argv: list[str],
@@ -620,7 +620,7 @@ class TestFailureDetailRedactsBeforeCut:
         ) -> subprocess.CompletedProcess[str]:
             if argv[0] == "merge-tree":
                 return subprocess.CompletedProcess(argv, 129, "", line + "\n")
-            return real(argv, cwd=cwd, capture_output=True, timeout=timeout)
+            return run_git(argv, cwd=cwd, capture_output=True, timeout=timeout)
 
         monkeypatch.setattr(merge_probe, "run_git", _fake)
 

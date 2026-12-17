@@ -4300,7 +4300,8 @@ class TestGhStderrRedactedAtEveryCallSite:
     _TOKEN = "ghp_" + "a" * 36
 
     def _straddling(self, head: str = "") -> str:
-        return head + "x" * (_mod.GH_STDERR_LIMIT - len(head) - 20) + self._TOKEN
+        limit: int = _mod.GH_STDERR_LIMIT
+        return head + "x" * (limit - len(head) - 20) + self._TOKEN
 
     def _assert_redacted(self, text: str) -> None:
         assert "aaaa" not in text

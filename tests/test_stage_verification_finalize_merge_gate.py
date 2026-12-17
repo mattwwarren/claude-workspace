@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import pytest
 
-from cw import merge_probe
+from cw._git import run_git
 from cw.merge_probe import MergeTreeResult
 from cw.stage_verification.finalize_merge_gate import (
     ABSENT_FRICTION,
@@ -568,7 +568,6 @@ class TestRealMergeTree:
         ``merge_probe.failure_detail`` redaction keeps the token out of the clause."""
         h.mine((9, "dev/other")).diff(9, "src/a.py")
         self._other_pr_ref(h, 9, "x = 2\n")
-        real = merge_probe.run_git
 
         def _wrapper(
             argv: list[str], **kwargs: Any
@@ -577,7 +576,7 @@ class TestRealMergeTree:
                 return subprocess.CompletedProcess(
                     argv, 129, "", "error: " + _TOKEN + "\n"
                 )
-            return real(argv, **kwargs)
+            return run_git(argv, **kwargs)
 
         with patch("cw.merge_probe.run_git", _wrapper):
             (clause,) = h.run().conflicts
