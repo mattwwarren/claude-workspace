@@ -979,6 +979,11 @@ elements:
       claude-native: {disposition: implemented}
       codex: {disposition: deferred, ref: {kind: ticket, number: 2464}, note: "codex review has no built-in adjudication or reviewer roster"}
       opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
+  review.unrun-tests-and-gates-are:
+    cells:
+      claude-native: {disposition: implemented}
+      codex: {disposition: implemented, ref: {kind: code, path: src/cw/codex_review/_verdict/_health.py, symbol: _derive_health}, note: "Codex treats completed degraded reviews as advisory (#4393). Claude-native reviewers record an environment-only limitation in detail."}
+      opencode: {disposition: deferred, ref: {kind: ticket, number: 3059}, note: "not carried by the hand-written prompt"}
   review.clean-answer:
     cells:
       claude-native: {disposition: implemented}
