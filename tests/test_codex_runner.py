@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
@@ -271,3 +272,30 @@ def test_real_runner_no_stdin_is_backward_compatible(tmp_path: Path) -> None:
     result = runner.run(tmp_path, ["cat"], None)
     assert result.returncode == 0
     assert result.stdout == ""
+
+
+def test_real_runner_redacts_stderr_before_the_4000_cut(tmp_path: Path) -> None:
+    """A token straddling the 4000-character cut leaves no value fragment (#4043)."""
+    token = "ghp_" + "a" * 36
+    script = "import sys; sys.stderr.write(" + repr(token + "x" * 3980) + ")"
+    result = RealCodexRunner().run(tmp_path, [sys.executable, "-c", script], 30)
+    assert "aaaa" not in result.stderr
+    assert "<redacted>" in result.stderr
+
+
+class TestRealRunnerWithholdsNextLineValues:
+    """A value on the line after a bare marker is withheld before the cut (#4043)."""
+
+    def test_next_line_multi_word_value_never_reaches_the_result(
+        self, tmp_path: Path
+    ) -> None:
+        # A real subprocess writes a bare marker then a multi-word value. Redaction
+        # alone consumes only the first word of the value; withholding removes all.
+        script = (
+            "import sys; sys.stderr.write('token:\\nalpha beta gamma\\n');"
+            "sys.stderr.flush()"
+        )
+        result = RealCodexRunner().run(tmp_path, [sys.executable, "-c", script], 30)
+        assert "beta" not in result.stderr
+        assert "gamma" not in result.stderr
+        assert "withheld" in result.stderr

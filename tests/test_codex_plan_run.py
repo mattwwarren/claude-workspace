@@ -51,6 +51,7 @@ from cw.plan_review import (
     PLAN_RULE_DOWNGRADE_FRICTION_PREFIX,
 )
 from cw.plan_review._plan_rules import PLAN_RULE_LIST_VERSION
+from cw.stage_verification.posted_text import WITHHELD
 from cw.tracker import TRACKER_GITHUB_ISSUES, TRACKER_LINEAR
 from tests._backend_mcp_helpers import (
     McpStage,
@@ -65,6 +66,7 @@ from tests._shared.cli_preflight import (
 )
 from tests._shared.codex_limit_streams import USAGE_LIMIT_MESSAGE, usage_limit_result
 from tests._shared.outbox_builders import entries_for
+from tests._shared.secret_cut_cases import CUT_LEAK_MARKER, CUT_SECRET_CASES
 from tests._tool_fakes import (
     CodexReply,
     FakeGhCli,
@@ -1041,6 +1043,30 @@ def test_a_secret_on_the_plan_turn_stderr_is_redacted(
     assert "hunter2" not in result.blocker.details
 
 
+@pytest.mark.parametrize(
+    ("secret", "marker"),
+    [
+        pytest.param("password = synthetic-pw", WITHHELD, id="spaced-assignment"),
+        *CUT_SECRET_CASES,
+    ],
+)
+def test_a_nonzero_turn_redacts_secrets_in_the_blocker_details(
+    harness: Callable[..., Harness], secret: str, marker: str
+) -> None:
+    # The fake runner leaves stderr raw, exercising the shared turn classifier.
+    h = harness()
+    h.runner.add(
+        stdin_contains(PLAN_TURN),
+        CodexRunResult(returncode=2, stdout="", stderr=secret),
+    )
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert "synthetic-pw" not in result.blocker.details
+    assert CUT_LEAK_MARKER not in result.blocker.details
+    assert marker in result.blocker.details
+
+
 # --- tracker paths -----------------------------------------------------------
 
 
@@ -1691,3 +1717,20 @@ def test_a_stale_approval_is_not_covered(harness: Callable[..., Harness]) -> Non
     ledger = _ledger()
     assert ledger.reviewed
     assert not ledger.covers(row.plan_approved_fingerprint)
+
+
+def test_a_nonzero_turn_keeps_a_long_single_line_cause(
+    harness: Callable[..., Harness],
+) -> None:
+    # The PLAN blocker keeps the 500-character tail; the 120-character posted-text
+    # line cap used to cut this cause to its first 120 characters (#4043).
+    cause = "cause-" + "q" * 300 + "-end"
+    h = harness()
+    h.runner.add(
+        stdin_contains(PLAN_TURN),
+        CodexRunResult(returncode=2, stdout="", stderr=cause),
+    )
+    result = h.run()
+    assert result.blocker is not None
+    assert result.blocker.reason == "codex_error"
+    assert cause in result.blocker.details

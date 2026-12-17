@@ -60,3 +60,82 @@ def redact(text: str) -> str:
     for pattern in _SECRET_PATTERNS:
         text = pattern.sub(_REDACTION_PLACEHOLDER, text)
     return text
+
+
+# Secret-withholding scanner (#4043). It lives in this leaf so modules that must
+# not import `cw.stage_verification` (`merge_probe`, `codex_runner`) can withhold
+# before they redact or cut. `cw.stage_verification.posted_text` re-exports it.
+WITHHELD = "<source text withheld: looks like a secret assignment>"
+
+# An assignment (`=` or `:`) to an identifier, dotted name or quoted key. The
+# identifier is taken as one run, then checked for a secret word in Python, so a
+# run holding many keywords is scanned once. A regex that wrapped the keyword in
+# `[\w.]*` on both sides backtracked quadratically on such a run.
+_ASSIGNMENT = re.compile(
+    r"(?i)(?<![\w.\-])[\"']?([\w.\-]*[\w.])[\"']?\s*(?::\s*\w+\s*)?[:=]"
+)
+_SECRET_WORD = re.compile(
+    r"(?i)secret|passw(?:or)?d|token|api[_-]?key|private[_-]?key|credential"
+)
+_AWS_KEY_ID = re.compile(r"\bA(?:KIA|SIA)[0-9A-Z]{16}\b")
+_BEARER = re.compile(r"(?i)bearer")
+
+
+def _secret_assignments(line: str) -> list[re.Match[str]]:
+    """The assignment matches on *line* whose identifier names a secret.
+
+    A non-secret match resumes the scan at the end of its identifier, not the end
+    of the match: an annotation (``run: password=``) can hold the next secret
+    assignment, and ``finditer`` would have swallowed it.
+    """
+    found: list[re.Match[str]] = []
+    pos = 0
+    while (match := _ASSIGNMENT.search(line, pos)) is not None:
+        if _SECRET_WORD.search(match.group(1)):
+            found.append(match)
+            pos = match.end()
+        else:
+            pos = match.end(1)
+    return found
+
+
+def looks_like_secret(line: str) -> bool:
+    """Whether *line* assigns a secret-named identifier or holds an AWS key id."""
+    return bool(_secret_assignments(line) or _AWS_KEY_ID.search(line))
+
+
+def _awaits_value(line: str) -> bool:
+    """Whether a secret *line* ends at its operator, so the value is on the next line.
+
+    Uses the last secret assignment on the line, so ``a_token=1 b_token=`` awaits
+    a value. A trailing ``Bearer`` scheme word still awaits the token.
+    """
+    matches = _secret_assignments(line)
+    if not matches:
+        return False
+    rest = line[matches[-1].end() :].strip()
+    return rest == "" or _BEARER.fullmatch(rest) is not None
+
+
+def withhold_secret_lines(text: str, *, unescape: bool = False) -> str:
+    """Replace secret lines of *text* with WITHHELD, and a value after a bare marker.
+
+    A blank line is kept and does not clear the pending state, so the value after
+    it is still withheld. A plain value line clears the state: withholding is
+    bounded to one non-blank line per marker. *unescape* checks each line with
+    ``\\"`` read as ``"``, for JSON-escaped output.
+    """
+    out: list[str] = []
+    owed = False
+    for line in text.splitlines():
+        if not line.strip():
+            out.append(line)
+            continue
+        probe = line.replace('\\"', '"') if unescape else line
+        secret = looks_like_secret(probe)
+        if owed or secret:
+            out.append(WITHHELD)
+            owed = secret and _awaits_value(probe)
+        else:
+            out.append(line)
+    return "\n".join(out)

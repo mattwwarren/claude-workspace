@@ -58,7 +58,11 @@ from cw.stage_verification.impl_block import (
     ImplBlock,
     RefusalKind,
 )
-from cw.stage_verification.posted_text import is_secret_scanner, redact_and_cap
+from cw.stage_verification.posted_text import (
+    is_secret_scanner,
+    redact_and_cap,
+    redacted_tail,
+)
 from cw.worktree import _parse_numstat_totals
 
 if TYPE_CHECKING:
@@ -85,7 +89,6 @@ _APPROVED_HEAD: Final = re.compile(r"[0-9a-f]{40,64}")
 _EXIT_DRIFT: Final = 1
 _EXIT_USAGE: Final = 2
 _MAX_LISTED: Final = 20
-_STDERR_TAIL_CHARS: Final = 500
 _SHA_PREFIX_CHARS: Final = 12
 _GIT_OK: Final = 0
 _TOUCHED_FILE: Final = "touched-files.txt"
@@ -451,7 +454,7 @@ def _verdict(stdout: str) -> dict[str, Any] | None:
 def _drift_block(verdict: dict[str, Any] | None, stderr: str) -> ImplBlock:
     """The exit-1 disposition: a valid verdict is drift, else a tooling failure."""
     if verdict is None or "triggered" not in verdict:
-        tail = redact_and_cap(stderr.strip()[-_STDERR_TAIL_CHARS:])
+        tail = redacted_tail(stderr)
         return ImplBlock(
             IMPL_FAILED,
             "the scope-conformance script exited 1 without a valid JSON verdict "
@@ -549,7 +552,7 @@ def _scope_outcome(
     if done.returncode == _EXIT_USAGE:
         note = UNPARSED_FRICTION_PREFIX + redact_and_cap(done.stderr.strip())
         return None, [*friction, note]
-    tail = redact_and_cap(done.stderr.strip()[-_STDERR_TAIL_CHARS:])
+    tail = redacted_tail(done.stderr)
     block = ImplBlock(
         IMPL_FAILED,
         f"the scope-conformance script exited {done.returncode}: {tail}",
@@ -718,7 +721,5 @@ def commit_failure_block(exc: subprocess.CalledProcessError) -> ImplBlock:
             f"turn for it. {breach.details}"
         )
         return ImplBlock(CODEX_FIX_HOOK_FAILED, details)
-    tail = redact_and_cap(
-        (exc.stderr or exc.stdout or "").strip()[-_STDERR_TAIL_CHARS:]
-    )
+    tail = redacted_tail(exc.stderr or exc.stdout or "")
     return ImplBlock(CODEX_ERROR, f"git commit failed (exit {exc.returncode}): {tail}")

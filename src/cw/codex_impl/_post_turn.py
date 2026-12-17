@@ -47,7 +47,7 @@ from cw.stage_verification.impl_merge_adopt import (
     merge_unresolved_block,
 )
 from cw.stage_verification.impl_merge_scope import TurnScope, measure_turn_scope
-from cw.stage_verification.posted_text import redact_and_cap
+from cw.stage_verification.posted_text import redacted_tail
 from cw.stage_verification.push import push_and_verify_head
 
 if TYPE_CHECKING:
@@ -58,7 +58,6 @@ if TYPE_CHECKING:
     from cw.codex_impl._pre_turn import _Flow
     from cw.codex_impl._run import _Run
 
-_STDERR_TAIL_CHARS: Final = 500
 _NO_CHANGE_DETAILS: Final = (
     "repair_turn_made_no_change: the repair turn left the tree unchanged, so "
     "there is nothing to commit; the feedback was not addressed"
@@ -216,9 +215,7 @@ def _push(run: _Run) -> ImplBlock | None:
     try:
         push_and_verify_head(run.worktree, sha)
     except subprocess.CalledProcessError as exc:
-        tail = redact_and_cap(
-            (exc.stderr or exc.stdout or "").strip()[-_STDERR_TAIL_CHARS:]
-        )
+        tail = redacted_tail(exc.stderr or exc.stdout or "")
         return ImplBlock(
             IMPL_NOT_PUSHED,
             f"the IMPL commit {sha[:12]} was made locally but not pushed "

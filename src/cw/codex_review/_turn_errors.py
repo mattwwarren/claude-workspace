@@ -22,6 +22,7 @@ from cw.codex_review._const import (
     CODEX_USAGE_LIMIT,
 )
 from cw.stage_verification.posted_text import (
+    OUTPUT_TAIL_CHARS,
     redact_and_cap,
     redacted_tail,
     withhold_secret_lines,
@@ -149,7 +150,12 @@ def _classify_turn_failure(result: CodexRunResult, *, label: str) -> TurnFailure
             retry_eligible=True,
         )
     headline = f"the {label} turn exited {result.returncode}"
-    tail = redacted_tail(result.stderr)
+    # Preserve PLAN's original 500-character allowance for a one-line cause.
+    tail = (
+        redacted_tail(result.stderr, max_line_chars=OUTPUT_TAIL_CHARS)
+        if label == "PLAN"
+        else redacted_tail(result.stderr)
+    )
     if message:
         return TurnFailure(
             CODEX_ERROR, f"{headline}: {message}; stderr: {tail}", retry_eligible=False
