@@ -103,6 +103,12 @@ SMALL_PLAN = (
     "## Adopted Assumptions\n\n1. **Widgets are blue.** Adopted.\n"
 )
 LARGE_PLAN = SMALL_PLAN.replace("small", "large")
+# The widget plans list the implementation file without its matching test.
+MISSING_TEST_RULE = {
+    "check": "2",
+    "rule_id": "C2.1",
+    "rule_evidence": "Files Modified lists src/cw/widget.py without a test file.",
+}
 
 _STAGE_EVENTS = [
     OrchestratorEventType.STAGE_ENTERED,
@@ -566,7 +572,9 @@ def test_a_station_block_leaves_an_existing_plan_untouched(
     plan_md_path = _seed_plan_md(h, _OLD_PLAN.encode())
     add_stations(
         add_turn(h.runner),
-        reviewer=station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+        reviewer=station_findings_doc(
+            PLAN_REVIEWER, severity="MUST_FIX", plan_fields=MISSING_TEST_RULE
+        ),
     )
     _failed_revision(h.runner)
 
@@ -719,7 +727,9 @@ def test_a_blocking_station_parks_and_keeps_the_draft(
     h = harness()
     add_stations(
         add_turn(h.runner),
-        reviewer=station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+        reviewer=station_findings_doc(
+            PLAN_REVIEWER, severity="MUST_FIX", plan_fields=MISSING_TEST_RULE
+        ),
     )
     _failed_revision(h.runner)
     result = h.run()
@@ -751,7 +761,9 @@ def test_a_station_block_fingerprint_is_the_on_disk_draft(
     h.draft_path().write_text(leading + "old body\n", encoding="utf-8")
     add_stations(
         add_turn(h.runner),
-        reviewer=station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+        reviewer=station_findings_doc(
+            PLAN_REVIEWER, severity="MUST_FIX", plan_fields=MISSING_TEST_RULE
+        ),
     )
     _failed_revision(h.runner)
 
@@ -1586,7 +1598,9 @@ def test_a_binding_must_fix_run_records_its_findings(
     h = harness()
     add_stations(
         add_turn(h.runner),
-        reviewer=station_findings_doc(PLAN_REVIEWER, severity="MUST_FIX"),
+        reviewer=station_findings_doc(
+            PLAN_REVIEWER, severity="MUST_FIX", plan_fields=MISSING_TEST_RULE
+        ),
     )
     _failed_revision(h.runner)
     result = h.run()

@@ -4398,7 +4398,7 @@ still writes no cw state.
     rule id (`none` if absent, `other` if malformed) and kind, e.g. `C1.4/gap`.
     `would_be_downgrades` and `applied_downgrades` count lower effective
     severities inside the delta while the rule bar was off and on respectively.
-    Applied downgrades stay zero until activation (#4400).
+    Applied downgrades count only reviews run with the rule bar active (v1.131.0 onward).
   - Ledger figures need event coverage and at least one ledger event for
     the ticket. A positive deadlock count stands even without ledger events.
     Events are best effort. Missing events may cause undercounts.
@@ -5281,11 +5281,10 @@ document; cw, outside the turn, does everything else:
     `plan rule downgrade: ` token (see **Rule bar.**).
   - **Rule bar (RFC 0024 P10).** A `MUST_FIX` the closed rule list does not
     support is recorded at effective severity `SHOULD_FIX` with a
-    `plan rule downgrade: ` token. `RULE_BAR_ACTIVE`
-    (`cw.plan_ledger._review`, shipped `False`) decides for both PLAN lanes
-    whether that effective severity gates. It is a code constant, so turning
-    it on needs a release and a `cw dev-queue serve` restart. No ledger is
-    rewritten: from the restart an open downgraded gap stops blocking,
+    `plan rule downgrade: ` token. Since v1.131.0, `RULE_BAR_ACTIVE` is
+    enabled in `cw.plan_ledger._review` for both PLAN lanes. Restart
+    `cw dev-queue serve` after upgrading. Existing ledgers remain intact.
+    After restart, an open downgraded gap stops blocking,
     `approve` and the auto-adopt recipe stop treating it as pending, and it
     stays an open implementation obligation. A stored deadlock on such a
     record clears at the next binding review.

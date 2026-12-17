@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -46,6 +47,7 @@ from tests._shared.plan_round_harness import (
     LARGE,
     PLAN,
     REVISED,
+    document,
 )
 from tests._shared.plan_round_harness import (
     MUST_FIX as _MUST_FIX,
@@ -378,12 +380,22 @@ def _downgrade_tokens(result: AutoDevResult) -> list[str]:
     ]
 
 
+def _gap_with_downgrade() -> CodexRunResult:
+    """A mapped gap drives revision while a separate finding tests friction."""
+    doc = document(_must_fix())
+    unmapped = document(station_findings_doc(PLAN_REVIEWER, severity=_MUST_FIX))
+    finding = unmapped["findings"][0]
+    finding["summary"] = "Unmapped concern about the widget"
+    doc["findings"].append(finding)
+    return CodexRunResult(0, "", "", output_file_content=json.dumps(doc))
+
+
 def test_a_revision_keeps_the_first_rounds_records(
     harness: Callable[..., Harness],
 ) -> None:
     h = harness()
     add_turn(h.runner, PLAN)
-    _stations(h, reviewer=[_must_fix(), reviewer_reply()])
+    _stations(h, reviewer=[_gap_with_downgrade(), reviewer_reply()])
     _revision(h, revise_turn_result(REVISED))
     result = h.run()
     assert result.status == "stage_complete"
@@ -397,7 +409,7 @@ def test_a_persisting_must_fix_records_both_rounds(
     h = harness()
     add_turn(h.runner, PLAN)
     still_open = reviewer_reply(default_status="open", severity=_MUST_FIX)
-    _stations(h, reviewer=[_must_fix(), still_open, still_open])
+    _stations(h, reviewer=[_gap_with_downgrade(), still_open, still_open])
     _revision(h, revise_turn_result(REVISED))
     result = h.run()
     assert result.blocker is not None
@@ -412,19 +424,19 @@ def _soundness_block(h: Harness) -> AbstractContextManager[object]:
 
 
 def _capacity(h: Harness) -> AbstractContextManager[object]:
-    _stations(h, reviewer=[_must_fix()])
+    _stations(h, reviewer=[_gap_with_downgrade()])
     _revision(h, _CAPACITY)
     return nullcontext()
 
 
 def _invalid_revision(h: Harness) -> AbstractContextManager[object]:
-    _stations(h, reviewer=[_must_fix()])
+    _stations(h, reviewer=[_gap_with_downgrade()])
     _revision(h, revise_turn_result(""))
     return nullcontext()
 
 
 def _gate_failure(h: Harness) -> AbstractContextManager[object]:
-    _stations(h, reviewer=[_must_fix()])
+    _stations(h, reviewer=[_gap_with_downgrade()])
     _revision(h, revise_turn_result(PLAN.replace("small", "large")))
     return nullcontext()
 
@@ -435,7 +447,7 @@ def _refused_revision(run: _Run, *_args: object, **_kwargs: object) -> RevisionO
 
 
 def _launch_refused(h: Harness) -> AbstractContextManager[object]:
-    _stations(h, reviewer=[_must_fix()])
+    _stations(h, reviewer=[_gap_with_downgrade()])
     return patch("cw.codex_plan._rounds.revise_plan", side_effect=_refused_revision)
 
 
@@ -444,7 +456,7 @@ def _refused_reemit(run: _Run, *_args: object, **_kwargs: object) -> _Exit:
 
 
 def _reemit_exit(h: Harness) -> AbstractContextManager[object]:
-    _stations(h, reviewer=[_must_fix()])
+    _stations(h, reviewer=[_gap_with_downgrade()])
     _revision(h, revise_turn_result(PLAN))
     return patch("cw.codex_plan._rounds.repair_gate_set_b", side_effect=_refused_reemit)
 
@@ -493,7 +505,7 @@ def test_a_revised_large_plan_park_carries_the_prior_records(
     }
     h = harness(task_updates=approval)
     add_turn(h.runner, large, tier="large")
-    _stations(h, reviewer=[_must_fix(), _clean(), _clean()])
+    _stations(h, reviewer=[_gap_with_downgrade(), _clean(), _clean()])
     _revision(h, revise_turn_result(REVISED.replace("small", "large")))
     result = h.run()
     assert result.status == "plan_pending_approval"

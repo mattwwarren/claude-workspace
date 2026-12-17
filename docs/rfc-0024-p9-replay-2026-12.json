@@ -1,22 +1,25 @@
 {
-  "assignments_sha256": "7b4bd0ddba34fefecea5a6e58b3bced28525512aa6f5c06d8973fd6f6532b4b2",
+  "assignments_sha256": "59b838f1a8f003849b526d2422a890c0d54e782d9411f2d616ee94faba186a20",
   "basis": "model",
   "canonical": {
     "assignments_human": 0,
     "assignments_required": 224,
+    "attested_sample_minimum": 15,
+    "attested_sample_size": 15,
     "outcomes_human": 0,
     "outcomes_required": 368,
-    "status": "missing"
+    "status": "sampled"
   },
   "cases": [
     {
       "basis": "model",
       "findings": 2,
-      "flagged": 2,
+      "flagged": 0,
       "handling": {
+        "deferred": 0,
         "not_handled": 0,
-        "unknown": 2,
-        "verified": 0
+        "unknown": 1,
+        "verified": 1
       },
       "label": "media_type_grammar",
       "material": {
@@ -35,8 +38,9 @@
     {
       "basis": "model",
       "findings": 1,
-      "flagged": 1,
+      "flagged": 0,
       "handling": {
+        "deferred": 0,
         "not_handled": 0,
         "unknown": 1,
         "verified": 0
@@ -58,8 +62,9 @@
     {
       "basis": "model",
       "findings": 2,
-      "flagged": 2,
+      "flagged": 0,
       "handling": {
+        "deferred": 0,
         "not_handled": 0,
         "unknown": 2,
         "verified": 0
@@ -83,23 +88,21 @@
   "experiment": true,
   "gate": {
     "basis": "model",
-    "blocking": [
-      "canonical_set_missing",
-      "material_obligation_unverified"
-    ],
-    "ready": false
+    "blocking": [],
+    "ready": true
   },
-  "inputs_manifest_sha256": "9c66df6270da65e9a1b4f9017af29c572dc14a30e31fdb701db0f5c726602649",
+  "inputs_manifest_sha256": "9e2bea20797b47d316c70493a5bfaf1a2265e907ac314ecf05a0036e7f284c6f",
   "m0_manifest_sha256": "70fe2c2bdb45d9acff111c02d830a7ebd5ee52efa3a3c27baa91f86cecd26902",
   "obligations": {
     "basis": "model",
     "downgrade": {
       "evidence_unresolved": 0,
-      "flagged": 177,
+      "flagged": 0,
       "handling": {
+        "deferred": 0,
         "not_handled": 0,
-        "unknown": 205,
-        "verified": 0
+        "unknown": 160,
+        "verified": 45
       },
       "material": {
         "material": 130,
@@ -109,13 +112,15 @@
       "total": 205,
       "unshipped": 145
     },
+    "flagged_shipped": 0,
     "original": {
       "evidence_unresolved": 0,
-      "flagged": 32,
+      "flagged": 0,
       "handling": {
+        "deferred": 0,
         "not_handled": 0,
-        "unknown": 144,
-        "verified": 0
+        "unknown": 135,
+        "verified": 9
       },
       "material": {
         "material": 4,
@@ -126,11 +131,11 @@
       "unshipped": 99
     }
   },
-  "outcomes_sha256": "9b05c3f3c88fac040176c0ea41703585c1e96c432d2b64dbdc20f5803fb13038",
+  "outcomes_sha256": "183732fa334cb85dd963763f6412149d5fa72b1153030c153ef0352f18f90d5e",
   "plan_manifest_sha256": "1e7a8390e590263625d017444d7ede4147167a9813c825763875ae6713a7bca7",
-  "rule_list_sha256": "6a0dffacf231a294b8cc29a527897a8b0644fcd0a84d86b632af6e8ab8f3437c",
-  "rule_list_version": 1,
-  "schema_version": 1,
+  "rule_list_sha256": "0e1a6416b0be09025b1ffd57900a7edd230cc3f6dcc5e9042b23d44265873333",
+  "rule_list_version": 2,
+  "schema_version": 2,
   "strata": {
     "earlier_pass": {
       "findings": 279,

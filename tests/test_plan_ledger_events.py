@@ -140,7 +140,7 @@ def test_a_binding_review_emits_one_event_with_new_must_fix(
         "client": ACME,
         "action": "review",
         "binding": True,
-        "rule_bar_active": False,
+        "rule_bar_active": True,
         "decision_park": False,
         "must_fix": [
             {

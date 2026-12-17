@@ -62,7 +62,7 @@ def _anchored(finding_id: str, line: int = 5, **updates: object) -> LedgerFindin
         "section_heading": section.heading,
         "section_hash": section.sha256,
         "original_severity": "MUST_FIX",
-        "effective_severity": "MUST_FIX",
+        "effective_severity": updates.get("original_severity", "MUST_FIX"),
     }
     data.update(updates)
     return _record(finding_id, **data)
@@ -349,7 +349,7 @@ def test_a_mapped_must_fix_gates_in_both_states(
     monkeypatch: pytest.MonkeyPatch, active: bool
 ) -> None:
     monkeypatch.setattr(ledger_review, "RULE_BAR_ACTIVE", active)
-    record = _anchored(OPEN_1)
+    record = _anchored(OPEN_1, rule_id="C2.1")
     assert blocking_gaps(_ledger(record)) == (record,)
 
 

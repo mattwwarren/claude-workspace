@@ -85,9 +85,9 @@ prose field (`file`, `summary`, `consequence`, `suggested_fix`, `evidence`,
 `rule_evidence`); `check`, `category` and `rule_id` are the model's stripped
 strings (`null` when blank or not a string), unsanitized. The full text,
 plan fields included, is in the sibling `-document-` file's `plan_findings`.
-The sidecar never gates. The ledger gates at the original severity while
-`RULE_BAR_ACTIVE` (`cw.plan_ledger._review`) is off, and at the effective
-severity once it is on (RFC 0024 P10).
+The sidecar never gates. With `RULE_BAR_ACTIVE` enabled in
+`cw.plan_ledger._review`, the ledger gates at the effective severity on
+both planning lanes (RFC 0024 P10).
 
 ## Retention
 

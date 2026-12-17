@@ -887,24 +887,22 @@ class TestCommittedReport:
         assert report["strata"]["terminal"]["shipped_at_freeze"]["shipped"] == 27
         assert report["strata"]["earlier_pass"]["shipped_at_freeze"]["shipped"] == 87
 
-    def test_basis_and_canonical_set_are_model_and_missing(
-        self, report: dict[str, Any]
-    ) -> None:
+    def test_model_basis_has_an_attested_sample(self, report: dict[str, Any]) -> None:
         assert report["basis"] == "model"
         assert report["experiment"] is True
-        assert report["canonical"]["status"] == "missing"
+        assert report["canonical"]["status"] == "sampled"
         assert report["canonical"]["assignments_human"] == 0
         assert report["canonical"]["outcomes_human"] == 0
-        assert report["schema_version"] == 1
-        assert "attested_sample_size" not in report["canonical"]
-        assert "flagged_shipped" not in report["obligations"]
+        assert report["schema_version"] == 2
+        assert report["canonical"]["attested_sample_size"] == 15
+        assert report["canonical"]["attested_sample_minimum"] == 15
 
-    def test_gate_is_closed_with_consistent_codes(self, report: dict[str, Any]) -> None:
+    def test_gate_is_ready_for_both_lanes(self, report: dict[str, Any]) -> None:
+        assert ledger_review.RULE_BAR_ACTIVE
+        assert report["obligations"]["flagged_shipped"] == 0
         gate = report["gate"]
-        assert gate["ready"] is False
-        assert "canonical_set_missing" in gate["blocking"]
-        assert "material_obligation_unverified" in gate["blocking"]
-        assert "named_case_missing" not in gate["blocking"]
+        assert gate["ready"] is True
+        assert gate["blocking"] == []
         assert all(c["findings"] > 0 for c in report["cases"])
 
     def test_committed_strings_are_closed_vocabulary_or_digests(
@@ -955,12 +953,9 @@ class TestActivationRefusal:
         """R3: the shipped constant may not outrun the committed report's gate."""
         gate = json.loads(_COMMITTED_JSON.read_text(encoding="utf-8"))["gate"]
         assert _activation_refusals(ledger_review.RULE_BAR_ACTIVE, gate) == []
-        assert _activation_refusals(True, gate)
 
-    def test_committed_report_predates_the_current_rule_list(self) -> None:
-        """R8: stale until #4400 regenerates the report and updates this test."""
+    def test_committed_report_matches_the_current_rule_list(self) -> None:
         report = json.loads(_COMMITTED_JSON.read_text(encoding="utf-8"))
-        assert report["rule_list_version"] == 1
-        assert PLAN_RULE_LIST_VERSION == 2
+        assert report["rule_list_version"] == PLAN_RULE_LIST_VERSION
         current = hashlib.sha256(render_rule_list("codex").encode("utf-8")).hexdigest()
-        assert report["rule_list_sha256"] != current
+        assert report["rule_list_sha256"] == current
