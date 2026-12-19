@@ -715,7 +715,7 @@ def load_state() -> CwState:
         return CwState.model_validate(raw)
 
 
-def save_state(state: CwState) -> None:
+def save_state(state: CwState, *, retirement_confirmation: str | None = None) -> None:
     """Persist session state to disk atomically.
 
     On the first write over a legacy-schema file, copies the pre-migration
@@ -726,8 +726,10 @@ def save_state(state: CwState) -> None:
         path = state_file()
         refuse_real_state_write(path)
         state_dir().mkdir(parents=True, exist_ok=True)
+        _state_backup.backup_retired_sessions(
+            path, confirmation=retirement_confirmation
+        )
         _state_backup.backup_legacy_state(path)
-        _state_backup.backup_retired_sessions(path)
         atomic_write_text(path, state.model_dump_json(indent=2))
 
 

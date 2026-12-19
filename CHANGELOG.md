@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Session state v22 drops legacy interactive rows and reports the count. Workers no longer carry an origin field. Drain all running tasks before upgrading and restart `cw dev-queue serve` after the upgrade (#2132).
+- Session state v22 drops legacy interactive rows and reports the count. Workers no longer carry an origin field. Drain all running tasks and stop writers before upgrading. Run `cw migrate-sessions` on the upgraded build. Review the IDs before running `cw migrate-sessions --confirm <digest>` if prompted. The private backup and JSON audit are saved beside `sessions.json`. Restart `cw dev-queue serve` afterwards (#2132).
 
 ### Fixed
 

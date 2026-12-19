@@ -11,6 +11,25 @@ contract the monitoring step reads, see
 > how-to — driving a sprint with cw from any repo — run **`cw guide`** (a version-matched
 > guide bundled with the tool).
 
+### Upgrading session state from before v22
+
+1. Check `cw dev-queue status --json` for zero running tasks across all
+   clients. Stop the supervisor and other writers before upgrading.
+2. On the upgraded build run `cw migrate-sessions`. The preview reads
+   the local file without changing it. If there are no interactive rows,
+   skip confirmation.
+3. Review every listed ID. If any session still needs work, keep the
+   service stopped and resolve it on the prior build. Ordinary saves
+   refuse to remove these rows. To retire exactly the reviewed set,
+   run `cw migrate-sessions --confirm <digest>` with the preview digest.
+   A changed file requires a fresh preview.
+4. Keep the private `.sessions.json.v22-<digest>.backup` and matching
+   JSON audit beside `sessions.json`. For recovery, stop all writers,
+   preserve the current file and inspect the backup with the prior build
+   in isolation before reconciling any subsequent changes.
+5. Restart `cw dev-queue serve` on the upgraded build with the original
+   configuration. Verify a single dispatcher owns the lock.
+
 ---
 
 ## 1. Pre-dispatch: fast-forward main
