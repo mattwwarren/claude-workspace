@@ -6,10 +6,10 @@ plugin. Moved from ``tests/conftest.py`` (#2668).
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -296,14 +296,24 @@ CAFE_QUOTED = '"caf\\303\\251.py"'
 def write_non_utf8_named_file(repo: Path, content: str = "x\n") -> str:
     """Create a file whose name is not valid UTF-8 and return its ``fsdecode`` name.
 
-    Skips off Linux: macOS (APFS) rejects non-UTF-8 filenames. The returned
-    name carries a lone surrogate; ``os.fsencode`` gives the original bytes back.
+    The returned name carries a lone surrogate. Skip only when the filesystem
+    rejects that byte sequence, which depends on the mount, not the host OS.
     """
-    if sys.platform != "linux":
-        pytest.skip("non-UTF-8 filenames need a Linux filesystem")
     name = os.fsdecode(NON_UTF8_NAME_BYTES)
-    (repo / name).write_text(content, encoding="utf-8")
+    try:
+        (repo / name).write_text(content, encoding="utf-8")
+    except OSError as exc:
+        if exc.errno != errno.EILSEQ:
+            raise
+        pytest.skip("test filesystem rejects non-UTF-8 filenames")
     return name
+
+
+@pytest.fixture
+def non_utf8_filenames(tmp_path: Path) -> None:
+    """Probe beside the test repository without dirtying its working tree."""
+    name = write_non_utf8_named_file(tmp_path)
+    (tmp_path / name).unlink()
 
 
 def replace_dir_with_file(repo: Path, name: str = "pkg") -> None:

@@ -344,6 +344,11 @@ def declared_server_names(
     return scan.names
 
 
+def is_codex_app(server: str) -> bool:
+    """Codex connector IDs live under apps, outside mcp_servers."""
+    return server.startswith("asdk_app_")
+
+
 def read_backend_mcp(backend: str, server: str, root: Path) -> McpConfigReading:
     """Read whether *backend*'s config declares MCP *server*.
 
@@ -362,6 +367,20 @@ def read_backend_mcp(backend: str, server: str, root: Path) -> McpConfigReading:
         return McpConfigReading(McpState.UNKNOWN, path, loaded)
     servers_key = _CODEX_SERVERS_KEY if is_codex else _OPENCODE_SERVERS_KEY
     state, reason = _server_state(loaded, servers_key, server)
+    if is_codex and state is McpState.ABSENT and is_codex_app(server):
+        apps = loaded.get("apps", {})
+        if isinstance(apps, dict):
+            app = apps.get(server, {})
+            defaults = apps.get("_default", {})
+            if (
+                isinstance(app, dict)
+                and isinstance(defaults, dict)
+                and app.get("enabled", defaults.get("enabled")) is False
+            ):
+                return McpConfigReading(McpState.DISABLED, path, "app disabled")
+        return McpConfigReading(
+            McpState.UNKNOWN, path, "Codex discovers apps at runtime"
+        )
     if state in (McpState.ABSENT, McpState.DISABLED):
         layer = _other_layers(backend, root, path)
         if layer is not None:
