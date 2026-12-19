@@ -2088,13 +2088,15 @@ class TestIsSessionDeadRosterCapture:
     _CAPTURED = datetime(2026, 7, 6, 12, 0, 0, tzinfo=UTC)
     _OLD = _CAPTURED - timedelta(seconds=ROSTER_REGISTRATION_SLACK_SECONDS + 600)
 
-    def _session(self, *, resumed_at: datetime | None) -> Session:
+    def _session(self, *, surface_bound_at: datetime | None) -> Session:
         return _make_session(
-            surface_ref="absent-ref", started_at=self._OLD, resumed_at=resumed_at
+            surface_ref="absent-ref",
+            started_at=self._OLD,
+            surface_bound_at=surface_bound_at,
         )
 
     def test_resumed_after_the_capture_is_not_dead(self) -> None:
-        session = self._session(resumed_at=self._CAPTURED + timedelta(seconds=1))
+        session = self._session(surface_bound_at=self._CAPTURED + timedelta(seconds=1))
 
         assert not _is_session_dead(
             session, {"other"}, roster_captured_at=self._CAPTURED
@@ -2103,7 +2105,7 @@ class TestIsSessionDeadRosterCapture:
     def test_bound_after_the_capture_is_not_dead(self) -> None:
         """#3339: a fresh spawn's ``surface_bound_at`` after the capture spares
         it even though ``started_at`` predates the slack."""
-        session = self._session(resumed_at=None).model_copy(
+        session = self._session(surface_bound_at=None).model_copy(
             update={"surface_bound_at": self._CAPTURED + timedelta(seconds=1)}
         )
 
@@ -2123,12 +2125,12 @@ class TestIsSessionDeadRosterCapture:
         )
 
     def test_both_stamps_before_the_slack_is_dead(self) -> None:
-        session = self._session(resumed_at=self._OLD + timedelta(seconds=1))
+        session = self._session(surface_bound_at=self._OLD + timedelta(seconds=1))
 
         assert _is_session_dead(session, {"other"}, roster_captured_at=self._CAPTURED)
 
     def test_default_none_ignores_a_post_capture_resume(self) -> None:
-        session = self._session(resumed_at=self._CAPTURED + timedelta(seconds=1))
+        session = self._session(surface_bound_at=self._CAPTURED + timedelta(seconds=1))
 
         assert _is_session_dead(session, {"other"})
 
@@ -2136,7 +2138,7 @@ class TestIsSessionDeadRosterCapture:
         assert _is_session_dead(None, set(), roster_captured_at=self._CAPTURED)
 
     def test_present_ref_is_alive(self) -> None:
-        session = self._session(resumed_at=None)
+        session = self._session(surface_bound_at=None)
 
         assert not _is_session_dead(
             session, {"absent-ref"}, roster_captured_at=self._CAPTURED

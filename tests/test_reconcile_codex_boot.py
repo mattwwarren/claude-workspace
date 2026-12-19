@@ -878,7 +878,7 @@ def _replace_with_newer_session(state: CwState) -> None:
 def _resume_in_place(state: CwState) -> None:
     """The same record is resumed onto a new daemon surface (``cw resume``)."""
     state.sessions[0].surface_ref = "resumed-short-id"
-    state.sessions[0].resumed_at = datetime.now(UTC)
+    state.sessions[0].surface_bound_at = datetime.now(UTC)
 
 
 def _completed_since_snapshot(state: CwState) -> None:

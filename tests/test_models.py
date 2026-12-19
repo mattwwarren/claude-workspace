@@ -163,8 +163,7 @@ class TestSession:
         assert s.branch is None
         assert s.surface_ref is None
         assert s.claude_session_id is None
-        assert s.backgrounded_at is None
-        assert s.resumed_at is None
+        assert s.surface_bound_at is None
         assert s.completed_reason is None
         assert s.completed_at is None
 
@@ -212,7 +211,7 @@ class TestSession:
             status=SessionStatus.BACKGROUNDED,
             workspace_path=Path("/dev/null"),
             started_at=datetime(2025, 1, 15, 10, 0, 0, tzinfo=UTC),
-            backgrounded_at=datetime(2025, 1, 15, 12, 0, 0, tzinfo=UTC),
+            surface_bound_at=datetime(2025, 1, 15, 12, 0, 0, tzinfo=UTC),
         )
         json_str = s.model_dump_json()
         restored = Session.model_validate_json(json_str)
@@ -220,7 +219,7 @@ class TestSession:
         assert restored.name == s.name
         assert restored.status == s.status
         assert restored.started_at == s.started_at
-        assert restored.backgrounded_at == s.backgrounded_at
+        assert restored.surface_bound_at == s.surface_bound_at
 
     def test_explicit_id_preserved(self) -> None:
         s = Session(

@@ -82,7 +82,6 @@ class Session(BaseModel):
     branch: str | None = None
     surface_ref: str | None = None
     claude_session_id: str | None = None
-    auto_backgrounded: bool = False
     # #3789: set only by ``cw orchestrator-start`` (never inferred from name,
     # prompt or purpose). A registered orchestrator is exempt from
     # counts_toward_client_ceiling. Defaulted, so old rows load False and no
@@ -119,15 +118,8 @@ class Session(BaseModel):
     # constructs a brand-new Session object, so a fresh episode starts back at 0
     # for free. Same per-session latch shape as consecutive_park_vetoes above.
     consecutive_sentinel_mismatch_vetoes: int = 0
-    backgrounded_at: datetime | None = None
-    resumed_at: datetime | None = None
-    # #3339 — stamped under sessions_lock at the moment a fresh-spawn row that
-    # carries a surface_ref is appended to state (after spawn_bg and its
-    # roster-registration poll returned). started_at is stamped earlier, at
-    # Session() creation, and must not move: it floors transcript location and
-    # event reads. None for older sessions and for resumes (resumed_at covers
-    # those). Read only by session_may_postdate_roster. No schema bump: the
-    # field is defaulted (precedent #2437).
+    # Commit time of the current surface, whether first spawned or rebound
+    # by the resume trigger. Keep started_at as the transcript search floor.
     surface_bound_at: datetime | None = None
     completed_reason: CompletionReason | None = None
     completed_at: datetime | None = None

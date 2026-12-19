@@ -38,7 +38,8 @@ from cw.models.session import Session
 #      totals plus an availability state; None for sessions that recorded none.
 # v21: retired SessionPurpose idea/debt coerced to impl (#2130, RFC 0013 A2).
 # v22: retire session origin and drop legacy interactive rows (#2132).
-CW_STATE_SCHEMA_VERSION = 22
+# v23: retire interactive timing fields and preserve the latest surface binding.
+CW_STATE_SCHEMA_VERSION = 23
 
 
 class CwState(BaseModel):

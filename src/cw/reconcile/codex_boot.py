@@ -818,11 +818,11 @@ def stale_snapshot_reason(
 
     Still the same session (found by id, and the same incarnation: a ``cw
     resume`` keeps the id but moves ``surface_ref`` and stamps
-    ``resumed_at``), still live, and still bound to the task row.
+    ``surface_bound_at``), still live, and still bound to the task row.
     """
-    if (session.surface_ref, session.resumed_at) != (
+    if (session.surface_ref, session.surface_bound_at) != (
         snapshot.surface_ref,
-        snapshot.resumed_at,
+        snapshot.surface_bound_at,
     ):
         return "it was resumed since the snapshot"
     if session.status not in _LIVE_STATUSES:
