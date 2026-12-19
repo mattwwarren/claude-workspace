@@ -12,6 +12,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Resumed engine reviews use the persisted round ID (#4313). Operator views recognize Codex failure reasons including `codex_error` (#4272).
+
 - Codex planning and tracker turns now use the configured tools on built-in apps. A ticket binding with an `asdk_app_…` connector ID can read issues and comments without declaring another MCP server (#3741).
 
 ## [1.131.0] - 2026-12-16

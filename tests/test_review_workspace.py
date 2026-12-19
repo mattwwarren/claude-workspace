@@ -95,6 +95,7 @@ def test_init_persists_roster_and_resume_preserves_returns(tmp_path: Path) -> No
     )
 
     assert resumed.action == "resumed"
+    assert resumed.round_id == "round-1"
     assert resumed.pending_roles == ("Security",)
     assert resumed.completed_roles == ("Code Reviewer",)
     assert _marker(tmp_path)["round_id"] == "round-1"
