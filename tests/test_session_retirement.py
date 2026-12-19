@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from cw._config_migrate import migrate_cw_state
 from cw.config import load_state, save_state
@@ -51,8 +52,11 @@ def test_v21_retains_worker_graph_and_counts_user_rows(
 
 
 def test_malformed_origin_aborts_before_dropping_rows() -> None:
-    rows = [{"origin": "user"}, {"origin": None}]
-    with pytest.raises(TypeError, match="Invalid session origin"):
+    rows = [
+        dict(_make_daemon_session().model_dump(mode="json"), origin="user"),
+        {"origin": None},
+    ]
+    with pytest.raises(ValidationError, match="valid string"):
         migrate_cw_state({"schema_version": 21, "sessions": rows})
     assert len(rows) == 2
 
