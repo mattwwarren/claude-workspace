@@ -577,7 +577,7 @@ class NativeDaemonResumeTriggerAdapter:
                 raise CwError(msg)
             live.surface_ref = new_short_id
             live.status = SessionStatus.ACTIVE
-            live.resumed_at = datetime.now(UTC)
+            live.surface_bound_at = datetime.now(UTC)
 
         try:
             mutate_state(_update)
@@ -599,7 +599,7 @@ class NativeDaemonResumeTriggerAdapter:
     ) -> ResumeTriggerResult:
         """Record the history event and advance the cursor after a commit.
 
-        Past this point state IS committed: surface_ref/status/resumed_at
+        Past this point state IS committed: surface_ref/status/surface_bound_at
         point at the new, genuinely-live process. A failure in the history
         event or the mailbox cursor below must NOT stop the surface (#2212
         review round 2, finding 3, post-commit half) -- that would leave

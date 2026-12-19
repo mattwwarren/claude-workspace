@@ -1130,7 +1130,7 @@ def test_act_spares_session_resumed_after_the_roster_capture(
     """
     state, _ = _seed(home, tmp_path, _limit_tail())
     _in_flight_auto_act(state)
-    state.sessions[0].resumed_at = _NOW + timedelta(seconds=5)
+    state.sessions[0].surface_bound_at = _NOW + timedelta(seconds=5)
     save_state(state)
 
     with caplog.at_level("INFO", logger="cw.reconcile.usage_limit_mid_turn"):
@@ -1152,7 +1152,7 @@ def test_act_spares_session_resumed_inside_the_registration_slack(
     state, _ = _seed(home, tmp_path, _limit_tail())
     _in_flight_auto_act(state)
     slack = timedelta(seconds=ROSTER_REGISTRATION_SLACK_SECONDS)
-    state.sessions[0].resumed_at = _NOW - slack
+    state.sessions[0].surface_bound_at = _NOW - slack
     save_state(state)
 
     assert _resume_in_flight(state, daemon, roster_captured_at=_NOW) == []
@@ -1178,11 +1178,11 @@ def test_act_finishes_when_the_session_is_not_young_enough_to_postdate_the_roste
     if captured == "predates_slack":
         # Resumed 1 s past the slack window before the capture.
         slack = timedelta(seconds=ROSTER_REGISTRATION_SLACK_SECONDS + 1)
-        state.sessions[0].resumed_at = _NOW - slack
+        state.sessions[0].surface_bound_at = _NOW - slack
         save_state(state)
         roster_captured_at = _NOW
     else:
-        state.sessions[0].resumed_at = _NOW + timedelta(seconds=5)
+        state.sessions[0].surface_bound_at = _NOW + timedelta(seconds=5)
         save_state(state)
 
     # The worker is really gone: the fresh roster read confirms it, so the
@@ -1272,7 +1272,7 @@ def test_terminal_session_waits_for_the_roster_not_the_capture(
     """
     state, _ = _seed(home, tmp_path, _limit_tail())
     act = _in_flight_auto_act(state)
-    state.sessions[0].resumed_at = _NOW + timedelta(seconds=5)
+    state.sessions[0].surface_bound_at = _NOW + timedelta(seconds=5)
     state.sessions[0].status = SessionStatus.COMPLETED
 
     assert mid_turn._close_and_request_stop(act) is mid_turn._Stop.PENDING
@@ -1290,7 +1290,7 @@ def test_close_is_done_without_a_surface_ref_despite_the_capture_slack(
 ) -> None:
     state, _ = _seed(home, tmp_path, _limit_tail())
     act = _in_flight_auto_act(state)
-    state.sessions[0].resumed_at = _NOW + timedelta(seconds=5)
+    state.sessions[0].surface_bound_at = _NOW + timedelta(seconds=5)
     state.sessions[0].surface_ref = None
 
     assert mid_turn._close_and_request_stop(act) is mid_turn._Stop.DONE

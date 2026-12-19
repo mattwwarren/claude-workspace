@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Session state v22 drops legacy interactive rows and reports the count. Workers no longer carry an origin field. Drain all running tasks before upgrading and restart `cw dev-queue serve` after the upgrade (#2132).
+- Session state v23 removes interactive timestamps and uses the current surface binding time to guard resumed workers against stale roster snapshots (#2133).
 
 ### Fixed
 

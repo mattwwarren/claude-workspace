@@ -85,11 +85,9 @@ def _display_sessions() -> None:
             continue
 
         if s.status == SessionStatus.ACTIVE:
-            since = _relative_time(s.resumed_at or s.started_at)
+            since = _relative_time(s.surface_bound_at or s.started_at)
         elif s.status == SessionStatus.IDLE:
             since = _relative_time(s.idle_at or s.started_at)
-        elif s.status == SessionStatus.BACKGROUNDED:
-            since = _relative_time(s.backgrounded_at or s.started_at)
         else:
             since = _relative_time(s.started_at)
 
@@ -149,7 +147,7 @@ def _display_status() -> None:
     if active:
         click.echo("Active:")
         for s in active:
-            since = _relative_time(s.resumed_at or s.started_at)
+            since = _relative_time(s.surface_bound_at or s.started_at)
             click.echo(f"  {s.name} (since {since})")
 
     if idled:

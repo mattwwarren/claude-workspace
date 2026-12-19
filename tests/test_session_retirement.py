@@ -23,3 +23,30 @@ def test_v21_retains_worker_graph_and_counts_user_rows(
     assert caplog.messages == ["State v22 dropped 2 legacy USER sessions"]
     assert migrated["sessions"] == expected
     assert CwState.model_validate(migrated).sessions == [parent, worker]
+
+
+@pytest.mark.parametrize("version", [21, 22])
+@pytest.mark.parametrize("resumed", [None, "2026-12-19T10:00:00Z"])
+def test_v23_migration_preserves_surface_and_links(
+    version: int, resumed: str | None
+) -> None:
+    session = _make_daemon_session(
+        id="worker", parent_session_id="parent", worker_session_ids=["child"]
+    )
+    bound = "2026-12-19T08:00:00Z"
+    row = session.model_dump(mode="json")
+    row.update(
+        surface_bound_at=bound,
+        auto_backgrounded=True,
+        backgrounded_at="2026-12-19T09:00:00Z",
+        resumed_at=resumed,
+    )
+    if version == 21:
+        row["origin"] = "daemon"
+    raw = migrate_cw_state({"schema_version": version, "sessions": [row]})
+    assert raw["schema_version"] == 23
+    expected = session.model_dump(mode="json")
+    expected["surface_bound_at"] = resumed or bound
+    assert raw["sessions"] == [expected]
+    saved = CwState.model_validate(raw).model_dump_json()
+    assert CwState.model_validate_json(saved).model_dump(mode="json") == raw

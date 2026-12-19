@@ -1360,8 +1360,8 @@ class TestMigrateCwState:
         with pytest.raises(pydantic.ValidationError):
             load_state()
 
-    def test_current_schema_version_is_22(self) -> None:
-        assert CW_STATE_SCHEMA_VERSION == 22
+    def test_current_schema_version_is_23(self) -> None:
+        assert CW_STATE_SCHEMA_VERSION == 23
 
     def test_load_state_survives_unknown_origin(self, tmp_config_dir: Path) -> None:
         # Simulate a sessions.json from a diverged branch that contains
@@ -2308,24 +2308,24 @@ class TestMigrateCwState:
         """A file already at the current version is not walked per-session."""
         raw = {
             "schema_version": CW_STATE_SCHEMA_VERSION,
-            "sessions": [{"id": "s1", "origin": "delegate"}],
+            "sessions": [{"id": "s1", "auto_backgrounded": True}],
         }
         with caplog.at_level("WARNING", logger="cw._config_migrate"):
             migrated = migrate_cw_state(raw)
-        # Untouched: the origin coercion never ran.
-        assert migrated["sessions"][0]["origin"] == "delegate"
+        # Even an obsolete key survives the current-version fast path.
+        assert migrated["sessions"][0]["auto_backgrounded"] is True
         assert "parent_session_id" not in migrated["sessions"][0]
-        assert not any("unknown origin" in rec.message for rec in caplog.records)
+        assert not caplog.records
         assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION
 
     def test_below_current_schema_version_still_runs_full_walk(self) -> None:
         """Regression guard: an older file still gets the full normalisation."""
         raw = {
             "schema_version": CW_STATE_SCHEMA_VERSION - 1,
-            "sessions": [{"id": "s1", "origin": "delegate"}],
+            "sessions": [{"id": "s1", "auto_backgrounded": True}],
         }
         migrated = migrate_cw_state(raw)
-        assert "origin" not in migrated["sessions"][0]
+        assert "auto_backgrounded" not in migrated["sessions"][0]
         assert migrated["sessions"][0]["parent_session_id"] is None
         assert migrated["schema_version"] == CW_STATE_SCHEMA_VERSION
 

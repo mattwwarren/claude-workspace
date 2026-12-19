@@ -633,7 +633,7 @@ class TestNativeDaemonResumeTriggerAdapter:
         assert result.delivered is True
         assert mock_verify.call_args.args[1] == result.surface_ref
 
-    def test_updates_session_surface_ref_status_and_resumed_at(
+    def test_updates_session_surface_ref_status_and_surface_bound_at(
         self,
         tmp_config_dir: Path,
         sample_client: ClientConfig,
@@ -647,7 +647,7 @@ class TestNativeDaemonResumeTriggerAdapter:
         updated = load_state().sessions[0]
         assert updated.surface_ref == result.surface_ref
         assert updated.status == SessionStatus.ACTIVE
-        assert updated.resumed_at is not None
+        assert updated.surface_bound_at is not None
 
     def test_emits_the_session_resumed_history_event(
         self,

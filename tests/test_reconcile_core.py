@@ -933,7 +933,7 @@ def _seed_parked_concierge_row(
         lambda: OrchestratorConfig(concierge_enabled=True),
     )
     assert snap.captured_at is not None
-    resumed_at = snap.captured_at + (
+    surface_bound_at = snap.captured_at + (
         timedelta(seconds=1)
         if resumed_after_capture
         else -timedelta(seconds=ROSTER_REGISTRATION_SLACK_SECONDS + 600)
@@ -944,7 +944,7 @@ def _seed_parked_concierge_row(
         client="client-a",
         surface_ref="missing-ref",
         worktree_path=None,
-        resumed_at=resumed_at,
+        surface_bound_at=surface_bound_at,
         **session_overrides,
     )
     state = load_state()
@@ -1260,12 +1260,12 @@ class TestRosterSnapshotTick:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A resume rewrites ``surface_ref`` without moving ``started_at``;
-        ``resumed_at`` after the capture protects it (#2550)."""
+        ``surface_bound_at`` after the capture protects it (#2550)."""
         monkeypatch.setattr("cw.reconcile.core.load_orchestrator_config", _auto_config)
         snap = aged_roster_snapshot(_DECOY_ROSTER, age_seconds=2.0)
         assert snap.captured_at is not None
         resumed = _mk_session("s1", "new-ref").model_copy(
-            update={"resumed_at": snap.captured_at + timedelta(seconds=1)}
+            update={"surface_bound_at": snap.captured_at + timedelta(seconds=1)}
         )
         save_state(CwState(sessions=[resumed]))
 
@@ -1284,7 +1284,7 @@ class TestRosterSnapshotTick:
         assert snap.captured_at is not None
         resumed = _mk_session("s1", "gone-ref").model_copy(
             update={
-                "resumed_at": snap.captured_at
+                "surface_bound_at": snap.captured_at
                 - timedelta(seconds=ROSTER_REGISTRATION_SLACK_SECONDS + 60)
             }
         )

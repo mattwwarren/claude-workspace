@@ -24,7 +24,7 @@ TOCTOU and the spawn grace: the in-lock read used to run milliseconds before
 the phantom sweep; a snapshot is now up to ``ROSTER_SNAPSHOT_MAX_AGE_SECONDS``
 old. A session spawned or resumed after the capture is absent from it, so
 ``compute_drift`` is passed the capture time and spares any session whose
-``started_at``/``resumed_at``/``surface_bound_at`` falls within
+``started_at``/``surface_bound_at`` falls within
 ``ROSTER_REGISTRATION_SLACK_SECONDS`` before it or later; the age bound keeps
 the snapshot inside the 30 s spawn grace as well. A run of stale or missing
 snapshots pages the operator once (``cw.reconcile.roster_skip_streak``,
