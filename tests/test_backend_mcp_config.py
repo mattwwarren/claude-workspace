@@ -569,3 +569,21 @@ def test_read_json_layer_returns_object_none_or_reason(tmp_path: Path) -> None:
     assert read_json_layer(bad) == f"{bad} does not parse ({decode_error.value})"
     assert read_json_layer(listed) == f"{listed} top level is not an object"
     assert str(read_json_layer(tmp_path)).startswith(f"{tmp_path} is unreadable (")
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ("", McpState.UNKNOWN),
+        ("[apps.asdk_app_example]\nenabled=false", McpState.DISABLED),
+    ],
+)
+def test_app_is_discovered_at_runtime_unless_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str, expected: McpState
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text(config)
+    assert (
+        read_backend_mcp(CODEX_BACKEND, "asdk_app_example", _root(tmp_path)).state
+        is expected
+    )

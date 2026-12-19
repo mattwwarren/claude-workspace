@@ -345,6 +345,20 @@ class TestCourierUnreachable:
         assert runner.calls == []
         _assert_nothing_recorded()
 
+    @pytest.mark.parametrize("key", ["asdk_app_example", "_default"])
+    def test_disabled_app_never_launches(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+    ) -> None:
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+        (tmp_path / "config.toml").write_text(f"[apps.{key}]\nenabled=false")
+        runner = _runner(_run(tracker_io_refresh_result()))
+        binding = bindings_linear_mcp(
+            server="asdk_app_example", tools=LINEAR_RENAMED_TOOLS, operator_ids=["op-1"]
+        )
+        error = _failure(runner, seeded_row(), _client(tmp_path, bindings=binding))
+        assert error.reason == "courier_unreachable"
+        assert not runner.calls
+
     def test_declared_but_disabled_server(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
